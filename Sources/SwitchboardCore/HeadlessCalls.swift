@@ -3,7 +3,7 @@ import Foundation
 /// The one-shot `claude -p` calls that sbd makes for itself.
 public enum HeadlessKind: String, Codable, Sendable {
   case triage, mergeBrief, planBrief, quickAsk, planUpdate, skillLabel, replyGate, ciFailure, topupPick, sessionName,
-    slackThreads, slackSelf, slackJudge
+    slackThreads, slackSelf, slackJudge, explain
   /// A headless schedule's run.
   case schedule
 }
@@ -17,12 +17,12 @@ public struct HeadlessCall: Codable, Equatable, Sendable {
   public var kind: String
   public var session: String?
   public var model: String?
-  public var usage: HeadlessUsage?
+  public var usage: TokenCounts?
   public var error: String?
 
   public init(
     id: Int64? = nil, t: Int64, kind: String, session: String? = nil, model: String? = nil,
-    usage: HeadlessUsage? = nil, error: String? = nil
+    usage: TokenCounts? = nil, error: String? = nil
   ) {
     self.id = id
     self.t = t
@@ -42,7 +42,7 @@ public struct HeadlessUsageReport: Codable, Equatable, Sendable {
     public var kind: String
     public var calls: Int
     public var errors: Int
-    public var usage: HeadlessUsage
+    public var usage: TokenCounts
     public var models: [String]
   }
 
@@ -56,10 +56,10 @@ public struct HeadlessUsageReport: Codable, Equatable, Sendable {
     for call in calls {
       let day = format.string(from: Date(timeIntervalSince1970: Double(call.t) / 1000))
       let key = day + "\t" + call.kind
-      var row = rows[key] ?? Row(day: day, kind: call.kind, calls: 0, errors: 0, usage: HeadlessUsage(), models: [])
+      var row = rows[key] ?? Row(day: day, kind: call.kind, calls: 0, errors: 0, usage: TokenCounts(), models: [])
       row.calls += 1
       if call.error != nil { row.errors += 1 }
-      row.usage = row.usage + (call.usage ?? HeadlessUsage())
+      row.usage = row.usage + (call.usage ?? TokenCounts())
       if let model = call.model, !row.models.contains(model) { row.models = (row.models + [model]).sorted() }
       rows[key] = row
     }

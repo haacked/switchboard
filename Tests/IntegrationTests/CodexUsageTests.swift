@@ -2,6 +2,8 @@ import Foundation
 import SwitchboardCore
 import Testing
 
+@testable import SwitchboardService
+
 /// `sb usage` for Codex accounts: live limits from `codex app-server`'s
 /// `account/rateLimits/read` with no `source`, else limits from the newest
 /// rollout with `"source": "rollout"`, "no reading" without either, and
@@ -391,7 +393,7 @@ import Testing
 
     let row = try sbd.row(try sbd.usageRows(), folder)
 
-    #expect(Date().timeIntervalSince(started) < 15 + 3 * killGrace + 10)
+    #expect(Date().timeIntervalSince(started) < 15 + MCPStdioTransport.killGrace + MCPStdioTransport.stderrGrace + 10)
     let reading = try JSONCoding.convert(row, to: AccountUsage.self)
     #expect(row["source"]?.string == "rollout", "\(row.text)")
     #expect(reading.limits.map(\.percent) == [12.5, 34])
@@ -415,25 +417,27 @@ import Testing
 
   // MARK: Parity for Claude accounts
 
-  /// A Claude reading keeps every key it had and gains only `agent`.
-  @Test func aClaudeReadingGainsOnlyTheAgentKey() throws {
+  /// A Claude reading keeps every key it had, gains `agent`, and has no Codex-only
+  /// `source`. The recorded response has usage credits on, so the row has `credits`.
+  @Test func aClaudeReadingHasNoCodexOnlyKeys() throws {
     let fake = try FakeUsage()
     let sbd = try instance(fake)
 
     let row = try sbd.row(try sbd.usageRows(), sbd.account("A"))
     let reading = try JSONCoding.convert(row, to: AccountUsage.self)
 
-    #expect(Set(row.object?.keys.map { $0 } ?? []) == ["name", "folder", "limits", "checked", "agent"])
+    #expect(Set(row.object?.keys.map { $0 } ?? []) == ["name", "folder", "limits", "credits", "checked", "agent"])
     #expect(row["agent"]?.string == "claude")
     #expect(row["source"] == nil)
     #expect(reading.limits.map(\.percent) == [47, 20, 0])
     #expect(reading.limits.map(\.label) == ["Session (5h)", "Week (all models)", "Week (Fable)"])
   }
 
-  /// The Claude block of the text output reads as it did before Codex
-  /// accounts. Its first line also names the agent, so the test checks only
-  /// that line's start and end.
-  @Test func theClaudeTextBlockIsUnchanged() throws {
+  /// The Claude block of the text output uses the format that Codex accounts
+  /// share. Its first line also names the agent, so the test checks only that
+  /// line's start and end. The recorded response has usage credits on, so the
+  /// block ends with their line.
+  @Test func theClaudeTextBlockMatchesTheSharedFormat() throws {
     let fake = try FakeUsage()
     let sbd = try instance(fake)
 
@@ -446,6 +450,7 @@ import Testing
     #expect(
       lines.dropFirst().map { $0.prefix(26) } == [
         "  Session (5h)         47%", "  Week (all models)    20%", "  Week (Fable)          0%",
+        "  \(UsageCredits(used: 0, limit: 100_000).summary())".prefix(26),
       ])
   }
 

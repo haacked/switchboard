@@ -213,12 +213,22 @@ import Testing
     Row(
       name: "Claude, then a read with an earlier clock", old: live(1000, agent: .claude),
       fresh: AccountUsage(name: "cx", folder: "/cx", limits: limit(3), checked: 900), keepsOld: false),
+    Row(
+      name: "Claude with credits, then a failed read", old: withCredits,
+      fresh: AccountUsage(name: "cx", folder: "/cx", error: "failed"), keepsOld: true),
+    Row(
+      name: "Claude with credits, then a read without them", old: withCredits, fresh: live(2000, agent: .claude),
+      keepsOld: false),
   ]
+
+  static let withCredits = AccountUsage(
+    name: "cx", folder: "/cx", limits: limit(100), credits: UsageCredits(used: 5, limit: 100), checked: 1000)
 
   @Test(arguments: rows) func theStoredReading(_ row: Row) {
     var expected = row.fresh
     if row.keepsOld, let old = row.old {
       expected.limits = old.limits
+      expected.credits = old.credits
       expected.checked = old.checked
       expected.source = old.source
     }

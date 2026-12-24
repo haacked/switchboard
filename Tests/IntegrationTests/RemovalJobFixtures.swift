@@ -137,8 +137,13 @@ extension Instance {
 
   /// Waits until `ls` lists none of the sessions. The worker removes one session at a time.
   func waitUntilGone(_ ids: String..., timeout: Double = 60) throws {
-    try waitFor("the removal of \(ids.joined(separator: ", "))", timeout: timeout) {
-      try listedIds().isDisjoint(with: ids)
+    do {
+      try waitFor("the removal of \(ids.joined(separator: ", "))", timeout: timeout) {
+        try listedIds().isDisjoint(with: ids)
+      }
+    } catch let error as TestError {
+      let left = ids.map { id in "\(id): \((try? removal(id))??.text ?? "no removal, or not listed")" }
+      throw TestError(description: "\(error.description)\nremovals:\n\(left.joined(separator: "\n"))")
     }
   }
 
@@ -188,7 +193,49 @@ extension Instance {
     }
   }
 
-  func lockForSupacode(_ repo: String, _ cwd: String) throws {
+  /// Locks the worktree as Supacode does. `origin/HEAD` names main, as in a clone, so sbd can tell the default branch.
+  func lockForSupacode(_ repo: String, _ cwd: String, defaultBranch: String? = "main") throws {
+    if let defaultBranch {
+      try git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/\(defaultBranch)")
+    }
     try git(repo, "worktree", "lock", "--reason", supacodeLock, cwd)
+  }
+}
+
+extension Instance {
+  /// Restarts sbd with a `git` script ahead of the real one on `PATH`. Only `rm`'s checks run
+  /// `status --porcelain -z` without `--ignored=matching`. For that call, the script creates the file `started` and
+  /// then blocks on a FIFO until `release` runs. The poller's cleanup checks pass `--ignored=matching`, so they never
+  /// block. `release` deletes the FIFO, so later calls run at once.
+  func holdRemovalChecks() throws -> (started: String, release: () -> Void) {
+    let dir = "\(home.path)/git-gate"
+    let gate = "\(dir)/gate"
+    let started = "\(dir)/started"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    guard mkfifo(gate, 0o600) == 0 else { throw TestError(description: "mkfifo failed") }
+    let script = """
+      #!/bin/sh
+      case " $* " in
+        *" --ignored=matching "*) ;;
+        *" status --porcelain -z "*) if [ -p '\(gate)' ]; then : > '\(started)'; cat '\(gate)' > /dev/null; fi;;
+      esac
+      exec /usr/bin/git "$@"
+      """
+    try script.write(toFile: "\(dir)/git", atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(dir)/git")
+    stopSbd()
+    sbdEnvironment["PATH"] = "\(dir):" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
+    try startSbd()
+    return (
+      started,
+      {
+        let writer = open(gate, O_WRONLY | O_NONBLOCK)
+        if writer >= 0 {
+          _ = "go\n".withCString { write(writer, $0, 3) }
+          close(writer)
+        }
+        unlink(gate)
+      }
+    )
   }
 }

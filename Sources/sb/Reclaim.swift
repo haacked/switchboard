@@ -64,14 +64,19 @@ func restoreCommand(_ a: Args) {
   print(skip ? "ended the reclaim without the restore command; claude starts" : "restoring; claude starts when it ends")
 }
 
+/// Refuses a flag that the command doesn't define, which sb would otherwise ignore.
+func requireKnownFlags(_ a: Args, _ command: String, switches: Set<String>, values: Set<String> = []) {
+  let unknown = a.switches.subtracting(switches).union(Set(a.allValues.keys).subtracting(values)).sorted()
+  if !unknown.isEmpty { die("sb \(command) doesn't take \(unknown.joined(separator: ", "))") }
+}
+
 /// Refuses a flag that the command doesn't define, and any word beyond its `sessions` session arguments. sb reads
 /// a word that starts with `--` as a switch and every other word as an argument, so a misspelled `--dry-run`, such
 /// as `-dry-run`, would otherwise delete the files.
 private func requireFlags(
   _ a: Args, _ command: String, switches: Set<String>, values: Set<String> = [], sessions: Int
 ) {
-  let unknown = a.switches.subtracting(switches).union(Set(a.allValues.keys).subtracting(values)).sorted()
-  if !unknown.isEmpty { die("sb \(command) doesn't take \(unknown.joined(separator: ", "))") }
+  requireKnownFlags(a, command, switches: switches, values: values)
   let extra = a.positional.dropFirst(sessions)
   if !extra.isEmpty { die("sb \(command) doesn't take \(extra.joined(separator: " "))") }
 }

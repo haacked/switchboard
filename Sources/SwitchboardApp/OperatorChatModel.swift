@@ -112,16 +112,10 @@ enum OperatorHelp {
   }
 
   /// Whether the chat's Claude pane shows its prompt, as far as sbd reports, so a pasted example lands there. A
-  /// permission, question, or trust dialog covers the prompt, and so does a claude that can't go on. An MCP, send,
-  /// or script card shows only in the app.
+  /// permission, question, trust, or account dialog covers the prompt, and so does a claude that can't go on. An
+  /// MCP, send, or script card shows only in the app.
   static func promptShows(_ s: SessionSummary) -> Bool {
-    let dialog = s.cards.contains {
-      switch $0.kind {
-      case .permission, .question, .trust: true
-      case .send, .mcp, .script: false
-      }
-    }
-    return !s.openPrompt && !dialog && !Triage.showsBlockedClaude(s)
+    !s.openPrompt && !s.cards.contains(where: \.kind.hasTerminalDialog) && !Triage.showsBlockedClaude(s)
   }
 }
 

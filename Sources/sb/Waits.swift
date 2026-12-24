@@ -93,10 +93,7 @@ func noteCommand(_ a: Args) {
 /// `sb note --resolved [--limit N]` lists the records of resolved to-dos, newest first.
 func resolvedTodosCommand(_ a: Args) {
   var args: [String: JSON] = [:]
-  if let limit = a.values["--limit"] {
-    guard let n = Int(limit) else { die("--limit needs a whole number") }
-    args["limit"] = .number(Double(n))
-  }
+  if let limit = a.limit { args["limit"] = .number(Double(limit)) }
   guard let rows = resultUnlessJSON(a, "resolved-todos", args, as: [ResolvedTodo].self) else { return }
   if rows.isEmpty { print("No resolved to-dos.") }
   for r in rows {

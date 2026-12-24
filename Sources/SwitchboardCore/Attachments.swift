@@ -1,6 +1,9 @@
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
+
+#if !os(Linux)
+  import ImageIO
+  import UniformTypeIdentifiers
+#endif
 
 /// Images that a message carries. A client reads the image, and sbd keeps a
 /// copy in the session's attachments folder. The message ends with a line of
@@ -90,25 +93,29 @@ public enum Attachments {
   /// The PNG's pixels are upright. A camera HEIC stores a portrait photo as
   /// landscape pixels and an orientation, and the model reads only pixels.
   public static func png(fromHEIC data: Data) throws -> Data {
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-      let width = properties[kCGImagePropertyPixelWidth] as? Int,
-      let height = properties[kCGImagePropertyPixelHeight] as? Int,
-      let image = CGImageSourceCreateThumbnailAtIndex(
-        source, 0,
-        [
-          kCGImageSourceCreateThumbnailFromImageAlways: true,
-          kCGImageSourceCreateThumbnailWithTransform: true,
-          kCGImageSourceThumbnailMaxPixelSize: max(width, height),
-        ] as CFDictionary)
-    else { throw APIError("can't read the HEIC image.") }
-    let out = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else {
-      throw APIError("can't convert the HEIC image.")
-    }
-    CGImageDestinationAddImage(destination, image, nil)
-    guard CGImageDestinationFinalize(destination) else { throw APIError("can't convert the HEIC image.") }
-    return out as Data
+    #if os(Linux)
+      throw APIError("can't convert the HEIC image on Linux.")
+    #else
+      guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        let width = properties[kCGImagePropertyPixelWidth] as? Int,
+        let height = properties[kCGImagePropertyPixelHeight] as? Int,
+        let image = CGImageSourceCreateThumbnailAtIndex(
+          source, 0,
+          [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(width, height),
+          ] as CFDictionary)
+      else { throw APIError("can't read the HEIC image.") }
+      let out = NSMutableData()
+      guard let destination = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else {
+        throw APIError("can't convert the HEIC image.")
+      }
+      CGImageDestinationAddImage(destination, image, nil)
+      guard CGImageDestinationFinalize(destination) else { throw APIError("can't convert the HEIC image.") }
+      return out as Data
+    #endif
   }
 
   /// The path with a backslash before each shell special ASCII character and each whitespace character, as a

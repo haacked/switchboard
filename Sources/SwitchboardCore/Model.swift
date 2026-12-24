@@ -113,8 +113,8 @@ public struct Session: Codable, Equatable, Sendable {
   /// reads it on every launch. It stays set after the plan is approved.
   public var planMode: Bool?
   /// True when the session must start in manual mode, as for an issue that someone outside the team wrote.
-  /// `PermissionMode.forLaunch` then passes manual mode, which wins over `claudeArgs` and Claude's own settings,
-  /// until claude reports another mode.
+  /// `PermissionMode.forLaunch` then passes manual mode, which wins over Claude's own settings, until claude
+  /// reports another mode. Every launch leaves out `claudeArgs`, and sbd refuses to run the session on Codex.
   public var manualMode: Bool?
   /// True after the shell pane's shell exited or the user closed the pane.
   /// sbd then starts no shell for the session until the user opens one.
@@ -124,6 +124,8 @@ public struct Session: Codable, Equatable, Sendable {
   public var issue: IssueRef?
   /// The PostHog self-driving report that `selfdriving-start` started the session on.
   public var selfDrivingReport: SelfDrivingReportRef?
+  /// The work item that `items-start` started the session on.
+  public var item: Box<WorkItemRef>?
   /// The name of the remote host that the session runs on, as config.json lists it. Nil means this Mac.
   public var host: String?
   /// The devbox that the session's perSession host made for it, or nil for a session on any other site.
@@ -141,6 +143,8 @@ public struct Session: Codable, Equatable, Sendable {
   public var removal: Removal?
   /// Set from the moment a reclaim deletes the session's rebuildable files until a restore puts them back.
   public var reclaim: Box<Reclaim>?
+  /// The pause or the removal that the session asked for and that sbd applies when its turn ends.
+  public var atTurnEnd: Box<TurnEndAction>?
   /// When the session last entered Done, in ms since the epoch, or nil while it is not Done. A restart replays every
   /// event under the current session, so the replayed `stateSince` can't give this time.
   public var doneSince: Int64?
@@ -407,6 +411,16 @@ public struct Event: Codable, Equatable, Sendable {
 
   /// Hooks fire for a subagent's tool calls too, with its agent_id.
   public var fromSubagent: Bool { data["agent_id"]?.string != nil }
+
+  /// Whether the main session's turn, or its claude, ended. As in `SessionFacts`, an Interrupt with an agent_id ends
+  /// the main turn too.
+  public var endsTurn: Bool {
+    switch kind {
+    case "Interrupt": true
+    case "Stop", "StopFailure", "idle", "SessionEnd", "stopped", "exited": !fromSubagent
+    default: false
+    }
+  }
 }
 
 /// What `sb ls` and the GUI show for a session.
@@ -490,7 +504,12 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// When the session was added, in ms since the epoch. An imported
   /// follow-up was added on the date of its line.
   public var created: Int64?
+  /// What the session is for, in one sentence that a model wrote from the session's first prompt. It is nil when the
+  /// prompt didn't say, or when no model read the prompt. It doesn't change when the session gets a PR.
+  public var goal: String?
   public var pr: PRSummary?
+  /// The model's last brief of `pr`, or nil when it has none.
+  public var prBrief: Box<PRBriefSummary>?
   /// True when `sb done` or the app marked the session done. A merged or
   /// closed PR can put a session in Done without it.
   public var markedDone: Bool
@@ -549,13 +568,6 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// `Verdict.claudeBlocked` lists, and the user hasn't set the session aside. A Manager conversation or a chat then
   /// gets the item and the Needs you mark that a blocking prompt gives.
   public var claudeBlocked: Bool?
-  /// When the user's snooze of the session ends, while the snooze holds. It is
-  /// set whatever the state, so a working snoozed session has it too.
-  public var snoozedUntil: Int64?
-  /// The note of a snooze that ended, such as "snoozed until 2026-11-15 09:00",
-  /// while the item that came back is in the Inbox and the user hasn't acted
-  /// on the session. Never set together with `snoozedUntil`.
-  public var snoozeNote: String?
   /// True while the session's start of claude waits behind the live cap.
   public var queued: Bool?
   /// Claude Code's permission mode, such as `default` or `auto`, or nil when
@@ -573,6 +585,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var issues: [SessionIssue]?
   /// The PostHog self-driving report that the session works on.
   public var selfDrivingReport: SelfDrivingReportRef?
+  /// The work item that the session works on.
+  public var item: Box<WorkItemRef>?
   /// The remote host that the session runs on, or nil for this Mac.
   public var host: String?
   /// The state of the host's link, or nil for a session on this Mac and for a host that has no link.
@@ -591,6 +605,9 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var pause: Pause?
   /// Why the paused session needs you, from sbd's verdict, or nil while its pause waits.
   public var pauseDue: PauseDue?
+  /// Why the paused session shows its own state again, such as "CI failed", or nil while the pause hides it. The
+  /// session stays paused. Never set together with `pauseDue`.
+  public var pauseWake: String?
   /// How many messages wait in sbd's queue for the session: for a paused session's resume, for the end of the
   /// turn, or for claude's next start. It is nil when the session isn't paused and its queue is empty.
   public var heldMessages: Int?
@@ -609,6 +626,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var removal: Removal?
   /// The session's reclaim, or nil when its rebuildable files are in place.
   public var reclaim: Box<Reclaim>?
+  /// The pause or the removal that the session asked for and that sbd applies when its turn ends.
+  public var atTurnEnd: Box<TurnEndAction>?
   /// The input context of a Manager conversation's latest turn, or nil for every other session and while no turn
   /// has reported one since the last `/clear` or compaction.
   public var contextTokens: Int?
@@ -746,6 +765,14 @@ func stripTerminalCodes(_ text: String) -> String {
 /// The text cut to `max` characters, the last of which is an ellipsis.
 public func truncated(_ text: String, max: Int) -> String {
   text.count <= max ? text : String(text.prefix(max - 1)) + "…"
+}
+
+/// The text cut to `max` Unicode scalars, the last of which is an ellipsis. One `Character` can hold any number of
+/// scalars, so a count of characters doesn't limit the size.
+public func cappedScalars(_ text: String, max: Int) -> String {
+  let scalars = text.unicodeScalars
+  guard scalars.count > max else { return text }
+  return String(String.UnicodeScalarView(scalars.prefix(max - 1))) + "…"
 }
 
 /// The parts joined as an English list: "a", "a and b", or "a, b, and c".

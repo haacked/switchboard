@@ -108,6 +108,12 @@ extension Service {
     if caller.isWeb, card.kind != .question {
       throw APIError("card \(card.id) can't be answered from the phone page. Answer it on your Mac")
     }
+    // An answer to a prompt goes to the session. A project message goes to its targets, and `deliver` checks each.
+    if card.kind == .permission || card.kind == .question {
+      try requireReachable(card.session, because: "the user answered its card")
+    } else if let refusal = removalRefusal(card.session) {
+      throw refusal
+    }
     let extras = AllowExtra.allCases.filter { args[$0.argument]?.bool == true }
     if extras.count > 1 { throw APIError("card \(card.id): pick one of \(englishList(extras.map(\.argument)))") }
     let extra = extras.first
@@ -123,7 +129,14 @@ extension Service {
     }
     switch card.kind {
     case .send: return try answerGroupMessage(card, args)
-    case .trust: return try answerTrust(card, args)
+    case .trust:
+      return try answerStartupDialog(card, args, refusal: "asks to trust a folder. Trust it with allow") {
+        try typeTrust($0, card)
+      }
+    case .account:
+      return try answerStartupDialog(
+        card, args, refusal: "asks which account continues the session. Copy and continue with allow"
+      ) { try typeAccount($0, card) }
     case .mcp: return try answerMCPRequest(card, args)
     case .script: return try answerScriptProposal(card, args, origin: origin, caller: caller)
     case .permission, .question: return try answerPrompt(card, args, extra: extra)
@@ -154,17 +167,19 @@ extension Service {
     }
   }
 
-  private func answerTrust(_ card: Card, _ args: JSON) throws -> JSON {
+  /// Answers a startup dialog's card in the terminal. `type` picks the dialog's item for allow (true) or for deny.
+  /// Deny exits claude, so the card closes and the launch's prompt goes back to the queue.
+  private func answerStartupDialog(
+    _ card: Card, _ args: JSON, refusal: String, _ type: (Bool) throws -> Void
+  ) throws -> JSON {
     let message = args["message"]?.string ?? ""
     guard args["answers"] == nil, message.isEmpty, let behavior = args["behavior"]?.string,
       behavior == "allow" || behavior == "deny"
-    else {
-      throw APIError("card \(card.id) asks to trust a folder. Trust it with allow, or exit with deny and no message")
-    }
-    let trust = behavior == "allow"
-    try typeTrust(trust, card)
+    else { throw APIError("card \(card.id) \(refusal), or exit with deny and no message") }
+    let allow = behavior == "allow"
+    try type(allow)
     let result = recordAnswer(card, ["card": .number(Double(card.id)), "behavior": .string(behavior)], "terminal")
-    if !trust { closeTrust(card) }
+    if !allow { closeStartupDialog(card) }
     return result
   }
 
@@ -214,7 +229,9 @@ extension Service {
         data["continues"] = true
       }
       request.resolve(hookOutput(reply.decision, for: id))
-      if extra == .autoMode { try update(id) { $0.autoMode = true } }
+      if extra == .autoMode {
+        logFailure("can't save auto mode of \(id)") { try update(id, keepUnsaved: true) { $0.autoMode = true } }
+      }
       return answered("hook")
     }
     // The hook can close after the check above.

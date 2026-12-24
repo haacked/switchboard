@@ -31,6 +31,7 @@ enum PlannedScope {
     "ping": Row(keys: []),
     "ls": Row(keys: []),
     "get": sessionOnly, "reply": sessionOnly, "terminals": sessionOnly, "stop": sessionOnly,
+    "brief": sessionOnly,
     "screen": Row(keys: ["session", "pane", "colors"], refs: ["session"]),
     "shell": Row(keys: ["session", "open"], refs: ["session"]),
     "open": Row(keys: ["session", "terminals"], refs: ["session"]),
@@ -49,7 +50,10 @@ enum PlannedScope {
     "events": Row(
       keys: ["session", "sessions", "since", "limit", "all", "kinds", "full"], refs: ["session"],
       refLists: ["sessions"]),
-    "send": Row(keys: ["session", "text", "from"], refs: ["session", "from"]),
+    "send": Row(keys: ["session", "text", "from", "insideClaude"], refs: ["session", "from"]),
+    "items-sources": Row(keys: []),
+    "items": Row(keys: ["source", "view"]),
+    "item": Row(keys: ["source", "id"]),
     "summary-set": Row(keys: ["session", "card"], refs: ["session"]),
     // `session` is the caller. The op itself refuses a `group` that is not the caller's own, because the table
     // can't resolve a group.
@@ -85,9 +89,9 @@ enum PlannedScope {
     "manager-model",
     "item-context", "manager-mcp-request",
     "operator", "operator-chat", "operator-report", "operator-reports", "operator-clear", "operator-tasks",
-    "finish-task", "quick-ask", "ref-details", "pause",
+    "finish-task", "quick-ask", "explain", "ref-details", "pause",
     "pause-reminder",
-    "pause-keep-waiting", "snooze", "unsnooze",
+    "pause-keep-waiting",
     "highlight", "parent", "schedule", "wait-approve",
     "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule", "schedule-log",
     "schedule-pending", "rm-plan",
@@ -112,14 +116,19 @@ enum PlannedScope {
     "plan-artifact-apply", "plan-artifact-reject", "plan-artifact-report", "plan-followup", "plan-ls", "plan-get",
     "plan-detach", "plan-auto", "plan-proposals", "plan-reject", "followup-add", "followup-ls", "followup-start",
     "followup-rm", "followup-import", "docket-start", "merge", "review", "ack", "resolved-todos", "answer",
-    "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "live-next",
+    "dependency-resolved", "activity", "activity-report", "activity-clear", "activity-record", "activity-metrics",
+    "live-next",
     "draft-post", "draft-check",
     "issues", "issues-refresh", "issues-start", "issues-clone", "issues-source-add", "issues-source-rm",
     "issues-settings", "issues-dismiss", "link-open", "wait-check",
     "selfdriving", "selfdriving-refresh", "selfdriving-report", "selfdriving-run", "selfdriving-settings",
     "selfdriving-setup", "selfdriving-key", "selfdriving-start", "selfdriving-release",
+    "selfdriving-wait",
+    "items-refresh", "items-start", "items-do", "items-release",
+    "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve", "extension-settings",
     "argocd-login-start", "argocd-login-wait", "argocd-status",
-    "profile", "stats",
+    "profile", "stats", "session-tokens",
+    "project-history", "project-history-forget", "project-history-backfill",
   ]
 
   /// The ops that `handleHostRequest` sends on their own path before the table: `hook` to `handleHostHook`, and
@@ -129,7 +138,9 @@ enum PlannedScope {
   /// A request of `op` that the table admits, with every session it names on mini.
   static func baseArgs(_ op: String) -> [String: JSON] {
     switch op {
-    case "ping", "ls", "events": [:]
+    case "ping", "ls", "events", "items-sources": [:]
+    case "items": ["source": "fixture"]
+    case "item": ["source": "fixture", "id": "SEC-12"]
     case "new": ["path": "/srv/new"]
     case "spawn": ["repository": "o/n", "branch": "b1", "prompt": "hello"]
     case "send": ["session": "m1", "text": "hello"]
@@ -317,7 +328,7 @@ private func refuses(_ text: String?, _ body: () throws -> Request) -> (Bool, St
     ("spawn", "account"), ("spawn", "group"), ("spawn", "followup"), ("spawn", "after"), ("ping", "session"),
     ("ls", "session"), ("wait", "on"), ("get", "Session"), ("send", "session "), ("events", "follow"),
     ("link-add", "from"), ("link-add", "insideClaude"), ("link-rm", "group"),
-    ("link-rm", "Link"),
+    ("link-rm", "Link"), ("new", "item"),
   ])
   func aKeyThatTheOpDoesNotReadIsRefused(op: String, key: String) {
     var args = PlannedScope.baseArgs(op)
@@ -346,6 +357,7 @@ private func refuses(_ text: String?, _ body: () throws -> Request) -> (Bool, St
   private static let newExclusions: [String: String] = [
     "account": "Decision 10: a host's session may not choose this Mac's Claude account",
     "group": "Decision 10: a group can hold sessions on this Mac",
+    "item": "only items-start names a session's item, and a host may not send it",
   ]
 
   /// A field added to `NewSession` fails here until the `new` row takes it or the test excludes it.

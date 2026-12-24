@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import TestHomes
 import Testing
 
 private let tmuxInstall = "tmux is not installed on mini. Install it there with `sudo apt-get install -y tmux`"
@@ -83,6 +84,18 @@ private struct Lifecycle {
     #expect(named.host == "mini")
     let event = try #require(try sbd.events(id).first { $0.kind == "session-name" })
     #expect(event.data["name"] == "stub-session-name")
+  }
+
+  @Test func aNamedSessionOnAHostKeepsItsNameAfterTheNamingCall() throws {
+    let sbd = try Instance.remote(config: ["sessionNames": ["enabled": true]])
+
+    let (id, _, _, _) = try start(sbd, prompt: "Fix the login redirect", "--name", "mine")
+
+    try sbd.waitFor("the naming call") { try !sbd.events(id, kind: "session-name").isEmpty }
+    let event = try #require(try sbd.events(id, kind: "session-name").first)
+    #expect(event.data["name"] == nil)
+    #expect(event.data["error"] == nil)
+    #expect(try sbd.get(id).name == "mine")
   }
 
   @Test func aNewSessionOnAHostRunsItsPanesInTheBoxesTmuxServer() throws {
@@ -706,7 +719,7 @@ private struct Lifecycle {
       socket = "\(sbd.boxSB)/tmux.sock"
       try #require(try sbd.boxTmuxSessions().count == 2)
 
-      try Instance.reapHome(home)
+      try TestHome.reap(home)
     }
 
     let servers = try runCommand("/usr/bin/pgrep", ["-f", socket])

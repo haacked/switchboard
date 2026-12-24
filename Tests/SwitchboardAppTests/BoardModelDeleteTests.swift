@@ -47,6 +47,31 @@ import Testing
     }
   }
 
+  /// A merged PR shows a paused session in Done. Only the user's Done mark lets a bulk delete take it.
+  @Test(arguments: [nil, 2], [false, true])
+  func offersTheIconOnAPausedSessionOnlyWhenItIsMarkedDone(held: Int?, markedDone: Bool) {
+    var s = done()
+    s.pause = Pause(by: .you, since: 0)
+    s.pauseWake = markedDone ? nil : "the PR merged"
+    s.heldMessages = held
+    s.markedDone = markedDone
+
+    #expect(s.isRemovableDone == markedDone)
+    #expect(BoardModel.deleteScope(s) == (markedDone ? .done : .work))
+  }
+
+  /// The menu's Delete… names one session, so it stays.
+  @Test func aPausedMergedSessionKeepsDeleteInItsMenu() {
+    var s = done()
+    s.pause = Pause(by: .you, since: 0)
+    s.pauseWake = "the PR merged"
+
+    let deletes = SessionMenu.actions(for: s, selectionCount: nil).filter {
+      if case .delete = $0 { true } else { false }
+    }
+    #expect(deletes.count == 1)
+  }
+
   /// sbd adds the branch and the remote branch when the PR merged, and leaves out the worktree of a session
   /// that it made no worktree for.
   @Test func queuesTheSessionWithTheWorktreeAndTheRemoteBranch() {

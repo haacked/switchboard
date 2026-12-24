@@ -194,6 +194,7 @@ extension Transcript {
       return trimmed.isEmpty ? nil : TranscriptStep(kind: .text, text: trimmed, t: t)
     case .toolUse(let id, let name, let input):
       return TranscriptStep(kind: .tool, tool: name, summary: Attention.callLine(name, input), id: id, t: t)
+    case .toolResult: return nil
     }
   }
 }

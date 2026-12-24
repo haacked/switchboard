@@ -113,7 +113,12 @@ final class LinkBench {
   /// Ends the link and every process that the stub started, then removes the home.
   func close() {
     link.disconnect()
-    for pid in runs().filter(\.isMaster).map(\.pid) + strays where !LinkBench.ended(pid) { kill(pid, SIGKILL) }
+    // A master that hangs does not read its input, so it would not exit when its input ends.
+    try? clear("hang")
+    let masters = runs().filter(\.isMaster).map(\.pid)
+    // The remote shell removes its temporary folder when its input ends. SIGKILL would leave the folder behind.
+    _ = Processes.waitForExit(Set(masters.map(Int.init)), seconds: 2)
+    for pid in masters + strays where !LinkBench.ended(pid) { kill(pid, SIGKILL) }
     try? FileManager.default.removeItem(atPath: root)
   }
 
@@ -1572,7 +1577,7 @@ enum UntrustedControlPath: String, CaseIterable {
 private func withHostService(_ body: (Service, Home) throws -> Void) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
-  let config: JSON = [
+  let config: [String: JSON] = [
     "ssh": .string(LinkBench.stub),
     "hosts": [
       "mini": ["kind": "ssh", "destination": .string(LinkBench.destination)],
@@ -1580,8 +1585,7 @@ private func withHostService(_ body: (Service, Home) throws -> Void) throws {
       "typo": ["kind": "hogli"],
     ],
   ]
-  try Data(config.text.utf8).write(to: URL(fileURLWithPath: home.config))
-  let service = try Service(home: home, sbPath: "/usr/bin/true")
+  let service = try makeService(home: home, config: config)
   defer { service.sites.all.values.map(\.link).forEach { $0.disconnect() } }
   try body(service, home)
 }

@@ -51,6 +51,15 @@ private let twoOpenThreads = MergeDetails(threads: 2, threadsRead: 2, openThread
     #expect(a.readyToMergeSessions(all: [a, b, c]).map(\.id) == ["a", "c"])
   }
 
+  @Test func batchLeavesOutAPausedSession() {
+    let a = readySession("a", .merge)
+    var b = readySession("b", .merge, since: 1)
+    b.pause = Pause(by: .you, since: 1)
+
+    #expect(a.readyToMergeSessions(all: [a, b]).map(\.id) == ["a"])
+    #expect(b.readyToMergeSessions(all: [a, b]).isEmpty)
+  }
+
   @Test func batchFromASessionWhoseMethodIsUnknownIsEmpty() {
     let a = readySession("a", .unknown)
     let b = readySession("b", .merge)

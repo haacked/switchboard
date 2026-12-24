@@ -46,12 +46,60 @@ public struct UsageLimit: Codable, Equatable, Sendable {
   }
 }
 
+/// The account's usage credits, which pay for use past the plan's limits. Amounts are in the currency's minor
+/// units, so 200000 with 2 decimals is 2,000.00.
+public struct UsageCredits: Codable, Equatable, Sendable {
+  public var used: Int64
+  /// The monthly cap, or nil when the endpoint reports none.
+  public var limit: Int64?
+  public var decimals: Int
+  public var currency: String
+  /// True when the endpoint says the account reached its cap.
+  public var capReached: Bool
+
+  public init(used: Int64, limit: Int64?, decimals: Int = 2, currency: String = "USD", capReached: Bool = false) {
+    self.used = used
+    self.limit = limit
+    self.decimals = decimals
+    self.currency = currency
+    self.capReached = capReached
+  }
+
+  /// The credits left under the cap, or nil without a cap.
+  public var left: Int64? { limit.map { max(0, $0 - used) } }
+
+  /// Whether the credits can pay for no more use.
+  public var isSpent: Bool { capReached || left == 0 }
+
+  /// A line such as "Usage credits: $989.33 left of $2,000.00".
+  public func summary(locale: Locale = .current) -> String {
+    let used = amount(used, locale: locale)
+    let cap = limit.map { amount($0, locale: locale) }
+    if isSpent { return "Usage credits: \(used) used, cap\(cap.map { " of \($0)" } ?? "") reached" }
+    guard let cap, let left else { return "Usage credits: \(used) used" }
+    return "Usage credits: \(amount(left, locale: locale)) left of \(cap)"
+  }
+
+  private func amount(_ minor: Int64, locale: Locale) -> String {
+    let value = NSDecimalNumber(mantissa: UInt64(abs(minor)), exponent: Int16(-decimals), isNegative: minor < 0)
+    let format = NumberFormatter()
+    format.numberStyle = .currency
+    format.locale = locale
+    format.currencyCode = currency
+    format.minimumFractionDigits = decimals
+    format.maximumFractionDigits = decimals
+    return format.string(from: value) ?? "\(value) \(currency)"
+  }
+}
+
 /// The last reading of one account's usage.
 public struct AccountUsage: Codable, Equatable, Sendable {
   public var name: String
   public var folder: String
   public var email: String?
   public var limits: [UsageLimit]
+  /// The account's usage credits, or nil when they are off or the reading predates them.
+  public var credits: UsageCredits?
   /// When sbd read the limits, or for a `rollout` reading when Codex reported them, in ms since the epoch.
   public var checked: Int64?
   /// Why the last read failed. `limits` then holds the reading before it.
@@ -73,13 +121,14 @@ public struct AccountUsage: Codable, Equatable, Sendable {
   }
 
   public init(
-    name: String, folder: String, email: String? = nil, limits: [UsageLimit] = [], checked: Int64? = nil,
-    error: String? = nil, signedOut: Bool? = nil, agent: Agent = .claude, source: Source? = nil
+    name: String, folder: String, email: String? = nil, limits: [UsageLimit] = [], credits: UsageCredits? = nil,
+    checked: Int64? = nil, error: String? = nil, signedOut: Bool? = nil, agent: Agent = .claude, source: Source? = nil
   ) {
     self.name = name
     self.folder = folder
     self.email = email
     self.limits = limits
+    self.credits = credits
     self.checked = checked
     self.error = error
     self.signedOut = signedOut
@@ -88,7 +137,7 @@ public struct AccountUsage: Codable, Equatable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case name, folder, email, limits, checked, error, signedOut, agent, source
+    case name, folder, email, limits, credits, checked, error, signedOut, agent, source
   }
 
   public init(from decoder: Decoder) throws {
@@ -97,6 +146,7 @@ public struct AccountUsage: Codable, Equatable, Sendable {
     folder = try c.decode(String.self, forKey: .folder)
     email = try c.decodeIfPresent(String.self, forKey: .email)
     limits = try c.decode([UsageLimit].self, forKey: .limits)
+    credits = try c.decodeIfPresent(UsageCredits.self, forKey: .credits)
     checked = try c.decodeIfPresent(Int64.self, forKey: .checked)
     error = try c.decodeIfPresent(String.self, forKey: .error)
     signedOut = try c.decodeIfPresent(Bool.self, forKey: .signedOut)
@@ -133,6 +183,14 @@ public struct AccountUsage: Codable, Equatable, Sendable {
     case .claude: return nil
     case .codex: return CodexRollout.noReading
     }
+  }
+
+  /// Whether a limit is spent and the account's usage credits still pay for more use. claude then keeps
+  /// working, but `budget()` still reports the limit spent. A signed-out account's credits pay for nothing,
+  /// because claude asks it for a login.
+  public func creditsCover(now: Int64 = nowMs()) -> Bool {
+    guard signedOut != true, let credits, !credits.isSpent else { return false }
+    return budget(now: now).isSpent
   }
 
   /// Whether the account can take more work: `.spent` when any limit is
@@ -190,6 +248,38 @@ public enum Usage {
       limits.insert(UsageLimit(kind: "session", label: label("session", scope: nil), percent: 0), at: 0)
     }
     return limits
+  }
+
+  /// The usage credits in a response from the usage endpoint, or nil when `extra_usage` is missing or off. It is
+  /// also nil when `used_credits` is not an amount that `whole` reads, or when `monthly_limit` is present and is
+  /// not one. A zero in place of such an amount would show credits that the response does not report.
+  public static func credits(_ data: Data) -> UsageCredits? {
+    guard let root = try? JSONCoding.decoder.decode(JSON.self, from: data), let extra = root["extra_usage"],
+      extra["is_enabled"]?.bool == true, let used = whole(extra["used_credits"])
+    else { return nil }
+    var limit: Int64?
+    if let cap = extra["monthly_limit"], cap != .null {
+      guard let cap = whole(cap) else { return nil }
+      limit = cap
+    }
+    let decimals = whole(extra["decimal_places"]).flatMap { (0...18).contains($0) ? Int($0) : nil } ?? 2
+    return UsageCredits(
+      used: used,
+      limit: limit,
+      decimals: decimals,
+      currency: extra["currency"]?.string ?? "USD",
+      capReached: extra["spend_limit_reached"]?.bool ?? false)
+  }
+
+  /// A JSON number is a Double. Two different whole numbers at or above 2^53 can be the same Double.
+  private static let exactWholeBound = Double(sign: .plus, exponent: 53, significand: 1)
+
+  /// The number rounded to a whole amount, or nil when it is negative or rounds to 2^53 or more. An amount at or
+  /// above 2^53 is not exact. `left` and `amount` trap on a large negative amount. A negative fraction would
+  /// otherwise round to 0.
+  private static func whole(_ value: JSON?) -> Int64? {
+    guard let number = value?.double, number >= 0, number.rounded() < exactWholeBound else { return nil }
+    return Int64(number.rounded())
   }
 
   private static func limit(_ entry: JSON) -> UsageLimit? {

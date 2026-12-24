@@ -15,6 +15,8 @@ func group(_ a: Args) {
     if let session = ProcessInfo.processInfo.environment["SB_SESSION_ID"] { args["session"] = .string(session) }
     guard let g = resultUnlessJSON(a, "group-show", args, as: GroupSummary.self) else { return }
     printGroupDetail(g)
+  case "history":
+    projectHistory(a, words)
   case "add":
     guard let name = words.first else { die("project add needs a name") }
     var args: [String: JSON] = [
@@ -94,7 +96,7 @@ func group(_ a: Args) {
     }
     print("\nAccept one with: sb project suggest --accept <id>, or decline it with --decline <id>")
   default:
-    die("usage: sb project ls|show|add|rm|move|note|describe|link|account|suggest")
+    die("usage: sb project ls|show|history|add|rm|move|note|describe|link|account|suggest")
   }
 }
 

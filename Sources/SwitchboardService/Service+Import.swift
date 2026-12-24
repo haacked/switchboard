@@ -381,8 +381,7 @@ extension Service {
     session.claudeConfigDir = c.account
     session.autoMode = defaultAutoMode
     applyOpenShellSetting(to: &session)
-    entries[id] = Entry(session: session)
-    try store.save(session)
+    try addEntry(session)
     forget(c.id)
     record(
       id, "imported",

@@ -14,6 +14,7 @@ sb new ~/dev/myrepo --worktree --name "Rework the cache" --plan-mode   # plans f
 sb ls
 sb ls --brief                # one line per session: id, name, state, reason, PR, open waits, and url
 sb get <session> --brief --json  # the same fields as JSON, in a few hundred bytes
+sb brief <session>           # the model's brief of the session's PR: what it is for, what could break, and how to undo it
 sb send <session> "Yes, push it."
 sb send <session> --image ~/Desktop/shot.png "What is wrong on this page?"
 sb attach <session>          # this terminal shows the Claude pane; --shell for the shell
@@ -43,17 +44,19 @@ sb link add <session> https://example.com/rfc --title "Flag RFC"   # any http or
 sb link rm <session> <id>    # a session deletes a link that Claude added on itself; only the app removes a link you added or hides one that sbd found
 sb issue <session> 174       # sets the issue that the tile shows; also owner/name#174 or an issue URL
 sb issue <session> --clear
-sb done <session>
+sb done <session>            # also stops the detached processes that the session left in its worktree; claude and its jobs keep running. A session on a host keeps its processes
 sb pause <session> --reason "free CPU" --until "#1190"   # stops claude and holds its messages until #1190 merges or you resume it. A merge request URL names a GitLab merge request the same way, and in a GitLab session on this Mac a bare #12 is the session's own project's !12.
 sb pause <project> --until 2h  # pauses each session in the project; --project <project> when a session has the same name
 sb pause <session> --reason "waiting on the deploy" --remind-after 5d   # moves it to Needs you in 5 days; it stays paused and its messages stay held
 sb pause <session> --remind-again 1d   # moves a paused session's reminder; --clear-reminder clears it
 sb pause <session> --reason "waiting on Slack" --until <slack thread link> --remind-after 5d   # moves it to Needs you with the link when someone else answers in the thread, or after 5 days; it never resumes on its own
 sb pause <session> --keep-waiting   # drops the Slack answer and waits for a later reply; the pause stays
-sb resume <session>          # starts it again with the pause's message, then the messages that waited
-sb rm <session>              # stops claude and forgets the session; the folder and transcript stay
+sb pause $SB_SESSION_ID --until "#1190"   # inside a session: pauses it when its turn ends; sb resume cancels that until then
+sb resume <session>          # starts it again with the pause's message, then the messages that waited; a claude that never stopped gets the default message only after the pause denied a tool call or after it paused itself
+sb rm <session>              # stops claude and the processes that the session started, and forgets the session; the folder and transcript stay
 sb rm <session>              # on a perSession host, keeps the box and prints the coder delete that removes it
-sb rm <session> --worktree   # also deletes its worktree
+sb rm <session> --worktree   # also deletes its worktree, and stops every detached process left in it, whoever started it
+sb rm $SB_SESSION_ID --worktree   # inside a session: checks the worktree now and removes the session when its turn ends; a new prompt, a message, or sb resume cancels that
 sb rm <session> --worktree --delete-branch  # also deletes its local branch
 sb rm <session> --resolve <id> --resolve <id>  # resolves each open to-do and removes the session
 sb rm --done --worktree       # deletes every Done session that passes the checks, after listing them; skips the rest
@@ -97,6 +100,7 @@ sb decide <session> --submit # send every answer as one message
 sb decide <session> --resend # send them again when sbd can't tell whether they arrived
 sb decide <session> --ask 2 "why not B?"  # ask the session about decision 2 and print its reply
 sb reply <session>           # the session's last reply, as Markdown
+sb explain <session> [question]  # what the last reply means, from a separate claude that only reads
 sb context <session>         # Claude's steps up to the session's Inbox item (--steps N)
 sb summary set < card.json   # inside a session: write its Inbox card for this turn
 sb summary help              # the card's format
@@ -112,7 +116,13 @@ A session is an id, a unique id prefix, or a unique name. A session id looks lik
 
 ## Brief output
 
-`sb get --brief` and `sb ls --brief` show only what a caller needs to decide whether to act on a session, for a few hundred bytes per session where the full form takes 2 to 13 KB. The text form is one line per session. With `--json`, each session is an object with `id`, `name`, `url`, `state`, and `reason`, plus `acknowledged` and `snoozedUntil` when set, `pr` with the PR's `number`, `repo`, `state`, `status`, and `checks` when the session has a PR, and `waitLine` when it has open waits. `reason` is the reason on one line, cut at 200 characters. `waitLine` names what each open wait waits on, joined with `; `, and stops at 200 characters with a count of the waits left out. The MCP `list_sessions` and `get_session` tools return this form unless they are called with `full: true`. Plain `sb get` and `sb ls` don't change.
+`sb get --brief` and `sb ls --brief` show only what a caller needs to decide whether to act on a session, for a few hundred bytes per session where the full form takes 2 to 13 KB. The text form is one line per session. With `--json`, each session is an object with `id`, `name`, `url`, `state`, and `reason`, plus `acknowledged` when set, `paused` (always `true`) while the session is paused, `pr` with the PR's `number`, `repo`, `state`, `status`, and `checks` when the session has a PR, and `waitLine` when it has open waits. `reason` is the reason on one line, cut at 200 characters. `waitLine` names what each open wait waits on, joined with `; `, and stops at 200 characters with a count of the waits left out. The MCP `list_sessions` and `get_session` tools return this form unless they are called with `full: true`. Plain `sb get` and `sb ls` don't change.
+
+## PR briefs
+
+`sb brief <session>` prints the PR and the last [brief](sessions.md#the-pr-brief) of it, with a line for each part that the brief has: `goal:`, `touches:`, `could break:` with the source in parentheses, `undo:`, and `not checked:`. The lines "The PR changed since the brief." and "The brief did not read the diff." follow when they apply. For a PR without a brief it prints "no brief yet", or "no brief: only a work session's open GitHub PR gets one" when sbd won't write one. It says so when the session has no PR. From a terminal or a session it only prints, and never starts a new brief. sbd [starts briefs](sessions.md#the-pr-brief) by itself when no turn runs, and when you look at the session in the app. It is not the `--brief` option, which shortens `sb get` and `sb ls`.
+
+`sb get` prints the same lines under the PR. When the brief has no goal, or there is no brief, `sb get` prints a `goal:` line above the PR instead, with the goal that a model wrote from the session's first prompt. `sb brief --json`, `sb get --json`, and `sb ls --json` have the brief as `prBrief`, with `goal`, `touches`, `breaks` (each with `what` and `source`), `undo`, `unchecked`, `diffRead`, and `outOfDate`, and the session's own goal as `goal`.
 
 ## Script schedules
 
@@ -128,7 +138,7 @@ Only you, from the app, or a Manager conversation can add a script, or change a 
 
 `sb schedule <session> --every <interval> --headless [--account A] [--model M] <prompt>` stores a prompt that `sbd` runs on the interval as its own `claude -p` turn in the session's folder, instead of sending it into the session. Each run starts with empty context, and its reply goes to the run's log, never to the session's conversation. `--account` picks the Claude account that the run uses, by name, and `--model` picks its model. Without them, the run uses the session's account and the model that the session's next launch would pass. `--account` and `--model` need `--headless`, because a schedule that sends its prompt into the session runs on the session's account and model. A Codex account is refused, when the schedule is added and again at each run. `sb schedule edit <id> --account A --model M` changes them, and an empty value resets one to the session's. MCP's `add_schedule` takes `headless`, `account`, and `model`, and `edit_schedule` takes `account` and `model`.
 
-The run has the session's permission mode, its MCP servers, the `claudeArgs` that the session saved when its conversation started (see [Settings](settings.md)), and the environment of the session's pane, with `SB_SESSION_ID` and `SB_SCHEDULE_RUN` set as for a script. In print mode, a tool call that needs your approval is denied, so a run on a session in manual mode can use only what its allow rules allow. A run on a Manager conversation or the Operator also gets that conversation's system prompt. `sbd` passes no hook settings, and `sb hook` sends nothing inside a run, so a run changes nothing about its session. Only a Manager conversation, the Operator, or you can add a headless schedule to a Manager conversation or the Operator, or change its prompt, account, or model, because the run can arm actions as that conversation can.
+The run has the session's permission mode, its MCP servers, the `claudeArgs` that the session saved when its conversation started, or none for a session that sbd started in manual mode (see [Settings](settings.md)), and the environment of the session's pane, with `SB_SESSION_ID` and `SB_SCHEDULE_RUN` set as for a script. In print mode, a tool call that needs your approval is denied, so a run on a session in manual mode can use only what its allow rules allow. A run on a Manager conversation or the Operator also gets that conversation's system prompt. `sbd` passes no hook settings, and `sb hook` sends nothing inside a run, so a run changes nothing about its session. Only a Manager conversation, the Operator, or you can add a headless schedule to a Manager conversation or the Operator, or change its prompt, account, or model, because the run can arm actions as that conversation can.
 
 A headless run obeys the holds, the timeout (30m by default, or the interval when that is shorter), and the limit of 2 runs at once that a script run obeys, and `sb schedule log` prints it in the same way. Before each run, `sbd` checks the run's account for quota. A spent account records a failed run, "no quota is left for <account>", and the schedule moves on to its next due time. The run records the first line of the reply, and the log holds the reply's text and then the JSON that claude printed. An error reply, or a claude that prints none, records a failed run. `sb schedule ls` shows a headless schedule as `headless <model> on <account> · <prompt>`, and `sb usage headless` counts each run's tokens under the kind `schedule`.
 

@@ -1,0 +1,85 @@
+name: Linux integration
+
+# Runs all of IntegrationTests on Linux. Issue #1002 moves these jobs to PRs.
+# Until then a failure here must not block a merge, so no pull_request event
+# starts them, and a run on main shows no check on any PR. A manual run on a
+# PR's branch does show its checks on that PR.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Sources/**"
+      - "!Sources/SwitchboardApp/**"
+      - "Tests/IntegrationTests/**"
+      - "Tests/IntegrationSupport/**"
+      - "Tests/TestHomes/**"
+      - "Tests/SwitchboardCoreTests/Fixtures/**"
+      - "Tests/shard-weights"
+      - "docs/manager.md"
+      - "prompts/**"
+      - "bin/test"
+      - "bin/lib/**"
+      - "Package.swift"
+      - "Package.resolved"
+      - ".github/workflows/linux-integration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Each runner runs one job, so the machine-wide build queue is off, and a
+# build uses every core.
+env:
+  SB_BUILD_SLOTS: 0
+  SB_BUILD_JOBS: 0
+
+# A run on main finishes even when a newer merge waits. GitHub keeps only the
+# newest waiting run.
+concurrency:
+  group: linux-integration-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  linux-integration:
+    # ubuntu-latest is Ubuntu 26.04, whose coreutils break tests that copy
+    # sleep.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      # The tests need bash as /bin/sh, as on macOS.
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libsqlite3-dev sqlite3 zsh fish lsof jq netcat-openbsd \
+            libevent-dev libncurses-dev bison
+          sudo ln -sf bash /bin/sh
+      # The version that Homebrew installs in the macOS jobs. Ubuntu's is 3.4.
+      - name: Install tmux
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/tmux.tar.gz" https://github.com/tmux/tmux/releases/download/3.8a/tmux-3.8a.tar.gz
+          echo "fabf29af2d69e2760f3d07aed912f281907290a25ec4459e31e4b8cff154d0c9  $RUNNER_TEMP/tmux.tar.gz" | sha256sum -c
+          tar -xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/tmux.tar.gz"
+          cd "$RUNNER_TEMP/tmux-3.8a"
+          ./configure --prefix=/usr
+          make -j4
+          sudo make install
+          tmux -V
+      # Part 5 would hold the unit tests, which stay on macOS.
+      # The step has its own limit, so the log of a test that hangs still
+      # uploads.
+      - name: Test
+        timeout-minutes: 35
+        shell: bash
+        run: bin/test --shards 4 --part ${{ matrix.part }}/5 2>&1 | tee "$RUNNER_TEMP/test.log"
+      # GitHub's API cuts a job's log at about 1 MiB.
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-log-${{ matrix.part }}
+          path: ${{ runner.temp }}/test.log
+          if-no-files-found: ignore

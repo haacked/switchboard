@@ -89,10 +89,10 @@ final class UsageReader: @unchecked Sendable {
   }
 
   /// The reading that sbd stores for `fresh` when `old` is the account's last reading. A failed read keeps the
-  /// limits, `checked`, and `source` of the last reading. A fallback, which is a rollout reading or a reading without
-  /// limits, keeps them too when the last reading's `checked` is not earlier, as when a failed live Codex read falls
-  /// back to an older rollout. After a sign-out the folder may hold another login, so a fallback then keeps nothing.
-  /// A reading that sbd fetched is stored as read, whatever the clock says.
+  /// limits, `credits`, `checked`, and `source` of the last reading. A fallback, which is a rollout reading or a
+  /// reading without limits, keeps them too when the last reading's `checked` is not earlier, as when a failed live
+  /// Codex read falls back to an older rollout. After a sign-out the folder may hold another login, so a fallback
+  /// then keeps nothing. A reading that sbd fetched is stored as read, whatever the clock says.
   static func kept(_ fresh: AccountUsage, over last: Last?) -> Last {
     let signedOut = fresh.signedOut == true || (fresh.error != nil && last?.signedOutSince == true)
     guard let last else { return Last(usage: fresh, signedOutSince: signedOut) }
@@ -102,6 +102,7 @@ final class UsageReader: @unchecked Sendable {
     guard fresh.error != nil || (isFallback && lastIsNoOlder) else { return Last(usage: fresh, signedOutSince: false) }
     var kept = fresh
     kept.limits = old.limits
+    kept.credits = old.credits
     kept.checked = old.checked
     kept.source = old.source
     return Last(usage: kept, signedOutSince: signedOut)
@@ -126,7 +127,9 @@ final class UsageReader: @unchecked Sendable {
     var usage = AccountUsage(name: account.name, folder: account.folder, email: oauth?["emailAddress"]?.string)
     do {
       let token = try accessToken(account)
-      usage.limits = try Usage.parse(try fetch(token), plan: oauth?["planDisplayName"]?.string)
+      let data = try fetch(token)
+      usage.limits = try Usage.parse(data, plan: oauth?["planDisplayName"]?.string)
+      usage.credits = Usage.credits(data)
       usage.checked = nowMs()
     } catch {
       usage.fail(with: error)
@@ -273,20 +276,35 @@ final class UsageReader: @unchecked Sendable {
 
   /// The limits that `codex app-server` answers `account/rateLimits/read` with. It throws when the read fails or
   /// the answer has no usable window. app-server exits when its stdin closes, before it answers a request that
-  /// is still open, so the read waits for the answer before `StdioRPC.run` closes stdin.
+  /// is still open, so the read waits for the answer before it closes stdin. app-server speaks JSON-RPC and not MCP,
+  /// so this sends its own handshake over the MCP transport.
   private static func readLiveCodexLimits(_ codex: String, env: [String: String]) throws -> [UsageLimit] {
-    let result = try StdioRPC.run(
-      executable: codex, args: ["app-server"], env: env, timeout: codexAppServerTimeout, name: "codex app-server"
-    ) { rpc in
-      _ = try rpc.request(
-        "initialize", ["clientInfo": ["name": "sbd", "title": .null, "version": "1"], "capabilities": .null])
-      try rpc.send(["method": "initialized"])
-      return try rpc.request("account/rateLimits/read", ["excludeResetCreditDetails": true])
+    let name = "codex app-server"
+    let server: MCPStdioTransport
+    do {
+      server = try MCPStdioTransport(
+        program: codex, arguments: ["app-server"], environment: env, timeout: codexAppServerTimeout)
+    } catch let error as MCPError {
+      throw APIError(error.message(server: name))
     }
-    guard let limits = CodexRollout.liveLimits(result) else {
-      throw APIError("codex app-server reported no usable limit window")
+    defer { server.close() }
+    func request(_ id: Int, _ method: String, _ params: JSON) throws -> JSON {
+      try server.send(MCPClient.request(id: id, method: method, params: params), id: id)
     }
-    return limits
+    do {
+      _ = try request(
+        1, "initialize", ["clientInfo": ["name": "sbd", "title": .null, "version": "1"], "capabilities": .null])
+      _ = try server.send(["method": "initialized"], id: nil)
+      let result = try request(2, "account/rateLimits/read", ["excludeResetCreditDetails": true])
+      guard let limits = CodexRollout.liveLimits(result) else {
+        throw APIError("\(name) reported no usable limit window")
+      }
+      return limits
+    } catch let error as MCPError {
+      let stderr = server.terminate()
+      let message = error.message(server: name)
+      throw APIError(stderr.isEmpty ? message : "\(message): \(oneLine(stderr, max: 300))")
+    }
   }
 
   /// Throws `SignedOut` when `codex login status` exits 1 and says the account

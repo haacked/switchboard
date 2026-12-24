@@ -138,10 +138,10 @@
 # missing, in the same envelope. It appends the arguments to
 # $SB_HOME/plan-brief-calls.log and not to summary-calls.log, and keeps the
 # last prompt in $SB_HOME/plan-brief-input.txt.
-# A `claude -p` prompt that holds <pr-body> is the merge brief call. It
+# A `claude -p` prompt that holds <pr-body> is the PR brief call. It
 # prints $SB_HOME/pr-brief-answer.json, a fixture that the test writes, or
-# {"summary":"It changes the code."} when the file is missing, in the same
-# envelope. A prompt that holds FAIL-BRIEF makes it exit 1. It appends the
+# a brief whose goal is "It changes the code." when the file is missing, in the
+# same envelope. A prompt that holds FAIL-BRIEF makes it exit 1. It appends the
 # arguments to $SB_HOME/pr-brief-calls.log and not to summary-calls.log, and
 # keeps the last prompt in $SB_HOME/pr-brief-input.txt.
 # A `claude -p` prompt whose first line is <session-name-request> is the
@@ -209,8 +209,24 @@
 # sleep 30. Otherwise it prints $SB_HOME/topup-answer.json, a fixture that the
 # test writes, or {"picks":[],"skips":[]} when the file is missing, in the
 # same envelope.
+# A `claude -p` prompt that holds <explain-question> is the explain call. It is
+# checked before every other kind, because the reply that it explains can hold
+# any other tag. It writes each argument with a NUL after it to
+# $SB_HOME/explain-args, replacing that file, $CLAUDE_CONFIG_DIR to
+# $SB_HOME/explain-account, and its physical working folder to
+# $SB_HOME/explain-cwd. It appends one line per call to
+# $SB_HOME/explain-calls.log, keeps the last prompt in
+# $SB_HOME/explain-input.txt, and copies the transcript.txt of its working
+# folder to $SB_HOME/explain-transcript.txt, or removes that copy when the
+# folder holds none. It writes its pid to $SB_HOME/explain.pid last, so a test
+# that sees the pid can read the other files. A prompt that holds FAIL-EXPLAIN
+# makes it exit 1, and SLOW-EXPLAIN makes it exec sleep 30, which keeps the
+# pid. Otherwise it prints $SB_HOME/explain-answer.json, a fixture that the
+# test writes, or {"answered":true,"answer":"It means the tests passed.",
+# "basis":["The reply says so."]} when the file is missing, in the same
+# envelope.
 # A `claude -p` prompt that starts with <slack-self> or <slack-threads> is the
-# Slack profile call or the Slack thread poll. The stub checks them first. They
+# Slack profile call or the Slack thread poll. The stub checks them next. They
 # print stream-json as claude does with --output-format stream-json --verbose:
 # an init message, the tool call and tool result of each read, and the
 # envelope. See slack_init, slack_self, and slack_threads. Each run appends its
@@ -262,6 +278,8 @@
 # While $SB_HOME/ask-trust exists, it shows Claude Code's workspace trust
 # dialog before SessionStart, unless the account's .claude.json trusts the
 # folder. See trust_dialog.
+# While $SB_HOME/ask-account exists, a resume shows Claude Code's account
+# dialog after its SessionStart. See account_dialog.
 # When $SB_HOME/fsmonitor exists, it starts Claude Code's fsmonitor helper
 # before SessionStart and writes the helper's pid to $SB_HOME/fsmonitor.pid.
 # See start_fsmonitor.
@@ -470,7 +488,25 @@ if [ "${1-}" = -p ]; then
   fi
   input=$(cat)
   printf '%s\0' "${CLAUDE_CONFIG_DIR-}" >>"$SB_HOME/headless-accounts.log"
-  # The Slack inputs start with their tags and hold only JSON, so they come first.
+  # The reply that an explain call carries can hold any of the tags below, so this check comes first.
+  if [[ $input == *"<explain-question>"* ]]; then
+    printf '%s\0' "$@" >"$SB_HOME/explain-args"
+    printf '%s' "${CLAUDE_CONFIG_DIR-}" >"$SB_HOME/explain-account"
+    pwd -P >"$SB_HOME/explain-cwd"
+    echo "$$" >>"$SB_HOME/explain-calls.log"
+    printf '%s' "$input" >"$SB_HOME/explain-input.txt"
+    cp transcript.txt "$SB_HOME/explain-transcript.txt" 2>/dev/null || rm -f "$SB_HOME/explain-transcript.txt"
+    echo "$$" >"$SB_HOME/explain.pid"
+    case $input in
+    *FAIL-EXPLAIN*) echo "explain failed" >&2 && exit 1 ;;
+    *SLOW-EXPLAIN*) exec sleep 30 ;;
+    esac
+    out=$(cat "$SB_HOME/explain-answer.json" 2>/dev/null) ||
+      out='{"answered":true,"answer":"It means the tests passed.","basis":["The reply says so."]}'
+    envelope "$out"
+    exit 0
+  fi
+  # The Slack inputs start with their tags and hold only JSON, so they come next.
   if [[ $input == "<slack-self>"* ]]; then
     printf '%s\0' "$@" >>"$SB_HOME/slack-self-calls.log"
     [ -e "$SB_HOME/slack-fail" ] && echo "slack poll failed" >&2 && exit 1
@@ -595,7 +631,7 @@ if [ "${1-}" = -p ]; then
     printf '%s\0' "${args[*]}" >>"$SB_HOME/pr-brief-calls.log"
     printf '%s' "$input" >"$SB_HOME/pr-brief-input.txt"
     [[ $input == *FAIL-BRIEF* ]] && echo "brief failed" >&2 && exit 1
-    out=$(cat "$SB_HOME/pr-brief-answer.json" 2>/dev/null) || out='{"summary":"It changes the code."}'
+    out=$(cat "$SB_HOME/pr-brief-answer.json" 2>/dev/null) || out='{"goal":"It changes the code.","touches":"The code.","breaks":[],"undo":"not stated","unchecked":[]}'
     envelope "$out"
     exit 0
   fi
@@ -876,16 +912,22 @@ dialog() {
 }
 
 # trust_dialog: Claude Code's workspace trust dialog, which shows before
-# SessionStart in a folder whose real path the account's .claude.json does
-# not trust. Its lines are shorter than the pane, so erase can count them.
-# It highlights "No, exit" first. Enter on "Yes, I trust this
-# folder" returns. Enter on "No, exit", a lone Escape, or a closed terminal
-# exits with no hook. It writes no trust, so a test can tell sbd's write
-# from claude's.
+# SessionStart in a folder whose real path the account's .claude.json
+# does not trust. Its lines are shorter than the pane, so erase can
+# count them. It highlights "No, exit" first. While
+# $SB_HOME/trust-repository exists, it has the wording of 2.1.355 for a
+# linked worktree of the repository that the file names. Enter on Yes
+# returns. Enter on "No, exit", a lone Escape, or a closed terminal exits
+# with no hook. It writes no trust, so a test can tell sbd's write from
+# claude's.
 trust_dialog() {
   local c rest cursor=0 trusted='' head items footer="Enter to confirm · Esc to cancel"
   trust_head
   items=("No, exit" "Yes, I trust this folder")
+  if [ -e "$SB_HOME/trust-repository" ]; then
+    items=("No, exit" "Yes, I trust this repository")
+    footer="enter to confirm · esc to cancel"
+  fi
   stty -icanon -echo
   draw 0
   while IFS= read -r -s -n1 c; do
@@ -919,11 +961,64 @@ trust_dialog() {
 trust_head() {
   local folder
   folder=$(cat "$SB_HOME/trust-folder" 2>/dev/null) || folder=$(pwd -P)
+  if [ -e "$SB_HOME/trust-repository" ]; then
+    head=(" Trust this repository?" "" " $(cat "$SB_HOME/trust-repository")" " Opened from $folder" ""
+      " Files here can run code without asking. Learn more" "")
+    return
+  fi
   head=(" Accessing workspace:" "" " $folder" ""
     " Quick safety check: Is this a project you created or one you trust?"
     " (Like your own code, a well-known open source project, or work from"
     " your team). If not, take a moment to review what's in this folder first."
     "" " Claude Code'll be able to read, edit, and execute files here." "" " Security guide" "")
+}
+
+# account_dialog: Claude Code 2.1.345's dialog that asks which account
+# continues a resumed session that started under another. It shows after
+# SessionStart, under a rule of ▔ and over a footer that offers Esc to exit.
+# The login is the text of $SB_HOME/account-email, else user@example.com.
+# It highlights Copy first. Enter on Copy forks the conversation as Claude
+# Code does: SessionEnd for the old id, then SessionStart with a new id.
+# Enter on Exit, or a lone Escape, sends SessionEnd and exits. Enter on
+# Change login does nothing.
+account_dialog() {
+  local c rest cursor=2 head items email rule footer="enter to confirm · esc to exit" fork
+  email=$(cat "$SB_HOME/account-email" 2>/dev/null) || email=user@example.com
+  rule=▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  head=(" This session belongs to another account" "" " Started as    another account" " Logged in as  $email" "")
+  items=("Exit Claude Code" "Change login" "Copy to $email and continue")
+  stty -icanon -echo
+  draw "$cursor"
+  while IFS= read -r -s -n1 c; do
+    case $c in
+    $'\e')
+      rest=''
+      IFS= read -r -s -n2 -t 1 rest
+      case $rest in
+      '[A' | OA) [ "$cursor" -gt 0 ] && cursor=$((cursor - 1)) ;;
+      '[B' | OB) [ "$cursor" -lt 2 ] && cursor=$((cursor + 1)) ;;
+      *) cursor=0 && break ;;
+      esac
+      erase
+      draw "$cursor"
+      ;;
+    '')
+      [ "$cursor" = 1 ] && continue
+      break
+      ;;
+    esac
+  done
+  if [ "$cursor" = 0 ]; then
+    hook SessionEnd '{"reason":"prompt_input_exit"}'
+    exit 0
+  fi
+  erase
+  stty icanon echo
+  fork=$(uuidgen | tr '[:upper:]' '[:lower:]')
+  mkdir -p "$project"
+  [ -e "$project/$session.jsonl" ] && cp "$project/$session.jsonl" "$project/$fork.jsonl"
+  play fork "$(jq -nc --arg n "$fork" '{session_id_2: $n}')"
+  session=$fork
 }
 
 # vars <prompt> <reply> [command]: the values that fill a step's placeholders.
@@ -1499,6 +1594,7 @@ start_fsmonitor() {
 [ -e "$SB_HOME/fsmonitor" ] && start_fsmonitor
 printf '\033[?2004h'
 play "$source"
+[ -e "$SB_HOME/ask-account" ] && [ "$source" = resume ] && account_dialog
 echo "claude-stub $session ($source)"
 [ -n "$prompt" ] && turn "$prompt"
 # box: draws Claude Code's prompt box between two rules and moves the cursor

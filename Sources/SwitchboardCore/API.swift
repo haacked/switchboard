@@ -86,7 +86,7 @@ public struct NewSession: Codable, Sendable {
   /// Whether claude starts in plan mode. It wins over `autoMode` until the plan is approved.
   public var planMode: Bool?
   /// Whether claude starts in manual mode, whatever `autoMode`, `claudeArgs`, and Claude's settings say. It holds
-  /// until claude reports another mode.
+  /// until claude reports another mode. sbd refuses it under a Codex account.
   public var manualMode: Bool?
   /// The remote host to run on, by its name in config.json, or `local` for this Mac. With a remote host, `path` is
   /// a folder on that host, absolute or starting with `~`, which the host resolves. A request from this Mac with
@@ -95,12 +95,15 @@ public struct NewSession: Codable, Sendable {
   /// The issue that the session works on, as `sb issue` reads it. It links the session to an issue in another
   /// repo, or one that the branch name doesn't number.
   public var issue: IssueRef?
+  /// The work item that the session works on. Only `items-start` sets it, and sbd refuses a `new` request that names
+  /// one, because `items-start` checks who asks and that no other session works on the item.
+  public var item: WorkItemRef?
 
   public init(
     path: String, branch: String? = nil, base: String? = nil, name: String? = nil, worktree: Bool? = nil,
     prompt: String? = nil, model: String? = nil, parent: String? = nil, account: String? = nil, group: String? = nil,
     autoMode: Bool? = nil, planMode: Bool? = nil, manualMode: Bool? = nil, host: String? = nil,
-    issue: IssueRef? = nil
+    issue: IssueRef? = nil, item: WorkItemRef? = nil
   ) {
     self.path = path
     self.branch = branch
@@ -117,6 +120,7 @@ public struct NewSession: Codable, Sendable {
     self.manualMode = manualMode
     self.host = host
     self.issue = issue
+    self.item = item
   }
 }
 
@@ -277,8 +281,13 @@ public enum MessageAuthor: String, Codable, Sendable {
   case you
   /// A Claude Code, inside a session or outside Switchboard.
   case claude
-  /// sbd on its own, such as a wait's outcome.
+  /// sbd on its own, such as a wait's outcome. A message that the user sends to a whole project has this author too,
+  /// because it must not answer a deferred question. The user's question about a decision also has it. `userWroteKey`
+  /// marks both.
   case sbd
+
+  /// The `sent` field that marks the user's own text in a message whose author is `sbd`.
+  public static let userWroteKey = "userWrote"
 
   /// The author of a message that `author` asked sbd to send. Nil means that sbd sends it on its own.
   public init(_ author: Author?) {

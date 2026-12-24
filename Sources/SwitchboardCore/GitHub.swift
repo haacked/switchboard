@@ -19,6 +19,14 @@ public struct GitHubSettings: Codable, Equatable, Sendable {
   public var deployPollSeconds: Double = 120
   /// The GitHub Event Streams source of PR changes.
   public var events = EventSettings()
+  /// The names of the checks that stand for a required review, by `owner/name`. Such a check fails until an owner of
+  /// the changed files approves the PR.
+  public var approvalChecks: [String: [String]] = [:]
+
+  /// The approval checks of `repository`, an `owner/name` compared without case.
+  public func approvalChecks(of repository: String) -> [String] {
+    approvalChecks.filter { Dependencies.sameRepo($0.key, repository) }.flatMap(\.value)
+  }
 
   /// A timer cycle can start a few ms less than one period after the last
   /// one. Each interval therefore ends half a timer period early, so a PR
@@ -48,6 +56,17 @@ public struct GitHubSettings: Codable, Equatable, Sendable {
     idlePollSeconds = try c.decodeIfPresent(Double.self, forKey: .idlePollSeconds) ?? d.idlePollSeconds
     deployPollSeconds = try c.decodeIfPresent(Double.self, forKey: .deployPollSeconds) ?? d.deployPollSeconds
     events = try c.decodeIfPresent(EventSettings.self, forKey: .events) ?? d.events
+    let checks = SettingsSection(
+      try c.decodeIfPresent(JSON.self, forKey: .approvalChecks), name: "github.approvalChecks")
+    for repository in checks?.fields.keys.sorted() ?? [] {
+      guard Issues.validRepo(repository) else {
+        logLine("skipping github.approvalChecks.\(repository): its key must be an owner/name")
+        continue
+      }
+      approvalChecks[repository] = checks?.field(repository, must: "a list of check names") { value in
+        value.strings.flatMap { $0.contains { $0.allSatisfy(\.isWhitespace) } ? nil : $0 }
+      }
+    }
   }
 }
 

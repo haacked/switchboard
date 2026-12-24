@@ -65,7 +65,7 @@ import SwiftTerm
     }
 
     /// Checks `condition` every quarter second for up to `seconds`, and returns whether it held.
-    private static func until(_ seconds: Double, _ condition: () -> Bool) async -> Bool {
+    static func until(_ seconds: Double, _ condition: () -> Bool) async -> Bool {
       let end = Date().addingTimeInterval(seconds)
       while Date() < end {
         if condition() { return true }

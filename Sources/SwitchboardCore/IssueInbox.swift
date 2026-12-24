@@ -108,22 +108,30 @@ public struct IssuePreset: Codable, Equatable, Sendable {
   }
 
   /// The template with `{title}` and `{body}` expanded to `title` and `body` inside `tags`, and each other
-  /// placeholder to its entry in `values`. One pass reads the template, so a value that holds a placeholder's text
-  /// stays as written. A template that names `{title}` or `{body}` starts with `tags.note`.
+  /// placeholder to its entry in `values`. A template that names `{title}` or `{body}` starts with `tags.note`.
   public func prompt(values: [String: String], title: String, body: String, tags: PromptTags) -> String {
     var values = values
     values["title"] = Self.fence(tags.title, title, family: tags.family, block: false)
     values["body"] = Self.fence(tags.body, body, family: tags.family, block: true)
+    let text = expanded(values)
+    let fenced = names("title") || names("body")
+    return fenced ? tags.note + "\n\n" + text : text
+  }
+
+  /// Whether the template holds the placeholder `{name}`.
+  func names(_ name: String) -> Bool { prompt.contains("{\(name)}") }
+
+  /// The template with each placeholder replaced by its entry in `values`. A placeholder without an entry stays as
+  /// written. One pass reads the template, so a value that holds a placeholder's text stays as written too.
+  func expanded(_ values: [String: String]) -> String {
     var text = ""
     var rest = Substring(prompt)
-    while let match = rest.firstMatch(of: #/\{(\w+)\}/#) {
+    while let match = rest.firstMatch(of: #/\{([\w.]+)\}/#) {
       text += rest[..<match.range.lowerBound]
       text += values[String(match.1)] ?? String(match.0)
       rest = rest[match.range.upperBound...]
     }
-    text += rest
-    let fenced = prompt.contains("{title}") || prompt.contains("{body}")
-    return fenced ? tags.note + "\n\n" + text : text
+    return text + rest
   }
 
   /// A follow-up's prompt: the issue's title and URL.
@@ -289,6 +297,16 @@ public struct InboxIssue: Codable, Equatable, Identifiable, Sendable {
     return prefix + (slug.isEmpty ? "\(number)" : "\(number)-\(slug)")
   }
 
+  /// The arguments of a `followup-add` request for a follow-up on the issue. It starts in manual mode unless `trusted`.
+  public func followupArgs(branchPrefix: String, trusted: Bool) -> [String: JSON] {
+    var args: [String: JSON] = [
+      "prompt": .string(IssuePreset.followup.prompt(for: self)), "title": .string(title), "repository": .string(repo),
+      "branch": .string(branch(prefix: branchPrefix)),
+    ]
+    if !trusted { args["manualMode"] = .bool(true) }
+    return args
+  }
+
   /// 0 to 3 for a `P0` to `P3` label, the lowest when there are several, else nil.
   public var priority: Int? {
     labels.compactMap { label -> Int? in
@@ -311,6 +329,26 @@ public enum IssueBucket: String, Codable, CaseIterable, Sendable {
     case .teamAssigned: "Team assigned to others"
     case .other: "Other"
     case .workedOn: "Being worked on"
+    }
+  }
+}
+
+/// Which buckets a list of issues shows.
+public enum IssueScope: String, CaseIterable, Sendable {
+  /// Assigned to me.
+  case mine
+  /// Mine, the team's, and the ones being worked on.
+  case team
+  /// Every bucket.
+  case all
+
+  public var title: String { rawValue.capitalized }
+
+  public var buckets: [IssueBucket] {
+    switch self {
+    case .mine: [.mine]
+    case .team: [.mine, .teamUnassigned, .teamAssigned, .workedOn]
+    case .all: IssueBucket.allCases
     }
   }
 }
@@ -411,6 +449,23 @@ public struct IssueList: Codable, Equatable, Sendable {
   /// The inbox of the list's logins and team, which sorts and trusts as sbd did.
   public var inbox: IssueInbox { IssueInbox(viewer: viewer, gitlabViewers: gitlabViewers ?? [:], team: team) }
 
+  /// Why sbd polls no source for now, while GitHub's rate limit is spent.
+  public var rateLimitText: String? {
+    pausedUntil.map { "GitHub's rate limit is spent. The next try is at \(Self.clock($0))." }
+  }
+
+  /// Each source's error after the source's key, or nil without one.
+  public var sourceErrorText: String? { Self.sourceErrorText(sourceErrors) }
+
+  public static func sourceErrorText(_ errors: [String: String]) -> String? {
+    errors.isEmpty ? nil : errors.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: " ")
+  }
+
+  /// The time of day of a time in ms, such as 14:00.
+  public static func clock(_ ms: Int64) -> String {
+    Date(timeIntervalSince1970: Double(ms) / 1000).formatted(date: .omitted, time: .shortened)
+  }
+
   /// The picker's count: issues assigned to me plus the team's unassigned ones, in the repos that `shows` keeps. The
   /// count leaves out the backlog.
   public func count(shows: (String) -> Bool) -> Int {
@@ -420,6 +475,9 @@ public struct IssueList: Codable, Equatable, Sendable {
 
 /// Sorts issues into buckets.
 public struct IssueInbox: Sendable {
+  /// The title of the section that holds the backlog issues of every bucket.
+  public static let backlogTitle = "Backlog"
+
   /// The login of sbd's GitHub token.
   public var viewer: String?
   /// The username of the glab token of each GitLab host, by host.
@@ -480,16 +538,23 @@ public struct IssueInbox: Sendable {
     _ issues: [InboxIssue], sessions: [SessionSummary], marks: [IssueMark] = [], dismissed: [String: String] = [:]
   ) -> [ListedIssue] {
     let hidden = Set(marks.map(\.id))
-    var workers: [String: String] = [:]
-    for s in sessions {
-      for id in Self.ids(of: s) where workers[id] == nil { workers[id] = s.id }
-    }
+    let workers = Self.workers(sessions)
     let rows = issues.compactMap { issue -> ListedIssue? in
       guard !hidden.contains(issue.id), dismissed[issue.id] != issue.updatedAt else { return nil }
       if let session = workers[issue.id] { return ListedIssue(issue: issue, bucket: .workedOn, session: session) }
       return ListedIssue(issue: issue, bucket: bucket(of: issue), backlog: isBacklog(issue))
     }
     return rows.filter { !$0.backlog } + rows.filter(\.backlog)
+  }
+
+  /// The session that works on each issue, by the issue's id. The first of several sessions that list an issue counts,
+  /// and a follow-up that hasn't started doesn't.
+  public static func workers(_ sessions: [SessionSummary]) -> [String: String] {
+    var workers: [String: String] = [:]
+    for s in sessions where !s.waitsToStart {
+      for id in ids(of: s) where workers[id] == nil { workers[id] = s.id }
+    }
+    return workers
   }
 
   /// The ids of the issues that a session lists. An issue with no repo, which a branch name gives, is in the
@@ -529,6 +594,8 @@ public enum IssueSort: String, CaseIterable, Codable, Sendable {
   }
 
   public func sorted(_ issues: [InboxIssue]) -> [InboxIssue] { issues.sorted(by: inOrder) }
+
+  public func sorted(_ rows: [ListedIssue]) -> [ListedIssue] { rows.sorted { inOrder($0.issue, $1.issue) } }
 }
 
 /// One source's poll progress.

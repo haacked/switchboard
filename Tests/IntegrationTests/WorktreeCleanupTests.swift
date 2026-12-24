@@ -241,7 +241,7 @@ private func tmuxHas(_ t: Terminals, _ target: String) throws -> Bool {
     #expect(try !tmuxHas(terminals, terminals.shell))
   }
 
-  /// A folder that the user deleted by hand gets the same refusal as a cleaned-up one.
+  /// Only a resume recreates a worktree that the user deleted by hand. `RecreateWorktreeTests` covers it.
   @Test func sessionWhoseFolderIsGoneStartsNoPane() throws {
     let sbd = try Instance()
     let repo = try sbd.repoWithOrigin()
@@ -250,7 +250,7 @@ private func tmuxHas(_ t: Terminals, _ target: String) throws -> Bool {
     try sbd.waitFor(s.id, "claude to stop") { !$0.live }
     try FileManager.default.removeItem(atPath: s.cwd)
 
-    for op in ["resume", "terminals"] {
+    for op in ["open", "terminals"] {
       let message = failure(sbd, op, ["session": .string(s.id)])
       #expect(message.contains("is gone"), "\(op)")
       #expect(message.contains("so \(s.name) (\(s.id)) can't start there"), "\(op): \(message)")
@@ -584,21 +584,35 @@ private func tmuxHas(_ t: Terminals, _ target: String) throws -> Bool {
     #expect(after.cleanup?.state != .ready)
   }
 
-  /// `sb get` shows the other branch once the poller reads it. Cleanup still reads the session's
-  /// own branch, so it deletes neither branch.
-  @Test func refusesAnotherBranchThatThePollerRecorded() throws {
+  /// The folder switched to the head of #122896, which merged at its tip, as `gh pr checkout` does. Cleanup
+  /// removes that branch and keeps the branch that sbd made the worktree on.
+  @Test func cleansUpTheMergedBranchThatTheFolderSwitchedTo() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s) = try finishedSession(github)
-    // The other branch is the head of #122896, which merged at its tip. So the only check that
-    // refuses is whether the folder has the session's starting branch checked out.
     let other = "haacked/mcp-experiment-condition-ids"
     try sbd.git(s.cwd, "checkout", "-q", "-b", other)
     try setPRAtTip(github, sbd, s.cwd, number: 122896)
     try sbd.poll(all: true)
     #expect(try sbd.get(s.id).branch == other)
-    #expect(try sbd.get(s.id).pr?.number == 122896)
+    #expect(try sbd.get(s.id).cleanup == CleanupStatus(state: .ready))
 
-    try expectRefusal(sbd, repo, s, ["checked out"], ref: other)
+    let r = try sbd.cleanup(s.id)
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(!FileManager.default.fileExists(atPath: s.cwd))
+    #expect(try !sbd.hasBranch(repo, other))
+    #expect(try sbd.hasBranch(repo, branch))
+  }
+
+  /// The folder switched to a branch that no merged PR has as its head, so it may hold the only copy of the work.
+  @Test func refusesASwitchedBranchWithNoMergedPR() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s) = try finishedSession(github)
+    try sbd.git(s.cwd, "checkout", "-q", "-b", "haacked/other")
+    try sbd.poll(all: true)
+    #expect(try sbd.get(s.id).branch == "haacked/other")
+
+    try expectRefusal(sbd, repo, s, ["has haacked/other checked out", "no merged PR"], ref: "haacked/other")
 
     #expect(try sbd.hasBranch(repo, branch))
   }

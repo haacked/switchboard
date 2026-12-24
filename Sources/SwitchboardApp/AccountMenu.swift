@@ -28,12 +28,13 @@ struct AccountRow: Identifiable, Equatable {
 }
 
 extension AccountInfo {
-  /// The agent of the account in `folder`: the listed account's, else the one that the folder's name gives, as
-  /// `Account.name(ofFolder:)` reads it. A `codexHomes` entry with any name is listed while its folder exists.
+  /// The agent of the account in `folder`: the listed account's, else the one that the folder's name gives in any
+  /// case, as sbd's `CodexAccount.whyCodex` reads it. A `codexHomes` entry with any name is listed while its folder
+  /// exists.
   static func agent(ofFolder folder: String, in accounts: [AccountInfo]) -> Agent {
     let normalized = ClaudeAccount.normalize(folder)
     return accounts.first { ClaudeAccount.normalize($0.folder) == normalized }?.agent
-      ?? (CodexAccount.isNamedLikeCodex(folder) ? .codex : .claude)
+      ?? (CodexAccount.isNamedLikeCodex(folder, ignoringCase: true) ? .codex : .claude)
   }
 }
 
@@ -48,7 +49,8 @@ struct AccountMenu: View {
     if Self.shows(accounts: model.accounts, usage: model.usage) {
       let rows = Self.rows(accounts: model.accounts, usage: model.usage)
       let active = rows.first { $0.account.active }
-      let warns = Self.warns(active)
+      let now = nowMs()
+      let warns = Self.warns(active, now: now)
       Button {
         model.showingAccounts.toggle()
       } label: {
@@ -56,8 +58,8 @@ struct AccountMenu: View {
         Label("Account", systemImage: warns ? Self.warningSymbol : Self.symbol)
           .foregroundStyle(warns ? Self.warningColor : .primary)
       }
-      .help(Self.help(active))
-      .accessibilityValue(active == nil ? "" : Self.summary(active))
+      .help(Self.help(active, now: now))
+      .accessibilityValue(active == nil ? "" : Self.summary(active, now: now))
       .popover(isPresented: $model.showingAccounts, arrowEdge: .bottom) {
         AccountList(rows: rows)
       }
@@ -80,15 +82,19 @@ struct AccountMenu: View {
   static let warningColor = Color.yellow
 
   /// Whether the toolbar item shows the warning symbol and color: a limit is
-  /// spent, or the read failed with no earlier limits. An account that sbd has
-  /// not read yet does not need the user.
-  static func warns(_ row: AccountRow?) -> Bool { status(row) != nil }
+  /// spent and no usage credits cover it, or the read failed with no earlier
+  /// limits. An account that sbd has not read yet does not need the user. Both checks use the same `now`,
+  /// because a limit that resets between two clock reads would count as spent in one and not in the other.
+  static func warns(_ row: AccountRow?, now: Int64 = nowMs()) -> Bool {
+    status(row, now: now) != nil && row?.usage?.creditsCover(now: now) != true
+  }
 
-  /// Why the account needs the user, or nil when it does not.
-  static func status(_ row: AccountRow?) -> String? {
+  /// Why the account is limited, or nil when it is not.
+  static func status(_ row: AccountRow?, now: Int64 = nowMs()) -> String? {
     guard let reading = row?.usage else { return nil }
     if reading.failedWithoutLimits { return "usage read failed" }
-    if reading.budget().isSpent { return "limit spent" }
+    if reading.creditsCover(now: now) { return "limit spent, on usage credits" }
+    if reading.budget(now: now).isSpent { return "limit spent" }
     return nil
   }
 
@@ -103,15 +109,15 @@ struct AccountMenu: View {
     return parts.joined(separator: " · ")
   }
 
-  /// The label, then why the account needs the user when it does. VoiceOver
-  /// reads it as the toolbar item's value.
-  static func summary(_ row: AccountRow?) -> String {
-    [label(row), status(row)].compactMap { $0 }.joined(separator: ", ")
+  /// The label, then the account's status when it has one. VoiceOver reads it
+  /// as the toolbar item's value.
+  static func summary(_ row: AccountRow?, now: Int64 = nowMs()) -> String {
+    [label(row), status(row, now: now)].compactMap { $0 }.joined(separator: ", ")
   }
 
   /// The toolbar item's tooltip: the summary, then what the item does.
-  static func help(_ row: AccountRow?) -> String {
-    "\(summary(row)). The Claude account for new sessions, and every account's plan usage, read every few minutes."
+  static func help(_ row: AccountRow?, now: Int64 = nowMs()) -> String {
+    "\(summary(row, now: now)). The Claude account for new sessions, and every account's plan usage, read every few minutes."
   }
 
   static func limitRow(_ limit: UsageLimit, now: Int64 = nowMs()) -> String {
@@ -242,14 +248,19 @@ private struct AccountBlock: View {
     Text("\(Text(Image(systemName: AccountMenu.warningSymbol)).foregroundStyle(AccountMenu.warningColor)) \(text)")
   }
 
+  private func line(_ text: String, warns: Bool) -> Text {
+    warns ? warning(text) : Text(text).foregroundStyle(.secondary)
+  }
+
   @ViewBuilder private var details: some View {
     let now = nowMs()
     VStack(alignment: .leading, spacing: 2) {
       if let usage = row.usage {
+        let covered = usage.creditsCover(now: now)
         ForEach(usage.limits, id: \.label) { limit in
-          let text = AccountMenu.limitRow(limit, now: now)
-          if limit.isSpent(now: now) { warning(text) } else { Text(text).foregroundStyle(.secondary) }
+          line(AccountMenu.limitRow(limit, now: now), warns: limit.isSpent(now: now) && !covered)
         }
+        if let credits = usage.credits { line(credits.summary(), warns: credits.isSpent) }
         if let note = usage.noLimitsNote { Text(note).foregroundStyle(.secondary) }
         if let reported = usage.reported(now: now) { Text(reported).foregroundStyle(.secondary) }
         if let error = usage.error {

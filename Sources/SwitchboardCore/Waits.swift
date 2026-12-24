@@ -431,7 +431,8 @@ public struct Wait: Codable, Equatable, Sendable {
   ///
   /// - `ci`: the head commit's rollup is SUCCESS, or FAILURE or ERROR, or the
   ///   head commit's Depot run has a failed job. A Depot failure names the
-  ///   failed jobs. A failure from cancelled runs alone says so.
+  ///   failed jobs. A failure from cancelled runs alone says so. An approval
+  ///   check in `approvalGap` doesn't count, and the outcome names it.
   /// - `review` and `bot-review`: a review that was submitted after
   ///   `countsAfter`, by `who`, or by any app when a `bot-review` wait has no
   ///   `who`. The outcome names the newest one. A `bot-review` wait with no
@@ -470,6 +471,12 @@ public struct Wait: Codable, Equatable, Sendable {
     case .merge:
       return ended
     case .ci:
+      if let gap = pr.approvalGap, pr.checksPassed {
+        // No review can come any more.
+        if let ended { return ended }
+        let waits = gap.checks.count == 1 ? "waits" : "wait"
+        return Settlement("every check passed except \(gap.names), which \(waits) on a review", met: true)
+      }
       if pr.checksPassed { return Settlement("the checks passed", met: true) }
       if let depot = pr.depotFailure { return Settlement(depot.outcome, met: false) }
       if pr.checksCancelled { return Settlement("the checks were cancelled", met: false) }
@@ -629,6 +636,11 @@ public struct Wait: Codable, Equatable, Sendable {
     return (ISO8601DateFormatter().date(from: text) ?? local).map { Int64($0.timeIntervalSince1970 * 1000) }
   }
 
+  /// Reads a past time: a duration before `now` (`7d`), or a date or time as `parseTime` reads it.
+  public static func parseSince(_ text: String, now: Int64) -> Int64? {
+    durationMs(text.trimmingCharacters(in: .whitespaces)).map { now - $0 } ?? parseTime(text, now: now)
+  }
+
   /// The time that `parseTime` reads from `text`, or nil when it reads none. It refuses a time that has passed or
   /// that is past 2^53 ms, and its refusal calls the time `name`.
   public static func parseFutureTime(_ text: String, now: Int64, name: String) throws -> Int64? {
@@ -712,19 +724,23 @@ extension SessionFacts {
 extension Attention {
   /// Needs you after a wait resolved with `notify`, until the next prompt,
   /// even while other waits stay open. Needs you while an open wait is past
-  /// its recheck time, naming each overdue wait. Otherwise Waiting while the
-  /// session has an open wait.
+  /// its recheck time, naming each overdue wait, unless a background job or a
+  /// subagent runs. Otherwise Waiting while the session has an open wait.
   static func waitVerdict(_ waits: [Wait], _ facts: SessionFacts, now: Int64) -> Verdict? {
     if let outcome = facts.waitOutcome {
       return Verdict(state: .needsYou, reason: oneLine(outcome), kind: .info, byWaitRule: true)
     }
     guard !waits.isEmpty else { return nil }
+    let lines = waits.map(\.line).joined(separator: "; ")
     let overdue = waits.filter { $0.isOverdue(now: now) }
     if !overdue.isEmpty {
+      if let work = facts.backgroundWork(now: now) {
+        return waiting(lines, on: work.line)
+      }
       return Verdict(
         state: .needsYou, reason: oneLine(overdue.map(\.overdueLine).joined(separator: "; ")), kind: .info,
         byWaitRule: true, overdueWaits: overdue.map(\.id))
     }
-    return Verdict(state: .waiting, reason: oneLine(waits.map(\.line).joined(separator: "; ")))
+    return Verdict(state: .waiting, reason: oneLine(lines))
   }
 }

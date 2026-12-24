@@ -41,4 +41,20 @@ enum ChildPanel {
     let below = anchor.minY - gap - height
     return below < screen.minY ? anchor.maxY + gap : below
   }
+
+  /// The heights that a hover card can have under `anchor` and above it.
+  static func room(anchor: NSRect, screen: NSRect) -> (below: CGFloat, above: CGFloat) {
+    (max(0, anchor.minY - gap - screen.minY), max(0, screen.maxY - anchor.maxY - gap))
+  }
+
+  /// The bottom edge and the height of a hover card `height` tall, which never covers `anchor`. It is under `anchor`, or
+  /// above it when the screen has room only there. A card that fits on neither side is cut to the side with more room.
+  static func fit(height: CGFloat, anchor: NSRect, screen: NSRect) -> (y: CGFloat, height: CGFloat) {
+    let (below, above) = room(anchor: anchor, screen: screen)
+    if height <= below || (height > above && below >= above) {
+      let shown = min(height, below)
+      return (anchor.minY - gap - shown, shown)
+    }
+    return (anchor.maxY + gap, min(height, above))
+  }
 }

@@ -61,6 +61,17 @@ import Testing
     try JSONCoding.decode(Event.self, from: stdout.trimmingCharacters(in: .whitespacesAndNewlines))
   }
 
+  /// Records `Event.defaultLimit` notes, `note 0` first, in one commit. The next answer that sb gets then holds as many
+  /// events as one answer can.
+  func appendFullAnswer(_ sbd: Instance, _ s: SessionSummary) throws {
+    let store = try Store(path: sbd.home.database)
+    try store.transaction {
+      for i in 0..<Event.defaultLimit {
+        _ = try store.append(Event(session: s.id, t: nowMs(), kind: "note", data: ["text": .string("note \(i)")]))
+      }
+    }
+  }
+
   // MARK: Resolution
 
   /// The skills run `sb wait --block` inside the session, with no session argument.
@@ -212,6 +223,144 @@ import Testing
     #expect(blocked.terminationReason == .exit)
     #expect(r.status == 0, Comment(rawValue: r.stderr))
     #expect(try event(r.stdout).data["wait"]?["id"]?.string == id)
+  }
+
+  /// The proxy holds the answer that has the event, so the signal arrives while sb reads it.
+  @Test func aSignalWhileSbReadsTheResolvedEventExits0WithTheEvent() throws {
+    let sbd = try Instance()
+    let s = try sbd.idleSession()
+    let proxy = try HoldingProxy(sbd, holding: "wait-resolved")
+    let (blocked, id) = try blockOnManual(sbd, s, env: ["SB_HOME": proxy.home.path])
+
+    try sbd.sb("wait", s.id, "--id", id, "--resolve", "Alex answered")
+    try sbd.waitFor("sb's read of the wait-resolved event") { proxy.isHolding }
+    kill(blocked.pid, SIGTERM)
+    // A signal handler on another thread would start to exit in this time.
+    usleep(500_000)
+    proxy.release()
+    let r = try blocked.finish(within: 15)
+
+    #expect(blocked.terminationReason == .exit)
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try event(r.stdout).data["wait"]?["id"]?.string == id)
+  }
+
+  /// The proxy holds the answer that has the new wait, so the signal arrives before sb knows the wait's id. The
+  /// timeout passes before the release, and the signal still sets the exit code.
+  @Test func aSignalWhileSbdSetsTheWaitClearsItAndExits143() throws {
+    let sbd = try Instance()
+    let s = try sbd.idleSession()
+    let proxy = try HoldingProxy(sbd, holding: #""then":"caller""#)
+    let blocked = try block(
+      sbd, [s.id, "--block", "--timeout", "1", "--kind", "manual", "--note", "ask Alex"],
+      env: ["SB_HOME": proxy.home.path])
+
+    try sbd.waitFor("sbd's answer to the wait request") { proxy.isHolding }
+    #expect(try sbd.get(s.id).waits.count == 1)
+    kill(blocked.pid, SIGTERM)
+    usleep(1_200_000)
+    proxy.release()
+    let r = try blocked.finish(within: 15)
+
+    #expect(blocked.terminationReason == .exit)
+    #expect(r.status == 143, Comment(rawValue: r.stderr))
+    #expect(try sbd.get(s.id).waits.isEmpty)
+  }
+
+  /// The proxy holds the answer that has the new wait, so both signals arrive before sb takes either.
+  @Test(
+    .needsMacOS("kqueue, which reports pending signals in the order they came"),
+    arguments: [(SIGTERM, SIGHUP, 143), (SIGHUP, SIGTERM, 129)] as [(Int32, Int32, Int32)])
+  func theFirstOfTwoSignalsSetsTheExitCode(_ first: Int32, _ second: Int32, _ status: Int32) throws {
+    let sbd = try Instance()
+    let s = try sbd.idleSession()
+    let proxy = try HoldingProxy(sbd, holding: #""then":"caller""#)
+    let blocked = try block(
+      sbd, [s.id, "--block", "--kind", "manual", "--note", "ask Alex"], env: ["SB_HOME": proxy.home.path])
+
+    try sbd.waitFor("sbd's answer to the wait request") { proxy.isHolding }
+    kill(blocked.pid, first)
+    kill(blocked.pid, second)
+    proxy.release()
+    let r = try blocked.finish(within: 15)
+
+    #expect(blocked.terminationReason == .exit)
+    #expect(r.status == status, Comment(rawValue: r.stderr))
+    #expect(try sbd.get(s.id).waits.isEmpty)
+  }
+
+  /// The proxy holds a full answer of other events. sb then clears the wait before it asks for more events, for a
+  /// signal and for a timeout that passed during the read.
+  @Test(arguments: [(SIGTERM, 143), (nil, 2)] as [(Int32?, Int32)])
+  func aSignalOrTimeoutDuringAFullAnswerClearsTheWaitBeforeTheNextRead(_ signal: Int32?, _ status: Int32) throws {
+    let sbd = try Instance()
+    let s = try sbd.idleSession()
+    let proxy = try HoldingProxy(sbd, holding: #"note \#(Event.defaultLimit / 2)""#)
+    let timeout: TimeInterval = 10
+    let args = signal == nil ? ["--timeout", "\(Int(timeout))"] : []
+    let blocked = try block(
+      sbd, [s.id, "--block", "--kind", "manual", "--note", "ask Alex"] + args, env: ["SB_HOME": proxy.home.path])
+    _ = try blockedWaitId(sbd, s, blocked)
+    // sb set its deadline before sbd set the wait.
+    let deadline = Date().addingTimeInterval(timeout)
+
+    try appendFullAnswer(sbd, s)
+    try sbd.waitFor("sb's read of a full answer") { proxy.isHolding }
+    let held = proxy.requests.count
+    if let signal {
+      kill(blocked.pid, signal)
+    } else {
+      usleep(useconds_t(max(0, deadline.timeIntervalSinceNow + 0.2) * 1_000_000))
+    }
+    proxy.release()
+    let r = try blocked.finish(within: 15)
+
+    #expect(blocked.terminationReason == .exit)
+    #expect(r.status == status, Comment(rawValue: r.stderr))
+    #expect(Array(proxy.requests[held...]) == ["clear-wait"])
+    #expect(try sbd.get(s.id).waits.isEmpty)
+  }
+
+  /// The event that ends the wait is after a full answer, so sb clears the wait before it reads the event. sbd refuses
+  /// that clear. With sbd gone, sb can't tell how the wait ended.
+  @Test(arguments: [(false, 0), (true, 3)] as [(Bool, Int32)])
+  func aRefusedClearExits0WithTheEventOr3WhenSbdIsGone(_ gone: Bool, _ status: Int32) throws {
+    let sbd = try Instance()
+    let s = try sbd.idleSession()
+    let proxy = try HoldingProxy(sbd, holding: #"note \#(Event.defaultLimit / 2)""#)
+    let (blocked, id) = try blockOnManual(sbd, s, env: ["SB_HOME": proxy.home.path])
+
+    try appendFullAnswer(sbd, s)
+    try sbd.waitFor("sb's read of a full answer") { proxy.isHolding }
+    try sbd.sb("wait", s.id, "--id", id, "--resolve", "Alex answered")
+    if gone { proxy.hangUp(on: "events") }
+    kill(blocked.pid, SIGTERM)
+    proxy.release()
+    let r = try blocked.finish(within: 15)
+
+    #expect(blocked.terminationReason == .exit)
+    #expect(r.status == status, Comment(rawValue: r.stderr))
+    if gone {
+      #expect(r.stdout.isEmpty)
+      #expect(r.stderr.contains("can't read how"), Comment(rawValue: r.stderr))
+    } else {
+      #expect(try event(r.stdout).data["wait"]?["id"]?.string == id)
+    }
+  }
+
+  @Test func aReleasedProxyStopsListening() throws {
+    let sbd = try Instance()
+    var proxy: HoldingProxy? = try HoldingProxy(sbd, holding: "wait-resolved")
+    let socket = try #require(proxy?.home.socket)
+    close(try UnixSocket.connect(path: socket, timeout: 5))
+
+    proxy = nil
+
+    try sbd.waitFor("the proxy's listener to close") {
+      guard let fd = try? UnixSocket.connect(path: socket, timeout: 5) else { return true }
+      close(fd)
+      return false
+    }
   }
 
   @Test func aWaitSetByNameResolvesAfterTheSessionIsRenamed() throws {

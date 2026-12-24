@@ -345,6 +345,9 @@ extension Service {
   /// Checks a due schedule's gate, then sends its prompt, or starts its headless or script run, when the gate is open
   /// and the session is free. `subjects` holds the action waits that the pass read at its first gate.
   private func fireDue(_ id: String, _ schedule: Schedule, subjects: inout ActionSubjects?, now: Int64) {
+    // A script or headless run starts in the folder without `requireFolder`. The schedule stays due until `resume`
+    // has recreated the folder.
+    if recreatingRefusal(id) != nil { return }
     // A run needs the files that a reclaim deleted. The run waits for the restore, and a later tick starts it.
     if schedule.isDetached, entries[id]?.session.reclaim != nil { return beginRestore(id) }
     var opened: (gate: Schedule.Gate, status: QueueStatus)?
@@ -385,6 +388,7 @@ extension Service {
   /// session holds the paste, so the session's claude never works in the folder while the run does.
   func pasteBlocker(_ id: String, _ e: Entry, now: Int64) -> String? {
     if runsInFlight.values.contains(where: { $0.session == id }) { return "a headless or script run is in flight" }
+    if let hold = e.session.messageHold { return hold }
     return Schedule.blocker(facts: e.facts, process: promptProcess(id), messageWaiting: messageWaiting(e, now: now))
   }
 
@@ -524,7 +528,9 @@ extension Service {
       if let check { s.gate?.last = check }
     }
     save(&ran)
-    logFailure("can't save the run of schedule \(schedule.id) of \(id)") { try changeSchedule(id, schedule.id, save) }
+    logFailure("can't save the run of schedule \(schedule.id) of \(id)") {
+      try changeSchedule(id, schedule.id, keepUnsaved: true, save)
+    }
     var data: [String: JSON] = ["outcome": .string(run.outcome.rawValue), "skipped": .number(Double(run.skipped))]
     data["schedule"] = try? JSON(encoding: ran)
     if let error = run.error { data["error"] = .string(error) }
@@ -541,9 +547,11 @@ extension Service {
     return try JSON(encoding: schedule)
   }
 
-  /// Changes one schedule of the session and saves the session's row.
-  func changeSchedule(_ id: String, _ scheduleId: String, _ change: (inout Schedule) -> Void) throws {
-    try update(id) { $0.changeSchedule(scheduleId, change) }
+  /// Changes one schedule of the session and saves the session's row. `keepUnsaved` is `update`'s.
+  func changeSchedule(
+    _ id: String, _ scheduleId: String, keepUnsaved: Bool = false, _ change: (inout Schedule) -> Void
+  ) throws {
+    try update(id, keepUnsaved: keepUnsaved) { $0.changeSchedule(scheduleId, change) }
   }
 
   private func scheduleRow(_ id: String, _ schedule: Schedule) -> ScheduleRow {

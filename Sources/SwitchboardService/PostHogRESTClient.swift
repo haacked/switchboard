@@ -106,29 +106,19 @@ struct PostHogRESTClient {
     var request = URLRequest(url: url)
     request.setValue("Bearer \(http.key)", forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    let (status, _, body) = try http.send(request)
+    let (status, body) = try http.send(request)
     guard status == 200 else {
       var error = PostHogREST.classify(status: status, body: body, host: appURL.host ?? appURL.absoluteString)
-      error.message = PostHogMCP.redact(error.message, key: http.key)
-      error.scopes = error.scopes.map { PostHogMCP.redact($0, key: http.key) }
+      error.message = error.message.redacting(http.key)
+      error.scopes = error.scopes.map { $0.redacting(http.key) }
       throw error
     }
     guard let value = JSON.parse(body) else {
       throw SelfDrivingError(
         code: .other, message: "PostHog's answer to \(path) isn't JSON: \(oneLine(body, max: 300))")
     }
-    return redacted(value)
-  }
-
-  /// The value without the key in any string. `PostHogHTTP` redacts the raw body, but a JSON escape can spell the key
-  /// in a way that only decoding shows.
-  private func redacted(_ value: JSON) -> JSON {
-    switch value {
-    case .string(let s): .string(PostHogMCP.redact(s, key: http.key))
-    case .array(let a): .array(a.map(redacted))
-    case .object(let o): .object(o.mapValues(redacted))
-    case .null, .bool, .number: value
-    }
+    // `PostHogHTTP` redacts only the raw body.
+    return value.redacting(http.key)
   }
 }
 

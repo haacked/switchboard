@@ -183,17 +183,34 @@ extension Service {
   /// Clears the waits of `id` and the waits that it handed off, or only the
   /// one that `waitId` names. It returns the ids it cleared.
   private func clearWaits(_ id: String, _ waitId: String?) throws -> [String] {
+    let held = try waitsToClear(id, waitId)
+    for (holder, ids) in held { try drop(ids, from: holder, handedFrom: holder == id ? nil : id) }
+    return held.flatMap(\.ids)
+  }
+
+  /// The waits that `clearWaits` removes, by the session that holds them.
+  private func waitsToClear(_ id: String, _ waitId: String?, quiet: Bool = false) throws
+    -> [(holder: String, ids: [String])]
+  {
     if let waitId {
       let (holder, wait) = try openWait(id, waitId)
-      try drop([wait.id], from: holder, handedFrom: holder == id ? nil : id)
-      return [wait.id]
+      return [(holder, [wait.id])]
     }
-    let own = (entries[id]?.session.waits ?? []).map(\.id)
-    try drop(own, from: id, handedFrom: nil)
-    guard let handed = handedOff(from: id) else { return own }
-    let ids = handed.waits.map(\.id)
-    try drop(ids, from: handed.holder, handedFrom: id)
-    return own + ids
+    let own = (holder: id, ids: (entries[id]?.session.waits ?? []).map(\.id))
+    return [own] + (handedOff(from: id, quiet: quiet).map { [($0.holder, $0.waits.map(\.id))] } ?? [])
+  }
+
+  /// The waits that a `clear-wait` or a `resolve-wait` on `id` ends, by the session that holds them, or none for
+  /// another request. A wait's id is unique only among the waits of its holder.
+  func waitsEnded(by request: Request, on id: String) -> [(holder: String, ids: [String])] {
+    let waitId = request.args["wait"]?.string
+    switch request.op {
+    case "clear-wait": return (try? waitsToClear(id, waitId, quiet: true)) ?? []
+    case "resolve-wait":
+      guard pauseCondition(id, waitId) == nil, let (holder, wait) = try? openWait(id, waitId) else { return [] }
+      return [(holder, [wait.id])]
+    default: return []
+    }
   }
 
   /// Removes the waits `ids` from `holder` and records `wait-cleared`.
@@ -277,12 +294,16 @@ extension Service {
   /// Resolves the waits that sbd watches itself: dates, rechecks, other
   /// sessions' states, and Slack replies in the rows that the poll stored.
   /// A reply in the thread of a Slack pause condition sets the pause's answer instead.
+  /// A `session` wait or condition stays open while its target is paused and isn't marked done.
   /// `tick` calls it after it records each session's state.
   func resolveDueWaits(now: Int64) {
     for (session, wait) in waitsToResolve() {
       // A Slack pause condition never resumes the session. Its reply moves the session to Needs you instead.
       if wait.kind.surfacesAnswer, pauseCondition(session.id, wait.id) != nil {
         considerSlackAnswer(session.id, wait, now: now)
+        continue
+      }
+      if wait.kind == .session, let target = wait.session.flatMap({ entries[$0.id]?.session }), target.isPausedNotDone {
         continue
       }
       guard
@@ -311,6 +332,11 @@ extension Service {
         throw APIError("sbd is running the \(action.kind.rawValue) action of wait \(wait.id), which resolves it")
       }
       if met {
+        if removesPausedSubject(wait, action) {
+          // The paused time doesn't count toward `operator.holdLimitSeconds`.
+          if wait.actionStatus?.kind == .held { try updateWait(id, wait.id) { $0.actionStatus = nil } }
+          return
+        }
         if wait.actionStatus?.retries(now: nowMs(), subjectSince: subjectSince(of: wait)) ?? true {
           try startAction(id, wait)
         }
@@ -328,12 +354,25 @@ extension Service {
       }
     }
     if let changedAt { extra["changedAt"] = .number(Double(changedAt)) }
-    try closeWait(id, wait, extra: extra)
+    try closeWait(id, wait, acted: wait.then == .resume, extra: extra)
   }
 
-  /// Removes the wait from `holder` and records `wait-resolved` with `extra`.
-  func closeWait(_ holder: String, _ wait: Wait, extra: [String: JSON]) throws {
-    try update(holder) { $0.waits = ($0.waits ?? []).filter { $0.id != wait.id } }
+  /// Whether the action would remove a session that is paused and not marked done. Its met wait stays open, and the
+  /// next check after the resume runs the action.
+  private func removesPausedSubject(_ wait: Wait, _ action: WaitAction) -> Bool {
+    guard action.kind == .rm || action.kind == .rmWorktree else { return false }
+    return wait.actionSubject.flatMap { entries[$0.id]?.session }?.isPausedNotDone == true
+  }
+
+  /// Removes the wait from `holder` and records `wait-resolved` with `extra`. `acted` says that sbd sent the
+  /// wait's message, ran its action, or gave up on a message whose session's folder is gone. The wait then goes from
+  /// memory even when the store can't save that, and this logs the failed save and doesn't throw it.
+  func closeWait(_ holder: String, _ wait: Wait, acted: Bool, extra: [String: JSON]) throws {
+    do {
+      try update(holder, keepUnsaved: acted) { $0.waits = ($0.waits ?? []).filter { $0.id != wait.id } }
+    } catch  where acted {
+      logLine("can't save that wait \(wait.id) of \(holder) ended: \(error)")
+    }
     record(holder, "wait-resolved", try waitEventData(wait, extra))
   }
 
@@ -368,7 +407,7 @@ extension Service {
   /// only the switchboard MCP server from its next launch. `mcpScoped`
   /// records that switch, so a later change to the full setup stays. A local
   /// session that started before sbd saved launch settings gets the current
-  /// config's, which are the settings in effect at the upgrade.
+  /// config's, which are the settings in effect at the upgrade. An `atTurnEnd` that this sbd can't read goes.
   func upgraded(_ session: Session) throws -> Session {
     var s = session
     if let note = s.waitNote {
@@ -377,6 +416,7 @@ extension Service {
     }
     let now = nowMs()
     s.waits = s.waits?.map { config.recheck.stamped($0, from: now) }
+    if s.atTurnEnd?.value.isEmpty == true { s.atTurnEnd = nil }
     if s.manager == true, s.mcpScoped != true {
       s.mcp = []
       s.mcpScoped = true

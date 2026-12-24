@@ -274,6 +274,21 @@ extension CodexRollout {
   /// Codex's context size is unread, because only chats show it and chats run on Claude.
   public func contextTokens() -> Int? { nil }
 
+  /// Codex writes a tool call and its output as response items, and the messages as events.
+  public static func entries(_ data: Data) -> [TranscriptText.Entry] {
+    guard let line = line(data) else { return [] }
+    if let message = message(line) { return [.message(message.role, message.text)] }
+    guard line.type == "response_item" else { return [] }
+    let p = line.payload
+    switch p["type"]?.string {
+    case "function_call", "custom_tool_call":
+      return [.toolCall(p["name"]?.string ?? "tool", input: (p["arguments"] ?? p["input"])?.string ?? "")]
+    case "function_call_output", "custom_tool_call_output":
+      return p["output"].map { [.toolResult(TranscriptLine.Block.resultText($0))] } ?? []
+    default: return []
+    }
+  }
+
   /// Codex lists no skills in its rollout, so the state stays as it is.
   public func skillListing(from offset: UInt64?, into state: inout SkillListing.State) -> Bool { true }
 

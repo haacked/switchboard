@@ -1,0 +1,1073 @@
+import Foundation
+import SwiftUI
+import SwitchboardCore
+import Testing
+import os
+
+@testable import SwitchboardApp
+
+private func item(_ id: String, _ title: String = "", section: String? = nil) -> WorkItem {
+  WorkItem(
+    source: "fixture", id: id, title: title.isEmpty ? "Item \(id)" : title, section: section, repo: "acme/ledger")
+}
+
+private func list(_ items: [WorkItem], error: String? = nil, polledAt: Int64? = 1) -> WorkItemList {
+  WorkItemList(source: "fixture", view: "open", items: items, polledAt: polledAt, error: error)
+}
+
+private func source(
+  _ id: String = "fixture", title: String = "Fixture", symbol: String = "shippingbox",
+  views: [String] = ["open", "mine"],
+  state: SourceDescriptor.State = .ready, ownPrompt: Bool? = nil
+) -> SourceDescriptor {
+  SourceDescriptor(
+    id: id, title: title, symbol: symbol, kind: .extension, views: views.map { .init(id: $0, title: $0.capitalized) },
+    state: state, ownPrompt: ownPrompt)
+}
+
+private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
+
+/// A model on the fixture's tab, whose list has `items`.
+@MainActor private func itemsModel(_ items: [WorkItem], on model: BoardModel? = nil) -> BoardModel {
+  let model = model ?? offlineModel()
+  model.issueList = IssueList(
+    viewer: nil, issues: [], sources: [], team: IssueTeam(), presets: [IssuePreset(name: "plain", prompt: "{url}")],
+    defaultPreset: "plain")
+  model.apply(itemSources: [source()])
+  model.show(.source("fixture"))
+  model.apply(itemList: list(items), for: openPage)
+  return model
+}
+
+@Suite struct WorkItemsContentTests {
+  @Test(
+    arguments: [
+      (.needsSignIn, .needsSignIn), (.needsSettings, .needsSettings), (.needsApproval, .needsApproval),
+      (.failed("broken"), .failed("broken")), (.ready, .loading),
+    ] as [(SourceDescriptor.State, WorkItemsContent)])
+  func aSourceWithNoListShowsItsState(_ state: SourceDescriptor.State, _ content: WorkItemsContent) {
+    #expect(WorkItemsContent.of(state, list: nil, refusal: nil, query: "") == content)
+  }
+
+  @Test func aFailedFirstReadIsAFailureAndNotAnEndlessSkeleton() throws {
+    #expect(WorkItemsContent.of(.ready, list: nil, refusal: "no sbd", query: "") == .failed("no sbd"))
+    let unread = list([], error: "bad file", polledAt: nil)
+    #expect(WorkItemsContent.of(.ready, list: unread, refusal: nil, query: "") == .failed("bad file"))
+  }
+
+  @Test func aFailureAfterAReadKeepsTheItems() throws {
+    let read = list([item("A")], error: "bad file")
+    let sections = [WorkItemSection(title: nil, items: [item("A")])]
+
+    #expect(WorkItemsContent.of(.failed("bad file"), list: read, refusal: nil, query: "") == .sections(sections))
+  }
+
+  @Test func anEmptyViewAndASearchWithNoMatchDiffer() throws {
+    #expect(WorkItemsContent.of(.ready, list: list([]), refusal: nil, query: "x") == .empty)
+    #expect(WorkItemsContent.of(.ready, list: list([item("A")]), refusal: nil, query: "x") == .noMatch)
+  }
+
+  @Test func theSearchMatchesEachWordInAnyFieldCaseAndAccent() {
+    let found = item("SEC-12", "Rotate the clé")
+
+    #expect(found.matches("sec CLE"))
+    #expect(found.matches("ledger"))
+    #expect(!found.matches("sec missing"))
+  }
+
+  @Test func eachStateThatHidesTheListHasANotice() throws {
+    for content in [.needsSignIn, .needsSettings, .needsApproval, .failed("why")] as [WorkItemsContent] {
+      #expect(try #require(WorkItemsNotice(content, source: "Fixture", id: "fixture")).title.contains("Fixture"))
+    }
+    #expect(WorkItemsNotice(.empty, source: "Fixture", id: "fixture") == nil)
+  }
+
+  @Test(
+    arguments: [(.needsSettings, "sb ext set acme.tickets"), (.needsApproval, "sb ext approve acme.tickets")]
+      as [(WorkItemsContent, String)])
+  func aNoticeNamesTheCommandThatHelps(_ content: WorkItemsContent, _ command: String) throws {
+    #expect(try #require(WorkItemsNotice(content, source: "Tickets", id: "acme.tickets")).text.contains(command))
+  }
+}
+
+@Suite struct WorkItemSectionTests {
+  private func layout(_ items: [WorkItem]) -> [String] {
+    WorkItemSection.sections(items).map { "\($0.title ?? "-"): \($0.items.map(\.id).joined(separator: ","))" }
+  }
+
+  @Test func sectionsGoByTheirFirstItemAndTheRestGoLast() {
+    let items = [
+      item("A"), item("B", section: "Low"), item("C", section: "High"), item("D", section: "Low"),
+      item("E", section: ""),
+    ]
+
+    #expect(layout(items) == ["Low: B,D", "High: C", "Other: A,E"])
+  }
+
+  @Test func itemsWithNoSectionsHaveNoHeading() {
+    #expect(layout([item("A"), item("B")]) == ["-: A,B"])
+  }
+
+  /// Two headings with one title would give two sections one id.
+  @Test func aSourcesOwnOtherSectionTakesTheRest() {
+    #expect(layout([item("A", section: "Other"), item("B"), item("C", section: "Low")]) == ["Low: C", "Other: A,B"])
+  }
+
+  @Test func aRepeatedIdHasOneRow() {
+    #expect(layout([item("A"), item("A", section: "Low")]) == ["-: A"])
+  }
+}
+
+@MainActor
+@Suite struct BoardModelItemsTests {
+  /// The arguments of the `items-start` that `action` sends.
+  private func startArgs(of model: BoardModel, _ action: (BoardModel) -> Void) async -> [String: JSON]? {
+    let sent = SentRequests()
+    model.send = { op, args in
+      sent.append(op, args)
+      return .null
+    }
+    action(model)
+    await sent.wait(for: "items-start")
+    return sent.value.first { $0.op == "items-start" }?.args
+  }
+
+  @Test func aSourceGetsATabAfterTheBuiltInOnes() {
+    let model = offlineModel()
+    let builtIn = model.tabs.count
+    model.apply(itemSources: [source()])
+
+    #expect(model.tabs.count == builtIn + 1)
+    #expect(model.tabs.last?.title == "Fixture")
+    #expect(model.tabs.last?.symbol == "shippingbox")
+    #expect(model.tabs.last?.shortcut == .showView(builtIn + 1))
+  }
+
+  /// Issues has its own tab. The source that sbd lists after it gets the next number key.
+  @Test func issuesGetsNoSecondTabAndAnotherBuiltInSourceGetsOne() {
+    let model = offlineModel()
+    let builtIn = model.tabs
+    var issues = source(Issues.sourceId, title: Issues.sourceTitle)
+    issues.kind = .builtIn
+    var linear = source("linear", title: "Linear")
+    linear.kind = .builtIn
+
+    model.apply(itemSources: [issues])
+    #expect(model.tabs == builtIn)
+
+    model.apply(itemSources: [issues, linear])
+    #expect(model.tabs.map(\.view) == builtIn.map(\.view) + [.source("linear")])
+    #expect(model.tabs.last?.shortcut == .showView(builtIn.count + 1))
+  }
+
+  @Test func aSourceWithNoTitleOrAnUnknownSymbolStillGetsADrawableTab() {
+    let model = offlineModel()
+    model.apply(itemSources: [source(title: "", symbol: "no.such.symbol")])
+
+    #expect(model.tabs.last?.title == "fixture")
+    #expect(model.tabs.last?.symbol == MainView.source("fixture").symbol)
+  }
+
+  @Test func aSourceThatGoesAwayLeavesItsTabForTheInbox() throws {
+    let model = itemsModel([item("A")])
+    #expect(model.mainView == .source("fixture"))
+
+    model.apply(itemSources: [])
+
+    #expect(model.mainView == .inbox)
+  }
+
+  @Test func theTabsCountIsTheSources() {
+    let model = offlineModel()
+    var counted = source()
+    counted.count = 7
+    model.apply(itemSources: [counted])
+
+    #expect(model.viewCount(.source("fixture"), now: 0) == 7)
+  }
+
+  @Test func movesFollowTheDrawnOrderAcrossSections() throws {
+    let model = itemsModel([item("A", section: "One"), item("B", section: "Two"), item("C", section: "One")])
+    var seen = [model.currentItem(of: "fixture")?.id]
+    for _ in 0..<3 {
+      model.moveItem(of: "fixture", by: 1)
+      seen.append(model.currentItem(of: "fixture")?.id)
+    }
+
+    #expect(seen == ["A", "C", "B", "A"])
+  }
+
+  @Test func nextAndPreviousSessionMoveTheItemOnTheTab() {
+    let model = itemsModel([item("A"), item("B")])
+
+    model.selectAdjacentSession(by: 1)
+    #expect(model.currentItem(of: "fixture")?.id == "B")
+    model.selectAdjacentSession(by: -1)
+    #expect(model.currentItem(of: "fixture")?.id == "A")
+    #expect(model.selection == nil)
+  }
+
+  @Test func aFocusedItemThatTheSearchHidesGivesWayToTheFirstRow() throws {
+    let model = itemsModel([item("A", "Item-A"), item("B")])
+    model.work.focus["fixture"] = "B"
+    model.work.queries["fixture"] = "Item-A"
+
+    #expect(model.currentItem(of: "fixture")?.id == "A")
+  }
+
+  @Test func aPickedViewThatTheSourceDropsGivesWayToTheFirst() {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    model.showItems("mine", of: "fixture")
+    #expect(model.itemView(of: "fixture") == "mine")
+
+    model.apply(itemSources: [source(views: ["all"])])
+
+    #expect(model.itemView(of: "fixture") == "all")
+  }
+
+  @Test func startSendsTheItemThePresetAndNoFolder() async {
+    let args = await startArgs(of: itemsModel([item("A")])) { model in
+      model.startItem(item("A")) {
+        Issue.record("an item with a repository asked for a folder")
+        return nil
+      }
+    }
+
+    #expect(args == ["source": "fixture", "id": "A", "preset": "plain"])
+  }
+
+  /// sbd has its own default preset, so a failed read of the presets doesn't block a start.
+  @Test func startWithoutPresetsLeavesTheChoiceToSbd() async {
+    let model = itemsModel([item("A")])
+    model.issueList = nil
+
+    #expect(await startArgs(of: model) { $0.startItem(item("A")) } == ["source": "fixture", "id": "A"])
+  }
+
+  /// The source's own prompt wins over the remembered preset, and a preset that the user picks wins over both.
+  @Test func startOnASourceWithItsOwnPromptSendsOnlyAPickedPreset() async {
+    let model = itemsModel([item("A")])
+    model.apply(itemSources: [source(ownPrompt: true)])
+
+    #expect(await startArgs(of: model) { $0.startItem(item("A")) } == ["source": "fixture", "id": "A"])
+
+    let picked = itemsModel([item("A")])
+    picked.apply(itemSources: [source(ownPrompt: true)])
+    let plain = IssuePreset(name: "plain", prompt: "{url}")
+    #expect(
+      await startArgs(of: picked) { $0.startItem(item("A"), preset: plain) }
+        == ["source": "fixture", "id": "A", "preset": "plain"])
+  }
+
+  /// A pick of no project is a pick, so the default doesn't come back.
+  @Test func startUsesThePickedProjectElseTheOneOfTheRepositorysSessions() {
+    let model = itemsModel([item("A"), item("B")], on: appliedModel([orgSession("s1", "acme/ledger", group: "g1")]))
+    #expect(model.itemGroup(item("A")) == "g1")
+
+    model.pickItemGroup("g9", for: item("A"))
+    #expect(model.itemGroup(item("A")) == "g9")
+    model.pickItemGroup(nil, for: item("A"))
+    #expect(model.itemGroup(item("A")) == nil)
+    #expect(model.itemGroup(item("B")) == "g1")
+  }
+
+  @Test func startSendsThePickedProject() async {
+    let model = itemsModel([item("A")])
+    model.pickItemGroup("g9", for: item("A"))
+
+    let args = await startArgs(of: model) { $0.startItem(item("A")) }
+
+    #expect(args == ["source": "fixture", "id": "A", "preset": "plain", "group": "g9"])
+  }
+
+  /// The second click on Clone sends nothing.
+  @Test func cloneStartsTheItemInTheClone() async {
+    let model = itemsModel([item("A")])
+    let sent = SentRequests()
+    model.send = { op, args in
+      sent.append(op, args)
+      return op == "issues-clone" ? ["path": "/dev/acme/ledger"] : .null
+    }
+
+    model.cloneAndStartItem(item("A"))
+    model.cloneAndStartItem(item("A"))
+    await settle { !model.itemState(item("A")).starting }
+
+    #expect(sent.value.filter { $0.op == "issues-clone" }.map(\.args) == [["repo": "acme/ledger"]])
+    #expect(sent.value.filter { $0.op == "items-start" }.map { $0.args["path"] } == ["/dev/acme/ledger"])
+  }
+
+  /// A retry after a refusal sends the preset that the user picked, and a plain Start forgets the pick.
+  @Test(arguments: [true, false]) func cloneSendsThePresetOfTheRefusedStart(_ picked: Bool) async {
+    let (recording, sent) = recordingModel(refuse: { op, args in
+      op == "items-start" ? "can't find a checkout" : nil
+    })
+    let model = itemsModel([item("A")], on: recording)
+    model.apply(itemSources: [source(ownPrompt: true)])
+    let plain = IssuePreset(name: "plain", prompt: "{url}")
+    model.startItem(item("A"), preset: plain)
+    await settle { !model.itemState(item("A")).starting }
+    if !picked {
+      model.startItem(item("A"))
+      await settle { !model.itemState(item("A")).starting }
+    }
+
+    model.cloneAndStartItem(item("A"))
+    await settle { !model.itemState(item("A")).starting }
+
+    #expect(sent.ops.contains("issues-clone"))
+    #expect(sent.value.last { $0.op == "items-start" }?.args["preset"] == (picked ? "plain" : nil))
+  }
+
+  @Test func aFailedCloneSendsNoStartAndShowsTheRefusal() async {
+    let (recording, sent) = recordingModel(refuse: { op, _ in op == "issues-clone" ? "clone failed" : nil })
+    let model = itemsModel([item("A")], on: recording)
+
+    model.cloneAndStartItem(item("A"))
+    await settle { model.itemState(item("A")).startError != nil }
+
+    #expect(model.itemState(item("A")).startError == "clone failed")
+    #expect(!model.itemState(item("A")).starting)
+    #expect(!sent.ops.contains("items-start"))
+  }
+
+  @Test func oneRowIsReadOnceWhileItsReadIsOnTheWay() {
+    let (model, _) = recordingModel()
+    model.loadItem(item("A"))
+    model.loadItem(item("A"))
+
+    #expect(model.itemState(item("A")).reads == 1)
+  }
+
+  @Test func anItemWithNoRepositoryStartsInTheChosenFolderOrNotAtAll() async {
+    var bare = item("A")
+    bare.repo = nil
+    let model = itemsModel([bare])
+
+    model.startItem(bare) { nil }
+    #expect(!model.itemState(bare).starting)
+
+    #expect(await startArgs(of: model) { $0.startItem(bare) { "/work" } }?["path"] == "/work")
+  }
+
+  @Test func aStartedItemOffersItsSessionAndNoSecondStart() async throws {
+    let model = itemsModel([item("A")])
+    let answer = try JSON(encoding: ItemStart(started: needsItem("s1")))
+    model.send = { op, _ in op == "items-start" ? answer : .null }
+
+    model.startItem(item("A")) { nil }
+    #expect(model.itemState(item("A")).starting)
+    await settle { !model.itemState(item("A")).starting }
+
+    let row = try #require(model.currentItem(of: "fixture"))
+    #expect(model.itemSession(row) == "s1")
+    #expect(!model.showsItemStart(row))
+  }
+
+  @Test func aHeldItemNamesItsHolderAndOffersNoStart() async throws {
+    let model = itemsModel([item("A")])
+    let answer = try JSON(encoding: ItemStart(heldBy: WorkItemHolder(name: "Ana")))
+    model.send = { op, _ in op == "items-start" ? answer : .null }
+
+    model.startItem(item("A")) { nil }
+    await settle { model.itemHolder(item("A")) != nil }
+
+    #expect(model.itemHolder(item("A"))?.name == "Ana")
+    #expect(!model.showsItemStart(item("A")))
+    #expect(!model.itemState(item("A")).starting)
+  }
+
+  @Test func aRefusedStartShowsWhyAndOffersStartAgain() async throws {
+    let (recording, _) = recordingModel(refuse: { op, _ in op == "items-start" ? "no checkout" : nil })
+    let model = itemsModel([item("A")], on: recording)
+
+    model.startItem(item("A")) { nil }
+    await settle { model.itemState(item("A")).startError != nil }
+
+    #expect(model.itemState(item("A")).startError == "no checkout")
+    #expect(model.showsItemStart(item("A")))
+    #expect(!model.itemState(item("A")).starting)
+    #expect(model.actionError == nil)
+  }
+
+  @Test func aSessionInTheListCountsBeforeTheRowNamesIt() throws {
+    var worker = needsItem("s1")
+    worker.item = Box(WorkItemRef(source: "fixture", id: "A"))
+    let model = appliedModel([worker])
+
+    #expect(model.itemSession(item("A")) == "s1")
+    #expect(model.itemSession(item("B")) == nil)
+  }
+
+  /// The first read answers after the second one.
+  @Test func anOlderAnswerDoesNotReplaceANewerDetail() async throws {
+    let model = itemsModel([item("A")])
+    let reads = Counter()
+    let release = DispatchSemaphore(value: 0)
+    let answered = Counter()
+    let old = try JSON(encoding: WorkItemDetail(item: item("A"), body: "old"))
+    let new = try JSON(encoding: WorkItemDetail(item: item("A"), body: "new"))
+    model.send = { op, _ in
+      guard op == "item" else { return .null }
+      guard reads.increment() == 1 else { return new }
+      release.wait()
+      answered.increment()
+      return old
+    }
+
+    model.loadItem(item("A"))
+    await settle { reads.value == 1 }
+    model.loadItem(item("A", "Renamed"))
+    await settle { model.itemState(item("A")).detail?.body == "new" }
+    release.signal()
+    await settle { answered.value == 1 }
+    try await Task.sleep(for: .milliseconds(100))
+
+    #expect(model.itemState(item("A")).detail?.body == "new")
+  }
+
+  /// Only the session differs, which sbd sets and the detail pane doesn't draw.
+  @Test func aRowThatOnlyGainsASessionDoesNotReadTheDetailAgain() {
+    let (model, _) = recordingModel()
+    model.work.items[item("A").key] = WorkItemState(detail: WorkItemDetail(item: item("A")))
+    var worked = item("A")
+    worked.session = "s1"
+
+    model.loadItem(worked)
+    #expect(model.itemState(worked).reads == 0)
+    model.loadItem(item("A", "Renamed"))
+    #expect(model.itemState(worked).reads == 1)
+  }
+
+  @Test func aFailedRefreshIsShownInTheTabAndClearedByTheNextOne() async throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    let descriptor = try #require(model.itemSource("fixture"))
+    model.send = { _, _ in throw Refusal(description: "offline") }
+
+    model.refreshItems("fixture", olderThan: 0)
+    #expect(model.isRefreshingItems("fixture"))
+    await settle { !model.isRefreshingItems("fixture") }
+    #expect(model.itemsContent(of: descriptor) == .failed("offline"))
+    #expect(model.actionError == nil)
+
+    let refreshed = try JSON(encoding: list([]))
+    model.send = { _, _ in refreshed }
+    model.refreshItems("fixture", olderThan: 0)
+    await settle { !model.isRefreshingItems("fixture") }
+
+    #expect(model.itemsContent(of: descriptor) == .empty)
+    #expect(model.itemsWarning(of: descriptor) == nil)
+  }
+
+  @Test func aRefusedRefreshWarnsAboveTheItemsUntilALaterReadArrives() async throws {
+    let (recording, _) = recordingModel(refuse: { op, _ in op == "items-refresh" ? "offline" : nil })
+    let model = itemsModel([item("A")], on: recording)
+    let descriptor = try #require(model.itemSource("fixture"))
+
+    model.refreshItems("fixture", olderThan: 0)
+    await settle { !model.isRefreshingItems("fixture") }
+    #expect(model.itemsWarning(of: descriptor) == "offline")
+    #expect(model.shownItems(of: "fixture").map(\.id) == ["A"])
+
+    // sbd's cached list of a view that the app never showed.
+    model.apply(itemList: list([item("A")]), for: .init(source: "fixture", view: "mine"))
+    #expect(model.itemsWarning(of: descriptor) == "offline")
+
+    model.apply(itemList: list([item("A")], polledAt: nowMs() + 1000), for: openPage)
+    #expect(model.itemsWarning(of: descriptor) == nil)
+  }
+
+  /// A model on the fixture's tab whose two items have details that fit their rows. sbd answers a refresh with the
+  /// same list.
+  private func detailedModel(
+    refuse: @escaping @Sendable (String, [String: JSON]) -> String? = { _, _ in nil }
+  ) -> (BoardModel, SentRequests) {
+    let (recording, sent) = recordingModel(refuse: refuse)
+    let model = itemsModel([item("A"), item("B")], on: recording)
+    for id in ["A", "B"] { model.work.items[item(id).key] = WorkItemState(detail: WorkItemDetail(item: item(id))) }
+    let send = model.send
+    let refreshed = try? JSON(encoding: list([item("A"), item("B")]))
+    model.send = { op, args in
+      let reply = try send(op, args)
+      return op == "items-refresh" ? refreshed ?? reply : reply
+    }
+    return (model, sent)
+  }
+
+  /// The rows stay the same, so only the refresh tells the model that the details can be old.
+  @Test func aRefreshReadsTheCurrentDetailAgainAndTheOthersWhenTheyShow() async {
+    let (model, sent) = detailedModel()
+    model.loadItem(item("B"))
+    #expect(model.itemState(item("B")).reads == 0)
+
+    model.refreshItems("fixture", olderThan: 0)
+    await settle { !model.isRefreshingItems("fixture") }
+
+    #expect(sent.value.first { $0.op == "items-refresh" }?.args == ["source": "fixture", "maxAgeSeconds": 0])
+    #expect(model.itemState(item("A")).reads == 1)
+    #expect(model.itemState(item("B")).reads == 0)
+    model.loadItem(item("B"))
+    #expect(model.itemState(item("B")).reads == 1)
+  }
+
+  @Test func anAcceptedActionReadsTheItemsDetailAgain() async {
+    let (model, sent) = detailedModel()
+
+    model.runItemAction(.init(id: "snooze", title: "Snooze"), on: item("A"))
+    await sent.wait(for: "items-refresh")
+    await settle { !model.isRefreshingItems("fixture") }
+
+    #expect(model.itemState(item("A")).reads == 1)
+  }
+
+  @Test func aFailedRereadKeepsTheDetailAndIsTriedAgain() async {
+    let (model, _) = detailedModel(refuse: { op, _ in op == "item" ? "offline" : nil })
+    model.refreshItems("fixture", olderThan: 0)
+    await settle { model.itemState(item("A")).detailError != nil }
+    #expect(model.itemState(item("A")).detailError == "offline")
+    #expect(model.itemState(item("A")).detail != nil)
+
+    model.loadItem(item("A"))
+
+    #expect(model.itemState(item("A")).reads == 2)
+  }
+
+  @Test func anActionSendsItsIdAndShowsItsRefusal() async throws {
+    let (recording, sent) = recordingModel(refuse: { op, _ in op == "items-do" ? "not allowed" : nil })
+    let model = itemsModel([item("A")], on: recording)
+
+    model.runItemAction(.init(id: "snooze", title: "Snooze"), on: item("A"))
+    await settle { model.itemState(item("A")).actionError != nil }
+
+    #expect(sent.value.first { $0.op == "items-do" }?.args == ["source": "fixture", "id": "A", "action": "snooze"])
+    #expect(model.itemState(item("A")).actionError == "not allowed")
+    #expect(model.itemState(item("A")).runningAction == nil)
+  }
+}
+
+/// Which answer tells the app when sbd last read the source.
+enum ItemReadReport: Sendable {
+  case poll
+  /// An `items-refresh` with this `maxAgeSeconds`.
+  case refresh(Int)
+}
+
+/// What sbd answers to an `items-refresh`.
+enum ItemRefreshReply: Sendable {
+  case list(WorkItemList)
+  case notAList
+  case refused
+}
+
+private func rows(_ ids: String...) -> WorkItemsContent {
+  .sections([WorkItemSection(title: nil, items: ids.map { item($0) })])
+}
+
+private let notAList = "sbd's answer to the refresh is not a list of items"
+
+@MainActor
+@Suite struct WorkItemFreshnessTests {
+  /// A model on the fixture's tab whose list sbd read at 1, with details that fit the rows of A and B. `send` answers
+  /// a refresh with a list that sbd read at `polledAt`, and counts the reads of a detail.
+  private func model(refreshPolledAt polledAt: Int64?, reads: Counter = Counter()) throws -> BoardModel {
+    let model = itemsModel([item("A"), item("B")])
+    for id in ["A", "B"] { model.work.items[item(id).key] = WorkItemState(detail: WorkItemDetail(item: item(id))) }
+    let refreshed = try JSON(encoding: list([item("A"), item("B")], polledAt: polledAt))
+    let detail = try JSON(encoding: WorkItemDetail(item: item("A"), body: "new"))
+    model.send = { op, _ in
+      if op == "item" { reads.increment() }
+      return op == "items-refresh" ? refreshed : op == "item" ? detail : .null
+    }
+    return model
+  }
+
+  /// The rows never change, so only sbd's read time tells the model that the details can be old. `reads` is how many
+  /// times the model then reads the current item's detail, and each other detail once it shows. sbd's read at 0 comes
+  /// after its read at 1, when its clock went back.
+  @Test(arguments: [
+    (ItemReadReport.poll, 2 as Int64?, 1), (.poll, 1, 0), (.poll, 0, 1), (.poll, nil, 0),
+    (.refresh(60), 2, 1), (.refresh(60), 1, 0), (.refresh(60), 0, 1), (.refresh(60), nil, 0),
+    (.refresh(0), 2, 1), (.refresh(0), 1, 1), (.refresh(0), 0, 1), (.refresh(0), nil, 1),
+  ])
+  func aNewerReadOfTheSourceReadsItsDetailsAgain(_ report: ItemReadReport, _ polledAt: Int64?, _ reads: Int)
+    async throws
+  {
+    let model = try model(refreshPolledAt: polledAt)
+
+    switch report {
+    case .poll: model.apply(itemRead: .success(list([item("A"), item("B")], polledAt: polledAt)), for: openPage)
+    case .refresh(let seconds):
+      model.refreshItems("fixture", olderThan: seconds)
+      await settle { !model.isRefreshingItems("fixture") }
+    }
+    await settle { model.itemState(item("A")).reading == nil }
+
+    #expect(model.itemState(item("A")).reads == reads)
+    #expect(model.itemState(item("B")).reads == 0)
+    model.loadItem(item("B"))
+    #expect(model.itemState(item("B")).reads == reads)
+  }
+
+  /// sbd reads the source while a read of the detail is on its way, so that read's answer can be the old detail. The
+  /// poll that reports sbd's read starts the new read, and the old answer lands last.
+  @Test func aDetailReadThatSbdsReadOvertakesIsReadAgain() async throws {
+    let model = itemsModel([item("A")])
+    let release = DispatchSemaphore(value: 0)
+    let reads = Counter()
+    let old = try JSON(encoding: WorkItemDetail(item: item("A"), body: "old"))
+    let new = try JSON(encoding: WorkItemDetail(item: item("A"), body: "new"))
+    model.send = { op, _ in
+      guard op == "item" else { return .null }
+      guard reads.increment() == 1 else { return new }
+      release.wait()
+      return old
+    }
+    model.loadItem(item("A"))
+    await settle { reads.value == 1 }
+
+    model.apply(itemRead: .success(list([item("A")], polledAt: 2)), for: openPage)
+    await settle { model.itemState(item("A")).detail?.body == "new" }
+    release.signal()
+    await settle { model.itemState(item("A")).reading == nil }
+    try await Task.sleep(for: .milliseconds(100))
+
+    #expect(reads.value == 2)
+    #expect(model.itemState(item("A")).detail?.body == "new")
+  }
+
+  /// The list that the app holds of the view open, sbd's answer to the refresh, whether the poll that follows works
+  /// (nil for no poll), and what the tab then shows. The poll that works answers sbd's cache, which sbd read at 1.
+  @Test(arguments: [
+    (
+      WorkItemList?.none, ItemRefreshReply.list(list([item("A")], polledAt: 2)), Bool?.some(false), rows("A"),
+      String?.some("offline")
+    ),
+    (nil, .list(list([item("A")], polledAt: 2)), true, rows("A"), nil),
+    (nil, .list(list([item("A")], polledAt: 2)), nil, rows("A"), nil),
+    (list([item("B")]), .list(list([item("A")], polledAt: 2)), nil, rows("A"), nil),
+    (list([item("A")]), .list(list([item("A")], error: "unreadable")), nil, rows("A"), "unreadable"),
+    (list([item("A")]), .list(list([], error: "unreadable", polledAt: nil)), nil, rows("A"), "unreadable"),
+    (list([item("A")]), .notAList, true, rows("A"), notAList),
+    (list([item("A")]), .notAList, false, rows("A"), notAList),
+    (nil, .notAList, nil, .failed(notAList), notAList),
+    (list([item("A")]), .refused, true, rows("A"), "offline"),
+    (nil, .refused, nil, .failed("offline"), "offline"),
+  ])
+  func aRefreshsReplyIsStoredAsAPollsAnswer(
+    _ held: WorkItemList?, _ reply: ItemRefreshReply, _ poll: Bool?, _ content: WorkItemsContent, _ warning: String?
+  ) async throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    if let held { model.apply(itemList: held, for: openPage) }
+    let descriptor = try #require(model.itemSource("fixture"))
+    let answer: JSON
+    if case .list(let answered) = reply { answer = try JSON(encoding: answered) } else { answer = .null }
+    model.send = { op, _ in
+      if op == "items-refresh", case .refused = reply { throw Refusal(description: "offline") }
+      return op == "items-refresh" ? answer : .null
+    }
+
+    model.refreshItems("fixture", olderThan: 60)
+    await settle { !model.isRefreshingItems("fixture") }
+    if let poll {
+      model.apply(
+        itemRead: poll ? .success(list([item("A")])) : .failure(Refusal(description: "offline")), for: openPage)
+    }
+
+    #expect(model.itemsContent(of: descriptor) == content)
+    #expect(model.itemsWarning(of: descriptor) == warning)
+  }
+
+  /// sbd answers a refresh with the source's first view, also while the tab shows another one.
+  @Test func aRefreshsReplyGoesToThePageOfItsView() async throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    let mine = WorkItemsState.Page(source: "fixture", view: "mine")
+    model.work.viewPicks["fixture"] = "mine"
+    model.apply(itemList: list([item("B")]), for: mine)
+    let refreshed = try JSON(encoding: list([item("A")], polledAt: 2))
+    model.send = { op, _ in op == "items-refresh" ? refreshed : .null }
+
+    model.refreshItems("fixture", olderThan: 60)
+    await settle { !model.isRefreshingItems("fixture") }
+
+    #expect(model.shownItems(of: "fixture").map(\.id) == ["B"])
+    #expect(model.work.lists[openPage]?.items.map(\.id) == ["A"])
+  }
+
+  /// The error in the list that sbd last answered, whether the last refresh failed, whether the last poll of the page
+  /// failed, and the warning above the rows. The app shows its own failed request first.
+  @Test(arguments: [
+    (String?.none, false, false, String?.none), ("bad file", false, false, "bad file"),
+    (nil, false, true, "offline"), ("bad file", false, true, "offline"),
+    (nil, true, false, "refused"), ("bad file", true, false, "refused"),
+    (nil, true, true, "refused"), ("bad file", true, true, "refused"),
+  ])
+  func aFailedRequestIsShownBeforeTheListsOwnError(
+    _ listError: String?, _ refused: Bool, _ pollFailed: Bool, _ warning: String?
+  ) throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    model.apply(itemList: list([item("A")], error: listError), for: openPage)
+    let descriptor = try #require(model.itemSource("fixture"))
+
+    if refused { model.work.refusals["fixture"] = .init(text: "refused", askedAt: nowMs()) }
+    if pollFailed { model.apply(itemRead: .failure(Refusal(description: "offline")), for: openPage) }
+
+    #expect(model.itemsWarning(of: descriptor) == warning)
+    #expect(model.itemsContent(of: descriptor) == rows("A"))
+  }
+
+  /// The view of the next list after a refused refresh, the errors of the list that the app held for that view (an
+  /// empty array when it held none), the next list's error, whether sbd read the source after the refresh, and the
+  /// warning. sbd answers from its cache, so a new error alone doesn't show that sbd tried a read since.
+  @Test(
+    arguments: [
+      ("open", [String?.none], String?.none, false, "refused"), ("open", [nil], "bad file", false, "refused"),
+      ("open", ["bad file"], "bad file", false, "refused"), ("open", ["bad file"], "no file", false, "refused"),
+      ("open", ["bad file"], nil, false, "refused"), ("mine", [], "bad file", false, "refused"),
+      ("mine", [nil], "bad file", false, "refused"), ("open", [nil], nil, true, nil),
+      ("open", ["bad file"], "no file", true, "no file"), ("mine", [], nil, true, nil),
+    ] as [(String, [String?], String?, Bool, String?)])
+  func onlyAReadAfterARefusedRefreshClearsTheRefusal(
+    _ view: String, _ held: [String?], _ next: String?, _ readSince: Bool, _ warning: String?
+  ) throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    let page = WorkItemsState.Page(source: "fixture", view: view)
+    for error in held { model.apply(itemList: list([item("A")], error: error), for: page) }
+    model.work.refusals["fixture"] = .init(text: "refused", askedAt: 10)
+    model.work.viewPicks["fixture"] = view
+
+    model.apply(itemList: list([item("A")], error: next, polledAt: readSince ? 11 : 1), for: page)
+
+    #expect(model.itemsWarning(of: try #require(model.itemSource("fixture"))) == warning)
+  }
+
+  /// A failed first poll of one view leaves the other views within reach.
+  @Test func aFailedFirstPollOfAViewKeepsTheOtherViews() throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    model.apply(itemList: list([item("A")]), for: openPage)
+    let descriptor = try #require(model.itemSource("fixture"))
+    let mine = WorkItemsState.Page(source: "fixture", view: "mine")
+
+    model.showItems("mine", of: "fixture")
+    model.apply(itemRead: .failure(Refusal(description: "offline")), for: mine)
+
+    let content = model.itemsContent(of: descriptor)
+    #expect(content == .failed("offline"))
+    #expect(try #require(WorkItemsNotice(content, source: "Fixture", id: "fixture")).offersViews)
+    model.showItems("open", of: "fixture")
+    #expect(model.itemsContent(of: descriptor) == rows("A"))
+    #expect(model.itemsWarning(of: descriptor) == nil)
+  }
+
+  /// Only a failed read is about one view. The other notices are about the whole source.
+  @Test(arguments: [
+    (WorkItemsContent.failed("why"), true), (.needsSignIn, false), (.needsSettings, false), (.needsApproval, false),
+  ])
+  func onlyAFailedReadsNoticeOffersTheOtherViews(_ content: WorkItemsContent, _ offers: Bool) throws {
+    #expect(try #require(WorkItemsNotice(content, source: "Fixture", id: "fixture")).offersViews == offers)
+  }
+
+  /// Whether the session list holds the row's session when Open Session runs, whether the next list holds it, and the
+  /// selection after that list. s9 is the session of a Start that no list has held yet.
+  @Test(arguments: [(true, true, String?.some("s1")), (true, false, nil), (false, true, "s9"), (false, false, "s9")])
+  func openSessionKeepsASessionSelectedOnlyWhileAListCanHoldIt(_ listed: Bool, _ next: Bool, _ selected: String?) throws
+  {
+    let session = listed ? "s1" : "s9"
+    var row = item("A")
+    row.session = session
+    let model = itemsModel([row], on: appliedModel([needsItem("s1"), needsItem("s2")]))
+
+    model.openItemSession(row)
+    #expect(model.selection == session)
+    model.apply(.success([needsItem("s2")] + (next ? [needsItem(session)] : [])), followups: nil)
+
+    #expect(model.selection == selected)
+    #expect(model.visibleView == (selected == nil ? .source("fixture") : nil))
+  }
+
+  /// The row's session, the session list after the refresh, and what the row then names and Open Session selects.
+  /// s1 stays listed, the refresh drops s2, and s9 is the session of a Start that no refresh has listed yet.
+  @Test(arguments: [
+    (String?.none, "open", String?.none), ("s1", "open", "s1"), ("s2", "open", nil), ("s9", "open", "s9"),
+    ("s1", "mine", "s1"), ("s2", "mine", nil), ("s9", "mine", "s9"),
+  ])
+  func aRowNamesNoSessionThatTheSessionListDropped(_ session: String?, _ view: String, _ kept: String?) throws {
+    var row = item("A")
+    row.session = session
+    let model = itemsModel([], on: appliedModel([needsItem("s1"), needsItem("s2")]))
+    let page = WorkItemsState.Page(source: "fixture", view: view)
+    model.showItems(view, of: "fixture")
+    model.apply(itemList: list([row]), for: page)
+
+    model.apply(.success([needsItem("s1")]), followups: nil)
+
+    let shown = try #require(model.work.lists[page]?.items.first)
+    #expect(shown.session == kept)
+    #expect(model.itemSession(shown) == kept)
+    model.openItemSession(shown)
+    #expect(model.selection == kept)
+    #expect(model.visibleView == (kept == nil ? .source("fixture") : nil))
+  }
+
+  /// Whether a read of the page worked before, the polls that follow, and what the tab then shows.
+  @Test(arguments: [
+    (false, [false], WorkItemsContent.failed("offline"), String?.some("offline")),
+    (false, [true], .sections([WorkItemSection(title: nil, items: [item("A")])]), nil),
+    (true, [false], .sections([WorkItemSection(title: nil, items: [item("A")])]), "offline"),
+    (true, [false, true], .sections([WorkItemSection(title: nil, items: [item("A")])]), nil),
+    (false, [false, true], .sections([WorkItemSection(title: nil, items: [item("A")])]), nil),
+    (true, [true, false, false], .sections([WorkItemSection(title: nil, items: [item("A")])]), "offline"),
+  ])
+  func aFailedPollIsShownUntilAPollWorks(
+    _ read: Bool, _ polls: [Bool], _ content: WorkItemsContent, _ warning: String?
+  ) throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    model.show(.source("fixture"))
+    if read { model.apply(itemList: list([item("A")]), for: openPage) }
+    let descriptor = try #require(model.itemSource("fixture"))
+
+    for works in polls {
+      model.apply(
+        itemRead: works ? .success(list([item("A")])) : .failure(Refusal(description: "offline")), for: openPage)
+    }
+
+    #expect(model.itemsContent(of: descriptor) == content)
+    #expect(model.itemsWarning(of: descriptor) == warning)
+  }
+
+  /// The model's own poll asks a client that reaches no sbd.
+  @Test func theModelsPollShowsItsFailure() async throws {
+    let model = itemsModel([item("A")])
+    let descriptor = try #require(model.itemSource("fixture"))
+
+    model.refresh(followups: true)
+    await settle { model.itemsWarning(of: descriptor) != nil }
+
+    #expect(model.itemsWarning(of: descriptor) != nil)
+    #expect(model.shownItems(of: "fixture").map(\.id) == ["A"])
+  }
+
+  /// Whether the app listed the source with the views open and mine and holds rows of open, how sbd then lists the
+  /// source, and the views, the rows, and the warning that the tab then has. sbd refuses the poll of a view that it
+  /// doesn't list.
+  @Test(arguments: [
+    (true, SourceDescriptor.State.failed("unreadable"), ["all"], ["open", "mine"], ["A"], String?.some("unreadable")),
+    (true, .failed("unreadable"), ["open", "mine"], ["open", "mine"], ["A"], "unreadable"),
+    (true, .ready, ["all"], ["all"], [], nil),
+    (true, .ready, ["open", "mine"], ["open", "mine"], ["A"], "fixture has no view open"),
+    (true, .needsSignIn, ["all"], ["all"], [], nil),
+    (false, .failed("unreadable"), ["all"], ["all"], [], "unreadable"),
+  ])
+  func aSourceThatSbdNeverReadKeepsItsViews(
+    _ held: Bool, _ state: SourceDescriptor.State, _ listed: [String], _ views: [String], _ rows: [String],
+    _ warning: String?
+  ) throws {
+    let model = held ? itemsModel([item("A")]) : offlineModel()
+    model.show(.source("fixture"))
+
+    model.apply(itemSources: [source(views: listed, state: state)])
+    model.apply(itemRead: .failure(Refusal(description: "fixture has no view open")), for: openPage)
+
+    let descriptor = try #require(model.itemSource("fixture"))
+    #expect(descriptor.views.map(\.id) == views)
+    #expect(model.shownItems(of: "fixture").map(\.id) == rows)
+    #expect(model.itemsWarning(of: descriptor) == warning)
+
+    model.apply(itemSources: [source(views: ["all"])])
+    #expect(model.itemSource("fixture")?.views.map(\.id) == ["all"])
+  }
+
+  @Test func aFailedPollOfAnotherViewIsNotShown() throws {
+    let model = itemsModel([item("A")])
+    let descriptor = try #require(model.itemSource("fixture"))
+
+    model.apply(itemRead: .failure(Refusal(description: "offline")), for: .init(source: "fixture", view: "mine"))
+
+    #expect(model.itemsWarning(of: descriptor) == nil)
+  }
+
+  /// The page that the app holds, sbd's answer, and the list that the app then holds. A nil `polledAt` means that this
+  /// sbd never read the source, as after a restart.
+  @Test(arguments: [
+    (
+      list([item("A")]) as WorkItemList?, list([], error: "unreadable", polledAt: nil),
+      list([item("A")], error: "unreadable")
+    ),
+    (list([item("A")], error: "old"), list([], polledAt: nil), list([item("A")])),
+    (list([item("A")]), list([item("B")], error: "unreadable", polledAt: nil), list([item("A")], error: "unreadable")),
+    (list([item("A")]), list([], polledAt: 2), list([], polledAt: 2)),
+    (list([item("A")]), list([item("A")], error: "unreadable"), list([item("A")], error: "unreadable")),
+    (list([item("A")]), list([item("B")], polledAt: 0), list([item("B")], polledAt: 0)),
+    (nil, list([], error: "unreadable", polledAt: nil), list([], error: "unreadable", polledAt: nil)),
+    (
+      list([], error: "first", polledAt: nil), list([], error: "second", polledAt: nil),
+      list([], error: "second", polledAt: nil)
+    ),
+  ])
+  func anSbdThatNeverReadTheSourceKeepsTheAppsItems(_ held: WorkItemList?, _ answer: WorkItemList, _ kept: WorkItemList)
+    throws
+  {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    model.show(.source("fixture"))
+    if let held { model.apply(itemList: held, for: openPage) }
+
+    model.apply(itemList: answer, for: openPage)
+
+    #expect(model.work.lists[openPage] == kept)
+    let descriptor = try #require(model.itemSource("fixture"))
+    #expect(model.itemsWarning(of: descriptor) == kept.error)
+    let failed = kept.polledAt == nil && kept.items.isEmpty
+    #expect((model.itemsContent(of: descriptor) == .failed(kept.error ?? "")) == failed)
+  }
+
+  /// What the read of the detail that follows Start's answer finds.
+  enum Reread: Sendable { case holder, noHolder, failure }
+
+  /// Whether a read of the detail that knows no holder is on its way when Start answers that Ana holds the item, what
+  /// the read after that answer finds, and who then holds the item. The read on its way answers last.
+  @Test(arguments: [
+    (true, Reread.holder, String?.some("Ana")), (true, .failure, "Ana"), (true, .noHolder, nil),
+    (false, .holder, "Ana"), (false, .failure, "Ana"), (false, .noHolder, nil),
+  ])
+  func onlyAReadAfterStartsAnswerReplacesItsHolder(_ inFlight: Bool, _ reread: Reread, _ holder: String?) async throws {
+    let model = itemsModel([item("A")])
+    let ana = WorkItemHolder(name: "Ana")
+    let held = try JSON(encoding: ItemStart(heldBy: ana))
+    let free = try JSON(encoding: WorkItemDetail(item: item("A"), body: "free"))
+    let taken = try JSON(encoding: WorkItemDetail(item: item("A"), body: "taken", holder: ana))
+    let release = DispatchSemaphore(value: 0)
+    let reads = Counter()
+    let answers = Counter()
+    model.send = { op, _ in
+      if op == "items-start" { return held }
+      guard op == "item" else { return .null }
+      defer { answers.increment() }
+      if inFlight, reads.increment() == 1 {
+        release.wait()
+        return free
+      }
+      switch reread {
+      case .holder: return taken
+      case .noHolder: return free
+      case .failure: throw Refusal(description: "offline")
+      }
+    }
+    if inFlight {
+      model.loadItem(item("A"))
+      await settle { reads.value == 1 }
+    }
+
+    model.startItem(item("A")) { nil }
+    await settle { answers.value == 1 }
+    await settle { !model.itemState(item("A")).starting && model.itemState(item("A")).reading == nil }
+    release.signal()
+    await settle { answers.value == (inFlight ? 2 : 1) }
+    try await Task.sleep(for: .milliseconds(100))
+
+    #expect(model.itemHolder(item("A"))?.name == holder)
+    #expect(model.showsItemStart(item("A")) == (holder == nil))
+  }
+}
+
+@MainActor
+@Suite struct WorkItemDetailPaneTests {
+  @Test func aHolderWithoutATimeHoldsTheItem() {
+    let since = "2026-12-22T10:00:00Z"
+    let now = Transcript.milliseconds(since)! + 3_600_000
+    let line = { WorkItemDetailPane.holderLine($0, now: now) }
+
+    #expect(line(WorkItemHolder(name: "Ana")) == "Ana holds this item")
+    #expect(line(WorkItemHolder(name: "Sam", isYou: true)) == "You (Sam) hold this item")
+    #expect(line(WorkItemHolder(name: "Ana", since: since)) == "Ana has worked on this item since 1h ago")
+  }
+
+  @Test(
+    arguments: [
+      ("https://example.com", true), ("HTTP://example.com", true), ("mailto:a@example.com", true),
+      ("file:///Applications/Tool.app", false), ("smb://example.com/share", false), ("ssh://example.com", false),
+      ("docs/setup.md", false),
+    ])
+  func aBodyOpensOnlyWebAndMailLinks(_ link: String, _ opens: Bool) throws {
+    #expect(try #require(URL(string: link)).isWebOrMail == opens)
+  }
+}
+
+#if DEBUG
+  /// A source picks its tab's title, so it can repeat another menu command's title.
+  @Suite struct SourceTitleMenuTests {
+    private func tabs(_ title: String) -> [TabDescriptor] {
+      TabDescriptor.withShortcuts(
+        MainView.allCases.map { TabDescriptor($0) } + [TabDescriptor(.source("x"), title: title, symbol: "bolt")])
+    }
+
+    /// The menu item of each shortcut that the app offers for `tabs`.
+    @MainActor private func items(_ tabs: [TabDescriptor]) -> [ShellSelfTest.MenuKey] {
+      AppShortcut.available(in: tabs).filter { $0.kind == .menu || $0.kind == .menuAlternate }.compactMap { entry in
+        entry.menuTitles(in: tabs).first.map { .init(title: $0, press: .init(entry.keys[0])) }
+      }
+    }
+
+    @MainActor @Test(arguments: ["Recent Places", "Inbox", "Linear"])
+    func aRepeatedTitleIsNoMismatch(_ title: String) {
+      let tabs = tabs(title)
+      let items = items(tabs)
+
+      #expect(ShellSelfTest.menuShortcutMismatches(items, in: tabs) == [])
+      #expect(ShellSelfTest.menuShortcutMismatches(items.reversed(), in: tabs) == [])
+    }
+
+    @MainActor @Test func aCommandThatIsMissingBesideATabOfItsTitleIsStillReported() {
+      let tabs = tabs("Recent Places")
+      let press = AppShortcut.Press(AppShortcut.showRecentPlaces.keys[0])
+      let items = items(tabs).filter { $0.press != press }
+
+      #expect(ShellSelfTest.menuShortcutMismatches(items, in: tabs) == ["missing showRecentPlaces"])
+    }
+
+    /// macOS adds the item, so its key is right even though a tab has its title.
+    @MainActor @Test func aSystemItemWithATabsTitleIsNoMismatch() throws {
+      let press = try #require(AppShortcut.systemPresses.first)
+      let tabs = tabs("Tab Bar")
+      let system = ShellSelfTest.MenuKey(title: "Show Tab Bar", press: press)
+
+      #expect(ShellSelfTest.menuShortcutMismatches([system] + items(tabs), in: tabs) == [])
+      let missing = ShellSelfTest.menuShortcutMismatches(
+        [system] + items(tabs).filter { $0.title != "Show Tab Bar" }, in: tabs)
+      #expect(missing == ["missing showView(6)"])
+    }
+  }
+#endif
+
+@Suite struct SessionHeaderItemTests {
+  private func link(_ url: String?) -> SessionInfo.Fact? {
+    var s = needsItem("s1")
+    s.item = Box(WorkItemRef(source: "fixture", id: "SEC-12", title: "Rotate the key", url: url))
+    return SessionInfo(session: s).facts.first { $0.kind == .item }
+  }
+
+  @Test func theHeaderNamesTheItemAndLinksItsHttpsUrl() {
+    let badge = link("https://example.com/SEC-12")
+
+    #expect(badge?.text == "SEC-12")
+    #expect(badge?.help == "Work item SEC-12: Rotate the key")
+    #expect(badge?.url?.absoluteString == "https://example.com/SEC-12")
+  }
+
+  @Test(arguments: [nil, "javascript:alert(1)", "file:///etc/passwd", "http://example.com"])
+  func anItemWithoutAnHttpsUrlHasNoLink(_ url: String?) {
+    #expect(link(url)?.text == "SEC-12")
+    #expect(link(url)?.url == nil)
+  }
+
+  @Test func aSessionWithNoItemHasNoBadge() {
+    #expect(!SessionInfo(session: needsItem("s1")).facts.contains { $0.kind == .item })
+  }
+}

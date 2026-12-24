@@ -928,15 +928,16 @@ enum TaskLinkTarget: CaseIterable {
   }
 }
 
-/// What the chat waits on the user for when its pane would paste. A permission, question, or trust dialog, or a
-/// claude that can't go on, shows in the pane in place of the prompt. An MCP, send, or script card shows only in the
+/// What the chat waits on the user for when its pane would paste. A permission, question, trust, or account
+/// dialog, or a claude that can't go on, shows in the pane in place of the prompt. An MCP, send, or script card shows only in the
 /// app, and the pane keeps its prompt.
 enum InsertWait: CaseIterable {
-  case nothing, permissionCard, questionCard, trustCard, openPrompt, blockedClaude, mcpCard, sendCard, scriptCard
+  case nothing, permissionCard, questionCard, trustCard, accountCard, openPrompt, blockedClaude, mcpCard, sendCard,
+    scriptCard
 
   var coversPrompt: Bool {
     switch self {
-    case .permissionCard, .questionCard, .trustCard, .openPrompt, .blockedClaude: true
+    case .permissionCard, .questionCard, .trustCard, .accountCard, .openPrompt, .blockedClaude: true
     case .nothing, .mcpCard, .sendCard, .scriptCard: false
     }
   }
@@ -948,6 +949,7 @@ enum InsertWait: CaseIterable {
     case .permissionCard: s = try carded(s, kind: .permission)
     case .questionCard: s = try carded(s, kind: .question)
     case .trustCard: s = try carded(s, kind: .trust)
+    case .accountCard: s = try carded(s, kind: .account)
     case .mcpCard: s = try carded(s, kind: .mcp)
     case .sendCard: s = try carded(s, kind: .send)
     case .scriptCard: s = try carded(s, kind: .script)
@@ -1033,7 +1035,7 @@ struct InsertDelivery: Sendable, CustomTestStringConvertible {
     #expect(model.terminalInsert(for: "oc") == nil)
   }
 
-  /// sbd's idle clear can give a stopped chat a new conversation while its start waits for a live slot.
+  /// A clear can give a stopped chat a new conversation while its start waits for a live slot.
   @Test(arguments: InsertConversation.allCases)
   func aRefreshForgetsAnExampleWhoseConversationEnded(_ conversation: InsertConversation) throws {
     let model = appliedModel([InsertDelivery.chat(live: false)])

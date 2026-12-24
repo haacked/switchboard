@@ -205,6 +205,77 @@ extension Instance {
   }
 }
 
+/// Manual mode on a Codex account. sbd can't confirm that Codex asks before it acts, so it runs no manual mode session
+/// on Codex. Only the `new` and `followup-add` requests take `manualMode`, because `sb` has no flag for it.
+@Suite(.blocking(timeLimit: .seconds(180))) struct CodexManualModeTests {
+  enum Request: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case new, followup
+    var testDescription: String { rawValue }
+
+    var op: String { self == .new ? "new" : "followup-add" }
+
+    func args(_ checkout: String) -> [String: JSON] {
+      switch self {
+      case .new: ["path": .string(checkout), "worktree": true, "branch": "kid", "prompt": "one"]
+      case .followup: ["repository": "acme/widgets", "branch": "kid", "prompt": "one"]
+      }
+    }
+  }
+
+  /// What puts the session on the Codex account.
+  enum Choice: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case account, project
+    var testDescription: String { rawValue }
+  }
+
+  /// A follow-up is refused when it is added, not when it starts. The control is the same request without manual mode.
+  @Test(arguments: Request.allCases, Choice.allCases)
+  func manualModeIsRefusedOnACodexAccount(_ request: Request, _ choice: Choice) throws {
+    let repos = try Repos()
+    let sbd = try Instance.codexInstance(repos)
+    let checkout = "\(repos.root)/acme/widgets"
+    var args = request.args(checkout)
+    switch choice {
+    case .account: args["account"] = .string(Instance.codexName)
+    case .project: args["group"] = .string(try sbd.codexProject().id)
+    }
+
+    let refusal = try sbd.expectNoTrace(in: checkout) {
+      failure(sbd, request.op, args.merging(["manualMode": true]) { $1 })
+    }
+
+    #expect(refusal.contains("Codex") && refusal.contains("manual mode"), "\(refusal)")
+    #expect(try sbd.client.call("followup-ls", as: [SessionSummary].self).isEmpty)
+    #expect(sbd.codexLaunches().isEmpty)
+
+    let control = try sbd.client.call(request.op, args, as: SessionSummary.self)
+    #expect(control.agent == .codex)
+  }
+
+  /// An older sbd let a manual mode session start on Codex. The control is the same session's resume before its row
+  /// says manual mode.
+  @Test func aCodexSessionInManualModeRefusesItsNextLaunch() throws {
+    let sbd = try Instance.codexInstance()
+    let s = try sbd.idleCodex(try sbd.makeRepo())
+    try sbd.stop(s.id)
+    try sbd.codexTurn(s.id, "again")
+    try sbd.stop(s.id)
+    let launches = sbd.codexLaunches().count
+    sbd.stopSbd()
+    let update = try sbd.sqlite(
+      "UPDATE sessions SET json = json_set(json, '$.manualMode', json('true')) WHERE id = '\(s.id)'")
+    try #require(update.status == 0, "\(update.stderr)")
+    try sbd.startSbd()
+    let seen = try sbd.events(s.id).map(\.id).max() ?? 0
+
+    let r = try sbd.run(["send", s.id, "once more"])
+
+    try sbd.waitForRefusal(r, of: s.id, after: seen, containing: "manual mode")
+    #expect(sbd.codexLaunches().count == launches)
+    sbd.expectClaudeNeverRan(in: [sbd.codexHome])
+  }
+}
+
 /// Stage 7: the MCP `spawn` tool's `account` parameter takes a Claude or a Codex account.
 @Suite(.blocking(timeLimit: .seconds(120))) struct CodexMCPSpawnToolTests {
   @Test func theSpawnToolsAccountParameterNamesBothAgents() throws {
@@ -426,13 +497,17 @@ extension Instance {
     #expect(try shown(sbd).account == nil)
   }
 
-  /// `/private` + the folder is another spelling of the folder under /tmp.
   @Test func aGroupOfCodexSessionsTakesTheirCodexAccount() throws {
     let sbd = try Instance.codexInstance()
+    #if os(Linux)
+      let otherSpelling = "/tmp/.." + sbd.codexHome
+    #else
+      let otherSpelling = "/private" + sbd.codexHome
+    #endif
     let member = try sbd.newCodex(try sbd.makeRepo(), name: "cxm")
     _ = try addGroup(sbd, member.id)
 
-    for ref in guards.refs(sbd) + ["/private" + sbd.codexHome] {
+    for ref in guards.refs(sbd) + [otherSpelling] {
       try sbd.sb("group", "account", "--json", "Flags", "--clear")
       try bind(sbd, to: ref)
       #expect(try shown(sbd).account.map(real) == real(sbd.codexHome), "\(ref)")

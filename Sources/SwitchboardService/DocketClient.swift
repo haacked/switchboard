@@ -5,10 +5,12 @@ import SwitchboardCore
 /// for programs. Each `run` starts docket, makes its calls, and closes stdin,
 /// which ends the server.
 final class DocketClient {
-  private let rpc: StdioRPC
+  private let connection: MCPConnection
 
-  private init(rpc: StdioRPC) {
-    self.rpc = rpc
+  private init(_ connection: MCPConnection) { self.connection = connection }
+
+  struct Failure: Error, CustomStringConvertible {
+    let description: String
   }
 
   /// Runs `<docket> mcp` with `env`, initializes the session, and passes the
@@ -17,26 +19,30 @@ final class DocketClient {
   static func run<T>(
     docket: String, env: [String: String], timeout: Double, _ body: (DocketClient) throws -> T
   ) throws -> T {
-    try StdioRPC.run(executable: docket, args: ["mcp"], env: env, timeout: timeout, name: "docket") { rpc in
-      _ = try rpc.request("initialize", MCPClient.initializeParams)
-      try rpc.send(MCPClient.initialized)
-      return try body(DocketClient(rpc: rpc))
+    let server: MCPStdioTransport
+    do {
+      server = try MCPStdioTransport(program: docket, arguments: ["mcp"], environment: env, timeout: timeout)
+    } catch let error as MCPError {
+      throw Failure(error)
+    }
+    defer { server.close() }
+    func ended(_ failure: Failure) -> Failure {
+      let err = server.terminate()
+      return err.isEmpty ? failure : Failure(description: "\(failure.description): \(oneLine(err, max: 300))")
+    }
+    do {
+      return try body(DocketClient(try MCPConnection(over: server)))
+    } catch let error as MCPError {
+      throw ended(Failure(error))
+    } catch let failure as Failure {
+      throw ended(failure)
     }
   }
 
   /// Calls a docket tool and returns its structured result. A tool error
   /// throws with docket's text.
   func call(_ tool: String, _ arguments: JSON = [:]) throws -> JSON {
-    let result = try rpc.request("tools/call", MCPClient.toolCall(name: tool, arguments: arguments))
-    let text = MCPClient.text(of: result)
-    if result["isError"]?.bool == true {
-      throw StdioRPC.Failure(description: text.isEmpty ? "docket's \(tool) failed" : text)
-    }
-    if let structured = result["structuredContent"] { return structured }
-    guard let parsed = JSON.parse(text) else {
-      throw StdioRPC.Failure(description: "docket's \(tool) returned no JSON")
-    }
-    return parsed
+    try connection.answer(tool, arguments)
   }
 
   /// The open reviews, which `list_reviews` reads from claude and GitHub first.
@@ -50,7 +56,7 @@ final class DocketClient {
     var arguments: [String: JSON] = ["pull_request": .string(pullRequest)]
     if let existing { arguments["existing"] = .string(existing) }
     guard let started = try call("start_review", .object(arguments))["review"] else {
-      throw StdioRPC.Failure(description: "docket's start_review returned no review")
+      throw Failure(description: "docket's start_review returned no review")
     }
     return try DocketClient.review(started)
   }
@@ -64,5 +70,18 @@ final class DocketClient {
   /// A review from a tool result's `review`, or from an element of `reviews`.
   static func review(_ value: JSON) throws -> DocketReview {
     try snakeCase.decode(DocketReview.self, from: Data(value.text.utf8))
+  }
+}
+
+extension DocketClient.Failure {
+  init(_ error: MCPError) {
+    switch error {
+    // sbd ends docket at the deadline.
+    case .timedOut: description = MCPError.exited.message(server: "docket")
+    case .tool(let name, let text): description = text.isEmpty ? "docket's \(name) failed" : text
+    case .notJSON(let tool, _): description = "docket's \(tool) returned no JSON"
+    case .exited, .rpc, .tooLarge, .launch, .transport, .http, .redirected, .notJSONRPC, .noResult:
+      description = error.message(server: "docket")
+    }
   }
 }

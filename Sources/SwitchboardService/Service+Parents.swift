@@ -21,7 +21,8 @@ extension Service {
     let isDocket = e.session.docket != nil
     // Until its first prompt, a child waits for the prompt that started it. A docket row never gets a prompt.
     if !isDocket, facts.prompts == 0, facts.lastReply == nil { return (.fresh, "") }
-    let verdict = evaluate(e.session, facts, now: now)
+    // `digest` skips a paused child, and `seedMark` must not record the pause as something that the parent heard.
+    let verdict = unpaused(e.session, facts, now: now)
     let needs = isDocket && verdict.state == .needsYou ? verdict.reason : nil
     return (ChildMark(state: verdict.state, pr: facts.pr?.number, needs: needs), verdict.reason)
   }
@@ -87,12 +88,14 @@ extension Service {
   /// digest, because each digest stays in the conversation's context for every
   /// later call. sbd counts the digest as heard once it returns it. The
   /// operator gets none, because its turns come from schedules and waits that
-  /// carry their own status.
+  /// carry their own status. A paused child that isn't marked done gives no line and keeps its mark, so the first
+  /// digest after its resume reports the net change.
   func digest(_ parent: String, now: Int64) -> String? {
     guard entries[parent]?.session.kind.getsChildDigest == true else { return nil }
     var lines: [String] = []
     for id in entries.keys.sorted() {
       guard let e = entries[id], parentOf(e.session) == parent else { continue }
+      if e.session.isPausedNotDone { continue }
       let (heard, current, reason) = hear(id, now: now)
       if let line = ParentDigest.line(
         name: e.session.name, id: id, heard: heard, now: current, reason: reason, prURL: prURL(id))
@@ -122,7 +125,7 @@ extension Service {
   }
 
   func canTakeNotice(_ e: Entry, now: Int64) -> Bool {
-    Pause.blocker(e.session) == nil && !messageWaiting(e, now: now) && !e.facts.turnRunning
-      && !mcpStarting(now: now)
+    e.session.messageHold == nil && !messageWaiting(e, now: now)
+      && !e.facts.turnRunning && !mcpStarting(now: now)
   }
 }

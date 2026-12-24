@@ -43,10 +43,7 @@ private func issueSource(_ a: Args, _ words: [String]) {
   if a.values["--host"] != nil { die("sb issues source can't name a GitLab source yet") }
   // sb ignores a flag it doesn't know or doesn't read here, so one meant to name a GitLab source would act on the
   // GitHub source.
-  let unread = a.switches.subtracting(["--json"]).union(Set(a.allValues.keys).subtracting(["--label", "--person"]))
-  if let unknown = unread.sorted().first {
-    die("sb issues source doesn't take \(unknown)")
-  }
+  requireKnownFlags(a, "issues source", switches: ["--json"], values: ["--label", "--person"])
   var args = a.strings(["--label": "label", "--person": "person"])
   let result: JSON
   switch words.first {
@@ -77,8 +74,8 @@ private func printIssues(_ list: IssueList, hiddenBacklog: Int) {
   for bucket in IssueBucket.allCases {
     printIssueSection(bucket.title, shown.filter { $0.bucket == bucket })
   }
-  printIssueSection("Backlog", list.issues.filter(\.backlog))
-  if hiddenBacklog > 0 { print("Backlog (\(hiddenBacklog)) hidden") }
+  printIssueSection(IssueInbox.backlogTitle, list.issues.filter(\.backlog))
+  if hiddenBacklog > 0 { print("\(IssueInbox.backlogTitle) (\(hiddenBacklog)) hidden") }
   if list.issues.isEmpty && hiddenBacklog == 0 { print("No open issues from \(list.sources.count) sources.") }
 }
 

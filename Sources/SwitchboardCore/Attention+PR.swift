@@ -23,7 +23,9 @@ extension Attention {
       return Verdict(state: .done, reason: "\(what); \(next)\(facts.turnRunning ? " once it stops" : "")")
     }
     if facts.turnRunning { return nil }
-    return Verdict(state: .needsYou, reason: "\(what); commit or discard the uncommitted changes", kind: .review)
+    var v = Verdict(state: .needsYou, reason: "\(what); commit or discard the uncommitted changes", kind: .review)
+    v.replacedByTurn = true
+    return v
   }
 
   /// Done for a work session that never had a PR, once the user acknowledged the item of a last reply that asks
@@ -41,10 +43,10 @@ extension Attention {
   /// for such a session.
   public static func awaitsFolderCheck(kind: SessionKind, _ facts: SessionFacts, now: Int64) -> Bool {
     guard kind == .work, facts.pr == nil, facts.prNumbers.isEmpty, !facts.turnRunning, facts.prompts > 0,
-      facts.snooze == nil, !facts.subagentsRunning(now: now), !facts.jobsRunning(now: now),
-      case .other = classify(facts.askReply ?? ""), let ack = facts.acknowledgment
+      !facts.subagentsRunning(now: now), !facts.jobsRunning(now: now),
+      case .other = classify(facts.askReply ?? ""), let ack = facts.acknowledgment?.value, !facts.summaryAskWaits
     else { return false }
-    return ack.covers(replyVerdict(facts.askReply ?? ""), facts)
+    return ack.stands(for: replyVerdict(facts.askReply ?? ""), facts, kind: kind)
   }
 
   /// The rules for an open PR of a session whose turn has ended: a merged
@@ -83,12 +85,23 @@ extension Attention {
     if !current.isEmpty {
       return Verdict(
         state: .needsYou, reason: oneLine("address the changes that \(names(current)) requested on \(n)"),
-        options: [ask("Address the review", "Address the changes that \(names(current)) requested on \(n).")])
+        options: [
+          ask(
+            "Address the review",
+            Prompts.library.review(
+              .changesRequested,
+              ReviewPrompt.values(repo: pr.repo, number: pr.number, url: pr.url, names: names(current))))
+        ])
     }
     if pr.changesRequestedUnnamed {
       return Verdict(
         state: .needsYou, reason: "address the requested changes on \(n)",
-        options: [ask("Address the review", "Address the requested changes on \(n).")])
+        options: [
+          ask(
+            "Address the review",
+            Prompts.library.review(
+              .changesRequestedUnnamed, ReviewPrompt.values(repo: pr.repo, number: pr.number, url: pr.url)))
+        ])
     }
     if pr.queue == .removed, pr.queueCancelledByUser != true {
       let label = pr.queueLabel.map { " (\($0))" } ?? ""

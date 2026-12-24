@@ -2,34 +2,14 @@ import Foundation
 import SwitchboardCore
 import Testing
 
-extension CustomTestStringConvertible where Self: RawRepresentable, Self.RawValue == String {
-  var testDescription: String { rawValue }
-}
-
-/// One case of a parameterized test, described by the name of the test it stands for.
-struct Named<Value: Sendable>: Sendable, CustomTestStringConvertible {
-  let testDescription: String
-  let value: Value
-
-  init(_ name: String, _ value: Value) {
-    testDescription = name
-    self.value = value
+extension Instance {
+  /// The rows of `sb triage --json`.
+  func triageJSON() throws -> [JSON] {
+    try #require(JSON.parse(try sb("triage", "--json"))?.array)
   }
 }
 
-func decode<T: Decodable>(_ type: T.Type, _ text: String) throws -> T { try JSONCoding.decode(type, from: text) }
-
 func decode(_ text: String) throws -> SessionSummary { try JSONCoding.decode(SessionSummary.self, from: text) }
-
-/// Signs the program at `path` with an ad hoc signature. macOS kills a copy of a system program that keeps Apple's
-/// signature, and a program that a test builds needs a signature for sbd to read its code.
-func signAdHoc(_ path: String) throws {
-  let signed = try runCommand("/usr/bin/codesign", ["--force", "-s", "-", path])
-  guard signed.status == 0 else { throw TestError(description: "codesign failed: \(signed.stderr)") }
-}
-
-/// The environment of a command that Claude runs inside the session.
-func inside(_ id: String) -> [String: String] { ["SB_SESSION_ID": id, "CLAUDECODE": "1"] }
 
 func url(_ repo: String, _ number: Int) -> String { "https://github.com/\(repo)/pull/\(number)" }
 
@@ -105,10 +85,6 @@ func needsYouSession(_ sbd: Instance, name: String = "t") throws -> SessionSumma
   }
 }
 
-func addGroup(_ sbd: Instance, _ name: String, _ sessions: String...) throws -> GroupSummary {
-  try decode(GroupSummary.self, sbd.sb(["group", "add", "--json", name] + sessions))
-}
-
 /// Opens the group's chat, and creates it the first time.
 func chat(_ sbd: Instance, _ group: String) throws -> SessionSummary {
   try decode(SessionSummary.self, sbd.sb("chat", group, "--json"))
@@ -127,8 +103,6 @@ func replied(
   let id = try #require(try send(sbd, group, text)["id"]?.string, sourceLocation: sourceLocation)
   return try sbd.waitFor(id, "the reply to \(text)") { $0.lastReply == "Done: \(text)" }
 }
-
-func ls(_ sbd: Instance) throws -> [SessionSummary] { try decode([SessionSummary].self, sbd.sb("ls", "--json")) }
 
 func chatFolder(_ sbd: Instance, _ group: GroupSummary) -> String { "\(sbd.home.path)/chats/\(group.id)" }
 
@@ -161,11 +135,6 @@ func configText(_ sbd: Instance) throws -> String {
   try String(contentsOfFile: sbd.home.config, encoding: .utf8)
 }
 
-/// The strings of a JSON list.
-func strings(_ value: JSON?) -> [String] { value?.array?.compactMap(\.string) ?? [] }
-
-func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
-
 func row(_ text: String) throws -> ScheduleRow { try JSONCoding.decode(ScheduleRow.self, from: text) }
 
 func requests(_ github: FakeGitHub, _ method: String, to path: String) -> [FakeGitHub.RESTRequest] {
@@ -190,34 +159,6 @@ func paneExists(_ t: Terminals, _ target: String) throws -> Bool {
 func runsSleep(_ pid: pid_t) -> Bool {
   guard let r = try? runCommand("/bin/ps", ["-o", "comm=", "-p", String(pid)]) else { return false }
   return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("sleep")
-}
-
-func suiteFile(_ type: String, _ tests: String...) -> String {
-  "import Testing\n\nstruct \(type) {\n" + tests.map { "  @Test func \($0)() {}\n" }.joined() + "}\n"
-}
-
-/// The JSON that the command printed.
-func parse(_ r: CommandResult, sourceLocation: SourceLocation = #_sourceLocation) throws -> JSON {
-  try #require(
-    JSON.parse(r.stdout), Comment(rawValue: "stdout: \(r.stdout)\nstderr: \(r.stderr)"), sourceLocation: sourceLocation)
-}
-
-/// Writes the file. It makes the folder first.
-func write(_ text: String, to path: String) throws {
-  try FileManager.default.createDirectory(
-    atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-  try text.write(toFile: path, atomically: true, encoding: .utf8)
-}
-
-/// Gives the PR the state, with the folder's tip as its head commit.
-func setPRAtTip(
-  _ github: FakeGitHub, _ sbd: Instance, _ cwd: String, number: Int = 122953, state: String = "MERGED"
-) throws {
-  let tip = try sbd.git(cwd, "rev-parse", "HEAD")
-  github.change(number) {
-    $0["state"] = .string(state)
-    $0["headRefOid"] = .string(tip)
-  }
 }
 
 /// A worktree session on haacked/a whose removal holds at the trash check, after its folder moved to the trash.
@@ -251,4 +192,29 @@ func mergedPRThatOnlyTheTranscriptNames(
   try sbd.poll(all: true)
   try sbd.waitFor(s.id, "the PR that the box's transcript names") { $0.pr?.number == 122953 }
   return (sbd, s, origin)
+}
+
+func ls(_ sbd: Instance) throws -> [SessionSummary] { try decode([SessionSummary].self, sbd.sb("ls", "--json")) }
+
+/// The strings of a JSON list.
+func strings(_ value: JSON?) -> [String] { value?.array?.compactMap(\.string) ?? [] }
+
+func resolved(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().path }
+
+/// The JSON that the command printed.
+func parse(_ r: CommandResult, sourceLocation: SourceLocation = #_sourceLocation) throws -> JSON {
+  try #require(
+    JSON.parse(r.stdout), Comment(rawValue: "stdout: \(r.stdout)\nstderr: \(r.stderr)"), sourceLocation: sourceLocation)
+}
+
+/// Waits for a connection to the listener and returns it.
+func acceptOne(_ listener: Int32, seconds: Int32 = 5) throws -> Int32 {
+  var waiting = pollfd(fd: listener, events: Int16(POLLIN), revents: 0)
+  guard poll(&waiting, 1, seconds * 1000) == 1 else {
+    throw TestError(description: "no connection reached the listener in \(seconds) s")
+  }
+  let fd = accept(listener, nil, nil)
+  guard fd >= 0 else { throw TestError(description: "accept: \(UnixSocket.errnoText())") }
+  UnixSocket.configure(fd, timeout: 5)
+  return fd
 }

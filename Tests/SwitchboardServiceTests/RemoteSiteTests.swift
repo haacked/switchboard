@@ -237,6 +237,23 @@ private func miniHost(_ extra: [String: JSON] = [:]) throws -> HostConfig {
     #expect(s.claudePids.isEmpty)
   }
 
+  /// tmux 3.8 prints an empty pid for a moment while a pane's program exits.
+  @Test(arguments: ["", "0", "1", "-1"])
+  func aLiveClaudePaneWithNoUsablePidIsListedAndHasNoClaude(pid: String) throws {
+    let s = try parse(batchedAnswer(tmux: (0, "s1-claude\t\(pid)\t0\t0\n"), ps: (0, Self.macPs)))
+
+    #expect(s.claudePids.isEmpty)
+    #expect(s.panes["s1-claude"]?.dead == false)
+  }
+
+  @Test func aClaudePaneWithNoPidDoesNotTakeTheClaudeOfAnotherSession() throws {
+    let panes = "s1-claude\t\t0\t0\ns2-claude\t501\t0\t0\n"
+
+    let s = try parse(batchedAnswer(tmux: (0, panes), ps: (0, Self.macPs)))
+
+    #expect(s.claudePids == ["s2": 530])
+  }
+
   @Test func aShellPaneHasNoClaudeThoughAProcessBelowItNamesClaude() throws {
     let s = try parse(batchedAnswer(tmux: (0, "s1-shell\t502\t0\t0\n"), ps: (0, Self.macPs)))
 
@@ -2292,8 +2309,7 @@ func withHostService(
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
   let config: [String: JSON] = ["ssh": .string(ssh), "hosts": .object(hosts)].merging(extra) { $1 }
-  try JSON.object(config).text.write(toFile: home.config, atomically: true, encoding: .utf8)
-  let service = try Service(home: home, sbPath: sbPath, boxTools: boxTools)
+  let service = try makeService(home: home, config: config, sbPath: sbPath, boxTools: boxTools)
   defer { for link in service.sites.all.values.map(\.link) { link.disconnect() } }
   try body(service, home)
 }

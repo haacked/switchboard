@@ -116,6 +116,13 @@ private let checks = TriageOption(label: "Fix the checks", action: .send)
 }
 
 @Suite struct OptionCardControls {
+  @Test func onlyAPauseOptionWithoutALinkHasAField() {
+    let link = "https://example.slack.com/archives/C0123ABCD/p1700000000000100"
+
+    #expect(TriageOption(label: "Pause", action: .pause).takesText)
+    #expect(!TriageOption(label: "Pause", action: .pause, until: link).takesText)
+  }
+
   @Test func aMultiSelectCardTicksItsSendOptions() {
     let card = item(fixes + [TriageOption(label: "Merge #98", action: .merge)], multiSelect: true)
 
@@ -203,6 +210,13 @@ private let checks = TriageOption(label: "Fix the checks", action: .send)
   /// Acknowledge sits among options that send text, so it says that it sends nothing.
   @Test func acknowledgeSaysThatItSendsNothing() {
     #expect(AcknowledgeButton.detail(undo: false).hasPrefix("Sends nothing."))
+  }
+
+  @Test func aRuleThatHidesAQuestionSaysThatTheQuestionComesNext() {
+    let text = AcknowledgeButton.detail(undo: false, askBehind: true)
+
+    #expect(text.hasPrefix("Sends nothing."))
+    #expect(text.contains("question takes the item's place"))
   }
 
   @Test func undoSaysThatItPutsTheItemBack() {

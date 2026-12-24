@@ -6,7 +6,9 @@ import Testing
 
 /// A response from https://api.anthropic.com/api/oauth/usage. legacy.json
 /// holds only the older `five_hour` and `seven_day` fields. The others were
-/// recorded on 2026-11-03.
+/// recorded on 2026-11-03. weekly-spent-with-credits.json is weekly-spent.json
+/// with the `extra_usage` of a later response from an account with usage
+/// credits turned on.
 func usageFixture(_ name: String) throws -> Data {
   let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/usage")
   return try Data(contentsOf: dir.appendingPathComponent("\(name).json"))
@@ -430,5 +432,336 @@ let legacyWithoutASession = Data(
     #expect(config.usage.url == "http://127.0.0.1:9/u")
     #expect(config.usage.pollSeconds == 0)
     #expect(config.usage.keychain == false)
+  }
+}
+
+/// The `extra_usage` object of the usage endpoint reports the account's usage credits in the currency's minor units.
+@Suite struct UsageCreditsParseTests {
+  /// The credits in weekly-spent-with-credits.json: $1,004.95 used of a $2,000.00 cap.
+  static let recorded = UsageCredits(used: 100_495, limit: 200_000, decimals: 2, currency: "USD", capReached: false)
+
+  /// A response whose `extra_usage` has credits on, with the recorded amounts and the given currency and cap state.
+  static func response(currency: String = "USD", decimalPlaces: Int = 2, spendLimitReached: Bool = false) -> Data {
+    Data(
+      #"{"limits": [], "extra_usage": {"is_enabled": true, "monthly_limit": 200000, "used_credits": 100495.0, "currency": "\#(currency)", "decimal_places": \#(decimalPlaces), "spend_limit_reached": \#(spendLimitReached)}}"#
+        .utf8)
+  }
+
+  @Test func aResponseWithCreditsOnReadsTheirAmountsInMinorUnits() throws {
+    #expect(Usage.credits(try usageFixture("weekly-spent-with-credits")) == Self.recorded)
+  }
+
+  @Test func anUnusedCreditCapReadsAsNothingUsed() throws {
+    #expect(
+      Usage.credits(try usageFixture("with-session"))
+        == UsageCredits(used: 0, limit: 100_000, decimals: 2, currency: "USD", capReached: false))
+  }
+
+  /// The fixture differs from weekly-spent.json only in `extra_usage`. Its limits must match.
+  @Test func creditsDoNotChangeTheLimitsOfTheSameResponse() throws {
+    #expect(try parsedUsage("weekly-spent-with-credits") == parsedUsage("weekly-spent"))
+  }
+
+  /// no-session.json has credits off but still reports a cap and a currency.
+  @Test(arguments: ["weekly-spent", "no-session", "legacy"])
+  func aRecordedResponseWithCreditsOffOrMissingHasNone(_ name: String) throws {
+    #expect(Usage.credits(try usageFixture(name)) == nil)
+  }
+
+  @Test(arguments: [
+    #"{"limits": []}"#,
+    #"{"limits": [], "extra_usage": null}"#,
+    #"{"limits": [], "extra_usage": {"monthly_limit": 200000, "used_credits": 5, "currency": "USD", "decimal_places": 2}}"#,
+    #"{"limits": [], "extra_usage": {"is_enabled": false, "monthly_limit": 200000, "used_credits": 5, "currency": "USD", "decimal_places": 2}}"#,
+    #"{"limits": [], "extra_usage": {"is_enabled": "true", "monthly_limit": 200000, "used_credits": 5, "currency": "USD", "decimal_places": 2}}"#,
+  ])
+  func anExtraUsageThatIsNotTurnedOnHasNoCredits(_ body: String) {
+    #expect(Usage.credits(Data(body.utf8)) == nil)
+  }
+
+  @Test(arguments: ["not json", "<html><body>502 Bad Gateway</body></html>", "", "[]", "null"])
+  func aBodyThatIsNotAJSONObjectHasNoCredits(_ body: String) {
+    #expect(Usage.credits(Data(body.utf8)) == nil)
+  }
+
+  @Test func aReachedSpendLimitReadsAsCapReached() {
+    #expect(Usage.credits(Self.response(spendLimitReached: true))?.capReached == true)
+  }
+
+  /// The endpoint writes `used_credits` with a fraction and `monthly_limit` without one. Either form reads the same.
+  @Test(arguments: [
+    #""monthly_limit": 200000, "used_credits": 100495"#,
+    #""monthly_limit": 200000.0, "used_credits": 100495.0"#,
+    #""monthly_limit": 200000, "used_credits": 100495.0"#,
+  ])
+  func wholeAndFractionalAmountsReadTheSame(_ amounts: String) {
+    let body = Data(
+      #"{"extra_usage": {"is_enabled": true, \#(amounts), "currency": "USD", "decimal_places": 2, "spend_limit_reached": false}}"#
+        .utf8)
+
+    #expect(Usage.credits(body) == Self.recorded)
+  }
+
+  /// A response with these amounts and credits on.
+  static func response(amounts: String, decimalPlaces: String = "2") -> Data {
+    Data(
+      #"{"extra_usage": {"is_enabled": true, \#(amounts), "currency": "USD", "decimal_places": \#(decimalPlaces)}}"#
+        .utf8)
+  }
+
+  /// A zero in place of an amount that the parser cannot read would show the whole cap as left. JSON numbers are
+  /// Doubles, so two amounts at or above 2^53 can read as the same amount. Converting 1e30 or a large negative
+  /// amount to an integer would trap. A negative fraction must not round to 0.
+  @Test(arguments: [
+    #""monthly_limit": 10000, "used_credits": null"#,
+    #""monthly_limit": 10000"#,
+    #""monthly_limit": 10000, "used_credits": "9000""#,
+    #""monthly_limit": 10000, "used_credits": -1"#,
+    #""monthly_limit": 10000, "used_credits": -0.25"#,
+    #""monthly_limit": -0.25, "used_credits": 9000"#,
+    #""monthly_limit": 9e18, "used_credits": -1e18"#,
+    #""monthly_limit": 200000, "used_credits": -9223372036854775808"#,
+    #""monthly_limit": 10000, "used_credits": 1e30"#,
+    #""monthly_limit": 9007199254740993, "used_credits": 9007199254740992"#,
+    #""monthly_limit": null, "used_credits": 9007199254740992"#,
+    #""monthly_limit": "10000", "used_credits": 9000"#,
+    #""monthly_limit": -1, "used_credits": 9000"#,
+    #""monthly_limit": 1e30, "used_credits": 9000"#,
+    #""monthly_limit": 9007199254740992, "used_credits": 9000"#,
+  ])
+  func anAmountThatCannotBeReadExactlyHasNoCredits(_ amounts: String) {
+    #expect(Usage.credits(Self.response(amounts: amounts)) == nil)
+  }
+
+  @Test(arguments: [
+    (#""monthly_limit": 10000, "used_credits": 0.0"#, UsageCredits(used: 0, limit: 10_000)),
+    (#""monthly_limit": null, "used_credits": 500"#, UsageCredits(used: 500, limit: nil)),
+    (#""used_credits": 500"#, UsageCredits(used: 500, limit: nil)),
+    (
+      #""monthly_limit": 9007199254740991, "used_credits": 9007199254740990"#,
+      UsageCredits(used: 9_007_199_254_740_990, limit: 9_007_199_254_740_991)
+    ),
+  ])
+  func aReadableUsedAmountReadsWithTheCapOrWithoutOne(_ amounts: String, _ expected: UsageCredits) {
+    #expect(Usage.credits(Self.response(amounts: amounts)) == expected)
+  }
+
+  /// Converting it to an integer would trap.
+  @Test func aDecimalCountThatDoesNotFitReadsAsTwo() {
+    let amounts = #""monthly_limit": 200000, "used_credits": 100495"#
+
+    #expect(Usage.credits(Self.response(amounts: amounts, decimalPlaces: "1e30")) == Self.recorded)
+  }
+
+  /// A count that fits in an Int64 but not in the 0...18 range would trap when `amount` builds the number.
+  @Test(arguments: [19, 40_000, -1])
+  func aDecimalCountOutsideTheRangeReadsAsTwo(_ places: Int) {
+    #expect(Usage.credits(Self.response(decimalPlaces: places))?.decimals == 2)
+  }
+
+  @Test func theDecimalPlacesAndCurrencyComeFromTheResponse() {
+    let credits = Usage.credits(Self.response(currency: "JPY", decimalPlaces: 0))
+
+    #expect(credits?.decimals == 0)
+    #expect(credits?.currency == "JPY")
+  }
+}
+
+@Suite struct UsageCreditsTextTests {
+  let english = Locale(identifier: "en_US")
+
+  @Test func theSummaryNamesTheCreditsLeftAndTheCap() {
+    #expect(UsageCreditsParseTests.recorded.summary(locale: english) == "Usage credits: $995.05 left of $2,000.00")
+  }
+
+  @Test func unusedCreditsLeaveTheWholeCap() {
+    let credits = UsageCredits(used: 0, limit: 100_000, decimals: 2, currency: "USD")
+
+    #expect(credits.summary(locale: english) == "Usage credits: $1,000.00 left of $1,000.00")
+  }
+
+  /// A hard-coded divisor of 100 would show ¥19.95 left of ¥20.00.
+  @Test func aCurrencyWithoutMinorUnitsShowsWholeAmounts() {
+    let credits = UsageCredits(used: 5, limit: 2_000, decimals: 0, currency: "JPY")
+
+    #expect(credits.summary(locale: english) == "Usage credits: ¥1,995 left of ¥2,000")
+  }
+
+  @Test func threeDecimalPlacesShowThreeDigitsAfterThePoint() {
+    let credits = UsageCredits(used: 500, limit: 12_345, decimals: 3, currency: "USD")
+
+    #expect(credits.summary(locale: english) == "Usage credits: $11.845 left of $12.345")
+  }
+
+  @Test(arguments: [
+    UsageCredits(used: 200_000, limit: 200_000, decimals: 2, currency: "USD"),
+    UsageCredits(used: 250_000, limit: 200_000, decimals: 2, currency: "USD"),
+    UsageCredits(used: 100_495, limit: 200_000, decimals: 2, currency: "USD", capReached: true),
+    UsageCredits(used: 500, limit: nil, decimals: 2, currency: "USD", capReached: true),
+  ])
+  func spentCreditsDoNotClaimRoomLeft(_ credits: UsageCredits) {
+    let summary = credits.summary(locale: english)
+
+    #expect(summary.hasPrefix("Usage credits: "))
+    #expect(!summary.contains("left"))
+    #expect(summary.contains("reached"))
+  }
+
+  /// `sb usage` prints only the summary, so the summary says that a cap is reached even when the reading has no
+  /// cap amount.
+  @Test(arguments: [
+    (UsageCredits(used: 100_495, limit: 200_000), "Usage credits: $995.05 left of $2,000.00"),
+    (UsageCredits(used: 200_000, limit: 200_000), "Usage credits: $2,000.00 used, cap of $2,000.00 reached"),
+    (UsageCredits(used: 250_000, limit: 200_000), "Usage credits: $2,500.00 used, cap of $2,000.00 reached"),
+    (
+      UsageCredits(used: 100_495, limit: 200_000, capReached: true),
+      "Usage credits: $1,004.95 used, cap of $2,000.00 reached"
+    ),
+    (UsageCredits(used: 500, limit: nil), "Usage credits: $5.00 used"),
+    (UsageCredits(used: 500, limit: nil, capReached: true), "Usage credits: $5.00 used, cap reached"),
+    (UsageCredits(used: 0, limit: nil, capReached: true), "Usage credits: $0.00 used, cap reached"),
+    (UsageCredits(used: 0, limit: 0), "Usage credits: $0.00 used, cap of $0.00 reached"),
+  ])
+  func theSummarySaysWhenTheCapIsReached(_ credits: UsageCredits, _ expected: String) {
+    #expect(credits.summary(locale: english) == expected)
+  }
+
+  @Test func creditsWithoutACapNameWhatIsUsed() {
+    let credits = UsageCredits(used: 100_495, limit: nil, decimals: 2, currency: "USD")
+
+    #expect(credits.summary(locale: english) == "Usage credits: $1,004.95 used")
+  }
+}
+
+@Suite struct UsageCreditsRoomTests {
+  @Test func creditsUnderTheCapAreNotSpent() {
+    #expect(!UsageCreditsParseTests.recorded.isSpent)
+  }
+
+  @Test func theLeftAmountIsTheCapLessWhatIsUsed() {
+    #expect(UsageCreditsParseTests.recorded.left == 99_505)
+  }
+
+  /// The endpoint's flag and the amounts can each say that the cap is reached.
+  @Test(arguments: [
+    UsageCredits(used: 100_495, limit: 200_000, capReached: true),
+    UsageCredits(used: 200_000, limit: 200_000),
+    UsageCredits(used: 200_001, limit: 200_000),
+    UsageCredits(used: 0, limit: 0),
+    UsageCredits(used: 0, limit: nil, capReached: true),
+  ])
+  func aReachedCapIsSpent(_ credits: UsageCredits) {
+    #expect(credits.isSpent)
+  }
+
+  @Test func usePastTheCapLeavesNothing() {
+    #expect(UsageCredits(used: 250_000, limit: 200_000).left == 0)
+  }
+
+  @Test func creditsWithoutACapHaveNoLeftAmountAndAreNotSpent() {
+    let credits = UsageCredits(used: 100_495, limit: nil)
+
+    #expect(credits.left == nil)
+    #expect(!credits.isSpent)
+  }
+}
+
+/// Credits that still have room cover a spent plan limit for the menu's warning. `budget()` still reports the limit
+/// spent, so sbd's gating does not change.
+@Suite struct UsageCreditsCoverTests {
+  let spentWeek = [UsageLimit(kind: "weekly_all", label: "Week (all models)", percent: 100, resetsAt: 9_000)]
+  let roomyWeek = [UsageLimit(kind: "weekly_all", label: "Week (all models)", percent: 40, resetsAt: 9_000)]
+
+  func reading(
+    _ limits: [UsageLimit], credits: UsageCredits?, error: String? = nil, signedOut: Bool? = nil
+  ) -> AccountUsage {
+    AccountUsage(
+      name: "max", folder: "/m", limits: limits, credits: credits, checked: 1, error: error, signedOut: signedOut)
+  }
+
+  @Test func creditsWithRoomCoverASpentLimit() {
+    #expect(reading(spentWeek, credits: UsageCreditsParseTests.recorded).creditsCover(now: 0))
+  }
+
+  @Test func creditsWithRoomCoverTheRecordedSpentWeek() throws {
+    let limits = try parsedUsage("weekly-spent-with-credits")
+    let credits = Usage.credits(try usageFixture("weekly-spent-with-credits"))
+
+    #expect(reading(limits, credits: credits).creditsCover(now: 0))
+  }
+
+  @Test(arguments: [
+    UsageCredits(used: 100_495, limit: 200_000, capReached: true),
+    UsageCredits(used: 200_000, limit: 200_000),
+  ])
+  func spentCreditsDoNotCoverASpentLimit(_ credits: UsageCredits) {
+    #expect(!reading(spentWeek, credits: credits).creditsCover(now: 0))
+  }
+
+  @Test func aReadingWithoutCreditsIsNotCovered() {
+    #expect(!reading(spentWeek, credits: nil).creditsCover(now: 0))
+  }
+
+  @Test func creditsCoverNothingWhileNoLimitIsSpent() {
+    #expect(!reading(roomyWeek, credits: UsageCreditsParseTests.recorded).creditsCover(now: 0))
+  }
+
+  @Test func creditsCoverNothingOnceTheSpentLimitResets() {
+    #expect(!reading(spentWeek, credits: UsageCreditsParseTests.recorded).creditsCover(now: 9_000))
+  }
+
+  @Test func creditsCoverNothingWhenAFailedReadHasNoLimits() {
+    #expect(!reading([], credits: UsageCreditsParseTests.recorded, error: "timed out").creditsCover(now: 0))
+  }
+
+  /// A failed read keeps the limits and credits of the read before it. claude asks a signed-out account for a login,
+  /// so its credits pay for nothing.
+  @Test(arguments: [(nil, true), (false, true), (true, false)] as [(Bool?, Bool)])
+  func creditsCoverASpentLimitUnlessTheAccountIsSignedOut(_ signedOut: Bool?, _ covers: Bool) {
+    let error = signedOut == true ? "not signed in; run `claude` and /login" : nil
+    let kept = reading(spentWeek, credits: UsageCreditsParseTests.recorded, error: error, signedOut: signedOut)
+
+    #expect(kept.creditsCover(now: 0) == covers)
+  }
+
+  @Test func creditsCoverASpentLimitAfterAFailedReadThatIsNotASignOut() {
+    let kept = reading(
+      spentWeek, credits: UsageCreditsParseTests.recorded, error: "the usage endpoint answered HTTP 429")
+
+    #expect(kept.creditsCover(now: 0))
+  }
+
+  /// Auto-continue, scheduled runs, triage, and Slack threads read `budget()`, which ignores credits.
+  @Test func creditsWithRoomLeaveTheBudgetSpent() throws {
+    let limits = try parsedUsage("weekly-spent-with-credits")
+    let credits = Usage.credits(try usageFixture("weekly-spent-with-credits"))
+
+    #expect(
+      reading(limits, credits: credits).budget(now: 0) == .spent(resetsAt: ms("2026-11-03T23:59:59.769Z")))
+  }
+}
+
+/// sbd sends readings to `sb` and the app as JSON. An older sbd sends rows without credits during an update.
+@Suite struct UsageCreditsCodingTests {
+  @Test func aReadingWithCreditsSurvivesARoundTrip() throws {
+    let reading = AccountUsage(
+      name: "max", folder: "/m", limits: [], credits: UsageCreditsParseTests.recorded, checked: 1)
+
+    let decoded = try JSONCoding.decoder.decode(AccountUsage.self, from: JSONCoding.encoder.encode(reading))
+
+    #expect(decoded == reading)
+  }
+
+  @Test func aRowWithoutCreditsHasNone() throws {
+    let row = Data(#"{"name":"a","folder":"/a","limits":[]}"#.utf8)
+
+    #expect(try JSONCoding.decoder.decode(AccountUsage.self, from: row).credits == nil)
+  }
+
+  @Test func aReadingWithoutCreditsWritesNoCreditsKey() throws {
+    let encoded = try JSONCoding.decoder.decode(
+      JSON.self, from: JSONCoding.encoder.encode(AccountUsage(name: "a", folder: "/a")))
+
+    #expect(encoded["credits"] == nil)
   }
 }

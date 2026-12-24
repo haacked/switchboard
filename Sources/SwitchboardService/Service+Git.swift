@@ -69,12 +69,11 @@ final class GitStalls: Sendable {
     var top = folder
     let common: String
     while true {
-      let dotGit = (top as NSString).appendingPathComponent(".git")
-      if let text = machine.text(dotGit), text.hasPrefix("gitdir: ") {
-        let gitDir = Self.resolve(String(text.dropFirst("gitdir: ".count)), from: top)
-        common = machine.text("\(gitDir)/commondir").map { Self.resolve($0, from: gitDir) } ?? gitDir
+      if let git = Self.gitFile(in: top, on: machine) {
+        common = git.common
         break
       }
+      let dotGit = (top as NSString).appendingPathComponent(".git")
       if machine.isFolder(dotGit) {
         common = dotGit
         break
@@ -90,7 +89,16 @@ final class GitStalls: Sendable {
     return SitePath(common, at: site)
   }
 
-  private static func resolve(_ path: String, from folder: String) -> String {
+  /// The git folder that the folder's `.git` file names, and the common git folder. They differ in a linked worktree
+  /// and are the same in a submodule. It is nil when `.git` is not such a file.
+  static func gitFile(in folder: String, on machine: any Machine) -> (folder: String, common: String)? {
+    guard let text = machine.text((folder as NSString).appendingPathComponent(".git")), text.hasPrefix("gitdir: ")
+    else { return nil }
+    let gitDir = resolve(String(text.dropFirst("gitdir: ".count)), from: folder)
+    return (gitDir, machine.text("\(gitDir)/commondir").map { resolve($0, from: gitDir) } ?? gitDir)
+  }
+
+  static func resolve(_ path: String, from folder: String) -> String {
     let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
     let full = trimmed.hasPrefix("/") ? trimmed : (folder as NSString).appendingPathComponent(trimmed)
     return (full as NSString).standardizingPath

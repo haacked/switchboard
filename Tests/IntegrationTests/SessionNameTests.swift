@@ -7,6 +7,8 @@ private let namesOn: [String: JSON] = ["sessionNames": ["enabled": true], "branc
 
 private let namingPrompt = "Fix the login redirect"
 
+private let loginGoal = "Logging in returns people to the page they left."
+
 private func summary(_ text: String) throws -> SessionSummary { try JSONCoding.decode(SessionSummary.self, from: text) }
 
 extension Instance {
@@ -28,10 +30,21 @@ extension Instance {
     return text.split(separator: "\0", omittingEmptySubsequences: false).dropLast().map(String.init)
   }
 
-  /// Makes the stub answer each naming call with the name.
-  fileprivate func answerSessionName(_ name: String) throws {
-    try JSON.object(["name": .string(name)]).text.write(
+  /// Makes the stub answer each naming call with the name, and with the goal when there is one.
+  fileprivate func answerSessionName(_ name: String, goal: String? = nil) throws {
+    var answer: [String: JSON] = ["name": .string(name)]
+    if let goal { answer["goal"] = .string(goal) }
+    try JSON.object(answer).text.write(
       toFile: "\(home.path)/session-name-answer.json", atomically: true, encoding: .utf8)
+  }
+
+  /// Starts an unnamed session in `work` whose naming call answers with `loginGoal`, and waits for its first reply.
+  fileprivate func startSessionWithGoal() throws -> SessionSummary {
+    try answerSessionName("fix-login-redirect", goal: loginGoal)
+    let s = try client.call("new", ["path": .string(work), "prompt": .string(namingPrompt)], as: SessionSummary.self)
+    _ = try waitForSessionNameEvent(s.id)
+    try waitFor(s.id, "the first reply") { $0.lastReply == "Done: \(namingPrompt)" }
+    return s
   }
 
   fileprivate func sessionNameEvents(_ id: String) throws -> [Event] {
@@ -157,37 +170,201 @@ extension SessionNameTests {
 // MARK: - Requests that make no call
 
 extension SessionNameTests {
-  /// Each request that names the session, chooses a branch, or has no prompt keeps its name and makes no call.
-  /// That covers `sb new --name`, `sb new --branch`, and `sb spawn`, which always passes a branch. A control session
-  /// started after them makes the one call that the stub sees.
-  @Test func aRequestThatNamesTheSessionOrItsBranchOrHasNoPromptMakesNoCall() throws {
-    let repos = try Repos()
-    try repos.make("acme/widgets")
-    let sbd = try Instance(config: namesOn.merging(["repoRoots": [.string(repos.root)]]) { $1 })
+  /// A request without a prompt makes no call, with or without a name. A control session started after them makes the
+  /// one call that the stub sees.
+  @Test func aRequestWithoutAPromptMakesNoCall() throws {
+    let sbd = try Instance(config: namesOn)
+    try sbd.answerSessionName("add-dark-mode", goal: "People can read the app at night.")
     let repo = try sbd.makeRepo("widgets", origin: "https://github.com/acme/widgets.git")
     let shapes: [[String: JSON]] = [
-      ["name": "mine"], ["name": ""], ["branch": "feature-x"], ["branch": "feature-y", "worktree": true],
-      ["prompt": ""], ["prompt": "  \n\t"], ["prompt": .null],
+      [:], ["prompt": ""], ["prompt": "  \n\t"], ["name": "mine"], ["name": "Mine too", "prompt": " \n"],
+      ["branch": "feature-x", "prompt": ""],
     ]
-    var started: [SessionSummary] = []
-    for shape in shapes {
-      let args = (["path": .string(repo), "prompt": .string(namingPrompt)] as [String: JSON]).merging(shape) { $1 }
-      started.append(try sbd.client.call("new", args.filter { $0.value != .null }, as: SessionSummary.self))
+    let started = try shapes.map {
+      try sbd.client.call("new", $0.merging(["path": .string(repo)]) { $1 }, as: SessionSummary.self)
     }
-    started.append(
-      try summary(try sbd.sb("new", repo, "--worktree", "--name", "Mine", "--prompt", namingPrompt, "--json")))
-    started.append(try summary(try sbd.sb("new", repo, "--branch", "feature-z", "--prompt", namingPrompt, "--json")))
-    started.append(
-      try summary(
-        try sbd.sb("spawn", "--json", "--repo", "acme/widgets", "--branch", "kid", "--prompt", namingPrompt)))
 
-    _ = try sbd.startControlSession()
+    let control = try sbd.startControlSession()
 
+    #expect(try sbd.get(control.id).goal == "People can read the app at night.")
     #expect(sbd.sessionNameCalls() == 1)
     for s in started {
       #expect(try sbd.sessionNameEvents(s.id).isEmpty, "\(s.name)")
       #expect(try sbd.get(s.id).name == s.name)
+      #expect(try sbd.get(s.id).goal == nil, "\(s.name)")
     }
+  }
+}
+
+// MARK: - Sessions whose name or branch the caller chose
+
+extension SessionNameTests {
+  /// A request that names the session or chooses its branch makes one call for the goal, and the answer's name is never
+  /// used. That covers `sb new --name`, `sb new --branch`, `sb spawn`, which always passes a branch, and a follow-up.
+  @Test func aRequestThatNamesTheSessionOrItsBranchKeepsItsNameAndGetsAGoalFromOneCall() throws {
+    let repos = try Repos()
+    try repos.make("acme/widgets")
+    let sbd = try Instance(config: namesOn.merging(["repoRoots": [.string(repos.root)]]) { $1 })
+    try sbd.answerSessionName("fix-login-redirect", goal: loginGoal)
+    let repo = try sbd.makeRepo("widgets", origin: "https://github.com/acme/widgets.git")
+    let shapes: [([String: JSON], String)] = [
+      (["name": "mine"], "mine"), (["name": ""], ""), (["branch": "feature-x"], "feature-x"),
+      (["branch": "feature-y", "worktree": true], "feature-y"),
+    ]
+    var started: [(SessionSummary, String)] = []
+    for (shape, name) in shapes {
+      let args = (["path": .string(repo), "prompt": .string(namingPrompt)] as [String: JSON]).merging(shape) { $1 }
+      started.append((try sbd.client.call("new", args, as: SessionSummary.self), name))
+    }
+    started.append(
+      (try summary(try sbd.sb("new", repo, "--worktree", "--name", "Mine", "--prompt", namingPrompt, "--json")), "Mine")
+    )
+    started.append(
+      (try summary(try sbd.sb("new", repo, "--branch", "feature-z", "--prompt", namingPrompt, "--json")), "feature-z"))
+    let parent = started[0].0
+    let child = try summary(
+      try sbd.sb(
+        "spawn", "--json", "--repo", "acme/widgets", "--branch", "kid", "--prompt", namingPrompt,
+        env: ["SB_SESSION_ID": parent.id, "CLAUDECODE": "1"])
+    )
+    #expect(child.parent == parent.id)
+    started.append((child, "kid"))
+    let followup = try sbd.client.call(
+      "followup-add", ["prompt": .string(namingPrompt), "repository": "acme/widgets", "title": "Later work"],
+      as: SessionSummary.self)
+    #expect(try sbd.sessionNameEvents(followup.id).isEmpty)
+    started.append(
+      (
+        try sbd.client.call("followup-start", ["session": .string(followup.id)], as: SessionSummary.self),
+        followup.name
+      ))
+
+    for (s, name) in started {
+      let event = try sbd.waitForSessionNameEvent(s.id)
+      #expect(event.data["goal"]?.string == loginGoal, "\(name)")
+      for key in ["name", "from", "skipped", "error"] { #expect(event.data[key] == nil, "\(name) \(key)") }
+      #expect(s.name == name)
+      let got = try sbd.get(s.id)
+      #expect(got.name == name)
+      #expect(got.goal == loginGoal, "\(name)")
+      #expect(try sbd.sessionNameEvents(s.id).count == 1, "\(name)")
+    }
+    #expect(sbd.sessionNameCalls() == started.count)
+    let row = try sbd.waitForHeadlessUsageRow("sessionName", calls: started.count)
+    #expect(row["errors"]?.int == 0)
+  }
+
+  /// The caller's name and branch say nothing that the prompt does not, so the call reads the prompt alone.
+  @Test func theCallOfANamedSessionReadsOnlyThePrompt() throws {
+    let sbd = try Instance(config: namesOn)
+    let repo = try sbd.makeRepo("widgets", origin: "https://github.com/acme/widgets.git")
+
+    let s = try summary(try sbd.sb("new", repo, "--name", "mine", "--prompt", namingPrompt, "--json"))
+    _ = try sbd.waitForSessionNameEvent(s.id)
+
+    #expect(
+      sbd.sessionNameInput() == SessionNamer.input(prompt: namingPrompt, repository: nil, branch: nil, issue: nil))
+  }
+
+  /// More sessions than the queue runs calls at once start and reply while every answer is held.
+  @Test func namedSessionsStartAndReplyWhileTheirCallsAreHeld() throws {
+    let sbd = try Instance(config: namesOn)
+    try sbd.answerSessionName("fix-login-redirect", goal: loginGoal)
+    sbd.hold("hold-session-name")
+
+    let started = try (1...4).map {
+      try sbd.client.call(
+        "new", ["path": .string(sbd.work), "name": .string("mine-\($0)"), "prompt": .string(namingPrompt)],
+        as: SessionSummary.self)
+    }
+
+    for s in started { try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: \(namingPrompt)" } }
+    #expect(sbd.sessionNameCalls() <= 2)
+    for s in started { #expect(try sbd.sessionNameEvents(s.id).isEmpty) }
+    try sbd.release("hold-session-name")
+    for s in started {
+      _ = try sbd.waitForSessionNameEvent(s.id)
+      #expect(try sbd.get(s.id).goal == loginGoal)
+    }
+    #expect(sbd.sessionNameCalls() == 4)
+  }
+
+  /// BAD-NAME answers no goal and a name that `validate` refuses. A named session doesn't use the name, so that call
+  /// didn't fail.
+  @Test func aFailedCallLeavesANamedSessionRunningUnderItsName() throws {
+    let sbd = try Instance(config: ["sessionNames": ["enabled": true, "timeoutSeconds": 1]])
+
+    for (marker, fails) in [("FAIL-NAME", true), ("SLOW-NAME", true), ("BAD-NAME", false)] {
+      let prompt = "Handle \(marker) now"
+      let s = try sbd.client.call(
+        "new", ["path": .string(sbd.work), "name": .string(marker.lowercased()), "prompt": .string(prompt)],
+        as: SessionSummary.self)
+      let event = try sbd.waitForSessionNameEvent(s.id)
+      #expect((event.data["error"] != nil) == fails, "\(event.data)")
+      let replied = try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: \(prompt)" }
+      #expect(replied.name == marker.lowercased())
+      #expect(replied.goal == nil)
+    }
+    #expect(sbd.sessionNameCalls() == 3)
+  }
+}
+
+// MARK: - The goal
+
+extension SessionNameTests {
+  @Test func theGoalOfTheFirstPromptShowsInGetAndLs() throws {
+    let sbd = try Instance(config: namesOn)
+
+    let s = try sbd.startSessionWithGoal()
+
+    #expect(try sbd.sb("get", s.id).contains(loginGoal))
+    let got = try #require(JSON.parse(try sbd.sb("get", s.id, "--json")))
+    #expect(got["goal"]?.string == loginGoal)
+    #expect(got["name"]?.string == "fix-login-redirect")
+    let rows = try #require(JSON.parse(try sbd.sb("ls", "--json"))?.array)
+    #expect(rows.first { $0["id"]?.string == s.id }?["goal"]?.string == loginGoal)
+    #expect(sbd.sessionNameCalls() == 1)
+  }
+
+  /// The model gives no goal for a prompt that only names a file or a command.
+  @Test(arguments: ["Read docs/briefs/login.md", "/go --plan-file login.md"])
+  func aPromptWhoseAnswerHasNoGoalGetsItsNameAndNoGoal(_ prompt: String) throws {
+    let sbd = try Instance(config: namesOn)
+    try sbd.answerSessionName("follow-login-brief")
+
+    let s = try sbd.client.call("new", ["path": .string(sbd.work), "prompt": .string(prompt)], as: SessionSummary.self)
+    _ = try sbd.waitForSessionNameEvent(s.id)
+
+    let got = try #require(JSON.parse(try sbd.sb("get", s.id, "--json")))
+    #expect(got["name"]?.string == "follow-login-brief")
+    #expect(got["goal"] == nil)
+  }
+
+  /// A second naming call would answer with the other goal.
+  @Test func aSecondPromptKeepsTheGoalAndMakesNoCall() throws {
+    let sbd = try Instance(config: namesOn)
+    let s = try sbd.startSessionWithGoal()
+    try sbd.answerSessionName("add-dark-mode", goal: "People can read the app at night.")
+
+    try sbd.sb("send", s.id, "Add dark mode")
+    try sbd.waitFor(s.id, "the second reply") { $0.lastReply == "Done: Add dark mode" }
+
+    #expect(try sbd.get(s.id).goal == loginGoal)
+    #expect(sbd.sessionNameCalls() == 1)
+  }
+
+  @Test(arguments: [true, false])
+  func theGoalSurvivesARestart(snapshot: Bool) throws {
+    let sbd = try Instance(config: namesOn)
+    let s = try sbd.startSessionWithGoal()
+    if snapshot { try sbd.sb("snapshots", "--write") }
+
+    try sbd.restart(snapshotEvery: snapshot ? 500 : 0)
+
+    let how = try sbd.loaded()[s.id]?["loaded"]?.string ?? ""
+    try #require(how.hasPrefix(snapshot ? "snapshot + " : "replay of "), "loaded by \(how)")
+    #expect(try sbd.get(s.id).goal == loginGoal)
+    #expect(sbd.sessionNameCalls() == 1)
   }
 }
 

@@ -70,8 +70,9 @@ extension SessionSummary {
   /// session, not the Manager or a chat, and not a follow-up that hasn't started.
   public var isRemovableWork: Bool { kind == .work && !waitsToStart }
 
-  /// A Done session that the Done delete icon and Delete All may remove.
-  public var isRemovableDone: Bool { state == .done && isRemovableWork }
+  /// A Done session that the Done delete icon, Delete All, and the `removeDoneAfterDays` sweep may remove. A merged PR
+  /// shows a paused session in Done while it can still hold messages, so a paused session needs the user's Done mark.
+  public var isRemovableDone: Bool { state == .done && isRemovableWork && !isPausedNotDone }
 
   /// True while sbd's removal job holds the session. The app leaves such a session out of every list.
   public var isBeingRemoved: Bool { removal?.holdsSession == true }
@@ -159,10 +160,13 @@ public struct Removal: Codable, Equatable, Sendable {
   /// True when the `removeDoneAfterDays` sweep queued the removal. While the folder is still in place, the job drops
   /// such a removal for a session that is no longer Done or whose turn runs.
   public var auto = false
+  /// The session's `SessionFacts.outsidePrompts` when it asked for its own removal, or nil for every other removal.
+  /// While the folder is still in place, a prompt since then drops the removal.
+  public var prompts: Int?
 
   public init(
     requested: Int64, notBefore: Int64, worktree: Bool, branch: Bool, remoteBranch: Bool, resolve: [String],
-    auto: Bool = false
+    auto: Bool = false, prompts: Int? = nil
   ) {
     self.state = .queued
     self.requested = requested
@@ -172,6 +176,7 @@ public struct Removal: Codable, Equatable, Sendable {
     self.remoteBranch = remoteBranch
     self.resolve = resolve
     self.auto = auto
+    self.prompts = prompts
   }
 
   /// It fills in a missing `released`, `notBefore`, or `resolve`, because a store row that fails to decode stops
@@ -189,6 +194,7 @@ public struct Removal: Codable, Equatable, Sendable {
     released = try c.decodeIfPresent(Bool.self, forKey: .released) ?? false
     resolve = try c.decodeIfPresent([String].self, forKey: .resolve) ?? []
     auto = try c.decodeIfPresent(Bool.self, forKey: .auto) ?? false
+    prompts = try c.decodeIfPresent(Int.self, forKey: .prompts)
   }
 
   /// True while the job holds the session: queued or running.
