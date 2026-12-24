@@ -7,7 +7,7 @@ extension Instance {
   func repoWithOrigin() throws -> String {
     let repo = try makeRepo()
     let origin = "\(home.path)/origin.git"
-    try git(home.path, "init", "-q", "--bare", origin)
+    try git(home.path, "init", "-q", "--bare", "-b", "main", origin)
     try git(repo, "remote", "add", "origin", origin)
     try git(repo, "push", "-q", "origin", "main")
     return repo
