@@ -104,6 +104,20 @@ import Testing
     }
   }
 
+  @MainActor
+  @Suite struct ShellSelfTestToolbarSegment {
+    /// A tab's label ends with its count, and one tab's title can start another's.
+    @Test(arguments: [
+      ("Board", 1), ("Inbox", 0), ("Tickets", 3), ("Tickets Old", 2), ("Tickets 2", 4), ("Issues", nil), ("Old", nil),
+      ("Inbo", nil), ("", nil),
+    ])
+    func findsASegmentByTheTabsTitle(_ title: String, _ index: Int?) {
+      let labels = ["Inbox 3", "Board", "Tickets Old 7", "Tickets 12", "Tickets 2 5"]
+
+      #expect(ShellSelfTest.segment(of: title, in: labels) == index)
+    }
+  }
+
   /// `toolbar` reports the window toolbar's items in order, each as `<title>:in` when it is in the toolbar's visible
   /// items or `<title>:out` when the overflow menu holds it, joined by commas. Items with no title are left out.
   @MainActor

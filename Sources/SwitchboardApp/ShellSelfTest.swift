@@ -653,11 +653,23 @@ import SwitchboardCore
       return (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }.joined(separator: ",")
     }
 
-    /// Selects the view picker's segment at `index` and sends the picker's action, as a click on the segment does.
-    static func pressToolbarSegment(_ index: Int) -> String {
-      guard let control = viewPicker, index < control.segmentCount else { return "no segment \(index)" }
+    /// Selects the view picker's segment for the tab `title` and sends the picker's action, as a click on the segment
+    /// does.
+    static func pressToolbarSegment(_ title: String) -> String {
+      guard let control = viewPicker,
+        let index = segment(of: title, in: (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" })
+      else { return "no segment \(title)" }
       control.selectedSegment = index
       return control.sendAction(control.action, to: control.target) ? "pressed" : "no action"
+    }
+
+    /// The index of the label that `ContentView.viewLabel` makes for `title` with any count.
+    static func segment(of title: String, in labels: [String]) -> Int? {
+      labels.firstIndex(of: title)
+        ?? labels.firstIndex { label in
+          guard label.hasPrefix(title + " ") else { return false }
+          return Int(label.dropFirst(title.count + 1)).map { ContentView.viewLabel(title, $0) == label } ?? false
+        }
     }
 
     /// The width and height of the anchor.

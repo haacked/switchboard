@@ -103,7 +103,7 @@ final class ExtensionLibrary: Sendable {
     var auth = old?.auth
     let source: Result<ManifestSource, APIError>
     do {
-      let manifest = try readManifest(manifestFile(id), "\(id)'s manifest")
+      let manifest = try readManifest(manifestFile(id), "\(id)'s manifest").manifest
       guard manifest.id == id else { throw APIError("the manifest in \(folder(id)) has the id \(manifest.id)") }
       if auth?.server != manifest.server { auth = makeAuth(for: manifest) }
       let origin = manifest.server.origin
@@ -136,9 +136,9 @@ final class ExtensionLibrary: Sendable {
       open: { try Browser.open($0, with: open) }, seconds: signInSeconds, allowLoopback: allowLoopback)
   }
 
-  private func readManifest(_ path: String, _ what: String) throws -> ExtensionManifest {
+  private func readManifest(_ path: String, _ what: String) throws -> (manifest: ExtensionManifest, data: Data) {
     let data = try BoundedFile.contents(of: path, maxBytes: ExtensionManifest.maxBytes) { APIError("\(what) \($0)") }
-    return try ExtensionManifest(text: String(decoding: data, as: UTF8.self), allowLoopback: allowLoopback)
+    return (try ExtensionManifest(text: String(decoding: data, as: UTF8.self), allowLoopback: allowLoopback), data)
   }
 
   // MARK: Changes
@@ -148,11 +148,20 @@ final class ExtensionLibrary: Sendable {
   /// manifest asks for the same permissions. A sign-in goes when the server or how to sign in to it changes. When sbd
   /// can't delete the sign-in, the old manifest stays.
   func add(path: String, save: Save) throws -> ExtensionInfo {
-    let manifest = try readManifest(path, "the path \(path)")
-    return try changing.withLock {
+    let manifest = try readManifest(path, "the path \(path)").manifest
+    return try install(manifest, save: save) { $0 ?? InstalledExtension() }
+  }
+
+  /// Writes the manifest and saves the entry that `edit` makes from the installed one, which is nil for a new
+  /// extension. `edit` runs before anything changes, so it can refuse. It runs while `changing` is held, so
+  /// it must not call a method that takes the lock.
+  private func install(
+    _ manifest: ExtensionManifest, save: Save, edit: (_ old: InstalledExtension?) throws -> InstalledExtension
+  ) throws -> ExtensionInfo {
+    try changing.withLock {
       let id = manifest.id
       let old = entries.withLock { $0[id] }
-      var installed = old?.installed ?? InstalledExtension()
+      var installed = try edit(old?.installed)
       let keys = Set(manifest.settings.filter { !$0.secret }.map(\.key))
       installed.settings = installed.settings.filter { keys.contains($0.key) }
       let signsOut = old?.auth.map { $0.server != manifest.server } ?? false

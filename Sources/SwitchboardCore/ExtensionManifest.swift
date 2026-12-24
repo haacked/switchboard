@@ -622,45 +622,4 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
     // `JSONCoding.encoder` sorts keys, so one set always gives one hash.
     sha256Hex((try? JSONCoding.encoder.encode(self)) ?? Data())
   }
-
-  /// The set as lines of text for a person.
-  public var lines: [String] {
-    let hasTakeover = writes.contains { $0.use == .link(.takeover) }
-    func call(_ c: Call) -> String {
-      let takesOver = c.use == .link(.start) && !hasTakeover
-      return "  \(c.tool) \(c.args.text), when \(c.use.text)"
-        + (takesOver ? ", or you take one over from its holder" : "")
-    }
-    var lines = ["server: \(server)", "sign-in: \(signInText)", "tools that read:"]
-    lines += reads.map(call)
-    lines += writes.isEmpty ? ["tools that write: none"] : ["tools that write:"]
-    lines += writes.map(call)
-    if sessionServer == true {
-      lines.append(
-        "sessions: each session that you start from it on this Mac gets this server, with every tool that it has"
-          + (signIn == nil ? "" : ", and signs in itself")
-      )
-    }
-    if let startToken {
-      lines.append("{link.token}: the value at \(startToken) in the first answer when an item is started or taken over")
-    }
-    if let linkSources {
-      func places(_ sources: [String: String]) -> [String] {
-        sources.sorted { $0.key < $1.key }.map { "  \($0): \($1)" }
-      }
-      lines += ["where the calls for a session get their values:"] + places(linkSources.values)
-      if let checks = linkSources.checks {
-        lines += ["what sbd checks before it takes an item or gives it back:"] + places(checks)
-      }
-    }
-    if let prompt { lines += ["first message of a session:"] + prompt.split(separator: "\n").map { "  \($0)" } }
-    return lines
-  }
-
-  private var signInText: String {
-    if let keyHeader { return "an API key in the header \(keyHeader)" }
-    guard let signIn else { return "none" }
-    return "in the browser" + (signIn.clientId.map { ", as the client \($0)" } ?? "")
-      + (signIn.callbackPort.map { ", with the callback port \($0)" } ?? "")
-  }
 }

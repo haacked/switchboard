@@ -28,8 +28,8 @@ import SwitchboardCore
       log("width: \(ShellSelfTest.setWidth("1024"))")
       var press = "no tab"
       _ = await WakeSelfTest.until(20) {
-        guard let index = model.tabs.firstIndex(where: { $0.view == view }) else { return false }
-        press = ShellSelfTest.pressToolbarSegment(index)
+        guard let tab = model.tabs.first(where: { $0.view == view }) else { return false }
+        press = ShellSelfTest.pressToolbarSegment(tab.title)
         return press == "pressed"
       }
       log("open tab: \(press)")
