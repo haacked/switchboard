@@ -341,6 +341,8 @@ final class ExtensionBench {
       var repository = $0["repository"]?.object ?? [:]
       repository["nameWithOwner"] = "acme/ledger"
       $0["repository"] = .object(repository)
+      // sbd takes a PR whose head has another owner for a fork's.
+      $0["headRepositoryOwner"] = ["login": "acme"]
       $0["url"] = .string(url)
       $0["state"] = .string(state)
     }
