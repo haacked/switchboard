@@ -179,7 +179,7 @@ final class TerminalHost {
   }
 
   private func paneList() throws -> String {
-    let list = { try run(["list-panes", "-a", "-F", TerminalHost.paneFormat]) }
+    let list = { try self.run(["list-panes", "-a", "-F", TerminalHost.paneFormat]) }
     #if os(Linux)
       // The server exits after its last pane closes. A read during the exit fails with one of these errors, and so can
       // a read of a server that crashed. A later read says whether the server is gone. macOS needs this too (#946).
