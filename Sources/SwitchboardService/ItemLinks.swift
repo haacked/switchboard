@@ -220,7 +220,7 @@ final class ItemLinks: @unchecked Sendable {
     "\(words.tracker) was removed during the start, so sbd left the \(words.item) as it is there."
   }
 
-  /// What a start that failed after the tracker gave the item tells the user about the release.
+  /// What became of a release, for the user.
   private func releaseNote(_ settled: Settled) -> String {
     switch settled {
     case .released: "sbd released the \(words.tracker) claim."
@@ -233,7 +233,8 @@ final class ItemLinks: @unchecked Sendable {
   // MARK: Release
 
   /// Ends the link of the session that the request names and keeps the session. It sends the session's PR first. A
-  /// release that fails stays queued, and the error says so.
+  /// release that fails stays queued, and the error says so. The answer has a `note` when the item can still read as
+  /// taken in the tracker.
   func release(_ args: JSON) throws -> JSON {
     let (session, item) = try service.queue.sync {
       let session = try service.lookup(["session": args["session"] ?? .null])
@@ -244,10 +245,15 @@ final class ItemLinks: @unchecked Sendable {
       try service.store.save(link: link)
       return (session, link.itemId)
     }
-    if case .waits(let failure) = settleNow(item) {
+    var answer: [String: JSON] = ["released": .string(item), "session": .string(session)]
+    let settled = settleNow(item)
+    switch settled {
+    case .released: break
+    case .settledEarlier, .left: answer["note"] = .string(releaseNote(settled))
+    case .waits(let failure):
       throw APIError("\(words.tracker) didn't release the claim yet, and sbd tries again later: \(failure)")
     }
-    return ["released": .string(item), "session": .string(session)]
+    return .object(answer)
   }
 
   /// What became of a link that sbd tried to end.
@@ -444,7 +450,9 @@ final class ItemLinks: @unchecked Sendable {
   /// Sends the PR and records that the tracker has it. It returns false when the link is gone in the tracker.
   private func send(_ url: String, of link: inout ItemLink, _ pass: LinkPass) throws -> Bool {
     switch try run(.pullRequest(url: url), &link, pass) {
-    case .done: logLine("\(words.log): attached \(url) to \(claim(of: link))")
+    case .done:
+      logLine("\(words.log): attached \(url) to \(claim(of: link))")
+      setup.current()?.refreshLater()
     case .left(let why): logLine("\(words.log): sbd skipped \(url) for \(claim(of: link)): \(why)")
     case .gone, .heldBy, .partly: return false
     }
@@ -518,7 +526,7 @@ final class ItemLinks: @unchecked Sendable {
       }
       switch outcome {
       case .partly(let token):
-        let mark = markAfterStart(step, link)
+        let mark = markAfterStart(step, link, pass)
         try update(&link) {
           $0.progress = at
           $0.progress?.done += 1
@@ -527,7 +535,7 @@ final class ItemLinks: @unchecked Sendable {
         }
       case .done(let token):
         link.progress = nil
-        link.recordStart(step, token, markAfterStart(step, link))
+        link.recordStart(step, token, markAfterStart(step, link, pass))
         return outcome
       case .heldBy, .gone, .left: return outcome
       }
@@ -540,9 +548,9 @@ final class ItemLinks: @unchecked Sendable {
   }
 
   /// How the item reads after a call of a start. It resolves the source again, because the call took time.
-  private func markAfterStart(_ step: LinkStep, _ link: ItemLink) -> String? {
+  private func markAfterStart(_ step: LinkStep, _ link: ItemLink, _ pass: LinkPass) -> String? {
     guard case .start = step else { return nil }
-    return setup.current()?.markAfterStart(link)
+    return setup.current()?.markAfterStart(link, pass)
   }
 
   /// The link as the log lines name it.

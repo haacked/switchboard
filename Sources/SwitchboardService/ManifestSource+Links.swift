@@ -67,9 +67,9 @@ extension ManifestSource {
         ? .done(token: link.token) : .left("sbd stopped before it knew whether the call for the start worked")
     }
     let at = progress(of: step, link)
-    guard case .start = step else { return try next(event, calls, at, step, link) }
+    guard case .start = step else { return try next(event, calls, at, step, link, pass) }
     do {
-      return try start(calls, at, link)
+      return try start(calls, at, link, pass)
     } catch let error where at?.done ?? 0 == 0 && !(error is LinkUnknown) && !(error is LinkRefused) {
       // sbd never sent the call.
       throw LinkRefused(underlying: error)
@@ -77,8 +77,10 @@ extension ManifestSource {
   }
 
   /// Makes the next call of a start or a takeover.
-  private func start(_ calls: [Call], _ at: ItemLink.Progress?, _ link: ItemLink) throws -> LinkOutcome {
-    try requireUnblocked(for: link)
+  private func start(
+    _ calls: [Call], _ at: ItemLink.Progress?, _ link: ItemLink, _ pass: LinkPass
+  ) throws -> LinkOutcome {
+    try requireUnblocked(for: link, pass)
     let changed = APIError("\(manifest.name) changed during the start")
     guard let at else {
       if link.took == true { throw changed }
@@ -110,9 +112,10 @@ extension ManifestSource {
 
   /// Makes the next call about a PR or the end of a session.
   private func next(
-    _ event: LinkEvent, _ calls: [Call], _ at: ItemLink.Progress?, _ step: LinkStep, _ link: ItemLink
+    _ event: LinkEvent, _ calls: [Call], _ at: ItemLink.Progress?, _ step: LinkStep, _ link: ItemLink,
+    _ pass: LinkPass
   ) throws -> LinkOutcome {
-    try requireUnblocked(for: link)
+    try requireUnblocked(for: link, pass)
     guard let at else { return .left("the manifest of \(manifest.id) has no link.\(event.rawValue)") }
     var values = values(of: link)
     values["session.id"] = link.session
@@ -131,14 +134,16 @@ extension ManifestSource {
       return .left("link.\(event.rawValue) needs \(why)")
     }
     let givesBack = event == .endWithoutPullRequest && at.done == 0
-    if givesBack, let why = try changeSinceStart(link, unsure: at.unsure) { return .left(why) }
+    // The record still has the progress of a list of calls that an update replaced.
+    let triedBefore = link.progress.map { $0.step == at.step && ($0.done > 0 || $0.unsure) } ?? false
+    if givesBack, let why = try changeSinceStart(link, triedBefore: triedBefore) { return .left(why) }
     _ = try send(calls[at.done], values, at)
     return at.done + 1 == calls.count ? .done() : .partly()
   }
 
   /// Throws `LinkBlocked` unless the source can call the server that the link started on. An update that the user hasn't
   /// approved doesn't decide that a step has no calls either. It reads the key last, because each read runs a program.
-  private func requireUnblocked(for link: ItemLink) throws {
+  private func requireUnblocked(for link: ItemLink, _ pass: LinkPass) throws {
     try requireCurrent()
     if !isApproved, let refusal { throw LinkBlocked(why: "\(refusal)") }
     let url = manifest.server.url.absoluteString
@@ -146,7 +151,7 @@ extension ManifestSource {
       throw LinkBlocked(
         why: "the item was started at \(link.server), and \(manifest.id) now uses \(url), so sbd sends nothing there")
     }
-    loadKey()
+    pass.loadKey(of: self) { loadKey() }
     if let refusal { throw LinkBlocked(why: "\(refusal)") }
   }
 
@@ -198,10 +203,10 @@ extension ManifestSource {
 
   /// It is nil for a manifest that gives no item back, and when sbd can't read the item. sbd then never gives the item
   /// back.
-  func markAfterStart(_ link: ItemLink) -> String? {
+  func markAfterStart(_ link: ItemLink, _ pass: LinkPass) -> String? {
     guard manifest.link?.calls[.endWithoutPullRequest] != nil else { return nil }
     do {
-      try requireUnblocked(for: link)
+      try requireUnblocked(for: link, pass)
       return try mark(link)
     } catch {
       logLine("\(manifest.id): sbd can't read item \(link.itemId) after its start: \(error)")
@@ -218,14 +223,14 @@ extension ManifestSource {
   }
 
   /// Why sbd must not give the item back, or nil when it still reads as sbd's start left it. A give-back would undo
-  /// what another person did to the item since.
-  private func changeSinceStart(_ link: ItemLink, unsure: Bool) throws -> String? {
+  /// what another person did to the item since. `triedBefore` says whether an earlier give-back call ran or may have run.
+  private func changeSinceStart(_ link: ItemLink, triedBefore: Bool) throws -> String? {
     guard link.took == true else { return "no call of the start took it" }
     guard let left = link.mark else { return "sbd doesn't know how it read after the start" }
     guard let now = try mark(link) else { return "sbd can't tell whether it changed since the start" }
     if now == left { return nil }
-    return unsure
-      ? "it reads differently, so sbd's earlier try may have run, or someone changed it"
+    return triedBefore
+      ? "it reads differently, so an earlier call of sbd's may have changed it, or someone else did"
       : "someone changed it since the start"
   }
 }

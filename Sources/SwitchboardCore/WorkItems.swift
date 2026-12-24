@@ -194,6 +194,12 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
       self.takesOver = takesOver
       self.waiting = waiting
     }
+
+    /// How many items wait, or nil when none does.
+    public var waitingText: String? {
+      guard waiting > 0 else { return nil }
+      return waiting == 1 ? "1 item waits to be updated" : "\(waiting) items wait to be updated"
+    }
   }
 
   /// It encodes as `{"kind": "ready"}`, with a `message` for `failed`.

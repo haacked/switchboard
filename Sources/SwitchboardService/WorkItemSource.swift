@@ -11,7 +11,7 @@ protocol ItemLinkSource: AnyObject, Sendable {
   /// `LinkRefused`. With progress, only `LinkUnknown` means that.
   func linkStep(_ step: LinkStep, _ link: ItemLink, _ pass: LinkPass) throws -> LinkOutcome
   /// How the item reads after a start call that worked, or nil when sbd doesn't know or never compares it.
-  func markAfterStart(_ link: ItemLink) -> String?
+  func markAfterStart(_ link: ItemLink, _ pass: LinkPass) -> String?
   /// Reads the source's list again without waiting, because sbd changed an item.
   func refreshLater()
 }
@@ -103,6 +103,15 @@ struct LinkBlocked: Error, CustomStringConvertible {
 /// read's key or error.
 final class LinkPass {
   private var first: Result<String, any Error>?
+  private var loaded: AnyObject?
+
+  /// Runs `load` once for a source that keeps its key or error itself. An extension that changes during the pass is
+  /// another source, whose key can differ.
+  func loadKey(of source: AnyObject, _ load: () -> Void) {
+    guard loaded !== source else { return }
+    loaded = source
+    load()
+  }
 
   func key(_ read: () throws -> String) throws -> String {
     let key = first ?? Result { try read() }
@@ -114,7 +123,7 @@ final class LinkPass {
 extension ItemLinkSource {
   func progress(of step: LinkStep, _ link: ItemLink) -> ItemLink.Progress? { nil }
 
-  func markAfterStart(_ link: ItemLink) -> String? { nil }
+  func markAfterStart(_ link: ItemLink, _ pass: LinkPass) -> String? { nil }
 
   func refreshLater() {}
 }

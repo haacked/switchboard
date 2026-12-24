@@ -978,6 +978,45 @@ import os
     #expect(ends(b) == ["set_ticket_phase": 1])
   }
 
+  @Test func theTextOfAReleaseIsASentenceThatNamesTheItem() throws {
+    let b = try bench()
+    let s = try linked(b)
+
+    let said = try b.sbd.sb("items", "release", s.id)
+
+    #expect(JSON.parse(said) == nil, "\(said)")
+    #expect(said.hasPrefix("Released T-1"), "\(said)")
+    #expect(said.contains(ExtensionBench.id), "\(said)")
+  }
+
+  @Test func aReleaseWithJSONPrintsTheAnswer() throws {
+    let b = try bench()
+    let s = try linked(b)
+
+    let said = try b.sbd.sb("items", "release", s.id, "--json")
+
+    #expect(
+      JSON.parse(said) == ["released": "T-1", "source": .string(ExtensionBench.id), "session": .string(s.id)],
+      "\(said)")
+  }
+
+  /// sbd ends the link and changes nothing in the tracker, so neither answer may say that it did.
+  @Test func aReleaseOfAnItemThatSomeoneChangedSaysThatItStaysAsItIs() throws {
+    let b = try bench()
+    let (first, second) = (try linked(b), try b.started("T-2"))
+    b.fake.add("read_ticket") { ["key": $0["key"] ?? .null, "phase": "TAKEN", "owner": "Bo"] }
+
+    let answer = JSON.parse(try b.sbd.sb("items", "release", first.id, "--json"))
+    let said = try b.sbd.sb("items", "release", second.id)
+
+    #expect(answer?["released"] == "T-1")
+    let note = try #require(answer?["note"]?.string)
+    #expect(note.contains("left the item as it is") && note.contains("someone changed it"), "\(note)")
+    #expect(said.hasPrefix("Released T-2") && said.contains("left the item as it is"), "\(said)")
+    #expect(ends(b).isEmpty)
+    #expect(try b.records().isEmpty)
+  }
+
   // MARK: The record and the server
 
   /// The session's deletion saves the link's end in the same transaction.
@@ -1083,6 +1122,46 @@ import os
     #expect(other.requests.isEmpty)
   }
 
+  /// The extension's line in the text of `sb items`.
+  private func sourceLine(_ b: ExtensionBench) throws -> String {
+    let said = try b.sbd.sb("items")
+    return try #require(
+      said.split(separator: "\n").map(String.init).first { $0.hasPrefix("\(ExtensionBench.id) ") }, "\(said)")
+  }
+
+  /// A held link waits for nothing, so only the removals count.
+  @Test func theTextOfTheSourcesCountsTheItemsThatWait() throws {
+    let b = try bench()
+    let first = try linked(b)
+    let second = try b.started("T-2")
+    #expect(try !sourceLine(b).contains("wait"))
+    b.fake.answer(tool: "read_ticket", .http(status: 503, body: "busy"))
+
+    try b.sbd.sb("rm", first.id)
+    try b.waitForFailure()
+    let one = try sourceLine(b)
+    #expect(one.contains("1 item waits to be updated"), "\(one)")
+
+    try b.sbd.sb("rm", second.id)
+    try b.sbd.waitFor("both links to wait") { try b.sourceLinks()?["waiting"] == 2 }
+    let two = try sourceLine(b)
+    #expect(two.contains("2 items wait to be updated"), "\(two)")
+  }
+
+  /// The approval is what the link waits for, so the line says both.
+  @Test func theTextOfASourceThatNeedsApprovalCountsTheItemsThatWait() throws {
+    let b = try bench()
+    let s = try linked(b)
+    try Block.unapproved.apply(b, other: try FakeMCP())
+    try b.sbd.sb("rm", s.id)
+    try b.waitForBlock()
+
+    let line = try sourceLine(b)
+
+    #expect(line.contains("needs your approval"), "\(line)")
+    #expect(line.contains("1 item waits to be updated"), "\(line)")
+  }
+
   @Test func aBlockedLinkWaitsFiveMinutesEachTime() throws {
     let b = try bench()
     let s = try linked(b)
@@ -1122,6 +1201,25 @@ import os
     #expect(blocked - before <= 2)
     #expect(reads() == blocked, "the link waits 5 minutes")
     #expect(try b.records().map { $0["state"] } == ["ending"])
+  }
+
+  @Test func onePassReadsAMissingKeyOnceForAllItsLinks() throws {
+    let b = try ExtensionBench()
+    try Block.missingKey.install(b)
+    let sessions = [try linked(b), try b.started("T-2")]
+    func reads() -> Int { b.keychain.calls.filter { $0.hasPrefix("find-generic-password") }.count }
+    _ = try b.ext(["set", ExtensionBench.id, "token="])
+    for s in sessions { try b.sbd.sb("rm", s.id) }
+    try b.sbd.waitFor("both links to wait") {
+      try b.records().allSatisfy { $0["state"] == "ending" } && b.waits(of: 300) >= 2
+    }
+    try tick(b.sbd)
+    let (waits, before) = (b.waits(of: 300), reads())
+
+    try b.sbd.advanceClock(301_000)
+    try b.sbd.waitFor("both links to wait again") { b.waits(of: 300) == waits + 2 }
+
+    #expect(reads() == before + 1)
   }
 
   /// The key comes back without a request, as from a Keychain that the user unlocks. The first failed call after that
@@ -1274,6 +1372,23 @@ import os
     #expect(b.calls("label_ticket").count == tried)
   }
 
+  /// The first give-back call changed the item. The read before the new list's first call then finds sbd's own change.
+  @Test func aGiveBackThatBeginsAgainDoesNotBlameSomeoneElse() throws {
+    let b = try bench(["endWithoutPullRequest": .array(Self.twoGiveBackCalls)])
+    b.refuse("label_ticket", "no such label")
+    let s = try linked(b)
+    try b.sbd.sb("rm", s.id)
+    try b.waitForFailure()
+
+    try b.add(b.linked(["endWithoutPullRequest": Self.plainDrop]))
+
+    try b.waitForNoRecord()
+    #expect(ends(b) == ["drop_ticket": 1])
+    let log = try String(contentsOfFile: b.sbd.home.log, encoding: .utf8)
+    #expect(log.contains("an earlier call of sbd's may have changed it"))
+    #expect(!log.contains("someone changed it since the start"))
+  }
+
   /// The save of config.json fails after the key is in the Keychain.
   @Test func aKeyChangeThatCanNotBeSavedLeavesTheExtensionWorking() throws {
     let b = try ExtensionBench()
@@ -1404,6 +1519,18 @@ import os
     let b = try bench()
 
     #expect(try b.remove() == ["removed": .string(ExtensionBench.id), "links": 0])
+  }
+
+  /// How many linked sessions run, and what the text says of their items, or nil when it says nothing.
+  @Test(arguments: [(2, "2 items stay as they are"), (1, "1 item stays as it is"), (0, nil)] as [(Int, String?)])
+  func theTextOfARemovalSaysHowManyItemsStayAsTheyAre(_ count: Int, _ note: String?) throws {
+    let b = try bench()
+    for id in ["T-1", "T-2"].prefix(count) { _ = try b.started(id) }
+
+    let said = try b.sbd.sb("ext", "rm", ExtensionBench.id)
+
+    #expect(said.contains("Removed \(ExtensionBench.id)"), "\(said)")
+    if let note { #expect(said.contains(note), "\(said)") } else { #expect(!said.contains("stay"), "\(said)") }
   }
 
   @Test func aRemovalOfTheExtensionThatFailsKeepsItsLinks() throws {
@@ -1551,6 +1678,19 @@ import os
     _ = try linked(b)
 
     try b.sbd.waitFor("the list to be read again", timeout: 30) { try status() == "TAKEN" }
+  }
+
+  @Test func theListShowsTheItemsNewStateAfterAPullRequest() throws {
+    let calls: JSON = [["tool": "set_ticket_phase", "args": ["key": "{item.id}", "phase": "REVIEW"]]]
+    let b = try bench(["pullRequest": calls], github: true)
+    let s = try linked(b)
+    func status() throws -> String? { try b.list().items.first { $0.id == "T-1" }?.status }
+    _ = try b.list("--refresh")
+    try #require(try status() == "TAKEN")
+
+    try b.givePR(s)
+
+    try b.sbd.waitFor("the list to be read again", timeout: 30) { try status() == "REVIEW" }
   }
 
   /// The release of the PostHog claim ends while the extension's server still holds its call.
