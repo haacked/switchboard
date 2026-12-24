@@ -55,7 +55,7 @@ private struct Hosted {
   private let header: Hosted = {
     let model = offlineModel()
     return Hosted(
-      SessionHeader(session: namedWork(), conversationsMenu: nil).environmentObject(model).inlineLinks(model)
+      SessionHeader(session: namedWork(), placement: .inboxCard).environmentObject(model).inlineLinks(model)
         .frame(width: 1024))
   }()
 
@@ -64,7 +64,7 @@ private struct Hosted {
     #expect(header.selectsText(left: 20, top: 18))
   }
 
-  /// The link line is the header's last line, above its 8 pt bottom padding, and starts with the repo.
+  /// Without a PR, the Inbox header's last line is above its 8 pt bottom padding and starts with the repo.
   @Test func theRepoLabelIsSelectable() {
     #expect(header.selectsText(left: 20, top: header.host.bounds.height - 14))
   }
