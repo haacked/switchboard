@@ -328,8 +328,7 @@ import Testing
     #expect(try sbd.folderNumber(sbd.asideFolder(s.id)) == held.folder)
     #expect(!itemExists(at: s.cwd))
     try sbd.release(holdGit)
-    // sbd runs no git in the repository for 600 s after the timeout.
-    try sbd.advanceClock(700_000)
+    try sbd.passGitPauses(s.id)
     try sbd.expectDoneRemoved(held.repo, s, at: held.tip)
     try sbd.expectResumeWorks(s, at: held.tip)
   }

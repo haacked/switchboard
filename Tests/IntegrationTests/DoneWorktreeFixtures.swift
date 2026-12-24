@@ -187,6 +187,21 @@ extension Instance {
     }
   }
 
+  /// Waits for the removal to end after git answers again. sbd runs no git in a repository for 600 s after a command
+  /// that didn't answer. A command that hung before git was released can time out after the clock moved and start
+  /// another 600 s, so this moves the clock again for as long as the record names such a command.
+  func passGitPauses(_ id: String) throws {
+    var nextMove = Date.distantPast
+    try waitFor("the removal of \(id)'s worktree to end", timeout: 60) {
+      let record = try doneWorktree(id)
+      if record?["reason"]?.string?.contains("answer") == true, Date() >= nextMove {
+        try advanceClock(700_000)
+        nextMove = Date().addingTimeInterval(2)
+      }
+      return ["removed", "kept"].contains(record?["state"]?.string)
+    }
+  }
+
   /// Waits until sbd is neither about to remove the worktree nor in the middle of it.
   func waitUntilDoneWorktreeSettles(_ id: String) throws {
     try waitFor("\(id)'s worktree to settle", timeout: 60) {

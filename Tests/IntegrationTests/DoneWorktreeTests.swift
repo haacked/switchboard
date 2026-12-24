@@ -455,8 +455,7 @@ import Testing
     #expect(itemExists(at: "\(s.cwd)/\(workFile)"))
     #expect(Processes.exists(claude))
     try sbd.release(holdGit)
-    // sbd runs no git in the repository for 600 s after the timeout.
-    try sbd.advanceClock(pastDelay)
+    try sbd.passGitPauses(s.id)
     try sbd.expectDoneRemoved(repo, s, at: tip)
   }
 
