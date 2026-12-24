@@ -32,7 +32,14 @@ final class Instance {
   /// bundle, so `swift test -c release` uses the release builds. `SB_BIN_DIR`
   /// overrides the folder.
   static let bin = binDir(
-    testBundle: Bundle(for: Instance.self).bundlePath, override: ProcessInfo.processInfo.environment["SB_BIN_DIR"])
+    testBundle: testBundle, override: ProcessInfo.processInfo.environment["SB_BIN_DIR"])
+
+  #if os(Linux)
+    // The bundle on Linux is a program, and Bundle(for:) gives the folder that holds it.
+    static let testBundle = ownExecutable().path
+  #else
+    static let testBundle = Bundle(for: Instance.self).bundlePath
+  #endif
 
   static func binDir(testBundle: String, override: String?) -> String {
     override ?? URL(fileURLWithPath: testBundle).deletingLastPathComponent().path
