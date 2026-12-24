@@ -137,8 +137,13 @@ extension Instance {
 
   /// Waits until `ls` lists none of the sessions. The worker removes one session at a time.
   func waitUntilGone(_ ids: String..., timeout: Double = 60) throws {
-    try waitFor("the removal of \(ids.joined(separator: ", "))", timeout: timeout) {
-      try listedIds().isDisjoint(with: ids)
+    do {
+      try waitFor("the removal of \(ids.joined(separator: ", "))", timeout: timeout) {
+        try listedIds().isDisjoint(with: ids)
+      }
+    } catch let error as TestError {
+      let left = ids.map { id in "\(id): \((try? removal(id))??.text ?? "no removal, or not listed")" }
+      throw TestError(description: "\(error.description)\nremovals:\n\(left.joined(separator: "\n"))")
     }
   }
 
