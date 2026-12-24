@@ -20,7 +20,7 @@ set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: bin/lib/integration-unread <package-json> < paths" >&2; exit 2; }
 # shellcheck source=bin/lib/test-selection.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-selection.sh"
-# MCPProtocolTests reads the page.
+# A comma separates the paths. MCPProtocolTests reads docs/manager.md.
 read=docs/manager.md
 
 graph=$(target_graph "$(cat "$1" 2>/dev/null || true)" 2>/dev/null) || exit 0
@@ -29,10 +29,13 @@ used=$(used_targets "$graph" IntegrationTests | paste -sd, -)
 # do. Those start several processes for each path, and CI passes every file of
 # the repository.
 root_markdown=$root_markdown awk -F'\t' -v read="$read" -v used="$used" '
-  BEGIN { n = split(used, names, ","); for (i = 1; i <= n; i++) uses[names[i]] = 1 }
+  BEGIN {
+    n = split(used, names, ","); for (i = 1; i <= n; i++) uses[names[i]] = 1
+    n = split(read, names, ","); for (i = 1; i <= n; i++) reads[names[i]] = 1
+  }
   NR == FNR { dir[$1] = $3 "/"; excludes[$1] = $4; next }
   !("IntegrationTests" in dir) { exit }
-  $0 == read { next }
+  $0 in reads { next }
   $0 ~ ENVIRON["root_markdown"] || /^docs\// { print; next }
   {
     target = ""

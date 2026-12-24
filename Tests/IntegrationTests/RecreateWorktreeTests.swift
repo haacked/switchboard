@@ -1199,16 +1199,11 @@ import Testing
     #expect(try sbd.launchEvents(other.id, after: otherMark).isEmpty)
   }
 
-  /// sbd can't keep a run that it already dispatched from starting its command in the folder. Each row is whose
-  /// schedule runs and how that session's path names the folder. The worktree root is a symlink's path. sbd can't
-  /// place the run of a removed session or of one whose own folder is gone, so it refuses for those too.
-  @Test(arguments: [
-    "the session's own schedule", "another session at the physical path", "another session at a symlink to the folder",
-    "another session at the physical path, with the folder's parent gone too",
-    "another session in another folder that is gone", "another session that is removed while its run ends",
-    "another session in a folder that sbd can't read",
-  ])
-  func aScriptRunInFlightRefusesTheResumeUntilItEnds(_ row: String) throws {
+  /// sbd can't keep a run that it already dispatched from starting its command in the folder. The worktree root is a
+  /// symlink's path. sbd can't place the run of a removed session or of one whose own folder is gone, so it refuses for
+  /// those too. LetterCaseResumeTests runs the row that this leaves out.
+  @Test(arguments: ScriptRunOwner.allCases.filter { $0 != .otherLetterCase })
+  func aScriptRunInFlightRefusesTheResumeUntilItEnds(_ row: ScriptRunOwner) throws {
     try expectRefusalWhileAScriptRuns(row)
   }
 

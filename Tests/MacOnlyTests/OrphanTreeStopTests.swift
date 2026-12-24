@@ -5,6 +5,14 @@ import Testing
 /// Which detached process trees sbd stops when it deletes a worktree, whoever started them. sbd stops a detached process
 /// only when proc_pidfdinfo can name the other end of its sockets, which Linux has no call for.
 @Suite(.blocking(timeLimit: .seconds(120))) struct OrphanTreeStopTests: DeletesOrphanTrees {
+  private func expectDeleted(_ sbd: Instance, _ s: SessionSummary) throws {
+    let r = try sbd.deleteSession(s.id)
+
+    try #require(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(!FileManager.default.fileExists(atPath: s.cwd))
+    #expect(try !sbd.client.sessions().map(\.id).contains(s.id))
+  }
+
   @Test func stopsATmuxServerOfAnUnknownSessionAndItsPane() throws {
     let (sbd, s, strays) = try session()
     defer { strays.killAll() }

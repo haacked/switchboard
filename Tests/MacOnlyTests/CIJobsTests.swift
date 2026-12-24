@@ -169,6 +169,15 @@ private final class CIJobsRepo {
       "/bin/bash", [script, mode, String(listed), packagePath], env: env, input: input, timeout: 30, cwd: dir)
     return CIJobs(result: result)
   }
+
+  /// The paths that bin/lib/integration-unread prints, which the Linux jobs delete.
+  func unread(_ paths: [String]) throws -> [String] {
+    let script = Instance.root.appendingPathComponent("bin/lib/integration-unread").path
+    let input = Data(paths.map { "\($0)\n" }.joined().utf8)
+    let result = try runCommand("/bin/bash", [script, packagePath], input: input, timeout: 30, cwd: dir)
+    try #require(result.status == 0, "\(result.stderr)")
+    return result.stdout.split(separator: "\n").map(String.init)
+  }
 }
 
 /// Checks the jobs that a run picked. A PR run that falls back prints the same jobs as an app change, so `fallback`
@@ -307,6 +316,17 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     expectLinux(try repo.run([path, readme]), false)
   }
 
+  /// ci-jobs drops root Markdown files before it calls integration-unread, so only this test covers that rule.
+  @Test func theLinuxJobsDeleteOnlyTheFilesThatIntegrationTestsNeverReads() throws {
+    let repo = try CIJobsRepo()
+
+    let unread = try repo.unread([
+      readme, "docs/x.md", "docs/manager.md", appFile, coreFile, "Tests/SwitchboardCoreTests/Fixtures/sample.json",
+    ])
+
+    #expect(unread == [readme, "docs/x.md", appFile])
+  }
+
   /// A target can sit in another target's folder. The inner target holds the file.
   @Test func aFileOfATargetInsideAnotherTargetsFolderFollowsTheInnerTarget() throws {
     let repo = try CIJobsRepo(
@@ -425,7 +445,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
 
   /// The workflow lists no path and writes no package JSON for a full run.
   @Test(arguments: [[], [readme]] as [[String]])
-  func aFullRunRunsEveryJob(_ paths: [String]) throws {
+  func aFullRunRunsEveryMacOSJob(_ paths: [String]) throws {
     let repo = try CIJobsRepo()
     try repo.setPackage(nil)
 

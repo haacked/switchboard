@@ -3,7 +3,6 @@ import SwitchboardCore
 import Testing
 
 extension Instance {
-
   /// The sessions' Claude config folder, which sbd inherits.
   var claudeConfig: String { inheritedAccount! }
 

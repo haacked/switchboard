@@ -27,6 +27,20 @@ extension Instance {
   }
 }
 
+/// Whose schedule runs a script while the resume arrives, and how that session's path names the folder.
+enum ScriptRunOwner: String, CaseIterable, Sendable, CustomTestStringConvertible {
+  case ownSchedule = "the session's own schedule"
+  case physicalPath = "another session at the physical path"
+  case symlink = "another session at a symlink to the folder"
+  case parentGone = "another session at the physical path, with the folder's parent gone too"
+  case goneFolder = "another session in another folder that is gone"
+  case removed = "another session that is removed while its run ends"
+  case unreadableFolder = "another session in a folder that sbd can't read"
+  case otherLetterCase = "another session at the path in other letter case"
+
+  var testDescription: String { rawValue }
+}
+
 /// A suite that resumes a session whose worktree folder is gone.
 protocol ResumesInGoneWorktrees {}
 
@@ -99,7 +113,7 @@ extension ResumesInGoneWorktrees {
       .replacingOccurrences(of: "\(s.name) (\(s.id))", with: "<session>")
   }
 
-  func expectRefusalWhileAScriptRuns(_ row: String) throws {
+  func expectRefusalWhileAScriptRuns(_ row: ScriptRunOwner) throws {
     let sbd = try Instance(startingSbd: false)
     let home = sbd.home.path
     try FileManager.default.createDirectory(atPath: "\(home)/root", withIntermediateDirectories: true)
@@ -115,16 +129,16 @@ extension ResumesInGoneWorktrees {
     let (s, tip) = try goneSession(sbd, repo) { s in
       try #require(s.cwd.hasPrefix("\(home)/link/"), Comment(rawValue: s.cwd))
       owner = s.id
-      if row.hasPrefix("another session") {
+      if row != .ownSchedule {
         var path = "\(home)/root/\(s.cwd.dropFirst("\(home)/link/".count))"
-        if row.contains("symlink") {
+        if row == .symlink {
           path = "\(home)/alias"
           try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: s.cwd)
-        } else if row.contains("letter case") {
+        } else if row == .otherLetterCase {
           let name = (path as NSString).lastPathComponent
           path = "\((path as NSString).deletingLastPathComponent)/\(name.uppercased())"
           try #require(path.hasSuffix("/\(name)") == false && exists(path))
-        } else if row.contains("another folder") || row.contains("can't read") {
+        } else if row == .goneFolder || row == .unreadableFolder {
           path = "\(home)/elsewhere"
           try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
         }
@@ -141,9 +155,9 @@ extension ResumesInGoneWorktrees {
       try sbd.tickThrice()
       try sbd.waitFor("the script's run to start", timeout: 30) { exists(started) }
     }
-    if row.contains("parent gone") { try FileManager.default.removeItem(atPath: "\(home)/root/worktrees") }
-    if row.contains("another folder") { try FileManager.default.removeItem(atPath: "\(home)/elsewhere") }
-    if row.contains("can't read") {
+    if row == .parentGone { try FileManager.default.removeItem(atPath: "\(home)/root/worktrees") }
+    if row == .goneFolder { try FileManager.default.removeItem(atPath: "\(home)/elsewhere") }
+    if row == .unreadableFolder {
       try FileManager.default.removeItem(atPath: "\(home)/elsewhere")
       // `stat` of a symlink to a folder below a file fails with ENOTDIR.
       try "x".write(toFile: "\(home)/file", atomically: true, encoding: .utf8)
@@ -152,7 +166,7 @@ extension ResumesInGoneWorktrees {
     }
     // The run ignores SIGTERM, so it lives until sbd's SIGKILL 5 seconds later. The removal comes last before the
     // resume, so that the resume arrives in that time.
-    let error = try refusal(sbd, s, repo: repo) { if row.contains("removed") { try sbd.sb("rm", owner) } }
+    let error = try refusal(sbd, s, repo: repo) { if row == .removed { try sbd.sb("rm", owner) } }
 
     #expect(error.contains("runs a command"), "\(error)")
     try FileManager.default.removeItem(atPath: hold)

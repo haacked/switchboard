@@ -3,7 +3,6 @@ import SwitchboardCore
 import Testing
 
 extension Instance {
-
   /// Sets a session's stored repo to a folder that no longer exists, as older sbd versions stored a removed linked worktree.
   func storeGoneRepo(_ id: String) throws {
     let gone = "\(home.path)/gone-worktree"

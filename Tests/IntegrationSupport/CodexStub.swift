@@ -102,6 +102,15 @@ func makeCodexRepo(_ path: String) throws {
   if git.status != 0 { throw TestError(description: "git init failed: \(git.problem)") }
 }
 
+func waitForCodex(_ what: String, timeout: Double, _ condition: () throws -> Bool) throws {
+  let deadline = Date().addingTimeInterval(timeout * Instance.timeoutScale)
+  while Date() < deadline {
+    if try condition() { return }
+    usleep(50_000)
+  }
+  throw TestError(description: "timed out waiting for \(what)")
+}
+
 /// A Unix socket at sbd's path in SB_HOME that keeps what one client sends.
 struct CodexListener {
   let path: String
@@ -119,13 +128,11 @@ struct CodexListener {
     listener.process.arguments = ["-lU", listener.path]
     listener.process.standardOutput = try FileHandle(forWritingTo: URL(fileURLWithPath: listener.output))
     try listener.process.run()
-    let deadline = Date().addingTimeInterval(5 * Instance.timeoutScale)
-    while !FileManager.default.fileExists(atPath: listener.path) {
-      guard Date() < deadline else {
-        listener.stop()
-        throw TestError(description: "timed out waiting for nc to listen")
-      }
-      usleep(50_000)
+    do {
+      try waitForCodex("nc to listen", timeout: 5) { FileManager.default.fileExists(atPath: listener.path) }
+    } catch {
+      listener.stop()
+      throw error
     }
     return listener
   }
@@ -271,11 +278,6 @@ final class StubPane {
   }
 
   func waitFor(_ what: String, timeout: Double, _ condition: () throws -> Bool) throws {
-    let deadline = Date().addingTimeInterval(timeout * Instance.timeoutScale)
-    while Date() < deadline {
-      if try condition() { return }
-      usleep(50_000)
-    }
-    throw TestError(description: "timed out waiting for \(what)")
+    try waitForCodex(what, timeout: timeout, condition)
   }
 }

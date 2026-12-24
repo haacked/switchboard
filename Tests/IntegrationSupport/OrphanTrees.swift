@@ -53,14 +53,6 @@ extension DeletesOrphanTrees {
     return (sbd, s, Strays(sbd))
   }
 
-  func expectDeleted(_ sbd: Instance, _ s: SessionSummary) throws {
-    let r = try sbd.deleteSession(s.id)
-
-    try #require(r.status == 0, Comment(rawValue: r.stderr))
-    #expect(!FileManager.default.fileExists(atPath: s.cwd))
-    #expect(try !sbd.client.sessions().map(\.id).contains(s.id))
-  }
-
   /// Expects the delete to refuse because of `pid`, to keep the session and its worktree, and to signal none of
   /// `running`. The result is the refusal.
   @discardableResult

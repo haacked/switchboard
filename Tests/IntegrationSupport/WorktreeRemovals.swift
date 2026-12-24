@@ -73,13 +73,6 @@ extension RemovesWorktrees {
     return (sbd, repo, s)
   }
 
-  func expectKept(_ sbd: Instance, _ repo: String, _ s: SessionSummary) throws {
-    #expect(try sbd.client.sessions().map(\.id).contains(s.id))
-    #expect(FileManager.default.fileExists(atPath: s.cwd))
-    #expect(try sbd.localBranchExists(repo, Instance.mergedBranch))
-    #expect(try sbd.cleanupCount(s.id) == 0)
-  }
-
   func expectRemoved(_ how: WorktreeRemoval, _ sbd: Instance, _ s: SessionSummary) throws {
     #expect(!FileManager.default.fileExists(atPath: s.cwd))
     switch how {

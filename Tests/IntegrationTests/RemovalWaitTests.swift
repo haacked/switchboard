@@ -9,6 +9,13 @@ private func namesInReason(_ text: String, _ pid: pid_t, _ word: String) -> Bool
 }
 
 @Suite(.blocking(timeLimit: .seconds(120))) struct RemovalWaitTests: RemovesWorktrees {
+  private func expectKept(_ sbd: Instance, _ repo: String, _ s: SessionSummary) throws {
+    #expect(try sbd.client.sessions().map(\.id).contains(s.id))
+    #expect(FileManager.default.fileExists(atPath: s.cwd))
+    #expect(try sbd.localBranchExists(repo, Instance.mergedBranch))
+    #expect(try sbd.cleanupCount(s.id) == 0)
+  }
+
   /// Runs `start`, which starts processes as children of the test runner and registers them with the strays, and
   /// waits until each runs sleep. The removal must refuse, name each pid with its live parent as the reason, leave
   /// the session, the folder, and the branch, and send no signal to the processes. Once the test kills them, a
