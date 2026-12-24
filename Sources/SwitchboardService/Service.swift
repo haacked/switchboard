@@ -3541,9 +3541,14 @@ public final class Service {
     return try? mac.readSnapshot(programs: [claudeProgram, codex])
   }
 
+  /// Whether the pid can name a pane's process or a process below one. Every process on the machine runs below pid 0
+  /// or pid 1. `PaneRow.parse` gives 0 for a pane that tmux prints no pid for.
+  static func namesPaneProcess(_ pid: Int) -> Bool { Processes.isValidPid(pid) && pid > 1 }
+
   /// The process nearest the pane's shell whose command names one of the programs. A forked child of claude keeps
-  /// its command line, so the nearest one is claude itself.
+  /// its command line, so the nearest one is claude itself. It is nil for a pane whose pid `namesPaneProcess` refuses.
   static func findClaude(below pane: Int, programs: Set<String>, in processes: ProcessTable) -> Int? {
+    guard namesPaneProcess(pane) else { return nil }
     var level = [pane]
     while !level.isEmpty {
       let kids = level.flatMap { processes.children(of: $0) }

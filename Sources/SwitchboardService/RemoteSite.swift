@@ -741,7 +741,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// `HostUnread` means that sbd can't say whether the signal was sent.
   func stopClaude(_ pid: Int, below pane: Int, program: String) throws {
     _ = try current()
-    guard Processes.isValidPid(pid), pid > 1, Processes.isValidPid(pane), pane > 1 else {
+    guard Service.namesPaneProcess(pid), Service.namesPaneProcess(pane) else {
       throw APIError("\(pid) below \(pane) names no claude process on \(name), so nothing was signalled")
     }
     try confirmed("the stop of claude") { machine in
