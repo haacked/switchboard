@@ -158,14 +158,6 @@ extension Instance {
     try hooks(id, after: after).filter { $0.id <= through }.map(\.data)
   }
 
-  /// The session's newest event.
-  func lastEvent(_ id: String) throws -> Event? {
-    try client.call("events", ["session": .string(id), "limit": 1, "full": true], as: [Event].self).last
-  }
-
-  /// The id of the newest event, which marks where a step starts.
-  func lastEventId(_ id: String) throws -> Int64 { try lastEvent(id)?.id ?? 0 }
-
   /// The id of the last hook event before the first prompt.
   func startupEnd(_ id: String) throws -> Int64 {
     try #require(try hooks(id).first { $0.kind == "UserPromptSubmit" }).id - 1

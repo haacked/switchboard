@@ -182,13 +182,11 @@ extension Service {
   }
 
   /// The verdict whose item the session's decision list comes from: `evaluate`'s, unless the turn's ask shows because
-  /// the user acknowledged that verdict. A snooze holds the item back but doesn't change it, so it doesn't count.
+  /// the user acknowledged that verdict.
   func verdictAtAsk(_ id: String, now: Int64) -> Verdict {
     let e = entries[id]!
     let evaluated = evaluate(e.session, e.facts, now: now)
-    var facts = e.facts
-    facts.snooze = nil
-    let seen = shown(id, evaluated, now: now, facts: facts)
+    let seen = shown(id, evaluated, now: now)
     // After the acknowledgment's recheck time the ask shows with the rule beside it, and only its source tells.
     return seen.replacesAcknowledged || seen.source != evaluated.source ? seen : evaluated
   }
@@ -232,6 +230,16 @@ extension Service {
     return (list, decision, text, DecisionAsk.message(about: decision, text))
   }
 
+  /// Puts the session's state in memory back to `before`, after a store transaction that kept none of its writes.
+  /// A paste that began in between still releases its count, and the attempt to send still cancels a removal that
+  /// the session asked for.
+  func restoreEntry(_ id: String, to before: Entry?) {
+    let pastesOpen = entries[id]?.pastesOpen ?? 0
+    entries[id] = before
+    entries[id]?.pastesOpen = pastesOpen
+    dropSelfRemoval(id, because: "a new message arrived")
+  }
+
   /// Runs `check` and claims the session's send in one block of the state queue. `check` returns the session and
   /// the message, or throws the reason that sbd refuses the request. The session stays in `sendingAboutDecisions`
   /// from that block until the send ends, so no change to the list comes between the check and the send.
@@ -272,7 +280,7 @@ extension Service {
           } catch {
             // The log kept none of the writes, so the session's state goes back to match it.
             // A paste that the send started finds no `sent` event, and drops the message.
-            entries[id] = before
+            restoreEntry(id, to: before)
             throw error
           }
         })

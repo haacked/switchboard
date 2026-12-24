@@ -12,3 +12,10 @@ public let sessionCard = TriageSummary(
     TriageOption(label: "Skip", action: .done),
   ],
   callouts: [Callout(kind: .decision, title: "Kept the old API", body: "Callers still use it.")])
+
+/// `item(_:)` under a name that a local `item` doesn't shadow inside `#require`.
+public func itemOf(_ f: SessionFacts) -> TriageItem? { item(f) }
+
+public func cleaned(_ raw: JSON, now: Int64 = 1_000) throws -> TriageCard.Cleaned {
+  try TriageCard.clean(raw, now: now)
+}

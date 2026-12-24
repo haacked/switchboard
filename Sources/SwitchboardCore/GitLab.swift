@@ -22,6 +22,129 @@ public struct GitLabSettings: Codable, Equatable, Sendable {
   }
 }
 
+/// The repo that a remote URL names on GitHub or GitLab.
+public struct ForgeRepo: Equatable, Sendable, CustomStringConvertible {
+  /// Lowercased, with the port of an http or https URL unless it is 443, as `PullRequest.gitlabHost` writes it.
+  /// nil for GitHub.
+  public var gitlabHost: String?
+  /// owner/name, or the GitLab project path.
+  public var repo: String
+
+  /// nil for a URL on neither forge. `gitlabHosts` adds hosts as `GitLab.remote` takes them. nil also for a URL that
+  /// git reads through another transport than https, http, or ssh, such as `file://`, whose host git ignores. An ssh
+  /// port says nothing about the web host, so it is dropped. A query or fragment of an http or https URL is no part
+  /// of the repo. nil unless the host and the path hold only the characters that a forge allows, so `description`
+  /// never holds a secret from the URL.
+  public init?(remoteURL: String, gitlabHosts: Set<String>) {
+    var url = remoteURL
+    var port: String?
+    if let scheme = url.range(of: "://") {
+      let web = ["https", "http"].contains(String(url[..<scheme.lowerBound]))
+      guard web || url[..<scheme.lowerBound] == "ssh" else { return nil }
+      if web {
+        if let end = url.firstIndex(where: { $0 == "?" || $0 == "#" }) { url = String(url[..<end]) }
+        let authority = url[scheme.upperBound...].prefix { $0 != "/" }
+        let host = authority.split(separator: "@", omittingEmptySubsequences: false).last ?? ""
+        let parts = host.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2, parts[1] != "443" { port = String(parts[1]) }
+      }
+    }
+    if let gitlab = GitLab.remote(remoteURL: url, extraHosts: gitlabHosts) {
+      gitlabHost = port.map { "\(gitlab.host):\($0)" } ?? gitlab.host
+      repo = gitlab.project
+    } else if let github = GitHub.repo(remoteURL: url), port == nil {
+      repo = github
+    } else {
+      return nil
+    }
+    guard GitLab.validPath(repo), gitlabHost.map(GitLab.validHost) ?? true else { return nil }
+  }
+
+  public var description: String { gitlabHost.map { "\($0)/\(repo)" } ?? repo }
+
+  /// Whether this is the repo of `pr`, on the PR's forge and host.
+  public func isRepo(of pr: PullRequest) -> Bool {
+    gitlabHost == pr.gitlabHost && Dependencies.sameRepo(repo, pr.repo)
+  }
+
+  /// The first URL of a remote that does not name the repo of `pr`, or nil when every URL does. `configured` holds
+  /// the remote's URLs as git's config has them. `read` is the URL that git reads the remote from, and `pushed` holds
+  /// the URLs that git pushes to, each after `insteadOf` and `pushInsteadOf` rewrote it. A rewritten URL that names
+  /// no forge repo counts as the PR's repo only when it is `read`.
+  public static func firstURL(
+    offRepoOf pr: PullRequest, configured: [String], read: String?, pushed: [String], gitlabHosts: Set<String>
+  ) -> String? {
+    let named = { (url: String) in ForgeRepo(remoteURL: url, gitlabHosts: gitlabHosts)?.isRepo(of: pr) }
+    return configured.first { named($0) != true }
+      ?? ([read].compactMap { $0 } + pushed).first { url in
+        !(named(url) ?? (url == read))
+      }
+  }
+
+  /// The URLs in `pushed` that may be another repo than the one that git read at `read`: each one that is neither
+  /// `read` nor a URL that names the same forge repo.
+  public static func pushedElsewhere(_ pushed: [String], read: String?, gitlabHosts: Set<String>) -> [String] {
+    let readRepo = read.flatMap { ForgeRepo(remoteURL: $0, gitlabHosts: gitlabHosts) }
+    return pushed.filter { url in
+      url != read && ForgeRepo(remoteURL: url, gitlabHosts: gitlabHosts).map { $0 != readRepo } ?? true
+    }
+  }
+}
+
+/// The remotes' URLs and the URL rewrites in git's config, as `git config -z --get-regexp` lists them with `pattern`.
+public struct RemoteConfig: Equatable, Sendable {
+  /// It names no remote, because a branch can track a URL that holds a token in place of a remote's name.
+  public static let pattern = #"^(remote\..*\.(url|pushurl)|url\..*\.(insteadof|pushinsteadof))$"#
+
+  private var entries: [Entry] = []
+
+  private struct Entry: Equatable, Sendable {
+    var key: String
+    var value: String
+  }
+
+  /// git ends each entry with a NUL and puts a newline between the key and the value.
+  public init(listing: String) {
+    for entry in listing.split(separator: "\0") {
+      let parts = entry.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+      if parts.count == 2 { entries.append(Entry(key: String(parts[0]), value: String(parts[1]))) }
+    }
+  }
+
+  /// The `url` values and then the `pushurl` values of the remote `name`, before git rewrites them. It is empty when
+  /// the config holds no remote of that name, as when `name` is a URL or a path. It leaves out empty values, which
+  /// git contacts nothing for.
+  public func urls(of name: String) -> [String] {
+    ["url", "pushurl"].flatMap { key in
+      entries.filter { $0.key.utf8.elementsEqual("remote.\(name).\(key)".utf8) && !$0.value.isEmpty }
+        .map(\.value)
+    }
+  }
+
+  /// The URL that git contacts for `remote`, which the config doesn't name. git reads from `remote` after the longest
+  /// `insteadOf` that starts it replaced that start. It pushes to `remote` after the longest `pushInsteadOf` did, and
+  /// to the URL that it reads when no `pushInsteadOf` starts `remote`.
+  public func contacted(_ remote: String, push: Bool) -> String {
+    let read = rewritten(remote, by: "insteadof") ?? remote
+    return push ? rewritten(remote, by: "pushinsteadof") ?? read : read
+  }
+
+  /// git takes the first of two rules of the same length.
+  private func rewritten(_ url: String, by variable: String) -> String? {
+    let suffix = ".\(variable)".utf8
+    var longest: (base: Substring.UTF8View, length: Int)?
+    for entry in entries {
+      let key = entry.key.utf8
+      let length = entry.value.utf8.count
+      guard key.starts(with: "url.".utf8), key.suffix(suffix.count).elementsEqual(suffix),
+        url.utf8.starts(with: entry.value.utf8), longest.map({ $0.length < length }) ?? true
+      else { continue }
+      longest = (key.dropFirst(4).dropLast(suffix.count), length)
+    }
+    return longest.map { String(decoding: Array($0.base) + url.utf8.dropFirst($0.length), as: UTF8.self) }
+  }
+}
+
 /// A GitLab merge request, named by its page URL.
 public enum GitLab {
   public struct Ref: Equatable, Sendable {
@@ -209,6 +332,9 @@ public enum GitLab {
       mergeCommit: mr["merge_commit_sha"]?.string,
       reviewDecisionRead: review.read, author: mr["author"]?["username"]?.string)
     if mergeTrain { pr.mergeTrain = true }
+    if let source = mr["source_project_id"]?.int, let target = mr["target_project_id"]?.int {
+      pr.crossRepo = source != target
+    }
     pr.mergeStatus = mr["detailed_merge_status"]?.string
     // A reply on the diff after the merge or close is not a review that the merge request got while open.
     if let ended = pr.endedAt {

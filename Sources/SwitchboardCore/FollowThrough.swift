@@ -424,10 +424,12 @@ public enum RemovalGuard {
     public var pr: PullRequest?
     public var turnRunning: Bool
     public var messageWaiting: Bool
+    /// The subject is paused and not marked done, so a removal would delete the messages that it holds.
+    public var paused: Bool
 
     public init(
       name: String, exists: Bool, busy: Bool, host: String?, worktree: Bool, pr: PullRequest?, turnRunning: Bool,
-      messageWaiting: Bool
+      messageWaiting: Bool, paused: Bool
     ) {
       self.name = name
       self.exists = exists
@@ -437,6 +439,7 @@ public enum RemovalGuard {
       self.pr = pr
       self.turnRunning = turnRunning
       self.messageWaiting = messageWaiting
+      self.paused = paused
     }
   }
 
@@ -452,6 +455,7 @@ public enum RemovalGuard {
     let name = input.name
     guard input.exists else { return .gone }
     if input.busy { return .hold(reason: "\(name) is busy or being deleted") }
+    if input.paused { return .hold(reason: "\(name) is paused") }
     if let host = input.host {
       return .judgment(question: "\(name) runs on \(host), and sbd removes only sessions on this Mac")
     }

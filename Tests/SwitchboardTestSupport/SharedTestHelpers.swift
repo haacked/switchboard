@@ -160,3 +160,11 @@ public func forEachSnapshotCut(
     try body(cut, second, full)
   }
 }
+
+extension Store {
+  /// Every closing record of every project and of no project, newest first.
+  public func sessionRecords() throws -> [SessionRecord] {
+    try (recordedProjects().sorted() + [nil]).flatMap { try recordRows(project: $0) }.map { try $0.record() }
+      .sorted { $0.removed > $1.removed }
+  }
+}

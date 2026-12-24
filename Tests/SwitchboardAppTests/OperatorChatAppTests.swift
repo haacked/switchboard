@@ -407,9 +407,11 @@ enum KeptTaskShape: CaseIterable {
   }
 
   /// The labels of the header's Operator controls, as the hosted header of `shown` exposes them.
-  static func headerControls(of shown: SessionSummary, among sessions: [SessionSummary]) -> [String] {
+  static func headerControls(
+    of shown: SessionSummary, among sessions: [SessionSummary], placement: SessionHeader.Placement = .session
+  ) -> [String] {
     let model = appliedModel(sessions)
-    let header = SessionHeader(session: shown, conversationsMenu: nil).environmentObject(model).inlineLinks(model)
+    let header = SessionHeader(session: shown, placement: placement).environmentObject(model).inlineLinks(model)
     return HostedView(header.frame(width: 1024)).elements.map(\.label)
       .filter { ["New Task", "Show the Operator's help"].contains($0) }.sorted()
   }
@@ -418,6 +420,16 @@ enum KeptTaskShape: CaseIterable {
     let (kept, other) = Self.chats()
 
     #expect(Self.headerControls(of: kept, among: [other, kept]) == ["New Task", "Show the Operator's help"])
+  }
+
+  /// The controls act on the terminal, so the Inbox shows them only beside it.
+  @Test func theInboxShowsTheControlsAboveTheTerminalAndNotAboveACard() {
+    let (kept, other) = Self.chats()
+
+    #expect(
+      Self.headerControls(of: kept, among: [other, kept], placement: .inboxTerminal)
+        == ["New Task", "Show the Operator's help"])
+    #expect(Self.headerControls(of: kept, among: [other, kept], placement: .inboxCard) == [])
   }
 
   @Test func anotherOperatorChatsHeaderHoldsNeitherControl() {

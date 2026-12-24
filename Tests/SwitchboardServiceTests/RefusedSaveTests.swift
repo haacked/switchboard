@@ -169,6 +169,8 @@ struct RefusedChange: Sendable, CustomTestStringConvertible {
         b.service.mac.snapshot.taken = .max
         // sbd sends no stop to a claude that it doesn't know as live.
         _ = b.service.record(sessionId, "SessionStart", ["session_id": .string("c-\(sessionId)")])
+        // A pause stops claude at once only when sbd has seen that no tool call runs.
+        b.service.entries[sessionId]?.callsConfirmed = true
       }
       try body(b, child)
     }

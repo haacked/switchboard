@@ -52,7 +52,7 @@ private final class CountingSource: WorkItemSource {
   private let error: String?
   private let listSource: String
   private let total: Int?
-  private let id: String
+  let id: String
   private let answer: @Sendable (String) throws -> WorkItemDetail
 
   init(
@@ -124,23 +124,36 @@ private func worker(_ id: String, host: String? = nil, item: String? = nil, sour
 }
 
 /// A service that never loads, so it starts no tmux server and no claude. Its code lookup takes the test process,
-/// outside every pane, as the app. Its one source is `source`, and it holds `sessions`.
-private func withItems(
-  _ source: CountingSource = CountingSource(items: [listed("SEC-12")]) { held($0) }, sessions: [Session] = [],
-  config extra: [String: JSON] = [:], _ body: (Service, CountingSource) throws -> Void
+/// outside every pane, as the app. `prepare` runs on the state queue.
+func withItemsService(
+  hosts: [String: JSON], config extra: [String: JSON] = [:], prepare: (Service) -> Void,
+  _ body: (Service) throws -> Void
 ) throws {
   let config: [String: JSON] = ["claude": "/usr/bin/true", "tmux": "/usr/bin/true"].merging(extra) { $1 }
   try withHostService(hosts: hosts, config: config) { service, _ in
     let folder = try service.trustTestProcessAsTheApp()
     defer { folder.remove() }
     service.queue.sync {
-      service.itemSources = [fixtureId: source]
-      for s in sessions { service.entries[s.id] = Service.Entry(session: s) }
+      prepare(service)
       // `sender` reads the installed snapshot, so it stays as the test sets it.
       service.mac.snapshot.taken = .max
     }
-    try body(service, source)
+    try body(service)
   }
+}
+
+/// A service whose one source is `source`, and which holds `sessions`.
+private func withItems(
+  _ source: CountingSource = CountingSource(items: [listed("SEC-12")]) { held($0) }, sessions: [Session] = [],
+  config extra: [String: JSON] = [:], _ body: (Service, CountingSource) throws -> Void
+) throws {
+  try withItemsService(
+    hosts: hosts, config: extra,
+    prepare: { service in
+      service.itemSources = [fixtureId: source]
+      for s in sessions { service.entries[s.id] = Service.Entry(session: s) }
+    }
+  ) { try body($0, source) }
 }
 
 private func ask(

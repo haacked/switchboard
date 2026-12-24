@@ -13,6 +13,14 @@ public struct ToolCall: Codable, Equatable, Sendable {
   public var input: JSON?
 }
 
+/// A tool call that started and has not finished, as `SessionFacts.openCalls` holds it.
+public struct OpenCall: Codable, Equatable, Sendable {
+  /// The subagent that made the call, or nil for the main session.
+  public var agent: String?
+  public var tool: String
+  public var input: JSON?
+}
+
 /// Why sbd can't read a session's host, and what the session looked like when that began.
 public struct UnreadHost: Codable, Equatable, Sendable {
   /// When the `link_down` was recorded.
@@ -35,11 +43,29 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// that ends a running turn. The idle prompt after a Stop does not move it.
   public var lastTurnEnd: Int64?
   public var runningTool: ToolCall?
+  /// The tool calls of the main session and its subagents that started and have not finished, by `tool_use_id`.
+  /// A turn's end closes the main session's calls, and claude's exit closes every call. A SessionEnd for `/clear` or
+  /// `/resume` keeps the subagents' calls, because a background subagent outlives it.
+  public var openCalls: [String: OpenCall] = [:]
+  /// When the last main Stop listed a running background task that makes tool calls, such as a subagent. A later
+  /// main Stop that lists none clears it, and so does claude's exit. A task that started while sbd was down sent
+  /// PreToolUse hooks that sbd lost, so `openCalls` can miss its calls.
+  public var callerListedAt: Int64?
+  /// Whether a main-session PreToolUse without a `tool_use_id` came in the current turn. No PostToolUse can close
+  /// such a call, so only the main session's turn end clears it.
+  public var unpairedCall = false
+  /// The subagents that sent a PreToolUse without a `tool_use_id`. A background subagent outlives the main turn, so
+  /// only that subagent's SubagentStop or claude's exit clears it. A SessionEnd for `/clear` or `/resume` keeps it.
+  public var unpairedAgents: Set<String> = []
   public var openPermission: ToolCall?
   public var openQuestion: ToolCall?
   /// The number of prompts that the user sent. A subagent's result also
   /// arrives as a prompt. This count leaves it out.
   public var prompts = 0
+  /// The number of messages from other Claude sessions that started a turn. `prompts` leaves them out.
+  public var peerPrompts = 0
+  /// The prompts that the user or another session sent.
+  public var outsidePrompts: Int { prompts + peerPrompts }
   public var lastReply: String?
   /// Whether a prompt arrived after `lastReply` was written. A turn can end
   /// without a Stop. The reply then belongs to a turn that the user already
@@ -166,6 +192,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The branch that the session's folder has checked out, as the poller last
   /// read it. Nil until the folder's branch differs from `Session.branch`.
   public var branch: String?
+  /// What the folder had checked out when sbd last read it. nil for a session whose worktree sbd doesn't recreate, and
+  /// until the first read. The box keeps `SessionFacts` small enough for the server threads' stacks.
+  public var worktreeHead: Box<WorktreeHead>?
   /// The uncommitted files in the folder, which the poller counts once the
   /// PR has merged or closed.
   public var dirty: Int?
@@ -205,9 +234,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var sessionSummaryId: Int64 = 0
   /// Whether the turn of `sessionSummary` has ended at a main Stop. The next main Stop drops the card.
   public var sessionSummaryStopped = false
-  /// The model's summary of the PR for the merge card, from the last
-  /// `mergeBrief` event that has one. The box keeps `SessionFacts` small enough for the server threads' stacks.
-  public var mergeBrief: Box<MergeBrief>?
+  /// What the session is for, which a model wrote from the session's first prompt. It is nil when the prompt didn't
+  /// say, or when no model read the prompt. Later prompts, a `/clear`, and a `conversation-reset` keep it.
+  /// The box keeps `SessionFacts` small enough for the server threads' stacks.
+  public var goal: Box<String>?
+  /// The model's brief of the PR, from the last `mergeBrief` event that has one. The box keeps `SessionFacts` small
+  /// enough for the server threads' stacks.
+  public var mergeBrief: Box<PRBrief>?
+  /// The attempts to write a PR brief. The box keeps `SessionFacts` small enough for the server threads' stacks.
+  public var briefAttempts: Box<PRBriefAttempts>?
   /// The model's TL;DR of a card's plan, from the last `planBrief` event that has one. The box keeps
   /// `SessionFacts` small enough for the server threads' stacks.
   public var planBrief: Box<PlanBrief>?
@@ -246,9 +281,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var lastAcknowledged: Int64?
   /// The `lastAcknowledged` before the last `ack`, which an `unack` puts back. It holds only one earlier time.
   public var ackBeforeLast: Int64?
-  /// The user's snooze of the session, from the last `snooze` event, until
-  /// `unsnooze` or, once it ended, until the user acts on the session.
-  public var snooze: Snooze?
+  /// The watch over the session while it is paused. The box keeps `SessionFacts` small enough for the server threads'
+  /// stacks.
+  public var pauseWatch: Box<PauseWatch>?
   /// The rule's Inbox item that the user last answered with a message.
   public var request: InboxRequest?
   /// Claude Code's permission mode, as the last main-session hook or launch
@@ -387,12 +422,13 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     let reply = mainReply(event)
     // Only an acknowledgment needs the snapshot. Startup replay applies every event, so most events skip it.
     let promptsBefore = acknowledgment == nil ? nil : openPrompts
-    let snoozeBefore = snooze?.isActive(at: event.t) == true ? SnoozeTriggers(self) : nil
+    let pauseBefore = pauseWatch.flatMap { $0.woke == nil ? WakeTriggers(self) : nil }
     let touchedBefore = lastTouched
     applyWait(event, userPrompt: userPrompt)
     applyArtifact(event)
     applyLinks(event)
     applyConversation(event)
+    applyOpenCalls(event)
     // A subagent's tool calls don't change what the main session waits on.
     let fromSubagent = event.fromSubagent
     let tool = d["tool_name"]?.string ?? ""
@@ -424,6 +460,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       if let from = d["from"]?.string { pastConversations.append(from) }
     case "docket":
       docket.apply(d)
+    case SessionNamer.event:
+      goal = goal ?? d["goal"]?.string.map(Box.init)
     case "started", "resumed":
       lastLaunch = event.t
       hooksMissing = false
@@ -468,6 +506,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "UserPromptSubmit" where !fromSubagent:
       promptOnItsWaySince = nil
       if userPrompt { prompts += 1 }
+      if Attention.isPeerMessage(d["prompt"]?.string ?? "") { peerPrompts += 1 }
       turnsSinceReset += 1
       promptSinceReply = true
       if userPrompt { userPromptSinceReply = true }
@@ -487,6 +526,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       } else if d["tool_input"]?["run_in_background"]?.bool != true {
         runningTool = call
       }
+    case "pause-denied":
+      // Claude sends no PostToolUse for a denied call.
+      let denied = d["tool_use_id"]?.string
+      if let open = openQuestion, open.id == denied { openQuestion = nil }
+      if let running = runningTool, running.id == denied { runningTool = nil }
     case "PermissionRequest" where !fromSubagent && d[Card.releasedKey] == nil:
       let call = Attention.call(tool, d, event.t)
       if tool == "AskUserQuestion" {
@@ -608,6 +652,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       }
     case "branch":
       branch = d["branch"]?.string
+    case WorktreeHead.event:
+      worktreeHead = (try? JSONCoding.convert(d, to: WorktreeHead.self)).map(Box.init)
     case "remote-branch":
       remoteBranch = d["divergence"].flatMap { try? JSONCoding.convert($0, to: BranchDivergence.self) }.map(Box.init)
     case "worktree":
@@ -644,7 +690,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     applyTurnFailure(event)
     applyAccountMove(event)
     applyAcknowledgment(event, promptsBefore: promptsBefore)
-    applySnooze(event, before: snoozeBefore, touchedBefore: touchedBefore)
+    applyPauseWake(event, before: pauseBefore, touchedBefore: touchedBefore)
     applyRequest(event, userPrompt: userPrompt, turnEnded: turnEnded)
     applyReports(event)
   }
@@ -675,7 +721,6 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       acknowledgment = nil
       // The turn can commit, so a session without a PR waits for the poller's next count before it reads Done.
       headOnDefault = false
-      if let s = snooze, !s.isActive(at: t) { snooze = nil }
     }
   }
 
@@ -685,6 +730,53 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     runningTool = nil
     openPermission = nil
     openQuestion = nil
+    openCalls = openCalls.filter { $0.value.agent != nil }
+    unpairedCall = false
+  }
+
+  /// A PreToolUse opens a call, and its PostToolUse, PostToolUseFailure, `pause-denied`, or `skill_blocked` closes it.
+  /// A subagent's SubagentStop closes that subagent's calls, those without an id included. Claude's exit closes every
+  /// call. A denied card's call closes in `applyCards`. A main Stop sets or clears `callerListedAt`.
+  private mutating func applyOpenCalls(_ event: Event) {
+    let d = event.data
+    let id = d["tool_use_id"]?.string
+    switch event.kind {
+    case "PreToolUse":
+      let agent = d["agent_id"]?.string
+      guard let id else {
+        if let agent { unpairedAgents.insert(agent) } else { unpairedCall = true }
+        return
+      }
+      openCalls[id] = OpenCall(agent: agent, tool: d["tool_name"]?.string ?? "", input: d["tool_input"])
+    case "PostToolUse", "PostToolUseFailure", "pause-denied", "skill_blocked":
+      if let id { openCalls[id] = nil }
+    case "SubagentStop":
+      if let agent = d["agent_id"]?.string {
+        openCalls = openCalls.filter { $0.value.agent != agent }
+        unpairedAgents.remove(agent)
+      }
+    case "Stop" where !event.fromSubagent:
+      if let listed = event.listsRunningCaller { callerListedAt = listed ? event.t : nil }
+    case "SessionEnd" where ["clear", "resume"].contains(d["reason"]?.string):
+      // Claude keeps running across `/clear` and `/resume`, and so do its background subagents. `endTurn` drops the
+      // main session's calls.
+      break
+    case "SessionEnd", "stopped", "exited":
+      openCalls = [:]
+      unpairedAgents = []
+      callerListedAt = nil
+    default:
+      break
+    }
+  }
+}
+
+extension Event {
+  /// Whether a main Stop's `background_tasks` lists a running task that makes tool calls, or nil when the Stop
+  /// carries no list. A shell or monitor task makes none. A task of any other type, or of no type, can.
+  public var listsRunningCaller: Bool? {
+    guard let tasks = data["background_tasks"]?.array else { return nil }
+    return tasks.contains { $0["status"]?.string == "running" && !["shell", "monitor"].contains($0["type"]?.string) }
   }
 }
 
@@ -734,19 +826,13 @@ public struct Verdict: Equatable, Sendable {
   /// True when `Attention.requested` holds a rule verdict in Waiting while
   /// the session works on the user's request.
   public var requested = false
-  /// True when `Attention.shown` moved an Inbox verdict to Waiting because the
-  /// user snoozed the session.
-  public var snoozed = false
-  /// The note of a snooze that ended, which `Attention.shown` adds to an
-  /// Inbox verdict until the user acts on the session.
-  public var snoozeNote: String?
+  /// Why a paused session woke, which `Attention.shown` adds to the unpaused verdict that it shows for the session.
+  public var pauseWake: String?
   /// True for a verdict of the rules that apply only while no turn runs. The session's next turn replaces it.
   public var replacedByTurn = false
   /// True when `Attention.shown` moved an Inbox verdict to Waiting because a queued message will start the
   /// session's next turn.
   public var queuedTurn = false
-  /// True when a layer of `Attention.shown` moved an Inbox verdict to Waiting because the user set it aside.
-  public var setAside: Bool { acknowledged || snoozed }
   /// What the session's card offers for a rule that knows the next step.
   public var options: [TriageOption] = []
   /// What the user should read before deciding.
@@ -847,8 +933,16 @@ public enum Attention {
     _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState? = { _ in nil },
     requestedMs: Int64 = RecheckSettings().requestedMs
   ) -> Verdict {
-    if let paused = pausedVerdict(session, now: now) { return paused }
-    let verdict = unheld(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
+    pausedVerdict(session, now: now)
+      ?? unpaused(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
+  }
+
+  /// The verdict that `evaluate` gives the session when it isn't paused.
+  public static func unpaused(
+    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState? = { _ in nil },
+    requestedMs: Int64 = RecheckSettings().requestedMs
+  ) -> Verdict {
+    let verdict = unpausedUnheld(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
     // A held verdict is Waiting. The hold comes after `readyForReview`, which would turn it into Ready for review.
     // While sbd can't read the host, the hold must not move the kept state either.
     if facts.unread != nil || verdict.savedAtAsk { return verdict }
@@ -878,7 +972,14 @@ public enum Attention {
     _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState? = { _ in nil },
     requestedMs: Int64 = RecheckSettings().requestedMs
   ) -> Verdict {
-    if let paused = pausedVerdict(session, now: now) { return paused }
+    pausedVerdict(session, now: now)
+      ?? unpausedUnheld(session, facts, now: now, stateOf: stateOf, requestedMs: requestedMs)
+  }
+
+  /// `unheld` without the pause check.
+  static func unpausedUnheld(
+    _ session: Session, _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?, requestedMs: Int64
+  ) -> Verdict {
     var facts = facts
     // Only a work session has a PR. A pr event recorded for a Manager or a chat must not fire a PR rule.
     if session.kind != .work { facts.pr = nil }
@@ -1047,8 +1148,9 @@ public enum Attention {
 
   /// The verdict of a session whose host sbd can't read: the state that the session had when the link
   /// dropped, with the host and the cause as the reason. No rule below this one runs, so neither time nor an
-  /// event that arrives late changes the state until `link_up`. A session with no kept state, or one that was
-  /// Done when the link dropped and no longer is, gets the state that the rules give at the time of the drop.
+  /// event that arrives late changes the state until `link_up`. A session with no kept state, one that was
+  /// Done when the link dropped and no longer is, or a paused one gets the state that the rules give at the time of
+  /// the drop.
   /// `track` then keeps that state.
   private static func unreadVerdict(
     _ session: Session, _ facts: SessionFacts, _ unread: UnreadHost, stateOf: (String) -> AttentionState?,
@@ -1056,7 +1158,8 @@ public enum Attention {
   ) -> Verdict {
     let cause = unread.why.map { ": \($0)" } ?? ""
     let reason = oneLine("\(unread.host) is not connected\(cause)", max: 200)
-    if let state = unread.state, state != .done { return Verdict(state: state, reason: reason) }
+    // sbd refuses a pause while it can't read the host, so a paused session's kept state is the pause's.
+    if session.pause == nil, let state = unread.state, state != .done { return Verdict(state: state, reason: reason) }
     var read = facts
     read.unread = nil
     let state = rules(session, read, now: unread.since, stateOf: stateOf, requestedMs: requestedMs).state
@@ -1167,9 +1270,10 @@ public enum Attention {
   /// user's. On 2.1.310 a peer message had no block, so it counts as the
   /// user's.
   static func isPeerMessage(_ prompt: String) -> Bool {
+    guard prompt.hasPrefix("<cross-session-message from=\"") else { return false }
     let close = "</cross-session-message>"
     let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-    return prompt.hasPrefix("<cross-session-message from=\"") && trimmed.hasSuffix(close)
+    return trimmed.hasSuffix(close)
       && trimmed.components(separatedBy: close).count == 2
   }
 

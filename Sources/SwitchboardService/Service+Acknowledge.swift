@@ -10,7 +10,7 @@ extension Service {
     let id = try lookupOther(args, refusing: "acknowledge itself out of the Inbox")
     let e = entries[id]!
     let now = nowMs()
-    let verdict = evaluate(e.session, e.facts, now: now)
+    let verdict = itemVerdict(e, now: now)
     if args["undo"]?.bool == true {
       // The operator's reports reopen even while a wait or a prompt gives it an item that hides Undo Acknowledge.
       let reopensReports = e.session.kind == .operator && !e.facts.acknowledgedReports.isEmpty
@@ -53,8 +53,8 @@ extension Service {
   }
 
   /// Records the acknowledgment of the Inbox item that the session shows, unless the user already acknowledged it.
-  /// `verdict` is the one that `evaluate` gave. A request that names `ref` acknowledges only the item with that ref,
-  /// so sbd refuses it once the session shows another item. sbd also refuses a session that shows no Inbox item.
+  /// `verdict` is the one that `itemVerdict` gave. A request that names `ref` acknowledges only the item with that
+  /// ref, so sbd refuses it once the session shows another item. sbd also refuses a session that shows no Inbox item.
   func acknowledge(_ id: String, _ verdict: Verdict, for ref: String? = nil) throws {
     let e = entries[id]!
     let shown = shown(id, verdict, now: nowMs())
@@ -66,9 +66,6 @@ extension Service {
     }
     guard AttentionState.inbox.contains(verdict.state) else {
       throw APIError("\(e.session.name) isn't in the Inbox: \(verdict.reason)")
-    }
-    if shown.snoozed {
-      throw APIError("\(e.session.name) isn't in the Inbox while it is snoozed. Unsnooze it to acknowledge its item")
     }
     guard AttentionState.inbox.contains(shown.state) else {
       throw APIError("\(e.session.name) isn't in the Inbox while a queued message is about to start its turn")
@@ -120,8 +117,10 @@ extension Service {
   /// acknowledgment rules read the same settings everywhere. `facts` replaces the session's facts, as for a host's view.
   func shown(_ id: String, _ verdict: Verdict, now: Int64, facts: SessionFacts? = nil) -> Verdict {
     let e = entries[id]!
+    let facts = facts ?? e.facts
     return Attention.shown(
-      verdict, facts ?? e.facts, now: now, acknowledgedMs: config.recheck.acknowledgedMs, kind: e.session.kind,
-      messageStartsTurn: messageStartsTurn(e, now: now))
+      verdict, facts, now: now, acknowledgedMs: config.recheck.acknowledgedMs, kind: e.session.kind,
+      messageStartsTurn: messageStartsTurn(e, now: now),
+      pausedBase: wokenVerdict(e.session, facts, verdict, now: now))
   }
 }

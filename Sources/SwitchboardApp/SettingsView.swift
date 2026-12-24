@@ -13,7 +13,7 @@ struct SettingsView: View {
         .tabItem { Label("General", systemImage: "gearshape") }
         .tag(SettingsTab.general)
       IssueSetupView()
-        .tabItem { Label("Issues", systemImage: "smallcircle.filled.circle") }
+        .tabItem { Label("Issues", systemImage: MainView.issues.symbol) }
         .tag(SettingsTab.issues)
       SelfDrivingSetupView()
         .tabItem { Label("Self-driving", systemImage: MainView.selfDriving.symbol) }

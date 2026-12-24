@@ -1,5 +1,9 @@
 import Foundation
 
+#if os(Linux)
+  import CLinux
+#endif
+
 /// Blocking Unix domain socket calls for sbd's line protocol.
 public enum UnixSocket {
   public static func connect(path: String, timeout: TimeInterval) throws -> Int32 {
@@ -8,7 +12,7 @@ public enum UnixSocket {
     // macOS refuses SO_NOSIGPIPE once the peer has closed, and a server can close as soon as it accepts.
     configure(fd, timeout: timeout)
     do {
-      let rc = try withAddress(path) { Darwin.connect(fd, $0, $1) }
+      let rc = try withAddress(path) { Foundation.connect(fd, $0, $1) }
       guard rc == 0 else { throw APIError("can't reach sbd at \(path): \(errnoText())") }
       return fd
     } catch {
@@ -27,7 +31,7 @@ public enum UnixSocket {
         throw APIError("can't bind \(path): \(errnoText())")
       }
       chmod(path, 0o600)
-      guard Darwin.listen(fd, 64) == 0 else { throw APIError("can't listen on \(path): \(errnoText())") }
+      guard Foundation.listen(fd, 64) == 0 else { throw APIError("can't listen on \(path): \(errnoText())") }
       return fd
     } catch {
       close(fd)
@@ -37,20 +41,31 @@ public enum UnixSocket {
 
   /// The pid of the process that connected the socket, as the kernel recorded it at connect.
   public static func peerPid(_ fd: Int32) -> Int? {
-    var pid: pid_t = 0
-    var length = socklen_t(MemoryLayout<pid_t>.size)
-    guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0 else { return nil }
-    return Int(pid)
+    #if os(Linux)
+      let pid = linux_peer_pid(fd)
+      return pid > 0 ? Int(pid) : nil
+    #else
+      var pid: pid_t = 0
+      var length = socklen_t(MemoryLayout<pid_t>.size)
+      guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &length) == 0 else { return nil }
+      return Int(pid)
+    #endif
   }
 
-  /// The audit token of the process that connected the socket, as the kernel recorded it at connect.
+  /// The audit token of the process that connected the socket, as the kernel recorded it at connect. On Linux the
+  /// kernel records only the pid, so a process that took over the pid before this call passes for the client.
   public static func peerToken(_ fd: Int32) -> audit_token_t? {
-    var token = audit_token_t()
-    var length = socklen_t(MemoryLayout<audit_token_t>.size)
-    guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0,
-      length == socklen_t(MemoryLayout<audit_token_t>.size)
-    else { return nil }
-    return token
+    #if os(Linux)
+      guard let pid = peerPid(fd), let startTime = Processes.startTime(of: pid) else { return nil }
+      return audit_token_t(pid: Int32(pid), startTime: startTime)
+    #else
+      var token = audit_token_t()
+      var length = socklen_t(MemoryLayout<audit_token_t>.size)
+      guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &length) == 0,
+        length == socklen_t(MemoryLayout<audit_token_t>.size)
+      else { return nil }
+      return token
+    #endif
   }
 
   /// Sets the read and write timeout, and makes a write to a closed peer
@@ -58,11 +73,10 @@ public enum UnixSocket {
   public static func configure(_ fd: Int32, timeout: TimeInterval) {
     // Int traps on NaN and on a value outside its range. A timeval of 0 sets no timeout.
     let seconds = timeout > 0 ? min(timeout, Double(Int32.max)) : 0
-    var tv = timeval(tv_sec: Int(seconds), tv_usec: Int32((seconds - floor(seconds)) * 1_000_000))
+    var tv = timeval(tv_sec: Int(seconds), tv_usec: suseconds_t((seconds - floor(seconds)) * 1_000_000))
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-    var one: Int32 = 1
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+    SIGPIPEGuard.set(onSocket: fd)
   }
 
   /// Whether the peer closed its end of the connection. It doesn't block.
@@ -76,7 +90,7 @@ public enum UnixSocket {
     try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
       var offset = 0
       while offset < raw.count {
-        let n = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
+        let n = Foundation.write(fd, raw.baseAddress! + offset, raw.count - offset)
         if n < 0 {
           if errno == EINTR { continue }
           throw APIError("write: \(errnoText())")

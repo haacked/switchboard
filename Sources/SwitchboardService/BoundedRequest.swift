@@ -15,7 +15,9 @@ final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
     case refused
   }
 
-  private static let unshared: URLSession = {
+  private static let unshared = URLSession(configuration: unsharedConfiguration())
+
+  private static func unsharedConfiguration() -> URLSessionConfiguration {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
@@ -23,8 +25,8 @@ final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
     configuration.urlCredentialStorage = nil
-    return URLSession(configuration: configuration)
-  }()
+    return configuration
+  }
 
   private let origin: String
   private let maxBytes: Int
@@ -41,9 +43,21 @@ final class BoundedRequest: NSObject, URLSessionDataDelegate, Sendable {
   /// Sends the request and waits for the answer until the request's timeout.
   static func send(_ request: URLRequest, maxBytes: Int, redirects: Redirects) throws -> Answer {
     let exchange = BoundedRequest(origin: origin(request.url), maxBytes: maxBytes, redirects: redirects)
-    let session = redirects == .refused ? unshared : URLSession.shared
-    let task = session.dataTask(with: request)
-    task.delegate = exchange
+    #if os(Linux)
+      // Foundation on Linux calls only the session's delegate, never the task's own.
+      let session = URLSession(
+        configuration: redirects == .refused ? unsharedConfiguration() : .default, delegate: exchange,
+        delegateQueue: nil)
+      defer { session.finishTasksAndInvalidate() }
+      // It also cuts a timeout to whole seconds, so the last second would get none. The wait below keeps the exact one.
+      var whole = request
+      whole.timeoutInterval = request.timeoutInterval.rounded(.up)
+      let task = session.dataTask(with: whole)
+    #else
+      let session = redirects == .refused ? unshared : URLSession.shared
+      let task = session.dataTask(with: request)
+      task.delegate = exchange
+    #endif
     task.resume()
     if exchange.done.wait(timeout: .now() + request.timeoutInterval) == .timedOut {
       task.cancel()

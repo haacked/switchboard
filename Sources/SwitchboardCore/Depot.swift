@@ -190,7 +190,9 @@ extension PullRequest {
   /// GitHub's rollup doesn't show that every check passed. A cancelled run
   /// has no verdict, so its jobs that failed before the cancel don't count.
   public var depotFailure: DepotRun? {
-    guard state == .open, !checksPassed, let run = headDepot, run.status != "cancelled", run.hasFailure else {
+    guard state == .open, ChecksRollup(checks) != .passed, let run = headDepot, run.status != "cancelled",
+      run.hasFailure
+    else {
       return nil
     }
     return run

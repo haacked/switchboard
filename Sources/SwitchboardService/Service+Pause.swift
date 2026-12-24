@@ -9,6 +9,11 @@ extension Service {
   /// The tick stops a paused session's claude at most this often.
   static let pauseStopMs: Int64 = 5_000
 
+  /// How long the pause's stop waits after a tool call ends. Claude saves the call's result only after sbd answers the
+  /// PostToolUse hook. A stop before that loses the result, and the resumed claude can run the command again. In 599
+  /// calls, the result came at most 108 ms after the event.
+  static let toolResultMs: Int64 = 500
+
   /// The line that a dead Claude pane shows while the session is paused.
   static func pausedPaneMessage(_ pause: Pause) -> String {
     "\(pause.line). Resume the session to start claude again."
@@ -19,7 +24,7 @@ extension Service {
   /// Slack condition work on one session only, because each member of a group would raise its own reminder or
   /// answer. `probed` is the Slack thread that `route` read for a Slack condition.
   func pauseRequest(_ args: JSON, probed: SlackThreadRef? = nil) throws -> JSON {
-    let target = try pauseTarget(args)
+    let target = try pauseTargetToKeep(args)
     let (by, from) = try asker(args)
     let reason = try Pause.cleanReason(args["reason"]?.string)
     let message = args["message"]?.string.flatMap(nonBlank)
@@ -27,16 +32,27 @@ extension Service {
     let now = nowMs()
     let condition = try args["until"]?.string.map { try Pause.parseUntil($0, now: now) }
     if let condition { try requireConditionInScope(condition, args) }
-    let pauseOne = { (id: String) in
-      try self.pause(
-        id, by: by, from: from, reason: reason, message: message, condition: condition, remindAfter: remindAfter,
+    let until = condition.map { condition in
+      { try condition.makeWait(id: $0, waiter: $1, now: now, findSession: self.waitTarget) }
+    }
+    let pauseOne = { (id: String) throws -> PauseRow.Result in
+      let pause = try self.buildPause(
+        id, by: by, from: from, reason: reason, message: message, until: until, remindAfter: remindAfter,
         probed: probed, now: now)
+      guard pause.itself == true else {
+        try self.applyPause(id, pause)
+        return .paused
+      }
+      try self.setAtTurnEnd(id, .pause(pause, requested: now))
+      return .atTurnEnd
     }
     switch target {
     case .session(let id):
       try refuseOnOperatorChat(id, Self.operatorChatPauseRefusal)
-      try pauseOne(id)
-      return try JSON(encoding: summary(id))
+      guard try pauseOne(id) == .atTurnEnd else { return try JSON(encoding: summary(id)) }
+      var answer = try JSON(encoding: summary(id)).object ?? [:]
+      answer["note"] = .string(Self.pauseAtTurnEndNote(id))
+      return .object(answer)
     case .group(let group):
       if remindAfter != nil { throw APIError("--remind-after works on one session, not a project") }
       if condition?.surfacesAnswer == true { throw APIError("a Slack --until works on one session, not a project") }
@@ -178,7 +194,7 @@ extension Service {
   /// condition that names a session of the group, because that session would be paused too and never reach
   /// the state.
   private func pauseGroup(
-    _ group: String, condition: WaitRequest?, now: Int64, _ pauseOne: (String) throws -> Void
+    _ group: String, condition: WaitRequest?, now: Int64, _ pauseOne: (String) throws -> PauseRow.Result
   ) throws -> PauseReport {
     if let condition {
       // The group's id is never a session's, so this checks the condition without the waiter's own refusal.
@@ -189,19 +205,18 @@ extension Service {
         )
       }
     }
-    return groupReport(group, done: .paused, skip: \.groupPauseSkip, pauseOne)
+    return groupReport(group, skip: \.groupPauseSkip, pauseOne)
   }
 
   /// One row for each work session of the group. `skip` gives a member's row without acting on it. `act` runs on
-  /// each other member, whose row is then `done`, or `failed` with the error that `act` threw.
+  /// each other member and returns its row's result. The row is `failed` with the error when `act` throws.
   private func groupReport(
-    _ group: String, done: PauseRow.Result, skip: (Session) -> PauseRow.Result?, _ act: (String) throws -> Void
+    _ group: String, skip: (Session) -> PauseRow.Result?, _ act: (String) throws -> PauseRow.Result
   ) -> PauseReport {
     let rows = members(group).workMembers.map { s -> PauseRow in
       if let result = skip(s) { return PauseRow(session: s.id, name: s.name, result: result) }
       do {
-        try act(s.id)
-        return PauseRow(session: s.id, name: s.name, result: done)
+        return PauseRow(session: s.id, name: s.name, result: try act(s.id))
       } catch {
         return PauseRow(session: s.id, name: s.name, result: .failed, error: "\(error)")
       }
@@ -215,32 +230,45 @@ extension Service {
     (try Author(parsing: args["by"]?.string), try? lookup(["session": args["from"] ?? .null]))
   }
 
-  /// Pauses one session. It refuses a session that hasn't started, a session that pauses itself, Claude pausing
-  /// a Manager conversation or a group chat, a session on a host that sbd can't read, a reminder that
+  /// Builds the pause of one session and changes nothing. It refuses a session that is being deleted, a session that
+  /// hasn't started, a paused session that pauses itself, a session that pauses itself while sbd can't see its turns,
+  /// Claude pausing a Manager conversation or a group chat, a session on a host that sbd can't read, a reminder that
   /// `Pause.parseReminder` refuses, and a Slack condition whose thread isn't `probed`. A second pause replaces who
-  /// paused, the reason, the condition, the message, and the reminder, and keeps `since`.
-  private func pause(
-    _ id: String, by: Author, from: String?, reason: String?, message: String?, condition: WaitRequest?,
-    remindAfter: String?, probed: SlackThreadRef?, now: Int64
-  ) throws {
+  /// paused, the reason, the condition, the message, and the reminder, and keeps `since`. `until` builds the condition
+  /// from its id and the session's.
+  private func buildPause(
+    _ id: String, by: Author, from: String? = nil, reason: String?, message: String? = nil,
+    until: ((String, String) throws -> Wait)?, remindAfter: String? = nil, probed: SlackThreadRef? = nil, now: Int64
+  ) throws -> Pause {
     let session = entries[id]!.session
+    // The removal job would delete the paused session with the messages it holds.
+    if let refusal = beingDeletedRefusal(id) { throw refusal }
     try refuseNotStarted(session)
-    if from == id {
-      throw APIError(
-        "\(id) can't pause itself, because the pause stops the claude that runs this command. To wait on something, use sb wait"
-      )
+    if from == id, let pause = session.pause {
+      throw APIError("\(id) is already paused, and it can't replace that pause itself. \(pause.line)")
     }
     if by == .claude, let label = session.kind.label { throw APIError("only the user can pause \(label)") }
+    if from == id, let refusal = unseenTurnRefusal(id) { throw refusal }
     try requireRead(id)
-    let until = try condition.map {
-      try $0.makeWait(id: shortId("w", taken: waitIds(id)), waiter: id, now: now, findSession: waitTarget)
-    }
+    let until = try until?(shortId("w", taken: waitIds(id)), id)
     if let until, until.kind.surfacesAnswer { try requireProbed(until, probed) }
     let reminder = try remindAfter.map { try Pause.parseReminder($0, flag: "--remind-after", until: until, now: now) }
-    let pause = Pause(
-      by: by, from: from.map(pauser), reason: reason, since: session.pause?.since ?? now, until: until,
+    return Pause(
+      by: by, from: from.map(pauser), itself: from == id ? true : nil, reason: reason,
+      since: session.pause?.since ?? now, until: until,
       message: message, remindAt: reminder?.at, remindAfter: reminder?.after)
-    try update(id) { $0.pause = pause }
+  }
+
+  /// Pauses the session with a pause that `buildPause` built, and stops its running claude at its next stopping
+  /// point. It ends what the session asked for at the end of its turn. It changes nothing when the store can't save the pause.
+  func applyPause(_ id: String, _ pause: Pause) throws {
+    if pause.itself != true { dropSelfRemoval(id, because: "paused by \(pause.byText)") }
+    let replaced = pause.itself == true ? nil : entries[id]?.session.atTurnEnd?.value
+    try update(id) {
+      $0.pause = pause
+      $0.atTurnEnd = nil
+    }
+    if let replaced { recordTurnEndCancelled(id, replaced, because: "paused by \(pause.byText)") }
     entries[id]?.queuedSince = nil
     entries[id]?.queuedTrigger = nil
     entries[id]?.jumpedAt = nil
@@ -251,6 +279,37 @@ extension Service {
     record(id, "paused", try JSON(encoding: pause))
     // A starting claude has no pid to stop yet. The tick stops it once it has one.
     if case .running = claudeState(id) { enforcePause(id, now: nowMs()) }
+  }
+
+  /// Pauses each work session of `ids` whose snooze from an older sbd still runs, until the time that the snooze
+  /// would have ended. A pause that sbd refuses, such as on a host that it can't read yet, stays in `pendingSnoozes`
+  /// for the next tick, and the log names it once. The `paused` event of the pause ends the snooze, so a session
+  /// migrates once. It runs on the state queue.
+  func migrateSnoozes(_ ids: Set<String>, now: Int64) {
+    for id in ids {
+      do {
+        try migrateSnooze(id, now: now)
+        pendingSnoozes.remove(id)
+      } catch {
+        if pendingSnoozes.insert(id).inserted { logLine("can't pause the snoozed \(id) yet: \(error)") }
+      }
+    }
+  }
+
+  /// Pauses the session when its snooze still runs, and throws when sbd can't pause it yet.
+  private func migrateSnooze(_ id: String, now: Int64) throws {
+    guard let session = entries[id]?.session, session.kind == .work, !session.done, session.pause == nil,
+      SnoozeMigration.runningEnd(try store.events(session: id, kinds: SnoozeMigration.kinds), at: now) != nil
+    else { return }
+    // `buildPause` refuses these too. A log can hold thousands of events, so a pending session is refused before the read.
+    if let refusal = beingDeletedRefusal(id) { throw refusal }
+    try refuseNotStarted(session)
+    try requireRead(id)
+    guard let end = SnoozeMigration.runningEnd(try store.events(session: id), at: now) else { return }
+    let pause = try buildPause(
+      id, by: .you, reason: "snoozed", until: { wait, _ in Wait(id: wait, kind: .date, until: end, created: now) },
+      now: now)
+    try applyPause(id, pause)
   }
 
   /// What a `pause` or `resume` request names.
@@ -279,6 +338,23 @@ extension Service {
     }
     try requireInScope(target, args)
     return target
+  }
+
+  /// The target of a `pause` request. It first ends each removal that a session it names asked for, because a pause
+  /// that sbd then refuses or skips still shows that someone wants the session.
+  @discardableResult
+  func pauseTargetToKeep(_ args: JSON) throws -> PauseTarget {
+    let target = try pauseTarget(args)
+    for id in sessions(in: target) { dropSelfRemoval(id, because: "a pause was requested") }
+    return target
+  }
+
+  /// The session that the target names, or each work session of its group.
+  func sessions(in target: PauseTarget) -> [String] {
+    switch target {
+    case .session(let id): [id]
+    case .group(let group): members(group).workMembers.map(\.id)
+    }
   }
 
   /// A scoped MCP server sends `scope`, its group, and `caller`, its own session. Such a request may act only on
@@ -316,7 +392,7 @@ extension Service {
 
   /// The ids of the session's open waits and of its pause condition, which a new wait or condition doesn't reuse.
   func waitIds(_ id: String) -> [String] {
-    entries[id]?.session.resolvableWaits.map(\.id) ?? []
+    entries[id]?.session.trackedWaits.map(\.id) ?? []
   }
 
   /// The session that a `session` wait or a pause condition names, by id, prefix, or name.
@@ -352,14 +428,40 @@ extension Service {
       "\(waitId) is \(what), not a wait. Resume it with: sb resume \(id), or pause it again without --until")
   }
 
-  /// Stops the paused session's running claude, at most once every `pauseStopMs`. A claude that reported
-  /// SessionEnd is already exiting, so it gets no second stop. A claude that has sent no hook since its launch
-  /// never read its launch prompt, so the prompt goes to the front of the held messages before the stop.
+  /// Stops the paused session's running claude once `StopPolicy.pauseStopDue` finds it at a stopping point and
+  /// `toolResultMs` have passed since its last call ended. Once a stop was issued for the pause, it stops a claude that
+  /// outlasts that stop without another check. A stop that failed doesn't count as issued. It tries a stop at most
+  /// once every `pauseStopMs`. A claude that reported SessionEnd is already exiting, so it gets no second stop. A claude
+  /// that has sent no hook since its launch never read its launch prompt, so the prompt goes to the front of the held
+  /// messages before the stop.
   func enforcePause(_ id: String, now: Int64) {
-    guard let e = entries[id], !e.facts.exiting, now - (e.pauseStopAt ?? 0) >= Service.pauseStopMs else { return }
-    entries[id]?.pauseStopAt = now
+    guard let e = entries[id], !e.facts.exiting else { return }
+    if let tried = e.pauseStopTriedAt, now - tried < Service.pauseStopMs { return }
+    if !e.pauseStopIssued {
+      if let end = e.lastCallEnd, now - end < Service.toolResultMs { return }
+      let gate = PauseStopGate(host: e.session.host, agent: e.session.agent)
+      guard
+        StopPolicy.pauseStopDue(
+          e.facts, gate: gate, confirmed: e.callsConfirmed, sinceStart: startedAt, lastHook: e.lastHook, now: now)
+      else { return }
+    }
+    entries[id]?.pauseStopTriedAt = now
     holdUnreadLaunchPrompt(id, e)
-    do { try stop(id, reason: "paused") } catch { logLine("can't stop paused \(id): \(error)") }
+    do {
+      try stop(id, reason: "paused")
+      entries[id]?.pauseStopIssued = true
+    } catch { logLine("can't stop paused \(id): \(error)") }
+  }
+
+  /// The deny of a PreToolUse of a paused session whose claude waits on sbd's answer, or nil for any other. It
+  /// records `pause-denied` with the call's id, which closes the call in the facts, because claude sends no
+  /// PostToolUse for a denied call.
+  func pauseToolGate(_ id: String, _ event: Event) -> JSON? {
+    guard let session = entries[id]?.session, session.pause != nil,
+      PauseStopGate(host: session.host, agent: session.agent) == .toolBoundary
+    else { return nil }
+    record(id, "pause-denied", ["tool_use_id": event.data["tool_use_id"] ?? .null])
+    return Self.toolDenial(Pause.toolDenial)
   }
 
   func holdUnreadLaunchPrompt(_ id: String, _ e: Entry) {
@@ -403,34 +505,62 @@ extension Service {
     return (target, (message ?? prompt).flatMap(nonBlank), by, from)
   }
 
-  /// Resumes the session or each paused session of the group that the request names, with the request's
-  /// message, else each pause's own. A session that isn't paused launches with the message as its prompt, or
-  /// queues the message behind the messages that already wait. A group skips a session that isn't paused. `gone` says
-  /// why `recreateWorktree` couldn't put the named session's folder back.
+  /// Resumes the session or each paused session of the group that the request names, with the request's message, else
+  /// each pause's own. A session that isn't paused launches with the message as its prompt, or queues the message
+  /// behind the messages that already wait. A session that asked for a pause or a removal at the end of its turn, or
+  /// whose own removal the job hasn't started, keeps working instead, and gets the message only when the request has
+  /// one. A group skips a session that neither is paused nor asked for a pause. `gone` says why `recreateWorktree`
+  /// couldn't put the named session's folder back.
   func resumeRequest(_ args: JSON, origin: RequestOrigin, gone: FolderGone?) throws -> JSON {
     let (target, text, by, from) = try resumeArguments(args)
-    let resumeOne = { (id: String) in
+    // A request that names its sending session in `from` comes from a Claude Code, as `Service.author` reads it.
+    let author = Self.author(args) == .claude ? MessageAuthor.claude : MessageAuthor(by)
+    let resumedBy = { (id: String) in "resumed by \(from == id ? "itself" : by.rawValue)" }
+    let resumeOne = { (id: String) throws -> PauseRow.Result in
       let other = from == id ? nil : from
+      self.entries[id]?.selfRemovalDropped = resumedBy(id)
+      if self.entries[id]?.session.pause == nil {
+        let pausePended = self.entries[id]?.session.pendingPause != nil
+        try self.cancelAtTurnEnd(id, because: resumedBy(id))
+        if pausePended, self.claudeState(id) == .stopped {
+          if let gone { throw gone }
+          // The pending pause cleared any queued start, so nothing else starts claude.
+          try self.launch(id, prompt: text, by: author, from: other, trigger: .resume)
+        } else if let text {
+          _ = try self.deliver(id, text, by: author, trigger: .resume, from: other)
+        }
+        return .resumed
+      }
       try self.unpause(
         id, outcome: nil, message: text, trigger: other == nil ? .resume : .session, by: by, from: other, gone: gone)
+      return .resumed
     }
     switch target {
     case .session(let id):
-      if entries[id]!.session.pause != nil {
-        // The user or the Manager set the pause on this Mac, so a host can't end it.
+      let session = entries[id]!.session
+      let removalQueued = selfRemovalQueued(id)
+      if session.pause != nil || session.atTurnEnd != nil || removalQueued {
+        // The pause or the session's own request was made on this Mac, so a host can't end it.
         if case .remote(let key) = origin {
-          throw APIError("\(entries[id]!.session.name) is paused, and \(key.host) can't resume it")
+          let state =
+            session.atTurnEnd.map { "\($0.value.line) when its turn ends" }
+            ?? (session.pause == nil ? "is being deleted" : "is paused")
+          throw APIError("\(session.name) \(state), and \(key.host) can't resume it")
         }
-        try resumeOne(id)
+        if removalQueued {
+          try cancelQueuedSelfRemoval(id, because: resumedBy(id))
+        }
+        _ = try resumeOne(id)
       } else {
+        // A removal that the job runs, or whose checks still run, has nothing stored to cancel, so it reads this.
+        entries[id]?.selfRemovalDropped = resumedBy(id)
+        if let refusal = removalRefusal(id) { throw refusal }
         if let gone { throw gone }
-        // A request that names its sending session in `from` comes from a Claude Code, as `Service.author` reads it.
-        let author = Self.author(args) == .claude ? MessageAuthor.claude : MessageAuthor(by)
         try launch(id, prompt: text, by: author, trigger: .resume)
       }
       return try JSON(encoding: summary(id, for: origin))
     case .group(let group):
-      return try JSON(encoding: groupReport(group, done: .resumed, skip: \.groupResumeSkip, resumeOne))
+      return try JSON(encoding: groupReport(group, skip: \.groupResumeSkip, resumeOne))
     }
   }
 
@@ -438,7 +568,9 @@ extension Service {
   /// resumes, and `message` replaces the pause's text. `by` is nil when sbd resumes the session on its own. A host
   /// that sbd can't read keeps the pause. A folder that is gone ends the pause, then throws the folder's error
   /// before anything is sent, so a gone folder never keeps a pause. A session that is being deleted keeps its pause,
-  /// so a met condition resumes it after an Undo. `gone` is the folder's error when the caller already knows it.
+  /// so a met condition resumes it after an Undo. When no stop was issued for the pause and claude still runs, the
+  /// message goes to it after its turn. The default text goes only to a claude that had a call denied by the pause or that paused itself.
+  /// `gone` is the folder's error when the caller already knows it.
   func unpause(
     _ id: String, outcome: String?, message: String?, trigger: LaunchTrigger, by: Author?, from: String?,
     gone: FolderGone? = nil
@@ -463,17 +595,32 @@ extension Service {
         return config.recheck.stamped(fresh, from: now)
       }
     }
-    entries[id]?.pauseStopAt = nil
+    let stopIssued = entries[id]?.pauseStopIssued == true
+    let deniedCall = entries[id]?.facts.pauseWatch?.deniedCall == true
+    entries[id]?.pauseStopIssued = false
+    entries[id]?.pauseStopTriedAt = nil
     var data: [String: JSON] = ["pause": try JSON(encoding: pause), "by": .string(by?.rawValue ?? "sbd")]
     if let outcome { data["outcome"] = .string(outcome) }
     if let from { data["from"] = .string(from) }
     record(id, "unpaused", .object(data))
     refreshClaudeDeadMessage(id)
     if let folderGone { throw folderGone }
-    let text = pause.resumeText(outcome: outcome, override: message)
     let author = MessageAuthor(by)
     // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
     settleExitedLaunch(id)
+    let text = pause.resumeText(outcome: outcome, override: message)
+    // A claude that the pause never stopped needs no launch. It ends its turn after a denied call, so it needs the
+    // default text to continue. Without a denied call it goes on with its work, so it gets only a message that the
+    // resume or the pause gives. A session's own pause starts after its turn ended, so that claude has no work to go on
+    // with, and it needs the default text too. A claude that `sb stop` or `/exit` ended is still exiting, so it takes the path that
+    // launches claude again.
+    if !stopIssued, claudeState(id) != .stopped, entries[id]?.facts.exiting != true {
+      if deniedCall || pause.itself == true || (message ?? pause.message) != nil {
+        try queueFirst(id, text, by: author, from: from)
+      }
+      deliverPending(id, after: 0)
+      return
+    }
     if claudeState(id) == .stopped, entries[id]!.pending.isEmpty {
       _ = try deliver(id, text, by: author, trigger: trigger, from: from)
       return

@@ -24,7 +24,12 @@ public enum RepoLabels {
   /// The session's repo as owner/name when known, otherwise its folder's repo name. nil for a session with no repo,
   /// the Manager, and a group chat.
   public static func label(for session: SessionSummary) -> String? {
-    labels([session], evenForOneRepo: true, fullName: true)[session.id]
+    fullLabel(for: session).map(capped)
+  }
+
+  /// The label that `label(for:)` gives, before `capped` shortens it.
+  public static func fullLabel(for session: SessionSummary) -> String? {
+    fullLabels([session], evenForOneRepo: true, fullName: true)[session.id]
   }
 
   /// The labels that `labels` gives, before `capped` shortens them.
@@ -75,7 +80,7 @@ public enum RepoLabels {
 
   /// A longer label keeps its first component. Collisions add components at
   /// the front, so the first component is the one that tells two repos apart.
-  static func capped(_ label: String) -> String {
+  public static func capped(_ label: String) -> String {
     func tail(_ s: Substring, _ n: Int) -> String { s.count <= n ? String(s) : "…" + s.suffix(n - 1) }
     guard label.count > maxLength else { return label }
     guard let slash = label.firstIndex(of: "/") else { return tail(label[...], maxLength) }

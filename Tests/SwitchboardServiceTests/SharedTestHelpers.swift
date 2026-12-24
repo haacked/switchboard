@@ -95,6 +95,24 @@ func isUnread(_ error: any Error) -> Bool { (error as? HostUnread)?.hostName == 
 
 func live(_ pid: Int) -> PaneRow { PaneRow(pid: pid, dead: false, clients: 0) }
 
+/// config.json's `hosts` with one ssh host, mini, which may read only the GitHub repo `repo`.
+func miniHosts(listing repo: String) -> [String: JSON] {
+  ["mini": ["kind": "ssh", "destination": .string(LinkBench.destination), "repos": .object([repo: "~/repo"])]]
+}
+
+/// A quota that every account has spent. `loginWorks` is its answer for every account's login.
+struct NoBudget: QuotaBudget {
+  var loginWorks = false
+  func hasBudget(account: String) -> Bool { false }
+  func loginWorks(account: String, since: Int64) -> Bool { loginWorks }
+}
+
+/// Writes an executable bash script to `path`, as a stand-in for claude or gh.
+func writeStub(_ path: String, _ text: String) throws {
+  try "#!/bin/bash\n\(text)\n".write(toFile: path, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+}
+
 /// Waits until the process's arguments, as `ps` shows them, start with `prefix`. A process that renames itself
 /// shows its new name there. The arguments of bash before its exec contain the prefix too, but not at the start.
 func waitForArgs(_ p: Process, prefix: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
@@ -142,6 +160,15 @@ extension Service {
     return LargeStackThread.run { service.handle(request, origin: origin, caller: caller) }
   }
 
+  /// Drops what sbd keeps in memory of the session, then builds it from the store as a start does.
+  func reload(_ id: String) throws {
+    try queue.sync {
+      var entry = Entry(session: try #require(try store.sessions().first { $0.id == id }))
+      for event in try store.events(session: id, limit: 1_000) { entry.facts.apply(event) }
+      entries[id] = entry
+    }
+  }
+
   /// The Inbox item that the session shows now.
   func shownItem(_ id: String) throws -> TriageItem {
     try queue.sync { try #require(summary(id).triage) }
@@ -186,3 +213,25 @@ func refuseSessionSaves(_ home: Home, when condition: String = "1") throws {
 
 /// Ends what `refuseSessionSaves` started.
 func allowSessionSaves(_ home: Home) throws { try changeSchema(home, "DROP TRIGGER refuse_session;") }
+
+/// SplitMix64. Two generators with one seed draw one sequence, so they make an id function such as
+/// `newSessionID(using:)` try the same candidate ids in the same order.
+struct SeededGenerator: RandomNumberGenerator {
+  var state: UInt64
+
+  mutating func next() -> UInt64 {
+    state &+= 0x9E37_79B9_7F4A_7C15
+    var z = state
+    z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+    return z ^ (z >> 31)
+  }
+}
+
+extension Store {
+  /// Every closing record of every project and of no project, newest first.
+  func sessionRecords() throws -> [SessionRecord] {
+    try (recordedProjects().sorted() + [nil]).flatMap { try recordRows(project: $0) }.map { try $0.record() }
+      .sorted { $0.removed > $1.removed }
+  }
+}

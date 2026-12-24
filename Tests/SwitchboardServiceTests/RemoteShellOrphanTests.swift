@@ -55,7 +55,7 @@ import Testing
         try FileManager.default.createSymbolicLink(
           atPath: folder + "/" + (tool as NSString).lastPathComponent, withDestinationPath: tool)
       }
-      let t = try TestShell.start(program, environment: ["PATH": folder])
+      let t = try TestShell.start(program, environment: ["PATH": folder, "TMPDIR": folder])
       defer { t.shell.close() }
       let started = Date()
       let r = try t.run(["/bin/sleep", "30"], timeout: 10, deadline: 30)
@@ -123,6 +123,8 @@ import Testing
     let shell = Process()
     shell.executableURL = URL(fileURLWithPath: program)
     shell.currentDirectoryURL = URL(fileURLWithPath: folder)
+    // A shell that gets SIGKILL leaves its temporary folder behind. The caller removes `folder`.
+    shell.environment = ProcessInfo.processInfo.environment.merging(["TMPDIR": folder]) { $1 }
     let stdin = Pipe()
     let stdout = Pipe()
     shell.standardInput = stdin

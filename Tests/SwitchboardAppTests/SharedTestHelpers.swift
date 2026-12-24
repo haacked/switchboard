@@ -48,8 +48,25 @@ func twoOrgs() -> BoardModel {
 @MainActor
 func shown(_ model: BoardModel) -> [String] {
   model.sidebarGroups.map { group in
-    "\(group.state): " + group.rows.map { String(repeating: ">", count: $0.depth) + $0.id }.joined(separator: ",")
+    let label =
+      switch group.key {
+      case .state(let state): "\(state)"
+      case .paused: "paused"
+      }
+    return "\(label): " + group.rows.map { String(repeating: ">", count: $0.depth) + $0.id }.joined(separator: ",")
   }
+}
+
+/// A paused session as sbd's summary shows it. It has an Inbox item only in a state that the Inbox lists.
+func pausedItem(
+  _ id: String, state: AttentionState = .waiting, woke: String? = nil, due: PauseDue? = nil, until: Wait? = nil
+) -> SessionSummary {
+  var s = needsItem(id, state: state)
+  if !AttentionState.inbox.contains(state) { s.triage = nil }
+  s.pause = Pause(by: .you, since: 0, until: until)
+  s.pauseWake = woke
+  s.pauseDue = due
+  return s
 }
 
 func ofKind(_ kind: SessionKind, live: Bool = true) -> SessionSummary {

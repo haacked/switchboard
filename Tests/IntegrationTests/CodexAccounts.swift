@@ -41,6 +41,24 @@ extension Instance {
       encoding: .utf8)
   }
 
+  /// An `account/rateLimits/read` result in the shape of codex 0.172: 71% of the 5-hour window, which resets at
+  /// 1797358708, and 42.5% of the week, which resets at 1797800000.
+  static let codexRateLimits = root.appendingPathComponent(
+    "Tests/SwitchboardCoreTests/Fixtures/codex/rate-limits-read.json"
+  ).path
+
+  /// Makes the codex stub's `app-server` answer `account/rateLimits/read` for the Codex folder with `text`, or
+  /// with the fixture result.
+  func writeCodexRateLimits(_ folder: String, text: String? = nil) throws {
+    let content = try text ?? String(contentsOfFile: Instance.codexRateLimits, encoding: .utf8)
+    try content.write(toFile: "\(folder)/stub-rate-limits.json", atomically: true, encoding: .utf8)
+  }
+
+  /// Makes the codex stub's `account/rateLimits/read` fail for the Codex folder.
+  func removeCodexRateLimits(_ folder: String) throws {
+    try FileManager.default.removeItem(atPath: "\(folder)/stub-rate-limits.json")
+  }
+
   /// Makes `codex login status` report the Codex folder as signed out.
   func signOutOfCodex(_ folder: String) {
     FileManager.default.createFile(atPath: "\(folder)/stub-signed-out", contents: nil)

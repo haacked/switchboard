@@ -51,9 +51,10 @@ extension Service {
     }
   }
 
-  /// The text of a Claude pane that a pause or a reclaim keeps from starting claude, or nil when nothing holds it.
+  /// The text of a Claude pane that a pause, a pause at the turn's end, or a reclaim keeps from starting claude, or
+  /// nil when nothing holds it.
   static func heldPaneMessage(_ session: Session) -> String? {
-    if let pause = session.pause { return pausedPaneMessage(pause) }
+    if let pause = session.pause ?? session.pendingPause { return pausedPaneMessage(pause) }
     return session.reclaim == nil ? nil : reclaimedPaneMessage
   }
 
@@ -91,6 +92,9 @@ extension Service {
     // The pause would refuse the launch at the restore's end, so claude would stay stopped.
     if session.pause != nil {
       throw APIError("\(mention(id)) is paused. Resume it with: sb resume \(id), which restores its files first.")
+    }
+    if session.pendingPause != nil {
+      throw APIError("\(mention(id)) pauses itself when its turn ends. Cancel that with: sb resume \(id)")
     }
     if let refusal = recreatingRefusal(id) { throw refusal }
     let skip = args["skipCommand"]?.bool == true
@@ -426,7 +430,7 @@ extension Service {
     }
     // A restore writes where the in-place deletes run, so the reclaim stays `reclaiming` until they end.
     if inPlace.isEmpty { queue.sync { finishReclaimMoves(id, count: trashed.count, resumed: resumed) } }
-    trashQueue.async { [self] in
+    trashQueue.async { [self, trashed, inPlace] in
       // The queue runs one delete at a time, so no other reclaim's delete falls between the two samples.
       let before = freeBytes(cwd)
       for target in trashed {
@@ -597,9 +601,15 @@ extension Service {
 
   /// The bytes free to this user on the volume of `path`, or nil when `statfs` fails.
   func freeBytes(_ path: String) -> Int64? {
-    var fs = statfs()
-    guard statfs(path, &fs) == 0 else { return nil }
-    return Int64(fs.f_bavail) * Int64(fs.f_bsize)
+    #if os(Linux)
+      var fs = statvfs()
+      guard statvfs(path, &fs) == 0 else { return nil }
+      return Int64(fs.f_bavail) * Int64(fs.f_frsize)
+    #else
+      var fs = statfs()
+      guard statfs(path, &fs) == 0 else { return nil }
+      return Int64(fs.f_bavail) * Int64(fs.f_bsize)
+    #endif
   }
 
   // MARK: Restoring
@@ -616,11 +626,12 @@ extension Service {
   /// Queues the restore of a reclaimed session and starts it when a slot is free. It changes nothing while the
   /// reclaim still moves its files, because the move's end starts the restore. A restore that runs stays as it is. A
   /// failed restore waits for `sb restore`. A paused session's restore waits for the resume, because the pause would
-  /// refuse the launch at the restore's end. It runs on the state queue.
+  /// refuse the launch at the restore's end. So does the restore of a session that pauses when its turn ends. It runs
+  /// on the state queue.
   func beginRestore(_ id: String) {
-    guard let session = entries[id]?.session, session.reclaim?.state == .reclaimed, session.pause == nil else {
-      return
-    }
+    guard let session = entries[id]?.session, session.reclaim?.state == .reclaimed, session.pause == nil,
+      session.pendingPause == nil
+    else { return }
     guard
       logFailure(
         "can't record the restore of \(id)",
@@ -653,7 +664,7 @@ extension Service {
       return
     }
     // The pause would refuse the launch at the restore's end. The record keeps the request, so the resume restores.
-    if session.pause != nil {
+    if session.pause != nil || session.pendingPause != nil {
       logFailure("can't put the restore of paused \(id) off") {
         try updateReclaim(id, keepUnsaved: true) { $0?.state = .reclaimed }
       }
@@ -679,7 +690,7 @@ extension Service {
     }
     record(id, "restoring", ["log": .string(log)])
     restoresInFlight.insert(id)
-    scheduleRunQueue.async { [self] in
+    scheduleRunQueue.async { [self, env] in
       let result = Result {
         try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         return try DetachedRun.run(
@@ -818,7 +829,7 @@ extension Service {
     asked.forEach(restoreIfAsked)
     startQueuedRestores()
     guard !markers.isEmpty else { return }
-    scheduleRunQueue.async { [self] in
+    scheduleRunQueue.async { [self, markers, leaders] in
       stopOrphanedRuns(markers)
       stopRestoreGroups(leaders)
       // The record names the restore's process until here, so a restart before the stop ends finds the orphan again.

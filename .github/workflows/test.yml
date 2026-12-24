@@ -2,9 +2,9 @@ name: Test
 
 on:
   pull_request:
-    # A draft PR runs no macOS job, so marking it ready starts the run that
-    # tests it. A closed event, merged or not, runs no job. Its run cancels
-    # the PR's run in progress, which frees that run's macOS runners.
+    # A draft PR runs no test job, so marking it ready starts the run that tests
+    # it. A closed event, merged or not, runs no job. Its run cancels the PR's
+    # run in progress, which frees that run's runners.
     types: [opened, synchronize, reopened, ready_for_review, closed]
   # The full suite runs on main twice a day and not for each merge, because the
   # account runs only 5 macOS jobs at once and PR checks need them. The times
@@ -43,14 +43,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'ready_for_review' }}
 
 jobs:
-  # Decides which macOS jobs the run needs (bin/lib/ci-jobs). A draft PR runs
-  # none. A manual run runs all of them. So does a scheduled run, unless a
+  # Decides which jobs the run needs (bin/lib/ci-jobs). A draft PR runs none. A
+  # manual run runs every macOS job. So does a scheduled run, unless a
   # scheduled or manual run already passed at the same commit. A ready PR runs
-  # the swift-test parts and gui-test that its changed files can affect. A
-  # skipped job counts as passed, so a PR whose files no job reads still gets
-  # passing checks. A closed event skips this job and every job that needs
-  # it. A closed PR needs no test. Its merge ref may also be gone. The
-  # checkout reads that ref.
+  # the last swift-test part, unless only root Markdown files changed, and
+  # gui-test and the Linux integration jobs when its changed files can affect
+  # them. It never runs the parts before the last, so only scheduled and manual
+  # runs run IntegrationTests on macOS. A skipped job counts as passed, so a PR
+  # whose files no job reads still gets passing checks. A closed event skips
+  # this job and every job that needs it. A closed PR needs no test. Its merge
+  # ref may also be gone. The checkout reads that ref.
   changes:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
@@ -58,6 +60,7 @@ jobs:
     outputs:
       parts: ${{ steps.jobs.outputs.parts }}
       gui: ${{ steps.jobs.outputs.gui }}
+      linux: ${{ steps.jobs.outputs.linux }}
     steps:
       - uses: actions/checkout@v4
       - id: jobs
@@ -76,40 +79,32 @@ jobs:
           # A pull_request event's payload describes the PR when the event
           # happened, so the PR's draft state and head come from the API. A
           # failed lookup runs the jobs.
-          live='' newer=0 skip=''
+          live='' skip=''
           if [ -n "$PR" ]; then
             live=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.draft) \(.head.sha)"') || live=''
-            # A run of this PR that starts later at the same commit waits for
-            # this one, and it decides which jobs the commit runs. The runs API
-            # lists a run's PR only while that PR is open. The count therefore
-            # leaves out a closed PR's runs, such as the closed run, which
-            # tests nothing. It also leaves out another PR's runs, and a manual
-            # run on the PR's branch, which doesn't test the merge with main.
-            newer=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$HEAD_SHA" \
-              --jq "[.workflow_runs[] | select(.event == \"pull_request\" and .id > $RUN_ID and any(.pull_requests[]; .number == $PR))] | length") || newer=0
+            # The later run decides which jobs the commit runs. A failed lookup
+            # runs the jobs.
+            if bin/lib/later-pr-run "$REPO" "$PR" "$HEAD_SHA" "$RUN_ID"; then skip='a later run tests this commit'; fi
           elif [ "$EVENT" = schedule ]; then
             # A failed lookup runs the jobs.
             if bin/lib/full-run-passed "$REPO" "$SHA"; then skip="a full run already passed at $SHA"; fi
           fi
           if [ -n "$live" ] && [ "${live#* }" != "$HEAD_SHA" ]; then
             skip="the PR's head moved to ${live#* }, and its own run tests it"
-          elif [ "$newer" -gt 0 ]; then
-            skip="a later run tests this commit"
           fi
           if [ -n "$skip" ]; then
             echo "$skip, so no job runs"
-            printf 'parts=[]\ngui=false\n' | tee -a "$GITHUB_OUTPUT"
-            exit 0
+            mode=none files='' count=0
           elif [ "${live%% *}" = true ]; then
             mode=draft files='' count=0
           elif [ -n "$PR" ]; then
             mode='pr'
-            # The API lists at most 3000 files. bin/lib/ci-jobs runs every job
-            # when the list is shorter than the PR's count.
+            # The API lists at most 3000 files. bin/lib/ci-jobs runs gui-test
+            # too when the list is shorter than the PR's count.
             files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
             count=$PR_FILES
-            # bin/lib/ci-jobs runs every job when the package can't be read.
-            swift package dump-package >"$package" || echo "::warning::swift package dump-package failed, so every job runs"
+            # bin/lib/ci-jobs also runs every job when the package can't be read.
+            swift package dump-package >"$package" || echo "::warning::swift package dump-package failed, so every job of a PR runs"
           else
             mode=full files='' count=0
           fi
@@ -119,8 +114,8 @@ jobs:
   # The suite takes longer than one 3-CPU runner can finish within the time
   # limit, so the matrix splits it across runners. Each part builds the tests
   # and runs its share of them (bin/lib/shard-plan). The last part builds and
-  # runs the unit test targets. The parts before it build and run the
-  # integration suites. The matrix holds only the parts that the changes job
+  # runs the unit test targets and MacOnlyTests. The parts before it build and
+  # run IntegrationTests. The matrix holds only the parts that the changes job
   # picked.
   swift-test:
     needs: changes
@@ -139,20 +134,12 @@ jobs:
       - run: tmux -V
       - run: sysctl -n hw.ncpu hw.memsize && uptime
       # Runs bin/test's build command. bin/test then finds the build up to date.
-      # A warning in Sources or Tests fails the job. A warning inside a macro
-      # expansion, such as an @Test's arguments, prints without a path. The
-      # check therefore also matches lines that start with "macro expansion".
-      # The check skips dependency checkouts, which sit under .build.
       - name: Build without warnings in Sources and Tests
         shell: bash
         run: |
           source bin/lib/swift-testing.sh
           use_part_targets "${{ matrix.part }}" "$SB_CI_PARTS"
-          build_tests 2>&1 | tee "$RUNNER_TEMP/build.log"
-          if grep -E '/(Sources|Tests)/[^:]+:[0-9]+:[0-9]+: warning:|^macro expansion [^:]+:[0-9]+:[0-9]+: warning:' "$RUNNER_TEMP/build.log" | grep -v '/\.build/'; then
-            echo "::error::The build has warnings in Sources or Tests."
-            exit 1
-          fi
+          build_tests_without_warnings "$RUNNER_TEMP/build.log"
       # The runner has 3 CPUs, so each shard runs min(4, 3 - 1) = 2 integration
       # tests at once (SB_TEST_SLOTS in bin/test). The job sets no value. A
       # higher value would count as 2, because the width never exceeds one less
@@ -187,6 +174,13 @@ jobs:
           name: gui-test
           path: .build/gui-test
           if-no-files-found: ignore
+
+  # Runs IntegrationTests on Linux for a ready PR. A failure shows on the PR. A
+  # merge to main starts the same workflow through its own push event.
+  linux-integration:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    uses: ./.github/workflows/linux-integration.yml
 
   # Nobody watches a scheduled run, so a failed one opens an issue assigned to
   # the repository's owner, or comments on the issue that is still open. A job

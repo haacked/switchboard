@@ -113,7 +113,8 @@ struct OrphanTrees {
 
   /// What shows that somebody uses the refused tree below `root`, or nil when sbd finds nothing. It looks at every
   /// process of the tree, whatever `refused` says. It skips each process whose open files it can't read, in the tree
-  /// or outside it, so nil doesn't prove that nobody uses the tree.
+  /// or outside it, so nil doesn't prove that nobody uses the tree. On Linux sbd can't read any process's links, so a
+  /// process that it can't read counts as used.
   mutating func user(of root: Int, environment: (Int) -> ProcessTable.Environment) -> SessionProcesses.Reason? {
     let pids = table.descendants(of: [root])
     if !pids.isDisjoint(with: spared) { return .spared }
@@ -123,7 +124,11 @@ struct OrphanTrees {
     }
     var links = ProcessLinks()
     for row in rows {
-      if let held = rule.links(row) { links.formUnion(held) }
+      let held = rule.links(row)
+      #if os(Linux)
+        if held == nil { return .unreadableFiles }
+      #endif
+      if let held { links.formUnion(held) }
       if let tty = row.tty, tty != ProcessRow.noTerminal { links.opened.insert(tty) }
     }
     let created = links.created.union(stopped.created)

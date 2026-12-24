@@ -31,6 +31,7 @@ enum PlannedScope {
     "ping": Row(keys: []),
     "ls": Row(keys: []),
     "get": sessionOnly, "reply": sessionOnly, "terminals": sessionOnly, "stop": sessionOnly,
+    "brief": sessionOnly,
     "screen": Row(keys: ["session", "pane", "colors"], refs: ["session"]),
     "shell": Row(keys: ["session", "open"], refs: ["session"]),
     "open": Row(keys: ["session", "terminals"], refs: ["session"]),
@@ -90,7 +91,7 @@ enum PlannedScope {
     "operator", "operator-chat", "operator-report", "operator-reports", "operator-clear", "operator-tasks",
     "finish-task", "quick-ask", "explain", "ref-details", "pause",
     "pause-reminder",
-    "pause-keep-waiting", "snooze", "unsnooze",
+    "pause-keep-waiting",
     "highlight", "parent", "schedule", "wait-approve",
     "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule", "schedule-log",
     "schedule-pending", "rm-plan",
@@ -128,6 +129,7 @@ enum PlannedScope {
     "extension-signin", "extension-signin-wait", "extension-signin-cancel", "extension-signout",
     "argocd-login-start", "argocd-login-wait", "argocd-status",
     "profile", "stats", "session-tokens",
+    "project-history", "project-history-forget", "project-history-backfill",
   ]
 
   /// The ops that `handleHostRequest` sends on their own path before the table: `hook` to `handleHostHook`, and

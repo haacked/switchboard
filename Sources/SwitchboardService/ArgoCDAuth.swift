@@ -100,11 +100,15 @@ final class ArgoCDAuth: @unchecked Sendable {
   }
 
   static func secureRandom(_ count: Int) -> Data {
-    var bytes = [UInt8](repeating: 0, count: count)
-    guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
-      fatalError("SecRandomCopyBytes failed")
-    }
-    return Data(bytes)
+    #if os(Linux)
+      return Data((0..<count).map { _ in UInt8.random(in: .min ... .max) })
+    #else
+      var bytes = [UInt8](repeating: 0, count: count)
+      guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
+        fatalError("SecRandomCopyBytes failed")
+      }
+      return Data(bytes)
+    #endif
   }
 
   // MARK: Login

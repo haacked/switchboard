@@ -431,7 +431,8 @@ public struct Wait: Codable, Equatable, Sendable {
   ///
   /// - `ci`: the head commit's rollup is SUCCESS, or FAILURE or ERROR, or the
   ///   head commit's Depot run has a failed job. A Depot failure names the
-  ///   failed jobs. A failure from cancelled runs alone says so.
+  ///   failed jobs. A failure from cancelled runs alone says so. An approval
+  ///   check in `approvalGap` doesn't count, and the outcome names it.
   /// - `review` and `bot-review`: a review that was submitted after
   ///   `countsAfter`, by `who`, or by any app when a `bot-review` wait has no
   ///   `who`. The outcome names the newest one. A `bot-review` wait with no
@@ -470,6 +471,12 @@ public struct Wait: Codable, Equatable, Sendable {
     case .merge:
       return ended
     case .ci:
+      if let gap = pr.approvalGap, pr.checksPassed {
+        // No review can come any more.
+        if let ended { return ended }
+        let waits = gap.checks.count == 1 ? "waits" : "wait"
+        return Settlement("every check passed except \(gap.names), which \(waits) on a review", met: true)
+      }
       if pr.checksPassed { return Settlement("the checks passed", met: true) }
       if let depot = pr.depotFailure { return Settlement(depot.outcome, met: false) }
       if pr.checksCancelled { return Settlement("the checks were cancelled", met: false) }
@@ -627,6 +634,11 @@ public struct Wait: Codable, Equatable, Sendable {
       localFormats.lazy.compactMap { formatter($0, zone).date(from: text) }.first
       ?? localFormats.lazy.compactMap { skippedTime(text, $0, zone) }.first
     return (ISO8601DateFormatter().date(from: text) ?? local).map { Int64($0.timeIntervalSince1970 * 1000) }
+  }
+
+  /// Reads a past time: a duration before `now` (`7d`), or a date or time as `parseTime` reads it.
+  public static func parseSince(_ text: String, now: Int64) -> Int64? {
+    durationMs(text.trimmingCharacters(in: .whitespaces)).map { now - $0 } ?? parseTime(text, now: now)
   }
 
   /// The time that `parseTime` reads from `text`, or nil when it reads none. It refuses a time that has passed or

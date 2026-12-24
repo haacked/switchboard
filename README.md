@@ -34,7 +34,7 @@ See [Projects](docs/projects.md) and [The Manager](docs/manager.md).
 
 ### Usage across Claude accounts
 
-The toolbar's gauge button names the active account and its 5-hour and weekly usage in its tooltip, and opens the account menu. The menu lists every signed-in account with its sessions and limits, and a click makes it the account for new sessions. A session keeps its account until you move it. Codex accounts (`~/.codex` and `~/.codex-*`) are listed too, with the limits from their newest Codex session. A Codex account can't become the account for new sessions, so pick it with `sb new --account` or the New Session sheet. `sb account add <name> --agent codex` makes one and prints the command that signs it in.
+The toolbar's gauge button names the active account and its 5-hour and weekly usage in its tooltip, and opens the account menu. The menu lists every signed-in account with its sessions and limits, and a click makes it the account for new sessions. A session keeps its account until you move it. Codex accounts (`~/.codex` and `~/.codex-*`) are listed too, with the limits that `codex app-server` reports, or those of their newest Codex session when it can't. A Codex account can't become the account for new sessions, so pick it with `sb new --account` or the New Session sheet. `sb account add <name> --agent codex` makes one and prints the command that signs it in.
 
 ![The account menu, listing three Claude accounts with their session counts and their 5-hour and weekly usage](docs/images/accounts.png)
 
@@ -46,11 +46,11 @@ See [Accounts](docs/accounts.md).
 
 ### Waits and notes
 
-A wait says what a session is waiting on: CI, a review, a merge, a deploy, another session, or a time. Switchboard resolves most waits on its own and then resumes the session with what happened. Notes and to-dos stay with the session. The session view lists its waits, schedules, notes, artifacts, and links in a panel beside its terminals.
+A wait says what a session is waiting on: CI, a review, a merge, a deploy, another session, or a time. Switchboard resolves most waits on its own and then resumes the session with what happened. Notes and to-dos stay with the session. The session view lists its waits, schedules, notes, artifacts, and links in a panel beside its terminals. At the top of the panel, a brief says what the session's PR is for, what could break, and how to undo it.
 
-<img src="docs/images/session-panel.png" width="240" alt="A session's side panel, with a wait on CI, a manual wait, an hourly schedule, a to-do, and a note">
+<img src="docs/images/session-panel.png" width="240" alt="A session's side panel, with a brief of its PR, a wait on CI, a manual wait, an hourly schedule, a to-do, and a note">
 
-See [Waits, pauses, schedules, and notes](docs/waits-and-notes.md).
+See [Waits, pauses, schedules, and notes](docs/waits-and-notes.md) and [The PR brief](docs/sessions.md#the-pr-brief).
 
 ### Live cap and fast switching
 

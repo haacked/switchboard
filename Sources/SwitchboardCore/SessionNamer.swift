@@ -1,6 +1,7 @@
 import Foundation
 
-/// config.json's `sessionNames` section: whether sbd asks a model to name a session that started without a name.
+/// config.json's `sessionNames` section: whether sbd asks a model for the goal of each session that starts with a
+/// prompt, and for a name when the session has none.
 public struct SessionNameSettings: Codable, Equatable, Sendable {
   public var enabled = true
   public var model = "claude-haiku-5-5"
@@ -24,12 +25,16 @@ public struct SessionNameSettings: Codable, Equatable, Sendable {
   }
 }
 
-/// The one-shot call that names a session from its first prompt.
+/// The one-shot call that names a session from its first prompt, and says what the session is for.
 public enum SessionNamer: HeadlessPrompt {
   /// The most characters of the prompt that the call reads.
   public static let maxPrompt = 4000
   /// The most characters of a name the model gives. A suffix that makes the name unique may add more.
   public static let maxLength = 40
+  /// The most characters of a goal.
+  public static let maxGoal = 200
+  /// The kind of the event that records the call's answer, a failure, or a skip.
+  public static let event = "session-name"
   /// 2 to 5 words of lowercase ASCII letters and digits, joined by single hyphens, that start with a letter.
   public static let pattern = "^[a-z][a-z0-9]*(-[a-z0-9]+){1,4}$"
   /// The first line of every input. The test stub routes the call by it.
@@ -41,7 +46,8 @@ public enum SessionNamer: HeadlessPrompt {
   public static let schema: JSON = [
     "type": "object",
     "properties": [
-      "name": ["type": "string", "pattern": .string(pattern), "maxLength": .number(Double(maxLength))]
+      "name": ["type": "string", "pattern": .string(pattern), "maxLength": .number(Double(maxLength))],
+      "goal": ["type": "string"],
     ],
     "required": ["name"],
   ]
@@ -71,12 +77,25 @@ public enum SessionNamer: HeadlessPrompt {
     return ref.repo.flatMap { Issues.url(repo: $0, number: ref.number, host: host) }
   }
 
-  /// The name in the output of `claude -p --output-format json`, which `validate` accepts.
-  public static func parse(_ output: String) throws -> String {
-    guard let name = try Headless.answer(output)["name"]?.string else {
-      throw APIError("claude's answer holds no name")
-    }
-    return try validate(name)
+  /// The model's answer.
+  public struct Answer: Equatable, Sendable {
+    /// nil for a session that keeps its own name.
+    public var name: String?
+    /// What the session is for, in one sentence, or nil when the prompt doesn't say.
+    public var goal: String?
+  }
+
+  /// The answer in the output of `claude -p --output-format json`. It throws unless `validate` accepts the name. The
+  /// goal is plain text on one line of at most `maxGoal` characters, and a missing or unusable goal is nil. With
+  /// `named`, the session keeps its own name, so an invalid name in the answer doesn't lose the goal.
+  public static func parse(_ output: String, named: Bool = false) throws -> Answer {
+    let raw = try Headless.answer(output)
+    let goal = Headless.plainLine(raw["goal"]?.string ?? "", max: maxGoal)
+    var answer = Answer(name: nil, goal: goal.isEmpty ? nil : goal)
+    if named { return answer }
+    guard let name = raw["name"]?.string else { throw APIError("claude's answer holds no name") }
+    answer.name = try validate(name)
+    return answer
   }
 
   /// The answer, trimmed and lowercased, when it matches `pattern` and has

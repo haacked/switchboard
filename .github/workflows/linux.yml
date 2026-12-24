@@ -1,0 +1,53 @@
+name: Linux
+
+# Builds sbd, sb, and IntegrationTests on Linux, so a change that only macOS
+# can compile fails here. The runner is free and takes none of the account's 5
+# macOS slots, so a draft PR runs the build too. A ready PR skips it, because the
+# jobs of linux-integration.yml make the same build with the same check. They
+# run for every path below (bin/lib/integration-unread).
+on:
+  pull_request:
+    paths:
+      - "Sources/**"
+      - "!Sources/SwitchboardApp/**"
+      - "Tests/IntegrationTests/**"
+      - "Tests/IntegrationSupport/**"
+      - "Tests/TestHomes/**"
+      - "Package.swift"
+      - "Package.resolved"
+      - "bin/lib/**"
+      - ".github/workflows/linux.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Each runner runs one job, so the machine-wide build queue is off, and a
+# build uses every core.
+env:
+  SB_BUILD_SLOTS: 0
+  SB_BUILD_JOBS: 0
+
+concurrency:
+  group: linux-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  linux-build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft
+    # The image that linux-integration.yml runs the tests on.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libsqlite3-dev
+      # Builds IntegrationTests, and sbd and sb, which it uses (Package.swift). No
+      # test runs here. Nothing caches .build, because a build prints a warning
+      # only when it compiles the file.
+      - name: Build without warnings in Sources and Tests
+        shell: bash
+        run: |
+          source bin/lib/swift-testing.sh
+          export SB_TEST_TARGETS=integration
+          build_tests_without_warnings "$RUNNER_TEMP/build.log"

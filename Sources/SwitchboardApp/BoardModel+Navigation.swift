@@ -6,7 +6,7 @@ extension BoardModel {
   /// rows. A collapsed section's rows are left out, because the sidebar hides them. So are the archived
   /// conversations while the archive is closed. The Operator chat is left out before sbd creates it.
   var sidebarOrder: [String] {
-    let rows = sidebarGroups.filter { !collapsed.contains($0.state) }.flatMap { $0.rows.map(\.id) }
+    let rows = sidebarGroups.filter { !collapsed.contains($0.key) }.flatMap { $0.rows.map(\.id) }
     return (operatorChatSession.map { [$0.id] } ?? []) + conversationOrder.map(\.id) + rows
   }
 
@@ -43,7 +43,7 @@ extension BoardModel {
   /// section opens, and the search field clears when its query hides the session. The archive opens for an
   /// archived conversation.
   func showInSidebar(_ session: SessionSummary) {
-    if session.kind == .work { collapsed.remove(session.state) }
+    if session.kind == .work { collapsed.remove(SidebarGroup.Key(session)) }
     openArchive(of: session)
     selection = session.id
     // Setting `selection` widens a filter that hides the session. The query check has to read the widened filter.

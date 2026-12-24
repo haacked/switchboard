@@ -1,179 +1,318 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The top of a session view: the name and state, the reason, and one line of links. The session's actions are in
-/// the window toolbar, which `SessionToolbarItems` fills.
+/// The top of a session view and of the Inbox detail: the name and state, the reason, where the session works, and its
+/// PR, issue, and work item. The session's actions are in the window toolbar, which `SessionToolbarItems` fills.
 struct SessionHeader: View {
+  enum Placement {
+    case session
+    /// Above the Inbox's card, which states the reason itself.
+    case inboxCard
+    /// Above the terminals that the Inbox shows in place of the card.
+    case inboxTerminal
+  }
+
+  /// How much of line one the header's width has room for.
+  private enum LineRoom {
+    case full
+    /// The agent's status and the account are in the state badge's popover.
+    case compact
+    /// As `compact`, with Open and Terminal in a menu.
+    case menu
+  }
+
+  private static let padding: CGFloat = 12
+  /// The width under which the Inbox header moves the agent's status and the account into the state badge's popover. A
+  /// wider header moves them too when they don't fit. The repo and the branch leave the reason's line under it.
+  private static let compactWidth = SidebarFit.detailComfortWidth
+  /// The width under which the Inbox header's Open and Terminal move into a menu. A wider header moves them too when
+  /// they don't fit.
+  private static let menuWidth: CGFloat = 400
+  /// The width that line one keeps for the name when `ViewThatFits` measures it.
+  private static let nameWidth: CGFloat = 90
+
+  private static func contentWidth(of header: CGFloat) -> CGFloat { header - 2 * padding }
+
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
+  var placement = Placement.session
   /// The group whose conversations a Conversations menu lists, for a group chat whose view has no room for the
   /// conversations column. Nil shows no menu.
-  let conversationsMenu: String?
+  var conversationsMenu: String?
 
   var body: some View {
+    let facts = SessionInfo(session: session).facts
+    let place = facts.filter(\.kind.isPlace)
+    let links = facts.filter { !$0.kind.isPlace }
     VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 8) {
-        // Selectable text shows its own right-click menu in place of a context menu. Copy Link is in the Session menu.
-        Text(session.name).font(.title3.bold())
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .help(session.name)
-          .textSelection(.enabled)
-        StateBadge(state: session.state).fixedSize()
-        // The host's name truncates before the caption beside it.
-        HostBadge(session: session, showsName: true)
-        Text(SessionHeaderLine.caption(for: session))
-          .secondaryCaption()
-          .fixedSize()
-          .textSelection(.enabled)
-          .clickAnchor("session-agent")
-        Spacer(minLength: 8)
-        // The toolbar has no room for Notes at 1024 pt.
-        NotesButton(session: session, always: true).fixedSize()
-        // These controls truncate or drop to an icon before they push the row past the header's width.
-        if session.kind.offersAccountAndServers {
-          SessionAccountControl(session: session).lineLimit(1)
-          if session.kind.runsInManagerFolder { MCPServerMenu(session: session) }
-        }
-        if session.kind == .manager { ManagerHeaderControls(session: session) }
-        if model.showsOperatorControls(session) { OperatorHeaderControls(session: session) }
-        if let group = conversationsMenu { GroupConversationsMenu(group: group, current: session.id) }
-      }
-      InlineText(plain: session.reason).foregroundStyle(.secondary)
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .help(session.reason)
-        .textSelection(.enabled)
-      HStack(spacing: 6) {
-        ForEach(Array(SessionHeaderLine.links(for: session).enumerated()), id: \.element.kind) { i, item in
-          // The commit counts belong to the branch before them, so no dot divides the two.
-          if i > 0 && item.kind != .commits { Text("·").foregroundStyle(.tertiary).accessibilityHidden(true) }
-          link(item)
+      if placement == .session {
+        lineOne(.full)
+      } else {
+        ViewThatFits(in: .horizontal) {
+          IdealAtLeast(width: Self.contentWidth(of: Self.compactWidth)) { lineOne(.full) }
+          IdealAtLeast(width: Self.contentWidth(of: Self.menuWidth)) { lineOne(.compact) }
+          lineOne(.menu)
         }
       }
-      .secondaryCaption()
+      if placement == .inboxCard {
+        factLine(place)
+      } else {
+        // Half of a narrow line has no room for a branch, so the place then takes its own line.
+        ViewThatFits(in: .horizontal) {
+          HStack(alignment: .firstTextBaseline, spacing: 12) {
+            reason
+            // Without the zero minimum, the stack can shorten the branch while the reason leaves room.
+            HStack(spacing: 6) { items(place) }.secondaryCaption().frame(minWidth: 0, alignment: .leading)
+          }
+          // The ideal width makes `ViewThatFits` choose by the header's width, whatever the length of the texts.
+          .frame(
+            minWidth: 0, idealWidth: Self.contentWidth(of: Self.compactWidth), maxWidth: .infinity, alignment: .leading)
+          VStack(alignment: .leading, spacing: 4) {
+            reason
+            factLine(place)
+          }
+        }
+      }
+      if !links.isEmpty { factLine(links) }
       CleanupNote(session: session).textSelection(.enabled)
       BranchSwitchNote(session: session).textSelection(.enabled)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(.horizontal, 12)
+    .padding(.horizontal, Self.padding)
     .padding(.vertical, 8)
     .clickAnchor("session-header")
   }
 
-  /// The branch, the folder, and the work item truncate first, then the PR's line. The repo, the issue, and the commit
-  /// counts never truncate.
-  @ViewBuilder private func link(_ item: SessionHeaderLine.Item) -> some View {
-    switch item.kind {
-    case .repo:
-      Text(item.text).fontWeight(.medium).lineLimit(1).fixedSize().help(item.help).textSelection(.enabled)
-    case .pr:
-      HStack(spacing: 4) {
-        if let url = item.url { Link(item.text, destination: url).lineLimit(1).help(item.help) }
-        if let stack = session.stack { StackChip(stack: stack).fixedSize() }
-        if let owners = session.pr?.codeOwners { CodeOwnerShield(status: owners).fixedSize() }
+  private var reason: some View {
+    InlineText(plain: session.reason).foregroundStyle(.secondary)
+      .lineLimit(1)
+      .truncationMode(.tail)
+      .help(session.reason)
+      .textSelection(.enabled)
+  }
+
+  private func lineOne(_ room: LineRoom) -> some View {
+    let name = placement == .session ? session.name : model.inboxName(session)
+    return HStack(spacing: 8) {
+      // Selectable text shows its own right-click menu in place of a context menu. Copy Link is in the Session menu.
+      Text(name).font(.title3.bold())
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .help(name)
+        .textSelection(.enabled)
+        .frame(idealWidth: Self.nameWidth, alignment: .leading)
+      if room == .full {
+        StateBadge(state: session.state).fixedSize()
+      } else {
+        StateBadgeButton(session: session).fixedSize()
       }
-      .layoutPriority(1)
+      // The host's name truncates before the caption beside it.
+      HostBadge(session: session, showsName: true)
+      if room == .full && session.runsClaude {
+        AgentCaption(session: session).fixedSize().clickAnchor("session-agent")
+      }
+      Spacer(minLength: 8)
+      // The toolbar has no room for Notes at 1024 pt.
+      NotesButton(session: session, always: true).fixedSize()
+      if session.headerShowsAccount && room == .full {
+        SessionAccountControl(session: session).lineLimit(1)
+      }
+      if placement != .inboxCard { terminalControls }
+      if placement != .session { InboxHeaderButtons(session: session, inMenu: room == .menu) }
+    }
+  }
+
+  /// The controls that act on the session's terminal, so they show only beside it.
+  @ViewBuilder private var terminalControls: some View {
+    if session.kind.offersAccountAndServers && session.kind.runsInManagerFolder { MCPServerMenu(session: session) }
+    if session.kind == .manager { ManagerHeaderControls(session: session) }
+    if model.showsOperatorControls(session) { OperatorHeaderControls(session: session) }
+    if let group = conversationsMenu { GroupConversationsMenu(group: group, current: session.id) }
+  }
+
+  /// Wraps to as many lines as the facts need, so none is hidden.
+  private func factLine(_ facts: [SessionInfo.Fact]) -> some View {
+    WrappingRow(spacing: 6, lineSpacing: 4) { items(facts) }.secondaryCaption()
+  }
+
+  /// One view for each fact. The commit counts share the branch's view, so that a wrap can't separate them. A dot
+  /// follows a fact instead of leading the next one, so that a wrapped line never starts with a dot.
+  private func items(_ facts: [SessionInfo.Fact]) -> some View {
+    let commits = facts.first { $0.kind == .commits }
+    let shown = facts.filter { $0.kind != .commits }
+    return ForEach(Array(shown.enumerated()), id: \.element.kind) { i, fact in
+      HStack(spacing: 6) {
+        view(fact)
+        if fact.kind == .branch, let commits { view(commits) }
+        if i + 1 < shown.count && !shown[i + 1].kind.continuesPR {
+          Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
+        }
+      }
+      // Where the facts share one line, the branch or the folder truncates first.
+      .layoutPriority(fact.kind == .branch || fact.kind == .folder ? 0 : 1)
+    }
+  }
+
+  /// A fact that is wider than its line truncates, and its help has the full text. The PR wraps instead, because its
+  /// brief can take the place of its help. The stack, the code owners, and the commit counts never truncate.
+  @ViewBuilder private func view(_ fact: SessionInfo.Fact) -> some View {
+    switch fact.kind {
+    case .repo:
+      Text(fact.text).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(fact.help)
+        .textSelection(.enabled)
+    case .pr:
+      if let url = fact.url {
+        // A `Link` ignores a text alignment that is set on it, so the label sets its own.
+        Link(destination: url) { Text(verbatim: fact.text).multilineTextAlignment(.leading) }
+          .accessibilityLabel(PRLink.accessibilityLabel(fact.text))
+          .prBriefPopover(session, help: fact.help)
+      }
+    case .head:
+      Text(fact.text).lineLimit(1).truncationMode(.middle).help(fact.help).textSelection(.enabled)
+    case .stack:
+      if let stack = session.stack { StackChip(stack: stack).fixedSize() }
+    case .codeOwners:
+      if let owners = session.pr?.codeOwners { CodeOwnerShield(status: owners).fixedSize() }
     case .issue:
-      IssueBadge(session: session).fixedSize()
+      IssueBadge(session: session)
     case .item:
       Group {
-        if let url = item.url {
-          Link(destination: url) { Text(verbatim: item.text) }
+        if let url = fact.url {
+          Link(destination: url) { Text(verbatim: fact.text) }
         } else {
-          Text(verbatim: item.text).textSelection(.enabled)
+          Text(verbatim: fact.text).textSelection(.enabled)
         }
       }
       .lineLimit(1)
       .truncationMode(.middle)
-      .help(item.help)
-      .accessibilityLabel("Work item \(item.text)")
+      .help(fact.help)
+      .accessibilityLabel("Work item \(fact.text)")
       .clickAnchor("session-item")
     case .branch, .folder:
       HStack(spacing: 3) {
-        if item.kind == .branch {
+        if fact.kind == .branch {
           Image(systemName: "arrow.triangle.branch").imageScale(.small).accessibilityHidden(true)
         }
-        Text(item.text).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+        Text(fact.text).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
       }
-      .help(item.help)
+      .help(fact.help)
     case .commits:
-      Text(item.text).monospacedDigit().lineLimit(1).fixedSize().help(item.help).textSelection(.enabled)
+      Text(fact.text).monospacedDigit().lineLimit(1).fixedSize().help(fact.help).textSelection(.enabled)
     }
   }
 }
 
-/// What the header shows beside the name and on its line of links.
-enum SessionHeaderLine {
-  struct Item: Equatable {
-    enum Kind: Hashable { case repo, pr, issue, item, branch, folder, commits }
-    var kind: Kind
-    var text: String
-    var help: String
-    var url: URL?
+/// Reports its content's ideal width, or `width` when that is larger. `ViewThatFits` then picks it only in a room that
+/// is at least `width` wide and that fits the content.
+private struct IdealAtLeast: Layout {
+  let width: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let size = subviews[0].sizeThatFits(proposal)
+    return CGSize(width: proposal.width ?? max(size.width, width), height: size.height)
   }
 
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+  }
+}
+
+extension SessionSummary {
+  /// Whether `SessionAccountControl` has an account to show in the header.
+  fileprivate var headerShowsAccount: Bool { kind.offersAccountAndServers && account != nil }
+}
+
+/// Whether the session's agent runs, and its permission mode.
+private struct AgentCaption: View {
+  let session: SessionSummary
+
+  var body: some View {
+    Text(SessionHeaderLine.caption(for: session)).secondaryCaption().textSelection(.enabled)
+  }
+}
+
+/// The state badge of a narrow header. A click opens a popover with the agent's status and the account. A session with
+/// neither has a plain badge.
+private struct StateBadgeButton: View {
+  let session: SessionSummary
+  @State private var showing = false
+
+  private var help: String {
+    let caption = session.runsClaude ? SessionHeaderLine.caption(for: session) : nil
+    let account = session.headerShowsAccount ? "Click for the account" : nil
+    return [caption, account].compactMap { $0 }.joined(separator: ". ")
+  }
+
+  var body: some View {
+    if help.isEmpty { StateBadge(state: session.state) } else { button }
+  }
+
+  private var button: some View {
+    Button {
+      showing = true
+    } label: {
+      StateBadge(state: session.state)
+    }
+    .buttonStyle(.plain)
+    .help(help)
+    .accessibilityHint(help)
+    .clickAnchor("session-state")
+    .popover(isPresented: $showing, arrowEdge: .bottom) {
+      VStack(alignment: .leading, spacing: Spacing.small) {
+        if session.runsClaude { AgentCaption(session: session) }
+        if session.headerShowsAccount { SessionAccountControl(session: session) }
+      }
+      .padding(Spacing.medium)
+    }
+  }
+}
+
+/// Open and Terminal at the end of the Inbox header, as buttons or in a menu.
+private struct InboxHeaderButtons: View {
+  @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
+  let inMenu: Bool
+
+  var body: some View {
+    if inMenu {
+      Menu {
+        buttons
+      } label: {
+        Image(systemName: "ellipsis.circle")
+      }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .help("Open the session, or show its terminals")
+      .accessibilityLabel("Session actions")
+      .clickAnchor("inbox-header-menu")
+    } else {
+      HStack(spacing: 8) { buttons }
+        .toggleStyle(.button)
+        .controlSize(.small)
+        .fixedSize()
+    }
+  }
+
+  @ViewBuilder private var buttons: some View {
+    Button("Open") { model.selection = session.id }
+      .help("Show the session in the sidebar, with its terminals")
+    Toggle("Terminal", isOn: $model.showingTerminal)
+      .disabled(!session.runsClaude)
+      .help(
+        session.waitsToStart
+          ? "A follow-up has no terminals until it starts"
+          : !session.runsClaude
+            ? "A docket review has no terminals"
+            : "Show the session's Claude terminal and shell in place of its summary")
+  }
+}
+
+/// What the header shows beside the name.
+enum SessionHeaderLine {
   /// Whether the session's agent runs, and the permission mode when sbd knows it.
   static func caption(for s: SessionSummary) -> String {
     let run = "\(s.runningAgent.rawValue) \(s.live ? "running" : "stopped")"
     return s.permissionMode.map { "\(run) · \(PermissionMode.title($0)) mode" } ?? run
   }
-
-  /// The repo, the PR, the issue, the work item, the branch, and the branch's commit counts, in that order. The folder
-  /// shows in place of a missing branch, and names itself in the branch's help otherwise. A PR whose url is not https
-  /// has no link, so it is left out.
-  static func links(for s: SessionSummary) -> [Item] {
-    var items: [Item] = []
-    if let repo = RepoLabels.label(for: s) {
-      items.append(Item(kind: .repo, text: repo, help: "The repo this session works in"))
-    }
-    if let pr = s.pr, let url = pr.link {
-      var item = Item(kind: .pr, text: pr.line, help: "\(pr.repo): \(pr.title)", url: url)
-      if let source = pr.source {
-        item.text += pr.sourceSuffix
-        item.help +=
-          source == "events"
-          ? "\nsbd learns of this PR's changes from GitHub Event Streams." : "\nsbd polls GitHub for this PR's changes."
-      }
-      items.append(item)
-    }
-    if let issues = s.issues, !issues.isEmpty {
-      items.append(
-        Item(
-          kind: .issue, text: IssueBadge.label(for: issues, prRepo: s.pr?.repo, prHost: s.pr?.gitlabHost),
-          help: IssueBadge.tooltip(for: issues, prRepo: s.pr?.repo, prHost: s.pr?.gitlabHost)))
-    }
-    if let work = s.item?.value {
-      let help = ["Work item \(work.id)", work.title].compactMap { $0 }.joined(separator: ": ")
-      items.append(Item(kind: .item, text: work.id, help: help, url: work.url.flatMap { URL(httpsOnly: $0) }))
-    }
-    if let branch = s.branch {
-      items.append(Item(kind: .branch, text: branch, help: "Folder: \(s.cwd)"))
-      if let commits = commits(for: s) { items.append(commits) }
-    } else {
-      items.append(Item(kind: .folder, text: s.cwd, help: "The session's folder"))
-    }
-    return items
-  }
-
-  /// The commits ahead of the base as "↑1" and behind it as "↓3", leaving out a count of 0. Nil when both are 0.
-  /// Without a count from the folder, an open PR's commit count stands for the commits ahead. A finished PR's count
-  /// says nothing about the branch, which may have moved on.
-  static func commits(for s: SessionSummary) -> Item? {
-    let ahead = s.divergence?.ahead ?? (s.pr?.state == .open ? s.pr?.commitCount : nil) ?? 0
-    let behind = s.divergence?.behind ?? 0
-    let text = [ahead > 0 ? "↑\(ahead)" : nil, behind > 0 ? "↓\(behind)" : nil].compactMap { $0 }
-    guard !text.isEmpty else { return nil }
-    let item = { (help: String) in Item(kind: .commits, text: text.joined(separator: " "), help: help) }
-    guard let d = s.divergence else { return item("\(commitCount(ahead)) on the PR") }
-    let counts =
-      switch (ahead > 0, behind > 0) {
-      case (true, true): "\(commitCount(ahead)) ahead of \(d.base) and \(behind) behind it"
-      case (true, false): "\(commitCount(ahead)) ahead of \(d.base)"
-      default: "\(commitCount(behind)) behind \(d.base)"
-      }
-    return item(counts + ", as of the folder's last fetch")
-  }
-
-  private static func commitCount(_ n: Int) -> String { "\(n) \(n == 1 ? "commit" : "commits")" }
 }

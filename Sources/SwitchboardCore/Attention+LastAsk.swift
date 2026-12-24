@@ -46,7 +46,7 @@ extension SessionFacts {
     default:
       return nil
     }
-    return Self.nonBlank(text)
+    return text?.nonBlank
   }
 
   /// Whether sbd already read `text` as the last main reply. It equals `lastReply` once the whitespace around each is
@@ -60,10 +60,6 @@ extension SessionFacts {
     guard !text.isBlank else { return true }
     let last = trimmed(lastReply ?? "")
     return trimmed(text) == (last.isEmpty ? readReply.map(trimmed) : last)
-  }
-
-  private static func nonBlank(_ text: String?) -> String? {
-    text.flatMap { $0.isBlank ? nil : $0 }
   }
 
   /// Tracks `lastAsk` and `readReply`. `reply` is `mainReply(event)`, `turnEnded` says whether `event` ended a running
@@ -98,7 +94,7 @@ extension SessionFacts {
     }
     switch event.kind {
     case "imported":
-      readReply = Self.nonBlank(event.data["lastReply"]?.string)
+      readReply = event.data["lastReply"]?.string?.nonBlank
       lastAsk = ask(in: event.data["lastReply"]?.string, at: event)
       return
     case ConversationReset.event:
@@ -155,4 +151,7 @@ extension String {
   /// Whether the text has nothing left once whitespace and newline scalars are trimmed. A Stop's, a transcript's,
   /// or a rollout's blank reply is no reply.
   var isBlank: Bool { trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+  /// The text unchanged, or nil when it is blank.
+  var nonBlank: String? { isBlank ? nil : self }
 }
