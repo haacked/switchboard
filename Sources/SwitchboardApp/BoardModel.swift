@@ -1504,13 +1504,12 @@ final class BoardModel: ObservableObject {
   }
 
   /// The group's work sessions that move to the account at their next launch.
-  /// A follow-up that hasn't started has no conversation to move. No session moves between agents, and a Codex
-  /// thread never moves, so sbd answers a change to another agent's account with a refusal and moves nobody.
-  /// sbd moves every member, so this lists the ones that the org filter hides too.
+  /// No session moves between agents, so sbd answers a change to another agent's account with a refusal and moves
+  /// nobody. sbd moves every member that can move, so this lists the ones that the org filter hides too.
   func groupAccountMoves(group: String, folder: String) -> [SessionSummary] {
     guard AccountInfo.agent(ofFolder: folder, in: accounts) == .claude else { return [] }
     return allSessions.filter {
-      $0.group == group && $0.kind == .work && !$0.cwd.isEmpty && $0.account != folder && $0.runningAgent == .claude
+      $0.group == group && $0.kind == .work && $0.account != folder && SessionAccountMenu.canMove($0)
     }
   }
   func acceptSuggestion(_ id: String) { answerSuggestion(id, "accept") }

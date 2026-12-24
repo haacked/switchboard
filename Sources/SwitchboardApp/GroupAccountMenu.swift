@@ -41,7 +41,7 @@ struct GroupAccountMenu: View {
       .menuStyle(.borderlessButton)
       .controlSize(.small)
       .fixedSize(horizontal: false, vertical: true)
-      .help("The account that this project's sessions run under")
+      .help("The account that this project's sessions run under. \(Self.hostNote)")
       .accessibilityIdentifier("group-account-\(group.id)")
       .confirmationDialog(
         confirming.map { "Run \(group.name)'s sessions under \(Account.name(ofFolder: $0.folder))?" } ?? "",
@@ -73,10 +73,12 @@ struct GroupAccountMenu: View {
     return "Account: \(name)"
   }
 
+  static let hostNote = "A session on a remote host keeps the host's login."
+
   static func moveMessage(_ moves: [SessionSummary]) -> String {
     let names = moves.map(\.name).joined(separator: ", ")
     let count = moves.count == 1 ? "1 session moves" : "\(moves.count) sessions move"
-    return "\(count) to it at the next launch: \(names). Sessions that join the project later move too.\n\n"
+    return "\(count) to it at the next launch: \(names). Sessions that join the project later move too. \(hostNote)\n\n"
       + AccountMove.consequences
   }
 }

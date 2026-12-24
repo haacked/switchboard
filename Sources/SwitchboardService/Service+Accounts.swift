@@ -223,6 +223,9 @@ extension Service {
       ? requested : SessionModel.stored(kind: session.kind, requested: requested, workModel: config.model)
   }
 
+  /// Why no account of this Mac applies to a session on the host.
+  static func hostLogin(_ host: String) -> String { "it runs under the Claude login of \(host)" }
+
   /// Why a conversation can't move to or from the Codex account `name`.
   static func codexMoveRefusal(_ name: String) -> String {
     "\(name) is a Codex account, and a Codex conversation also lives in Codex's databases, which a move doesn't copy"
@@ -514,7 +517,7 @@ extension Service {
     switch account {
     case .local: break
     case .codex(let codex): return Self.codexMoveRefusal(codex.name)
-    case .host(let host): return "it runs under the Claude login of \(host)"
+    case .host(let host): return Self.hostLogin(host)
     }
     if let group = accountGroup(of: e.session), let bound = group.account, bound != target.folder {
       return
@@ -560,7 +563,7 @@ extension Service {
     switch claudeAccount(of: id) {
     case .local(let account): from = account
     case .codex(let account): throw APIError(Self.codexMoveRefusal(account.name))
-    case .host(let host): throw APIError("it runs under the Claude login of \(host)")
+    case .host(let host): throw APIError(Self.hostLogin(host))
     }
     if let name = codexName(target.folder) { throw APIError(Self.codexMoveRefusal(name)) }
     if let source = transcriptFile(session)?.path {

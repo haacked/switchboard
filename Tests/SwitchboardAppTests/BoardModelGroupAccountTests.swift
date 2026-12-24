@@ -119,6 +119,17 @@ import Testing
     #expect(moves.map(\.id) == ["a"])
   }
 
+  /// A session on a host has no account of this Mac, and it stays under the host's Claude login.
+  @Test func aSessionOnAHostIsNotListed() {
+    var remote = session("remote", account: nil)
+    remote.host = "mini"
+    let model = model(sessions: [session("a"), remote])
+
+    let moves = model.groupAccountMoves(group: "g1", folder: Self.work)
+
+    #expect(moves.map(\.id) == ["a"])
+  }
+
   @Test func noMembersOnAnotherAccountListsNone() {
     let model = model(sessions: [session("a", account: Self.work)])
 
@@ -149,6 +160,8 @@ import Testing
     #expect(
       GroupAccountMenu.moveMessage([session("a"), session("b")]).hasPrefix(
         "2 sessions move to it at the next launch: a, b."))
+    #expect(
+      GroupAccountMenu.moveMessage([session("a")]).contains("A session on a remote host keeps the host's login."))
   }
 }
 
