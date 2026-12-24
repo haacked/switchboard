@@ -128,7 +128,8 @@ struct PRBriefSectionView: View {
 }
 
 /// The brief that opens while the pointer rests on the PR link of a session's header and no side panel shows the same
-/// brief. It is a hover card rather than a SwiftUI popover, because the first click after a popover opens only closes it and would not open the PR.
+/// brief. It is a hover card rather than a SwiftUI popover, because the first click after a popover opens only closes
+/// it and would not open the PR.
 struct PRBriefPopover: View {
   /// Wider than other hover cards, so that a whole brief fits below the link.
   static let width: CGFloat = 520
