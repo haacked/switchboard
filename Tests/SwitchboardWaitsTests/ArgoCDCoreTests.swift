@@ -160,7 +160,7 @@ extension ArgoCDCoreTests {
   @Suite struct ArgoCDPKCETests {
     /// RFC 7636 appendix B. The verifier is the 32 octets in base64url, and the challenge is base64url(SHA256(verifier)).
     @Test func pkceRFC7636Vector() {
-      let pkce = ArgoCDPKCE.make { count in
+      let pkce = OAuthPKCE.make { count in
         count == 32 ? Data(rfcOctets) : Data(repeating: 7, count: count)
       }
 
@@ -170,13 +170,13 @@ extension ArgoCDCoreTests {
 
     @Test func theChallengeOfTheRFCVerifierMatchesTheRFC() {
       #expect(
-        ArgoCDPKCE.challenge(for: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
+        OAuthPKCE.challenge(for: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
           == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
     }
 
     @Test func pkceLengths() {
       var generator = SystemRandomNumberGenerator()
-      let pkce = ArgoCDPKCE.make { count in Data((0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) })
+      let pkce = OAuthPKCE.make { count in Data((0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) })
       }
 
       #expect(pkce.verifier.count == 43)
@@ -187,7 +187,7 @@ extension ArgoCDCoreTests {
     @Test func pkceAsksFor32BytesOfVerifierAnd16OfState() {
       var asked: [Int] = []
 
-      _ = ArgoCDPKCE.make { count in
+      _ = OAuthPKCE.make { count in
         asked.append(count)
         return Data(repeating: 1, count: count)
       }
@@ -197,7 +197,7 @@ extension ArgoCDCoreTests {
 
     /// Every byte value maps to base64url without padding, so no value needs escaping in the authorize URL.
     @Test func everyPartIsUnpaddedBase64URL() {
-      let pkce = ArgoCDPKCE.make { count in Data((0..<count).map { UInt8(truncatingIfNeeded: 250 + $0) }) }
+      let pkce = OAuthPKCE.make { count in Data((0..<count).map { UInt8(truncatingIfNeeded: 250 + $0) }) }
 
       for part in [pkce.verifier, pkce.challenge, pkce.state] {
         #expect(part.allSatisfy(base64URLAlphabet.contains), "\(part)")
@@ -206,7 +206,7 @@ extension ArgoCDCoreTests {
 
     @Test func theStateDoesNotRepeatTheVerifier() {
       var generator = SystemRandomNumberGenerator()
-      let pkce = ArgoCDPKCE.make { count in Data((0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) })
+      let pkce = OAuthPKCE.make { count in Data((0..<count).map { _ in UInt8.random(in: 0...255, using: &generator) })
       }
 
       #expect(!pkce.verifier.contains(pkce.state))
@@ -337,7 +337,7 @@ extension ArgoCDCoreTests {
 
     // MARK: The authorize URL
 
-    private static let pkce = ArgoCDPKCE(
+    private static let pkce = OAuthPKCE(
       verifier: "sbtest-verifier-never-in-the-url", challenge: "sbtest-challenge", state: "sbtest-state")
 
     private func items(_ url: URL) -> [String: [String]] {
@@ -384,11 +384,11 @@ extension ArgoCDCoreTests {
 
 // MARK: - The callback
 
-/// What `ArgoCDCallback.parse` must answer. `idpError` carries text, so a case names only its kind.
+/// What `OAuthCallback.parse` must answer. `idpError` carries text, so a case names only its kind.
 enum ArgoCDCallbackKind: String, Sendable {
   case code, idpError, stateMismatch, notCallback
 
-  init(_ c: ArgoCDCallback) {
+  init(_ c: OAuthCallback) {
     switch c {
     case .code: self = .code
     case .idpError: self = .idpError
@@ -457,23 +457,23 @@ extension ArgoCDCoreTests {
     func callbackStates(_ c: Named<(String, ArgoCDCallbackKind)>) {
       let (target, kind) = c.value
 
-      #expect(ArgoCDCallbackKind(ArgoCDCallback.parse(target: target, expectedState: goodState)) == kind)
+      #expect(ArgoCDCallbackKind(OAuthCallback.parse(target: target, expectedState: goodState)) == kind)
     }
 
     @Test func theCodeComesBackPercentDecoded() {
       #expect(
-        ArgoCDCallback.parse(target: "/callback?code=a%2Fb%3Dc&state=\(goodState)", expectedState: goodState)
+        OAuthCallback.parse(target: "/callback?code=a%2Fb%3Dc&state=\(goodState)", expectedState: goodState)
           == .code("a/b=c"))
     }
 
     /// A login whose state is empty matches nothing, not even an empty state in the callback.
     @Test(arguments: ["/callback?code=c1&state=", "/callback?code=c1"])
     func anEmptyExpectedStateMatchesNothing(_ target: String) {
-      #expect(ArgoCDCallback.parse(target: target, expectedState: "") == .stateMismatch)
+      #expect(OAuthCallback.parse(target: target, expectedState: "") == .stateMismatch)
     }
 
     @Test func idpErrorNamesTheErrorAndItsDescription() {
-      let c = ArgoCDCallback.parse(
+      let c = OAuthCallback.parse(
         target: "/callback?error=access_denied&error_description=User%20cancelled&state=\(goodState)",
         expectedState: goodState)
 
@@ -489,7 +489,7 @@ extension ArgoCDCoreTests {
     /// stops at 200 characters, an ellipsis included.
     @Test func idpErrorIsCleaned() {
       let long = String(repeating: "x", count: 300)
-      let c = ArgoCDCallback.parse(
+      let c = OAuthCallback.parse(
         target: "/callback?error=bad%0Aline%1B%5B31m&error_description=\(long)&state=\(goodState)",
         expectedState: goodState)
 
@@ -507,7 +507,7 @@ extension ArgoCDCoreTests {
 
     /// A callback with the right state but an IdP error carries no code into the message.
     @Test func idpErrorHoldsNoCode() {
-      let c = ArgoCDCallback.parse(
+      let c = OAuthCallback.parse(
         target: "/callback?error=server_error&code=sbtest-code-leak&state=\(goodState)", expectedState: goodState)
 
       #expect(!"\(c)".contains("sbtest-code-leak"))

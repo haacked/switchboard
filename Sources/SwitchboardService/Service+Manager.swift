@@ -321,7 +321,8 @@ extension Service {
 
   // MARK: MCP servers
 
-  /// The MCP arguments of a launch. A session with an `mcp` list launches
+  /// The MCP arguments of a launch. A session without an `mcp` list gets the
+  /// shared servers and the server of its item's extension. One with a list launches
   /// with `--strict-mcp-config`, the switchboard server, and one more
   /// config with the listed servers. A listed server that no config holds
   /// any more is left out, and the launch records an `mcp-missing` event.
@@ -332,7 +333,7 @@ extension Service {
       : [
         "--mcp-config", MCPToolServer.launchConfig(sb: sbPath, home: home.path, session: id, group: session.chat).text,
       ]
-    guard let names = session.mcp else { return mcpArgs + switchboard }
+    guard let names = session.mcp else { return mcpArgs + sessionServerArgs(session) + switchboard }
     var args = ["--strict-mcp-config"] + switchboard
     guard !names.isEmpty else { return args }
     let available = availableMCPServers(id)

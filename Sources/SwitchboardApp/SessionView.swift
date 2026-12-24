@@ -100,11 +100,14 @@ struct SessionView: View {
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
   @AppStorage("sessionSidePanel") private var showsSidePanel = true
+  @State private var sidePanelShown = false
 
   var body: some View {
     VStack(spacing: 0) {
       if showsHeader {
-        SessionHeader(session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup)
+        SessionHeader(
+          session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup,
+          sidePanelShown: sidePanelShown)
       }
       SessionStrips(session: session)
       // The Inbox lists every proposal above the item that nests this view.
@@ -152,6 +155,7 @@ struct SessionView: View {
       // their minimum widths, and the shell pane is laid out past the trailing edge.
       .frame(minWidth: SessionView.terminalsMinWidth(session))
     }
+    .onPreferenceChange(SidePanelShown.self) { [$sidePanelShown] in $sidePanelShown.wrappedValue = $0 }
     // Every view that observes the model draws again on each assignment, even of the same value.
     .onChange(of: session.id, initial: true) {
       model.shownSessionOwner = ObjectIdentifier(ui)

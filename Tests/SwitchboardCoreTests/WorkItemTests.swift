@@ -238,7 +238,8 @@ private func allStrings(_ value: JSON) -> [String] {
     actions: [
       .init(id: "sn\u{0}ooze", title: "Hidden"), .init(id: "snooze", title: "Sn\u{0}ooze", confirm: "A\u{0}B\nC"),
       .init(id: "close", title: "Close"),
-    ], state: .failed("no\u{1B}[31m file"), count: 2)
+    ], state: .failed("no\u{1B}[31m file"), count: 2,
+    signIn: SignInProgress(signedIn: false, waiting: true, error: "re\u{1B}[31mfu\u{0}sed\nby the server"))
 
   @Test func aCleanDescriptorKeepsOnlyTheViewsAndActionsWhoseIdCanNameThem() {
     let cleaned = WorkItems.cleaned(Self.rawDescriptor)
@@ -249,6 +250,7 @@ private func allStrings(_ value: JSON) -> [String] {
     #expect(cleaned.title == "Fixture")
     #expect(cleaned.symbol == "tray")
     #expect(cleaned.state == .failed("no file"))
+    #expect(cleaned.signIn == SignInProgress(signedIn: false, waiting: true, error: "refused by the server"))
     #expect(cleaned.id == "fixture" && cleaned.count == 2 && cleaned.kind == .extension)
   }
 
@@ -258,11 +260,23 @@ private func allStrings(_ value: JSON) -> [String] {
     #expect(!strings.contains(where: hasControls), "\(strings)")
   }
 
+  @Test func aLongSignInErrorIsCutAndNoSignInStaysNone() {
+    var descriptor = SourceDescriptor(id: "fixture", title: "Fixture", symbol: "tray", kind: .extension, views: [])
+    #expect(WorkItems.cleaned(descriptor).signIn == nil)
+
+    descriptor.signIn = SignInProgress(signedIn: true, waiting: false, error: String(repeating: "a", count: 501))
+    let signIn = WorkItems.cleaned(descriptor).signIn
+
+    #expect(signIn?.error?.count == 500 && signIn?.error?.hasSuffix("…") == true)
+    #expect(signIn?.signedIn == true && signIn?.waiting == false)
+  }
+
   @Test func aCleanDescriptorStaysAsItIs() {
     let descriptor = SourceDescriptor(
       id: "fixture", title: "Fixture", symbol: "list.bullet", kind: .extension,
       views: [.init(id: "open", title: "Open"), .init(id: "mine", title: "Mine")],
-      actions: [.init(id: "snooze", title: "Snooze", confirm: "Snooze this item?")], state: .ready, count: 3)
+      actions: [.init(id: "snooze", title: "Snooze", confirm: "Snooze this item?")], state: .ready, count: 3,
+      signIn: SignInProgress(signedIn: false, waiting: false, error: "the user refused"), sessionMcp: true)
 
     #expect(WorkItems.cleaned(descriptor) == descriptor)
   }

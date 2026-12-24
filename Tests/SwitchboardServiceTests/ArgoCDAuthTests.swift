@@ -10,11 +10,6 @@ private let argoURL = "http://127.0.0.1:9"
 private let issuer = argoURL + "/idp"
 private let email = "sbtest-user@example.com"
 
-private func base64URL(_ data: Data) -> String {
-  data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-    .replacingOccurrences(of: "=", with: "")
-}
-
 /// A three-part JWT. The signature part holds the distinctive text, so a search for the whole token finds only a leak.
 private func jwt(_ claims: [String: JSON], signature: String) -> String {
   "\(base64URL(Data(#"{"alg":"RS256","typ":"JWT"}"#.utf8))).\(base64URL(Data(JSON.object(claims).text.utf8))).\(signature)"
@@ -181,7 +176,7 @@ final class FakeArgoIdP: @unchecked Sendable {
       let valid = locked { () -> Bool in
         verifierList.append(verifier)
         guard let code = form["code"], let issued = codes[code], !used.contains(code), form["client_id"] == "fake-cli",
-          form["redirect_uri"] == issued.redirect, ArgoCDPKCE.challenge(for: verifier) == issued.challenge
+          form["redirect_uri"] == issued.redirect, OAuthPKCE.challenge(for: verifier) == issued.challenge
         else { return false }
         used.insert(code)
         return true
@@ -311,7 +306,7 @@ private struct Bench {
   init(timeoutSeconds: Int = 10) throws {
     var s = ArgoCDSettings()
     s.url = argoURL
-    s.callbackPort = try #require(LocalPort.free())
+    s.callbackPort = try reservedPort()
     s.loginTimeoutSeconds = timeoutSeconds
     // Neither runs: the keychain and the opener are fakes.
     s.security = "/usr/bin/false"
@@ -363,26 +358,6 @@ private func failure(_ body: () throws -> Any) -> Failure? {
   }
 }
 
-/// A `waitForLogin` on a global queue, for a login that another start replaces.
-private final class BackgroundWait: @unchecked Sendable {
-  private let lock = NSLock()
-  private var outcome: Result<ArgoCDStatus, Error>?
-  private let done = DispatchSemaphore(value: 0)
-
-  init(_ auth: ArgoCDAuth, _ id: String) {
-    DispatchQueue.global().async { [self] in
-      let result = Result { try auth.waitForLogin(id: id) }
-      lock.withLock { outcome = result }
-      done.signal()
-    }
-  }
-
-  func result(within seconds: Double) -> Result<ArgoCDStatus, Error>? {
-    guard done.wait(timeout: .now() + seconds) == .success else { return nil }
-    return lock.withLock { outcome }
-  }
-}
-
 // MARK: - Login
 
 /// sbd's ArgoCD login, refresh, and status against a fake ArgoCD and IdP, with the Keychain in memory.
@@ -420,13 +395,14 @@ extension ArgoCDAuthTests {
           }
           return try idp.send(request)
         }, keychain: b.keychain, open: idp.browse, nowMs: { idp.nowMs }, log: b.logs.append)
-      let first = BackgroundWait(auth, try auth.startLogin().id)
+      let started = try auth.startLogin()
+      let first = Worker { try auth.waitForLogin(id: started.id) }
       try #require(entered.wait(timeout: .now() + 5) == .success)
 
       try login(auth)
       release.signal()
 
-      let outcome = try #require(first.result(within: 5))
+      let outcome = try first.result(within: 5)
       #expect { try outcome.get() } throws: { "\($0)".contains("replaced") }
       #expect(b.keychain.stored(b.account)?.refreshToken == b.idp.issuedRefreshTokens.first)
     }
@@ -541,13 +517,13 @@ extension ArgoCDAuthTests {
       let b = try Bench()
       let auth = b.auth(open: { _ in })
       let first = try auth.startLogin()
-      let wait = BackgroundWait(auth, first.id)
+      let wait = Worker { try auth.waitForLogin(id: first.id) }
       // The first wait gets time to start, as sb sends it right after the start answer.
       Thread.sleep(forTimeInterval: 0.5)
 
       _ = try auth.startLogin()
 
-      let outcome = try #require(wait.result(within: 10))
+      let outcome = try wait.result(within: 10)
       #expect(throws: (any Error).self) { try outcome.get() }
       if case .failure(let error) = outcome {
         #expect("\(error)".contains("a newer sb argocd login replaced this one"))

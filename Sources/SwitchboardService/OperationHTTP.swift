@@ -1,4 +1,5 @@
 import Foundation
+import SwitchboardCore
 
 /// Sends the HTTP requests of one operation under one deadline. Each request's timeout is the time left. It sends no
 /// request once no time is left.
@@ -13,6 +14,14 @@ struct OperationHTTP {
     case timedOut(TimeInterval)
     /// The transport threw this error.
     case failed(Error)
+
+    /// The failure of a request to an MCP server or to its sign-in server.
+    var mcpError: MCPError {
+      switch self {
+      case .timedOut(let seconds): .timedOut(seconds)
+      case .failed(let error): error as? MCPError ?? .transport(error.localizedDescription)
+      }
+    }
   }
 
   let transport: Transport

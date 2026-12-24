@@ -52,7 +52,12 @@ struct ManifestReader {
   }
 
   mutating func int(_ key: String, in range: ClosedRange<Int>, default value: Int? = nil) throws -> Int {
-    guard let given = take(key) ?? value.map({ .number(Double($0)) }) else { throw APIError("\(name(key)) is missing") }
+    guard let given = try optionalInt(key, in: range) ?? value else { throw APIError("\(name(key)) is missing") }
+    return given
+  }
+
+  mutating func optionalInt(_ key: String, in range: ClosedRange<Int>) throws -> Int? {
+    guard let given = take(key) else { return nil }
     guard let int = given.int, range.contains(int) else {
       throw APIError("\(name(key)) isn't a whole number from \(range.lowerBound) to \(range.upperBound)")
     }

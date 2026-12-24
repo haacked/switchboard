@@ -944,6 +944,9 @@ public final class Service {
     case "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve",
       "extension-settings":
       return .success(try extensionRequest(request.op, request.args, sender: sender))
+    case "extension-signin", "extension-signin-wait", "extension-signin-cancel", "extension-signout":
+      // They wait on the server, the browser, or the Keychain, so they run off the state queue.
+      return .success(try extensionSignInRequest(request.op, request.args, sender: sender))
     case "argocd-login-start", "argocd-login-wait", "argocd-status":
       // They wait on ArgoCD, the IdP, or the browser, so they run off the state queue.
       return .success(try argoCDRequest(request.op, request.args))
@@ -1965,7 +1968,7 @@ public final class Service {
   }
 
   static func noAccount(on host: String) -> APIError {
-    APIError("a session on \(host) takes no account: it runs under the Claude login of \(host)")
+    APIError("a session on \(host) takes no account: \(hostLogin(host))")
   }
 
   /// Refuses a new session on the host when its group runs its sessions under an account that a session on the host

@@ -5,6 +5,7 @@
 # find-generic-password -s <service> -w prints the first item's password, or exits 44 when there is none.
 # find-generic-password -s <service> prints that item's attribute block, as the real security does. The block's
 # first <blob>= line names the service, and only the "acct" line names the account.
+# With -a <account>, either form answers for that account's item only, or exits 44 when there is none.
 # -i reads one add-generic-password -U -s <service> -a <account> -w <password> line from stdin and stores it, or
 # fails as the write-mode file says.
 #
@@ -19,15 +20,23 @@ case "$1" in
 find-generic-password)
   shift
   svc=""
+  account=""
   reveal=0
   while [ $# -gt 0 ]; do
     case "$1" in
     -s) svc="$2"; shift 2 ;;
+    -a) account="$2"; shift 2 ;;
     -w) reveal=1; shift ;;
     *) shift ;;
     esac
   done
-  acct=$(ls "$items/$svc" 2>/dev/null | head -n 1)
+  if [ -z "$account" ]; then
+    acct=$(ls "$items/$svc" 2>/dev/null | head -n 1)
+  elif [ -f "$items/$svc/$account" ]; then
+    acct="$account"
+  else
+    acct=""
+  fi
   if [ -z "$acct" ] && [ ! -f "$dir/attributes" ]; then
     echo 'security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.' >&2
     exit 44

@@ -135,7 +135,7 @@ import os
 
   /// How the first start call fails.
   enum FirstCall: String, CaseIterable, Sendable, CustomTestStringConvertible {
-    case toolError, rpcError, dropped, http503, timedOut, unreadable
+    case toolError, rpcError, dropped, http401, http503, timedOut, unreadable
 
     /// Whether the server's answer shows that the tool didn't run.
     var isRefusal: Bool { self == .toolError || self == .rpcError }
@@ -145,6 +145,7 @@ import os
       case .toolError: b.refuse("take_ticket", "T-1 is locked")
       case .rpcError: break
       case .dropped: b.fake.answer(tool: "take_ticket", .drop)
+      case .http401: b.fake.answer(tool: "take_ticket", FakeMCP.badToken)
       case .http503: b.fake.answer(tool: "take_ticket", .http(status: 503, body: "busy"))
       case .timedOut: b.fake.answer(tool: "take_ticket", .stall)
       case .unreadable: b.fake.answer(tool: "take_ticket", .http(status: 200, body: "<html>"))
@@ -1466,6 +1467,94 @@ import os
     try b.waitForNoRecord()
     #expect(ends(b) == ["drop_ticket": 1])
     #expect(b.failures == 0)
+  }
+
+  // MARK: An extension with a browser sign-in
+
+  private func signedInBench() throws -> ExtensionBench {
+    let b = try ExtensionBench(signIn: true)
+    try b.add(b.withLink.merging(b.withSignIn()) { $1 })
+    try b.signIn()
+    return b
+  }
+
+  /// The server refuses the token at the tool call, after it took it at `initialize`, so sbd can't tell whether the tool
+  /// ran.
+  @Test func aStartCallWhoseTokenIsRefusedRunsOnceAndRenewsTheSignIn() throws {
+    let b = try signedInBench()
+    b.fake.answer(tool: "take_ticket", FakeMCP.badToken)
+
+    let error = b.startFailure()
+
+    #expect(error.contains("can't tell whether take_ticket ran"), "\(error)")
+    #expect(b.calls("take_ticket").count == 1)
+    #expect(b.oauth.refreshes.count == 1)
+    #expect(try b.records().isEmpty)
+    #expect(try ls(b.sbd).isEmpty)
+    b.fake.answer(tool: "take_ticket", nil)
+    b.change(["phase": "OPEN", "owner": .null, "takenAt": .null])
+    _ = try b.started()
+    #expect(b.calls("take_ticket").count == 2)
+    #expect(b.oauth.refreshes.count == 1)
+  }
+
+  @Test func aStartCallWhoseTokenCanNotBeRenewedStillCountsAsSent() throws {
+    let b = try signedInBench()
+    b.fake.answer(tool: "take_ticket", FakeMCP.badToken)
+    b.oauth.tokenAnswer = .http(status: 503)
+
+    let error = b.startFailure()
+
+    #expect(error.contains("can't tell whether take_ticket ran"), "\(error)")
+    #expect(b.calls("take_ticket").count == 1)
+    #expect(b.oauth.refreshes.count == 1)
+    #expect(try b.records().isEmpty)
+  }
+
+  /// The mark after a start is a read, so sbd repeats it with the new token. Without a mark, sbd would never give the
+  /// item back.
+  @Test func anItemWhoseReadAfterTheStartGetsA401IsStillGivenBack() throws {
+    let b = try signedInBench()
+    // The first read is the one before the start.
+    b.fake.answerNext(tool: "read_ticket", [nil, FakeMCP.badToken])
+
+    let s = try linked(b)
+    #expect(b.oauth.refreshes.count == 1)
+    try b.sbd.sb("rm", s.id)
+
+    try b.waitForNoRecord()
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "claim": "C-1"]])
+  }
+
+  /// A blocked link waits five minutes, so only the retry after the sign-in ends it in time.
+  @Test func aLinkThatWaitsForASignInEndsOnceTheUserSignsIn() throws {
+    let b = try signedInBench()
+    let s = try linked(b)
+    _ = try b.ext(["signout", ExtensionBench.id])
+    let before = b.linkCalls
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForBlock()
+    #expect(b.linkCalls == before)
+    #expect(try b.records().map { $0["state"] } == ["ending"])
+
+    try b.signIn()
+    try b.waitForNoRecord()
+    #expect(ends(b) == ["drop_ticket": 1])
+  }
+
+  /// The save of config.json fails after sbd deleted the sign-in and wrote the new manifest.
+  @Test func anUpdateThatCanNotBeSavedLoadsTheManifestThatItWrote() throws {
+    let b = try signedInBench()
+
+    try b.withUnsavableConfig {
+      #expect(throws: (any Error).self) {
+        try b.add(b.withLink.merging(b.withSignIn(client: ["clientId": "acme-app"])) { $1 }, approve: false)
+      }
+    }
+
+    #expect(b.accounts.isEmpty)
+    #expect(try b.state() == .needsApproval)
   }
 
   // MARK: A value that an old link lacks

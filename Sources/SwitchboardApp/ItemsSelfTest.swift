@@ -5,9 +5,9 @@ import SwitchboardCore
   /// A scripted walk through a work item source's tab, run by `bin/test-gui items` with SB_ITEMS_TEST=<source id> and
   /// SB_SHELL_TEST, which makes the click anchors that it reads. In a window 1024 pt wide it opens the tab with the
   /// toolbar's view picker, picks another view in the list's view picker, fails that view's read, picks the first view
-  /// again, types in the search field and empties it, shows a notice, clicks Start on the item that
-  /// SB_ITEMS_TEST_START names, and clicks Open Session. Each step logs what the window shows to standard error, and the
-  /// app quits at the end. The steps that log rows log the rows that the window drew, from the top down.
+  /// again, types in the search field and empties it, shows the notice of a sign-in that waits, clicks Start on the
+  /// item that SB_ITEMS_TEST_START names, and clicks Open Session. Each step logs what the window shows to standard
+  /// error, and the app quits at the end. The steps that log rows log the rows that the window drew, from the top down.
   @MainActor
   enum ItemsSelfTest {
     static func start(_ model: BoardModel) {
@@ -79,6 +79,7 @@ import SwitchboardCore
       _ = await WakeSelfTest.until(10) {
         if let place = model.work.sources.firstIndex(where: { $0.id == source }) {
           model.work.sources[place].state = .needsSignIn
+          model.work.sources[place].signIn = .init(signedIn: false, waiting: true)
         }
         return notice() != "none"
       }

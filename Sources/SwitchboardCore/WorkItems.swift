@@ -225,11 +225,15 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
   public var ownPrompt: Bool?
   /// nil for a source whose tracker hears nothing about sessions.
   public var links: Links?
+  /// nil unless the source signs in in the browser.
+  public var signIn: SignInProgress?
+  /// Whether a session that starts from the source gets its server too. nil is the same as false.
+  public var sessionMcp: Bool?
 
   public init(
     id: String, title: String, symbol: String, kind: Kind, views: [View], actions: [Action] = [],
     state: State = .ready, count: Int? = nil, runsCode: Bool = false, ownPrompt: Bool? = nil,
-    links: Links? = nil
+    links: Links? = nil, signIn: SignInProgress? = nil, sessionMcp: Bool? = nil
   ) {
     self.id = id
     self.title = title
@@ -242,6 +246,42 @@ public struct SourceDescriptor: Codable, Equatable, Sendable {
     self.runsCode = runsCode
     self.ownPrompt = ownPrompt
     self.links = links
+    self.signIn = signIn
+    self.sessionMcp = sessionMcp
+  }
+}
+
+/// How far the browser sign-in of a source is. It holds no secret and no URL of the sign-in page.
+public struct SignInProgress: Codable, Equatable, Sendable {
+  public var signedIn: Bool
+  /// Whether a sign-in has begun and not ended.
+  public var waiting: Bool
+  /// Why the last sign-in failed or ended.
+  public var error: String?
+
+  public init(signedIn: Bool, waiting: Bool, error: String? = nil) {
+    self.signedIn = signedIn
+    self.waiting = waiting
+    self.error = error
+  }
+}
+
+/// A browser sign-in that began.
+public struct SignInStart: Codable, Equatable, Sendable {
+  public var attempt: String
+  /// The page that the user signs in on. It holds the sign-in's `state`.
+  public var url: String
+  public var timeoutSeconds: Int
+  /// Whether the open command ran without an error.
+  public var opened: Bool
+  public var openError: String?
+
+  public init(attempt: String, url: String, timeoutSeconds: Int, opened: Bool, openError: String? = nil) {
+    self.attempt = attempt
+    self.url = url
+    self.timeoutSeconds = timeoutSeconds
+    self.opened = opened
+    self.openError = openError
   }
 }
 
@@ -295,6 +335,10 @@ public struct ExtensionSettings: Codable, Equatable, Sendable {
   public var allowLoopback = false
   /// The `security` program that reads and writes an extension's API key in the login Keychain.
   public var security = "/usr/bin/security"
+  /// The program that opens an extension's sign-in page, with the page's URL as its one argument.
+  public var open = "/usr/bin/open"
+  /// How long a sign-in waits for the browser to come back.
+  public var signInSeconds = 300
   /// The installed extensions by id. An entry that sbd can't read is skipped, and the others stay.
   public var installed: [String: InstalledExtension] = [:]
 
@@ -305,6 +349,8 @@ public struct ExtensionSettings: Codable, Equatable, Sendable {
     fixture = try c.decodeIfPresent(String.self, forKey: .fixture)
     allowLoopback = try c.decodeIfPresent(Bool.self, forKey: .allowLoopback) ?? false
     security = try c.decodeIfPresent(String.self, forKey: .security) ?? security
+    open = try c.decodeIfPresent(String.self, forKey: .open) ?? open
+    signInSeconds = try c.decodeIfPresent(Int.self, forKey: .signInSeconds) ?? signInSeconds
     for (id, entry) in try c.decodeIfPresent([String: JSON].self, forKey: .installed) ?? [:] {
       do {
         installed[id] = try JSONCoding.convert(entry, to: InstalledExtension.self)
@@ -366,6 +412,8 @@ public struct ExtensionInfo: Codable, Equatable, Sendable {
   /// Whether the user approved the permissions that the manifest asks for now.
   public var approved: Bool
   public var state: SourceDescriptor.State
+  /// nil unless the extension signs in in the browser.
+  public var signIn: SignInProgress?
   /// nil when sbd can't read the manifest.
   public var permissions: ExtensionPermissions?
   /// The hash that `extension-approve` takes.
@@ -374,7 +422,8 @@ public struct ExtensionInfo: Codable, Equatable, Sendable {
 
   public init(
     id: String, name: String, version: String = "", description: String = "", enabled: Bool, approved: Bool = false,
-    state: SourceDescriptor.State, permissions: ExtensionPermissions? = nil, settings: [Setting] = []
+    state: SourceDescriptor.State, signIn: SignInProgress? = nil, permissions: ExtensionPermissions? = nil,
+    settings: [Setting] = []
   ) {
     self.id = id
     self.name = name
@@ -383,6 +432,7 @@ public struct ExtensionInfo: Codable, Equatable, Sendable {
     self.enabled = enabled
     self.approved = approved
     self.state = state
+    self.signIn = signIn
     self.permissions = permissions
     permissionsHash = permissions?.hash
     self.settings = settings
@@ -462,6 +512,7 @@ public enum WorkItems {
       .init(id: $0.id, title: line($0.title), confirm: $0.confirm.map { line($0, max: maxTitle) })
     }
     if case .failed(let message) = d.state { d.state = .failed(cleanedError(message)) }
+    if let error = d.signIn?.error { d.signIn?.error = cleanedError(error) }
     return d
   }
 

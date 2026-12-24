@@ -1024,6 +1024,7 @@ final class BoardModel: ObservableObject {
       let proposals = readFollowups ? try? client.call("plan-proposals", as: [PlanProposal].self) : nil
       let issues = readFollowups ? try? client.call("issues", as: IssueList.self) : nil
       let selfDriving = readFollowups ? try? client.call("selfdriving", as: SelfDrivingList.self) : nil
+      let sourcesAskedAt = nowMs()
       let itemSources = readFollowups ? try? client.call("items-sources", as: [SourceDescriptor].self) : nil
       let itemRead = page.map { page in
         Result {
@@ -1042,7 +1043,7 @@ final class BoardModel: ObservableObject {
         if let proposals, self.planProposals != proposals { self.planProposals = proposals }
         if let issues, self.issueList != issues { self.issueList = issues }
         if let selfDriving { self.apply(selfDrivingList: selfDriving) }
-        if let itemSources { self.apply(itemSources: itemSources) }
+        if let itemSources { self.apply(itemSources: itemSources, askedAt: sourcesAskedAt) }
         if let page, let itemRead { self.apply(itemRead: itemRead, for: page) }
         if let usage, self.usage != usage { self.usage = usage }
         if let pollHealth, self.pollHealth != pollHealth { self.pollHealth = pollHealth }
@@ -1518,13 +1519,12 @@ final class BoardModel: ObservableObject {
   }
 
   /// The group's work sessions that move to the account at their next launch.
-  /// A follow-up that hasn't started has no conversation to move. No session moves between agents, and a Codex
-  /// thread never moves, so sbd answers a change to another agent's account with a refusal and moves nobody.
-  /// sbd moves every member, so this lists the ones that the org filter hides too.
+  /// No session moves between agents, so sbd answers a change to another agent's account with a refusal and moves
+  /// nobody. sbd moves every member that can move, so this lists the ones that the org filter hides too.
   func groupAccountMoves(group: String, folder: String) -> [SessionSummary] {
     guard AccountInfo.agent(ofFolder: folder, in: accounts) == .claude else { return [] }
     return allSessions.filter {
-      $0.group == group && $0.kind == .work && !$0.cwd.isEmpty && $0.account != folder && $0.runningAgent == .claude
+      $0.group == group && $0.kind == .work && $0.account != folder && SessionAccountMenu.canMove($0)
     }
   }
   func acceptSuggestion(_ id: String) { answerSuggestion(id, "accept") }

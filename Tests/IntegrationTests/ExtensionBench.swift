@@ -10,7 +10,10 @@ final class ExtensionBench {
   static let key = "tok_FAKE_ticket_7d21"
 
   let fake: FakeMCP
+  /// The authorization server that `fake` names, with `signIn`.
+  let oauth: FakeOAuth
   let keychain: FakeKeychain
+  let browser: BrowserStub
   let repos: Repos
   let repo: String
   let sbd: Instance
@@ -21,20 +24,27 @@ final class ExtensionBench {
   private let tracker = Tracker()
 
   /// `rows` are what `list_tickets` answers, a page at a time when the call has `skip` and `take`.
-  /// With `github`, the GitHub poller asks that fake, and only when a test polls.
+  /// With `github`, the GitHub poller asks that fake, and only when a test polls. With `signIn`, the tracker takes only
+  /// the tokens of `oauth`.
   init(
     rows: [JSON] = ExtensionBench.rows, accounts: [String] = [], codexAccounts: [String] = [], besideApp: Bool = false,
-    github: FakeGitHub? = nil
+    github: FakeGitHub? = nil, signIn: Bool = false, signInSeconds: Int = 60
   ) throws {
     self.github = github
     fake = try FakeMCP()
+    oauth = try FakeOAuth()
+    if signIn { fake.requireSignIn(at: oauth) }
     repos = try Repos()
     repo = try repos.make("acme/ledger")
     try Repos.git(repo, "update-ref", "refs/remotes/origin/main", "main")
     keychain = try FakeKeychain(in: repos.root)
+    browser = try BrowserStub(.loggingIn, in: repos.root)
     file = "\(repos.root)/tickets.json"
     let config: [String: JSON] = [
-      "extensions": ["allowLoopback": true, "security": .string(keychain.path)],
+      "extensions": [
+        "allowLoopback": true, "security": .string(keychain.path), "open": .string(browser.path),
+        "signInSeconds": .number(Double(signInSeconds)),
+      ],
       "repoRoots": [.string(repos.root)], "branchPrefix": "robin/",
       "issues": ["presets": [["name": "plain", "prompt": "{title}\n\n{url}\n\n{body}"]]],
     ]
@@ -162,6 +172,23 @@ final class ExtensionBench {
     ]
   }
 
+  /// The keys of a manifest whose server takes a browser sign-in. `client` is its `server.oauth`, and `url` another
+  /// server than `fake`.
+  func withSignIn(client: JSON? = nil, url: String? = nil) -> [String: JSON] {
+    var server: [String: JSON] = [
+      "transport": "http", "url": .string(url ?? fake.url.absoluteString), "auth": "oauth",
+    ]
+    server["oauth"] = client
+    return ["server": .object(server)]
+  }
+
+  /// The keys of `withSignIn` with the view `open` alone, so one read of the list is one call.
+  var withSignInAndOneView: [String: JSON] {
+    withSignIn().merging([
+      "list": ["tool": "list_tickets", "rows": "$.tickets", "views": [["id": "open", "title": "Open"]]]
+    ]) { $1 }
+  }
+
   /// The keys of a manifest whose link tells the tracker about each event, with a tool for each.
   var withLink: [String: JSON] { linked([:]) }
 
@@ -214,6 +241,50 @@ final class ExtensionBench {
   func sources() throws -> [SourceDescriptor] {
     try decode([SourceDescriptor].self, sbd.sb("items", "--json")).filter { $0.kind == .extension }
   }
+
+  // MARK: The sign-in
+
+  /// Runs `sb ext signin`, which waits until the sign-in ends.
+  func runSignIn(_ flags: String...) throws -> CommandResult {
+    try sbd.run(["ext", "signin", Self.id] + flags, timeout: 60)
+  }
+
+  /// Signs in through the browser stub, and fails the test when that doesn't work.
+  func signIn() throws {
+    let r = try runSignIn("--json")
+    try #require(r.status == 0, "\(text(r))\n\(log)")
+  }
+
+  /// Begins a sign-in without waiting for its end, as the app does.
+  func beginSignIn() throws -> SignInStart {
+    try sbd.client.call("extension-signin", ["id": .string(Self.id)], as: SignInStart.self, timeout: 60)
+  }
+
+  func waitForSignIn(_ attempt: String) throws -> JSON {
+    try sbd.client.call(
+      "extension-signin-wait", ["id": .string(Self.id), "attempt": .string(attempt)], timeout: 60)
+  }
+
+  var log: String { (try? String(contentsOfFile: sbd.home.log, encoding: .utf8)) ?? "" }
+
+  func state() throws -> SourceDescriptor.State? { try infos().first { $0.id == Self.id }?.state }
+
+  /// The extension's `signIn` in `sb ext --json`.
+  func progress() throws -> SignInProgress? {
+    try infos().first { $0.id == Self.id }?.signIn
+  }
+
+  static let service = "switchboard-ext-\(id)"
+
+  var accounts: [String] { keychain.accounts(service: Self.service) }
+
+  /// The sign-in that the Keychain holds for `fake`.
+  var record: MCPOAuth.Record? {
+    keychain.value(account: "oauth:http:127.0.0.1:\(fake.url.port ?? 0)", service: Self.service)
+      .flatMap(MCPOAuth.Record.decode)
+  }
+
+  var itemsFile: String { "\(folder)/items.json" }
 
   /// The arguments of each call of the tool, oldest first.
   func calls(_ tool: String) -> [JSON] {

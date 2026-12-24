@@ -1,6 +1,7 @@
 import Foundation
 import SwitchboardCore
 import Testing
+import os
 
 @testable import SwitchboardService
 
@@ -48,6 +49,25 @@ func idleConnection(_ port: Int) throws -> Int32 {
     throw APIError("can't connect to 127.0.0.1:\(port)")
   }
   return fd
+}
+
+/// Whether a new socket can bind the port within the seconds.
+func portFrees(_ port: Int, within seconds: Double) -> Bool {
+  let deadline = Date().addingTimeInterval(seconds)
+  repeat {
+    if let fd = try? LocalPort.listen(port) {
+      close(fd)
+      return true
+    }
+    Thread.sleep(forTimeInterval: 0.02)
+  } while Date() < deadline
+  return false
+}
+
+/// base64url without padding, computed apart from the code under test.
+func base64URL(_ data: Data) -> String {
+  data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    .replacingOccurrences(of: "=", with: "")
 }
 
 /// One case of a parameterized test, described by the name of the test it stands for.
@@ -244,3 +264,19 @@ extension Store {
       .sorted { $0.removed > $1.removed }
   }
 }
+
+/// A port on 127.0.0.1 for a test that binds it later. The OS gives no socket a port below 49152 by itself, so nothing
+/// else in this process takes the port first. Each call answers another port.
+func reservedPort() throws -> Int {
+  for _ in 0..<1000 {
+    let port = nextPort.withLock { next in
+      next = next < 29_999 ? next + 1 : 10_000
+      return next
+    }
+    if LocalPort.canBind(port) { return port }
+  }
+  throw CocoaError(.featureUnsupported)
+}
+
+/// It begins at a random port, because the test processes of other sessions run at the same time.
+private let nextPort = OSAllocatedUnfairLock(initialState: Int.random(in: 10_000..<30_000))

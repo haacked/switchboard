@@ -4,16 +4,12 @@ import SwitchboardCore
 /// The requests behind `sb ext`.
 extension Service {
   static let extensionsRefusal =
-    "a session can't add, change, or approve an extension. Run sb ext in your own terminal"
+    "a session can't add, change, or approve an extension, or sign in to one. Run sb ext in your own terminal"
 
-  /// Runs off the state queue, because it reads files and the Keychain. sbd can't tell the user's terminal from a
-  /// process that left its session, so a change needs only that sbd doesn't find the sender in a session.
+  /// Runs off the state queue, because it reads files and the Keychain.
   func extensionRequest(_ op: String, _ args: JSON, sender: Sender) throws -> JSON {
     if op == "extensions" { return try JSON(encoding: extensions.infos()) }
-    switch sender {
-    case .sbd, .app, .unverified: break
-    case .session, .web: throw APIError(Self.extensionsRefusal)
-    }
+    try requireExtensionSender(sender)
     if op == "extension-add" {
       guard let path = args["path"]?.string, path.hasPrefix("/") else {
         throw APIError("extension-add needs the absolute path of a manifest file")

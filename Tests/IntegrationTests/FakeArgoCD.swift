@@ -289,35 +289,3 @@ final class FakeArgoCD: @unchecked Sendable {
       method: parts.first ?? "", target: parts.count > 1 ? parts[1] : "", headers: headers, body: body)
   }
 }
-
-/// A stub of /usr/bin/open for config.json's `argocd.open`. It logs the URL it gets.
-struct BrowserStub {
-  enum Kind {
-    /// Fetches the URL and follows the fake's redirect to the callback before it exits, as a browser that is already
-    /// logged in to the IdP would.
-    case loggingIn
-    /// Does nothing, as a browser whose user never finishes the login.
-    case idle
-  }
-
-  let path: String
-  private let callsFile: String
-
-  init(_ kind: Kind, in dir: String) throws {
-    path = "\(dir)/argocd-open-stub"
-    callsFile = "\(dir)/argocd-open-calls.log"
-    let fetch =
-      switch kind {
-      case .loggingIn: #"/usr/bin/curl -s -o /dev/null --noproxy '*' -L --max-redirs 2 --max-time 10 "$1""#
-      case .idle: ":"
-      }
-    let script = "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '\(callsFile)'\n\(fetch)\n"
-    try script.write(toFile: path, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
-  }
-
-  /// The URL of each run, one per run.
-  var calls: [String] {
-    ((try? String(contentsOfFile: callsFile, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
-  }
-}
