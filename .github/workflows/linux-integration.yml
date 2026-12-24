@@ -6,7 +6,7 @@ name: Linux integration
 # PR's branch does show its checks on that PR.
 on:
   push:
-    branches: [main, haacked/1001-linux-integration-jobs]
+    branches: [main]
     paths:
       - "Sources/**"
       - "!Sources/SwitchboardApp/**"
