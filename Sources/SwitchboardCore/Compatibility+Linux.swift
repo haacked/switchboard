@@ -12,9 +12,17 @@
   let MSG_PEEK = Int32(Glibc.MSG_PEEK)
   let MSG_DONTWAIT = Int32(Glibc.MSG_DONTWAIT)
 
-  /// Linux has no audit token. No code can make a value, so no check can pass with one.
+  /// Stands in for macOS's audit token, which Linux lacks. The start time tells the process from a later one with its
+  /// pid. Unlike macOS's token, it still names a process that ran another program after it connected.
   public struct audit_token_t: Sendable {
-    private init() {}
+    public let pid: Int32
+    /// As `Processes.startTime(of:)` reads it. Only the sbd that read it can compare it.
+    public let startTime: Int64
+
+    public init(pid: Int32, startTime: Int64) {
+      self.pid = pid
+      self.startTime = startTime
+    }
   }
 
   extension stat {

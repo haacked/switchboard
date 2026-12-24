@@ -18,8 +18,9 @@
 swiftpm="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/swiftpm"
 
 # xcode-select -p reads DEVELOPER_DIR. It resolves an Xcode app path to the
-# app's Contents/Developer folder, as swift does.
-dev="$(xcode-select -p)"
+# app's Contents/Developer folder, as swift does. Linux has no developer
+# directory, and its swift finds Swift Testing without flags.
+if [ "$(uname)" = Linux ]; then dev=/none; else dev="$(xcode-select -p)"; fi
 plugins="$dev/usr/lib/swift/host/plugins/testing"
 clt_frameworks="$dev/Library/Developer/Frameworks"
 clt_framework="$clt_frameworks/Testing.framework"
@@ -33,7 +34,7 @@ fi
 if [ -e "$clt_lib/lib_TestingInterop.dylib" ]; then args+=(-Xlinker -rpath -Xlinker "$clt_lib"); fi
 
 require_swift_testing() {
-  if [ -e "$clt_framework" ] || [ -e "$xcode_framework" ]; then
+  if [ "$(uname)" = Linux ] || [ -e "$clt_framework" ] || [ -e "$xcode_framework" ]; then
     return 0
   fi
   echo "The tests need Swift Testing, which comes with Xcode 16 or later and with its Command Line Tools." >&2

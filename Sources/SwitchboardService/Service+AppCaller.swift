@@ -27,9 +27,15 @@ struct SecAppCodeLookup: AppCodeLookup {
   }
 
   #if os(Linux)
-    // Linux names no process by an audit token, so no client is the app or a session.
-    func isLive(_ token: audit_token_t) -> Bool { false }
-    func codePath(of token: audit_token_t) -> String? { nil }
+    // Weaker than macOS's check: a client that connects and then runs the app's program passes for the app. Only CI
+    // runs sbd on Linux, so no user's sessions depend on this check.
+    func isLive(_ token: audit_token_t) -> Bool { Processes.startTime(of: Int(token.pid)) == token.startTime }
+
+    func codePath(of token: audit_token_t) -> String? {
+      let path = ProcessTable.programPath(of: token.pid)
+      // The check comes after the read, so the path can't be that of a later process with the pid.
+      return isLive(token) ? path : nil
+    }
   #else
     func isLive(_ token: audit_token_t) -> Bool {
       let audit = withUnsafeBytes(of: token) { Data($0) }

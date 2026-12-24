@@ -101,6 +101,11 @@ default: fatalError("SB_TEST_TARGETS must be integration, units, or empty, not '
     .target(name: "CLinux", path: "Sources/Linux/CLinux"),
     .systemLibrary(name: "SQLite3", path: "Sources/Linux/SQLite3", providers: [.apt(["libsqlite3-dev"])]),
   ]
+  // --build-tests builds every target, and the app can't build on Linux.
+  if testTargets == "integration" {
+    package.products.removeAll { $0.name == "Switchboard" }
+    package.targets.removeAll { ["SwitchboardApp", "SwitchboardTestSupport"].contains($0.name) }
+  }
   let ported = ["SwitchboardCore", "SwitchboardService", "TestHomes", "IntegrationSupport", "IntegrationTests"]
   for target in package.targets where ported.contains(target.name) {
     target.dependencies += ["os", "CryptoKit", "CLinux", "SQLite3"]

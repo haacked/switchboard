@@ -136,7 +136,7 @@ private struct OwnTmux {
     defer { strays.killAll() }
     let own = try OwnTmux(s, strays)
     try strays.spawn(
-      "/usr/bin/script", ["-q", "/dev/null", own.tmux, "-S", own.socket, "attach-session", "-t", "=own"], cwd: "/",
+      "/usr/bin/script", scriptArguments([own.tmux, "-S", own.socket, "attach-session", "-t", "=own"]), cwd: "/",
       environment: ["TERM": "xterm-256color", "TMUX": ""])
     let client = try #require(try sbd.waitFor("the client to attach", fetch: own.clients) { !$0.isEmpty }.first)
     strays.others.append(client)

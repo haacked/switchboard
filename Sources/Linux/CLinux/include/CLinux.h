@@ -6,3 +6,9 @@ int linux_peer_pid(int fd);
 
 // Renames `from` to `to`. It fails with EEXIST when `to` exists.
 int linux_rename_exclusive(const char *from, const char *to);
+
+// Starts a child as the leader of a new session, stopped before it runs `program`. SIGCONT starts the program. Its
+// stdin is /dev/null, and its stdout and stderr are `output`. Every signal has its default action and none is blocked.
+// Returns the child's pid, or -1 with errno set when the folder or the program can't be used. A program that the
+// kernel then refuses to run exits with status 127.
+int linux_spawn_stopped(const char *program, char *const argv[], char *const envp[], const char *folder, int output);

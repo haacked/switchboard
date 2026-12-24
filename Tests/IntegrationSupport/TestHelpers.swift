@@ -28,6 +28,26 @@ func signAdHoc(_ path: String) throws {
   #endif
 }
 
+/// The arguments that make /usr/bin/script run `command` on a terminal that it opens, without a transcript.
+func scriptArguments(_ command: [String]) -> [String] {
+  #if os(Linux)
+    ["-q", "-e", "-c", command.map(shellQuote).joined(separator: " "), "/dev/null"]
+  #else
+    ["-q", "/dev/null"] + command
+  #endif
+}
+
+extension Trait where Self == ConditionTrait {
+  /// Skips a test on Linux. The text names what it needs from macOS.
+  static func needsMacOS(_ what: Comment) -> Self {
+    #if os(Linux)
+      .disabled(what)
+    #else
+      .enabled(if: true)
+    #endif
+  }
+}
+
 /// The environment of a command that Claude runs inside the session.
 func inside(_ id: String) -> [String: String] { ["SB_SESSION_ID": id, "CLAUDECODE": "1"] }
 

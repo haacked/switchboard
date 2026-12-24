@@ -1538,6 +1538,12 @@ extension Instance {
     var programs = Instance.gatedPrograms
     let python = try #require(Instance.python, "python3 is not installed")
     programs["python3"] = python
+    // GNU stat names the format and stdin in its own way.
+    #if os(Linux)
+      let (fileId, stdin) = ("-c %d:%i", " -")
+    #else
+      let (fileId, stdin) = ("-f %d:%i", "")
+    #endif
     for (name, path) in programs {
       try writeBoxProgram(
         name,
@@ -1552,8 +1558,8 @@ extension Instance {
             case " $* " in *"$word"*) hit=1 ;; esac
           fi
           if [ -z "$hit" ] && [ -s "$gate.file" ]; then
-            want=$(/usr/bin/stat -L -f %d:%i "$(/bin/cat "$gate.file")" 2>/dev/null)
-            have=$(/usr/bin/stat -f %d:%i 2>/dev/null)
+            want=$(/usr/bin/stat -L \(fileId) "$(/bin/cat "$gate.file")" 2>/dev/null)
+            have=$(/usr/bin/stat \(fileId)\(stdin) 2>/dev/null)
             [ -n "$want" ] && [ "$want" = "$have" ] && hit=1
           fi
           if [ -n "$hit" ]; then
