@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Sets `args` to the flags that swift needs to find Swift Testing in the
-# active developer directory, and defines build_tests, list_tests, and
-# use_part_targets.
+# active developer directory, and defines build_tests,
+# build_tests_without_warnings, list_tests, and use_part_targets.
 # bin/test, bin/test-gui, and CI source it.
 #
 # The Command Line Tools' build system can leave out the folder that holds
@@ -62,6 +62,22 @@ warn_if_tests_start_at_once() {
 
 build_tests() {
   "$swiftpm" build --build-tests ${args[@]+"${args[@]}"}
+}
+
+# build_tests_without_warnings <log>
+# Runs build_tests, keeps its output in <log>, and fails on a warning in Sources
+# or Tests. A build prints a warning only when it compiles the file, so CI runs
+# this on a fresh checkout. A warning inside a macro expansion, such as an
+# @Test's arguments, prints without a path. The check therefore also matches
+# lines that start with "macro expansion". It skips dependency checkouts, which
+# sit under .build. Swift on Linux colors its warnings even in a pipe, and the
+# color codes would hide them from grep, so NO_COLOR turns them off.
+build_tests_without_warnings() {
+  (set -o pipefail; NO_COLOR=1 build_tests 2>&1 | tee "$1") || return
+  if grep -E '/(Sources|Tests)/[^:]+:[0-9]+:[0-9]+: warning:|^macro expansion [^:]+:[0-9]+:[0-9]+: warning:' "$1" | grep -v '/\.build/'; then
+    echo "::error::The build has warnings in Sources or Tests."
+    return 1
+  fi
 }
 
 # use_part_targets <part> <parts>

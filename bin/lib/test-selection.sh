@@ -15,7 +15,7 @@
 # search does not follow the files that use those test files. The tests of
 # these targets start sbd and tmux or run whole bin/ scripts, so they take most
 # of the suite's run time. CI runs MacOnlyTests on each ready PR, and
-# IntegrationTests on main twice a day and never on a PR.
+# IntegrationTests on Linux when the PR can affect it.
 ci_only_targets=" IntegrationTests MacOnlyTests "
 
 # A changed file that more test files of a ci-only target use than this runs

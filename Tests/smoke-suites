@@ -1,6 +1,6 @@
 # The IntegrationTests suites that a local bin/test runs when it cannot tell
-# which integration tests a change affects. CI runs every suite on main
-# twice a day. Keep the list short: each suite here adds to every such local
+# which integration tests a change affects. CI runs every suite on
+# each ready PR that can affect them. Keep the list short: each suite here adds to every such local
 # run. MacOnlyTests has none, because CI runs all of it on each ready PR.
 IntegrationTests.StubTests
 IntegrationTests.StartupTests

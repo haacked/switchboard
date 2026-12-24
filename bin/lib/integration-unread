@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Prints the paths on stdin, one per line, that IntegrationTests never reads,
+# neither when it builds nor when it runs.
+#
+#   bin/lib/integration-unread <package-json> < paths
+#
+# bin/lib/ci-jobs starts the Linux integration jobs unless this prints every
+# changed path. The jobs delete each file that this prints before they build,
+# so a test that starts to read one fails there. Add the file to `read` below
+# to keep it. These paths are unread:
+# - A Markdown file at the repository root.
+# - A file in docs/ that `read` does not name.
+# - A file of a target that IntegrationTests does not use, directly or through
+#   other targets. A folder that the target excludes, such as the Fixtures of
+#   SwitchboardCoreTests, does not count, because tests read fixtures from it.
+#
+# <package-json> is what swift package dump-package prints. Prints nothing when
+# jq cannot read IntegrationTests from it. Run it from the repository root.
+set -euo pipefail
+[ $# -eq 1 ] || { echo "usage: bin/lib/integration-unread <package-json> < paths" >&2; exit 2; }
+# shellcheck source=bin/lib/test-selection.sh
+source "$(dirname "${BASH_SOURCE[0]}")/test-selection.sh"
+# MCPProtocolTests reads the page.
+read=docs/manager.md
+
+graph=$(target_graph "$(cat "$1" 2>/dev/null || true)" 2>/dev/null) || exit 0
+awk -F'\t' -v read="$read" '
+  NR == FNR { dir[$1] = $3 "/"; excludes[$1] = $4; uses[$1] = $5; next }
+  FNR == 1 {
+    if (!("IntegrationTests" in dir)) exit
+    queue[n = 1] = "IntegrationTests"
+    for (i = 1; i <= n; i++) {
+      if (used[queue[i]]++) continue
+      m = split(uses[queue[i]], next_targets, ",")
+      for (j = 1; j <= m; j++) queue[++n] = next_targets[j]
+    }
+  }
+  $0 == read { next }
+  /^[^\/]+\.md$/ || /^docs\// { print; next }
+  {
+    target = ""
+    for (t in dir) if (index($0, dir[t]) == 1 && (target == "" || length(dir[t]) > length(dir[target]))) target = t
+    if (target == "" || target in used) next
+    m = split(excludes[target], excluded, ",")
+    for (i = 1; i <= m; i++) {
+      path = dir[target] excluded[i]
+      if ($0 == path || index($0, path "/") == 1) next
+    }
+    print
+  }' <(printf '%s\n' "$graph") -

@@ -111,8 +111,11 @@ private struct CIJobs {
     outputs["parts"].flatMap { try? JSONDecoder().decode([Int].self, from: Data($0.utf8)) }
   }
 
-  var gui: Bool? {
-    switch outputs["gui"] {
+  var gui: Bool? { bool("gui") }
+  var linux: Bool? { bool("linux") }
+
+  private func bool(_ output: String) -> Bool? {
+    switch outputs[output] {
     case "true": true
     case "false": false
     default: nil
@@ -188,6 +191,11 @@ private func expectFallback(_ run: CIJobs, sourceLocation: SourceLocation = #_so
 
 private func expectNoJob(_ run: CIJobs, sourceLocation: SourceLocation = #_sourceLocation) {
   expectJobs(run, parts: [], gui: false, sourceLocation: sourceLocation)
+  expectLinux(run, false, sourceLocation: sourceLocation)
+}
+
+private func expectLinux(_ run: CIJobs, _ linux: Bool, sourceLocation: SourceLocation = #_sourceLocation) {
+  #expect(run.linux == linux, "\(run.result.stdout)\n\(run.result.stderr)", sourceLocation: sourceLocation)
 }
 
 /// Paths that no package target holds.
@@ -269,6 +277,73 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     let repo = try CIJobsRepo()
 
     expectFallback(try repo.run([path]))
+  }
+
+  // MARK: The Linux integration jobs
+
+  /// IntegrationTests uses Core through sbd, so the rule follows more than its direct dependencies.
+  @Test(arguments: [
+    coreFile, "Sources/SwitchboardService/Service.swift", "Sources/sb/main.swift", integrationFile,
+    "Tests/IntegrationTests/Fixtures/reap", "Tests/SwitchboardCoreTests/Fixtures/sample.json",
+    "Tests/SwitchboardCoreTests/Fixtures/Nested/Thing.swift", "docs/manager.md", "prompts/explain.md", "bin/test",
+    "bin/lib/swift-testing.sh", "Package.swift", "Package.resolved", ".github/workflows/linux.yml",
+    ".github/workflows/linux-integration.yml", "Tests/shard-weights", "Sources/FxUnlisted/Thing.swift",
+  ])
+  func aFileThatIntegrationTestsCanReadRunsTheLinuxJobs(_ path: String) throws {
+    let repo = try CIJobsRepo()
+
+    expectLinux(try repo.run([path]), true)
+    expectLinux(try repo.run([appFile, path, "docs/x.md"]), true)
+  }
+
+  @Test(arguments: [
+    appFile, "Sources/SwitchboardApp/Info.plist", "Sources/SwitchboardCoreKit/Kit.swift", unitTestFile,
+    "Tests/SwitchboardServiceTests/FxServiceTests.swift", "docs/x.md", "docs/images/board.png",
+  ])
+  func aFileThatIntegrationTestsNeverReadsRunsNoLinuxJob(_ path: String) throws {
+    let repo = try CIJobsRepo()
+
+    expectLinux(try repo.run([path]), false)
+    expectLinux(try repo.run([path, readme]), false)
+  }
+
+  /// A target can sit in another target's folder. The inner target holds the file.
+  @Test func aFileOfATargetInsideAnotherTargetsFolderFollowsTheInnerTarget() throws {
+    let repo = try CIJobsRepo(
+      targets: packageTargets(extra: [
+        target("FxInner", "regular", path: "Sources/SwitchboardCore/Inner", []),
+        target("FxInnerTests", "test", [byName("FxInner")]),
+      ]))
+
+    expectLinux(try repo.run(["Sources/SwitchboardCore/Inner/Thing.swift"]), false)
+  }
+
+  @Test func aCountMismatchRunsTheLinuxJobs() throws {
+    let repo = try CIJobsRepo()
+
+    expectLinux(try repo.run([appFile], count: 2), true)
+    expectLinux(try repo.run([appFile], count: 0), true)
+  }
+
+  @Test(arguments: [nil, "", "not json", "{}", "{\"targets\": []}"] as [String?])
+  func aPackageWithoutIntegrationTestsRunsTheLinuxJobs(_ text: String?) throws {
+    let repo = try CIJobsRepo()
+    try repo.setPackage(text)
+
+    expectLinux(try repo.run([appFile]), true)
+  }
+
+  @Test func aPackageThatLeavesIntegrationTestsOutRunsTheLinuxJobs() throws {
+    let repo = try CIJobsRepo(targets: packageTargets().filter { $0["name"] as? String != "IntegrationTests" })
+
+    expectLinux(try repo.run([appFile]), true)
+  }
+
+  /// A merge to main runs the Linux jobs, so the scheduled run leaves them out.
+  @Test func aFullRunRunsNoLinuxJob() throws {
+    let repo = try CIJobsRepo()
+
+    expectLinux(try repo.run("full", [coreFile]), false)
   }
 
   // MARK: Markdown
