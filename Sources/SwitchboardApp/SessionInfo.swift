@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import SwitchboardCore
 
 /// The facts about a session that the session header, the Inbox detail's bar, and a card's Details show.
@@ -26,8 +26,8 @@ struct SessionInfo {
     var head: String?
   }
 
-  struct TitledPR: Equatable {
-    var text: String
+  struct TitledPR {
+    var label: Text
     var url: URL?
   }
 
@@ -112,7 +112,8 @@ struct SessionInfo {
   /// The PR's status line and title. A PR whose url is not https has no link and leaves out its title.
   var titledPR: TitledPR? {
     guard let pr = session.pr else { return nil }
-    guard let url = pr.link else { return TitledPR(text: pr.line) }
-    return TitledPR(text: "\(pr.line): \(pr.title)", url: url)
+    guard let url = pr.link else { return TitledPR(label: Text(pr.line)) }
+    // `Text` isolates the direction of an interpolated value. In a `String`, a right-to-left title reorders its words.
+    return TitledPR(label: Text("\(pr.line): \(pr.title)"), url: url)
   }
 }

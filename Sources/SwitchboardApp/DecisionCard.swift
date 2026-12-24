@@ -544,7 +544,7 @@ struct CardDetails: View {
             if let pr = session.pr, let titled = SessionInfo(session: session).titledPR {
               CaptionedSection(caption: "Pull request") {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                  if let url = titled.url { Link(titled.text, destination: url) } else { Text(titled.text) }
+                  if let url = titled.url { Link(destination: url) { titled.label } } else { titled.label }
                   TimelineView(.everyMinute) { _ in
                     if let late = pr.lateReadText() { Text(late).foregroundStyle(.secondary) }
                   }

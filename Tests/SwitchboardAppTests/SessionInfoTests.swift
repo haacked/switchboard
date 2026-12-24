@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Testing
 
 @testable import SwitchboardApp
@@ -451,23 +451,38 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
   }
 }
 
+private func shown(_ titled: SessionInfo.TitledPR) -> String {
+  titled.label._resolveText(in: EnvironmentValues())
+}
+
 /// The PR as a card's Details shows it.
 @Suite struct SessionInfoTitledPR {
-  @Test func putsTheTitleAfterTheStatusLine() throws {
-    var s = needsItem("a")
-    s.pr = try pr()
-
-    let shown = try #require(SessionInfo(session: s).titledPR)
-
-    #expect(shown.text == "#7 Merged: Fix the flags API")
-    #expect(shown.url == URL(string: "https://github.com/PostHog/posthog/pull/7"))
+  struct Row: CustomTestStringConvertible {
+    var scheme = "https"
+    var title: String
+    var shown: String
+    var testDescription: String { "\(scheme), \(title.isEmpty ? "no title" : title)" }
   }
 
-  @Test func aPRWhoseURLIsNotHTTPSShowsOnlyItsStatusLine() throws {
+  /// U+2068 and U+2069 keep a right-to-left title in one piece beside the left-to-right status line.
+  @Test(arguments: [
+    Row(title: "Fix the flags API", shown: "#7 Merged: Fix the flags API"),
+    Row(title: "إصلاح API", shown: "#7 Merged: \u{2068}إصلاح API\u{2069}"),
+    Row(title: "", shown: "#7 Merged: "),
+    Row(scheme: "http", title: "Fix the flags API", shown: "#7 Merged"),
+    Row(scheme: "http", title: "إصلاح API", shown: "#7 Merged"),
+    Row(scheme: "http", title: "", shown: "#7 Merged"),
+  ])
+  func showsTheTitleOnlyBesideALink(_ row: Row) throws {
+    let url = "\(row.scheme)://github.com/PostHog/posthog/pull/7"
     var s = needsItem("a")
-    s.pr = try pr(url: "http://github.com/PostHog/posthog/pull/7")
+    s.pr = try pr(url: url)
+    s.pr?.title = row.title
 
-    #expect(SessionInfo(session: s).titledPR == .init(text: "#7 Merged"))
+    let titled = try #require(SessionInfo(session: s).titledPR)
+
+    #expect(shown(titled) == row.shown)
+    #expect(titled.url == (row.scheme == "https" ? URL(string: url) : nil))
   }
 
   @Test func aSessionWithoutAPRHasNone() {
@@ -478,13 +493,16 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
 /// A PR's text does not depend on how old sbd's read of it is, or on its host.
 @Suite struct SessionInfoPRText {
   @Test func aLateReadLeavesEachTextAsItWas() throws {
-    let fresh = try linkedWork()
+    var fresh = try linkedWork()
+    fresh.pr?.state = .open
+    fresh.pr?.status = .reviewRequired
+    fresh.pr?.checks = "PENDING"
     var late = fresh
     late.pr?.lateRead = 1
 
     #expect(SessionInfo(session: late).facts == SessionInfo(session: fresh).facts)
     #expect(SessionInfo(session: late).prNumber == SessionInfo(session: fresh).prNumber)
-    #expect(SessionInfo(session: late).titledPR == SessionInfo(session: fresh).titledPR)
+    #expect(SessionInfo(session: late).titledPR.map(shown) == SessionInfo(session: fresh).titledPR.map(shown))
   }
 
   @Test func aGitLabMergeRequestIsNumberedLikeAPR() throws {
@@ -493,6 +511,6 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
 
     #expect(item(.pr, of: s)?.text == "#7 Merged")
     #expect(SessionInfo(session: s).prNumber?.label == "#7")
-    #expect(SessionInfo(session: s).titledPR?.text == "#7 Merged: Fix the flags API")
+    #expect(SessionInfo(session: s).titledPR.map(shown) == "#7 Merged: Fix the flags API")
   }
 }
