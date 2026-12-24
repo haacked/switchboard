@@ -589,15 +589,35 @@ private struct Lifecycle {
     try stop(sbd, s.id)
     try sbd.sb("group", "add", "--json", "Flags", s.id)
 
-    let r = try sbd.run("group", "account", "--json", "Flags", "B")
+    let set = try decode(GroupSummary.self, sbd.sb("group", "account", "--json", "Flags", "B"))
 
-    let events = try sbd.events(s.id)
-    let said = r.stdout + r.stderr + events.map(\.data.text).joined()
-    #expect(said.contains("it runs under the Claude login of mini"), "\(said)")
+    #expect(set.account == sbd.account("B"))
+    #expect(set.unaffected?.map(\.session) == [s.id])
+    #expect(set.unaffected?.first?.reason == "it runs under the Claude login of mini")
+    let shown = try sbd.sb("group", "account", "Flags")
+    #expect(shown.contains("stays: \(s.id)"), "\(shown)")
+    #expect(shown.contains("it runs under the Claude login of mini"), "\(shown)")
+    let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
+    #expect(log.contains("\(s.id) stays: it runs under the Claude login of mini"))
     try sbd.sb("resume", s.id)
     try sbd.waitFor(s.id, "claude to run after the group's account was set") { $0.claudePid != nil }
-    #expect(!(try sbd.events(s.id)).contains { $0.kind == "account-moved" })
+    let moves = try sbd.events(s.id).filter { $0.kind.hasPrefix("account-move") }
+    #expect(moves.isEmpty, "\(moves)")
     #expect(sbd.boxStubCalls().filter { $0.args.contains(s.claudeSessionId) }.allSatisfy { $0.account.isEmpty })
+  }
+
+  @Test func aGroupWithAClaudeSessionOnAHostRefusesACodexAccount() throws {
+    let sbd = try Instance.remote(accounts: ["A"], codexAccounts: [".codex-work"])
+    let s = try start(sbd)
+    try sbd.sb("group", "add", "--json", "Flags", s.id)
+
+    let r = try sbd.run("group", "account", "--json", "Flags", "codex-work")
+
+    #expect(r.status != 0, "\(r.stdout)")
+    #expect(r.stderr.contains(s.id) && r.stderr.contains("is a Codex account"), "\(r.stderr)")
+    let shown = try decode(GroupSummary.self, sbd.sb("group", "account", "--json", "Flags"))
+    #expect(shown.account == nil)
+    #expect(shown.unaffected == nil)
   }
 
   // MARK: Local sessions

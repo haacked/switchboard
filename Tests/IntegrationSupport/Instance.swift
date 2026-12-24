@@ -1100,9 +1100,10 @@ extension Instance {
   /// `boxBin` before any other, because the stub's remote shell inherits sbd's PATH.
   static func remote(
     host extra: [String: JSON] = [:], hosts more: [String: JSON] = [:], config settings: [String: JSON] = [:],
-    accounts: [String] = [], boxBin: Bool = false
+    accounts: [String] = [], codexAccounts: [String] = [], boxBin: Bool = false
   ) throws -> Instance {
-    let sbd = try unstartedRemote(host: extra, hosts: more, config: settings, accounts: accounts, boxBin: boxBin)
+    let sbd = try unstartedRemote(
+      host: extra, hosts: more, config: settings, accounts: accounts, codexAccounts: codexAccounts, boxBin: boxBin)
     try sbd.startSbd()
     return sbd
   }
@@ -1111,11 +1112,12 @@ extension Instance {
   /// programs here does not have to start sbd again.
   private static func unstartedRemote(
     host extra: [String: JSON] = [:], hosts more: [String: JSON] = [:], config settings: [String: JSON] = [:],
-    accounts: [String] = [], boxBin: Bool = false
+    accounts: [String] = [], codexAccounts: [String] = [], boxBin: Bool = false
   ) throws -> Instance {
     let hosts = ["mini": remoteHost(boxDestination, extra)].merging(more) { $1 }
     let sbd = try Instance(
-      accounts: accounts, config: hostsConfig(hosts).merging(machineLogConfig) { $1 }.merging(settings) { $1 },
+      accounts: accounts, codexAccounts: codexAccounts,
+      config: hostsConfig(hosts).merging(machineLogConfig) { $1 }.merging(settings) { $1 },
       startingSbd: false)
     try sbd.prepareBox()
     let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"

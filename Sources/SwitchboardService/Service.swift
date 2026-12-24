@@ -1936,7 +1936,7 @@ public final class Service {
   }
 
   static func noAccount(on host: String) -> APIError {
-    APIError("a session on \(host) takes no account: it runs under the Claude login of \(host)")
+    APIError("a session on \(host) takes no account: \(hostLogin(host))")
   }
 
   /// Refuses a new session on the host when its group runs its sessions under an account that a session on the host
