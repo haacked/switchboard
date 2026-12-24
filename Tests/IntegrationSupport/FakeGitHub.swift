@@ -320,6 +320,7 @@ final class FakeGitHub {
         let repo = prs[id]!["repository"]?["nameWithOwner"]?.string ?? ""
         prs[id]!["headRepositoryOwner"] = ["login": .string(GitHub.ownerAndName(repo).owner)]
       }
+      if prs[id]!["isCrossRepository"] == nil { prs[id]!["isCrossRepository"] = false }
       // Nor do they hold the fields that the merge details query reads.
       for (key, value) in [
         "additions": 12, "deletions": 3, "changedFiles": 2, "reviewThreads": ["totalCount": 0, "nodes": []],
@@ -1127,7 +1128,10 @@ final class FakeGitHub {
             let found = mine.filter { $0["headRefName"]?.string == branch }
               .sorted { ($0["number"]?.int ?? 0) > ($1["number"]?.int ?? 0) }
               .map { pr -> JSON in
-                ["id": pr["id"]!, "state": pr["state"]!, "headRepositoryOwner": ["login": .string(owner)]]
+                [
+                  "id": pr["id"]!, "state": pr["state"]!,
+                  "headRepositoryOwner": pr["headRepositoryOwner"] ?? ["login": .string(owner)],
+                ]
               }
             data["q\(i)"] = ["pullRequests": ["nodes": .array(found)]]
           } else if let number = variables["k\(i)"]?.int {

@@ -26,14 +26,29 @@ extension Instance {
   /// Restarts sbd with a `git` in front of the real one that runs `afterRemove` (a shell
   /// snippet, with `$REPO` the repo) once `git worktree remove` succeeds.
   func runAfterWorktreeRemoval(_ repo: String, _ afterRemove: String) throws {
-    let dir = "\(home.path)/git-wrapper"
-    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-    let script = """
-      #!/bin/sh
+    try wrapGit(
+      """
       /usr/bin/git "$@" || exit $?
       case " $* " in *" worktree remove "*) REPO='\(repo)'; \(afterRemove);; esac
+      """)
+  }
+
+  /// Restarts sbd with a `git` in front of the real one that appends the arguments of each call to the returned file,
+  /// one call per line.
+  func logGitCalls() throws -> String {
+    let log = "\(home.path)/git-calls.log"
+    try wrapGit(
       """
-    try script.write(toFile: "\(dir)/git", atomically: true, encoding: .utf8)
+      echo "$*" >> '\(log)'
+      exec /usr/bin/git "$@"
+      """)
+    return log
+  }
+
+  private func wrapGit(_ body: String) throws {
+    let dir = "\(home.path)/git-wrapper"
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    try "#!/bin/sh\n\(body)\n".write(toFile: "\(dir)/git", atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(dir)/git")
     stopSbd()
     sbdEnvironment["PATH"] = "\(dir):" + (ProcessInfo.processInfo.environment["PATH"] ?? "")
@@ -267,6 +282,8 @@ extension Instance {
   }
 
   private static let mergedBranch = "haacked/cdp-dlq-breaker-counts-lookups"
+  /// The head branch of the recorded PR 122896 in PostHog/posthog.
+  private static let switchedBranch = "haacked/mcp-experiment-condition-ids"
 
   /// After the worktree is gone, the branch fails a safety check. The worktree and the session
   /// go, because the session's folder is missing, and the branch stays.
@@ -561,14 +578,12 @@ extension Instance {
   @Test func deletesTheRemoteBranchOfTheRemoteTheBranchTracks() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
-    let fork = "\(sbd.home.path)/fork.git"
-    try sbd.git(sbd.home.path, "init", "-q", "--bare", fork)
-    try sbd.git(repo, "remote", "add", "fork", fork)
-    try sbd.git(repo, "config", "url.\(fork).insteadOf", "fork:")
-    try sbd.git(s.cwd, "push", "-q", "-u", "fork", Self.mergedBranch)
+    // The remote is the PR's repo under another name and URL form, so the delete may reach it.
+    let mirror = try addRemote(sbd, repo, "mirror", url: "git@github.com:PostHog/posthog.git")
+    try sbd.git(s.cwd, "push", "-q", "-u", "mirror", Self.mergedBranch)
     let r = try sbd.deleteDoneSession(s.id)
     #expect(r.status == 0, Comment(rawValue: r.stderr))
-    #expect(try remoteBranch(fork) == "")
+    #expect(try remoteBranch(mirror) == "")
     #expect(try remoteBranch(origin) != "")
   }
 
@@ -687,27 +702,725 @@ extension Instance {
     #expect(try placed(sbd, repo, s, origin) == before)
   }
 
-  /// `sb get` shows the other branch once the poller reads it. The delete still reads the
-  /// session's own branch, so it deletes neither branch.
-  @Test func refusesAnotherBranchThatThePollerRecorded() throws {
+  /// Checks out `switchedBranch` in the session's folder, as `gh pr checkout` does, and pushes it to `remote`.
+  /// GitHub then reports #122896, whose head it is, as merged at its tip with its head in `headOwner`'s repo.
+  private func switchToMergedHead(
+    _ github: FakeGitHub, _ sbd: Instance, _ s: SessionSummary, remote: String = "origin", headOwner: String? = nil
+  ) throws {
+    try sbd.git(s.cwd, "checkout", "-q", "-b", Self.switchedBranch)
+    try sbd.git(s.cwd, "push", "-q", "-u", remote, Self.switchedBranch)
+    try setPRAtTip(github, sbd, s.cwd, number: 122896)
+    if let headOwner {
+      github.change(122896) {
+        $0["headRepositoryOwner"] = ["login": .string(headOwner)]
+        $0["isCrossRepository"] = true
+      }
+    }
+    try sbd.poll(all: true)
+    #expect(try sbd.get(s.id).branch == Self.switchedBranch)
+    #expect(try sbd.get(s.id).pr?.number == 122896)
+  }
+
+  private static let forkURL = "https://github.com/contributor/posthog.git"
+
+  /// Adds the remote `name`, whose `url` git rewrites to a bare repo on disk. Returns that repo's path.
+  private func addRemote(_ sbd: Instance, _ repo: String, _ name: String, url: String) throws -> String {
+    let bare = "\(sbd.home.path)/\(name).git"
+    try sbd.git(sbd.home.path, "init", "-q", "--bare", bare)
+    try sbd.git(repo, "remote", "add", name, url)
+    try sbd.git(repo, "config", "url.\(bare).insteadOf", url)
+    return bare
+  }
+
+  /// The folder switched to the head of #122896, which merged at its tip, as `gh pr checkout` does. The delete
+  /// removes that branch, locally and on origin. The branch that sbd made the worktree on stays.
+  @Test func deletesTheMergedBranchThatTheFolderSwitchedTo() throws {
     let github = try FakeGitHub()
     let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
-    // The other branch is the head of #122896, which merged at its tip. So the only check that
-    // refuses is whether the folder has the session's starting branch checked out.
-    let other = "haacked/mcp-experiment-condition-ids"
-    try sbd.git(s.cwd, "checkout", "-q", "-b", other)
-    try setPRAtTip(github, sbd, s.cwd, number: 122896)
+    try switchToMergedHead(github, sbd, s)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: s.cwd))
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(repo, "branch", "--list", Self.mergedBranch) != "")
+  }
+
+  /// The folder switched to the head of #122896 and then went away. The repo's worktree record still lists that
+  /// branch, so the delete removes it, and the branch that sbd made the worktree on stays.
+  @Test func deletesTheMergedBranchThatTheGoneFolderHadCheckedOut() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    try FileManager.default.removeItem(atPath: s.cwd)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(repo, "branch", "--list", Self.mergedBranch) != "")
+  }
+
+  /// A branch on a contributor's fork is not the delete's to remove, even when it is the merged PR's head.
+  @Test func keepsTheRemoteBranchOfASwitchedBranchThatTracksAFork() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, _) = try doneSessionWithRemote(github)
+    let fork = try addRemote(sbd, repo, "contributor", url: Self.forkURL)
+    try switchToMergedHead(github, sbd, s, remote: "contributor", headOwner: "contributor")
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(
+      r.stderr.contains("kept the remote branch: contributor is contributor/posthog"), Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: s.cwd))
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(fork, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// The PR's head is in a fork, and origin has a branch of the same name at the same commit. That branch is not the
+  /// PR's head.
+  @Test func keepsAnOriginBranchWithTheNameOfAForksHead() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    _ = try addRemote(sbd, repo, "contributor", url: Self.forkURL)
+    try switchToMergedHead(github, sbd, s, remote: "contributor", headOwner: "contributor")
+    try sbd.git(s.cwd, "push", "-q", "-u", "origin", Self.switchedBranch)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("isn't known to be in PostHog/posthog"), Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// `sb cleanup` removes git's record of the worktree and the switched branch. The delete then has only the remote
+  /// branch left to remove, and the branch that sbd made the worktree on stays.
+  @Test func deletesTheSessionAfterACleanupOfTheSwitchedBranch() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    try sbd.sb("cleanup", s.id)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(repo, "branch", "--list", Self.mergedBranch) != "")
+  }
+
+  /// The cleaned-up branch tracked a remote other than origin. `sb cleanup` deleted the branch's git config with the
+  /// branch, so the delete takes the remote from the cleanup's record.
+  @Test func deletesTheCleanedUpBranchFromTheRemoteThatItTracked() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    let mirror = try addRemote(sbd, repo, "mirror", url: "git@github.com:PostHog/posthog.git")
+    try switchToMergedHead(github, sbd, s, remote: "mirror")
+    try sbd.sb("cleanup", s.id)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) == "")
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(mirror, "branch", "--list", Self.switchedBranch) == "")
+  }
+
+  /// git no longer lists the worktree, and no cleanup recorded its branch. The branch that the poller last read is no
+  /// evidence of what the worktree had checked out, with or without a later checkout, so the delete checks the
+  /// session's own branch, which has no merged PR.
+  @Test(arguments: [false, true])
+  func refusesTheSwitchedBranchOfAWorktreeThatGitNoLongerLists(switchesAgain: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    if switchesAgain { try sbd.git(s.cwd, "checkout", "-q", "-b", "haacked/other") }
+    try FileManager.default.removeItem(atPath: s.cwd)
+    try sbd.git(repo, "worktree", "prune")
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("\(Self.mergedBranch) has no merged PR"), Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().map(\.id) == [s.id])
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) != "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+    #expect(try sbd.git(repo, "branch", "--list", Self.mergedBranch) != "")
+  }
+
+  /// A to-do that arrived while the worktree went keeps the session, after the delete recorded the switched branch and
+  /// its remote. The second delete finds neither the folder nor git's record of it, and finishes on that branch.
+  @Test func finishesADeleteOfTheSwitchedBranchThatALateToDoStopped() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    let mirror = try addRemote(sbd, repo, "mirror", url: "git@github.com:PostHog/posthog.git")
+    try switchToMergedHead(github, sbd, s, remote: "mirror")
+    sbd.hold("hold-removal-forget")
+    let first = Outcome.detached { try sbd.deleteDoneSession(s.id) }
+    try sbd.waitFor("the first delete to remove the worktree", timeout: 60) {
+      !FileManager.default.fileExists(atPath: s.cwd)
+    }
+    let late = try sbd.addTodo(s.id, "close the incident")
+    try sbd.release("hold-removal-forget")
+    try #require(first.done.wait(timeout: .now() + 60) == .success)
+    let stopped = try #require(first.result).get()
+    #expect(stopped.status != 0)
+    #expect(try sbd.client.sessions().map(\.id) == [s.id])
+
+    let r = try sbd.run([
+      "rm", s.id, "--worktree", "--delete-branch", "--delete-remote-branch", "--resolve", late.id,
+    ])
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(mirror, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.mergedBranch) != "")
+    #expect(try sbd.git(repo, "branch", "--list", Self.mergedBranch) != "")
+  }
+
+  /// sbd dies after the removal job dropped git's record of the worktree and before it deleted the switched branch.
+  @Test func aRestartFinishesTheRemovalOfTheSwitchedBranch() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    sbd.hold("hold-removal-released")
+    #expect(queued(try sbd.queueRemoval([s.id], scope: "work", remoteBranch: true)) == [s.id])
+    _ = try sbd.waitFor("the removal to record released", timeout: 60, fetch: { try sbd.removal(s.id) }) {
+      $0["released"]?.bool == true
+    }
+    #expect(try sbd.localBranch(repo, Self.switchedBranch))
+
+    sbd.killSbd()
+    try sbd.release("hold-removal-released")
+    try sbd.startSbd()
+
+    try sbd.waitUntilGone(s.id)
+    #expect(try !sbd.localBranch(repo, Self.switchedBranch))
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.localBranch(repo, Self.mergedBranch))
+  }
+
+  /// Makes the switched branch track `url` in place of a remote's name, as `gh pr checkout` of a fork does. git
+  /// rewrites `url` to a bare repo on disk. Returns that repo's path.
+  private func trackURL(_ sbd: Instance, _ repo: String, _ url: String) throws -> String {
+    let bare = try addRemote(sbd, repo, "mirror", url: url)
+    try sbd.git(repo, "remote", "remove", "mirror")
+    try sbd.git(repo, "config", "branch.\(Self.switchedBranch).remote", url)
+    return bare
+  }
+
+  private static let tokenURL = "https://oauth2:s3cr3t@github.com/PostHog/posthog.git"
+
+  /// A first delete removes the worktree, and a to-do that arrived meanwhile keeps the session. Whichever options
+  /// that delete passed, it recorded the branch that the folder had checked out and the remote that the branch
+  /// tracked. The second delete finds neither the folder nor git's record of it. It keeps the remote branch, with an
+  /// error, when the first delete could record no branch or no remote, and never reads origin in its place.
+  @Test(
+    arguments: [
+      ([], "mirror", .string("mirror"), true),
+      (["--delete-branch"], "mirror", .string("mirror"), true),
+      (["--delete-branch", "--delete-remote-branch"], "mirror", .string("mirror"), true),
+      (["--delete-branch"], "url", .null, false),
+      (["--delete-branch", "--delete-remote-branch"], "url", .null, false),
+      ([], "detached", .null, false),
+    ] as [([String], String, JSON, Bool)])
+  func aSecondDeleteUsesTheBranchAndRemoteThatTheFirstRecorded(
+    first: [String], tracks: String, recordedRemote: JSON, deletesRemote: Bool
+  ) throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    var branch = Self.switchedBranch
+    var remote = origin
+    switch tracks {
+    case "mirror":
+      remote = try addRemote(sbd, repo, "mirror", url: "git@github.com:PostHog/posthog.git")
+      try switchToMergedHead(github, sbd, s, remote: "mirror")
+    case "url":
+      try switchToMergedHead(github, sbd, s)
+      _ = try trackURL(sbd, repo, Self.tokenURL)
+    default:
+      branch = Self.mergedBranch
+      try sbd.git(s.cwd, "checkout", "-q", "--detach")
+    }
+    sbd.hold("hold-removal-forget")
+    let firstDelete = Outcome.detached { try sbd.run(["rm", s.id, "--worktree"] + first) }
+    try sbd.waitFor("the first delete to remove the worktree", timeout: 60) {
+      !FileManager.default.fileExists(atPath: s.cwd)
+    }
+    let late = try sbd.addTodo(s.id, "close the incident")
+    try sbd.release("hold-removal-forget")
+    try #require(firstDelete.done.wait(timeout: .now() + 60) == .success)
+    #expect(try #require(firstDelete.result).get().status != 0)
+    #expect(try sbd.client.sessions().map(\.id) == [s.id])
+    #expect(
+      try sbd.events(s.id, kind: "worktree-removed").map(\.data) == [
+        [
+          "worktree": .string(s.cwd), "branch": tracks == "detached" ? .null : .string(branch),
+          "remote": recordedRemote,
+        ]
+      ])
+
+    let r = try sbd.run([
+      "rm", s.id, "--worktree", "--delete-branch", "--delete-remote-branch", "--resolve", late.id,
+    ])
+
+    #expect(try sbd.client.sessions().isEmpty, Comment(rawValue: r.stderr))
+    #expect(try !sbd.localBranch(repo, branch))
+    #expect((try sbd.git(remote, "branch", "--list", branch) == "") == deletesRemote)
+    if deletesRemote {
+      #expect(r.status == 0, Comment(rawValue: r.stderr))
+    } else {
+      #expect(r.status != 0)
+      #expect(r.stderr.contains("can't tell which remote \(branch) tracked"), Comment(rawValue: r.stderr))
+      #expect(!r.stderr.contains("s3cr3t"), Comment(rawValue: r.stderr))
+    }
+  }
+
+  /// A delete that kept the session recorded the switched branch. A resume then recreated the folder, which switched
+  /// to another branch before it went again. The record no longer says what the folder had checked out, so the next
+  /// delete checks the session's own branch, which has no merged PR.
+  @Test func aRecreatedFolderCancelsTheBranchThatAnEarlierDeleteRecorded() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, _) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    sbd.hold("hold-removal-forget")
+    let firstDelete = Outcome.detached { try sbd.run(["rm", s.id, "--worktree"]) }
+    try sbd.waitFor("the first delete to remove the worktree", timeout: 60) {
+      !FileManager.default.fileExists(atPath: s.cwd)
+    }
+    let late = try sbd.addTodo(s.id, "close the incident")
+    try sbd.release("hold-removal-forget")
+    try #require(firstDelete.done.wait(timeout: .now() + 60) == .success)
+    #expect(try sbd.events(s.id, kind: "worktree-removed").last?.data["branch"]?.string == Self.switchedBranch)
+    try sbd.sb("resume", s.id, "--message", "go on")
+    #expect(try sbd.git(s.cwd, "branch", "--show-current") == Self.switchedBranch)
+    try sbd.stop(s.id)
+    try sbd.git(s.cwd, "checkout", "-q", "-b", "haacked/other")
+    try FileManager.default.removeItem(atPath: s.cwd)
+    try sbd.git(repo, "worktree", "prune")
+
+    let r = try sbd.run(["rm", s.id, "--worktree", "--delete-branch", "--resolve", late.id])
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("\(Self.mergedBranch) has no merged PR"), Comment(rawValue: r.stderr))
+    #expect(try sbd.localBranch(repo, Self.switchedBranch))
+  }
+
+  /// The folder went before the first delete: the user removed the worktree, or `sb cleanup` removed one that Supacode
+  /// locked and kept its squash-merged branch. A to-do that arrived meanwhile keeps the session after the first delete
+  /// removed the branch, and git's config of the branch with it. The second delete still finds the branch's remote.
+  @Test(arguments: [false, true])
+  func aSecondDeleteFindsTheRemoteOfABranchWhoseFolderWentBefore(cleanedUp: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    let mirror = try addRemote(sbd, repo, "mirror", url: "git@github.com:PostHog/posthog.git")
+    try sbd.git(s.cwd, "push", "-q", "-u", "mirror", Self.mergedBranch)
+    try sbd.git(origin, "branch", "-D", Self.mergedBranch)
+    if cleanedUp {
+      _ = try sbd.useSupacodeStub()
+      try sbd.lockForSupacode(repo, s.cwd)
+      let cleanup = try sbd.run(["cleanup", s.id])
+      #expect(cleanup.status == 0, Comment(rawValue: cleanup.stderr))
+    } else {
+      try sbd.git(repo, "worktree", "remove", "--force", s.cwd)
+    }
+    #expect(try sbd.localBranch(repo, Self.mergedBranch))
+    sbd.hold("hold-removal-forget")
+    let firstDelete = Outcome.detached { try sbd.run(["rm", s.id, "--worktree", "--delete-branch"]) }
+    try sbd.waitFor("the first delete to remove the branch", timeout: 60) {
+      try !sbd.localBranch(repo, Self.mergedBranch)
+    }
+    let late = try sbd.addTodo(s.id, "close the incident")
+    try sbd.release("hold-removal-forget")
+    try #require(firstDelete.done.wait(timeout: .now() + 60) == .success)
+    #expect(try #require(firstDelete.result).get().status != 0)
+
+    let r = try sbd.run([
+      "rm", s.id, "--worktree", "--delete-branch", "--delete-remote-branch", "--resolve", late.id,
+    ])
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(mirror, "branch", "--list", Self.mergedBranch) == "")
+  }
+
+  /// The branch tracks a URL in place of a remote's name. git reads that URL after `insteadOf` and pushes to it after
+  /// `pushInsteadOf`, so the repo that it reads has no such branch while the repo that it pushes to can have one.
+  @Test(arguments: [true, false])
+  func reportsTheBranchThatStaysWhereGitPushesATrackedURL(pushTargetHasBranch: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, _) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    _ = try trackURL(sbd, repo, Self.tokenURL)
+    let fork = "\(sbd.home.path)/fork.git"
+    try sbd.git(sbd.home.path, "init", "-q", "--bare", fork)
+    if pushTargetHasBranch { try sbd.git(s.cwd, "push", "-q", fork, Self.switchedBranch) }
+    try sbd.git(repo, "config", "url.\(fork).pushInsteadOf", Self.tokenURL)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(try sbd.client.sessions().isEmpty, Comment(rawValue: r.stderr))
+    #expect(try !sbd.localBranch(repo, Self.switchedBranch))
+    #expect(!r.stderr.contains("s3cr3t"), Comment(rawValue: r.stderr))
+    if pushTargetHasBranch {
+      #expect(r.status != 0)
+      #expect(r.stderr.contains("kept the remote branch"), Comment(rawValue: r.stderr))
+      #expect(try sbd.git(fork, "branch", "--list", Self.switchedBranch) != "")
+    } else {
+      #expect(r.status == 0, Comment(rawValue: r.stderr))
+    }
+  }
+
+  /// sbd quotes the arguments of a git that doesn't answer in time, in the error, the log, and the stall list. The
+  /// value that a branch tracks can be a URL with a token, and the config can also name a remote by such a URL. Only
+  /// `ls-remote`, which runs without a time limit, takes that value as an argument.
+  @Test(arguments: [false, true])
+  func passesATrackedURLToNoGitThatCanTimeOut(configNamesTheURL: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    _ = try trackURL(sbd, repo, Self.tokenURL)
+    if configNamesTheURL {
+      try sbd.git(repo, "config", "remote.\(Self.tokenURL).url", "https://github.com/PostHog/posthog.git")
+    }
+    let log = try sbd.logGitCalls()
+
+    let plan = try sbd.client.call(
+      "rm-plan", ["scope": "done", "targets": [.string(s.id)], "worktree": true, "remote_branch": true])
+    let r = try sbd.deleteDoneSession(s.id)
+
+    let item = try #require(plan["remove"]?.array?.first { $0["id"]?.string == s.id }, Comment(rawValue: plan.text))
+    #expect(item["remoteBranch"] == .bool(false))
+    let withToken = try String(contentsOfFile: log, encoding: .utf8).split(separator: "\n").filter {
+      $0.contains("s3cr3t")
+    }
+    #expect(!withToken.isEmpty)
+    #expect(withToken.allSatisfy { $0.contains(" ls-remote ") }, Comment(rawValue: withToken.joined(separator: "\n")))
+    #expect(!r.stderr.contains("s3cr3t"), Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty, Comment(rawValue: r.stderr))
+    if configNamesTheURL {
+      #expect(r.status != 0)
+      #expect(r.stderr.contains("git can't read the URL of the remote"), Comment(rawValue: r.stderr))
+      #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+    } else {
+      #expect(r.status == 0, Comment(rawValue: r.stderr))
+    }
+  }
+
+  /// With Supacode's lock and no PR, `origin/HEAD` says which branch is the default. The branch stays when it is that
+  /// branch, or when nothing says which one is.
+  @Test(arguments: [("main", false), ("haacked/feature", true), (nil, true)] as [(String?, Bool)])
+  func aSupacodeLockedDeleteKeepsABranchThatMayBeTheDefault(defaultBranch: String?, stays: Bool) throws {
+    let sbd = try Instance()
+    let repo = try sbd.repoWithOrigin()
+    let s = try sbd.worktreeSession(repo, branch: "haacked/feature")
+    _ = try sbd.useSupacodeStub()
+    try sbd.lockForSupacode(repo, s.cwd, defaultBranch: defaultBranch)
+
+    let r = try sbd.run(["rm", s.id, "--worktree", "--delete-branch"])
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(!FileManager.default.fileExists(atPath: s.cwd))
+    #expect(try sbd.localBranch(repo, "haacked/feature") == stays)
+  }
+
+  /// The branch tracks a URL instead of a named remote, and that repo no longer has the branch.
+  @Test func deletesASwitchedBranchThatTracksAURLWithoutTheBranch() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, _) = try doneSessionWithRemote(github)
+    let bare = try addRemote(sbd, repo, "mirror", url: "https://oauth2:s3cr3t@github.com/PostHog/posthog.git")
+    try switchToMergedHead(github, sbd, s)
+    try sbd.git(
+      repo, "config", "branch.\(Self.switchedBranch).remote", "https://oauth2:s3cr3t@github.com/PostHog/posthog.git")
+    try sbd.git(repo, "remote", "remove", "mirror")
+    #expect(try sbd.git(bare, "branch", "--list", Self.switchedBranch) == "")
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(!r.stderr.contains("s3cr3t"), Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+  }
+
+  /// The contributor deleted the fork's branch after the merge, so no remote branch is left to keep.
+  @Test func reportsNoKeptRemoteBranchWhenTheForksBranchIsAlreadyGone() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, _) = try doneSessionWithRemote(github)
+    let fork = try addRemote(sbd, repo, "contributor", url: Self.forkURL)
+    try switchToMergedHead(github, sbd, s, remote: "contributor", headOwner: "contributor")
+    try sbd.git(fork, "branch", "-D", Self.switchedBranch)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+  }
+
+  /// `git push --delete` goes to the push URL, and `ls-remote` reads the fetch URL.
+  @Test func keepsTheRemoteBranchWhenThePushURLNamesAFork() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    let fork = try addRemote(sbd, repo, "contributor", url: Self.forkURL)
+    try switchToMergedHead(github, sbd, s)
+    try sbd.git(s.cwd, "push", "-q", fork, Self.switchedBranch)
+    try sbd.git(repo, "remote", "set-url", "--push", "origin", Self.forkURL)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("origin is contributor/posthog"), Comment(rawValue: r.stderr))
+    #expect(try sbd.git(fork, "branch", "--list", Self.switchedBranch) != "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// `url.<base>.pushInsteadOf` sends the push to another repo than the one that the remote's URL names and that
+  /// `ls-remote` reads.
+  @Test func keepsTheRemoteBranchWhenAPushRewriteSendsThePushElsewhere() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    let fork = "\(sbd.home.path)/fork.git"
+    try sbd.git(sbd.home.path, "init", "-q", "--bare", fork)
+    try sbd.git(s.cwd, "push", "-q", fork, Self.switchedBranch)
+    try sbd.git(repo, "config", "url.\(fork).pushInsteadOf", "https://github.com/PostHog/posthog.git")
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(
+      r.stderr.contains("kept the remote branch: origin is a URL that names no GitHub or GitLab repo"),
+      Comment(rawValue: r.stderr))
+    #expect(try sbd.git(fork, "branch", "--list", Self.switchedBranch) != "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// `ls-remote` reads the fetch URL, which no longer has the branch. The fork that the push URL names still has it.
+  @Test func reportsTheBranchThatStaysAtThePushURLWhenTheFetchURLHasNone() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    let fork = try addRemote(sbd, repo, "contributor", url: Self.forkURL)
+    try switchToMergedHead(github, sbd, s)
+    try sbd.git(s.cwd, "push", "-q", fork, Self.switchedBranch)
+    try sbd.git(repo, "remote", "set-url", "--push", "origin", Self.forkURL)
+    try sbd.git(origin, "branch", "-D", Self.switchedBranch)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("kept the remote branch: origin is contributor/posthog"), Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(fork, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// The worktree's own git config says that the branch tracks a fork. The main checkout's config names origin.
+  @Test func keepsTheRemoteBranchWhenTheWorktreesOwnConfigTracksAFork() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    let fork = try addRemote(sbd, repo, "contributor", url: Self.forkURL)
+    try switchToMergedHead(github, sbd, s)
+    try sbd.git(s.cwd, "push", "-q", fork, Self.switchedBranch)
+    try sbd.git(repo, "config", "extensions.worktreeConfig", "true")
+    try sbd.git(s.cwd, "config", "--worktree", "branch.\(Self.switchedBranch).remote", "contributor")
+    #expect(try sbd.git(repo, "config", "branch.\(Self.switchedBranch).remote") == "origin")
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(
+      r.stderr.contains("kept the remote branch: contributor is contributor/posthog"), Comment(rawValue: r.stderr))
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+    #expect(try sbd.git(fork, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// The folder is gone, so the worktree's own git config can no longer be read. The repo keeps config per worktree,
+  /// so the main checkout's config does not show which remote the branch tracked there.
+  @Test func keepsTheRemoteBranchOfAGoneWorktreeWhenTheRepoKeepsConfigPerWorktree() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    try sbd.git(repo, "config", "extensions.worktreeConfig", "true")
+    try FileManager.default.removeItem(atPath: s.cwd)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("can't tell which remote"), Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().isEmpty)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// git allows a branch name that ends in a no-break space. The folder has that branch checked out, at the tip of
+  /// the merged PR's head, whose name differs only by that character.
+  @Test func refusesABranchWhoseNameIsTheMergedHeadsPlusANoBreakSpace() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    try sbd.git(s.cwd, "checkout", "-q", "-b", "\(Self.switchedBranch)\u{00A0}")
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("no merged PR has"), Comment(rawValue: r.stderr))
+    #expect(try sbd.client.sessions().map(\.id) == [s.id])
+    #expect(FileManager.default.fileExists(atPath: s.cwd))
+    #expect(try sbd.git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/\(Self.switchedBranch)") != "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// The poll read no default branch, so the switched branch is not known to be another branch than it.
+  @Test func refusesASwitchedBranchWhenTheDefaultBranchIsUnread() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    github.change(122896) {
+      var repository = $0["repository"]?.object ?? [:]
+      repository["defaultBranchRef"] = .null
+      $0["repository"] = .object(repository)
+    }
     try sbd.poll(all: true)
-    #expect(try sbd.get(s.id).branch == other)
-    #expect(try sbd.get(s.id).pr?.number == 122896)
     let before = try placed(sbd, repo, s, origin)
 
     let r = try sbd.deleteDoneSession(s.id)
 
     #expect(r.status != 0)
-    #expect(r.stderr.contains("checked out"), Comment(rawValue: r.stderr))
+    #expect(r.stderr.contains("has not read the base and default branches"), Comment(rawValue: r.stderr))
     #expect(try placed(sbd, repo, s, origin) == before)
-    #expect(try sbd.git(repo, "branch", "--list", other) != "")
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) != "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// The confirmation lists the remote branch only when the delete would remove it. A PR whose head is in a fork
+  /// keeps its remote branch.
+  @Test(arguments: [false, true])
+  func thePreviewListsTheRemoteBranchOnlyWhenTheDeleteWouldRemoveIt(isCrossRepository: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, _, s, _) = try doneSessionWithRemote(github)
+    github.change(122896) { $0["isCrossRepository"] = .bool(isCrossRepository) }
+    try switchToMergedHead(github, sbd, s)
+
+    let plan = try sbd.client.call(
+      "rm-plan", ["scope": "done", "targets": [.string(s.id)], "worktree": true, "remote_branch": true])
+
+    let item = try #require(plan["remove"]?.array?.first { $0["id"]?.string == s.id }, Comment(rawValue: plan.text))
+    #expect(item["branch"]?.string == Self.switchedBranch)
+    #expect(item["remoteBranch"] == .bool(!isCrossRepository))
+  }
+
+  /// A remote URL on a host that sbd doesn't know can hold a token. The error reaches the transcript of a session
+  /// that runs `sb rm`.
+  @Test func keepsTheTokenOfAnUnknownRemoteURLOutOfTheError() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, _) = try doneSessionWithRemote(github)
+    let url = "https://oauth2:s3cr3t@git.example.com/acme/widgets.git"
+    let mirror = try addRemote(sbd, repo, "mirror", url: url)
+    try switchToMergedHead(github, sbd, s)
+    // The poller finds no PR for a branch that tracks this host, so the branch tracks it only after the poll.
+    try sbd.git(s.cwd, "push", "-q", "-u", "mirror", Self.switchedBranch)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("mirror is a URL that names no GitHub or GitLab repo"), Comment(rawValue: r.stderr))
+    #expect(!r.stderr.contains("s3cr3t"), Comment(rawValue: r.stderr))
+    #expect(try sbd.git(mirror, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// The PR's head is in another repo of the same owner, or the poll did not read which repo it is in. origin's branch
+  /// of that name is then not known to be the PR's head.
+  @Test(arguments: [JSON.bool(true), .null])
+  func keepsTheRemoteBranchUnlessTheHeadIsInThePRsRepo(isCrossRepository: JSON) throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    github.change(122896) { $0["isCrossRepository"] = isCrossRepository }
+    try switchToMergedHead(github, sbd, s)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("isn't known to be in PostHog/posthog"), Comment(rawValue: r.stderr))
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// A PR from a fork's `main` has the name of the base branch as its head. A PR from the default branch into a
+  /// release branch has the default branch as its head.
+  @Test(arguments: [true, false])
+  func refusesASwitchedBranchThatIsABaseBranch(isPRsBase: Bool) throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    github.change(122896) {
+      if isPRsBase {
+        $0["baseRefName"] = .string(Self.switchedBranch)
+      } else {
+        var repository = $0["repository"]?.object ?? [:]
+        repository["defaultBranchRef"] = ["name": .string(Self.switchedBranch)]
+        $0["repository"] = .object(repository)
+      }
+    }
+    try sbd.poll(all: true)
+    #expect((try sbd.get(s.id).pr?.base == Self.switchedBranch) == isPRsBase)
+    let before = try placed(sbd, repo, s, origin)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("is a base branch of PostHog/posthog"), Comment(rawValue: r.stderr))
+    #expect(try placed(sbd, repo, s, origin) == before)
+    #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) != "")
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
+  }
+
+  /// The folder switched to a branch that no merged PR has as its head, so it may hold the only copy of the work.
+  @Test func refusesASwitchedBranchWithNoMergedPR() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try sbd.git(s.cwd, "checkout", "-q", "-b", "haacked/other")
+    try sbd.poll(all: true)
+    #expect(try sbd.get(s.id).branch == "haacked/other")
+    let before = try placed(sbd, repo, s, origin)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("has haacked/other checked out"), Comment(rawValue: r.stderr))
+    #expect(try placed(sbd, repo, s, origin) == before)
+    #expect(try sbd.git(repo, "branch", "--list", "haacked/other") != "")
+  }
+
+  /// The folder switched to the head of #122896 and committed after the merge, so the commit is in no PR.
+  @Test func refusesASwitchedBranchWithACommitAfterTheMerge() throws {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github)
+    try switchToMergedHead(github, sbd, s)
+    try sbd.commit(s.cwd, "later.txt")
+    try sbd.git(s.cwd, "push", "-q", "origin", Self.switchedBranch)
+    try sbd.poll(all: true)
+    let before = try placed(sbd, repo, s, origin)
+    let tip = try sbd.git(repo, "rev-parse", Self.switchedBranch)
+
+    let r = try sbd.deleteDoneSession(s.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("not in its merged PR"), Comment(rawValue: r.stderr))
+    #expect(try placed(sbd, repo, s, origin) == before)
+    #expect(try sbd.git(repo, "rev-parse", Self.switchedBranch) == tip)
+    #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) != "")
   }
 
   @Test func deletesADoneSessionWhoseWorktreeAndBranchesExist() throws {
