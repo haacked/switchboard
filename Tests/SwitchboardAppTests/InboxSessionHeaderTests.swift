@@ -24,6 +24,10 @@ private let factTexts = [
   "PR's branch": "from haacked/pr-head", "stack": "2 of 4", "issue": "#872", "work item": "SEC-12",
 ]
 
+/// Makes the PR's status line wider than the widest pane that the tests use.
+private let longChecks = Array(repeating: "FAILURE EXCEPT CODEQL AND THE SECURITY REVIEW", count: 4).joined(
+  separator: ", ")
+
 /// A session on a decision card, with every fact that the header can show.
 private func factSession() throws -> SessionSummary {
   var s = named(needsItem("facts"), name)
@@ -119,6 +123,22 @@ private struct HostedDetail {
 
     let frame = try #require(detail.frame(showing: branch))
     #expect(pane.insetBy(dx: -0.5, dy: -0.5).contains(frame), "The branch is at \(frame) in \(pane)")
+  }
+
+  /// The brief card can take the place of the link's tooltip, so the link itself shows the whole status line.
+  @Test(arguments: DetailWidth.all, ["SUCCESS", longChecks])
+  func thePRsStatusLineShowsWhole(width: CGFloat, checks: String) throws {
+    var session = try factSession()
+    session.pr?.checks = checks
+    let line = try #require(session.pr?.line)
+    let detail = HostedDetail(session, width: width)
+
+    let link = try #require(detail.hosted.prLinks.first?.frame)
+    // The header has 12 pt of padding on each side.
+    let whole = NSHostingController(rootView: Text(verbatim: line).font(.caption))
+      .sizeThatFits(in: CGSize(width: width - 24, height: .greatestFiniteMagnitude))
+    #expect(link.height >= whole.height - 1, "\(link.height) pt of \(whole.height)")
+    #expect(link.width >= whole.width - 1, "\(link.width) pt of \(whole.width)")
   }
 
   @Test(arguments: DetailWidth.all)

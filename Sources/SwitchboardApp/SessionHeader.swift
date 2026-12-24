@@ -153,8 +153,8 @@ struct SessionHeader: View {
     }
   }
 
-  /// A fact that is wider than its line truncates, and its help has the full text. The stack, the code owners, and the
-  /// commit counts never truncate.
+  /// A fact that is wider than its line truncates, and its help has the full text. The PR wraps instead, because its
+  /// brief can take the place of its help. The stack, the code owners, and the commit counts never truncate.
   @ViewBuilder private func view(_ fact: SessionInfo.Fact) -> some View {
     switch fact.kind {
     case .repo:
@@ -162,9 +162,10 @@ struct SessionHeader: View {
         .textSelection(.enabled)
     case .pr:
       if let url = fact.url {
-        Link(fact.text, destination: url).lineLimit(1)
+        // A `Link` ignores a text alignment that is set on it, so the label sets its own.
+        Link(destination: url) { Text(verbatim: fact.text).multilineTextAlignment(.leading) }
           .accessibilityLabel(PRLink.accessibilityLabel(fact.text))
-          .prBriefPopover(session, help: "\(fact.text)\n\(fact.help)")
+          .prBriefPopover(session, help: fact.help)
       }
     case .head:
       Text(fact.text).lineLimit(1).truncationMode(.middle).help(fact.help).textSelection(.enabled)
