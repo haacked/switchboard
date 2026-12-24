@@ -351,3 +351,133 @@ private struct CodexHome {
     #expect(try read(line(percent: percent)) == nil)
   }
 }
+
+/// The limits in an `account/rateLimits/read` result from `codex app-server`, or nil when it has no usable window.
+private func live(_ text: String) throws -> [UsageLimit]? {
+  CodexRollout.liveLimits(try JSONCoding.decoder.decode(JSON.self, from: Data(text.utf8)))
+}
+
+/// An `account/rateLimits/read` result in the shape of codex 0.172, with a 5-hour and a weekly window.
+private let rateLimitsRead = coreFixtures.appendingPathComponent("codex/rate-limits-read.json").path
+
+/// One window as raw JSON values: the percent, the minutes, and the reset in epoch seconds. A value of "omit"
+/// leaves its key out.
+struct RawWindow: Sendable, CustomTestStringConvertible {
+  var percent: String
+  var minutes: String
+  var resets: String
+
+  init(_ percent: String, _ minutes: String, _ resets: String) {
+    self.percent = percent
+    self.minutes = minutes
+    self.resets = resets
+  }
+
+  var testDescription: String { "(\(percent), \(minutes), \(resets))" }
+
+  /// The window in the rollout's snake_case keys.
+  var snake: String { object(["used_percent", "window_minutes", "resets_at"]) }
+
+  /// The window in the app-server's camelCase keys.
+  var camel: String { object(["usedPercent", "windowDurationMins", "resetsAt"]) }
+
+  private func object(_ keys: [String]) -> String {
+    let members = zip(keys, [percent, minutes, resets]).filter { $0.1 != "omit" }.map { #""\#($0.0)":\#($0.1)"# }
+    return "{" + members.joined(separator: ",") + "}"
+  }
+}
+
+/// The limits that the rollout reader takes from a `token_count` line with these windows.
+private func rolloutLimits(primary: String, secondary: String) -> [UsageLimit]? {
+  let line =
+    #"{"timestamp":"2026-11-20T09:15:30.250Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":\#(primary),"secondary":\#(secondary)}}}"#
+  return CodexRollout.reading(Data(line.utf8))?.limits
+}
+
+private func liveLimits(primary: String, secondary: String) throws -> [UsageLimit]? {
+  try live(#"{"rateLimits":{"limitId":"codex","primary":\#(primary),"secondary":\#(secondary)},"accountId":"x"}"#)
+}
+
+/// `CodexRollout.liveLimits`, which reads the result of `codex app-server`'s `account/rateLimits/read`.
+@Suite struct CodexRolloutLiveLimitsTests {
+  @Test func readsBothWindowsOfTheRecordedResult() throws {
+    let limits = try #require(try live(try String(contentsOfFile: rateLimitsRead, encoding: .utf8)))
+
+    #expect(limits.map(\.kind) == ["session", "weekly_all"])
+    #expect(limits.map(\.label) == ["5-hour", "Weekly"])
+    #expect(limits.map(\.percent) == [71, 42.5])
+    #expect(limits.map(\.resetsAt) == [1_797_358_708_000, 1_797_800_000_000])
+  }
+
+  /// The result that codex 0.172 gave for an account with only a weekly window, spent.
+  @Test func readsAWeeklyPrimaryWithANullSecondary() throws {
+    let result =
+      #"{"ordinaryUsageAllowed":false,"rateLimits":{"limitId":"codex","limitName":null,"normalModelSlug":null,"primary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":1797358708},"secondary":null,"credits":{"hasCredits":true,"unlimited":false,"balance":null},"individualLimit":null,"spendControlReached":false,"planType":"self_serve_business_prolite","rateLimitReachedType":null},"rateLimitResetCredits":{"availableCount":1,"credits":null},"accountId":"a9b22baa-0000-4000-8000-000000000000","rateLimitUpsell":null}"#
+
+    #expect(
+      try live(result) == [UsageLimit(kind: "weekly_all", label: "Weekly", percent: 100, resetsAt: 1_797_358_708_000)])
+  }
+
+  @Test func aWindowWithANullDurationIsDropped() throws {
+    let limits = try liveLimits(
+      primary: #"{"usedPercent":50,"windowDurationMins":null,"resetsAt":1797358708}"#,
+      secondary: #"{"usedPercent":20,"windowDurationMins":10080,"resetsAt":1797800000}"#)
+
+    #expect(limits?.map(\.kind) == ["weekly_all"])
+    #expect(limits?.map(\.percent) == [20])
+  }
+
+  /// The reader takes `rateLimits`, not the copy per limit id.
+  @Test func readsRateLimitsAndNotTheLimitsById() throws {
+    let result =
+      #"{"rateLimits":{"primary":{"usedPercent":30,"windowDurationMins":300,"resetsAt":1797358708},"secondary":null},"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":1797358708},"secondary":null}}}"#
+
+    #expect(try live(result)?.map(\.percent) == [30])
+  }
+
+  @Test(arguments: [
+    "{}",
+    #"{"rateLimits":null}"#,
+    #"{"rateLimits":{}}"#,
+    #"{"rateLimits":{"limitId":"codex","primary":null,"secondary":null}}"#,
+    #"{"rateLimits":{"primary":{"usedPercent":50,"windowDurationMins":null,"resetsAt":1797358708},"secondary":null}}"#,
+    #"{"rateLimits":{"primary":{"usedPercent":null,"windowDurationMins":300,"resetsAt":1797358708}}}"#,
+    #"{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":90,"windowDurationMins":300,"resetsAt":1797358708}}}}"#,
+    #"{"rateLimits":"codex"}"#,
+    "[]",
+  ])
+  func aResultWithoutAUsableWindowIsAFailure(_ result: String) throws {
+    #expect(try live(result) == nil)
+  }
+
+  // MARK: Parity with the rollout reader
+
+  static let windows: [RawWindow] = [
+    RawWindow("12.5", "300", "1795209852"),
+    RawWindow("100", "10080", "1797358708"),
+    RawWindow("10", "300", "null"),
+    RawWindow("10", "300", "omit"),
+    RawWindow("10", "300", #""1795209852""#),
+    RawWindow("10", "null", "1795209852"),
+    RawWindow("10", #""300""#, "1795209852"),
+    RawWindow("omit", "300", "1795209852"),
+  ]
+
+  /// A window gives the same limit, with the same kind and label, whichever source reports it.
+  @Test(arguments: windows)
+  func aPrimaryWindowReadsTheSameAsInARollout(_ w: RawWindow) throws {
+    let rollout = rolloutLimits(primary: w.snake, secondary: "null")
+
+    #expect(try liveLimits(primary: w.camel, secondary: "null") == rollout)
+  }
+
+  /// A secondary window reads the same alongside a usable primary, so a window that one source drops the other
+  /// drops too.
+  @Test(arguments: windows)
+  func aSecondaryWindowReadsTheSameAsInARollout(_ w: RawWindow) throws {
+    let primary = RawWindow("40", "300", "1795209852")
+    let rollout = rolloutLimits(primary: primary.snake, secondary: w.snake)
+
+    #expect(try liveLimits(primary: primary.camel, secondary: w.camel) == rollout)
+  }
+}
