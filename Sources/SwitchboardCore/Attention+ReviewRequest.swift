@@ -85,6 +85,9 @@ extension Attention {
       !facts.dependencies.contains(where: \.holds)
     else { return nil }
     let checks = Triage.capitalized(ChecksRollup.text(pr.ciChecks, except: pr.approvalGap) ?? "no checks")
+    let number = "#\(pr.number) "
+    // The card draws the summary as Markdown, and the PR's author wrote the title.
+    let title = number + MarkdownText.escaped(oneLine(pr.title, max: 200 - number.count))
     return Verdict(
       state: .needsYou, reason: "#\(pr.number) is ready for review",
       options: [TriageOption(label: "Request review", action: .requestReview, recommended: true)],
@@ -92,7 +95,7 @@ extension Attention {
         [Callout(kind: .warning, title: "The last review request failed", body: $0)]
       } ?? [],
       summary:
-        "\(oneLine("#\(pr.number) \(pr.title)", max: 200))\n\(checks). Nobody has reviewed it, and GitHub asks nobody to."
+        "\(title)\n\(checks). Nobody has reviewed it, and GitHub asks nobody to."
     )
   }
 }

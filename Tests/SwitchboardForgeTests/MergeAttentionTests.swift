@@ -1079,3 +1079,52 @@ extension MergeAttentionTests {
     }
   }
 }
+
+/// Text from GitHub or CI that a rule's card draws as Markdown. Each case is a hostile text and the PR that carries it.
+@Suite struct RuleCardOutsideTextTests {
+  private func item(_ pr: PullRequest) throws -> TriageItem {
+    let f = try summaryFacts(pr)
+    let v = verdict(f)
+    return try #require(Triage.item(f, v, kind: .work))
+  }
+
+  private func markdown(_ item: TriageItem) -> [String] { [item.summary] + item.callouts.map(\.body) }
+
+  @Test(arguments: hostileText)
+  func aPRTitleRendersNoLink(_ title: String) throws {
+    var pr = samplePR(reviewDecision: .reviewRequired, reviewRequests: [])
+    pr.title = title
+
+    let item = try item(pr)
+
+    #expect(item.summary.contains("Nobody has reviewed it"))
+    #expect(!markdown(item).contains(where: rendersALinkOrImage), "\(markdown(item))")
+  }
+
+  @Test(arguments: [
+    "[x](file:///etc/passwd)", "<file:///etc/passwd>", "<a href=\"smb://h/s\">x</a>", "\u{0600}[x](smb://h/s)",
+  ])
+  func aDepotJobNameRendersNoLink(_ name: String) throws {
+    let item = try item(withDepot(samplePR(reviewDecision: .reviewRequired), sampleDepot([name])))
+
+    #expect(item.callouts.map(\.title) == ["Depot CI failed on #42"])
+    #expect(!markdown(item).contains(where: rendersALinkOrImage), "\(markdown(item))")
+  }
+
+  @Test(arguments: [
+    "[x](file:///etc/passwd)", "<file:///etc/passwd>", "<a href=\"smb://h/s\">x</a>", "\u{0600}[x](smb://h/s)",
+  ])
+  func aFailedCheckNameRendersNoLink(_ name: String) throws {
+    var pr = readyPR(
+      reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED", on: samplePRHead)], checks: "FAILURE",
+      queue: .submitted, trunkConfig: true)
+
+    pr.failedChecks = Box(
+      FailedChecks(failed: [FailedCheck(name: name, conclusion: "FAILURE", required: true)], onlyCancelled: false))
+
+    let item = try item(pr)
+
+    #expect(item.callouts.map(\.title) == ["Trunk holds #42 until its checks pass"])
+    #expect(!markdown(item).contains(where: rendersALinkOrImage), "\(markdown(item))")
+  }
+}

@@ -184,8 +184,8 @@ enum SourceAudit {
         ].map { SourceAudit.app + $0 })
   }
 
-  /// A new view that draws text from GitHub, PostHog, or a tracker joins this list. The other views in the list above
-  /// draw text that Claude, sbd, or the user wrote, where a `file:` link is allowed.
+  /// A new view that draws a body from GitHub, PostHog, or a tracker joins this list. A `file:` link is allowed in text
+  /// that Claude, sbd, or the user wrote.
   @Test(arguments: ["IssuesView.swift", "SelfDrivingView.swift", "WorkItemsView.swift"])
   func aViewThatDrawsOutsideTextLimitsItsLinks(_ file: String) throws {
     let source = try String(contentsOfFile: "\(SourceAudit.sources)/\(SourceAudit.app)\(file)", encoding: .utf8)

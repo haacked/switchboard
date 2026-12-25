@@ -115,7 +115,7 @@ extension Attention {
       return Verdict(
         state: .needsYou, reason: reason + run.failureSummary(max: 70 - reason.count),
         options: [ask("Fix the checks", "Fix the failing Depot CI on \(n): \(failure)")],
-        callouts: [Callout(kind: .warning, title: "Depot CI failed on \(n)", body: failure)])
+        callouts: [Callout(kind: .warning, title: "Depot CI failed on \(n)", body: MarkdownText.escaped(failure))])
     }
     if pr.inMergeQueue == true { return Verdict(state: .waiting, reason: "\(n) is in the merge queue") }
     guard let blocker = mergeBlocker(pr, facts) else { return readyToMerge(pr, facts) }
@@ -149,7 +149,7 @@ extension Attention {
         callouts: [
           Callout(
             kind: .warning, title: oneLine("Trunk holds \(n) until its checks pass", max: TriageCard.labelLength),
-            body: "Failed: \(list).")
+            body: "Failed: \(MarkdownText.escaped(list)).")
         ])
     // `isApproved` excludes a draft, and `openPR` returns on a conflict first.
     // A dependency or Trunk's queue holds the PR, so other rules report it.
