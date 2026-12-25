@@ -148,8 +148,8 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
   /// `cancel` can end this sign-in, so no change that cancels one falls between the two.
   ///
   /// `isAllowed` says whether the user said yes to exactly these hosts. It runs, without a lock held, when the sign-in
-  /// uses different hosts and no callback would prove its page. For false, this answers the question, and nothing was
-  /// registered, opened, or sent to a token endpoint.
+  /// uses different hosts and sbd could accept a callback that doesn't name the issuer. For false, this answers the
+  /// question, and nothing was registered, opened, or sent to a token endpoint.
   func begin(
     check: () throws -> Void = {}, isAllowed: (SignInHosts) throws -> Bool, finish: @escaping Finish
   ) throws -> SignInAnswer {

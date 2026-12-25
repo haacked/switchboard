@@ -200,6 +200,21 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(text == SignInHosts.sample.text(for: "Tickets"))
   }
 
+  @Test func voiceOverReadsEachQuestionOnce() {
+    let first = SignInQuestion(id: UUID(), hosts: .sample)
+    let second = SignInQuestion(id: UUID(), hosts: .sample)
+    func text(_ old: (SignInProgress, SignInQuestion?), _ new: (SignInProgress, SignInQuestion?)) -> String? {
+      AnnouncedSignIn(progress: new.0, question: new.1)
+        .announcement(after: .init(progress: old.0, question: old.1), source: "Tickets", cancelled: false)
+    }
+    let question = SignInHosts.sample.text(for: "Tickets")
+
+    #expect(text((Self.idle, nil), (Self.idle, first)) == question)
+    #expect(text((Self.idle, first), (Self.idle, second)) == question)
+    #expect(text((Self.waitingAgain, first), (Self.signedIn, first)) == nil)
+    #expect(text((Self.waiting, nil), (Self.signedIn, nil)) == "You're signed in to Tickets")
+  }
+
   @Test(
     arguments: [
       (nil, nil, nil), (false, idle, nil),
@@ -766,6 +781,21 @@ extension BoardModelSignInTests {
 
     #expect(tab.current.button(button) != nil)
     #expect(tab.current.button("Continue") == nil)
+  }
+
+  /// Settings offers a sign-in also when the tab says that the source needs settings.
+  @Test(arguments: [(.needsSignIn, true), (.needsSettings, false)] as [(SourceDescriptor.State, Bool)])
+  func settingsIsSilentOnlyWhileTheTabShowsTheQuestionToo(
+    _ state: SourceDescriptor.State, _ tabSpeaks: Bool
+  ) async throws {
+    let (model, _) = try await askedModel()
+    model.apply(itemSources: [source(state: state, signIn: Self.idle)])
+    let asked = try #require(question(model))
+
+    #expect(model.tabAnnouncesSignIn(of: "fixture", question: asked) == tabSpeaks)
+    #expect(model.tabAnnouncesSignIn(of: "fixture", question: nil))
+    model.show(.inbox)
+    #expect(!model.tabAnnouncesSignIn(of: "fixture", question: asked))
   }
 
   @Test func continueInTheTabSendsTheShownHosts() async throws {

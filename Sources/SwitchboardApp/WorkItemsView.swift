@@ -18,11 +18,14 @@ struct WorkItemsView: View {
     // The tab closes a moment after sbd drops its source.
     if let source = model.itemSource(sourceID) {
       let content = model.itemsContent(of: source)
-      let question = content.offersSignIn ? model.signInQuestion(of: sourceID) : nil
+      let question = model.signInQuestion(of: sourceID, in: content)
       WorkItemsPane(source: source, content: content, question: question)
         .onAppear { model.refreshItems(sourceID, olderThan: 60) }
+        // Settings reads a question that this tab doesn't show. Without the mute, the tab could say that the user is
+        // signed in while the question waits.
         .announcesSignIn(
-          model.signInProgress(of: source), question: question, of: sourceID, title: source.title, model: model)
+          model.signInProgress(of: source), question: question, of: sourceID, title: source.title, model: model,
+          isMuted: question == nil && model.signInQuestion(of: sourceID) != nil)
     }
   }
 }
@@ -34,20 +37,26 @@ extension View {
     isMuted: Bool = false
   ) -> some View {
     onChange(of: AnnouncedSignIn(progress: progress, question: question)) { old, new in
-      guard !isMuted, new.question == nil || new.question != old.question else { return }
+      guard !isMuted else { return }
       let cancelled = model.work.signIns[id]?.isCancel == true
-      if let text = SignInProgress.announcement(
-        from: old.progress, to: new.progress, source: title, cancelled: cancelled, question: new.question?.hosts)
-      {
+      if let text = new.announcement(after: old, source: title, cancelled: cancelled) {
         AccessibilityNotification.Announcement(text).post()
       }
     }
   }
 }
 
-private struct AnnouncedSignIn: Equatable {
+/// What a view shows of a sign-in, for VoiceOver.
+struct AnnouncedSignIn: Equatable {
   let progress: SignInProgress?
   let question: SignInQuestion?
+
+  /// nil while the question that `old` had still shows, because VoiceOver reads each question once.
+  func announcement(after old: Self, source: String, cancelled: Bool) -> String? {
+    guard question == nil || question != old.question else { return nil }
+    return SignInProgress.announcement(
+      from: old.progress, to: progress, source: source, cancelled: cancelled, question: question?.hosts)
+  }
 }
 
 private struct WorkItemsPane: View {

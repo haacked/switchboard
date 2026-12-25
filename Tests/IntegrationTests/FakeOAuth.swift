@@ -102,10 +102,10 @@ final class FakeOAuth: @unchecked Sendable {
     set { lock.withLock { sends = newValue } }
   }
 
-  /// Names the authorize page on a new port in every later metadata answer, or on the issuer's port again. Every port
-  /// serves the same endpoints with the same codes and tokens.
-  func servePage(onItsOwnPort: Bool) throws {
-    let listener = onItsOwnPort ? try openPage() : nil
+  /// Names the authorize page on a new port in every later metadata answer. Every port serves the same endpoints with
+  /// the same codes and tokens.
+  func movePage() throws {
+    let listener = try openPage()
     lock.withLock { page = listener }
   }
 

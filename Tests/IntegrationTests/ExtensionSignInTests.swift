@@ -176,7 +176,7 @@ import Testing
     let b = try ExtensionBench(signIn: true)
     b.oauth.promisesIssuer = false
     b.oauth.sendsIssuer = false
-    try b.oauth.servePage(onItsOwnPort: true)
+    try b.oauth.movePage()
     try b.add(b.withSignIn())
     return b
   }
@@ -303,7 +303,7 @@ import Testing
     #expect(try b.beginSignIn() == .question(hosts), "a new install")
     try finish(b.startSignIn(hosts: hosts))
 
-    try b.oauth.servePage(onItsOwnPort: true)
+    try b.oauth.movePage()
     let moved = b.oauth.hosts
     try #require(moved != hosts)
     #expect(try b.beginSignIn() == .question(moved), "another page")
@@ -356,7 +356,7 @@ import Testing
 
   @Test func aCallbackThatMustNameTheIssuerNeedsNoQuestion() throws {
     let b = try ExtensionBench(signIn: true)
-    try b.oauth.servePage(onItsOwnPort: true)
+    try b.oauth.movePage()
     try b.add(b.withSignIn())
 
     try b.signIn()
@@ -380,7 +380,7 @@ import Testing
     try b.signIn()
     var record = try #require(b.record)
     #expect(record.hostsPassed == nil)
-    try b.oauth.servePage(onItsOwnPort: true)
+    try b.oauth.movePage()
     record.tokenEndpoint = "\(b.oauth.pageOrigin)/token"
     record.expiresAtMs = 1
     record.renewAtMs = 1

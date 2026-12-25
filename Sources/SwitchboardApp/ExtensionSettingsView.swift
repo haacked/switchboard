@@ -126,10 +126,9 @@ private struct ExtensionDetail: View {
     }
     .frame(maxWidth: .infinity)
     .clickAnchor("ext-pane-detail-\(info.id)")
-    // The extension's own tab says it while it shows.
     .announcesSignIn(
       signIn, question: question, of: info.id, title: info.name, model: model,
-      isMuted: model.visibleView == .source(info.id))
+      isMuted: model.tabAnnouncesSignIn(of: info.id, question: question))
   }
 
   @ViewBuilder private func state(_ signIn: SignInProgress?) -> some View {

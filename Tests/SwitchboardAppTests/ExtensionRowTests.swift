@@ -661,6 +661,7 @@ extension ExtensionRowTests {
 
     /// A second click on Sign In can land on Continue.
     @Test func continueWaitsAndThenAnswersTheShownHosts() async throws {
+      let start = ContinuousClock.now
       let view = try HostedQuestion(Self.question())
 
       #expect(!view.canContinue)
@@ -668,6 +669,7 @@ extension ExtensionRowTests {
       #expect(view.answers == [])
 
       try await view.waitUntilItCanContinue()
+      #expect(ContinuousClock.now - start >= .seconds(1))
       view.press("Continue")
       #expect(view.answers == [.sample])
       #expect(view.cancels == 0)
@@ -687,12 +689,14 @@ extension ExtensionRowTests {
       let view = try HostedQuestion(Self.question())
       try await view.waitUntilItCanContinue()
 
+      let start = ContinuousClock.now
       try view.show(Self.question(hosts))
       #expect(!view.canContinue)
       view.press("Continue")
       #expect(view.answers == [])
 
       try await view.waitUntilItCanContinue()
+      #expect(ContinuousClock.now - start >= .seconds(1))
       view.press("Continue")
       #expect(view.answers == [hosts])
     }

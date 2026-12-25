@@ -266,6 +266,20 @@ extension BoardModel {
     work.signIns[source].flatMap { request in request.question.map { .init(id: request.id, hosts: $0.hosts) } }
   }
 
+  /// The question that the source's tab shows with this content, or nil. A tab whose source needs something else first
+  /// shows none.
+  func signInQuestion(of source: String, in content: WorkItemsContent) -> SignInQuestion? {
+    content.offersSignIn ? signInQuestion(of: source) : nil
+  }
+
+  /// Whether the source's tab is in view and tells VoiceOver how the sign-in goes on, so Settings stays silent.
+  /// `question` is the one that Settings shows.
+  func tabAnnouncesSignIn(of id: String, question: SignInQuestion?) -> Bool {
+    guard visibleView == .source(id) else { return false }
+    guard question != nil else { return true }
+    return itemSource(id).flatMap { signInQuestion(of: id, in: itemsContent(of: $0)) } != nil
+  }
+
   /// Drops the question without an answer. sbd hears nothing, because no sign-in waits there.
   func dropSignInQuestion(of source: String) { work.signIns[source]?.question = nil }
 
