@@ -801,10 +801,9 @@ check_shell() {
   [ "$result" = "pressed Remove Session…" ] || fail "the toolbar has no Remove Session…: $result"
   keeps_confirmation "a session" pressed session-remove-cancel
   # The app reads the follow-ups every 5 s. Its refresh, every 1 s, clears the selection of a session that it does not
-  # list, so the sleep outlasts one refresh.
-  followup_selected() { app select "$followup" >/dev/null; sleep 1.2; result=$(app where); [ "$result" = "session(\"$followup\")" ]; }
-  wait_for 20 followup_selected || fail "the app did not show the follow-up: $result"
-  wait_for 10 pressed followup-remove || fail "the follow-up has no trash button: $result"
+  # list, so each try selects the follow-up again. Only the follow-up's own view has the trash button.
+  followup_trash_pressed() { app select "$followup" >/dev/null; pressed followup-remove; }
+  wait_for 20 followup_trash_pressed || fail "the app did not show the follow-up's trash button: $result"
   keeps_confirmation "a follow-up" sheet_pressed Cancel
   sb followup rm "$followup" >/dev/null
   app width restore >/dev/null

@@ -135,7 +135,7 @@ struct SwitchboardApp: App {
             }
           }
           .shortcut(.acknowledge)
-          .disabled(acknowledgeTarget?.canAcknowledge != true)
+          .disabled(!model.canAcknowledgeFromMenu)
           Button("Explain Last Reply…") { model.track(.explainReply) { model.openExplain() } }
             .shortcut(.explainReply)
             .disabled(model.anySheetOpen || model.explainTarget == nil)
