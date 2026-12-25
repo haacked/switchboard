@@ -1080,8 +1080,13 @@ extension MergeAttentionTests {
   }
 }
 
-/// Text from GitHub or CI that a rule's card draws as Markdown. Each case is a hostile text and the PR that carries it.
+/// Text from GitHub or CI that a rule's card draws as Markdown.
 @Suite struct RuleCardOutsideTextTests {
+  /// Links that hide their URL and that fit in a rule's reason, which `oneLine` cuts.
+  static let hostileNames = [
+    "[x](file:///etc/passwd)", "<file:///etc/passwd>", "<a href=\"smb://h/s\">x</a>", "\u{0600}[x](smb://h/s)",
+  ]
+
   private func item(_ pr: PullRequest) throws -> TriageItem {
     let f = try summaryFacts(pr)
     let v = verdict(f)
@@ -1101,9 +1106,7 @@ extension MergeAttentionTests {
     #expect(!markdown(item).contains(where: rendersALinkOrImage), "\(markdown(item))")
   }
 
-  @Test(arguments: [
-    "[x](file:///etc/passwd)", "<file:///etc/passwd>", "<a href=\"smb://h/s\">x</a>", "\u{0600}[x](smb://h/s)",
-  ])
+  @Test(arguments: hostileNames)
   func aDepotJobNameRendersNoLink(_ name: String) throws {
     let item = try item(withDepot(samplePR(reviewDecision: .reviewRequired), sampleDepot([name])))
 
@@ -1111,14 +1114,11 @@ extension MergeAttentionTests {
     #expect(!markdown(item).contains(where: rendersALinkOrImage), "\(markdown(item))")
   }
 
-  @Test(arguments: [
-    "[x](file:///etc/passwd)", "<file:///etc/passwd>", "<a href=\"smb://h/s\">x</a>", "\u{0600}[x](smb://h/s)",
-  ])
+  @Test(arguments: hostileNames)
   func aFailedCheckNameRendersNoLink(_ name: String) throws {
     var pr = readyPR(
       reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED", on: samplePRHead)], checks: "FAILURE",
       queue: .submitted, trunkConfig: true)
-
     pr.failedChecks = Box(
       FailedChecks(failed: [FailedCheck(name: name, conclusion: "FAILURE", required: true)], onlyCancelled: false))
 
