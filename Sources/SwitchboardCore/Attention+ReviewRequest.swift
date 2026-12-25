@@ -85,9 +85,8 @@ extension Attention {
       !facts.dependencies.contains(where: \.holds)
     else { return nil }
     let checks = Triage.capitalized(ChecksRollup.text(pr.ciChecks, except: pr.approvalGap) ?? "no checks")
-    let number = "#\(pr.number) "
     // The card draws the summary as Markdown, and the PR's author wrote the title.
-    let title = number + MarkdownText.escaped(oneLine(pr.title, max: 200 - number.count))
+    let title = MarkdownText.withoutHiddenLinks(oneLine("#\(pr.number) \(pr.title)", max: 200))
     return Verdict(
       state: .needsYou, reason: "#\(pr.number) is ready for review",
       options: [TriageOption(label: "Request review", action: .requestReview, recommended: true)],

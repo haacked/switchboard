@@ -1109,11 +1109,9 @@ public enum Triage {
   }
 
   /// A rule's reason for a card, which draws it as Markdown. The reason can hold a check or CI job name that an outsider
-  /// wrote. A link can hide its URL behind a label only with `[` or `<`, so any other reason stays as it is, because
-  /// hover cards and `sb` show it as plain text.
+  /// wrote.
   private static func reasonMarkdown(_ reason: String) -> String {
-    let text = capitalized(reason)
-    return text.unicodeScalars.contains { $0 == "[" || $0 == "<" } ? MarkdownText.escaped(text) : text
+    MarkdownText.withoutHiddenLinks(capitalized(reason))
   }
 
   static func ruleItem(_ verdict: Verdict) -> TriageItem {

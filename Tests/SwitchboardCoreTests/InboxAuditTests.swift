@@ -76,6 +76,8 @@ private func checks(_ s: SessionSummary) -> [InboxAudit.Check] { InboxAudit.chec
       summary: "Merge main in; #42 conflicts with main.",
       options: [fixChecks], source: .rule)
     #expect(checks(summary(state: .needsYou, reply: "Pushed.", item: conflict)) == [.summaryRepeatsTitle])
+    let bracketed = Triage.ruleItem(Verdict(state: .needsYou, reason: "fix Depot CI on #42: build [arm64]"))
+    #expect(checks(summary(state: .needsYou, reply: "Pushed.", item: bracketed)) == [.summaryRepeatsTitle])
     let told = ruleItem(summary: "Last reply: the review found 1 blocking issue.")
     #expect(checks(summary(state: .needsYou, reply: "Pushed.", item: told)).isEmpty)
   }

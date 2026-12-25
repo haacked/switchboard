@@ -789,6 +789,25 @@ extension MarkdownText {
     return String(out)
   }
 
+  /// The text with a word joiner, which draws nothing, after each `]` and `<`. A Markdown link, image, or HTML tag needs
+  /// one of them followed at once by its next character, so the text can't hide a URL behind a label. A link to a
+  /// session stays, because wait lines hold them. The text keeps its other Markdown, and a bare web or mail address still
+  /// becomes a link. Use it instead of `escaped` for a string that is also shown as plain text, where a backslash would
+  /// show.
+  static func withoutHiddenLinks(_ text: String) -> String {
+    let sessionLink = "(\(SessionLink.prefix)".unicodeScalars
+    let scalars = text.unicodeScalars
+    var out = String.UnicodeScalarView()
+    for i in scalars.indices {
+      let c = scalars[i]
+      out.append(c)
+      if c == "<" || c == "]" && !scalars[scalars.index(after: i)...].starts(with: sessionLink) {
+        out.append("\u{2060}")
+      }
+    }
+    return String(out)
+  }
+
   static let alwaysEscaped = Set("\\`*_[]<>!#|~&".unicodeScalars)
 }
 
