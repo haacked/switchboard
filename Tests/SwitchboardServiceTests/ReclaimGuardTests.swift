@@ -203,6 +203,12 @@ enum NestedCheckout: String, CaseIterable {
       try #require(r.status == 0, Comment(rawValue: r.stderr))
     case .cleanClone, .modifiedFile, .untrackedFile, .unpushedCommit, .skipWorktreeEdit, .assumeUnchangedEdit,
       .ignoredFile, .ignoredFolder:
+      if self == .ignoredFile || self == .ignoredFolder {
+        // A pattern in the clone's own info/exclude would keep the checkout by itself.
+        try write("\(source)/.gitignore", "/.env\n/out\n")
+        try git(source, "add", ".gitignore")
+        try git(source, "commit", "-qm", "ignore")
+      }
       try Self.clone(source, to: folder)
       if self == .modifiedFile { try write("\(folder)/README", "edited") }
       if self == .untrackedFile { try write("\(folder)/notes.txt") }
@@ -211,7 +217,6 @@ enum NestedCheckout: String, CaseIterable {
         try write("\(folder)/README", "edited")
       }
       if self == .ignoredFile || self == .ignoredFolder {
-        try "/.env\n/out\n".write(toFile: "\(folder)/.git/info/exclude", atomically: true, encoding: .utf8)
         try write(self == .ignoredFile ? "\(folder)/.env" : "\(folder)/out/app.bin")
       }
       if self == .unpushedCommit {

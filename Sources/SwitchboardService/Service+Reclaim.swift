@@ -223,10 +223,10 @@ extension Service {
     }
   }
 
-  /// The paths of `paths` under which a git checkout holds work that a delete would lose. git lists a wholly ignored
-  /// folder as one path, so the session's own status doesn't show a checkout inside it, such as a dependency under
-  /// SwiftPM's `.build/checkouts`. A bare repository under a path keeps the path too. It throws when it can't search
-  /// a path. It runs off the state queue.
+  /// The paths of `paths` that hold a git checkout that sbd can't show to be a clone that nobody worked in. git lists a
+  /// wholly ignored folder as one path, so the session's own status doesn't show a checkout inside it, such as a
+  /// dependency under SwiftPM's `.build/checkouts`. A bare repository under a path keeps the path too. It throws when it
+  /// can't search a path. It runs off the state queue.
   func pathsHoldingWork(_ paths: [String], in cwd: String) throws -> Set<String> {
     var held: Set<String> = []
     for path in paths {
