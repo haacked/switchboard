@@ -13,12 +13,10 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
-        include:
-          - { part: 5, shards: 4 }
-          - { part: 4, shards: 2 }
-          - { part: 4, shards: 3 }
-          - { part: 4, shards: 4 }
+        part: [4, 5]
+        sample: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - run: brew install tmux
@@ -28,4 +26,4 @@ jobs:
           source bin/lib/swift-testing.sh
           use_part_targets "${{ matrix.part }}" 5
           build_tests_without_warnings "$RUNNER_TEMP/build.log"
-      - run: bin/test --shards "${{ matrix.shards }}" --part "${{ matrix.part }}/5"
+      - run: bin/test --shards 4 --part "${{ matrix.part }}/5"
