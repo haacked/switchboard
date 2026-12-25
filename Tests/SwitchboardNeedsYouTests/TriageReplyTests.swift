@@ -466,14 +466,16 @@ private let decision = PendingDecision(
   }
 
   /// The user must fix what stopped claude before any answer reaches it.
-  @Test(arguments: [
-    [event("StopFailure", 4, ["error": "rate_limit"])],
-    [event("StopFailure", 4, ["error": "authentication_failed"])],
-    [event("exited", 4), event("resumed", 5), event("trust_closed", 6)],
-  ])
-  func whatStoppedThePromptKeepsItsItem(_ end: [Event]) throws {
+  @Test(
+    arguments: ["Yes", "<task-notification>the job ended</task-notification>"],
+    [
+      [event("StopFailure", 4, ["error": "rate_limit"])],
+      [event("StopFailure", 4, ["error": "authentication_failed"])],
+      [event("exited", 4), event("resumed", 5), event("trust_closed", 6)],
+    ])
+  func whatStoppedThePromptKeepsItsItem(_ prompt: String, _ end: [Event]) throws {
     var f = try depotFacts(yesNoOffer)
-    for e in [event("UserPromptSubmit", 3, ["prompt": "Yes"])] + end { f.apply(e) }
+    for e in [event("UserPromptSubmit", 3, ["prompt": .string(prompt)])] + end { f.apply(e) }
     let v = Attention.evaluate(session(), f, now: 10)
 
     let built = try #require(Triage.item(f, v, kind: .work))

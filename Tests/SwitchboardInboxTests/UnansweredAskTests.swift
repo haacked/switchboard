@@ -78,6 +78,7 @@ enum BesideAsk: String, CaseIterable, Sendable {
     #expect(v.state == .needsYou)
     #expect(v.source == .reply)
     #expect(v.also == [wait])
+    #expect(f.userPromptSinceReply == (turn.prompt == .user ? true : nil))
     #expect(beside.item(f)?.title.hasPrefix("Answer: Which database") == true)
   }
 
@@ -140,8 +141,8 @@ enum BesideAsk: String, CaseIterable, Sendable {
     #expect(built.ref == "stop:1")
   }
 
-  @Test(arguments: StoplessTurn.all([.user]), BesideAsk.allCases)
-  func theUsersPromptLeavesTheFallbackFromTheReply(_ turn: StoplessTurn, _ beside: BesideAsk) throws {
+  @Test(arguments: StoplessTurn.all([.user, .peer]), BesideAsk.allCases)
+  func aUsersOrPeersPromptLeavesTheFallbackFromTheReply(_ turn: StoplessTurn, _ beside: BesideAsk) throws {
     let built = try #require(beside.item(try beside.facts(proseQuestion, summarized: true, then: turn.events)))
 
     #expect(built.source == .fallback)

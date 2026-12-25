@@ -620,8 +620,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// How many messages wait in sbd's queue for the session: for a paused session's resume, for the end of the
   /// turn, or for claude's next start. It is nil when the session isn't paused and its queue is empty.
   public var heldMessages: Int?
-  /// True when a prompt that the user sent arrived after `lastReply` was written, so the reply's question is answered.
-  /// Nil otherwise.
+  /// True when a prompt that the user sent arrived after `lastReply` was written. Nil otherwise. When that prompt's
+  /// turn ended without a Stop, an ask in the reply is still open.
   public var replyAnswered: Bool?
   /// The background jobs that run under the session's claude, or nil when none runs.
   public var backgroundJobs: Int?
