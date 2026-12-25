@@ -61,6 +61,16 @@ struct HostedView {
     window.contentView = host
     host.layoutSubtreeIfNeeded()
 
+    let found = Self.elements(under: host)
+    elements = found
+    if found.isEmpty {
+      Issue.record(
+        "The hosted view exposes no accessibility elements. AXEnhancedUserInterface did not build the tree for an unshown window.",
+        sourceLocation: sourceLocation)
+    }
+  }
+
+  private static func elements(under root: NSObject) -> [HostedElement] {
     var found: [HostedElement] = []
     func walk(_ object: NSObject) {
       for case let child as NSObject in (object.value(forKey: "accessibilityChildren") as? [Any]) ?? [] {
@@ -72,13 +82,15 @@ struct HostedView {
         walk(child)
       }
     }
-    walk(host)
-    elements = found
-    if found.isEmpty {
-      Issue.record(
-        "The hosted view exposes no accessibility elements. AXEnhancedUserInterface did not build the tree for an unshown window.",
-        sourceLocation: sourceLocation)
-    }
+    walk(root)
+    return found
+  }
+
+  /// The elements as the view draws them now. `elements` holds the ones from before any press.
+  func currentElements() -> [HostedElement] {
+    guard let host = window.contentView else { return [] }
+    host.layoutSubtreeIfNeeded()
+    return Self.elements(under: host)
   }
 
   var prLinks: [HostedElement] {
