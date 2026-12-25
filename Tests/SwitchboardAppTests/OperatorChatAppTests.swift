@@ -940,16 +940,17 @@ enum TaskLinkTarget: CaseIterable {
   }
 }
 
-/// What the chat waits on the user for when its pane would paste. A permission, question, trust, or account
+/// What the chat waits on the user for when its pane would paste. A permission, question, trust, account, or servers
 /// dialog, or a claude that can't go on, shows in the pane in place of the prompt. An MCP, send, or script card shows only in the
 /// app, and the pane keeps its prompt.
 enum InsertWait: CaseIterable {
-  case nothing, permissionCard, questionCard, trustCard, accountCard, openPrompt, blockedClaude, mcpCard, sendCard,
+  case nothing, permissionCard, questionCard, trustCard, accountCard, serversCard, openPrompt, blockedClaude, mcpCard,
+    sendCard,
     scriptCard
 
   var coversPrompt: Bool {
     switch self {
-    case .permissionCard, .questionCard, .trustCard, .accountCard, .openPrompt, .blockedClaude: true
+    case .permissionCard, .questionCard, .trustCard, .accountCard, .serversCard, .openPrompt, .blockedClaude: true
     case .nothing, .mcpCard, .sendCard, .scriptCard: false
     }
   }
@@ -962,6 +963,7 @@ enum InsertWait: CaseIterable {
     case .questionCard: s = try carded(s, kind: .question)
     case .trustCard: s = try carded(s, kind: .trust)
     case .accountCard: s = try carded(s, kind: .account)
+    case .serversCard: s = try carded(s, kind: .projectServers)
     case .mcpCard: s = try carded(s, kind: .mcp)
     case .sendCard: s = try carded(s, kind: .send)
     case .scriptCard: s = try carded(s, kind: .script)

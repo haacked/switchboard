@@ -63,22 +63,16 @@ struct HostedView {
     window.contentView = host
     host.layoutSubtreeIfNeeded()
 
-    elements = Self.elements(in: host)
-    if elements.isEmpty {
+    let found = Self.elements(under: host)
+    elements = found
+    if found.isEmpty {
       Issue.record(
         "The hosted view exposes no accessibility elements. AXEnhancedUserInterface did not build the tree for an unshown window.",
         sourceLocation: sourceLocation)
     }
   }
 
-  /// The elements that the view shows now. `elements` holds the ones of its first layout.
-  var current: [HostedElement] {
-    guard let host = window.contentView else { return [] }
-    host.layoutSubtreeIfNeeded()
-    return Self.elements(in: host)
-  }
-
-  static func elements(in root: NSObject) -> [HostedElement] {
+  static func elements(under root: NSObject) -> [HostedElement] {
     // The rows of a `List` don't answer every key, and a key without an answer raises an exception.
     func value(_ key: String, of object: NSObject) -> Any? {
       object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
@@ -96,6 +90,13 @@ struct HostedView {
     }
     walk(root)
     return found
+  }
+
+  /// The elements as the view draws them now. `elements` holds the ones from before any press.
+  func currentElements() -> [HostedElement] {
+    guard let host = window.contentView else { return [] }
+    host.layoutSubtreeIfNeeded()
+    return Self.elements(under: host)
   }
 
   var prLinks: [HostedElement] {

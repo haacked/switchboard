@@ -103,6 +103,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var trustLaunch: Int64?
   /// Whether claude exited at the workspace trust dialog since its last launch.
   public var exitedAtTrust = false
+  /// What sbd recorded about the last new MCP servers dialog. A launch clears it.
+  public var serversRecord: Box<ServersLaunch>?
   /// Whether claude exited or stopped at the account dialog since its last launch. sbd then starts it again only
   /// for a new message, because the next start shows the dialog again.
   public var exitedAtAccountDialog = false
@@ -119,12 +121,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Whether the main session sent any hook since the last launch. Claude
   /// sends none while the trust dialog shows.
   public var hookSinceLaunch = false
+  /// Whether sbd holds a message because the screen has shown no prompt box for `Service.promptBoxMs`, as `prompt_box`
+  /// records. A turn's start, a launch, a SessionStart, and claude's exit clear it.
+  public var promptBoxMissing = false
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
   /// window. A built-in command's paste does not set it, because Claude Code sends no UserPromptSubmit for one.
-  /// `requeued` clears it, and so does `trust_closed`, because both move the message to the queue. For a Codex
-  /// session that runs none of sbd's hooks, `rollout-turn-ended` clears it once the rollout shows the prompt's turn
-  /// ended.
+  /// `requeued` clears it, and so do `trust_closed` and `servers_closed`, because each moves the message to the queue.
+  /// For a Codex session that runs none of sbd's hooks, `rollout-turn-ended` clears it once the rollout shows the
+  /// prompt's turn ended.
   public var promptOnItsWaySince: Int64?
 
   /// How long a prompt that sbd passed at launch counts as pending when claude takes none. Past it, the session
@@ -324,7 +329,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The PR's last move back on the board. It clears when the PR gets back to
   /// the column it left, or when the session's PR changes or goes away.
   /// `noteBoard` sets it.
-  public var boardBack: BoardMove?
+  public var boardBack: Box<BoardMove>?
   /// Set from a `link_down` until the next `link_up`: sbd can't read the session's host, so the events that
   /// would update these facts are not arriving.
   public var unread: UnreadHost?
@@ -375,6 +380,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The times that the user acted to move the session on, over all its conversations. The box keeps `SessionFacts`
   /// small enough for the server threads' stacks.
   public var interventions = Box(InterventionLog())
+
+  /// The event that says in `shown` whether the screen of a session with a held message shows a prompt box.
+  public static let promptBoxEvent = "prompt_box"
 
   /// The hook events that sbd's settings file subscribes claude to.
   public static let hookKinds = [
@@ -441,6 +449,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       lastStart = event.t
       hooksMissing = false
       threadAmbiguous = false
+      promptBoxMissing = false
       if promptOnItsWaySince != nil { promptOnItsWaySince = event.t }
       transcriptPath = d["transcript_path"]?.string
       if d["source"]?.string == "clear" {
@@ -465,9 +474,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       lastLaunch = event.t
       hooksMissing = false
       threadAmbiguous = false
+      promptBoxMissing = false
       lastLaunchPrompt = d["prompt"]?.string
       lastResumeTrigger = event.kind == "resumed" ? d["trigger"]?.string.flatMap(LaunchTrigger.init) : nil
       exitedAtTrust = false
+      serversRecord = nil
       exitedAtAccountDialog = false
       codeModeRefusal = nil
       hookSinceLaunch = false
@@ -495,6 +506,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "SessionEnd", "stopped", "exited":
       live = false
       lastExit = event.t
+      promptBoxMissing = false
       jobs = 0
       endTurn()
       subagents = []
@@ -572,6 +584,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       lastReply = d["last_assistant_message"]?.string
       promptSinceReply = false
       userPromptSinceReply = nil
+    case SessionFacts.promptBoxEvent:
+      promptBoxMissing = d["shown"]?.bool == false
     case "hooks-missing":
       hooksMissing = true
     case "thread-ambiguous":
@@ -714,6 +728,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   }
 
   private mutating func startTurn(_ t: Int64) {
+    promptBoxMissing = false
     if !turnRunning {
       turnRunning = true
       turnStarted = t
@@ -863,7 +878,8 @@ public struct Verdict: Equatable, Sendable {
   /// True for the Needs you of a turn that the account's usage limit stopped.
   public var usageLimited = false
   /// True for the Needs you of a claude that can't go on until the user fixes something outside the conversation: an
-  /// exit at the trust dialog, a resume that claude refused for Code Mode, or a turn that a failed login stopped.
+  /// exit at a startup dialog, a resume that claude refused for Code Mode, a terminal that shows no prompt box for a
+  /// held message, or a turn that a failed login stopped.
   public var claudeBlocked = false
   /// The verdicts of the rules that a reply which asks something leads, in the order of `Attention.holds`. Each adds
   /// a callout and its button to the reply's item.
@@ -1035,16 +1051,16 @@ public enum Attention {
       return unreadVerdict(session, facts, unread, stateOf: stateOf, requestedMs: requestedMs)
     }
     let ask = askVerdict(facts.operatorItems)
-    let launchRefusal = launchRefusalVerdict(session, facts)
+    let stuck = stuckClaudeVerdict(session, facts)
     let loginFailure = facts.turnRunning ? nil : loginFailureVerdict(facts)
     // An ask and a blocked claude outrank a card that doesn't block, which a conversation's Inbox would not show
     // (Decision 55 in the notes repo's `plans/410-invisible-operator.md`, and #647).
     if let card = facts.cards.first,
-      facts.hasBlockingPrompt || (ask == nil && launchRefusal == nil && loginFailure == nil)
+      facts.hasBlockingPrompt || (ask == nil && stuck == nil && loginFailure == nil)
     {
       return Verdict(state: .needsYou, reason: oneLine(card.reason))
     }
-    if let launchRefusal { return launchRefusal }
+    if let stuck { return stuck }
     if let v = openPromptVerdict(facts) { return v }
     if facts.threadAmbiguous {
       return Verdict(state: .needsYou, reason: "can't tell which Codex thread is this session's")
@@ -1088,9 +1104,18 @@ public enum Attention {
       ?? replyVerdict(facts.askReply ?? "")
   }
 
-  /// Needs you for a claude that exited at the trust dialog or refused a resume for Code Mode.
+  /// Needs you for a claude that refused to start or that can't take a message. An open permission prompt or question
+  /// also hides the prompt box, and its own verdict says what to do.
+  static func stuckClaudeVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
+    if let refusal = launchRefusalVerdict(session, facts) { return refusal }
+    return facts.promptBoxMissing && openPromptVerdict(facts) == nil ? promptBoxMissingVerdict : nil
+  }
+
+  /// Needs you for a claude that exited at the trust dialog or the new MCP servers dialog, or refused a resume for
+  /// Code Mode.
   static func launchRefusalVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
-    facts.exitedAtTrust ? trustExitVerdict : codeModeRefusalVerdict(session, facts)
+    if facts.exitedAtTrust { return trustExitVerdict }
+    return facts.exitedAtServers ? serversExitVerdict : codeModeRefusalVerdict(session, facts)
   }
 
   /// Needs you with the reason when claude refused a resume that already had Code Mode on. A host session's claude
@@ -1121,6 +1146,16 @@ public enum Attention {
 
   static let trustExitVerdict = Verdict(
     state: .needsYou, reason: "claude exited at the folder trust prompt. Open the session to answer it again",
+    claudeBlocked: true)
+
+  static let serversExitVerdict = Verdict(
+    state: .needsYou, reason: "claude exited at the new MCP servers prompt. Open the session to answer it again",
+    claudeBlocked: true)
+
+  static let promptBoxMissingVerdict = Verdict(
+    state: .needsYou, reason: "can't take messages: its terminal shows no prompt box",
+    summary: "A message has waited over a minute, because the terminal shows no prompt box to paste it into. "
+      + "Open the session and close what it shows. The message then goes in on its own.",
     claudeBlocked: true)
 
   /// Working, with the running tool or the turn's age.

@@ -760,11 +760,11 @@ extension BoardModelSignInTests {
 
     let tab = hostedTab(model)
 
-    #expect(tab.current.missingParts(of: .sample, name: "Fixture") == [])
-    #expect(tab.current.button("Continue") != nil)
-    #expect(tab.current.button("Cancel") != nil)
+    #expect(tab.currentElements().missingParts(of: .sample, name: "Fixture") == [])
+    #expect(tab.currentElements().button("Continue") != nil)
+    #expect(tab.currentElements().button("Cancel") != nil)
     for title in ["Sign In", "Sign In Again", "Open Again"] {
-      #expect(tab.current.button(title) == nil, "\(title)")
+      #expect(tab.currentElements().button(title) == nil, "\(title)")
     }
   }
 
@@ -779,8 +779,8 @@ extension BoardModelSignInTests {
 
     let tab = hostedTab(model)
 
-    #expect(tab.current.button(button) != nil)
-    #expect(tab.current.button("Continue") == nil)
+    #expect(tab.currentElements().button(button) != nil)
+    #expect(tab.currentElements().button("Continue") == nil)
   }
 
   /// Settings offers a sign-in also when the tab says that the source needs settings.
@@ -801,9 +801,9 @@ extension BoardModelSignInTests {
   @Test func continueInTheTabSendsTheShownHosts() async throws {
     let (model, sent) = try await askedModel()
     let tab = hostedTab(model)
-    await settle { tab.current.button("Continue")?.isEnabled == true }
+    await settle { tab.currentElements().button("Continue")?.isEnabled == true }
 
-    try #require(tab.current.button("Continue")).press()
+    try #require(tab.currentElements().button("Continue")).press()
     await settle { signInRequests(sent).count == 2 }
 
     #expect(signInRequests(sent) == ["extension-signin", "extension-signin"])
@@ -815,13 +815,13 @@ extension BoardModelSignInTests {
     let (model, sent) = try await askedModel()
     let tab = hostedTab(model)
 
-    try #require(tab.current.button("Cancel")).press()
+    try #require(tab.currentElements().button("Cancel")).press()
     await settle { question(model) == nil }
     await pause()
 
     #expect(question(model) == nil)
     #expect(signInRequests(sent) == ["extension-signin"])
-    #expect(tab.current.button("Sign In") != nil)
+    #expect(tab.currentElements().button("Sign In") != nil)
   }
 }
 

@@ -956,7 +956,7 @@ extension PauseWakeTests {
     @Test(
       arguments: [
         ("trust_dialog", "trust_closed", [:]), ("account_dialog", "account_closed", ["left": true]),
-        ("account_dialog", "account_closed", [:]),
+        ("account_dialog", "account_closed", [:]), ("servers_dialog", "servers_closed", [:]),
       ] as [(String, String, [String: JSON])])
     func theEndOfAStartupDialogClearsItsWake(_ dialog: String, _ closed: String, _ data: [String: JSON]) throws {
       // The dialog's card takes the id of its event.

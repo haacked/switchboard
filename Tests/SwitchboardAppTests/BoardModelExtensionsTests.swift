@@ -1340,11 +1340,11 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
 
     #expect(bench.question?.hosts == .sample)
     #expect(bench.paneError == nil)
-    #expect(pane.current.missingParts(of: .sample, name: "Tickets") == [])
-    #expect(pane.current.button("Continue") != nil)
-    #expect(pane.current.button("Cancel") != nil)
-    #expect(pane.current.button("Sign In") == nil)
-    #expect(pane.current.button("Remove…") != nil)
+    #expect(pane.currentElements().missingParts(of: .sample, name: "Tickets") == [])
+    #expect(pane.currentElements().button("Continue") != nil)
+    #expect(pane.currentElements().button("Cancel") != nil)
+    #expect(pane.currentElements().button("Sign In") == nil)
+    #expect(pane.currentElements().button("Remove…") != nil)
   }
 
   @Test func continueInThePaneSendsTheShownHosts() async throws {
@@ -1353,10 +1353,10 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     await settle {
       // The refresh after each request finds no sbd, and the pane is disabled while sbd is offline.
       if bench.model.unreachable != nil { bench.model.unreachable = nil }
-      return pane.current.button("Continue")?.isEnabled == true
+      return pane.currentElements().button("Continue")?.isEnabled == true
     }
 
-    try #require(pane.current.button("Continue")).press()
+    try #require(pane.currentElements().button("Continue")).press()
     await settle { bench.sbd.requests("extension-signin").count == 2 }
 
     let hosts = try JSON(encoding: SignInHosts.sample)
@@ -1380,8 +1380,8 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
 
     let pane = hostedPane(bench)
 
-    #expect(pane.current.button("Remove…") != nil)
-    #expect(pane.current.button("Continue") == nil)
+    #expect(pane.currentElements().button("Remove…") != nil)
+    #expect(pane.currentElements().button("Continue") == nil)
   }
 
   // MARK: Remove

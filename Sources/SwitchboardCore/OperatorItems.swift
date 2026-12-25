@@ -86,12 +86,13 @@ extension Attention {
 
   /// The Operator's verdict (Decision 43). Its open reports and waits show on the sessions that sbd routes them to,
   /// so it is Needs you only for a prompt that blocks it, an exit at the trust dialog, a resume that claude refused for
-  /// Code Mode, an item that sbd left on it, or a `notify` outcome. Otherwise it is working while a turn runs and waiting the rest of the time.
+  /// Code Mode, a held message that finds no prompt box, an item that sbd left on it, or a `notify` outcome. Otherwise
+  /// it is working while a turn runs and waiting the rest of the time.
   static func operatorRules(_ session: Session, _ facts: SessionFacts, now: Int64) -> Verdict {
     if let card = facts.cards.first(where: { Triage.blocks($0.kind) }) {
       return Verdict(state: .needsYou, reason: oneLine(card.reason))
     }
-    if let v = launchRefusalVerdict(session, facts) { return v }
+    if let v = stuckClaudeVerdict(session, facts) { return v }
     if let v = openPromptVerdict(facts) { return v }
     if let v = askVerdict(facts.operatorItems) { return v }
     if facts.turnRunning { return workingVerdict(facts, now: now) }

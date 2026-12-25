@@ -112,4 +112,27 @@ extension ClaudeTests {
     try #require(!hooks.isEmpty)
     for hook in hooks { kill(pid_t(hook), SIGKILL) }
   }
+
+  /// claude writes the answer to the folder's local settings, then reads the launch's prompt.
+  @Test(arguments: [
+    (["alpha", "beta"], "allow", "enabledMcpjsonServers"), (["alpha", "beta"], "deny", "disabledMcpjsonServers"),
+    (["solo"], "allow", "enabledMcpjsonServers"), (["solo"], "deny", "disabledMcpjsonServers"),
+  ])
+  func answersTheNewMCPServersDialog(_ servers: [String], _ verb: String, _ key: String) throws {
+    let c = try ClaudeInstance(projectServers: servers)
+    let s = try c.sbd.new(prompt: "Reply with DONE and nothing else.")
+    let shown = try c.waitFor(s.id, "the servers card") { $0.cards.first?.kind == .projectServers }
+    let dialog = try #require(shown.cards.first?.serversDialog)
+    #expect(dialog.isComplete)
+    #expect(dialog.servers.sorted() == servers)
+
+    try c.sbd.sb(verb, s.id)
+
+    try c.waitFor(s.id, "the reply") { $0.lastReply?.contains("DONE") == true }
+    let settings = try JSON.parse(
+      String(contentsOfFile: "\(c.sbd.work)/.claude/settings.local.json", encoding: .utf8))
+    #expect(settings?[key]?.array?.compactMap(\.string).sorted() == servers)
+    #expect(settings?["enableAllProjectMcpServers"]?.bool != true)
+    #expect(try c.sbd.hooks(s.id).filter { $0.kind == "UserPromptSubmit" }.count == 1)
+  }
 }

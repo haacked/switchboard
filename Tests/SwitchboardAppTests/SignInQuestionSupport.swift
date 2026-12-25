@@ -68,7 +68,7 @@ final class HostedQuestion {
     _ = try host.picture()
   }
 
-  var elements: [HostedElement] { HostedView.elements(in: host) }
+  var elements: [HostedElement] { HostedView.elements(under: host) }
   var canContinue: Bool { elements.button("Continue")?.isEnabled == true }
   var scroll: NSScrollView? { host.firstDescendant(NSScrollView.self) }
 

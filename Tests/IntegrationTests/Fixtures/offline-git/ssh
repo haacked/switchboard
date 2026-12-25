@@ -1,0 +1,6 @@
+#!/bin/sh
+# The ssh that git runs for each SSH URL in the tests, so no test reaches the network. It answers as an empty
+# repository does, with a flush packet and no refs. `Instance.startSbd` names it in GIT_SSH_COMMAND.
+# Git tells an OpenSSH client by the program's name, so this file must be called ssh.
+printf 0000
+cat >/dev/null

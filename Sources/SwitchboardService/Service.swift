@@ -78,9 +78,10 @@ public final class Service {
       ConversationMark(
         conversation: session.claudeSessionId, started: facts.conversationStarted, turns: facts.turnsSinceReset)
     }
-    /// The text of the last message that a draft in claude's prompt box
-    /// held. The log names each held message once.
+    /// The text of the last message that waited for claude's empty prompt box. The log names each held message once.
     var heldText: String?
+    /// When a check for a held message first found no prompt box on the screen, until a check finds one.
+    var noPromptBoxSince: Int64?
     /// Counts the calls to `deliverPending`. Only the newest call's timer
     /// pastes, so a held message keeps one retry timer however many messages
     /// queue behind it.
@@ -151,8 +152,8 @@ public final class Service {
     /// The last launch whose dead Claude pane `noteCodeModeRefusals` read.
     var codeModeChecked: Int64?
     /// The id of the `sent` event of the message that the last launch passed to claude as its prompt. A prompt that
-    /// claude never read goes back to the queue with that event's send details. A restart of sbd forgets it, as it
-    /// forgets the `sent` event of each queued message.
+    /// claude never read goes back to the queue with that event's send details. A restart of sbd restores it only from
+    /// an open startup dialog's card.
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
@@ -626,6 +627,7 @@ public final class Service {
       e.facts = replay.facts
       e.pending = replay.pending.map { QueuedMessage(text: $0) }
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
+      e.launchSent = replay.facts.startupDialogCard?.input["sent"]?.int.map(Int64.init)
       e.events = replay.events
       entries[session.id] = e
       holdUnfinishedDoneWorktree(session)
@@ -1639,8 +1641,9 @@ public final class Service {
   /// The folder a new session runs in, its branch, and its repo. With a branch, the
   /// folder is a worktree of the repo at <worktreeRoot>/<repo>/<branch>,
   /// which this creates unless it exists. An existing one must have the
-  /// branch checked out. The repo is the main checkout, or the passed path when that
-  /// is the main checkout. It is nil without a branch.
+  /// branch checked out. A branch that isn't in the repo starts at `args.base`. Without a base, it starts at the
+  /// remote's branch of that name, and at HEAD only when `remoteHolding` finds none. The repo is the main checkout, or
+  /// the passed path when that is the main checkout. It is nil without a branch.
   /// The folders and the repo are at `site`. `refusal` gets the folder and whether it was there before this call, and
   /// says why no session may start there. A refusal removes the worktree and the branch that this call made.
   func prepareFolder(
@@ -1675,13 +1678,17 @@ public final class Service {
     if let reason = refusal(dir, false) { throw APIError(reason) }
     let exists = try branchExists(path, branch, at: site)
     if exists, args.item != nil { throw taken }
-    try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
-    _ = try gitOutput(
-      path, exists ? ["worktree", "add", dir, branch] : ["worktree", "add", "-b", branch, dir, args.base ?? "HEAD"],
-      at: site, limit: .unlimited)
+    if !exists { try makeBranch(branch, base: args.base, in: path, at: site) }
+    do {
+      try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
+      _ = try gitOutput(path, ["worktree", "add", dir, branch], at: site, limit: .unlimited)
+    } catch {
+      if !exists { deleteNewBranch(branch, in: path, at: site) }
+      throw error
+    }
     if let reason = refusal(dir, false) {
       _ = try? gitOutput(path, ["worktree", "remove", "--force", dir], at: site, limit: .unlimited)
-      if !exists { _ = try? gitOutput(path, ["branch", "-D", branch], at: site, limit: .unlimited) }
+      if !exists { deleteNewBranch(branch, in: path, at: site) }
       throw APIError(reason)
     }
     return (dir, branch, repo)
@@ -1879,7 +1886,7 @@ public final class Service {
         args, onHost: host, origin: origin, promptBy: promptBy, named: named, configure: configure)
     }
     var args = args
-    args.branch = try branch(of: args, repo: (args.path as NSString).standardizingPath, at: mac)
+    try nameBranch(of: &args, repo: (args.path as NSString).standardizingPath, at: mac)
     // An unknown group, an unknown account, an account that differs from the group's, the operator's name, or a
     // Codex account or a Codex config outside the project that refuses the repo fails here, before prepareFolder makes
     // a worktree.
@@ -1955,7 +1962,7 @@ public final class Service {
         throw APIError("a folder on \(host) is an absolute path or starts with ~, and \(args.path) is neither")
       }
       do {
-        args.branch = try branch(of: args, repo: args.path, at: site)
+        try nameBranch(of: &args, repo: args.path, at: site)
         try refuseReservedName(args.name ?? args.branch)
         folder = try prepareFolder(args, at: site)
       } catch {
@@ -2005,14 +2012,18 @@ public final class Service {
     parent.flatMap { try? lookup(["session": .string($0)]) }.flatMap { entries[$0]?.session.host }
   }
 
-  /// The branch of a new session: a free branch at the site for a worktree that names none, else the one it names.
+  /// Gives a worktree that names no branch a free one at the site. Without a base, a branch that the remote has isn't
+  /// free either, and the branch then starts at HEAD, so `prepareFolder` doesn't ask the remote again.
   /// `repo` is the repo's path at the site.
   /// It throws when git can't say whether a branch exists.
-  private func branch(of args: NewSession, repo: String, at site: any SessionSite) throws -> String? {
-    guard args.worktree == true, (args.branch ?? "").isEmpty else { return args.branch }
+  private func nameBranch(of args: inout NewSession, repo: String, at site: any SessionSite) throws {
+    guard args.worktree == true, (args.branch ?? "").isEmpty else { return }
     guard site.machine.isFolder(repo) else { throw APIError("no folder \(repo)") }
-    return try NewSession.freeAutoBranch(
-      prefix: config.branchPrefix, name: args.name, exists: { try branchOrFolderTaken(repo, $0, at: site) })
+    args.branch = try NewSession.freeAutoBranch(prefix: config.branchPrefix, name: args.name) {
+      if try branchOrFolderTaken(repo, $0, at: site) { return true }
+      return try args.base == nil && remoteHolding($0, of: repo, at: site) != nil
+    }
+    args.base = args.base ?? "HEAD"
   }
 
   /// A session id that no live session has and no removed session had, so an old mention of a removed
@@ -2687,8 +2698,8 @@ public final class Service {
   /// follows only a paste that succeeded. A failed paste records `requeued`
   /// and puts the message back at the front of the session's queue. A paste
   /// also submits text that the user left in claude's prompt box, so a
-  /// message waits at the front of the queue, with no event, until the box
-  /// shows empty.
+  /// message waits at the front of the queue until the box shows empty.
+  /// `notePromptBox` tells the user when no box shows for long.
   func paste(_ id: String, _ message: QueuedMessage) {
     let text = message.text
     let name = paneName(id, .claude)
@@ -2700,22 +2711,23 @@ public final class Service {
     let terminals = try? site?.terminals()
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
     let followsMove = entries[id]?.facts.launchFollowsMove == true
+    let launch = entries[id]?.facts.lastLaunch
     pasteQueue.async { [self] in
       // Each exit below queues its own block first, so a message that goes back is in `pending` before this runs.
       defer { queue.async { self.entries[id]?.pastesOpen -= 1 } }
       waitAtGate("hold-paste")
-      guard let site, let terminals,
-        !readsPromptBox
-          || (try? site.screen(name, colors: true)).map({
-            ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove)
-          }) == true
+      let screen = readsPromptBox ? try? site?.screen(name, colors: true) : nil
+      guard let terminals,
+        !readsPromptBox || screen.map({ ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove) }) == true
       else {
+        let box = screen.map(ClaudeScreen.promptBoxState)
         queue.async { [self] in
           if entries[id]?.heldText != text {
             logLine("holds a message for \(id) until claude's prompt box shows empty")
             entries[id]?.heldText = text
           }
           requeue(id, message, after: 2)
+          notePromptBox(id, box, launch: launch, now: nowMs())
         }
         return
       }
@@ -2762,6 +2774,7 @@ public final class Service {
   /// did not answer the read of the transcript's size.
   func startPaste(_ id: String, _ message: QueuedMessage) -> Bool {
     entries[id]?.heldText = nil
+    notePromptBoxShown(id)
     // The removal job can take the session after `deliverPending` let the paste start.
     // A pause that came after the paste was queued keeps the message for the resume.
     // The tick can open the account card after `deliverPending` let the paste start, and Enter would answer its
@@ -3545,10 +3558,10 @@ public final class Service {
   }
 
   /// What `git ls-remote` prints for the branch at `remote`, which is a remote's name or a URL.
-  private func listRemoteBranch(
-    _ repo: String, _ remote: String, _ branch: String, at site: any SessionSite
+  func listRemoteBranch(
+    _ repo: String, _ remote: String, _ branch: String, at site: any SessionSite, limit: GitLimit = .unlimited
   ) throws -> CommandResult {
-    try runGit(repo, ["ls-remote", "--heads", remote, "refs/heads/\(branch)"], at: site, limit: .unlimited)
+    try runGit(repo, ["ls-remote", "--heads", remote, "refs/heads/\(branch)"], at: site, limit: limit)
   }
 
   /// Throws unless every URL that git pushes `remote` to is shown to have no such branch, after the URL that git
@@ -4140,7 +4153,7 @@ public final class Service {
     }
     endIdleTurns()
     closeGoneDialogs()
-    noteTrustDialogs()
+    noteStartupDialogs()
     noteAccountDialogs()
     noteCodeModeRefusals()
     followCodexRollouts()

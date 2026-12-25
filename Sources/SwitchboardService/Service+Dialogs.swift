@@ -86,7 +86,26 @@ extension Service {
   ) throws {
     let (pane, dialog) = try shownDialog(card)
     try pick(name, card, pane, dialog, wanted, key: key, highlighted: highlighted)
-    guard waits else { return }
+    if waits { try waitForDialogToLeave(card) }
+  }
+
+  /// Enables the servers that the card names, or rejects them with Escape, then waits up to 3 s for the dialog to
+  /// leave. It never picks "Use this and all future MCP servers in this project".
+  func typeServers(_ enable: Bool, _ card: Card) throws {
+    guard let servers = card.serversDialog, servers.isComplete else {
+      throw APIError("sbd can't read every server in card \(card.id)'s dialog. Answer it in the terminal")
+    }
+    if enable {
+      let one = servers.count == 1
+      let item = one ? ClaudeScreen.enableOneItem : ClaudeScreen.enableSelectedItem
+      return try typeStartupChoice(card, item, { $0 == item }, key: one ? "Up" : "Down")
+    }
+    try type(.escape(then: nil), card)
+    try waitForDialogToLeave(card)
+  }
+
+  private func waitForDialogToLeave(_ card: Card) throws {
+    let pane = paneName(card.session, .claude)
     let deadline = Date() + 3
     while cardDialog(card, pane) != nil {
       if Date() >= deadline { throw APIError("card \(card.id)'s dialog still shows. Answer it in the terminal") }

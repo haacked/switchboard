@@ -130,13 +130,22 @@ extension Service {
     switch card.kind {
     case .send: return try answerGroupMessage(card, args)
     case .trust:
-      return try answerStartupDialog(card, args, refusal: "asks to trust a folder. Trust it with allow") {
+      return try answerStartupDialog(
+        card, args, refusal: "asks to trust a folder. Trust it with allow, or exit with deny and no message"
+      ) {
         try typeTrust($0, card)
       }
     case .account:
       return try answerStartupDialog(
-        card, args, refusal: "asks which account continues the session. Copy and continue with allow"
+        card, args,
+        refusal:
+          "asks which account continues the session. Copy and continue with allow, or exit with deny and no message"
       ) { try typeAccount($0, card) }
+    case .projectServers:
+      return try answerStartupDialog(
+        card, args,
+        refusal: "asks about new MCP servers. Enable them with allow, or reject them with deny and no message"
+      ) { try typeServers($0, card) }
     case .mcp: return try answerMCPRequest(card, args)
     case .script: return try answerScriptProposal(card, args, origin: origin, caller: caller)
     case .permission, .question: return try answerPrompt(card, args, extra: extra)
@@ -168,18 +177,18 @@ extension Service {
   }
 
   /// Answers a startup dialog's card in the terminal. `type` picks the dialog's item for allow (true) or for deny.
-  /// Deny exits claude, so the card closes and the launch's prompt goes back to the queue.
+  /// When deny exits claude, the launch's prompt goes back to the queue.
   private func answerStartupDialog(
     _ card: Card, _ args: JSON, refusal: String, _ type: (Bool) throws -> Void
   ) throws -> JSON {
     let message = args["message"]?.string ?? ""
     guard args["answers"] == nil, message.isEmpty, let behavior = args["behavior"]?.string,
       behavior == "allow" || behavior == "deny"
-    else { throw APIError("card \(card.id) \(refusal), or exit with deny and no message") }
+    else { throw APIError("card \(card.id) \(refusal)") }
     let allow = behavior == "allow"
     try type(allow)
     let result = recordAnswer(card, ["card": .number(Double(card.id)), "behavior": .string(behavior)], "terminal")
-    if !allow { closeStartupDialog(card) }
+    if !allow, card.kind.denyExits { closeStartupDialog(card) }
     return result
   }
 

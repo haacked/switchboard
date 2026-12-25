@@ -4,6 +4,7 @@ sbd takes a request that answers for you, such as `allow`, `merge`, `note --reso
 
 ```
 sb new ~/dev/myrepo --branch haacked/fix-thing --prompt "Fix the flaky test in foo_test.py"
+sb new ~/dev/myrepo --branch haacked/fix-thing --base HEAD   # starts a new branch without asking the remote for it
 sb new ~/dev/myrepo --worktree --name "Fix the flaky test"   # names the branch itself
 sb new ~/dev/myrepo --worktree --prompt "Fix the login redirect"  # a model renames it, e.g. to fix-login-redirect, once it answers
 sb new '~/dev/myrepo' --host devbox --branch haacked/fix-thing  # runs it on the remote host devbox of config.json; the quotes keep ~ for the host
