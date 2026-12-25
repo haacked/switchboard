@@ -147,8 +147,46 @@ enum NestedCheckout: String, CaseIterable {
   case plainFiles, cleanClone, modifiedFile, untrackedFile, unpushedCommit, noRemote, brokenGitFile, emptyGitFolder
   case skipWorktreeEdit, assumeUnchangedEdit, ignoredFile, ignoredFolder, bareRepository, bareRepositoryBelow
   case fileNamedHEAD
+  case cloneOfTaggedSource, shallowClone, headLogOfPushedCommits, leftoverModuleWithoutWork
+  case localTag, localAnnotatedTag, annotatedTagOnPushedCommit, tagOnBlob
+  case branchWithoutLog, customRef, detachedHead, headLog, branchLog, origHead, localFetchHead, stash
+  case leftoverWorktreeHead, missingHeadLog, emptyHeadLog, malformedHeadLog
+  case mergeInProgress, cherryPickInProgress, rebaseInProgress, bisectInProgress
+  case emptySubmodule, populatedSubmodule, leftoverModule
 
-  var deleted: Bool { self == .plainFiles || self == .cleanClone || self == .fileNamedHEAD }
+  var deleted: Bool {
+    switch self {
+    case .plainFiles, .cleanClone, .fileNamedHEAD, .cloneOfTaggedSource, .shallowClone, .headLogOfPushedCommits,
+      .leftoverModuleWithoutWork:
+      true
+    default: false
+    }
+  }
+
+  private static func clone(_ source: String, to folder: String, _ options: String...) throws {
+    let parent = (folder as NSString).deletingLastPathComponent
+    try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+    let r = try runCommand(
+      "/usr/bin/git", ["-c", "protocol.file.allow=always", "clone", "-q"] + options + [source, folder])
+    try #require(r.status == 0, Comment(rawValue: r.stderr))
+  }
+
+  /// A commit that no ref, log, or file in .git names. It has the files of HEAD, so the working tree stays clean.
+  private static func unnamedCommit(in folder: String) throws -> String {
+    try git(folder, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "local")
+  }
+
+  /// Moves HEAD to the commit and back, so that only the log of HEAD names it.
+  private static func logInHEAD(_ commit: String, in folder: String) throws {
+    let pushed = try git(folder, "rev-parse", "HEAD")
+    try git(folder, "update-ref", "--no-deref", "-m", "x", "HEAD", commit)
+    try git(folder, "update-ref", "--no-deref", "-m", "x", "HEAD", pushed)
+    try git(folder, "symbolic-ref", "-m", "x", "HEAD", "refs/heads/main")
+  }
+
+  private static func addSubmodule(_ source: String, to folder: String) throws {
+    try git(folder, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", source, "vendored")
+  }
 
   func make(at folder: String, source: String) throws {
     switch self {
@@ -165,10 +203,13 @@ enum NestedCheckout: String, CaseIterable {
       try #require(r.status == 0, Comment(rawValue: r.stderr))
     case .cleanClone, .modifiedFile, .untrackedFile, .unpushedCommit, .skipWorktreeEdit, .assumeUnchangedEdit,
       .ignoredFile, .ignoredFolder:
-      try FileManager.default.createDirectory(
-        atPath: (folder as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-      let r = try runCommand("/usr/bin/git", ["clone", "-q", source, folder])
-      try #require(r.status == 0, Comment(rawValue: r.stderr))
+      if self == .ignoredFile || self == .ignoredFolder {
+        // A pattern in the clone's own info/exclude would keep the checkout by itself.
+        try write("\(source)/.gitignore", "/.env\n/out\n")
+        try git(source, "add", ".gitignore")
+        try git(source, "commit", "-qm", "ignore")
+      }
+      try Self.clone(source, to: folder)
       if self == .modifiedFile { try write("\(folder)/README", "edited") }
       if self == .untrackedFile { try write("\(folder)/notes.txt") }
       if self == .skipWorktreeEdit || self == .assumeUnchangedEdit {
@@ -176,13 +217,49 @@ enum NestedCheckout: String, CaseIterable {
         try write("\(folder)/README", "edited")
       }
       if self == .ignoredFile || self == .ignoredFolder {
-        try "/.env\n/out\n".write(toFile: "\(folder)/.git/info/exclude", atomically: true, encoding: .utf8)
         try write(self == .ignoredFile ? "\(folder)/.env" : "\(folder)/out/app.bin")
       }
       if self == .unpushedCommit {
         try write("\(folder)/README", "edited")
         try git(folder, "commit", "-qam", "local")
       }
+    case .cloneOfTaggedSource:
+      try git(source, "update-ref", "refs/tags/v1", "HEAD")
+      try Self.clone(source, to: folder)
+      try #require(try git(folder, "tag") == "v1")
+    case .shallowClone:
+      // git makes a full clone when the source has only one commit.
+      try git(source, "commit", "-q", "--allow-empty", "-m", "second")
+      try Self.clone("file://\(source)", to: folder, "--depth", "1")
+      try #require(present("\(folder)/.git/shallow"))
+    case .emptySubmodule, .populatedSubmodule:
+      try makeCheckout("\(source)-lib")
+      try Self.addSubmodule("\(source)-lib", to: source)
+      try git(source, "commit", "-qm", "add vendored")
+      if self == .emptySubmodule {
+        try Self.clone(source, to: folder)
+      } else {
+        try Self.clone(source, to: folder, "--recurse-submodules")
+      }
+      try #require(present("\(folder)/vendored/README") == (self == .populatedSubmodule))
+    case .leftoverModule, .leftoverModuleWithoutWork:
+      try makeCheckout("\(source)-lib")
+      try Self.clone(source, to: folder)
+      try Self.addSubmodule("\(source)-lib", to: folder)
+      if self == .leftoverModule {
+        let module = "\(folder)/vendored"
+        try git(module, "update-ref", "refs/keep/x", Self.unnamedCommit(in: module))
+      }
+      try git(folder, "rm", "-qrf", "vendored", ".gitmodules")
+      try #require(try git(folder, "status", "--porcelain").isEmpty)
+      try #require(present("\(folder)/.git/modules/vendored/HEAD"))
+    case .localTag, .localAnnotatedTag, .annotatedTagOnPushedCommit, .tagOnBlob, .branchWithoutLog, .customRef,
+      .detachedHead, .headLog, .headLogOfPushedCommits, .branchLog, .origHead, .localFetchHead, .stash,
+      .leftoverWorktreeHead, .missingHeadLog, .emptyHeadLog, .malformedHeadLog, .mergeInProgress, .cherryPickInProgress,
+      .rebaseInProgress, .bisectInProgress:
+      try Self.clone(source, to: folder)
+      try addWork(to: folder)
+      try #require(try git(folder, "status", "--porcelain", "--ignored").isEmpty)
     case .noRemote:
       try makeCheckout(folder)
     case .brokenGitFile:
@@ -191,6 +268,54 @@ enum NestedCheckout: String, CaseIterable {
     case .emptyGitFolder:
       try FileManager.default.createDirectory(atPath: "\(folder)/.git", withIntermediateDirectories: true)
       try write("\(folder)/work.txt")
+    }
+  }
+
+  /// Changes only .git in a clean clone.
+  private func addWork(to folder: String) throws {
+    let gitFolder = "\(folder)/.git"
+    let pushed = try git(folder, "rev-parse", "HEAD")
+    switch self {
+    case .localTag: try git(folder, "update-ref", "refs/tags/x", Self.unnamedCommit(in: folder))
+    case .localAnnotatedTag:
+      try git(folder, "tag", "--no-sign", "-a", "-m", "x", "x", Self.unnamedCommit(in: folder))
+    case .annotatedTagOnPushedCommit: try git(folder, "tag", "--no-sign", "-a", "-m", "x", "x", "HEAD")
+    case .tagOnBlob:
+      try git(folder, "update-ref", "refs/tags/x", git(folder, "hash-object", "-w", "\(gitFolder)/config"))
+    case .branchWithoutLog:
+      let commit = try Self.unnamedCommit(in: folder)
+      try git(folder, "-c", "core.logAllRefUpdates=false", "update-ref", "refs/heads/side", commit)
+      try #require(!present("\(gitFolder)/logs/refs/heads/side"))
+    case .customRef: try git(folder, "update-ref", "refs/keep/x", Self.unnamedCommit(in: folder))
+    case .detachedHead:
+      // Every git command that moves HEAD also writes its log.
+      try write("\(gitFolder)/HEAD", Self.unnamedCommit(in: folder) + "\n")
+    case .headLog: try Self.logInHEAD(Self.unnamedCommit(in: folder), in: folder)
+    case .headLogOfPushedCommits: try Self.logInHEAD(pushed, in: folder)
+    case .branchLog:
+      try git(folder, "update-ref", "-m", "x", "refs/heads/side", Self.unnamedCommit(in: folder))
+      try git(folder, "update-ref", "-m", "x", "refs/heads/side", pushed)
+    case .origHead: try git(folder, "update-ref", "ORIG_HEAD", Self.unnamedCommit(in: folder))
+    case .localFetchHead: try git(folder, "fetch", "-q", ".", Self.unnamedCommit(in: folder))
+    case .stash:
+      try write("\(folder)/README", "edited")
+      try git(folder, "stash", "-q")
+    case .leftoverWorktreeHead:
+      let worktree = "\(folder)-worktree"
+      try git(folder, "worktree", "add", "-q", "--detach", worktree, Self.unnamedCommit(in: folder))
+      try FileManager.default.removeItem(atPath: worktree)
+    case .missingHeadLog: try FileManager.default.removeItem(atPath: "\(gitFolder)/logs/HEAD")
+    case .emptyHeadLog: try write("\(gitFolder)/logs/HEAD", "")
+    case .malformedHeadLog:
+      let log = try String(contentsOfFile: "\(gitFolder)/logs/HEAD", encoding: .utf8)
+      try write("\(gitFolder)/logs/HEAD", log + "not a log entry\n")
+    case .mergeInProgress: try write("\(gitFolder)/MERGE_HEAD", pushed + "\n")
+    case .cherryPickInProgress: try write("\(gitFolder)/CHERRY_PICK_HEAD", pushed + "\n")
+    case .rebaseInProgress:
+      try git(folder, "-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "HEAD")
+      try #require(present("\(gitFolder)/rebase-merge"))
+    case .bisectInProgress: try git(folder, "bisect", "start")
+    default: Issue.record("\(self) adds no work")
     }
   }
 }

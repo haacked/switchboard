@@ -176,6 +176,9 @@ private struct OldGitMachine: WrappingMachine {
 
     var isSprung: Bool { FileManager.default.fileExists(atPath: marker) }
 
+    /// Whether a reclaim keeps the checkout.
+    func isKept() throws -> Bool { try !service.pathsHoldingWork(["checkout"], in: home.path).isEmpty }
+
     /// Each entry of the git folder with its bytes and its time.
     func gitFolder() throws -> [String: String] {
       let folder = "\(checkout)/.git"
@@ -232,8 +235,8 @@ private struct OldGitMachine: WrappingMachine {
     try b.service.requireUntouchedCheckout(b.checkout, movedFrom: b.checkout, to: b.checkout)
   }
 
-  /// The whole check that a reclaim and a removal make of a checkout. The check of a removal reads this Mac's own user
-  /// config, so only the check of a reclaim meets a trap in the user's config here.
+  /// The whole check that a reclaim and a removal make of a checkout. It reads this Mac's own user config, so only the
+  /// call of `checkoutHoldsWork` meets a trap in the user's config here.
   @Test(arguments: GitTrap.all)
   func theCheckOfACheckoutRunsNothingAndWritesNothing(_ trap: GitTrap) throws {
     let b = try Bench(trap)
@@ -241,6 +244,7 @@ private struct OldGitMachine: WrappingMachine {
 
     _ = try? b.service.checkoutHoldsWork(b.checkout, b.service.untrustedGit(b.checkout, at: b.site))
     _ = try? b.service.requireUntouchedCheckout(b.checkout, movedFrom: b.checkout, to: b.checkout)
+    _ = try b.isKept()
 
     #expect(!b.isSprung)
     #expect(try b.gitFolder() == before)
@@ -258,7 +262,7 @@ private struct OldGitMachine: WrappingMachine {
     try git(parent, "update-ref", "refs/remotes/origin/main", "main")
     try? FileManager.default.removeItem(atPath: b.marker)
 
-    #expect(!b.service.checkoutHoldsWork(parent))
+    #expect(try !b.service.checkoutHoldsWork(parent, b.service.untrustedGit(parent, at: b.service.mac)))
 
     #expect(!b.isSprung)
     _ = try b.service.runGit(parent, ["status", "--porcelain"], at: b.site)
@@ -274,10 +278,10 @@ private struct OldGitMachine: WrappingMachine {
   ])
   func aCheckoutWithASettingThatNoCloneWritesHoldsWork(_ name: String) throws {
     let b = try Bench()
-    try #require(!b.service.checkoutHoldsWork(b.checkout))
+    try #require(try !b.isKept())
     try git(b.checkout, "config", name, "x")
 
-    #expect(b.service.checkoutHoldsWork(b.checkout))
+    #expect(try b.isKept())
   }
 
   /// The setting makes git compare another folder than the one that sbd deletes.
@@ -286,10 +290,11 @@ private struct OldGitMachine: WrappingMachine {
     let other = "\(b.home.path)/other"
     try FileManager.default.copyItem(atPath: b.checkout, toPath: other)
     try git(b.checkout, "config", "core.worktree", b.checkout)
-    try #require(!b.service.checkoutHoldsWork(b.checkout), "the setting itself is allowed")
+    let holdsWork = { try b.service.checkoutHoldsWork(b.checkout, b.service.untrustedGit(b.checkout, at: b.site)) }
+    try #require(try !holdsWork(), "the setting itself is allowed")
     try git(b.checkout, "config", "core.worktree", other)
     try "work".write(toFile: "\(b.checkout)/README", atomically: true, encoding: .utf8)
 
-    #expect(b.service.checkoutHoldsWork(b.checkout))
+    #expect(try holdsWork())
   }
 }

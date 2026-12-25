@@ -216,17 +216,17 @@ extension Service {
       let none =
         held.isEmpty
         ? "\(cwd) has no rebuildable ignored files, so a reclaim would free nothing."
-        : "Each rebuildable ignored path of \(cwd) holds a git checkout with changes or commits that no remote has, so a reclaim would free nothing."
+        : "Each rebuildable ignored path of \(cwd) holds a git repository that may have changes or commits that no remote has, so a reclaim would free nothing."
       plan.checks.append(("rebuildable files", plan.deletes.isEmpty ? none : nil))
     } catch {
       plan.checks.append(("rebuildable files", "sbd can't list the ignored files of \(cwd): \(error)"))
     }
   }
 
-  /// The paths of `paths` under which a git checkout holds work that a delete would lose. git lists a wholly ignored
-  /// folder as one path, so the session's own status doesn't show a checkout inside it, such as a dependency under
-  /// SwiftPM's `.build/checkouts`. A bare repository under a path keeps the path too. It throws when it can't search
-  /// a path. It runs off the state queue.
+  /// The paths of `paths` that hold a git checkout that sbd can't show to be a clone that nobody worked in. git lists a
+  /// wholly ignored folder as one path, so the session's own status doesn't show a checkout inside it, such as a
+  /// dependency under SwiftPM's `.build/checkouts`. A bare repository under a path keeps the path too. It throws when it
+  /// can't search a path. It runs off the state queue.
   func pathsHoldingWork(_ paths: [String], in cwd: String) throws -> Set<String> {
     var held: Set<String> = []
     for path in paths {
@@ -239,37 +239,13 @@ extension Service {
       // Nothing here shows that a remote has the commits of a bare repository, so it stays.
       let holds =
         !found.bareRepositories.isEmpty
-        || found.gitEntries.contains { checkoutHoldsWork(("\(folder)/\($0)" as NSString).deletingLastPathComponent) }
+        || found.gitEntries.contains { entry in
+          let checkout = ("\(folder)/\(entry)" as NSString).deletingLastPathComponent
+          return (try? requireUntouchedCheckout(checkout, movedFrom: cwd, to: cwd, trustsRemoteRefs: true)) == nil
+        }
       if holds { held.insert(path) }
     }
     return held
-  }
-
-  /// Whether the folder, which holds a `.git` entry, has changed, untracked, or ignored files, a tracked file whose
-  /// changes `git status` skips, or commits that none of its remotes or tags has. An ignored file counts because no
-  /// rule of the session's repository sorts a path inside another checkout. A folder that git can't read as a
-  /// checkout of its own counts, because nothing shows that it holds no work. So does one whose config holds a setting
-  /// that `untrustedGit` refuses.
-  func checkoutHoldsWork(_ folder: String) -> Bool {
-    (try? checkoutHoldsWork(folder, untrustedGit(folder, at: mac))) ?? true
-  }
-
-  /// `checkoutHoldsWork`, except that it throws `GitUnanswered` when git didn't answer. `git` is the one for the folder.
-  func checkoutHoldsWork(_ folder: String, _ git: UntrustedGit) throws -> Bool {
-    let site = git.site
-    do {
-      let top = try gitOutput(folder, ["rev-parse", "--show-toplevel"], at: site)
-      guard try mac.samePath(top, folder) else { return true }
-      try requireNoHiddenChanges(folder, naming: folder, strict: true, at: site)
-      // The folder of a submodule has a `.git` entry, so the callers check it by itself.
-      let status = try readStatus(folder, listingIgnored: true, strict: true, at: site)
-      let unpushed = try gitOutput(folder, ["rev-list", "-n", "1", "--all", "--not", "--remotes", "--tags"], at: site)
-      return status.changed > 0 || !status.ignored.isEmpty || !unpushed.isEmpty
-    } catch let unanswered as GitUnanswered {
-      throw unanswered
-    } catch {
-      return true
-    }
   }
 
   /// The gate's checks of the session's state, each with why it failed or nil. It runs on the state queue, after
