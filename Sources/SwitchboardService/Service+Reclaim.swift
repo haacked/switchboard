@@ -191,7 +191,7 @@ extension Service {
       }
     }
     do {
-      plan.checks.append(("folder users", try folderUseRefusal(session)?.description))
+      plan.checks.append(("folder users", try folderUseRefusal(session, waitsForGit: plan.refusal == nil)?.description))
     } catch {
       plan.checks.append(("folder users", "sbd can't list the processes that use \(session.cwd): \(error)"))
     }
@@ -282,16 +282,38 @@ extension Service {
     ]
   }
 
-  /// The refusal that names the processes that use the session's folder, or nil when none does. The session's own
-  /// shell pane counts as no use while it runs no command. It runs off the state queue.
-  func folderUseRefusal(_ session: Session) throws -> APIError? {
-    let (table, idle) = queue.sync { (processes(of: session.id), idleShell(session.id)) }
-    let users = try mac.folderUsers(session.cwd).filter { $0.pid != idle }
-    guard !users.isEmpty else { return nil }
-    let named = users.map { "\($0.pid) (\(table.command(of: $0.pid) ?? "?"), \($0.use.rawValue) \($0.path))" }
-    return APIError(
-      "Processes use \(session.cwd): \(named.joined(separator: ", ")). Stop them, then reclaim \(session.mention) again."
-    )
+  /// The refusal that names the processes that use the session's folder, or nil when a look finds none. The session's
+  /// own shell pane counts as no use while it runs no command. sbd's own git commands run in the folder too, such as
+  /// the read of each worktree's HEAD at sbd's start. With `waitsForGit`, while only those use it, this looks again for
+  /// up to `gitTimeoutSeconds`. It runs off the state queue.
+  func folderUseRefusal(_ session: Session, waitsForGit: Bool = true) throws -> APIError? {
+    let deadline = Date().addingTimeInterval(waitsForGit ? config.gitTimeoutSeconds : 0)
+    while true {
+      let idle = queue.sync { idleShell(session.id) }
+      let users = try mac.folderUsers(session.cwd).filter { $0.pid != idle }
+      guard !users.isEmpty else { return nil }
+      let table = mac.processes()
+      let git = Self.ownGit(in: table)
+      // A user that the later table doesn't list has exited.
+      if Date() < deadline, users.allSatisfy({ git.contains($0.pid) || table.row($0.pid) == nil }) {
+        Thread.sleep(forTimeInterval: 0.25)
+        // The idle shell can start a command during the wait.
+        if let fresh = buildSnapshot() { queue.sync { install(fresh) } }
+        continue
+      }
+      let named = users.map { "\($0.pid) (\(table.command(of: $0.pid) ?? "?"), \($0.use.rawValue) \($0.path))" }
+      return APIError(
+        "Processes use \(session.cwd): \(named.joined(separator: ", ")). Stop them, then reclaim \(session.mention) again."
+      )
+    }
+  }
+
+  /// The git commands that this process started, and every process below them.
+  private static func ownGit(in table: ProcessTable) -> Set<Int> {
+    let commands = table.children(of: Int(getpid())).map(\.pid).filter { pid in
+      table.command(of: pid).map { runs($0, program: "git") } ?? false
+    }
+    return table.descendants(of: commands)
   }
 
   /// The pid of the session's shell pane while it runs no command, as `isIdleShell` decides, or nil. It runs on the
@@ -829,6 +851,8 @@ extension Service {
   /// moves only the saved paths that the gate's read of the folder would delete now, and none when a check of the
   /// folder fails. It runs off the state queue.
   func resumeReclaim(_ session: Session, saved: [String]) {
+    // Without a snapshot, the session's own idle shell counts as a user of the folder. The read at sbd's start can fail.
+    if let fresh = buildSnapshot() { queue.sync { install(fresh) } }
     var plan = ReclaimPlan(session: session, checkedAt: nowMs())
     addFolderChecks(to: &plan)
     let deletes = Set(plan.deletes)

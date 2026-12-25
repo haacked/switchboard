@@ -4,8 +4,9 @@ import Testing
 
 /// Runs sbd with a tmux whose `list-panes` fails while a flag file exists.
 @Suite(.blocking(timeLimit: .seconds(60))) struct PaneListTests {
-  /// A tmux whose `command` fails while the flag file exists. The caller removes the flag's folder.
-  static func failingTmux(_ command: String) throws -> (tmux: String, flag: String) {
+  /// A tmux whose `command` fails while the flag file exists. With `once`, the failure removes the flag. The caller
+  /// removes the flag's folder.
+  static func failingTmux(_ command: String, once: Bool = false) throws -> (tmux: String, flag: String) {
     let real = try #require(findExecutable("tmux"))
     var template = Array("/tmp/sbl.XXXXXX".utf8CString)
     let dir = String(cString: try #require(mkdtemp(&template)))
@@ -14,7 +15,7 @@ import Testing
       #!/bin/sh
       if [ -e '\(flag)' ]; then
         for a in "$@"; do
-          if [ "$a" = '\(command)' ]; then echo "server exited unexpectedly" >&2; exit 1; fi
+          if [ "$a" = '\(command)' ]; then \(once ? "rm '\(flag)'; " : "")echo "server exited unexpectedly" >&2; exit 1; fi
         done
       fi
       exec '\(real)' "$@"

@@ -695,6 +695,42 @@ enum NestedCheckout: String, CaseIterable {
     #expect(present("\(f.cwd)/node_modules") == (change == .configInvalid || change == .folderInUse))
   }
 
+  /// A git command that uses the session's folder, and who started it.
+  enum GitUser: String, CaseIterable { case sbdBriefly, sbdPastTheTimeout, anotherProgram }
+
+  /// sbd reads each worktree's HEAD when it starts, which is when it finishes the moves. git runs in the folder until
+  /// its stdin closes. The shell isn't sbd's git, so a wait for the shell's git would last the whole timeout.
+  @Test(arguments: GitUser.allCases)
+  func aRestartWaitsOnlyForSbdsOwnGit(_ user: GitUser) throws {
+    let timeout: Double = user == .sbdPastTheTimeout ? 0.5 : 60
+    let f = try Fixture(config: Fixture.baseConfig.merging(["gitTimeoutSeconds": .number(timeout)]) { $1 })
+    try write("\(f.cwd)/node_modules/pkg.js")
+    try f.record(reclaimRecord(.reclaiming, paths: ["node_modules/"]))
+    let git = Process()
+    let stdin = Pipe()
+    let read = ["-C", f.cwd, "cat-file", "--batch"]
+    git.executableURL = URL(fileURLWithPath: user == .anotherProgram ? "/bin/sh" : "/usr/bin/git")
+    git.arguments = user == .anotherProgram ? ["-c", "/usr/bin/git \"$@\"; exit 0", "sh"] + read : read
+    git.standardInput = stdin
+    git.standardOutput = FileHandle.nullDevice
+    try git.run()
+    defer {
+      try? stdin.fileHandleForWriting.close()
+      git.waitUntilExit()
+    }
+    try #require(waitUntil(seconds: 20) { (try? f.service.mac.folderUsers(f.cwd))?.isEmpty == false })
+    if user == .sbdBriefly {
+      DispatchQueue.global().asyncAfter(deadline: .now() + 2) { try? stdin.fileHandleForWriting.close() }
+    }
+    let start = ContinuousClock.now
+
+    f.service.resumeReclaim(f.session, saved: ["node_modules/"])
+
+    #expect(f.reclaim?.state == .reclaimed)
+    #expect(present("\(f.cwd)/node_modules") == (user != .sbdBriefly))
+    #expect(ContinuousClock.now - start < .seconds(50))
+  }
+
   /// The session's folder is gone, so claude can't start. Each row is the reclaim's state before the request.
   @Test(arguments: [Reclaim.State.reclaimed, .failed])
   func startWithoutRestoringKeepsTheReclaimWhenClaudeCannotStart(_ state: Reclaim.State) throws {
