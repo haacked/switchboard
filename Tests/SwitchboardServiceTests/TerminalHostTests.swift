@@ -94,10 +94,17 @@ import Testing
   }
 }
 
-/// Records each command instead of running it. A command with the argument `failing` exits 1.
+/// Records each command instead of running it. A command with an argument in `failing` exits 1.
 private final class RecordingMachine: InertMachine, @unchecked Sendable {
   private let lock = NSLock()
+  private let failing: Set<String>
+  private let inCopyMode: Bool
   private var recorded: [(executable: String, args: [String], env: [String: String]?, input: Data?)] = []
+
+  init(failing: Set<String> = ["failing"], inCopyMode: Bool = false) {
+    self.failing = failing
+    self.inCopyMode = inCopyMode
+  }
 
   var commands: [(executable: String, args: [String], env: [String: String]?, input: Data?)] {
     lock.withLock { recorded }
@@ -107,9 +114,13 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> CommandResult {
     lock.withLock { recorded.append((executable, args, env, input)) }
-    return args.contains("failing")
-      ? CommandResult(status: 1, stdout: "", stderr: "no such command\n")
-      : CommandResult(status: 0, stdout: "out", stderr: "")
+    if !failing.isDisjoint(with: args) {
+      return CommandResult(status: 1, stdout: "", stderr: "no such command\n")
+    }
+    if args.contains("display-message") {
+      return CommandResult(status: 0, stdout: inCopyMode ? "1\n" : "0\n", stderr: "")
+    }
+    return CommandResult(status: 0, stdout: "out", stderr: "")
   }
 }
 
@@ -159,5 +170,140 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     #expect(started.status == 0, "\(started.stderr)")
     let features = try runCommand(tmux, ["-S", socket, "show-options", "-s", "terminal-features"])
     #expect(features.stdout.contains("xterm-256color:hyperlinks"))
+  }
+}
+
+@Suite struct TerminalHostPasteTests {
+  private struct TmuxCommand: Equatable {
+    var args: [String]
+    var input: String?
+
+    init(_ args: [String], input: String? = nil) {
+      self.args = args
+      self.input = input
+    }
+  }
+
+  private static let readMode = TmuxCommand(["display-message", "-p", "-t", "=a:", "#{pane_in_mode}"])
+  private static let cancelMode = TmuxCommand(["send-keys", "-t", "=a:", "-X", "cancel"])
+  private static let pasteBuffer = TmuxCommand(["paste-buffer", "-p", "-d", "-b", "sb-a", "-t", "=a:"])
+  private static let deleteBuffer = TmuxCommand(["delete-buffer", "-b", "sb-a"])
+  private static let enter = TmuxCommand(["send-keys", "-t", "=a:", "Enter"])
+
+  private static func loadBuffer(_ text: String) -> TmuxCommand {
+    TmuxCommand(["load-buffer", "-b", "sb-a", "-"], input: text)
+  }
+
+  private func host(_ machine: RecordingMachine) -> TerminalHost {
+    TerminalHost(
+      tmux: "/bin/sh", socket: "/tmp/s", conf: "/tmp/c", shell: "/bin/sh", baseEnv: [:], timeout: nil,
+      machine: machine)
+  }
+
+  /// The recorded commands without the `-S` and `-f` options that start each one.
+  private func commands(_ machine: RecordingMachine) -> [TmuxCommand] {
+    machine.commands.map { command in
+      TmuxCommand(Array(command.args.dropFirst(4)), input: command.input.map { String(decoding: $0, as: UTF8.self) })
+    }
+  }
+
+  // MARK: paste
+
+  @Test(
+    arguments: [
+      ("hello", nil, ["hello"]),
+      ("hello", "", ["hello"]),
+      ("hello", "/tmp/a.png", ["hello", "/tmp/a.png"]),
+      ("", "/tmp/a.png", ["/tmp/a.png"]),
+      ("", nil, []),
+    ] as [(String, String?, [String])])
+  func pastesEachPartThatIsNotEmptyThenPressesEnter(text: String, attachments: String?, parts: [String]) throws {
+    let machine = RecordingMachine()
+
+    try host(machine).paste("a", text, attachments: attachments)
+
+    let pasted = parts.flatMap { [Self.loadBuffer($0), Self.pasteBuffer] }
+    #expect(commands(machine) == [Self.readMode] + pasted + [Self.enter])
+  }
+
+  @Test func pasteLeavesCopyModeOnceBeforeAllParts() throws {
+    let machine = RecordingMachine(inCopyMode: true)
+
+    try host(machine).paste("a", "hello", attachments: "/tmp/a.png")
+
+    #expect(
+      commands(machine) == [
+        Self.readMode, Self.cancelMode, Self.loadBuffer("hello"), Self.pasteBuffer, Self.loadBuffer("/tmp/a.png"),
+        Self.pasteBuffer, Self.enter,
+      ])
+  }
+
+  @Test(arguments: ["load-buffer", "paste-buffer"])
+  func pastePressesNoEnterWhenACommandFails(failing: String) {
+    let machine = RecordingMachine(failing: [failing])
+
+    let error = #expect(throws: APIError.self) {
+      try host(machine).paste("a", "hello", attachments: "/tmp/a.png")
+    }
+
+    #expect(error?.description == "tmux \(failing): no such command")
+    #expect(!commands(machine).contains(Self.enter))
+  }
+
+  @Test func pasteDeletesTheBufferWhenPasteBufferFails() {
+    let machine = RecordingMachine(failing: ["paste-buffer"])
+
+    #expect(throws: APIError.self) { try host(machine).paste("a", "hello", attachments: "/tmp/a.png") }
+
+    #expect(commands(machine) == [Self.readMode, Self.loadBuffer("hello"), Self.pasteBuffer, Self.deleteBuffer])
+  }
+
+  // MARK: insert
+
+  @Test func insertPastesWithoutPressingAKey() throws {
+    let machine = RecordingMachine()
+
+    try host(machine).insert("a", "hello")
+
+    #expect(commands(machine) == [Self.readMode, Self.loadBuffer("hello"), Self.pasteBuffer])
+  }
+
+  @Test func insertLeavesCopyModeFirst() throws {
+    let machine = RecordingMachine(inCopyMode: true)
+
+    try host(machine).insert("a", "hello")
+
+    #expect(commands(machine) == [Self.readMode, Self.cancelMode, Self.loadBuffer("hello"), Self.pasteBuffer])
+  }
+
+  /// tmux strips a trailing semicolon from an argument, and other programs can read a process's arguments.
+  @Test(arguments: ["secret;", "secret\nsecond line\n", "-secret", "secret café"])
+  func insertSendsTheTextOnlyOnStdin(text: String) throws {
+    let machine = RecordingMachine()
+
+    try host(machine).insert("a", text)
+
+    #expect(machine.commands.compactMap { $0.input } == [Data(text.utf8)])
+    #expect(!machine.commands.contains { $0.args.contains { $0.contains("cret") } })
+  }
+
+  @Test func insertWaitsForClaudeToReadThePaste() throws {
+    let host = host(RecordingMachine())
+
+    let elapsed = try ContinuousClock().measure { try host.insert("a", "hello") }
+
+    #expect(elapsed >= .milliseconds(300))
+  }
+
+  /// `paste-buffer -d` deletes the buffer only when the paste succeeds. The error stays that of the paste, even
+  /// when the deletion fails too.
+  @Test(arguments: [["paste-buffer"], ["paste-buffer", "delete-buffer"]] as [Set<String>])
+  func insertDeletesTheBufferAndThrowsThePasteErrorWhenPasteBufferFails(failing: Set<String>) {
+    let machine = RecordingMachine(failing: failing)
+
+    let error = #expect(throws: APIError.self) { try host(machine).insert("a", "hello") }
+
+    #expect(error?.description == "tmux paste-buffer: no such command")
+    #expect(commands(machine) == [Self.readMode, Self.loadBuffer("hello"), Self.pasteBuffer, Self.deleteBuffer])
   }
 }

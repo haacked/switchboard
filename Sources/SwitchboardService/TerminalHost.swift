@@ -488,17 +488,32 @@ final class TerminalHost {
   func paste(_ name: String, _ text: String, attachments: String? = nil) throws {
     let target = "=\(name):"
     try leaveCopyMode(target)
+    for part in [text, attachments ?? ""] where !part.isEmpty { try pastePart(name, part) }
+    try run(["send-keys", "-t", target, "Enter"])
+  }
+
+  /// Pastes `text` with bracketed paste and presses no key, so the text stays in claude's prompt unsent. It leaves
+  /// copy mode first.
+  func insert(_ name: String, _ text: String) throws {
+    try leaveCopyMode("=\(name):")
+    try pastePart(name, text)
+  }
+
+  private func pastePart(_ name: String, _ text: String) throws {
     // The text goes in on stdin, because tmux strips a trailing semicolon
     // from a command argument.
     let buffer = "sb-\(name)"
-    for part in [text, attachments ?? ""] where !part.isEmpty {
-      try run(["load-buffer", "-b", buffer, "-"], input: Data(part.utf8))
-      try run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target])
-      // Claude Code treats an Enter or a paste that arrives in the same read
-      // as the paste as part of the pasted text.
-      usleep(300_000)
+    try run(["load-buffer", "-b", buffer, "-"], input: Data(text.utf8))
+    do {
+      try run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", "=\(name):"])
+    } catch {
+      // `-d` deletes the buffer only after a paste that succeeds.
+      _ = try? run(["delete-buffer", "-b", buffer])
+      throw error
     }
-    try run(["send-keys", "-t", target, "Enter"])
+    // Claude Code treats an Enter or a paste that arrives in the same read
+    // as the paste as part of the pasted text.
+    usleep(300_000)
   }
 
   /// Presses tmux keys, such as Up or Escape, in the pane. It leaves copy
