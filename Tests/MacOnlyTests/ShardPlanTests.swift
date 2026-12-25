@@ -40,7 +40,8 @@ private func matches(_ filter: String, _ test: String) throws -> Bool {
 /// The value that use_part_targets gives SB_TEST_TARGETS for a part.
 private func partTargets(_ part: String, of parts: String) throws -> String {
   let helper = Instance.root.appendingPathComponent("bin/lib/swift-testing.sh").path
-  let script = "source \(shellQuote(helper)) && use_part_targets \(part) \(parts) && printf %s \"$SB_TEST_TARGETS\""
+  let script =
+    "set -euo pipefail; source \(shellQuote(helper)); use_part_targets \(part) \(parts); printf %s \"$SB_TEST_TARGETS\""
   let r = try runCommand("/bin/bash", ["-c", script], timeout: 30)
   try #require(r.status == 0, "\(r.stderr)")
   return r.stdout

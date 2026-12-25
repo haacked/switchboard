@@ -87,8 +87,9 @@ shards() {
   local n=$1 clones=.build-shards
   # bin/lib/shard-plan checks the count too, but only after the build.
   [[ $n =~ ^[1-9][0-9]*$ ]] || { echo "bin/test: --shards needs a positive count" >&2; exit 2; }
-  if ! [[ $2 =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
-    echo "bin/test: --part needs K/P with 1 <= K <= P, not '$2'" >&2
+  if ! [[ $2 =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ] ||
+    [ "${BASH_REMATCH[2]}" -eq 2 ]; then
+    echo "bin/test: --part needs K/P with 1 <= K <= P and P other than 2, not '$2'" >&2
     exit 2
   fi
   local part=${BASH_REMATCH[1]} parts=${BASH_REMATCH[2]}

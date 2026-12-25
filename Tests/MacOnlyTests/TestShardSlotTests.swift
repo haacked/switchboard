@@ -597,6 +597,19 @@ private enum ShardFailure: String, CaseIterable, Sendable, CustomTestStringConve
     #expect(rig.swiftCalls().isEmpty, "\(rig.swiftCalls())")
   }
 
+  /// Two parts would leave none for IntegrationTests, because the last two hold the other targets.
+  @Test(arguments: ["1/2", "2/2", "0/3", "4/3", "3", "x/3"])
+  func aPartThatDoesNotFitExitsTwoBeforeSwiftRuns(_ part: String) throws {
+    let rig = try ShardRig()
+    defer { rig.stop() }
+
+    let r = try rig.run(["--shards", "2", "--part", part], env: ["CI": "true"])
+
+    #expect(r.status == 2, "\(r.stderr)")
+    #expect(r.stderr.contains("--part needs K/P"), "\(r.stderr)")
+    #expect(rig.swiftCalls().isEmpty, "\(rig.swiftCalls())")
+  }
+
   @Test func anEmptyShardCountExitsTwoBeforeSwiftRuns() throws {
     let rig = try ShardRig()
     defer { rig.stop() }
