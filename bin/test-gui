@@ -2257,6 +2257,29 @@ check_extensions() {
   popover_lists_all() { anchors_are ext-row- "$list"; }
   local list="ext-row-acme.s1:in,ext-row-acme.s2:in,ext-row-acme.s3:in,ext-row-acme.s4:in,ext-row-acme.s5:in"
 
+  local keeps n way
+  for keeps in 0 1; do
+    SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+    app_pid=$!
+    wait_for 60 shows "inbox(nil)"; wait_for 10 strip_says "|Escalations 5|"; pinned
+    press_until 5 popover_lists_all press_add
+    app keep-highlights $keeps >/dev/null
+    for n in 1 2 3 4 5 6 7 8; do
+      for way in Up Down; do
+        result=$(app context-menu "ext-row-acme.s5|Move $way"); sleep 1.2
+        if ! kill -0 "$app_pid" 2>/dev/null; then echo "PROBE keeps=$keeps DIED at $n $way"; break 2; fi
+      done
+    done
+    echo "PROBE keeps=$keeps finished at $n $way: $result"
+    end_app
+  done
+  if ! sbd_says 'map(.id) | join(",")' acme.s1,acme.s2,acme.s3,acme.s4,acme.s5; then
+    SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+    app_pid=$!
+    wait_for 60 shows "inbox(nil)"; wait_for 10 strip_says "|Escalations 4|"; pinned
+    rows_listed() { all_inside ext-row-; }; press_until 5 rows_listed press_add || true
+    echo "PROBE reset: $(app context-menu "ext-row-acme.s5|Move Down")"; sleep 2; end_app
+  fi
   SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 shows "inbox(nil)" || fail "the app did not show an empty Inbox: $(app where)"
