@@ -286,17 +286,6 @@ import SwitchboardCore
           + stack.entries.reversed().map { "\($0.number)" }.joined(separator: ",")
       case "tab-strip":
         return tabStrip()
-      case "strip-log":
-        defer { ViewPicker.trace = [] }
-        return ViewPicker.trace.joined(separator: " ; ")
-      case "strip-mode":
-        ViewPicker.mode = Int(rest) ?? 0
-        pickerItem?.item.visibilityPriority = .standard
-        return "mode \(ViewPicker.mode)"
-      case "strip-item":
-        return stripItem()
-      case "strip-kick":
-        return stripKick(rest)
       case "toolbar-segments":
         return toolbarSegments()
       case "frame":
@@ -420,6 +409,11 @@ import SwitchboardCore
         guard let submenu = item.submenu else { return "\(title) has no submenu" }
         menu = submenu
       }
+      // The item can move the rows. AppKit on macOS 26 crashes when it draws a highlight whose row moved. A table can add
+      // the highlight after this call, so the removal runs again.
+      let frameView = window.contentView.map { $0.superview ?? $0 }
+      frameView.map(removeMenuHighlights)
+      defer { DispatchQueue.main.async { frameView.map(removeMenuHighlights) } }
       return run(path[path.count - 1], in: refreshed(menu))
     }
 
@@ -721,46 +715,6 @@ import SwitchboardCore
 
     private static func labels(of control: NSSegmentedControl) -> [String] {
       (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }
-    }
-
-    private static var pickerItem: (toolbar: NSToolbar, index: Int, item: NSToolbarItem)? {
-      guard let toolbar = window?.toolbar,
-        let index = toolbar.items.firstIndex(where: { title(of: $0) == "view-picker" })
-      else { return nil }
-      return (toolbar, index, toolbar.items[index])
-    }
-
-    static func stripItem() -> String {
-      guard let (toolbar, index, item) = pickerItem else { return "no item" }
-      let view = item.view
-      return
-        "\(item.isVisible ? "IN" : "OUT") index \(index) of \(toolbar.items.count) frame \(view?.frame ?? .zero) fitting \(view?.fittingSize ?? .zero) intrinsic \(view?.intrinsicContentSize ?? .zero) window \(view?.window != nil) priority \(item.visibilityPriority.rawValue) sidebar-window \(Int(window?.frame.width ?? 0))"
-    }
-
-    static func stripKick(_ kick: String) -> String {
-      guard let (toolbar, index, item) = pickerItem else { return "no item" }
-      switch kick {
-      case "invalidate": item.view?.invalidateIntrinsicContentSize()
-      case "layout":
-        item.view?.needsLayout = true
-        window?.contentView?.superview?.needsLayout = true
-        window?.contentView?.superview?.layoutSubtreeIfNeeded()
-      case "validate": toolbar.validateVisibleItems()
-      case "priority": item.visibilityPriority = .high
-      case "hide":
-        if #available(macOS 15, *) {
-          item.isHidden = true
-          DispatchQueue.main.async { item.isHidden = false }
-        }
-      case "replace":
-        toolbar.removeItem(at: index)
-        toolbar.insertItem(withItemIdentifier: item.itemIdentifier, at: index)
-      case "toolbar":
-        toolbar.isVisible = false
-        toolbar.isVisible = true
-      default: return "no kick \(kick)"
-      }
-      return "kicked \(kick)"
     }
 
     static func tabStrip() -> String {

@@ -381,14 +381,12 @@ fail() {
 }
 
 # Prints the numbers that the view picker's tabs were split with, then fails.
-soft_failures=()
 strip_fail() {
   echo "$check: the tab strip: $(app tab-strip)" >&2
   echo "$check: the toolbar: $(app toolbar)" >&2
   local anchor
   for anchor in nav-history view-picker tab-more tab-add; do echo "$check: $anchor spans $(app rect "$anchor")" >&2; done
-  soft_failures+=("$check: $*")
-  echo "SOFT FAIL ($check): $*" >&2
+  fail "$@"
 }
 
 wait_for 30 sb ls >/dev/null 2>&1 || check=sbd fail "sbd did not answer"
@@ -2117,24 +2115,6 @@ check_items() {
   echo "ok: items (the tab, rank order, views, search, a notice, Start, Open Session, the header badge, 1024 pt, the tab strip in an empty Inbox and after a jump to 1024 pt)"
 }
 
-probe_strip() { # Temporary: compares ways to bring the picker back on macOS 26.
-  local n mode
-  report() { echo "PROBE $1: $(app strip-item | cut -c1-60) | $(app tab-strip | sed 's/Customer escalations /E/g; s/, more.*//') | $(app strip-log)"; }
-  for mode in 0 1 2 3 4; do
-    app width 1024 >/dev/null; app strip-mode "$mode" >/dev/null; sleep 1
-    for n in 1 2 3 4 5; do
-      app width 1024 >/dev/null; sleep 1; app strip-log >/dev/null
-      app width 1400 >/dev/null; sleep 2.2; report "mode $mode jump $n"
-    done
-    app width 1024 >/dev/null; sleep 1; app width 1400 >/dev/null; sleep 1; app width 1500 >/dev/null; sleep 1; app width 1400 >/dev/null; sleep 1
-    for n in 1 2 3; do
-      app strip-log >/dev/null; app toolbar-press "Hide Sidebar" >/dev/null; sleep 2.2; report "mode $mode hide $n"
-      app toolbar-press "Hide Sidebar" >/dev/null; sleep 2.2; report "mode $mode show $n"
-    done
-  done
-  end_app
-}
-
 # Part of check_items, whose $shots it uses. With five sources, the tab strip must use the detail column's whole width
 # beside an empty Inbox, and the toolbar must close up when the window gets narrower in one step.
 check_strip_width() {
@@ -2153,11 +2133,12 @@ check_strip_width() {
     result=$(app tab-strip)
     [[ $result =~ ^window\ $1,\ column\ ([0-9]+-$1), ]] && column=${BASH_REMATCH[1]}
   }
+  # The toolbar shows the new strip a moment after the column changes.
+  builtin_tabs_shown() { result=$(app toolbar-segments); [[ $result == Inbox,Board,Issues,Loops* ]]; }
   column_measured() { # <where>
     pinned 1400
     wait_for 10 column_reaches 1400 || strip_fail "the strip did not measure the whole column $1: $result"
-    result=$(app toolbar-segments)
-    [[ $result == Inbox,Board,Issues,Loops* ]] || strip_fail "the strip leaves out tabs that fit $1: $result"
+    wait_for 10 builtin_tabs_shown || strip_fail "the strip leaves out tabs that fit $1: $result"
   }
   # An item that AppKit laid out for a wider strip draws the picker in its middle and pushes the filter out.
   toolbar_closed_up() {
@@ -2167,11 +2148,6 @@ check_strip_width() {
     picker_gap && [ "$gap" -ge 0 ] && [ "$gap" -le 40 ]
   }
 
-  SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
-  app_pid=$!
-  wait_for 60 shows "inbox(nil)" || fail "the app did not show an empty Inbox: $(app where)"
-  wait_for 10 sources_shown || strip_fail "the strip does not hold the installed sources: $result"
-  probe_strip
   SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 shows "inbox(nil)" || fail "the app did not show an empty Inbox: $(app where)"
@@ -2287,12 +2263,11 @@ check_extensions() {
   wait_for 10 strip_says "|Escalations 5|" || strip_fail "the strip does not hold the installed sources: $result"
   pinned
   wait_for 10 toolbar_pressed tab-more || strip_fail "the app could not press More: $result"
-  wait_for 10 pressed tab-row-acme.s5 || fail "More does not list the last source: $result"
-  # A click can reach the popover before the popover takes clicks.
-  segments_are_last() { segments_say "Inbox,Board,Issues,Loops*,Escalations 5"; }
-  last_source_pressed() { pressed tab-row-acme.s5 || toolbar_pressed tab-more; }
-  wait_for 5 segments_are_last ||
-    press_until 5 segments_are_last last_source_pressed ||
+  last_source_shown() { segments_say "Inbox,Board,Issues,Loops*,Escalations 5"; }
+  # The popover can close without taking the click.
+  press_last_source() { pressed tab-row-acme.s5 || toolbar_pressed tab-more; }
+  wait_for 10 all_inside tab-row-acme.s5 || fail "More does not list the last source: $result"
+  press_until 5 last_source_shown press_last_source ||
     strip_fail "the current source is not the last segment after the built-in tabs: $result"
   pinned
   wait_for 10 strip_in_window || strip_fail "the strip is not inside the window at 1024 pt: $result"
@@ -2306,16 +2281,6 @@ check_extensions() {
 
   press_until 5 popover_lists_all press_add || fail "the + popover does not list the five extensions: $result"
   app snapshot "$shots/popover.png" >/dev/null
-  local n
-  for n in 1 2 3 4 5 6 7 8; do
-    for result in Up Down; do
-      echo "PROBE move $n $result: $(app context-menu "ext-row-acme.s5|Move $result")"; sleep 1.5
-      if ! kill -0 "$app_pid" 2>/dev/null; then
-        n=0; wait "$app_pid" || n=$?
-        echo "PROBE the app ended with status $n"; sleep 20; ls -l ~/Library/Logs/DiagnosticReports || true; fail "the app ended"
-      fi
-    done
-  done
   [ "$(app context-menu "ext-row-acme.s5|Move Up")" = ran ] || fail "the row's menu did not move the extension"
   wait_for 10 sbd_says 'map(.id) | join(",")' acme.s1,acme.s2,acme.s3,acme.s5,acme.s4 ||
     fail "sbd did not save the new order: $result"
@@ -2713,8 +2678,3 @@ check_accountmove() {
 }
 
 if wants accountmove; then check_accountmove; fi
-
-if [ ${#soft_failures[@]} -gt 0 ]; then
-  printf 'SOFT FAIL %s\n' "${soft_failures[@]}" >&2
-  exit 1
-fi
