@@ -507,8 +507,7 @@ private func settle(_ service: Service) {
 private func makeCheckout(_ path: String) throws {
   try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
   let p = gitShell(
-    "git init -q -b main . && git commit -q --allow-empty -m first && git remote add origin https://github.com/o/n.git",
-    in: path)
+    "git init -q -b main . && git commit -q --allow-empty -m first && \(addOfflineOrigin("o/n"))", in: path)
   p.standardOutput = FileHandle.nullDevice
   p.standardError = FileHandle.nullDevice
   try p.run()

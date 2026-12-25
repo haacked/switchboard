@@ -148,6 +148,7 @@ extension Service {
     }
     let named = [args["branch"]?.string, session.branch].compactMap { $0 }.first { !$0.isEmpty }
     let branch = named ?? config.branchPrefix + Followup.slug(session.name)
+    var base = args["base"]?.string
     if named == nil {
       guard branch != config.branchPrefix else {
         throw APIError("can't make a branch name from \"\(session.name)\". Pass --branch")
@@ -155,8 +156,13 @@ extension Service {
       guard try !branchExists(repo, branch, at: mac) else {
         throw APIError("branch \(branch) exists in \(repo). Pass --branch to use it or to name another")
       }
+      if base == nil, let remote = try remoteHolding(branch, of: repo, at: mac) {
+        throw APIError("branch \(branch) exists on \(remote) of \(repo). Pass --branch to use it or to name another")
+      }
+      // `prepareFolder` then doesn't ask the remote again.
+      base = base ?? "HEAD"
     }
-    let folder = try prepareFolder(NewSession(path: repo, branch: branch, base: args["base"]?.string), at: mac) {
+    let folder = try prepareFolder(NewSession(path: repo, branch: branch, base: base), at: mac) {
       cwd, existing in
       self.queue.sync { self.startRefusal(folder: cwd, existing: existing) }?.description
         ?? codexProject.flatMap { self.codexConfigRefusal(folder: account, project: $0, cwd: cwd) }

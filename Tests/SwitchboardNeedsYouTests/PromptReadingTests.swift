@@ -173,7 +173,10 @@ import Testing
 
   /// The conversation can quote a dialog. `accountDialog` returns lines for such a quote, although `accountChoice`
   /// reads no dialog in them.
-  @Test(arguments: ["account-open", "account-open-color", "perm-open", "q-open", "trust-open", "355-question"])
+  @Test(arguments: [
+    "account-open", "account-open-color", "perm-open", "q-open", "trust-open", "355-question", "servers-358-three",
+    "servers-358-one",
+  ])
   func aDialogQuotedAboveAnEmptyBoxLeavesItEmpty(_ quoted: String) throws {
     let screen = try screenFixture(quoted) + "\n" + (try screenFixture("prompt-empty"))
 

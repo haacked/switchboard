@@ -280,12 +280,17 @@
 # While $SB_HOME/ask-trust exists, it shows Claude Code's workspace trust
 # dialog before SessionStart, unless the account's .claude.json trusts the
 # folder. See trust_dialog.
+# While $SB_HOME/ask-servers exists, it then shows Claude Code's new MCP
+# servers dialog. See servers_dialog.
 # While $SB_HOME/ask-account exists, a resume shows Claude Code's account
 # dialog after its SessionStart. See account_dialog.
 # While $SB_HOME/ask-unknown exists, it shows a made-up dialog that sbd has no
 # reader for, after SessionStart and the launch's prompt and before its prompt
 # box. The dialog shows with no prompt box when the file holds alone, and under
 # an old empty prompt box when it holds under-box. See unknown_dialog.
+# While $SB_HOME/no-box exists, it draws no prompt box and reads no input, as
+# claude does while a panel or a menu covers the box. It draws the box once the
+# file is gone. A box that already shows stays on the screen.
 # When $SB_HOME/fsmonitor exists, it starts Claude Code's fsmonitor helper
 # before SessionStart and writes the helper's pid to $SB_HOME/fsmonitor.pid.
 # See start_fsmonitor.
@@ -926,6 +931,27 @@ dialog() {
   printf '%s' "$answer"
 }
 
+# read_key: reads one key of a startup dialog into $key: up, down, enter,
+# space, escape, or other. It fails when the terminal closes. bash 3.2 reads
+# with whole-second timeouts, so a lone Escape takes 1 s.
+read_key() {
+  local c rest=''
+  IFS= read -r -s -n1 c || return 1
+  case $c in
+  '') key=enter ;;
+  ' ') key=space ;;
+  $'\e')
+    IFS= read -r -s -n2 -t 1 rest
+    case $rest in
+    '[A' | OA) key=up ;;
+    '[B' | OB) key=down ;;
+    *) key=escape ;;
+    esac
+    ;;
+  *) key=other ;;
+  esac
+}
+
 # trust_dialog: Claude Code's workspace trust dialog, which shows before
 # SessionStart in a folder whose real path the account's .claude.json
 # does not trust. Its lines are shorter than the pane, so erase can
@@ -936,7 +962,7 @@ dialog() {
 # with no hook. It writes no trust, so a test can tell sbd's write from
 # claude's.
 trust_dialog() {
-  local c rest cursor=0 trusted='' head items footer="Enter to confirm · Esc to cancel"
+  local key cursor=0 trusted='' head items footer="Enter to confirm · Esc to cancel"
   trust_head
   items=("No, exit" "Yes, I trust this folder")
   if [ -e "$SB_HOME/trust-repository" ]; then
@@ -945,25 +971,20 @@ trust_dialog() {
   fi
   stty -icanon -echo
   draw 0
-  while IFS= read -r -s -n1 c; do
-    case $c in
-    $'\e')
-      rest=''
-      IFS= read -r -s -n2 -t 1 rest
-      case $rest in
-      '[A' | OA) cursor=0 ;;
-      '[B' | OB) cursor=1 ;;
-      *) break ;;
-      esac
-      erase
-      trust_head
-      draw "$cursor"
-      ;;
-    '')
+  while read_key; do
+    case $key in
+    up) cursor=0 ;;
+    down) cursor=1 ;;
+    escape) break ;;
+    enter)
       [ "$cursor" = 1 ] && trusted=1
       break
       ;;
+    *) continue ;;
     esac
+    erase
+    trust_head
+    draw "$cursor"
   done
   [ -n "$trusted" ] || exit 0
   erase
@@ -988,6 +1009,85 @@ trust_head() {
     "" " Claude Code'll be able to read, edit, and execute files here." "" " Security guide" "")
 }
 
+# servers_dialog: Claude Code 2.1.358's new MCP servers dialog, which shows
+# before SessionStart. $SB_HOME/ask-servers holds the servers' names, one per
+# line, and each key reads it again, so a test can change the names. One name
+# gives the menu for one server. It appends each key that it reads to
+# $SB_HOME/servers-keys, as read_key names it. The answer goes to
+# $SB_HOME/servers-answer: "enabled" and the ticked names, "all future", or
+# "rejected". claude goes on after each answer.
+servers_dialog() {
+  local key i cursor=0 names=() off=' ' answer='' last
+  servers_read
+  [ "${#names[@]}" = 1 ] && cursor=2
+  stty -icanon -echo
+  servers_draw
+  while [ -z "$answer" ] && read_key; do
+    echo "$key" >>"$SB_HOME/servers-keys"
+    case $key in
+    up) [ "$cursor" -gt 0 ] && cursor=$((cursor - 1)) ;;
+    down) [ "$cursor" -lt "$last" ] && cursor=$((cursor + 1)) ;;
+    space) case $off in *" $cursor "*) off=${off/ $cursor / } ;; *) off="$off$cursor " ;; esac ;;
+    escape) answer=rejected ;;
+    enter)
+      if [ "${#names[@]}" = 1 ]; then
+        case $cursor in 0) answer="enabled ${names[0]}" ;; 1) answer="all future" ;; *) answer=rejected ;; esac
+      elif [ "$cursor" = "$last" ]; then
+        answer=enabled
+        for i in "${!names[@]}"; do case $off in *" $i "*) ;; *) answer="$answer ${names[$i]}" ;; esac done
+      fi
+      ;;
+    esac
+    servers_read
+    servers_draw
+  done
+  [ -n "$answer" ] || exit 0
+  echo "$answer" >"$SB_HOME/servers-answer"
+  printf '\033[H\033[J'
+  stty icanon echo
+}
+
+servers_read() {
+  local name
+  names=()
+  while IFS= read -r name; do names+=("$name"); done <"$SB_HOME/ask-servers"
+  last=${#names[@]}
+  if [ "$last" = 1 ]; then last=2; fi
+}
+
+# servers_draw: draws the dialog on a cleared screen. Five servers show at most.
+servers_draw() {
+  local i mark box first=0 items
+  printf '\033[H\033[J%s\n' "$rule"
+  if [ "${#names[@]}" = 1 ]; then
+    printf '  New MCP server found in this project: %s\n' "${names[0]}"
+  else
+    printf '  %s new MCP servers found in this project\n  Select any you wish to enable.\n' "${#names[@]}"
+  fi
+  printf '\n  MCP servers may execute code or access system resources. All tool calls require approval. %s\n\n' \
+    "Learn more in the MCP documentation."
+  if [ "${#names[@]}" = 1 ]; then
+    items=("Use this MCP server" "Use this and all future MCP servers in this project"
+      "Continue without using this MCP server")
+    for i in 0 1 2; do
+      [ "$i" = "$cursor" ] && printf '  ❯ %s\n' "${items[$i]}" || printf '    %s\n' "${items[$i]}"
+    done
+    printf '\n  enter to confirm · esc to reject\n'
+    return
+  fi
+  [ "$cursor" -gt 4 ] && first=$((cursor < ${#names[@]} ? cursor - 4 : ${#names[@]} - 5))
+  for ((i = first; i < ${#names[@]} && i < first + 5; i++)); do
+    mark=' ' box=✔
+    [ "$i" = $((first + 4)) ] && [ "$i" -lt $((${#names[@]} - 1)) ] && mark=↓
+    [ "$i" = "$first" ] && [ "$first" -gt 0 ] && mark=↑
+    [ "$i" = "$cursor" ] && mark=❯
+    case $off in *" $i "*) box=' ' ;; esac
+    printf '  %s [%s] %s\n' "$mark" "$box" "${names[$i]}"
+  done
+  [ "$cursor" = "${#names[@]}" ] && mark=❯ || mark=' '
+  printf '  %s    Enable selected\n\n  space to select · esc to reject all\n' "$mark"
+}
+
 # account_dialog: Claude Code 2.1.345's dialog that asks which account
 # continues a resumed session that started under another. It shows after
 # SessionStart, under a rule of ▔ and over a footer that offers Esc to exit.
@@ -997,31 +1097,23 @@ trust_head() {
 # Enter on Exit, or a lone Escape, sends SessionEnd and exits. Enter on
 # Change login does nothing.
 account_dialog() {
-  local c rest cursor=2 head items email rule footer="enter to confirm · esc to exit" fork
+  local key cursor=2 head items email rule footer="enter to confirm · esc to exit" fork
   email=$(cat "$SB_HOME/account-email" 2>/dev/null) || email=user@example.com
   rule=▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
   head=(" This session belongs to another account" "" " Started as    another account" " Logged in as  $email" "")
   items=("Exit Claude Code" "Change login" "Copy to $email and continue")
   stty -icanon -echo
   draw "$cursor"
-  while IFS= read -r -s -n1 c; do
-    case $c in
-    $'\e')
-      rest=''
-      IFS= read -r -s -n2 -t 1 rest
-      case $rest in
-      '[A' | OA) [ "$cursor" -gt 0 ] && cursor=$((cursor - 1)) ;;
-      '[B' | OB) [ "$cursor" -lt 2 ] && cursor=$((cursor + 1)) ;;
-      *) cursor=0 && break ;;
-      esac
-      erase
-      draw "$cursor"
-      ;;
-    '')
-      [ "$cursor" = 1 ] && continue
-      break
-      ;;
+  while read_key; do
+    case $key in
+    up) [ "$cursor" -gt 0 ] && cursor=$((cursor - 1)) ;;
+    down) [ "$cursor" -lt 2 ] && cursor=$((cursor + 1)) ;;
+    escape) cursor=0 && break ;;
+    enter) [ "$cursor" != 1 ] && break ;;
+    *) continue ;;
     esac
+    erase
+    draw "$cursor"
   done
   if [ "$cursor" = 0 ]; then
     hook SessionEnd '{"reason":"prompt_input_exit"}'
@@ -1614,6 +1706,7 @@ if [ -e "$SB_HOME/ask-trust" ] &&
   ! jq -e --arg k "$(pwd -P)" '.projects[$k].hasTrustDialogAccepted == true' "$config_dir/.claude.json" >/dev/null 2>&1; then
   trust_dialog
 fi
+[ -e "$SB_HOME/ask-servers" ] && servers_dialog
 # bash runs the trap only after a foreground command ends. The slow tool call
 # sleeps in the background and waits for the sleep. So SIGTERM ends it at
 # once, as SIGTERM ends a tool call of claude.
@@ -1659,7 +1752,11 @@ echo "claude-stub $session ($source)"
 # Each line that read returns moves the cursor down one line, so unbox moves
 # up one more than the lines read since box drew it, and clears the box
 # before the turn prints.
-box() { printf '%s\n❯\xc2\xa0\033[2mTry "fix lint errors"\033[0m\n%s\033[1A\033[3G' "$rule" "$rule"; boxed=0; }
+box() {
+  while [ -e "$SB_HOME/no-box" ]; do sleep 0.1; done
+  printf '%s\n❯\xc2\xa0\033[2mTry "fix lint errors"\033[0m\n%s\033[1A\033[3G' "$rule" "$rule"
+  boxed=0
+}
 unbox() { printf '\033[%dA\r\033[J' $((boxed + 1)); }
 [ -e "$SB_HOME/ask-unknown" ] && unknown_dialog
 box

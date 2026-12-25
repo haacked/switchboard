@@ -112,23 +112,31 @@ enum GitLimit {
   /// No limit and no stall, for a command that writes, because stopping it midway can leave a half-done change, and
   /// for one that waits on the network, whose wait says nothing about the local repo.
   case unlimited
+  /// A limit and no stall, for a command that waits on the network and that a request waits for. A timeout returns a
+  /// result with `timedOut`.
+  case network(seconds: Double)
 }
 
 extension Service {
-  /// Runs git in `cwd` at the site. With a limit, it throws `GitUnanswered` when git runs past it, whatever git's
-  /// status, because the output may be cut off. It then records a stall for the repo, and throws `GitUnanswered`
-  /// without running git while that stall lasts. A command without a limit runs whatever the stalls are.
+  /// Runs git in `cwd` at the site. With the `read` limit, it throws `GitUnanswered` when git runs past it, whatever
+  /// git's status, because the output may be cut off. It then records a stall for the repo, and throws `GitUnanswered`
+  /// without running git while that stall lasts. A command with another limit runs whatever the stalls are.
   func runGit(
     _ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read, input: Data? = nil
   ) throws -> CommandResult {
-    guard case .read = limit else {
-      return try site.machine.run(site.git(), ["-C", cwd] + args, env: nil, input: input, timeout: nil)
+    func run(timeout: Double?) throws -> CommandResult {
+      try site.machine.run(site.git(), ["-C", cwd] + args, env: nil, input: input, timeout: timeout)
+    }
+    switch limit {
+    case .read: break
+    case .unlimited: return try run(timeout: nil)
+    case .network(let seconds): return try run(timeout: seconds)
     }
     let timeout = min(config.gitTimeoutSeconds, site.gitSeconds ?? .infinity)
     if let stall = gitStalls.stall(of: cwd, at: site, seconds: timeout, now: nowMs()) {
       throw GitUnanswered(description: stall.line(now: nowMs()))
     }
-    let r = try site.machine.run(site.git(), ["-C", cwd] + args, env: nil, input: input, timeout: timeout)
+    let r = try run(timeout: timeout)
     guard r.timedOut else { return r }
     let command = args.joined(separator: " ")
     let repo = gitStalls.repo(of: cwd, at: site)

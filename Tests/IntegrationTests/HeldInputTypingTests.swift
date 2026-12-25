@@ -230,6 +230,21 @@ extension Instance {
     try sbd.expectNoHeldByte(s.id)
   }
 
+  /// Enter on the dialog for one server rejects it. The stub logs each key that the dialog reads.
+  @Test(arguments: [["solo"], ProjectServersTests.three])
+  func theServersDialogGetsNoText(_ servers: [String]) throws {
+    let dialogs = ProjectServersTests()
+    let sbd = try dialogs.instance(servers)
+    let (id, card) = try dialogs.stopped(sbd)
+
+    let reply = try sbd.typeHeld(id)
+
+    try sbd.expectRefused(reply)
+    #expect(try sbd.get(id).cards == [card])
+    #expect(dialogs.file(sbd, "servers-keys") == nil)
+    #expect(dialogs.file(sbd, "servers-answer") == nil)
+  }
+
   /// The prompt that opens the dialog, the item that the stub highlights first, and what the reply to that item holds.
   static let turnDialogs = [("perm echo hi", "1. Yes", "Ran echo hi"), ("pick fruit", "1. apple", "Picked:")]
 

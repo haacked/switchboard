@@ -75,6 +75,12 @@ public enum ClaudeScreen {
       guard let screen, let dialog = accountDialog(screen), shows(card, dialog) else { throw notShown() }
       return dialog
     }
+    if card.kind == .projectServers {
+      guard let screen, let shown = serversDialog(screen), card.serversDialog?.offersTheSame(as: shown) == true else {
+        throw notShown()
+      }
+      return screen.split(separator: "\n").map(String.init)
+    }
     guard let screen, let dialog = dialog(screen) else { throw notShown() }
     if shows(card, dialog) { return dialog }
     if card.kind == .trust { throw notShown() }
@@ -108,7 +114,8 @@ public enum ClaudeScreen {
     }
   }
 
-  private static func sameBytes(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+  /// Whether the texts have the same bytes. `==` calls two spellings of one character equal.
+  static func sameBytes(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
 
   /// The lines between the Bash dialog's two dashed rules, and the card's
   /// command. Every tool's dialog has the dashed rules, so the title must
@@ -437,10 +444,25 @@ public enum ClaudeScreen {
   /// so dim text does not count as typed. A draft can start on a later line
   /// of the box. Without a box, as while a dialog or a menu shows, the
   /// answer is false.
-  public static func promptIsEmpty(_ coloredScreen: String) -> Bool {
+  public static func promptIsEmpty(_ coloredScreen: String) -> Bool { promptBoxState(coloredScreen) == .empty }
+
+  /// What a screen shows of Claude Code's prompt box.
+  public enum PromptBoxState: Equatable, Sendable {
+    /// The box holds no typed text.
+    case empty
+    /// The box holds typed text, or it is in bash mode.
+    case typed
+    /// The screen shows no box, as while a dialog or a menu shows.
+    case missing
+  }
+
+  /// Reads the prompt box as `promptIsEmpty` describes. Bash mode puts ! in place of the box's ❯, and only the
+  /// user's typing starts it, so that box counts as typed text.
+  public static func promptBoxState(_ coloredScreen: String) -> PromptBoxState {
     let lines = styledLines(coloredScreen)
-    guard let box = promptBox(lines.map { String($0.map(\.char)) }) else { return false }
-    return lines[box].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace }
+    let plain = lines.map { String($0.map(\.char)) }
+    guard let box = promptBox(plain) else { return promptBox(plain, marker: "!") == nil ? .missing : .typed }
+    return lines[box].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace } ? .empty : .typed
   }
 
   /// What a screen shows about claude's prompt.
@@ -463,7 +485,8 @@ public enum ClaudeScreen {
   /// conversation above the box can quote a dialog.
   public static func promptReading(_ coloredScreen: String, cursorRow: Int?) -> PromptReading {
     let lines = plainLines(coloredScreen)
-    if dialog(lines.joined(separator: "\n")) != nil || accountDialog(coloredScreen).flatMap(accountChoice) != nil
+    let plain = lines.joined(separator: "\n")
+    if dialog(plain) != nil || serversDialog(plain) != nil || accountDialog(coloredScreen).flatMap(accountChoice) != nil
       || accountDialogParts(coloredScreen) > 1
     {
       return .dialog
@@ -482,12 +505,12 @@ public enum ClaudeScreen {
         of: "\\b(enter|esc) to (confirm|cancel|select|exit|close)\\b", options: .regularExpression) != nil
   }
 
-  /// The lines of the prompt box on a screen without colors, from the line that starts with ❯ and a no-break
+  /// The lines of the prompt box on a screen without colors, from the line that starts with `marker` and a no-break
   /// space up to the box's bottom rule.
-  private static func promptBox(_ plain: [String]) -> Range<Int>? {
+  private static func promptBox(_ plain: [String], marker: String = "❯") -> Range<Int>? {
     guard
       let top = plain.indices.dropLast().last(where: {
-        plain[$0 + 1].hasPrefix("❯\u{A0}") && isLabeledRule(plain[$0])
+        plain[$0 + 1].hasPrefix("\(marker)\u{A0}") && isLabeledRule(plain[$0])
       }),
       let bottom = plain[(top + 1)...].firstIndex(where: isRule)
     else { return nil }

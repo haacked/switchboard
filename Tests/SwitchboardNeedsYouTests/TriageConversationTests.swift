@@ -46,6 +46,7 @@ import Testing
     case .mcp: mcpCard()
     case .script: scriptCard()
     case .account: accountCard()
+    case .projectServers: serversCard()
     }
   }
 

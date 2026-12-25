@@ -12,7 +12,7 @@ func cards(_ a: Args) {
   if a.json { return printJSON((try? JSON(encoding: cards.map(\.card))) ?? .null) }
   if cards.isEmpty {
     print(
-      "No permission prompts, questions, project messages, folder trust prompts, account prompts, MCP server requests, or script proposals are open."
+      "No permission prompts, questions, project messages, folder trust prompts, account prompts, new MCP server prompts, MCP server requests, or script proposals are open."
     )
     return
   }
@@ -34,6 +34,11 @@ func cards(_ a: Args) {
       out("\(head)  trust \(card.summary)")
       if !card.trustNeedsTerminal { out("      allow trusts the folder, deny exits claude") }
       if let note = card.trustNote() { out("      \(note)") }
+    case .projectServers:
+      guard let dialog = card.serversDialog else { break }
+      out("\(head)  \(card.summary)")
+      if dialog.isComplete { out("      allow: \(dialog.enableLabel), deny: \(dialog.rejectLabel)") }
+      out("      \(dialog.note)")
     case .account:
       guard let dialog = card.accountDialog else { break }
       let started = dialog.from.map(TurnFailure.accountName) ?? dialog.startedAs

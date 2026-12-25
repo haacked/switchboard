@@ -48,6 +48,33 @@ final class Instance {
   static let codexStub = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/codex-stub").path
   static let slowShell = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/slow-shell").path
 
+  private static let offlineGit = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/offline-git").path
+
+  /// git's own folder of helper programs, or nil when git doesn't say.
+  private static let gitCore: String? = {
+    guard let r = try? runCommand("/usr/bin/git", ["--exec-path"]), r.status == 0 else { return nil }
+    return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+  }()
+
+  /// Makes the folder where the git of sbd and of its sessions finds its helper programs: links to git's own, with
+  /// Fixtures/offline-git in place of the https helper. Many fixture repos have an origin on github.com, and sbd asks
+  /// origin for the branch of a new worktree. No URL is rewritten, because sbd reads origin's URL to find the repo.
+  private func makeOfflineGit() throws -> String {
+    let core = try #require(Instance.gitCore)
+    let folder = "\(home.path)/git-core"
+    let files = FileManager.default
+    guard !files.fileExists(atPath: folder) else { return folder }
+    try files.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    let https = "git-remote-https"
+    for name in try files.contentsOfDirectory(atPath: core) where name != https {
+      try files.createSymbolicLink(atPath: "\(folder)/\(name)", withDestinationPath: "\(core)/\(name)")
+    }
+    try files.createSymbolicLink(
+      atPath: "\(folder)/\(https)",
+      withDestinationPath: "\(Instance.offlineGit)/\(https)")
+    return folder
+  }
+
   /// Lets the pane shells of `slowShell` start. Until then they wait, so the claude in a pane has not started.
   func startSlowShells() throws {
     FileManager.default.createFile(atPath: "\(home.path)/shell-go", contents: nil)
@@ -200,6 +227,8 @@ final class Instance {
     env["SSH_AUTH_SOCK"] = sbdAgent
     // A runner that exports its own window would otherwise reach every stub claude.
     env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = nil
+    env["GIT_EXEC_PATH"] = try makeOfflineGit()
+    env["GIT_SSH_COMMAND"] = "'\(Instance.offlineGit)/ssh'"
     env.merge(sbdEnvironment) { $1 }
     p.environment = env
     let log = FileHandle(forWritingAtPath: home.log)!

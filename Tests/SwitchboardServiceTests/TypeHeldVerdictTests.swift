@@ -131,6 +131,11 @@ import Testing
     card(
       "a trust card",
       Card(trustDialog: Event(id: 7, session: "s1", t: start, kind: "trust_dialog", data: ["folder": "/w"]))),
+    card(
+      "a new MCP servers card",
+      Card(
+        serversDialog: Event(
+          id: 7, session: "s1", t: start, kind: "servers_dialog", data: ["count": 1, "servers": ["solo"]]))),
   ]
 
   @Test(arguments: refusals)
