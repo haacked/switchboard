@@ -168,6 +168,16 @@ extension BoardModel {
       })
   }
 
+  /// What a window with the extensions does while it shows: it reads the marketplaces once and the installed extensions
+  /// every 2 seconds.
+  func followExtensions(in surface: ExtensionSurface) async {
+    browseExtensions(in: surface)
+    while !Task.isCancelled {
+      loadExtensions()
+      try? await Task.sleep(for: .seconds(2))
+    }
+  }
+
   // MARK: Install and update
 
   /// Asks sbd for the marketplace's version. It installs an update that needs no review, and opens the approval sheet
@@ -180,10 +190,10 @@ extension BoardModel {
 
   /// Opens the approval sheet for a manifest file that the user picks. The app sends the bytes that it read here to the
   /// preview and to the install, and never the path. `chooseFile` returns nil when the user cancels.
-  func addExtensionFromFile(in surface: ExtensionSurface, chooseFile: @MainActor () -> String? = chooseManifest) {
-    if surface == .popover { showingExtensions = false }
+  func addExtensionFromFile(chooseFile: @MainActor () -> String? = chooseManifest) {
+    showingExtensions = false
     guard let path = chooseFile() else { return }
-    extensions.removeProblem(.file, in: surface)
+    extensions.removeProblem(.file, in: .popover)
     extensionWork.async {
       let file = Result {
         try BoundedFile.contents(of: path, maxBytes: ExtensionManifest.maxBytes) { APIError("the path \(path) \($0)") }
@@ -191,8 +201,8 @@ extension BoardModel {
       Task { @MainActor in
         switch file {
         case .success(let data):
-          self.preview(["file": .string(data.base64EncodedString())], file: data, about: .file, in: surface)
-        case .failure(let error): self.fail(.file, error, in: surface)
+          self.preview(["file": .string(data.base64EncodedString())], file: data, about: .file, in: .popover)
+        case .failure(let error): self.fail(.file, error, in: .popover)
         }
       }
     }
@@ -203,27 +213,19 @@ extension BoardModel {
   ) {
     let closes = extensionRequests.settingsCloses
     let isDone = { if case .ext(let id) = subject { self.extensions.working.remove(id) } }
-    let failed = { (error: Error) in
-      isDone()
-      self.fail(subject, error, in: surface)
-    }
     request(
       "extension-preview", args, as: ExtensionOffer.self,
       then: { offer in
-        guard offer.needsReview else {
-          isDone()
-          return self.install(offer, file: file, in: surface, review: nil)
-        }
-        // The offer doesn't say where the installed version came from, and the sheet shows what changes.
-        self.loadExtensions(
-          then: {
-            isDone()
-            // The user closed the window that asked. It can be open again.
-            guard surface == .popover || closes == self.extensionRequests.settingsCloses else { return }
-            let installed = self.extensions.listed.first { $0.id == offer.id }
-            self.present(ExtensionReview(offer: offer, file: file, installed: installed, surface: surface))
-          }, failed: failed)
-      }, failed: failed)
+        isDone()
+        guard offer.needsReview else { return self.install(offer, file: file, in: surface, review: nil) }
+        // The user closed the window that asked. It can be open again.
+        guard surface == .popover || closes == self.extensionRequests.settingsCloses else { return }
+        self.present(ExtensionReview(offer: offer, file: file, surface: surface))
+      },
+      failed: { error in
+        isDone()
+        self.fail(subject, error, in: surface)
+      })
   }
 
   /// `review` is the sheet whose Approve asked for this, or nil for an update that needs no review.
@@ -344,22 +346,12 @@ extension BoardModel {
   // MARK: The installed extensions
 
   func enableExtension(_ id: String, _ enabled: Bool, in surface: ExtensionSurface) {
-    extensions.removeProblem(.ext(id), in: surface)
-    extensionRequests.changes += 1
-    let request = extensionRequests.changes
-    extensions.switches[id] = .init(request: request, value: enabled)
-    perform(
-      "extension-enable", ["id": .string(id), "enabled": .bool(enabled)], on: extensionChanges,
-      then: { _ in
-        if let i = self.extensions.listed.firstIndex(where: { $0.id == id }) {
-          self.extensions.listed[i].enabled = enabled
-        }
-      },
-      failed: { self.fail(.ext(id), $0, in: surface) },
-      finally: {
-        if self.extensions.switches[id]?.request == request { self.extensions.switches[id] = nil }
-        self.readAfterChange()
-      })
+    change(
+      \.switches[id], to: enabled, "extension-enable", ["id": .string(id), "enabled": .bool(enabled)], about: .ext(id),
+      in: surface
+    ) {
+      if let i = $0.firstIndex(where: { $0.id == id }) { $0[i].enabled = enabled }
+    }
   }
 
   /// Moves the extension's tab `offset` places to the right, or to the left for a negative one.
@@ -378,18 +370,11 @@ extension BoardModel {
     ids.move(fromOffsets: offsets, toOffset: offset)
     guard ids != old else { return }
     let order = ids
-    extensions.removeProblem(.order, in: surface)
-    extensionRequests.changes += 1
-    let request = extensionRequests.changes
-    extensions.order = .init(request: request, value: order)
-    perform(
-      "extension-order", ["order": .array(order.map(JSON.string))], on: extensionChanges,
-      then: { _ in self.extensions.listed = ExtensionsState.sorted(self.extensions.listed, by: order) },
-      failed: { self.fail(.order, $0, in: surface) },
-      finally: {
-        if self.extensions.order?.request == request { self.extensions.order = nil }
-        self.readAfterChange()
-      })
+    change(
+      \.order, to: order, "extension-order", ["order": .array(order.map(JSON.string))], about: .order, in: surface
+    ) {
+      $0 = ExtensionsState.sorted($0, by: order)
+    }
   }
 
   func askToRemoveExtension(_ id: String) {
@@ -402,18 +387,18 @@ extension BoardModel {
     change("extension-rm", ["id": .string(removal.id)], of: removal.id, on: extensionChanges, in: .settings)
   }
 
-  func signOutExtension(_ id: String, in surface: ExtensionSurface) {
-    change("extension-signout", ["id": .string(id)], of: id, on: extensionChanges, in: surface)
+  func signOutExtension(_ id: String) {
+    change("extension-signout", ["id": .string(id)], of: id, on: extensionChanges, in: .settings)
   }
 
   /// Saves the settings that `values` names. A null clears one. Only the request holds the values, and a refusal shows
   /// without the secret ones.
-  func saveExtensionSettings(_ id: String, _ values: [String: JSON], in surface: ExtensionSurface) {
+  func saveExtensionSettings(_ id: String, _ values: [String: JSON]) {
     guard !values.isEmpty else { return }
     let plain = Set(
       extensions.listed.first { $0.id == id }?.settings.filter { !$0.secret }.map(\.key) ?? [])
     change(
-      "extension-settings", ["id": .string(id), "values": .object(values)], of: id, on: extensionChanges, in: surface,
+      "extension-settings", ["id": .string(id), "values": .object(values)], of: id, on: extensionChanges, in: .settings,
       hiding: values.filter { !plain.contains($0.key) }.compactMap(\.value.string))
   }
 
@@ -449,6 +434,26 @@ extension BoardModel {
       },
       finally: {
         self.extensions.working.remove(id)
+        self.readAfterChange()
+      })
+  }
+
+  /// Shows `value` at `place` until sbd answers, or until a newer change of the same place. `apply` makes the change in
+  /// the list that sbd last sent.
+  private func change<Value>(
+    _ place: WritableKeyPath<ExtensionsState, ExtensionsState.Pending<Value>?>, to value: Value, _ op: String,
+    _ args: [String: JSON], about subject: ExtensionsState.Subject, in surface: ExtensionSurface,
+    apply: @escaping (inout [ExtensionInfo]) -> Void
+  ) {
+    extensions.removeProblem(subject, in: surface)
+    extensionRequests.changes += 1
+    let request = extensionRequests.changes
+    extensions[keyPath: place] = .init(request: request, value: value)
+    perform(
+      op, args, on: extensionChanges, then: { _ in apply(&self.extensions.listed) },
+      failed: { self.fail(subject, $0, in: surface) },
+      finally: {
+        if self.extensions[keyPath: place]?.request == request { self.extensions[keyPath: place] = nil }
         self.readAfterChange()
       })
   }

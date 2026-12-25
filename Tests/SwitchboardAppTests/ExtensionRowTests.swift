@@ -188,10 +188,8 @@ extension ExtensionRowTests {
       "link": ["start": [["tool": "take_ticket", "args": ["key": "{item.id}"]]]],
     ])
 
-    private static func sheet(
-      _ offer: ExtensionOffer, over installed: ExtensionInfo? = nil
-    ) -> ExtensionReview {
-      ExtensionReview(offer: offer, file: nil, installed: installed, surface: .popover)
+    private static func sheet(_ offer: ExtensionOffer) -> ExtensionReview {
+      ExtensionReview(offer: offer, file: nil, surface: .popover)
     }
 
     private static func sheet(approving manifest: ExtensionManifest) throws -> ExtensionReview {
@@ -259,7 +257,7 @@ extension ExtensionRowTests {
       let old = (manifest: SampleExtension.manifest(), source: SampleExtension.origin("a"))
       let offer = SampleExtension.offer(SampleExtension.moved(), from: old.source, over: old)
 
-      let sheet = Self.sheet(offer, over: SampleExtension.info(old.manifest, from: old.source))
+      let sheet = Self.sheet(offer)
 
       #expect(Self.texts(sheet, .added) == ["https://bugs.example.com/mcp"])
       #expect(Self.texts(sheet, .removed) == ["https://tickets.example.com/mcp"])
@@ -270,13 +268,13 @@ extension ExtensionRowTests {
       let old = (manifest: SampleExtension.manifest(), source: SampleExtension.origin("a"))
       let offer = SampleExtension.offer(SampleExtension.moved(), from: old.source, over: old)
 
-      let sheet = Self.sheet(offer, over: SampleExtension.info(old.manifest, from: old.source))
+      let sheet = Self.sheet(offer)
 
       let sections = sheet.sections
       let first = try #require(sections.first)
       #expect(Set(first.map(\.text)) == ["https://tickets.example.com/mcp", "https://bugs.example.com/mcp"])
       #expect(sections.dropFirst().joined().allSatisfy { $0.mark == .same })
-      let texts = { (rows: [ExtensionReview.Row]) in rows.map { "\($0.section): \($0.text)" }.sorted() }
+      let texts = { (rows: [Change]) in rows.map { "\($0.section): \($0.text)" }.sorted() }
       #expect(texts(Array(sections.joined())) == texts(sheet.about + sheet.rows))
       #expect(sheet.changeText == "2 rows change. They come first.")
     }
@@ -302,7 +300,7 @@ extension ExtensionRowTests {
       let old = (manifest: SampleExtension.manifest(), source: SampleExtension.origin("a"))
       let offer = SampleExtension.offer(from: SampleExtension.origin("a", publisher: "Umbrella"), over: old)
 
-      let sheet = Self.sheet(offer, over: SampleExtension.info(old.manifest, from: old.source))
+      let sheet = Self.sheet(offer)
 
       #expect(sheet.sections.first?.map(\.text) == ["Acme", "Umbrella"])
       #expect(sheet.sections.dropFirst().first?.first?.section == "server")
@@ -310,10 +308,10 @@ extension ExtensionRowTests {
 
     /// Without an approved set no permission has a mark, so a count of the marked rows would hide the new server.
     @Test func anUpdateOfAnUnapprovedVersionCountsNoChanges() {
-      let installed = SampleExtension.info(from: SampleExtension.origin("a"), state: .needsApproval)
+      let old = (manifest: SampleExtension.manifest(), source: Optional(SampleExtension.origin("a")))
 
       let sheet = Self.sheet(
-        SampleExtension.offer(SampleExtension.moved(), from: SampleExtension.origin("b")), over: installed)
+        SampleExtension.offer(SampleExtension.moved(), from: SampleExtension.origin("b"), over: old, approved: false))
 
       #expect(Self.texts(sheet, .added) == [String(repeating: "b", count: 40)])
       #expect(sheet.changeText == nil)
@@ -332,7 +330,7 @@ extension ExtensionRowTests {
         "a\n" + String(repeating: "b", count: 4001) + "\nc",
       ])
     func aLongTextIsDrawnWholeInParts(_ text: String) {
-      let parts = ExtensionReview.Row(section: "first message", text: text).parts
+      let parts = Change(section: "first message", text: text).parts
 
       #expect(parts.joined().filter { $0 != "\n" } == text.filter { $0 != "\n" })
       #expect(
@@ -344,7 +342,7 @@ extension ExtensionRowTests {
 
     @Test(arguments: [("", true), (" \n\t ", true), (" a", false), ("none", false)])
     func aBlankTextSaysSo(_ text: String, _ isBlank: Bool) {
-      #expect(ExtensionReview.Row(section: "name", text: text).isBlank == isBlank)
+      #expect(Change(section: "name", text: text).isBlank == isBlank)
     }
 
     @Test func aMarkIsAWordAndASymbolAndNotOnlyAColor() throws {
@@ -382,7 +380,7 @@ extension ExtensionRowTests {
       let old = (manifest: SampleExtension.manifest(), source: SampleExtension.origin("a"))
       let offer = SampleExtension.offer(from: nil, over: old)
 
-      let sheet = Self.sheet(offer, over: SampleExtension.info(old.manifest, from: old.source))
+      let sheet = Self.sheet(offer)
 
       #expect(Self.texts(sheet, .added).contains("Local file"))
       let removed = Self.texts(sheet, .removed)
@@ -444,7 +442,7 @@ private final class HostedList {
   func show(_ rows: [String]) {
     host.rootView = AnyView(
       ExtensionReviewList(
-        sections: rows.map { [ExtensionReview.Row(section: "row", text: $0)] },
+        sections: rows.map { [ExtensionPermissions.Change(section: "row", text: $0)] },
         end: Binding(get: { self.end }, set: { self.end = $0 })
       ).frame(height: 372))
     host.layoutSubtreeIfNeeded()
@@ -521,7 +519,7 @@ extension ExtensionRowTests {
     @Test(arguments: ["sbd says no", String(repeating: "sbd says no ", count: 100)])
     func aRefusalDoesNotMakeTheSheetHigher(_ error: String) {
       let height = { (error: String?) -> CGFloat in
-        var review = ExtensionReview(offer: SampleExtension.offer(), file: nil, installed: nil, surface: .popover)
+        var review = ExtensionReview(offer: SampleExtension.offer(), file: nil, surface: .popover)
         review.error = error
         let sheet = ExtensionApprovalSheet(review: review).environmentObject(offlineModel())
         return NSHostingView(rootView: sheet).fittingSize.height
@@ -534,35 +532,37 @@ extension ExtensionRowTests {
     /// The note of an update over a version that was never approved. The buttons have to stay in a window 560 pt high.
     @Test(arguments: [nil, "sbd says no"])
     func aNoteDoesNotMakeTheSheetHigher(_ error: String?) {
-      let offer = SampleExtension.offer(SampleExtension.moved(), from: SampleExtension.origin("b"))
-      let height = { (installed: ExtensionInfo?) -> CGFloat in
-        var review = ExtensionReview(offer: offer, file: nil, installed: installed, surface: .popover)
+      let old = (manifest: SampleExtension.manifest(), source: Optional(SampleExtension.origin("a")))
+      let height = { (isUpdate: Bool) -> CGFloat in
+        let offer = SampleExtension.offer(
+          SampleExtension.moved(), from: SampleExtension.origin("b"), over: isUpdate ? old : nil, approved: false)
+        var review = ExtensionReview(offer: offer, file: nil, surface: .popover)
         review.error = error
-        #expect((review.note != nil) == (installed != nil))
+        #expect((review.note != nil) == isUpdate)
         let sheet = ExtensionApprovalSheet(review: review).environmentObject(offlineModel())
         return NSHostingView(rootView: sheet).fittingSize.height
       }
 
-      let without = height(nil)
+      let without = height(false)
 
       #expect(without > 400)
-      #expect(height(SampleExtension.info(from: SampleExtension.origin("a"), state: .needsApproval)) <= without)
+      #expect(height(true) <= without)
     }
 
     @Test func theCountOfChangesDoesNotMakeTheSheetHigher() {
       let old = (manifest: SampleExtension.manifest(), source: Optional(SampleExtension.origin("a")))
-      let height = { (offer: ExtensionOffer, installed: ExtensionInfo?) -> CGFloat in
-        let review = ExtensionReview(offer: offer, file: nil, installed: installed, surface: .popover)
-        #expect((review.changeText != nil) == (installed != nil))
+      let height = { (offer: ExtensionOffer) -> CGFloat in
+        let review = ExtensionReview(offer: offer, file: nil, surface: .popover)
+        #expect((review.changeText != nil) == (offer.replaces != nil))
         let sheet = ExtensionApprovalSheet(review: review).environmentObject(offlineModel())
         return NSHostingView(rootView: sheet).fittingSize.height
       }
 
-      let without = height(SampleExtension.offer(), nil)
+      let without = height(SampleExtension.offer())
       let update = SampleExtension.offer(SampleExtension.moved(), from: SampleExtension.origin("b"), over: old)
 
       #expect(without > 400)
-      #expect(height(update, SampleExtension.info(from: SampleExtension.origin("a"))) <= without)
+      #expect(height(update) <= without)
     }
 
     @Test func aListThatGrowsHasANewEnd() async {

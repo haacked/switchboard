@@ -68,8 +68,7 @@ import SwitchboardCore
   /// `press-sheet-button <title>` clicks that button in the sheet and reports `pressed`. `banner` reports the error that
   /// the window's banner shows, on one line, or `none`. `tab-strip` reports what the last split of the view picker's
   /// tabs read and answered: the window's width, the detail column's extent, the end of Recent Places, the budget, the
-  /// measured and the real width of the segments, the tabs that show and the ones in More, and how often the tabs were
-  /// split.
+  /// measured and the real width of the segments, and the tabs that show and the ones in More.
   @MainActor
   enum ShellSelfTest {
     /// The shortcuts that `nav-keys` sends, in order. Search Sessions is last, because it opens a sheet. New
@@ -706,32 +705,32 @@ import SwitchboardCore
     /// The labels of the view picker's segments.
     static func toolbarSegments() -> String {
       guard let control = viewPicker else { return "none" }
-      return (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }.joined(separator: ",")
+      return labels(of: control).joined(separator: ",")
+    }
+
+    private static func labels(of control: NSSegmentedControl) -> [String] {
+      (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }
     }
 
     static func tabStrip() -> String {
       guard let (room, strip) = ViewPicker.last else { return "none" }
-      let labels = viewPicker.map { control in
-        (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }
-      }
       let end = room.navigationEnd.map { "\(Int($0))" } ?? "none"
-      let widths = labels.map { labels in
+      let widths = viewPicker.map(labels).map { labels in
         let width = Int(TabStrip.width(ofSegments: labels))
         return "\(width) (\(width / max(labels.count, 1)) each), real \(frame(of: "view-picker"))"
       }
       return
         "window \(Int(window?.frame.width ?? 0)), column \(Int(room.column.lowerBound))-\(Int(room.column.upperBound)), navigation ends at \(end), "
         + "budget \(Int(room.budget)), measured \(widths ?? "none"), "
-        + "shown \(titleList(strip.shown.map(\.title))), more \(titleList(strip.more.map(\.title))), "
-        + "splits \(ViewPicker.splits)"
+        + "shown \(titleList(strip.shown.map(\.title))), more \(titleList(strip.more.map(\.title)))"
     }
 
     /// Selects the view picker's segment for the tab `title` and sends the picker's action, as a click on the segment
     /// does.
     static func pressToolbarSegment(_ title: String) -> String {
-      guard let control = viewPicker,
-        let index = segment(of: title, in: (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" })
-      else { return "no segment \(title)" }
+      guard let control = viewPicker, let index = segment(of: title, in: labels(of: control)) else {
+        return "no segment \(title)"
+      }
       control.selectedSegment = index
       return control.sendAction(control.action, to: control.target) ? "pressed" : "no action"
     }

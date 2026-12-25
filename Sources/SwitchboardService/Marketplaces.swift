@@ -35,18 +35,8 @@ final class Marketplaces: Sendable {
       // The clock can go back, and a read from the future would then stay new for too long.
       return !(read.beganAt <= now && now - read.beganAt < age)
     }
-    let new = Dictionary(zip(old, read(old)), uniquingKeysWith: { $1 })
+    let new = Dictionary(zip(old, concurrentMap(old, read)), uniquingKeysWith: { $1 })
     return refs.compactMap { new[$0] ?? last[$0]?.listing }
-  }
-
-  /// Reads the marketplaces at once.
-  private func read(_ refs: [MarketplaceRef]) -> [MarketplaceListing] {
-    let listings = OSAllocatedUnfairLock(initialState: [MarketplaceListing?](repeating: nil, count: refs.count))
-    DispatchQueue.concurrentPerform(iterations: refs.count) { i in
-      let listing = read(refs[i])
-      listings.withLock { $0[i] = listing }
-    }
-    return listings.withLock { $0.compactMap { $0 } }
   }
 
   private func read(_ ref: MarketplaceRef) -> MarketplaceListing {
@@ -84,7 +74,7 @@ final class Marketplaces: Sendable {
     if named.isEmpty, let marketplace {
       throw APIError("extensions.marketplaces of config.json doesn't name the marketplace \(marketplace.text)")
     }
-    let listings = read(named)
+    let listings = concurrentMap(named, read)
     let found = listings.flatMap { listing in
       listing.entries.filter { $0.id == id }.map {
         ExtensionOrigin(marketplace: listing.marketplace, publisher: $0.publisher, pin: $0.source)

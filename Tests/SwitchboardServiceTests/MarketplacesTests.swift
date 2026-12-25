@@ -42,28 +42,12 @@ final class FakeContents: @unchecked Sendable {
   }
 }
 
-/// A made-up extension, its marketplace, and their pins.
-enum SampleExtension {
-  static let id = "acme.tickets"
-  static let repo = "acme/switchboard-extensions"
-  static let path = "tickets/switchboard-extension.json"
+extension SampleExtension {
   static let commit = String(repeating: "0123456789", count: 4)
-  static let marketplace = try! MarketplaceRef("acme/switchboard-extensions:marketplace.json")
-  static let otherMarketplace = try! MarketplaceRef("umbrella/switchboard-extensions:lists/marketplace.json")
-
-  static func manifest(_ changes: [String: JSON] = [:]) -> JSON {
-    let base: [String: JSON] = [
-      "schema": 1, "id": .string(id), "name": "Tickets", "version": "1.0.0", "description": "Open tickets.",
-      "server": ["transport": "http", "url": "https://tickets.example.com/mcp", "auth": "none"],
-      "list": ["tool": "list_tickets", "rows": "$.tickets", "views": [["id": "open", "title": "Open"]]],
-      "item": ["id": "$.key", "title": "$.name"],
-    ]
-    return .object(base.merging(changes) { $1 })
-  }
 
   /// The manifest's file. It is indented and ends with a line break, so a file that sbd writes from parsed JSON has
   /// other bytes.
-  static func bytes(_ changes: [String: JSON] = [:]) -> Data { Data((manifest(changes).prettyText + "\n").utf8) }
+  static func bytes(_ changes: [String: JSON] = [:]) -> Data { Data((json(changes).prettyText + "\n").utf8) }
 
   static func pin(
     _ data: Data, repo: String = repo, path: String = path, commit: String = commit

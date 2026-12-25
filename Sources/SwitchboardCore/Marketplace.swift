@@ -231,6 +231,12 @@ public enum GitHubContents {
 
 /// What an install or an update would put in place, for the person who approves it.
 public struct ExtensionOffer: Codable, Equatable, Sendable {
+  /// The installed extension that the offer replaces.
+  public struct Replaced: Codable, Equatable, Sendable {
+    /// nil for a local file.
+    public let source: ExtensionOrigin?
+  }
+
   public let id: String
   public let name: String
   public let version: String
@@ -240,7 +246,8 @@ public struct ExtensionOffer: Codable, Equatable, Sendable {
   /// The SHA-256 of the manifest's bytes.
   public let sha256: String
   public let permissions: ExtensionPermissions
-  public let permissionsHash: String
+  /// nil when no extension with the id is installed.
+  public let replaces: Replaced?
   /// The set of the installed manifest, or nil unless the user approved it.
   public let approvedPermissions: ExtensionPermissions?
   /// False only when the user approved the same set, from the same repository and the same publisher.
@@ -259,13 +266,13 @@ public struct ExtensionOffer: Codable, Equatable, Sendable {
     self.source = source
     self.sha256 = sha256
     permissions = manifest.permissions
-    permissionsHash = permissions.hash
+    replaces = installed.map { Replaced(source: $0.source) }
     // The hashes decide, because `==` calls two sets equal that differ only in how a letter with an accent is encoded.
     let approved = installedPermissions.flatMap { $0.hash == installed?.approved ? $0 : nil }
     approvedPermissions = approved
     if let source, let old = installed?.source {
       needsReview =
-        approved?.hash != permissionsHash || source.pin.repo != old.pin.repo || source.publisher != old.publisher
+        approved?.hash != permissions.hash || source.pin.repo != old.pin.repo || source.publisher != old.publisher
     } else {
       needsReview = true
     }

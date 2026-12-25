@@ -6,23 +6,8 @@ import os
 @testable import SwitchboardApp
 @testable import SwitchboardCore
 
-/// Made-up extensions, their marketplaces, and what sbd says about them.
-enum SampleExtension {
-  static let id = "acme.tickets"
-  static let repo = "acme/switchboard-extensions"
-  static let marketplace = try! MarketplaceRef("acme/switchboard-extensions:marketplace.json")
-  static let otherMarketplace = try! MarketplaceRef("umbrella/switchboard-extensions:marketplace.json")
-
-  static func json(id: String = id, _ changes: [String: JSON] = [:]) -> JSON {
-    let base: [String: JSON] = [
-      "schema": 1, "id": .string(id), "name": "Tickets", "version": "1.0.0", "description": "Open tickets.",
-      "server": ["transport": "http", "url": "https://tickets.example.com/mcp", "auth": "none"],
-      "list": ["tool": "list_tickets", "rows": "$.tickets", "views": [["id": "open", "title": "Open"]]],
-      "item": ["id": "$.key", "title": "$.name"],
-    ]
-    return .object(base.merging(changes) { $1 })
-  }
-
+/// What sbd says about the made-up extensions and their marketplaces.
+extension SampleExtension {
   static func manifest(id: String = id, _ changes: [String: JSON] = [:]) -> ExtensionManifest {
     try! ExtensionManifest(text: json(id: id, changes).text)
   }
@@ -40,18 +25,20 @@ enum SampleExtension {
     ExtensionOrigin(
       marketplace: marketplace, publisher: publisher,
       pin: try! ExtensionPin(
-        repo: repo, path: "tickets/switchboard-extension.json", commit: String(repeating: digit, count: 40),
+        repo: repo, path: path, commit: String(repeating: digit, count: 40),
         sha256: String(repeating: digit, count: 64)))
   }
 
-  /// What sbd offers for the manifest, over an installed extension that the user approved, or over none.
+  /// What sbd offers for the manifest, over an installed extension or over none.
   static func offer(
     _ manifest: ExtensionManifest = manifest(), from source: ExtensionOrigin? = origin("a"),
-    over old: (manifest: ExtensionManifest, source: ExtensionOrigin?)? = nil
+    over old: (manifest: ExtensionManifest, source: ExtensionOrigin?)? = nil, approved: Bool = true
   ) -> ExtensionOffer {
     ExtensionOffer(
       manifest: manifest, source: source, sha256: source?.pin.sha256 ?? String(repeating: "f", count: 64),
-      installed: old.map { InstalledExtension(approved: $0.manifest.permissions.hash, source: $0.source) },
+      installed: old.map {
+        InstalledExtension(approved: approved ? $0.manifest.permissions.hash : nil, source: $0.source)
+      },
       installedPermissions: old?.manifest.permissions)
   }
 
@@ -259,7 +246,7 @@ private struct Bench {
     model.getExtension(id, from: marketplace, in: surface)
   }
   /// Add from File…. `path` is what the user picks, or nil for a cancel.
-  func addFile(_ path: String?) { model.addExtensionFromFile(in: .popover, chooseFile: { path }) }
+  func addFile(_ path: String?) { model.addExtensionFromFile(chooseFile: { path }) }
   func review(_ id: String = SampleExtension.id, in surface: ExtensionSurface = .popover) {
     model.reviewExtension(id, in: surface)
   }
@@ -282,10 +269,10 @@ private struct Bench {
   func cancelRemoval() { model.extensions.removal = nil }
   func signIn(_ id: String = SampleExtension.id) { model.signIn(to: id) }
   func cancelSignIn(_ id: String = SampleExtension.id) { model.cancelSignIn(of: id) }
-  func signOut(_ id: String = SampleExtension.id) { model.signOutExtension(id, in: .settings) }
+  func signOut(_ id: String = SampleExtension.id) { model.signOutExtension(id) }
   /// Save in the pane. `values` is what the form gives.
   func save(_ values: [String: JSON], of id: String = SampleExtension.id) {
-    model.saveExtensionSettings(id, values, in: .settings)
+    model.saveExtensionSettings(id, values)
   }
   /// Presses the button of the notice that the extension's tab shows.
   func pressNotice(_ title: String, _ content: WorkItemsContent) throws {
@@ -377,7 +364,7 @@ private struct SettingsForm {
 private func installArguments(_ offer: ExtensionOffer) throws -> [String: JSON] {
   [
     "id": .string(offer.id), "source": try JSON(encoding: #require(offer.source)), "sha256": .string(offer.sha256),
-    "permissions": .string(offer.permissionsHash),
+    "permissions": .string(offer.permissions.hash),
   ]
 }
 
@@ -506,47 +493,32 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     #expect(sheet.rows.contains { $0.text == offer.permissions.server && $0.mark == .same })
   }
 
-  /// The change ends the read that the sheet waits for, and the app's list is still the one from before both.
-  @Test func aChangeWhileTheSheetWaitsForTheListHidesNoOldPublisher() async throws {
+  /// What the app's own list says while the sheet opens: nothing yet, the extension from another publisher, or nothing
+  /// because the read failed.
+  enum AppList: CaseIterable, Sendable { case onItsWay, old, failed }
+
+  @Test(arguments: AppList.allCases)
+  func theAppsOwnListHidesNoOldPublisher(_ list: AppList) async throws {
     let before = SampleExtension.origin("a")
     let offer = SampleExtension.offer(
       from: SampleExtension.origin("b", publisher: "Umbrella"), over: (SampleExtension.manifest(), before))
-    let bench = Bench(installed: [SampleExtension.info(from: before)], offers: [offer])
-    let (first, second) = (bench.sbd.holdNext("extensions"), bench.sbd.holdNext("extensions"))
-    defer { [first, second].forEach { $0.signal() } }
-    bench.get()
+    let bench = Bench(
+      installed: [SampleExtension.info(from: SampleExtension.origin("0", publisher: "Initech"))], offers: [offer])
+    if list == .failed { bench.sbd.change { $0.refusals = ["extensions": "sbd says no"] } }
+    let gate = list == .onItsWay ? bench.sbd.holdNext("extensions") : nil
+    defer { gate?.signal() }
+    bench.load()
     await bench.sbd.sent.wait(for: "extensions")
-    bench.enable(offer.id, false)
-    await settle { bench.sbd.requests("extensions").count == 2 }
+    if list != .onItsWay { await bench.drain() }
+    #expect(bench.installed.isEmpty == (list != .old))
 
-    first.signal()
+    bench.get()
     let sheet = try await bench.waitForSheet()
 
     #expect(sheet.title == "Update This Extension?")
     #expect(sheet.rows.contains { $0.text == "Acme" && $0.mark == .removed })
     #expect(sheet.rows.contains { $0.text == "Umbrella" && $0.mark == .added })
-  }
-
-  /// A newer read that failed brought no list, so an older answer must not stand in for it either.
-  @Test func aFailedReadWhileTheSheetWaitsForTheListHidesNoOldPublisher() async throws {
-    let before = SampleExtension.origin("a")
-    let offer = SampleExtension.offer(
-      from: SampleExtension.origin("b", publisher: "Umbrella"), over: (SampleExtension.manifest(), before))
-    let bench = Bench(installed: [SampleExtension.info(from: before)], offers: [offer])
-    let gate = bench.sbd.holdNext("extensions")
-    defer { gate.signal() }
-    bench.get()
-    await bench.sbd.sent.wait(for: "extensions")
-    bench.sbd.change { $0.refusals = ["extensions": "sbd says no"] }
-    bench.load()
-    await settle { bench.model.extensions.readError != nil }
-    bench.sbd.change { $0.refusals = [:] }
-
-    gate.signal()
-    let sheet = try await bench.waitForSheet()
-
-    #expect(sheet.title == "Update This Extension?")
-    #expect(sheet.rows.contains { $0.text == "Acme" && $0.mark == .removed })
+    #expect(!sheet.rows.contains { $0.text == "Initech" })
   }
 
   @Test func anUpdateWithoutAReviewInstallsWithoutTheSheet() async throws {
@@ -809,16 +781,18 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     #expect(bench.error() != nil)
   }
 
-  /// A newer sbd's set can have a part that this app drops when it decodes the offer. The hash of what the sheet shows
-  /// then differs from sbd's own, and sbd refuses.
-  @Test func anOfferWithAPartThatTheAppCanNotShowIsNotApprovedWithSbdsHash() async throws {
+  /// A newer sbd's set can have a part that this app drops when it decodes the offer. The app then sends the hash of
+  /// what the sheet shows, and sbd refuses it.
+  @Test func anOfferWithAPartThatTheAppCanNotShowIsApprovedOnlyAsShown() async throws {
     let offer = SampleExtension.offer()
     let bench = Bench()
     let send = bench.sbd.send
     bench.model.send = { op, args in
       guard op == "extension-preview" else { return try send(op, args) }
       var object = try #require(try JSON(encoding: offer).object)
-      object["permissionsHash"] = .string(String(repeating: "9", count: 64))
+      var permissions = try #require(object["permissions"]?.object)
+      permissions["newPart"] = "a part of a newer sbd"
+      object["permissions"] = .object(permissions)
       return .object(object)
     }
     bench.get()

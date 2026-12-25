@@ -121,7 +121,7 @@ extension BoardModel {
     case .tryAgain: refreshItems(source, olderThan: 0)
     case .signIn, .openAgain, .signInAgain: signIn(to: source)
     case .cancel: cancelSignIn(of: source)
-    case .signOut: signOutExtension(source, in: .settings)
+    case .signOut: signOutExtension(source)
     case .review: reviewExtensionOfTab(source)
     case .openSettings: openExtensionSettings(source)
     }

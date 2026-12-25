@@ -1,45 +1,40 @@
 import SwiftUI
 import SwitchboardCore
 
+extension ExtensionPermissions.Change {
+  /// Whether the box around the text would look empty.
+  var isBlank: Bool { text.allSatisfy(\.isWhitespace) }
+
+  static let maxPart = (lines: 100, characters: 2000)
+
+  /// The text in parts that the sheet draws under each other. A first message can have thousands of lines, and
+  /// SwiftUI would draw them as one layer, tens of thousands of points high.
+  var parts: [String] {
+    var parts: [[Substring]] = []
+    var characters = 0
+    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+      var rest = line
+      repeat {
+        let piece = rest.prefix(Self.maxPart.characters)
+        rest = rest.dropFirst(piece.count)
+        if let last = parts.last, last.count < Self.maxPart.lines,
+          characters + piece.count <= Self.maxPart.characters
+        {
+          parts[parts.count - 1].append(piece)
+          characters += piece.count
+        } else {
+          parts.append([piece])
+          characters = piece.count
+        }
+      } while !rest.isEmpty
+    }
+    return parts.map { $0.joined(separator: "\n") }
+  }
+}
+
 /// What an approval sheet asks about: an offer that sbd made, or an installed extension that needs an approval. It
 /// holds all that Approve sends, so a newer listing or offer changes neither the sheet nor the approval.
 struct ExtensionReview: Identifiable {
-  /// One value under its section's title. Only the title is the app's own text.
-  struct Row: Equatable {
-    var section: String
-    var text: String
-    var mark: ExtensionPermissions.Change.Mark = .same
-
-    /// Whether the box around the text would look empty.
-    var isBlank: Bool { text.allSatisfy(\.isWhitespace) }
-
-    static let maxPart = (lines: 100, characters: 2000)
-
-    /// The text in parts that the sheet draws under each other. A first message can have thousands of lines, and
-    /// SwiftUI would draw them as one layer, tens of thousands of points high.
-    var parts: [String] {
-      var parts: [[Substring]] = []
-      var characters = 0
-      for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-        var rest = line
-        repeat {
-          let piece = rest.prefix(Self.maxPart.characters)
-          rest = rest.dropFirst(piece.count)
-          if let last = parts.last, last.count < Self.maxPart.lines,
-            characters + piece.count <= Self.maxPart.characters
-          {
-            parts[parts.count - 1].append(piece)
-            characters += piece.count
-          } else {
-            parts.append([piece])
-            characters = piece.count
-          }
-        } while !rest.isEmpty
-      }
-      return parts.map { $0.joined(separator: "\n") }
-    }
-  }
-
   let id = UUID()
   let surface: ExtensionSurface
   let extensionID: String
@@ -54,29 +49,30 @@ struct ExtensionReview: Identifiable {
   /// Says why no permission has a mark, or nil when that needs no words.
   let note: String?
   /// What the extension says about itself.
-  let about: [Row]
+  let about: [ExtensionPermissions.Change]
   /// What the extension may do and then where it comes from, with the changes marked.
-  let rows: [Row]
+  let rows: [ExtensionPermissions.Change]
   /// Whether the approval is on its way to sbd.
   var isSending = false
   /// sbd's refusal of the approval.
   var error: String?
 
-  /// `installed` is the extension that the offer replaces, or nil for a new one.
-  init(offer: ExtensionOffer, file: Data?, installed: ExtensionInfo?, surface: ExtensionSurface) {
+  init(offer: ExtensionOffer, file: Data?, surface: ExtensionSurface) {
+    let isUpdate = offer.replaces != nil
     self.surface = surface
     extensionID = offer.id
     self.offer = offer
     self.file = file
     permissions = offer.permissions
-    title = installed == nil ? "Install This Extension?" : "Update This Extension?"
-    button = installed == nil ? "Approve and Install" : "Approve and Update"
+    title = isUpdate ? "Update This Extension?" : "Install This Extension?"
+    button = isUpdate ? "Approve and Update" : "Approve and Install"
     note =
-      installed != nil && offer.approvedPermissions == nil
+      isUpdate && offer.approvedPermissions == nil
       ? "You haven't approved the installed version, so this is the whole list and not only what changes." : nil
     about = Self.about(name: offer.name, id: offer.id, version: offer.version, description: offer.description)
     rows =
-      Self.rows(offer.permissions, offer.approvedPermissions) + Self.origin(offer.source, from: installed.map(\.source))
+      offer.permissions.changes(from: offer.approvedPermissions ?? offer.permissions)
+      + ExtensionOrigin.changes(to: offer.source, from: offer.replaces)
   }
 
   /// nil when sbd can't read the extension's manifest.
@@ -91,7 +87,7 @@ struct ExtensionReview: Identifiable {
     button = "Approve"
     note = nil
     about = Self.about(name: info.name, id: info.id, version: info.version, description: info.description)
-    rows = Self.rows(permissions, nil) + Self.origin(info.source, from: nil)
+    rows = permissions.changes(from: permissions) + ExtensionOrigin.changes(to: info.source, from: nil)
   }
 
   /// Two reviews of one extension with the same content ask the user the same question.
@@ -99,11 +95,11 @@ struct ExtensionReview: Identifiable {
 
   /// The rows as the sheet draws them, one array for each section. The sections with a change come first. What the
   /// extension says about itself comes last, so its author can't fill the first screen with it.
-  var sections: [[Row]] {
+  var sections: [[ExtensionPermissions.Change]] {
     let all = rows + about
     let starts = all.indices.filter { $0 == 0 || all[$0].section != all[$0 - 1].section }
     let sections = zip(starts, starts.dropFirst() + [all.count]).map { Array(all[$0..<$1]) }
-    let isChanged = { (section: [Row]) in section.contains { $0.mark != .same } }
+    let isChanged = { (section: [ExtensionPermissions.Change]) in section.contains { $0.mark != .same } }
     return sections.filter(isChanged) + sections.filter { !isChanged($0) }
   }
 
@@ -124,46 +120,11 @@ struct ExtensionReview: Identifiable {
     }
   }
 
-  private static func about(name: String, id: String, version: String, description: String) -> [Row] {
+  private static func about(name: String, id: String, version: String, description: String) -> [ExtensionPermissions
+    .Change]
+  {
     [("name", name), ("id", id), ("version", version), ("description", description)]
-      .filter { !$0.1.isEmpty }.map { Row(section: $0.0, text: $0.1) }
-  }
-
-  private static let localFile = "Local file"
-
-  private static func values(_ source: ExtensionOrigin?) -> [(section: String, text: String)] {
-    guard let source else { return [("comes from", localFile)] }
-    return [
-      ("publisher", source.publisher), ("marketplace", source.marketplace.text), ("repository", source.pin.repo),
-      ("path", source.pin.path), ("commit", source.pin.commit),
-    ]
-  }
-
-  /// `old` is nil without an installed extension. nil inside is one from a local file.
-  private static func origin(_ new: ExtensionOrigin?, from old: ExtensionOrigin??) -> [Row] {
-    let values = values(new)
-    guard let old = old.map(Self.values) else { return values.map { Row(section: $0.section, text: $0.text) } }
-    let titles = values.map(\.section) + old.map(\.section).filter { title in !values.contains { $0.section == title } }
-    return titles.flatMap { title -> [Row] in
-      let new = values.first { $0.section == title }?.text
-      let old = old.first { $0.section == title }?.text
-      if let new, new == old { return [Row(section: title, text: new)] }
-      return [
-        old.map { Row(section: title, text: $0, mark: .removed) },
-        new.map { Row(section: title, text: $0, mark: .added) },
-      ].compactMap { $0 }
-    }
-  }
-
-  /// `old` is nil when there is no approved set to compare with, and then no row has a mark.
-  private static func rows(_ new: ExtensionPermissions, _ old: ExtensionPermissions?) -> [Row] {
-    var rows = new.changes(from: old ?? new).map { Row(section: $0.section, text: $0.text, mark: $0.mark) }
-    let (reads, writes) = ("tools that read", "tools that write")
-    if !rows.contains(where: { $0.section == writes }) {
-      let place = rows.lastIndex { $0.section == reads }.map { $0 + 1 } ?? rows.endIndex
-      rows.insert(Row(section: writes, text: "none"), at: place)
-    }
-    return rows
+      .filter { !$0.1.isEmpty }.map { .init(section: $0.0, text: $0.1) }
   }
 }
 
@@ -262,7 +223,7 @@ struct ExtensionApprovalSheet: View {
 /// The rows of a review, and under them a line that says whether more follows. The line is outside the scroll area, where
 /// a manifest can't draw, and it always takes the same room, so Approve doesn't move under the pointer.
 struct ExtensionReviewList: View {
-  let sections: [[ExtensionReview.Row]]
+  let sections: [[ExtensionPermissions.Change]]
   @Binding var end: ListEnd
   @State private var scroller = Scroller()
 
@@ -331,7 +292,7 @@ struct ExtensionReviewList: View {
 
 /// The rows of a review. The click anchor of each is `anchor` and its place.
 struct ExtensionReviewSections: View {
-  let sections: [[ExtensionReview.Row]]
+  let sections: [[ExtensionPermissions.Change]]
   let anchor: String
 
   var body: some View {
@@ -345,7 +306,7 @@ struct ExtensionReviewSections: View {
 }
 
 private struct SectionView: View {
-  let rows: [ExtensionReview.Row]
+  let rows: [ExtensionPermissions.Change]
   let anchor: String
   /// The place of the first row among all rows of the sheet.
   let firstPlace: Int
@@ -367,7 +328,7 @@ private struct SectionView: View {
 }
 
 private struct RowView: View {
-  let row: ExtensionReview.Row
+  let row: ExtensionPermissions.Change
 
   var body: some View {
     let label = ExtensionReview.label(of: row.mark)

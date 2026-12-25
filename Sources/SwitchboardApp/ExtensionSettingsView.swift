@@ -48,11 +48,7 @@ struct ExtensionSettingsView: View {
     // The closed window keeps this view, so its task would go on reading.
     .task(id: !offline && model.settingsShown) {
       guard !offline, model.settingsShown else { return }
-      model.browseExtensions(in: .settings)
-      while !Task.isCancelled {
-        model.loadExtensions()
-        try? await Task.sleep(for: .seconds(2))
-      }
+      await model.followExtensions(in: .settings)
     }
   }
 }
@@ -67,17 +63,9 @@ private struct ExtensionList: View {
     VStack(alignment: .leading, spacing: Spacing.small) {
       List(selection: $model.extensionInSettings) {
         ForEach(installed, id: \.id) { info in
-          let state = ExtensionRow(info).stateText
-          HStack(spacing: Spacing.small) {
-            ExtensionSymbol(info: info)
-            VStack(alignment: .leading, spacing: 1) {
-              Text(verbatim: info.name).lineLimit(1)
-              Text(verbatim: state).secondaryCaption().lineLimit(1)
-            }
-          }
-          .help(Text(verbatim: "\(info.name) (\(info.id))"))
-          .accessibilityElement(children: .combine)
-          .clickAnchor("ext-pane-item-\(info.id)")
+          ExtensionLabel(row: ExtensionRow(info))
+            .accessibilityElement(children: .combine)
+            .clickAnchor("ext-pane-item-\(info.id)")
         }
       }
       .listStyle(.bordered)
@@ -115,11 +103,8 @@ private struct ExtensionDetail: View {
           }
           Spacer(minLength: Spacing.small)
           if working { ProgressView().controlSize(.small) }
-          Toggle(isOn: Binding(get: { info.enabled }, set: { model.enableExtension(info.id, $0, in: .settings) })) {
-            Text(verbatim: info.name)
-          }
-          .toggleStyle(.switch).labelsHidden().help("Show the extension's tab and read its items")
-          .clickAnchor("ext-pane-switch")
+          ExtensionSwitch(info: info, surface: .settings).help("Show the extension's tab and read its items")
+            .clickAnchor("ext-pane-switch")
         }
         state(signIn)
         buttons(signIn).disabled(working)
@@ -224,7 +209,7 @@ private struct ExtensionSettingsFields: View {
         }
         HStack {
           Spacer()
-          Button("Save") { model.saveExtensionSettings(info.id, form.save(), in: .settings) }
+          Button("Save") { model.saveExtensionSettings(info.id, form.save()) }
             .disabled(form.values.isEmpty)
             .keyboardShortcut(.defaultAction)
             .clickAnchor("ext-pane-save")

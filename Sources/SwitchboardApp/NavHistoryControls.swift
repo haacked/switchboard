@@ -32,14 +32,14 @@ private struct NavButton: View {
   var body: some View {
     switch direction {
     case .back:
-      HistoryButton(
+      ToolbarIconButton(
         title: "Back", icon: "arrow.left", help: AppShortcut.back.help("Back"), id: "nav-back",
         enabled: model.canGoBack
       ) {
         model.goBack()
       }
     case .forward:
-      HistoryButton(
+      ToolbarIconButton(
         title: "Forward", icon: "arrow.right", help: AppShortcut.forward.help("Forward"), id: "nav-forward",
         enabled: model.canGoForward
       ) {
@@ -54,7 +54,7 @@ private struct RecentPlacesButton: View {
   @EnvironmentObject var model: BoardModel
 
   var body: some View {
-    HistoryButton(
+    ToolbarIconButton(
       title: "Recent Places", icon: "clock", help: AppShortcut.showRecentPlaces.help("Recent places"),
       id: "nav-history", enabled: model.hasRecentPlaces
     ) {
@@ -64,12 +64,13 @@ private struct RecentPlacesButton: View {
   }
 }
 
-private struct HistoryButton: View {
+/// A toolbar button that shows only its icon.
+struct ToolbarIconButton: View {
   let title: String
   let icon: String
   let help: String
   let id: String
-  let enabled: Bool
+  var enabled = true
   let action: () -> Void
 
   var body: some View {
@@ -82,6 +83,27 @@ private struct HistoryButton: View {
   }
 }
 
+/// A row that goes to a place, in the popover of a toolbar button.
+struct PlaceRow<Icon: View>: View {
+  let title: String
+  let action: () -> Void
+  @ViewBuilder let icon: () -> Icon
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        icon().frame(width: 16)
+        Text(verbatim: title).lineLimit(1).truncationMode(.tail)
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 8)
+      .padding(.vertical, 4)
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+  }
+}
+
 /// The Recent Places popover, newest first.
 private struct RecentPlacesList: View {
   @EnvironmentObject var model: BoardModel
@@ -90,19 +112,11 @@ private struct RecentPlacesList: View {
     VStack(alignment: .leading, spacing: 0) {
       Text("Recent").font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 4)
       ForEach(model.recentPlaces, id: \.self) { place in
-        Button {
+        PlaceRow(title: model.label(for: place)) {
           model.go(to: place)
-        } label: {
-          HStack(spacing: 8) {
-            icon(place).frame(width: 16)
-            Text(model.label(for: place)).lineLimit(1).truncationMode(.tail)
-            Spacer(minLength: 0)
-          }
-          .padding(.horizontal, 8)
-          .padding(.vertical, 4)
-          .contentShape(Rectangle())
+        } icon: {
+          icon(place)
         }
-        .buttonStyle(.plain)
       }
     }
     .padding(8)

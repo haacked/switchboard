@@ -64,10 +64,12 @@ let package = Package(
       swiftSettings: swift5),
   ] + coreTestTargets + [
     .testTarget(
-      name: "SwitchboardServiceTests", dependencies: ["SwitchboardService", "SwitchboardCore", "TestHomes"],
+      name: "SwitchboardServiceTests",
+      dependencies: ["SwitchboardService", "SwitchboardCore", "SwitchboardTestSupport", "TestHomes"],
       swiftSettings: swift5),
     .testTarget(
-      name: "SwitchboardAppTests", dependencies: ["SwitchboardApp", "SwitchboardCore"], swiftSettings: swift5),
+      name: "SwitchboardAppTests", dependencies: ["SwitchboardApp", "SwitchboardCore", "SwitchboardTestSupport"],
+      swiftSettings: swift5),
     .testTarget(
       name: "IntegrationTests",
       dependencies: ["IntegrationSupport", "SwitchboardCore", "SwitchboardService", "TestHomes", "sbd", "sb"],

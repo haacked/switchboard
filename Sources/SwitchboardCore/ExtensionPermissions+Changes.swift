@@ -114,47 +114,50 @@ extension ExtensionPermissions {
     public var section: String
     public var text: String
     public var mark: Mark
+
+    public init(section: String, text: String, mark: Mark = .same) {
+      self.section = section
+      self.text = text
+      self.mark = mark
+    }
   }
 
   /// The rows of both sets, section by section and in the order of their calls. The rows that aren't `removed` are the
-  /// whole of this set. Two sets with different hashes always have a row that isn't `same`.
+  /// whole of this set. Two sets with different hashes always have a row that isn't `same`. A section that is empty in
+  /// both sets gives its `empty` text as a row, or no row without one.
   public func changes(from old: Self) -> [Change] {
-    let (sections, oldSections) = (sections, old.sections)
-    func rows(_ title: String, in sections: [Section]) -> [Row] { sections.first { $0.title == title }?.rows ?? [] }
-    let titles = titles(from: old)
-    let changes = titles.flatMap { title in
-      Self.marked(rows(title, in: sections), from: rows(title, in: oldSections)).map {
-        Change(section: title, text: $0.value.text, mark: $0.mark)
-      }
+    markedSections(from: old).flatMap { section, changes in
+      changes.isEmpty ? section.empty.map { [Change(section: section.title, text: $0)] } ?? [] : changes
     }
-    // Every field has a row now. This is for a field that a later change adds to the set and not to `sections`.
-    guard hash != old.hash, changes.allSatisfy({ $0.mark == .same }) else { return changes }
-    return changes + [
-      Change(section: "other", text: "something else changed, which this list doesn't show", mark: .added)
-    ]
-  }
-
-  /// The titles of the sections of both sets, in the order of `changes`.
-  private func titles(from old: Self) -> [String] {
-    Self.marked(sections.map(\.title), from: old.sections.map(\.title)).map(\.value)
   }
 
   /// `changes` as lines of text for a person. Each line of a row starts with two spaces and its mark, so no line of
   /// a prompt can look like a title or like another row's mark, unless a terminal wraps it. `String.wrapped` prevents
   /// that.
   public func lines(from old: Self) -> [String] {
-    let changes = changes(from: old)
-    var titles = titles(from: old)
-    // The fallback row has a section of its own.
-    for change in changes where !titles.contains(change.section) { titles.append(change.section) }
-    return titles.flatMap { title in
-      let rows = changes.filter { $0.section == title }
-      if rows.isEmpty { return sections.first { $0.title == title }?.lines ?? [] }
-      return ["\(title):"]
-        + rows.flatMap { row in
+    markedSections(from: old).flatMap { section, changes in
+      if changes.isEmpty { return section.lines }
+      return ["\(section.title):"]
+        + changes.flatMap { row in
           row.text.split(separator: "\n", omittingEmptySubsequences: false).map { "  \(row.mark.sign) \($0)" }
         }
     }
+  }
+
+  /// The sections of both sets with the rows of both. A section without rows has none in either set.
+  private func markedSections(from old: Self) -> [(section: Section, changes: [Change])] {
+    let (sections, oldSections) = (sections, old.sections)
+    let marked = Self.marked(sections.map(\.title), from: oldSections.map(\.title)).map { title, _ in
+      let (new, old) = (sections.first { $0.title == title }, oldSections.first { $0.title == title })
+      let changes = Self.marked(new?.rows ?? [], from: old?.rows ?? []).map {
+        Change(section: title, text: $0.value.text, mark: $0.mark)
+      }
+      return (section: new ?? Section(title: title, rows: []), changes: changes)
+    }
+    // Every field has a row now. This is for a field that a later change adds to the set and not to `sections`.
+    guard hash != old.hash, marked.allSatisfy({ $0.changes.allSatisfy { $0.mark == .same } }) else { return marked }
+    let other = Change(section: "other", text: "something else changed, which this list doesn't show", mark: .added)
+    return marked + [(Section(title: other.section, rows: []), [other])]
   }
 
   /// The values of both lists with their marks. Without the removed ones they are `new`, and without the added ones
@@ -186,5 +189,34 @@ extension ExtensionPermissions {
       }
     }
     return marked
+  }
+}
+
+extension ExtensionOrigin {
+  /// Where an extension comes from, as rows. `new` is nil for a local file. `old` is nil when nothing is replaced, and
+  /// then no row has a mark.
+  public static func changes(
+    to new: Self?, from old: ExtensionOffer.Replaced?
+  ) -> [ExtensionPermissions.Change] {
+    let new = values(new)
+    let old = old.map { values($0.source) } ?? new
+    let titles = new.map(\.title) + old.map(\.title).filter { title in !new.contains { $0.title == title } }
+    return titles.flatMap { title -> [ExtensionPermissions.Change] in
+      let new = new.first { $0.title == title }?.text
+      let old = old.first { $0.title == title }?.text
+      if let new, new == old { return [.init(section: title, text: new)] }
+      return [
+        old.map { .init(section: title, text: $0, mark: .removed) },
+        new.map { .init(section: title, text: $0, mark: .added) },
+      ].compactMap { $0 }
+    }
+  }
+
+  private static func values(_ origin: Self?) -> [(title: String, text: String)] {
+    guard let origin else { return [("comes from", "Local file")] }
+    return [
+      ("publisher", origin.publisher), ("marketplace", origin.marketplace.text), ("repository", origin.pin.repo),
+      ("path", origin.pin.path), ("commit", origin.pin.commit),
+    ]
   }
 }

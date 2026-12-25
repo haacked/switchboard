@@ -11,13 +11,13 @@ struct TabStrip: Equatable {
   static func split(
     tabs: [TabDescriptor], current: MainView?, budget: CGFloat, width: ([TabDescriptor]) -> CGFloat
   ) -> TabStrip {
-    guard canOverflow(tabs) else { return TabStrip(shown: tabs, more: []) }
+    guard canOverflow(tabs), width(tabs) > budget else { return TabStrip(shown: tabs, more: []) }
     let place = tabs.firstIndex { $0.view == current }
     func segments(cutAt cut: Int) -> [TabDescriptor] {
       tabs[..<cut] + (place.map { $0 >= cut ? [tabs[$0]] : [] } ?? [])
     }
     var cut = 0
-    while cut < tabs.count, width(segments(cutAt: cut + 1)) <= budget { cut += 1 }
+    while cut < tabs.count - 1, width(segments(cutAt: cut + 1)) <= budget { cut += 1 }
     let shown = segments(cutAt: cut)
     return TabStrip(shown: shown, more: tabs.filter { !shown.contains($0) })
   }
@@ -43,11 +43,18 @@ struct TabStrip: Equatable {
   /// SwiftUI's equal segments, so it is never narrower than the view picker.
   @MainActor static func width(ofSegments labels: [String]) -> CGFloat {
     guard !labels.isEmpty else { return 0 }
+    if let width = widths[labels] { return width }
     let control = NSSegmentedControl(labels: labels, trackingMode: .selectOne, target: nil, action: nil)
     control.segmentDistribution = .fillEqually
     if #available(macOS 26, *) { control.controlSize = .extraLarge } else { control.controlSize = .large }
-    return control.fittingSize.width
+    if widths.count >= 64 { widths.removeAll() }
+    let width = control.fittingSize.width
+    widths[labels] = width
+    return width
   }
+
+  /// The measured widths by labels. AppKit takes 1 to 3 ms for each, and the split of tabs that don't fit needs several.
+  @MainActor private static var widths: [[String]: CGFloat] = [:]
 }
 
 /// The room that the toolbar has for the view picker. The detail column and the toolbar item before the picker set it.

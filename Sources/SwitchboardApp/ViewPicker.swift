@@ -20,17 +20,22 @@ struct ViewPicker: View {
     // The Loops count changes with the time alone, while sbd's `ls` answer stays the same.
     TimelineView(.everyMinute) { _ in
       let now = nowMs()
-      let strip = strip(now)
+      let tabs = model.tabs
+      let labels = Dictionary(
+        tabs.map { ($0.view, ContentView.viewLabel($0.pickerTitle, model.viewCount($0.view, now: now))) },
+        uniquingKeysWith: { $1 })
+      let label = { (tab: TabDescriptor) in labels[tab.view] ?? tab.pickerTitle }
+      let strip = strip(of: tabs, label)
       let showsAdd = room.hasPlaceForAdd(besideSession: model.shownSession != nil)
       HStack {
         if !strip.shown.isEmpty {
           Picker("View", selection: Binding(get: { current }, set: { if let view = $0 { model.show(view) } })) {
-            ForEach(strip.shown) { tab in Text(label(tab, now)).tag(MainView?.some(tab.view)) }
+            ForEach(strip.shown) { tab in Text(label(tab)).tag(MainView?.some(tab.view)) }
           }
           .pickerStyle(.segmented)
           .labelsHidden()
           .clickAnchor("view-picker")
-          .help(Self.help(model.tabs))
+          .help(Self.help(tabs))
         }
         if !strip.more.isEmpty { MoreTabsButton(tabs: strip.more, now: now) }
         if showsAdd { AddExtensionButton() }
@@ -39,31 +44,25 @@ struct ViewPicker: View {
       .onChange(of: showsAdd, initial: true) { model.showsAddExtension = showsAdd }
       .background {
         ToolbarItemResizer(
-          labels: strip.shown.map { label($0, now) }, showsMore: !strip.more.isEmpty, showsAdd: showsAdd)
+          labels: strip.shown.map(label), showsMore: !strip.more.isEmpty, showsAdd: showsAdd)
       }
     }
   }
 
   private var current: MainView? { model.selected == nil ? model.mainView : nil }
 
-  private func label(_ tab: TabDescriptor, _ now: Int64) -> String {
-    ContentView.viewLabel(tab.pickerTitle, model.viewCount(tab.view, now: now))
-  }
-
-  private func strip(_ now: Int64) -> TabStrip {
-    let strip = TabStrip.split(tabs: model.tabs, current: current, budget: room.budget) { tabs in
-      TabStrip.width(ofSegments: tabs.map { label($0, now) })
+  private func strip(of tabs: [TabDescriptor], _ label: (TabDescriptor) -> String) -> TabStrip {
+    let strip = TabStrip.split(tabs: tabs, current: current, budget: room.budget) {
+      TabStrip.width(ofSegments: $0.map(label))
     }
     #if DEBUG
-      Self.splits += 1
       Self.last = (room, strip)
     #endif
     return strip
   }
 
   #if DEBUG
-    /// How often a picker split its tabs, and what the last split read and answered, for ShellSelfTest.
-    static var splits = 0
+    /// What the last split read and answered, for ShellSelfTest.
     static var last: (room: TabStripRoom, strip: TabStrip)?
   #endif
 }
@@ -76,32 +75,18 @@ private struct MoreTabsButton: View {
   @State private var showing = false
 
   var body: some View {
-    Button {
+    ToolbarIconButton(title: "More Tabs", icon: "ellipsis", help: ViewPicker.help(tabs), id: "tab-more") {
       showing.toggle()
-    } label: {
-      Label("More Tabs", systemImage: "ellipsis")
     }
-    .labelStyle(.iconOnly)
-    .help(ViewPicker.help(tabs))
-    .clickAnchor("tab-more")
     .popover(isPresented: $showing, arrowEdge: .bottom) {
       VStack(alignment: .leading, spacing: 0) {
         ForEach(tabs) { tab in
-          Button {
+          PlaceRow(title: ContentView.viewLabel(tab.title, model.viewCount(tab.view, now: now))) {
             showing = false
             model.show(tab.view)
-          } label: {
-            HStack(spacing: 8) {
-              Image(systemName: tab.symbol).frame(width: 16).accessibilityHidden(true)
-              Text(verbatim: ContentView.viewLabel(tab.title, model.viewCount(tab.view, now: now)))
-                .lineLimit(1)
-              Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
+          } icon: {
+            Image(systemName: tab.symbol).accessibilityHidden(true)
           }
-          .buttonStyle(.plain)
           .help(tab.shortcut?.help(tab.phrase) ?? tab.phrase)
           .clickAnchor("tab-row-\(tab.view.title)")
         }

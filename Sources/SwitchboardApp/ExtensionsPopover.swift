@@ -69,14 +69,36 @@ extension BoardModel {
   }
 }
 
-/// The extension's symbol. sbd lists it only with the source of an extension that is on.
-struct ExtensionSymbol: View {
+/// The extension's symbol, its name, and its state.
+struct ExtensionLabel: View {
   @EnvironmentObject var model: BoardModel
-  let info: ExtensionInfo
+  let row: ExtensionRow
 
   var body: some View {
-    Image(systemName: model.itemSource(info.id)?.symbol ?? MainView.source(info.id).symbol)
-      .frame(width: 18).foregroundStyle(info.enabled ? .primary : .secondary).accessibilityHidden(true)
+    let info = row.info
+    HStack(spacing: Spacing.small) {
+      // sbd lists the symbol only with the source of an extension that is on.
+      Image(systemName: model.itemSource(info.id)?.symbol ?? MainView.source(info.id).symbol)
+        .frame(width: 18).foregroundStyle(info.enabled ? .primary : .secondary).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: info.name).lineLimit(1)
+        Text(verbatim: row.stateText).secondaryCaption().lineLimit(1).help(Text(verbatim: row.stateText))
+      }
+    }
+    .help(Text(verbatim: "\(info.name) (\(info.id))"))
+  }
+}
+
+struct ExtensionSwitch: View {
+  @EnvironmentObject var model: BoardModel
+  let info: ExtensionInfo
+  let surface: ExtensionSurface
+
+  var body: some View {
+    Toggle(isOn: Binding(get: { info.enabled }, set: { model.enableExtension(info.id, $0, in: surface) })) {
+      Text(verbatim: info.name)
+    }
+    .toggleStyle(.switch).labelsHidden()
   }
 }
 
@@ -151,13 +173,7 @@ private struct ExtensionsPopover: View {
     .padding(Spacing.medium)
     .frame(width: 360)
     .clickAnchor("ext-popover")
-    .task {
-      model.browseExtensions(in: .popover)
-      while !Task.isCancelled {
-        model.loadExtensions()
-        try? await Task.sleep(for: .seconds(2))
-      }
-    }
+    .task { await model.followExtensions(in: .popover) }
   }
 
   @ViewBuilder private var installedPage: some View {
@@ -183,7 +199,7 @@ private struct ExtensionsPopover: View {
     HStack {
       Button("Browse Extensions…") { isBrowsing = true }.clickAnchor("ext-browse")
       Spacer()
-      Button("Add from File…") { model.addExtensionFromFile(in: .popover) }.clickAnchor("ext-file")
+      Button("Add from File…") { model.addExtensionFromFile() }.clickAnchor("ext-file")
     }
   }
 }
@@ -230,11 +246,7 @@ private struct InstalledExtensionView: View {
 
   var body: some View {
     HStack(spacing: Spacing.small) {
-      ExtensionSymbol(info: info)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(verbatim: info.name).lineLimit(1).help(Text(verbatim: "\(info.name) (\(info.id))"))
-        Text(verbatim: row.stateText).secondaryCaption().lineLimit(1).help(Text(verbatim: row.stateText))
-      }
+      ExtensionLabel(row: row)
       Spacer(minLength: 0)
       if model.extensions.working.contains(info.id) {
         ProgressView().controlSize(.small)
@@ -251,11 +263,7 @@ private struct InstalledExtensionView: View {
         model.openExtensionSettings(info.id)
       }
       .clickAnchor("ext-gear-\(info.id)")
-      Toggle(
-        isOn: Binding(get: { info.enabled }, set: { model.enableExtension(info.id, $0, in: .popover) })
-      ) { Text(verbatim: info.name) }
-      .toggleStyle(.switch).controlSize(.mini).labelsHidden()
-      .clickAnchor("ext-switch-\(info.id)")
+      ExtensionSwitch(info: info, surface: .popover).controlSize(.mini).clickAnchor("ext-switch-\(info.id)")
     }
     .frame(height: 36)
     .contentShape(Rectangle())
@@ -280,6 +288,7 @@ private struct MarketplacePage: View {
 
   var body: some View {
     let state = model.extensions
+    let installed = state.installed
     HStack {
       CardIconButton(systemImage: "chevron.left", label: "Back", help: "Installed extensions", action: back)
         .clickAnchor("ext-back")
@@ -299,7 +308,7 @@ private struct MarketplacePage: View {
             ForEach(listing.entries, id: \.id) { entry in
               MarketplaceEntryView(
                 row: MarketplaceEntryRow(
-                  entry, from: listing.marketplace, installed: state.installed.first { $0.id == entry.id }),
+                  entry, from: listing.marketplace, installed: installed.first { $0.id == entry.id }),
                 marketplace: listing.marketplace)
             }
             ForEach(Array(listing.problems.enumerated()), id: \.offset) { note("Skipped \($0.element)") }

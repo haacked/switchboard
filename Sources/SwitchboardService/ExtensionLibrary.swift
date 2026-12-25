@@ -190,10 +190,10 @@ final class ExtensionLibrary: Sendable {
   /// The bytes of the manifest file that `sb ext add` names.
   static func file(at path: String) throws -> Data { try read(path, "the path \(path)") }
 
-  /// Installs a local manifest without an approval. An installed extension with the same id gets the new manifest and keeps its
-  /// approval, its switch, and the settings that the new manifest still has. The approval counts only while the new
-  /// manifest asks for the same permissions. A sign-in goes when the server or how to sign in to it changes. When sbd
-  /// can't delete the sign-in, the old manifest stays. An extension from a marketplace becomes a local one.
+  /// Installs a local manifest without an approval. An installed extension with the same id gets the new manifest and
+  /// keeps its approval, its switch, and the settings that the new manifest still has. The approval counts only while
+  /// the new manifest asks for the same permissions. A sign-in goes when the server or how to sign in to it changes.
+  /// When sbd can't delete the sign-in, the old manifest stays. An extension from a marketplace becomes a local one.
   func add(_ data: Data, save: Save) throws -> ExtensionInfo {
     try install(data, save: save) { _, old in
       var installed = old ?? InstalledExtension()

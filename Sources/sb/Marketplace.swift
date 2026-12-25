@@ -43,52 +43,44 @@ private enum Outcome {
 }
 
 /// Previews the extension, asks on the terminal when the offer needs a review, and installs exactly that offer.
-/// `before` is the installed extension.
-private func install(_ id: String, from marketplace: String?, over before: ExtensionInfo?, _ a: Args) throws -> Outcome
-{
+private func install(_ id: String, from marketplace: String?, _ a: Args) throws -> Outcome {
   var args: [String: JSON] = ["id": .string(id)]
   if let marketplace { args["marketplace"] = .string(marketplace) }
   let answer = try client.call("extension-preview", args, timeout: readTimeout)
   let offer = try JSONCoding.convert(answer, to: ExtensionOffer.self)
   if offer.needsReview && !a.switches.contains("--yes") {
     if a.json { return .offered(answer) }
-    let what = "\(offer.name) (\(offer.id)) \(before == nil ? "" : "to ")\(offer.version)"
-    guard try isConfirmed(verb: before == nil ? "install" : "update", what.printable, review(offer, over: before))
-    else { return .refused }
+    let isUpdate = offer.replaces != nil
+    let what = "\(offer.name) (\(offer.id)) \(isUpdate ? "to " : "")\(offer.version)"
+    guard try isConfirmed(verb: isUpdate ? "update" : "install", what.printable, review(offer)) else { return .refused }
   }
   let installed = try client.call(
     "extension-install",
     [
       "id": .string(id), "source": answer["source"] ?? .null, "sha256": .string(offer.sha256),
-      "permissions": .string(offer.permissionsHash),
+      // The hash of what sb decoded. When a newer sbd's set has a part that this sb can't show, sbd refuses.
+      "permissions": .string(offer.permissions.hash),
     ], timeout: installTimeout)
-  return .installed(installed, wasCurrent: before?.approved == true && before?.source == offer.source)
+  return .installed(installed, wasCurrent: offer.approvedPermissions != nil && offer.replaces?.source == offer.source)
 }
 
 /// Where the offer comes from and what it can do, with what differs from the installed extension marked.
-private func review(_ offer: ExtensionOffer, over before: ExtensionInfo?) -> String {
+private func review(_ offer: ExtensionOffer) -> String {
   // The manifest writes the description, which could otherwise look like the line of the publisher.
   var lines = offer.description.isEmpty ? [] : ["description: \(offer.description)"]
-  if let new = offer.source {
-    let old = before?.source
-    let rows = [
-      ("publisher", new.publisher, old?.publisher),
-      ("marketplace", new.marketplace.text, old?.marketplace.text),
-      ("repository", new.pin.repo, old?.pin.repo),
-      ("path", new.pin.path, old?.pin.path),
-      ("commit", new.pin.commit, old?.pin.commit),
-    ]
-    for (title, new, old) in rows {
-      if let old, old != new {
-        lines += ["\(title):", "  - \(old)", "  + \(new)"]
-      } else {
-        lines.append("\(title): \(new)")
-      }
+  var title = ""
+  for row in ExtensionOrigin.changes(to: offer.source, from: offer.replaces) {
+    if row.mark == .same {
+      lines.append("\(row.section): \(row.text)")
+    } else {
+      if row.section != title { lines.append("\(row.section):") }
+      title = row.section
+      lines.append("  \(row.mark.sign) \(row.text)")
     }
   }
   if let approved = offer.approvedPermissions {
     lines += offer.permissions.lines(from: approved)
-  } else if before != nil {
+  } else if offer.replaces != nil {
     lines.append("sbd has no approved permissions to compare these with, so this is the whole list.")
     // The rows above can have marks, so a line of the prompt must not start where a mark does.
     lines += offer.permissions.lines(from: offer.permissions)
@@ -98,17 +90,10 @@ private func review(_ offer: ExtensionOffer, over before: ExtensionInfo?) -> Str
   return lines.joined(separator: "\n").printableLines
 }
 
-private func installedExtensions() -> [ExtensionInfo] { decode(call("extensions"), as: [ExtensionInfo].self) }
-
-private func show(_ installed: JSON, _ a: Args) {
-  if a.json { printJSON(installed) } else { printExtension(decode(installed, as: ExtensionInfo.self)) }
-}
-
 /// `sb ext add <id>`.
 func addFromMarketplace(_ id: String, _ a: Args) {
-  let before = installedExtensions().first { $0.id == id }
   do {
-    switch try install(id, from: a.values["--from"], over: before, a) {
+    switch try install(id, from: a.values["--from"], a) {
     case .installed(let info, _): show(info, a)
     case .offered(let offer): printJSON(offer)
     case .refused: die("Not installed, so nothing changed.")
@@ -120,14 +105,12 @@ func addFromMarketplace(_ id: String, _ a: Args) {
 
 /// `sb ext update <id>`. It installs the same version again too, which repairs a damaged manifest.
 func updateExtension(_ id: String, _ a: Args) {
-  guard let before = installedExtensions().first(where: { $0.id == id }) else {
-    die("no extension \(id). sb ext lists the installed ones")
-  }
+  let before = decode(installed(id), as: ExtensionInfo.self)
   guard let source = before.source else {
     die("\(id) comes from a local file, so no marketplace updates it. sb ext add <file> replaces it")
   }
   do {
-    switch try install(id, from: source.marketplace.text, over: before, a) {
+    switch try install(id, from: source.marketplace.text, a) {
     case .installed(_, wasCurrent: true) where !a.json: printWrapped("\(id) \(before.version) is up to date.".printable)
     case .installed(let info, _): show(info, a)
     case .offered(let offer): printJSON(offer)
@@ -145,7 +128,7 @@ private func notUpdated(_ e: ExtensionInfo) -> String { "\(e.id) is not updated 
 /// the `id` and one of `installed`, `offer`, and `error`.
 func updateExtensions(_ a: Args) {
   let listings = decode(call("extension-browse", timeout: readTimeout), as: [MarketplaceListing].self)
-  let extensions = installedExtensions()
+  let extensions = decode(call("extensions"), as: [ExtensionInfo].self)
   var results: [JSON] = []
   var isIncomplete = false
   for before in extensions {
@@ -159,7 +142,7 @@ func updateExtensions(_ a: Args) {
         }
         throw APIError(listing.error ?? "sbd can't tell whether it has an update. Try again")
       }
-      switch try install(id, from: source.marketplace.text, over: before, a) {
+      switch try install(id, from: source.marketplace.text, a) {
       case .installed(let info, _):
         if !a.json { show(info, a) }
         results.append(["id": .string(id), "installed": info])

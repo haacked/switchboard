@@ -258,6 +258,29 @@ restart_sbd() {
   wait_for 30 sb ls >/dev/null 2>&1 || fail "sbd did not answer after it restarted"
 }
 
+# Starts another sbd for a check that sets $SB_HOME to a home inside $home, so reap also ends it after a failure.
+start_private_sbd() {
+  "$bin_dir/sbd" --home "$SB_HOME" >>"$home/sbd.log" 2>&1 &
+  private_sbd=$!
+  wait_for 30 sb ls >/dev/null 2>&1 || check=sbd fail "sbd did not answer in $SB_HOME"
+}
+
+end_private_sbd() {
+  kill "$private_sbd" 2>/dev/null || true
+  wait "$private_sbd" 2>/dev/null || true
+}
+
+# Prints the manifest of an extension. The options are more jq arguments, and $change edits the manifest.
+made_up() { # <id> <name> <change> [option…]
+  local id=$1 name=$2 change=$3
+  shift 3
+  jq -n --arg id "$id" --arg name "$name" "$@" '{schema: 1, id: $id, name: $name, version: "1.0.0",
+    description: "Open tickets.", icon: "ticket",
+    server: {transport: "http", url: "https://tickets.example.com/mcp", auth: "none"},
+    list: {tool: "list", rows: "$.rows", views: [{id: "open", title: "Open"}]},
+    item: {id: "$.id", title: "$.title"}} | '"$change"
+}
+
 app_gone() { ! kill -0 "$app_pid" 2>/dev/null; }
 
 # The ShellSelfTest helpers below set the calling check's local `result`.
@@ -2076,22 +2099,15 @@ check_items() {
 # Part of check_items, whose $shots it uses. With five sources, the tab strip must use the detail column's whole width
 # beside an empty Inbox, and the toolbar must close up when the window gets narrower in one step.
 check_strip_width() {
-  local id from place column result empty_sbd
+  local id from place column result
   # Only an Inbox without sessions draws an empty state that is narrower than the column, so this has an sbd of its own.
-  # Its home is inside $home, so reap also ends it after a failure.
   local -x SB_HOME="$home/empty"
   mkdir "$SB_HOME"
   cp "$home/config.json" "$SB_HOME/config.json"
-  "$bin_dir/sbd" --home "$SB_HOME" >>"$home/sbd.log" 2>&1 &
-  empty_sbd=$!
-  wait_for 30 sb ls >/dev/null 2>&1 || check=sbd fail "sbd did not answer in the empty home"
+  start_private_sbd
   # Nobody approves these extensions, so sbd sends their servers nothing.
   for id in 1 2 3 4 5; do
-    jq -n --arg id "acme.s$id" --arg name "Customer escalations $id" '{schema: 1, id: $id, name: $name,
-      version: "1.0.0", icon: "ticket",
-      server: {transport: "http", url: "https://tickets.example.com/mcp", auth: "none"},
-      list: {tool: "list", rows: "$.rows", views: [{id: "open", title: "Open"}]},
-      item: {id: "$.id", title: "$.title"}}' >"$shots/acme.s$id.json"
+    made_up "acme.s$id" "Customer escalations $id" . >"$shots/acme.s$id.json"
     sb ext add "$shots/acme.s$id.json" --json >/dev/null || check=sbd fail "sb ext add did not install acme.s$id"
   done
 
@@ -2148,8 +2164,7 @@ check_strip_width() {
   app snapshot "$shots/strip-jump.png" >/dev/null
   app width restore >/dev/null
   end_app
-  kill "$empty_sbd" 2>/dev/null || true
-  wait "$empty_sbd" 2>/dev/null || true
+  end_private_sbd
 }
 
 if wants items; then check_items; fi
@@ -2157,11 +2172,10 @@ if wants items; then check_items; fi
 check_extensions() {
   check=extensions
   local shots="$home/shots/extensions" fixtures="$root/Tests/IntegrationTests/Fixtures"
-  local id result extension_sbd manifest hash cut repo=acme/switchboard-extensions
+  local id result hash cut repo=acme/switchboard-extensions
   mkdir "$shots"
   echo "Checking the + popover, the approval sheet, and Settings ▸ Extensions…"
-  # An sbd of its own, so the made-up extensions and marketplace can't reach another check. Its home is inside $home, so
-  # reap also ends it after a failure.
+  # An sbd of its own, so the made-up extensions and marketplace can't reach another check.
   local -x SB_HOME="$home/ext"
   mkdir -p "$SB_HOME/gh-api"
   # The check saves and deletes an API key, which must not reach the login Keychain.
@@ -2170,16 +2184,6 @@ check_extensions() {
     '.github = {gh: $gh, url: "http://127.0.0.1:9/graphql", pollSeconds: 0}
       | .extensions = {marketplaces: [$marketplace], security: $security, open: "/usr/bin/true"}' \
     "$home/config.json" >"$SB_HOME/config.json"
-  # Prints a manifest. The options are more jq arguments, and $change edits the manifest.
-  made_up() { # <id> <name> <change> [option…]
-    local id=$1 name=$2 change=$3
-    shift 3
-    jq -n --arg id "$id" --arg name "$name" "$@" '{schema: 1, id: $id, name: $name, version: "1.0.0",
-      description: "Open tickets.", icon: "ticket",
-      server: {transport: "http", url: "https://tickets.example.com/mcp", auth: "none"},
-      list: {tool: "list", rows: "$.rows", views: [{id: "open", title: "Open"}]},
-      item: {id: "$.id", title: "$.title"}} | '"$change"
-  }
   # Makes the stub answer GitHub's request for a file as GitHub does.
   serve() { # <repository> <path> <file>
     local route="$1/contents/$2"
@@ -2201,9 +2205,7 @@ check_extensions() {
   serve "$repo" marketplace.json "$shots/marketplace.json"
   serve "$repo" tickets/switchboard-extension.json "$shots/offer.json"
   serve haacked/switchboard extensions/marketplace.json "$shots/built-in.json"
-  "$bin_dir/sbd" --home "$SB_HOME" >>"$home/sbd.log" 2>&1 &
-  extension_sbd=$!
-  wait_for 30 sb ls >/dev/null 2>&1 || check=sbd fail "sbd did not answer in the home of the extensions"
+  start_private_sbd
   # Nobody approves these extensions, so sbd sends their servers nothing.
   for id in 1 2 3 4 5; do
     made_up "acme.s$id" "Escalations $id" . >"$shots/acme.s$id.json"
@@ -2442,8 +2444,7 @@ check_extensions() {
   wait_for 10 settings_is hidden || fail "the Settings window did not close: $result"
   app width restore >/dev/null
   end_app
-  kill "$extension_sbd" 2>/dev/null || true
-  wait "$extension_sbd" 2>/dev/null || true
+  end_private_sbd
   save_shots
   echo "ok: extensions (More, the + popover's rows, order, and switch, Browse, the approval sheet at 1024 pt, and Settings ▸ Extensions: the gear, its sheet, a key, and Remove)"
 }

@@ -141,7 +141,7 @@ private final class InstallBench {
   static func approval(of offer: ExtensionOffer) throws -> [String: JSON] {
     [
       "id": .string(offer.id), "source": try JSON(encoding: try #require(offer.source)),
-      "sha256": .string(offer.sha256), "permissions": .string(offer.permissionsHash),
+      "sha256": .string(offer.sha256), "permissions": .string(offer.permissions.hash),
     ]
   }
 
@@ -240,7 +240,7 @@ private final class InstallBench {
     #expect(offer.version == "1.0.0")
     #expect(offer.source == source)
     #expect(offer.sha256 == source.pin.sha256)
-    #expect(offer.permissionsHash == (try hash(Sample.bytes())))
+    #expect(offer.permissions.hash == (try hash(Sample.bytes())))
     #expect(offer.approvedPermissions == nil)
     #expect(offer.needsReview)
     #expect(try b.infos().isEmpty)
@@ -419,6 +419,23 @@ private final class InstallBench {
     let error = try b.refusal("extension-install", args)
 
     #expect(error.contains("permissions"), "\(error)")
+    #expect(try b.infos().isEmpty)
+    #expect(b.cached() == nil)
+  }
+
+  /// A client that is older than sbd drops a part of the set that it doesn't know, so its user never saw that part.
+  @Test func anApprovalOfASetThatLacksAPartIsRefused() throws {
+    let b = try InstallBench()
+    try b.publish(Sample.bytes(["sessionMcp": true]))
+    var answer = try #require(try b.call("extension-preview", ["id": .string(Sample.id)]).object)
+    var permissions = try #require(answer["permissions"]?.object)
+    try #require(permissions.removeValue(forKey: "sessionServer") == true)
+    answer["permissions"] = .object(permissions)
+    let seen = try JSONCoding.convert(JSON.object(answer), to: ExtensionOffer.self)
+
+    let error = try b.refusal("extension-install", try InstallBench.approval(of: seen))
+
+    #expect(error.contains("asks for other permissions"), "\(error)")
     #expect(try b.infos().isEmpty)
     #expect(b.cached() == nil)
   }

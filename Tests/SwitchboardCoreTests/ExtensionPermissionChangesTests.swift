@@ -22,9 +22,13 @@ private let permissions = ExtensionPermissions(
   writes: [action("Close", "close_ticket", confirmed: true), action("Bump", "bump_ticket")],
   prompt: "Fix {title}.\n{body}")
 
-/// The rows of a set, each after the title of its section.
-private func rows(of set: ExtensionPermissions) -> [String] {
-  set.sections.flatMap { section in section.rows.map { "\(section.title): \($0.text)" } }
+/// The rows of a set, each after the title of its section. A section without rows in both sets has its `empty` text.
+private func rows(of set: ExtensionPermissions, beside other: ExtensionPermissions) -> [String] {
+  set.sections.flatMap { section in
+    let isEmpty = section.rows.isEmpty && other.sections.first { $0.title == section.title }?.rows.isEmpty != false
+    let texts = isEmpty ? [section.empty].compactMap { $0 } : section.rows.map(\.text)
+    return texts.map { "\(section.title): \($0)" }
+  }
 }
 
 /// The changed rows with one of the marks, each after the title of its section.
@@ -42,8 +46,8 @@ private func expectOnlyRows(
   _ changes: [ExtensionPermissions.Change], of new: ExtensionPermissions, from old: ExtensionPermissions,
   sourceLocation: SourceLocation = #_sourceLocation
 ) {
-  #expect(rows(changes, .same, .added) == rows(of: new), sourceLocation: sourceLocation)
-  #expect(rows(changes, .same, .removed) == rows(of: old), sourceLocation: sourceLocation)
+  #expect(rows(changes, .same, .added) == rows(of: new, beside: old), sourceLocation: sourceLocation)
+  #expect(rows(changes, .same, .removed) == rows(of: old, beside: new), sourceLocation: sourceLocation)
 }
 
 /// What an approval sheet marks when a new set replaces an approved one.
@@ -142,6 +146,17 @@ private func expectOnlyRows(
     new.reads.removeLast()
 
     #expect(new.lines(from: old).contains("tools that write: none"))
+    #expect(rows(new.changes(from: old), .same).contains("tools that write: none"))
+  }
+
+  /// A row of one of the sets already says what the section holds, so "none" would be a second answer.
+  @Test func writesInOneOfTheSetsGiveNoRowThatSaysNone() {
+    var without = permissions
+    without.writes = []
+
+    for changes in [without.changes(from: permissions), permissions.changes(from: without)] {
+      #expect(!changes.contains { $0.section == writes && $0.text == "none" })
+    }
   }
 
   /// A prompt whose lines look like marks, a section, and the question, and a blank line that the old one lacks.
@@ -323,7 +338,7 @@ private func expectOnlyRows(
     let changes = new.changes(from: permissions)
 
     #expect(new.hash != permissions.hash && new.sections == permissions.sections)
-    #expect(rows(changes, .same) == rows(of: permissions))
+    #expect(rows(changes, .same) == rows(of: permissions, beside: permissions))
     let marked = changes.filter { $0.mark != .same }
     #expect(marked.count == 1)
     #expect(marked.first?.text.isEmpty == false)
@@ -345,21 +360,19 @@ private func expectOnlyRows(
   private static let sha256 = String(repeating: "0123abcd", count: 8)
 
   private func manifest(tool: String = "list_tickets") throws -> ExtensionManifest {
-    let json: JSON = [
-      "schema": 1, "id": "acme.tickets", "name": "Tickets", "version": "1.2.0", "description": "Open tickets.",
-      "server": ["transport": "http", "url": "https://tickets.example.com/mcp", "auth": "none"],
+    let json = SampleExtension.json([
+      "version": "1.2.0",
       "list": ["tool": .string(tool), "rows": "$.tickets", "views": [["id": "open", "title": "Open"]]],
-      "item": ["id": "$.key", "title": "$.summary"],
-    ]
+    ])
     return try ExtensionManifest(text: json.text)
   }
 
   private func origin(
-    repo: String = "acme/switchboard-extensions", path: String = "tickets.json", commit: Character = "a",
+    repo: String = SampleExtension.repo, path: String = "tickets.json", commit: Character = "a",
     sha256: String = sha256, publisher: String = "Acme"
   ) throws -> ExtensionOrigin {
     ExtensionOrigin(
-      marketplace: try MarketplaceRef("acme/switchboard-extensions:marketplace.json"), publisher: publisher,
+      marketplace: SampleExtension.marketplace, publisher: publisher,
       pin: try ExtensionPin(repo: repo, path: path, commit: String(repeating: commit, count: 40), sha256: sha256))
   }
 
@@ -395,7 +408,7 @@ private func expectOnlyRows(
     #expect(offer.source == source)
     #expect(offer.sha256 == Self.sha256)
     #expect(offer.permissions == manifest.permissions)
-    #expect(offer.permissionsHash == manifest.permissions.hash)
+    #expect(offer.replaces == nil)
     #expect(offer.approvedPermissions == nil)
   }
 
@@ -475,11 +488,71 @@ private func expectOnlyRows(
     #expect(offer.source == nil)
   }
 
-  @Test(arguments: [true, false])
-  func anOfferStaysTheSameThroughJSON(_ isLocal: Bool) throws {
-    let offer = try update(
-      from: isLocal ? nil : origin(), over: manifest().permissions, installedFrom: origin())
+  /// A client reads the offer from JSON. What it replaces must not turn from a local file into nothing.
+  @Test func anOfferStaysTheSameThroughJSON() throws {
+    let set = try manifest().permissions
+    let offers = [
+      try offer(from: origin(), over: nil, approved: nil, installedFrom: nil),
+      try update(from: nil, over: set, installedFrom: origin()),
+      try update(from: origin(), over: set, installedFrom: nil),
+    ]
 
-    #expect(try JSONCoding.convert(offer, to: ExtensionOffer.self) == offer)
+    for offer in offers { #expect(try JSONCoding.convert(offer, to: ExtensionOffer.self) == offer) }
+    #expect(offers.map { $0.replaces != nil } == [false, true, true])
+    #expect(offers.map { $0.replaces?.source != nil } == [false, true, false])
+  }
+
+  /// The clients send the hash of the set that they decoded. sbd would refuse each install of a set whose hash changes on
+  /// the way.
+  @Test func theHashOfASetStaysTheSameThroughJSON() throws {
+    let values: JSON = [
+      "zero": .number(-0.0), "third": .number(1.0 / 3), "large": .number(1e300), "limit": 9_007_199_254_740_992,
+      "composed": "caf\u{E9}", "decomposed": "cafe\u{301}", "quoted": "a/b \\ \"c\"",
+    ]
+    let json = SampleExtension.json([
+      "actions": [["id": "close", "title": "Close", "tool": "close_ticket", "args": ["values": values]]]
+    ])
+    let data = Data(json.text.utf8)
+
+    let offer = ExtensionOffer(
+      manifest: try ExtensionManifest(text: json.text), source: nil, sha256: sha256Hex(data), installed: nil,
+      installedPermissions: nil)
+    let decoded = try JSONCoding.convert(offer, to: ExtensionOffer.self)
+
+    #expect(decoded.permissions.hash == offer.permissions.hash)
+  }
+
+  // MARK: The origin
+
+  private func originRows(to new: ExtensionOrigin?, from old: ExtensionOffer.Replaced?) -> [String] {
+    ExtensionOrigin.changes(to: new, from: old).map { "\($0.mark.sign) \($0.section): \($0.text)" }
+  }
+
+  @Test func anOriginMarksOnlyWhatChanges() throws {
+    let new = try origin(commit: "b", publisher: "Umbrella")
+
+    let first = try originRows(to: origin(), from: nil)
+    let update = try originRows(to: new, from: .init(source: origin()))
+
+    let a = String(repeating: "a", count: 40)
+    #expect(
+      first == [
+        "  publisher: Acme", "  marketplace: \(SampleExtension.marketplace.text)",
+        "  repository: \(SampleExtension.repo)", "  path: tickets.json", "  commit: \(a)",
+      ])
+    #expect(
+      update == ["- publisher: Acme", "+ publisher: Umbrella"] + first[1...3]
+        + ["- commit: \(a)", "+ commit: \(new.pin.commit)"])
+  }
+
+  @Test func aLocalFileIsARowOfItsOwn() throws {
+    let toLocal = try originRows(to: nil, from: .init(source: origin()))
+    let fromLocal = try originRows(to: origin(), from: .init(source: nil))
+
+    #expect(originRows(to: nil, from: nil) == ["  comes from: Local file"])
+    #expect(originRows(to: nil, from: .init(source: nil)) == ["  comes from: Local file"])
+    #expect(toLocal.first == "+ comes from: Local file" && toLocal.dropFirst().allSatisfy { $0.hasPrefix("- ") })
+    #expect(fromLocal.last == "- comes from: Local file" && fromLocal.dropLast().allSatisfy { $0.hasPrefix("+ ") })
+    #expect(toLocal.count == 6 && fromLocal.count == 6)
   }
 }

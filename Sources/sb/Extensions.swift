@@ -16,9 +16,6 @@ func ext(_ a: Args) {
       a, (["ext"] + a.positional.prefix(1)).joined(separator: " "), switches: switches.union(["--json"]),
       values: values)
   }
-  func show(_ result: JSON) {
-    if a.json { printJSON(result) } else { printExtension(decode(result, as: ExtensionInfo.self)) }
-  }
   switch a.positional.first {
   case nil:
     takes(0)
@@ -37,13 +34,13 @@ func ext(_ a: Args) {
     }
     let path = URL(fileURLWithPath: words[0].expandingTilde).standardizedFileURL.path
     let result = call("extension-add", ["path": .string(path)], timeout: signOutTimeout)
-    show(approved(result, a))
+    show(approved(result, a), a)
   case "update":
     takes(min(words.count, 1), switches: ["--yes"])
     if let id = words.first { updateExtension(id, a) } else { updateExtensions(a) }
   case "approve":
     takes(1, switches: ["--yes"])
-    show(approved(installed(words[0]), a))
+    show(approved(installed(words[0]), a), a)
   case "rm":
     takes(1)
     let result = call("extension-rm", ["id": .string(words[0])], timeout: signOutTimeout)
@@ -57,10 +54,10 @@ func ext(_ a: Args) {
     takes(1)
     show(
       call(
-        "extension-enable", ["id": .string(words[0]), "enabled": .bool(a.positional[0] == "on")], timeout: 60))
+        "extension-enable", ["id": .string(words[0]), "enabled": .bool(a.positional[0] == "on")], timeout: 60), a)
   case "signin":
     takes(1)
-    show(signIn(words[0], a))
+    show(signIn(words[0], a), a)
   case "signout":
     takes(1)
     let result = call("extension-signout", ["id": .string(words[0])], timeout: signOutTimeout)
@@ -72,14 +69,18 @@ func ext(_ a: Args) {
   case "set":
     takes(2)
     let parts = words[1].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-    show(call("extension-settings", ["id": .string(words[0]), "values": setting(words[0], parts)], timeout: 60))
+    show(call("extension-settings", ["id": .string(words[0]), "values": setting(words[0], parts)], timeout: 60), a)
   default:
     die(extensionsUsage)
   }
 }
 
+func show(_ info: JSON, _ a: Args) {
+  if a.json { printJSON(info) } else { printExtension(decode(info, as: ExtensionInfo.self)) }
+}
+
 /// The installed extension with the id. It ends `sb` when there is none.
-private func installed(_ id: String) -> JSON {
+func installed(_ id: String) -> JSON {
   guard let found = call("extensions").array?.first(where: { $0["id"]?.string == id }) else {
     die("no extension \(id). sb ext lists the installed ones")
   }

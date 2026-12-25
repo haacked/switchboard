@@ -372,7 +372,7 @@ import Testing
     let offer = try m.sbd.client.call("extension-preview", ["id": id], as: ExtensionOffer.self, timeout: 60)
     let install: [String: JSON] = [
       "id": id, "source": try JSON(encoding: offer.source), "sha256": .string(offer.sha256),
-      "permissions": .string(offer.permissionsHash),
+      "permissions": .string(offer.permissions.hash),
     ]
     let requests: [(op: String, args: [String: JSON])] = [
       ("extension-browse", [:]), ("extension-preview", ["id": id]), ("extension-install", install),
