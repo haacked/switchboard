@@ -1114,10 +1114,20 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   static let names = [
     "[x](file:///etc/passwd)", "<file:///etc/passwd>", "<a href=\"smb://h/s\">x</a>", "\u{0600}[x](smb://h/s)",
     "![i](file:///a.png)", "[x][r] [r]: smb://h/s", "\\[x\\](smb://h/s)", "[[x]](smb://h/s)", "[x]\u{0301}(smb://h/s)",
-    "<https://x.example>", "<http:smb://h/s>", "[r]: smb://h/s", "[r]:\tsmb://h/s", "[r]:1 [r]", "[^a]: x",
-    "[a/[r]:1](smb://h/s)", "`<https://x/`[a](smb://h/s)>", "<HTTPS://x/[a](smb://h/s)>",
+    "<https://x.example>", "<http:smb://h/s>", "[a/[r]:1](smb://h/s)", "`<https://x/`[a](smb://h/s)>",
+    "<HTTPS://x/[a](smb://h/s)>",
     "build [arm64]", "build_and_test", "a < b",
   ]
+
+  /// Names whose `click` links to an `smb:` URL that a definition on another line gives.
+  static let definingNames =
+    [
+      "[r]: smb://h/s", "  [r]:\tsmb://h/s", "[r]:\nsmb://h/s", "- [r]: smb://h/s", "> 1. [r]: smb://h/s",
+      "- [ ] [r]: smb://h/s",
+    ].map { "x\n\n\($0)\n\n[click][r]" } + [
+      "x\r\r[r]: smb://h/s\r\r[click][r]", "x\n\n[r\\[]: smb://h/s\n\n[click][r\\[]",
+      "x\n\n[r\\]]: smb://h/s\n\n[click][r\\]]", "x\n\n[r\ns]: smb://h/s\n\n[click][r s]",
+    ]
 
   private func item(_ pr: PullRequest) throws -> TriageItem {
     let f = try summaryFacts(pr)
@@ -1150,7 +1160,7 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
     #expect(item.callouts.map { asPlainText($0.body) } == [name])
   }
 
-  @Test(arguments: names)
+  @Test(arguments: names + definingNames)
   func aFailedCheckNameHidesNoLinkAndShowsAsWritten(_ name: String) throws {
     var pr = readyPR(
       reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED", on: samplePRHead)], checks: "FAILURE",
@@ -1167,7 +1177,8 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   /// The card links each address to exactly itself, beside a link that it does not draw.
   @Test(arguments: [
     "https://github.com/o/r/pull/7", "HTTPS://github.com/o/r/pull/7", "https://ci.example/jobs?filter[state]=failed",
-    "https://ci.example/jobs?f[a][b]=1", "http://[::1]:8080/status", "http://me@[::1]:8080/status",
+    "https://ci.example/jobs?f[a][b]=1", "https://ci.example/jobs?filter[state]:failed",
+    "https://ci.example/log?lines=[10]:20", "http://[::1]:8080/status", "http://me@[::1]:8080/status",
   ])
   func aRulesReasonKeepsAWebAddressThatShowsItself(_ address: String) {
     let item = Triage.ruleItem(Verdict(state: .waiting, reason: "see <\(address)> and [x](smb://h/s)"))
@@ -1183,8 +1194,14 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
     #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == ["switchboard://session/s1"])
   }
 
+  @Test(arguments: definingNames + ["\u{FEFF}[r]: smb://h/s\n\n[click][r]"])
+  func aRulesReasonHidesNoDefinedLink(_ reason: String) {
+    #expect(hidesALinkOrImage(reason))
+    #expect(!hidesALinkOrImage(Triage.ruleItem(Verdict(state: .waiting, reason: reason)).summary))
+  }
+
   /// Beside a reply's ask, a reason too long for the callout's title goes in the callout's body.
-  @Test(arguments: names)
+  @Test(arguments: names + definingNames)
   func aLongReasonBesideAnAskHidesNoLinkAndShowsAsWritten(_ name: String) {
     let reason = "Fix \(name) on #42; " + String(repeating: "x", count: Triage.ruleTitleLength)
 

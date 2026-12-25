@@ -790,36 +790,42 @@ extension MarkdownText {
   }
 
   /// The text with a word joiner, which draws nothing, where Markdown could hide a URL behind a label: after a `]` that a
-  /// link's `(` or a reference definition's `:` follows, and after a `<` that could open a tag or a link.
+  /// link's `(` follows or that ends a reference definition's label, and after a `<` that could open a tag or a link.
   /// A link to a session stays, because wait lines hold them. A web address stays as it is, in angle brackets or with
   /// brackets inside it, unless it holds `](`. The text keeps its other Markdown.
   /// Use it instead of `escaped` for a string that is also shown as plain text, where a backslash would show.
   static func withoutHiddenLinks(_ text: String) -> String {
     let scalars = Array(text.unicodeScalars)
     var out = String.UnicodeScalarView()
-    var beforeBracket: Unicode.Scalar?
+    // Whether the scalars so far on the line could all come before a definition.
+    var startsBlock = true
+    var inDefinitionLabel = false
+    var escaped = false
     for (i, c) in scalars.enumerated() {
       out.append(c)
       let rest = scalars[(i + 1)...]
-      let hides: Bool
+      var hides = false
       switch c {
-      case "[":
-        beforeBracket = i > 0 ? scalars[i - 1] : nil
-        hides = false
-      case "]" where rest.first == "(": hides = !rest.starts(with: "(\(SessionLink.prefix)".unicodeScalars)
-      case "]" where rest.first == ":":
-        // The port of an IPv6 host, as in `http://[::1]:80`. A definition's `[` starts its line, so it follows neither.
-        let isPort = rest.dropFirst().first.map { ("0"..."9").contains($0) } == true
-        hides = !(isPort && (beforeBracket == "/" || beforeBracket == "@"))
+      case "[": if startsBlock, !escaped { inDefinitionLabel = true }
+      case "]" where !escaped:
+        hides = rest.first == ":" && inDefinitionLabel
+        inDefinitionLabel = false
       case "<":
         let start = String(String.UnicodeScalarView(rest.prefix(8))).lowercased()
         hides = !start.hasPrefix("http://") && !start.hasPrefix("https://")
-      default: hides = false
+      default: break
       }
+      if c == "]", rest.first == "(" { hides = !rest.starts(with: "(\(SessionLink.prefix)".unicodeScalars) }
       if hides { out.append("\u{2060}") }
+      startsBlock = c == "\n" || c == "\r" || (startsBlock && beforeDefinition.contains(c))
+      escaped = c == "\\" && !escaped
     }
     return String(out)
   }
+
+  /// White space, quote and list markers, a task's checkbox, and a byte order mark, which can come before a reference
+  /// definition on its line.
+  private static let beforeDefinition = Set("\u{FEFF} \t>-+*0123456789.)[]xX".unicodeScalars)
 
   static let alwaysEscaped = Set("\\`*_[]<>!#|~&".unicodeScalars)
 }
