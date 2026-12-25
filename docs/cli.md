@@ -80,7 +80,7 @@ sb answer <session> cherry "red, blue"
 sb mcp                       # the shared MCP servers
 sb mcp-server [--project <project>]  # the MCP server for Claude, on stdin and stdout
 sb ext                       # the installed extensions, each with its state, its sign-in, and its settings
-sb ext add <file> [--yes]    # installs an extension from its manifest, or replaces it, and asks for your approval; see "Work items from an extension" in develop.md
+sb ext add <file> [--yes]    # installs an extension from its manifest, or replaces it, and asks for your approval; see extensions.md
 sb ext browse                # what the marketplaces of config.json's extensions.marketplaces offer, read with gh; exits 1 when sbd can read none of them
 sb ext add <id> [--from <owner/name:path>] [--yes]  # shows where an extension of a marketplace comes from and what it can do, and installs it once you approve; --from picks the marketplace when two offer the id
 sb ext update [<id>] [--yes]  # updates one extension from its marketplace, or each that has an update, and asks when its permissions, repository, or publisher changed; with an id, it also repairs a damaged one
@@ -122,6 +122,8 @@ sb argocd                    # whether sbd is logged in to ArgoCD, and as whom; 
 ```
 
 ## Extensions from a marketplace
+
+[Extensions](extensions.md) says how to install, update, and publish an extension, and what your approval covers.
 
 `sb ext add <word>` takes the word as a file when it contains `/` or a file with that name exists, and otherwise as an extension's id when it can be one. With `--from`, the word is always an id. `sbd` installs only the version that you saw: when the marketplace changes its entry before your answer, the install fails and you start again. An extension that you installed from a local file or from another marketplace has to go first, with `sb ext rm <id>`.
 

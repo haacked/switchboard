@@ -60,7 +60,7 @@ The app's Settings window (Switchboard ▸ Settings…, or ⌘,) changes the mos
 
 `conversationHintTokens` (default 120000, from 0 to 10,000,000) sets the context size in tokens at which a Manager conversation suggests ending it. 0 turns that suggestion off. `sbd` logs a value that isn't a whole number from 0 to 10,000,000, and keeps the default.
 
-`extensions.marketplaces` lists the marketplaces that `sb ext browse`, `sb ext add <id>`, and `sb ext update` read, each written `owner/name:path`, such as `acme/switchboard-extensions:marketplace.json`. The path names a JSON file in that GitHub repository, which `sbd` reads at the default branch with your `gh` login. Switchboard's own marketplace always comes first and needs no entry. `sbd` logs and skips an entry that it can't read, and it reads at most 20 marketplaces. An extension whose marketplace you take out of the list keeps working and gets no updates.
+`extensions.marketplaces` lists the marketplaces that `sb ext browse`, `sb ext add <id>`, and `sb ext update` read, each written `owner/name:path`, such as `acme/switchboard-extensions:marketplace.json`. [Extensions](extensions.md#the-marketplace-file) describes that file. The path names a JSON file in that GitHub repository, which `sbd` reads at the default branch with your `gh` login. Switchboard's own marketplace always comes first and needs no entry. `sbd` logs and skips an entry that it can't read, and it reads at most 20 marketplaces. An extension whose marketplace you take out of the list keeps working and gets no updates.
 
 `extensions.order` lists the ids of extensions in the order of their tabs. An extension that the list leaves out comes after the others, by id. An id that isn't installed changes nothing, and `sb ext rm` takes its extension's id out.
 
@@ -78,7 +78,7 @@ A session that `sb new` or the app's New Session sheet starts without a name or 
 
 ## Extensions
 
-Settings ▸ Extensions lists the installed extensions in the order of their tabs, and shows the one that you choose. The gear in a row of the + button's popover opens the pane at that extension, and so does **Open Settings…** in a tab whose extension needs settings. The pane doesn't install an extension. The + button after the main window's tabs does.
+Settings ▸ Extensions lists the installed extensions in the order of their tabs, and shows the one that you choose. The gear in a row of the + button's popover opens the pane at that extension, and so does **Open Settings…** in a tab whose extension needs settings. The pane doesn't install an extension. The + button after the main window's tabs does (see [Install an extension](extensions.md#install-an-extension)).
 
 - **The switch** turns the extension on or off. An extension that is off has no tab, and `sbd` reads none of its items.
 - **Move Up** and **Move Down** change the order of the tabs, which `sbd` saves as `extensions.order`.
@@ -86,7 +86,7 @@ Settings ▸ Extensions lists the installed extensions in the order of their tab
 - **Update** shows when the extension's marketplace has another version. `sbd` reads the marketplaces when the pane opens, unless it read them in the last 10 minutes. An update that changes the permissions, the publisher, or the repository opens the approval sheet first. Under **Source**, the pane says why an extension gets no updates.
 - **Sign In**, **Open Again**, **Cancel**, and **Sign Out** show for an extension whose server has a sign-in in the browser. They do what `sb ext signin` and `sb ext signout` do. Sign In shows only while the extension is on and approved.
 - **Settings** has a field for each setting that the extension names. **Save** sends only what you changed, and an emptied field removes that setting's value. A key goes to your login Keychain, and the pane shows only whether one is saved. When `sbd` can't read your login Keychain, the pane says that it can't tell, and still offers **Remove Key**. Each Save empties the key's field, also when `sbd` refuses the save, so type the key again then. Closing the window drops a key that you typed and didn't save. **Remove Key** and then Save deletes the saved key.
-- **Permissions** lists what the approval covers, with the same rows as the approval sheet.
+- **Permissions** lists [what the approval covers](extensions.md#what-you-approve), with the same rows as the approval sheet.
 - **Remove…** asks first. It deletes the extension with its settings, its API key or sign-in, and its saved items, as `sb ext rm` does. Sessions that work on its items stay, and the items stay as they are in the tracker. The removal drops the updates that still wait to reach the tracker, and the question says how many items wait. While `sbd` lists no tab for the extension, such as when it is off, the app doesn't know that number, and the question says that some may wait. When `sbd` can't remove the extension, the pane shows why, and the extension stays in the list while `sbd` has it.
 
 ## Shared MCP servers

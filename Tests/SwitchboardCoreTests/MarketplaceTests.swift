@@ -65,6 +65,97 @@ private func read(_ json: JSON) throws -> MarketplaceFile { try MarketplaceFile(
     #expect(file.entries.isEmpty && file.problems.isEmpty)
   }
 
+  // MARK: docs/extensions.md
+
+  /// The JSON examples of docs/extensions.md, by what each one shows. It throws for one that is none of these.
+  private struct DocExamples {
+    /// The text of each manifest as a file, which ends with a line break, by the manifest's id.
+    var manifests: [String: String] = [:]
+    var marketplaces: [String] = []
+    var configs: [JSON] = []
+    /// The `server` of a manifest without the rest.
+    var servers: [JSON] = []
+    var toolAnswers: [JSON] = []
+
+    init() throws {
+      let doc = try ProjectDocsTextTests.text("docs/extensions.md")
+      for part in doc.components(separatedBy: "\n```json\n").dropFirst() {
+        let text = try #require(part.components(separatedBy: "\n```").first) + "\n"
+        let json = try #require(JSON.parse(text), "\(text)")
+        if let id = json["id"]?.string {
+          manifests[id] = text
+        } else if json["extensions"]?.array != nil {
+          marketplaces.append(text)
+        } else if let config = json["extensions"], config.object != nil {
+          configs.append(config)
+        } else if let server = json["server"] {
+          servers.append(server)
+        } else if json["bugs"] != nil {
+          toolAnswers.append(json)
+        } else {
+          throw APIError("docs/extensions.md has an example that no test reads: \(text)")
+        }
+      }
+    }
+  }
+
+  @Test func theManifestsOfTheDocParse() throws {
+    let examples = try DocExamples()
+
+    #expect(examples.manifests.keys.sorted() == ["acme.bugs", "acme.tickets"])
+    for (id, text) in examples.manifests { #expect(try ExtensionManifest(text: text).id == id) }
+  }
+
+  /// The example with the auth `oauth` stands for the `server` of the doc's full manifest.
+  @Test func theSignInOfTheDocParsesInTheFullManifest() throws {
+    let examples = try DocExamples()
+    let server = try #require(examples.servers.first)
+    var manifest = try #require(examples.manifests["acme.tickets"].flatMap(JSON.parse)?.object)
+    manifest["server"] = server
+    manifest["settings"] = .array(manifest["settings"]?.array?.filter { $0["type"] != "secret" } ?? [])
+
+    #expect(examples.servers.count == 1)
+    #expect(try ExtensionManifest(text: JSON.object(manifest).text).server.oauth?.clientId != nil)
+  }
+
+  @Test func theMarketplaceOfTheDocPinsTheExactBytesOfItsManifest() throws {
+    let examples = try DocExamples()
+    try #require(examples.marketplaces.count == 1)
+
+    let file = try MarketplaceFile(text: examples.marketplaces[0])
+
+    #expect(file.problems.isEmpty, "\(file.problems)")
+    let entry = try #require(file.entries.first)
+    #expect(file.entries.count == 1)
+    let text = try #require(examples.manifests[entry.id])
+    #expect(entry.source.sha256 == sha256Hex(Data(text.utf8)))
+  }
+
+  @Test func theToolAnswerOfTheDocGivesAnItemForEachRow() throws {
+    let examples = try DocExamples()
+    let manifest = try ExtensionManifest(text: try #require(examples.manifests["acme.bugs"]))
+    let answer = try #require(examples.toolAnswers.first)
+
+    let rows = try #require(manifest.list.rows.value(in: answer)?.array)
+    let items = rows.compactMap(manifest.item)
+
+    #expect(examples.toolAnswers.count == 1)
+    #expect(!rows.isEmpty && items.count == rows.count)
+    #expect(items.allSatisfy { $0.title != $0.id && $0.url != nil && $0.repo != nil && !$0.badges.isEmpty }, "\(items)")
+  }
+
+  @Test func theConfigOfTheDocNamesTheMarketplaceThatSbdReads() throws {
+    let examples = try DocExamples()
+    try #require(examples.configs.count == 1)
+
+    let settings = try JSONCoding.convert(examples.configs[0], to: ExtensionSettings.self)
+
+    #expect(
+      settings.marketplaces.map(\.text) == [
+        MarketplaceRef.builtIn.text, "acme/switchboard-extensions:marketplace.json",
+      ])
+  }
+
   // MARK: The whole file
 
   /// One character over the limit of a name and of a publisher.

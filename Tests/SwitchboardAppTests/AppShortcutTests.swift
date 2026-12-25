@@ -183,6 +183,7 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
       .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .nextInboxItem, .previousInboxItem,
       .searchSessions, .quickAsk, .focusList, .keyboardShortcuts,
       .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose,
+      .showMorePermissions,
     ],
     .sessions: [
       .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
@@ -215,6 +216,7 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     #expect(
       Set(AppShortcut.allCases.filter { $0.kind == .view }) == [
         .primaryAction, .sendMessage, .startIssueSession, .startFollowup, .reloadImport,
+        .showMorePermissions,
       ])
   }
 
@@ -289,6 +291,7 @@ private let labeledEntries = AppShortcut.allCases.filter { $0.label != nil }
     Expected(entry: .startIssueSession, glyphs: "⌘↩"),
     Expected(entry: .primaryAction, glyphs: "⇧⌘↩"),
     Expected(entry: .searchClose, glyphs: "⎋"),
+    Expected(entry: .showMorePermissions, glyphs: "Page Down"),
     Expected(entry: .deleteSelection, glyphs: "⌘⌫"),
     Expected(entry: .slashAccept, glyphs: "⇥"),
     Expected(entry: .boardToggle, glyphs: "Space"),

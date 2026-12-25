@@ -44,6 +44,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
   case searchSessions, quickAsk, focusList, keyboardShortcuts
   case listNext, listPrevious, listOpen
   case searchResultMove, searchResultOpen, searchClose
+  case showMorePermissions
   // Sessions
   case newSession, newSessionInGroup, newConversation, importSessions, openOperator, openManager
   case openFollowThroughTranscript
@@ -71,6 +72,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
       .searchSessions, .quickAsk, .focusList, .keyboardShortcuts,
       .listNext, .listPrevious, .listOpen,
       .searchResultMove, .searchResultOpen, .searchClose,
+      .showMorePermissions,
       .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
       .openFollowThroughTranscript,
       .stopClaude, .resumeClaude, .markDone, .acknowledge, .explainReply, .deleteSelection,
@@ -87,7 +89,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
   var kind: ShortcutKind {
     switch self {
     case .openFollowThroughTranscript: .menuAlternate
-    case .primaryAction, .sendMessage, .startIssueSession, .startFollowup, .reloadImport: .view
+    case .primaryAction, .sendMessage, .startIssueSession, .startFollowup, .reloadImport, .showMorePermissions: .view
     case .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose, .deleteSelection,
       .decisionNext, .decisionPrevious, .decisionReview, .decisionOther, .decisionSkip, .decisionAsk, .decisionPick,
       .boardMove, .boardOpen, .boardExtend, .boardToggle, .boardClear, .messageNewline, .slashMove, .slashAccept,
@@ -102,7 +104,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case .showView, .filterSessions, .back, .forward,
       .showRecentPlaces, .nextNeedingYou, .nextSession, .previousSession, .nextInboxItem, .previousInboxItem,
       .searchSessions, .quickAsk, .focusList, .keyboardShortcuts,
-      .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose:
+      .listNext, .listPrevious, .listOpen, .searchResultMove, .searchResultOpen, .searchClose, .showMorePermissions:
       .navigation
     case .newSession, .newSessionInGroup, .newConversation, .importSessions, .openOperator, .openManager,
       .openFollowThroughTranscript,
@@ -152,6 +154,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case .searchResultMove: "Move through search results"
     case .searchResultOpen: "Open the search result"
     case .searchClose: "Close search"
+    case .showMorePermissions: "Show more of an extension's permissions"
     case .newSession: "New session"
     case .newSessionInGroup: "New session in the selected project"
     case .newConversation: "New Manager conversation"
@@ -260,6 +263,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case .searchResultMove, .slashMove:
       [KeyboardShortcut(.downArrow, modifiers: []), KeyboardShortcut(.upArrow, modifiers: [])]
     case .searchClose, .boardClear, .messageEscape: [KeyboardShortcut(.escape, modifiers: [])]
+    case .showMorePermissions: [KeyboardShortcut(.pageDown, modifiers: [])]
     case .newSession: [Self.command("n")]
     case .newSessionInGroup: [Self.command("n", .shift)]
     // ⌘T is Move Focus to Terminal, so a new conversation takes ⌥⌘N.
@@ -405,6 +409,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case KeyEquivalent.downArrow.character: "↓"
     case KeyEquivalent.leftArrow.character: "←"
     case KeyEquivalent.rightArrow.character: "→"
+    case KeyEquivalent.pageDown.character: "Page Down"
     default: key.uppercased()
     }
   }

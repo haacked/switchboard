@@ -294,8 +294,8 @@ struct ExtensionReviewList: View {
         .fontWeight(end.isSeen ? .regular : .bold)
         Spacer()
         Button("Show More", action: scroller.pageDown)
-          .keyboardShortcut(.pageDown, modifiers: [])
-          .help("Scroll down one screen (Page Down)")
+          .shortcut(.showMorePermissions)
+          .help(AppShortcut.showMorePermissions.help("Scroll down one screen"))
           .disabled(end.isSeen)
           .clickAnchor("ext-more")
       }
