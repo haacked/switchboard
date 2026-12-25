@@ -304,9 +304,6 @@ import SwitchboardCore
         return listCut(Array(rects.dropFirst()), by: rects[0])
       case "sidebar":
         return setSidebarWidth(rest)
-      case "keep-highlights":
-        keepsHighlights = rest == "1"
-        return "keeps \(keepsHighlights)"
       case "context-menu":
         let path = rest.split(separator: "|").map(String.init)
         guard path.count >= 2 else { return "context-menu needs <anchor>|<item>[|<item>…]" }
@@ -400,7 +397,6 @@ import SwitchboardCore
     /// last names a submenu. The menu comes from `menu(for:)` of the view that a right-click there hits, or of its
     /// nearest ancestor that has one. A right-click itself would start menu tracking, which blocks the timer that
     /// reads the commands.
-    private static var keepsHighlights = false
     private static func runContextMenuItem(anchor name: String, path: [String]) -> String {
       let (window, point, hit): (NSWindow, NSPoint, NSView)
       do { (window, point, hit) = try target(anchor: name, tableHit: true) } catch { return error.reason }
@@ -416,8 +412,8 @@ import SwitchboardCore
       // The item can move the rows. AppKit on macOS 26 crashes when it draws a highlight whose row moved. A table can add
       // the highlight after this call, so the removal runs again.
       let frameView = window.contentView.map { $0.superview ?? $0 }
-      if !keepsHighlights { frameView.map(removeMenuHighlights) }
-      defer { if !keepsHighlights { DispatchQueue.main.async { frameView.map(removeMenuHighlights) } } }
+      frameView.map(removeMenuHighlights)
+      defer { DispatchQueue.main.async { frameView.map(removeMenuHighlights) } }
       return run(path[path.count - 1], in: refreshed(menu))
     }
 
