@@ -2717,7 +2717,7 @@ public final class Service {
       defer { queue.async { self.entries[id]?.pastesOpen -= 1 } }
       waitAtGate("hold-paste")
       let screen = readsPromptBox ? try? site?.screen(name, colors: true) : nil
-      guard let site, let terminals,
+      guard let terminals,
         !readsPromptBox || screen.map({ ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove) }) == true
       else {
         let box = screen.map(ClaudeScreen.promptBoxState)
