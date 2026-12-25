@@ -696,10 +696,11 @@ enum NestedCheckout: String, CaseIterable {
   }
 
   /// A git command that uses the session's folder, and who started it.
-  enum GitUser: String, CaseIterable { case sbdBriefly, sbdPastTheTimeout, anotherProgram }
+  enum GitUser: String, CaseIterable { case sbdBriefly, sbdWhileWorkAppears, sbdPastTheTimeout, anotherProgram }
 
   /// sbd reads each worktree's HEAD when it starts, which is when it finishes the moves. git runs in the folder until
   /// its stdin closes. The shell isn't sbd's git, so a wait for the shell's git would last the whole timeout.
+  /// A checkout with a commit that no remote has can appear during the wait, and then the path stays.
   @Test(arguments: GitUser.allCases)
   func aRestartWaitsOnlyForSbdsOwnGit(_ user: GitUser) throws {
     let timeout: Double = user == .sbdPastTheTimeout ? 0.5 : 60
@@ -719,8 +720,12 @@ enum NestedCheckout: String, CaseIterable {
       git.waitUntilExit()
     }
     try #require(waitUntil(seconds: 20) { (try? f.service.mac.folderUsers(f.cwd))?.isEmpty == false })
-    if user == .sbdBriefly {
-      DispatchQueue.global().asyncAfter(deadline: .now() + 2) { try? stdin.fileHandleForWriting.close() }
+    if user == .sbdBriefly || user == .sbdWhileWorkAppears {
+      let dependency = "\(f.cwd)/node_modules/dep"
+      DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+        if user == .sbdWhileWorkAppears { try? makeCheckout(dependency) }
+        try? stdin.fileHandleForWriting.close()
+      }
     }
     let start = ContinuousClock.now
 
@@ -729,6 +734,79 @@ enum NestedCheckout: String, CaseIterable {
     #expect(f.reclaim?.state == .reclaimed)
     #expect(present("\(f.cwd)/node_modules") == (user != .sbdBriefly))
     #expect(ContinuousClock.now - start < .seconds(50))
+  }
+
+  /// The session's shell runs a command with `exec` while sbd waits for its own git, so the command has the pid of the
+  /// shell that was idle. With `losesPanes`, tmux can't list the panes from then on.
+  @Test(arguments: [false, true])
+  func aCommandThatReplacesTheShellDuringTheWaitKeepsTheFiles(_ losesPanes: Bool) throws {
+    let bin = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: bin) }
+    let (tmux, panes) = ("\(bin)/tmux", "\(bin)/panes")
+    try write(
+      tmux,
+      """
+      #!/bin/sh
+      case " $* " in
+      *" list-panes "*)
+        if [ ! -f '\(panes)' ]; then echo "server exited unexpectedly" >&2; exit 1; fi
+        cat '\(panes)'
+        ;;
+      esac
+      exit 0
+
+      """)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmux)
+    try write(panes, "")
+    let f = try Fixture(
+      config: Fixture.baseConfig.merging(["tmux": .string(tmux), "gitTimeoutSeconds": 60]) { $1 })
+    try write("\(f.cwd)/node_modules/pkg.js")
+    try f.record(reclaimRecord(.reclaiming, paths: ["node_modules/"]))
+    func start(_ program: String, _ arguments: [String]) throws -> (process: Process, stdin: FileHandle) {
+      let (process, stdin) = (Process(), Pipe())
+      process.executableURL = URL(fileURLWithPath: program)
+      process.arguments = arguments
+      process.currentDirectoryURL = URL(fileURLWithPath: f.cwd)
+      process.standardInput = stdin
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
+      try process.run()
+      return (process, stdin.fileHandleForWriting)
+    }
+    let shell = try start("/bin/bash", ["-c", "exec -a -sh /bin/sh"])
+    let git = try start("/usr/bin/git", ["cat-file", "--batch"])
+    defer {
+      try? git.stdin.close()
+      try? shell.stdin.close()
+      shell.process.terminate()
+      git.process.waitUntilExit()
+      shell.process.waitUntilExit()
+    }
+    let pid = Int(shell.process.processIdentifier)
+    try write(panes, "\(f.id)-shell\t\(pid)\t0\t0\t1\tsh\n")
+    let isIdle = waitUntil(seconds: 20) {
+      guard let fresh = f.service.buildSnapshot() else { return false }
+      return f.service.queue.sync {
+        f.service.install(fresh)
+        return f.service.idleShell(f.id) == pid
+      }
+    }
+    try #require(isIdle)
+    @Sendable func isReplaced() -> Bool {
+      ProcessTable.readLocal().command(of: pid)?.hasPrefix("/bin/sleep") == true
+    }
+    let (shellInput, gitInput) = (shell.stdin, git.stdin)
+    DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+      if losesPanes { try? FileManager.default.removeItem(atPath: panes) }
+      try? shellInput.write(contentsOf: Data("exec /bin/sleep 600\n".utf8))
+      _ = waitUntil(seconds: 20, isReplaced)
+      try? gitInput.close()
+    }
+
+    f.service.resumeReclaim(f.session, saved: ["node_modules/"])
+
+    #expect(waitUntil(seconds: 20, isReplaced))
+    #expect(present("\(f.cwd)/node_modules"))
   }
 
   /// The session's folder is gone, so claude can't start. Each row is the reclaim's state before the request.

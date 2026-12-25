@@ -816,6 +816,39 @@ enum StartLeftover: CaseIterable, Sendable {
     }
   }
 
+  /// The failed call was for the PR of a held link, so its wait doesn't hold up the release.
+  @Test func aReleaseDoesNotWaitAfterAPullRequestThatFailedToSend() throws {
+    try withItems(sessions: [worker("w1", item: "T-1", source: Self.tickets)]) { service, _ in
+      var link = ItemLink(
+        source: Self.tickets, itemId: "T-1", server: "https://mcp.example.com/mcp", state: .held, createdMs: 1)
+      link.session = "w1"
+      try service.queue.sync {
+        service.entries["w1"]?.facts.pr = PullRequest(
+          id: "PR_42", number: 42, url: "https://github.com/acme/widgets/pull/42", repo: "acme/widgets", headSha: "abc")
+        try service.store.save(link: link)
+      }
+      let calls = OSAllocatedUnfairLock(initialState: 0)
+      let links = Self.engine(service) { _ in
+        let isFirst = calls.withLock {
+          $0 += 1
+          return $0 == 1
+        }
+        if isFirst { throw APIError("busy") }
+        return .done()
+      }
+      links.kick()
+      links.waitForQueue()
+      try #require(calls.withLock { $0 } == 1)
+
+      let answer = try links.release(["session": "w1"])
+
+      #expect(answer["released"]?.string == "T-1")
+      // The release sends the PR again and then ends the link.
+      #expect(calls.withLock { $0 } == 3)
+      #expect(try service.queue.sync { try service.store.link(session: "w1") } == nil)
+    }
+  }
+
   @Test func aRemovalDoesNotRepeatTheCallThatFailedInATicksSettle() throws {
     try withItems(sessions: [worker("w1", item: "T-1", source: Self.tickets)]) { service, _ in
       let calls = try Self.endBehindATick(service, step: { throw APIError("no such label") }) { links, link in
