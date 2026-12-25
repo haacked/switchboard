@@ -806,7 +806,8 @@ extension MarkdownText {
       let rest = scalars[(i + 1)...]
       var hides = false
       switch c {
-      case "[": if startsBlock, !escaped { inDefinitionLabel = true }
+      // A label ends at a `[` inside it, so only the last one counts.
+      case "[" where !escaped: inDefinitionLabel = startsBlock
       case "]" where !escaped:
         hides = rest.first == ":" && inDefinitionLabel
         inDefinitionLabel = false

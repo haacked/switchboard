@@ -1181,9 +1181,11 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
     "https://ci.example/log?lines=[10]:20", "http://[::1]:8080/status", "http://me@[::1]:8080/status",
   ])
   func aRulesReasonKeepsAWebAddressThatShowsItself(_ address: String) {
-    let item = Triage.ruleItem(Verdict(state: .waiting, reason: "see <\(address)> and [x](smb://h/s)"))
+    for reason in ["see <\(address)> and [x](smb://h/s)", "[see <\(address)>]", "[<\(address)>]"] {
+      let item = Triage.ruleItem(Verdict(state: .waiting, reason: reason))
 
-    #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == [address])
+      #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == [address], "\(reason)")
+    }
   }
 
   @Test func aRulesReasonKeepsItsSessionLink() {
