@@ -1,71 +1,64 @@
-# Temporary. Measures ways to split the unit tests' build and test step.
+# Temporary. Measures what a cached .build saves on a fresh checkout.
 name: CI experiment
 on:
   push:
     branches: [haacked/ci-share-macos-build]
 permissions:
   contents: read
+  actions: read
 env:
   SB_BUILD_SLOTS: 0
 jobs:
-  shared:
-    runs-on: macos-26
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@v4
-      - run: brew install tmux
-      - name: Build units
-        run: bin/lib/ci-experiment build units
-      - run: bin/lib/ci-experiment stamp
-      - name: Sizes
-        run: du -sh .build && du -sh .build/*/ .build/*/debug/* 2>/dev/null | sort -rh | head -20
-      - name: Pack trimmed
-        run: time bin/lib/ci-archive pack "$RUNNER_TEMP/build.tar.zst"
-      - name: Upload
-        uses: actions/upload-artifact@v4
-        with:
-          name: units-build
-          path: ${{ runner.temp }}/build.tar.zst
-          compression-level: 0
-          retention-days: 3
-      - name: Save cache
-        uses: actions/cache/save@v4
-        with:
-          path: .build
-          key: exp-${{ github.sha }}
-      - name: Tests in three processes
-        run: bin/lib/ci-experiment tests units mac app core
-  prebuilt:
-    needs: shared
-    runs-on: macos-26
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        groups: [app, mac core]
-    steps:
-      - uses: actions/checkout@v4
-      - run: brew install tmux
-      - name: Download
-        uses: actions/download-artifact@v4
-        with:
-          name: units-build
-          path: ${{ runner.temp }}
-      - name: Unpack
-        run: time bin/lib/ci-archive unpack "$RUNNER_TEMP/build.tar.zst"
-      - run: bin/lib/ci-experiment tests units ${{ matrix.groups }}
-  split:
+  cached:
     runs-on: macos-26
     timeout-minutes: 60
     strategy:
       fail-fast: false
+      max-parallel: 1
+      matrix:
+        times: [checkout, restored]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Restore cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .build
+          key: exp-2b9f5a0570a65d5fc9065671631a9159bca7ca52
+          fail-on-cache-miss: true
+      - if: matrix.times == 'restored'
+        run: bin/lib/ci-experiment restamp
+      - name: Build the same sources
+        run: bin/lib/ci-experiment build units
+      # The sources of main before its last merge, which changed 6 Core files.
+      - if: matrix.times == 'restored'
+        name: Build after a Core change
+        run: |
+          git restore --source 9d5aa995^1 --worktree --no-overlay Sources Tests
+          git status --short
+          bin/lib/ci-experiment build units
+  # Runs experiment 1's build, so it compiles nothing.
+  processes:
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 2
       matrix:
         include:
-          - { targets: app, groups: app }
-          - { targets: core, groups: mac core }
+          - { groups: mac app service coreonly, width: 2 }
+          - { groups: mac app service c1 c2, width: 2 }
+          - { groups: mac app core, width: 6 }
     steps:
       - uses: actions/checkout@v4
       - run: brew install tmux
-      - name: Build
-        run: bin/lib/ci-experiment build ${{ matrix.targets }}
-      - run: bin/lib/ci-experiment tests ${{ matrix.targets }} ${{ matrix.groups }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: units-build
+          path: ${{ runner.temp }}
+          run-id: 51836092886
+          github-token: ${{ github.token }}
+      - run: bin/lib/ci-archive unpack "$RUNNER_TEMP/build.tar.zst"
+      - env:
+          WIDTH: ${{ matrix.width }}
+        run: bin/lib/ci-experiment tests units ${{ matrix.groups }}

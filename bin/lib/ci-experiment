@@ -18,7 +18,7 @@ build)
 tests)
   export SB_TEST_TARGETS=$1
   shift
-  export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=2
+  export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH=${WIDTH:-2}
   rm -rf .build-x; mkdir .build-x
   start=$SECONDS
   for g in "$@"; do cp -c -R .build ".build-x/$g"; done
@@ -31,6 +31,8 @@ tests)
     core) filter=(--filter '^Switchboard' --skip '^SwitchboardAppTests\.') ;;
     service) filter=(--filter '^SwitchboardServiceTests\.') ;;
     coreonly) filter=(--filter '^Switchboard' --skip '^Switchboard(App|Service)Tests\.') ;;
+    c1) filter=(--filter '^Switchboard(Agent|Core|Data|Forge)Tests\.') ;;
+    c2) filter=(--filter '^Switchboard(Inbox|NeedsYou|Waits)Tests\.') ;;
     units) filter=(--filter '^Switchboard') ;;
     *) exit 2 ;;
     esac
