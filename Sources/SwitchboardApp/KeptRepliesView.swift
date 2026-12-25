@@ -91,8 +91,6 @@ struct KeptReplyView: View {
     .accessibilityElement(children: .contain)
     .accessibilityLabel(reply.label.map { "Edited reply: \($0)" } ?? "Edited reply")
     // The post can fail after its draft's own view went away with the item.
-    .onChange(of: model.draftErrors[reply.key]) { _, error in
-      if let error { AccessibilityNotification.Announcement(error).post() }
-    }
+    .announcesRefusal(model.draftErrors[reply.key])
   }
 }
