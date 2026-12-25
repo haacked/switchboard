@@ -1079,3 +1079,137 @@ extension MergeAttentionTests {
     }
   }
 }
+
+/// Every run that draws text, at any depth of `blocks`.
+private func runs(_ blocks: [MarkdownBlock]) -> [MarkdownText.Run] {
+  blocks.flatMap { block -> [MarkdownText.Run] in
+    switch block {
+    case .heading(_, let text), .paragraph(let text): text.runs
+    case .images, .code, .rule: []
+    case .list(_, let items): items.flatMap { runs($0.blocks) }
+    case .quote(let blocks, _, _): runs(blocks)
+    case .table(let header, _, let rows): (header + rows.flatMap { $0 }).flatMap(\.runs)
+    case .details(let summary, _, let blocks): summary.runs + runs(blocks)
+    case .footnotes(let notes): notes.flatMap { runs($0.blocks) }
+    }
+  }
+}
+
+/// Whether `markdown` draws an image, or a link that is not to the web or mail, or whose text does not show its address.
+private func hidesALinkOrImage(_ markdown: String) -> Bool {
+  let blocks = MarkdownBlock.parse(markdown)
+  let hasImages = blocks.contains { if case .images = $0 { true } else { false } }
+  return hasImages
+    || runs(blocks).contains { run in
+      guard run.image == nil else { return true }
+      // The card draws no link for a string that is not a URL.
+      guard let link = run.link, let url = URL(string: link) else { return false }
+      return !url.isWebOrMail || !link.hasSuffix(run.text)
+    }
+}
+
+/// Text from GitHub or CI that a rule's card draws as Markdown and that hover cards and `sb triage` show as plain text.
+@Suite struct RuleCardOutsideTextTests {
+  /// Links that hide their URL and that fit in a rule's reason, which `oneLine` cuts, and names that hide none.
+  static let names = [
+    "[x](file:///etc/passwd)", "<file:///etc/passwd>", "<a href=\"smb://h/s\">x</a>", "\u{0600}[x](smb://h/s)",
+    "![i](file:///a.png)", "[x][r] [r]: smb://h/s", "\\[x\\](smb://h/s)", "[[x]](smb://h/s)", "[x]\u{0301}(smb://h/s)",
+    "<https://x.example>", "<http:smb://h/s>", "[a/[r]:1](smb://h/s)", "`<https://x/`[a](smb://h/s)>",
+    "<HTTPS://x/[a](smb://h/s)>",
+    "build [arm64]", "build_and_test", "a < b",
+  ]
+
+  /// Names whose `click` links to an `smb:` URL that a definition on another line gives.
+  static let definingNames =
+    [
+      "[r]: smb://h/s", "  [r]:\tsmb://h/s", "[r]:\nsmb://h/s", "- [r]: smb://h/s", "> 1. [r]: smb://h/s",
+      "- [ ] [r]: smb://h/s", "[^a]: [r]: smb://h/s", "[^a\\]: [r]: smb://h/s", "[^a[b]: [r]: smb://h/s",
+      "[^a/[b]:1. [r]: smb://h/s",
+    ].map { "x\n\n\($0)\n\n[click][r]" } + [
+      "x\r\r[r]: smb://h/s\r\r[click][r]", "x\n\n[r\\[]: smb://h/s\n\n[click][r\\[]",
+      "x\n\n[r\\]]: smb://h/s\n\n[click][r\\]]", "x\n\n[r\ns]: smb://h/s\n\n[click][r s]",
+    ]
+
+  private func item(_ pr: PullRequest) throws -> TriageItem {
+    let f = try summaryFacts(pr)
+    return try #require(Triage.item(f, verdict(f), kind: .work))
+  }
+
+  /// The strings of the item that the card draws as Markdown.
+  private func markdown(_ item: TriageItem) -> [String] { [item.summary] + item.callouts.map(\.body) }
+
+  private func asPlainText(_ text: String) -> String {
+    String(String.UnicodeScalarView(text.unicodeScalars.filter { $0 != "\u{2060}" }))
+  }
+
+  @Test(arguments: hostileText + names + ["Fix user_id lookup in `Auth` (#12)", "[Flags] Fix #12"])
+  func aPRTitleHidesNoLinkAndShowsAsWritten(_ title: String) throws {
+    var pr = samplePR(reviewDecision: .reviewRequired, reviewRequests: [])
+    pr.title = title
+
+    let item = try item(pr)
+
+    #expect(!markdown(item).contains(where: hidesALinkOrImage), "\(markdown(item))")
+    #expect(asPlainText(item.summary).hasPrefix(oneLine("#42 \(title)", max: 200) + "\n"), "\(item.summary)")
+  }
+
+  @Test(arguments: names)
+  func aDepotJobNameHidesNoLinkAndShowsAsWritten(_ name: String) throws {
+    let item = try item(withDepot(samplePR(reviewDecision: .reviewRequired), sampleDepot([name])))
+
+    #expect(!markdown(item).contains(where: hidesALinkOrImage), "\(markdown(item))")
+    #expect(item.callouts.map { asPlainText($0.body) } == [name])
+  }
+
+  @Test(arguments: names + definingNames)
+  func aFailedCheckNameHidesNoLinkAndShowsAsWritten(_ name: String) throws {
+    var pr = readyPR(
+      reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED", on: samplePRHead)], checks: "FAILURE",
+      queue: .submitted, trunkConfig: true)
+    pr.failedChecks = Box(
+      FailedChecks(failed: [FailedCheck(name: name, conclusion: "FAILURE", required: true)], onlyCancelled: false))
+
+    let item = try item(pr)
+
+    #expect(!markdown(item).contains(where: hidesALinkOrImage), "\(markdown(item))")
+    #expect(item.callouts.map { asPlainText($0.body) } == ["Failed: \(name)."])
+  }
+
+  /// The card links each address to exactly itself, beside a link that it does not draw.
+  @Test(arguments: [
+    "https://github.com/o/r/pull/7", "HTTPS://github.com/o/r/pull/7", "https://ci.example/jobs?filter[state]=failed",
+    "https://ci.example/jobs?f[a][b]=1", "http://[::1]:8080/status", "http://me@[::1]:8080/status",
+  ])
+  func aRulesReasonKeepsAWebAddressThatShowsItself(_ address: String) {
+    for reason in ["see <\(address)> and [x](smb://h/s)", "[see <\(address)>]", "[<\(address)>]"] {
+      let item = Triage.ruleItem(Verdict(state: .waiting, reason: reason))
+
+      #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == [address], "\(reason)")
+    }
+  }
+
+  @Test func aRulesReasonKeepsItsSessionLink() {
+    let link = "[docs](switchboard://session/s1)"
+
+    let item = Triage.ruleItem(Verdict(state: .waiting, reason: "waits on \(link) and [x](smb://h/s)"))
+
+    #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == ["switchboard://session/s1"])
+  }
+
+  @Test(arguments: definingNames + ["\u{FEFF}[r]: smb://h/s\n\n[click][r]"])
+  func aRulesReasonHidesNoDefinedLink(_ reason: String) {
+    #expect(hidesALinkOrImage(reason))
+    #expect(!hidesALinkOrImage(Triage.ruleItem(Verdict(state: .waiting, reason: reason)).summary))
+  }
+
+  /// Beside a reply's ask, a reason too long for the callout's title goes in the callout's body.
+  @Test(arguments: names + definingNames)
+  func aLongReasonBesideAnAskHidesNoLinkAndShowsAsWritten(_ name: String) {
+    let reason = "Fix \(name) on #42; " + String(repeating: "x", count: Triage.ruleTitleLength)
+
+    let callout = Triage.holdCallout(Verdict(state: .needsYou, reason: reason))
+
+    #expect(!hidesALinkOrImage(callout.body), "\(callout.body)")
+    #expect(asPlainText(callout.body) == reason)
+  }
+}

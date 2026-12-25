@@ -138,8 +138,10 @@ public enum InboxAudit {
     text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
   }
 
-  /// The text in lower case, without the mark that a cut title or a sentence ends with.
+  /// The text in lower case, without the word joiners that `MarkdownText.withoutHiddenLinks` adds and without the mark
+  /// that a cut title or a sentence ends with.
   private static func normalized(_ text: String) -> String {
-    text.lowercased().replacingOccurrences(of: "; ", with: ": ").trimmingCharacters(in: titleEnd)
+    text.lowercased().replacingOccurrences(of: "\u{2060}", with: "").replacingOccurrences(of: "; ", with: ": ")
+      .trimmingCharacters(in: titleEnd)
   }
 }

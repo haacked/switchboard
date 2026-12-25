@@ -206,7 +206,7 @@ private struct PriorityBadge: View {
 }
 
 /// The current report: its header, its summary as Markdown, who claimed it, and the footer with its actions.
-private struct ReportDetail: View {
+struct ReportDetail: View {
   @EnvironmentObject var model: BoardModel
   let report: InboxReport
 
@@ -255,6 +255,8 @@ private struct ReportDetail: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .task(id: report.id) { model.loadReport(report.id) }
+    // This covers the summary and the header's Pull Request link.
+    .outsideTextLinks()
   }
 
   private func facts(_ detail: InboxReportDetail?) -> [String] {

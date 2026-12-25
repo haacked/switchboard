@@ -828,7 +828,7 @@ public enum Triage {
   static func holdCallout(_ rule: Verdict) -> Callout {
     let lines = rule.callouts.map { $0.body.isEmpty ? $0.title : "\($0.title): \($0.body)" }
     // The title cuts a long reason short, and the reason can end with why a request's hold ended.
-    let reason = rule.reason.count > ruleTitleLength ? [capitalized(rule.reason)] : []
+    let reason = rule.reason.count > ruleTitleLength ? [reasonMarkdown(rule.reason)] : []
     return ruleCallout(rule, body: (reason + lines).joined(separator: "\n"))
   }
 
@@ -1108,8 +1108,14 @@ public enum Triage {
     return notes
   }
 
+  /// A rule's reason for a card, which draws it as Markdown. The reason can hold a check or CI job name that an outsider
+  /// wrote.
+  private static func reasonMarkdown(_ reason: String) -> String {
+    MarkdownText.withoutHiddenLinks(capitalized(reason))
+  }
+
   static func ruleItem(_ verdict: Verdict) -> TriageItem {
-    let text = capitalized(verdict.reason)
+    let text = reasonMarkdown(verdict.reason)
     let title = ruleTitle(verdict.reason)
     return TriageItem(
       title: title, kind: verdict.kind,

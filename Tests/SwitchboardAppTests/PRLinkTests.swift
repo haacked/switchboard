@@ -169,6 +169,76 @@ private func recording<V: View>(_ view: V, model: BoardModel, into opened: Opene
   }
 }
 
+/// A button that opens `url` through the `openURL` environment action and reports whether the action accepted it.
+private struct OpenURLProbe: View {
+  @Environment(\.openURL) private var openURL
+  let url: URL
+  let completion: (Bool) -> Void
+
+  var body: some View { Button("Open") { openURL(url, completion: completion) } }
+}
+
+/// No test presses a link inside a `Text`, because that crashes the test process. The links and the button that the
+/// tests press open their URL through the same `openURL` environment action.
+@MainActor
+@Suite struct HostedOutsideTextLinks {
+  @Test(arguments: [
+    "https://example.com", "HTTP://example.com", "mailto:a@example.com", "switchboard://session/s1",
+    "SWITCHBOARD://session/s1", "switchboard://malformed",
+  ])
+  func aWebMailOrSessionLinkReachesTheActionAroundTheView(_ link: String) throws {
+    let url = try #require(URL(string: link))
+
+    #expect(try opened(pressing: url) == [url])
+  }
+
+  @Test(arguments: [
+    "file:///Applications/Tool.app", "FILE:///Applications/Tool.app", "smb://example.com/share", "ssh://example.com",
+    "x-apple.systempreferences:com.apple.preference.security", "javascript:alert(1)", "docs/setup.md",
+    "//example.com/a",
+  ])
+  func anyOtherLinkOpensNothing(_ link: String) throws {
+    #expect(try opened(pressing: #require(URL(string: link))) == [])
+  }
+
+  /// A link that goes straight to macOS never reaches the action around the view, so only the completion shows it. The
+  /// folder exists because an open that fails also reports false.
+  @Test func macOSDoesNotOpenARefusedLink() throws {
+    let opened = OpenedURLs()
+    var accepted: Bool?
+    let probe = OpenURLProbe(url: FileManager.default.temporaryDirectory) { accepted = $0 }
+    let hosted = HostedView(recording(probe.outsideTextLinks(), model: offlineModel(), into: opened))
+
+    try #require(hosted.elements.first { $0.role == "AXButton" }).press()
+
+    #expect(accepted == false)
+    #expect(opened.urls == [])
+  }
+
+  @Test(arguments: [(httpsURL, true), ("file:///Applications/Tool.app", false)])
+  func aReportsPullRequestLinkFollowsTheLimit(_ link: String, _ opens: Bool) throws {
+    let report = reportFixture("r1")
+    var detail = try reportDetailFixture(report, workState: "in_review")
+    detail.implementationPRURL = link
+    let model = selfDrivingModel([report])
+    model.reportDetails[report.id] = .success(detail)
+    let opened = OpenedURLs()
+    let hosted = HostedView(recording(ReportDetail(report: report), model: model, into: opened))
+
+    try #require(hosted.elements.first { $0.role == "AXLink" && $0.label == "Pull Request" }).press()
+
+    #expect(opened.urls.map(\.absoluteString) == (opens ? [link] : []))
+  }
+
+  private func opened(pressing url: URL) throws -> [URL] {
+    let opened = OpenedURLs()
+    let view = PRLink(text: "#1", url: url).outsideTextLinks()
+    let hosted = HostedView(recording(view, model: offlineModel(), into: opened))
+    try #require(hosted.prLinks.first).press()
+    return opened.urls
+  }
+}
+
 @MainActor
 @Suite struct BoardCardPRLink {
   let model = offlineModel()

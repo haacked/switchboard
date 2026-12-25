@@ -453,7 +453,7 @@ struct WorkItemDetailPane: View {
             WorkItemFields(fields: detail.fields)
             if let body = detail.body, !body.isEmpty {
               // A bare #N names nothing on GitHub here, so the text gets no repository to link it to.
-              MarkdownView(text: body).environment(\.referenceRepo, nil).environment(\.openURL, openBodyLink)
+              MarkdownView(text: body).environment(\.referenceRepo, nil).outsideTextLinks()
             } else {
               Text("No description").foregroundStyle(.secondary)
             }
@@ -468,13 +468,6 @@ struct WorkItemDetailPane: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .onAppear { model.loadItem(item) }
     .onChange(of: item) { model.loadItem(item) }
-  }
-
-  private var openBodyLink: OpenURLAction {
-    OpenURLAction { url in
-      if model.openSessionLink(url) { return .handled }
-      return url.isWebOrMail ? .systemAction : .discarded
-    }
   }
 
   static func facts(_ item: WorkItem) -> [String] {

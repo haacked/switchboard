@@ -179,10 +179,29 @@ extension View {
       .environment(\.openURL, OpenURLAction { model.openSessionLink($0) ? .handled : .systemAction })
   }
 
+  /// Limits the links of a view that draws text from outside, such as an issue's body, to web, mail, and session
+  /// links. A click on any other link does nothing. An allowed link goes to the `openURL` action around this view.
+  func outsideTextLinks() -> some View { modifier(OutsideTextLinks()) }
+
   /// Makes a bare `#123` in this view's `InlineText` refer to `session`'s
   /// repository.
   func referenceRepo(_ session: SessionSummary) -> some View {
     environment(\.referenceRepo, InlineText.referenceRepo(for: session))
+  }
+}
+
+private struct OutsideTextLinks: ViewModifier {
+  @Environment(\.openURL) private var openURL
+
+  func body(content: Content) -> some View {
+    content.environment(
+      \.openURL,
+      OpenURLAction { url in
+        // A malformed session link passes too, because the window's action shows an error for it.
+        guard url.isWebOrMail || url.scheme?.lowercased() == SessionLink.scheme else { return .discarded }
+        openURL(url)
+        return .handled
+      })
   }
 }
 
