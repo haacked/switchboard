@@ -24,7 +24,7 @@ import Testing
   @Test(arguments: ["a", "c", "m", "op"])
   func anAcceptedSendReportsTheSendOnceAndKeepsTheBannerOfAnotherAction(_ session: String) async {
     let (model, _) = recordingModel(everyKind)
-    model.actionError = "merge: refused"
+    model.showError("merge: refused", from: UserAction("merge", ["session": "b"]))
     let sent = Counter()
 
     model.send(session, "hello") { sent.increment() }

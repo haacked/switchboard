@@ -43,7 +43,7 @@ private let undoable = "s23456"
   // MARK: Another action's success
 
   enum Unrelated: String, CaseIterable {
-    case sendToAnotherSession, mergeOfTheSameSession, cardAnswer, deleteOfAnotherSession, undoOfADelete
+    case sendToAnotherSession, mergeOfTheSameSession, cardAnswer, deleteOfAnotherSession, undoOfADelete, newGroup
 
     var op: String {
       switch self {
@@ -52,6 +52,7 @@ private let undoable = "s23456"
       case .cardAnswer: "answer"
       case .deleteOfAnotherSession: "rm-queue"
       case .undoOfADelete: "rm-cancel"
+      case .newGroup: "group-add"
       }
     }
 
@@ -62,6 +63,9 @@ private let undoable = "s23456"
       case .cardAnswer: model.answer(try permissionCard(1, session: first), behavior: "allow")
       case .deleteOfAnotherSession: model.deleteSession(needsItem(second))
       case .undoOfADelete: model.undoRemovals(now: 5_000)
+      case .newGroup:
+        model.namingGroup = true
+        model.createGroup("Flags")
       }
     }
 
@@ -72,6 +76,7 @@ private let undoable = "s23456"
       case .cardAnswer: !model.answering.isEmpty
       case .deleteOfAnotherSession: !model.deleting.isEmpty
       case .undoOfADelete: !model.answeringRemovals.isEmpty
+      case .newGroup: model.namingGroup
       }
     }
   }
@@ -528,6 +533,8 @@ private let undoable = "s23456"
       "branch of followup-add", "followup-add", ["repository": "o/r", "branch": "x"],
       ["repository": "o/r", "branch": "y"]),
     Pair("an argument that UserAction doesn't know", "op", ["unknown": "a"], ["unknown": "b"]),
+    Pair("a new Manager conversation and the latest one", "manager", ["new": true, "text": "x"], [:]),
+    Pair("a new group chat and the latest one", "chat", ["group": "g", "new": true], ["group": "g"]),
     Pair("two ops without a target", "operator-chat", [:], [:], otherOp: "operator-clear"),
   ]
 

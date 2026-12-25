@@ -22,7 +22,7 @@ struct UserAction: Equatable {
     "text", "name", "title", "url", "kind", "label", "options", "threads", "seen",
     "at", "until", "by", "place", "account", "parent", "from", "path",
     "clear", "undo", "done", "open", "pinned", "paused", "highlighted", "all", "none",
-    "new", "drop", "resolve", "scope", "stop", "dryRun", "worktree", "branch", "only_saved_files", "skipCommand",
+    "drop", "resolve", "scope", "stop", "dryRun", "worktree", "branch", "only_saved_files", "skipCommand",
   ]
 
   /// The only arguments that count for these requests. The first two make something, so the user can change any other
