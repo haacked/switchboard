@@ -123,20 +123,20 @@ private struct ToolbarItemResizer: NSViewRepresentable {
     let drawn = context.coordinator
     guard drawn.labels != labels || drawn.showsMore != showsMore || drawn.showsAdd != showsAdd else { return }
     (drawn.labels, drawn.showsMore, drawn.showsAdd) = (labels, showsMore, showsAdd)
-    // SwiftUI doesn't have the new size yet during the update that calls this.
-    DispatchQueue.main.async { [weak view] in
-      guard let view, let item = Self.item(holding: view) else {
+    drawn.resize?.cancel()
+    drawn.resize = Task { @MainActor [weak view] in
+      // The first pass waits for SwiftUI, which doesn't have the new size yet during the update that calls this. The
+      // later ones are for macOS 26, where a resize does nothing for an item that has just left for the overflow menu.
+      for delay in [0, 100, 300, 1000] {
+        if delay == 0 { await Task.yield() } else { try? await Task.sleep(for: .milliseconds(delay)) }
+        guard !Task.isCancelled, let view, let item = Self.item(holding: view) else { return }
         #if DEBUG
-          ViewPicker.note("resize \(labels.count): no item")
+          ViewPicker.note(
+            "resize \(labels.count) +\(delay): visible \(item.isVisible) frame \(Int(item.view?.frame.width ?? -1))")
         #endif
-        return
+        if delay > 0, item.isVisible { return }
+        item.view?.invalidateIntrinsicContentSize()
       }
-      #if DEBUG
-        ViewPicker.note(
-          "resize \(labels.count): visible \(item.isVisible) fitting \(Int(item.view?.fittingSize.width ?? -1)) frame \(Int(item.view?.frame.width ?? -1))"
-        )
-      #endif
-      item.view?.invalidateIntrinsicContentSize()
     }
   }
 
@@ -149,5 +149,6 @@ private struct ToolbarItemResizer: NSViewRepresentable {
     var labels: [String]?
     var showsMore = false
     var showsAdd = false
+    var resize: Task<Void, Never>?
   }
 }

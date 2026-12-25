@@ -2117,29 +2117,12 @@ check_items() {
   echo "ok: items (the tab, rank order, views, search, a notice, Start, Open Session, the header badge, 1024 pt, the tab strip in an empty Inbox and after a jump to 1024 pt)"
 }
 
-probe_strip() { # Temporary: finds out how macOS 26 lays out the picker's item.
-  local kick n
+probe_strip() { # Temporary: repeats the jump that left the picker out on macOS 26.
+  local n
   report() { echo "PROBE $1: $(app strip-item) | $(app tab-strip | sed 's/Customer escalations /E/g')"; }
-  report "launch"; echo "PROBE log: $(app strip-log)"
-  for n in 1 2; do
-    app width 1024 >/dev/null; sleep 1.5; report "$n at 1024"; app strip-log >/dev/null
-    app width 1400 >/dev/null; report "$n 1400 +0"; report "$n 1400 +1"; sleep 5; report "$n 1400 +5s"
-    echo "PROBE $n log: $(app strip-log)"
-    app snapshot "$shots/probe-$n.png" >/dev/null
-    app width 1410 >/dev/null; sleep 1; report "$n nudge 1410"
-    app width 1500 >/dev/null; sleep 1; report "$n nudge 1500"
-  done
-  for kick in invalidate layout validate hide replace toolbar priority; do
-    app width 1024 >/dev/null; sleep 1.5
-    app width 1400 >/dev/null; sleep 2; report "before $kick"
-    echo "PROBE $(app strip-kick "$kick")"; sleep 1.5; report "after $kick"
-  done
-  # After the kicks, one more round shows whether a kick lasts, such as the priority.
-  app width 1024 >/dev/null; sleep 1.5; report "last 1024"; app width 1400 >/dev/null; sleep 2; report "last 1400"
-  # The sidebar alone, in a window that keeps its width.
-  for n in 1 2; do
-    app strip-log >/dev/null; echo "PROBE sidebar $(app toolbar-press "Hide Sidebar") $(app toolbar-press "Show Sidebar")"
-    sleep 2; report "sidebar pressed $n"; echo "PROBE sidebar log: $(app strip-log)"
+  for n in 1 2 3 4 5 6 7 8 9 10; do
+    app width 1024 >/dev/null; sleep 1; app strip-log >/dev/null
+    app width 1400 >/dev/null; sleep 2; report "$n 1400"; echo "PROBE $n log: $(app strip-log)"
   done
   end_app
 }
