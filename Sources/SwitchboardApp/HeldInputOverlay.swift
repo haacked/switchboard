@@ -6,12 +6,13 @@ struct HeldInputOverlay: View {
   static let lineLimit = 5
   static let noticeSeconds = 20
 
-  let held: HeldInput?
-  let notice: String?
-  let dismiss: () -> Void
+  @ObservedObject var store: HeldInputStore
+  let id: String
+
+  private func dismiss() { store.notices[id] = nil }
 
   var body: some View {
-    if let notice {
+    if let notice = store.notices[id] {
       card {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
           Text(notice).fixedSize(horizontal: false, vertical: true).allowsHitTesting(false)
@@ -22,7 +23,7 @@ struct HeldInputOverlay: View {
         AccessibilityNotification.Announcement(notice).post()
         if (try? await Task.sleep(for: .seconds(Self.noticeSeconds))) != nil { dismiss() }
       }
-    } else if let held, !held.isQuiet {
+    } else if let held = store.inputs[id], !held.isQuiet {
       let status = Self.status(held)
       card {
         VStack(alignment: .leading, spacing: 4) {
@@ -35,7 +36,7 @@ struct HeldInputOverlay: View {
       .allowsHitTesting(false)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(status)
-      .accessibilityValue(held.text)
+      .accessibilityValue(Self.lastLines(held.text))
     }
   }
 

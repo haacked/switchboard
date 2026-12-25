@@ -57,8 +57,6 @@ struct HeldInput: Equatable {
   private var phase = Phase.opening
   /// The keys since the request in flight, in order.
   private var tail: [Key] = []
-  /// The text of the request in flight, less the characters that a `.delete` in `tail` removes.
-  private var sent = ""
   private var launch: Int64?
   private var expires: Int64 = 0
 
@@ -88,7 +86,8 @@ struct HeldInput: Equatable {
       case .key(let key): take(key, now: now)
       case .opened: opened(now: now)
       case .openFailed(let reason):
-        isOpening ? discard("Your text was discarded because claude didn't start: \(Self.ended(reason))", now: now) : []
+        isOpening
+          ? discard("Your text was discarded because claude didn't start: \(Wait.sentence(reason))", now: now) : []
       case .reply(let reply): replied(reply, now: now)
       case .replyFailed(let reason): replyFailed(reason, now: now)
       case .tick: []
@@ -153,20 +152,17 @@ struct HeldInput: Equatable {
     switch tail.last {
     case .text(let last), .paste(let last):
       let left = String(last.dropLast())
+      // A combining mark in the tail joins the sent character before it, which must stay, so this counts scalars.
+      text.unicodeScalars.removeLast(last.unicodeScalars.count - left.unicodeScalars.count)
       tail.removeLast()
       if !left.isEmpty { tail.append(.text(left)) }
-    case .newline: tail.removeLast()
+    case .newline:
+      text.unicodeScalars.removeLast()
+      tail.removeLast()
     case .delete, .cancel, .other, .click, nil:
-      guard !sent.isEmpty, sent.count <= Self.deletableLength, !sent.contains(where: \.isNewline) else { return }
-      sent.removeLast()
+      guard !text.isEmpty, text.count <= Self.deletableLength, !text.contains(where: \.isNewline) else { return }
+      text.removeLast()
       tail.append(.delete)
-    }
-    text = tail.reduce(into: sent) { text, key in
-      switch key {
-      case .text(let more), .paste(let more): text += more
-      case .newline: text += "\n"
-      case .delete, .cancel, .other, .click: break
-      }
     }
   }
 
@@ -181,7 +177,7 @@ struct HeldInput: Equatable {
     switch (phase, reply.outcome) {
     case (.asking, .typed):
       let keys = tail
-      end()
+      clear(.ended)
       return keys.isEmpty ? [] : [.replay(keys)]
     case (.asking, .wait):
       launch = reply.launch ?? launch
@@ -190,7 +186,7 @@ struct HeldInput: Equatable {
       return []
     case (.asking, .refused):
       let reason = reply.reason ?? "sbd refused it"
-      return discard("Your text was discarded: \(Self.ended(reason))", now: now)
+      return discard("Your text was discarded: \(Wait.sentence(reason))", now: now)
     case (.cancelling(_, sentText: true), .typed):
       return discard("The text is already in the prompt.\(tailDiscarded)", now: now)
     case (.cancelling(let notice, _), _): return discard(notice, now: now)
@@ -201,7 +197,7 @@ struct HeldInput: Equatable {
   private mutating func replyFailed(_ reason: String?, now: Int64) -> [Effect] {
     guard awaitsReply else { return [] }
     guard let reason else { return lostReply(now: now) }
-    return discard("Typing the text failed: \(Self.ended(reason))\(tailDiscarded)", now: now)
+    return discard("Typing the text failed: \(Wait.sentence(reason))\(tailDiscarded)", now: now)
   }
 
   private mutating func lostReply(now: Int64) -> [Effect] {
@@ -213,30 +209,25 @@ struct HeldInput: Equatable {
     case .waiting where now >= expires: return discard(Self.tooLate, now: now)
     case .waiting(let next) where now >= next && !composing:
       phase = .asking(sentText: !text.isEmpty)
-      sent = text
       return [.send(text: text, launch: launch, expires: expires)]
     case .asking(let sentText) where now >= expires:
       phase = .cancelling(notice: Self.tooLate, sentText: sentText)
     case .cancelling where now >= expires + Self.lostReplyMs: return lostReply(now: now)
-    case .quiet(let until) where now >= until: end()
+    case .quiet(let until) where now >= until: clear(.ended)
     case .opening, .waiting, .asking, .cancelling, .quiet, .ended: break
     }
     return []
   }
 
   private mutating func discard(_ notice: String, now: Int64) -> [Effect] {
-    text = ""
-    sent = ""
-    tail = []
-    phase = .quiet(until: now + Self.quietMs)
+    clear(.quiet(until: now + Self.quietMs))
     return [.notice(notice)]
   }
 
-  private mutating func end() {
+  private mutating func clear(_ next: Phase) {
     text = ""
-    sent = ""
     tail = []
-    phase = .ended
+    phase = next
   }
 
   private static let discarded = "Your text was discarded."
@@ -244,9 +235,4 @@ struct HeldInput: Equatable {
     "Your text was discarded: claude's prompt didn't show within \(deadlineMs / 1000) seconds."
 
   private var tailDiscarded: String { tail.isEmpty ? "" : " What you typed after it was discarded." }
-
-  /// The reason with a period, which sbd's reasons leave out.
-  private static func ended(_ reason: String) -> String {
-    reason.last.map(".!?…".contains) == true ? reason : reason + "."
-  }
 }

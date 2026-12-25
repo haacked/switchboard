@@ -30,11 +30,7 @@ extension Service {
     let state = claudeState(id)
     if state == .stopped { return .refused("claude is not running") }
     if f.turnRunning { return .refused("claude is working") }
-    if f.openPermission != nil || f.openQuestion != nil
-      || f.cards.contains(where: { !$0.deferred && $0.kind.hasTerminalDialog })
-    {
-      return .refused(Self.heldAtDialog)
-    }
+    if !f.terminalDialogs.all.isEmpty { return .refused(Self.heldAtDialog) }
     guard case .running = state, e.pending.isEmpty, readyForPaste(id, now: now) else { return .wait }
     return .ready
   }

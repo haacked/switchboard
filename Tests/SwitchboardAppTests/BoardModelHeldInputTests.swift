@@ -137,7 +137,7 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     take(.text("a"), model)
     take(.text("b"), model)
     take(.paste("c"), model)
-    #expect(model.heldInputs["a"]?.text == "abc")
+    #expect(model.held.inputs["a"]?.text == "abc")
     stub.release("open")
     await settle { !stub.requests("type-held").isEmpty }
     await pastTheRetry()
@@ -172,9 +172,9 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     model.wake("a")
     take(.text("x"), model)
     stub.release("open")
-    await settle { model.heldNotices["a"] != nil }
+    await settle { model.held.notices["a"] != nil }
 
-    #expect(model.heldNotices["a"]?.contains("the host is asleep") == true)
+    #expect(model.held.notices["a"]?.contains("the host is asleep") == true)
     #expect(model.actionError == nil)
     #expect(stub.requests("type-held").isEmpty)
   }
@@ -218,10 +218,10 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     let model = makeModel()
 
     take(.text("x"), model)
-    await settle { model.heldNotices["a"] != nil }
+    await settle { model.held.notices["a"] != nil }
     await pastTheRetry()
 
-    #expect(model.heldNotices["a"]?.contains("the host is asleep") == true)
+    #expect(model.held.notices["a"]?.contains("the host is asleep") == true)
     #expect(model.actionError == nil)
     #expect(stub.ops == ["open"])
   }
@@ -234,7 +234,7 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     model.wake("a")
     await settle { model.actionError != nil }
     #expect(model.actionError == "open: the host is asleep")
-    #expect(model.heldNotices["a"] == nil)
+    #expect(model.held.notices["a"] == nil)
     await settle { model.waking.isEmpty }
     model.wake("a")
     await settle { model.actionError == nil }
@@ -249,10 +249,10 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     let model = makeModel()
 
     take(.text("x"), model)
-    await settle { model.heldNotices["a"] != nil }
+    await settle { model.held.notices["a"] != nil }
     await pastTheRetry()
 
-    #expect(model.heldNotices["a"]?.contains("claude shows a dialog") == true)
+    #expect(model.held.notices["a"]?.contains("claude shows a dialog") == true)
     #expect(model.actionError == nil)
     #expect(stub.ops == ["open", "type-held"])
   }
@@ -271,10 +271,10 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     let model = makeModel()
 
     take(.text("x"), model)
-    await settle { model.heldNotices["a"] != nil }
+    await settle { model.held.notices["a"] != nil }
     await pastTheRetry()
 
-    #expect(model.heldNotices["a"]?.contains(failure.value.notice) == true)
+    #expect(model.held.notices["a"]?.contains(failure.value.notice) == true)
     #expect(model.actionError == nil)
     #expect(stub.ops == ["open", "type-held"])
   }
@@ -284,7 +284,7 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude shows a dialog"))
     let model = makeModel()
     take(.text("x"), model)
-    await settle { model.heldNotices["a"] != nil }
+    await settle { model.held.notices["a"] != nil }
 
     take(.text("y"), model)
     #expect(model.terminalCapture(for: "a").captures())
@@ -300,13 +300,13 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     stub.hold("type-held")
     let model = makeModel()
     take(.text("x"), model)
-    await settle { model.heldNotices["a"] != nil }
+    await settle { model.held.notices["a"] != nil }
     await settle { !model.terminalCapture(for: "a").captures() }
 
     take(.text("y"), model)
 
-    #expect(model.heldNotices["a"] == nil)
-    #expect(model.heldInputs["a"]?.text == "y")
+    #expect(model.held.notices["a"] == nil)
+    #expect(model.held.inputs["a"]?.text == "y")
   }
 
   /// The held text can be a password.
@@ -344,10 +344,10 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     stub.release("type-held")
     await pause()
 
-    #expect(model.heldInputs["a"]?.text == "y")
-    #expect(model.heldInputs["a"]?.isOpening == true)
-    #expect(model.heldNotices["a"] == nil)
-    #expect(!model.terminalCapture(for: "a").provenLive())
+    #expect(model.held.inputs["a"]?.text == "y")
+    #expect(model.held.inputs["a"]?.isOpening == true)
+    #expect(model.held.notices["a"] == nil)
+    #expect(!model.terminalCapture(for: "a").keysReachClaude())
     #expect(stub.requests("type-held").count == 1)
   }
 
@@ -364,8 +364,8 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     await settle { model.actionError != nil }
 
     #expect(model.actionError == "open: the host is asleep")
-    #expect(model.heldInputs["a"]?.text == "x")
-    #expect(model.heldNotices["a"] == nil)
+    #expect(model.held.inputs["a"]?.text == "x")
+    #expect(model.held.notices["a"] == nil)
   }
 
   @Test func aReplyThatTheAppCantReadCountsAsLost() async {
@@ -374,10 +374,10 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     let model = makeModel()
 
     take(.text("x"), model)
-    await settle { model.heldNotices["a"] != nil }
+    await settle { model.held.notices["a"] != nil }
     await pastTheRetry()
 
-    #expect(model.heldNotices["a"]?.contains("may be in the prompt") == true)
+    #expect(model.held.notices["a"]?.contains("may be in the prompt") == true)
     #expect(stub.requests("type-held").count == 1)
   }
 
@@ -400,7 +400,7 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     model.insertOperatorExample("What needs me right now?")
 
     #expect(model.terminalInserts["oc"] == nil)
-    #expect(model.heldInputs["oc"]?.text == "x")
+    #expect(model.held.inputs["oc"]?.text == "x")
   }
 
   /// The example waits for claude to start when the user types. Its paste must not land in front of the held text.
@@ -429,12 +429,12 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     await settle { !stub.requests("type-held").isEmpty }
 
     model.apply(.success([]), followups: nil)
-    #expect(model.heldInputs["a"] == nil)
+    #expect(model.held.inputs["a"] == nil)
     stub.release("type-held")
     await pastTheRetry()
 
-    #expect(model.heldInputs["a"] == nil)
-    #expect(model.heldNotices["a"] == nil)
+    #expect(model.held.inputs["a"] == nil)
+    #expect(model.held.notices["a"] == nil)
     #expect(stub.requests("type-held").count == 1)
   }
 
@@ -443,11 +443,11 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     stub.answer("open", .failure(APIError("the host is asleep")))
     let model = makeModel()
     take(.text("x"), model)
-    await settle { model.heldNotices["a"] != nil }
+    await settle { model.held.notices["a"] != nil }
 
     model.apply(.success([]), followups: nil)
 
-    #expect(model.heldNotices["a"] == nil)
+    #expect(model.held.notices["a"] == nil)
   }
 
   // MARK: After typed
@@ -465,9 +465,9 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     defer { stub.finish() }
     let model = try await typedModel()
 
-    #expect(model.terminalCapture(for: "a").provenLive())
+    #expect(model.terminalCapture(for: "a").keysReachClaude())
     #expect(!model.terminalCapture(for: "a").captures())
-    #expect(model.heldNotices["a"] == nil)
+    #expect(model.held.notices["a"] == nil)
     #expect(model.actionError == nil)
   }
 
@@ -489,7 +489,7 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
 
     model.apply(.success([stoppedSession()]), followups: nil, askedAt: nowMs() - 10_000)
 
-    #expect(model.terminalCapture(for: "a").provenLive())
+    #expect(model.terminalCapture(for: "a").keysReachClaude())
   }
 
   /// claude can stop again right after sbd typed. The next key must then start a new hold.
@@ -498,7 +498,7 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     let model = try await typedModel()
 
     model.apply(.success([stoppedSession()]), followups: nil, askedAt: nowMs() + 10_000)
-    #expect(!model.terminalCapture(for: "a").provenLive())
+    #expect(!model.terminalCapture(for: "a").keysReachClaude())
     stub.hold("open")
     take(.text("y"), model)
     await settle { stub.requests("open").count == 2 }
@@ -513,10 +513,10 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     let model = try await typedModel()
     model.apply(.success([needsItem("a", state: .waiting)]), followups: nil, askedAt: nowMs() + 10_000)
 
-    #expect(model.terminalCapture(for: "a").provenLive())
+    #expect(model.terminalCapture(for: "a").keysReachClaude())
     take(.text("y"), model)
 
-    #expect(model.heldInputs["a"] == nil)
+    #expect(model.held.inputs["a"] == nil)
     #expect(stub.ops == ["open", "type-held"])
   }
 
@@ -531,9 +531,9 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     take(.text("y"), model)
 
     stub.release("type-held")
-    await settle { model.heldNotices["a"] != nil }
+    await settle { model.held.notices["a"] != nil }
 
-    #expect(model.heldNotices["a"]?.lowercased().contains("discarded") == true)
+    #expect(model.held.notices["a"]?.lowercased().contains("discarded") == true)
     #expect(stub.requests("type-held").count == 1)
   }
 
@@ -552,12 +552,12 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
   @Test func theUserCanAnswerADialogThatShowsBeforeTheStart() {
     let model = makeModel([Self.atADialog()])
 
-    #expect(model.terminalCapture(for: "a").provenLive())
+    #expect(model.terminalCapture(for: "a").keysReachClaude())
   }
 
   @Test func aDialogOfAClaudeThatIsGoneOrADeferredCardLeavesThePaneStopped() {
     for session in [Self.atADialog(pid: nil), Self.atADialog(deferred: true)] {
-      #expect(!makeModel([session]).terminalCapture(for: "a").provenLive())
+      #expect(!makeModel([session]).terminalCapture(for: "a").keysReachClaude())
     }
   }
 
@@ -571,6 +571,6 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     take(.text("y"), model)
 
     #expect(model.terminalCapture(for: "a").captures())
-    #expect(model.heldInputs["a"]?.text == "xy")
+    #expect(model.held.inputs["a"]?.text == "xy")
   }
 }

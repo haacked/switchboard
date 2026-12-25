@@ -86,7 +86,7 @@ private final class Pane {
   var window: NSWindow { program.window }
 
   var holding = false
-  var provenLive = false
+  var keysReachClaude = false
   var taken: [HeldInput.Key] = []
   var wakes = 0
   var clipboard: String?
@@ -108,7 +108,7 @@ private final class Pane {
   func update(stopped: Bool) {
     view.capture = TerminalCapture(
       captures: { [weak self] in self?.holding ?? false },
-      provenLive: { [weak self] in self?.provenLive ?? false },
+      keysReachClaude: { [weak self] in self?.keysReachClaude ?? false },
       take: { [weak self] key in
         guard let self else { return }
         taken.append(key)
@@ -449,7 +449,7 @@ enum CaptureKeyMode: CaseIterable {
     #expect(pane.holding)
   }
 
-  /// tmux drops these keys, as it did before the pane held text.
+  /// tmux drops a key that reaches a stopped pane.
   @Test(arguments: [Press.returnKey, .keypadEnter, .shiftReturn, .escape, .delete, .tab, .up, .controlC])
   func anotherKeyInAStoppedPaneWakesAndPasses(_ key: Press) throws {
     let pane = Pane(stopped: true)
@@ -755,7 +755,7 @@ enum CaptureKeyMode: CaseIterable {
     let pane = Pane(stopped: true)
     defer { pane.program.close() }
     try await pane.program.start()
-    pane.provenLive = true
+    pane.keysReachClaude = true
 
     let sent = try await pane.program.bytes {
       for key in [Press.letter, .returnKey, .escape] { try pane.press(key) }
@@ -770,7 +770,7 @@ enum CaptureKeyMode: CaseIterable {
   @Test func aPasteGoesStraightToAPaneThatIsProvenLive() {
     let pane = Pane(stopped: true)
     defer { pane.program.close() }
-    pane.provenLive = true
+    pane.keysReachClaude = true
     pane.clipboard = "from the test"
     pane.compose("´")
 
@@ -824,7 +824,7 @@ enum CaptureKeyMode: CaseIterable {
       try pane.press(.shiftReturn)
       pane.clipboard = "x\ny"
       pane.terminal.paste(self)
-      #expect(model.heldInputs["a"]?.text == "b\nx\ny")
+      #expect(model.held.inputs["a"]?.text == "b\nx\ny")
       stub.release("type-held")
       await settle { !model.terminalCapture(for: "a").captures() }
     }
@@ -860,7 +860,7 @@ enum CaptureKeyMode: CaseIterable {
     #expect(stub.ops == ["open", "type-held"])
   }
 
-  /// ⌘V never started claude, and the paste was lost.
+  /// A menu takes ⌘V, so the pane sees no key for the paste.
   @Test func aPasteAsTheFirstInputStartsClaudeAndIsSent() async throws {
     let model = stoppedModel()
     let pane = makePane(on: model)
@@ -894,12 +894,12 @@ enum CaptureKeyMode: CaseIterable {
       await settle { !stub.requests("type-held").isEmpty }
       for key in [Press.letter, .returnKey] { try pane.press(key) }
       stub.release("type-held")
-      await settle { model.heldNotices["a"] != nil }
+      await settle { model.held.notices["a"] != nil }
       for key in [Press.letter, .returnKey, .escape] { try pane.press(key) }
     }
 
     #expect(sent == "")
-    #expect(model.heldNotices["a"] != nil)
+    #expect(model.held.notices["a"] != nil)
     #expect(stub.ops == ["open", "type-held"])
   }
 
@@ -937,7 +937,7 @@ enum CaptureKeyMode: CaseIterable {
     pane.compose("´")
 
     stub.release("open")
-    await settle { model.heldNotices["a"] != nil }
+    await settle { model.held.notices["a"] != nil }
 
     #expect(!pane.terminal.hasMarkedText())
   }
@@ -960,11 +960,11 @@ enum CaptureKeyMode: CaseIterable {
       pane.clipboard = "x\ny"
       pane.terminal.paste(self)
       stub.release("type-held")
-      await settle { model.heldNotices["a"] != nil }
+      await settle { model.held.notices["a"] != nil }
     }
 
     #expect(sent == "")
-    #expect(model.heldNotices["a"]?.contains("discarded") == true)
+    #expect(model.held.notices["a"]?.contains("discarded") == true)
   }
 
   /// The user's next key can come in the same turn of the main queue as the replay.
@@ -998,7 +998,7 @@ enum CaptureKeyMode: CaseIterable {
     try second.press(.letter)
     await pause()
 
-    #expect(model.heldInputs["a"]?.text == "aa")
+    #expect(model.held.inputs["a"]?.text == "aa")
     #expect(stub.ops == ["open"])
   }
 
@@ -1015,7 +1015,7 @@ enum CaptureKeyMode: CaseIterable {
     try pane.press(.letter)
     await pause()
 
-    #expect(model.heldInputs["a"]?.text == "a")
+    #expect(model.held.inputs["a"]?.text == "a")
     #expect(stub.ops == ["open"])
   }
 }
@@ -1031,8 +1031,11 @@ enum CaptureKeyMode: CaseIterable {
   /// tmux draws claude's screen again when the size changes.
   @Test func theTerminalKeepsItsColumnsAndRowsUnderTheOverlay() throws {
     func size(_ held: HeldInput?, _ notice: String?) throws -> [Int] {
+      let store = HeldInputStore()
+      store.inputs["a"] = held
+      store.notices["a"] = notice
       let pane = TerminalPane(command: ["/bin/cat"])
-        .overlay(alignment: .bottom) { HeldInputOverlay(held: held, notice: notice) {} }
+        .overlay(alignment: .bottom) { HeldInputOverlay(store: store, id: "a") }
       let host = NSHostingView(rootView: pane)
       let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
       window.isReleasedWhenClosed = false

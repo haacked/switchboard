@@ -256,12 +256,7 @@ final class BoardModel: ObservableObject {
   /// Text that a session's Claude terminal pastes without sending, by session id. The terminal pastes it once
   /// claude runs, then removes it.
   @Published var terminalInserts: [String: TerminalInsert] = [:]
-  /// The input that each stopped session's Claude pane holds until sbd types it, by session id. Only
-  /// `BoardModel+HeldInput` changes it.
-  @Published var heldInputs: [String: HeldInput] = [:]
-  /// What happened to a session's last held text when sbd did not simply type it, by session id. The pane shows it.
-  @Published var heldNotices: [String: String] = [:]
-  var heldState = HeldInputState()
+  let held = HeldInputStore()
   /// Each session's `claudeSessionId` at the refresh that last listed it, which tells when a stored chat log belongs
   /// to an earlier conversation.
   private var listedConversations: [String: String] = [:]
@@ -1469,7 +1464,7 @@ final class BoardModel: ObservableObject {
         self.handleHeld(.opened, id)
       },
       failed: { error in
-        if self.heldInputs[id]?.isOpening == true {
+        if self.held.inputs[id]?.isOpening == true {
           self.handleHeld(.openFailed("\(error)"), id)
         } else {
           self.actionError = "open: \(error)"

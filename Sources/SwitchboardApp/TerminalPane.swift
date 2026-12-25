@@ -102,8 +102,9 @@ struct TerminalPane: NSViewRepresentable {
 struct TerminalCapture {
   /// Whether a hold takes the pane's input now.
   var captures: () -> Bool
-  /// Whether claude is known to run, so a `wake` that the pane still has is out of date.
-  var provenLive: () -> Bool
+  /// Whether claude reads the keys, because it is known to run or shows a dialog. The pane can still have a `wake`
+  /// then.
+  var keysReachClaude: () -> Bool
   /// Takes one key or paste. Text starts a hold and wakes the session when none lasts.
   var take: (HeldInput.Key) -> Void
 }
@@ -253,7 +254,7 @@ final class PaddedTerminalView: NSView {
 
   private var holds: Bool { capture?.captures() == true }
   /// Whether claude is stopped, as far as anyone knows.
-  private var isStopped: Bool { wake != nil && capture?.provenLive() != true }
+  private var isStopped: Bool { wake != nil && capture?.keysReachClaude() != true }
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()

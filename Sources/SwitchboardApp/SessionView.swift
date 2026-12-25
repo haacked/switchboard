@@ -260,9 +260,7 @@ struct SessionView: View {
           onInserted: { [model, id = session.id] in model.terminalInserts[id] = nil }
         )
         .overlay(alignment: .bottom) {
-          HeldInputOverlay(held: model.heldInputs[session.id], notice: model.heldNotices[session.id]) {
-            [model, id = session.id] in model.heldNotices[id] = nil
-          }
+          HeldInputOverlay(store: model.held, id: session.id)
         }
       }
       .id(ui.terminalRetry)

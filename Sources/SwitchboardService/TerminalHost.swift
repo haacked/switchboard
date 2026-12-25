@@ -543,7 +543,8 @@ final class TerminalHost {
   func screenAndCursor(_ name: String, on machine: (any Machine)? = nil) throws -> (text: String, cursorRow: Int?) {
     let target = "=\(name):"
     let cursor = ["display-message", "-p", "-t", target, "cursor #{cursor_flag} #{cursor_y}"]
-    let output = try run(cursor + [";", "capture-pane", "-p", "-e", "-t", target, ";"] + cursor, on: machine)
+    let output = try run(
+      cursor + [";"] + Self.captureArgs(name, colors: true, joined: false) + [";"] + cursor, on: machine)
     let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
     guard lines.count > 3, lines.last == "", let first = lines.first, first == lines[lines.count - 2] else {
       throw APIError("the screen read of \(name) is cut short")
@@ -565,9 +566,14 @@ final class TerminalHost {
   static let firstHistoryLine = "-"
 
   /// The `capture-pane` arguments of the pane's screen. Here `-S` is the first line of scrollback, not the socket.
-  /// A nil `start` captures only the visible screen.
-  private static func captureArgs(_ name: String, colors: Bool, start: String? = nil) -> [String] {
-    ["capture-pane", "-p", "-J"] + (colors ? ["-e"] : []) + (start.map { ["-S", $0] } ?? []) + ["-t", "=\(name):"]
+  /// A nil `start` captures only the visible screen. `joined` puts the rows of a wrapped line on one line, so the
+  /// lines no longer match the cursor's row.
+  private static func captureArgs(
+    _ name: String, colors: Bool, start: String? = nil, joined: Bool = true
+  ) -> [String] {
+    ["capture-pane", "-p"] + (joined ? ["-J"] : []) + (colors ? ["-e"] : []) + (start.map { ["-S", $0] } ?? []) + [
+      "-t", "=\(name):",
+    ]
   }
 
   /// Prints the exit status of the command in `$@` and its output, with a NUL after each. An `x` ends the
