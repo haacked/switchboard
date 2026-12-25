@@ -43,16 +43,21 @@ struct ViewPicker: View {
       .fixedSize()
       .onChange(of: showsAdd, initial: true) { model.showsAddExtension = showsAdd }
       .background {
+        Color.clear.task(id: room.budget) {
+          try? await Task.sleep(for: .milliseconds(300))
+          if !Task.isCancelled { settled = room.budget }
+        }
         ToolbarItemResizer(
           labels: strip.shown.map(label), showsMore: !strip.more.isEmpty, showsAdd: showsAdd)
       }
     }
   }
 
+  @State private var settled: CGFloat?
   private var current: MainView? { model.selected == nil ? model.mainView : nil }
 
   private func strip(of tabs: [TabDescriptor], _ label: (TabDescriptor) -> String) -> TabStrip {
-    let strip = TabStrip.split(tabs: tabs, current: current, budget: room.budget) {
+    let strip = TabStrip.split(tabs: tabs, current: current, budget: Self.mode == 4 ? min(room.budget, settled ?? room.budget) : room.budget) {
       TabStrip.width(ofSegments: $0.map(label))
     }
     #if DEBUG
@@ -68,6 +73,7 @@ struct ViewPicker: View {
     /// What the last split read and answered, for ShellSelfTest.
     static var last: (room: TabStripRoom, strip: TabStrip)?
     static var trace: [String] = []
+    static var mode = 0
     static func note(_ text: String) {
       let entry = "\(nowMs() % 100_000) \(text)"
       if trace.last?.split(separator: " ", maxSplits: 1).last != entry.split(separator: " ", maxSplits: 1).last {
@@ -123,19 +129,30 @@ private struct ToolbarItemResizer: NSViewRepresentable {
     let drawn = context.coordinator
     guard drawn.labels != labels || drawn.showsMore != showsMore || drawn.showsAdd != showsAdd else { return }
     (drawn.labels, drawn.showsMore, drawn.showsAdd) = (labels, showsMore, showsAdd)
+    // SwiftUI doesn't have the new size yet during the update that calls this.
+    DispatchQueue.main.async { [weak view] in
+      guard let view, let item = Self.item(holding: view) else { return }
+      ViewPicker.note("resize \(labels.count): visible \(item.isVisible) frame \(Int(item.view?.frame.width ?? -1))")
+      item.view?.invalidateIntrinsicContentSize()
+      if ViewPicker.mode == 1 { item.visibilityPriority = .high }
+    }
+    guard ViewPicker.mode >= 2 else { return }
     drawn.resize?.cancel()
     drawn.resize = Task { @MainActor [weak view] in
-      // The first pass waits for SwiftUI, which doesn't have the new size yet during the update that calls this. The
-      // later ones are for macOS 26, where a resize does nothing for an item that has just left for the overflow menu.
-      for delay in [0, 100, 300, 1000] {
-        if delay == 0 { await Task.yield() } else { try? await Task.sleep(for: .milliseconds(delay)) }
+      for delay in [150, 400, 1000] {
+        try? await Task.sleep(for: .milliseconds(delay))
         guard !Task.isCancelled, let view, let item = Self.item(holding: view) else { return }
-        #if DEBUG
-          ViewPicker.note(
-            "resize \(labels.count) +\(delay): visible \(item.isVisible) frame \(Int(item.view?.frame.width ?? -1))")
-        #endif
-        if delay > 0, item.isVisible { return }
-        item.view?.invalidateIntrinsicContentSize()
+        ViewPicker.note("check +\(delay): visible \(item.isVisible)")
+        if item.isVisible { return }
+        if ViewPicker.mode == 3 {
+          item.visibilityPriority = .high
+          await Task.yield()
+          item.visibilityPriority = .standard
+        } else if #available(macOS 15, *) {
+          item.isHidden = true
+          await Task.yield()
+          item.isHidden = false
+        }
       }
     }
   }

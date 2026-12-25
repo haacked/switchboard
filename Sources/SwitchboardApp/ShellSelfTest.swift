@@ -289,6 +289,10 @@ import SwitchboardCore
       case "strip-log":
         defer { ViewPicker.trace = [] }
         return ViewPicker.trace.joined(separator: " ; ")
+      case "strip-mode":
+        ViewPicker.mode = Int(rest) ?? 0
+        pickerItem?.item.visibilityPriority = .standard
+        return "mode \(ViewPicker.mode)"
       case "strip-item":
         return stripItem()
       case "strip-kick":
