@@ -171,23 +171,6 @@ private func onlySends(_ v: Verdict) -> Bool {
     #expect(kinds.filter { $0 == .question || $0 == .offer }.count == 1)
   }
 
-  /// A prompt answered the ask, and the turn that it started ended without a Stop, so the rule leads as before.
-  @Test(arguments: asks)
-  func anAskThatAPromptAnsweredDoesNotMove(_ reply: String) throws {
-    let pr = withDepot(samplePR(checks: "PENDING"), sampleDepot(["tests"]))
-    let rule = try ruleVerdict(pr)
-    let f = try prFacts(
-      pr, reply: reply, then: [event("UserPromptSubmit", 3, ["prompt": "Yes"]), event("idle", 4)])
-    try #require(!f.turnRunning)
-    try #require(f.promptSinceReply)
-
-    let v = Attention.evaluate(session(), f, now: 10)
-
-    #expect(v == rule)
-    #expect(v.source == .rule)
-    #expect(v.also.isEmpty)
-  }
-
   @Test(arguments: otherPRs, asks)
   func aRuleWithAButtonThatDoesNotSendKeepsItsPlace(_ pr: PullRequest, _ reply: String) throws {
     let rule = try ruleVerdict(pr)
@@ -379,37 +362,6 @@ private func manyApproversPR() -> PullRequest {
     #expect(v.source == .reply)
     #expect(v.state == .needsYou)
     #expect(v.holdKinds == [.question, .pr])
-  }
-
-  /// A prompt answered the question, and the turn that it started ended without a Stop.
-  @Test(arguments: heldPRs)
-  func anAnsweredQuestionWaitsBesideARunningJob(_ pr: PullRequest) throws {
-    let rule = try ruleVerdict(pr)
-    let f = try prFacts(
-      pr, reply: proseQuestion,
-      then: [jobEvent(3), event("UserPromptSubmit", 4, ["prompt": "Yes"]), event("idle", 5)])
-    try #require(!f.turnRunning)
-    try #require(f.promptSinceReply)
-
-    let v = Attention.evaluate(session(), f, now: 10)
-
-    #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 background job running"))
-  }
-
-  /// Any prompt after the question counts as its answer, as it does for `leadByReply`. So the busy hold applies, and
-  /// Ready to merge offers no Merge while the work runs.
-  @Test(arguments: heldPRs, automatedPrompts)
-  func anAutomatedPromptAfterAQuestionLetsTheWorkHoldTheRule(_ pr: PullRequest, _ prompt: String) throws {
-    let rule = try ruleVerdict(pr)
-    let f = try prFacts(
-      pr, reply: proseQuestion,
-      then: [jobEvent(3), event("UserPromptSubmit", 4, ["prompt": .string(prompt)]), event("idle", 5)])
-    try #require(!f.turnRunning)
-
-    let v = Attention.evaluate(session(), f, now: 10)
-
-    #expect(v == Verdict(state: .waiting, reason: "\(rule.reason); 1 background job running"))
-    #expect(v.busyHold == .holds)
   }
 
   /// An automated prompt after a reply that asks no question changes nothing.
@@ -642,15 +594,6 @@ private let waitingPRs: [PullRequest] = [inMergeQueue(), approvedPR(checks: "PEN
 
     #expect(v.state == .waiting)
     #expect(v.source == .rule)
-  }
-
-  @Test func aQuestionThatAPromptAnsweredWaitsBehindAnOpenWait() {
-    let f = facts([
-      event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, proseQuestion),
-      event("UserPromptSubmit", 2, ["prompt": "Postgres"]), event("idle", 3),
-    ])
-
-    #expect(Attention.evaluate(dateWait(), f, now: 10).state == .waiting)
   }
 
   /// An overdue wait already needs you, and its item lists the overdue waits.

@@ -53,7 +53,7 @@ extension Attention {
 
   /// The busy hold of a running job or subagent goes ahead of a PR rule that only sends and of Ready to merge, unless
   /// the reply asks a question or a request of the user's covers the rule, for `requestedMs` after the turn ended.
-  /// `leadByReply` then puts an unanswered ask ahead of the holds that it leads.
+  /// `leadByReply` then puts the reply's ask ahead of the holds that it leads.
   static func holds(
     kind: SessionKind, waits: [Wait], _ facts: SessionFacts, now: Int64, stateOf: (String) -> AttentionState?,
     requestedMs: Int64 = RecheckSettings().requestedMs
@@ -74,7 +74,7 @@ extension Attention {
     if let v = finishedWithoutPR(kind: kind, facts, now: now) { out.append(Hold(kind: .finished, verdict: v)) }
     if let v = blockedPR(facts, stateOf: stateOf) { out.append(Hold(kind: .dependency, verdict: v)) }
     if var v = openPR(facts) {
-      if onlySends(v) || v.state == .readyToMerge, !reply.isQuestion || facts.promptSinceReply,
+      if onlySends(v) || v.state == .readyToMerge, !reply.isQuestion,
         let busy = busyHold(beside: &v, facts, now: now, requestedMs: requestedMs)
       {
         out.append(busy)
@@ -104,17 +104,20 @@ extension Attention {
       }
     }
     if let v = unreviewedPR(facts) { out.append(Hold(kind: .review, verdict: v)) }
-    leadByReply(reply, &out, facts)
+    leadByReply(reply, &out)
     return out
   }
 
-  /// Puts the reply's hold ahead of the first hold that an unanswered ask leads, with every hold that it leads in its
-  /// `also`. A question leads a Waiting wait and an `openPR` verdict that is Waiting or only sends. An offer leads
-  /// only a rule that only sends. A reply that leads nothing goes last.
-  private static func leadByReply(_ reply: ReplyKind, _ out: inout [Hold], _ facts: SessionFacts) {
+  /// Puts the reply's hold ahead of the first hold that its ask leads, with every hold that it leads in its `also`. A
+  /// question leads a Waiting wait and an `openPR` verdict that is Waiting or only sends. An offer leads only a rule
+  /// that only sends. A reply that leads nothing goes last.
+  ///
+  /// A prompt after the reply doesn't matter here. Its turn ended without a Stop, as after Escape, so the session
+  /// never answered it and the ask is still open.
+  private static func leadByReply(_ reply: ReplyKind, _ out: inout [Hold]) {
     guard reply != .other else { return }
     func leads(_ hold: Hold) -> Bool {
-      guard !facts.promptSinceReply, let v = hold.verdict else { return false }
+      guard let v = hold.verdict else { return false }
       switch hold.kind {
       case .wait: return reply.isQuestion && v.state == .waiting
       case .pr: return onlySends(v) || (reply.isQuestion && v.state == .waiting)

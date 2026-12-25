@@ -790,11 +790,18 @@ public enum Triage {
     return item
   }
 
-  /// Whether the last reply asks something that no prompt answered, while a rule decides the verdict. The reply's
-  /// item then leads, and the rule adds a callout. A failed removal's item offers Retry and Keep, so it leads.
+  /// Whether the last reply asks something and no turn runs, while a rule decides the verdict. The reply's item then
+  /// leads, and the rule adds a callout. A prompt whose turn ended without a Stop, as after Escape, leaves the ask
+  /// open. A failed removal's item offers Retry and Keep, so it leads. So does the item that says why claude can't go
+  /// on with that prompt, as `stoppedPrompt` finds.
   static func replyAsks(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
-    !verdict.removalFailed && !verdict.savedAtAsk && !facts.turnRunning && !facts.promptSinceReply
+    !verdict.removalFailed && !verdict.savedAtAsk && !facts.turnRunning && !stoppedPrompt(facts, verdict)
       && !promptLeads(facts, verdict) && facts.sessionSummary == nil && replyAsk(facts.askReply ?? "") != nil
+  }
+
+  /// Whether the verdict says why claude can't go on with a prompt that came after the last reply.
+  private static func stoppedPrompt(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
+    facts.promptSinceReply && (verdict.claudeBlocked || verdict.usageLimited)
   }
 
   /// The rules that the turn's item shows beside the reply's ask, or none when a rule's own item leads.
