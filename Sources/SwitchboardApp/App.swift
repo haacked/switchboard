@@ -33,8 +33,6 @@ struct SwitchboardApp: App {
     .commands {
       CommandGroup(after: .newItem) {
         Group {
-          // A sheet blocks the window's buttons but not the menu bar. Without
-          // the check, a menu command opens a second sheet over the first.
           Button("New Session…") { model.track(.newSession) { model.openNewSession() } }
             .shortcut(.newSession)
           let newSessionGroup = model.newSessionGroup
@@ -51,6 +49,8 @@ struct SwitchboardApp: App {
             .shortcut(.newGroup)
           Button("New Loop…") { model.track(.newLoop) { model.loopEditor = .new } }
         }
+        // A sheet blocks the window's buttons but not the menu bar. Without
+        // the check, a menu command opens a second sheet over the first.
         .disabled(model.anySheetOpen)
       }
       CommandGroup(after: .sidebar) {

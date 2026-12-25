@@ -20,8 +20,9 @@
 # Claude terminal keeps its tmux client and claude its process throughout.
 # It reads the titles in the View, Go, and Session menus and checks which menu holds each
 # view and navigation item, and that the Session menu holds Stop Claude and no Message Claude.
-# It opens the Remove confirmation of a session and of a follow-up, and checks that the Go and
-# View items that would replace the view are off until Cancel.
+# It opens the Remove confirmation of a session and of a follow-up, and checks that New
+# Session…, Import Sessions…, Show Board, Next Needing You, Open Operator, Open Manager, and
+# the next and previous session and Inbox items are off until Cancel.
 # It also presses mouse buttons 4 and 5 and checks that they go back and forward
 # between two selected sessions, and that the activity log records them.
 # Last it drops sets of files on the Inbox message field through the app's
@@ -779,7 +780,9 @@ check_shell() {
       [[ $result == *"|$item$1|"* ]] || return 1
     done
     result=$(app menu-states View)
-    [[ $result == *"|Show Board$1|"* ]]
+    [[ $result == *"|Show Board$1|"* ]] || return 1
+    result=$(app menu-states File)
+    [[ $result == *"|New Session…$1|"* && $result == *"|Import Sessions…$1|"* ]]
   }
   keeps_confirmation() { # <what> <cancel command…>
     wait_for 10 sheet_is_on main || fail "the trash button of $1 opened no confirmation: $result"
@@ -797,7 +800,8 @@ check_shell() {
   result=$(app toolbar-press "Remove Session…")
   [ "$result" = "pressed Remove Session…" ] || fail "the toolbar has no Remove Session…: $result"
   keeps_confirmation "a session" pressed session-remove-cancel
-  # The app reads the follow-ups every 5 s and clears the selection of a session that it does not list.
+  # The app reads the follow-ups every 5 s. Its refresh, every 1 s, clears the selection of a session that it does not
+  # list, so the sleep outlasts one refresh.
   followup_selected() { app select "$followup" >/dev/null; sleep 1.2; result=$(app where); [ "$result" = "session(\"$followup\")" ]; }
   wait_for 20 followup_selected || fail "the app did not show the follow-up: $result"
   wait_for 10 pressed followup-remove || fail "the follow-up has no trash button: $result"
@@ -1215,8 +1219,9 @@ check_shortcuts() {
   app question sheet >/dev/null
   wait_for 10 overlay_is hidden || fail "? in the overlay did not close it: $(app overlay)"
 
-  result=$(app menu Help Keyboard Shortcuts)
-  [ "$result" = ran ] || fail "Help > Keyboard Shortcuts did not run: $result"
+  # The item stays off until the overlay's sheet has finished closing.
+  help_ran() { result=$(app menu Help Keyboard Shortcuts); [ "$result" = ran ]; }
+  wait_for 10 help_ran || fail "Help > Keyboard Shortcuts did not run: $result"
   wait_for 10 overlay_shows || fail "Help > Keyboard Shortcuts did not open the overlay: $(app overlay)"
   result=$(app menu Help Keyboard Shortcuts)
   [ "$result" = ran ] || fail "Help > Keyboard Shortcuts did not run while the overlay showed: $result"
