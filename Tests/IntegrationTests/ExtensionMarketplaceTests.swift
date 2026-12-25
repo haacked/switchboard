@@ -54,7 +54,7 @@ import Testing
 
     #expect(info.approved && info.state == .ready)
     #expect(info.source?.pin == pin && info.source?.marketplace == MarketplaceBench.acme)
-    #expect(m.apiCalls.last == "api \(pin.apiPath)", "\(m.apiCalls)")
+    #expect(m.apiCalls.suffix(2) == ["api \(pin.apiPath)", "api \(pin.comparePath)"], "\(m.apiCalls)")
     #expect(try String(contentsOfFile: m.manifestFile, encoding: .utf8) == m.text())
     #expect(try b.list("--refresh").items.count == 2)
   }

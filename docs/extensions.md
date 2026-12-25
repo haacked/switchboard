@@ -47,7 +47,7 @@ A session can list your extensions with `sb ext`. `sbd` refuses every other `sb 
 - the first message of a session that starts from an item
 - for an extension that [tells its tracker about your sessions](#what-the-tracker-hears-about-a-session): where the values in those calls come from, and what `sbd` compares before it takes an item or gives it back
 
-For an extension of a marketplace, you also see the publisher, the marketplace, the repository, the path, and the commit. The marketplace's owner writes the publisher's name, and Switchboard doesn't check it. `sbd` installs exactly the file that you saw. It refuses when the marketplace's entry or the file changed before you approved.
+For an extension of a marketplace, you also see the publisher, the marketplace, the repository, the path, and the commit. The marketplace's owner writes the publisher's name, and Switchboard doesn't check it. `sbd` does check that the commit is on the repository's default branch. `sbd` installs exactly the file that you saw. It refuses when the marketplace's entry or the file changed before you approved.
 
 An update asks again when any part of the set changes, and when the publisher or the repository changes. An update that changes only something else installs without a question. Examples are the version, the description, the title of a view, and, in an extension that tells its tracker nothing, the part of the answer that an item's title comes from.
 
@@ -192,7 +192,7 @@ b5ca114a77128fad2a7fdbbcf8be25add6724fe1359cdfc1ccbc5465ca36257e  -
 
 `git show` prints the file as the commit has it, which is what `sbd` downloads. A hash of the file in your folder can differ, for example when git changes line endings. On Linux, use `sha256sum` in place of `shasum -a 256`.
 
-Use a commit that stays on GitHub, such as one on the default branch. A squash or a rebase merge makes new commits, so take the commit after the merge.
+The commit has to be on the default branch of the repository, and `sbd` refuses any other one. A squash or a rebase merge makes new commits, so take the commit after the merge.
 
 ### 5. Write the marketplace entry
 
@@ -411,7 +411,7 @@ Each entry has these keys:
 - **`name`** and **`publisher`:** what **Browse Extensions…** and `sb ext browse` show, with at most 60 characters each.
 - **`description`:** at most 500 characters. You can leave it out.
 - **`source.repo`** and **`source.path`:** the GitHub repository that holds the manifest, as `owner/name`, and the file's path in it. The path can hold letters, digits, and `_.-/`. It has no slash at the start, and no part of it is `.` or `..`. The repository can be another one than the marketplace's.
-- **`source.commit`:** the 40 lowercase hex digits of a commit. A branch or a tag doesn't work, because it can move.
+- **`source.commit`:** the 40 lowercase hex digits of a commit. A branch or a tag doesn't work, because it can move. The commit has to be on the default branch of `source.repo`. GitHub also serves the commits of a repository's forks under the repository's name, so `sbd` refuses any other commit.
 - **`source.sha256`:** the 64 lowercase hex digits of the SHA-256 of the manifest at that commit. `sbd` refuses a file with another hash.
 - **`runsCode`:** leave it out, or set it to `false`. `sbd` skips an entry with `true`, because extensions that run code aren't supported yet.
 

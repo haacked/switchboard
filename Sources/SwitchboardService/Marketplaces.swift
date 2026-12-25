@@ -97,7 +97,8 @@ final class Marketplaces: Sendable {
     return origin
   }
 
-  /// The exact bytes of the pinned manifest. It throws for a file with another SHA-256 than the pin's.
+  /// The exact bytes of the pinned manifest. It throws for a file with another SHA-256 than the pin's, and for a commit
+  /// that isn't on the repository's default branch.
   func manifest(at pin: ExtensionPin) throws -> Data {
     let data = try contents(pin.apiPath, pin.path, of: pin.repo, maxBytes: ExtensionManifest.maxBytes)
     guard sha256Hex(data) == pin.sha256 else {
@@ -105,7 +106,19 @@ final class Marketplaces: Sendable {
         "\(pin.path) of \(pin.repo) doesn't have the SHA-256 that the marketplace names, so sbd refuses it")
     }
     _ = try Self.text(data, pin.path)
+    try requireOnDefaultBranch(pin)
     return data
+  }
+
+  /// GitHub also serves the commits of a repository's forks under the repository's own name. Without this check, a
+  /// marketplace could show the user a repository that never had the manifest.
+  private func requireOnDefaultBranch(_ pin: ExtensionPin) throws {
+    let answer = try api(pin.comparePath, "can't compare commit \(pin.commit) with the default branch of \(pin.repo)")
+    let status = JSON.parse(answer)?["status"]?.string
+    guard status == "behind" || status == "identical" else {
+      throw APIError(
+        "commit \(pin.commit) isn't on the default branch of \(pin.repo), so sbd refuses it. It can come from a fork")
+    }
   }
 
   /// The text of the bytes. It throws unless the text has exactly these bytes, so sbd parses what it hashed.
@@ -119,6 +132,16 @@ final class Marketplaces: Sendable {
 
   private func contents(_ apiPath: String, _ path: String, of repo: String, maxBytes: Int) throws -> Data {
     let what = "can't read \(path) of \(repo)"
+    let answer = try api(apiPath, what)
+    do {
+      return try GitHubContents.data(answer, maxBytes: maxBytes)
+    } catch {
+      throw APIError("\(what): \(error)")
+    }
+  }
+
+  /// What `gh api` prints for the path. `what` starts the message of each error.
+  private func api(_ apiPath: String, _ what: String) throws -> String {
     let result: CommandResult
     do {
       result = try gh(apiPath)
@@ -137,10 +160,6 @@ final class Marketplaces: Sendable {
       let why = text.isEmpty ? "gh exited with status \(result.status)" : ExtensionManifest.plainError(APIError(text))
       throw APIError("\(what): \(why)")
     }
-    do {
-      return try GitHubContents.data(result.stdout, maxBytes: maxBytes)
-    } catch {
-      throw APIError("\(what): \(error)")
-    }
+    return result.stdout
   }
 }

@@ -87,7 +87,7 @@ private final class InstallBench {
     commit: String = Sample.commit, publisher: String = "Acme", in ref: MarketplaceRef = Sample.marketplace
   ) throws -> ExtensionOrigin {
     let pin = try Sample.pin(manifest, repo: repo, path: path, commit: commit)
-    github.serve(pin.apiPath, manifest)
+    github.serve(pin, manifest)
     entries[ref, default: [:]][id] = Sample.entry(pin, id: id, publisher: publisher)
     serveFile(ref)
     return ExtensionOrigin(marketplace: ref, publisher: publisher, pin: pin)
@@ -631,10 +631,24 @@ private final class InstallBench {
     let calls = b.github.calls.count
 
     #expect(try b.preview().source == source)
-    #expect(b.github.calls.dropFirst(calls) == [Sample.marketplace.apiPath, source.pin.apiPath])
+    #expect(
+      b.github.calls.dropFirst(calls) == [Sample.marketplace.apiPath, source.pin.apiPath, source.pin.comparePath])
     let error = try b.refusal(
       "extension-preview", ["id": .string(Sample.id), "marketplace": .string(Sample.otherMarketplace.text)])
     #expect(error.contains("sb ext rm \(Sample.id)"), "\(error)")
+  }
+
+  /// The user saw the preview while the commit was on the default branch.
+  @Test func anInstallRefusesACommitThatLeftTheDefaultBranch() throws {
+    let b = try InstallBench()
+    let source = try b.publish()
+    let offer = try b.preview()
+    b.github.serve(source.pin, Sample.bytes(), status: "diverged")
+
+    let error = try b.refusal("extension-install", try InstallBench.approval(of: offer))
+
+    #expect(error.contains("isn't on the default branch"), "\(error)")
+    #expect(b.cached() == nil)
   }
 
   @Test func aManifestWithAnotherIdThanItsEntryIsRefused() throws {

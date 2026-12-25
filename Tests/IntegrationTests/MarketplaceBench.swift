@@ -55,6 +55,7 @@ final class MarketplaceBench {
       repo: ref.repo, path: "\(id)/switchboard-extension.json", commit: commit,
       sha256: sha256 ?? sha256Hex(Data(text.utf8)))
     try serve(pin.apiPath, text)
+    try sbd.ghRoute("GET", pin.comparePath, json: ["status": "behind"])
     entries[ref, default: [:]][id] = [
       "id": .string(id), "name": "Tickets", "description": "Open tickets.", "publisher": .string(publisher),
       "source": try JSON(encoding: pin),

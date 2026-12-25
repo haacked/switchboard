@@ -2213,6 +2213,8 @@ check_extensions() {
   echo '{"schema": 1, "name": "Switchboard", "extensions": []}' >"$shots/built-in.json"
   serve "$repo" marketplace.json "$shots/marketplace.json"
   serve "$repo" tickets/switchboard-extension.json "$shots/offer.json"
+  # GitHub's answer for a commit that is on the default branch.
+  echo '{"status": "behind"}' >"$SB_HOME/gh-api/GET_repos_${repo//\//_}_compare_HEAD...$(printf '0123456789%.0s' 1 2 3 4).json"
   serve haacked/switchboard extensions/marketplace.json "$shots/built-in.json"
   start_private_sbd
   add_five_extensions Escalations

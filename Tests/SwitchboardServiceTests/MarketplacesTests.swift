@@ -22,6 +22,13 @@ final class FakeContents: @unchecked Sendable {
 
   func serve(_ path: String, _ data: Data) { answer(path, Self.file(data)) }
 
+  /// Serves the manifest at the pin. `status` is how GitHub compares the pin's commit with the default branch.
+  func serve(_ pin: ExtensionPin, _ data: Data, status: String = "behind") {
+    serve(pin.apiPath, data)
+    let answer: JSON = ["status": .string(status)]
+    self.answer(pin.comparePath, CommandResult(status: 0, stdout: answer.text, stderr: ""))
+  }
+
   /// Runs `hook` before the next answer for the path, without the lock, so the hook may send requests of its own.
   func beforeNext(_ path: String, _ hook: @escaping () throws -> Void) { lock.withLock { hooks[path] = hook } }
 
@@ -309,15 +316,51 @@ private func message(_ body: () throws -> Void) -> String? {
   @Test func aManifestComesAsItsExactBytesFromItsCommit() throws {
     let data = Sample.bytes()
     let pin = try Sample.pin(data)
-    github.serve(pin.apiPath, data)
+    github.serve(pin, data)
 
     let read = try marketplaces().manifest(at: pin)
 
     #expect(read == data)
     #expect(
       github.calls == [
-        "repos/\(Sample.repo)/contents/\(Sample.path)?ref=\(Sample.commit)"
+        "repos/\(Sample.repo)/contents/\(Sample.path)?ref=\(Sample.commit)",
+        "repos/\(Sample.repo)/compare/HEAD...\(Sample.commit)?per_page=1&page=2",
       ])
+  }
+
+  @Test func theNewestCommitOfTheDefaultBranchIsAccepted() throws {
+    let data = Sample.bytes()
+    let pin = try Sample.pin(data)
+    github.serve(pin, data, status: "identical")
+
+    #expect(try marketplaces().manifest(at: pin) == data)
+  }
+
+  /// GitHub serves a fork's commit under the parent's name, so the file and its hash are right here.
+  @Test(arguments: ["diverged", "ahead", ""]) func aCommitOutsideTheDefaultBranchIsRefused(_ status: String) throws {
+    let data = Sample.bytes()
+    let pin = try Sample.pin(data)
+    github.serve(pin, data, status: status)
+
+    let error = message { _ = try marketplaces().manifest(at: pin) }
+
+    #expect(error?.contains("isn't on the default branch of \(pin.repo)") == true, "\(error ?? "no error")")
+  }
+
+  static let failedCompares = [
+    Named("no such commit", FakeContents.notFound),
+    Named("no JSON", CommandResult(status: 0, stdout: "behind", stderr: "")),
+    Named("no status", CommandResult(status: 0, stdout: "{}", stderr: "")),
+  ]
+
+  @Test(arguments: failedCompares) func aCommitThatGitHubDoesNotCompareIsRefused(_ answer: Named<CommandResult>) throws
+  {
+    let data = Sample.bytes()
+    let pin = try Sample.pin(data)
+    github.serve(pin, data)
+    github.answer(pin.comparePath, answer.value)
+
+    #expect(message { _ = try marketplaces().manifest(at: pin) }?.contains(pin.commit) == true)
   }
 
   /// Each file is still a manifest that asks for the same permissions, so only the hash refuses it.
@@ -337,7 +380,7 @@ private func message(_ body: () throws -> Void) -> String? {
     let served = try ExtensionManifest(text: String(decoding: changed.value, as: UTF8.self), allowLoopback: false)
     try #require(served.permissions.hash == pinned.permissions.hash)
     let pin = try Sample.pin(Sample.bytes())
-    github.serve(pin.apiPath, changed.value)
+    github.serve(pin, changed.value)
 
     let error = message { _ = try marketplaces().manifest(at: pin) }
 
@@ -350,7 +393,7 @@ private func message(_ body: () throws -> Void) -> String? {
     let data = Sample.notUTF8()
     _ = try #require(try? ExtensionManifest(text: String(decoding: data, as: UTF8.self), allowLoopback: false))
     let pin = try Sample.pin(data)
-    github.serve(pin.apiPath, data)
+    github.serve(pin, data)
 
     let error = message { _ = try marketplaces().manifest(at: pin) }
 
@@ -363,8 +406,8 @@ private func message(_ body: () throws -> Void) -> String? {
     let full = data + Data(repeating: 0x20, count: limit - data.count)
     let over = full + Data([0x20])
     let (fullPin, overPin) = (try Sample.pin(full), try Sample.pin(over, path: "tickets/over.json"))
-    github.serve(fullPin.apiPath, full)
-    github.serve(overPin.apiPath, over)
+    github.serve(fullPin, full)
+    github.serve(overPin, over)
     let marketplaces = marketplaces()
 
     #expect(try marketplaces.manifest(at: fullPin) == full)

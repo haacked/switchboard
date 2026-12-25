@@ -69,6 +69,10 @@ public struct ExtensionPin: Codable, Equatable, Sendable {
   /// The file's path for `gh api`, at the pinned commit.
   public var apiPath: String { "\(RepoFile.apiPath(repo: repo, path: path))?ref=\(commit)" }
 
+  /// The path for `gh api` that compares the default branch with the pinned commit. GitHub lists the changed files on
+  /// page 1 only, so page 2 keeps the answer small.
+  public var comparePath: String { "repos/\(repo)/compare/HEAD...\(commit)?per_page=1&page=2" }
+
   private static func isHex(_ text: String, digits: Int) -> Bool {
     text.utf8.count == digits && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
   }

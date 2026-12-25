@@ -1,10 +1,10 @@
 import Foundation
 import SwitchboardCore
 
-/// How long a request that reads marketplaces can take. sbd gives each call of gh 30 seconds.
-private let readTimeout: TimeInterval = 90
-/// An install reads GitHub twice and can also end a sign-in.
-private let installTimeout = signOutTimeout + 60
+/// How long a request that reads marketplaces can take. sbd gives each call of gh 30 seconds, and a preview needs three.
+private let readTimeout: TimeInterval = 120
+/// An install reads GitHub three times and can also end a sign-in.
+private let installTimeout = signOutTimeout + 90
 
 /// `sb ext browse`: what each marketplace offers. It exits with 1 only when sbd could read none of them.
 func browseExtensions(_ a: Args) {
