@@ -137,9 +137,10 @@ public final class Service {
     /// When a tool call last left `facts.openCalls`, by sbd's clock. Claude saves the call's result only after sbd
     /// answers the hook that ended it.
     var lastCallEnd: Int64?
-    /// The trigger of a resume that came while the paused claude still ran, or whose start failed. The tick launches
-    /// claude for the queued resume message once claude is stopped, even when it exited before its SessionStart. It
-    /// stays set until a launch starts claude or the running claude reports SessionStart.
+    /// The trigger of a resume that came while the paused claude still ran, or whose start failed or waits for a slot
+    /// of the live cap. The tick launches claude for the queued resume message once claude is stopped, even when it
+    /// exited before its SessionStart. It stays set until a launch starts claude or the running claude reports
+    /// SessionStart.
     var resumeLaunch: LaunchTrigger?
     /// When the tick's last launch for a waiting message failed, or nil once claude started.
     var relaunchFailedAt: Int64?
@@ -215,9 +216,10 @@ public final class Service {
   func relaunchIfDue(_ id: String, now: Int64) {
     guard let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now) else { return }
     applyRequestedResetOrDrop(id)
-    do {
+    let launched = logFailure("can't start \(id) for its waiting message") {
       try launch(id, prompt: nil, trigger: trigger)
-    } catch { entries[id]?.relaunchFailedAt = now }
+    }
+    if !launched { entries[id]?.relaunchFailedAt = now }
   }
 
   /// How long a message counts as in flight without its UserPromptSubmit.

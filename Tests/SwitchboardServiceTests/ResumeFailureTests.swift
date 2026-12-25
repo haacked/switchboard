@@ -58,6 +58,11 @@ private let message = "go on"
     try service.queue.sync { try service.store.events(session: "s1", kinds: kinds) }
   }
 
+  /// The message with an image, which sbd pastes after claude starts instead of passing it as the launch's prompt.
+  private func imageMessage(_ home: Home) -> String {
+    Attachments.message(text: message, paths: ["\(home.attachmentsFolder("s1"))/a.png"])
+  }
+
   /// Queues the message as a send to the paused session does.
   private func hold(_ service: Service, _ text: String) throws {
     try service.queue.sync { _ = try service.deliver("s1", text, by: .you, trigger: .send) }
@@ -159,7 +164,7 @@ private let message = "go on"
           let mark = service.entries["s1"]?.conversationMark
           service.entries["s1"]?.clearRequest = mark
         }
-      case .image: text = Attachments.message(text: message, paths: ["\(home.attachmentsFolder("s1"))/a.png"])
+      case .image: text = imageMessage(home)
       case .launcherFile:
         let folder = home.sessionFolder("s1")
         try FileManager.default.createDirectory(
@@ -249,6 +254,35 @@ private let message = "go on"
     }
   }
 
+  /// The resume succeeds while the live cap queues its start, so only its trigger lets the tick start claude after the
+  /// queued start fails.
+  @Test(arguments: [false, true])
+  func theTickRetriesAQueuedStartThatFailed(heldMessage: Bool) throws {
+    try withPaused(config: ["tmux": "/usr/bin/false"]) { service, _ in
+      service.queue.sync {
+        service.record("s1", "resumed", ["prompt": .null, "trigger": "send"])
+        service.record("s1", "exited", [:])
+        service.liveCap = 0
+      }
+      if heldMessage { try hold(service, "held") }
+      #expect(try resume(service, message: message) == nil)
+      #expect(try entry(service).queuedSince != nil)
+
+      try onLargeStack {
+        service.queue.sync {
+          service.liveCap = nil
+          service.runQueuedStarts(now: nowMs())
+        }
+      }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil)
+      #expect(e.pending.map(\.text) == [message] + (heldMessage ? ["held"] : []))
+      let launch = try #require(e.facts.lastLaunch)
+      #expect(Service.relaunchTrigger(e, now: launch + 60_000) == .resume)
+    }
+  }
+
   /// A folder can stay gone, so the tick must not try the start on every pass.
   @Test func theTickWaitsAfterARetryThatFailed() throws {
     try withPaused({ $0.cwd = "\($1.path)/gone" }) { service, _ in
@@ -310,13 +344,15 @@ private let message = "go on"
     case folderGone = "the folder is gone"
     case startRefused = "the start is refused too"
     case liveCapFull = "the live cap is full"
+    case image = "claude started before the store refused a message with an image"
+    case pauseSaveRefused = "the store refuses to save the pause too"
 
     /// The start's own error wins over the store's, and it stays after the store works again.
     var startError: String? {
       switch self {
       case .folderGone: "is gone"
       case .startRefused: "freed the disk space"
-      case .emptyQueue, .heldMessage, .liveCapFull: nil
+      case .emptyQueue, .heldMessage, .liveCapFull, .image, .pauseSaveRefused: nil
       }
     }
   }
@@ -324,40 +360,50 @@ private let message = "go on"
   /// The pause holds the message here, so only the restored pause can give it to the second resume.
   @Test(arguments: Refused.allCases)
   func aMessageThatTheStoreRefusesKeepsThePauseForAnotherResume(_ row: Refused) throws {
-    let pause = Pause(by: .you, reason: "later", since: 1, message: message)
+    func makePause(_ home: Home) -> Pause {
+      Pause(by: .you, reason: "later", since: 1, message: row == .image ? imageMessage(home) : message)
+    }
     let held = row == .heldMessage ? ["held"] : []
     try withPaused(
       {
-        $0.pause = pause
+        $0.pause = makePause($1)
         if row == .folderGone { $0.cwd = "\($1.path)/gone" }
       }
     ) { service, home in
-      for text in held { try hold(service, text) }
+      let pause = makePause(home)
+      let text = try #require(pause.message)
+      for waiting in held { try hold(service, waiting) }
       if row == .startRefused { try addReclaimedNeighbor(service) }
       if row == .liveCapFull { service.queue.sync { service.liveCap = 0 } }
       try refuseEvents("sent", home)
+      if row == .pauseSaveRefused {
+        try refuseSessionSaves(home, when: "json_extract(NEW.json, '$.pause') IS NOT NULL")
+      }
 
       let refused = try #require(try resume(service))
 
       #expect(refused.contains(row.startError ?? "refused"), "\(refused)")
       let kept = try entry(service)
       #expect(kept.session.pause == pause)
-      #expect(try service.queue.sync { try service.store.sessions() }.first { $0.id == "s1" }?.pause == pause)
+      let saved = try service.queue.sync { try service.store.sessions() }.first { $0.id == "s1" }
+      #expect(saved?.pause == (row == .pauseSaveRefused ? nil : pause))
       #expect(kept.pending.map(\.text) == held)
       #expect(kept.queuedSince == nil && kept.queuedTrigger == nil && kept.resumeLaunch == nil)
       #expect(try events(service, ["paused", "unpaused"]).last?.kind == "paused")
-      #expect(try events(service, ["started", "resumed"]).isEmpty)
+      #expect(try events(service, ["started", "resumed"]).count == (row == .image ? 1 : 0))
 
       try allowEvents(home)
+      if row == .pauseSaveRefused { try allowSessionSaves(home) }
       let error = try resume(service)
 
       #expect(row.startError.map { error?.contains($0) == true } ?? (error == nil), "\(error ?? "no error")")
       let after = try entry(service)
       #expect(after.session.pause == nil)
-      #expect(try events(service, ["sent"]).filter { $0.data["text"]?.string == message }.count == 1)
+      #expect(try events(service, ["sent"]).filter { $0.data["text"]?.string == text }.count == 1)
       // A start with an empty queue passes the message to claude as its prompt.
-      #expect(after.pending.map(\.text) == (row == .emptyQueue ? [] : [message] + held))
-      if row == .emptyQueue {
+      let passedAsPrompt = row == .emptyQueue || row == .pauseSaveRefused
+      #expect(after.pending.map(\.text) == (passedAsPrompt ? [] : [text] + held))
+      if passedAsPrompt {
         #expect(try events(service, ["started", "resumed"]).map { $0.data["prompt"]?.string } == [message])
       }
     }
@@ -376,10 +422,12 @@ private let message = "go on"
           service.entries["s1"]?.pauseStopTriedAt = nowMs()
         }
       }
+      let triedAt = try entry(service).pauseStopTriedAt
       try refuseEvents("sent", service.home)
       let refused = try resume(service)
       #expect(refused?.contains("refused") == true, "\(refused ?? "no error")")
       #expect(try entry(service).session.pause != nil)
+      #expect(try entry(service).pauseStopTriedAt == triedAt)
 
       try allowEvents(service.home)
       let error = try resume(service)
