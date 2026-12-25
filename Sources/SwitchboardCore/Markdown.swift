@@ -789,28 +789,37 @@ extension MarkdownText {
     return String(out)
   }
 
-  /// The text with a word joiner, which draws nothing, after each `]` and `<`. A Markdown link, image, or HTML tag needs
-  /// one of them followed at once by its next character, so the text can't hide a URL behind a label.
-  /// A link to a session stays, because wait lines hold them. A web address in angle brackets stays, because it shows its
-  /// own URL. The text keeps its other Markdown, and a bare web or mail address still becomes a link.
+  /// The text with a word joiner, which draws nothing, where Markdown could hide a URL behind a label: after a `]` that a
+  /// link's `(` or a reference definition's `:` follows, and after a `<` that could open a tag or a link.
+  /// A link to a session stays, because wait lines hold them. A web address stays as it is, in angle brackets or with
+  /// brackets inside it, unless it holds `](`. The text keeps its other Markdown.
   /// Use it instead of `escaped` for a string that is also shown as plain text, where a backslash would show.
   static func withoutHiddenLinks(_ text: String) -> String {
-    let scalars = text.unicodeScalars
+    let scalars = Array(text.unicodeScalars)
     var out = String.UnicodeScalarView()
-    for i in scalars.indices {
-      let c = scalars[i]
+    var beforeBracket: Unicode.Scalar?
+    for (i, c) in scalars.enumerated() {
       out.append(c)
-      guard let kept = keptLinks[c] else { continue }
-      let rest = scalars[scalars.index(after: i)...]
-      if !kept.contains(where: { rest.starts(with: $0.unicodeScalars) }) { out.append("\u{2060}") }
+      let rest = scalars[(i + 1)...]
+      let hides: Bool
+      switch c {
+      case "[":
+        beforeBracket = i > 0 ? scalars[i - 1] : nil
+        hides = false
+      case "]" where rest.first == "(": hides = !rest.starts(with: "(\(SessionLink.prefix)".unicodeScalars)
+      case "]" where rest.first == ":":
+        // The port of an IPv6 host, as in `http://[::1]:80`. A definition's `[` starts its line, so it follows neither.
+        let isPort = rest.dropFirst().first.map { ("0"..."9").contains($0) } == true
+        hides = !(isPort && (beforeBracket == "/" || beforeBracket == "@"))
+      case "<":
+        let start = String(String.UnicodeScalarView(rest.prefix(8))).lowercased()
+        hides = !start.hasPrefix("http://") && !start.hasPrefix("https://")
+      default: hides = false
+      }
+      if hides { out.append("\u{2060}") }
     }
     return String(out)
   }
-
-  /// The characters that `withoutHiddenLinks` puts a word joiner after, each with the texts after it that keep the link.
-  private static let keptLinks: [Unicode.Scalar: [String]] = [
-    "]": ["(\(SessionLink.prefix)"], "<": ["http://", "https://"],
-  ]
 
   static let alwaysEscaped = Set("\\`*_[]<>!#|~&".unicodeScalars)
 }

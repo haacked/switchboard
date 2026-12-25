@@ -1114,7 +1114,8 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   static let names = [
     "[x](file:///etc/passwd)", "<file:///etc/passwd>", "<a href=\"smb://h/s\">x</a>", "\u{0600}[x](smb://h/s)",
     "![i](file:///a.png)", "[x][r] [r]: smb://h/s", "\\[x\\](smb://h/s)", "[[x]](smb://h/s)", "[x]\u{0301}(smb://h/s)",
-    "<https://x.example>", "<http:smb://h/s>",
+    "<https://x.example>", "<http:smb://h/s>", "[r]: smb://h/s", "[r]:\tsmb://h/s", "[r]:1 [r]", "[^a]: x",
+    "[a/[r]:1](smb://h/s)", "`<https://x/`[a](smb://h/s)>", "<HTTPS://x/[a](smb://h/s)>",
     "build [arm64]", "build_and_test", "a < b",
   ]
 
@@ -1163,11 +1164,15 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
     #expect(item.callouts.map { asPlainText($0.body) } == ["Failed: \(name)."])
   }
 
-  @Test(arguments: ["<https://github.com/o/r/pull/7>", "https://github.com/o/r/pull/7"])
+  /// The card links each address to exactly itself, beside a link that it does not draw.
+  @Test(arguments: [
+    "https://github.com/o/r/pull/7", "HTTPS://github.com/o/r/pull/7", "https://ci.example/jobs?filter[state]=failed",
+    "https://ci.example/jobs?f[a][b]=1", "http://[::1]:8080/status", "http://me@[::1]:8080/status",
+  ])
   func aRulesReasonKeepsAWebAddressThatShowsItself(_ address: String) {
-    let item = Triage.ruleItem(Verdict(state: .waiting, reason: "see \(address) and [x](smb://h/s)"))
+    let item = Triage.ruleItem(Verdict(state: .waiting, reason: "see <\(address)> and [x](smb://h/s)"))
 
-    #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == ["https://github.com/o/r/pull/7"])
+    #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == [address])
   }
 
   @Test func aRulesReasonKeepsItsSessionLink() {
