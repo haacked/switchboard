@@ -1003,8 +1003,8 @@ public enum Triage {
       // Enable runs a command that the checkout chose, so neither option is the default.
       let dialog = card.serversDialog ?? ServersDialog(count: nil, servers: [])
       return approval(
-        "Claude Code found \(dialog.title(name: codeSpan)) in this project, and asks about them before it starts. "
-          + dialog.note,
+        "Claude Code found \(dialog.title(name: codeSpan)) in this project, and asks about "
+          + "\(dialog.count == 1 ? "it" : "them") before it starts. " + dialog.note,
         allow: dialog.enableLabel, deny: dialog.rejectLabel,
         detail: dialog.isComplete ? nil : "Answer it in the terminal", recommended: false)
     case .mcp:

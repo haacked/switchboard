@@ -1012,8 +1012,7 @@ trust_head() {
 servers_dialog() {
   local key i cursor=0 names=() off=' ' answer='' last
   servers_read
-  last=${#names[@]}
-  [ "$last" = 1 ] && last=2 cursor=2
+  [ "${#names[@]}" = 1 ] && cursor=2
   stty -icanon -echo
   servers_draw
   while [ -z "$answer" ] && read_key; do
@@ -1045,6 +1044,8 @@ servers_read() {
   local name
   names=()
   while IFS= read -r name; do names+=("$name"); done <"$SB_HOME/ask-servers"
+  last=${#names[@]}
+  if [ "$last" = 1 ]; then last=2; fi
 }
 
 # servers_draw: draws the dialog on a cleared screen. Five servers show at most.

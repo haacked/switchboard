@@ -39,7 +39,9 @@ extension Service {
   }
 
   private func trustDialogDue(_ e: Entry) -> Bool {
-    supports(.trustDialog, e.session) && startupDialogDue(e.facts, shown: e.facts.trustLaunch, card: e.facts.trustCard)
+    // The servers dialog follows the trust dialog, so a launch that showed it is past the trust dialog.
+    supports(.trustDialog, e.session) && e.facts.serversLaunch != e.facts.lastLaunch
+      && startupDialogDue(e.facts, shown: e.facts.trustLaunch, card: e.facts.trustCard)
   }
 
   private func serversDialogDue(_ e: Entry) -> Bool {
@@ -60,7 +62,7 @@ extension Service {
     guard trustDialogDue(e), let trust = ClaudeScreen.dialog(screen).flatMap(ClaudeScreen.trustDialog),
       f.trustLaunch != f.lastLaunch || trust.repository != .unnamed
     else { return }
-    var data = startupDialogData(id, f, shown: f.trustLaunch, card: f.trustCard)
+    var data = launchPromptData(id, f)
     // A dialog whose folder sbd can't read still opens a card, which names the session's folder.
     data["folder"] = .string(trust.folder ?? e.session.cwd)
     data["repository"] = trust.repository.recorded.map(JSON.string)
@@ -73,18 +75,10 @@ extension Service {
     guard serversDialogDue(e), let dialog = ClaudeScreen.serversDialog(screen),
       f.serversLaunch != f.lastLaunch || dialog.isComplete
     else { return }
-    var data = startupDialogData(id, f, shown: f.serversLaunch, card: f.serversCard)
+    var data = launchPromptData(id, f)
     data["count"] = dialog.count.map { .number(Double($0)) }
     data["servers"] = .array(dialog.servers.map(JSON.string))
     record(id, "servers_dialog", .object(data))
-  }
-
-  /// The launch fields of a startup dialog's event that can replace `card`, which the launch `shown` opened.
-  private func startupDialogData(_ id: String, _ f: SessionFacts, shown: Int64?, card: Card?) -> [String: JSON] {
-    var data = launchPromptData(id, f)
-    // A restart of sbd forgets `launchSent`. The card that this event replaces still holds the id.
-    if data["sent"] == nil, shown == f.lastLaunch { data["sent"] = card?.input["sent"] }
-    return data
   }
 
   /// The launch fields of a startup dialog's event: the launch, its prompt, and the id of the prompt's `sent` event.

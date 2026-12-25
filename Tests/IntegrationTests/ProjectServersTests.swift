@@ -110,6 +110,51 @@ import Testing
     try waitForTheReply(sbd, id)
   }
 
+  /// sbd reads the dialog again while the card can only be answered in the terminal.
+  @Test func aDialogThatSbdCanReadLaterReplacesTheCard() throws {
+    let sbd = try instance((1...7).map { "s\($0)" })
+    let (id, first) = try stopped(sbd)
+    try #require(first.serversDialog?.isComplete == false)
+    try show(sbd, Self.three)
+
+    try sbd.press(id, "Up")
+
+    try sbd.waitFor(id, "the complete card") {
+      $0.cards.map(\.serversDialog) == [ServersDialog(count: 3, servers: Self.three)]
+    }
+    try sbd.sb("allow", id)
+    #expect(file(sbd, "servers-answer") == "enabled phrocs posthog-local trunk\n")
+    try sbd.waitFor(id, "the launch prompt's reply") { $0.lastReply == "Done: hello" }
+  }
+
+  /// The next dialog's card keeps the id of the launch prompt's `sent` event, whether the user trusts the folder in the
+  /// terminal or on the card.
+  @Test(arguments: [true, false])
+  func theCardAfterATrustCardAndARestartKeepsTheLaunchPromptsSentEvent(_ inTerminal: Bool) throws {
+    let sbd = try instance()
+    FileManager.default.createFile(atPath: "\(sbd.home.path)/ask-trust", contents: nil)
+    let s = try decode(SessionSummary.self, sbd.sb("new", "--json", sbd.work))
+    try sbd.waitFor(s.id, "the trust card") { $0.cards.map(\.kind) == [.trust] }
+    try sbd.sb("stop", s.id)
+    try sbd.waitFor(s.id, "the stop") { $0.claudePid == nil && $0.cards.isEmpty }
+    try sbd.sb("send", s.id, "hello")
+    let trust = try sbd.waitFor(s.id, "the resume's trust card") { $0.cards.contains { $0.input["sent"] != nil } }
+    let sent = try #require(trust.cards.first?.input["sent"])
+
+    sbd.stopSbd()
+    try sbd.startSbd()
+    if inTerminal {
+      try sbd.press(s.id, "Down")
+      try sbd.press(s.id, "Enter")
+    } else {
+      try sbd.sb("allow", s.id)
+    }
+
+    let shown = try sbd.waitFor(s.id, "the servers card alone") { $0.cards.map(\.kind) == [.projectServers] }
+    #expect(shown.cards.first?.input["sent"] == sent)
+    #expect(shown.cards.first?.input["prompt"] == "hello")
+  }
+
   /// The user answers the trust dialog in the terminal, so no event closes its card before the next dialog shows.
   @Test func theDialogReplacesATrustCardThatTheTerminalAnswered() throws {
     let sbd = try instance()

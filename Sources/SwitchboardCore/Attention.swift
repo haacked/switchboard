@@ -104,8 +104,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var trustLaunch: Int64?
   /// Whether claude exited at the workspace trust dialog since its last launch.
   public var exitedAtTrust = false
-  /// The last new MCP servers dialog. A launch clears it.
-  public var serversDialog: Box<ServersLaunch>?
+  /// What sbd recorded about the last new MCP servers dialog. A launch clears it.
+  public var serversRecord: Box<ServersLaunch>?
   /// Whether claude exited or stopped at the account dialog since its last launch. sbd then starts it again only
   /// for a new message, because the next start shows the dialog again.
   public var exitedAtAccountDialog = false
@@ -471,7 +471,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       lastLaunchPrompt = d["prompt"]?.string
       lastResumeTrigger = event.kind == "resumed" ? d["trigger"]?.string.flatMap(LaunchTrigger.init) : nil
       exitedAtTrust = false
-      serversDialog = nil
+      serversRecord = nil
       exitedAtAccountDialog = false
       codeModeRefusal = nil
       hookSinceLaunch = false

@@ -32,8 +32,8 @@ extension ClaudeScreen {
   public static let enableOneItem = "Use this MCP server"
 
   /// The new MCP servers dialog at the bottom of the screen, or nil when the screen doesn't end with its footer. A
-  /// pane that cuts the dialog or wraps its text still gives one, which isn't complete, so that the session gets a
-  /// card. The dialog is complete only when all of its text is what Claude Code draws, every box is ticked, and every
+  /// pane that cuts the dialog or wraps a server's name still gives one, which isn't complete, so that the session gets
+  /// a card. The dialog is complete only when all of its text is what Claude Code draws, every box is ticked, and every
   /// name is whole. The position of the highlight doesn't matter.
   public static func serversDialog(_ screen: String) -> ServersDialog? {
     let lines = screen.split(separator: "\n", omittingEmptySubsequences: false).map(trimmedEnd)
@@ -153,11 +153,15 @@ extension Card {
 }
 
 extension ServersDialog {
+  /// The count, such as "2 new MCP servers", or "new MCP servers" when sbd can't read it.
+  public var counted: String {
+    count.map { $0 == 1 ? "1 new MCP server" : "\($0) new MCP servers" } ?? "new MCP servers"
+  }
+
   /// The count and the names, such as "2 new MCP servers: alpha and beta". `format` writes a name.
   public func title(name format: (String) -> String = { $0 }) -> String {
-    let what = count.map { $0 == 1 ? "1 new MCP server" : "\($0) new MCP servers" } ?? "new MCP servers"
-    guard !servers.isEmpty else { return what }
-    return "\(what)\(isComplete ? ": " : ", including ")\(englishList(servers.map(format)))"
+    guard !servers.isEmpty else { return counted }
+    return "\(counted)\(isComplete ? ": " : ", including ")\(englishList(servers.map(format)))"
   }
 
   /// The labels of the card's answers.
@@ -188,8 +192,8 @@ extension SessionFacts {
   public var serversCard: Card? { cards.first { $0.kind == .projectServers } }
 
   /// The launch whose new MCP servers dialog opened a card.
-  public var serversLaunch: Int64? { serversDialog?.value.launch }
+  public var serversLaunch: Int64? { serversRecord?.value.launch }
 
   /// Whether claude exited at the new MCP servers dialog since its last launch.
-  public var exitedAtServers: Bool { serversDialog?.value.exited == true }
+  public var exitedAtServers: Bool { serversRecord?.value.exited == true }
 }

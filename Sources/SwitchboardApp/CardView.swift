@@ -117,7 +117,7 @@ struct CardView: View {
   private var projectServers: some View {
     if let dialog = card.serversDialog {
       VStack(alignment: .leading, spacing: 8) {
-        Text("Claude Code found new MCP servers in this project").font(.headline)
+        Text(verbatim: "Claude Code found \(dialog.counted) in this project").font(.headline)
         if !dialog.servers.isEmpty { Self.textBox(dialog.servers.joined(separator: "\n"), maxHeight: 100) }
         HStack {
           Group {

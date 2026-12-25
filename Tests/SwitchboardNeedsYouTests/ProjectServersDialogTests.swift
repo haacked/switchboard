@@ -92,6 +92,8 @@ struct ChangedServersScreen: Sendable, CustomTestStringConvertible {
     .init("first box unticked", .three, [("❯ [✔] phrocs", "❯ [ ] phrocs")]),
     .init("middle box unticked", .three, [("[✔] posthog-local", "[ ] posthog-local")]),
     .init("last box unticked", .three, [("[✔] trunk", "[ ] trunk")]),
+    .init("a zero-width space in a name", .three, [("[✔] trunk", "[✔] tru\u{200B}nk")]),
+    .init("a right-to-left override in a name", .three, [("[✔] trunk", "[✔] \u{202E}trunk")]),
     .init("a row removed", .three, [("    [✔] posthog-local\n", "")]),
     .init("a row added", .three, [fourth]),
     .init("a higher count", .three, [(title, "4 new MCP servers")]),
@@ -139,6 +141,12 @@ struct ChangedServersScreen: Sendable, CustomTestStringConvertible {
   func isCompleteOnlyWhenTheCountIsTheNumberOfServers(_ count: Int?, _ servers: [String], _ complete: Bool) {
     #expect(ServersDialog(count: count, servers: servers).isComplete == complete)
   }
+
+  /// The app's headline shows the count, because an incomplete card doesn't name every server.
+  @Test(arguments: [(1, "1 new MCP server"), (7, "7 new MCP servers"), (nil, "new MCP servers")] as [(Int?, String)])
+  func countedSaysHowManyServersTheDialogHas(_ count: Int?, _ text: String) {
+    #expect(ServersDialog(count: count, servers: ["a"]).counted == text)
+  }
 }
 
 @Suite struct ClaudeScreenServers {
@@ -185,12 +193,12 @@ struct ChangedServersScreen: Sendable, CustomTestStringConvertible {
     #expect(!read.isComplete)
   }
 
-  /// A dialog that wraps still opens a card. If it reads as complete, it must hold the real names.
+  /// Only the text around the names wraps.
   @Test(arguments: ServersScreen.narrow)
-  func aNarrowPaneStillShowsADialog(_ screen: ServersScreen) throws {
+  func readsEveryServerInANarrowPane(_ screen: ServersScreen) throws {
     let read = try #require(ClaudeScreen.serversDialog(try screenFixture(screen.fixture)))
 
-    #expect(!read.isComplete || read == screen.dialog)
+    #expect(read == screen.dialog)
   }
 
   @Test(arguments: try otherFixtures())
@@ -214,7 +222,7 @@ struct ChangedServersScreen: Sendable, CustomTestStringConvertible {
 
   @Test(arguments: ChangedServersScreen.unreadable)
   func aChangedDialogIsNotComplete(_ changed: ChangedServersScreen) throws {
-    #expect(ClaudeScreen.serversDialog(try changed.text())?.isComplete != true)
+    #expect(ClaudeScreen.serversDialog(try changed.text())?.isComplete == false)
   }
 
   @Test(arguments: highlights)
@@ -440,6 +448,13 @@ struct ChangedServersScreen: Sendable, CustomTestStringConvertible {
     #expect(facts(serversLaunch() + [serversClosed(5)]).cards.isEmpty)
   }
 
+  /// The exit moves the launch's prompt to the queue, so it is no longer on its way.
+  @Test func serversClosedClearsThePromptOnItsWay() throws {
+    try #require(facts(serversLaunch()).promptOnItsWaySince != nil)
+
+    #expect(facts(serversLaunch() + [serversClosed(5)]).promptOnItsWaySince == nil)
+  }
+
   @Test func serversClosedForAnotherCardLeavesIt() {
     #expect(facts(serversLaunch() + [serversClosed(99)]).cards.map(\.id) == [5])
   }
@@ -604,6 +619,13 @@ struct ChangedServersScreen: Sendable, CustomTestStringConvertible {
     #expect(shown.primary == nil)
   }
 
+  @Test(arguments: [(["solo"], "asks about it before"), (["a", "b"], "asks about them before")])
+  func theSummaryCountsTheServersItAsksAbout(_ servers: [String], _ words: String) throws {
+    let shown = try #require(item(facts(serversLaunch(count: servers.count, servers: servers))))
+
+    #expect(shown.summary.contains(words), "\(shown.summary)")
+  }
+
   /// The app draws the summary as Markdown.
   @Test(arguments: [capturedServers, ["solo"], ["__init__", "*b*"], ["[docs](https://example.com)"], ["a`b"]])
   func theSummaryShowsEachNameInACodeSpan(_ servers: [String]) throws {
@@ -616,7 +638,8 @@ struct ChangedServersScreen: Sendable, CustomTestStringConvertible {
   func anIncompleteCardSaysToAnswerInTheTerminal(_ count: Int?, _ servers: [String]) throws {
     let shown = try #require(item(facts(serversLaunch(count: count, servers: servers))))
 
-    #expect(shown.summary.contains("terminal"))
+    #expect(shown.summary.contains("can't read every server"))
+    #expect(shown.options.map(\.detail) == Array(repeating: "Answer it in the terminal", count: 2))
   }
 
   @Test func anExitAtTheDialogIsARuleItem() throws {

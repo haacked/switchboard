@@ -534,12 +534,12 @@ extension SessionFacts {
       if trustCard?.trustNeedsTerminal == true { cards.removeAll { $0.kind == .trust } }
       if trustCard == nil { cards.append(Card(trustDialog: event)) }
     case "servers_dialog":
-      serversDialog = Box(ServersLaunch(launch: d["launch"]?.int.map(Int64.init)))
+      serversRecord = Box(ServersLaunch(launch: d["launch"]?.int.map(Int64.init)))
       // The dialog follows the trust dialog, so an answer in the terminal closed that one.
       cards.removeAll { $0.kind == .trust || ($0.kind == .projectServers && $0.needsTerminal) }
       if serversCard == nil { cards.append(Card(serversDialog: event)) }
     case "servers_closed":
-      serversDialog = Box(ServersLaunch(launch: serversLaunch, exited: true))
+      serversRecord = Box(ServersLaunch(launch: serversLaunch, exited: true))
       promptOnItsWaySince = nil
       if let card { cards.remove(at: card) }
     case "account_dialog":
