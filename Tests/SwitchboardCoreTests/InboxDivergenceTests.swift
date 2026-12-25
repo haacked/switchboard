@@ -76,25 +76,17 @@ private func summaryText(_ item: TriageItem) -> String {
     #expect(Attention.evaluate(s, offered, now: 10).state == .waiting)
   }
 
-  @Test func aQuestionThatAPromptAnsweredIsNotAFinding() {
+  /// The prompt's turn ended without a Stop, so the session never answered it and the question still shows.
+  @Test func aQuestionShowsUnderAWaitAfterATurnWithoutAStop() throws {
     let s = session(wait: "the deploy")
-    let interrupted = facts([
+    let f = facts([
       event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, proseQuestion),
       event("UserPromptSubmit", 2, ["prompt": "Postgres"]), event("idle", 3),
     ])
-    #expect(auditSummary(interrupted, session: s).state == .waiting)
-    #expect(auditChecks(interrupted, session: s).isEmpty)
-    let jobReport = facts([
-      event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, proseQuestion),
-      event("UserPromptSubmit", 2, ["prompt": "<task-notification>the job ended</task-notification>"]),
-      event("idle", 3),
-    ])
-    #expect(auditChecks(jobReport, session: s) == [.unansweredQuestion])
-    let peer = facts([
-      event("UserPromptSubmit", 0, ["prompt": "go"]), stop(1, 1, proseQuestion),
-      event("UserPromptSubmit", 2, ["prompt": .string(peerMessage)]), event("idle", 3),
-    ])
-    #expect(auditChecks(peer, session: s) == [.unansweredQuestion])
+    let summary = auditSummary(f, session: s)
+    #expect(summary.state == .needsYou)
+    #expect(try #require(summary.triage).source != .rule)
+    #expect(auditChecks(f, session: s).isEmpty)
   }
 
   @Test func aJobReportTurnKeepsTheQuestionBeforeIt() throws {

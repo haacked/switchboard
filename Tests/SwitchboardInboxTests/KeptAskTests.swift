@@ -3,9 +3,9 @@ import Testing
 
 @testable import SwitchboardCore
 
-private let jobReport = "<task-notification>\n<status>completed</status>\n</task-notification>"
-private let subagentResult = "<agent-message from=\"reviewer\">\nNo findings.\n</agent-message>"
-private let databaseOptions: [JSON] = [postgres, ["label": "SQLite", "message": "Use SQLite."]]
+let jobReport = "<task-notification>\n<status>completed</status>\n</task-notification>"
+let subagentResult = "<agent-message from=\"reviewer\">\nNo findings.\n</agent-message>"
+let databaseOptions: [JSON] = [postgres, ["label": "SQLite", "message": "Use SQLite."]]
 
 /// A main prompt. Its id is `t`, because a kept ask's message key is the id of a report's prompt.
 private func prompt(_ text: String, _ t: Int64) -> Event {
