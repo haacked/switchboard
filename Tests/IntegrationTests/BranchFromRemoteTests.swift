@@ -33,6 +33,9 @@ private struct Bench {
     if checkout == .singleBranch {
       try b.sbd.git(b.repo, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
     }
+    if checkout == .staleTrackingRef {
+      try b.sbd.git(b.repo, "update-ref", "refs/remotes/origin/\(branch)", b.head)
+    }
     return (b, tip)
   }
 
@@ -105,11 +108,15 @@ private func pushBranch(_ name: String = branch, to remote: String) throws -> St
 
   enum Checkout {
     case full, singleBranch
+    /// The remote-tracking ref is at a commit that the remote's branch doesn't have, as after a force-push.
+    case staleTrackingRef
   }
 
   // MARK: The remote has the branch
 
-  @Test(arguments: [(.mac, .full), (.mac, .singleBranch), (.host, .full)] as [(Place, Checkout)])
+  @Test(
+    arguments: [(.mac, .full), (.mac, .singleBranch), (.mac, .staleTrackingRef), (.host, .full)]
+      as [(Place, Checkout)])
   func aBranchOnlyOnTheRemoteStartsAtItsTipAndTracksIt(_ place: Place, _ checkout: Checkout) throws {
     let (b, tip) = try Bench.withPushedBranch(place, checkout)
 
@@ -137,16 +144,19 @@ private func pushBranch(_ name: String = branch, to remote: String) throws -> St
     case staleTrackingRef
     /// Another remote has the branch, but sbd asks only origin.
     case onAnotherRemote
+    /// `ls-remote` lists this branch too, because its name ends in the ref that sbd asks for.
+    case onlyALongerName
   }
 
   @Test(arguments: Missing.allCases)
   func aBranchThatOriginLacksStartsAtHead(_ missing: Missing) throws {
     let b = try Bench()
-    _ = try b.addRemote("origin")
+    let origin = try b.addRemote("origin")
     switch missing {
     case .neverPushed: break
     case .staleTrackingRef: try b.sbd.git(b.repo, "update-ref", "refs/remotes/origin/\(branch)", b.first)
     case .onAnotherRemote: _ = try pushBranch(to: try b.addRemote("fork"))
+    case .onlyALongerName: _ = try pushBranch("x/refs/heads/\(branch)", to: origin)
     }
 
     let s = try b.start()
@@ -186,10 +196,60 @@ private func pushBranch(_ name: String = branch, to remote: String) throws -> St
     #expect(r.stderr.contains("--base HEAD"), "\(text(r))")
   }
 
+  /// The remote answers, and the fetch can't move the old tracking ref while its lock file exists.
+  @Test func aFetchThatFailsFailsTheStartAndLeavesNothing() throws {
+    let (b, _) = try Bench.withPushedBranch()
+    let tracking = "refs/remotes/origin/\(branch)"
+    try b.sbd.git(b.repo, "update-ref", tracking, b.first)
+    try #require(FileManager.default.createFile(atPath: "\(b.repo)/.git/\(tracking).lock", contents: nil))
+
+    let r = try b.sbd.expectNoTrace(in: b.repo) { try b.new(["--branch", branch]) }
+
+    #expect(r.status != 0, "\(text(r))")
+    #expect(r.stderr.contains("can't fetch it"), "\(text(r))")
+  }
+
+  // MARK: A start that fails after the branch is made
+
+  /// A file is where the worktree's parent folder would go.
+  @Test func aWorktreeThatCannotBeMadeLeavesNoBranch() throws {
+    let (b, _) = try Bench.withPushedBranch()
+    let folder = "\(b.sbd.home.path)/worktrees/ledger"
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    try #require(FileManager.default.createFile(atPath: "\(folder)/haacked", contents: nil))
+
+    let r = try b.sbd.expectNoTrace(in: b.repo) { try b.new(["--branch", branch]) }
+
+    #expect(r.status != 0, "\(text(r))")
+  }
+
+  // MARK: A branch that reads as a git option
+
+  /// `git branch -D <base>` deletes the base, and `git branch -f <base>` moves it to HEAD.
+  @Test(arguments: ["-D", "-f"])
+  func aBranchNamedAsAnOptionLeavesTheBaseAlone(_ name: String) throws {
+    let b = try Bench()
+    try b.sbd.git(b.repo, "branch", "victim", b.first)
+
+    let r = try b.sbd.expectNoTrace(in: b.repo) { try b.new(["--branch", name, "--base", "victim"]) }
+
+    #expect(r.status != 0, "\(text(r))")
+    #expect(try b.sbd.git(b.repo, "rev-parse", "refs/heads/victim") == b.first)
+  }
+
   // MARK: No remote is needed
 
   enum Unasked: CaseIterable {
-    case noRemote, baseHead, localBranch
+    case noRemote, baseHead, madeUpNameWithBase, localBranch
+
+    /// "Pushed" makes the name of `branch`.
+    var args: [String] {
+      switch self {
+      case .noRemote, .localBranch: ["--branch", branch]
+      case .baseHead: ["--branch", branch, "--base", "HEAD"]
+      case .madeUpNameWithBase: ["--worktree", "--name", "Pushed", "--base", "HEAD"]
+      }
+    }
   }
 
   @Test(arguments: Unasked.allCases)
@@ -198,9 +258,21 @@ private func pushBranch(_ name: String = branch, to remote: String) throws -> St
     if unasked != .noRemote { _ = try b.addUnreadableOrigin() }
     if unasked == .localBranch { try b.sbd.git(b.repo, "branch", branch, b.first) }
 
-    let s = try b.start(["--branch", branch] + (unasked == .baseHead ? ["--base", "HEAD"] : []))
+    let s = try b.start(unasked.args)
 
     try b.expectWorktree(s, at: unasked == .localBranch ? b.first : b.head)
+  }
+
+  @Test func aFollowupWithABaseStartsWithoutAReadableRemote() throws {
+    let b = try Bench()
+    _ = try b.addUnreadableOrigin()
+    let f = try add(b.sbd, ["prompt": "Pushed."])
+
+    let s = try decode(
+      SessionSummary.self,
+      b.sbd.sb("followup", "start", "--json", f.id, "--path", b.repo, "--base", "HEAD"))
+
+    try b.expectWorktree(s, at: b.head)
   }
 
   // MARK: Names that sbd makes up

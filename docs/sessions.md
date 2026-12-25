@@ -6,15 +6,15 @@ In the app, press ⌘N to start a session. Pick a repository from the list of th
 
 ## Where a new worktree's branch starts
 
-A branch that the repository already has locally is checked out as it is. For any other branch, `--base` names the commit that it starts from. Without `--base`, sbd asks the remote for the branch:
+A branch that the repository already has locally is checked out as it is, except that `sb spawn`, `sb issues start`, and the start of a work item refuse it. For any other branch, `--base` names the commit that it starts from. Without `--base`, sbd asks the remote for the branch:
 
 - When the remote has the branch, sbd fetches it, starts the local branch at its tip, and sets its upstream, so the session works on the pushed commits.
 - When the remote answers that it doesn't have the branch, or the repository has no remote, the branch starts at the HEAD of the folder you named.
-- When sbd can't tell, such as when the remote can't be reached or refuses the login, the start fails and says why. It makes no session, branch, or worktree. `--base HEAD` starts a new branch without asking.
+- When sbd can't tell, such as when the remote can't be reached or refuses the login, the start fails and says why. It makes no session, branch, or worktree. With `sb new`, `sb spawn`, and `sb followup start`, `--base HEAD` starts a new branch without asking. The New Session sheet, `sb issues start`, and the start of a work item have no such option.
 
-The remote is `origin`, or the repository's only remote when that has another name. With several remotes and none named `origin`, the start fails. sbd asks no other remote, so a branch that only your `upstream` has counts as new. The remote gets 60 seconds to answer and the fetch 180.
+The remote is `origin`, or the repository's only remote when that has another name. With several remotes and none named `origin`, the start fails. sbd asks no other remote, so a branch that only your `upstream` has counts as new. The remote gets 60 seconds to answer and the fetch 180. When the fetch fails or takes longer, the start fails too, and makes no session, branch, or worktree.
 
-This holds for the app's New Session sheet, `sb new`, `sb spawn`, `sb issues start`, the start of a work item, and `sb followup start`, on this Mac and on a remote host, where the host's own git asks. A name that sbd makes up is different, because it means a new branch: `sb new --worktree` picks another name when the remote has it, and `sb followup start` without a branch refuses.
+This holds for the app's New Session sheet, `sb new`, `sb spawn`, `sb issues start`, the start of a work item, and `sb followup start`, on this Mac and on a remote host, where the host's own git asks. A host with the perSession layout follows [its own rules](remote-hosts.md#per-session-boxes), because its session runs in its box's checkout and not in a new worktree. A name that sbd makes up is different, because it means a new branch: `sb new --worktree` picks another name when the remote has it, and `sb followup start` refuses when the remote has it, unless `--branch` or the follow-up itself names the branch.
 
 ## The session header
 

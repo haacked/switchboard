@@ -15,7 +15,9 @@ extension Service {
     guard let remote = remotes.contains("origin") ? "origin" : remotes.first else { return nil }
     guard remote == "origin" || remotes.count == 1 else {
       throw unknownStart(
-        branch, "\(repo) has no remote named origin, and sbd can't tell which of its \(remotes.count) remotes to ask")
+        branch,
+        "\(repo) has no remote named origin, and sbd can't tell which of its \(remotes.count) remotes to ask. Name one "
+          + "of them origin to have sbd ask it")
     }
     let listed = try answer(
       of: try listRemoteBranch(repo, remote, branch, at: site, limit: .network(seconds: Self.askRemoteSeconds)),
@@ -31,10 +33,11 @@ extension Service {
 
   /// Makes the local branch at `base`. Without a base, it makes it at the remote's branch of that name with that branch
   /// as its upstream, or at HEAD when `remoteHolding` finds none. A failure leaves no local branch. It runs off the
-  /// state queue.
+  /// state queue. The `--` before the names keeps git from reading a branch such as `-D` as an option, which would
+  /// delete the base.
   func makeBranch(_ branch: String, base: String?, in repo: String, at site: any SessionSite) throws {
     guard base == nil, let remote = try remoteHolding(branch, of: repo, at: site) else {
-      _ = try gitOutput(repo, ["branch", branch, base ?? "HEAD"], at: site, limit: .unlimited)
+      _ = try gitOutput(repo, ["branch", "--", branch, base ?? "HEAD"], at: site, limit: .unlimited)
       return
     }
     let tracking = "refs/remotes/\(remote)/\(branch)"
@@ -43,9 +46,9 @@ extension Service {
       of: try runGit(repo, fetch, at: site, limit: .network(seconds: Self.fetchBranchSeconds)),
       within: Self.fetchBranchSeconds
     ) { APIError("\(remote) has \(branch), but git can't fetch it into \(repo): \($0)") }
-    _ = try gitOutput(repo, ["branch", "--no-track", branch, tracking], at: site, limit: .unlimited)
+    _ = try gitOutput(repo, ["branch", "--no-track", "--", branch, tracking], at: site, limit: .unlimited)
     do {
-      let track = ["branch", "--set-upstream-to=\(tracking)", branch]
+      let track = ["branch", "--set-upstream-to=\(tracking)", "--", branch]
       guard try runGit(repo, track, at: site, limit: .unlimited).status != 0 else { return }
       // git tracks only a branch that the remote's fetch refspec maps, and a single-branch clone maps only one.
       _ = try gitOutput(repo, ["remote", "set-branches", "--add", remote, branch], at: site, limit: .unlimited)
@@ -58,13 +61,13 @@ extension Service {
 
   /// Deletes a branch that this start made. git refuses when a worktree has it checked out.
   func deleteNewBranch(_ branch: String, in repo: String, at site: any SessionSite) {
-    _ = try? gitOutput(repo, ["branch", "-D", branch], at: site, limit: .unlimited)
+    _ = try? gitOutput(repo, ["branch", "-D", "--", branch], at: site, limit: .unlimited)
   }
 
   private func unknownStart(_ branch: String, _ reason: String) -> APIError {
     APIError(
-      "can't check whether the remote has \(branch), so sbd made no branch: \(reason). Pass --base HEAD to start a "
-        + "new branch without asking the remote")
+      "can't check whether the remote has \(branch), so sbd made no branch: \(reason). To start a new "
+        + "branch without asking the remote, pass --base HEAD to sb new, sb spawn, or sb followup start")
   }
 
   /// The output of a git command that contacted a remote. `failure` makes the error from git's message without URLs,
