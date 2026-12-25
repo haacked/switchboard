@@ -401,8 +401,8 @@ extension Service {
       try requireNoUnseenTurn(session, marked: marked)
       try requireNoSavedFiles(session)
       try requireFinishedResume(session)
-      _ = try checkDoneWorktree(session, in: session.cwd)
-      try requireOnlyOwnProcesses(session)
+      let gitFolder = try checkDoneWorktree(session, in: session.cwd).gitFolder
+      try requireOnlyOwnProcesses(session, gitFolder: gitFolder)
       try stopDoneSession(session, marked: marked)
       let checked = try checkDoneWorktree(session, in: session.cwd, searching: false)
       try requireNoUnseenTurn(session, marked: marked)
@@ -460,10 +460,11 @@ extension Service {
   /// Throws while a process uses the folder that neither `SessionProcesses.classify` nor `PaneStop.ownPids` finds to
   /// be the session's own, or while the shell pane runs a command. A login shell still runs commands while it starts,
   /// and sbd's own git commands run in the folder, so it looks again for up to `stopWaitSeconds`. It signals nothing.
-  private func requireOnlyOwnProcesses(_ session: Session) throws {
+  private func requireOnlyOwnProcesses(_ session: Session, gitFolder: String) throws {
     let deadline = Date().addingTimeInterval(config.stopWaitSeconds)
     while true {
       do {
+        stopGitsFileWatcher(of: session, gitFolder: gitFolder)
         guard let fresh = try freshSnapshot(of: session) else {
           throw GitUnanswered(description: "sbd can't read the panes and their processes")
         }
@@ -492,6 +493,16 @@ extension Service {
         Thread.sleep(forTimeInterval: 0.25)
       }
     }
+  }
+
+  /// Asks git to stop its own file watcher of the worktree, which holds the folder open. git starts it again when it
+  /// needs it, so this loses nothing when the worktree stays. When the watcher doesn't stop, the look at the processes
+  /// finds it.
+  private func stopGitsFileWatcher(of session: Session, gitFolder: String) {
+    guard let socket = linkStatus("\(gitFolder)/fsmonitor--daemon.ipc"), socket.st_mode & S_IFMT == S_IFSOCK else {
+      return
+    }
+    _ = try? gitOutput(session.cwd, ["fsmonitor--daemon", "stop"], at: mac)
   }
 
   /// Makes a look at the processes slow in a test, so that claude starts a process during each look.

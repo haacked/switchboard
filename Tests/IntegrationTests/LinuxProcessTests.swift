@@ -78,7 +78,7 @@
       var unlisted = false
       _ = Processes.firstUse(
         of: getpid(), countingFolders: true, unlisted: { unlisted = true },
-        read: { isHidden($0) ? .hidden : Processes.linkTarget($0) }
+        read: { isHidden($0) ? .hidden : Processes.procLinkTarget($0) }
       ) { _ in false }
 
       #expect(unlisted == (hidden != nil))

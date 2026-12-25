@@ -882,6 +882,18 @@ import Testing
     #expect(!itemExists(at: marker))
   }
 
+  @Test func whatAStoppedFileWatcherLeftInACheckoutKeepsNothing() throws {
+    let (sbd, repo, s, mirror) = try removableWithMirror()
+    let tip = try sbd.tip(s)
+    let checkout = try addCheckout(sbd, s, of: mirror)
+    try FileManager.default.createDirectory(
+      atPath: "\(checkout)/.git/fsmonitor--daemon/cookies", withIntermediateDirectories: true)
+
+    try sbd.sb("done", s.id)
+
+    try sbd.expectDoneRemoved(repo, s, at: tip)
+  }
+
   /// git answers in the worktree itself, so only the check of the checkout meets the command that hangs.
   @Test func aGitCommandThatDoesNotAnswerInACheckoutHoldsTheRemoval() throws {
     let (sbd, repo, s, mirror) = try removableWithMirror(config: ["gitTimeoutSeconds": 1])

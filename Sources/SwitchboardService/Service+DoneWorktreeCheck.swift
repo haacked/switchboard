@@ -205,7 +205,8 @@ extension Service {
     if let inner { throw APIError("another worktree of the repository is inside the folder, at \(inner.path).") }
   }
 
-  /// What is in a git folder, with the names inside each folder down to `depth`. It throws when it can't read one.
+  /// What is in a git folder, with the names inside each folder down to `depth`. In the folder of git's file watcher,
+  /// it goes one level further, to the files that the watcher writes. It throws when it can't read a folder.
   func gitFolderEntries(_ admin: String, depth: Int = 1) throws -> [String: GitFolderEntry] {
     func entries(_ folder: String, depth: Int) throws -> [String: GitFolderEntry] {
       var found: [String: GitFolderEntry] = [:]
@@ -215,7 +216,9 @@ extension Service {
         found[name] =
           switch status.st_mode & S_IFMT {
           case S_IFREG: .file(size: Int(status.st_size))
-          case S_IFDIR: .folder(depth > 0 ? try entries(path, depth: depth - 1) : [:])
+          case S_IFSOCK: .socket
+          case S_IFDIR:
+            .folder(depth > 0 ? try entries(path, depth: name == "fsmonitor--daemon" ? depth : depth - 1) : [:])
           default: .other
           }
       }

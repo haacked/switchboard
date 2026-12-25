@@ -90,7 +90,7 @@ sbd keeps the worktree unless it can show that a resume brings everything back. 
 - a socket, a pipe, or a device among the files to save, or a folder that sbd can't read
 - another session in the folder, another worktree inside it, or a worktree that was made from it
 - a schedule on the session, or a reclaim that hasn't been restored
-- a command that runs in the shell terminal, or a process that uses the folder and isn't the session's own, such as an editor, or a file watcher that only holds a folder in it open, which `sb cleanup` ignores
+- a command that runs in the shell terminal, or a process that uses the folder and isn't the session's own, such as an editor, or a file watcher that only holds a folder in it open, which `sb cleanup` ignores. sbd stops the watcher that git runs for the worktree under `core.fsmonitor`
 - a process of yours whose open files sbd can't list, wherever it runs, such as your systemd manager on Linux
 - a repository that is gone, that is not the main checkout, or that the worktree can't be made again from, a branch that moved during the removal, or a `.git` file that names git's folder by a relative path
 - a conversation whose transcript sbd can't find, because sbd then can't tell whether a prompt came after you marked the session done

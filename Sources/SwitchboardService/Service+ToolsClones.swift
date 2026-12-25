@@ -217,7 +217,7 @@ extension Service {
         switch entry {
         case .file: return [prefix + name]
         case .folder(let inside): return try files(inside, "\(prefix)\(name)/")
-        case .other: throw APIError("\(folder)/\(prefix)\(name) is neither a file nor a folder.")
+        case .socket, .other: throw APIError("\(folder)/\(prefix)\(name) is neither a file nor a folder.")
         }
       }
     }

@@ -203,6 +203,47 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
     try sbd.expectDoneRemoved(repo, s, at: try sbd.git(repo, "rev-parse", "refs/heads/haacked/feature"))
   }
 
+  /// git keeps the watcher's folder after the watcher stops.
+  @Test func whatAStoppedFileWatcherLeftDoesNotKeepTheWorktree() throws {
+    let (sbd, repo, s) = try removable()
+    let tip = try sbd.tip(s)
+    try FileManager.default.createDirectory(
+      atPath: "\(try sbd.gitFolder(s))/fsmonitor--daemon/cookies", withIntermediateDirectories: true)
+
+    try sbd.sb("done", s.id)
+
+    try sbd.expectDoneRemoved(repo, s, at: tip)
+  }
+
+  /// The rule must see the files in the folder that git's watcher makes for itself.
+  @Test func aFileWithTextInTheFileWatchersFolderKeepsTheWorktree() throws {
+    let (sbd, repo, s) = try removable()
+    let file = "\(try sbd.gitFolder(s))/fsmonitor--daemon/cookies/notes.txt"
+    try write("mine", to: file)
+
+    try sbd.expectDoneKeeps(repo, s, because: ["fsmonitor--daemon"]) {
+      try FileManager.default.removeItem(atPath: file)
+    }
+  }
+
+  // Not every git for Linux has the file watcher.
+  #if os(macOS)
+    @Test func aRunningFileWatcherDoesNotKeepTheWorktree() throws {
+      let (sbd, repo, s) = try removable()
+      let tip = try sbd.tip(s)
+      let gitFolder = try sbd.gitFolder(s)
+      try sbd.git(s.cwd, "fsmonitor--daemon", "start")
+      defer { _ = try? runCommand("/usr/bin/git", ["-C", s.cwd, "fsmonitor--daemon", "stop"]) }
+      try sbd.git(s.cwd, "-c", "core.fsmonitor=true", "status")
+      try #require(itemExists(at: "\(gitFolder)/fsmonitor--daemon.ipc"))
+
+      try sbd.sb("done", s.id)
+
+      try sbd.expectDoneRemoved(repo, s, at: tip)
+      try sbd.expectResumeWorks(s, at: tip)
+    }
+  #endif
+
   // MARK: What git status leaves out
 
   #if os(Linux)

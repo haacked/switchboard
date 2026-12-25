@@ -3,7 +3,7 @@
   import SwitchboardCore
 
   /// What a link in /proc names, or why sbd can't say.
-  enum LinkTarget {
+  enum ProcLink {
     case path(String)
     /// The process or its file is gone.
     case gone
@@ -17,7 +17,7 @@
     /// hides what one of the process's links names.
     static func firstUse(
       of pid: pid_t, countingFolders: Bool = false, unlisted: () -> Void = {},
-      read: (String) -> LinkTarget = Processes.linkTarget, where matches: (String) -> Bool
+      read: (String) -> ProcLink = Processes.procLinkTarget, where matches: (String) -> Bool
     ) -> (use: FolderUse, path: String)? {
       let program = ProcessTable.programPath(of: pid)
       let cwd = read("/proc/\(pid)/cwd")
@@ -45,7 +45,7 @@
       return nil
     }
 
-    static func linkTarget(_ link: String) -> LinkTarget {
+    static func procLinkTarget(_ link: String) -> ProcLink {
       if let path = procLink(link) { return .path(path) }
       return isHidden(link) ? .hidden : .gone
     }

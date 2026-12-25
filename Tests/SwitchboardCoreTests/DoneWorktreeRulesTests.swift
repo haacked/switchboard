@@ -25,6 +25,37 @@ import Testing
     #expect(DoneWorktree.unknownEntry(inGitFolder: entries) == nil)
   }
 
+  /// What git's own file watcher keeps in a git folder. The `cookies` folder outlives it.
+  @Test(
+    arguments: [
+      ["fsmonitor--daemon": .folder([:])],
+      ["fsmonitor--daemon": .folder(["cookies": .folder([:])])],
+      [
+        "fsmonitor--daemon": .folder(["cookies": .folder(["4711-0": .file(size: 0)])]),
+        "fsmonitor--daemon.ipc": .socket,
+      ],
+    ] as [[String: GitFolderEntry]])
+  func whatGitsFileWatcherLeavesIsAllowed(_ entries: [String: GitFolderEntry]) {
+    #expect(DoneWorktree.unknownEntry(inGitFolder: entries) == nil)
+    #expect(DoneWorktree.unknownEntry(inToolsGitFolder: Self.toolsGitFolder.merging(entries) { $1 }) == nil)
+  }
+
+  @Test(
+    arguments: [
+      ("fsmonitor--daemon", .file(size: 0)), ("fsmonitor--daemon", .other), ("fsmonitor--daemon", .socket),
+      ("fsmonitor--daemon", .folder(["notes.txt": .file(size: 0)])),
+      ("fsmonitor--daemon", .folder(["cookies": .file(size: 0)])),
+      ("fsmonitor--daemon", .folder(["cookies": .folder(["4711-0": .file(size: 4)])])),
+      ("fsmonitor--daemon", .folder(["cookies": .folder(["4711-0": .other])])),
+      ("fsmonitor--daemon", .folder(["cookies": .folder(["mine": .folder([:])])])),
+      ("fsmonitor--daemon.ipc", .file(size: 0)), ("fsmonitor--daemon.ipc", .other),
+      ("fsmonitor--daemon.ipc", .folder([:])), ("other.ipc", .socket),
+    ] as [(String, GitFolderEntry)])
+  func anythingElseUnderTheFileWatchersNamesIsNamed(_ name: String, _ entry: GitFolderEntry) {
+    #expect(DoneWorktree.unknownEntry(inGitFolder: [name: entry]) == name)
+    #expect(DoneWorktree.unknownEntry(inToolsGitFolder: Self.toolsGitFolder.merging([name: entry]) { $1 }) == name)
+  }
+
   /// Each name is the only entry, so the rule must refuse it for itself.
   @Test(arguments: [
     // git leaves these while an operation runs.

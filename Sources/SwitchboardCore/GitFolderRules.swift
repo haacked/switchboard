@@ -2,7 +2,8 @@
 public enum GitFolderEntry: Equatable, Sendable {
   case file(size: Int)
   case folder([String: GitFolderEntry])
-  /// A symlink, or anything else that is neither a file nor a folder.
+  case socket
+  /// A symlink, or anything else that is none of the above.
   case other
 
   /// The names in the folder, or nil when the entry is no folder.
@@ -51,11 +52,26 @@ extension DoneWorktree {
     }.sorted()
   }
 
+  /// Whether the entry is one that git's own file watcher keeps in a git folder: its socket, or the folder of the
+  /// empty files that it writes to test the order of events. The folder stays when the watcher stops.
+  private static func isWatchersOwn(_ name: String, _ entry: GitFolderEntry) -> Bool {
+    switch (name, entry) {
+    case ("fsmonitor--daemon.ipc", .socket): return true
+    case ("fsmonitor--daemon", .folder(let inside)):
+      return inside.allSatisfy { name, entry in
+        guard name == "cookies", case .folder(let cookies) = entry else { return false }
+        return cookies.values.allSatisfy { $0 == .file(size: 0) }
+      }
+    default: return false
+    }
+  }
+
   /// The first entry, by name, that sbd can't show to be safe to delete with the worktree or to be a tool's
   /// file, or nil. `entries` holds what is in the worktree's git folder.
   public static func unknownEntry(inGitFolder entries: [String: GitFolderEntry]) -> String? {
     for (name, entry) in entries.sorted(by: { $0.key < $1.key }) {
       switch (name, entry) {
+      case _ where isWatchersOwn(name, entry): continue
       case (_, .file) where gitFiles.contains(name) || isToolFile(name): continue
       case ("MERGE_RR", .file(size: 0)): continue
       case ("logs", .folder(let logs)):
@@ -94,6 +110,7 @@ extension DoneWorktree {
     }
     for (name, entry) in entries.sorted(by: { $0.key < $1.key }) {
       switch entry {
+      case _ where isWatchersOwn(name, entry): continue
       case .file where files.contains(name): continue
       case .folder(let inside)
       where ["hooks", "info", "logs", "objects", "refs", "branches", "modules"].contains(name):
