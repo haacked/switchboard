@@ -26,7 +26,7 @@ extension MessageField {
 
     @Published var text = ""
     @Published var images: [Image] = []
-    /// What the text of a draft reply started from, or nil for any other draft.
+    /// What the app knows about the draft reply that this text edits, or nil for any other draft.
     var reply: ReplySource?
     /// Why the last drop or paste left files out.
     @Published var error: String?

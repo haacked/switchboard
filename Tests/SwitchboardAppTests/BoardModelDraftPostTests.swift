@@ -565,11 +565,13 @@ private let sessionText = "Good catch, fixed in the next commit."
     edit(model, number: 2, to: "Edited 2.")
     apply(prompted(s), to: model)
     try #require(model.keptReplies.count == 2)
+    model.draftErrors[key] = "HTTP 502"
 
     model.discardKeptReply(key)
     let discarded = model.keptReplies.map(\.text)
     apply(prompted(s), to: model)
 
+    #expect(model.draftErrors[key] == nil)
     #expect(discarded == ["Edited 2."])
     #expect(model.keptReplies.map(\.text) == ["Edited 2."])
     #expect(model.replyField(session: "a", ref: "summary:1", number: 1).text.isEmpty)

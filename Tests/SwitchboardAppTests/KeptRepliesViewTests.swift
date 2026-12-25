@@ -111,6 +111,24 @@ import Testing
     #expect(Self.discards(in: hosted.currentElements()).count == 1)
   }
 
+  /// The strip goes with its last reply. The next one must not take the terminals' height without a click.
+  @Test func anOpenedStripStartsClosedForTheNextReply() async throws {
+    let model = try Self.model(Self.working)
+    let hosted = Self.strips(Self.working, model)
+    try #require(Self.buttons("Show", in: hosted.elements).first).press()
+    await settle { Self.shows(Self.edited, in: hosted) }
+    try #require(Self.shows(Self.edited, in: hosted))
+
+    model.apply(.success([withDrafts("a", [.ready(replyTarget)])]), followups: nil)
+    await settle { !Self.shows("1 edited reply", in: hosted) }
+    try #require(!Self.shows("1 edited reply", in: hosted))
+    model.apply(.success([Self.working]), followups: nil)
+    await settle { Self.shows("1 edited reply", in: hosted) }
+
+    #expect(Self.shows("1 edited reply", in: hosted))
+    #expect(!Self.shows(Self.edited, in: hosted))
+  }
+
   @Test func theStripsOfASessionWithoutAKeptReplyDrawNothing() throws {
     let other = prompted(needsItem("b"))
     let model = try Self.model(Self.working)

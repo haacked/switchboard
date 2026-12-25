@@ -104,10 +104,7 @@ struct DraftView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
-      DraftQuote(text: draft.text)
-        .overlay(alignment: .topTrailing) {
-          DraftCopyButton(text: draft.text, plainOnly: Self.copiesPlain(draft)).padding(6)
-        }
+      DraftQuote(text: draft.text, plainOnly: Self.copiesPlain(draft))
       if let caption = DraftReplyView.mode(for: draft).caption { DraftCaption(text: caption) }
     }
     .accessibilityElement(children: .contain)
@@ -246,6 +243,8 @@ struct DraftReplyView: View {
     }
     // A refused post leaves the field as it was, so VoiceOver would say nothing.
     .onChange(of: shownError) {
+      // KeptReplyView shows and announces the error of a reply that is kept while its item still lists the draft.
+      if model.keptReplies.contains(where: { $0.key == key }) { return }
       if let error = shownError { AccessibilityNotification.Announcement(error).post() }
     }
   }
@@ -253,10 +252,7 @@ struct DraftReplyView: View {
   private func posted(text: String, url: String) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
-      DraftQuote(text: text)
-        .overlay(alignment: .topTrailing) {
-          DraftCopyButton(text: text, plainOnly: DraftView.copiesPlain(draft)).padding(6)
-        }
+      DraftQuote(text: text, plainOnly: DraftView.copiesPlain(draft))
       if let destination = URL(string: url) {
         Link(destination: destination) { Label("Posted to GitHub", systemImage: "checkmark.circle.fill") }
           .font(.callout)
@@ -344,12 +340,14 @@ struct DraftCaption: View {
   }
 }
 
-/// A draft's Markdown beside a quote bar, on a rounded background.
+/// A draft's Markdown beside a quote bar, on a rounded background, with a copy button.
 struct DraftQuote: View {
   /// A taller draft scrolls inside the quote, so the Action stays near the Summary.
   static let maxHeight: CGFloat = 240
 
   let text: String
+  /// Copies the text as written, without rich text.
+  let plainOnly: Bool
 
   var body: some View {
     HStack(spacing: 0) {
@@ -367,6 +365,7 @@ struct DraftQuote: View {
     }
     .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.5)))
     .clipShape(RoundedRectangle(cornerRadius: 6))
+    .overlay(alignment: .topTrailing) { DraftCopyButton(text: text, plainOnly: plainOnly).padding(6) }
   }
 }
 

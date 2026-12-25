@@ -133,8 +133,8 @@ final class MessageDrafts {
       }.map(\.key))
   }
 
-  /// The draft of a reply, with `source` filled in where the draft has no value yet. An empty field starts with the
-  /// original. The source is set first, so a save never holds that text without its original.
+  /// The draft of a reply, with `source` merged into what it knows. An empty field starts with the original. The
+  /// source is set first, so a save never holds that text without its original.
   func startReply(for key: String, from source: MessageField.ReplySource) -> MessageField.Draft {
     let draft = draft(for: key)
     note(source, on: draft)
@@ -170,6 +170,8 @@ final class MessageDrafts {
     note(MessageField.ReplySource(mayBePosted: true), on: draft)
   }
 
+  /// Merges `new` into the draft's source. The first `original` stays. Any other value in `new` replaces the stored
+  /// one, and a nil leaves it.
   private func note(_ new: MessageField.ReplySource, on draft: MessageField.Draft) {
     var source = new
     source.original = draft.reply?.original ?? new.original
