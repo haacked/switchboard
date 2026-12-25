@@ -237,7 +237,9 @@ final class Instance {
   /// `delivered`. A paste that started before the gate passes it. The gate
   /// therefore can't stop an earlier paste and block the later pastes behind
   /// it on the paste queue.
-  /// Neither gate blocks the state queue.
+  /// `type-held` waits at `hold-paste` after its first check of the session, and at `hold-typed` after it typed the
+  /// text and before it looks for the text in the prompt box.
+  /// No gate here blocks the state queue.
   func gate(_ name: String) -> String { "\(home.path)/\(name)" }
 
   func hold(_ gate: String) {

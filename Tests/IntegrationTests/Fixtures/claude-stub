@@ -282,6 +282,10 @@
 # folder. See trust_dialog.
 # While $SB_HOME/ask-account exists, a resume shows Claude Code's account
 # dialog after its SessionStart. See account_dialog.
+# While $SB_HOME/ask-unknown exists, it shows a made-up dialog that sbd has no
+# reader for, after SessionStart and the launch's prompt and before its prompt
+# box. The dialog shows with no prompt box when the file holds alone, and under
+# an old empty prompt box when it holds under-box. See unknown_dialog.
 # When $SB_HOME/fsmonitor exists, it starts Claude Code's fsmonitor helper
 # before SessionStart and writes the helper's pid to $SB_HOME/fsmonitor.pid.
 # See start_fsmonitor.
@@ -1032,6 +1036,43 @@ account_dialog() {
   session=$fork
 }
 
+# unknown_dialog: a dialog that no Claude Code version draws. Its footer has
+# none of the words that sbd's dialog readers look for. It highlights "Try it"
+# first. Enter on either item closes it. A lone Escape, or any other escape
+# sequence such as the start of a bracketed paste, exits claude.
+unknown_dialog() {
+  local c rest under='' cursor=0 head items footer="? for details"
+  [ "$(cat "$SB_HOME/ask-unknown")" = under-box ] && under=1
+  head=(" Try the new renderer?" "")
+  items=("Try it" "Not now")
+  stty -icanon -echo
+  # box leaves the cursor in the box, one line above its bottom rule.
+  [ -n "$under" ] && box && printf '\033[1B\r\n'
+  draw 0
+  while IFS= read -r -s -n1 c; do
+    case $c in
+    $'\e')
+      rest=''
+      IFS= read -r -s -n2 -t 1 rest
+      case $rest in
+      '[A' | OA) cursor=0 ;;
+      '[B' | OB) cursor=1 ;;
+      *)
+        hook SessionEnd '{"reason":"prompt_input_exit"}'
+        exit 0
+        ;;
+      esac
+      erase
+      draw "$cursor"
+      ;;
+    '') break ;;
+    esac
+  done
+  erase
+  [ -n "$under" ] && printf '\033[3A\033[J'
+  stty icanon echo
+}
+
 # vars <prompt> <reply> [command]: the values that fill a step's placeholders.
 vars() {
   jq -nc --arg p "${plan_command-}$1" --arg r "$2" --arg c "${3:-}" --arg d "$1" \
@@ -1620,6 +1661,7 @@ echo "claude-stub $session ($source)"
 # before the turn prints.
 box() { printf '%s\n❯\xc2\xa0\033[2mTry "fix lint errors"\033[0m\n%s\033[1A\033[3G' "$rule" "$rule"; boxed=0; }
 unbox() { printf '\033[%dA\r\033[J' $((boxed + 1)); }
+[ -e "$SB_HOME/ask-unknown" ] && unknown_dialog
 box
 # tmux turns each LF of a paste into CR. The tty in cooked mode turns CR back
 # into LF. A pasted message therefore reaches read as several lines. A line

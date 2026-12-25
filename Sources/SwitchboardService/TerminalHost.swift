@@ -537,6 +537,24 @@ final class TerminalHost {
     try run(Self.captureArgs(name, colors: colors, start: history > 0 ? "-\(history)" : nil))
   }
 
+  /// The visible screen with its colors, one row of the pane per line, and the row of the visible cursor, or nil when
+  /// the program hides the cursor. tmux reads both in one call. The cursor prints before and after the screen, and
+  /// this throws unless both lines are there and equal, so an output that a timeout cut short never reads as a screen.
+  func screenAndCursor(_ name: String, on machine: (any Machine)? = nil) throws -> (text: String, cursorRow: Int?) {
+    let target = "=\(name):"
+    let cursor = ["display-message", "-p", "-t", target, "cursor #{cursor_flag} #{cursor_y}"]
+    let output = try run(cursor + [";", "capture-pane", "-p", "-e", "-t", target, ";"] + cursor, on: machine)
+    let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+    guard lines.count > 3, lines.last == "", let first = lines.first, first == lines[lines.count - 2] else {
+      throw APIError("the screen read of \(name) is cut short")
+    }
+    let fields = first.split(separator: " ")
+    guard fields.count == 3, fields[0] == "cursor", let row = Int(fields[2]) else {
+      throw APIError("tmux display-message: can't read the cursor of \(name)")
+    }
+    return (lines[1..<(lines.count - 2)].joined(separator: "\n"), fields[1] == "1" ? row : nil)
+  }
+
   /// The pane's whole scrollback and its visible screen as text, without colors. After `clearHistory` and a
   /// respawn, a dead pane's text is only the new program's output.
   func deadScreen(_ name: String) throws -> String {

@@ -99,11 +99,13 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   private let lock = NSLock()
   private let failing: Set<String>
   private let inCopyMode: Bool
+  private let screen: String?
   private var recorded: [(executable: String, args: [String], env: [String: String]?, input: Data?)] = []
 
-  init(failing: Set<String> = ["failing"], inCopyMode: Bool = false) {
+  init(failing: Set<String> = ["failing"], inCopyMode: Bool = false, screen: String? = nil) {
     self.failing = failing
     self.inCopyMode = inCopyMode
+    self.screen = screen
   }
 
   var commands: [(executable: String, args: [String], env: [String: String]?, input: Data?)] {
@@ -117,6 +119,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     if !failing.isDisjoint(with: args) {
       return CommandResult(status: 1, stdout: "", stderr: "no such command\n")
     }
+    if let screen, args.contains("capture-pane") { return CommandResult(status: 0, stdout: screen, stderr: "") }
     if args.contains("display-message") {
       return CommandResult(status: 0, stdout: inCopyMode ? "1\n" : "0\n", stderr: "")
     }
@@ -205,6 +208,36 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     machine.commands.map { command in
       TmuxCommand(Array(command.args.dropFirst(4)), input: command.input.map { String(decoding: $0, as: UTF8.self) })
     }
+  }
+
+  // MARK: screenAndCursor
+
+  @Test func readsTheScreenAndTheCursorInOneCall() throws {
+    let machine = RecordingMachine(screen: "cursor 1 2\none\n\n❯\n\ncursor 1 2\n")
+
+    let (text, row) = try host(machine).screenAndCursor("a")
+
+    #expect(text == "one\n\n❯\n")
+    #expect(row == 2)
+    let cursor = ["display-message", "-p", "-t", "=a:", "cursor #{cursor_flag} #{cursor_y}"]
+    #expect(
+      commands(machine) == [TmuxCommand(cursor + [";", "capture-pane", "-p", "-e", "-t", "=a:", ";"] + cursor)])
+  }
+
+  @Test func aHiddenCursorHasNoRow() throws {
+    let machine = RecordingMachine(screen: "cursor 0 2\none\ncursor 0 2\n")
+
+    #expect(try host(machine).screenAndCursor("a").cursorRow == nil)
+  }
+
+  /// A cut screen can lack the dialog below the prompt box.
+  @Test(arguments: [
+    "", "\n", "one\ntwo\n", "cursor 1 2\n", "cursor 1 2\none\n", "cursor 1 2\none\ncursor 1",
+    "cursor 1 2\ncursor 1 2\n",
+    "cursor 1 2\none\ncursor 1 2", "cursor 1 2\none\ncursor 1 3\n", "cursor  \none\ncursor  \n",
+  ])
+  func aCutScreenIsAnError(_ output: String) {
+    #expect(throws: APIError.self) { try host(RecordingMachine(screen: output)).screenAndCursor("a") }
   }
 
   // MARK: paste

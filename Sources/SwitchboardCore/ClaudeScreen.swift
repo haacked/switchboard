@@ -443,6 +443,45 @@ public enum ClaudeScreen {
     return lines[box].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace }
   }
 
+  /// What a screen shows about claude's prompt.
+  public enum PromptReading: Equatable, Sendable {
+    /// The prompt box is empty and has the input.
+    case empty
+    /// The prompt box holds typed text and has the input.
+    case holdsText
+    /// The screen shows a dialog that sbd knows.
+    case dialog
+    /// The screen doesn't show which program or dialog reads the keys.
+    case unknown
+  }
+
+  /// Whether typed text would land in claude's empty prompt box. The screen is one row per line with its colors, as
+  /// `TerminalHost.screenAndCursor` captures it, and `cursorRow` is the row of the visible cursor, or nil when the
+  /// program hides it. Claude Code 2.1.358 shows the cursor in the prompt box while the box has the input. It hides
+  /// the cursor in its trust dialog and in the menus of `/help`, `/status`, `/mcp`, and `/resume`. A dialog can show
+  /// under an old empty box, so a mark of any dialog below the box also makes the screen unknown. The
+  /// conversation above the box can quote a dialog.
+  public static func promptReading(_ coloredScreen: String, cursorRow: Int?) -> PromptReading {
+    let lines = plainLines(coloredScreen)
+    if dialog(lines.joined(separator: "\n")) != nil || accountDialog(coloredScreen).flatMap(accountChoice) != nil
+      || accountDialogParts(coloredScreen) > 1
+    {
+      return .dialog
+    }
+    guard let box = promptBox(lines), let cursorRow, box.contains(cursorRow), !showsAccountDialog(coloredScreen),
+      !lines[(box.upperBound + 1)...].contains(where: isDialogMark)
+    else { return .unknown }
+    return promptIsEmpty(coloredScreen) ? .empty : .holdsText
+  }
+
+  /// Whether the line is a menu's highlighted item, a full-width rule, or a footer that offers Enter or Esc.
+  private static func isDialogMark(_ line: String) -> Bool {
+    let text = trimmed(line)
+    return text.hasPrefix("❯") || isRule(text) || isUpperRule(text) || isDashedRule(text)
+      || text.lowercased().range(
+        of: "\\b(enter|esc) to (confirm|cancel|select|exit|close)\\b", options: .regularExpression) != nil
+  }
+
   /// The lines of the prompt box on a screen without colors, from the line that starts with ❯ and a no-break
   /// space up to the box's bottom rule.
   private static func promptBox(_ plain: [String]) -> Range<Int>? {

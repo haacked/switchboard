@@ -709,7 +709,7 @@ public final class Service {
   ]
   /// The requests that wait for the host of the session they name, and read its panes and processes first.
   static let needsHost: Set<String> = [
-    "open", "pause", "resume", "stop", "send", "answer", "screen", "terminals", "shell", "live-next",
+    "open", "pause", "resume", "stop", "send", "answer", "screen", "terminals", "shell", "live-next", "type-held",
   ]
   /// The requests that can send claude a message. Each one first waits up to 5 s for a starting claude
   /// to go live. `open` sends nothing, so it doesn't wait.
@@ -856,6 +856,8 @@ public final class Service {
       // A log can hold a mebibyte, so sbd reads it after it leaves the state queue.
       let log = try prepared(request, origin: origin) { try scheduleLogPath(request.args) }
       return .success(try Self.scheduleLog(log))
+    case "type-held":
+      return try .success(JSON(encoding: typeHeldRequest(request, origin: origin, caller: caller)))
     case "schedule", "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule",
       "schedule-pending":
       return try .success(
@@ -4028,7 +4030,7 @@ public final class Service {
   }
 
   /// Checks `done` every 50 ms until it returns true, or for at most `seconds`.
-  private func poll(seconds: Double, _ done: () -> Bool) {
+  func poll(seconds: Double, _ done: () -> Bool) {
     let deadline = Date().addingTimeInterval(seconds)
     while !done(), Date() < deadline { usleep(50_000) }
   }
