@@ -291,3 +291,11 @@ func reservedPort() throws -> Int {
 
 /// It begins at a random port, because the test processes of other sessions run at the same time.
 private let nextPort = OSAllocatedUnfairLock(initialState: Int.random(in: 10_000..<30_000))
+
+/// A shell command that gives the repo in the current folder an origin that names github.com/`repository`, which sbd
+/// reads from `git remote -v`. Only the push URL names it. git reads an empty local repo, so a start that asks origin
+/// for a branch doesn't reach the network.
+func addOfflineOrigin(_ repository: String) -> String {
+  "git init -q --bare .git/origin.git && git remote add origin \"$PWD/.git/origin.git\""
+    + " && git remote set-url --push origin https://github.com/\(repository).git"
+}

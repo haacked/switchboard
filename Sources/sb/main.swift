@@ -29,7 +29,11 @@ let usage = """
                                   start a session in the folder, or in a new
                                   worktree of its repo with --branch or
                                   --worktree. --worktree names the branch from
-                                  --name. It joins the project P, else its
+                                  --name. Without --base, a branch that isn't
+                                  in the repo starts at the remote's branch of
+                                  that name, or at HEAD when the remote has
+                                  none. It fails when the remote can't be asked.
+                                  It joins the project P, else its
                                   parent's project. It runs under the project's
                                   account, else the account A, else its
                                   parent's, else the active account. It fails
@@ -569,12 +573,15 @@ let usage = """
                                   describes them. Some save to a settings
                                   file. On a folder trust prompt, it trusts the
                                   folder, and the whole repository when cards
-                                  names one
+                                  names one. On a prompt about new MCP servers,
+                                  it enables them
     deny [--card N] <session> [message]
                                   deny it. With a message, Claude reads it and
                                   goes on. Without one, the turn stops. On a
                                   folder trust prompt, it exits claude and
-                                  keeps the message that started it
+                                  keeps the message that started it. On a prompt
+                                  about new MCP servers, it rejects them all and
+                                  claude goes on
     answer [--card N] <session> <answer>...
                                   answer the session's question, one answer per
                                   question in order. Separate the labels of a

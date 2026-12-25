@@ -24,35 +24,61 @@ extension Service {
     }
   }
 
-  /// Records `trust_dialog` for each claude that shows the trust dialog,
-  /// which opens a trust card. It checks a claude that runs with no hook
-  /// since its launch, once per launch. While the open card can only be
-  /// answered in the terminal, it checks again, because a wider pane shows a
-  /// path that a narrow one wrapped. It captures the screens off the state
-  /// queue.
-  func noteTrustDialogs() {
-    let screens = claudeScreens { e in
-      !e.facts.hookSinceLaunch
-        && (e.facts.trustLaunch != e.facts.lastLaunch || e.facts.trustCard?.trustNeedsTerminal == true)
-        && supports(.trustDialog, e.session)
-    }
+  /// Reads the Claude pane of each claude that runs with no hook since its launch, and records the startup dialog that
+  /// it shows, which opens a card. It captures the screens off the state queue.
+  func noteStartupDialogs() {
+    let screens = claudeScreens { e in !e.facts.hookSinceLaunch && (trustDialogDue(e) || serversDialogDue(e)) }
     guard !screens.isEmpty else { return }
     queue.sync {
       for s in screens {
-        guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch, !f.hookSinceLaunch,
-          let cwd = entries[s.id]?.session.cwd,
-          let trust = ClaudeScreen.dialog(s.screen).flatMap(ClaudeScreen.trustDialog),
-          f.trustLaunch != s.launch || (f.trustCard?.trustNeedsTerminal == true && trust.repository != .unnamed)
-        else { continue }
-        var data = launchPromptData(s.id, f)
-        // A dialog whose folder sbd can't read still opens a card, which names the session's folder.
-        data["folder"] = .string(trust.folder ?? cwd)
-        data["repository"] = trust.repository.recorded.map(JSON.string)
-        // A restart of sbd forgets `launchSent`. The card that this event replaces still holds the id.
-        if data["sent"] == nil, f.trustLaunch == s.launch { data["sent"] = f.trustCard?.input["sent"] }
-        record(s.id, "trust_dialog", .object(data))
+        guard let e = entries[s.id], e.facts.lastLaunch == s.launch, !e.facts.hookSinceLaunch else { continue }
+        noteTrustDialog(s.id, e, screen: s.screen)
+        noteServersDialog(s.id, e, screen: s.screen)
       }
     }
+  }
+
+  private func trustDialogDue(_ e: Entry) -> Bool {
+    // The servers dialog follows the trust dialog, so a launch that showed it is past the trust dialog.
+    supports(.trustDialog, e.session) && e.facts.serversLaunch != e.facts.lastLaunch
+      && startupDialogDue(e.facts, shown: e.facts.trustLaunch, card: e.facts.trustCard)
+  }
+
+  private func serversDialogDue(_ e: Entry) -> Bool {
+    supports(.dialogTyping, e.session)
+      && startupDialogDue(e.facts, shown: e.facts.serversLaunch, card: e.facts.serversCard)
+  }
+
+  /// Whether sbd reads the pane for a dialog that the launch `shown` last opened a card for. The dialog opens one card
+  /// per launch. While its open card can only be answered in the terminal, sbd checks again, because a larger pane can
+  /// show text that a small one wrapped or cut.
+  private func startupDialogDue(_ f: SessionFacts, shown: Int64?, card: Card?) -> Bool {
+    shown != f.lastLaunch || card?.needsTerminal == true
+  }
+
+  /// Records `trust_dialog` when the screen of the session's last launch shows the trust dialog.
+  private func noteTrustDialog(_ id: String, _ e: Entry, screen: String) {
+    let f = e.facts
+    guard trustDialogDue(e), let trust = ClaudeScreen.dialog(screen).flatMap(ClaudeScreen.trustDialog),
+      f.trustLaunch != f.lastLaunch || trust.repository != .unnamed
+    else { return }
+    var data = launchPromptData(id, f)
+    // A dialog whose folder sbd can't read still opens a card, which names the session's folder.
+    data["folder"] = .string(trust.folder ?? e.session.cwd)
+    data["repository"] = trust.repository.recorded.map(JSON.string)
+    record(id, "trust_dialog", .object(data))
+  }
+
+  /// Records `servers_dialog` when the screen of the session's last launch shows the new MCP servers dialog.
+  private func noteServersDialog(_ id: String, _ e: Entry, screen: String) {
+    let f = e.facts
+    guard serversDialogDue(e), let dialog = ClaudeScreen.serversDialog(screen),
+      f.serversLaunch != f.lastLaunch || dialog.isComplete
+    else { return }
+    var data = launchPromptData(id, f)
+    data["count"] = dialog.count.map { .number(Double($0)) }
+    data["servers"] = .array(dialog.servers.map(JSON.string))
+    record(id, "servers_dialog", .object(data))
   }
 
   /// The launch fields of a startup dialog's event: the launch, its prompt, and the id of the prompt's `sent` event.

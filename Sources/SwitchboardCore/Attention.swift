@@ -103,6 +103,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var trustLaunch: Int64?
   /// Whether claude exited at the workspace trust dialog since its last launch.
   public var exitedAtTrust = false
+  /// What sbd recorded about the last new MCP servers dialog. A launch clears it.
+  public var serversRecord: Box<ServersLaunch>?
   /// Whether claude exited or stopped at the account dialog since its last launch. sbd then starts it again only
   /// for a new message, because the next start shows the dialog again.
   public var exitedAtAccountDialog = false
@@ -122,9 +124,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
   /// window. A built-in command's paste does not set it, because Claude Code sends no UserPromptSubmit for one.
-  /// `requeued` clears it, and so does `trust_closed`, because both move the message to the queue. For a Codex
-  /// session that runs none of sbd's hooks, `rollout-turn-ended` clears it once the rollout shows the prompt's turn
-  /// ended.
+  /// `requeued` clears it, and so do `trust_closed` and `servers_closed`, because each moves the message to the queue.
+  /// For a Codex session that runs none of sbd's hooks, `rollout-turn-ended` clears it once the rollout shows the
+  /// prompt's turn ended.
   public var promptOnItsWaySince: Int64?
 
   /// How long a prompt that sbd passed at launch counts as pending when claude takes none. Past it, the session
@@ -324,7 +326,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The PR's last move back on the board. It clears when the PR gets back to
   /// the column it left, or when the session's PR changes or goes away.
   /// `noteBoard` sets it.
-  public var boardBack: BoardMove?
+  public var boardBack: Box<BoardMove>?
   /// Set from a `link_down` until the next `link_up`: sbd can't read the session's host, so the events that
   /// would update these facts are not arriving.
   public var unread: UnreadHost?
@@ -468,6 +470,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       lastLaunchPrompt = d["prompt"]?.string
       lastResumeTrigger = event.kind == "resumed" ? d["trigger"]?.string.flatMap(LaunchTrigger.init) : nil
       exitedAtTrust = false
+      serversRecord = nil
       exitedAtAccountDialog = false
       codeModeRefusal = nil
       hookSinceLaunch = false
@@ -1088,9 +1091,11 @@ public enum Attention {
       ?? replyVerdict(facts.askReply ?? "")
   }
 
-  /// Needs you for a claude that exited at the trust dialog or refused a resume for Code Mode.
+  /// Needs you for a claude that exited at the trust dialog or the new MCP servers dialog, or refused a resume for
+  /// Code Mode.
   static func launchRefusalVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
-    facts.exitedAtTrust ? trustExitVerdict : codeModeRefusalVerdict(session, facts)
+    if facts.exitedAtTrust { return trustExitVerdict }
+    return facts.exitedAtServers ? serversExitVerdict : codeModeRefusalVerdict(session, facts)
   }
 
   /// Needs you with the reason when claude refused a resume that already had Code Mode on. A host session's claude
@@ -1121,6 +1126,10 @@ public enum Attention {
 
   static let trustExitVerdict = Verdict(
     state: .needsYou, reason: "claude exited at the folder trust prompt. Open the session to answer it again",
+    claudeBlocked: true)
+
+  static let serversExitVerdict = Verdict(
+    state: .needsYou, reason: "claude exited at the new MCP servers prompt. Open the session to answer it again",
     claudeBlocked: true)
 
   /// Working, with the running tool or the turn's age.
