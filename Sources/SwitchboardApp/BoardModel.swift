@@ -2392,7 +2392,34 @@ final class BoardModel: ObservableObject {
     let key = MessageDrafts.replyKey(session: session, ref: ref, number: number)
     performOnce(
       key, in: \.checkingDrafts, "draft-check", ["session": .string(session), "draft": .number(Double(number))],
-      on: slowWork, then: { _ in self.draftErrors[key] = nil }, failed: { self.draftErrors[key] = "\($0)" })
+      on: slowWork,
+      then: { answer in
+        self.draftErrors[key] = nil
+        self.clearPostedReply(session, ref: ref, number: number, answer)
+      },
+      failed: { self.draftErrors[key] = "\($0)" })
+  }
+
+  /// Clears the reply's field when sbd answers that GitHub has its text. The answer is the session's item, or
+  /// `draft` alone when the check took the item away, so that no later refresh lists the draft as posted.
+  private func clearPostedReply(_ session: String, ref: String, number: Int, _ answer: JSON) {
+    let item = try? JSONCoding.convert(answer, to: TriageItem.self)
+    let settled =
+      if let item {
+        item.ref == ref ? item.drafts.first { $0.number == number } : nil
+      } else {
+        try? JSONCoding.convert(answer["draft"] ?? .null, to: InboxDraft.self)
+      }
+    guard let settled, settled.number == number, case .posted(_, _, let text) = settled.post else { return }
+    let field = replyField(session: session, ref: ref, number: number)
+    guard TriageDrafts.trimBlankLines(field.text) == TriageDrafts.trimBlankLines(text) else { return }
+    field.text = ""
+    // The item lists the draft as unknown until the next refresh, and that state shows the field.
+    update(session) { s in
+      guard s.triage?.ref == ref, let i = s.triage?.drafts.firstIndex(where: { $0.number == number }) else { return }
+      s.triage?.drafts[i].post = settled.post
+    }
+    updateKeptReplies(allSessions)
   }
 
   func draft(for card: Card) -> CardView.Draft {

@@ -22,6 +22,49 @@ func prompted(_ s: SessionSummary) -> SessionSummary {
   return s
 }
 
+/// What sbd answers to a check of draft 1 of `summary:1`, whose field holds "Edited.".
+enum CheckAnswer: String, CaseIterable, CustomTestStringConvertible, Sendable {
+  case draftPosted, draftPostedWithBlankLines, draftPostedOtherText, draftFailed
+  case itemPosted, itemPostedOtherText, itemFailed, newerItemPosted
+  case urlAlone, nothing
+
+  var testDescription: String { rawValue }
+
+  var clears: Bool {
+    switch self {
+    case .draftPosted, .draftPostedWithBlankLines, .itemPosted: true
+    default: false
+    }
+  }
+
+  func json() throws -> JSON {
+    func posted(_ text: String) -> DraftPost {
+      .posted(replyTarget, url: "https://github.com/o/r/pull/1#r2", text: text)
+    }
+    func item(_ post: DraftPost, ref: String = "summary:1") throws -> JSON {
+      var item = try #require(withDrafts("a", [post]).triage)
+      item.ref = ref
+      return try JSON(encoding: item)
+    }
+    func draft(_ post: DraftPost) throws -> JSON {
+      let draft = try #require(withDrafts("a", [post]).triage?.drafts.first)
+      return .object(["draft": try JSON(encoding: draft)])
+    }
+    return switch self {
+    case .draftPosted: try draft(posted("Edited."))
+    case .draftPostedWithBlankLines: try draft(posted("\nEdited.\n"))
+    case .draftPostedOtherText: try draft(posted("Draft 1"))
+    case .draftFailed: try draft(.failed(replyTarget, error: "no such reply"))
+    case .itemPosted: try item(posted("Edited."))
+    case .itemPostedOtherText: try item(posted("Draft 1"))
+    case .itemFailed: try item(.failed(replyTarget, error: "no such reply"))
+    case .newerItemPosted: try item(posted("Edited."), ref: "summary:2")
+    case .urlAlone: .object(["url": .string("https://github.com/o/r/pull/1#r2")])
+    case .nothing: .null
+    }
+  }
+}
+
 /// Every way for sbd to stop offering draft 2 of session `a`'s `summary:1` while the session stays listed.
 enum LostDraft: String, CaseIterable, CustomTestStringConvertible, Sendable {
   case prompt, newRef, numberGone, copyOnly, copyOnlyWithReason, permissionCard, questionCard, rule, duePause
@@ -628,6 +671,29 @@ private let sessionText = "Good catch, fixed in the next commit."
     #expect(model.keptReplies.map(\.text) == ["Edited."])
     #expect(model.keptReplies.map(\.mayBePosted) == [true])
     #expect(model.draftErrors[key] != nil)
+  }
+
+  /// sbd answers with the item while the session has one, and with the draft alone once the check took the item away.
+  @Test(arguments: CheckAnswer.allCases, [false, true])
+  func aCheckClearsTheEditOnlyWhenGitHubHasItsText(_ answer: CheckAnswer, itemGoesFirst: Bool) async throws {
+    let (model, _) = editedModel()
+    let unknown = withDrafts("a", [.unknown(replyTarget, error: "HTTP 502")])
+    apply(unknown, to: model)
+    let json = try answer.json()
+    let release = DispatchSemaphore(value: 0)
+    model.send = { _, _ in
+      release.wait()
+      return json
+    }
+
+    model.checkDraft("a", ref: "summary:1", number: 1)
+    if itemGoesFirst { apply(prompted(unknown), to: model) }
+    release.signal()
+    await settle { model.checkingDrafts.isEmpty }
+    apply(prompted(unknown), to: model)
+
+    #expect(model.keptReplies.map(\.text) == (answer.clears ? [] : ["Edited."]))
+    #expect(model.replyField(session: "a", ref: "summary:1", number: 1).text == (answer.clears ? "" : "Edited."))
   }
 
   @Test(arguments: [DraftPost.unknown(replyTarget, error: "HTTP 502"), .posting(replyTarget)])
