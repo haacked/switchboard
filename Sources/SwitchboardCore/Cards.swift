@@ -19,6 +19,9 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     /// Claude Code's dialog that asks which account continues a session that started under another, which shows
     /// as claude resumes it.
     case account
+    /// Claude Code's dialog that asks which servers of the checkout's `.mcp.json` to enable, which shows before claude
+    /// starts.
+    case projectServers
 
     /// Whether the card is for a dialog that Claude Code shows as it starts, before it reads any prompt. sbd
     /// answers it by typing into the terminal, and a stop or an exit at the dialog ends the card.
@@ -29,14 +32,23 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
       switch self {
       case .trust: "trust_closed"
       case .account: "account_closed"
+      case .projectServers: "servers_closed"
       case .permission, .question, .send, .mcp, .script: nil
+      }
+    }
+
+    /// Whether a deny of the startup dialog's card exits claude.
+    public var denyExits: Bool {
+      switch self {
+      case .trust, .account: true
+      case .permission, .question, .send, .mcp, .script, .projectServers: false
       }
     }
 
     /// Whether the card's prompt also shows as a dialog in claude's terminal. The other kinds show only in the app.
     public var hasTerminalDialog: Bool {
       switch self {
-      case .permission, .question, .trust, .account: true
+      case .permission, .question, .trust, .account, .projectServers: true
       case .send, .mcp, .script: false
       }
     }
@@ -203,12 +215,23 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
 
   /// Whether the card stays when its turn ends or its hook goes away: a
   /// deferred question, a group message, an MCP server request, or a script proposal, which only
-  /// a decision closes. A trust card stays until claude starts or the trust
-  /// is answered. An account card stays until its dialog leaves.
+  /// a decision closes. A trust card or a new MCP servers card stays until
+  /// claude starts or the user answers the card. An account card stays until
+  /// its dialog leaves.
   public var outlivesTurn: Bool {
     switch kind {
-    case .send, .trust, .mcp, .script, .account: true
+    case .send, .trust, .mcp, .script, .account, .projectServers: true
     case .permission, .question: deferred
+    }
+  }
+
+  /// Whether only the terminal can answer this startup dialog's card, because sbd can't read all of the dialog.
+  public var needsTerminal: Bool {
+    switch kind {
+    case .trust: trustNeedsTerminal
+    case .account: accountDialog?.canPick != true
+    case .projectServers: serversDialog?.isComplete != true
+    case .permission, .question, .send, .mcp, .script: false
     }
   }
 
@@ -222,6 +245,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case .mcp: summary
     case .script: "approve a script: \(summary)"
     case .account: "choose which account continues the session"
+    case .projectServers: "enable or reject \(summary)"
     }
   }
 
@@ -234,7 +258,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     case .permission:
       FileCall(self) != nil
         || tool == "Bash" && input["command"]?.string?.contains(where: { !$0.isWhitespace }) == true
-    case .send, .trust, .mcp, .script, .account: false
+    case .send, .trust, .mcp, .script, .account, .projectServers: false
     }
   }
 
@@ -509,6 +533,15 @@ extension SessionFacts {
       trustLaunch = d["launch"]?.int.map(Int64.init)
       if trustCard?.trustNeedsTerminal == true { cards.removeAll { $0.kind == .trust } }
       if trustCard == nil { cards.append(Card(trustDialog: event)) }
+    case "servers_dialog":
+      serversRecord = Box(ServersLaunch(launch: d["launch"]?.int.map(Int64.init)))
+      // The dialog follows the trust dialog, so an answer in the terminal closed that one.
+      cards.removeAll { $0.kind == .trust || ($0.kind == .projectServers && $0.needsTerminal) }
+      if serversCard == nil { cards.append(Card(serversDialog: event)) }
+    case "servers_closed":
+      serversRecord = Box(ServersLaunch(launch: serversLaunch, exited: true))
+      promptOnItsWaySince = nil
+      if let card { cards.remove(at: card) }
     case "account_dialog":
       // sbd records the open card's dialog again when a resized pane draws another menu.
       if let open = cards.firstIndex(where: { $0.kind == .account }) {
@@ -537,13 +570,13 @@ extension SessionFacts {
       if let card { cards.remove(at: card) }
     case "SessionStart":
       // The account dialog shows after SessionStart, so its card stays.
-      cards.removeAll { $0.kind == .trust }
+      cards.removeAll { $0.kind == .trust || $0.kind == .projectServers }
     case "PostToolUse" where !event.fromSubagent, "PostToolUseFailure" where !event.fromSubagent:
       cards.removeAll { !$0.outlivesTurn && $0.isCall(tool, d["tool_input"]) }
     case "answered":
       guard let card else { return }
       let answered = cards.remove(at: card)
-      // A startup dialog's deny is Exit, which `trust_closed` or `account_closed` records.
+      // `Card.Kind.closedEvent` records an exit at a startup dialog.
       if answered.kind.isStartupDialog { return }
       closePrompt(answered)
       // Claude Code sends no hook after the Escape that sbd typed.

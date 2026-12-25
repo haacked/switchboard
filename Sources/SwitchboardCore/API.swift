@@ -65,7 +65,8 @@ public struct NewSession: Codable, Sendable {
   /// The folder to run in. With `branch` or `worktree`, the repo to make a worktree of.
   public var path: String
   public var branch: String?
-  /// The commit that a new branch starts from, such as origin/main.
+  /// The commit that a new branch starts from, such as origin/main. Without it, a branch that isn't in the repo
+  /// starts at the remote's branch of that name, else at HEAD.
   public var base: String?
   public var name: String?
   /// Makes a worktree even without a `branch`. The branch is then

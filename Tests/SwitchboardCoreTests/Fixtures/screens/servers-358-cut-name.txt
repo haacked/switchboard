@@ -1,0 +1,40 @@
+
+────────────────────────────────────────────────────────────────────────────────
+  2 new MCP servers found in this project
+  Select any you wish to enable.
+
+  MCP servers may execute code or access system resources. All tool calls
+  require approval. Learn more in the MCP documentation.
+
+  ❯ [✔] averyveryveryveryveryveryveryveryverylong-server-name-that-wraps-aroun
+        d-a-narrow…
+    [✔] b
+       Enable selected
+
+  space to select · esc to reject all
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -236,8 +236,14 @@ jq -n --arg claude "$root/Tests/GUI/received-bytes-stub" --arg home "$home" --ar
   >"$home/config.json"
 mkdir "$home/work" "$home/shots"
 : >"$home/sbd.log"
+# git's own helper programs, with the integration tests' offline helper for https. sbd asks a repo's origin for the
+# branch of a new worktree, and the checks' repos have a made-up origin on github.com. Only sbd gets the folder,
+# because the git on this script's PATH can be another version.
+mkdir "$home/git-core"
+ln -s "$(/usr/bin/git --exec-path)"/* "$home/git-core/"
+ln -sfn "$root/Tests/IntegrationTests/Fixtures/offline-git/git-remote-https" "$home/git-core/git-remote-https"
 start_sbd() {
-  "$bin_dir/sbd" --home "$home" >>"$home/sbd.log" 2>&1 &
+  GIT_EXEC_PATH="$home/git-core" "$bin_dir/sbd" --home "$home" >>"$home/sbd.log" 2>&1 &
   sbd_pid=$!
 }
 start_sbd
@@ -260,7 +266,7 @@ restart_sbd() {
 
 # Starts another sbd for a check that sets $SB_HOME to a home inside $home, so reap also ends it after a failure.
 start_private_sbd() {
-  "$bin_dir/sbd" --home "$SB_HOME" >>"$home/sbd.log" 2>&1 &
+  GIT_EXEC_PATH="$home/git-core" "$bin_dir/sbd" --home "$SB_HOME" >>"$home/sbd.log" 2>&1 &
   private_sbd=$!
   wait_for 30 sb ls >/dev/null 2>&1 || check=sbd fail "sbd did not answer in $SB_HOME"
 }

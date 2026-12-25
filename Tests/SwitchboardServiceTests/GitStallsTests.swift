@@ -33,6 +33,17 @@ import Testing
     }
   }
 
+  /// A slow remote says nothing about the local repo, so the repo's other git reads still run.
+  @Test func aNetworkCommandThatRunsPastItsLimitRecordsNoStall() throws {
+    try withService { service, home in
+      let r = try service.runGit(
+        home.path, ["-c", "alias.wait=!exec sleep 5", "wait"], at: service.mac, limit: .network(seconds: 1))
+
+      #expect(r.timedOut)
+      #expect(service.gitStalls.list(now: nowMs()).isEmpty)
+    }
+  }
+
   /// Every worktree of a repo shares its packs, so a stall in one worktree, or in a folder below it, is a stall in all
   /// of them.
   @Test func aWorktreeAndItsMainCheckoutShareOneRepo() throws {

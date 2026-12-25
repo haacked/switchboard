@@ -94,7 +94,9 @@ extension MCPToolServer {
         "repository": string("The repository: owner/name, a bare name, or the path of a checkout."),
         "branch": string("The new branch."),
         "prompt": string("The first prompt."),
-        "base": string("The commit that the branch starts from, such as origin/main. A follow-up takes none."),
+        "base": string(
+          "The commit that the branch starts from, such as origin/main. Without it, a branch that the remote already has starts there, and any other starts at the checkout's HEAD. A follow-up takes none."
+        ),
         "name": string("The session's name."),
         "model": string(
           "The model to run, such as opus. Leave it out unless the user asked for a model: the session then runs config.json's `model`, opus by default. A Codex account ignores config.json's `model` and takes a codex model name. Without one, codex runs its own default model."

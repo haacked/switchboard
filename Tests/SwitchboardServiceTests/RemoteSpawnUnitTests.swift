@@ -23,7 +23,7 @@ private func makeCheckout(_ path: String, _ repository: String) throws {
   try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
   _ = try run(
     "git init -q -b main . && git commit -q --allow-empty -m first"
-      + " && git remote add origin https://github.com/\(repository).git", in: path)
+      + " && \(addOfflineOrigin(repository))", in: path)
 }
 
 /// The checkouts that this Mac's config.json and mini's `repos` name. The Mac and mini name different checkouts
