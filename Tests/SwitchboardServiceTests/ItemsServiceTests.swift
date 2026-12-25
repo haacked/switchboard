@@ -823,8 +823,7 @@ enum StartLeftover: CaseIterable, Sendable {
         source: Self.tickets, itemId: "T-1", server: "https://mcp.example.com/mcp", state: .held, createdMs: 1)
       link.session = "w1"
       try service.queue.sync {
-        service.entries["w1"]?.facts.pr = PullRequest(
-          id: "PR_42", number: 42, url: "https://github.com/acme/widgets/pull/42", repo: "acme/widgets", headSha: "abc")
+        service.entries["w1"]?.facts.pr = samplePR(headSha: "abc")
         try service.store.save(link: link)
       }
       let calls = OSAllocatedUnfairLock(initialState: 0)

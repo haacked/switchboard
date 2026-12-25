@@ -73,7 +73,7 @@ extension Service {
     let dryRun = args["dryRun"]?.bool == true
     if !dryRun {
       if let refusal = plan.refusal { throw APIError(refusal) }
-      let taken = try reclaim(id, plan)
+      let taken = try reclaim(id, &plan)
       plan.deletes = taken.moved
       pending = taken.pending
     }
@@ -293,21 +293,21 @@ extension Service {
     let session = plan.session
     let deadline = Date().addingTimeInterval(waitsForGit ? config.gitTimeoutSeconds : 0)
     var waited = false
-    var knowsPanes = true
-    // The idle shell can start a command between two looks, and only a new snapshot shows one that it ran with `exec`.
-    func readPanes() {
-      let fresh = buildSnapshot()
-      knowsPanes = fresh != nil
-      if let fresh { queue.sync { install(fresh) } }
-    }
+    var idle = queue.sync { idleShell(session.id) }
     while true {
-      let idle = knowsPanes ? queue.sync { idleShell(session.id) } : nil
       let users = try mac.folderUsers(session.cwd).filter { $0.pid != idle }
       if users.isEmpty {
         guard waited else { return nil }
         if let refusal = dropPathsToKeep(from: &plan) { return refusal }
         waited = false
-        readPanes()
+        // The shell can start a command during the wait, and only a new snapshot shows one that it ran with `exec`.
+        let fresh = buildSnapshot()
+        idle = fresh.flatMap { fresh in
+          queue.sync {
+            install(fresh)
+            return idleShell(session.id)
+          }
+        }
         continue
       }
       let table = mac.processes()
@@ -320,7 +320,6 @@ extension Service {
       if onlyGit, Date() < deadline {
         waited = true
         Thread.sleep(forTimeInterval: 0.25)
-        readPanes()
         continue
       }
       let named = users.map { "\($0.pid) (\(table.command(of: $0.pid) ?? "?"), \($0.use.rawValue) \($0.path))" }
@@ -391,10 +390,11 @@ extension Service {
   // MARK: Reclaiming
 
   /// Records the reclaim, checks the folder's users again, and moves the paths to the trash. A failed check clears
-  /// the record and throws, and so does a reclaim that could move no path. It returns the paths that it moved, and
-  /// the paths that wait for their delete on another volume than the trash. It runs off the state queue.
-  private func reclaim(_ id: String, _ plan: ReclaimPlan) throws -> (moved: [String], pending: [String]) {
-    let session = plan.session
+  /// the record and throws, and so does a reclaim that could move no path. It updates `plan` when that check finds
+  /// that a path must stay. It returns the paths that it moved, and the paths that wait for their delete on another
+  /// volume than the trash. It runs off the state queue.
+  private func reclaim(_ id: String, _ plan: inout ReclaimPlan) throws -> (moved: [String], pending: [String]) {
+    let (session, deletes) = (plan.session, plan.deletes)
     try queue.sync {
       guard let e = entries[id], e.session.cwd == session.cwd else {
         throw APIError("\(session.mention) changed while sbd checked it")
@@ -406,13 +406,12 @@ extension Service {
       }
       guard let repository = plan.repository else { throw APIError("\(session.mention) has no GitHub remote") }
       try updateReclaim(id) {
-        $0 = Reclaim(state: .reclaiming, at: nowMs(), repository: repository, paths: plan.deletes)
+        $0 = Reclaim(state: .reclaiming, at: nowMs(), repository: repository, paths: deletes)
       }
     }
     // A process that started after the gate and before the record would lose files that it uses.
-    var checked = plan
     do {
-      if let refusal = try folderUseRefusal(&checked) { throw refusal }
+      if let refusal = try folderUseRefusal(&plan) { throw refusal }
     } catch {
       queue.sync {
         _ = logFailure("can't clear the reclaim of \(id)") {
@@ -421,7 +420,7 @@ extension Service {
       }
       throw error
     }
-    let taken = moveReclaimed(id, cwd: session.cwd, paths: checked.deletes)
+    let taken = moveReclaimed(id, cwd: session.cwd, paths: plan.deletes)
     guard !taken.moved.isEmpty || !taken.pending.isEmpty else {
       throw APIError(
         "sbd could move none of the rebuildable paths of \(session.mention) to the trash, so it reclaimed nothing. \(home.log) names each failure."
