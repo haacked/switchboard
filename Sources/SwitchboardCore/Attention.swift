@@ -325,7 +325,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The PR's last move back on the board. It clears when the PR gets back to
   /// the column it left, or when the session's PR changes or goes away.
   /// `noteBoard` sets it.
-  public var boardBack: BoardMove?
+  public var boardBack: Box<BoardMove>?
   /// Set from a `link_down` until the next `link_up`: sbd can't read the session's host, so the events that
   /// would update these facts are not arriving.
   public var unread: UnreadHost?

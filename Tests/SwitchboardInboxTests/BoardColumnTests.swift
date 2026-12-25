@@ -131,7 +131,7 @@ private func place(
 
 /// The note that the `pr` events leave, each a time and a PR.
 private func back(after prs: [(Int64, PullRequest?)]) throws -> BoardMove? {
-  facts(try prEvents(prs)).boardBack
+  facts(try prEvents(prs)).boardBack?.value
 }
 
 /// A reviewer as a bare login or slug, without `@` or the org.
@@ -1164,7 +1164,7 @@ extension BoardColumnTests {
       let events =
         try prEvents(leftApproved) + [event("UserPromptSubmit", 30, ["prompt": "go"]), event("Stop", 40)]
 
-      #expect(facts(events).boardBack == BoardMove(from: .approved, reason: "new commits", at: 20))
+      #expect(facts(events).boardBack?.value == BoardMove(from: .approved, reason: "new commits", at: 20))
     }
 
     /// Moves between In progress and Waiting are not PR moves.
@@ -1197,7 +1197,7 @@ extension BoardColumnTests {
     @Test func replayRebuildsTheNote() {
       let replay = SessionReplay.replaying(events, session: session())
 
-      #expect(replay.facts.boardBack == BoardMove(from: .approved, reason: "new commits", at: 20))
+      #expect(replay.facts.boardBack?.value == BoardMove(from: .approved, reason: "new commits", at: 20))
     }
 
     @Test func replayRebuildsTheBoardSince() {
