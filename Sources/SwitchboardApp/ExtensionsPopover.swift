@@ -51,7 +51,7 @@ struct ExtensionRow {
     guard let listing = listings.first(where: { $0.marketplace == source.marketplace }) else {
       return "It gets no updates, because config.json no longer names its marketplace."
     }
-    return listing.error.map { "Switchboard can't look for an update: \($0)" }
+    return (listing.error ?? listing.problem(of: info.id)).map { "Switchboard can't look for an update: \($0)" }
   }
 }
 
@@ -136,7 +136,9 @@ struct MarketplaceEntryRow {
       (button, reason) = (nil, "Installed from \(source.marketplace.text)")
       return
     }
-    (button, reason) = source.pin == entry.source ? (nil, "Installed") : (.update, nil)
+    // An install reads the marketplace again, so sbd can know a newer entry than this one.
+    let hasUpdate = installed.updateAvailable ?? (source.pin != entry.source)
+    (button, reason) = hasUpdate ? (.update, nil) : (nil, "Installed")
   }
 }
 
@@ -173,6 +175,10 @@ private struct ExtensionsPopover: View {
     .padding(Spacing.medium)
     .frame(width: 360)
     .clickAnchor("ext-popover")
+    // `announcesRefusal` hears only changes, and a problem can be older than the popover.
+    .onAppear {
+      if let error = model.extensions.errors[.popover] { AccessibilityNotification.Announcement(error).post() }
+    }
     .task { await model.followExtensions(in: .popover) }
   }
 

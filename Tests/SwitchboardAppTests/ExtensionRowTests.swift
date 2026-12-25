@@ -43,17 +43,22 @@ import Testing
     #expect(Set(Self.row(state, updateAvailable: update).buttons.map(\.title)) == buttons)
   }
 
-  @Test func theRowSaysWhyThereAreNoUpdates() {
+  @Test func theRowSaysWhyThereAreNoUpdates() throws {
     let ref = SampleExtension.marketplace
     let read = SampleExtension.listing([SampleExtension.entry()])
     let failed = MarketplaceListing(marketplace: ref, error: "gh: not found")
     let other = MarketplaceListing(marketplace: SampleExtension.otherMarketplace, error: "gh: not found")
+    let skipped = MarketplaceListing(
+      marketplace: ref,
+      file: try MarketplaceFile(
+        text: #"{"schema": 1, "name": "Acme", "extensions": [{"id": "\#(SampleExtension.id)", "runsCode": true}]}"#))
     let local = ExtensionRow(SampleExtension.info(from: nil))
 
     #expect(local.updateProblem(in: [read])?.contains("local file") == true)
     #expect(Self.row(.ready).updateProblem(in: []) == nil)
     #expect(Self.row(.ready).updateProblem(in: [read]) == nil)
     #expect(Self.row(.ready).updateProblem(in: [failed])?.contains("gh: not found") == true)
+    #expect(Self.row(.ready).updateProblem(in: [skipped])?.contains("runs code") == true)
     #expect(Self.row(.ready).updateProblem(in: [other])?.contains("config.json") == true)
   }
 
@@ -148,6 +153,17 @@ import Testing
     } else {
       #expect(row.reason == nil)
     }
+  }
+
+  /// An install reads the marketplace again, so it can install a newer version than the one that the app listed.
+  @Test(arguments: [(false, nil, "Installed"), (true, "Update", nil)] as [(Bool, String?, String?)])
+  func whatSbdSaysOfAnUpdateWinsOverAnOldListing(_ hasUpdate: Bool, _ button: String?, _ reason: String?) {
+    let row = MarketplaceEntryRow(
+      SampleExtension.entry(SampleExtension.origin("b")), from: SampleExtension.marketplace,
+      installed: SampleExtension.info(from: SampleExtension.origin("c"), updateAvailable: hasUpdate))
+
+    #expect(row.button?.title == button)
+    #expect(row.reason == reason)
   }
 }
 

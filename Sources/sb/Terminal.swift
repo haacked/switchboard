@@ -8,7 +8,7 @@ func terminalColumns(_ descriptor: Int32) -> Int? {
   return Int(size.ws_col)
 }
 
-/// Prints text that can hold the words of a manifest or a marketplace. The text must be `printable`.
-func printWrapped(_ text: String) {
-  print(text.wrapped(columns: terminalColumns(STDOUT_FILENO)))
+/// Prints one line that can hold the words of a manifest or a marketplace. It shows a line break as an escape.
+func printWrapped(_ line: String) {
+  print(line.printable.wrapped(columns: terminalColumns(STDOUT_FILENO)))
 }

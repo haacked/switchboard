@@ -270,6 +270,30 @@ end_private_sbd() {
   wait "$private_sbd" 2>/dev/null || true
 }
 
+# Installs acme.s1 to acme.s5, named "<name> 1" to "<name> 5", in the sbd of $SB_HOME. It uses the caller's $shots.
+# Nobody approves these extensions, so sbd sends their servers nothing.
+add_five_extensions() { # <name>
+  local id
+  for id in 1 2 3 4 5; do
+    made_up "acme.s$id" "$1 $id" . >"$shots/acme.s$id.json"
+    sb ext add "$shots/acme.s$id.json" --json >/dev/null || check=sbd fail "sb ext add did not install acme.s$id"
+  done
+}
+
+# Sets the caller's $gap to the points between Recent Places and the view picker, which is negative when they overlap,
+# and its $result to where both are. It fails when one of them is missing. Each rect is "minX minY maxX maxY" in the
+# window, with y up.
+picker_gap() {
+  local nav picker nav_max picker_min
+  nav=$(app rect nav-history)
+  picker=$(app rect view-picker)
+  result="Recent Places spans $nav, the view picker spans $picker"
+  [ "$nav" != none ] && [ "$picker" != none ] || return 1
+  read -r _ _ nav_max _ <<<"$nav"
+  read -r picker_min _ _ _ <<<"$picker"
+  gap=$((picker_min - nav_max))
+}
+
 # Prints the manifest of an extension. The options are more jq arguments, and $change edits the manifest.
 made_up() { # <id> <name> <change> [option…]
   local id=$1 name=$2 change=$3
@@ -1390,17 +1414,12 @@ check_header() {
   # The click anchors name the view picker and the filter, whose toolbar items have no label.
   main_items=("view-picker" "session-filter")
   session_items=("Stop Claude" "Pause" "Mark Done" "Side Panel" "Remove Session…" "New Session" "You")
-  # Fails when the view picker starts left of the Recent Places button's right edge. Each rect is "minX minY maxX maxY"
-  # in the window, with y up.
+  # Fails when the view picker starts left of the Recent Places button's right edge.
   nav_clear() { # <where>
-    local nav picker nav_max picker_min
-    nav=$(app rect nav-history)
-    picker=$(app rect view-picker)
-    echo "header: $1: Recent Places spans $nav, the view picker spans $picker"
-    [ "$nav" != none ] && [ "$picker" != none ] || strip_fail "the toolbar shows no Recent Places button or view picker $1"
-    read -r _ _ nav_max _ <<<"$nav"
-    read -r picker_min _ _ _ <<<"$picker"
-    [ "$picker_min" -ge "$nav_max" ] || strip_fail "the view picker overlaps Recent Places $1: $picker against $nav"
+    local gap result
+    picker_gap || strip_fail "the toolbar shows no Recent Places button or view picker $1: $result"
+    echo "header: $1: $result"
+    [ "$gap" -ge 0 ] || strip_fail "the view picker overlaps Recent Places $1: $result"
   }
   # Checks the view picker's place at 1024 pt and at the window's minimum width. It then pins the window to 1024 pt.
   nav_clear_at_widths() { # <view>
@@ -2099,17 +2118,13 @@ check_items() {
 # Part of check_items, whose $shots it uses. With five sources, the tab strip must use the detail column's whole width
 # beside an empty Inbox, and the toolbar must close up when the window gets narrower in one step.
 check_strip_width() {
-  local id from place column result
+  local from place column result
   # Only an Inbox without sessions draws an empty state that is narrower than the column, so this has an sbd of its own.
   local -x SB_HOME="$home/empty"
   mkdir "$SB_HOME"
   cp "$home/config.json" "$SB_HOME/config.json"
   start_private_sbd
-  # Nobody approves these extensions, so sbd sends their servers nothing.
-  for id in 1 2 3 4 5; do
-    made_up "acme.s$id" "Customer escalations $id" . >"$shots/acme.s$id.json"
-    sb ext add "$shots/acme.s$id.json" --json >/dev/null || check=sbd fail "sb ext add did not install acme.s$id"
-  done
+  add_five_extensions "Customer escalations"
 
   shows() { [ "$(app where)" = "$1" ]; }
   sources_shown() { result=$(app tab-strip); [[ $result == *"|Customer escalations 5|"* ]]; }
@@ -2126,16 +2141,10 @@ check_strip_width() {
   }
   # An item that AppKit laid out for a wider strip draws the picker in its middle and pushes the filter out.
   toolbar_closed_up() {
-    local nav picker nav_max picker_min
+    local gap
     result=$(app toolbar)
     [[ ",$result," == *",view-picker:in,"* && ",$result," == *",session-filter:in,"* ]] || return 1
-    nav=$(app rect nav-history)
-    picker=$(app rect view-picker)
-    result="Recent Places spans $nav, the view picker spans $picker"
-    [ "$nav" != none ] && [ "$picker" != none ] || return 1
-    read -r _ _ nav_max _ <<<"$nav"
-    read -r picker_min _ _ _ <<<"$picker"
-    [ "$picker_min" -ge "$nav_max" ] && [ $((picker_min - nav_max)) -le 40 ]
+    picker_gap && [ "$gap" -ge 0 ] && [ "$gap" -le 40 ]
   }
 
   SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
@@ -2172,7 +2181,7 @@ if wants items; then check_items; fi
 check_extensions() {
   check=extensions
   local shots="$home/shots/extensions" fixtures="$root/Tests/IntegrationTests/Fixtures"
-  local id result hash cut repo=acme/switchboard-extensions
+  local result hash cut repo=acme/switchboard-extensions
   mkdir "$shots"
   echo "Checking the + popover, the approval sheet, and Settings ▸ Extensions…"
   # An sbd of its own, so the made-up extensions and marketplace can't reach another check.
@@ -2206,11 +2215,7 @@ check_extensions() {
   serve "$repo" tickets/switchboard-extension.json "$shots/offer.json"
   serve haacked/switchboard extensions/marketplace.json "$shots/built-in.json"
   start_private_sbd
-  # Nobody approves these extensions, so sbd sends their servers nothing.
-  for id in 1 2 3 4 5; do
-    made_up "acme.s$id" "Escalations $id" . >"$shots/acme.s$id.json"
-    sb ext add "$shots/acme.s$id.json" --json >/dev/null || check=sbd fail "sb ext add did not install acme.s$id"
-  done
+  add_five_extensions Escalations
 
   shows() { [ "$(app where)" = "$1" ]; }
   strip_says() { result=$(app tab-strip); [[ $result == *"$1"* ]]; }
@@ -2416,7 +2421,7 @@ check_extensions() {
   rm "$keychain/fail-adds"
   [ "$(app fill "Paste the key|$key")" = filled ] || fail "the app could not type the key again"
   press_until 5 key_is_saved pressed ext-pane-save || fail "Save did not work after a failure: $result"
-  ! grep -q "$key" "$shots/app.log" "$home/sbd.log" || fail "a log holds the key"
+  ! grep -q -e "$key" -e "$(printf %s "$key" | base64)" "$shots/app.log" "$home/sbd.log" || fail "a log holds the key"
 
   asks_removal() { result=$(app sheet-text); [[ $result == *"Remove “Keyed tickets”?"* && $result == *"|Remove|"* ]]; }
   no_sheet() { sheet_is_on none; }

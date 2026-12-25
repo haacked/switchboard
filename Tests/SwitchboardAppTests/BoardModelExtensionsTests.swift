@@ -398,6 +398,23 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     #expect(bench.installed.first?.updateAvailable == true)
   }
 
+  @Test func anOlderBrowseChangesNothing() async {
+    let newer = SampleExtension.listing([SampleExtension.entry(SampleExtension.origin("b"))])
+    let bench = Bench(listings: [SampleExtension.listing([SampleExtension.entry(SampleExtension.origin("a"))])])
+    let gate = bench.sbd.holdNext("extension-browse")
+    defer { gate.signal() }
+    bench.browse()
+    await bench.sbd.sent.wait(for: "extension-browse")
+    bench.sbd.change { $0.listings = [newer] }
+    bench.browse(in: .settings)
+    await settle { bench.listings == [newer] }
+
+    gate.signal()
+    await bench.drain()
+
+    #expect(bench.listings == [newer])
+  }
+
   @Test func aSlowGitHubHoldsUpNoOtherAction() async {
     let bench = Bench()
     let github = bench.sbd.holdNext("extension-browse")
@@ -1154,6 +1171,23 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     #expect(bench.sbd.actions.isEmpty)
   }
 
+  /// The app drops the notice's own read then, and reads again for it.
+  @Test func theApprovalNoticeOpensTheSheetAlsoWhenALaterReadAnswersFirst() async throws {
+    let now = SampleExtension.info(SampleExtension.moved(), state: .needsApproval)
+    let bench = Bench(installed: [now])
+    let gate = bench.sbd.holdNext("extensions")
+    defer { gate.signal() }
+    try bench.pressNotice("Review…", .needsApproval)
+    await bench.sbd.sent.wait(for: "extensions")
+    await bench.loaded()
+    #expect(bench.sheet == nil)
+
+    gate.signal()
+    let sheet = try await bench.waitForSheet()
+
+    #expect(sheet.permissions.hash == now.permissionsHash)
+  }
+
   @Test func theApprovalNoticeSaysWhyNoSheetOpens() async throws {
     let bench = Bench()
     bench.sbd.change { $0.refusals = ["extensions": "sbd says no"] }
@@ -1163,7 +1197,7 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     await bench.drain()
 
     #expect(bench.sheet == nil)
-    #expect(bench.model.extensions.hasUnseenProblem || bench.model.actionError != nil)
+    #expect(bench.model.actionError?.contains("sbd says no") == true)
   }
 
   /// The user clicked in the tab, where the dot on + doesn't say what happened.
@@ -1362,9 +1396,13 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
       (true, [], [:]),
       (true, [.type("nova", in: "project"), .type("atlas", in: "project")], [:]),
       (true, [.type("nova", in: "project")], ["project": "nova"]),
+      (true, [.type(" nova\n", in: "project")], ["project": "nova"]),
+      (true, [.type(" atlas ", in: "project")], [:]),
       (true, [.type("", in: "project")], ["project": .null]),
       (true, [.type("blue", in: "team"), .type("", in: "team")], [:]),
       (false, [.type(key, in: "key")], ["key": .string(key)]),
+      (false, [.type(" \(key)\n", in: "key")], ["key": .string(key)]),
+      (true, [.type("  ", in: "key")], [:]),
       (true, [.type(key, in: "key"), .type("", in: "key")], [:]),
       (true, [.clear("key")], ["key": .null]),
       (true, [.clear("key"), .type(key, in: "key")], ["key": .string(key)]),

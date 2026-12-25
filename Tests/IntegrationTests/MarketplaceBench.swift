@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import Testing
 
 /// An `ExtensionBench` whose sbd reads made-up marketplaces through Fixtures/gh-api-stub. The built-in marketplace is
 /// there and empty.
@@ -60,6 +61,14 @@ final class MarketplaceBench {
     ]
     try serveList(ref)
     return pin
+  }
+
+  /// Makes sbd skip the entry of the extension, because it asks to run code.
+  func skipEntry(_ id: String = ExtensionBench.id, in ref: MarketplaceRef = MarketplaceBench.acme) throws {
+    var entry = try #require(entries[ref]?[id]?.object)
+    entry["runsCode"] = true
+    entries[ref]?[id] = .object(entry)
+    try serveList(ref)
   }
 
   // MARK: What sbd did

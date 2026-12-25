@@ -17,12 +17,12 @@ func browseExtensions(_ a: Args) {
 private func printListing(_ listing: MarketplaceListing) {
   if let error = listing.error { return warn("\(listing.marketplace.text): \(error)") }
   // The file writes its own name, which could otherwise look like another marketplace.
-  printWrapped("\(listing.marketplace.text)  \(listing.name ?? "")".printable)
+  printWrapped("\(listing.marketplace.text)  \(listing.name ?? "")")
   for entry in listing.entries {
-    printWrapped("  \(entry.id)  \(entry.name)  by \(entry.publisher)".printable)
-    if !entry.description.isEmpty { printWrapped("    \(entry.description)".printable) }
+    printWrapped("  \(entry.id)  \(entry.name)  by \(entry.publisher)")
+    if !entry.description.isEmpty { printWrapped("    \(entry.description)") }
   }
-  for problem in listing.problems { printWrapped("  skipped \(problem)".printable) }
+  for problem in listing.problems { printWrapped("  skipped \(problem)") }
   if listing.entries.isEmpty && listing.problems.isEmpty { print("  no extensions") }
 }
 
@@ -111,7 +111,7 @@ func updateExtension(_ id: String, _ a: Args) {
   }
   do {
     switch try install(id, from: source.marketplace.text, a) {
-    case .installed(_, wasCurrent: true) where !a.json: printWrapped("\(id) \(before.version) is up to date.".printable)
+    case .installed(_, wasCurrent: true) where !a.json: printWrapped("\(id) \(before.version) is up to date.")
     case .installed(let info, _): show(info, a)
     case .offered(let offer): printJSON(offer)
     case .refused: die(notUpdated(before))
@@ -140,7 +140,9 @@ func updateExtensions(_ a: Args) {
           warn("\(id) gets no updates: extensions.marketplaces doesn't name \(source.marketplace.text)")
           continue
         }
-        throw APIError(listing.error ?? "sbd can't tell whether it has an update. Try again")
+        throw APIError(
+          listing.error ?? listing.problem(of: id).map { "sbd skipped its entry in the marketplace. \($0)" }
+            ?? "sbd can't tell whether it has an update. Try again")
       }
       switch try install(id, from: source.marketplace.text, a) {
       case .installed(let info, _):

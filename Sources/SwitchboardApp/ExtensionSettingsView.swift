@@ -119,7 +119,7 @@ private struct ExtensionDetail: View {
     .clickAnchor("ext-pane-detail-\(info.id)")
     // The extension's own tab says it while it shows.
     .announcesSignIn(
-      model.visibleView == .source(info.id) ? nil : signIn, of: info.id, title: info.name, model: model)
+      signIn, of: info.id, title: info.name, model: model, isMuted: model.visibleView == .source(info.id))
   }
 
   @ViewBuilder private func state(_ signIn: SignInProgress?) -> some View {
@@ -148,7 +148,7 @@ private struct ExtensionDetail: View {
         Button(button.title) { model.press(button, of: info.id) }.clickAnchor("ext-pane-\(button)")
       }
       Spacer(minLength: 0)
-      Button("Remove\u{2026}", role: .destructive) { model.askToRemoveExtension(info.id) }
+      Button("Remove…", role: .destructive) { model.askToRemoveExtension(info.id) }
         .clickAnchor("ext-pane-remove")
     }
   }

@@ -211,6 +211,9 @@ public struct MarketplaceListing: Codable, Equatable, Sendable {
     problems = []
     self.error = error
   }
+
+  /// Why the extension's entry was skipped, or nil.
+  public func problem(of id: String) -> String? { problems.first { $0.hasPrefix("\(id): ") } }
 }
 
 /// GitHub's answer for `repos/<repo>/contents/<path>`.

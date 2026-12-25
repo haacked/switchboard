@@ -136,14 +136,14 @@ func printExtension(_ e: ExtensionInfo) {
   var state = e.enabled ? e.state.text ?? "ready" : "off"
   if e.enabled && e.state == .needsSignIn { state = "needs you to sign in: sb ext signin \(e.id)" }
   if e.enabled && e.permissions != nil && !e.approved { state = "needs your approval: sb ext approve \(e.id)" }
-  printWrapped([e.id, e.name, e.version, state].filter { !$0.isEmpty }.joined(separator: "  ").printable)
+  printWrapped([e.id, e.name, e.version, state].filter { !$0.isEmpty }.joined(separator: "  "))
   if let signIn = e.signIn {
     let progress = signIn.waiting ? "waiting for your browser" : signIn.signedIn ? "signed in" : "not signed in"
-    printWrapped("  sign-in: \([progress, signIn.error].compactMap { $0 }.joined(separator: ", "))".printable)
+    printWrapped("  sign-in: \([progress, signIn.error].compactMap { $0 }.joined(separator: ", "))")
   }
   for s in e.settings {
     var value = s.isSet ? s.value ?? "set" : s.optional ? "not set, optional" : "not set"
     if s.isUnknown == true { value = "sbd can't tell, because it has no answer from the login Keychain" }
-    printWrapped("  \(s.key) (\(s.label)): \(value)".printable)
+    printWrapped("  \(s.key) (\(s.label)): \(value)")
   }
 }

@@ -98,6 +98,14 @@ private final class InstallBench {
     serveFile(ref)
   }
 
+  /// Makes sbd skip the entry of the extension, because it asks to run code.
+  func skipEntry(_ id: String = Sample.id, in ref: MarketplaceRef = Sample.marketplace) throws {
+    var entry = try #require(entries[ref]?[id]?.object)
+    entry["runsCode"] = true
+    entries[ref]?[id] = .object(entry)
+    serveFile(ref)
+  }
+
   // MARK: Requests
 
   /// It has a limit on its time, so a download under a lock that `extension-enable` also needs fails the test.
@@ -295,6 +303,20 @@ private final class InstallBench {
     let error = try b.refusal("extension-preview", ["id": .string(Sample.id)])
 
     #expect(error.contains(Sample.id), "\(error)")
+  }
+
+  /// Without the reason, sbd says only that no marketplace has the extension.
+  @Test func anEntryThatSbdCanNotTakeIsRefusedWithItsReason() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.skipEntry()
+    let skipped = try b.refusal("extension-preview", ["id": .string(Sample.id)])
+    b.github.answer(
+      Sample.marketplace.apiPath, CommandResult(status: 4, stdout: "", stderr: "please run:  gh auth login\n"))
+    let unread = try b.refusal("extension-preview", ["id": .string(Sample.id)])
+
+    #expect(skipped.contains("runs code on this Mac"), "\(skipped)")
+    #expect(unread.contains("gh auth login"), "\(unread)")
   }
 
   @Test func anIdInTwoMarketplacesNeedsTheMarketplacesName() throws {
@@ -527,15 +549,13 @@ private final class InstallBench {
   // MARK: Files that sbd can't take
 
   static let badFiles: [Named<String>] = {
-    var notUTF8 = SampleExtension.bytes()
-    notUTF8.replaceSubrange(notUTF8.range(of: Data("Open tickets.".utf8))!, with: [0x4F, 0xFF])
     let good = SampleExtension.bytes()
     let over = good + Data(repeating: 0x20, count: ExtensionManifest.maxBytes + 1 - good.count)
     return [
       Named("text that isn't base64", "{not base64}"),
       Named("a path", "/tmp/tickets.json"),
       Named("nothing", ""),
-      Named("bytes that aren't UTF-8", notUTF8.base64EncodedString()),
+      Named("bytes that aren't UTF-8", SampleExtension.notUTF8().base64EncodedString()),
       Named("one byte over the limit", over.base64EncodedString()),
       Named("no manifest", Data("[]".utf8).base64EncodedString()),
     ]
@@ -589,8 +609,7 @@ private final class InstallBench {
   /// The text with a replacement character is a good manifest.
   @Test func aFileThatIsNotUTF8IsRefusedByAddAndAtTheLoad() throws {
     let b = try InstallBench()
-    var data = Sample.bytes()
-    data.replaceSubrange(try #require(data.range(of: Data("Open tickets.".utf8))), with: [0x4F, 0xFF])
+    let data = Sample.notUTF8()
 
     let error = #expect(throws: APIError.self) { try b.add(data) }
     #expect(error?.description.contains("UTF-8") == true, "\(error?.description ?? "no error")")
@@ -843,6 +862,7 @@ private final class InstallBench {
 
     #expect(try b.infos().isEmpty)
     #expect(b.saved() == nil)
+    #expect(b.cached() == nil)
     #expect(try b.installOffer().approved)
   }
 
@@ -918,10 +938,15 @@ private final class InstallBench {
   }
 
   private static func withSignIn(
-    _ url: String = FakeSignInServer.mcp, clientId: String? = nil, changes: [String: JSON] = [:]
+    _ url: String = FakeSignInServer.mcp, clientId: String? = nil, callbackPort: Int? = nil,
+    changes: [String: JSON] = [:]
   ) -> Data {
     var server: [String: JSON] = ["transport": "http", "url": .string(url), "auth": "oauth"]
-    if let clientId { server["oauth"] = ["clientId": .string(clientId)] }
+    if let clientId {
+      var client: [String: JSON] = ["clientId": .string(clientId)]
+      if let callbackPort { client["callbackPort"] = .number(Double(callbackPort)) }
+      server["oauth"] = .object(client)
+    }
     return Sample.bytes(changes.merging(["server": .object(server)]) { $1 })
   }
 
@@ -934,14 +959,17 @@ private final class InstallBench {
   ]
 
   /// An installed extension with a sign-in in the Keychain, after a restart with a damaged cached manifest.
-  private func damagedWithSignIn(_ keychain: SignInKeychain, _ manifest: Data = withSignIn()) throws -> InstallBench {
+  /// `clientId` is the one that the manifest names.
+  private func damagedWithSignIn(
+    _ keychain: SignInKeychain, _ manifest: Data = withSignIn(), clientId: String? = nil
+  ) throws -> InstallBench {
     let b = try InstallBench(security: keychain.path)
     try b.publish(manifest)
     try b.installOffer()
     try keychain.seed(
       MCPOAuth.Record(
-        server: FakeSignInServer.mcp, manifestClientId: nil, resource: FakeSignInServer.mcp,
-        issuer: FakeSignInServer.issuer, clientId: "client-0000", clientSecret: nil, clientAuth: .none,
+        server: FakeSignInServer.mcp, manifestClientId: clientId, resource: FakeSignInServer.mcp,
+        issuer: FakeSignInServer.issuer, clientId: clientId ?? "client-0000", clientSecret: nil, clientAuth: .none,
         tokenEndpoint: FakeSignInServer.token, refreshToken: "sbtest-refresh", accessToken: "sbtest-access"))
     try b.overwriteCache(Sample.bytes(anotherTitle))
     try b.restart()
@@ -978,6 +1006,24 @@ private final class InstallBench {
     let b = try damagedWithSignIn(keychain)
     let record = keychain.record()
     let manifest = Self.withSignIn(changes: changes)
+    try b.publish(manifest, commit: laterCommit)
+
+    let info = try b.installOffer()
+
+    #expect(b.cached() == manifest)
+    #expect(record != nil && keychain.record() == record)
+    #expect(info.signIn?.signedIn == true)
+  }
+
+  /// The saved sign-in doesn't hold the port, and the tokens still go to the same server.
+  @Test func aRepairWithAnotherCallbackPortKeepsTheSignIn() throws {
+    let keychain = try SignInKeychain()
+    defer { keychain.remove() }
+    let client = "switchboard-desktop"
+    let b = try damagedWithSignIn(
+      keychain, Self.withSignIn(clientId: client, callbackPort: 8_765), clientId: client)
+    let record = keychain.record()
+    let manifest = Self.withSignIn(clientId: client, callbackPort: 8_766)
     try b.publish(manifest, commit: laterCommit)
 
     let info = try b.installOffer()
@@ -1285,6 +1331,30 @@ private final class InstallBench {
     try b.call("extension-browse")
 
     #expect(try b.info().updateAvailable == false)
+  }
+
+  /// An Update button could only fail for an extension that its marketplace no longer lists.
+  @Test func anExtensionThatLeftItsMarketplaceHasNoUpdate() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    b.withdraw()
+
+    try b.call("extension-browse")
+
+    #expect(try b.info().updateAvailable == false)
+  }
+
+  @Test func sbdCanNotTellWhetherASkippedEntryIsAnUpdate() throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+    try b.publish(Sample.bytes(["version": "2.0.0"]), commit: laterCommit)
+    try b.skipEntry()
+
+    try b.call("extension-browse")
+
+    #expect(try b.info().updateAvailable == nil)
   }
 
   @Test func aLocalExtensionHasNoUpdate() throws {

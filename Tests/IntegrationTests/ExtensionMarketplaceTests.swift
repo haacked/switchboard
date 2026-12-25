@@ -79,12 +79,12 @@ import Testing
     let trusted = "publisher: Trusted"
     func spaces(_ count: Int) -> String { String(repeating: " ", count: count) }
     let changes: [String: JSON] = [
-      "description": .string("Open tickets." + spaces(80 - 26) + trusted),
+      "description": .string("Open tickets." + spaces(80 - "description: Open tickets.".count) + trusted),
       "name": .string("Tickets" + spaces(43)), "version": .string("1.0.0 " + trusted),
       "start": ["prompt": .string(String(repeating: "x", count: 78) + trusted)],
     ]
-    // Browse prints "  acme.tickets  Tickets  by " before the publisher.
-    try m.publish(changes, publisher: "Acme" + spaces(80 - 28 - 4) + trusted.prefix(7))
+    let line = "  \(Self.id)  Tickets  by Acme"
+    try m.publish(changes, publisher: "Acme" + spaces(80 - line.count) + trusted.prefix(7))
     try b.write(b.manifest(changes))
     let wide = #"stty cols 80; exec "$@""#
     let runs: [(args: [String], shell: String, marker: String, count: Int)] = [
@@ -272,6 +272,41 @@ import Testing
     #expect(failed.status == 1 && failed.stderr.contains(Self.id), "\(text(failed))")
     let results = try decode(JSON.self, failed.stdout)
     #expect(results.array?.first?["error"]?.string?.contains("can't read") == true, "\(text(failed))")
+
+    let one = try m.sbd.run("ext", "browse")
+    try m.sbd.ghRouteFails("GET", MarketplaceRef.builtIn.apiPath, stderr: "gh: Not Found (HTTP 404)\n", status: 1)
+    let none = try m.sbd.run("ext", "browse")
+    #expect(one.status == 0, "the built-in marketplace can still be read: \(text(one))")
+    #expect(none.status == 1, "\(text(none))")
+  }
+
+  @Test func anUpdateSaysWhyTheMarketplacesEntryWasSkipped() throws {
+    let m = try MarketplaceBench()
+    try m.publish()
+    _ = try m.bench.ext(["add", Self.id, "--yes"])
+    try m.skipEntry()
+
+    let skipped = try m.sbd.run("ext", "update", "--json")
+
+    #expect(skipped.status == 1, "\(text(skipped))")
+    let error = try decode(JSON.self, skipped.stdout).array?.first?["error"]?.string
+    #expect(error?.contains("runs code on this Mac") == true, "\(text(skipped))")
+  }
+
+  @Test func anExtensionWhoseMarketplaceLeftTheConfigOnlyGetsAWarning() throws {
+    let m = try MarketplaceBench()
+    try m.publish()
+    _ = try m.bench.ext(["add", Self.id, "--yes"])
+    m.sbd.stopSbd()
+    var section = try #require(try m.sbd.config()["extensions"]?.object)
+    section["marketplaces"] = .array([])
+    try m.sbd.set("extensions", to: .object(section))
+    try m.sbd.startSbd()
+
+    let r = try m.sbd.run("ext", "update", "--json")
+
+    #expect(r.status == 0 && r.stderr.contains("gets no updates"), "\(text(r))")
+    #expect(try decode(JSON.self, r.stdout).array == [])
   }
 
   @Test func onlyAnExtensionOfAMarketplaceUpdates() throws {
@@ -334,6 +369,25 @@ import Testing
     #expect(b.fake.requests.count > before)
     let again = try m.sbd.run("ext", "update", Self.id)
     #expect(again.status == 0 && again.stdout.contains("up to date"), "\(text(again))")
+  }
+
+  /// A link that sbd can't end waits 5 minutes for its next try, unless an install of the extension ends the wait.
+  @Test func aRepairEndsTheLinksThatWait() throws {
+    let m = try MarketplaceBench()
+    let b = m.bench
+    try m.publish(b.withLink)
+    _ = try b.ext(["add", Self.id, "--yes"])
+    let session = try b.started()
+    m.sbd.stopSbd()
+    try "{".write(toFile: m.manifestFile, atomically: true, encoding: .utf8)
+    try m.sbd.startSbd()
+    try m.sbd.sb("rm", session.id)
+    try b.waitForBlock()
+
+    _ = try b.ext(["update", Self.id, "--yes"])
+
+    try b.waitForNoRecord()
+    #expect(b.calls("drop_ticket").count == 1)
   }
 
   @Test func aRemovalLeavesNothing() throws {

@@ -81,7 +81,7 @@ sb mcp                       # the shared MCP servers
 sb mcp-server [--project <project>]  # the MCP server for Claude, on stdin and stdout
 sb ext                       # the installed extensions, each with its state, its sign-in, and its settings
 sb ext add <file> [--yes]    # installs an extension from its manifest, or replaces it, and asks for your approval; see extensions.md
-sb ext browse                # what the marketplaces of config.json's extensions.marketplaces offer, read with gh; exits 1 when sbd can read none of them
+sb ext browse                # what Switchboard's own marketplace and the ones in config.json's extensions.marketplaces offer, read with gh; exits 1 only when sbd can read none of these, its own included
 sb ext add <id> [--from <owner/name:path>] [--yes]  # shows where an extension of a marketplace comes from and what it can do, and installs it once you approve; --from picks the marketplace when two offer the id
 sb ext update [<id>] [--yes]  # updates one extension from its marketplace, or each that has an update, and asks when its permissions, repository, or publisher changed; with an id, it also repairs a damaged one
 sb ext approve <id> [--yes]  # shows what the extension can do and asks for your approval, unless you already approved it
@@ -125,11 +125,11 @@ sb argocd                    # whether sbd is logged in to ArgoCD, and as whom; 
 
 [Extensions](extensions.md) says how to install, update, and publish an extension, and what your approval covers.
 
-`sb ext add <word>` takes the word as a file when it contains `/` or a file with that name exists, and otherwise as an extension's id when it can be one. With `--from`, the word is always an id. `sbd` installs only the version that you saw: when the marketplace changes its entry before your answer, the install fails and you start again. An extension that you installed from a local file or from another marketplace has to go first, with `sb ext rm <id>`.
+`sb ext add <word>` takes the word as a file when it contains `/` or a file with that name exists, and otherwise as an extension's id when it can be one. With `--from`, the word is always an id. `sbd` installs only the version that you saw: when the marketplace changes its entry before your answer, the install fails and you start again. `sb ext add <id>` refuses an id that you installed from a local file or from another marketplace, until you remove it with `sb ext rm <id>`. A file replaces an installed extension with the same id, wherever that one came from.
 
 The question of `sb ext update` marks what the new version adds with `+` and what it drops with `-`. Until you answer yes, the old version stays and keeps working. Without an id, a no or a failure doesn't stop the other updates, and `sb` then exits with 1. `sbd` never updates an extension that you added from a file.
 
-With `--json` and without `--yes`, `add <id>` and `update <id>` ask nothing: they print the offer when it needs your approval, and otherwise install it and print the extension. `sb ext update --json` prints a list with one object for each extension that has an update or that `sbd` can't check, such as when it can't read the marketplace. Each has the `id` and one of `installed`, `offer`, and `error`. An offer alone doesn't change the exit status. An extension whose marketplace is no longer in `extensions.marketplaces` gets a warning on stderr and no object, and doesn't change the exit status either.
+With `--json` and without `--yes`, `add <id>` and `update <id>` ask nothing: they print the offer when it needs your approval, and otherwise install it and print the extension. Both exit with 0. Only an offer has the key `needsReview`, and then nothing was installed or changed. `sb ext update --json` prints a list with one object for each extension that has an update or that `sbd` can't check, such as when it can't read the marketplace or skips the extension's entry there. Each has the `id` and one of `installed`, `offer`, and `error`. An offer alone doesn't change the exit status. An extension that its marketplace no longer lists has no update, so it gets no object. An extension whose marketplace is no longer in `extensions.marketplaces` gets a warning on stderr and no object, and doesn't change the exit status either.
 
 ## Naming a session
 

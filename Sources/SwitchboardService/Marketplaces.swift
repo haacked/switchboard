@@ -58,9 +58,10 @@ final class Marketplaces: Sendable {
   }
 
   /// Whether the last listing of the extension's marketplace has another version than the installed one. nil when sbd
-  /// has no listing of it. It reads only memory.
+  /// has no listing of it, or skipped the extension's entry. It reads only memory.
   func hasUpdate(_ id: String, from source: ExtensionOrigin) -> Bool? {
     guard let listing = reads.withLock({ $0[source.marketplace] })?.listing, listing.error == nil else { return nil }
+    if listing.problem(of: id) != nil { return nil }
     return listing.entries.contains { $0.id == id && $0.source != source.pin }
   }
 
@@ -82,7 +83,7 @@ final class Marketplaces: Sendable {
     }
     guard let origin = found.first else {
       let why = listings.flatMap { listing in
-        ([listing.error].compactMap { $0 } + listing.problems.filter { $0.hasPrefix("\(id): ") })
+        [listing.error, listing.problem(of: id)].compactMap { $0 }
           .map { "\(listing.marketplace.text): \($0)" }
       }
       throw APIError((["sbd finds no extension \(id) in the marketplaces"] + why).joined(separator: ". "))

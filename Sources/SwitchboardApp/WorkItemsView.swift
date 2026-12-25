@@ -25,9 +25,12 @@ struct WorkItemsView: View {
 }
 
 extension View {
-  /// Has VoiceOver say how the extension's sign-in goes on.
-  func announcesSignIn(_ progress: SignInProgress?, of id: String, title: String, model: BoardModel) -> some View {
+  /// Has VoiceOver say how the extension's sign-in goes on, unless `isMuted`.
+  func announcesSignIn(
+    _ progress: SignInProgress?, of id: String, title: String, model: BoardModel, isMuted: Bool = false
+  ) -> some View {
     onChange(of: progress) { old, new in
+      guard !isMuted else { return }
       let cancelled = model.work.signIns[id]?.isCancel == true
       if let text = SignInProgress.announcement(from: old, to: new, source: title, cancelled: cancelled) {
         AccessibilityNotification.Announcement(text).post()
@@ -142,8 +145,8 @@ struct WorkItemsNotice: Equatable {
       case .openAgain: "Open Again"
       case .cancel: "Cancel"
       case .signInAgain: "Sign In Again"
-      case .review: "Review\u{2026}"
-      case .openSettings: "Open Settings\u{2026}"
+      case .review: "Review…"
+      case .openSettings: "Open Settings…"
       case .signOut: "Sign Out"
       }
     }

@@ -49,6 +49,13 @@ extension SampleExtension {
   /// other bytes.
   static func bytes(_ changes: [String: JSON] = [:]) -> Data { Data((json(changes).prettyText + "\n").utf8) }
 
+  /// The manifest with a byte that no UTF-8 text has. Its text with a replacement character is a good manifest.
+  static func notUTF8() -> Data {
+    var data = bytes()
+    data.replaceSubrange(data.range(of: Data("Open tickets.".utf8))!, with: [0x4F, 0xFF])
+    return data
+  }
+
   static func pin(
     _ data: Data, repo: String = repo, path: String = path, commit: String = commit
   ) throws -> ExtensionPin {
@@ -169,6 +176,18 @@ private func message(_ body: () throws -> Void) -> String? {
     let error = try #require(marketplaces().listings(olderThan: nil).first?.error)
 
     #expect(error.contains("gh auth login"), "\(error)")
+  }
+
+  @Test(arguments: [
+    (CommandResult(status: 1, stdout: "", stderr: "gh: API rate limit exceeded (HTTP 403)\n"), "rate limit exceeded"),
+    (CommandResult(status: 2, stdout: "", stderr: ""), "gh exited with status 2"),
+  ])
+  func anyOtherFailureOfGhKeepsItsReason(_ result: CommandResult, _ reason: String) throws {
+    github.answer(Sample.marketplace.apiPath, result)
+
+    let error = try #require(marketplaces().listings(olderThan: nil).first?.error)
+
+    #expect(error.contains(reason), "\(error)")
   }
 
   /// gh can print its whole answer and exit 0 after sbd's time limit. The output can also be cut, so sbd uses none.
@@ -328,8 +347,7 @@ private func message(_ body: () throws -> Void) -> String? {
   /// The hash is right, and the text with a replacement character is a good manifest. So only a check of the bytes
   /// refuses a text that isn't the one that sbd hashed.
   @Test func aManifestThatIsNotUTF8IsRefusedAlsoWithTheRightHash() throws {
-    var data = Sample.bytes()
-    data.replaceSubrange(try #require(data.range(of: Data("Open tickets.".utf8))), with: [0x4F, 0xFF])
+    let data = Sample.notUTF8()
     _ = try #require(try? ExtensionManifest(text: String(decoding: data, as: UTF8.self), allowLoopback: false))
     let pin = try Sample.pin(data)
     github.serve(pin.apiPath, data)

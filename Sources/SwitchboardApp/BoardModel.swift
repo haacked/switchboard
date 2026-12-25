@@ -577,7 +577,7 @@ final class BoardModel: ObservableObject {
   let itemWork = DispatchQueue(label: "switchboard.items", attributes: .concurrent)
   /// Reads, previews, and installs of extensions, which wait on GitHub.
   let extensionWork = DispatchQueue(label: "switchboard.extensions", attributes: .concurrent)
-  /// Moves, switches, and approvals of installed extensions. The queue is serial, so the user's last change is also
+  /// Every change of an installed extension except an install. The queue is serial, so the user's last change is also
   /// sbd's last one.
   lazy var extensionChanges = DispatchQueue(label: "switchboard.extensions.changes", target: extensionWork)
   /// Self-driving list reads and Runs, which wait on PostHog. A Run can take about 70 s, so they run apart from
