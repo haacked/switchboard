@@ -145,6 +145,33 @@ func undoSession(_ id: String, _ state: Removal.State = .queued, notBefore: Int6
     #expect(status.title == "1 delete notice")
   }
 
+  /// `sb rm` keeps the files that sbd saved from the worktree. The notice only tells where they are.
+  @Test func aNoticeThatOnlyNamesSavedFilesShowsTheRowWithoutAWarning() throws {
+    let model = appliedModel([removalSession("p", nil)])
+    let saved = RemovalNotice(id: 8, session: "gone", name: "gone", message: "files in /saved", savedFiles: true)
+    model.removalNotices = [saved]
+
+    let status = try #require(model.removalStatus)
+
+    #expect(!status.warning)
+    #expect(status.notices == [saved])
+  }
+
+  /// A failed delete of the saved files has no `savedFiles`, or false.
+  @Test(arguments: [Bool?.none, false])
+  func aNoticeOfAFailedPartWarnsAlsoBesideOneThatNamesSavedFiles(_ savedFiles: Bool?) throws {
+    let model = appliedModel([removalSession("p", nil)])
+    let failed = RemovalNotice(id: 9, session: "b", name: "b", message: "can't delete", savedFiles: savedFiles)
+    model.removalNotices = [failed]
+    #expect(try #require(model.removalStatus).warning)
+
+    model.removalNotices = [
+      RemovalNotice(id: 8, session: "a", name: "a", message: "files in /saved", savedFiles: true), failed,
+    ]
+
+    #expect(try #require(model.removalStatus).warning)
+  }
+
   @Test func heldSessionsAndANoticeShowTheCountAndTheWarning() throws {
     let model = appliedModel([removalSession("q", .queued)])
     model.removalNotices = [Self.notice]

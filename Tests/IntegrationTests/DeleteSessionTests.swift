@@ -5,13 +5,7 @@ import Testing
 extension Instance {
   /// Sets a session's stored repo to a folder that no longer exists, as older sbd versions stored a removed linked worktree.
   func storeGoneRepo(_ id: String) throws {
-    let gone = "\(home.path)/gone-worktree"
-    stopSbd()
-    let store = try Store(path: home.database)
-    var session = try #require(try store.sessions().first { $0.id == id })
-    session.repo = gone
-    try store.save(session)
-    try startSbd()
+    try editStoredSession(id) { $0.repo = "\(home.path)/gone-worktree" }
   }
 
   func deleteSessionAndBranch(_ id: String) throws -> CommandResult {
@@ -199,8 +193,10 @@ extension Instance {
 
   /// A session on the recorded branch of PR 122953, whose PR is merged and whose
   /// head is the branch tip after a commit.
-  private func mergedBranchSession(_ github: FakeGitHub) throws -> (Instance, String, SessionSummary) {
-    let sbd = try Instance.withGitHub(github)
+  private func mergedBranchSession(
+    _ github: FakeGitHub, config: [String: JSON] = [:]
+  ) throws -> (Instance, String, SessionSummary) {
+    let sbd = try Instance.withGitHub(github, config: config)
     let repo = try Repos.create("\(sbd.home.path)/posthog", origin: "https://github.com/PostHog/posthog.git")
     let s = try sbd.worktreeSession(repo, branch: "haacked/cdp-dlq-breaker-counts-lookups")
     try sbd.commit(s.cwd, "a.txt")
@@ -377,8 +373,10 @@ extension Instance {
 
   /// A session like `mergedBranchSession`, whose origin is a bare repo that holds the branch at the
   /// merged PR's head.
-  private func doneSessionWithRemote(_ github: FakeGitHub) throws -> (Instance, String, SessionSummary, String) {
-    let (sbd, repo, s) = try mergedBranchSession(github)
+  private func doneSessionWithRemote(
+    _ github: FakeGitHub, config: [String: JSON] = [:]
+  ) throws -> (Instance, String, SessionSummary, String) {
+    let (sbd, repo, s) = try mergedBranchSession(github, config: config)
     let origin = "\(sbd.home.path)/origin.git"
     try sbd.git(sbd.home.path, "init", "-q", "--bare", origin)
     try sbd.git(repo, "config", "url.\(origin).insteadOf", "https://github.com/PostHog/posthog.git")
@@ -747,6 +745,57 @@ extension Instance {
     #expect(try sbd.git(repo, "branch", "--list", Self.switchedBranch) == "")
     #expect(try sbd.git(origin, "branch", "--list", Self.switchedBranch) == "")
     #expect(try sbd.git(repo, "branch", "--list", Self.mergedBranch) != "")
+  }
+
+  /// A session whose worktree switched to the head of #122896, which tracks `remote`, and which sbd removed when the
+  /// session was marked Done.
+  private func removedOnSwitchedBranch(
+    remote: String = "origin", before: (Instance, String) throws -> Void = { _, _ in }
+  ) throws -> (sbd: Instance, repo: String, s: SessionSummary, origin: String, tip: String) {
+    let github = try FakeGitHub()
+    let (sbd, repo, s, origin) = try doneSessionWithRemote(github, config: doneWorktreesOn)
+    var tracked = origin
+    if remote != "origin" {
+      tracked = try addRemote(sbd, repo, remote, url: "git@github.com:PostHog/posthog.git")
+    }
+    try switchToMergedHead(github, sbd, s, remote: remote)
+    try before(sbd, repo)
+    let tip = try sbd.git(s.cwd, "rev-parse", "HEAD")
+    let switched = try sbd.get(s.id)
+    try sbd.sb("done", s.id)
+    try sbd.expectDoneRemoved(repo, switched, at: tip)
+    return (sbd, repo, switched, tracked, tip)
+  }
+
+  @Test func aResumeAfterTheDoneRemovalReturnsToTheSwitchedBranch() throws {
+    let b = try removedOnSwitchedBranch()
+
+    try b.sbd.expectResumeWorks(b.s, at: b.tip)
+  }
+
+  /// With `extensions.worktreeConfig`, the repo's config doesn't show what the removed worktree tracked, so only the
+  /// remote that sbd recorded names it.
+  @Test(arguments: [false, true])
+  func deletesTheSwitchedBranchAfterTheDoneRemoval(worktreeConfig: Bool) throws {
+    let b = try removedOnSwitchedBranch(remote: "mirror")
+    if worktreeConfig { try b.sbd.git(b.repo, "config", "extensions.worktreeConfig", "true") }
+
+    let r = try b.sbd.deleteDoneSession(b.s.id)
+
+    #expect(r.status == 0, Comment(rawValue: r.stderr))
+    #expect(try b.sbd.client.sessions().isEmpty)
+    #expect(try !b.sbd.localBranch(b.repo, Self.switchedBranch))
+    #expect(try b.sbd.git(b.origin, "branch", "--list", Self.switchedBranch) == "")
+    #expect(try b.sbd.localBranch(b.repo, Self.mergedBranch))
+  }
+
+  @Test func theDoneRemovalStoresNoURLOfARemote() throws {
+    let b = try removedOnSwitchedBranch { sbd, repo in _ = try trackURL(sbd, repo, Self.tokenURL) }
+
+    let event = try #require(try b.sbd.events(b.s.id, kind: "done-worktree-removed").last?.data)
+    #expect(event["branch"]?.string == Self.switchedBranch)
+    #expect(event["remote"] == nil)
+    #expect(try b.sbd.doneWorktree(b.s.id)?.text.contains("s3cr3t") == false)
   }
 
   /// The folder switched to the head of #122896 and then went away. The repo's worktree record still lists that

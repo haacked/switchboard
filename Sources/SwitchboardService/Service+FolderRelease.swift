@@ -13,6 +13,45 @@ struct PaneStop {
   var spared: Set<Int> = []
   /// The process that sent the request and each of its parents. A stop of leftovers never signals them.
   var caller: Set<Int> = []
+  /// The pids in `processes` that ran at or below the Claude pane.
+  var inClaudePane: Set<Int> = []
+
+  /// The pids in `table` that belong to the session: each process in `processes` that still runs, and every process
+  /// below one that ran in the Claude pane. claude starts processes all the time, so `table` lists some that started
+  /// after the record. Such a process below the shell pane is left out, because the user may have started it.
+  func ownPids(in table: ProcessTable) -> Set<Int> {
+    let running = Self.running(processes, in: table)
+    return running.union(table.descendants(of: Array(running.intersection(inClaudePane))))
+  }
+
+  /// The holders of the folder that still run and that are neither the session's own nor spared. `sorted` holds the
+  /// own processes that `SessionProcesses.classify` found, some of which run below no pane. `table` is one that sbd
+  /// read after `holders`, so a holder that it doesn't list has exited. A failed read gives an empty table, and then
+  /// every holder is foreign.
+  func foreign(_ holders: [FolderUser], sorted: [Int: Int64], in table: ProcessTable) -> [FolderUser] {
+    guard !table.all.isEmpty else { return holders }
+    let own = table.descendants(of: Array(Self.running(sorted, in: table)))
+    let known = spared.union(ownPids(in: table)).union(own)
+    return holders.filter { holder in
+      guard let row = table.row(holder.pid), !row.isZombie else { return false }
+      return !known.contains(holder.pid)
+    }
+  }
+
+  /// The pids that still name the process with the start time given. A start time of 0 matches nothing.
+  private static func running(_ starts: [Int: Int64], in table: ProcessTable) -> Set<Int> {
+    Set(starts.filter { $0.value != 0 && table.row($0.key)?.startTime == $0.value }.keys)
+  }
+}
+
+/// How a read of the processes in a session's folder sorts one that only its use of the folder ties to the session.
+enum UnrecordedProcesses {
+  /// As `SessionProcesses.classify` does without a rule for orphans.
+  case asClassified
+  /// The trees that `OrphanTrees` finds stoppable count as the session's own while `orphanRule` allows it.
+  case stopOrphans
+  /// A process whose environment the kernel hides is foreign, because nothing shows that the session started it.
+  case foreign
 }
 
 /// Who sent a request.
@@ -60,7 +99,7 @@ public enum Caller: Sendable {
 extension Service {
   /// The pids of the session's `panes` that still run. It runs on the state queue.
   func livePanePids(_ id: String, panes: [Pane] = [.claude, .shell]) -> [Int] {
-    panes.compactMap { paneRow(id, $0) }.flatMap(\.livePids).filter(Processes.isValidPid)
+    panes.compactMap { paneRow(id, $0) }.flatMap(\.livePids).filter(Self.namesPaneProcess)
   }
 
   /// Whether `ancestry` holds the pid of a live pane of `panes` of a session on this Mac. A session on a host never
@@ -97,6 +136,45 @@ extension Service {
       "`\(command)` runs inside \(mention(id)), so it would stop itself. Run it from a terminal outside the session.")
   }
 
+  /// Stops the session's panes before its worktree goes: runs `beginStop` with `beginPaneStop`, then
+  /// `finishPaneStop`. `beginPaneStop` refuses a caller inside the session. With `cancelRunsFirst`, that refused
+  /// request has already cancelled the session's runs. Without it, the runs go on. `onStop` runs once
+  /// `beginPaneStop` has told a running claude to exit. It runs off the state queue.
+  func stopPanes(
+    of session: Session, in scope: SiteScope, ancestry: Set<Int>?, queuedBy: Set<Int> = [], command: String,
+    again: String, unrecorded: UnrecordedProcesses = .stopOrphans, cancelRunsFirst: Bool,
+    beforeInstall: () throws -> Void,
+    afterInstall: () throws -> Void = {}, onStop: () -> Void = {}
+  ) throws {
+    let stop = try beginStop(of: session, in: scope, beforeInstall: beforeInstall, afterInstall: afterInstall) {
+      // A run that sbd started is below no pane, so no pane stop reaches it.
+      if cancelRunsFirst { cancelRuns(of: session.id) }
+      let stop = try beginPaneStop(session.id, ancestry: ancestry, queuedBy: queuedBy, command: command)
+      if stop.claudePid != nil { onStop() }
+      if !cancelRunsFirst { cancelRuns(of: session.id) }
+      return stop
+    }
+    try finishPaneStop(session, stop, again: again, unrecorded: unrecorded)
+  }
+
+  /// Takes a fresh snapshot of the session's site, then runs these in one block of the state queue: `beforeInstall`,
+  /// the install of the snapshot, `afterInstall`, the refusals for a failed scope and for an orphaned restore, and
+  /// `stop`. It returns what `stop` returns. It runs off the state queue.
+  func beginStop<Stop>(
+    of session: Session, in scope: SiteScope, beforeInstall: () throws -> Void, afterInstall: () throws -> Void,
+    stop: () throws -> Stop
+  ) throws -> Stop {
+    let fresh = try freshSnapshot(of: session)
+    return try queue.sync {
+      try beforeInstall()
+      install(fresh, of: session)
+      try afterInstall()
+      try scope.require()
+      if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
+      return try stop()
+    }
+  }
+
   /// Records every process below the session's panes, closes the shell pane,
   /// and sends SIGTERM to claude. It runs on the state queue, after `install`
   /// of a fresh snapshot, because it reads the panes' processes from it. It throws for a session on a host
@@ -121,7 +199,9 @@ extension Service {
     let table = processes(of: id)
     let processes = Dictionary(
       uniqueKeysWithValues: table.descendants(of: livePanePids(id)).map { ($0, table.row($0)?.startTime ?? 0) })
-    return PaneStop(claudePid: nil, processes: processes, spared: paneAncestry(), caller: caller)
+    return PaneStop(
+      claudePid: nil, processes: processes, spared: paneAncestry(), caller: caller,
+      inClaudePane: table.descendants(of: livePanePids(id, panes: [.claude])))
   }
 
   /// Returns once claude has exited, the Claude pane is closed, every process
@@ -129,24 +209,27 @@ extension Service {
   /// as `Processes.using` defines it. It runs off the state queue. A claude
   /// that has not exited `stopWaitSeconds` after SIGTERM throws, and its pane stays open, so
   /// that a later call finds it. For a session on this Mac, it sorts the processes that still run as
-  /// `SessionProcesses.classify` describes, and it counts the orphan trees that `OrphanTrees` finds stoppable as the
-  /// session's own. Once none of them is foreign, sbd stops the session's own as `stopLeftovers` describes. A foreign
-  /// process that still runs `stopWaitSeconds` after the pane closes throws a refusal that names it and its reason.
+  /// `SessionProcesses.classify` and `unrecorded` describe. Once none of them is foreign, sbd stops the session's own
+  /// as `stopLeftovers` describes. A foreign process that still runs `stopWaitSeconds` after the pane closes throws a
+  /// refusal that names it and its reason.
   /// sbd then signals none of the processes, because the user may want to keep them. A process that still runs after
   /// the stop throws. A session on a host keeps every process, as `finishRemotePaneStop` describes.
   /// `again` is the clause, in lower case, that tells the user how to try again.
-  func finishPaneStop(_ session: Session, _ stop: PaneStop, again: String) throws {
+  func finishPaneStop(
+    _ session: Session, _ stop: PaneStop, again: String, unrecorded: UnrecordedProcesses = .stopOrphans
+  ) throws {
     // A process can write to the folder until it exits. `worktree remove` deletes ignored files.
     let site = self.site(for: session)
     if let pid = stop.claudePid, try !waitForExit([pid], seconds: config.stopWaitSeconds, at: site).isEmpty {
-      throw APIError("\(session.mention)'s claude has not exited. Once it has, \(again).")
+      throw APIError(
+        "\(session.mention)'s claude had not exited when sbd stopped waiting for it. Once it has, \(again).")
     }
     try closePane(session.id, .claude, at: site)
     guard site.hostName == nil else { return try finishRemotePaneStop(session, stop, again: again, at: site) }
     // `checkRemoval` refuses a folder that another session runs in only while the folder exists.
     let countsUsers = try !site.folderGone(session.cwd) || folderIsTheSessionsAlone(session, at: site)
     let found = try settledProcesses(
-      session, stop, countingUsers: countsUsers, stoppingOrphans: true, at: site
+      session, stop, countingUsers: countsUsers, unrecorded: unrecorded, at: site
     ) { !$0.foreign.isEmpty }
     guard found.sorted.foreign.isEmpty else {
       throw APIError(
@@ -155,7 +238,8 @@ extension Service {
     }
     guard !found.sorted.own.isEmpty else { return }
     try stopLeftovers(found.sorted.own, of: session, at: site)
-    let after = try sessionProcesses(session, stop, countingUsers: countsUsers, stoppingOrphans: true, at: site)
+    let after = try sessionProcesses(
+      session, stop, countingUsers: countsUsers, unrecorded: unrecorded, at: site)
     guard !after.sorted.isEmpty else { return }
     throw APIError(after.sorted.failedStop(in: after.table, mention: session.mention, again: again))
   }
@@ -164,18 +248,23 @@ extension Service {
   /// `SessionProcesses.classify` describes. sbd reads the processes before and after the folder's users, so the
   /// second table lists each user that still runs. Once the folder is gone, a process is foreign only when `stop`
   /// recorded it, because no file is left for another process to lose. Without `countingUsers`, only the processes
-  /// that `stop` recorded count. With `stoppingOrphans`, the trees that `OrphanTrees` finds stoppable count as the
-  /// session's own while `orphanRule` allows it.
-  private func sessionProcesses(
-    _ session: Session, _ stop: PaneStop, countingUsers: Bool, stoppingOrphans: Bool = false, at site: any SessionSite
+  /// that `stop` recorded count.
+  func sessionProcesses(
+    _ session: Session, _ stop: PaneStop, countingUsers: Bool, unrecorded: UnrecordedProcesses = .asClassified,
+    at site: any SessionSite
   ) throws -> (sorted: SessionProcesses, table: ProcessTable) {
-    let rule = stoppingOrphans ? try orphanRule(for: session, at: site) : nil
+    let rule = unrecorded == .stopOrphans ? try orphanRule(for: session, at: site) : nil
     let before = countingUsers ? try site.processes() : nil
     let users = countingUsers ? try site.folderUsers(session.cwd) : []
     let table = try site.processes()
     var sorted = SessionProcesses.classify(
       users: users, before: before, table: table, recorded: stop.processes, sessionId: session.id,
-      startedSince: session.created, sparing: stop.spared, caller: stop.caller, orphans: rule)
+      startedSince: session.created, sparing: stop.spared, caller: stop.caller, orphans: rule,
+      environment: { pid in
+        let environment = ProcessTable.environment(of: pid_t(pid))
+        if unrecorded == .foreign, case .hidden = environment { return .unreadable }
+        return environment
+      })
     if try site.folderGone(session.cwd) {
       sorted.foreign.removeAll { stop.processes[$0.pid] == nil }
     }
@@ -184,16 +273,14 @@ extension Service {
 
   /// `sessionProcesses`, read again every 0.25 s for up to `stopWaitSeconds` while `waits` holds for the result.
   private func settledProcesses(
-    _ session: Session, _ stop: PaneStop, countingUsers: Bool, stoppingOrphans: Bool = false,
+    _ session: Session, _ stop: PaneStop, countingUsers: Bool, unrecorded: UnrecordedProcesses = .asClassified,
     at site: any SessionSite, while waits: (SessionProcesses) -> Bool
   ) throws -> (sorted: SessionProcesses, table: ProcessTable) {
     let deadline = Date().addingTimeInterval(config.stopWaitSeconds)
-    var found = try sessionProcesses(
-      session, stop, countingUsers: countingUsers, stoppingOrphans: stoppingOrphans, at: site)
+    var found = try sessionProcesses(session, stop, countingUsers: countingUsers, unrecorded: unrecorded, at: site)
     while waits(found.sorted), Date() < deadline {
       Thread.sleep(forTimeInterval: 0.25)
-      found = try sessionProcesses(
-        session, stop, countingUsers: countingUsers, stoppingOrphans: stoppingOrphans, at: site)
+      found = try sessionProcesses(session, stop, countingUsers: countingUsers, unrecorded: unrecorded, at: site)
     }
     return found
   }

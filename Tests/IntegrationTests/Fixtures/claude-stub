@@ -246,7 +246,9 @@
 # `claude agents ...` prints $CLAUDE_CONFIG_DIR/agents.json, a fixture that
 # the test writes, or [] when it can't be read. It adds a row for each session
 # that is in the middle of an interrupt or a slow tool call, which are the
-# turns whose status the real claude reports as idle and busy.
+# turns whose status the real claude reports as idle and busy. While
+# $SB_HOME/list-status exists, it adds a row for every running session, as the
+# real claude does: busy during a turn, and idle at the prompt.
 # `claude mcp ...` stands for the lookup that makes the real claude refresh
 # its OAuth token. When $CLAUDE_CONFIG_DIR/refreshed-credentials.json exists,
 # a fixture that the test writes, it moves it over .credentials.json in the
@@ -718,7 +720,10 @@ payload() {
 # transcript <text>: appends a line to the conversation's transcript.
 transcript() {
   mkdir -p "$project"
-  jq -nc --arg t "${plan_command-}$1" '{type: "user", message: {role: "user", content: $t}}' >>"$project/$session.jsonl"
+  jq -nc --arg t "${plan_command-}$1" '(now * 1000 | floor) as $ms
+    | {type: "user", message: {role: "user", content: $t},
+      timestamp: (($ms / 1000 | floor | strftime("%Y-%m-%dT%H:%M:%S.")) + ("00\($ms % 1000)"[-3:]) + "Z")}' \
+    >>"$project/$session.jsonl"
 }
 
 # status <idle|busy>: what `claude agents` reports for this session, or
@@ -732,6 +737,12 @@ status() {
   else
     rm -f "$config_dir/status/$session"
   fi
+}
+
+# at_rest <idle|busy>: what `claude agents` reports outside an interrupt and a
+# slow tool call, which is nothing unless $SB_HOME/list-status exists.
+at_rest() {
+  if [ -e "$SB_HOME/list-status" ]; then status "$1"; else status; fi
 }
 
 # reply_line <text>: appends the assistant's reply to the transcript.
@@ -1227,11 +1238,11 @@ gated() {
   emit "$(vars "$p" "")" < <(event turn UserPromptSubmit)
   if [ "$(jq -r '.decision // empty' <<<"$last_answer" 2>/dev/null)" = block ]; then
     printf 'UserPromptSubmit operation blocked by hook:\n%s\n' "$(jq -r '.reason // ""' <<<"$last_answer")"
-    status
+    at_rest idle
     return
   fi
   transcript "$p"
-  status
+  at_rest busy
   case $p in
   skill\ *)
     denied=$(skill_call "${p#skill }")
@@ -1250,7 +1261,7 @@ gated() {
   echo "⏺ $reply"
   reply_line "$reply"
   emit "$(vars "$p" "$reply")" < <(event turn Stop)
-  status
+  at_rest idle
 }
 
 # artifact <prompt>: plays a Switchboard plan artifact task with a fake
@@ -1369,7 +1380,7 @@ turn() {
     ;;
   esac
   transcript "$p"
-  status
+  at_rest busy
   case $p in
   *"Switchboard plan artifact task."*) reply=$(artifact "$p") ;;
   slow*)
@@ -1432,8 +1443,10 @@ turn() {
     ;;
   clear*)
     play clear "$(jq -nc --arg n "${p#clear }" '{session_id_2: $n}')"
+    status
     session=${p#clear }
     transcript /clear
+    at_rest idle
     echo "⏺ cleared, now $session"
     return
     ;;
@@ -1518,7 +1531,7 @@ turn() {
   else
     play "$step" "$(vars "$p" "$reply" "$cmd")" "$marker" "$before"
   fi
-  status
+  at_rest idle
 }
 
 ls "$config_dir"/projects/*/"$session.jsonl" >/dev/null 2>&1 && found=yes || found=no
@@ -1595,6 +1608,7 @@ start_fsmonitor() {
 printf '\033[?2004h'
 play "$source"
 [ -e "$SB_HOME/ask-account" ] && [ "$source" = resume ] && account_dialog
+at_rest idle
 echo "claude-stub $session ($source)"
 [ -n "$prompt" ] && turn "$prompt"
 # box: draws Claude Code's prompt box between two rules and moves the cursor

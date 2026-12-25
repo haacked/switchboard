@@ -157,16 +157,16 @@ extension Service {
       }
     }
     let folder = try prepareFolder(NewSession(path: repo, branch: branch, base: args["base"]?.string), at: mac) {
-      cwd in
-      self.queue.sync { self.startRefusal(folder: cwd) }?.description
+      cwd, existing in
+      self.queue.sync { self.startRefusal(folder: cwd, existing: existing) }?.description
         ?? codexProject.flatMap { self.codexConfigRefusal(folder: account, project: $0, cwd: cwd) }
     }
     rememberRepo(folder.cwd, used: nowMs())
     awaitMCPServers()
     return try queue.sync {
-      // A reclaim or a recreate can start in the folder while the servers start. The launch would refuse only after
-      // this saves the follow-up as started.
-      if let refusal = startRefusal(folder: folder.cwd) { throw refusal }
+      // A reclaim or a recreate can start in the folder while the servers start, and the removal of a Done session's
+      // worktree can finish. The launch would refuse only after this saves the follow-up as started.
+      try requireStartFolder(folder.cwd)
       try update(session.id) { s in
         s.cwd = folder.cwd
         s.branch = folder.branch

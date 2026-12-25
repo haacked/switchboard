@@ -79,6 +79,20 @@ private func loggedLines(_ body: () throws -> Void) throws -> [String] {
     )
   }
 
+  @Test func doneWorktreesLogsEachBadField() throws {
+    let lines = try loggedLines {
+      _ = DoneWorktreeSettings(parsing: ["remove": "false", "repos": ["o/r": ["remove": 0]]])
+      _ = DoneWorktreeSettings(parsing: "off")
+    }
+    for line in [
+      "skipping doneWorktrees.remove: its value must be true or false",
+      "skipping doneWorktrees.repos.o/r.remove: its value must be true or false",
+      "skipping doneWorktrees: its value must be an object",
+    ] {
+      #expect(lines.contains(line), "\(lines)")
+    }
+  }
+
   @Test func configLogsABadWaitOrBound() throws {
     let lines = try loggedLines {
       _ = try JSONCoding.decode(

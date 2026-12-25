@@ -77,6 +77,7 @@ struct SessionHeader: View {
       }
       if !links.isEmpty { factLine(links) }
       CleanupNote(session: session).textSelection(.enabled)
+      DoneWorktreeNote(session: session).textSelection(.enabled)
       BranchSwitchNote(session: session).textSelection(.enabled)
     }
     .frame(maxWidth: .infinity, alignment: .leading)

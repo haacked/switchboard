@@ -6,7 +6,7 @@ import Testing
 
 /// A write that the General tab of the Settings window sends to sbd.
 enum SettingsWrite: String, CaseIterable, CustomTestStringConvertible, Sendable {
-  case cap, autoMode, openShell, autoRemove, account
+  case cap, autoMode, openShell, autoRemove, doneWorktree, account
 
   /// The op that carries the write.
   var op: String {
@@ -15,6 +15,7 @@ enum SettingsWrite: String, CaseIterable, CustomTestStringConvertible, Sendable 
     case .autoMode: "auto-mode"
     case .openShell: "open-shell"
     case .autoRemove: "auto-remove"
+    case .doneWorktree: "done-worktree"
     case .account: "account-use"
     }
   }
@@ -25,6 +26,7 @@ enum SettingsWrite: String, CaseIterable, CustomTestStringConvertible, Sendable 
     case .autoMode: model.setAutoMode(true)
     case .openShell: model.setOpenShell(false)
     case .autoRemove: model.setAutoRemoveDays(7)
+    case .doneWorktree: model.setRemoveDoneWorktrees(false)
     case .account: model.setDefaultAccount(BoardModelSettingsTests.folder)
     }
   }
@@ -36,11 +38,12 @@ private final class TabBox {
 }
 
 /// The Settings window's model: the General tab reads and writes the live cap, auto mode, the open shell setting,
-/// the Done removal age, and the account through sbd, and its refusals stay in the Settings window instead of the
-/// main window's banner.
+/// the Done removal age, the Done worktree setting, and the account through sbd, and its refusals stay in the Settings
+/// window instead of the main window's banner.
 @MainActor
 @Suite struct BoardModelSettingsTests {
   nonisolated static let folder = "/Users/me/.claude-work"
+  nonisolated static let unusable = "sbd can't read config.json, so it keeps every session's worktree"
   nonisolated static let refusal = "the live cap is a whole number of at least 1"
 
   /// What the fake sbd answers.
@@ -53,6 +56,9 @@ private final class TabBox {
     var openShell = true
     /// The age that `auto-remove` answers, with or without a set.
     var autoRemoveDays = 0
+    /// config.json's `doneWorktrees` section, from which `done-worktree` answers, with or without a set. Nil means that
+    /// sbd can't use config.json, so it refuses reads and writes.
+    var doneWorktrees: JSON? = ["remove": true]
     /// The op whose write sbd refuses with `refusal`. A read of that op, which has no arguments, is still answered.
     var refusing: String?
   }
@@ -72,6 +78,9 @@ private final class TabBox {
       case "auto-remove":
         let run = AutoRemoveRun(at: 1, queued: [], skipped: [.init(id: "a", name: "fix-login", reason: "dirty")])
         return try JSON(encoding: AutoRemoveStatus(days: sbd.autoRemoveDays, lastRun: run))
+      case "done-worktree":
+        guard let section = sbd.doneWorktrees else { throw APIError(Self.unusable) }
+        return try JSON(encoding: DoneWorktreeStatus(DoneWorktreeSettings(parsing: section)))
       case "account-move": return try JSON(encoding: AccountMove(account: Self.folder, moved: ["a"]))
       default: return .null
       }
@@ -79,8 +88,7 @@ private final class TabBox {
     return (model, sent)
   }
 
-  /// Whether the model read `live`, `auto-mode`, `open-shell`, and `auto-remove` without arguments after it sent the
-  /// write of `op`.
+  /// Whether the model read each setting of the General tab without arguments after it sent the write of `op`.
   func rereads(_ sent: SentRequests, after op: String) -> Bool {
     let value = sent.value
     guard let write = value.firstIndex(where: { $0.op == op && !$0.args.isEmpty }) else { return false }
@@ -89,6 +97,7 @@ private final class TabBox {
       && later.contains { $0.op == "auto-mode" && $0.args.isEmpty }
       && later.contains { $0.op == "open-shell" && $0.args.isEmpty }
       && later.contains { $0.op == "auto-remove" && $0.args.isEmpty }
+      && later.contains { $0.op == "done-worktree" && $0.args.isEmpty }
   }
 
   // MARK: - Reading
@@ -110,6 +119,85 @@ private final class TabBox {
     #expect(model.autoRemove?.days == 3)
     #expect(model.autoRemove?.lastRun?.skipped.map(\.name) == ["fix-login"])
     #expect(sent.value.allSatisfy { $0.args.isEmpty })
+  }
+
+  /// The error of an earlier read must not outlive a good one.
+  @Test func loadSettingsKeepsTheErrorOfTheDoneWorktreeReadUntilAGoodOne() async {
+    let (model, _) = model(Sbd(doneWorktrees: nil))
+
+    model.loadSettings()
+    await settle { model.doneWorktreesError != nil }
+
+    #expect(model.doneWorktreesError == Self.unusable)
+    model.send = self.model().0.send
+    model.loadSettings()
+    await settle { model.doneWorktrees != nil }
+    #expect(model.doneWorktreesError == nil)
+  }
+
+  /// The General tab reads the setting again while it shows, because the user can fix config.json meanwhile.
+  @Test func loadDoneWorktreesFollowsTheConfigFile() async {
+    let (model, _) = model(Sbd(doneWorktrees: nil))
+
+    model.loadDoneWorktrees()
+    await settle { model.doneWorktreesError != nil }
+
+    #expect(model.doneWorktreesError == Self.unusable)
+    model.send = self.model(Sbd(doneWorktrees: ["remove": false])).0.send
+    model.loadDoneWorktrees()
+    await settle { model.doneWorktrees != nil }
+    #expect(!model.removesDoneWorktrees)
+    #expect(model.doneWorktreesError == nil)
+  }
+
+  /// The default is on, so the off value can only come from the read.
+  @Test func loadSettingsReadsTheDoneWorktreeSettingWithoutArguments() async {
+    let (model, sent) = model(
+      Sbd(doneWorktrees: ["remove": false, "repos": ["PostHog/posthog": ["remove": true]]]))
+
+    model.loadSettings()
+    await settle { model.doneWorktrees != nil }
+
+    #expect(!model.removesDoneWorktrees)
+    #expect(model.doneWorktrees?.repos.keys.sorted() == ["PostHog/posthog"])
+    #expect(sent.value.filter { $0.op == "done-worktree" }.map(\.args) == [[:]])
+  }
+
+  @Test func loadSettingsShowsTheDoneWorktreeSettingAsOn() async {
+    let (model, _) = model()
+
+    model.loadSettings()
+    await settle { model.doneWorktrees != nil }
+
+    #expect(model.removesDoneWorktrees)
+  }
+
+  @Test func theDoneWorktreeSettingIsNotShownAsOnBeforeSbdAnswers() {
+    #expect(!offlineModel().removesDoneWorktrees)
+  }
+
+  /// sbd answers `remove: true` for a section with a key that it can't read. It then keeps every worktree.
+  @Test func aDoneWorktreeSectionThatSbdCantReadIsNotShownAsOn() async {
+    let (model, _) = model(Sbd(doneWorktrees: ["remove": true, "removed": false]))
+
+    model.loadSettings()
+    await settle { model.doneWorktrees != nil }
+
+    #expect(model.doneWorktrees?.remove == true)
+    #expect(model.doneWorktrees?.problem != nil)
+    #expect(!model.removesDoneWorktrees)
+  }
+
+  /// sbd refuses the read when it can't use config.json at all. The value of an earlier read must not stay.
+  @Test func aRefusedReadOfTheDoneWorktreeSettingIsNotShownAsOn() async {
+    let (model, _) = model(Sbd(doneWorktrees: nil))
+    model.doneWorktrees = DoneWorktreeStatus(DoneWorktreeSettings())
+    #expect(model.removesDoneWorktrees)
+
+    model.loadSettings()
+    await settle { !model.removesDoneWorktrees }
+
+    #expect(!model.removesDoneWorktrees)
   }
 
   @Test func loadSettingsReadsNoCap() async {
@@ -205,6 +293,42 @@ private final class TabBox {
     #expect(model.openShellByDefault == true)
   }
 
+  /// sbd's answer wins over the value that the toggle sent.
+  @Test func setRemoveDoneWorktreesSendsTheSettingAndShowsSbdsAnswer() async {
+    let (model, sent) = model(Sbd(doneWorktrees: ["remove": true]))
+
+    model.setRemoveDoneWorktrees(false)
+    await sent.wait(for: "done-worktree")
+    await settle { model.removesDoneWorktrees }
+
+    #expect(sent.value.first { $0.op == "done-worktree" }?.args == ["remove": false])
+    #expect(model.removesDoneWorktrees)
+  }
+
+  /// The user turns the setting on, and sbd then answers that it can't read another key of the section.
+  @Test func turningTheDoneWorktreeSettingOnShowsTheProblemThatSbdAnswers() async {
+    let (model, _) = model(Sbd(doneWorktrees: ["remove": true, "repos": 3]))
+    model.doneWorktrees = DoneWorktreeStatus(DoneWorktreeSettings(parsing: ["remove": false]))
+
+    model.setRemoveDoneWorktrees(true)
+    await settle { model.doneWorktrees?.problem != nil }
+
+    #expect(model.doneWorktrees?.problem?.contains("doneWorktrees.repos") == true)
+    #expect(!model.removesDoneWorktrees)
+  }
+
+  /// sbd refuses the save and the read after it, so nothing confirms the value that the toggle sent.
+  @Test func aRefusedSaveAndReadOfTheDoneWorktreeSettingIsNotShownAsOn() async {
+    let (model, sent) = model(Sbd(doneWorktrees: nil))
+    model.doneWorktrees = DoneWorktreeStatus(DoneWorktreeSettings(parsing: ["remove": false]))
+
+    model.setRemoveDoneWorktrees(true)
+    await settle { rereads(sent, after: "done-worktree") && !model.removesDoneWorktrees }
+
+    #expect(model.settingsError?.contains(Self.unusable) == true)
+    #expect(!model.removesDoneWorktrees)
+  }
+
   /// The Settings window reads the last sweep again while it is open, so a sweep that the picker started shows.
   @Test func loadAutoRemoveReadsTheLastSweepWithoutArguments() async {
     let (model, sent) = model(Sbd(autoRemoveDays: 7))
@@ -258,7 +382,7 @@ private final class TabBox {
     write.run(model)
     await settle {
       model.settingsError != nil && rereads(sent, after: write.op) && model.liveLimit == .cap(7)
-        && model.defaultAutoMode == false && model.openShellByDefault == true
+        && model.defaultAutoMode == false && model.openShellByDefault == true && model.removesDoneWorktrees
     }
     await pause()
 
@@ -268,6 +392,7 @@ private final class TabBox {
     #expect(model.liveLimit == .cap(7))
     #expect(model.defaultAutoMode == false)
     #expect(model.openShellByDefault == true)
+    #expect(model.removesDoneWorktrees)
   }
 
   @Test(arguments: SettingsWrite.allCases)

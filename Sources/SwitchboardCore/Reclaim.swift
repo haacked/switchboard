@@ -19,7 +19,9 @@ public enum IgnoredPath {
   /// says so with `rebuildable` as its extra names.
   public static func classify(_ path: String, keep: [String], rebuildable: Set<String>) -> Kind {
     // The prefixes below have no leading or trailing slash. `fnmatch` matches no glob that has one.
-    let keep = keep.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }.filter { !$0.isEmpty }
+    let path = asGitLists(path)
+    let keep = keep.map { asGitLists($0).trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
+      .filter { !$0.isEmpty }
     let parts = path.split(separator: "/").map(String.init)
     guard !parts.isEmpty else { return .unknown }
     for end in 1...parts.count {
@@ -28,6 +30,16 @@ public enum IgnoredPath {
     }
     if keep.contains(where: { reaches($0, into: parts) }) { return .keep }
     return BuildOutput.rebuildable(path, also: rebuildable) ? .rebuildable : .unknown
+  }
+
+  /// The path as git lists it. On macOS, git lists a name in its composed form, whatever form the disk or config.json
+  /// has.
+  public static func asGitLists(_ path: String) -> String {
+    #if os(macOS)
+      return path.utf8.allSatisfy { $0 < 0x80 } ? path : path.precomposedStringWithCanonicalMapping
+    #else
+      return path
+    #endif
   }
 
   /// Whether `glob` has more parts than `parts` and its first parts match them, so it may name a path inside them.
@@ -174,6 +186,11 @@ public struct ReclaimSettings: Codable, Equatable, Sendable {
     repos.first { Dependencies.sameRepo($0.key, repository) }?.value
   }
 
+  /// What `IgnoredPath.classify` takes for a worktree of `repository`: the section's own rules and that repository's.
+  public func rules(for repository: String?) -> (keep: [String], rebuildable: Set<String>) {
+    let repo = repository.flatMap(repo)
+    return (keep + (repo?.keep ?? []), Set(repo?.rebuildable ?? []))
+  }
 }
 
 extension Session {

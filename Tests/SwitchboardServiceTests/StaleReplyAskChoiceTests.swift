@@ -51,7 +51,7 @@ extension Service {
       let now = try service.shownItem("s1")
       try #require(now.options.map(\.label) == ["Merge #42", "Acknowledge"], "\(now.options.map(\.label))")
 
-      let response = service.handle(
+      let response = service.handleOnLargeStack(
         Request(op: "choose", args: ["session": "s1", "ref": .string(shown.ref), "option": "1"]))
 
       #expect(!response.ok)
@@ -74,7 +74,7 @@ extension Service {
         to: "s1")
       try #require(try service.shownItem("s1").options.first?.label == "Yes")
 
-      let response = service.handle(
+      let response = service.handleOnLargeStack(
         Request(op: "choose", args: ["session": "s1", "ref": .string(shown.ref), "option": "1"]))
 
       #expect(!response.ok)
@@ -119,14 +119,14 @@ extension StaleReplyAskChoiceTests {
       try #require(now.ref == shown.ref)
       try #require(now.options.first?.action == .merge, "\(now.options.map(\.label))")
 
-      let response = service.handle(
+      let response = service.handleOnLargeStack(
         Request(op: "choose", args: ["session": "s1", "ref": .string(shown.ref), "option": "1", "action": "send"]))
 
       #expect(!response.ok)
       #expect(response.error?.contains("new item since you looked") == true, "\(response.error ?? "answered")")
       // Two options can share an action, so the label names the one that the user clicked.
       let label = try #require(shown.options.first?.label)
-      let sameAction = service.handle(
+      let sameAction = service.handleOnLargeStack(
         Request(
           op: "choose",
           args: ["session": "s1", "ref": .string(shown.ref), "option": "1", "action": "merge", "label": .string(label)])

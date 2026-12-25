@@ -54,7 +54,7 @@ private func withGroups(_ body: (Service) throws -> Void) throws {
 private func show(_ service: Service, _ args: [String: JSON], from origin: RequestOrigin = .remote(.host("mini")))
   -> Response
 {
-  service.handle(Request(op: "group-show", args: .object(args)), origin: origin)
+  service.handleOnLargeStack(Request(op: "group-show", args: .object(args)), origin: origin)
 }
 
 private func summary(_ response: Response) throws -> GroupSummary {
@@ -218,7 +218,7 @@ private let otherSecrets = ["billing-secret", "docs-secret", "ops-secret"]
   @Test(.timeLimit(.minutes(1)))
   func aDescriptionFromAClientWithoutAPidIsClaudes() throws {
     try withGroups { service in
-      let answer = service.handle(
+      let answer = service.handleOnLargeStack(
         Request(op: "group-describe", args: ["group": "gflag2", "text": "From nowhere."]), caller: .client(pid: nil))
 
       #expect(answer.ok, "\(answer.error ?? "")")
@@ -232,7 +232,7 @@ private let otherSecrets = ["billing-secret", "docs-secret", "ops-secret"]
   private func fromNowhere(_ service: Service, _ op: String, _ args: [String: JSON]) -> Response {
     var args = args
     args["by"] = "you"
-    return service.handle(Request(op: op, args: .object(args)), caller: .client(pid: nil))
+    return service.handleOnLargeStack(Request(op: op, args: .object(args)), caller: .client(pid: nil))
   }
 
   @Test(.timeLimit(.minutes(1)))

@@ -46,6 +46,7 @@ import Testing
     UserOnly(op: "auto-mode", args: { _ in ["autoMode": true] }, refusal: "only you can turn auto mode on or off"),
     UserOnly(
       op: "auto-remove", args: { _ in ["days": 5] }, refusal: "only you can change when Done sessions are removed"),
+    UserOnly(op: "done-worktree", args: { _ in ["remove": false] }, refusal: "only you can change"),
     UserOnly(
       op: "manager-model", args: { _ in ["model": "sonnet"] }, refusal: "only you can change the Manager's model"),
     UserOnly(

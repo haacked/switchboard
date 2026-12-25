@@ -133,6 +133,15 @@ func writeStub(_ path: String, _ text: String) throws {
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
 }
 
+/// The trimmed output of git in the folder. It commits as `t`.
+@discardableResult
+func git(_ folder: String, _ args: String...) throws -> String {
+  let identity = ["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+  let r = try runCommand("/usr/bin/git", ["-C", folder] + identity + args)
+  try #require(r.status == 0, Comment(rawValue: "git \(args.joined(separator: " ")): \(r.stderr)"))
+  return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
 /// Waits until the process's arguments, as `ps` shows them, start with `prefix`. A process that renames itself
 /// shows its new name there. The arguments of bash before its exec contain the prefix too, but not at the start.
 func waitForArgs(_ p: Process, prefix: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
@@ -174,7 +183,7 @@ func gitShell(_ script: String, in folder: String) -> Process {
 extension Service {
   /// Handles `request` on a new thread with `LargeStackThread.stackSize` of stack and waits for the answer. sbd's
   /// `Server` handles each request on its connection's thread the same way. A test's own thread has 512 KB of stack.
-  /// A debug build of a request that starts a session on a host needs more.
+  /// A debug build of some requests needs more, such as one that clears the Operator chat.
   func handleOnLargeStack(_ request: Request, origin: RequestOrigin = .mac, caller: Caller = .inProcess) -> Response {
     nonisolated(unsafe) let service = self
     return LargeStackThread.run { service.handle(request, origin: origin, caller: caller) }

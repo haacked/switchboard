@@ -38,8 +38,10 @@ extension Service {
     markKilled(paneName(id, .shell))
   }
 
-  /// Starts the shell, then records it as open. A shell that fails to start stays closed.
+  /// Starts the shell, then records it as open. A shell that fails to start stays closed. While claude is stopped, it
+  /// throws when a resume must finish with the folder first.
   func openShell(_ id: String) throws {
+    if claudeState(id) == .stopped, let session = entries[id]?.session { try requireResumedFolder(session) }
     try startShell(id)
     if entries[id]?.session.shellClosed == true { try update(id, keepUnsaved: true) { $0.shellClosed = nil } }
   }

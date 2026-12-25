@@ -6,8 +6,8 @@ enum ReclaimOffer {
   /// A work session on this Mac whose claude is stopped and whose files are in place. A session whose cleanup is
   /// ready offers Clean Up instead, which frees more.
   static func canReclaim(_ s: SessionSummary) -> Bool {
-    s.kind == .work && s.host == nil && !s.live && s.reclaim == nil && s.removal == nil && !s.cwd.isEmpty
-      && s.state != .notStarted && s.cleanup?.state != .ready && s.cleanup?.state != .removed
+    s.kind == .work && s.host == nil && !s.live && s.reclaim == nil && s.removal == nil && s.hasTerminals
+      && s.state != .notStarted && s.cleanup?.state != .ready
   }
 
   static let message =

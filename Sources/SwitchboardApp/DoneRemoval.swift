@@ -61,6 +61,7 @@ enum DoneRemovalText {
   static func deletes(_ item: RemovalPlan.Item) -> String {
     var parts = ["session"]
     if item.worktree != nil { parts.append("worktree") }
+    if item.savedFiles != nil { parts.append("saved files") }
     if item.branch != nil { parts.append("branch") }
     if item.remoteBranch { parts.append("remote branch") }
     return englishList(parts)

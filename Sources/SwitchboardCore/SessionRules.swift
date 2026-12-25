@@ -19,8 +19,16 @@ extension SessionSummary {
 
   public var isHighlighted: Bool { highlighted == true }
 
-  /// False for a follow-up that hasn't started, a docket row, and a session whose worktree the cleanup removed.
-  public var hasTerminals: Bool { runsClaude && cleanup?.state != .removed }
+  /// False for a follow-up that hasn't started, a docket row, and a session whose worktree is gone, on its way out, set
+  /// aside, or waiting for a resume.
+  public var hasTerminals: Bool {
+    runsClaude && cleanup?.state != .removed && !needsWorktreeResume && doneWorktree?.value.holdsFolder != true
+      && worktreeSetAside == nil
+  }
+
+  /// Whether sbd starts nothing in the session's folder before a resume, because sbd removed the worktree when the
+  /// session was marked Done.
+  public var needsWorktreeResume: Bool { resumeUnfinished == true || doneWorktree?.state == .removed }
 
   /// Whether the session runs on this Mac, or sbd's link to its host is connected.
   public var linkUp: Bool { host == nil || link == .connected }

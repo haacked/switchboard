@@ -65,6 +65,25 @@ jobs:
           make -j4
           sudo make install
           tmux -V
+      # sbd keeps a Done session's worktree while the kernel hides the open files
+      # of one of the user's processes, as it can for the user's systemd and its
+      # helper. A process that is still hidden fails the job here, because the
+      # tests of the removal would fail after the build.
+      - name: Stop the user's processes whose open files are hidden
+        shell: bash
+        run: |
+          hidden() {
+            for folder in /proc/[0-9]*; do
+              [ "$(stat -c %u "$folder" 2>/dev/null)" = "$UID" ] || continue
+              readlink "$folder/cwd" >/dev/null 2>&1 && continue
+              args=$(tr '\0' ' ' <"$folder/cmdline" 2>/dev/null) || continue
+              [ -z "$args" ] || echo "${folder#/proc/} $args"
+            done
+          }
+          echo "Hidden before:"; hidden
+          sudo systemctl stop "user@$UID.service"
+          left=$(hidden)
+          [ -z "$left" ] || { echo "Still hidden:"; echo "$left"; exit 1; }
       # Runs bin/test's build command. bin/test then finds the build up to date.
       - name: Build without warnings in Sources and Tests
         shell: bash

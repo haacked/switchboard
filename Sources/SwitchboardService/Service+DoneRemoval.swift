@@ -116,6 +116,8 @@ extension Service {
     do {
       try updateOrRestore(accepted) { id, s in
         s.removal = removals[id]
+        // The user can cancel this removal, and that must not bring the other one back.
+        if s.doneWorktree?.state == .waiting { s.doneWorktree = nil }
         if replaced[id] != nil { s.atTurnEnd = nil }
       }
     } catch {
@@ -149,7 +151,8 @@ extension Service {
           return .success(
             .init(
               id: id, name: t.session.name, pr: t.pr?.number, worktree: t.worktree ? t.session.cwd : nil,
-              branch: checked.branch?.name, remoteBranch: remoteBranch))
+              branch: checked.branch?.name, remoteBranch: remoteBranch,
+              savedFiles: t.worktree && t.session.host == nil && hasSavedFiles(id) ? home.savedWorktree(id) : nil))
         } catch {
           return .failure(Skipped(skip: .init(id: id, name: t.session.name, reason: "\(error)")))
         }
@@ -247,7 +250,7 @@ extension Service {
       return skip(
         s.name, removal.holdsSession ? "\(s.name) is being deleted" : "\(s.name) failed to delete. Retry it or keep it")
     }
-    if let refusal = busyRefusal(id) ?? removingRefusal(id) { return skip(s.name, "\(refusal)") }
+    if let refusal = busyRefusal(id) ?? removingRefusal(id) ?? trashRefusal(id) { return skip(s.name, "\(refusal)") }
     guard scope.admits(summary(id)) else {
       let reason =
         switch scope {

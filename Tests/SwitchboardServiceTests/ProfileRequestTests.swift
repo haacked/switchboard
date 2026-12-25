@@ -8,7 +8,7 @@ import Testing
 /// tmux server and no claude.
 @Suite struct ProfileRequestTests {
   private func call(_ service: Service, _ op: String, _ args: JSON = [:]) -> Response {
-    service.handle(Request(op: op, args: args))
+    service.handleOnLargeStack(Request(op: op, args: args))
   }
 
   private func configText(_ home: Home) -> String? { try? String(contentsOfFile: home.config, encoding: .utf8) }
@@ -40,9 +40,7 @@ import Testing
   }
 
   @Test func aWriteMergesFieldsAndAnEmptyOneClears() throws {
-    try withService { service, home in
-      // The first setting that a new install saves has no config.json to read.
-      try FileManager.default.removeItem(atPath: home.config)
+    try withNewInstall { service, _ in
       #expect(call(service, "profile", ["profile": ["name": "Sam", "role": "engineer"]]).ok)
       let r = call(service, "profile", ["profile": ["role": "", "pronouns": "they/them"]])
 

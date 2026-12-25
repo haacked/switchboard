@@ -70,6 +70,9 @@ struct TriageDetail: View {
         if session.waitsToStart {
           // A follow-up has no claude to message yet.
           StartButton(session: session).padding(8)
+        } else if session.needsWorktreeResume {
+          // sbd refuses a message until a resume brings the worktree back.
+          ResumeWorktreeButton(session: session).padding(8)
         } else if session.runsClaude {
           MessageField(session: session.id, draft: model.inboxDraft(for: session), ref: session.triage?.ref)
             .padding(8)

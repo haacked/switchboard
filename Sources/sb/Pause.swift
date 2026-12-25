@@ -25,8 +25,14 @@ func targetCommand(_ op: String, _ a: Args, flags: [String: String]) {
   let timeout = op == "resume" ? 300 : SlackPoll.setTimeout(op: op, args: args)
   guard let result = resultUnlessJSON(a, op, args, timeout: timeout) else { return }
   guard result["sessions"] != nil else {
-    printSession(summary(result))
-    if let note = result["note"]?.string { print(note.printable) }
+    var session = summary(result)
+    // The note lists the deleted paths of the resume.
+    if result["returned_files"] != nil, var record = session.doneWorktree?.value {
+      record.deleted = nil
+      session.doneWorktree = Box(record)
+    }
+    printSession(session)
+    if let note = result["note"]?.string { print(note.printableLines) }
     return
   }
   for row in decode(result, as: PauseReport.self).sessions {

@@ -118,15 +118,17 @@ extension Service {
   /// Runs git in `cwd` at the site. With a limit, it throws `GitUnanswered` when git runs past it, whatever git's
   /// status, because the output may be cut off. It then records a stall for the repo, and throws `GitUnanswered`
   /// without running git while that stall lasts. A command without a limit runs whatever the stalls are.
-  func runGit(_ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read) throws
-    -> CommandResult
-  {
-    guard case .read = limit else { return try site.machine.run(site.git(), ["-C", cwd] + args) }
+  func runGit(
+    _ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read, input: Data? = nil
+  ) throws -> CommandResult {
+    guard case .read = limit else {
+      return try site.machine.run(site.git(), ["-C", cwd] + args, env: nil, input: input, timeout: nil)
+    }
     let timeout = min(config.gitTimeoutSeconds, site.gitSeconds ?? .infinity)
     if let stall = gitStalls.stall(of: cwd, at: site, seconds: timeout, now: nowMs()) {
       throw GitUnanswered(description: stall.line(now: nowMs()))
     }
-    let r = try site.machine.run(site.git(), ["-C", cwd] + args, env: nil, input: nil, timeout: timeout)
+    let r = try site.machine.run(site.git(), ["-C", cwd] + args, env: nil, input: input, timeout: timeout)
     guard r.timedOut else { return r }
     let command = args.joined(separator: " ")
     let repo = gitStalls.repo(of: cwd, at: site)
@@ -136,10 +138,31 @@ extension Service {
     throw GitUnanswered(description: message)
   }
 
+  /// The full path of the git folder that every worktree of the folder's repository shares.
+  func commonGitFolder(_ folder: String, at site: any SessionSite) throws -> String {
+    try gitOutput(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: site)
+  }
+
+  /// The full name of the branch that the folder on this Mac has checked out. It is empty when HEAD is detached.
+  func headRef(_ folder: String) throws -> String {
+    let r = try runGit(folder, ["symbolic-ref", "-q", "HEAD"], at: mac)
+    // git exits with status 1 and prints nothing when HEAD is detached.
+    guard r.status <= 1 else { throw APIError("git can't read what \(folder) has checked out: \(r.problem)") }
+    return Self.branchName(r)
+  }
+
+  /// The branch name that git printed. It can end in whitespace that is not ASCII, which `gitOutput` would trim into
+  /// another branch's name.
+  static func branchName(_ printed: CommandResult) -> String {
+    printed.stdout.hasSuffix("\n") ? String(printed.stdout.dropLast()) : printed.stdout
+  }
+
   /// The trimmed output of git in `cwd` at the site, or throws what git printed when it fails. `limit` is as
   /// `runGit` takes it.
-  func gitOutput(_ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read) throws -> String {
-    let r = try runGit(cwd, args, at: site, limit: limit)
+  func gitOutput(
+    _ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read, input: Data? = nil
+  ) throws -> String {
+    let r = try runGit(cwd, args, at: site, limit: limit, input: input)
     guard r.status == 0 else {
       throw APIError("git \(args.joined(separator: " ")): \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
     }

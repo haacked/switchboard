@@ -39,9 +39,13 @@ struct SessionToolbarItems: ToolbarContent {
         .help(BoardModel.startNowHelp)
     case .run(.restart):
       Button(session.resumeTitle, systemImage: "arrow.clockwise.circle") { model.resume(session.id) }
+        .disabled(session.worktreeSetAside != nil)
         .help(
           help(
-            .resumeClaude, "Restart \(session.runningAgent.rawValue) in this session. It continues the conversation."))
+            .resumeClaude,
+            session.needsWorktreeResume
+              ? GoneWorktreeView.resumeHelp
+              : "Restart \(session.runningAgent.rawValue) in this session. It continues the conversation."))
     case .pause:
       PauseMenuItems(id: session.id, systemImage: "pause.circle")
         .help("Stop claude until you resume it, or until a time you pick.")
@@ -55,7 +59,8 @@ struct SessionToolbarItems: ToolbarContent {
           .markDone,
           marked
             ? "Mark the session not done. It returns to its own project on the board, and to the Inbox if it needs you or claude can continue."
-            : "Mark the session done. It leaves the Inbox and moves to Done on the board."))
+            : "Mark the session done. It leaves the Inbox and moves to Done on the board. When Settings says so, sbd stops claude, removes the session's worktree, and makes it again on a resume."
+        ))
     case .sidePanel:
       Toggle(isOn: $showsSidePanel) {
         Label("Side Panel", systemImage: "sidebar.right")

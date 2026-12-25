@@ -25,6 +25,13 @@ import os
     #expect(DoneRemovalText.deletes(item(worktree: "/wt/one", branch: "feat")) == "session, worktree, and branch")
   }
 
+  @Test func deletesTheSavedFilesWithTheWorktree() {
+    var saved = item(worktree: "/wt/one", branch: "feat")
+    saved.savedFiles = "/sb/done-worktrees/s1"
+
+    #expect(DoneRemovalText.deletes(saved) == "session, worktree, saved files, and branch")
+  }
+
   @Test func deletesTheRemoteBranchWhenAsked() {
     let text = DoneRemovalText.deletes(item(worktree: "/wt/one", branch: "feat", remoteBranch: true))
 

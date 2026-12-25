@@ -110,6 +110,26 @@ extension JSON {
   public static let idLimit: Int64 = 1 << 53
 }
 
+extension JSON {
+  private static let stringOrKey = try! NSRegularExpression(pattern: #""(?:[^"\\]++|\\.)*+"(\s*:)?"#)
+
+  /// Whether this value, which was parsed from `text`, holds every key that `text` spells. The parser keeps one value
+  /// of a key that an object repeats and drops the others.
+  public func holdsEveryKey(of text: String) -> Bool {
+    let spelled = Self.stringOrKey.matches(in: text, range: NSRange(text.startIndex..., in: text))
+      .count { $0.range(at: 1).location != NSNotFound }
+    return keyCount == spelled
+  }
+
+  private var keyCount: Int {
+    switch self {
+    case .object(let fields): fields.values.reduce(fields.count) { $0 + $1.keyCount }
+    case .array(let items): items.reduce(0) { $0 + $1.keyCount }
+    default: 0
+    }
+  }
+}
+
 public enum JSONCoding {
   public static let encoder: JSONEncoder = {
     let e = JSONEncoder()

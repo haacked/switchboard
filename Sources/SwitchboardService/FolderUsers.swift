@@ -6,6 +6,7 @@ enum FolderUse: String, Sendable {
   case workingFolder = "cwd"
   case program
   case openFile = "open file"
+  case openFolder = "open folder"
 }
 
 /// A process that uses a folder, how it uses it, and the path inside the folder that it uses.
@@ -29,11 +30,33 @@ extension Processes {
   static func using(_ folder: String) -> [FolderUser] {
     guard let root = kernelPath(folder) else { return [] }
     let me = getpid()
-    return allPids().filter { $0 != me }.compactMap { pid in
-      firstUse(of: pid) { $0 == root || $0.hasPrefix(root + "/") }.map {
+    return allPids().filter { $0 != me }.compactMap { use(of: $0, in: root) }
+  }
+
+  /// `using`, and the processes that hold `folder` or a folder inside it open, because openat(2) makes files through
+  /// such a folder. It throws when it can't resolve `folder`, and when it can't list the open files of a process of
+  /// this user.
+  static func holding(
+    _ folder: String, among pids: [pid_t] = Processes.allPids(),
+    isOwn: (pid_t) -> Bool = Processes.isRunningAsThisUser
+  ) throws -> [FolderUser] {
+    guard let root = kernelPath(folder) else { throw APIError("sbd can't resolve \(folder)") }
+    let me = getpid()
+    return try pids.filter { $0 != me }.compactMap { pid in
+      var listed = true
+      if let user = use(of: pid, in: root, countingFolders: true, unlisted: { listed = false }) { return user }
+      guard !listed, isOwn(pid) else { return nil }
+      throw APIError("sbd can't list the open files of the process \(pid)")
+    }
+  }
+
+  private static func use(
+    of pid: pid_t, in root: String, countingFolders: Bool = false, unlisted: () -> Void = {}
+  ) -> FolderUser? {
+    firstUse(of: pid, countingFolders: countingFolders, unlisted: unlisted) { isPath($0, atOrBelow: root) }
+      .map {
         FolderUser(pid: Int(pid), use: $0.use, path: $0.path)
       }
-    }
   }
 
   /// The path as the kernel reports it, with every symlink resolved. For a path that doesn't exist, it resolves the

@@ -16,10 +16,14 @@ extension Service {
     return APIError("\(id) is being deleted")
   }
 
-  /// The refusal for a request that would change a session whose files `rm` or `cleanup` is removing, or nil.
+  /// Whether `rm`, `cleanup`, or `done` is removing the session's files. It runs on the state queue.
+  func isRemovingFiles(_ id: String) -> Bool { removing.contains(id) || doneWorktreeHeld.contains(id) }
+
+  /// The refusal for a request that would change a session whose files `rm`, `cleanup`, or `done` is removing, or nil.
   /// It runs on the state queue.
   func removingRefusal(_ id: String) -> APIError? {
-    removing.contains(id) ? APIError("\(id) is being deleted") : nil
+    if let refusal = doneWorktreeRefusal(id) { return refusal }
+    return removing.contains(id) ? APIError("\(id) is being deleted") : nil
   }
 
   /// The refusal for a request that would start or change a session that the removal job holds or that `rm` or
@@ -128,10 +132,10 @@ extension Service {
 
   /// Clears a failed removal after a main-session prompt, a launch, a resume, `undone`, or `unpaused`. It clears
   /// the removal only when the session runs on this Mac, a folder is at `cwd`, nothing is at the trash path, the
-  /// removal has not recorded `released`, and `rm` or `cleanup` is not removing the session's files. `released` and
-  /// the folder at `cwd` stand in for git still listing the worktree. Otherwise it keeps the removal and logs why.
-  /// It never moves a folder, because moving one back from the trash is Keep's job. `fold` calls it for each new
-  /// event, and replay at startup does not. It runs on the state queue.
+  /// removal has not recorded `released`, and `rm`, `cleanup`, or `done` is not removing the session's files.
+  /// `released` and the folder at `cwd` stand in for git still listing the worktree. Otherwise it keeps the removal
+  /// and logs why. It never moves a folder, because moving one back from the trash is Keep's job. `fold` calls it for
+  /// each new event, and replay at startup does not. It runs on the state queue.
   func dropStaleFailedRemoval(_ id: String, event: Event) {
     let comesBack =
       switch event.kind {
@@ -142,8 +146,8 @@ extension Service {
     guard comesBack, let session = entries[id]?.session, let removal = session.removal, removal.state == .failed
     else { return }
     let kept: String? =
-      if removing.contains(id) {
-        "`rm` or `cleanup` is removing its files"
+      if isRemovingFiles(id) {
+        "`rm`, `cleanup`, or `done` is removing its files"
       } else if let host = session.host {
         "it runs on \(host), where sbd can't check its folder"
       } else if let trash = trashedFolder(id) {
