@@ -445,6 +445,9 @@ final class BoardModel: ObservableObject {
   @Published var confirmingTakeover: InboxReport?
   /// The work item sources, their lists, and what the user picked in their tabs.
   @Published var work = WorkItemsState()
+  @Published var extensions = ExtensionsState()
+  /// Counts the requests about the extensions. It isn't published, because no view reads it.
+  var extensionRequests = ExtensionRequests()
   /// Counts moves in the work item lists. Each one scrolls to the current item.
   @Published var itemJumps = 0
   /// The issues whose Start is on its way to sbd.
@@ -511,6 +514,9 @@ final class BoardModel: ObservableObject {
   @Published var confirmingAccountMove: SessionAccountMove?
   @Published var showingAccounts = false
   @Published var showingYou = false
+  @Published var showingExtensions = false {
+    didSet { if showingExtensions, extensions.hasUnseenProblem { extensions.markProblemsSeen() } }
+  }
   /// The sessions that could move to the active account, read when the
   /// account menu opens.
   @Published var movable: AccountMove?
@@ -561,6 +567,11 @@ final class BoardModel: ObservableObject {
   let issueWork = DispatchQueue(label: "switchboard.issues", attributes: .concurrent)
   /// Work item reads, actions, and Starts, which wait on a source's tracker or on git.
   let itemWork = DispatchQueue(label: "switchboard.items", attributes: .concurrent)
+  /// Reads, previews, and installs of extensions, which wait on GitHub.
+  let extensionWork = DispatchQueue(label: "switchboard.extensions", attributes: .concurrent)
+  /// Moves, switches, and approvals of installed extensions. The queue is serial, so the user's last change is also
+  /// sbd's last one.
+  lazy var extensionChanges = DispatchQueue(label: "switchboard.extensions.changes", target: extensionWork)
   /// Self-driving list reads and Runs, which wait on PostHog. A Run can take about 70 s, so they run apart from
   /// `worker` and from each other.
   let selfDrivingWork = DispatchQueue(label: "switchboard.selfdriving", attributes: .concurrent)

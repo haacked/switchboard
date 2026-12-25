@@ -2,7 +2,8 @@ import SwiftUI
 import SwitchboardCore
 
 /// Inbox, Board, Issues, Loops, Self-driving while it shows, and the work item sources, with a More button for the tabs
-/// that don't fit in `room`. No segment is selected while a session shows.
+/// that don't fit in `room` and the + button of the extensions where `room` has a place for it. No segment is selected
+/// while a session shows.
 struct ViewPicker: View {
   @EnvironmentObject var model: BoardModel
   let room: TabStripRoom
@@ -20,6 +21,7 @@ struct ViewPicker: View {
     TimelineView(.everyMinute) { _ in
       let now = nowMs()
       let strip = strip(now)
+      let showsAdd = room.hasPlaceForAdd(besideSession: model.shownSession != nil)
       HStack {
         if !strip.shown.isEmpty {
           Picker("View", selection: Binding(get: { current }, set: { if let view = $0 { model.show(view) } })) {
@@ -31,12 +33,12 @@ struct ViewPicker: View {
           .help(Self.help(model.tabs))
         }
         if !strip.more.isEmpty { MoreTabsButton(tabs: strip.more, now: now) }
+        if showsAdd { AddExtensionButton() }
       }
       .fixedSize()
       .background {
-        if TabStrip.canOverflow(model.tabs) {
-          ToolbarItemResizer(labels: strip.shown.map { label($0, now) }, showsMore: !strip.more.isEmpty)
-        }
+        ToolbarItemResizer(
+          labels: strip.shown.map { label($0, now) }, showsMore: !strip.more.isEmpty, showsAdd: showsAdd)
       }
     }
   }
@@ -109,21 +111,22 @@ private struct MoreTabsButton: View {
   }
 }
 
-/// Resizes the toolbar item that it is in when the picker's labels change or the More button comes or goes. AppKit lays
+/// Resizes the toolbar item that it is in when the picker's labels change or a button comes or goes. AppKit lays
 /// out the toolbar with the size that the item's view had before the change, and it doesn't look again when that view
 /// changes its size later. A narrower strip would stay in the overflow menu, or keep the room of the wider one.
 /// A change that arrives before the view is in an item resizes nothing.
 private struct ToolbarItemResizer: NSViewRepresentable {
   let labels: [String]
   let showsMore: Bool
+  let showsAdd: Bool
 
   func makeCoordinator() -> Coordinator { Coordinator() }
   func makeNSView(context: Context) -> NSView { NSView() }
 
   func updateNSView(_ view: NSView, context: Context) {
     let drawn = context.coordinator
-    guard drawn.labels != labels || drawn.showsMore != showsMore else { return }
-    (drawn.labels, drawn.showsMore) = (labels, showsMore)
+    guard drawn.labels != labels || drawn.showsMore != showsMore || drawn.showsAdd != showsAdd else { return }
+    (drawn.labels, drawn.showsMore, drawn.showsAdd) = (labels, showsMore, showsAdd)
     // SwiftUI doesn't have the new size yet during the update that calls this.
     DispatchQueue.main.async { [weak view] in
       guard let view, let item = Self.item(holding: view) else { return }
@@ -139,5 +142,6 @@ private struct ToolbarItemResizer: NSViewRepresentable {
   final class Coordinator {
     var labels: [String]?
     var showsMore = false
+    var showsAdd = false
   }
 }

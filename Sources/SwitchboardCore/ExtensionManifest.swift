@@ -577,7 +577,9 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
       switch self {
       case .list(let view): "sbd lists \(view)"
       case .detail: "sbd shows an item"
-      case .action(let title, let confirmed): "you choose \(title)\(confirmed ? " and confirm it" : "")"
+      case .action(let title, let confirmed):
+        // The quotes, with JSON's escapes, keep a title from reading like the words after it.
+        "you choose \(JSON.string(title).text)\(confirmed ? " and confirm it" : "")"
       case .link(let event): event.text
       }
     }

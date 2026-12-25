@@ -1,0 +1,310 @@
+import SwiftUI
+import SwitchboardCore
+
+/// How the app lists one installed extension.
+struct ExtensionRow {
+  enum Button: Equatable {
+    case review, update
+
+    var title: String {
+      switch self {
+      case .review: "Review…"
+      case .update: "Update"
+      }
+    }
+  }
+
+  let info: ExtensionInfo
+
+  init(_ info: ExtensionInfo) { self.info = info }
+
+  var stateText: String {
+    guard info.enabled else { return "Off" }
+    switch info.state {
+    case .needsApproval: return "Needs approval"
+    case .needsSettings: return "Needs settings"
+    case .needsSignIn: return "Needs sign-in"
+    case .failed(let why): return "Failed: \(why)"
+    case .ready: return info.updateAvailable == true ? "Update available" : "Ready"
+    }
+  }
+
+  var buttons: [Button] {
+    (info.state == .needsApproval ? [.review] : []) + (info.updateAvailable == true ? [.update] : [])
+  }
+}
+
+/// How the app lists one entry of a marketplace.
+struct MarketplaceEntryRow {
+  enum Button: Equatable {
+    case install, update
+
+    var title: String {
+      switch self {
+      case .install: "Install"
+      case .update: "Update"
+      }
+    }
+  }
+
+  let entry: MarketplaceEntry
+  /// nil when there is nothing to install.
+  let button: Button?
+  /// Why there is no button.
+  let reason: String?
+
+  /// sbd refuses an install over a local file and over another marketplace's extension, so the entry offers none.
+  init(_ entry: MarketplaceEntry, from marketplace: MarketplaceRef, installed: ExtensionInfo?) {
+    self.entry = entry
+    guard let installed else {
+      (button, reason) = (.install, nil)
+      return
+    }
+    guard let source = installed.source else {
+      (button, reason) = (nil, "Installed from a local file")
+      return
+    }
+    guard source.marketplace == marketplace else {
+      (button, reason) = (nil, "Installed from \(source.marketplace.text)")
+      return
+    }
+    (button, reason) = source.pin == entry.source ? (nil, "Installed") : (.update, nil)
+  }
+}
+
+/// The + after the tabs. An orange dot says that a request failed while the popover was closed.
+struct AddExtensionButton: View {
+  @EnvironmentObject var model: BoardModel
+
+  var body: some View {
+    let hasProblem = model.extensions.hasUnseenProblem
+    Button {
+      model.showingExtensions.toggle()
+    } label: {
+      Label("Add Extension", systemImage: "plus")
+    }
+    .labelStyle(.iconOnly)
+    .overlay(alignment: .topTrailing) {
+      if hasProblem { Circle().fill(.orange).frame(width: 7, height: 7).allowsHitTesting(false) }
+    }
+    .help(hasProblem ? "Extensions: something went wrong. Click to see it" : "Add, order, and update extensions")
+    .accessibilityValue(hasProblem ? "Something went wrong" : "")
+    .clickAnchor("tab-add")
+    .popover(isPresented: $model.showingExtensions, arrowEdge: .bottom) { ExtensionsPopover() }
+  }
+}
+
+private struct ExtensionsPopover: View {
+  @EnvironmentObject var model: BoardModel
+  @State private var isBrowsing = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Spacing.small) {
+      if isBrowsing { MarketplacePage { isBrowsing = false } } else { installedPage }
+    }
+    .padding(Spacing.medium)
+    .frame(width: 360)
+    .clickAnchor("ext-popover")
+    .task {
+      model.browseExtensions(in: .popover)
+      while !Task.isCancelled {
+        model.loadExtensions()
+        try? await Task.sleep(for: .seconds(2))
+      }
+    }
+  }
+
+  @ViewBuilder private var installedPage: some View {
+    let installed = model.extensions.installed
+    Text("Extensions").font(.headline)
+    ExtensionProblems(surface: .popover)
+    if installed.isEmpty {
+      Text("No extensions are installed. Each one adds a tab with the items of a tracker.")
+        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    } else {
+      List {
+        ForEach(installed, id: \.id) { info in
+          InstalledExtensionView(row: ExtensionRow(info))
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+        }
+        .onMove { model.moveExtensions(from: $0, to: $1, in: .popover) }
+      }
+      .listStyle(.plain)
+      .scrollContentBackground(.hidden)
+      .frame(height: min(CGFloat(installed.count) * 45, 315))
+    }
+    Divider()
+    HStack {
+      Button("Browse Extensions…") { isBrowsing = true }.clickAnchor("ext-browse")
+      Spacer()
+      Button("Add from File…") { model.addExtensionFromFile(in: .popover) }.clickAnchor("ext-file")
+    }
+  }
+}
+
+/// What went wrong with the requests of `surface`, and with the last read of the installed extensions.
+struct ExtensionProblems: View {
+  @EnvironmentObject var model: BoardModel
+  let surface: ExtensionSurface
+
+  var body: some View {
+    let error = model.extensions.errors[surface]
+    Group {
+      if let error {
+        HStack(alignment: .top) {
+          warning(error)
+          Spacer(minLength: 0)
+          CardIconButton(systemImage: "xmark", label: "Dismiss", help: "Dismiss") {
+            model.extensions.problems.removeAll { $0.surface == surface }
+          }
+        }
+      }
+      if let error = model.extensions.readError { warning(error) }
+    }
+    .announcesRefusal(error)
+  }
+
+  private func warning(_ text: String) -> some View {
+    Label {
+      Text(verbatim: text).lineLimit(8).textSelection(.enabled).help(Text(verbatim: text))
+        .fixedSize(horizontal: false, vertical: true)
+    } icon: {
+      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+    }
+    .font(.callout)
+  }
+}
+
+private struct InstalledExtensionView: View {
+  @EnvironmentObject var model: BoardModel
+  let row: ExtensionRow
+
+  private var info: ExtensionInfo { row.info }
+
+  var body: some View {
+    HStack(spacing: Spacing.small) {
+      // sbd lists the symbol only with the source of an extension that is on.
+      Image(systemName: model.itemSource(info.id)?.symbol ?? MainView.source(info.id).symbol)
+        .frame(width: 18).foregroundStyle(info.enabled ? .primary : .secondary).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: info.name).lineLimit(1).help(Text(verbatim: "\(info.name) (\(info.id))"))
+        Text(verbatim: row.stateText).secondaryCaption().lineLimit(1).help(Text(verbatim: row.stateText))
+      }
+      Spacer(minLength: 0)
+      if model.extensions.working.contains(info.id) {
+        ProgressView().controlSize(.small)
+      } else {
+        ForEach(row.buttons, id: \.self) { button in
+          Button(button.title) { press(button) }
+            .controlSize(.small)
+            .accessibilityLabel(Text(verbatim: "\(button.title) \(info.name)"))
+            .clickAnchor("ext-\(button)-\(info.id)")
+        }
+      }
+      Toggle(
+        isOn: Binding(get: { info.enabled }, set: { model.enableExtension(info.id, $0, in: .popover) })
+      ) { Text(verbatim: info.name) }
+      .toggleStyle(.switch).controlSize(.mini).labelsHidden()
+      .clickAnchor("ext-switch-\(info.id)")
+    }
+    .frame(height: 36)
+    .contentShape(Rectangle())
+    .clickAnchor("ext-row-\(info.id)")
+    .contextMenu {
+      Button("Move Up") { move(-1) }.disabled(!canMove(-1))
+      Button("Move Down") { move(1) }.disabled(!canMove(1))
+    }
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(Text(verbatim: info.name))
+    .accessibilityAction(named: "Move Up") { move(-1) }
+    .accessibilityAction(named: "Move Down") { move(1) }
+  }
+
+  private func press(_ button: ExtensionRow.Button) {
+    switch button {
+    case .review: model.reviewExtension(info.id, in: .popover)
+    case .update:
+      if let source = info.source { model.getExtension(info.id, from: source.marketplace, in: .popover) }
+    }
+  }
+
+  private func move(_ offset: Int) { model.moveExtension(info.id, by: offset, in: .popover) }
+
+  private func canMove(_ offset: Int) -> Bool {
+    let ids = model.extensions.installed.map(\.id)
+    return ids.firstIndex(of: info.id).map { ids.indices.contains($0 + offset) } ?? false
+  }
+}
+
+/// What the marketplaces offer.
+private struct MarketplacePage: View {
+  @EnvironmentObject var model: BoardModel
+  let back: () -> Void
+
+  var body: some View {
+    let state = model.extensions
+    HStack {
+      CardIconButton(systemImage: "chevron.left", label: "Back", help: "Installed extensions", action: back)
+        .clickAnchor("ext-back")
+      Text("Browse Extensions").font(.headline)
+      Spacer()
+      if state.isBrowsing { ProgressView().controlSize(.small) }
+    }
+    ExtensionProblems(surface: .popover)
+    ScrollView {
+      VStack(alignment: .leading, spacing: Spacing.medium) {
+        ForEach(state.listings, id: \.marketplace) { listing in
+          VStack(alignment: .leading, spacing: Spacing.small) {
+            // The marketplace gives itself its name, so its place on GitHub comes first.
+            Text(verbatim: listing.marketplace.text).font(.caption.bold()).lineLimit(2)
+              .help(Text(verbatim: listing.name ?? listing.marketplace.text))
+            if let error = listing.error { note(error) }
+            ForEach(listing.entries, id: \.id) { entry in
+              MarketplaceEntryView(
+                row: MarketplaceEntryRow(
+                  entry, from: listing.marketplace, installed: state.installed.first { $0.id == entry.id }),
+                marketplace: listing.marketplace)
+            }
+            ForEach(Array(listing.problems.enumerated()), id: \.offset) { note("Skipped \($0.element)") }
+            if listing.error == nil, listing.entries.isEmpty, listing.problems.isEmpty { note("No extensions") }
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .frame(height: 320)
+  }
+
+  private func note(_ text: String) -> some View {
+    Text(verbatim: text).secondaryCaption().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+private struct MarketplaceEntryView: View {
+  @EnvironmentObject var model: BoardModel
+  let row: MarketplaceEntryRow
+  let marketplace: MarketplaceRef
+
+  var body: some View {
+    let entry = row.entry
+    HStack(alignment: .top, spacing: Spacing.small) {
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: entry.name).lineLimit(1).help(Text(verbatim: entry.name))
+        Text(verbatim: "\(entry.id), by \(entry.publisher)").secondaryCaption().lineLimit(2)
+        Text(verbatim: entry.description).font(.caption).lineLimit(3).help(Text(verbatim: entry.description))
+      }
+      Spacer(minLength: 0)
+      if model.extensions.working.contains(entry.id) {
+        ProgressView().controlSize(.small)
+      } else if let button = row.button {
+        Button(button.title) { model.getExtension(entry.id, from: marketplace, in: .popover) }
+          .controlSize(.small)
+          .accessibilityLabel(Text(verbatim: "\(button.title) \(entry.name)"))
+          .clickAnchor("ext-get-\(entry.id)@\(marketplace.text)")
+      } else if let reason = row.reason {
+        Text(verbatim: reason).secondaryCaption().multilineTextAlignment(.trailing).frame(maxWidth: 120)
+      }
+    }
+    .clickAnchor("ext-entry-\(entry.id)@\(marketplace.text)")
+  }
+}

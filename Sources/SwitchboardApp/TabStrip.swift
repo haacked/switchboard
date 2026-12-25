@@ -34,7 +34,7 @@ struct TabStrip: Equatable {
   /// More than the window's buttons, the sidebar button, and the navigation buttons take beside a hidden sidebar in any
   /// toolbar design.
   private static let unknownLeading: CGFloat = 320
-  /// The room for the More button, and the same again for a second button beside it.
+  /// The room for the More button, and the same again for the + button beside it.
   private static let buttonWidth: CGFloat = 44
   /// The gap before the picker, and the gaps and the button of the toolbar's overflow menu. AppKit reports none of them.
   private static let margin: CGFloat = 80
@@ -62,6 +62,14 @@ struct TabStripRoom: Equatable {
   var leading: CGFloat? {
     navigationEnd.flatMap { $0 >= column.lowerBound ? $0 - column.lowerBound : nil }
   }
+
+  /// Whether the toolbar takes the + button without moving a session's own buttons into its overflow menu. A window
+  /// 1024 pt wide has no room for both beside the sidebar, and each tab still shows the + button.
+  func hasPlaceForAdd(besideSession: Bool) -> Bool {
+    !besideSession || column.upperBound - column.lowerBound >= Self.columnWithSessionAndAdd
+  }
+
+  private static let columnWithSessionAndAdd: CGFloat = 780
 
   var budget: CGFloat { TabStrip.budget(column: column.upperBound - column.lowerBound, leading: leading) }
 }

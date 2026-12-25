@@ -1250,7 +1250,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
     #expect(lines[..<writes].contains(#"  get_ticket {"key":"{item.id}"}, when sbd shows an item"#), "\(lines)")
     #expect(
-      lines[writes...].contains(#"  close_ticket {"key":"{item.id}"}, when you choose Close and confirm it"#),
+      lines[writes...].contains(#"  close_ticket {"key":"{item.id}"}, when you choose "Close" and confirm it"#),
       "\(lines)")
     #expect(lines.contains("  Fix {title} at {url}."), "\(lines)")
     #expect(lines.contains("  {body}"), "\(lines)")
@@ -1272,8 +1272,8 @@ enum TemplatePlace: String, CaseIterable, Sendable {
           list_tickets {"regions":["{setting.region}"],"skip":"(offset)","sort":"age","take":"(page size)","team":"{setting.team}"}, when sbd lists nearby
           get_ticket {"key":"{item.id}"}, when sbd shows an item
         tools that write:
-          close_ticket {"key":"{item.id}"}, when you choose Close and confirm it
-          bump_ticket {"by":1,"key":"{item.id}"}, when you choose Bump
+          close_ticket {"key":"{item.id}"}, when you choose "Close" and confirm it
+          bump_ticket {"by":1,"key":"{item.id}"}, when you choose "Bump"
           take_ticket {"key":"{item.id}","note":"Switchboard: {session.name}"}, when a session starts on an item
           take_over_ticket {"key":"{item.id}"}, when you take an item over from its holder
           add_ticket_link {"key":"{item.id}","url":"{pr.url}"}, when a session's PR appears
@@ -1321,8 +1321,8 @@ enum TemplatePlace: String, CaseIterable, Sendable {
           list_tickets {"regions":["{setting.region}"],"skip":"(offset)","sort":"age","take":"(page size)","team":"{setting.team}"}, when sbd lists nearby
           get_ticket {"key":"{item.id}"}, when sbd shows an item
         tools that write:
-          close_ticket {"key":"{item.id}"}, when you choose Close and confirm it
-          bump_ticket {"by":1,"key":"{item.id}"}, when you choose Bump
+          close_ticket {"key":"{item.id}"}, when you choose "Close" and confirm it
+          bump_ticket {"by":1,"key":"{item.id}"}, when you choose "Bump"
           note_ticket {"deep":[{"x":"a {pr.url}"}]}, when a session's PR appears
         where the calls for a session get their values:
           item.id: $.key

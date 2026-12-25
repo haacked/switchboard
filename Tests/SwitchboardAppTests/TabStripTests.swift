@@ -210,6 +210,15 @@ private func split(
     #expect(room.budget == TabStrip.budget(column: 724, leading: nil))
   }
 
+  /// Beside the sidebar at 1024 pt, the + button would move a session's own buttons into the overflow menu.
+  @Test(arguments: [(300, true, false), (300, false, true), (0, true, true)] as [(CGFloat, Bool, Bool)])
+  func theAddButtonLeavesTheRoomToASession(_ sidebar: CGFloat, _ besideSession: Bool, _ shows: Bool) {
+    var room = TabStripRoom()
+    room.column = sidebar...1024
+
+    #expect(room.hasPlaceForAdd(besideSession: besideSession) == shows)
+  }
+
   /// SwiftUI gives every segment the width of the widest one.
   @MainActor @Test func theMeasuredSegmentsAreEquallyWide() {
     let short = TabStrip.width(ofSegments: ["S1", "S2"])

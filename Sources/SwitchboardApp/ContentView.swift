@@ -206,6 +206,7 @@ struct ContentView: View {
         choices: LoopEditor.sessionChoices(model.sessions, operatorID: model.operatorSession?.id))
     }
     .sheet(model, presenting: \.loopOutput) { LoopOutputSheet(output: $0, schedule: model.schedule($0.schedule)) }
+    .extensionApprovalSheet(model, for: .popover)
     .inlineLinks(model)
   }
 }

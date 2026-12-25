@@ -126,9 +126,9 @@ private func expectOnlyRows(
         #"    list_tickets {"state":"open"}, when sbd lists open"#,
         #"    list_tickets {"state":"closed"}, when sbd lists closed"#,
         "tools that write:",
-        #"    close_ticket {"key":"{item.id}"}, when you choose Close and confirm it"#,
-        #"  - bump_ticket {"key":"{item.id}"}, when you choose Bump"#,
-        #"  + raise_ticket {"key":"{item.id}"}, when you choose Bump"#,
+        #"    close_ticket {"key":"{item.id}"}, when you choose "Close" and confirm it"#,
+        #"  - bump_ticket {"key":"{item.id}"}, when you choose "Bump""#,
+        #"  + raise_ticket {"key":"{item.id}"}, when you choose "Bump""#,
         "first message of a session:",
         "    Fix {title}.",
         "    {body}",
@@ -165,9 +165,9 @@ private func expectOnlyRows(
 
     let changes = new.changes(from: permissions)
 
-    #expect(rows(changes, .removed) == [#"tools that write: bump_ticket {"key":"{item.id}"}, when you choose Bump"#])
+    #expect(rows(changes, .removed) == [#"tools that write: bump_ticket {"key":"{item.id}"}, when you choose "Bump""#])
     #expect(
-      rows(changes, .added) == [#"tools that write: bump_ticket {"by":2,"key":"{item.id}"}, when you choose Bump"#])
+      rows(changes, .added) == [#"tools that write: bump_ticket {"by":2,"key":"{item.id}"}, when you choose "Bump""#])
   }
 
   // MARK: The order and the number of calls
@@ -259,13 +259,15 @@ private func expectOnlyRows(
   }
 
   /// An action's title can read like the words that sbd adds for one that asks first.
-  @Test func anActionThatOnlySaysThatItAsksFirstIsMarked() {
+  @Test(arguments: ["Close and confirm it", #"Close" and confirm it"#])
+  func anActionThatOnlySaysThatItAsksFirstIsMarked(_ title: String) {
     var new = permissions
-    new.writes[0] = action("Close and confirm it", "close_ticket")
+    new.writes[0] = action(title, "close_ticket")
 
     let changes = new.changes(from: permissions)
 
-    #expect(new.lines == permissions.lines)
+    #expect(new.lines != permissions.lines)
+    #expect(!new.lines.contains { $0.contains(#""Close" and confirm it"#) })
     #expect(markedSections(changes) == [writes])
     expectOnlyRows(changes, of: new, from: permissions)
   }

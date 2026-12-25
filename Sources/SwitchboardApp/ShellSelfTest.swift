@@ -35,7 +35,7 @@ import SwitchboardCore
   /// sends ⌘, to the menu bar and reports the menu item that ran, as `nav-keys` does. `settings` reports `shown
   /// <tab>` while the Settings window is on screen, else `hidden`. `open-settings <tab>` opens Settings at the tab,
   /// as the Issues view's gear button does. `pr-updates` reports the title and detail of Settings ▸ General's GitHub row,
-  /// joined by " | ". `width <points>` sets the window's content width and keeps its height. It
+  /// joined by " | ". `width <points>[x<height>]` sets the window's content width, and keeps its height without one. It
   /// stops AppKit from saving the window's frame until `width restore` puts the frame from before the first `width`
   /// back. It reports `width <content width>`, and `width restore` reports `restored`. `anchors <prefix>
   /// [<container>]` scrolls each click anchor whose name starts with the prefix into view, in every visible window, and
@@ -49,10 +49,14 @@ import SwitchboardCore
   /// and reports `none`, or each mismatch joined by "; ": `unlisted <title> <keys>` for an item that no entry names,
   /// `wrong <title> <keys> want <keys>`, or `missing <entry>` for a menu entry that no item carries. `question [sheet]`
   /// posts a ? press to the main window, or to its sheet, through the app's event queue, so the press passes through the
-  /// app's key monitors as a typed ? does. `overlay` reports `hidden`, or `shown` and the overlay's areas joined by
+  /// app's key monitors as a typed ? does. `page-down` posts Page Down the same way, to the sheet when one is open.
+  /// `overlay` reports `hidden`, or `shown` and the overlay's areas joined by
   /// commas. `toolbar` reports the window toolbar's titled items in order, each followed by `:in` when the toolbar shows
   /// it or `:out` when its overflow menu holds it, joined by commas. `toolbar-press <title>` clicks the toolbar
-  /// item with that title and reports `pressed <title>`. `frame <anchor>` reports the width and height of the
+  /// item with that title and reports `pressed <title>`. `toolbar-press-anchor <anchor>` clicks the middle of the view
+  /// with that click anchor in the toolbar, for an item that holds several controls, and also reports `pressed <anchor>`. `list-cut <prefix>
+  /// <container>` reports, without a scroll, how many of the anchors whose names start with the prefix the container
+  /// shows, how many its lower edge cuts, and how many are below it, as `7 shown, 0 cut, 2 below`. `frame <anchor>` reports the width and height of the
   /// view with that click anchor in the main window, as `<width>x<height>`, or `none`. `stack` reports `none` when the
   /// selected session's PR has no stack, else the stack chip's text and the popover's PR numbers, top first, as in
   /// `2 of 4 | 104,103,102,101`. `context-menu <anchor>|<item>[|<item>…]` runs the item at that path in the context
@@ -148,6 +152,12 @@ import SwitchboardCore
         guard let event = keyDown("?", ignoringModifiers: "/", in: target) else { return "no event" }
         NSApp.postEvent(event, atStart: false)
         return "posted"
+      case "page-down":
+        guard let target = window?.attachedSheet ?? window else { return "no window" }
+        let key = String(UnicodeScalar(NSPageDownFunctionKey)!)
+        guard let event = NSEvent.key(.keyDown, key, code: 121, flags: .function, in: target) else { return "no event" }
+        NSApp.postEvent(event, atStart: false)
+        return "posted"
       case "overlay":
         guard let request = model.shortcutsOverlay else { return "hidden" }
         return "shown " + request.areas.map { "\($0)" }.joined(separator: ",")
@@ -236,6 +246,10 @@ import SwitchboardCore
         return click(anchor: rest, throughWindow: true, firstMouse: true)
       case "toolbar-press":
         return pressToolbarItem(rest)
+      case "toolbar-press-anchor":
+        guard let anchor = windowAnchor(rest) else { return "no \(rest)" }
+        let result = press(at: middle(of: anchor))
+        return result.hasPrefix("posted on ") ? "pressed \(rest)" : result
       case "fill", "submit":
         let parts = rest.split(separator: "|", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return "\(words[0]) needs <placeholder>|<text>" }
@@ -262,6 +276,14 @@ import SwitchboardCore
         guard let anchor = windowAnchor(rest) else { return "none" }
         let rect = anchor.convert(anchor.bounds, to: nil)
         return [rect.minX, rect.minY, rect.maxX, rect.maxY].map { "\(Int($0.rounded()))" }.joined(separator: " ")
+      case "list-cut":
+        let args = rest.split(separator: " ").map(String.init)
+        guard args.count == 2 else { return "list-cut needs <prefix> <container>" }
+        guard let list = roots.lazy.compactMap({ ClickAnchorView.find(args[1], in: $0) }).first,
+          let content = list.window?.contentView
+        else { return "no \(args[1])" }
+        let rects = ([list] + ClickAnchorView.all(prefix: args[0], in: content)).map { $0.convert($0.bounds, to: nil) }
+        return listCut(Array(rects.dropFirst()), by: rects[0])
       case "sidebar":
         return setSidebarWidth(rest)
       case "context-menu":
@@ -603,15 +625,17 @@ import SwitchboardCore
         savedFrame = nil
         return "restored"
       }
-      guard let width = arg == "min" ? Double(ContentView.windowMinWidth) : Double(arg), width > 0 else {
-        return "no width"
-      }
+      let size = arg.split(separator: "x").map(String.init)
+      guard let first = size.first, let width = first == "min" ? Double(ContentView.windowMinWidth) : Double(first),
+        width > 0
+      else { return "no width" }
       if savedFrame == nil {
         savedFrame = (window.frame, window.frameAutosaveName)
         // AppKit saves the main window's frame on every change. A killed app would keep the test's width.
         window.setFrameAutosaveName("")
       }
-      let height = window.contentView?.frame.height ?? window.frame.height
+      let height =
+        size.dropFirst().first.flatMap(Double.init) ?? window.contentView?.frame.height ?? window.frame.height
       window.setContentSize(NSSize(width: width, height: height))
       window.contentView?.layoutSubtreeIfNeeded()
       return "width \(Int(window.contentView?.frame.width ?? 0))"
@@ -717,9 +741,22 @@ import SwitchboardCore
       }
       guard let view = item.view else { return "no view in \(label)" }
       guard view.window === window else { return "the view of \(label) is not in the window" }
-      let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-      let result = press(at: point)
+      let result = press(at: middle(of: view))
       return result.hasPrefix("posted on ") ? "pressed \(label)" : result
+    }
+
+    /// How many rows the list shows, how many its lower edge cuts, and how many are below it, give or take 1 pt for
+    /// rounding. The rects are in a window's coordinates, whose y grows upward.
+    static func listCut(_ rows: [NSRect], by list: NSRect) -> String {
+      let below = rows.count { $0.maxY <= list.minY + 1 }
+      let cut = rows.count { $0.minY < list.minY - 1 } - below
+      let shown = rows.count { $0.minY < list.maxY - 1 } - below - cut
+      return "\(shown) shown, \(cut) cut, \(below) below"
+    }
+
+    /// The view's middle in the window's coordinates.
+    static func middle(of view: NSView) -> NSPoint {
+      view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
     }
 
     /// SwiftUI leaves some items' labels empty, and then only the hosted view's accessibility label or a click anchor
