@@ -64,6 +64,51 @@ final class ThemedTerminalView: LocalProcessTerminalView {
   /// Shift+Return sends `TerminalReturnKey.newline` instead of CR.
   var newlineOnShiftReturn = false
 
+  /// Returns the capture while typed and pasted text belongs to a hold, or nil while it goes to the program.
+  var activeCapture: () -> TerminalCapture? = { nil }
+  /// The text that a captured paste takes. Tests replace it.
+  var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
+
+  /// Input methods, dictation, and the character viewer call this without a key event.
+  override func insertText(_ string: Any, replacementRange: NSRange) {
+    guard let capture = activeCapture() else {
+      super.insertText(string, replacementRange: replacementRange)
+      return
+    }
+    // SwiftTerm ends the marked text in the call that this replaces.
+    unmarkText()
+    let text = string as? String ?? (string as? NSAttributedString)?.string ?? ""
+    if !text.isEmpty { capture.take(.text(text)) }
+  }
+
+  override func paste(_ sender: Any) {
+    guard let capture = activeCapture() else {
+      super.paste(sender)
+      return
+    }
+    guard let text = clipboardText(), !text.isEmpty else { return }
+    dropMarkedText()
+    capture.take(.paste(text))
+  }
+
+  /// Ends the marked text without a commit.
+  func dropMarkedText() {
+    guard hasMarkedText() else { return }
+    inputContext?.discardMarkedText()
+    unmarkText()
+  }
+
+  /// Ends the marked text and returns it.
+  func takeMarkedText() -> String {
+    let text = attributedSubstring(forProposedRange: markedRange(), actualRange: nil)?.string ?? ""
+    dropMarkedText()
+    return text
+  }
+
+  /// Lets the input method turn the key into text for the hold. Pass only a key that types text. For any other key
+  /// AppKit calls SwiftTerm's `doCommand`, which sends bytes and is not open.
+  func interpretHeldKey(_ event: NSEvent) { super.interpretKeyEvents([event]) }
+
   /// Receives a clicked `switchboard:` link. The app focuses the session itself, so the click does not depend on
   /// Launch Services delivering the URL back to this process.
   @MainActor var openSessionLink: (URL) -> Void = { LinkInbox.shared.receive($0) }
@@ -88,6 +133,9 @@ final class ThemedTerminalView: LocalProcessTerminalView {
   // SwiftTerm's keyDown is not open. Without the kitty keyboard protocol, it passes Return to
   // interpretKeyEvents, which it does not override. Its doCommand then sends CR.
   override func interpretKeyEvents(_ eventArray: [NSEvent]) {
+    // The monitor of `PaddedTerminalView` takes every key of a hold except ⌘ keys. AppKit turns ⌘. into a
+    // `cancelOperation`, for which SwiftTerm sends ESC.
+    if activeCapture()?.captures() == true { return }
     if newlineOnShiftReturn, let event = eventArray.first, eventArray.count == 1, event.type == .keyDown,
       TerminalReturnKey.sendsNewline(
         keyCode: event.keyCode, modifiers: event.modifierFlags, composing: hasMarkedText(),

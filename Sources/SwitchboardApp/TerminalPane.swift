@@ -18,8 +18,14 @@ struct TerminalPane: NSViewRepresentable {
   /// Reads the blocks of the session's recent assistant messages for the copy button over quotes and code blocks. A pane
   /// without one shows no copy button.
   var loadBlockSources: BlockSourcesLoader? = nil
-  /// Runs on a key or a click aimed at this terminal, as `TerminalWake` decides. Pass it only while claude is stopped.
+  /// Runs on a click aimed at this terminal, or on a key that types no text, as `TerminalWake` decides. Pass it only
+  /// while claude is stopped. Text goes to `capture` instead, which wakes the session itself.
   var wake: (() -> Void)? = nil
+  /// Takes the text typed or pasted while claude is stopped or a hold lasts. A pane without one sends all its input
+  /// to the terminal.
+  var capture: TerminalCapture? = nil
+  /// Gets the view on every update, so that the owner of the hold can type into it.
+  var onView: ((PaddedTerminalView) -> Void)? = nil
   /// Whether a drop on the pane pastes. Pass false while the pane's program does not run, because tmux discards
   /// input to such a pane.
   var acceptsDrops = true
@@ -52,7 +58,9 @@ struct TerminalPane: NSViewRepresentable {
 
   func updateNSView(_ view: PaddedTerminalView, context: Context) {
     view.onFocus = onFocus
+    view.capture = capture
     view.wake = wake
+    onView?(view)
     view.acceptsDrops = acceptsDrops
     view.focusWhenInWindow = takesFocus
     view.terminal.newlineOnShiftReturn = newlineOnShiftReturn
@@ -62,7 +70,8 @@ struct TerminalPane: NSViewRepresentable {
 
   static func dismantleNSView(_ view: PaddedTerminalView, coordinator: Coordinator) {
     view.showCopyButtons(nil)
-    view.stopWakeMonitor()
+    view.capture = nil
+    view.stopMonitor()
     coordinator.removed = true
     view.terminal.terminate()
   }
@@ -88,6 +97,17 @@ struct TerminalPane: NSViewRepresentable {
   }
 }
 
+/// How a Claude pane gives its input to a hold. The closures read the owner's state when they are called, because
+/// the pane's own values can be as old as its last update.
+struct TerminalCapture {
+  /// Whether a hold takes the pane's input now.
+  var captures: () -> Bool
+  /// Whether claude is known to run, so a `wake` that the pane still has is out of date.
+  var provenLive: () -> Bool
+  /// Takes one key or paste. Text starts a hold and wakes the session when none lasts.
+  var take: (HeldInput.Key) -> Void
+}
+
 /// Holds a terminal view inset from its left and right edges, and fills the inset with the terminal's
 /// background color. SwiftTerm computes columns and rows from its own frame, so the terminal sizes itself
 /// to the inset width. A drop anywhere on the view, including the margins and the copy button, pastes into the
@@ -108,6 +128,10 @@ final class PaddedTerminalView: NSView {
     placeTerminal()
     applyBackground()
     registerForDraggedTypes(TerminalDrop.draggedTypes)
+    terminal.activeCapture = { [weak self] in
+      guard let self, holds || isStopped else { return nil }
+      return capture
+    }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -215,54 +239,144 @@ final class PaddedTerminalView: NSView {
   }
 
   /// The monitor reads this when an event arrives, because `updateNSView` replaces it on every refresh. The monitor
-  /// runs only while this is set and the view is in a window.
+  /// runs only while this is set or a hold lasts, and the view is in a window.
   var wake: (() -> Void)? {
-    didSet { updateWakeMonitor() }
+    didSet { updateMonitor() }
   }
-  private var wakeMonitor: Any?
+  var capture: TerminalCapture? {
+    didSet { updateMonitor() }
+  }
+  private var monitor: Any?
+  var monitorsInput: Bool { monitor != nil }
   /// Where a left click aimed at the terminal went down, in window coordinates.
   private var clickStart: CGPoint?
 
+  private var holds: Bool { capture?.captures() == true }
+  /// Whether claude is stopped, as far as anyone knows.
+  private var isStopped: Bool { wake != nil && capture?.provenLive() != true }
+
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    updateWakeMonitor()
+    updateMonitor()
     focusIfAsked()
   }
 
   /// SwiftTerm's key and mouse handlers are not open to subclasses, so a local monitor sees the events first.
-  /// The monitor returns every event unchanged. The summary can still say stopped just after claude starts,
-  /// and swallowing then would eat real keys. tmux drops a key sent to the stopped pane.
-  private func updateWakeMonitor() {
-    guard wake != nil, window != nil else { return stopWakeMonitor() }
-    guard wakeMonitor == nil else { return }
-    wakeMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .leftMouseUp]) {
-      [weak self] event in
-      self?.wakeIfAimed(event)
-      return event
+  private func updateMonitor() {
+    guard wake != nil || holds, window != nil else { return stopMonitor() }
+    guard monitor == nil else { return }
+    monitor = NSEvent.addLocalMonitorForEvents(
+      matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp]
+    ) { [weak self] event in
+      guard let self else { return event }
+      return handleMonitored(event)
     }
   }
 
-  func stopWakeMonitor() {
-    wakeMonitor.map(NSEvent.removeMonitor)
-    wakeMonitor = nil
+  func stopMonitor() {
+    monitor.map(NSEvent.removeMonitor)
+    monitor = nil
     clickStart = nil
   }
 
-  private func wakeIfAimed(_ event: NSEvent) {
-    guard let wake, let window, event.window === window else { return }
-    let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+  /// Returns the event for AppKit to deliver, or nil when it must not reach the terminal. A hold takes every key aimed
+  /// at the terminal, and text aimed at a stopped pane starts one. Any other event passes unchanged. tmux drops a key
+  /// that reaches a stopped pane.
+  func handleMonitored(_ event: NSEvent) -> NSEvent? {
+    guard let window, event.window === window, holds || isStopped else { return event }
     switch event.type {
-    case .keyDown:
-      if window.firstResponder === terminal && TerminalWake.wakes(key: modifiers) { wake() }
+    case .keyDown where window.firstResponder === terminal: return holds ? takeHeldKey(event) : takeFirstKey(event)
+    case .keyUp, .flagsChanged:
+      // SwiftTerm reports these to a program only under the kitty keyboard protocol.
+      return holds && window.firstResponder === terminal && usesKittyKeyboard ? nil : event
     case .leftMouseDown:
       clickStart = hitsTerminal(event.locationInWindow) ? event.locationInWindow : nil
     case .leftMouseUp:
+      let modifiers = event.modifierFlags
       if let start = clickStart, TerminalWake.isClick(down: start, up: event.locationInWindow, modifiers: modifiers) {
-        wake()
+        if holds { capture?.take(.click) }
+        if isStopped { wake?() }
       }
       clickStart = nil
     default: break
     }
+    return event
+  }
+
+  private var usesKittyKeyboard: Bool { !terminal.keyboardEnhancementFlags.isEmpty }
+
+  /// A key in a stopped pane without a hold.
+  private func takeFirstKey(_ event: NSEvent) -> NSEvent? {
+    guard TerminalWake.wakes(key: event.modifierFlags) else { return event }
+    // The input method can commit the marked text for a Return, and SwiftTerm then sends a CR into the hold that the
+    // commit started.
+    if let capture, terminal.hasMarkedText() {
+      capture.take(.text(""))
+      return takeHeldKey(event)
+    }
+    guard let capture, case .text = TerminalWake.heldKey(event) else {
+      wake?()
+      return event
+    }
+    interpret(event, for: capture)
+    return nil
+  }
+
+  private func takeHeldKey(_ event: NSEvent) -> NSEvent? {
+    guard let capture else { return event }
+    if event.modifierFlags.contains(.command) {
+      // The menu takes the key after the monitor. SwiftTerm sends one that the menu leaves under the kitty keyboard
+      // protocol, so the menu gets it here and the terminal never does.
+      guard usesKittyKeyboard else { return event }
+      _ = NSApp.mainMenu?.performKeyEquivalent(with: event)
+      return nil
+    }
+    let key = TerminalWake.heldKey(event)
+    if case .text = key {
+      interpret(event, for: capture)
+    } else if terminal.hasMarkedText() {
+      switch event.keyCode {
+      case TerminalReturnKey.returnKeyCode, TerminalWake.keypadEnterCode:
+        capture.take(.text(terminal.takeMarkedText()))
+      case TerminalWake.escapeCode, TerminalWake.deleteCode:
+        terminal.dropMarkedText()
+        capture.take(.other)
+      default: capture.take(key)
+      }
+    } else {
+      capture.take(key)
+    }
+    return nil
+  }
+
+  /// The hold starts before the input method sees the key, because the text of a dead key comes with a later key.
+  private func interpret(_ event: NSEvent, for capture: TerminalCapture) {
+    capture.take(.text(""))
+    terminal.interpretHeldKey(event)
+  }
+
+  /// Types the keys that followed the text that sbd typed. A new line goes in a paste or as Shift+Return, because a
+  /// typed one would submit the prompt. It returns false and types nothing when the pane can't reach claude. The
+  /// terminal has bracketed paste only while its tmux client is attached.
+  func replay(_ keys: [HeldInput.Key]) -> Bool {
+    guard capture != nil, window != nil, terminal.process.running,
+      terminal.terminalStateSnapshot().bracketedPasteMode
+    else { return false }
+    // SwiftTerm's `pasteText` sends later than `send` does, so the next keys would arrive before the paste. One `send`
+    // keeps the order. Cleaned text has no ESC that could end the paste.
+    var bytes: [UInt8] = []
+    for key in keys {
+      switch key {
+      case .text(let text), .paste(let text):
+        bytes += EscapeSequences.bracketedPasteStart + Array(HeldText.cleaned(text).utf8)
+        bytes += EscapeSequences.bracketedPasteEnd
+      case .newline: bytes += TerminalReturnKey.newline
+      case .delete: bytes.append(0x7f)
+      case .cancel, .other, .click: break
+      }
+    }
+    terminal.send(bytes)
+    return true
   }
 
   /// A click on the copy button or the scroller hits that view instead, so it doesn't wake.

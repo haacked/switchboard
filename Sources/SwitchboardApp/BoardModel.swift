@@ -256,6 +256,12 @@ final class BoardModel: ObservableObject {
   /// Text that a session's Claude terminal pastes without sending, by session id. The terminal pastes it once
   /// claude runs, then removes it.
   @Published var terminalInserts: [String: TerminalInsert] = [:]
+  /// The input that each stopped session's Claude pane holds until sbd types it, by session id. Only
+  /// `BoardModel+HeldInput` changes it.
+  @Published var heldInputs: [String: HeldInput] = [:]
+  /// What happened to a session's last held text when sbd did not simply type it, by session id. The pane shows it.
+  @Published var heldNotices: [String: String] = [:]
+  var heldState = HeldInputState()
   /// Each session's `claudeSessionId` at the refresh that last listed it, which tells when a stored chat log belongs
   /// to an earlier conversation.
   private var listedConversations: [String: String] = [:]
@@ -613,6 +619,9 @@ final class BoardModel: ObservableObject {
   /// it runs apart from other actions too. An artifact attach runs here because
   /// it can wait for the group's chat to start.
   private let planWrites = DispatchQueue(label: "switchboard.plan-writes", attributes: .concurrent)
+  /// `type-held` requests. Each can wait seconds for claude's screen, so they run apart from `worker` and from each
+  /// other.
+  let heldWork = DispatchQueue(label: "switchboard.held-input", attributes: .concurrent)
   private var timer: Timer?
   /// Whether Switchboard is the active app. A chat's replies count as read only while it is. Tests replace it.
   var isAppActive: () -> Bool = { NSApp?.isActive ?? false }
@@ -1036,6 +1045,7 @@ final class BoardModel: ObservableObject {
     let readRemoved = takeRemovedRead()
     let page = readFollowups ? shownItems : nil
     poller.async {
+      let askedAt = nowMs()
       let (result, more) = Self.read(
         sessions: client.sessions,
         followups: readFollowups ? { try client.call("followup-ls", as: [SessionSummary].self) } : nil)
@@ -1070,7 +1080,8 @@ final class BoardModel: ObservableObject {
         if let usage, self.usage != usage { self.usage = usage }
         if let pollHealth, self.pollHealth != pollHealth { self.pollHealth = pollHealth }
         if let notices, self.removalNotices != notices { self.removalNotices = notices }
-        self.apply(result, followups: more, groups: groups, removed: removed, readRemoved: readRemoved)
+        self.apply(
+          result, followups: more, groups: groups, removed: removed, readRemoved: readRemoved, askedAt: askedAt)
         self.noteFront()
       }
     }
@@ -1120,10 +1131,10 @@ final class BoardModel: ObservableObject {
   }
 
   /// A nil `followups`, `groups`, or `removed` means the refresh did not read that list.
-  /// `readRemoved` says whether it tried to read `removed-ls`.
+  /// `readRemoved` says whether it tried to read `removed-ls`. `askedAt` is when it began to ask sbd, in ms.
   func apply(
     _ result: Result<[SessionSummary], Error>, followups more: [SessionSummary]?, groups: [GroupSummary]? = nil,
-    removed: [RemovedSession]? = nil, readRemoved: Bool = false
+    removed: [RemovedSession]? = nil, readRemoved: Bool = false, askedAt: Int64 = nowMs()
   ) {
     if readRemoved, removed == nil || (try? result.get()) == nil { readRemovedNext = true }
     switch result {
@@ -1161,6 +1172,7 @@ final class BoardModel: ObservableObject {
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
       forgetItemSessions(keeping: list)
       dropStaleTerminalInserts(list)
+      dropStaleHeldInput(list, askedAt: askedAt)
       dropLogsOfReplacedConversations(list)
       if !sameShown(allSessions, list) { allSessions = list }
       // After the new list, so that the filter change reads each session's group from the same poll as the groups.
@@ -1445,11 +1457,24 @@ final class BoardModel: ObservableObject {
       },
       advance: inboxAdvance(for: id, finishes: due))
   }
-  /// Starts claude in a stopped session after a key or a click in its terminal. It sends `open`, not `resume`.
-  /// sbd launches on `open` only while claude is stopped, so the keys that arrive before the summary shows
-  /// claude starting do nothing. A second `resume` would fail with "already running".
+  /// Starts claude in a stopped session after a key, a paste, or a click in its terminal. It sends `open`, not
+  /// `resume`. sbd launches on `open` only while claude is stopped, so a wake before the summary shows claude starting
+  /// does nothing. A second `resume` would fail with "already running". A hold that waits for `open` gets the answer,
+  /// also when a click sent the request before the hold began.
   func wake(_ id: String) {
-    performOnce(id, in: \.waking, "open", ["session": .string(id)])
+    performOnce(
+      id, in: \.waking, "open", ["session": .string(id)],
+      then: { _ in
+        self.actionError = nil
+        self.handleHeld(.opened, id)
+      },
+      failed: { error in
+        if self.heldInputs[id]?.isOpening == true {
+          self.handleHeld(.openFailed("\(error)"), id)
+        } else {
+          self.actionError = "open: \(error)"
+        }
+      })
   }
   /// Starts a queued session now. When the live cap is full, sbd stops the
   /// lowest-priority idle session to make room. When the start still waits,

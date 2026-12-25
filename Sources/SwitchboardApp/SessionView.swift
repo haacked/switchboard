@@ -253,10 +253,17 @@ struct SessionView: View {
           onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
           loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
+          capture: model.terminalCapture(for: session.id),
+          onView: { [model, id = session.id] in model.setClaudePane($0, for: id) },
           acceptsDrops: Self.acceptsDrops(session, .claude),
           insert: { [model, id = session.id] in model.terminalInsert(for: id) },
           onInserted: { [model, id = session.id] in model.terminalInserts[id] = nil }
         )
+        .overlay(alignment: .bottom) {
+          HeldInputOverlay(held: model.heldInputs[session.id], notice: model.heldNotices[session.id]) {
+            [model, id = session.id] in model.heldNotices[id] = nil
+          }
+        }
       }
       .id(ui.terminalRetry)
       .frame(minWidth: SessionView.claudeMinWidth, idealWidth: 760)

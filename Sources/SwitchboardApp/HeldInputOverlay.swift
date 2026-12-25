@@ -1,0 +1,60 @@
+import SwiftUI
+
+/// Shows the text that a Claude pane holds until claude's prompt shows, or what happened to it. It lies over the
+/// terminal, which keeps its size, and clicks pass through all of it but the close button.
+struct HeldInputOverlay: View {
+  static let lineLimit = 5
+  static let noticeSeconds = 20
+
+  let held: HeldInput?
+  let notice: String?
+  let dismiss: () -> Void
+
+  var body: some View {
+    if let notice {
+      card {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+          Text(notice).fixedSize(horizontal: false, vertical: true).allowsHitTesting(false)
+          CardIconButton(systemImage: "xmark", label: "Dismiss", help: "Dismiss", action: dismiss)
+        }
+      }
+      .task(id: notice) {
+        AccessibilityNotification.Announcement(notice).post()
+        if (try? await Task.sleep(for: .seconds(Self.noticeSeconds))) != nil { dismiss() }
+      }
+    } else if let held, !held.isQuiet {
+      let status = Self.status(held)
+      card {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(status).secondaryCaption()
+          if !held.text.isEmpty {
+            Text(Self.lastLines(held.text)).font(.body.monospaced()).lineLimit(Self.lineLimit).truncationMode(.head)
+          }
+        }
+      }
+      .allowsHitTesting(false)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(status)
+      .accessibilityValue(held.text)
+    }
+  }
+
+  private func card(@ViewBuilder _ content: () -> some View) -> some View {
+    content()
+      .padding(10)
+      .background {
+        RoundedRectangle(cornerRadius: 10).fill(.regularMaterial).shadow(radius: 4).allowsHitTesting(false)
+      }
+      .padding(16)
+  }
+
+  static func status(_ held: HeldInput) -> String {
+    held.isCancelling ? "Discarding this text…" : "Waiting for claude's prompt. Esc discards this text."
+  }
+
+  /// The end of the text, where the user types. A long paste would make each redraw slow.
+  static func lastLines(_ text: String) -> String {
+    text.suffix(2_000).split(separator: "\n", omittingEmptySubsequences: false).suffix(lineLimit).joined(
+      separator: "\n")
+  }
+}
