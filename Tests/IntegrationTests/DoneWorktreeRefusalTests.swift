@@ -228,19 +228,66 @@ struct HalfDoneOperation: Sendable, CustomTestStringConvertible {
 
   // Not every git for Linux has the file watcher.
   #if os(macOS)
+    /// Turns git's file watcher on and has git status start it. It returns the watcher's socket.
+    private func startFileWatcher(_ sbd: Instance, _ repo: String, _ s: SessionSummary) throws -> String {
+      let socket = "\(try sbd.gitFolder(s))/fsmonitor--daemon.ipc"
+      try sbd.git(repo, "config", "core.fsmonitor", "true")
+      try sbd.git(s.cwd, "status")
+      try sbd.waitFor("git's file watcher") { itemExists(at: socket) }
+      return socket
+    }
+
+    private func stopFileWatcher(_ s: SessionSummary) {
+      _ = try? runCommand("/usr/bin/git", ["-C", s.cwd, "fsmonitor--daemon", "stop"])
+    }
+
     @Test func aRunningFileWatcherDoesNotKeepTheWorktree() throws {
       let (sbd, repo, s) = try removable()
       let tip = try sbd.tip(s)
-      let gitFolder = try sbd.gitFolder(s)
-      try sbd.git(s.cwd, "fsmonitor--daemon", "start")
-      defer { _ = try? runCommand("/usr/bin/git", ["-C", s.cwd, "fsmonitor--daemon", "stop"]) }
-      try sbd.git(s.cwd, "-c", "core.fsmonitor=true", "status")
-      try #require(itemExists(at: "\(gitFolder)/fsmonitor--daemon.ipc"))
+      defer { stopFileWatcher(s) }
+      _ = try startFileWatcher(sbd, repo, s)
 
       try sbd.sb("done", s.id)
 
       try sbd.expectDoneRemoved(repo, s, at: tip)
       try sbd.expectResumeWorks(s, at: tip)
+    }
+
+    /// Any git status starts the watcher, such as the one of sbd's own poll.
+    @Test func aFileWatcherThatStartsWhileClaudeExitsDoesNotKeepTheWorktree() throws {
+      let (sbd, repo, s) = try removable()
+      let tip = try sbd.tip(s)
+      let stopping = "\(sbd.home.path)/claude-stops"
+      for prompt in ["linger 3", "onterm \(stopping)"] {
+        let reply = prompt.hasPrefix("linger") ? "I'll linger 3 s when I stop." : "I'll write \(stopping) when I stop."
+        try sbd.sb("send", s.id, prompt)
+        try sbd.waitFor(s.id, "the reply to \(prompt)") { $0.lastReply == reply }
+      }
+      defer { stopFileWatcher(s) }
+
+      try sbd.sb("done", s.id)
+      try sbd.waitFor("claude to stop", timeout: 30) { itemExists(at: stopping) }
+      _ = try startFileWatcher(sbd, repo, s)
+
+      try sbd.expectDoneRemoved(repo, s, at: tip)
+    }
+
+    /// sbd stops the watcher only when nothing else is in the way, because the worktree and claude stay here.
+    @Test func aFileWatcherKeepsRunningWhenAnotherProcessKeepsTheWorktree() throws {
+      let (sbd, repo, s) = try removable()
+      let strays = Strays(sbd)
+      defer { strays.killAll() }
+      defer { stopFileWatcher(s) }
+      let socket = try startFileWatcher(sbd, repo, s)
+      let watcher = try #require(try FileManager.default.attributesOfItem(atPath: socket)[.systemFileNumber] as? Int)
+      let pid = try holdFolder(strays, s.cwd)
+
+      try sbd.sb("done", s.id)
+
+      try sbd.waitForDoneWorktreeReason(s.id, "\(pid)")
+      try sbd.waitForDoneWorktree(s.id, "kept")
+      let after = try FileManager.default.attributesOfItem(atPath: socket)[.systemFileNumber] as? Int
+      #expect(after == watcher, "sbd stopped git's file watcher")
     }
   #endif
 

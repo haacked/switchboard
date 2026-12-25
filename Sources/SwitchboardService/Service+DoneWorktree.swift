@@ -462,9 +462,9 @@ extension Service {
   /// and sbd's own git commands run in the folder, so it looks again for up to `stopWaitSeconds`. It signals nothing.
   private func requireOnlyOwnProcesses(_ session: Session, gitFolder: String) throws {
     let deadline = Date().addingTimeInterval(config.stopWaitSeconds)
+    var stoppedWatcher = false
     while true {
       do {
-        stopGitsFileWatcher(of: session, gitFolder: gitFolder)
         guard let fresh = try freshSnapshot(of: session) else {
           throw GitUnanswered(description: "sbd can't read the panes and their processes")
         }
@@ -485,8 +485,16 @@ extension Service {
         }
         slowDoneLook()
         let users = try mac.folderHolders(session.cwd)
-        let holders = panes.foreign(users, sorted: sorted.own, in: mac.processes())
-        guard holders.isEmpty else { throw folderUseError(session, holders) }
+        let now = mac.processes()
+        let holders = panes.foreign(users, sorted: sorted.own, in: now)
+        guard holders.isEmpty else {
+          if stopGitsFileWatcher(of: session, gitFolder: gitFolder, among: holders, in: now), !stoppedWatcher {
+            // The deadline can be over, and only another look shows that the folder is free.
+            stoppedWatcher = true
+            continue
+          }
+          throw folderUseError(session, holders)
+        }
         return try requireProcessList(for: session.cwd)
       } catch let error as APIError {
         guard Date() < deadline else { throw error }
@@ -495,14 +503,19 @@ extension Service {
     }
   }
 
-  /// Asks git to stop its own file watcher of the worktree, which holds the folder open. git starts it again when it
-  /// needs it, so this loses nothing when the worktree stays. When the watcher doesn't stop, the look at the processes
-  /// finds it.
-  private func stopGitsFileWatcher(of session: Session, gitFolder: String) {
-    guard let socket = linkStatus("\(gitFolder)/fsmonitor--daemon.ipc"), socket.st_mode & S_IFMT == S_IFSOCK else {
-      return
+  /// Asks git to stop its own file watcher of the worktree when only watchers hold the folder open. `holders` leaves
+  /// out the one that claude runs for itself. git starts another when it needs one, so this loses nothing when the
+  /// worktree stays. It returns whether git stopped one.
+  private func stopGitsFileWatcher(
+    of session: Session, gitFolder: String, among holders: [FolderUser], in table: ProcessTable
+  ) -> Bool {
+    let areWatchers = holders.allSatisfy {
+      $0.use == .openFolder && table.command(of: $0.pid)?.contains("fsmonitor--daemon run") == true
     }
-    _ = try? gitOutput(session.cwd, ["fsmonitor--daemon", "stop"], at: mac)
+    guard areWatchers, let socket = linkStatus("\(gitFolder)/fsmonitor--daemon.ipc"),
+      socket.st_mode & S_IFMT == S_IFSOCK
+    else { return false }
+    return (try? gitOutput(session.cwd, ["fsmonitor--daemon", "stop"], at: mac)) != nil
   }
 
   /// Makes a look at the processes slow in a test, so that claude starts a process during each look.
