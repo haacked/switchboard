@@ -337,8 +337,11 @@ final class TerminalHost {
       }
       return
     }
-    let copied = try copiedFromTerminals()
-    for key in env.keys where copied.contains(key) { try run(["set-environment", "-t", "=\(name)", "-u", key]) }
+    // The program runs now, so a throw would make a caller start it or send its prompt again.
+    logFailure("can't remove the terminals' variables from \(name)") {
+      let copied = try copiedFromTerminals()
+      for key in env.keys where copied.contains(key) { try run(["set-environment", "-t", "=\(name)", "-u", key]) }
+    }
   }
 
   /// Starts a dead pane again, with the command or the login shell. tmux

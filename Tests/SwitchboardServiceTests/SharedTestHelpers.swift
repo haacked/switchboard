@@ -243,6 +243,17 @@ func refuseSessionSaves(_ home: Home, when condition: String = "1") throws {
 /// Ends what `refuseSessionSaves` started.
 func allowSessionSaves(_ home: Home) throws { try changeSchema(home, "DROP TRIGGER refuse_session;") }
 
+/// Makes the store refuse each event of `kind` and keep every other write.
+func refuseEvents(_ kind: String, _ home: Home) throws {
+  try changeSchema(
+    home,
+    "CREATE TRIGGER refuse_event BEFORE INSERT ON events WHEN NEW.kind = '\(kind)' "
+      + "BEGIN SELECT RAISE(ABORT, 'refused'); END;")
+}
+
+/// Ends what `refuseEvents` started.
+func allowEvents(_ home: Home) throws { try changeSchema(home, "DROP TRIGGER refuse_event;") }
+
 /// SplitMix64. Two generators with one seed draw one sequence, so they make an id function such as
 /// `newSessionID(using:)` try the same candidate ids in the same order.
 struct SeededGenerator: RandomNumberGenerator {

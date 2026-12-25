@@ -263,7 +263,7 @@ extension Service {
     case .refusedStop:
       try refuseEvents("Stop", home)
       try service.chatHook("Stop")
-      try changeSchema(home, "DROP TRIGGER refuse_event;")
+      try allowEvents(home)
       #expect(try service.store.events(session: chat, kinds: ["Stop"]).isEmpty)
     }
   }
@@ -287,7 +287,7 @@ extension Service {
       if row.promptRefused {
         try refuseEvents("UserPromptSubmit", home)
         try service.chatHook("UserPromptSubmit", ["prompt": "go"])
-        try changeSchema(home, "DROP TRIGGER refuse_event;")
+        try allowEvents(home)
       } else {
         var prompt: [String: JSON] = ["prompt": "go"]
         if let id = row.promptID { prompt["prompt_id"] = .string(id) }
@@ -308,7 +308,7 @@ extension Service {
       service.addSession(kid, name: "kid", at: turnStart + 10)
       try refuseEvents("UserPromptSubmit", home)
       try service.chatHook("UserPromptSubmit", ["prompt": "lost"])
-      try changeSchema(home, "DROP TRIGGER refuse_event;")
+      try allowEvents(home)
       try service.chatHook("Stop")
       try service.chatHook("UserPromptSubmit", ["prompt": "go"])
       #expect(try service.store.events(session: chat, kinds: ["UserPromptSubmit"]).count == 1)
@@ -510,14 +510,6 @@ extension Service {
     /// Whether the clear still waits after the store refused it.
     var keepsARefusedRequest: Bool { [.message, .promptlessMessage, .open, .tick].contains(self) }
     var sendsAMessage: Bool { [.message, .sbdMessage, .promptlessMessage].contains(self) }
-  }
-
-  /// Makes the store refuse each event of `kind` and keep every other write.
-  private func refuseEvents(_ kind: String, _ home: Home) throws {
-    try changeSchema(
-      home,
-      "CREATE TRIGGER refuse_event BEFORE INSERT ON events WHEN NEW.kind = '\(kind)' "
-        + "BEGIN SELECT RAISE(ABORT, 'refused'); END;")
   }
 
   /// A clear either stores the new conversation or leaves the old one. A request of the user's that clears or

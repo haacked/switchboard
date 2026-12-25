@@ -54,6 +54,22 @@ import Testing
 
   @Test(.timeLimit(.minutes(1)), arguments: cases)
   func theResumeTellsAnInterruptedClaudeToContinue(_ c: Case) throws {
+    try Self.withRunningClaude { service, child in
+      for step in c.steps { try Self.run(step, c, service) }
+
+      try Self.resume(service, message: c.resumeMessage)
+
+      let entry = try #require(service.queue.sync { service.entries["s1"] })
+      #expect(entry.session.pause == nil)
+      #expect(entry.pending.map(\.text) == c.held)
+      #expect(entry.resumeLaunch == nil)
+      #expect(child.isRunning)
+    }
+  }
+
+  /// Runs `body` with a service whose session s1 runs a stand-in for claude in the middle of a turn. The open call
+  /// keeps a pause from stopping claude, so every resume comes before the stop.
+  static func withRunningClaude(_ body: (Service, Process) throws -> Void) throws {
     try withSleepingChild { child in
       try withService { service, _ in
         try PauseHookGateTests.add(service, paused: false)
@@ -64,18 +80,9 @@ import Testing
           service.mac.snapshot.taken = .max
           _ = service.record("s1", "SessionStart", ["session_id": "c-s1"])
           _ = service.record("s1", "UserPromptSubmit", ["prompt": "go"])
-          // The open call keeps the pause from stopping claude, so every resume comes before the stop.
           _ = service.record("s1", "PreToolUse", ["tool_name": "Bash", "tool_use_id": "t1"])
         }
-        for step in c.steps { try Self.run(step, c, service) }
-
-        try Self.resume(service, message: c.resumeMessage)
-
-        let entry = try #require(service.queue.sync { service.entries["s1"] })
-        #expect(entry.session.pause == nil)
-        #expect(entry.pending.map(\.text) == c.held)
-        #expect(entry.resumeLaunch == nil)
-        #expect(child.isRunning)
+        try body(service, child)
       }
     }
   }

@@ -134,6 +134,13 @@ extension Service {
     }
   }
 
+  /// Drops the start that the live cap queued for the session.
+  func dropQueuedStart(_ id: String) {
+    entries[id]?.queuedSince = nil
+    entries[id]?.queuedTrigger = nil
+    entries[id]?.jumpedAt = nil
+  }
+
   /// Runs each site's live plan: it starts the queued starts that have a slot
   /// and stops the idle sessions that make room for the rest. The tick calls
   /// it after it reads the processes.

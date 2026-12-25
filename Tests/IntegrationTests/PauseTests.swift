@@ -851,7 +851,7 @@ extension Instance {
   }
 
   /// A session whose folder went away while it was paused can't start, but its pause still ends, so it is never
-  /// stuck paused. The resume sends nothing and launches nothing. It reports the folder's error.
+  /// stuck paused. The resume launches nothing and reports the folder's error. Its message waits first in the queue.
   @Test func aResumeOfASessionWhoseFolderIsGoneEndsThePauseAndLaunchesNothing() throws {
     let sbd = try Instance()
     let s = try sbd.pausedStopped()
@@ -868,7 +868,8 @@ extension Instance {
     #expect(try sbd.events(s.id, after: mark).filter { $0.kind == "unpaused" }.count == 1)
     try sbd.tickThrice()
     #expect(try sbd.launchEvents(s.id, after: mark).isEmpty)
-    #expect(try sbd.events(s.id, after: mark).filter { $0.kind == "sent" }.isEmpty)
+    let sent = try sbd.events(s.id, after: mark).filter { $0.kind == "sent" }
+    #expect(sent.map { $0.data["first"]?.bool } == [true])
   }
 
   // MARK: Other commands on a paused session
