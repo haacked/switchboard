@@ -797,9 +797,18 @@ check_shell() {
   # At 1024 pt the toolbar can move Remove Session… into its overflow menu.
   pinned 1400
   wait_for 10 commands_are "" || fail "the menus are off with no sheet open: $result"
+  # Acknowledge is on only for a session that needs the user.
+  SB_SESSION_ID="$work" sb summary set >/dev/null <<'CARD' || fail "sb summary set refused the card"
+{"title": "One decision", "summary": "It needs a decision.", "decisions": [
+ {"number": 1, "header": "Name", "question": "What name?", "options": [{"label": "to-do"}, {"label": "note"}]}]}
+CARD
+  acknowledge_is() { result=$(app menu-states Session); [[ $result == *"|Acknowledge$1|"* ]]; }
+  wait_for 20 acknowledge_is "" || fail "Acknowledge is off for a session with a card: $result"
   result=$(app toolbar-press "Remove Session…")
   [ "$result" = "pressed Remove Session…" ] || fail "the toolbar has no Remove Session…: $result"
+  wait_for 10 acknowledge_is " (disabled)" || fail "Acknowledge stays on under the confirmation: $result"
   keeps_confirmation "a session" pressed session-remove-cancel
+  wait_for 10 acknowledge_is "" || fail "Acknowledge stays off after the confirmation: $result"
   # The app reads the follow-ups every 5 s. Its refresh, every 1 s, clears the selection of a session that it does not
   # list, so each try selects the follow-up again. Only the follow-up's own view has the trash button.
   followup_trash_pressed() { app select "$followup" >/dev/null; pressed followup-remove; }
