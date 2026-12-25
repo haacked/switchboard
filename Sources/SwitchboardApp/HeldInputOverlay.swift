@@ -37,6 +37,7 @@ struct HeldInputOverlay: View {
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(status)
       .accessibilityValue(Self.lastLines(held.text))
+      .onAppear { AccessibilityNotification.Announcement(status).post() }
     }
   }
 
@@ -50,7 +51,8 @@ struct HeldInputOverlay: View {
   }
 
   static func status(_ held: HeldInput) -> String {
-    held.isCancelling ? "Discarding this text…" : "Waiting for claude's prompt. Esc discards this text."
+    held.isCancelling
+      ? "Discarding this text…" : "Waiting for claude's prompt. Return won't send this text. Esc discards it."
   }
 
   /// The end of the text, where the user types. A long paste would make each redraw slow.

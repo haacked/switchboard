@@ -712,7 +712,7 @@ public final class Service {
     "open", "pause", "resume", "stop", "send", "answer", "screen", "terminals", "shell", "live-next", "type-held",
   ]
   /// The requests that can send claude a message. Each one first waits up to 5 s for a starting claude
-  /// to go live. `open` sends nothing, so it doesn't wait.
+  /// to go live. `open` sends nothing, so it doesn't wait for that.
   static let settles: Set<String> = ["send", "resume", "resolve-wait", "answer", "dependency-resolved"]
 
   /// `origin` is the socket that the request arrived on. `caller` lets a request that stops a session's
@@ -1055,6 +1055,8 @@ public final class Service {
     if Service.settles.contains(request.op), let id = try? queue.sync(execute: { try messaged(request) }) {
       settle(id)
     }
+    // The app sends `open` with `terminals` to show a session, which must not wait.
+    if request.op == "open", request.args["terminals"]?.bool != true { awaitExit(request.args) }
     if Service.waitsForMCP.contains(request.op) { awaitMCPServers(for: request) }
     // A group send has no session argument. It waits for every server that is starting.
     // A request from inside Claude only opens a card, so it sends nothing and waits for nothing.
@@ -4029,6 +4031,23 @@ public final class Service {
     poll(seconds: 5) { queue.sync(execute: { entries[id]?.facts.live ?? true }) || terminals.isDead(name) != false }
   }
 
+  /// Returns once the Claude pane of a session whose claude is exiting is dead, or after `stopWaitSeconds`. `open`
+  /// launches only when the pane is dead, so without this wait it would start nothing. A session on a host gets no
+  /// wait, because each check of its pane runs a command over ssh.
+  private func awaitExit(_ args: JSON) {
+    let exiting: (id: String, pane: String)? = queue.sync {
+      guard let id = try? lookup(args), let e = entries[id], e.session.host == nil, e.facts.endedSinceLaunch,
+        e.session.messageHold ?? e.session.startHold == nil
+      else { return nil }
+      return (id, paneName(id, .claude))
+    }
+    guard let exiting else { return }
+    let terminals = mac.terminals()
+    poll(seconds: config.stopWaitSeconds) {
+      terminals.isDead(exiting.pane) != false || queue.sync { entries[exiting.id]?.facts.endedSinceLaunch != true }
+    }
+  }
+
   /// Checks `done` every 50 ms until it returns true, or for at most `seconds`.
   func poll(seconds: Double, _ done: () -> Bool) {
     let deadline = Date().addingTimeInterval(seconds)
@@ -4476,4 +4495,7 @@ extension SessionFacts {
   /// Whether the claude that the last launch started has ended, so that its
   /// process is exiting.
   var exiting: Bool { !live && startedSinceLaunch }
+
+  /// `exiting`, or claude ended before it reported its start.
+  var endedSinceLaunch: Bool { exiting || (!live && (lastExit ?? 0) > (lastLaunch ?? 0)) }
 }

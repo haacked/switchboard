@@ -445,9 +445,9 @@ public enum ClaudeScreen {
 
   /// What a screen shows about claude's prompt.
   public enum PromptReading: Equatable, Sendable {
-    /// The prompt box is empty and has the input.
+    /// The prompt box is empty and has keyboard focus.
     case empty
-    /// The prompt box holds typed text and has the input.
+    /// The prompt box holds typed text and has keyboard focus.
     case holdsText
     /// The screen shows a dialog that sbd knows.
     case dialog
@@ -457,7 +457,7 @@ public enum ClaudeScreen {
 
   /// Whether typed text would land in claude's empty prompt box. The screen is one row per line with its colors, as
   /// `TerminalHost.screenAndCursor` captures it, and `cursorRow` is the row of the visible cursor, or nil when the
-  /// program hides it. Claude Code 2.1.358 shows the cursor in the prompt box while the box has the input. It hides
+  /// program hides it. Claude Code 2.1.358 shows the cursor in the prompt box while the box has the focus. It hides
   /// the cursor in its trust dialog and in the menus of `/help`, `/status`, `/mcp`, and `/resume`. A dialog can show
   /// under an old empty box, so a mark of any dialog below the box also makes the screen unknown. The
   /// conversation above the box can quote a dialog.

@@ -1061,9 +1061,21 @@ enum CaptureKeyMode: CaseIterable {
     #expect(HeldInputOverlay.lastLines("one") == "one")
   }
 
+  /// sbd refuses held text for Codex, so a hold would lose all of it.
+  @Test func onlyAClaudeSessionsPaneHoldsInput() {
+    var session = stoppedSession()
+    #expect(SessionView.holdsInput(session))
+
+    session.agent = .codex
+
+    #expect(!SessionView.holdsInput(session))
+  }
+
   @Test func theOverlayNamesEscOnlyWhileItCanStillDiscard() {
     var held = held("x")
-    #expect(HeldInputOverlay.status(held) == "Waiting for claude's prompt. Esc discards this text.")
+    #expect(
+      HeldInputOverlay.status(held)
+        == "Waiting for claude's prompt. Return won't send this text. Esc discards it.")
     _ = held.handle(.opened, now: 0)
 
     _ = held.handle(.key(.cancel), now: 0)

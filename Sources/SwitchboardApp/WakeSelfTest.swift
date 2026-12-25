@@ -4,9 +4,9 @@ import SwiftTerm
 #if DEBUG
   /// A scripted check that input in a stopped session's Claude terminal starts claude again, run by `bin/test-gui`
   /// with SB_WAKE_TEST=1 and SB_SELECT. It stops claude three times. After the first stop it posts three keys to the
-  /// terminal, after the second a click, and after the third a drag, which selects text and must not start claude.
-  /// It posts each event to the app's event queue, as a typed key or a click arrives. Each step logs whether claude
-  /// runs to standard error, and the app quits at the end.
+  /// terminal, which the pane must hold. After the second it posts a click, and after the third a drag, which selects
+  /// text and must not start claude. It posts each event to the app's event queue, as a typed key or a click arrives.
+  /// Each step logs what happened to standard error, and the app quits at the end.
   @MainActor
   enum WakeSelfTest {
     private enum Input: String, CaseIterable {
@@ -39,6 +39,10 @@ import SwiftTerm
         try? await Task.sleep(for: .seconds(1))
         guard let pane = TerminalSelfTest.panes().first, let window = pane.window else { return log("no pane") }
         post(input, to: pane, in: window)
+        if input == .keys {
+          let held = await until(5) { model.held.inputs[session]?.text == "aaa" }
+          log("after keys: the pane holds them \(held)")
+        }
         let started = await until(input == .drag ? 3 : 30, live)
         log("after \(input): claude runs \(started)")
       }

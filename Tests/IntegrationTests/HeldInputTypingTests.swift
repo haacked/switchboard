@@ -180,6 +180,34 @@ extension Instance {
     #expect(try sbd.waitForPrompts(s.id, after: mark, count: 1) == [heldText])
   }
 
+  /// New Task returns while the chat's claude still exits. The stub exits 4 s after SIGTERM, which is
+  /// within `stopWaitSeconds`.
+  @Test func textHeldRightAfterNewTaskLandsInTheFreshConversation() throws {
+    let sbd = try Instance()
+    let chat = try OperatorChatTests().openChat(sbd)
+    try sbd.waitFor(chat.id, "the chat's claude") { $0.live }
+    try sbd.sb("operator", "linger 4")
+    let before = try sbd.waitFor(chat.id, "the chat's reply", timeout: 30) {
+      $0.lastReply == "I'll linger 4 s when I stop."
+    }
+    let mark = try sbd.lastEventId(chat.id)
+    try sbd.sb("operator", "clear")
+    try sbd.waitFor("the chat's stop") {
+      try sbd.advanceClock(1000)
+      return try !sbd.get(chat.id).live
+    }
+    try #require(try sbd.get(chat.id).claudePid != nil, "claude exited before the open")
+
+    try sbd.sb("open", chat.id)
+    let reply = try sbd.typeHeldWhenReady(chat.id, heldText)
+
+    #expect(reply.outcome == .typed, "\(reply)")
+    #expect(try sbd.launchEvents(chat.id, after: mark).count == 1)
+    #expect(try sbd.get(chat.id).claudeSessionId != before.claudeSessionId)
+    try sbd.press(chat.id, "Enter")
+    #expect(try sbd.waitForPrompts(chat.id, after: mark, count: 1) == [heldText])
+  }
+
   // MARK: Dialogs that sbd knows
 
   /// The stub highlights "No, exit" first. A new line would exit claude.

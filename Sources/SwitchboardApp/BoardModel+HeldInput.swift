@@ -89,7 +89,7 @@ extension BoardModel {
     let effects = input.handle(event, now: nowMs(), composing: composing)
     if !input.captures { objectWillChange.send() }
     // Assigning a `@Published` property redraws the overlay, even for an equal value.
-    if input != old { held.inputs[id] = input.captures ? input : nil }
+    if !input.captures { endHold(id) } else if input != old { held.inputs[id] = input }
     for effect in effects {
       switch effect {
       case .send(let text, let launch, let expires): sendHeld(text, launch: launch, expires: expires, id)
@@ -100,6 +100,12 @@ extension BoardModel {
         held.panes[id]?.view?.terminal.dropMarkedText()
       }
     }
+  }
+
+  private func endHold(_ id: String) {
+    held.inputs[id] = nil
+    held.requests[id] = nil
+    held.timers.removeValue(forKey: id)?.cancel()
   }
 
   private func sendHeld(_ text: String, launch: Int64?, expires: Int64, _ id: String) {
@@ -144,10 +150,8 @@ extension BoardModel {
     let ids = Set(list.map(\.id))
     held.typedAt = held.typedAt.filter { ids.contains($0.key) && askedAt <= $0.value }
     for id in Set(held.inputs.keys).union(held.notices.keys).subtracting(ids) {
-      held.inputs[id] = nil
+      endHold(id)
       held.notices[id] = nil
-      held.requests[id] = nil
-      held.timers[id] = nil
     }
   }
 }

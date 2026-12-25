@@ -306,6 +306,17 @@ private func typing(_ keys: [HeldInput.Key], after text: String) -> String {
     #expect(held.replays.isEmpty)
   }
 
+  @Test func aDeleteEditsASentTextOfTheLongestDeletableLength() {
+    var held = Held(String(repeating: "x", count: 200))
+    held.open()
+
+    held.key(.delete)
+
+    #expect(held.input.text.count == 199)
+    held.reply(.typed)
+    #expect(held.replays == [[.delete]])
+  }
+
   /// The accent joins the sent letter on the screen, but it is a character of its own in the replay.
   @Test func aDeleteInTheTailRemovesOnlyWhatFollowedTheRequest() {
     var held = Held("e")
@@ -469,6 +480,26 @@ private func typing(_ keys: [HeldInput.Key], after text: String) -> String {
     #expect(held.sends.count == 1)
     #expect(held.replays.isEmpty)
     #expect(held.notices.count == 1)
+  }
+
+  /// sbd answers `typed` to an empty text and types nothing, so the prompt doesn't hold the discarded text.
+  @Test(arguments: Ending.allCases)
+  func endingWithAnEmptyRequestInFlightSaysTheTextWasDiscarded(_ ending: Ending) {
+    var held = Held("")
+    held.open()
+    #expect(held.sends.map(\.text) == [""])
+    held.key(.text("c"))
+    switch ending {
+    case .esc: held.key(.cancel)
+    case .deadline: held.advance(Self.deadline)
+    }
+
+    held.reply(.typed)
+
+    #expect(held.notices.count == 1)
+    #expect(held.notices.first?.lowercased().contains("discarded") == true)
+    #expect(held.notices.first?.contains("in the prompt") == false)
+    #expect(held.replays.isEmpty)
   }
 
   static let everyKey: [HeldInput.Key] = [.text("z"), .paste("z"), .newline, .delete, .cancel, .other, .click]

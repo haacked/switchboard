@@ -2,8 +2,8 @@ import Foundation
 import SwitchboardCore
 
 /// `type-held` types the text that the app held for a stopped session into claude's prompt, without Enter. It types
-/// only while the launch is the one that the text was held for and claude's empty prompt box has the input. No event,
-/// log line, reply, or error holds the text.
+/// only while the launch is the one that the text was held for and claude's empty prompt box has keyboard focus. No
+/// event, log line, reply, or error holds the text.
 extension Service {
   static let typeHeldAppOnly = "sbd types held text only from the Switchboard app"
 
