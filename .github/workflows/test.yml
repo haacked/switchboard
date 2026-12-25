@@ -167,7 +167,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: brew install tmux
-      - run: SB_GUI_SKIP=drops bin/test-gui
+      - run: bin/test-gui items extensions header
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

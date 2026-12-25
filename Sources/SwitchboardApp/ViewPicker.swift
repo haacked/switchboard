@@ -57,6 +57,9 @@ struct ViewPicker: View {
     }
     #if DEBUG
       Self.last = (room, strip)
+      Self.note(
+        "split column \(Int(room.column.lowerBound))-\(Int(room.column.upperBound)) nav \(room.navigationEnd.map { Int($0) } ?? -1) budget \(Int(room.budget)) shown \(strip.shown.count) more \(strip.more.count)"
+      )
     #endif
     return strip
   }
@@ -64,6 +67,13 @@ struct ViewPicker: View {
   #if DEBUG
     /// What the last split read and answered, for ShellSelfTest.
     static var last: (room: TabStripRoom, strip: TabStrip)?
+    static var trace: [String] = []
+    static func note(_ text: String) {
+      let entry = "\(nowMs() % 100_000) \(text)"
+      if trace.last?.split(separator: " ", maxSplits: 1).last != entry.split(separator: " ", maxSplits: 1).last {
+        trace.append(entry)
+      }
+    }
   #endif
 }
 
@@ -115,7 +125,17 @@ private struct ToolbarItemResizer: NSViewRepresentable {
     (drawn.labels, drawn.showsMore, drawn.showsAdd) = (labels, showsMore, showsAdd)
     // SwiftUI doesn't have the new size yet during the update that calls this.
     DispatchQueue.main.async { [weak view] in
-      guard let view, let item = Self.item(holding: view) else { return }
+      guard let view, let item = Self.item(holding: view) else {
+        #if DEBUG
+          ViewPicker.note("resize \(labels.count): no item")
+        #endif
+        return
+      }
+      #if DEBUG
+        ViewPicker.note(
+          "resize \(labels.count): visible \(item.isVisible) fitting \(Int(item.view?.fittingSize.width ?? -1)) frame \(Int(item.view?.frame.width ?? -1))"
+        )
+      #endif
       item.view?.invalidateIntrinsicContentSize()
     }
   }
