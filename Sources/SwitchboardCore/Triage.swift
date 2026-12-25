@@ -1354,8 +1354,8 @@ public enum Triage {
     case .blockingPrompts: source != nil && blocking
     case .operatorItems:
       // The summary doesn't say which rule gave a `.rule` item. sbd gives the operator one only for a dialog
-      // without a card, an exit at the trust dialog, a resume that claude refused for Code Mode, or a `notify`
-      // outcome, and each reaches the Inbox.
+      // without a card, an exit at the trust dialog, a resume that claude refused for Code Mode, a held message that
+      // finds no prompt box, or a `notify` outcome, and each reaches the Inbox.
       switch source {
       case .report, .rule: true
       case .card: blocking
