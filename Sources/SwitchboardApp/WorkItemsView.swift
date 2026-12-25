@@ -17,32 +17,44 @@ struct WorkItemsView: View {
   var body: some View {
     // The tab closes a moment after sbd drops its source.
     if let source = model.itemSource(sourceID) {
-      WorkItemsPane(source: source, content: model.itemsContent(of: source))
+      let content = model.itemsContent(of: source)
+      let question = content.offersSignIn ? model.signInQuestion(of: sourceID) : nil
+      WorkItemsPane(source: source, content: content, question: question)
         .onAppear { model.refreshItems(sourceID, olderThan: 60) }
-        .announcesSignIn(model.signInProgress(of: source), of: sourceID, title: source.title, model: model)
+        .announcesSignIn(
+          model.signInProgress(of: source), question: question, of: sourceID, title: source.title, model: model)
     }
   }
 }
 
 extension View {
-  /// Has VoiceOver say how the extension's sign-in goes on, unless `isMuted`.
+  /// Has VoiceOver say how the extension's sign-in goes on, unless `isMuted`. `question` is the one that the view shows.
   func announcesSignIn(
-    _ progress: SignInProgress?, of id: String, title: String, model: BoardModel, isMuted: Bool = false
+    _ progress: SignInProgress?, question: SignInQuestion?, of id: String, title: String, model: BoardModel,
+    isMuted: Bool = false
   ) -> some View {
-    onChange(of: progress) { old, new in
-      guard !isMuted else { return }
+    onChange(of: AnnouncedSignIn(progress: progress, question: question)) { old, new in
+      guard !isMuted, new.question == nil || new.question != old.question else { return }
       let cancelled = model.work.signIns[id]?.isCancel == true
-      if let text = SignInProgress.announcement(from: old, to: new, source: title, cancelled: cancelled) {
+      if let text = SignInProgress.announcement(
+        from: old.progress, to: new.progress, source: title, cancelled: cancelled, question: new.question?.hosts)
+      {
         AccessibilityNotification.Announcement(text).post()
       }
     }
   }
 }
 
+private struct AnnouncedSignIn: Equatable {
+  let progress: SignInProgress?
+  let question: SignInQuestion?
+}
+
 private struct WorkItemsPane: View {
   @EnvironmentObject var model: BoardModel
   let source: SourceDescriptor
   let content: WorkItemsContent
+  let question: SignInQuestion?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -58,7 +70,16 @@ private struct WorkItemsPane: View {
   }
 
   @ViewBuilder private var list: some View {
-    if let notice = model.itemsNotice(content, of: source) {
+    if let question {
+      SignInQuestionView(question: question, name: source.title) {
+        model.signIn(to: source.id, hosts: $0)
+      } cancel: {
+        model.dropSignInQuestion(of: source.id)
+      }
+      .frame(maxWidth: 520)
+      .padding(Spacing.large)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else if let notice = model.itemsNotice(content, of: source) {
       VStack(alignment: .leading, spacing: 0) {
         if notice.offersViews, source.views.count > 1 {
           WorkItemViewPicker(source: source)
@@ -206,7 +227,11 @@ extension SignInProgress {
 
   /// What VoiceOver says when a source's sign-in goes from `old` to `new`, or nil for a change that needs no word, such
   /// as a cancel. `cancelled` tells a cancelled Sign In Again from one that worked, because both end signed in.
-  static func announcement(from old: Self?, to new: Self?, source: String, cancelled: Bool = false) -> String? {
+  /// `question` is a new question about the hosts, which comes before everything else.
+  static func announcement(
+    from old: Self?, to new: Self?, source: String, cancelled: Bool = false, question: SignInHosts? = nil
+  ) -> String? {
+    if let question { return question.text(for: source) }
     guard let new else { return nil }
     let waited = old?.waiting == true
     if let error = new.error, error != old?.error { return error }

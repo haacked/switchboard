@@ -33,6 +33,14 @@ final class FakeOAuth: @unchecked Sendable {
   private var answer: TokenAnswer?
   private var lifetime = 3600
   private var answered = 0
+  private var promises = true
+  private var sends = true
+  /// The port of the authorize page, or nil for the issuer's own.
+  private var page: LoopbackListener?
+  /// The page's port after the next metadata answer.
+  private var nextPage: LoopbackListener?
+  /// Every port that a page ever had. They stay open, so a later page never gets the port of an earlier one.
+  private var pages: [LoopbackListener] = []
   /// It guards `isHolding`, and wakes the held token requests.
   private let gate = NSCondition()
   private var isHolding = false
@@ -82,6 +90,44 @@ final class FakeOAuth: @unchecked Sendable {
     }
   }
 
+  /// Whether the metadata promises that each callback names the issuer in `iss`.
+  var promisesIssuer: Bool {
+    get { lock.withLock { promises } }
+    set { lock.withLock { promises = newValue } }
+  }
+
+  /// Whether the callback names the issuer in `iss`.
+  var sendsIssuer: Bool {
+    get { lock.withLock { sends } }
+    set { lock.withLock { sends = newValue } }
+  }
+
+  /// Names the authorize page on a new port in every later metadata answer, or on the issuer's port again. Every port
+  /// serves the same endpoints with the same codes and tokens.
+  func servePage(onItsOwnPort: Bool) throws {
+    let listener = onItsOwnPort ? try openPage() : nil
+    lock.withLock { page = listener }
+  }
+
+  /// Moves the authorize page to a new port right after the next metadata answer, which still names the old one.
+  func movePageAfterNextMetadata() throws {
+    let listener = try openPage()
+    lock.withLock { nextPage = listener }
+  }
+
+  private func openPage() throws -> LoopbackListener {
+    let listener = try LoopbackListener()
+    listener.serve { [weak self] in self?.handle($0) }
+    lock.withLock { pages.append(listener) }
+    return listener
+  }
+
+  /// The origin of the authorize page that the next metadata answer names.
+  var pageOrigin: String { "http://127.0.0.1:\(lock.withLock { page?.port } ?? listener.port)" }
+
+  /// The hosts that sbd asks about, or would ask about if they were not the same.
+  var hosts: SignInHosts { SignInHosts(issuer: origin, page: pageOrigin, token: origin, registration: origin) }
+
   // MARK: What it saw
 
   var requests: [HTTPMessage] { lock.withLock { log } }
@@ -118,14 +164,19 @@ final class FakeOAuth: @unchecked Sendable {
   private func route(_ request: HTTPMessage) -> Reply {
     switch (request.method, request.route) {
     case ("GET", "/.well-known/oauth-authorization-server"):
+      let pageOrigin = pageOrigin
+      lock.withLock {
+        page = nextPage ?? page
+        nextPage = nil
+      }
       return json(
         200,
         [
-          "issuer": .string(origin), "authorization_endpoint": .string("\(origin)/authorize"),
+          "issuer": .string(origin), "authorization_endpoint": .string("\(pageOrigin)/authorize"),
           "token_endpoint": .string("\(origin)/token"), "registration_endpoint": .string("\(origin)/register"),
           "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"],
           "scopes_supported": ["tickets:read", "offline_access"],
-          "authorization_response_iss_parameter_supported": true,
+          "authorization_response_iss_parameter_supported": .bool(promisesIssuer),
         ])
     case ("POST", "/register"):
       guard let redirect = request.body?["redirect_uris"]?.array?.first?.string else {
@@ -158,8 +209,8 @@ final class FakeOAuth: @unchecked Sendable {
     }
     location.queryItems = [
       URLQueryItem(name: "code", value: code), URLQueryItem(name: "state", value: state),
-      URLQueryItem(name: "iss", value: origin),
     ]
+    if sendsIssuer { location.queryItems?.append(URLQueryItem(name: "iss", value: origin)) }
     return (302, ["Location": location.url?.absoluteString ?? redirect], "")
   }
 

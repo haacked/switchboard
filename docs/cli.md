@@ -89,7 +89,7 @@ sb ext approve <id> [--yes]  # shows what the extension can do and asks for your
 sb ext set <id> <key>=<value>  # sets one of its settings; <key>= clears it, and only <key> reads an API key from stdin
 sb ext on|off <id>           # turns the extension on or off
 sb ext rm <id>               # removes the extension and its sign-in or API key
-sb ext signin <id>           # signs sbd in to the extension's MCP server in the browser, prints the page's URL, and waits until the sign-in ends
+sb ext signin <id>           # signs sbd in to the extension's MCP server in the browser, prints the page's URL, and waits until the sign-in ends; asks first when the sign-in uses different hosts, and then exits 1 without a terminal or with --json
 sb ext signout <id>          # deletes sbd's tokens for the extension and its cached items; the server can still list the sign-in
 sb host                      # the remote hosts in config.json, each host's ssh link, a hogli host's devbox as coder list shows it, and the count of a perSession host's boxes
 sb host connect <host>       # opens the host's ssh link, keeps it open, and sets up ~/.sb there (needs tmux, git, python3); an open link keeps a devbox running, and a hogli host's stopped devbox starts first. sbd closes a hogli host's link once nothing has used it for the host's linkIdleSeconds, after a connect too

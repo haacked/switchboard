@@ -33,6 +33,8 @@ struct HostedElement {
   var help: String? { object.value(forKey: "accessibilityHelp") as? String }
 
   var frame: CGRect? { (object.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue }
+
+  var isEnabled: Bool { object.value(forKey: "accessibilityEnabled") as? Bool == true }
 }
 
 /// A SwiftUI view in a window that is never shown, with its accessibility elements.
@@ -43,7 +45,7 @@ struct HostedView {
   let elements: [HostedElement]
 
   /// SwiftUI builds no accessibility tree until an assistive client asks for one.
-  private static let accessibilityOn: Void = {
+  static let accessibilityOn: Void = {
     _ = NSApplication.shared
     // The NSAccessibility protocol has no setter for this attribute. The test
     // sends the deprecated message by its selector instead.
@@ -61,24 +63,39 @@ struct HostedView {
     window.contentView = host
     host.layoutSubtreeIfNeeded()
 
-    var found: [HostedElement] = []
-    func walk(_ object: NSObject) {
-      for case let child as NSObject in (object.value(forKey: "accessibilityChildren") as? [Any]) ?? [] {
-        found.append(
-          HostedElement(
-            role: (child.value(forKey: "accessibilityRole") as? String) ?? "",
-            label: (child.value(forKey: "accessibilityLabel") as? String) ?? "",
-            object: child))
-        walk(child)
-      }
-    }
-    walk(host)
-    elements = found
-    if found.isEmpty {
+    elements = Self.elements(in: host)
+    if elements.isEmpty {
       Issue.record(
         "The hosted view exposes no accessibility elements. AXEnhancedUserInterface did not build the tree for an unshown window.",
         sourceLocation: sourceLocation)
     }
+  }
+
+  /// The elements that the view shows now. `elements` holds the ones of its first layout.
+  var current: [HostedElement] {
+    guard let host = window.contentView else { return [] }
+    host.layoutSubtreeIfNeeded()
+    return Self.elements(in: host)
+  }
+
+  static func elements(in root: NSObject) -> [HostedElement] {
+    // The rows of a `List` don't answer every key, and a key without an answer raises an exception.
+    func value(_ key: String, of object: NSObject) -> Any? {
+      object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
+    }
+    var found: [HostedElement] = []
+    func walk(_ object: NSObject) {
+      for case let child as NSObject in (value("accessibilityChildren", of: object) as? [Any]) ?? [] {
+        found.append(
+          HostedElement(
+            role: (value("accessibilityRole", of: child) as? String) ?? "",
+            label: (value("accessibilityLabel", of: child) as? String) ?? "",
+            object: child))
+        walk(child)
+      }
+    }
+    walk(root)
+    return found
   }
 
   var prLinks: [HostedElement] {

@@ -932,6 +932,17 @@ private final class InstallBench {
     #expect(error.contains("sb ext update \(Sample.id)"), "\(error)")
   }
 
+  @Test(arguments: [JSON.null, "a.test", ["issuer": "a.test", "page": "b.test"]])
+  func aSignInWithHostsThatCannotBeReadIsRefused(_ hosts: JSON) throws {
+    let b = try InstallBench()
+    try b.publish()
+    try b.installOffer()
+
+    let error = try b.refusal("extension-signin", ["id": .string(Sample.id), "hosts": hosts])
+
+    #expect(error.contains("hosts"), "\(error)")
+  }
+
   /// The user could otherwise approve the permissions of bytes that no marketplace pins.
   @Test func aChangedCachedManifestCanNotBeApproved() throws {
     let b = try InstallBench()

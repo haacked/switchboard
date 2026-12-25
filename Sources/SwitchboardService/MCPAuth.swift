@@ -146,7 +146,13 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
   /// Begins a sign-in and opens its page. It ends an earlier one that still waits. A thread then waits for the browser,
   /// exchanges the code, and passes the tokens to `finish`. `check` throws to refuse the sign-in. It runs once a
   /// `cancel` can end this sign-in, so no change that cancels one falls between the two.
-  func begin(check: () throws -> Void = {}, finish: @escaping Finish) throws -> SignInStart {
+  ///
+  /// `isAllowed` says whether the user said yes to exactly these hosts. It runs, without a lock held, when the sign-in
+  /// uses different hosts and no callback would prove its page. For false, this answers the question, and nothing was
+  /// registered, opened, or sent to a token endpoint.
+  func begin(
+    check: () throws -> Void = {}, isAllowed: (SignInHosts) throws -> Bool, finish: @escaping Finish
+  ) throws -> SignInAnswer {
     let attempt = Attempt(id: OAuth.base64URL(random(9)))
     end("a newer sign-in replaced this one", next: attempt)
     do {
@@ -155,6 +161,14 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
       load()
       let http = OperationHTTP(transport: transport, deadline: Self.deadline)
       let found = try discover(http)
+      let hosts = try found.server.signInHosts(registers: server.oauth?.clientId == nil)
+      if !hosts.isOneHost, !found.server.provesItsPage {
+        try requireCurrent(attempt)
+        guard try isAllowed(hosts) else {
+          try endWithQuestion(attempt)
+          return .question(hosts)
+        }
+      }
       let pkce = OAuthPKCE.make(random: random)
       let listener = try listen(for: attempt, pkce, found.server)
       let redirectURI = "http://127.0.0.1:\(listener.port)\(OAuthCallback.path)"
@@ -169,7 +183,7 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
         server: server.url.absoluteString, manifestClientId: server.oauth?.clientId,
         resource: found.resource.resource, issuer: found.server.issuer, clientId: client.id,
         clientSecret: client.secret, clientAuth: client.auth,
-        tokenEndpoint: found.server.tokenEndpoint.absoluteString)
+        tokenEndpoint: found.server.tokenEndpoint.absoluteString, hostsPassed: hosts.isOneHost ? nil : true)
       exchangeLater(
         attempt, listener, for: record, verifier: pkce.verifier, redirectURI: redirectURI, secrets: secrets,
         finish: finish)
@@ -182,8 +196,9 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
         openError = "\(error)".replacingOccurrences(of: url, with: "the sign-in page")
         note("the browser didn't open")
       }
-      return SignInStart(
-        attempt: attempt.id, url: url, timeoutSeconds: seconds, opened: openError == nil, openError: openError)
+      return .started(
+        SignInStart(
+          attempt: attempt.id, url: url, timeoutSeconds: seconds, opened: openError == nil, openError: openError))
     } catch {
       finishAttempt(attempt, .failure(error))
       // What ended the attempt says more than the step that failed after it.
@@ -269,6 +284,16 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
       listener?.cancel(error)
     }
     attempt.ended.signal()
+  }
+
+  /// Ends the attempt without a problem to show, or throws what already ended it.
+  private func endWithQuestion(_ attempt: Attempt) throws {
+    try state.withLockUnchecked { _ in
+      try attempt.outcome?.get()
+      attempt.outcome = .failure(APIError("the sign-in needs your yes to its hosts"))
+    }
+    attempt.ended.signal()
+    note("the sign-in asks about its hosts")
   }
 
   private func requireCurrent(_ attempt: Attempt) throws {

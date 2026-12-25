@@ -93,6 +93,7 @@ private struct ExtensionDetail: View {
   var body: some View {
     let signIn = model.signInProgress(of: info)
     let working = model.extensions.working.contains(info.id)
+    let question = ExtensionRow(info).canSignIn ? model.signInQuestion(of: info.id) : nil
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
         HStack(alignment: .top) {
@@ -106,8 +107,16 @@ private struct ExtensionDetail: View {
           ExtensionSwitch(info: info, surface: .settings).help("Show the extension's tab and read its items")
             .clickAnchor("ext-pane-switch")
         }
-        state(signIn)
-        buttons(signIn).disabled(working)
+        state(question == nil ? signIn : nil)
+        if let question {
+          SignInQuestionView(question: question, name: info.name) {
+            model.signIn(to: info.id, hosts: $0)
+          } cancel: {
+            model.dropSignInQuestion(of: info.id)
+          }
+          .disabled(working)
+        }
+        buttons(signIn, asks: question != nil).disabled(working)
         if !info.settings.isEmpty { ExtensionSettingsFields(info: info, working: working) }
         source
         ExtensionPermissionsBox(info: info)
@@ -119,7 +128,8 @@ private struct ExtensionDetail: View {
     .clickAnchor("ext-pane-detail-\(info.id)")
     // The extension's own tab says it while it shows.
     .announcesSignIn(
-      signIn, of: info.id, title: info.name, model: model, isMuted: model.visibleView == .source(info.id))
+      signIn, question: question, of: info.id, title: info.name, model: model,
+      isMuted: model.visibleView == .source(info.id))
   }
 
   @ViewBuilder private func state(_ signIn: SignInProgress?) -> some View {
@@ -136,7 +146,7 @@ private struct ExtensionDetail: View {
     }
   }
 
-  private func buttons(_ signIn: SignInProgress?) -> some View {
+  private func buttons(_ signIn: SignInProgress?, asks: Bool) -> some View {
     var shown = info
     shown.signIn = signIn
     let row = ExtensionRow(shown)
@@ -144,7 +154,7 @@ private struct ExtensionDetail: View {
       ForEach(row.buttons, id: \.self) { button in
         Button(button.title) { model.press(button, of: info, in: .settings) }.clickAnchor("ext-pane-\(button)")
       }
-      ForEach(row.signInButtons, id: \.self) { button in
+      ForEach(asks ? [] : row.signInButtons, id: \.self) { button in
         Button(button.title) { model.press(button, of: info.id) }.clickAnchor("ext-pane-\(button)")
       }
       Spacer(minLength: 0)

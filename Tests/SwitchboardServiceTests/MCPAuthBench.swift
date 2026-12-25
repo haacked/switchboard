@@ -123,6 +123,9 @@ final class FakeSignInServer: @unchecked Sendable {
   static let authorize = issuer + "/authorize"
   static let token = issuer + "/token"
   static let register = issuer + "/register"
+  static let otherPage = "https://login.example.net/authorize"
+  static let otherToken = "https://tokens.example.net/token"
+  static let otherRegister = "https://apps.example.net/register"
 
   typealias Answer = (Int, [String: String], Data)
 
@@ -257,8 +260,8 @@ final class FakeSignInServer: @unchecked Sendable {
     case mcp: return .initialize
     case resourceMetadata, rootMetadata: return .resourceMetadata
     case serverMetadata, openIDMetadata, openIDMetadataUnderPath: return .serverMetadata
-    case register: return .registration
-    case token: return form["grant_type"] == ["refresh_token"] ? .refresh : .code
+    case register, otherRegister: return .registration
+    case token, otherToken: return form["grant_type"] == ["refresh_token"] ? .refresh : .code
     default: return .other
     }
   }
@@ -587,10 +590,20 @@ struct SignInBench {
 
   // MARK: The sign-in
 
-  /// `begin` without a limit on its time, for a `Worker`.
-  func beginDirectly(_ auth: MCPAuth) throws -> StartedSignIn {
+  /// What sbd answers when the user said yes to the hosts for which `isAllowed` is true.
+  func answer(_ auth: MCPAuth, isAllowed: (SignInHosts) throws -> Bool) throws -> SignInAnswer {
     let finishes = finishes
-    let start = try auth.begin { attempt, tokens in try finishes.run { try auth.store(tokens, attempt) } }
+    return try auth.begin(isAllowed: isAllowed) { attempt, tokens in
+      try finishes.run { try auth.store(tokens, attempt) }
+    }
+  }
+
+  /// `begin` without a limit on its time, for a `Worker`. It throws a `BenchFailure` when sbd asks about the hosts.
+  func beginDirectly(_ auth: MCPAuth, isAllowed: (SignInHosts) throws -> Bool = { _ in false }) throws -> StartedSignIn
+  {
+    guard case .started(let start) = try answer(auth, isAllowed: isAllowed) else {
+      throw BenchFailure("sbd asked about the hosts")
+    }
     let query = queryFields(start.url)
     guard let redirect = query["redirect_uri"]?.first, let port = URLComponents(string: redirect)?.port,
       let state = query["state"]?.first

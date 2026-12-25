@@ -73,6 +73,14 @@ struct WorkItemsState {
       }
     }
 
+    /// The hosts that sbd asks about. After a question, no sign-in waits in sbd.
+    struct Question {
+      let hosts: SignInHosts
+      let wasSignedIn: Bool
+      /// In ms.
+      let answeredAt = nowMs()
+    }
+
     /// Differs for each request, so the model drops the answer to a sign-in that a newer one or a cancel ended.
     let id = UUID()
     /// Whether the last sign-in is on its way to sbd, which answers once it opened the browser.
@@ -82,6 +90,7 @@ struct WorkItemsState {
     /// In ms.
     let askedAt = nowMs()
     var problem: Problem?
+    var question: Question?
   }
 
   /// The sources as sbd last listed them, each with a title and a symbol that the app can draw.
@@ -252,15 +261,27 @@ extension BoardModel {
     return progress
   }
 
-  /// Opens the source's sign-in page. sbd ends an earlier sign-in that still waits. The polls show how this one ends.
-  func signIn(to source: String) {
+  /// What the user has to answer before the source's sign-in goes on, or nil.
+  func signInQuestion(of source: String) -> SignInQuestion? {
+    work.signIns[source].flatMap { request in request.question.map { .init(id: request.id, hosts: $0.hosts) } }
+  }
+
+  /// Drops the question without an answer. sbd hears nothing, because no sign-in waits there.
+  func dropSignInQuestion(of source: String) { work.signIns[source]?.question = nil }
+
+  /// Opens the source's sign-in page, or gets the question about its hosts. `hosts` is the user's yes to the ones that
+  /// a question showed. sbd ends an earlier sign-in that still waits. The polls show how this one ends.
+  func signIn(to source: String, hosts: SignInHosts? = nil) {
     let request = WorkItemsState.SignInRequest(isSending: true)
+    var args: [String: JSON] = ["id": .string(source)]
+    if let hosts { args["hosts"] = try? JSON(encoding: hosts) }
     work.signIns[source] = request
     perform(
-      "extension-signin", ["id": .string(source)], on: itemWork,
+      "extension-signin", args, on: itemWork,
       then: { reply in
         guard self.work.signIns[source]?.id == request.id else { return }
         self.work.signIns[source]?.isSending = false
+        if reply["question"] != nil { return self.ask(reply, about: source) }
         if let i = self.work.sources.firstIndex(where: { $0.id == source }), self.work.sources[i].signIn != nil {
           self.work.sources[i].signIn?.waiting = true
           self.work.sources[i].signIn?.error = nil
@@ -275,6 +296,19 @@ extension BoardModel {
         self.work.signIns[source]?.isSending = false
         self.work.signIns[source]?.problem = .init("\(error)", isWaiting: false)
       })
+  }
+
+  /// Keeps the reply's question for the user. sbd has ended any earlier sign-in that waited.
+  private func ask(_ reply: JSON, about source: String) {
+    let i = work.sources.firstIndex { $0.id == source }
+    if let i { work.sources[i].signIn?.waiting = false }
+    guard case .question(let hosts)? = try? JSONCoding.convert(reply, to: SignInAnswer.self) else {
+      work.signIns[source]?.problem = .init(
+        "sbd asked about the sign-in in a way that this app can't read", isWaiting: false)
+      return
+    }
+    let signedIn = i.flatMap { work.sources[$0].signIn?.signedIn } ?? false
+    work.signIns[source]?.question = .init(hosts: hosts, wasSignedIn: signedIn)
   }
 
   /// Ends the sign-in that waits for the browser. An earlier sign-in stays.
@@ -302,6 +336,12 @@ extension BoardModel {
       // `sb ext signin` began another sign-in after the cancel.
       if askedAt >= request.askedAt, source.signIn?.waiting == true, itemSource(id)?.signIn?.waiting != true {
         work.signIns[id]?.isCancel = false
+      }
+      // sbd said `waiting` while it looked up the hosts, so a poll from before the question doesn't count.
+      if let question = request.question, askedAt >= question.answeredAt, let signIn = source.signIn,
+        signIn.waiting || (signIn.signedIn && !question.wasSignedIn)
+      {
+        work.signIns[id]?.question = nil
       }
       guard let problem = request.problem, askedAt >= problem.answeredAt else { continue }
       let isOver =

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import SwitchboardCore
 @testable import SwitchboardService
@@ -207,7 +208,9 @@ extension MCPAuthTests {
       let auth = try b.auth()
 
       let error = #expect(throws: APIError.self) {
-        try bounded { try auth.begin(check: { throw APIError("sbtest off") }, finish: { _, _ in }) }
+        try bounded {
+          try auth.begin(check: { throw APIError("sbtest off") }, isAllowed: { _ in true }, finish: { _, _ in })
+        }
       }
 
       #expect(error?.description == "sbtest off")
@@ -1806,6 +1809,192 @@ extension MCPAuthTests {
       #expect(try failureText { try b.beginDirectly(auth) }?.contains("over 256 KB") == true)
 
       #expect(server.paths == ["/mcp", metadata])
+    }
+  }
+}
+
+// MARK: - Several hosts
+
+extension MCPAuthTests {
+  @Suite struct HostQuestionTests {
+    private static let own = "auth.example.com"
+    private static let promise = "authorization_response_iss_parameter_supported"
+    private static let cases: [(String, String, SignInHosts)] = [
+      (
+        "authorization_endpoint", Fake.otherPage,
+        .init(issuer: own, page: "login.example.net", token: own, registration: own)
+      ),
+      (
+        "token_endpoint", Fake.otherToken, .init(issuer: own, page: own, token: "tokens.example.net", registration: own)
+      ),
+      (
+        "registration_endpoint", Fake.otherRegister,
+        .init(issuer: own, page: own, token: own, registration: "apps.example.net")
+      ),
+      (
+        "token_endpoint", "https://auth.example.com:8443/token",
+        .init(issuer: own, page: own, token: "auth.example.com:8443", registration: own)
+      ),
+    ]
+
+    @Test(arguments: cases)
+    func anUnansweredQuestionSendsNothing(_ key: String, _ url: String, _ hosts: SignInHosts) throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      b.server.setServerMetadata([key: .string(url)])
+      let auth = try b.auth()
+
+      let answer = try bounded { try b.answer(auth) { _ in false } }
+
+      #expect(answer == .question(hosts))
+      #expect(b.server.requests.allSatisfy { [.initialize, .resourceMetadata, .serverMetadata].contains($0.endpoint) })
+      #expect(b.browser.opened.isEmpty)
+      #expect(auth.progress == SignInProgress(signedIn: false, waiting: false))
+      #expect(!b.logs.lines.contains { $0.contains("failed") })
+    }
+
+    @Test(arguments: cases.prefix(3))
+    func aYesSignsInAndTheSignInIsRenewedAfterARestart(_ key: String, _ url: String, _ hosts: SignInHosts) throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      b.server.setServerMetadata([key: .string(url)])
+      let auth = try b.auth()
+      let start = try bounded { try b.beginDirectly(auth) { $0 == hosts } }
+      try b.approve(start)
+      try b.outcome(auth, start)
+      #expect(b.keychain.record()?.hostsPassed == true)
+
+      b.clock.advance(seconds: 3600)
+      let next = try b.loadedAuth()
+      #expect(try b.token(next) == b.server.issued.last?.access)
+
+      #expect(b.server.requests(.refresh).count == 1)
+      #expect(b.keychain.record()?.hostsPassed == true)
+    }
+
+    @Test func aManifestsClientLeavesTheRegistrationOut() throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      b.server.setServerMetadata(["registration_endpoint": .string(Fake.otherRegister)])
+
+      _ = try b.begin(try b.auth(clientId: "acme-app"))
+    }
+
+    @Test func aSignInOnOneHostAsksNothing() throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      let auth = try b.auth()
+
+      try b.signIn(auth)
+
+      let record = try #require(b.keychain.record())
+      #expect(record.hostsPassed == nil)
+    }
+
+    /// The callback names the issuer or fails, so there is nothing to ask.
+    @Test(arguments: ["", "&iss=https://login.example.net", "&iss=\(Fake.issuer)"])
+    func aPromisedIssuerAsksNothingAndOnlyItsCallbackSignsIn(_ iss: String) throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      b.server.setServerMetadata([
+        "authorization_endpoint": .string(Fake.otherPage), "token_endpoint": .string(Fake.otherToken),
+        Self.promise: true,
+      ])
+      let auth = try b.auth()
+      let start = try b.begin(auth)
+
+      try b.callBack(start, "code=\(b.server.consent(start.url))&state=\(start.state)\(iss)")
+
+      let signsIn = iss.hasSuffix(Fake.issuer)
+      #expect(try (b.failure(auth, start) == nil) == signsIn)
+      #expect(b.server.requests(.code).count == (signsIn ? 1 : 0))
+      #expect(try b.loadedAuth().isSet == signsIn)
+    }
+
+    @Test(arguments: ["?tenant=1", "?"]) func aPromiseOnAPageWithAQueryAsks(_ query: String) throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      b.server.setServerMetadata(["authorization_endpoint": .string(Fake.otherPage + query), Self.promise: true])
+
+      let answer = try bounded { try b.answer(b.auth()) { _ in false } }
+
+      #expect(answer == .question(Self.cases[0].2))
+    }
+
+    @Test(arguments: SignInEnder.allCases) func anEndDuringTheLookupComesBeforeTheQuestion(_ ender: SignInEnder) throws
+    {
+      let b = try SignInBench()
+      defer { b.remove() }
+      b.server.setServerMetadata(["token_endpoint": .string(Fake.otherToken)])
+      let auth = try b.auth()
+      let gate = b.server.hold(.serverMetadata)
+      defer { gate.open() }
+      let wasAsked = OSAllocatedUnfairLock(initialState: false)
+      let begin = Worker {
+        try b.answer(auth) { _ in
+          wasAsked.withLock { $0 = true }
+          return true
+        }
+      }
+      try gate.waitForEntry()
+
+      switch ender {
+      case .cancel: try bounded { auth.cancel("sbtest cancelled") }
+      case .signOut: try bounded { try auth.signOut() }
+      case .close: try bounded { auth.close() }
+      case .newer: _ = try bounded { try b.answer(auth) { _ in false } }
+      }
+      gate.open()
+
+      #expect(try failureText { try begin.get() } != nil)
+      #expect(!wasAsked.withLock { $0 })
+      #expect(b.server.requests(.registration).isEmpty && b.browser.opened.isEmpty)
+    }
+
+    /// The end comes while the user's yes is saved.
+    @Test func aCancelDuringTheAnswerEndsTheSignIn() throws {
+      for yes in [true, false] {
+        let b = try SignInBench()
+        defer { b.remove() }
+        b.server.setServerMetadata(["token_endpoint": .string(Fake.otherToken)])
+        let auth = try b.auth()
+
+        let error = try failureText {
+          try b.answer(auth) { _ in
+            auth.cancel("sbtest cancelled")
+            return yes
+          }
+        }
+
+        #expect(error == "sbtest cancelled")
+        #expect(b.server.requests(.registration).isEmpty && b.browser.opened.isEmpty)
+      }
+    }
+
+    @Test func aYesThatCannotBeSavedSendsNothing() throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      b.server.setServerMetadata(["token_endpoint": .string(Fake.otherToken)])
+      let auth = try b.auth()
+
+      let error = try failureText { try b.answer(auth) { _ in throw APIError("sbtest can't save") } }
+
+      #expect(error == "sbtest can't save")
+      #expect(b.server.requests(.registration).isEmpty && b.browser.opened.isEmpty)
+    }
+
+    @Test func anOlderSignInWithATokenEndpointElsewhereIsNotRenewed() throws {
+      let b = try SignInBench()
+      defer { b.remove() }
+      var record = try b.seed()
+      record.tokenEndpoint = Fake.otherToken
+      try b.keychain.seed(record)
+
+      let auth = try b.loadedAuth()
+
+      #expect(auth.blocked == .needsSignIn)
+      #expect(try b.hasNoToken(auth))
+      #expect(b.server.requests.isEmpty)
     }
   }
 }
