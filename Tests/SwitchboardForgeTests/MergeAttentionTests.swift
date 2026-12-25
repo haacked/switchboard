@@ -1104,7 +1104,7 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
       guard run.image == nil else { return true }
       // The card draws no link for a string that is not a URL.
       guard let link = run.link, let url = URL(string: link) else { return false }
-      return !url.isWebOrMail || !(url.host.map(run.text.contains) ?? link.hasSuffix(run.text))
+      return !url.isWebOrMail || !link.hasSuffix(run.text)
     }
 }
 
@@ -1114,6 +1114,7 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   static let names = [
     "[x](file:///etc/passwd)", "<file:///etc/passwd>", "<a href=\"smb://h/s\">x</a>", "\u{0600}[x](smb://h/s)",
     "![i](file:///a.png)", "[x][r] [r]: smb://h/s", "\\[x\\](smb://h/s)", "[[x]](smb://h/s)", "[x]\u{0301}(smb://h/s)",
+    "<https://x.example>", "<http:smb://h/s>",
     "build [arm64]", "build_and_test", "a < b",
   ]
 
@@ -1160,6 +1161,13 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
 
     #expect(!markdown(item).contains(where: hidesALinkOrImage), "\(markdown(item))")
     #expect(item.callouts.map { asPlainText($0.body) } == ["Failed: \(name)."])
+  }
+
+  @Test(arguments: ["<https://github.com/o/r/pull/7>", "https://github.com/o/r/pull/7"])
+  func aRulesReasonKeepsAWebAddressThatShowsItself(_ address: String) {
+    let item = Triage.ruleItem(Verdict(state: .waiting, reason: "see \(address) and [x](smb://h/s)"))
+
+    #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == ["https://github.com/o/r/pull/7"])
   }
 
   @Test func aRulesReasonKeepsItsSessionLink() {

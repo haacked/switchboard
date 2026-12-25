@@ -790,23 +790,27 @@ extension MarkdownText {
   }
 
   /// The text with a word joiner, which draws nothing, after each `]` and `<`. A Markdown link, image, or HTML tag needs
-  /// one of them followed at once by its next character, so the text can't hide a URL behind a label. A link to a
-  /// session stays, because wait lines hold them. The text keeps its other Markdown, and a bare web or mail address still
-  /// becomes a link. Use it instead of `escaped` for a string that is also shown as plain text, where a backslash would
-  /// show.
+  /// one of them followed at once by its next character, so the text can't hide a URL behind a label.
+  /// A link to a session stays, because wait lines hold them. A web address in angle brackets stays, because it shows its
+  /// own URL. The text keeps its other Markdown, and a bare web or mail address still becomes a link.
+  /// Use it instead of `escaped` for a string that is also shown as plain text, where a backslash would show.
   static func withoutHiddenLinks(_ text: String) -> String {
-    let sessionLink = "(\(SessionLink.prefix)".unicodeScalars
     let scalars = text.unicodeScalars
     var out = String.UnicodeScalarView()
     for i in scalars.indices {
       let c = scalars[i]
       out.append(c)
-      if c == "<" || c == "]" && !scalars[scalars.index(after: i)...].starts(with: sessionLink) {
-        out.append("\u{2060}")
-      }
+      guard let kept = keptLinks[c] else { continue }
+      let rest = scalars[scalars.index(after: i)...]
+      if !kept.contains(where: { rest.starts(with: $0.unicodeScalars) }) { out.append("\u{2060}") }
     }
     return String(out)
   }
+
+  /// The characters that `withoutHiddenLinks` puts a word joiner after, each with the texts after it that keep the link.
+  private static let keptLinks: [Unicode.Scalar: [String]] = [
+    "]": ["(\(SessionLink.prefix)"], "<": ["http://", "https://"],
+  ]
 
   static let alwaysEscaped = Set("\\`*_[]<>!#|~&".unicodeScalars)
 }
