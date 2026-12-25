@@ -43,7 +43,8 @@
 # The settings check sends ⌘, through the app's ShellSelfTest commands and checks that it runs Settings… and
 # shows the Settings window at General. It checks the text of General's GitHub row, which says where PR updates come
 # from, and that the row lies inside the window with the main window at 1024 pt. It then opens Settings at Issues the
-# way the Issues view's gear button does and checks that the window shows the Issues tab.
+# way the Issues view's gear button does and checks that the window shows the Issues tab. Last it opens Settings at
+# Extensions, checks that the empty pane draws, and checks that the app sees the window close and open again.
 # The shortcuts check walks the menu bar and checks that every key it finds is the key of the AppShortcut entry
 # that names the item. It then posts ? to the Inbox, checks that the overlay opens, posts ? to the overlay's sheet,
 # and checks that it closes. Help > Keyboard Shortcuts opens and closes it the same way.
@@ -116,12 +117,17 @@
 # The extensions check starts another sbd with five made-up extensions that nobody approved and a made-up marketplace,
 # which Tests/IntegrationTests/Fixtures/gh-api-stub serves. In a window 1024 pt wide, through the app's ShellSelfTest
 # commands, it picks the last source in More and checks that its tab is a segment, that the built-in tabs, More, and the
-# + button are inside the window, and that the + popover lists the five extensions. It moves one up, switches one off, and
+# + button are inside the window, that Review… in the tab opens the approval sheet, and that the + popover lists the five extensions. It moves one up, switches one off, and
 # checks both through sb. It browses the marketplace, presses Install, and checks that the popover closes and that the
 # approval sheet shows its rows and buttons. It presses Cancel, does the same for an installed extension, and checks
 # through sb that nothing was installed or approved. It then opens the sheet of a manifest whose first screen ends
 # between two rows, in a window of the lowest height that the app allows. It checks that Approve does nothing before the
-# end of the list was in view, that Page Down and Show More reach the end, and that Approve works after it.
+# end of the list was in view, that Page Down and Show More reach the end, and that Approve works after it. It presses
+# the gear in the popover and checks that Settings ▸ Extensions shows that extension, that Review… there opens the sheet on
+# the Settings window, and that closing that window with the sheet open holds up no review of the main window. In the pane it
+# saves an API key to a stub of the Keychain and looks for it in the logs, and checks that Remove Key shows while sbd can't
+# read the key, and not after a failed save that deleted it. It presses Remove…, cancels, makes the removal fail
+# and checks that the row stays with an error, and then removes the extension.
 # The operatorchat check starts the app at 1400 pt and checks that the sidebar shows the Operator row before sbd creates
 # the Operator chat, and that a click reaches the row past an empty sidebar's empty state. At 1024 pt it then checks
 # that the row is above a Manager conversation, and that selecting the row creates the chat and shows it, with its help
@@ -212,7 +218,8 @@ unset CLAUDECODE SB_SESSION_ID
 sb() { "$bin_dir/sb" "$@"; }
 
 # The stack check reads its PRs from Tests/GUI/fake-github, which starts only when that check runs.
-github='{"pollSeconds": 0}'
+# Settings ▸ Extensions asks gh for the marketplaces when it opens, so no check has a gh that works without a stub.
+github='{"pollSeconds": 0, "gh": "/usr/bin/false"}'
 if wants stack; then
   echo '[]' >"$home/github-prs.json"
   : >"$home/github.log"
@@ -1065,9 +1072,20 @@ check_settings() {
   result=$(app anchors settings-pr-updates)
   [ "$result" = "settings-pr-updates:in" ] || fail "the GitHub row does not lie inside the Settings window: $result"
   app width restore >/dev/null
+  # SwiftUI keeps a closed Settings window's views, so the app has to see each close and each opening itself.
+  result=$(app open-settings extensions)
+  [ "$result" = opened ] || fail "the app could not open Settings at Extensions: $result"
+  wait_for 10 settings_is "shown extensions" || fail "Settings did not show Extensions: $(app settings)"
+  pane_drawn() { result=$(app anchors ext-pane); [ "$result" = ext-pane:in ]; }
+  wait_for 10 pane_drawn || fail "the Extensions pane does not lie inside the Settings window: $result"
+  app snapshot-settings "$shots/extensions.png" >/dev/null
+  app close-settings >/dev/null
+  wait_for 10 settings_is hidden || fail "the app did not see that the Settings window closed: $(app settings)"
+  app open-settings extensions >/dev/null
+  wait_for 10 settings_is "shown extensions" || fail "the app did not see that Settings opened again: $(app settings)"
   end_app
   save_shots
-  echo "ok: settings (⌘, runs Settings…, the window shows General and its GitHub row, the gear's path shows Issues)"
+  echo "ok: settings (⌘, runs Settings…, the window shows General and its GitHub row, the gear's path shows Issues, the Extensions pane draws, and the window closes and opens again)"
 }
 
 if wants settings; then check_settings; fi
@@ -2141,13 +2159,16 @@ check_extensions() {
   local shots="$home/shots/extensions" fixtures="$root/Tests/IntegrationTests/Fixtures"
   local id result extension_sbd manifest hash cut repo=acme/switchboard-extensions
   mkdir "$shots"
-  echo "Checking the + popover and the approval sheet…"
+  echo "Checking the + popover, the approval sheet, and Settings ▸ Extensions…"
   # An sbd of its own, so the made-up extensions and marketplace can't reach another check. Its home is inside $home, so
   # reap also ends it after a failure.
   local -x SB_HOME="$home/ext"
   mkdir -p "$SB_HOME/gh-api"
-  jq --arg gh "$fixtures/gh-api-stub" --arg marketplace "$repo:marketplace.json" \
-    '.github = {gh: $gh, url: "http://127.0.0.1:9/graphql", pollSeconds: 0} | .extensions = {marketplaces: [$marketplace]}' \
+  # The check saves and deletes an API key, which must not reach the login Keychain.
+  cp "$root/Tests/GUI/keychain-stub" "$SB_HOME/security"
+  jq --arg gh "$fixtures/gh-api-stub" --arg marketplace "$repo:marketplace.json" --arg security "$SB_HOME/security" \
+    '.github = {gh: $gh, url: "http://127.0.0.1:9/graphql", pollSeconds: 0}
+      | .extensions = {marketplaces: [$marketplace], security: $security, open: "/usr/bin/true"}' \
     "$home/config.json" >"$SB_HOME/config.json"
   # Prints a manifest. The options are more jq arguments, and $change edits the manifest.
   made_up() { # <id> <name> <change> [option…]
@@ -2239,6 +2260,12 @@ check_extensions() {
   wait_for 10 strip_in_window || strip_fail "the strip is not inside the window at 1024 pt: $result"
   echo "extensions: at 1024 pt $result, $(app toolbar)"
 
+  # It leaves the list where it is, because `anchors ext-sheet-row-` scrolls it.
+  sheet_open() { all_inside ext-approve && all_inside ext-cancel; }
+  sheet_closed() { anchors_are ext-sheet none; }
+  press_until 5 sheet_open pressed items-press-review || fail "Review… in the tab opened no approval sheet: $result"
+  press_until 5 sheet_closed pressed ext-cancel || fail "Cancel did not close the sheet of the tab's Review…: $result"
+
   press_until 5 popover_lists_all press_add || fail "the + popover does not list the five extensions: $result"
   app snapshot "$shots/popover.png" >/dev/null
   [ "$(app context-menu "ext-row-acme.s5|Move Up")" = ran ] || fail "the row's menu did not move the extension"
@@ -2254,9 +2281,6 @@ check_extensions() {
   offer_listed() { all_inside ext-get-acme.offer; }
   press_until 5 offer_listed pressed ext-browse || fail "the popover does not offer the marketplace's extension: $result"
   app snapshot "$shots/browse.png" >/dev/null
-  # It leaves the list where it is, because `anchors ext-sheet-row-` scrolls it.
-  sheet_open() { all_inside ext-approve && all_inside ext-cancel; }
-  sheet_closed() { anchors_are ext-sheet none; }
   press_until 10 sheet_open pressed "ext-get-acme.offer@$repo:marketplace.json" ||
     fail "the approval sheet does not show its buttons inside the window: $result"
   anchors_are ext-popover none || fail "the + popover stayed open under the approval sheet: $result"
@@ -2323,12 +2347,105 @@ check_extensions() {
   app snapshot "$shots/sheet-end.png" >/dev/null
   press_until 5 approved pressed ext-approve || fail "Approve did nothing after the end of the list was in view: $result"
   wait_for 5 sheet_closed || fail "the sheet stayed open after the approval: $result"
+
+  local key=made-up-key-7f3a9c51 keychain="$SB_HOME/keychain"
+  settings_is() { result=$(app settings); [ "$result" = "$1" ]; }
+  detail_of() { anchors_are ext-pane-detail- "ext-pane-detail-$1:in"; }
+  choose() { app select-row "ext-pane-item-$1" >/dev/null; wait_for 5 detail_of "$1" || fail "the pane does not show $1: $result"; }
+  sheet_is_on() { result=$(app sheet-window); [ "$result" = "$1" ]; }
+  settings_sheet_open() { sheet_open && sheet_is_on settings; }
+  main_sheet_open() { sheet_open && sheet_is_on main; }
+  press_until 5 popover_lists_all press_add || fail "the + popover did not open for the gear: $result"
+  detail_of_s3() { detail_of acme.s3; }
+  press_until 5 detail_of_s3 pressed ext-gear-acme.s3 || fail "the gear did not open Settings at its extension: $result"
+  settings_is "shown extensions" || fail "the gear did not show Settings ▸ Extensions: $result"
+  anchors_are ext-popover none || fail "the + popover stayed open beside Settings: $result"
+  app snapshot-settings "$shots/pane.png" >/dev/null
+
+  # The sheet opens on the Settings window. A review of a closed window must not hold up the main window's.
+  press_until 5 settings_sheet_open pressed ext-pane-review || fail "Review… did not open its sheet on Settings: $result"
+  app snapshot-settings "$shots/pane-sheet.png" >/dev/null
+  # AppKit keeps a window with a sheet open when its red button is pressed, so this closes it as the app itself could.
+  app close-settings force >/dev/null
+  wait_for 10 settings_is hidden || fail "the Settings window did not close with a review open: $result"
+  press_until 5 popover_lists_all press_add || fail "the + popover did not open after Settings closed: $result"
+  press_until 5 main_sheet_open pressed ext-review-acme.s5 ||
+    fail "the review of the closed Settings window holds up the main window's: $result"
+  press_until 5 sheet_closed pressed ext-cancel || fail "Cancel did not close the main window's sheet: $result"
+  app open-settings extensions >/dev/null
+  wait_for 10 detail_of acme.s3 || fail "Settings did not open again at the same extension: $result"
+  sheet_is_on none || fail "Settings opened again with the sheet of the review that its close dropped: $result"
+  press_until 5 settings_sheet_open pressed ext-pane-review || fail "Review… did nothing after Settings opened again: $result"
+  press_until 5 sheet_closed pressed ext-cancel || fail "Cancel did not close the sheet on Settings: $result"
+  sbd_says '.[] | select(.id == "acme.s3") | .approved' false || fail "acme.s3 is approved after a cancel: $result"
+
+  # Nobody approves this one either, so the key goes only to the stub of the Keychain.
+  made_up acme.keyed "Keyed tickets" '.server.auth = "apiKey"
+    | .server.apiKey = {header: "Authorization", prefix: "Bearer ", setting: "token"}
+    | .settings = [{key: "token", label: "API key", type: "secret"}]' >"$shots/acme.keyed.json"
+  sb ext add "$shots/acme.keyed.json" --json >/dev/null || check=sbd fail "sb ext add did not install acme.keyed"
+  item_listed() { [[ $(app anchors ext-pane-item-) == *acme.keyed* ]]; }
+  wait_for 10 item_listed || fail "the open pane does not list the new extension"
+  choose acme.keyed
+  key_is_saved() { sbd_says '.[] | select(.id == "acme.keyed") | .settings[0].isSet' true; }
+  [ "$(app fill "Paste the key|$key")" = filled ] || fail "the app could not type the key"
+  press_until 5 key_is_saved pressed ext-pane-save || fail "Save did not reach sbd: $result"
+  grep -rq "$(printf %s "$key" | base64)" "$keychain" || fail "the Keychain's stub does not have the key"
+  offers_removal() { all_inside ext-pane-clear; }
+  wait_for 10 offers_removal || fail "the pane does not say that the key is saved: $result"
+  app snapshot-settings "$shots/pane-key.png" >/dev/null
+
+  # Turning the extension off makes sbd read the key again, which the Keychain now refuses.
+  touch "$keychain/fail-finds"
+  sb ext off acme.keyed --json >/dev/null || check=sbd fail "sb ext off did not turn acme.keyed off"
+  sbd_says '.[] | select(.id == "acme.keyed") | .settings[0].isUnknown' true || fail "sbd does not say that it can't read the key: $result"
+  sleep 3 # The open pane reads the extensions every 2 seconds.
+  offers_removal || fail "the pane offers no Remove Key while sbd can't read the Keychain: $result"
+  app snapshot-settings "$shots/pane-unknown.png" >/dev/null
+  rm "$keychain/fail-finds"
+  # sbd deletes the old key before it adds the new one, so none is left.
+  touch "$keychain/fail-adds"
+  problem_shows() { all_inside ext-problem-settings; }
+  [ "$(app fill "Paste the key|$key")" = filled ] || fail "the app could not type the key while its state is unknown"
+  press_until 10 problem_shows pressed ext-pane-save || fail "the pane does not show why the save failed: $result"
+  no_removal() { anchors_are ext-pane-clear none; }
+  wait_for 10 no_removal || fail "the pane still offers to remove the key that a failed save deleted: $result"
+  app snapshot-settings "$shots/pane-save-failed.png" >/dev/null
+  rm "$keychain/fail-adds"
+  [ "$(app fill "Paste the key|$key")" = filled ] || fail "the app could not type the key again"
+  press_until 5 key_is_saved pressed ext-pane-save || fail "Save did not work after a failure: $result"
+  ! grep -q "$key" "$shots/app.log" "$home/sbd.log" || fail "a log holds the key"
+
+  asks_removal() { result=$(app sheet-text); [[ $result == *"Remove “Keyed tickets”?"* && $result == *"|Remove|"* ]]; }
+  no_sheet() { sheet_is_on none; }
+  row_gone() { ! item_listed; }
+  installed_says() { sbd_says 'map(.id) | index("acme.keyed") != null' "$1"; }
+  press_until 5 asks_removal pressed ext-pane-remove || fail "Remove… did not ask first: $result"
+  sheet_is_on settings || fail "Remove… asks on the wrong window: $result"
+  app snapshot-settings "$shots/pane-remove.png" >/dev/null
+  app press-sheet-button Cancel >/dev/null
+  wait_for 5 no_sheet || fail "Cancel did not close the question: $result"
+  installed_says true || fail "Cancel removed the extension"
+  touch "$keychain/fail-deletes"
+  press_until 5 asks_removal pressed ext-pane-remove || fail "Remove… did not ask again: $result"
+  app press-sheet-button Remove >/dev/null
+  wait_for 10 problem_shows || fail "the pane does not show why the removal failed: $result"
+  app snapshot-settings "$shots/pane-failed.png" >/dev/null
+  { installed_says true && item_listed; } || fail "a failed removal took the row away: $result"
+  rm "$keychain/fail-deletes"
+  press_until 5 asks_removal pressed ext-pane-remove || fail "Remove… did not ask after a failure: $result"
+  app press-sheet-button Remove >/dev/null
+  wait_for 10 row_gone || fail "the pane still lists the removed extension"
+  installed_says false || fail "sbd still has the removed extension: $result"
+  ! grep -rq "$(printf %s "$key" | base64)" "$keychain" || fail "the removal left the key in the Keychain's stub"
+  app close-settings >/dev/null
+  wait_for 10 settings_is hidden || fail "the Settings window did not close: $result"
   app width restore >/dev/null
   end_app
   kill "$extension_sbd" 2>/dev/null || true
   wait "$extension_sbd" 2>/dev/null || true
   save_shots
-  echo "ok: extensions (More, the + popover's rows, order, and switch, Browse, and the approval sheet at 1024 pt)"
+  echo "ok: extensions (More, the + popover's rows, order, and switch, Browse, the approval sheet at 1024 pt, and Settings ▸ Extensions: the gear, its sheet, a key, and Remove)"
 }
 
 if wants extensions; then check_extensions; fi

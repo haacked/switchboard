@@ -463,8 +463,12 @@ final class BoardModel: ObservableObject {
   @Published var uncheckedIssueRepos: Set<String> = []
   /// The tab that the Settings window shows.
   @Published var settingsTab: SettingsTab = .general
-  /// Whether the Settings window is on screen. The GUI checks read it.
-  var settingsShown = false
+  /// Whether the Settings window is on screen.
+  @Published var settingsShown = false {
+    didSet { if oldValue, !settingsShown { closeSettingsReviews() } }
+  }
+  /// The extension that the user last chose in Settings ▸ Extensions, by id. nil before the first choice.
+  @Published var extensionInSettings: String?
   /// This Mac's live cap, as sbd last answered it, or nil before the Settings window reads it.
   @Published var liveLimit: LiveLimit?
   /// Whether new sessions start in auto mode, as sbd last answered it, or nil before the Settings window reads it.
@@ -516,6 +520,10 @@ final class BoardModel: ObservableObject {
   @Published var showingYou = false
   @Published var showingExtensions = false {
     didSet { if showingExtensions, extensions.hasUnseenProblem { extensions.markProblemsSeen() } }
+  }
+  /// Whether the toolbar has the + button, which shows the popover of `showingExtensions`. No view reads it.
+  var showsAddExtension = true {
+    didSet { if !showsAddExtension, showingExtensions { showingExtensions = false } }
   }
   /// The sessions that could move to the active account, read when the
   /// account menu opens.

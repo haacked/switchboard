@@ -11,6 +11,26 @@ enum ExtensionSurface {
   case settings
 }
 
+/// The question that comes before a removal, as the extension was when the user asked.
+struct ExtensionRemoval: Equatable {
+  let id: String
+  let title: String
+  let message: String
+
+  /// `source` is nil while sbd lists no source for the extension, such as when it is off. The count of its waiting items
+  /// isn't known then.
+  init(_ info: ExtensionInfo, source: SourceDescriptor?) {
+    id = info.id
+    let waiting = source == nil ? "Some items may still wait to be updated" : source?.links?.waitingText
+    title = "Remove \u{201C}\(info.name)\u{201D}?"
+    message = [
+      "This removes \(info.id) from this Mac with its tab, its settings, its API key or sign-in, and its saved items.",
+      "Sessions that work on its items stay, and the items stay as they are in the tracker.",
+      waiting.map { "\($0) in the tracker. The removal drops these updates." },
+    ].compactMap { $0 }.joined(separator: "\n\n")
+  }
+}
+
 struct ExtensionsState {
   /// What a problem is about. A new request about the same thing removes the old problem, and the others stay.
   enum Subject: Equatable {
@@ -42,13 +62,16 @@ struct ExtensionsState {
   var switches: [String: Pending<Bool>] = [:]
   var listings: [MarketplaceListing] = []
   var isBrowsing = false
-  /// The ids of the extensions whose preview, install, or approval is on its way.
+  /// The ids of the extensions with a preview or a change on its way, such as an install, an approval, a save of the
+  /// settings, a sign-out, or a removal. A switch and a move have their own state.
   var working: Set<String> = []
   /// What the approval sheet shows.
   var review: ExtensionReview?
   /// The reviews whose sheets open after this one closes, the oldest first.
   var waitingReviews: [ExtensionReview] = []
   var problems: [Problem] = []
+  /// The removal that Settings asks about.
+  var removal: ExtensionRemoval?
 
   /// The installed extensions in the order of their tabs, with the user's changes that sbd hasn't answered yet.
   var installed: [ExtensionInfo] {
@@ -92,6 +115,8 @@ struct ExtensionRequests {
   var browses = 0
   var lastBrowse = 0
   var changes = 0
+  /// How often the Settings window closed.
+  var settingsCloses = 0
 }
 
 extension BoardModel {
@@ -176,6 +201,7 @@ extension BoardModel {
   private func preview(
     _ args: [String: JSON], file: Data?, about subject: ExtensionsState.Subject, in surface: ExtensionSurface
   ) {
+    let closes = extensionRequests.settingsCloses
     let isDone = { if case .ext(let id) = subject { self.extensions.working.remove(id) } }
     let failed = { (error: Error) in
       isDone()
@@ -192,6 +218,8 @@ extension BoardModel {
         self.loadExtensions(
           then: {
             isDone()
+            // The user closed the window that asked. It can be open again.
+            guard surface == .popover || closes == self.extensionRequests.settingsCloses else { return }
             let installed = self.extensions.listed.first { $0.id == offer.id }
             self.present(ExtensionReview(offer: offer, file: file, installed: installed, surface: surface))
           }, failed: failed)
@@ -218,13 +246,41 @@ extension BoardModel {
 
   // MARK: The approval sheet
 
+  private static let noPermissions = "sbd lists no permissions for it"
+
   /// Opens the approval sheet for an installed extension that needs an approval.
   func reviewExtension(_ id: String, in surface: ExtensionSurface) {
     extensions.removeProblem(.ext(id), in: surface)
     guard let info = extensions.installed.first(where: { $0.id == id }),
       let review = ExtensionReview(approving: info, surface: surface)
-    else { return fail(.ext(id), APIError("sbd lists no permissions for it"), in: surface) }
+    else { return fail(.ext(id), APIError(Self.noPermissions), in: surface) }
     present(review)
+  }
+
+  /// Opens the approval sheet of an extension from its tab. The app reads the installed extensions first, because its
+  /// list is empty or old while neither the popover nor Settings shows it. Without a sheet to open, the main window
+  /// says why, because the user clicked there.
+  func reviewExtensionOfTab(_ id: String) {
+    loadExtensions(
+      then: {
+        guard self.extensions.installed.contains(where: { $0.id == id && $0.permissions != nil }) else {
+          self.actionError = "\(id): \(Self.noPermissions)"
+          return
+        }
+        self.reviewExtension(id, in: .popover)
+      },
+      failed: { self.actionError = "\(id): \($0)" })
+  }
+
+  /// Drops the reviews that Settings asked for, because no window can show their sheets now.
+  func closeSettingsReviews() {
+    extensionRequests.settingsCloses += 1
+    extensions.removal = nil
+    for review in extensions.waitingReviews where review.surface == .settings {
+      extensions.removeProblem(.ext(review.extensionID), in: .settings)
+    }
+    extensions.waitingReviews.removeAll { $0.surface == .settings }
+    if let review = extensions.review, review.surface == .settings { close(review.id) }
   }
 
   /// Opens the sheet, or keeps the review until the sheet that shows now is closed. An open sheet never changes what it
@@ -336,19 +392,54 @@ extension BoardModel {
       })
   }
 
+  func askToRemoveExtension(_ id: String) {
+    guard let info = extensions.installed.first(where: { $0.id == id }) else { return }
+    extensions.removal = ExtensionRemoval(info, source: itemSource(id))
+  }
+
+  func removeExtension(_ removal: ExtensionRemoval) {
+    extensions.removal = nil
+    change("extension-rm", ["id": .string(removal.id)], of: removal.id, on: extensionChanges, in: .settings)
+  }
+
+  func signOutExtension(_ id: String, in surface: ExtensionSurface) {
+    change("extension-signout", ["id": .string(id)], of: id, on: extensionChanges, in: surface)
+  }
+
+  /// Saves the settings that `values` names. A null clears one. Only the request holds the values, and a refusal shows
+  /// without the secret ones.
+  func saveExtensionSettings(_ id: String, _ values: [String: JSON], in surface: ExtensionSurface) {
+    guard !values.isEmpty else { return }
+    let plain = Set(
+      extensions.listed.first { $0.id == id }?.settings.filter { !$0.secret }.map(\.key) ?? [])
+    change(
+      "extension-settings", ["id": .string(id), "values": .object(values)], of: id, on: extensionChanges, in: surface,
+      hiding: values.filter { !plain.contains($0.key) }.compactMap(\.value.string))
+  }
+
+  /// The error without the secrets. sbd takes no key under 8 characters, so a shorter text isn't one, and without it
+  /// the error could lose parts of its own words.
+  private static func hiding(_ secrets: [String], in error: Error) -> Error {
+    let secrets = secrets.filter { $0.utf8.count >= 8 }
+    guard !secrets.isEmpty else { return error }
+    return APIError(secrets.reduce("\(error)") { $0.replacingOccurrences(of: $1, with: "[your key]") })
+  }
+
   // MARK: Requests
 
-  /// Installs or approves the extension. A refusal shows in the sheet `review` while it is open, and otherwise in the
-  /// surface.
+  /// Changes one extension. A refusal shows in the sheet `review` while it is open, and otherwise in the surface,
+  /// without the texts of `secrets`.
   private func change(
     _ op: String, _ args: [String: JSON], of id: String, on queue: DispatchQueue, in surface: ExtensionSurface,
-    review: ExtensionReview.ID?
+    review: ExtensionReview.ID? = nil, hiding secrets: [String] = []
   ) {
+    if review == nil { extensions.removeProblem(.ext(id), in: surface) }
     extensions.working.insert(id)
     perform(
       op, args, on: queue,
       then: { _ in self.close(review) },
       failed: { error in
+        let error = Self.hiding(secrets, in: error)
         if let review, self.extensions.review?.id == review {
           self.extensions.review?.isSending = false
           self.extensions.review?.error = "\(error)"
@@ -373,8 +464,9 @@ extension BoardModel {
     extensions.removeProblem(subject, in: surface)
     let isUnseen = surface == .popover && !showingExtensions
     extensions.problems.append(.init(surface: surface, subject: subject, text: text, isUnseen: isUnseen))
-    // The file panel closed the popover, so nothing else would show the user that the file isn't installed.
-    if subject == .file, surface == .popover, extensions.review == nil { showingExtensions = true }
+    // The file panel closed the popover, so nothing else would show the user that the file isn't installed. Without a
+    // + button, the problem stays unseen until the button is back with its dot.
+    if subject == .file, surface == .popover, showsAddExtension, extensions.review == nil { showingExtensions = true }
   }
 
   /// Sends a request that changes nothing, and decodes its answer.

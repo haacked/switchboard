@@ -217,10 +217,10 @@ struct ExtensionApprovalSheet: View {
         .help(Text(verbatim: review.extensionID))
       Text("The extension can do only what this list says. An update that wants anything else asks you again.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      if let note = review.note { Text(note).fixedSize(horizontal: false, vertical: true) }
-      if let changes = review.changeText { Text(changes).bold() }
-      // The list gives a refusal its room. A sheet that grew could push its buttons below the screen.
+      // The list gives the count, the note, and a refusal their room. A higher sheet could push its buttons below the window.
       VStack(alignment: .leading, spacing: Spacing.medium) {
+        if let changes = review.changeText { Text(changes).bold() }
+        if let note = review.note { Text(note).fixedSize(horizontal: false, vertical: true) }
         ExtensionReviewList(sections: review.sections, end: $end)
         if let error = review.error {
           Label {
@@ -274,21 +274,16 @@ struct ExtensionReviewList: View {
   var body: some View {
     VStack(alignment: .leading, spacing: Spacing.small) {
       ScrollView {
-        VStack(alignment: .leading, spacing: Spacing.medium) {
-          ForEach(sections.indices, id: \.self) { i in
-            SectionView(rows: sections[i], firstPlace: sections[..<i].joined().count)
+        ExtensionReviewSections(sections: sections, anchor: "ext-sheet-row")
+          .padding(.trailing, Spacing.small)
+          .background(ScrollerView(scroller: scroller))
+          .onGeometryChange(for: Extent.self) {
+            Extent(visible: $0.bounds(of: .scrollView) ?? .zero, height: $0.size.height)
+          } action: { extent in
+            var new = end
+            new.update(visible: extent.visible, height: extent.height)
+            if new != end { end = new }
           }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.trailing, Spacing.small)
-        .background(ScrollerView(scroller: scroller))
-        .onGeometryChange(for: Extent.self) {
-          Extent(visible: $0.bounds(of: .scrollView) ?? .zero, height: $0.size.height)
-        } action: { extent in
-          var new = end
-          new.update(visible: extent.visible, height: extent.height)
-          if new != end { end = new }
-        }
       }
       .clickAnchor("ext-sheet")
       HStack {
@@ -334,8 +329,24 @@ struct ExtensionReviewList: View {
   }
 }
 
+/// The rows of a review. The click anchor of each is `anchor` and its place.
+struct ExtensionReviewSections: View {
+  let sections: [[ExtensionReview.Row]]
+  let anchor: String
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Spacing.medium) {
+      ForEach(sections.indices, id: \.self) { i in
+        SectionView(rows: sections[i], anchor: anchor, firstPlace: sections[..<i].joined().count)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
 private struct SectionView: View {
   let rows: [ExtensionReview.Row]
+  let anchor: String
   /// The place of the first row among all rows of the sheet.
   let firstPlace: Int
 
@@ -346,7 +357,7 @@ private struct SectionView: View {
         .frame(width: 110, alignment: .leading).padding(.top, 6)
       VStack(alignment: .leading, spacing: Spacing.xSmall) {
         ForEach(rows.indices, id: \.self) { i in
-          RowView(row: rows[i]).clickAnchor("ext-sheet-row-\(firstPlace + i)")
+          RowView(row: rows[i]).clickAnchor("\(anchor)-\(firstPlace + i)")
         }
       }
     }

@@ -21,6 +21,11 @@ private func hash(_ manifest: Data) throws -> String {
   try ExtensionManifest(text: String(decoding: manifest, as: UTF8.self), allowLoopback: false).permissions.hash
 }
 
+struct KeyState: Equatable, Sendable {
+  var isSet: Bool
+  var isUnknown: Bool
+}
+
 /// An sbd that never loads its sessions, with `FakeContents` as gh and a Keychain without items, unless a test gives
 /// another `security`. No test makes a source read its server, so tickets.example.com gets no request.
 private final class InstallBench {
@@ -177,6 +182,18 @@ private final class InstallBench {
   func failure() throws -> String? {
     if case .failed(let why) = try info().state { why } else { nil }
   }
+
+  /// What sbd says of the sample's one setting, the API key.
+  func keyState() throws -> KeyState {
+    let setting = try #require(try info().settings.first)
+    return KeyState(isSet: setting.isSet, isUnknown: setting.isUnknown ?? false)
+  }
+
+  static func keyArguments(_ key: JSON) -> [String: JSON] { ["id": .string(Sample.id), "values": ["token": key]] }
+
+  func setKey(_ key: JSON) throws { try call("extension-settings", Self.keyArguments(key)) }
+
+  var itemsFile: URL { URL(fileURLWithPath: ManifestSource.cacheFile(folder)) }
 
   /// config.json's entry of the extension.
   func saved() -> InstalledExtension? { home.loadConfig().extensions.installed[Sample.id] }
@@ -1026,6 +1043,142 @@ private final class InstallBench {
     try b.call("extension-rm", ["id": .string(Sample.id)])
 
     #expect(keychain.items.isEmpty)
+  }
+
+  // MARK: The API key and a Keychain that fails
+
+  private static let oldKey = "sbtest-key-0000"
+  private static let newKey = "sbtest-key-1111"
+
+  /// An installed extension with `oldKey` in the Keychain and with a cache of its items.
+  private func benchWithKey(_ keychain: SignInKeychain) throws -> InstallBench {
+    let b = try InstallBench(security: keychain.path)
+    try b.publish(Sample.bytes(Self.withKey))
+    try b.installOffer()
+    try b.setKey(.string(Self.oldKey))
+    try #require(try b.keyState() == .init(isSet: true, isUnknown: false))
+    try #require(savedKey(keychain) == Self.oldKey)
+    try Data("{}".utf8).write(to: b.itemsFile)
+    return b
+  }
+
+  /// The key that the stub of the Keychain holds.
+  private func savedKey(_ keychain: SignInKeychain) -> String? {
+    (try? String(contentsOfFile: "\(keychain.dir)/items/\(KeptItem.key.item)", encoding: .utf8))
+      .flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) }
+  }
+
+  /// A change of the key that fails: the command that fails, the value sent, the key that the Keychain then holds, and
+  /// what sbd says of it.
+  struct FailedChange: CustomTestStringConvertible, Sendable {
+    let testDescription: String
+    let command: SignInKeychain.Command
+    let sent: JSON
+    let left: String?
+    let state: KeyState
+    /// Whether the cached items stay, which only the old key's do.
+    let keepsItems: Bool
+  }
+
+  private static let failedChanges = [
+    // sbd deletes the old key before it adds the new one.
+    FailedChange(
+      testDescription: "the add of a new key fails", command: .add, sent: .string(newKey), left: nil,
+      state: .init(isSet: false, isUnknown: false), keepsItems: false),
+    FailedChange(
+      testDescription: "the deletion for a new key fails", command: .delete, sent: .string(newKey), left: oldKey,
+      state: .init(isSet: true, isUnknown: false), keepsItems: true),
+    FailedChange(
+      testDescription: "the deletion for no key fails", command: .delete, sent: .null, left: oldKey,
+      state: .init(isSet: true, isUnknown: false), keepsItems: true),
+    FailedChange(
+      testDescription: "the deletion fails after it deleted the key", command: .afterDelete, sent: .string(newKey),
+      left: nil, state: .init(isSet: false, isUnknown: false), keepsItems: true),
+    // The Keychain has the new key, and sbd can't check it.
+    FailedChange(
+      testDescription: "the read of the new key fails", command: .find, sent: .string(newKey), left: newKey,
+      state: .init(isSet: false, isUnknown: true), keepsItems: false),
+  ]
+
+  @Test(arguments: failedChanges) func afterAFailedChangeOfTheKeySbdSaysWhatTheKeychainHolds(_ failed: FailedChange)
+    throws
+  {
+    let keychain = try SignInKeychain()
+    defer { keychain.remove() }
+    let b = try benchWithKey(keychain)
+    try keychain.fail(failed.command)
+
+    let error = try b.refusal("extension-settings", InstallBench.keyArguments(failed.sent))
+
+    #expect(savedKey(keychain) == failed.left)
+    #expect(try b.keyState() == failed.state)
+    #expect(FileManager.default.fileExists(atPath: b.itemsFile.path) == failed.keepsItems)
+    for text in [error, try b.call("extensions").text] {
+      #expect(!text.contains(Self.oldKey) && !text.contains(Self.newKey), "\(text)")
+    }
+
+    try keychain.fail(failed.command, false)
+    try b.setKey(.string(Self.newKey))
+
+    #expect(savedKey(keychain) == Self.newKey)
+    #expect(try b.keyState() == .init(isSet: true, isUnknown: false))
+  }
+
+  /// An extension that is off never reads its key by itself, so its answer stays "unknown" until the next change.
+  @Test(arguments: [true, false]) func aKeyThatSbdCanNotReadAtTheStartIsUnknown(_ isOn: Bool) throws {
+    let keychain = try SignInKeychain()
+    defer { keychain.remove() }
+    let b = try benchWithKey(keychain)
+    if !isOn { try b.call("extension-enable", ["id": .string(Sample.id), "enabled": false]) }
+    try keychain.fail(.find)
+    let calls = keychain.calls.count
+
+    try b.restart()
+
+    #expect(try b.keyState() == .init(isSet: false, isUnknown: true))
+    #expect(waitUntil(seconds: 10) { keychain.calls.count > calls })
+    if isOn { #expect(waitUntil(seconds: 10) { (try? b.failure()) != nil }) }
+    #expect(try b.keyState() == .init(isSet: false, isUnknown: true))
+    #expect(savedKey(keychain) == Self.oldKey)
+
+    try keychain.fail(.find, false)
+    try b.call("extension-enable", ["id": .string(Sample.id), "enabled": .bool(isOn)])
+
+    #expect(try b.keyState() == .init(isSet: true, isUnknown: false))
+  }
+
+  @Test(arguments: [true, false]) func aKeyOfAnUnknownStateCanBeRemoved(_ isReadable: Bool) throws {
+    let keychain = try SignInKeychain()
+    defer { keychain.remove() }
+    let b = try benchWithKey(keychain)
+    try keychain.fail(.find)
+    try b.call("extension-enable", ["id": .string(Sample.id), "enabled": false])
+    try #require(try b.keyState() == .init(isSet: false, isUnknown: true))
+    if isReadable { try keychain.fail(.find, false) }
+
+    try b.setKey(.null)
+
+    #expect(savedKey(keychain) == nil)
+    #expect(try b.keyState() == .init(isSet: false, isUnknown: !isReadable))
+  }
+
+  /// `security` can delete the key before it fails, and config.json can refuse the change after the deletion.
+  @Test(arguments: [true, false]) func aRemovalThatFailsAfterTheKeySaysThatTheKeyIsGone(_ keychainFails: Bool) throws {
+    let keychain = try SignInKeychain()
+    defer { keychain.remove() }
+    let b = try benchWithKey(keychain)
+    let remove = { _ = try b.refusal("extension-rm", ["id": .string(Sample.id)]) }
+
+    if keychainFails {
+      try keychain.fail(.afterDelete)
+      try remove()
+    } else {
+      try b.withUnsavableConfig(remove)
+    }
+
+    #expect(savedKey(keychain) == nil)
+    #expect(try b.keyState() == .init(isSet: false, isUnknown: false))
+    #expect(FileManager.default.fileExists(atPath: b.itemsFile.path), "a failed removal deletes nothing else")
   }
 
   /// The file changes while sbd runs, and the next change of the extension loads it again.

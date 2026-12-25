@@ -32,6 +32,52 @@ struct ExtensionRow {
   var buttons: [Button] {
     (info.state == .needsApproval ? [.review] : []) + (info.updateAvailable == true ? [.update] : [])
   }
+
+  /// What the user can do about the sign-in in the browser. sbd begins none for an extension that is off or not
+  /// approved, and it cancels and signs out in every state.
+  var signInButtons: [WorkItemsNotice.Action] {
+    guard let signIn = info.signIn else { return [] }
+    let canSignIn = info.enabled && info.approved && info.state != .needsApproval
+    if signIn.waiting { return canSignIn ? [.openAgain, .cancel] : [.cancel] }
+    if signIn.signedIn { return [.signOut] }
+    return canSignIn ? [.signIn] : []
+  }
+
+  /// Why the extension gets no updates now, or nil. `listings` is what sbd last read of the marketplaces. It is empty
+  /// before the first read, because sbd always lists the built-in marketplace.
+  func updateProblem(in listings: [MarketplaceListing]) -> String? {
+    guard let source = info.source else { return "It gets no updates, because it comes from a local file." }
+    guard !listings.isEmpty else { return nil }
+    guard let listing = listings.first(where: { $0.marketplace == source.marketplace }) else {
+      return "It gets no updates, because config.json no longer names its marketplace."
+    }
+    return listing.error.map { "Switchboard can't look for an update: \($0)" }
+  }
+}
+
+extension BoardModel {
+  func press(_ button: ExtensionRow.Button, of info: ExtensionInfo, in surface: ExtensionSurface) {
+    switch button {
+    case .review: reviewExtension(info.id, in: surface)
+    case .update: if let source = info.source { getExtension(info.id, from: source.marketplace, in: surface) }
+    }
+  }
+
+  func canMoveExtension(_ id: String, by offset: Int) -> Bool {
+    let ids = extensions.installed.map(\.id)
+    return ids.firstIndex(of: id).map { ids.indices.contains($0 + offset) } ?? false
+  }
+}
+
+/// The extension's symbol. sbd lists it only with the source of an extension that is on.
+struct ExtensionSymbol: View {
+  @EnvironmentObject var model: BoardModel
+  let info: ExtensionInfo
+
+  var body: some View {
+    Image(systemName: model.itemSource(info.id)?.symbol ?? MainView.source(info.id).symbol)
+      .frame(width: 18).foregroundStyle(info.enabled ? .primary : .secondary).accessibilityHidden(true)
+  }
 }
 
 /// How the app lists one entry of a marketplace.
@@ -158,6 +204,7 @@ struct ExtensionProblems: View {
             model.extensions.problems.removeAll { $0.surface == surface }
           }
         }
+        .clickAnchor("ext-problem-\(surface)")
       }
       if let error = model.extensions.readError { warning(error) }
     }
@@ -183,9 +230,7 @@ private struct InstalledExtensionView: View {
 
   var body: some View {
     HStack(spacing: Spacing.small) {
-      // sbd lists the symbol only with the source of an extension that is on.
-      Image(systemName: model.itemSource(info.id)?.symbol ?? MainView.source(info.id).symbol)
-        .frame(width: 18).foregroundStyle(info.enabled ? .primary : .secondary).accessibilityHidden(true)
+      ExtensionSymbol(info: info)
       VStack(alignment: .leading, spacing: 1) {
         Text(verbatim: info.name).lineLimit(1).help(Text(verbatim: "\(info.name) (\(info.id))"))
         Text(verbatim: row.stateText).secondaryCaption().lineLimit(1).help(Text(verbatim: row.stateText))
@@ -195,12 +240,17 @@ private struct InstalledExtensionView: View {
         ProgressView().controlSize(.small)
       } else {
         ForEach(row.buttons, id: \.self) { button in
-          Button(button.title) { press(button) }
+          Button(button.title) { model.press(button, of: info, in: .popover) }
             .controlSize(.small)
             .accessibilityLabel(Text(verbatim: "\(button.title) \(info.name)"))
             .clickAnchor("ext-\(button)-\(info.id)")
         }
       }
+      CardIconButton(systemImage: "gearshape", label: "Settings of \(info.name)", help: "Sign-in, settings, and Remove")
+      {
+        model.openExtensionSettings(info.id)
+      }
+      .clickAnchor("ext-gear-\(info.id)")
       Toggle(
         isOn: Binding(get: { info.enabled }, set: { model.enableExtension(info.id, $0, in: .popover) })
       ) { Text(verbatim: info.name) }
@@ -211,8 +261,8 @@ private struct InstalledExtensionView: View {
     .contentShape(Rectangle())
     .clickAnchor("ext-row-\(info.id)")
     .contextMenu {
-      Button("Move Up") { move(-1) }.disabled(!canMove(-1))
-      Button("Move Down") { move(1) }.disabled(!canMove(1))
+      Button("Move Up") { move(-1) }.disabled(!model.canMoveExtension(info.id, by: -1))
+      Button("Move Down") { move(1) }.disabled(!model.canMoveExtension(info.id, by: 1))
     }
     .accessibilityElement(children: .contain)
     .accessibilityLabel(Text(verbatim: info.name))
@@ -220,20 +270,7 @@ private struct InstalledExtensionView: View {
     .accessibilityAction(named: "Move Down") { move(1) }
   }
 
-  private func press(_ button: ExtensionRow.Button) {
-    switch button {
-    case .review: model.reviewExtension(info.id, in: .popover)
-    case .update:
-      if let source = info.source { model.getExtension(info.id, from: source.marketplace, in: .popover) }
-    }
-  }
-
   private func move(_ offset: Int) { model.moveExtension(info.id, by: offset, in: .popover) }
-
-  private func canMove(_ offset: Int) -> Bool {
-    let ids = model.extensions.installed.map(\.id)
-    return ids.firstIndex(of: info.id).map { ids.indices.contains($0 + offset) } ?? false
-  }
 }
 
 /// What the marketplaces offer.

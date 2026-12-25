@@ -141,7 +141,8 @@ func printExtension(_ e: ExtensionInfo) {
     printWrapped("  sign-in: \([progress, signIn.error].compactMap { $0 }.joined(separator: ", "))".printable)
   }
   for s in e.settings {
-    let value = s.isSet ? s.value ?? "set" : s.optional ? "not set, optional" : "not set"
+    var value = s.isSet ? s.value ?? "set" : s.optional ? "not set, optional" : "not set"
+    if s.isUnknown == true { value = "sbd can't tell, because it has no answer from the login Keychain" }
     printWrapped("  \(s.key) (\(s.label)): \(value)".printable)
   }
 }

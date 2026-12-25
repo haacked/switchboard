@@ -43,6 +43,76 @@ import Testing
     #expect(Set(Self.row(state, updateAvailable: update).buttons.map(\.title)) == buttons)
   }
 
+  @Test func theRowSaysWhyThereAreNoUpdates() {
+    let ref = SampleExtension.marketplace
+    let read = SampleExtension.listing([SampleExtension.entry()])
+    let failed = MarketplaceListing(marketplace: ref, error: "gh: not found")
+    let other = MarketplaceListing(marketplace: SampleExtension.otherMarketplace, error: "gh: not found")
+    let local = ExtensionRow(SampleExtension.info(from: nil))
+
+    #expect(local.updateProblem(in: [read])?.contains("local file") == true)
+    #expect(Self.row(.ready).updateProblem(in: []) == nil)
+    #expect(Self.row(.ready).updateProblem(in: [read]) == nil)
+    #expect(Self.row(.ready).updateProblem(in: [failed])?.contains("gh: not found") == true)
+    #expect(Self.row(.ready).updateProblem(in: [other])?.contains("config.json") == true)
+  }
+
+  // MARK: The settings form
+
+  /// An update can turn a secret into a plain setting. The typed key would then show, and Save would write it to
+  /// config.json.
+  @Test func aTypedKeyIsDroppedWhenItsSettingStopsBeingASecret() {
+    let setting = { (secret: Bool) in
+      ExtensionInfo.Setting(key: "token", label: "API key", secret: secret, optional: false, value: nil, isSet: false)
+    }
+    var form = ExtensionSettingsForm([setting(true)])
+    form.setText("made-up-key", of: "token")
+
+    form.load([setting(false)])
+
+    #expect(form.text(of: "token") == "")
+    #expect(form.values.isEmpty)
+  }
+
+  @Test func theCloseOfTheWindowDropsOnlyTypedKeys() {
+    var form = ExtensionSettingsForm([
+      .init(key: "token", label: "API key", secret: true, optional: false, value: nil, isSet: false),
+      .init(key: "project", label: "Project", secret: false, optional: false, value: nil, isSet: false),
+    ])
+    form.setText("made-up-key", of: "token")
+    form.setText("web", of: "project")
+
+    form.dropTypedSecrets()
+
+    #expect(form.text(of: "token") == "")
+    #expect(form.values == ["project": "web"])
+  }
+
+  /// sbd reports `isSet` as false when it can't read the Keychain, so the pane must not take that as "no key".
+  @Test func anUnreadableKeychainIsNotCalledAMissingKey() {
+    let setting = { (isSet: Bool, isUnknown: Bool?) in
+      ExtensionInfo.Setting(
+        key: "token", label: "API key", secret: true, optional: false, value: nil, isSet: isSet, isUnknown: isUnknown)
+    }
+    let missing = ExtensionSettingsForm([setting(false, nil)])
+    var form = ExtensionSettingsForm([setting(false, true)])
+
+    #expect(missing.secretCaption("token").contains("No key is saved") && !missing.canClear("token"))
+    #expect(form.secretCaption("token").contains("can't tell"), "\(form.secretCaption("token"))")
+    #expect(!form.isSaved("token"))
+    #expect(form.canClear("token"))
+
+    form.clear("token")
+    form.load([setting(false, true)])
+    #expect(form.clears("token") && form.values == ["token": .null], "the pane reads again every 2 seconds")
+
+    form.load([setting(true, nil)])
+    #expect(form.clears("token"))
+
+    form.load([setting(false, nil)])
+    #expect(!form.clears("token") && form.values.isEmpty)
+  }
+
   // MARK: A marketplace's entry
 
   /// The entry has version b. sbd refuses an install over a local file or over another marketplace's extension. GitHub
@@ -459,6 +529,40 @@ extension ExtensionRowTests {
 
       #expect(height(nil) > 400)
       #expect(height(error) == height(nil))
+    }
+
+    /// The note of an update over a version that was never approved. The buttons have to stay in a window 560 pt high.
+    @Test(arguments: [nil, "sbd says no"])
+    func aNoteDoesNotMakeTheSheetHigher(_ error: String?) {
+      let offer = SampleExtension.offer(SampleExtension.moved(), from: SampleExtension.origin("b"))
+      let height = { (installed: ExtensionInfo?) -> CGFloat in
+        var review = ExtensionReview(offer: offer, file: nil, installed: installed, surface: .popover)
+        review.error = error
+        #expect((review.note != nil) == (installed != nil))
+        let sheet = ExtensionApprovalSheet(review: review).environmentObject(offlineModel())
+        return NSHostingView(rootView: sheet).fittingSize.height
+      }
+
+      let without = height(nil)
+
+      #expect(without > 400)
+      #expect(height(SampleExtension.info(from: SampleExtension.origin("a"), state: .needsApproval)) <= without)
+    }
+
+    @Test func theCountOfChangesDoesNotMakeTheSheetHigher() {
+      let old = (manifest: SampleExtension.manifest(), source: Optional(SampleExtension.origin("a")))
+      let height = { (offer: ExtensionOffer, installed: ExtensionInfo?) -> CGFloat in
+        let review = ExtensionReview(offer: offer, file: nil, installed: installed, surface: .popover)
+        #expect((review.changeText != nil) == (installed != nil))
+        let sheet = ExtensionApprovalSheet(review: review).environmentObject(offlineModel())
+        return NSHostingView(rootView: sheet).fittingSize.height
+      }
+
+      let without = height(SampleExtension.offer(), nil)
+      let update = SampleExtension.offer(SampleExtension.moved(), from: SampleExtension.origin("b"), over: old)
+
+      #expect(without > 400)
+      #expect(height(update, SampleExtension.info(from: SampleExtension.origin("a"))) <= without)
     }
 
     @Test func aListThatGrowsHasANewEnd() async {

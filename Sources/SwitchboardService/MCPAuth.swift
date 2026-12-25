@@ -128,6 +128,8 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
 
   var isSet: Bool { progress.signedIn }
 
+  var isUnknown: Bool { needsRead }
+
   var signIn: SignInProgress? { progress }
 
   var progress: SignInProgress {

@@ -19,12 +19,19 @@ struct WorkItemsView: View {
     if let source = model.itemSource(sourceID) {
       WorkItemsPane(source: source, content: model.itemsContent(of: source))
         .onAppear { model.refreshItems(sourceID, olderThan: 60) }
-        .onChange(of: model.signInProgress(of: source)) { old, new in
-          let cancelled = model.work.signIns[sourceID]?.isCancel == true
-          if let text = SignInProgress.announcement(from: old, to: new, source: source.title, cancelled: cancelled) {
-            AccessibilityNotification.Announcement(text).post()
-          }
-        }
+        .announcesSignIn(model.signInProgress(of: source), of: sourceID, title: source.title, model: model)
+    }
+  }
+}
+
+extension View {
+  /// Has VoiceOver say how the extension's sign-in goes on.
+  func announcesSignIn(_ progress: SignInProgress?, of id: String, title: String, model: BoardModel) -> some View {
+    onChange(of: progress) { old, new in
+      let cancelled = model.work.signIns[id]?.isCancel == true
+      if let text = SignInProgress.announcement(from: old, to: new, source: title, cancelled: cancelled) {
+        AccessibilityNotification.Announcement(text).post()
+      }
     }
   }
 }
@@ -63,7 +70,8 @@ private struct WorkItemsPane: View {
         } actions: {
           HStack(spacing: Spacing.small) {
             ForEach(notice.buttons, id: \.self) { button in
-              Button(button.title) { press(button) }
+              Button(button.title) { model.press(button, of: source.id) }
+                .clickAnchor("items-press-\(button)")
                 .disabled(button == .tryAgain && model.isRefreshingItems(source.id))
             }
           }
@@ -104,12 +112,18 @@ private struct WorkItemsPane: View {
       }
     }
   }
+}
 
-  private func press(_ button: WorkItemsNotice.Action) {
+extension BoardModel {
+  /// Does what a button of the tab's notice or of Settings ▸ Extensions says.
+  func press(_ button: WorkItemsNotice.Action, of source: String) {
     switch button {
-    case .tryAgain: model.refreshItems(source.id, olderThan: 0)
-    case .signIn, .openAgain, .signInAgain: model.signIn(to: source.id)
-    case .cancel: model.cancelSignIn(of: source.id)
+    case .tryAgain: refreshItems(source, olderThan: 0)
+    case .signIn, .openAgain, .signInAgain: signIn(to: source)
+    case .cancel: cancelSignIn(of: source)
+    case .signOut: signOutExtension(source, in: .settings)
+    case .review: reviewExtensionOfTab(source)
+    case .openSettings: openExtensionSettings(source)
     }
   }
 }
@@ -117,7 +131,9 @@ private struct WorkItemsPane: View {
 /// What the tab says in place of a list that it can't show.
 struct WorkItemsNotice: Equatable {
   enum Action: Hashable {
-    case tryAgain, signIn, openAgain, cancel, signInAgain
+    case tryAgain, signIn, openAgain, cancel, signInAgain, review, openSettings
+    /// Only Settings ▸ Extensions offers it.
+    case signOut
 
     var title: String {
       switch self {
@@ -126,6 +142,9 @@ struct WorkItemsNotice: Equatable {
       case .openAgain: "Open Again"
       case .cancel: "Cancel"
       case .signInAgain: "Sign In Again"
+      case .review: "Review\u{2026}"
+      case .openSettings: "Open Settings\u{2026}"
+      case .signOut: "Sign Out"
       }
     }
   }
@@ -150,12 +169,14 @@ struct WorkItemsNotice: Equatable {
       title = "\(source) needs settings"
       symbol = "gearshape"
       text =
-        "Switchboard can't read its items until its settings are filled in. In a terminal, sb ext lists them, and sb ext set \(id) sets one."
+        "Switchboard can't read its items until its settings are filled in. In a terminal, sb ext also lists them, and sb ext set \(id) sets one."
+      buttons = [.openSettings, .tryAgain]
     case .needsApproval:
       title = "\(source) needs your approval"
       symbol = "checkmark.shield"
       text =
-        "You haven't approved the permissions that it asks for now, so Switchboard doesn't read its items. Run sb ext approve \(id) in a terminal."
+        "You haven't approved the permissions that it asks for now, so Switchboard doesn't read its items. Review them here, or run sb ext approve \(id) in a terminal."
+      buttons = [.review, .tryAgain]
     case .failed(let why):
       title = "Couldn't read \(source)"
       symbol = "exclamationmark.triangle"
@@ -167,13 +188,18 @@ struct WorkItemsNotice: Equatable {
     guard content.offersSignIn, let signIn, signIn.waiting else { return }
     title = SignInProgress.waitingText
     symbol = "safari"
-    text = signIn.error ?? "Sign in to \(source) on the page that opens there."
+    text = signIn.waitingDetail(source: source)
     buttons = [.openAgain, .cancel]
   }
 }
 
 extension SignInProgress {
   static let waitingText = "Waiting for your browser…"
+
+  /// What the user does while the sign-in waits, or why the page didn't open.
+  func waitingDetail(source: String) -> String {
+    error ?? "Sign in to \(source) on the page that opens there."
+  }
 
   /// What VoiceOver says when a source's sign-in goes from `old` to `new`, or nil for a change that needs no word, such
   /// as a cancel. `cancelled` tells a cancelled Sign In Again from one that worked, because both end signed in.

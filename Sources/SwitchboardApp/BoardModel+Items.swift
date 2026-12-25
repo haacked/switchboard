@@ -238,8 +238,15 @@ extension BoardModel {
 
   /// How far the source's sign-in is: what sbd last said, with the app's own request over it. nil for a source without
   /// a sign-in in the browser.
-  func signInProgress(of source: SourceDescriptor) -> SignInProgress? {
-    guard var progress = source.signIn, let request = work.signIns[source.id] else { return source.signIn }
+  func signInProgress(of source: SourceDescriptor) -> SignInProgress? { signInProgress(source.signIn, of: source.id) }
+
+  /// The same progress that the extension's tab shows. An extension that is off has no tab.
+  func signInProgress(of info: ExtensionInfo) -> SignInProgress? {
+    itemSource(info.id).map(signInProgress(of:)) ?? signInProgress(info.signIn, of: info.id)
+  }
+
+  private func signInProgress(_ known: SignInProgress?, of id: String) -> SignInProgress? {
+    guard var progress = known, let request = work.signIns[id] else { return known }
     if request.isSending { progress = .init(signedIn: progress.signedIn, waiting: true) }
     if let problem = request.problem, problem.isWaiting == progress.waiting { progress.error = problem.text }
     return progress

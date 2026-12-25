@@ -99,7 +99,8 @@ final class ExtensionLibrary: Sendable {
         let value = $0.secret ? nil : entry.installed.settings[$0.key]
         return .init(
           key: $0.key, label: $0.label, secret: $0.secret, optional: $0.optional, value: value,
-          isSet: $0.secret ? source.hasKey : value != nil)
+          isSet: $0.secret ? source.hasKey : value != nil,
+          isUnknown: $0.secret && source.isKeyUnknown ? true : nil)
       })
     info.source = entry.installed.source
     return info
@@ -391,16 +392,22 @@ final class ExtensionLibrary: Sendable {
         }
       }
       guard let secret else { return try update(id, installed, save) }
-      if let key = secret.string {
-        try ExtensionKey.save(key, id: id, origin: manifest.server.origin, security: security)
-      } else {
+      do {
         try ExtensionKey.delete(id: id, security: security)
+      } catch {
+        // `security` can have deleted the key before it failed. The items stay, because no other key can be there.
+        load(id, entry.installed)
+        throw error
       }
       dropItems(id)
       do {
+        if let key = secret.string {
+          try ExtensionKey.add(key, id: id, origin: manifest.server.origin, security: security)
+        }
         return try update(id, installed, save)
       } catch {
-        // The retired source makes no more calls for a link, and only a new one reads the key again.
+        // The retired source makes no more calls for a link, and only a new one reads the key again. The add can have
+        // failed before or after it saved the key.
         load(id, entry.installed)
         throw error
       }
@@ -434,12 +441,19 @@ final class ExtensionLibrary: Sendable {
   func remove(_ id: String, save: Save, dropLinks: () throws -> Int) throws -> Int {
     try changing.withLock {
       // A key that stays in the Keychain has no command that finds it later, so its deletion comes first.
-      if let auth = try entry(id).auth {
-        try auth.signOut()
-      } else {
-        try ExtensionKey.delete(id: id, security: security)
+      let entry = try entry(id)
+      do {
+        if let auth = entry.auth {
+          try auth.signOut()
+        } else {
+          try ExtensionKey.delete(id: id, security: security)
+        }
+        try save(id, nil)
+      } catch {
+        // The key can be gone, and the source still has it in memory.
+        load(id, entry.installed)
+        throw error
       }
-      try save(id, nil)
       order.withLock { $0.removeAll { $0 == id } }
       let old = entries.withLock { $0.removeValue(forKey: id) }
       try? old?.source.get().retire()
@@ -599,9 +613,8 @@ enum ExtensionKey {
     }
   }
 
-  /// Saves the key and reads it back. It deletes the keys of other origins first.
-  static func save(_ key: String, id: String, origin: String, security: String) throws {
-    try delete(id: id, security: security)
+  /// Adds the key and reads it back. The caller deletes the old one and those of other origins first.
+  static func add(_ key: String, id: String, origin: String, security: String) throws {
     try Keychain.setGenericPassword(
       service: service(id), account: origin, value: Data(key.utf8).base64EncodedString(), security: security)
     guard try read(id: id, origin: origin, security: security) == key else {

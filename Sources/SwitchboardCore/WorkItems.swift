@@ -438,14 +438,20 @@ public struct ExtensionInfo: Codable, Equatable, Sendable {
     /// The value, or nil for a secret and for a setting without one.
     public var value: String?
     public var isSet: Bool
+    /// Whether sbd couldn't read from the Keychain if the secret is there. `isSet` is then false. nil is the same as
+    /// false.
+    public var isUnknown: Bool?
 
-    public init(key: String, label: String, secret: Bool, optional: Bool, value: String?, isSet: Bool) {
+    public init(
+      key: String, label: String, secret: Bool, optional: Bool, value: String?, isSet: Bool, isUnknown: Bool? = nil
+    ) {
       self.key = key
       self.label = label
       self.secret = secret
       self.optional = optional
       self.value = value
       self.isSet = isSet
+      self.isUnknown = isUnknown
     }
   }
 

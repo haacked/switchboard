@@ -18,7 +18,8 @@ import SwitchboardCore
   /// `navKeys` to the menu bar as a US keyboard types it, and reports the title of the menu item that ran.
   /// `mouse <3|4>` posts a press of mouse button 4 or 5 (button numbers 3 and 4) over the window to the app's
   /// event queue, so it passes through the app's event monitors as a real press does. `where` reports the place
-  /// that the window shows. `snapshot <path>` draws the window as SB_SNAPSHOT does. `click-row <session>` clicks the
+  /// that the window shows. `snapshot <path>` draws the window as SB_SNAPSHOT does, and `snapshot-settings <path>` draws
+  /// the Settings window the same way. `click-row <session>` clicks the
   /// session's sidebar row with mouse events at the row's place in the window. `extend-row <session>` adds the
   /// session's row to the sidebar table's selection, as a ⌘-click does. `detail` reports
   /// "N sessions selected" while the detail pane shows the multi-selection, else the place that the window shows.
@@ -34,7 +35,8 @@ import SwitchboardCore
   /// sessions have started since launch from the view each drag pressed or one of its superviews. `settings-key`
   /// sends ⌘, to the menu bar and reports the menu item that ran, as `nav-keys` does. `settings` reports `shown
   /// <tab>` while the Settings window is on screen, else `hidden`. `open-settings <tab>` opens Settings at the tab,
-  /// as the Issues view's gear button does. `pr-updates` reports the title and detail of Settings ▸ General's GitHub row,
+  /// as the Issues view's gear button does. `close-settings` closes that window as its red button does, which does
+  /// nothing while a sheet is open on it, and `close-settings force` closes it anyway. `pr-updates` reports the title and detail of Settings ▸ General's GitHub row,
   /// joined by " | ". `width <points>[x<height>]` sets the window's content width, and keeps its height without one. It
   /// stops AppKit from saving the window's frame until `width restore` puts the frame from before the first `width`
   /// back. It reports `width <content width>`, and `width restore` reports `restored`. `anchors <prefix>
@@ -44,7 +46,7 @@ import SwitchboardCore
   /// with that click anchor, as `click-delete-selected` does. It looks in the main window first, then in the app's other
   /// visible windows, such as a popover's. `press-anchor <name>` clicks the same way through the anchor's window, and
   /// makes the hit view's class take a first click. `fill <placeholder>|<text>` types the text into the field with that
-  /// placeholder, in the main window or another visible window. `submit <placeholder>|<text>` types the text the same way
+  /// placeholder, in the main window or another visible window. The log line hides the text for a password or missing field. `submit <placeholder>|<text>` types the text the same way
   /// and then presses Return in the field. `menu-shortcuts` checks every menu item that has a key against `AppShortcut`
   /// and reports `none`, or each mismatch joined by "; ": `unlisted <title> <keys>` for an item that no entry names,
   /// `wrong <title> <keys> want <keys>`, or `missing <entry>` for a menu entry that no item carries. `question [sheet]`
@@ -61,7 +63,8 @@ import SwitchboardCore
   /// selected session's PR has no stack, else the stack chip's text and the popover's PR numbers, top first, as in
   /// `2 of 4 | 104,103,102,101`. `context-menu <anchor>|<item>[|<item>…]` runs the item at that path in the context
   /// menu of the view with that click anchor, and reports `ran`, `disabled`, or what it could not find. `sheet-text`
-  /// reports the main window's sheet's texts and then its button titles, each between bars, or `no sheet`.
+  /// reports the texts of the sheet on the main window, else on the Settings window, and then its button titles, each
+  /// between bars, or `no sheet`. `sheet-window` reports `main` or `settings` for the window with that sheet, or `none`.
   /// `press-sheet-button <title>` clicks that button in the sheet and reports `pressed`. `banner` reports the error that
   /// the window's banner shows, on one line, or `none`. `tab-strip` reports what the last split of the view picker's
   /// tabs read and answered: the window's width, the detail column's extent, the end of Recent Places, the budget, the
@@ -90,11 +93,20 @@ import SwitchboardCore
         MainActor.assumeIsolated {
           guard let command = try? String(contentsOfFile: path, encoding: .utf8) else { return }
           let line = command.trimmingCharacters(in: .whitespacesAndNewlines)
-          log("\(line) -> \(run(line, model))")
+          log("\(logged(line)) -> \(run(line, model))")
           // The script reads the result once the file is gone, so the file goes only after the log line.
           try? FileManager.default.removeItem(atPath: path)
         }
       }
+    }
+
+    /// The command without the text that it types, unless the field is there and isn't a password field.
+    private static func logged(_ line: String) -> String {
+      guard let bar = line.firstIndex(of: "|"), let space = line.firstIndex(of: " "), space < bar,
+        ["fill", "submit"].contains(line[..<space])
+      else { return line }
+      let field = field(String(line[line.index(after: space)..<bar]))
+      return field == nil || field is NSSecureTextField ? "\(line[...bar])(hidden)" : line
     }
 
     private static func run(_ line: String, _ model: BoardModel) -> String {
@@ -153,7 +165,7 @@ import SwitchboardCore
         NSApp.postEvent(event, atStart: false)
         return "posted"
       case "page-down":
-        guard let target = window?.attachedSheet ?? window else { return "no window" }
+        guard let target = sheet ?? window else { return "no window" }
         let key = String(UnicodeScalar(NSPageDownFunctionKey)!)
         guard let event = NSEvent.key(.keyDown, key, code: 121, flags: .function, in: target) else { return "no event" }
         NSApp.postEvent(event, atStart: false)
@@ -166,6 +178,11 @@ import SwitchboardCore
         return menuItem(running: KeyboardShortcut(","), in: window)
       case "settings":
         return model.settingsShown ? "shown \(model.settingsTab.rawValue)" : "hidden"
+      case "close-settings":
+        guard let settings = settingsWindow else { return "no window" }
+        // `performClose` does nothing while a sheet is open, as the window's red button then does.
+        if rest == "force" { settings.close() } else { settings.performClose(nil) }
+        return "closed"
       case "pr-updates":
         let text = PRUpdatesRow.text(model.prSources, now: nowMs())
         return [text.title, text.detail].compactMap { $0 }.joined(separator: " | ")
@@ -200,6 +217,8 @@ import SwitchboardCore
       case "snapshot":
         Snapshot.write(to: rest)
         return "wrote"
+      case "snapshot-settings":
+        return Snapshot.write(to: rest, window: settingsWindow) ? "wrote" : "no window"
       case "board-click":
         let args = rest.split(separator: " ").map(String.init)
         guard let id = args.first, let card = boardCard(id) else { return "no card" }
@@ -291,11 +310,16 @@ import SwitchboardCore
         guard path.count >= 2 else { return "context-menu needs <anchor>|<item>[|<item>…]" }
         return runContextMenuItem(anchor: path[0], path: Array(path.dropFirst()))
       case "sheet-text":
-        guard let sheet = window?.attachedSheet?.contentView else { return "no sheet" }
-        // The script reads one log line per command.
-        let texts = sheet.descendants(NSTextField.self).map { $0.stringValue.replacingOccurrences(of: "\n", with: " ") }
-          .filter { !$0.isEmpty }
+        guard let sheet = sheet?.contentView else { return "no sheet" }
+        // The script reads one log line per command. A password field's text stays out of it.
+        let texts = sheet.descendants(NSTextField.self).filter { !($0 is NSSecureTextField) }.map {
+          $0.stringValue.replacingOccurrences(of: "\n", with: " ")
+        }
+        .filter { !$0.isEmpty }
         return titleList(texts + sheet.descendants(NSButton.self).map(\.title))
+      case "sheet-window":
+        guard let sheet else { return "none" }
+        return sheet.sheetParent === window ? "main" : sheet.sheetParent === settingsWindow ? "settings" : "other"
       case "press-sheet-button":
         return pressSheetButton(rest)
       case "banner":
@@ -411,9 +435,9 @@ import SwitchboardCore
 
     private static func titleList(_ titles: [String]) -> String { "|" + titles.joined(separator: "|") + "|" }
 
-    /// Clicks the button titled `title` in the sheet on the main window, such as a confirmation dialog.
+    /// Clicks the button titled `title` in the open sheet, such as a confirmation dialog.
     private static func pressSheetButton(_ title: String) -> String {
-      guard let sheet = window?.attachedSheet?.contentView else { return "no sheet" }
+      guard let sheet = sheet?.contentView else { return "no sheet" }
       let buttons = sheet.descendants(NSButton.self)
       guard let button = buttons.first(where: { $0.title == title }) else {
         return "no \(title) in \(titleList(buttons.map(\.title)))"
@@ -567,8 +591,7 @@ import SwitchboardCore
     /// Types `text` into the text field whose placeholder is `placeholder`, in any of the app's windows, as an input
     /// method inserts it. With `submit`, it then presses Return in the field.
     static func fill(placeholder: String, with text: String, submit: Bool) -> String {
-      guard let field = roots.lazy.compactMap({ TerminalSelfTest.textField(placeholder: placeholder, in: $0) }).first
-      else { return "no field \(placeholder)" }
+      guard let field = field(placeholder) else { return "no field \(placeholder)" }
       guard field.window?.makeFirstResponder(field) == true, let editor = field.currentEditor() as? NSTextView else {
         return "no focus"
       }
@@ -577,6 +600,10 @@ import SwitchboardCore
       // The field editor ends editing on a new line, and the field then runs its SwiftUI onSubmit.
       editor.insertNewline(nil)
       return "submitted"
+    }
+
+    private static func field(_ placeholder: String) -> NSTextField? {
+      roots.lazy.compactMap { TerminalSelfTest.textField(placeholder: placeholder, in: $0) }.first
     }
 
     /// Chooses `title` in the pop-up button that offers it, in any of the app's windows, as a click on its menu item
@@ -787,8 +814,9 @@ import SwitchboardCore
     /// in the hidden test window does not change the selection, so the step uses the table's own selection call. The
     /// table reports the change to SwiftUI the way it reports a click.
     private static func selectRow(_ name: String, extending: Bool) -> String {
-      guard let root = window?.contentView else { return "no window" }
-      guard let anchor = ClickAnchorView.find(name, in: root) ?? scrollIntoView(name, in: root) else {
+      guard
+        let anchor = roots.lazy.compactMap({ ClickAnchorView.find(name, in: $0) ?? scrollIntoView(name, in: $0) }).first
+      else {
         return "no \(name)"
       }
       guard let table = anchor.ancestor(NSTableView.self) else { return "\(name) is not in a table" }
@@ -870,6 +898,13 @@ import SwitchboardCore
     }
 
     static var window: NSWindow? { TerminalSelfTest.window }
+
+    private static var settingsWindow: NSWindow? {
+      NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.contains("Settings") == true }
+    }
+
+    /// The sheet on the main window, else the one on the Settings window.
+    private static var sheet: NSWindow? { window?.attachedSheet ?? settingsWindow?.attachedSheet }
 
     /// The content views of the main window and the app's other visible windows, the main window's first. A popover
     /// draws in a window of its own. A closed popover's window stays in `NSApp.windows` with its content, ordered out.

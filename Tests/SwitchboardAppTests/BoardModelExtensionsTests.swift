@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import os
@@ -66,6 +67,20 @@ enum SampleExtension {
     return info
   }
 
+  /// A secret without a value, a setting with one, and an optional setting without one.
+  static let settings: [ExtensionInfo.Setting] = [
+    .init(key: "key", label: "API key", secret: true, optional: false, value: nil, isSet: false),
+    .init(key: "project", label: "Project", secret: false, optional: false, value: "atlas", isSet: true),
+    .init(key: "team", label: "Team", secret: false, optional: true, value: nil, isSet: false),
+  ]
+
+  /// The settings with a saved key, which sbd reports without its value.
+  static let settingsWithKey: [ExtensionInfo.Setting] = {
+    var saved = settings
+    saved[0].isSet = true
+    return saved
+  }()
+
   static func entry(id: String = id, _ source: ExtensionOrigin = origin("a")) -> MarketplaceEntry {
     MarketplaceEntry(
       id: id, name: "Tickets", description: "Open tickets.", publisher: source.publisher, source: source.pin)
@@ -88,6 +103,9 @@ private final class FakeSbd: Sendable {
     var offers: [String: ExtensionOffer] = [:]
     /// Why sbd refuses each op.
     var refusals: [String: String] = [:]
+    /// Why each op fails after a part of its change: a removal whose folder stays, and a save that reached the
+    /// Keychain and not config.json.
+    var lateFailures: [String: String] = [:]
     /// The next requests of each op that wait for a signal.
     var holds: [String: [DispatchSemaphore]] = [:]
     /// The extensions with an update, which sbd knows once it has read the marketplaces.
@@ -166,6 +184,23 @@ private final class FakeSbd: Sendable {
       let order = args["order"]?.strings ?? []
       state.installed.sort { (order.firstIndex(of: $0.id) ?? .max) < (order.firstIndex(of: $1.id) ?? .max) }
       return ["order": .array(order.map(JSON.string))]
+    case "extension-rm":
+      guard state.installed.contains(where: { $0.id == id }) else { throw APIError("no \(id)") }
+      state.installed.removeAll { $0.id == id }
+      if let failure = state.lateFailures[op] { throw APIError(failure) }
+      return ["removed": .string(id), "links": 0]
+    case "extension-settings":
+      guard let index = state.installed.firstIndex(where: { $0.id == id }) else { throw APIError("no \(id)") }
+      guard let values = args["values"]?.object, !values.isEmpty else { throw APIError("no values") }
+      let failure = state.lateFailures[op]
+      for i in state.installed[index].settings.indices {
+        let setting = state.installed[index].settings[i]
+        guard let value = values[setting.key], setting.secret || failure == nil else { continue }
+        state.installed[index].settings[i].isSet = value != .null
+        if !setting.secret { state.installed[index].settings[i].value = value.string }
+      }
+      if let failure { throw APIError(failure) }
+      return try JSON(encoding: state.installed[index])
     default:
       return .null
     }
@@ -184,7 +219,15 @@ private final class FakeSbd: Sendable {
   }
 }
 
-/// A model on a `FakeSbd`. Each call of the model's extension API is here once.
+/// Each call of the API that opens the pane at an extension is here once.
+extension BoardModel {
+  /// The gear of the popover's row, and the button of the "needs settings" notice.
+  func openPane(at id: String) { openExtensionSettings(id) }
+  /// The extension whose place the pane shows.
+  var paneExtension: String? { extensionInSettings }
+}
+
+/// A model on a `FakeSbd`, with the Settings window open. Each call of the model's extension API is here once.
 @MainActor
 private struct Bench {
   let model = offlineModel()
@@ -201,6 +244,7 @@ private struct Bench {
       $0.updates = updates
     }
     model.send = sbd.send
+    model.settingsShown = true
   }
 
   // MARK: What the user does
@@ -216,7 +260,9 @@ private struct Bench {
   }
   /// Add from File…. `path` is what the user picks, or nil for a cancel.
   func addFile(_ path: String?) { model.addExtensionFromFile(in: .popover, chooseFile: { path }) }
-  func review(_ id: String = SampleExtension.id) { model.reviewExtension(id, in: .popover) }
+  func review(_ id: String = SampleExtension.id, in surface: ExtensionSurface = .popover) {
+    model.reviewExtension(id, in: surface)
+  }
   /// The buttons act on the review that the sheet drew.
   func approve() { sheet.map(model.approveExtension) }
   func cancel() { sheet.map(model.cancelExtensionReview) }
@@ -226,7 +272,43 @@ private struct Bench {
   func move(_ id: String, by offset: Int) { model.moveExtension(id, by: offset, in: .popover) }
   func drag(from offsets: IndexSet, to offset: Int) { model.moveExtensions(from: offsets, to: offset, in: .popover) }
 
+  /// The red button of the Settings window.
+  func closeSettings() { model.settingsShown = false }
+  /// The toolbar leaves out the + button beside a session in a narrow window.
+  func hideAddButton() { model.showsAddExtension = false }
+  /// Remove… in the pane, and the buttons of its confirmation.
+  func askToRemove(_ id: String = SampleExtension.id) { model.askToRemoveExtension(id) }
+  func confirmRemoval() { removal.map(model.removeExtension) }
+  func cancelRemoval() { model.extensions.removal = nil }
+  func signIn(_ id: String = SampleExtension.id) { model.signIn(to: id) }
+  func cancelSignIn(_ id: String = SampleExtension.id) { model.cancelSignIn(of: id) }
+  func signOut(_ id: String = SampleExtension.id) { model.signOutExtension(id, in: .settings) }
+  /// Save in the pane. `values` is what the form gives.
+  func save(_ values: [String: JSON], of id: String = SampleExtension.id) {
+    model.saveExtensionSettings(id, values, in: .settings)
+  }
+  /// Presses the button of the notice that the extension's tab shows.
+  func pressNotice(_ title: String, _ content: WorkItemsContent) throws {
+    let notice = try #require(WorkItemsNotice(content, source: "Tickets", id: SampleExtension.id))
+    model.press(try #require(notice.buttons.first { $0.title == title }), of: SampleExtension.id)
+  }
+
   // MARK: What the app shows
+
+  /// The confirmation that asks before a removal.
+  var removal: ExtensionRemoval? { model.extensions.removal }
+  /// What the pane says went wrong, about the sign-in and about everything else.
+  var paneError: String? {
+    let signIn = installed.first.flatMap { model.signInProgress(of: $0)?.error }
+    let errors = [error(in: .settings), signIn].compactMap { $0 }
+    return errors.isEmpty ? nil : errors.joined(separator: "\n")
+  }
+  /// Whether any stored property of the model holds the text, at any depth.
+  func modelHolds(_ text: String) -> Bool {
+    var all = ""
+    dump(model, to: &all)
+    return all.contains(text)
+  }
 
   var installed: [ExtensionInfo] { model.extensions.installed }
   var ids: [String] { installed.map(\.id) }
@@ -253,9 +335,42 @@ private struct Bench {
       await withCheckedContinuation { done in
         model.extensionWork.async(flags: .barrier) { done.resume() }
       }
+      await withCheckedContinuation { done in
+        model.itemWork.async(flags: .barrier) { done.resume() }
+      }
       try? await Task.sleep(for: .milliseconds(10))
     }
   }
+}
+
+/// The settings form of the pane. Each call of its API is here once.
+private struct SettingsForm {
+  private var form: ExtensionSettingsForm
+
+  init(_ settings: [ExtensionInfo.Setting]) { form = ExtensionSettingsForm(settings) }
+
+  enum Edit: Sendable {
+    case type(String, in: String)
+    /// The button that removes a saved secret.
+    case clear(String)
+  }
+
+  mutating func apply(_ edit: Edit) {
+    switch edit {
+    case .type(let text, let key): form.setText(text, of: key)
+    case .clear(let key): form.clear(key)
+    }
+  }
+  /// Takes a newer answer of sbd.
+  mutating func load(_ settings: [ExtensionInfo.Setting]) { form.load(settings) }
+  /// Save: gives the values to send, and empties the secret's field.
+  mutating func save() -> [String: JSON] { form.save() }
+
+  /// What Save would send now.
+  var values: [String: JSON] { form.values }
+  func text(_ key: String) -> String { form.text(of: key) }
+  /// Whether the pane says that sbd has a value for the secret, and offers to remove it.
+  func saysSaved(_ key: String) -> Bool { form.isSaved(key) }
 }
 
 /// The arguments of an install of a marketplace's offer.
@@ -851,6 +966,25 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     }
   }
 
+  /// The user went to a session while the app read the file, and no + button is there to show the popover.
+  @Test func aRefusedFileWaitsForTheAddButtonToComeBack() async throws {
+    let bench = Bench()
+    bench.sbd.change { $0.refusals = ["extension-preview": "not a manifest"] }
+    let gate = bench.sbd.holdNext("extension-preview")
+    defer { gate.signal() }
+    try await withFile(Data(SampleExtension.json().text.utf8)) { file in
+      bench.addFile(file.path)
+      await bench.sbd.sent.wait(for: "extension-preview")
+    }
+    bench.hideAddButton()
+
+    gate.signal()
+    await settle { bench.error() != nil }
+
+    #expect(bench.error()?.contains("not a manifest") == true)
+    #expect(bench.model.extensions.hasUnseenProblem)
+  }
+
   @Test func aCancelledFilePanelDoesNothing() async {
     let bench = Bench()
 
@@ -973,5 +1107,383 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
 
     #expect(bench.sbd.installedIds == ["acme.b", "acme.c", "acme.a"])
     #expect(bench.ids == ["acme.b", "acme.c", "acme.a"])
+  }
+
+  // MARK: The Settings window's sheets
+
+  @Test func closingSettingsLetsTheNextReviewOpen() async throws {
+    let next = SampleExtension.offer(SampleExtension.manifest(id: "acme.next"))
+    let bench = Bench(installed: [SampleExtension.info(state: .needsApproval)], offers: [next])
+    await bench.loaded()
+    bench.review(in: .settings)
+    #expect(try await bench.waitForSheet().surface == .settings)
+    bench.get(next.id)
+    await settle { bench.error() != nil }
+
+    bench.closeSettings()
+    await settle { bench.sheet?.offer == next }
+
+    #expect(bench.sheet?.offer == next)
+    #expect(bench.sheet?.surface == .popover)
+    #expect(bench.sbd.requests("extension-approve").isEmpty)
+  }
+
+  /// Where a review of the Settings window is when the window closes, beside on the screen.
+  enum Hidden: CaseIterable, Sendable { case behindTheOtherSheet, onItsWay }
+
+  @Test(arguments: Hidden.allCases)
+  func aReviewOfAClosedSettingsWindowHoldsUpNoOther(_ hidden: Hidden) async throws {
+    let ids = ["acme.first", "acme.settings", "acme.next"]
+    let bench = Bench(offers: ids.map { SampleExtension.offer(SampleExtension.manifest(id: $0)) })
+    switch hidden {
+    case .behindTheOtherSheet:
+      bench.get("acme.first")
+      _ = try await bench.waitForSheet()
+      bench.get("acme.settings", in: .settings)
+      await settle { !bench.model.extensions.waitingReviews.isEmpty }
+      bench.closeSettings()
+      #expect(bench.sheet?.extensionID == "acme.first", "the main window's sheet stays")
+    case .onItsWay:
+      let gate = bench.sbd.holdNext("extension-preview")
+      bench.get("acme.settings", in: .settings)
+      await bench.sbd.sent.wait(for: "extension-preview")
+      bench.closeSettings()
+      gate.signal()
+      await bench.drain()
+      #expect(bench.sheet == nil)
+    }
+
+    bench.get("acme.next")
+    await bench.drain()
+    if hidden == .behindTheOtherSheet { bench.cancel() }
+    await settle { bench.sheet?.extensionID == "acme.next" }
+
+    #expect(bench.sheet?.extensionID == "acme.next")
+    #expect(bench.model.extensions.waitingReviews.isEmpty)
+  }
+
+  // MARK: The buttons of the tab's notices
+
+  /// The app reads the installed extensions only while the popover or the pane is open, so its list is missing or old.
+  @Test(arguments: [false, true])
+  func theApprovalNoticeOpensTheSheetForWhatSbdListsNow(_ hasOldList: Bool) async throws {
+    let bench = Bench(installed: [SampleExtension.info()])
+    if hasOldList { await bench.loaded() }
+    let now = SampleExtension.info(SampleExtension.moved(), state: .needsApproval)
+    bench.sbd.change { $0.installed = [now] }
+
+    try bench.pressNotice("Review…", .needsApproval)
+    let sheet = try await bench.waitForSheet()
+
+    #expect(sheet.surface == .popover)
+    #expect(sheet.permissions.hash == now.permissionsHash)
+    #expect(bench.sbd.actions.isEmpty)
+  }
+
+  @Test func theApprovalNoticeSaysWhyNoSheetOpens() async throws {
+    let bench = Bench()
+    bench.sbd.change { $0.refusals = ["extensions": "sbd says no"] }
+
+    try bench.pressNotice("Review…", .needsApproval)
+    await bench.sbd.sent.wait(for: "extensions")
+    await bench.drain()
+
+    #expect(bench.sheet == nil)
+    #expect(bench.model.extensions.hasUnseenProblem || bench.model.actionError != nil)
+  }
+
+  /// The user clicked in the tab, where the dot on + doesn't say what happened.
+  @Test func theApprovalNoticeOfARemovedExtensionSaysSoInTheMainWindow() async throws {
+    let bench = Bench()
+
+    try bench.pressNotice("Review…", .needsApproval)
+    await bench.sbd.sent.wait(for: "extensions")
+    await bench.drain()
+
+    #expect(bench.sheet == nil)
+    #expect(bench.model.actionError?.contains(SampleExtension.id) == true)
+    #expect(!bench.model.extensions.hasUnseenProblem)
+  }
+
+  @Test func theSettingsNoticeOpensThePaneAtTheExtension() throws {
+    let bench = Bench()
+    let opened = Counter()
+    bench.model.showSettings = { opened.increment() }
+
+    try bench.pressNotice("Open Settings…", .needsSettings)
+
+    #expect(opened.value == 1)
+    #expect(bench.model.settingsTab == .extensions)
+    #expect(bench.model.paneExtension == SampleExtension.id)
+  }
+
+  // MARK: The sign-in in the pane
+
+  nonisolated private static let signedOut = SignInProgress(signedIn: false, waiting: false)
+  nonisolated private static let waiting = SignInProgress(signedIn: false, waiting: true)
+  nonisolated private static let signedIn = SignInProgress(signedIn: true, waiting: false)
+
+  private func benchWithSignIn(_ signIn: SignInProgress) async -> Bench {
+    var info = SampleExtension.info()
+    info.signIn = signIn
+    let bench = Bench(installed: [info])
+    await bench.loaded()
+    return bench
+  }
+
+  enum SignInAction: CaseIterable, Sendable {
+    case signIn, cancel, signOut
+
+    var op: String {
+      switch self {
+      case .signIn: "extension-signin"
+      case .cancel: "extension-signin-cancel"
+      case .signOut: "extension-signout"
+      }
+    }
+    var before: SignInProgress {
+      switch self {
+      case .signIn: signedOut
+      case .cancel: waiting
+      case .signOut: signedIn
+      }
+    }
+    @MainActor fileprivate func run(_ bench: Bench) {
+      switch self {
+      case .signIn: bench.signIn()
+      case .cancel: bench.cancelSignIn()
+      case .signOut: bench.signOut()
+      }
+    }
+  }
+
+  @Test(arguments: SignInAction.allCases)
+  func aSignInButtonSendsItsRequest(_ action: SignInAction) async {
+    let bench = await benchWithSignIn(action.before)
+
+    action.run(bench)
+    await bench.sbd.sent.wait(for: action.op)
+    await bench.drain()
+
+    #expect(bench.sbd.actions == [action.op])
+    #expect(bench.sbd.requests(action.op) == [["id": .string(SampleExtension.id)]])
+    #expect(bench.paneError == nil)
+  }
+
+  @Test(arguments: SignInAction.allCases)
+  func aRefusedSignInButtonSaysSoInThePane(_ action: SignInAction) async {
+    let bench = await benchWithSignIn(action.before)
+    bench.sbd.change { $0.refusals = [action.op: "sbd says no"] }
+
+    action.run(bench)
+    await settle { bench.paneError != nil }
+
+    #expect(bench.paneError?.contains("sbd says no") == true)
+    #expect(bench.model.actionError == nil)
+  }
+
+  /// The button that the pane offers of the three, if any. sbd refuses a sign-in to an extension that is off or not
+  /// approved.
+  @Test(
+    arguments: [
+      (nil, true, .ready, nil), (signedOut, true, .needsSignIn, "Sign In"), (waiting, true, .needsSignIn, "Cancel"),
+      (signedIn, true, .ready, "Sign Out"), (signedOut, false, .needsSignIn, nil),
+      (signedOut, true, .needsApproval, nil),
+    ] as [(SignInProgress?, Bool, SourceDescriptor.State, String?)])
+  func thePaneOffersTheSignInButtonThatHelpsNow(
+    _ signIn: SignInProgress?, _ isOn: Bool, _ state: SourceDescriptor.State, _ button: String?
+  ) {
+    var info = SampleExtension.info(enabled: isOn, state: state)
+    info.signIn = signIn
+
+    let titles = ExtensionRow(info).signInButtons.map(\.title)
+
+    #expect(titles.filter(["Sign In", "Cancel", "Sign Out"].contains) == [button].compactMap { $0 })
+  }
+
+  // MARK: Remove
+
+  @Test func aRemovalAsksFirst() async throws {
+    let bench = Bench(installed: [SampleExtension.info()])
+    await bench.loaded()
+
+    bench.askToRemove()
+    #expect(try #require(bench.removal).title.contains("Tickets"))
+    await bench.drain()
+    #expect(bench.sbd.actions.isEmpty)
+
+    bench.cancelRemoval()
+    await bench.drain()
+    #expect(bench.sbd.actions.isEmpty)
+    #expect(bench.ids == [SampleExtension.id])
+
+    bench.askToRemove()
+    bench.confirmRemoval()
+    await settle { bench.ids.isEmpty }
+
+    #expect(bench.sbd.actions == ["extension-rm"])
+    #expect(bench.sbd.requests("extension-rm") == [["id": .string(SampleExtension.id)]])
+    #expect(bench.ids.isEmpty)
+    #expect(bench.removal == nil)
+    #expect(bench.error(in: .settings) == nil)
+  }
+
+  /// `waiting` is nil for a source that updates no items. An extension that is off has no source, so the app doesn't
+  /// know its count.
+  @Test(
+    arguments: [
+      (true, 2, "2 items wait"), (true, 1, "1 item waits"), (true, 0, nil), (true, nil, nil),
+      (false, nil, "may still wait"),
+    ]
+      as [(Bool, Int?, String?)])
+  func theConfirmationSaysWhatHappensToTheItems(_ hasSource: Bool, _ waiting: Int?, _ count: String?) async throws {
+    let bench = Bench(installed: [SampleExtension.info(enabled: hasSource)])
+    await bench.loaded()
+    if hasSource {
+      bench.model.apply(itemSources: [
+        SourceDescriptor(
+          id: SampleExtension.id, title: "Tickets", symbol: "tray", kind: .extension,
+          views: [.init(id: "open", title: "Open")], links: waiting.map { .init(takesOver: false, waiting: $0) })
+      ])
+    }
+
+    bench.askToRemove()
+    let message = try #require(bench.removal).message
+
+    #expect(message.contains("stay as they are") && message.contains("tracker"), "\(message)")
+    if let count {
+      #expect(message.contains(count), "\(message)")
+    } else {
+      #expect(!message.contains("wait") && !message.contains(where: \.isNumber), "\(message)")
+    }
+  }
+
+  /// sbd fails before it changes anything, or after the removal because the folder stays. The row follows what sbd
+  /// lists, and the error shows in both cases.
+  @Test(arguments: [false, true])
+  func aFailedRemovalShowsWhyAndTheRowsThatSbdLists(_ isGone: Bool) async {
+    let bench = Bench(installed: [SampleExtension.info()])
+    await bench.loaded()
+    let failure = ["extension-rm": "sbd says no"]
+    bench.sbd.change { if isGone { $0.lateFailures = failure } else { $0.refusals = failure } }
+
+    bench.askToRemove()
+    bench.confirmRemoval()
+    await settle { bench.error(in: .settings) != nil && bench.ids.isEmpty == isGone }
+    await bench.drain()
+
+    #expect(bench.error(in: .settings)?.contains("sbd says no") == true)
+    #expect(bench.model.actionError == nil)
+    #expect(bench.ids == (isGone ? [] : [SampleExtension.id]))
+  }
+
+  // MARK: The settings form
+
+  nonisolated private static let key = "made-up-key-7f3a9c51"
+
+  /// `isSet` says whether sbd has a key. An empty secret field is also what the user sees before they type, so only the
+  /// clear button removes a key.
+  @Test(
+    arguments: [
+      (true, [], [:]),
+      (true, [.type("nova", in: "project"), .type("atlas", in: "project")], [:]),
+      (true, [.type("nova", in: "project")], ["project": "nova"]),
+      (true, [.type("", in: "project")], ["project": .null]),
+      (true, [.type("blue", in: "team"), .type("", in: "team")], [:]),
+      (false, [.type(key, in: "key")], ["key": .string(key)]),
+      (true, [.type(key, in: "key"), .type("", in: "key")], [:]),
+      (true, [.clear("key")], ["key": .null]),
+      (true, [.clear("key"), .type(key, in: "key")], ["key": .string(key)]),
+    ] as [(Bool, [SettingsForm.Edit], [String: JSON])])
+  fileprivate func theFormSendsOnlyWhatTheUserChanged(
+    _ isSet: Bool, _ edits: [SettingsForm.Edit], _ values: [String: JSON]
+  ) {
+    var form = SettingsForm(isSet ? SampleExtension.settingsWithKey : SampleExtension.settings)
+
+    edits.forEach { form.apply($0) }
+
+    #expect(form.values == values)
+  }
+
+  /// sbd never sends a key, so the field is empty either way and only the words differ.
+  @Test func onlyASavedKeyIsShownAsSaved() {
+    let (without, with) = (SettingsForm(SampleExtension.settings), SettingsForm(SampleExtension.settingsWithKey))
+
+    #expect(!without.saysSaved("key") && with.saysSaved("key"))
+    #expect(without.text("key") == "" && with.text("key") == "")
+    #expect(with.text("project") == "atlas" && with.text("team") == "")
+  }
+
+  /// The open pane reads the extensions every few seconds.
+  @Test func aNewerAnswerKeepsWhatTheUserTyped() {
+    var form = SettingsForm(SampleExtension.settings)
+    form.apply(.type(Self.key, in: "key"))
+    form.apply(.type("nova", in: "project"))
+    var newer = SampleExtension.settingsWithKey
+    newer[1].value = "zeta"
+    (newer[2].value, newer[2].isSet) = ("blue", true)
+
+    form.load(newer)
+
+    #expect(form.text("team") == "blue")
+    #expect(form.text("project") == "nova")
+    #expect(form.values == ["key": .string(Self.key), "project": "nova"])
+  }
+
+  /// sbd saves the key to the Keychain before it writes config.json, so a save that fails late has saved the key.
+  enum Save: CaseIterable, Sendable { case works, refused, failsAfterTheKey }
+
+  /// The errors quote the key, which the app must not pass on.
+  @Test(arguments: Save.allCases)
+  func noKeyStaysAfterASave(_ save: Save) async throws {
+    var info = SampleExtension.info(state: .needsSettings)
+    info.settings = SampleExtension.settings
+    let bench = Bench(installed: [info])
+    await bench.loaded()
+    bench.model.settingsError = Self.key
+    try #require(bench.modelHolds(Self.key), "the search finds a key in the model")
+    bench.model.settingsError = nil
+    let failure = ["extension-settings": "can't save \(Self.key) now"]
+    bench.sbd.change {
+      if save == .refused { $0.refusals = failure }
+      if save == .failsAfterTheKey { $0.lateFailures = failure }
+    }
+    var form = SettingsForm(bench.installed[0].settings)
+    form.apply(.type(Self.key, in: "key"))
+    form.apply(.type("nova", in: "project"))
+    let reads = bench.sbd.requests("extensions").count
+
+    bench.save(form.save())
+    #expect(form.text("key") == "")
+    await settle { bench.sbd.requests("extensions").count > reads }
+    await bench.drain()
+    form.load(bench.installed[0].settings)
+
+    #expect(
+      bench.sbd.requests("extension-settings") == [
+        ["id": .string(SampleExtension.id), "values": ["key": .string(Self.key), "project": "nova"]]
+      ])
+    #expect(
+      !bench.sbd.sent.value.contains { $0.op != "extension-settings" && JSON.object($0.args).text.contains(Self.key) })
+    #expect(!bench.modelHolds(Self.key))
+    #expect(!bench.model.activity.buffer.contains { $0.data.text.contains(Self.key) })
+    #expect((bench.error(in: .settings)?.contains("can't save") == true) == (save != .works))
+    #expect(bench.model.actionError == nil && bench.model.settingsError == nil)
+    #expect(form.text("key") == "")
+    #expect(form.saysSaved("key") == (save != .refused))
+    #expect(form.text("project") == "nova", "the user doesn't type it again")
+    #expect(form.values == (save == .works ? [:] : ["project": "nova"]))
+  }
+
+  /// sbd refuses a request without values.
+  @Test func aSaveWithoutAChangeSendsNothing() async {
+    let bench = Bench(installed: [SampleExtension.info()])
+    await bench.loaded()
+
+    bench.save([:])
+    await bench.drain()
+
+    #expect(bench.sbd.actions.isEmpty)
+    #expect(bench.error(in: .settings) == nil)
   }
 }

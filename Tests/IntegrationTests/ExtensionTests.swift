@@ -390,6 +390,8 @@ import os
 
     #expect(list.items == good.items)
     #expect(list.error?.contains("Keychain") == true, "\(list.error ?? "")")
+    let shown = try b.sbd.sb("ext")
+    #expect(shown.contains("sbd can't tell") && !shown.contains("not set"), "\(shown)")
   }
 
   /// Another key can belong to another person, whose items differ.

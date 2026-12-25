@@ -36,6 +36,7 @@ struct ViewPicker: View {
         if showsAdd { AddExtensionButton() }
       }
       .fixedSize()
+      .onChange(of: showsAdd, initial: true) { model.showsAddExtension = showsAdd }
       .background {
         ToolbarItemResizer(
           labels: strip.shown.map { label($0, now) }, showsMore: !strip.more.isEmpty, showsAdd: showsAdd)

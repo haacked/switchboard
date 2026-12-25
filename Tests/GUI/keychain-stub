@@ -1,0 +1,48 @@
+#!/bin/sh
+# A stand-in for /usr/bin/security, so no GUI check reads or writes the login Keychain. A check copies it into a folder.
+# The copy keeps one file per item in keychain/ beside it, and logs each run's arguments in keychain/calls.log.
+# While keychain/fail-deletes exists, each deletion fails and deletes nothing. fail-finds and fail-adds do the same for
+# the reads and the additions.
+set -f
+dir="$(dirname "$0")/keychain"
+mkdir -p "$dir"
+printf '%s\n' "$*" >>"$dir/calls.log"
+command=$1
+if [ "$command" = -i ]; then
+  read -r line || exit 1
+  # shellcheck disable=SC2086 # sbd sends one line of words without spaces or quotes.
+  set -- $line
+  command=$1
+fi
+shift
+service='' account='' password=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+  -s) service=$2; shift 2 ;;
+  -a) account=$2; shift 2 ;;
+  -w) password=${2:-}; shift; [ $# -eq 0 ] || shift ;;
+  *) shift ;;
+  esac
+done
+item="$dir/$service"
+if [ -e "$dir/fail-${command%%-*}s" ]; then
+  echo "the Keychain is locked" >&2
+  exit 45
+fi
+case "$command" in
+add-generic-password)
+  mkdir -p "$item"
+  printf %s "$password" >"$item/$account"
+  ;;
+find-generic-password)
+  [ -f "$item/$account" ] || exit 44
+  cat "$item/$account"
+  echo
+  ;;
+delete-generic-password)
+  first=$(find "$item" -type f 2>/dev/null | head -n 1)
+  [ -n "$first" ] || exit 44
+  rm "$first"
+  ;;
+*) exit 1 ;;
+esac
