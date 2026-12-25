@@ -145,6 +145,15 @@ public struct Session: Codable, Equatable, Sendable {
   public var reclaim: Box<Reclaim>?
   /// The pause or the removal that the session asked for and that sbd applies when its turn ends.
   public var atTurnEnd: Box<TurnEndAction>?
+  /// What sbd did with the worktree since the session was marked Done. Nil when sbd has nothing to say about it, and
+  /// in a session that an older sbd stored.
+  public var doneWorktree: Box<DoneWorktree>?
+  /// True once sbd put back every saved file of the worktree that it could, while some stay saved. Without it, saved
+  /// files keep claude from starting. `doneWorktree` can't hold it, because `done` and `undone` replace that record.
+  public var savedFilesSettled: Bool?
+  /// True from when a resume starts to recreate a worktree whose folder's mode and group a removal by sbd stored, until
+  /// the new folder is as private as the old one was. `doneWorktree` can't hold it either.
+  public var worktreeResuming: Bool?
   /// When the session last entered Done, in ms since the epoch, or nil while it is not Done. A restart replays every
   /// event under the current session, so the replayed `stateSince` can't give this time.
   public var doneSince: Int64?
@@ -628,6 +637,17 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var reclaim: Box<Reclaim>?
   /// The pause or the removal that the session asked for and that sbd applies when its turn ends.
   public var atTurnEnd: Box<TurnEndAction>?
+  /// What sbd did with the worktree since the session was marked Done, or nil when it has nothing to say about it.
+  public var doneWorktree: Box<DoneWorktree>?
+  /// True when sbd starts claude only after a resume, because the worktree's folder is back, or files that sbd saved
+  /// from it wait, and no resume finished with them. Nil otherwise, also while the folder of a removed worktree is gone.
+  public var resumeUnfinished: Bool?
+  /// The folder in sbd's home that holds files that sbd saved from the session's worktree, or nil when it holds none. A
+  /// removal of the session with its worktree deletes them, whether or not the worktree is back.
+  public var savedFilesFolder: String?
+  /// Where the worktree's folder is while sbd neither deleted it nor could put it back, or nil. sbd starts nothing in
+  /// the session until the user moves it away.
+  public var worktreeSetAside: String?
   /// The input context of a Manager conversation's latest turn, or nil for every other session and while no turn
   /// has reported one since the last `/clear` or compaction.
   public var contextTokens: Int?
@@ -788,7 +808,8 @@ private let timestamp = ISO8601DateFormatter()
 
 /// Writes a timestamped line to stderr, which launchd sends to sbd.log.
 public func logLine(_ message: String) {
-  FileHandle.standardError.write(Data("\(timestamp.string(from: Date())) \(message)\n".utf8))
+  // `write(_:)` would end the process when the write fails, such as on a full disk.
+  try? FileHandle.standardError.write(contentsOf: Data("\(timestamp.string(from: Date())) \(message)\n".utf8))
 }
 
 public enum Version {

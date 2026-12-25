@@ -24,7 +24,8 @@ extension Service {
       let e = entries[id]!
       if e.facts.cleanedUp != nil { throw APIError("\(mention(id)) is already cleaned up") }
       try requireNoTurn(e)
-      guard removing.insert(id).inserted else { throw APIError("\(id) is being deleted") }
+      if let refusal = removingRefusal(id) { throw refusal }
+      removing.insert(id)
       return (e.session, e.facts.pr, sharedSession(e.session))
     }
     defer { queue.sync { _ = removing.remove(session.id) } }
@@ -43,21 +44,15 @@ extension Service {
         // The branch's git config goes with the branch, and the worktree's own config goes with the worktree.
         // A branch that stays has its remote read too, because a later delete can remove both.
         remote = branchName.isEmpty ? nil : try trackedRemote(session.cwd, branchName, at: at)
-        let fresh = try freshSnapshot(of: session)
-        let stop: PaneStop = try queue.sync {
-          guard let e = entries[session.id], e.session.cwd == session.cwd, !starting.contains(session.id) else {
-            throw APIError("\(session.mention) changed while it was being cleaned up")
-          }
-          try requireNoTurn(e)
-          install(fresh, of: session)
-          try scope.require()
-          if let refusal = orphanedRestoreRefusal(session.id) { throw refusal }
-          let stop = try beginPaneStop(session.id, ancestry: ancestry, command: command)
-          // A run sbd started is below no pane, so no pane stop reaches it.
-          cancelRuns(of: session.id)
-          return stop
-        }
-        try finishPaneStop(session, stop, again: "run `\(command)` again")
+        try stopPanes(
+          of: session, in: scope, ancestry: ancestry, command: command, again: "run `\(command)` again",
+          cancelRunsFirst: false,
+          beforeInstall: {
+            guard let e = entries[session.id], e.session.cwd == session.cwd, !starting.contains(session.id) else {
+              throw APIError("\(session.mention) changed while it was being cleaned up")
+            }
+            try requireNoTurn(e)
+          })
         _ = try checkCleanup(session, pr: pr, sharedWith: sharedWith, at: at)
         return try releaseFiles(
           session, repo: repo, branch: branch, supacode: supacode, pr: pr, branchName: branchName,
@@ -148,10 +143,10 @@ extension Service {
   /// folder. For a session on a host, it throws `HostUnread` unless the host answered the check, so a folder
   /// is reported gone only when the host said so. It throws `FolderGone` only when the site confirms that the
   /// folder does not exist. A folder that the site can't read throws an error that a later retry can pass, and so does
-  /// a folder whose worktree `resume` is recreating.
+  /// a folder whose worktree `resume` is recreating or sbd is removing because the session was marked Done.
   func requireFolder(_ session: Session) throws {
     try refuseNotStarted(session)
-    if let refusal = recreatingRefusal(session.id) { throw refusal }
+    if let refusal = recreatingRefusal(session.id) ?? doneWorktreeRefusal(session.id) { throw refusal }
     let site = site(for: session)
     let exists = try site.confirmed("the folder of \(session.id)") { $0.exists(session.cwd) }
     guard !exists else { return }
@@ -161,6 +156,7 @@ extension Service {
     if entries[session.id]?.facts.cleanedUp != nil {
       throw FolderGone(description: "\(session.mention) was cleaned up, and its worktree is gone.")
     }
+    if worktreeSetAside(session) != nil, let refusal = doneWorktreeRefusal(folder: session.cwd) { throw refusal }
     let recreate =
       entries[session.id].map(canRecreateWorktree) == true
       ? " Resume the session to recreate its worktree: sb resume \(session.id)" : ""

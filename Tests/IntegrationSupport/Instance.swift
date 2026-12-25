@@ -141,6 +141,8 @@ final class Instance {
       // The removal job starts a queued session at once, so a test that waits for a removal does not wait out the
       // undo window. A test that checks the undo window sets it.
       "removalDelaySeconds": 0,
+      // A session that a test marks done keeps its worktree. The DoneWorktree suites turn the setting on.
+      "doneWorktrees": ["remove": false],
       // The stub draws its prompt box once, right after SessionStart, and never redraws it. So a message that waits
       // for claude's SessionStart does not wait out 1.5 s.
       "pasteSettleSeconds": .number(Instance.pasteSettleSeconds),
@@ -259,13 +261,18 @@ final class Instance {
   /// line that holds a paste's end marker only once Enter's new line arrives.
   func completePastes() -> Int { stubInputCount("\u{1B}[201~") }
 
+  /// The session's transcripts, which the stub writes in the projects folder of the account that claude ran in. A
+  /// session that never got a prompt has none.
+  func transcriptPaths(_ s: SessionSummary) -> [String] { transcripts(of: s.claudeSessionId, in: home.path) }
+
+  private func transcripts(of claudeSessionId: String, in root: String) -> [String] {
+    let files = FileManager.default.enumerator(atPath: root)?.compactMap { $0 as? String } ?? []
+    return files.filter { $0.hasSuffix("/\(claudeSessionId).jsonl") }.map { "\(root)/\($0)" }
+  }
+
   /// Whether the session's transcript holds a line with the text.
   func transcriptContains(_ s: SessionSummary, _ text: String) -> Bool {
-    let files = FileManager.default.enumerator(atPath: home.path)?.compactMap { $0 as? String } ?? []
-    return files.contains {
-      $0.hasSuffix("/\(s.claudeSessionId).jsonl")
-        && (try? String(contentsOfFile: "\(home.path)/\($0)", encoding: .utf8))?.contains(text) == true
-    }
+    transcriptPaths(s).contains { (try? String(contentsOfFile: $0, encoding: .utf8))?.contains(text) == true }
   }
 
   /// Runs sb and returns its output. It throws when sb fails.
@@ -1100,9 +1107,10 @@ extension Instance {
   /// `boxBin` before any other, because the stub's remote shell inherits sbd's PATH.
   static func remote(
     host extra: [String: JSON] = [:], hosts more: [String: JSON] = [:], config settings: [String: JSON] = [:],
-    accounts: [String] = [], boxBin: Bool = false
+    accounts: [String] = [], codexAccounts: [String] = [], boxBin: Bool = false
   ) throws -> Instance {
-    let sbd = try unstartedRemote(host: extra, hosts: more, config: settings, accounts: accounts, boxBin: boxBin)
+    let sbd = try unstartedRemote(
+      host: extra, hosts: more, config: settings, accounts: accounts, codexAccounts: codexAccounts, boxBin: boxBin)
     try sbd.startSbd()
     return sbd
   }
@@ -1111,11 +1119,12 @@ extension Instance {
   /// programs here does not have to start sbd again.
   private static func unstartedRemote(
     host extra: [String: JSON] = [:], hosts more: [String: JSON] = [:], config settings: [String: JSON] = [:],
-    accounts: [String] = [], boxBin: Bool = false
+    accounts: [String] = [], codexAccounts: [String] = [], boxBin: Bool = false
   ) throws -> Instance {
     let hosts = ["mini": remoteHost(boxDestination, extra)].merging(more) { $1 }
     let sbd = try Instance(
-      accounts: accounts, config: hostsConfig(hosts).merging(machineLogConfig) { $1 }.merging(settings) { $1 },
+      accounts: accounts, codexAccounts: codexAccounts,
+      config: hostsConfig(hosts).merging(machineLogConfig) { $1 }.merging(settings) { $1 },
       startingSbd: false)
     try sbd.prepareBox()
     let path = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
@@ -1201,10 +1210,7 @@ extension Instance {
   func boxStubArgs() -> [String] { boxStubCalls().map(\.args).filter { !$0.hasPrefix("agents") } }
 
   /// The session's transcript files under the box's home.
-  func boxTranscripts(_ claudeSessionId: String) -> [String] {
-    let files = FileManager.default.enumerator(atPath: boxSB)?.compactMap { $0 as? String } ?? []
-    return files.filter { $0.hasSuffix("/\(claudeSessionId).jsonl") }.map { "\(boxSB)/\($0)" }
-  }
+  func boxTranscripts(_ claudeSessionId: String) -> [String] { transcripts(of: claudeSessionId, in: boxSB) }
 
   /// The lines of the Mac's machine log that hold any of the texts, at any depth and inside any word.
   func macCalls(holding texts: [String]) throws -> [MachineCall] {

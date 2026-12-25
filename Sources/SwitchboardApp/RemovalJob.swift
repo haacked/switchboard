@@ -7,7 +7,8 @@ struct RemovalStatus: Equatable {
   var sessions: [SessionSummary]
   var notices: [RemovalNotice]
   var count: Int { sessions.count }
-  var warning: Bool { !notices.isEmpty }
+  /// Whether a part of a removal failed. A notice of saved files names files that the removal was meant to keep.
+  var warning: Bool { notices.contains { $0.savedFiles != true } }
 
   var title: String { count > 0 ? DoneRemovalText.removing(count) : DoneRemovalText.notices(notices.count) }
 

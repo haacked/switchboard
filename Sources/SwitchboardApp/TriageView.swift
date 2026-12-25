@@ -6,6 +6,7 @@ import SwitchboardCore
 struct TriageDetail: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
+  @State private var sidePanelShown = false
 
   enum Pane { case terminal, summary }
 
@@ -30,7 +31,8 @@ struct TriageDetail: View {
   var body: some View {
     let pane = Self.pane(for: session, showingTerminal: model.showingTerminal)
     VStack(spacing: 0) {
-      SessionHeader(session: session, placement: pane == .terminal ? .inboxTerminal : .inboxCard)
+      SessionHeader(
+        session: session, placement: pane == .terminal ? .inboxTerminal : .inboxCard, sidePanelShown: sidePanelShown)
       if pane == .terminal {
         SessionView(session: session, showsHeader: false)
       } else {
@@ -68,12 +70,16 @@ struct TriageDetail: View {
         if session.waitsToStart {
           // A follow-up has no claude to message yet.
           StartButton(session: session).padding(8)
+        } else if session.needsWorktreeResume {
+          // sbd refuses a message until a resume brings the worktree back.
+          ResumeWorktreeButton(session: session).padding(8)
         } else if session.runsClaude {
           MessageField(session: session.id, draft: model.inboxDraft(for: session), ref: session.triage?.ref)
             .padding(8)
         }
       }
     }
+    .onPreferenceChange(SidePanelShown.self) { [$sidePanelShown] in $sidePanelShown.wrappedValue = $0 }
     .task(id: Self.replyKey(session)) { model.loadReply(session) }
     .referenceRepo(session)
   }

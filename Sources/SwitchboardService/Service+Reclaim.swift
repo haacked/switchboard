@@ -186,7 +186,8 @@ extension Service {
         }
       plan.checks.append(("restore command", restoreRefusal))
       if atTop {
-        addPaths(to: &plan, keep: settings.keep + (repo?.keep ?? []), rebuildable: Set(repo?.rebuildable ?? []))
+        let rules = settings.rules(for: plan.repository)
+        addPaths(to: &plan, keep: rules.keep, rebuildable: rules.rebuildable)
       }
     }
     do {
@@ -228,33 +229,18 @@ extension Service {
   /// a path. It runs off the state queue.
   func pathsHoldingWork(_ paths: [String], in cwd: String) throws -> Set<String> {
     var held: Set<String> = []
-    // One `find` takes many paths, and the batches keep its arguments under the kernel's limit.
-    for start in stride(from: 0, to: paths.count, by: 200) {
-      let batch = paths[start..<min(start + 200, paths.count)].map {
-        (path: $0, folder: ReclaimPlan.absolute($0, in: cwd))
+    for path in paths {
+      let folder = ReclaimPlan.absolute(path, in: cwd)
+      let found = try FolderSearch(folder)
+      if let unreadable = found.unreadable {
+        let entry = unreadable.path.isEmpty ? path : "\(path)/\(unreadable.path)"
+        throw APIError("sbd can't read \(entry) in \(cwd): \(unreadable.problem)")
       }
-      let found = try mac.machine.run(
-        "/usr/bin/find",
-        ["-P"] + batch.map(\.folder) + [
-          "(", "-name", ".git", "-print0", "-prune", ")", "-o", "-name", "HEAD", "-print0",
-        ],
-        env: nil, input: nil, timeout: 300)
-      guard found.status == 0, !found.timedOut else {
-        throw APIError(
-          "can't search for git checkouts: \(found.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
-      }
-      for entry in found.stdout.split(separator: "\0").map(String.init) {
-        let checkout = (entry as NSString).deletingLastPathComponent
-        if (entry as NSString).lastPathComponent == "HEAD" {
-          // A bare repository has no `.git` entry. Nothing here shows that a remote has its commits, so it stays.
-          guard mac.machine.isFolder("\(checkout)/objects"), mac.machine.isFolder("\(checkout)/refs") else { continue }
-        } else if !checkoutHoldsWork(checkout) {
-          continue
-        }
-        for item in batch where checkout == item.folder || checkout.hasPrefix(item.folder + "/") {
-          held.insert(item.path)
-        }
-      }
+      // Nothing here shows that a remote has the commits of a bare repository, so it stays.
+      let holds =
+        !found.bareRepositories.isEmpty
+        || found.gitEntries.contains { checkoutHoldsWork(("\(folder)/\($0)" as NSString).deletingLastPathComponent) }
+      if holds { held.insert(path) }
     }
     return held
   }
@@ -262,17 +248,25 @@ extension Service {
   /// Whether the folder, which holds a `.git` entry, has changed, untracked, or ignored files, a tracked file whose
   /// changes `git status` skips, or commits that none of its remotes or tags has. An ignored file counts because no
   /// rule of the session's repository sorts a path inside another checkout. A folder that git can't read as a
-  /// checkout of its own counts, because nothing shows that it holds no work.
-  private func checkoutHoldsWork(_ folder: String) -> Bool {
+  /// checkout of its own counts, because nothing shows that it holds no work. So does one whose config holds a setting
+  /// that `untrustedGit` refuses.
+  func checkoutHoldsWork(_ folder: String) -> Bool {
+    (try? checkoutHoldsWork(folder, untrustedGit(folder, at: mac))) ?? true
+  }
+
+  /// `checkoutHoldsWork`, except that it throws `GitUnanswered` when git didn't answer. `git` is the one for the folder.
+  func checkoutHoldsWork(_ folder: String, _ git: UntrustedGit) throws -> Bool {
+    let site = git.site
     do {
-      let top = try gitOutput(folder, ["rev-parse", "--show-toplevel"], at: mac)
+      let top = try gitOutput(folder, ["rev-parse", "--show-toplevel"], at: site)
       guard try mac.samePath(top, folder) else { return true }
-      try requireNoHiddenChanges(folder, naming: folder, at: mac)
-      let changed = try gitOutput(
-        folder,
-        ["--no-optional-locks", "status", "--porcelain", "--ignored=matching", "--untracked-files=normal"], at: mac)
-      let unpushed = try gitOutput(folder, ["rev-list", "-n", "1", "--all", "--not", "--remotes", "--tags"], at: mac)
-      return !changed.isEmpty || !unpushed.isEmpty
+      try requireNoHiddenChanges(folder, naming: folder, strict: true, at: site)
+      // The folder of a submodule has a `.git` entry, so the callers check it by itself.
+      let status = try readStatus(folder, listingIgnored: true, strict: true, at: site)
+      let unpushed = try gitOutput(folder, ["rev-list", "-n", "1", "--all", "--not", "--remotes", "--tags"], at: site)
+      return status.changed > 0 || !status.ignored.isEmpty || !unpushed.isEmpty
+    } catch let unanswered as GitUnanswered {
+      throw unanswered
     } catch {
       return true
     }
@@ -315,22 +309,26 @@ extension Service {
   /// The refusal that names the processes that use the session's folder, or nil when none does. The session's own
   /// shell pane counts as no use while it runs no command. It runs off the state queue.
   func folderUseRefusal(_ session: Session) throws -> APIError? {
-    let shells = Self.loginShellNames(
-      listed: (try? String(contentsOfFile: "/etc/shells", encoding: .utf8)) ?? "", configured: mac.terminals().shell)
-    let (table, idleShell) = queue.sync { () -> (ProcessTable, Int?) in
-      let table = processes(of: session.id)
-      guard let row = paneRow(session.id, .shell), !row.dead else { return (table, nil) }
-      let idle = Self.isIdleShell(
-        command: table.command(of: row.pid), liveChildren: table.children(of: row.pid).filter { !$0.isZombie }.count,
-        shells: shells)
-      return (table, idle ? row.pid : nil)
-    }
-    let users = try mac.folderUsers(session.cwd).filter { $0.pid != idleShell }
+    let (table, idle) = queue.sync { (processes(of: session.id), idleShell(session.id)) }
+    let users = try mac.folderUsers(session.cwd).filter { $0.pid != idle }
     guard !users.isEmpty else { return nil }
     let named = users.map { "\($0.pid) (\(table.command(of: $0.pid) ?? "?"), \($0.use.rawValue) \($0.path))" }
     return APIError(
       "Processes use \(session.cwd): \(named.joined(separator: ", ")). Stop them, then reclaim \(session.mention) again."
     )
+  }
+
+  /// The pid of the session's shell pane while it runs no command, as `isIdleShell` decides, or nil. It runs on the
+  /// state queue, after `install` of a fresh snapshot.
+  func idleShell(_ id: String) -> Int? {
+    guard let row = paneRow(id, .shell), !row.dead else { return nil }
+    let shells = Self.loginShellNames(
+      listed: (try? String(contentsOfFile: "/etc/shells", encoding: .utf8)) ?? "", configured: mac.terminals().shell)
+    let table = processes(of: id)
+    let idle = Self.isIdleShell(
+      command: table.command(of: row.pid), liveChildren: table.children(of: row.pid).filter { !$0.isZombie }.count,
+      shells: shells)
+    return idle ? row.pid : nil
   }
 
   /// Whether a shell pane's process is the login shell that tmux started, with no command running. tmux starts the
@@ -501,7 +499,7 @@ extension Service {
     resolve: (String) -> (real: String, gone: [String]) = { resolved($0) }
   ) -> Bool {
     guard !folder.isEmpty, !root.isEmpty else { return false }
-    if path(folder, isAtOrInside: root) { return true }
+    if isPath(folder, atOrBelow: root) { return true }
     var inner = resolve(folder)
     var outer = resolve(root)
     // git can make the folder between the two lookups. The answers then describe two states of the disk.
@@ -515,7 +513,7 @@ extension Service {
     let whole = { (split: (real: String, gone: [String])) in
       split.gone.reduce(split.real) { ($0 as NSString).appendingPathComponent($1) }
     }
-    if path(whole(inner), isAtOrInside: whole(outer)) { return true }
+    if isPath(whole(inner), atOrBelow: whole(outer)) { return true }
     guard !outer.gone.isEmpty else { return false }
     // A folder inside one that is gone has the same deepest folder that exists.
     return inner.real == outer.real && inner.gone.count >= outer.gone.count
@@ -543,10 +541,6 @@ extension Service {
         rest = parent
       }
     }
-  }
-
-  private static func path(_ path: String, isAtOrInside root: String) -> Bool {
-    path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
   }
 
   /// Another session whose folder is the session's folder or a folder inside it, at the session's site. It runs on
@@ -577,10 +571,19 @@ extension Service {
     )
   }
 
-  /// The refusal for a new session's start in a folder on this Mac that a reclaim emptied or that `resume` is
-  /// recreating, or nil. It runs on the state queue.
-  func startRefusal(folder: String) -> APIError? {
+  /// The refusal for a new session's start in a folder on this Mac that a reclaim emptied, that `resume` is
+  /// recreating, that sbd set aside, or whose resume is unfinished, or nil. `existing` says that the folder was there
+  /// before the request. It runs on the state queue.
+  func startRefusal(folder: String, existing: Bool = false) -> APIError? {
     reclaimedFolderRefusal(folder: folder, site: nil) ?? recreatingRefusal(folder: folder)
+      ?? doneWorktreeRefusal(folder: folder) ?? unfinishedResumeRefusal(folder: folder, existing: existing)
+  }
+
+  /// Throws `startRefusal`, or that the folder is gone. The removal of a Done session's worktree can finish while a
+  /// request waits, so each request that puts a session in a folder calls it right before it stores the session.
+  func requireStartFolder(_ folder: String, existing: Bool = false) throws {
+    if let refusal = startRefusal(folder: folder, existing: existing) { throw refusal }
+    guard mac.machine.isFolder(folder) else { throw APIError("no folder \(folder)") }
   }
 
   /// Starts the restore of a reclaimed session that holds a message or a recorded request to start claude. It runs
@@ -596,7 +599,7 @@ extension Service {
     guard let resolved = realPath((path as NSString).deletingLastPathComponent), let top = realPath(root) else {
       return false
     }
-    return Self.path(resolved, isAtOrInside: top)
+    return isPath(resolved, atOrBelow: top)
   }
 
   /// The bytes free to this user on the volume of `path`, or nil when `statfs` fails.

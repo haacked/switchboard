@@ -68,7 +68,7 @@ struct SettingsOfflineNote: View {
   }
 }
 
-/// This Mac's live cap, the auto mode of new sessions, and the account of new sessions.
+/// This Mac's live cap, what new sessions start with, and what sbd does with Done sessions.
 struct GeneralSettings: View {
   @EnvironmentObject var model: BoardModel
   /// The number in the cap field. It reaches sbd on Return or when the field loses focus, not on each keystroke.
@@ -149,9 +149,18 @@ struct GeneralSettings: View {
           }
         }
         Text(
-          "sbd removes a session once it has been Done this long, with its worktree, and with its branch when its PR merged. It skips a session whose worktree has uncommitted or unpushed work, or that has an open to-do."
+          "sbd removes a session once it has been Done this long, with its worktree or the files that it saved from it, and with its branch when its PR merged. It skips a session whose worktree has uncommitted or unpushed work, or that has an open to-do."
         )
         .font(.caption).foregroundStyle(.secondary)
+      }
+      Section {
+        Toggle(
+          "Remove the worktree of a session marked done",
+          isOn: Binding(get: { model.removesDoneWorktrees }, set: { model.setRemoveDoneWorktrees($0) })
+        )
+        .disabled(offline || model.doneWorktrees.map { $0.problem != nil } ?? true)
+        Text(DoneWorktreeSettingText.caption(model.doneWorktrees, error: model.doneWorktreesError))
+          .font(.caption).foregroundStyle(.secondary)
       }
       Section {
         let rows = AccountMenu.rows(accounts: model.activeAccountChoices, usage: model.usage)
@@ -194,6 +203,7 @@ struct GeneralSettings: View {
         if model.unreachable == nil {
           model.loadPRSources()
           model.loadAutoRemove()
+          model.loadDoneWorktrees()
         }
         try? await Task.sleep(for: BoardModel.prSourcesInterval)
       }

@@ -104,6 +104,20 @@ private func makeConnection(
     #expect(!heard)
   }
 
+  /// The panes end with the worktree, and a resume starts claude itself.
+  @Test func terminalsThatWentWithTheWorktreeAreReadAgainWithoutAnOpen() async {
+    let log = ConnectionLog()
+    let connection = makeConnection(log)
+    await connection.connect("a", live: true)
+
+    connection.dropTerminals()
+    #expect(connection.terminals == nil)
+    await connection.connect("a", live: true)
+
+    #expect(connection.terminals == sample)
+    #expect(log.entries.suffix(1) == [.refresh("a")])
+  }
+
   /// Moving through the sidebar cancels the connection of each session it passes.
   @Test(arguments: [true, false]) func cancellingDuringTheRestSendsNoRequest(live: Bool) async {
     let log = ConnectionLog()

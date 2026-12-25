@@ -46,4 +46,17 @@ import Testing
     let record = Service.removalRecord(worktree: "/repo-wt", branch: branch, tracked: tracked)
     #expect(record == ["worktree": "/repo-wt", "branch": recordedBranch, "remote": recordedRemote])
   }
+
+  /// A null `remote` would stop a later delete from reading the config of the branch, which stays after this removal.
+  @Test func aDoneRemovalWithoutARemotesNameHasNoRemoteKey() throws {
+    var record = DoneWorktree(marked: 1, notBefore: 1)
+    record.branch = "topic"
+    #expect(try Service.doneRemovalRecord(worktree: "/repo-wt", record)["remote"] == nil)
+
+    record.remote = "upstream"
+    let data = try Service.doneRemovalRecord(worktree: "/repo-wt", record)
+    #expect(data["remote"] == "upstream")
+    #expect(data["branch"] == "topic")
+    #expect(data["worktree"] == "/repo-wt")
+  }
 }

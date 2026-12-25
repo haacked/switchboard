@@ -138,7 +138,8 @@ struct PauseBanner: View {
   }
 
   static func resumeHelp(_ session: SessionSummary) -> String {
-    session.pauseStopNote == nil
+    if session.needsWorktreeResume { return GoneWorktreeView.resumeHelp }
+    return session.pauseStopNote == nil
       ? "Start claude again. It gets the resume message first, then each message that waited while it was paused."
       : "End the pause. claude keeps running, and each message that waited goes to it after its turn."
   }
@@ -233,7 +234,8 @@ struct PauseDueActions: View {
   }
 }
 
-/// The Resume button of a paused session's Board card or sidebar row.
+/// The Resume button on the Board card or the sidebar row of a paused session, and on the Board card of one whose
+/// worktree waits for a resume.
 struct ResumeButton: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary

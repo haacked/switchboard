@@ -4,12 +4,6 @@ import Testing
 @testable import SwitchboardCore
 @testable import SwitchboardService
 
-private func git(_ folder: String, _ args: String...) throws {
-  let identity = ["-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
-  let r = try runCommand("/usr/bin/git", ["-C", folder] + identity + args)
-  try #require(r.status == 0, Comment(rawValue: "git \(args.joined(separator: " ")): \(r.stderr)"))
-}
-
 private func write(_ path: String, _ text: String = "x") throws {
   try FileManager.default.createDirectory(
     atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)

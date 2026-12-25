@@ -269,6 +269,11 @@ enum PRBriefLinkedState: CaseIterable {
   }
 }
 
+/// A way that a session's side panel stops showing.
+enum SidePanelHide: CaseIterable {
+  case turnedOff, tooNarrow
+}
+
 @MainActor
 @Suite struct PRBriefPopoverTests {
   @Test(arguments: PRBriefLinkedState.allCases)
@@ -447,5 +452,120 @@ enum PRBriefLinkedState: CaseIterable {
 
   private func header(_ s: SessionSummary, _ model: BoardModel) -> AnyView {
     AnyView(SessionHeader(session: s, conversationsMenu: nil).environmentObject(model).inlineLinks(model))
+  }
+
+  @Test(arguments: SidePanelHide.allCases)
+  func theLinkHasACardOnlyWhileTheSidePanelIsHidden(_ hide: SidePanelHide) async throws {
+    try await withSidePanelSetting(true) { defaults in
+      let s = try sessionWithoutTerminals()
+      let hosted = HostedLink(SessionView(session: s), appliedModel([s]), defaults)
+      await hosted.settle { $0 == nil }
+      try #require(try hosted.link().card == nil)
+
+      switch hide {
+      case .turnedOff: defaults.set(false, forKey: Self.sidePanelKey)
+      case .tooNarrow: hosted.resize(width: SidePanel.width - 1)
+      }
+      await hosted.settle { $0 != nil }
+
+      #expect(try hosted.link().card === hosted.model.briefCard)
+    }
+  }
+
+  @Test func theOpenCardClosesWhenTheSidePanelAppears() async throws {
+    try await withSidePanelSetting(false) { defaults in
+      let s = try sessionWithoutTerminals()
+      let hosted = HostedLink(SessionView(session: s), appliedModel([s]), defaults)
+      await hosted.settle { $0 != nil }
+      let link = try hosted.link()
+      let card = try #require(link.card)
+      card.pin(s.id, below: HoverAnchor(view: link))
+      try #require(card.shown == s.id)
+
+      defaults.set(true, forKey: Self.sidePanelKey)
+      await hosted.settle { _ in card.shown == nil }
+
+      #expect(card.shown == nil)
+    }
+  }
+
+  @Test func theInboxLinkHasACardOnlyWithoutTheTerminalPanesSidePanel() async throws {
+    try await withSidePanelSetting(true) { defaults in
+      let s = try sessionWithoutTerminals()
+      let model = appliedModel([s])
+      model.showingTerminal = true
+      try #require(TriageDetail.pane(for: s, showingTerminal: true) == .terminal)
+      let hosted = HostedLink(TriageDetail(session: s), model, defaults)
+      await hosted.settle { $0 == nil }
+      #expect(try hosted.link().card == nil)
+
+      model.showingTerminal = false
+      await hosted.settle { $0 != nil }
+
+      #expect(try hosted.link().card === model.briefCard)
+    }
+  }
+
+  private static let sidePanelKey = "sessionSidePanel"
+
+  /// Runs `body` with a private defaults suite that holds the side panel's setting, and removes the suite afterward.
+  private func withSidePanelSetting(_ shows: Bool, _ body: @MainActor (UserDefaults) async throws -> Void) async throws
+  {
+    let name = "PRBriefPopoverTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(shows, forKey: Self.sidePanelKey)
+    try await body(defaults)
+  }
+
+  /// The views show text in place of this session's terminals, so hosting them starts no process.
+  private func sessionWithoutTerminals() throws -> SessionSummary {
+    var s = session(pull(), try brief())
+    s.cleanup = CleanupStatus(state: .removed)
+    try #require(!s.hasTerminals)
+    return s
+  }
+}
+
+/// A view that draws a session's header, in an invisible window.
+@MainActor
+private final class HostedLink {
+  let model: BoardModel
+  private let content: (CGFloat) -> AnyView
+  private let host: NSHostingView<AnyView>
+  private let window: NSWindow
+
+  init(_ view: some View, _ model: BoardModel, _ defaults: UserDefaults) {
+    self.model = model
+    let content = { (width: CGFloat) in
+      AnyView(
+        view.environmentObject(model).inlineLinks(model).defaultAppStorage(defaults).frame(width: width, height: 600))
+    }
+    self.content = content
+    host = NSHostingView(rootView: content(900))
+    window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.alphaValue = 0
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+  }
+
+  func resize(width: CGFloat) {
+    host.rootView = content(width)
+    host.layoutSubtreeIfNeeded()
+  }
+
+  /// The view that opens the brief card from the PR link.
+  func link() throws -> HoverCardAnchorView {
+    try #require(host.firstDescendant(HoverCardAnchorView.self))
+  }
+
+  /// Waits until `done` is true of the link's card.
+  func settle(_ done: (HoverCard<String>?) -> Bool) async {
+    await SwitchboardAppTests.settle {
+      host.layoutSubtreeIfNeeded()
+      return (try? link()).map { done($0.card) } ?? false
+    }
   }
 }

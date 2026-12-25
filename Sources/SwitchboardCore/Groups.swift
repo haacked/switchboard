@@ -175,6 +175,8 @@ public struct GroupSummary: Codable, Equatable, Sendable, Identifiable {
   /// newest first, or nil when it has none.
   public var artifacts: [GroupArtifact]?
   public var links: [ExternalLink]?
+  /// The sessions that the group's account doesn't apply to, and why. Only the answer to `group-account` sets it.
+  public var unaffected: [AccountMove.Blocked]?
 
   public init(_ group: SessionGroup, sessions: [String]) {
     id = group.id

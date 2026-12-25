@@ -39,6 +39,8 @@ struct SessionHeader: View {
   /// The group whose conversations a Conversations menu lists, for a group chat whose view has no room for the
   /// conversations column. Nil shows no menu.
   var conversationsMenu: String?
+  /// True while the session's side panel shows, so the PR link doesn't open a second copy of the panel's brief.
+  var sidePanelShown = false
 
   var body: some View {
     let facts = SessionInfo(session: session).facts
@@ -75,6 +77,7 @@ struct SessionHeader: View {
       }
       if !links.isEmpty { factLine(links) }
       CleanupNote(session: session).textSelection(.enabled)
+      DoneWorktreeNote(session: session).textSelection(.enabled)
       BranchSwitchNote(session: session).textSelection(.enabled)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -165,7 +168,7 @@ struct SessionHeader: View {
         // A `Link` ignores a text alignment that is set on it, so the label sets its own.
         Link(destination: url) { Text(verbatim: fact.text).multilineTextAlignment(.leading) }
           .accessibilityLabel(PRLink.accessibilityLabel(fact.text))
-          .prBriefPopover(session, help: fact.help)
+          .prBriefPopover(session, help: fact.help, sidePanelShown: sidePanelShown)
       }
     case .head:
       Text(fact.text).lineLimit(1).truncationMode(.middle).help(fact.help).textSelection(.enabled)

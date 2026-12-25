@@ -311,6 +311,9 @@ final class BoardModel: ObservableObject {
   /// stay disabled until sbd replies, so a second click can't report that
   /// the first one already started claude.
   @Published var startingNow: Set<String> = []
+  /// Sessions whose Resume is on its way to sbd, which can first make the worktree again. A second `resume` would fail
+  /// with "already running", and that error would replace the note about files that stayed saved.
+  @Published var resuming: Set<String> = []
   /// Sessions whose wake is on its way to sbd, so a burst of keys sends one request at a time. No view reads it.
   private(set) var waking: Set<String> = []
   /// Group suggestions whose Accept or Decline is on its way to sbd. Their
@@ -478,6 +481,11 @@ final class BoardModel: ObservableObject {
   /// How many days a session stays Done before sbd removes it, and sbd's last sweep, as sbd last answered them, or
   /// nil before the Settings window reads them.
   @Published var autoRemove: AutoRemoveStatus?
+  /// Whether sbd removes the worktree of a session that is marked Done, as sbd last answered it, or nil before the
+  /// Settings window reads it and while sbd can't read it.
+  @Published var doneWorktrees: DoneWorktreeStatus?
+  /// Why sbd refused the last read of `doneWorktrees`, or nil when it answered.
+  @Published var doneWorktreesError: String?
   /// sbd's refusal of the last change in Settings ▸ General. The tab shows it instead of the main window's banner.
   @Published var settingsError: String?
   /// Where sbd learns of PR changes, for the GitHub row of Settings ▸ General.
@@ -1420,11 +1428,21 @@ final class BoardModel: ObservableObject {
   }
   func stop(_ id: String) { perform("stop", ["session": .string(id)]) }
   /// Resuming a pause whose reminder is due answers its Inbox item. A Resume of a stopped session doesn't. The end of
-  /// a pause can put the session's item back in the Inbox at once, so sbd's reply counts as seen.
+  /// a pause can put the session's item back in the Inbox at once, so sbd's reply counts as seen. A saved file that
+  /// sbd couldn't put back shows as an error, because claude starts without it.
   func resume(_ id: String) {
     let due = sessions.first { $0.id == id }?.pauseDue != nil
-    perform(
-      "resume", ["session": .string(id)], then: { self.storeLastSeen(id, reply: $0) },
+    performOnce(
+      id, in: \.resuming, "resume", ["session": .string(id)],
+      then: { reply in
+        self.storeLastSeen(id, reply: reply)
+        guard let files = try? JSONCoding.convert(reply["returned_files"] ?? .null, to: ReturnedFiles.self),
+          !files.kept.isEmpty
+        else { return }
+        var left = ReturnedFiles()
+        left.kept = files.kept
+        self.actionError = left.note
+      },
       advance: inboxAdvance(for: id, finishes: due))
   }
   /// Starts claude in a stopped session after a key or a click in its terminal. It sends `open`, not `resume`.
@@ -1523,13 +1541,12 @@ final class BoardModel: ObservableObject {
   }
 
   /// The group's work sessions that move to the account at their next launch.
-  /// A follow-up that hasn't started has no conversation to move. No session moves between agents, and a Codex
-  /// thread never moves, so sbd answers a change to another agent's account with a refusal and moves nobody.
-  /// sbd moves every member, so this lists the ones that the org filter hides too.
+  /// No session moves between agents, so sbd answers a change to another agent's account with a refusal and moves
+  /// nobody. sbd moves every member that can move, so this lists the ones that the org filter hides too.
   func groupAccountMoves(group: String, folder: String) -> [SessionSummary] {
     guard AccountInfo.agent(ofFolder: folder, in: accounts) == .claude else { return [] }
     return allSessions.filter {
-      $0.group == group && $0.kind == .work && !$0.cwd.isEmpty && $0.account != folder && $0.runningAgent == .claude
+      $0.group == group && $0.kind == .work && $0.account != folder && SessionAccountMenu.canMove($0)
     }
   }
   func acceptSuggestion(_ id: String) { answerSuggestion(id, "accept") }
@@ -2445,16 +2462,22 @@ final class BoardModel: ObservableObject {
     var worktree: String?
     /// The local branch, or nil when sbd made no worktree for the session or its PR is not merged.
     var branch: String?
+    /// Whether sbd holds files that it saved from the worktree.
+    var savedFiles = false
 
     /// What the delete icon's label and tooltip say it removes.
     var summary: String {
-      if branch != nil { return "the session, its worktree, and its branch" }
-      return worktree != nil ? "the session and its worktree" : "the session"
+      var parts = ["the session"]
+      if worktree != nil { parts.append("its worktree") }
+      if savedFiles { parts.append("its saved files") }
+      if branch != nil { parts.append("its branch") }
+      return englishList(parts)
     }
 
     var message: String {
       var parts = ["the session \(name)"]
       if let worktree { parts.append("its worktree \(worktree) (if it is still there)") }
+      if savedFiles { parts.append("the files that sbd saved from the worktree") }
       if let branch {
         parts.append("its local branch \(branch)")
         parts.append("the remote branch \(branch), only if it is still at the merged PR's head")
@@ -2471,7 +2494,8 @@ final class BoardModel: ObservableObject {
     let merged = s.pr?.state == .merged
     let branch = s.repo != nil && merged ? s.branch : nil
     return DeletePlan(
-      name: s.name, worktree: s.repo == nil ? nil : s.cwd, branch: branch)
+      name: s.name, worktree: s.repo == nil ? nil : s.cwd, branch: branch,
+      savedFiles: s.savedFilesFolder != nil)
   }
 
   /// The scope of a one-session delete. A Done session keeps the `done` scope, so sbd refuses it when it left
@@ -2507,9 +2531,11 @@ final class BoardModel: ObservableObject {
   /// branch, or isn't one that sbd made. With `branch`, it also deletes the
   /// local branch, and sbd refuses unless the session's PR is merged. When the
   /// branch fails its check after the worktree is gone, sbd removes the session
-  /// and keeps the branch. The error shows in the banner.
-  func delete(_ id: String, branch: Bool = false, resolve: [String] = []) {
-    let args: [String: JSON] = ["session": .string(id), "worktree": .bool(true), "branch": .bool(branch)]
+  /// and keeps the branch. With `onlySavedFiles`, sbd refuses when the
+  /// worktree is back. The error shows in the banner.
+  func delete(_ id: String, branch: Bool = false, onlySavedFiles: Bool = false, resolve: [String] = []) {
+    var args: [String: JSON] = ["session": .string(id), "worktree": .bool(true), "branch": .bool(branch)]
+    if onlySavedFiles { args["only_saved_files"] = true }
     perform("rm", Self.resolving(args, resolve)) { _ in
       self.deselect([id])
     }

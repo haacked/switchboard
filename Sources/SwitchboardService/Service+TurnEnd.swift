@@ -153,7 +153,7 @@ extension Service {
   /// Whether sbd holds a message for the session: one in its queue, one whose paste has not ended, or one that
   /// starts a turn and that claude has not confirmed. The job would drop it with the session. A built-in command such
   /// as `/compact` starts no turn, and a launch with one is never confirmed, so it counts only while its paste runs.
-  private func messageWaits(_ e: Entry) -> Bool {
+  func messageWaits(_ e: Entry) -> Bool {
     !e.pending.isEmpty || e.pastesOpen > 0 || e.inFlight?.startsTurn == true
   }
 
@@ -199,7 +199,7 @@ extension Service {
   /// Why the event sets `selfRemovalDropped`, or nil. Every main prompt, message, and launch counts, whoever wrote it
   /// and whether or not a request is stored, because a text can't prove its author. So does an interrupted turn. A
   /// Stop of another turn than the latest prompt in the log ends a turn whose prompt never reached sbd. That read
-  /// runs only while a request is stored or its checks run, which is while `removing` holds the session.
+  /// runs only while a request is stored or its checks run, which is while `isRemovingFiles` holds.
   func selfRemovalDropReason(_ id: String, _ event: Event) -> String? {
     guard let e = entries[id] else { return nil }
     let asked = e.session.atTurnEnd?.value.removal?.prompts ?? e.session.removal?.prompts
@@ -214,7 +214,7 @@ extension Service {
     // that launch has set the reason already.
     case "SessionStart" where ["clear", "resume"].contains(event.data["source"]?.string):
       return "the conversation changed"
-    case "Stop" where asked != nil || removing.contains(id):
+    case "Stop" where asked != nil || isRemovingFiles(id):
       let latest = { (limit: Int) in
         try? self.store.events(session: id, kinds: ["UserPromptSubmit"], limit: limit, newest: true)
           .last { !$0.fromSubagent }
@@ -310,7 +310,8 @@ extension Service {
 
   /// Throws when the job must not go on: another session runs in the folder that it would move or delete, a `resume`
   /// is recreating that folder, or something cancelled the removal that the session asked for. The job calls it while the folder is in place, so
-  /// symlinks still resolve. `withFolder` is false for a removal that leaves the folder, or whose folder is gone.
+  /// symlinks still resolve. `withFolder` is false for a removal that leaves the folder, or whose folder is gone, and
+  /// for a caller that just looked for another session in the folder itself.
   func requireStillRemovable(_ session: Session, withFolder: Bool = true) throws {
     if withFolder, let refusal = sharedRefusal(session) { throw refusal }
     if let refusal = recreatingRefusal(session.id) { throw refusal }

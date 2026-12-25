@@ -672,8 +672,8 @@ extension Service {
 
       let refusal: String?
       switch sender {
-      case .app: refusal = service.handle(request).error
-      case .unverified: refusal = service.handle(try service.attributed(request, by: .unverified)).error
+      case .app: refusal = service.handleOnLargeStack(request).error
+      case .unverified: refusal = service.handleOnLargeStack(try service.attributed(request, by: .unverified)).error
       case .host:
         let error = #expect(throws: APIError.self) {
           try HostScope.authorize(request, site: .host("mini"), sessions: [])

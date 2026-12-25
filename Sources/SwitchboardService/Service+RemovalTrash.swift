@@ -68,7 +68,7 @@ extension Service {
   /// Whether the worktree at `cwd` holds a submodule that `git worktree remove` refuses to delete, as git decides
   /// it: the worktree's admin folder holds a `modules` folder, or a gitlink in its index names a populated folder.
   /// git skips that refusal for a worktree whose folder is gone and deletes the submodules' repos, so such a
-  /// worktree goes in place. It runs on `removalQueue`.
+  /// worktree goes in place. It runs off the state queue.
   private func holdsSubmodules(_ cwd: String) throws -> Bool {
     let admin = try gitOutput(cwd, ["rev-parse", "--absolute-git-dir"], at: mac)
     if let modules = linkStatus("\(admin)/modules"), isFolder(modules) { return true }
@@ -140,7 +140,7 @@ extension Service {
     let session = check.session
     waitAtGate("hold-removal-trash")
     do {
-      try requireTrashHoldsWorktree(session, trash)
+      try worktreeGitFolder(of: session, in: trash)
       let (_, supacode) = try checkWorktreeIsLossless(
         session, mergedPR: checked.pr?.state == .merged, sharedWith: check.sharedWith, onlyBuildOutputIgnored: false,
         in: trash, at: mac)
@@ -156,20 +156,22 @@ extension Service {
     }
   }
 
-  /// Throws unless `trash` is a folder whose git admin folder names
-  /// `cwd/.git` as its worktree, so the check and the record removal act on
-  /// the same worktree.
-  private func requireTrashHoldsWorktree(_ session: Session, _ trash: String) throws {
-    guard let status = linkStatus(trash), isFolder(status) else { throw APIError("\(trash) is not a folder.") }
-    let admin = try gitOutput(trash, ["rev-parse", "--absolute-git-dir"], at: mac)
+  /// The path of git's admin folder of the session's worktree, whose files are in `folder`: at `cwd`, in the trash, or
+  /// set aside. It throws unless that admin folder names `cwd/.git` as its worktree, so the check and the record
+  /// removal act on the same worktree.
+  @discardableResult
+  func worktreeGitFolder(of session: Session, in folder: String) throws -> String {
+    guard let status = linkStatus(folder), isFolder(status) else { throw APIError("\(folder) is not a folder.") }
+    let admin = try gitOutput(folder, ["rev-parse", "--absolute-git-dir"], at: mac)
     // `worktree.useRelativePaths` writes the path relative to the admin folder.
     guard let gitdir = mac.machine.text("\(admin)/gitdir")?.trimmingCharacters(in: .whitespacesAndNewlines),
       try mac.samePath(
         URL(fileURLWithPath: gitdir, relativeTo: URL(fileURLWithPath: admin, isDirectory: true)).path,
         "\(session.cwd)/.git")
     else {
-      throw APIError("\(trash) is not the worktree that git lists at \(session.cwd).")
+      throw APIError("\(folder) is not the worktree that git lists at \(session.cwd).")
     }
+    return admin
   }
 
   /// Drops git's record of the worktree whose folder is in the trash, then
@@ -224,10 +226,15 @@ extension Service {
   }
 
   /// The refusal for a request that would forget a session whose worktree
-  /// folder is in the trash and has not passed the check there, or nil. The
+  /// folder is set aside, or is in the trash and has not passed the check there, or nil. The
   /// purge deletes a trash folder that no session's removal names. It runs
   /// on the state queue.
   func trashRefusal(_ id: String) -> APIError? {
+    if let aside = doneWorktreeAside(id), entries[id]?.session.doneWorktree?.value.isFinished != true {
+      return APIError(
+        "sbd set the worktree of \(id) aside at \(aside) and hasn't shown that it is safe to delete. Move that folder away first."
+      )
+    }
     guard let trash = trashedFolder(id), entries[id]?.session.removal?.released != true else { return nil }
     return APIError(
       "The worktree of \(id) is in the trash at \(trash), and sbd hasn't shown that it is safe to delete. Retry the delete, or keep the session to move the folder back."
@@ -270,13 +277,16 @@ func linkStatus(_ path: String) -> stat? {
   return lstat(path, &status) == 0 ? status : nil
 }
 
-private func isFolder(_ status: stat) -> Bool { status.st_mode & S_IFMT == S_IFDIR }
+func isFolder(_ status: stat) -> Bool { status.st_mode & S_IFMT == S_IFDIR }
 
-/// Renames `from` to `to`, and refuses when `to` exists. Returns 0, or the errno of the failure.
-func rename(_ from: String, to: String) -> Int32 {
+/// Renames `from` to `to`, and refuses when `to` exists. Each path is relative to the folder that is open as the
+/// descriptor before it. Returns 0, or the errno of the failure.
+func rename(
+  at source: Int32 = AT_FDCWD, _ from: UnsafePointer<CChar>, at target: Int32 = AT_FDCWD, to: UnsafePointer<CChar>
+) -> Int32 {
   #if os(Linux)
-    return linux_rename_exclusive(from, to) == 0 ? 0 : errno
+    return linux_rename_exclusive(source, from, target, to) == 0 ? 0 : errno
   #else
-    return renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
+    return renameatx_np(source, from, target, to, UInt32(RENAME_EXCL)) == 0 ? 0 : errno
   #endif
 }

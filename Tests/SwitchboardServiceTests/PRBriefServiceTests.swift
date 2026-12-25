@@ -401,12 +401,13 @@ private func withBench(
       try b.poll(b.pr())
       let args: [String: JSON] = ["session": "s1"]
 
-      let claudes = b.service.handle(Request(op: "brief", args: .object(args.merging(["insideClaude": true]) { $1 })))
+      let claudes = b.service.handleOnLargeStack(
+        Request(op: "brief", args: .object(args.merging(["insideClaude": true]) { $1 })))
       b.settle()
       #expect(claudes.result?["id"] == "s1")
       #expect(b.reads.isEmpty)
 
-      let users = b.service.handle(Request(op: "brief", args: .object(args)))
+      let users = b.service.handleOnLargeStack(Request(op: "brief", args: .object(args)))
       b.settle()
       #expect(users.result?["id"] == "s1")
       #expect(b.calls == 1)
@@ -464,7 +465,7 @@ private func withBench(
       b.record("m1", "UserPromptSubmit", ["prompt": "Go on."])
       try b.poll(b.pr(), "m1")
       for args: [String: JSON] in [["session": "m1"], ["session": "m1", "by": "you"]] {
-        let answer = b.service.handle(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+        let answer = b.service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
         if op == "brief", args.count == 1 { #expect(answer.result?["id"] == "m1", "\(answer)") }
       }
       b.settle()

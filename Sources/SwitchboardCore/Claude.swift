@@ -425,6 +425,53 @@ public enum Transcript {
     }
   }
 
+  /// Whether `matches` is true for a line of the file. It throws when it can't read the file, and for a line that was
+  /// cut off.
+  static func anyLine(_ path: String, on machine: any Machine, _ matches: (Data) throws -> Bool) throws -> Bool {
+    struct Found: Error {}
+    do {
+      try eachLine(path, on: machine, cancelled: { false }) { line in
+        guard line.last == UInt8(ascii: "}") else { throw APIError("can't read a line of the transcript \(path)") }
+        if try matches(line) { throw Found() }
+      }
+      return false
+    } catch is Found {
+      return true
+    }
+  }
+
+  /// Bytes that each line with a prompt holds, so a line without any of them needs no JSON decode.
+  private static let promptMarkers = [#""user""#, #""queued_command""#].map { Data($0.utf8) }
+
+  /// `Conversation.hasPrompt` for Claude's transcript. Claude writes a prompt that arrives during a turn as an
+  /// attachment.
+  static func hasPrompt(_ path: String, since: Int64, on machine: any Machine) throws -> Bool {
+    try anyLine(path, on: machine) { data in
+      guard promptMarkers.contains(where: { data.range(of: $0) != nil }) else { return false }
+      guard let object = try? JSONCoding.decoder.decode(JSON.self, from: data), let line = TranscriptLine(data) else {
+        throw APIError("can't read a line of the transcript \(path)")
+      }
+      guard !line.isSidechain, (line.timestamp ?? .max) >= since else { return false }
+      if line.type == "attachment" {
+        let attachment = object["attachment"]
+        return attachment?["type"]?.string == "queued_command" && attachment?["commandMode"]?.string == "prompt"
+      }
+      guard line.type == "user", line.isMainConversation else { return false }
+      let content = object["message"]?["content"]
+      let onlyResults = content?.array.map { $0.allSatisfy { $0["type"]?.string == "tool_result" } } ?? false
+      return !onlyResults && !isNoPrompt(line.text)
+    }
+  }
+
+  /// Whether Claude wrote the user line for `/exit`, for the output of a built-in command, or for an interrupt.
+  private static func isNoPrompt(_ text: String) -> Bool {
+    let starts = ["<local-command-", "[Request interrupted by user"]
+    if starts.contains(where: text.hasPrefix) { return true }
+    // The arguments of another command can quote the tag of `/exit`, so this reads the command's own name.
+    let command = ChatMessage(role: .user, text: text).slashCommand?.split(separator: " ").first
+    return command == "/exit" || command == "/quit"
+  }
+
   /// Folds one line into the tail, and returns true at the last reply. The
   /// main conversation's replies are the assistant lines that are not
   /// sidechains, which hold subagents. An api-request-blob line also carries
@@ -507,6 +554,8 @@ public struct ClaudeTranscript: Conversation {
   public func messages(limit: Int, mark: SentMark?) -> [ChatMessage] {
     Transcript.messages(path, limit: limit, mark: mark, on: machine)
   }
+
+  public func hasPrompt(since: Int64) throws -> Bool { try Transcript.hasPrompt(path, since: since, on: machine) }
 
   public func hasUserMessage(holding text: String, from offset: UInt64) -> Bool {
     Transcript.hasUserMessage(path, holding: text, from: offset, on: machine)

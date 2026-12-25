@@ -27,13 +27,16 @@ struct GroupLock: Equatable {
 /// The entries of a session's Move to Account menu. They mirror the refusals
 /// of sbd's `account-move`, which still decides each move.
 enum SessionAccountMenu {
-  /// A host session runs under the host's Claude login, and a session that
-  /// has not started has no conversation to move. The menu shows only when the
-  /// session could move to another account: a Codex session moves nowhere,
-  /// and a Claude session moves only to another Claude account.
+  /// The menu shows only when the session could move to another account. A Claude session moves only to another
+  /// Claude account.
   static func shows(_ s: SessionSummary, accounts: [AccountInfo]) -> Bool {
-    s.runningAgent == .claude && accounts.count(where: { $0.agent == .claude }) > 1 && s.host == nil
-      && !s.cwd.isEmpty
+    canMove(s) && accounts.count(where: { $0.agent == .claude }) > 1
+  }
+
+  /// Whether sbd ever moves the session between accounts. A Codex session moves nowhere, a host session runs under
+  /// the host's Claude login, and a session that has not started has no conversation to move.
+  static func canMove(_ s: SessionSummary) -> Bool {
+    s.runningAgent == .claude && s.host == nil && !s.cwd.isEmpty
   }
 
   /// The group's account, by sbd's rule: a group chat follows the group it

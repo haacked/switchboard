@@ -40,6 +40,43 @@ import Testing
     #expect(o.branchNote?.contains("folder is gone") == true)
   }
 
+  /// The files are the only copy, so the user has to ask for their deletion.
+  @Test func offersTheSavedFilesUncheckedWhenOnlyTheyAreLeft() {
+    var s = session(pr: .merged)
+    s.savedFilesFolder = "/sb/done-worktrees/s"
+    let o = RemoveOptions(s, folderExists: { _ in false }, isLinkedWorktree: { _ in true })
+
+    #expect(!o.worktree && o.worktreeEnabled)
+    #expect(!o.branch && !o.branchEnabled)
+    #expect(o.worktreeLabel(s) == "Delete the files that sbd saved from the worktree")
+    #expect(o.savedFilesNote(s, deleting: false)?.contains("/sb/done-worktrees/s") == true)
+    #expect(o.savedFilesNote(s, deleting: true) == nil)
+  }
+
+  @Test func theWorktreeBoxNamesTheSavedFilesThatGoWithIt() {
+    var s = session()
+    let options = { RemoveOptions(s, folderExists: { _ in true }, isLinkedWorktree: { _ in true }) }
+    #expect(options().worktreeLabel(s) == "Delete the worktree /wt/s")
+    #expect(options().savedFilesNote(s, deleting: false) == nil)
+
+    s.savedFilesFolder = "/sb/done-worktrees/s"
+
+    #expect(options().worktree)
+    #expect(options().worktreeLabel(s) == "Delete the worktree /wt/s and the files that sbd saved from it")
+    #expect(options().savedFilesNote(s, deleting: false)?.contains("/sb/done-worktrees/s") == true)
+  }
+
+  /// sbd refuses to remove the session while its work is in that folder.
+  @Test func offersNothingWhileTheWorktreeIsSetAside() {
+    var s = session()
+    s.savedFilesFolder = "/sb/done-worktrees/s"
+    s.worktreeSetAside = "/sb/done-worktrees/s/worktree"
+    let o = RemoveOptions(s, folderExists: { _ in false }, isLinkedWorktree: { _ in true })
+
+    #expect(!o.worktree && !o.worktreeEnabled)
+    #expect(o.worktreeLabel(s).contains("/sb/done-worktrees/s/worktree"))
+  }
+
   @Test func keepsTheBranchUncheckedWhenTheSessionHasNone() {
     let o = RemoveOptions(
       session(branch: nil, pr: .merged), folderExists: { _ in true }, isLinkedWorktree: { _ in true })

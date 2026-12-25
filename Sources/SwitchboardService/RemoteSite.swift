@@ -69,11 +69,11 @@ struct BoxFacts: Equatable {
 }
 
 /// Gives a timeout to each `run` that names none, so no command reaches a host without one.
-struct TimedMachine: Machine {
+struct TimedMachine: WrappingMachine {
   /// `git worktree add` checks out a whole repo, and `git worktree remove` deletes one.
   static let worktreeChangeSeconds = 600.0
 
-  private let base: any Machine
+  let base: any Machine
   private let fallback: Double
 
   init(_ base: any Machine, fallback: Double) {
@@ -89,15 +89,6 @@ struct TimedMachine: Machine {
       executable, args, env: env, input: input,
       timeout: timeout ?? (changesWorktree ? Self.worktreeChangeSeconds : fallback))
   }
-
-  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? { base.read(path, from: offset, count: count) }
-  func size(_ path: String) -> UInt64? { base.size(path) }
-  func exists(_ path: String) -> Bool { base.exists(path) }
-  func isFolder(_ path: String) -> Bool { base.isFolder(path) }
-  func modified(_ path: String) -> Date? { base.modified(path) }
-  func list(_ folder: String) -> [String] { base.list(folder) }
-  func createFolder(_ path: String) throws { try base.createFolder(path) }
-  func signal(_ pid: Int, _ signal: Int32) { base.signal(pid, signal) }
 }
 
 /// A machine whose members first run `require`. When `require` throws, a `run` or a `createFolder` throws its error,

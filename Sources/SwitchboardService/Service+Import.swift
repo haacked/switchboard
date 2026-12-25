@@ -79,12 +79,18 @@ extension Service {
     var imported: [SessionSummary] = []
     try queue.sync {
       for ((ref, session), tail) in zip(zip(chosen.map(\.ref), sessions), tails) {
-        // A reclaim can start in the folder while the claudes exit.
-        if let error = alreadyImported(ref, id: session.id) ?? reclaimedFolderRefusal(folder: session.cwd, site: nil) {
+        if let error = alreadyImported(ref, id: session.id) {
           refused.append(Refusal(ref: ref, reason: error.description))
-        } else {
-          imported.append(try adopt(session, name: name, tail: tail))
+          continue
         }
+        do {
+          // A reclaim or a removal can start in the folder while the claudes exit.
+          try requireStartFolder(session.cwd, existing: true)
+        } catch {
+          refused.append(Refusal(ref: ref, reason: "\(error)"))
+          continue
+        }
+        imported.append(try adopt(session, name: name, tail: tail))
       }
     }
     return ImportResult(imported: imported, refused: refused)
@@ -341,8 +347,8 @@ extension Service {
         ))
     }
     if !(stopped.contains(c.id) && c.stoppable), let runs = c.whereItRuns(label) { return .failure(APIError(runs)) }
+    if let refusal = startRefusal(folder: c.cwd, existing: true) { return .failure(refusal) }
     guard isDirectory(c.cwd) else { return .failure(APIError("\(label)'s folder \(c.cwd) no longer exists.")) }
-    if let refusal = reclaimedFolderRefusal(folder: c.cwd, site: nil) { return .failure(refusal) }
     return .success(c)
   }
 

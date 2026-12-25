@@ -4,7 +4,8 @@ import SwitchboardCore
 /// `resume` of a session whose worktree folder is gone.
 extension Service {
   /// Runs a `resume` request, and first recreates the worktree of the session that it names when `beginRecreate` says
-  /// that the request needs one. It runs off the state queue.
+  /// that the request needs one. It also puts back the files that sbd saved when it removed the worktree, and then the
+  /// answer lists them in `returned_files` and `note`. It runs off the state queue.
   func resume(_ request: Request, origin: RequestOrigin) throws -> JSON {
     var request = request
     let begun = try queue.sync {
@@ -16,10 +17,22 @@ extension Service {
     }
     var held = begun?.session.id
     defer { if let held { queue.sync { endRecreate(held) } } }
-    let gone = try begun.flatMap {
-      try recreateWorktree($0.session, last: $0.last, lastBranch: $0.lastBranch, refusal: $0.refusal)
+    var files: ReturnedFiles?
+    var gone: FolderGone?
+    if let begun {
+      let session = begun.session
+      if begun.folderGone {
+        gone = try recreateWorktree(
+          session, last: begun.last, lastBranch: begun.lastBranch, refusal: begun.refusal)
+      }
+      if gone != nil {
+        try queue.sync { try unmarkWorktreeResuming(session.id) }
+      } else {
+        files = try putBackDoneFiles(session, isNew: begun.folderGone)
+        if !begun.folderGone { cancelRemovedBranch(session) }
+      }
     }
-    return try prepared(request, origin: origin) {
+    let answer = try prepared(request, origin: origin) {
       // The hold ends in the block that starts claude. Otherwise a tick could start claude first for a due wait or a
       // queued message, and this resume would fail with "already running".
       guard let id = held else { return try resumeRequest(request.args, origin: origin, gone: gone) }
@@ -39,6 +52,20 @@ extension Service {
         }
         throw error
       }
+    }
+    guard let files else { return answer }
+    return .object(
+      (answer.object ?? [:]).merging(["returned_files": try JSON(encoding: files), "note": .string(files.note)]) { $1 })
+  }
+
+  /// Records the branch of a folder that an earlier resume made before it broke off, so that a later delete ignores the
+  /// branch that the removal recorded. A detached HEAD keeps the branch that sbd last read. It runs off the state queue.
+  private func cancelRemovedBranch(_ session: Session) {
+    guard removedBranch(session) != nil else { return }
+    let current = try? currentBranch(session.cwd, at: mac).name
+    queue.sync {
+      guard let branch = current ?? entries[session.id]?.branch else { return }
+      record(session.id, "branch", ["branch": .string(branch)])
     }
   }
 
@@ -95,17 +122,22 @@ extension Service {
 
   /// The session whose worktree the request may recreate, with the commit and the branch that sbd last read from its
   /// folder and why claude couldn't start there, or nil when the request needs no worktree. It holds the session, so
-  /// no start and no removal reaches the folder while git fills it. It runs on the state queue.
+  /// no start and no removal reaches the folder while git fills it. It also holds a stopped session whose folder exists
+  /// while its last resume is unfinished, with `folderGone` false. It runs on the state queue.
   private func beginRecreate(
     _ request: Request, origin: RequestOrigin
-  ) throws -> (session: Session, last: WorktreeHead?, lastBranch: String?, refusal: String?)? {
+  ) throws -> (session: Session, folderGone: Bool, last: WorktreeHead?, lastBranch: String?, refusal: String?)? {
     // A request that `resumeRequest` refuses must not leave a worktree behind.
     // A host can name only its own sessions, and sbd recreates only this Mac's worktrees.
     guard case .mac = origin,
       case .session(let id)? = (try? resumeArguments(request.args))?.target, let e = entries[id],
-      canRecreateWorktree(e), beingDeletedRefusal(id) == nil, reclaimedFolderRefusal(e.session) == nil,
-      (try? mac.folderGone(e.session.cwd)) == true
+      canRecreateWorktree(e), beingDeletedRefusal(id) == nil, reclaimedFolderRefusal(e.session) == nil
     else { return nil }
+    let folderGone = (try? mac.folderGone(e.session.cwd)) == true
+    let filesWait = savedFilesWait(e.session)
+    guard folderGone || ((filesWait || resumeIsUnfinished(e.session)) && claudeState(id) == .stopped) else {
+      return nil
+    }
     // A reclaim that still moves its files and a restore that runs both work in the folder. The restore of a finished
     // reclaim needs the folder back. A restore that waits for a slot has started no command, and it keeps its place in
     // the queue.
@@ -133,23 +165,52 @@ extension Service {
         "the restore of \(mention(restore)) runs a command, and sbd can't rule out that it works in \(e.session.cwd). Resume again when that restore ends."
       )
     }
+    // The user's files may be in the folder that sbd set aside, and a new worktree would take its place.
+    if folderGone, doneWorktreeAside(id) != nil, e.session.doneWorktree?.value.isFinished != true,
+      let refusal = doneWorktreeRefusal(folder: e.session.cwd)
+    {
+      throw refusal
+    }
+    if !folderGone {
+      if filesWait, let other = sessionInFolder(of: e.session) {
+        throw APIError(
+          "\(mention(other.id)) also has the folder \(other.cwd), so sbd doesn't put the files of \(mention(id)) there. They are in \(home.savedWorktree(id)). To start claude without them, move \(home.savedWorktree(id)) to another place."
+        )
+      }
+      if let refusal = launchCheck(id).refusal { throw APIError("\(mention(id)) can't start: \(refusal)") }
+    }
     let refusal =
       claudeState(id) == .stopped
       ? launchCheck(id).refusal : "claude still runs there. Stop it with: sb stop \(id), and resume again."
+    if folderGone, refusal == nil { try markWorktreeResuming(e.session) }
     recreating.insert(id)
     starting.insert(id)
     let last = e.facts.worktreeHead?.value
-    return (e.session, last, last?.branch ?? e.branch, refusal)
+    return (e.session, folderGone, last, last?.branch ?? e.branch, refusal)
   }
 
-  /// Adds the session's worktree back at its path and returns the branch and commit that it has checked out. git's
-  /// own record of the gone worktree names the branch. Without a record, it is `lastBranch`, which sbd last read from
-  /// the folder, and the branch must contain the commit of `last`. A refusal changes nothing in the repo.
-  private func addWorktree(
-    _ session: Session, last: WorktreeHead?, lastBranch: String?
-  ) throws -> (branch: String, commit: String) {
+  /// Where a resume adds the session's worktree back.
+  struct RecreateTarget {
+    var repo: String
+    /// The repository's common folder.
+    var common: String
+    var branch: String
+    /// The tip of `branch`.
+    var commit: String
+    /// git's record of the gone worktree. It is nil when git has none, and always with `assumingNoRecord`.
+    var old: WorktreeEntry?
+  }
+
+  /// The repository, branch, and commit that a resume adds the session's worktree back from, or throws why it can't.
+  /// git's own record of the gone worktree names the branch. Without a record, it is `lastBranch`, which sbd last read
+  /// from the folder, and the branch must contain the commit of `last`. With `assumingNoRecord`, it answers as if git
+  /// had no record of the worktree at `cwd`, so it ignores that record's lock. It changes nothing. It runs off the
+  /// state queue.
+  func recreateTarget(
+    _ session: Session, last: WorktreeHead?, lastBranch: String?, assumingNoRecord: Bool
+  ) throws -> RecreateTarget {
     let cwd = session.cwd
-    let repo = try repoOfGoneWorktree(session, branch: lastBranch)
+    let repo = try repoOfGoneWorktree(session, branch: lastBranch, assumingNoRecord: assumingNoRecord)
     let entries: [WorktreeEntry]
     do {
       entries = try worktreeEntries(repo, at: mac)
@@ -160,18 +221,32 @@ extension Service {
     guard try entries.contains(where: { try mac.samePath($0.path, repo) }) else {
       throw APIError("its repository \(repo) no longer holds a git checkout.")
     }
-    let old = try entries.first { try mac.samePath($0.path, cwd) }
+    let old = try assumingNoRecord ? nil : entries.first { try mac.samePath($0.path, cwd) }
     if old?.locked == true {
       throw APIError("git keeps its worktree locked. Unlock it with \(gitCommand(repo, "worktree", "unlock", cwd)).")
     }
     let branch = try branchOfGoneWorktree(old, last: last, lastBranch: lastBranch, in: repo, cwd)
-    let inUse = { (other: String) in
-      "its branch \(branch) is in use in \(other). Free the branch there and resume again."
+    let common = try commonGitFolder(repo, at: mac)
+    if let other = try otherUser(of: branch, in: repo, common, entries, besides: cwd) {
+      throw branchInUse(branch, in: other)
     }
-    let common = try gitOutput(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: mac)
-    if let other = try otherUser(of: branch, in: repo, common, entries, besides: cwd) { throw APIError(inUse(other)) }
     let commit = try gitOutput(repo, ["rev-parse", "refs/heads/\(branch)"], at: mac)
     if old == nil { try requireLastCommit(last, of: branch, at: commit, in: repo, cwd) }
+    return RecreateTarget(repo: repo, common: common, branch: branch, commit: commit, old: old)
+  }
+
+  private func branchInUse(_ branch: String, in other: String) -> APIError {
+    APIError("its branch \(branch) is in use in \(other). Free the branch there and resume again.")
+  }
+
+  /// Adds the session's worktree back at its path, as `recreateTarget` finds it, and returns the branch and commit that
+  /// it has checked out. A refusal of `recreateTarget` changes nothing in the repo.
+  private func addWorktree(
+    _ session: Session, last: WorktreeHead?, lastBranch: String?
+  ) throws -> (branch: String, commit: String) {
+    let cwd = session.cwd
+    let target = try recreateTarget(session, last: last, lastBranch: lastBranch, assumingNoRecord: false)
+    let (repo, common, branch, commit) = (target.repo, target.common, target.branch, target.commit)
     // git drops its record of the gone folder even when the checkout then fails. `worktree-head` keeps the
     // branch and its commit for the next resume, and `branch` is the one that the session shows.
     queue.sync {
@@ -182,7 +257,7 @@ extension Service {
     // `-f` replaces the record of the gone folder. It also skips git's own check that no other worktree has the
     // branch, so that check runs again below.
     let added = try runGit(
-      repo, ["worktree", "add"] + (old == nil ? [] : ["-f"]) + [cwd, branch], at: mac, limit: .unlimited)
+      repo, ["worktree", "add"] + (target.old == nil ? [] : ["-f"]) + [cwd, branch], at: mac, limit: .unlimited)
     do {
       guard try isWorktree(cwd, common: common) else {
         throw APIError(
@@ -192,9 +267,7 @@ extension Service {
       }
       // The repository's list can name a branch that the folder's own `.git` file doesn't lead to.
       let head = try gitOutput(cwd, ["rev-parse", "HEAD"], at: mac)
-      // git exits with status 1 and prints nothing when HEAD is detached.
-      let ref = try runGit(cwd, ["symbolic-ref", "-q", "HEAD"], at: mac).stdout
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let ref = try headRef(cwd)
       guard head == commit, ref == "refs/heads/\(branch)" else {
         // The next resume starts at the new commit, which can be a remote's copy: git makes a branch from one when
         // the local branch goes away just before the add.
@@ -205,7 +278,9 @@ extension Service {
         )
       }
       let after = try worktreeEntries(repo, at: mac)
-      if let other = try otherUser(of: branch, in: repo, common, after, besides: cwd) { throw APIError(inUse(other)) }
+      if let other = try otherUser(of: branch, in: repo, common, after, besides: cwd) {
+        throw branchInUse(branch, in: other)
+      }
     } catch {
       guard mac.machine.exists(cwd) else { throw error }
       // git exits 128 when it refuses a folder that something else made there first, and also when a `post-checkout`
@@ -260,11 +335,7 @@ extension Service {
     try requireCommit(
       last.commit, in: repo,
       orElse: "Its branch \(branch) is at \(tip.prefix(8)). To start there, \(accept)")
-    let r = try runGit(repo, ["merge-base", "--is-ancestor", last.commit, tip], at: mac)
-    if r.status == 0 { return }
-    guard r.status == 1 else {
-      throw APIError("git can't tell whether \(branch) contains its last commit \(last.commit): \(r.problem)")
-    }
+    if try isAncestor(last.commit, of: tip, in: repo) { return }
     throw APIError(
       "its branch \(branch) is at \(tip.prefix(8)) in \(repo), which doesn't contain \(last.commit), the last commit that sbd read in the folder. If the branch is right, as after an amend or a rebase, \(accept)"
     )
@@ -279,7 +350,7 @@ extension Service {
   }
 
   /// Whether the folder is the top of a worktree of the repository whose common folder is `common`.
-  private func isWorktree(_ folder: String, common: String) throws -> Bool {
+  func isWorktree(_ folder: String, common: String) throws -> Bool {
     guard mac.machine.isFolder(folder) else { return false }
     let top = try runGit(folder, ["rev-parse", "--show-toplevel"], at: mac)
     let its = try runGit(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: mac)
@@ -369,9 +440,13 @@ extension Service {
   }
 
   /// The checkout to add the session's worktree to: the one that sbd made the worktree from, else the known checkout
-  /// that still lists the worktree.
-  private func repoOfGoneWorktree(_ session: Session, branch: String?) throws -> String {
-    if let found = try? worktreeRepo(session, at: mac) { return found }
+  /// that still lists the worktree. With `assumingNoRecord`, no checkout counts as listing it.
+  private func repoOfGoneWorktree(_ session: Session, branch: String?, assumingNoRecord: Bool) throws -> String {
+    if assumingNoRecord {
+      if let repo = session.repo, mac.machine.isFolder(repo) { return repo }
+    } else if let found = try? worktreeRepo(session, at: mac) {
+      return found
+    }
     throw APIError(
       "its repository \(session.repo ?? "") is gone too, and no single other checkout that sbd knows lists the worktree. Put that repository back with the branch \(branch ?? "") and resume again."
     )

@@ -64,6 +64,26 @@
       }
     }
 
+    @Test func aLinkThatTheKernelRefusesToReadIsHidden() {
+      #expect(Processes.isHidden("/proc/1/cwd"))
+      #expect(!Processes.isHidden("/proc/self/cwd"))
+      #expect(!Processes.isHidden("/proc/self/fd/99999"), "a file that the process closed")
+      #expect(!Processes.isHidden("/proc/999999999/cwd"), "a process that exited")
+    }
+
+    /// A hidden process of this user would keep the worktree of every removal test that runs beside this one, so the
+    /// test hides links of its own process, whose open files the kernel lists.
+    @Test(arguments: ["/cwd", "/fd/", nil]) func aProcessWithAHiddenLinkCountsAsUnlisted(_ hidden: String?) {
+      func isHidden(_ link: String) -> Bool { hidden.map { link.contains($0) } ?? false }
+      var unlisted = false
+      _ = Processes.firstUse(
+        of: getpid(), countingFolders: true, unlisted: { unlisted = true },
+        read: { isHidden($0) ? .hidden : Processes.procLinkTarget($0) }
+      ) { _ in false }
+
+      #expect(unlisted == (hidden != nil))
+    }
+
     /// Starts `/bin/sleep` stopped, from a thread that ends after `body` returns. The kernel sends a child's death
     /// signal when the thread that started it ends, as it does when all of sbd dies.
     private func startFromAThreadThatEnds(_ seconds: String, _ body: @escaping @Sendable (pid_t) -> Void) throws

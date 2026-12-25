@@ -69,8 +69,10 @@ func group(_ a: Args) {
     }
     let result = call("group-account", args)
     printGroup(result, json: a.json)
-    if !a.json && decode(result, as: GroupSummary.self).account == nil {
-      print("  no account: its sessions use the one Switchboard picks")
+    if !a.json {
+      let group = decode(result, as: GroupSummary.self)
+      if group.account == nil { print("  no account: its sessions use the one Switchboard picks") }
+      printStays(group.unaffected ?? [])
     }
   case "suggest":
     if let id = a.values["--accept"] { return printGroup(call("group-suggest", ["accept": .string(id)]), json: a.json) }

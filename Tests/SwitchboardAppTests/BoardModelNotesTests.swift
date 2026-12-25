@@ -163,6 +163,13 @@ import Testing
     #expect(sent.args == ["session": "s1", "worktree": true, "branch": false])
   }
 
+  /// The worktree can come back while the dialog offers only the saved files, and sbd refuses then.
+  @Test func removeOfTheSavedFilesSaysThatTheUserSawNoWorktree() async {
+    let sent = await firstRequest { $0.delete("s1", onlySavedFiles: true) }
+
+    #expect(sent.args == ["session": "s1", "worktree": true, "branch": false, "only_saved_files": true])
+  }
+
   @Test func removeWithoutTheWorktreeSendsTheShownTodos() async {
     let sent = await firstRequest { $0.remove("s1", resolve: ["n3"]) }
 

@@ -113,16 +113,12 @@ extension Service {
       // Without an account or clear, it answers with the group unchanged.
       let id = try lookupGroup(args)
       var group = groups[id]!
+      let onHosts = hostMembers(id)
       if args["clear"]?.bool == true {
         group.account = nil
         try saveGroup(group)
       } else if let ref = args["account"]?.string {
         guard !ref.isEmpty else { throw APIError("name an account") }
-        if let remote = entries.values.map(\.session).first(where: { $0.group == id && $0.host != nil }) {
-          throw APIError(
-            "\(remote.id) of the project is on \(remote.host!): it runs under the Claude login of \(remote.host!). Move it out of the project first"
-          )
-        }
         let account = try resolveAccount(ref)
         let target = self.account(folder: account.folder)
         let blocked = members(id).compactMap { groupAccountMismatch($0, target) }
@@ -133,9 +129,12 @@ extension Service {
         }
         group.account = account.folder
         try saveGroup(group)
-        logLine("the group \(id) runs its sessions under \(group.account!)")
+        let kept = onHosts.map { "; \($0.session) stays: \($0.reason)" }.joined()
+        logLine("the group \(id) runs its sessions under \(group.account!)\(kept)")
       }
-      return try JSON(encoding: groupSummary(id))
+      var summary = groupSummary(id)
+      if group.account != nil, !onHosts.isEmpty { summary.unaffected = onHosts }
+      return try JSON(encoding: summary)
     case "group-suggest":
       let declinedGroupSuggestions = { DeclinedSuggestions.groupSuggestionIDs(try self.store.declinedSuggestions()) }
       if args["declined"]?.bool == true { return try JSON(encoding: declinedGroupSuggestions()) }
@@ -295,6 +294,13 @@ extension Service {
   private func refuseUngroupable(_ ids: [String]) throws {
     if let session = ids.compactMap({ entries[$0]?.session }).first(where: { !groupable($0) }) {
       throw APIError("\(session.id) is \(session.kind.label ?? "a work session"), which belongs to no project")
+    }
+  }
+
+  /// The group's members on a host, which run under the host's Claude login whatever account the group names.
+  private func hostMembers(_ group: String) -> [AccountMove.Blocked] {
+    members(group).compactMap { s in
+      s.host.map { AccountMove.Blocked(session: s.id, name: s.name, reason: Self.hostLogin($0)) }
     }
   }
 

@@ -8,6 +8,8 @@ struct CaptionNote<Style: ShapeStyle>: View {
   let text: String
   let icon: String
   let style: Style
+  /// The tooltip, when `text` leaves something out.
+  var fullText: String? = nil
 
   var body: some View {
     Label {
@@ -18,6 +20,6 @@ struct CaptionNote<Style: ShapeStyle>: View {
     .font(.caption)
     .foregroundStyle(style)
     .lineLimit(2)
-    .help(names.replacingIDs(in: text))
+    .help(names.replacingIDs(in: fullText ?? text))
   }
 }

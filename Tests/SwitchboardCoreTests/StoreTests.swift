@@ -37,6 +37,27 @@ import Testing
     #expect(try Store(path: "\(dir)/sb.db").events(session: "s1").isEmpty)
   }
 
+  /// SQLite's defaults are faster, so only the writes of the body pay for the sync. A body that throws must
+  /// restore the defaults too.
+  @Test func durablySyncsOnlyTheWritesOfItsBody() throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let store = try Store(path: "\(dir)/sb.db")
+    let settings = { try ["fullfsync", "synchronous"].map(store.setting) }
+    let before = try settings()
+
+    try store.durably {
+      #expect(try settings() == [1, 2])
+      try store.append(Event(session: "s1", t: 1, kind: "sent", data: ["text": "fix it"]))
+    }
+    #expect(try settings() == before)
+    #expect(before != [1, 2])
+    #expect(throws: APIError.self) { try store.durably { throw APIError("the write failed") } }
+
+    #expect(try settings() == before)
+    #expect(try Store(path: "\(dir)/sb.db").events(session: "s1").count == 1)
+  }
+
   /// A transaction that can't start runs nothing, so a caller refuses before it acts.
   @Test func transactionRunsNothingWhenItCantStart() throws {
     let dir = try tempFolder()

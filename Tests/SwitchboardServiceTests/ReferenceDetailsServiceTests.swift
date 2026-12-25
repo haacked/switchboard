@@ -230,7 +230,7 @@ private final class Harness {
     service.queue.sync { service.issueCache.issues += issues }
   }
 
-  func call(_ args: JSON) -> Response { service.handle(Request(op: "ref-details", args: args)) }
+  func call(_ args: JSON) -> Response { service.handleOnLargeStack(Request(op: "ref-details", args: args)) }
 
   /// The reply's fields, without nulls. It fails the test when the op fails.
   func details(_ args: JSON) throws -> [String: JSON] {

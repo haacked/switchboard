@@ -24,6 +24,14 @@ private func classify(_ path: String, keep: [String] = defaultKeep, rebuildable:
     #expect(classify(path) == .keep)
   }
 
+  #if os(macOS)
+    /// git lists a name in its composed form on macOS. config.json can hold either form.
+    @Test(arguments: ["caf\u{e9}", "cafe\u{301}"], ["caf\u{e9}", "cafe\u{301}"])
+    func aKeepGlobMatchesEitherFormOfAnAccent(_ glob: String, _ name: String) {
+      #expect(classify("\(name)/build/", keep: [glob]) == .keep)
+    }
+  #endif
+
   @Test(arguments: ["a/.notes/x", "a/.notes/", "pkg/.notes/plans/a.md"])
   func nestedNotesIsNotKept(_ path: String) {
     #expect(classify(path) != .keep)

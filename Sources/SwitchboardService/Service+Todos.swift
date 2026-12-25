@@ -124,9 +124,11 @@ extension Service {
   /// a host, the same transaction records it in `removed_host_sessions`, so
   /// the spool cut may remove its leftover lines. The same transaction saves
   /// the session's artifact group with the session's artifacts kept on it,
-  /// and `groups` gets that record only after the delete commits. It runs on
-  /// the state queue.
-  func forgetSession(_ id: String, resolving: Set<String>) throws {
+  /// and `groups` gets that record only after the delete commits. Then
+  /// `forgetSavedFiles` deletes the files that sbd saved from the session's
+  /// worktree when `withWorktree` says that the removal takes the worktree.
+  /// It runs on the state queue.
+  func forgetSession(_ id: String, resolving: Set<String>, withWorktree: Bool = false) throws {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
     try refuseOperatorRemoval(id)
     try refuseConversationRemoval(id)
@@ -148,6 +150,7 @@ extension Service {
     cancelRestore(of: id)
     let reclaimed = home.reclaimedFolder(id)
     trashQueue.async { try? FileManager.default.removeItem(atPath: reclaimed) }
+    forgetSavedFiles(session, withWorktree: withWorktree)
     forgetBox(session)
     forgetChild(id)
     slashListings[id] = nil

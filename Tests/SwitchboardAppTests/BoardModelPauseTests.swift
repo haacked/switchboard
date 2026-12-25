@@ -78,6 +78,33 @@ import Testing
     #expect(sent.args["group"] == nil)
   }
 
+  /// The second one would fail with "already running" once the first one started claude.
+  @Test func aSecondResumeWhileTheFirstIsInFlightSendsNoRequest() async {
+    let (model, sent) = recordingModel()
+
+    model.resume("s1")
+    model.resume("s1")
+    await sent.wait(for: "resume")
+    await SwitchboardAppTests.pause()
+
+    #expect(sent.ops == ["resume"])
+  }
+
+  @Test func aResumeThatLeavesASavedFileBehindSaysSoInTheBanner() async throws {
+    var files = ReturnedFiles()
+    files.returned = [".notes"]
+    files.kept = [ReturnedFiles.Kept(path: ".env", saved: "/saved/.env", reason: "its place is taken")]
+    let reply = JSON.object(["returned_files": try JSON(encoding: files)])
+    let model = offlineModel()
+    model.send = { op, _ in op == "resume" ? reply : .null }
+
+    model.resume("s1")
+    await settle { model.actionError != nil }
+
+    #expect(model.actionError?.contains("/saved/.env") == true, "\(model.actionError ?? "nil")")
+    #expect(model.actionError?.contains(".notes") == false)
+  }
+
   @Test func aRefusedPauseShowsSbdsErrorInTheBanner() async {
     let model = offlineModel()
     model.send = { _, _ in throw Refusal(description: "s1 is a follow-up that hasn't started") }

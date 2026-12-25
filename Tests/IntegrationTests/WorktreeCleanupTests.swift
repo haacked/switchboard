@@ -454,7 +454,7 @@ private func tmuxHas(_ t: Terminals, _ target: String) throws -> Bool {
     let r = try sbd.cleanup(s.id)
 
     #expect(r.status != 0)
-    #expect(r.stderr.contains("has not exited"), Comment(rawValue: r.stderr))
+    #expect(r.stderr.contains("not exited"), Comment(rawValue: r.stderr))
     #expect(try sbd.client.sessions().map(\.id).contains(s.id))
     #expect(FileManager.default.fileExists(atPath: s.cwd))
     #expect(try sbd.hasBranch(repo, branch))

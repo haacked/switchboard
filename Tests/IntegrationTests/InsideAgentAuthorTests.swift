@@ -43,13 +43,14 @@ import Testing
   /// Each command that sb refuses inside an agent, with the start of its refusal. The start leaves out the words
   /// "inside Claude Code", so a refusal that names another agent still matches.
   enum RefusingCommand: String, CaseIterable, Sendable, CustomTestStringConvertible {
-    case autoRemove, autoMode, merge, review, draftPost, sendRunHere, decideAsk, managerNewMCP, managerEnd
+    case autoRemove, doneWorktree, autoMode, merge, review, draftPost, sendRunHere, decideAsk, managerNewMCP, managerEnd
     case managerModel, operatorModel, managerMCPAdd, allow, deny, answer, summarySetOther
 
     var args: [String] {
       let s = InsideAgentAuthorTests.session
       return switch self {
       case .autoRemove: ["auto-remove", "3"]
+      case .doneWorktree: ["done-worktree", "off"]
       case .autoMode: ["auto-mode", "on"]
       case .merge: ["merge", s]
       case .review: ["review", s]
@@ -71,6 +72,7 @@ import Testing
     var refusal: String {
       switch self {
       case .autoRemove: "auto-remove off|DAYS needs the user"
+      case .doneWorktree: "done-worktree on|off needs the user"
       case .autoMode: "auto-mode on|off needs the user"
       case .merge: "merge needs your click"
       case .review: "review needs your click"

@@ -410,7 +410,7 @@ extension ParentPauseTests {
         try service.wakeWithCI("s1")
         try #require(service.facts("s1")?.pauseWatch?.woke == "CI failed")
 
-        let reply = service.handle(Request(op: "send", args: ["session": "s1", "text": "go on"]))
+        let reply = service.handleOnLargeStack(Request(op: "send", args: ["session": "s1", "text": "go on"]))
 
         #expect(reply.ok, "\(reply)")
         #expect(reply.result?["delivery"]?.string == "queued")
@@ -427,7 +427,7 @@ extension ParentPauseTests {
       try withPausable([work("s1")]) { service in
         try service.wakeWithCI("s1")
 
-        let reply = service.handle(Request(op: "ack", args: ["session": "s1"]))
+        let reply = service.handleOnLargeStack(Request(op: "ack", args: ["session": "s1"]))
 
         #expect(reply.ok, "\(reply)")
         let s = service.shownSummary("s1")
@@ -463,7 +463,7 @@ extension ParentPauseTests {
       try withPausable([work("s1")]) { service in
         try wakeReadyToMerge(service)
 
-        let reply = service.handle(Request(op: "merge", args: ["session": "s1", "dismiss": true]))
+        let reply = service.handleOnLargeStack(Request(op: "merge", args: ["session": "s1", "dismiss": true]))
 
         #expect(reply.ok, "\(reply)")
         #expect(service.shownSummary("s1").inPausedGroup)
@@ -490,11 +490,11 @@ extension ParentPauseTests {
         try service.readPR("s1", failing)
         try service.readPR("s1", unreviewed)
         try #require(service.shownSummary("s1").reason == "#42 is ready for review")
-        #expect(!service.handle(Request(op: "review", args: ["session": "s1", "reviewers": ["ann"]])).ok)
+        #expect(!service.handleOnLargeStack(Request(op: "review", args: ["session": "s1", "reviewers": ["ann"]])).ok)
         let kinds = try service.kinds("s1")
         #expect(!kinds.contains(ReviewRequestAttempt.event))
 
-        let reply = service.handle(Request(op: "review", args: ["session": "s1", "dismiss": true]))
+        let reply = service.handleOnLargeStack(Request(op: "review", args: ["session": "s1", "dismiss": true]))
 
         #expect(reply.ok, "\(reply)")
         #expect(service.shownSummary("s1").inPausedGroup)
@@ -506,7 +506,7 @@ extension ParentPauseTests {
       try withPausable([work("s1")]) { service in
         try wakeReadyToMerge(service)
 
-        let reply = service.handle(Request(op: "merge", args: ["session": "s1"]))
+        let reply = service.handleOnLargeStack(Request(op: "merge", args: ["session": "s1"]))
 
         #expect(!reply.ok)
         let kinds = try service.kinds("s1")
@@ -522,8 +522,8 @@ extension ParentPauseTests {
         try service.setPause("s1")
         try #require(service.shownSummary("s1").inPausedGroup)
 
-        #expect(!service.handle(Request(op: "ack", args: ["session": "s1"])).ok)
-        #expect(!service.handle(Request(op: "merge", args: ["session": "s1", "dismiss": true])).ok)
+        #expect(!service.handleOnLargeStack(Request(op: "ack", args: ["session": "s1"])).ok)
+        #expect(!service.handleOnLargeStack(Request(op: "merge", args: ["session": "s1", "dismiss": true])).ok)
       }
     }
 
@@ -555,7 +555,7 @@ extension ParentPauseTests {
       try withPausable([work("s1")]) { service in
         try service.wakeWithCI("s1")
 
-        let reply = service.handle(Request(op: "pause-reminder", args: ["session": "s1", "at": "5d"]))
+        let reply = service.handleOnLargeStack(Request(op: "pause-reminder", args: ["session": "s1", "at": "5d"]))
 
         #expect(reply.ok, "\(reply)")
         #expect(service.shownSummary("s1").pauseWake == "CI failed")

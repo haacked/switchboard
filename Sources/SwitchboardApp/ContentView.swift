@@ -1217,6 +1217,7 @@ struct BoardCard: View {
             InlineText(plain: note, links: false).font(.caption2).foregroundStyle(.orange).lineLimit(2)
           }
           CleanupNote(session: s)
+          DoneWorktreeNote(session: s, isOnCard: true)
           BranchSwitchNote(session: s)
           MergeNote(session: s)
           // A Board column is too narrow for the badge beside the PR number.
@@ -1291,7 +1292,7 @@ struct BoardCard: View {
       TimelineView(.everyMinute) { _ in
         HStack(spacing: 4) {
           NotesButton(session: s)
-          if s.pause != nil { ResumeButton(session: s) }
+          if s.pause != nil || s.needsWorktreeResume { ResumeButton(session: s) }
           if Nudge.shows(s, now: nowMs()) { NudgeButton(session: s) }
           if s.canMerge { MergeButton(session: s) }
           if let base = s.mergeBase { MergeBaseButton(session: s, base: base) }

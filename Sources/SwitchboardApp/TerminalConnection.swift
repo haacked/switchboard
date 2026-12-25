@@ -61,6 +61,13 @@ final class TerminalConnection: ObservableObject {
     self.sleep = sleep
   }
 
+  /// Forgets the terminals of a session whose panes ended with its worktree. A view that attached to them before sbd
+  /// made the panes again would stay dead. `session` stays, so the next `connect` starts no claude that sbd stopped.
+  func dropTerminals() {
+    if terminals != nil { terminals = nil }
+    if error != nil { error = nil }
+  }
+
   /// Runs until sbd answers or the task is cancelled. It never asks again after an answer. The caller runs it again
   /// when the session's summary changes in a way that can change the answer: the link to its host connects or
   /// drops, or sbd finishes preparing its host.

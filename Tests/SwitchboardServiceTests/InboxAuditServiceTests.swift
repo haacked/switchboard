@@ -60,7 +60,7 @@ private func waitingOnAQuestion(_ answered: Bool = false) -> SessionSummary {
         }
       }
 
-      let response = service.handle(Request(op: "reply", args: ["session": "s1"]))
+      let response = service.handleOnLargeStack(Request(op: "reply", args: ["session": "s1"]))
 
       #expect(response.ok, "\(response.error ?? "")")
       #expect(response.result?["turnRunning"]?.bool == running)
@@ -78,7 +78,7 @@ private func waitingOnAQuestion(_ answered: Bool = false) -> SessionSummary {
           Event(session: "s1", t: 1, kind: "pr", data: ["pr": (try? JSON(encoding: pr)) ?? .null, "comments": []]))
       }
 
-      let response = service.handle(
+      let response = service.handleOnLargeStack(
         Request(op: "summary-set", args: ["session": "s1", "card": ["summary": "It pushed the fix."]]))
 
       #expect(response.ok, "\(response.error ?? "")")

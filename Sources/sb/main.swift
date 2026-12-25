@@ -259,13 +259,20 @@ let usage = """
                                   gets M, else the pause's message, else a note
                                   that it was paused, then the messages that
                                   waited. --prompt is another name for --message.
+                                  When the session's worktree is gone, resume
+                                  makes it again and puts back the files that sbd
+                                  saved from it
                                   A project resumes each paused session in it
     pause|resume --project P ...  name the project when a session has its name
     done <session>, undone <session>
                                   mark it done, or not. done also stops the
                                   detached processes that the session left in
-                                  its worktree on this Mac. claude and its jobs
-                                  keep running
+                                  its worktree on this Mac. Unless done-worktree
+                                  says otherwise, sbd then waits for the turn to
+                                  end, stops claude and its jobs, and removes the
+                                  worktree. The session and its branch stay, and
+                                  resume makes the worktree again. get says what
+                                  keeps a worktree
     wait <session> <note>         wait on something by hand
     wait [<session>] --kind K [--target T] [--who W] [--env E] [--service S]
          [--state S] [--until WHEN] [--since WHEN] [--note N]
@@ -402,8 +409,9 @@ let usage = """
     rm <session> [--worktree [--delete-branch [--delete-remote-branch]]] [--resolve <id>]...
                                   remove the session and stop the processes that it started. --worktree
                                   also removes its worktree and stops every detached process left in it,
-                                  whoever started it. It refuses uncommitted files, unpushed
-                                  commits, and a folder sbd didn't make.
+                                  whoever started it, and deletes the files that sbd saved from it.
+                                  It refuses uncommitted files, unpushed commits, and a folder sbd
+                                  didn't make.
                                   --delete-branch also deletes the local branch, and refuses unless the
                                   session's PR is merged and the branch has no commit after it.
                                   --delete-remote-branch also deletes the branch on its remote, and keeps
@@ -826,6 +834,12 @@ let usage = """
                                   does, and the last sweep's skips. Off by
                                   default. Settings in the Switchboard app
                                   changes it
+    done-worktree                 show whether sbd removes a session's worktree
+                                  when the session is marked Done, and each
+                                  repository with its own setting. On by
+                                  default. Settings in the Switchboard app
+                                  changes it, and doneWorktrees in config.json
+                                  also holds the repositories
     autocontinue [on|off|status]  send "Claude can continue" sessions their
                                   next step on their own, or show what holds
                                   each one back. Off by default
@@ -1133,6 +1147,7 @@ func printSession(_ s: SessionSummary) {
     print("  claude session: \(s.claudeSessionId)".printable)
   }
   if let r = s.lastReply { print("  last reply: \(oneLine(r, max: 200))".printable) }
+  for line in s.doneWorktreeLines { print("  \(line)") }
   printPause(s)
   printAtTurnEnd(s)
   printQueue(s)
@@ -1580,6 +1595,7 @@ case "rm":
   } else {
     print("removed \(result["removed"]?.string ?? "")")
     if let box = result["box"]?.string { print(box) }
+    if let saved = result["saved_files"]?.string { print(saved.printable) }
   }
 case "merge":
   merge(a)
@@ -1674,6 +1690,8 @@ case "open-shell":
   openShell(a)
 case "auto-remove":
   autoRemove(a)
+case "done-worktree":
+  doneWorktree(a)
 case "activity":
   activity(a)
 case "profile":

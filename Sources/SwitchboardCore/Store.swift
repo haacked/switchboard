@@ -50,7 +50,8 @@ public final class Store {
     for sql in Store.pragmas { try exec(sql) }
     try migrateGroupsTable()
     for sql in Store.tables { try exec(sql) }
-    try addBuildColumn()
+    try addColumn("build", "TEXT", to: "activity")
+    try addColumn("saved_files", "INTEGER", to: "removal_notices")
   }
 
   // The busy timeout comes first, so that a second connection waits for the lock that the WAL switch needs.
@@ -132,16 +133,16 @@ public final class Store {
     }
   }
 
-  /// Adds `activity.build` to a database from before sbd recorded the build.
-  private func addBuildColumn() throws {
+  /// Adds the column to a database from before sbd had it.
+  private func addColumn(_ column: String, _ type: String, to table: String) throws {
     func missing() throws -> Bool {
-      try query("SELECT 1 FROM pragma_table_info('activity') WHERE name = 'build'", []) { _ in true }.isEmpty
+      try query("SELECT 1 FROM pragma_table_info('\(table)') WHERE name = '\(column)'", []) { _ in true }.isEmpty
     }
     // The check before the transaction spares every later open a write lock.
     guard try missing() else { return }
     try transaction {
       // A second Store may have added the column while this one waited for the lock.
-      if try missing() { try exec("ALTER TABLE activity ADD COLUMN build TEXT") }
+      if try missing() { try exec("ALTER TABLE \(table) ADD COLUMN \(column) \(type)") }
     }
   }
 
@@ -341,15 +342,23 @@ public final class Store {
   }
 
   @discardableResult
-  public func addRemovalNotice(session: String, name: String, message: String) throws -> RemovalNotice {
-    try run("INSERT INTO removal_notices (session, name, message) VALUES (?, ?, ?)", [session, name, message])
-    return RemovalNotice(id: sqlite3_last_insert_rowid(db), session: session, name: name, message: message)
+  public func addRemovalNotice(
+    session: String, name: String, message: String, savedFiles: Bool = false
+  ) throws -> RemovalNotice {
+    try run(
+      "INSERT INTO removal_notices (session, name, message, saved_files) VALUES (?, ?, ?, ?)",
+      [session, name, message, savedFiles ? 1 : 0])
+    return RemovalNotice(
+      id: sqlite3_last_insert_rowid(db), session: session, name: name, message: message,
+      savedFiles: savedFiles ? true : nil)
   }
 
   /// The removal notices, oldest first.
   public func removalNotices() throws -> [RemovalNotice] {
-    try query("SELECT id, session, name, message FROM removal_notices ORDER BY id", []) { row in
-      RemovalNotice(id: row.int(0), session: row.text(1), name: row.text(2), message: row.text(3))
+    try query("SELECT id, session, name, message, saved_files FROM removal_notices ORDER BY id", []) { row in
+      RemovalNotice(
+        id: row.int(0), session: row.text(1), name: row.text(2), message: row.text(3),
+        savedFiles: row.optionalInt(4) == 1 ? true : nil)
     }
   }
 
@@ -992,6 +1001,25 @@ public final class Store {
       try? exec("ROLLBACK")
       throw error
     }
+  }
+
+  /// Runs `body` so that each of its writes is on the disk before any later write of this Mac. By default SQLite
+  /// syncs the log only at a checkpoint, so a power loss can lose a row and keep a rename that came after it. `body`
+  /// can't run in a transaction, because SQLite doesn't change `synchronous` in one.
+  public func durably<T>(_ body: () throws -> T) throws -> T {
+    let old = try ["fullfsync", "synchronous"].map { ($0, try setting($0)) }
+    defer { for (name, value) in old { try? exec("PRAGMA \(name) = \(value)") } }
+    try exec("PRAGMA fullfsync = 1")
+    try exec("PRAGMA synchronous = FULL")
+    return try body()
+  }
+
+  /// The value of a pragma of this connection that holds a number.
+  func setting(_ name: String) throws -> Int64 {
+    guard let value = try query("PRAGMA \(name)", [], { $0.int(0) }).first else {
+      throw APIError("SQLite has no value for \(name)")
+    }
+    return value
   }
 
   private func exec(_ sql: String) throws {

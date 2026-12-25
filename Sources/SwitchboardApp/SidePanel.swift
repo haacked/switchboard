@@ -76,6 +76,13 @@ extension SideColumn {
   static func fits(width: CGFloat, beside: CGFloat) -> Bool { width >= beside + Self.width }
 }
 
+/// True while a view below shows a `SidePanelView`. The Inbox draws its header above the view that has the panel.
+struct SidePanelShown: PreferenceKey {
+  static let defaultValue = false
+
+  static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
 struct SidePanelView: View {
   @Environment(\.sessionNames) private var names
   let session: SessionSummary
@@ -136,5 +143,6 @@ struct SidePanelView: View {
     .frame(maxHeight: .infinity, alignment: .top)
     .accessibilityIdentifier("session-side-panel")
     .clickAnchor("session-side-panel")
+    .preference(key: SidePanelShown.self, value: true)
   }
 }

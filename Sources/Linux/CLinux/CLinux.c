@@ -8,6 +8,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 int linux_peer_pid(int fd) {
@@ -22,8 +23,17 @@ int linux_peer_pid(int fd) {
   return peer.pid;
 }
 
-int linux_rename_exclusive(const char *from, const char *to) {
-  return renameat2(AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE);
+int linux_rename_exclusive(int from_folder, const char *from, int to_folder, const char *to) {
+  return renameat2(from_folder, from, to_folder, to, RENAME_NOREPLACE);
+}
+
+int linux_has_acl(int fd) {
+  const char *names[] = {"system.posix_acl_access", "system.posix_acl_default"};
+  for (int i = 0; i < 2; i++) {
+    if (fgetxattr(fd, names[i], NULL, 0) >= 0) return 1;
+    if (errno != ENODATA && errno != ENOTSUP) return -1;
+  }
+  return 0;
 }
 
 // Another thread can hold any lock at the fork, so the child calls only async-signal-safe functions.
