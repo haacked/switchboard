@@ -653,8 +653,8 @@ public enum Triage {
 
   /// Offers the two review thread options after the item's other options while its review covers a thread, so every
   /// other option keeps its number. Neither is the main option. Either option sends a prompt. A prompt drops the item
-  /// with its drafts and the user's edits of them. So an item with a draft that can post and is not posted yet offers
-  /// neither. A copy-only draft has no Post button, so it does not count.
+  /// with its drafts, and the user can then only copy an edited reply, not post it. So an item with a draft that can
+  /// post and is not posted yet offers neither. A copy-only draft has no Post button, so it does not count.
   /// `held` is true while a decision's clarification holds the item that the user asked from. That item's review
   /// is a saved copy whose threads can be stale, so it offers neither. The saved copy can carry both options. The
   /// function removes them.
@@ -696,7 +696,7 @@ public enum Triage {
     }
   }
 
-  /// Whether a draft in this state would lose the user's edits to the prompt that a review thread option sends: the
+  /// Whether a draft in this state would lose its Post button to the prompt that a review thread option sends: the
   /// draft can post, or may post after a check, and GitHub doesn't have it yet.
   static func blocksReviewThreadOptions(_ post: DraftPost) -> Bool {
     switch post {
@@ -799,9 +799,10 @@ public enum Triage {
       && !promptLeads(facts, verdict) && facts.sessionSummary == nil && replyAsk(facts.askReply ?? "") != nil
   }
 
-  /// Whether the verdict says why claude can't go on with a prompt that came after the last reply.
+  /// Whether the verdict says why claude can't go on with a prompt that came after the last reply. A message that
+  /// waits for the prompt box is such a prompt, though claude has not taken it.
   private static func stoppedPrompt(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
-    facts.promptSinceReply && (verdict.claudeBlocked || verdict.usageLimited)
+    (facts.promptSinceReply || facts.promptBoxMissing) && (verdict.claudeBlocked || verdict.usageLimited)
   }
 
   /// The rules that the turn's item shows beside the reply's ask, or none when a rule's own item leads.
@@ -1353,8 +1354,8 @@ public enum Triage {
     case .blockingPrompts: source != nil && blocking
     case .operatorItems:
       // The summary doesn't say which rule gave a `.rule` item. sbd gives the operator one only for a dialog
-      // without a card, an exit at the trust dialog, a resume that claude refused for Code Mode, or a `notify`
-      // outcome, and each reaches the Inbox.
+      // without a card, an exit at the trust dialog, a resume that claude refused for Code Mode, a held message that
+      // finds no prompt box, or a `notify` outcome, and each reaches the Inbox.
       switch source {
       case .report, .rule: true
       case .card: blocking

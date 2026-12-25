@@ -2,6 +2,18 @@ import AppKit
 import Combine
 import SwitchboardCore
 
+/// A reply that the user edited and did not post, and that the session's item no longer offers for posting.
+struct KeptReply: Equatable, Identifiable {
+  let key: String
+  let session: String
+  let text: String
+  var label: String?
+  var url: String?
+  var mayBePosted = false
+
+  var id: String { key }
+}
+
 /// The message field's drafts, one per target, kept while the app runs and saved to `folder` so that they
 /// survive a relaunch. `folder` holds `drafts.json` and one file per image, named by the image's id. A store
 /// without a folder keeps its drafts in memory only.
@@ -15,6 +27,8 @@ final class MessageDrafts {
 
     var text: String
     var images: [Image]
+    /// Nil in a file that an older app saved.
+    var reply: MessageField.ReplySource?
   }
 
   let folder: String?
@@ -86,23 +100,113 @@ final class MessageDrafts {
   }
 
   /// The key of the user's edit of a draft reply. A new card is a new ref, so its draft of the same number starts
-  /// from the session's text.
+  /// from the session's text. `keptReplies` still finds the edit of the earlier card by its key.
   static func replyKey(session: String, ref: String, number: Int) -> String {
-    "reply:\(session)/\(ref)/\(number)"
+    "\(replyKeyPrefix)\(session)/\(ref)/\(number)"
+  }
+
+  private static let replyKeyPrefix = "reply:"
+
+  /// The session of a reply key, or nil for any other key. A session id holds no "/".
+  private static func replySession(_ key: String) -> String? {
+    guard key.hasPrefix(replyKeyPrefix) else { return nil }
+    return String(key.dropFirst(replyKeyPrefix.count).prefix { $0 != "/" })
+  }
+
+  /// The drafts that the sessions' items list, with their reply keys.
+  private static func listedDrafts(_ sessions: [SessionSummary]) -> [(key: String, item: TriageItem, draft: InboxDraft)]
+  {
+    sessions.flatMap { s in
+      guard let item = s.triage else { return [(key: String, item: TriageItem, draft: InboxDraft)]() }
+      return item.drafts.map { (replyKey(session: s.id, ref: item.ref, number: $0.number), item, $0) }
+    }
   }
 
   /// The reply keys of every draft that shows an editable reply. A posted draft has nothing left to post.
   static func replyKeys(_ sessions: [SessionSummary]) -> Set<String> {
     Set(
-      sessions.flatMap { s in
-        guard let item = s.triage else { return [String]() }
-        return item.drafts.filter { draft in
-          switch draft.post {
-          case .copyOnly, .posted: false
-          default: DraftsSection.usesReplyView(draft, in: item)
-          }
-        }.map { replyKey(session: s.id, ref: item.ref, number: $0.number) }
-      })
+      listedDrafts(sessions).filter { listed in
+        switch listed.draft.post {
+        case .copyOnly, .posted: false
+        default: DraftsSection.usesReplyView(listed.draft, in: listed.item)
+        }
+      }.map(\.key))
+  }
+
+  /// The draft of a reply, with `source` merged into what it knows. An empty field starts with the original. The
+  /// source is set first, so a save never holds that text without its original.
+  func startReply(for key: String, from source: MessageField.ReplySource) -> MessageField.Draft {
+    let draft = draft(for: key)
+    note(source, on: draft)
+    if draft.text.isEmpty, let original = source.original { draft.text = original }
+    return draft
+  }
+
+  /// Records what the sessions' items say about each draft reply that the store already holds, while the items
+  /// still list it. `posting` holds the keys of the app's own posts that sbd hasn't answered.
+  func noteReplies(_ sessions: [SessionSummary], posting: Set<String>) {
+    for (key, item, draft) in Self.listedDrafts(sessions) where DraftsSection.usesReplyView(draft, in: item) {
+      guard let held = drafts[key] else { continue }
+      let mayBePosted =
+        switch draft.post {
+        case .posting, .unknown: true
+        default: posting.contains(key)
+        }
+      note(
+        MessageField.ReplySource(
+          original: draft.text, label: draft.label, url: Self.link(of: draft), mayBePosted: mayBePosted), on: held)
+    }
+  }
+
+  /// The GitHub comment that a draft answers. A comment that sbd hasn't read has only `replyTo`, which the agent
+  /// wrote, so that counts only when it names a GitHub comment.
+  static func link(of draft: InboxDraft) -> String? {
+    draft.post.target?.url ?? draft.replyTo.flatMap { (try? ReplyTarget.parse($0)) == nil ? nil : $0 }
+  }
+
+  /// Records that a post of the reply is on its way. The item can go before a refresh lists the draft as posting.
+  func notePosting(_ key: String) {
+    guard let draft = drafts[key] else { return }
+    note(MessageField.ReplySource(mayBePosted: true), on: draft)
+  }
+
+  /// Merges `new` into the draft's source. The first `original` stays. Any other value in `new` replaces the stored
+  /// one, and a nil leaves it.
+  private func note(_ new: MessageField.ReplySource, on draft: MessageField.Draft) {
+    var source = new
+    source.original = draft.reply?.original ?? new.original
+    source.label = new.label ?? draft.reply?.label
+    source.url = new.url ?? draft.reply?.url
+    source.mayBePosted = new.mayBePosted ?? draft.reply?.mayBePosted
+    guard source != draft.reply else { return }
+    draft.reply = source
+    scheduleSave()
+  }
+
+  /// The edited replies that no item of `sessions` offers for posting, in a fixed order. The session's next prompt,
+  /// a newer card, or a prompt card can take the item away, so this looks at the draft and never at the cause. It
+  /// leaves out a reply whose session is not listed, and one that the item shows as posted with the same text.
+  func keptReplies(_ sessions: [SessionSummary]) -> [KeptReply] {
+    let listed = Set(sessions.map(\.id))
+    let shown = Self.replyKeys(sessions)
+    let posted = Self.postedTexts(sessions)
+    return drafts.compactMap { key, draft in
+      guard let session = Self.replySession(key), listed.contains(session), !shown.contains(key), draft.isEditedReply,
+        posted[key] != TriageDrafts.trimBlankLines(draft.text)
+      else { return nil }
+      return KeptReply(
+        key: key, session: session, text: draft.text, label: draft.reply?.label, url: draft.reply?.url,
+        mayBePosted: draft.reply?.mayBePosted == true)
+    }.sorted { $0.key.compare($1.key, options: .numeric) == .orderedAscending }
+  }
+
+  /// The text that GitHub got for each posted draft that an item lists, without its outer blank lines, by reply key.
+  private static func postedTexts(_ sessions: [SessionSummary]) -> [String: String] {
+    var texts: [String: String] = [:]
+    for (key, _, draft) in listedDrafts(sessions) {
+      if case .posted(_, _, let text) = draft.post { texts[key] = TriageDrafts.trimBlankLines(text) }
+    }
+    return texts
   }
 
   func draft(for key: String) -> MessageField.Draft {
@@ -121,8 +225,7 @@ final class MessageDrafts {
     var moved = false
     for (key, legacy) in drafts where key.hasPrefix(Self.groupKeyPrefix) {
       guard let id = chat(String(key.dropFirst(Self.groupKeyPrefix.count))) else { continue }
-      drafts[key] = nil
-      changes[key] = nil
+      forget(key)
       if let target = drafts[id], !target.isEmpty {
         target.text = [target.text, legacy.text].filter { !$0.isEmpty }.joined(separator: "\n\n")
         target.images += legacy.images
@@ -139,11 +242,18 @@ final class MessageDrafts {
   func prune(keeping keys: Set<String>) {
     let gone = drafts.keys.filter { !keys.contains($0) }
     guard !gone.isEmpty else { return }
-    for key in gone {
-      drafts[key] = nil
-      changes[key] = nil
-    }
+    for key in gone { forget(key) }
     scheduleSave()
+  }
+
+  func remove(_ key: String) {
+    forget(key)
+    scheduleSave()
+  }
+
+  private func forget(_ key: String) {
+    drafts[key] = nil
+    changes[key] = nil
   }
 
   /// Saves the drafts and returns once the files are written.
@@ -159,7 +269,7 @@ final class MessageDrafts {
     guard let folder else { return }
     let kept = drafts.filter { !$0.value.isEmpty }
     let saved = kept.mapValues { draft in
-      Saved(text: draft.text, images: draft.images.map { Saved.Image(id: $0.id, name: $0.name) })
+      Saved(text: draft.text, images: draft.images.map { Saved.Image(id: $0.id, name: $0.name) }, reply: draft.reply)
     }
     let images = Dictionary(
       kept.values.flatMap(\.images).map { ($0.id.uuidString, $0.data) }, uniquingKeysWith: { first, _ in first })
@@ -213,6 +323,7 @@ final class MessageDrafts {
     for (key, entry) in saved {
       let draft = MessageField.Draft()
       draft.text = entry.text
+      draft.reply = entry.reply
       for image in entry.images {
         guard let bytes = FileManager.default.contents(atPath: Self.url(image.id.uuidString, in: folder).path)
         else { continue }

@@ -91,8 +91,8 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
 
 @Suite struct PromptBoxHoldsADraft {
   @Test(arguments: ["prompt-typed", "prompt-multiline"])
-  func aCapturedDraftIsNotEmpty(_ fixture: String) throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try screenFixture(fixture)))
+  func aCapturedDraftIsTyped(_ fixture: String) throws {
+    #expect(ClaudeScreen.promptBoxState(try screenFixture(fixture)) == .typed)
   }
 
   /// Each color's operands hold a 2 that is not SGR 2.
@@ -100,21 +100,21 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
     "\(esc)[38;5;2m", "\(esc)[38;2;10;2;30m", "\(esc)[38;2;2;2;2m", "\(esc)[48;5;2m", "\(esc)[48;2;2;2;2m",
     "\(esc)[58;5;2m", "\(esc)[1;38;5;2m",
   ])
-  func typedTextUnderAColorWithA2OperandIsNotEmpty(_ color: String) throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox("❯\(nbsp)\(color)half a thought\(esc)[39m")))
+  func typedTextUnderAColorWithA2OperandIsTyped(_ color: String) throws {
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox("❯\(nbsp)\(color)half a thought\(esc)[39m")) == .typed)
   }
 
   @Test(arguments: ["\(esc)[22m", "\(esc)[0m", "\(esc)[m", "\(esc)[0;38;5;246m"])
-  func typedTextAfterDimEndsIsNotEmpty(_ reset: String) throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox("❯\(nbsp)\(dim)Try\(reset) half a thought")))
+  func typedTextAfterDimEndsIsTyped(_ reset: String) throws {
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox("❯\(nbsp)\(dim)Try\(reset) half a thought")) == .typed)
   }
 
   @Test func aResetBeforeTheTextStopsDimFromTheRule() throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox("\(esc)[0m❯\(nbsp)half a thought", ruleEnd: dim)))
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox("\(esc)[0m❯\(nbsp)half a thought", ruleEnd: dim)) == .typed)
   }
 
   @Test func aResetOnTheMarkerLineStopsDimOnTheNextBoxLine() throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox(["❯\(nbsp)\(dim)Try one\(esc)[0m", "  second line"])))
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox(["❯\(nbsp)\(dim)Try one\(esc)[0m", "  second line"])) == .typed)
   }
 
   @Test(arguments: [
@@ -125,83 +125,88 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
     // CSI 2 K erases a line. Its parameter is not SGR 2.
     Named("aNonSGRSequenceWithA2ParameterDoesNotDim", "❯\(nbsp)\(esc)[2Khalf a thought"),
   ])
-  func typedTextIsNotEmpty(_ line: Named<String>) throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox(line.value)))
+  func typedTextIsTyped(_ line: Named<String>) throws {
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox(line.value)) == .typed)
   }
 
   @Test(arguments: [true, false])
-  func aLinkAroundTypedTextIsNotEmpty(_ bel: Bool) throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox("❯\(nbsp)\(link("half a thought", bel: bel))")))
+  func aLinkAroundTypedTextIsTyped(_ bel: Bool) throws {
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox("❯\(nbsp)\(link("half a thought", bel: bel))")) == .typed)
   }
 
-  @Test func aDraftLineOfRuleCharactersIsNotEmpty() throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox(["❯\(nbsp)", "  " + String(repeating: "─", count: 40)])))
+  @Test func aDraftLineOfRuleCharactersIsTyped() throws {
+    #expect(
+      ClaudeScreen.promptBoxState(try redrawnBox(["❯\(nbsp)", "  " + String(repeating: "─", count: 40)])) == .typed)
   }
 
-  @Test func aDraftOnTheThirdBoxLineIsNotEmpty() throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox(["❯\(nbsp)", "  ", "  third line"])))
+  @Test func aDraftOnTheThirdBoxLineIsTyped() throws {
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox(["❯\(nbsp)", "  ", "  third line"])) == .typed)
   }
 
   @Test(arguments: labels)
-  func aDraftUnderALabeledRuleIsNotEmpty(_ label: String) throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox("❯\(nbsp)half a thought", ruleEnd: label)))
+  func aDraftUnderALabeledRuleIsTyped(_ label: String) throws {
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox("❯\(nbsp)half a thought", ruleEnd: label)) == .typed)
   }
 
-  @Test func aDraftThatEndsInRuleCharactersIsNotEmpty() throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox("❯\(nbsp)draft " + String(repeating: "─", count: 32))))
+  @Test func aDraftThatEndsInRuleCharactersIsTyped() throws {
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox("❯\(nbsp)draft " + String(repeating: "─", count: 32))) == .typed)
+  }
+
+  /// Bash mode replaces the ❯ marker with !.
+  @Test(
+    arguments: ["!\(nbsp)", "!\(nbsp)ls", "!\(nbsp)\(dim)ls\(esc)[0m", "\(esc)[38;5;204m!\(nbsp)\(esc)[39mls"],
+    ["", labels[0]])
+  func bashModeIsTyped(_ row: String, _ ruleEnd: String) throws {
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox(row, ruleEnd: ruleEnd)) == .typed)
   }
 }
 
-/// Without a box that shows no typed character, the guard answers not empty.
+/// Only a screen without a box makes a session with a held message need the user.
 @Suite struct PromptBoxMissing {
   @Test(arguments: [
     "perm-open", "perm-down", "q-open", "edit-open", "edit-down", "edit-multi", "edit-outside", "write-open",
     "write-overwrite", "write-long", "read-open", "write-restart", "write-restart-tall", "write-restart-cut-path",
-    "write-restart-narrow",
+    "write-restart-narrow", "trust-355-plain", "servers-358-three", "account-open", "account-open-color",
   ])
-  func aDialogIsNotEmpty(_ fixture: String) throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try screenFixture(fixture)))
+  func aDialogIsMissing(_ fixture: String) throws {
+    #expect(ClaudeScreen.promptBoxState(try screenFixture(fixture)) == .missing)
   }
 
-  @Test(arguments: ["", "\n\n\n", "❯\(nbsp)\n"])
-  func aScreenWithoutRulesIsNotEmpty(_ screen: String) {
-    #expect(!ClaudeScreen.promptIsEmpty(screen))
+  @Test(arguments: ["", "\n\n\n", "❯\(nbsp)\n", "!\(nbsp)ls\n"])
+  func aScreenWithoutRulesIsMissing(_ screen: String) {
+    #expect(ClaudeScreen.promptBoxState(screen) == .missing)
   }
 
-  @Test func aBoxWithoutItsBottomRuleIsNotEmpty() throws {
+  @Test func aBoxWithoutItsBottomRuleIsMissing() throws {
     var lines = try screenFixture("prompt-empty").components(separatedBy: "\n")
     let box = try #require(lines.firstIndex { $0.contains("❯\(nbsp)") })
     lines.removeSubrange((box + 1)...)
 
-    #expect(!ClaudeScreen.promptIsEmpty(lines.joined(separator: "\n")))
-  }
-
-  /// Bash mode replaces the ❯ marker with !.
-  @Test(arguments: ["!\(nbsp)", "!\(nbsp)ls", "!\(nbsp)\(dim)ls\(esc)[0m"])
-  func bashModeIsNotEmpty(_ row: String) throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox(row)))
+    #expect(ClaudeScreen.promptBoxState(lines.joined(separator: "\n")) == .missing)
   }
 
   @Test(arguments: [
     ["❯ 1. Yes", "  2. No"],
     ["❯ \(dim)1. Yes", "  2. No\(esc)[0m"],
     ["\(dim)❯ 1. Yes", "  2. No\(esc)[0m"],
+    ["! 1. Yes"],
+    ["Press Esc to close"],
   ])
-  func aMenuBetweenRulesIsNotEmpty(_ rows: [String]) throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox(rows)))
+  func otherTextBetweenRulesIsMissing(_ rows: [String]) throws {
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox(rows)) == .missing)
   }
 
   @Test(arguments: labels)
-  func aMenuUnderALabeledRuleIsNotEmpty(_ label: String) throws {
-    #expect(!ClaudeScreen.promptIsEmpty(try redrawnBox(["❯ 1. Yes", "  2. No"], ruleEnd: label)))
+  func aMenuUnderALabeledRuleIsMissing(_ label: String) throws {
+    #expect(ClaudeScreen.promptBoxState(try redrawnBox(["❯ 1. Yes", "  2. No"], ruleEnd: label)) == .missing)
   }
 
-  @Test func aLabelWithoutARuleIsNotEmpty() throws {
+  @Test func aLabelWithoutARuleIsMissing() throws {
     var lines = try screenFixture("prompt-empty").components(separatedBy: "\n")
     let box = try #require(lines.firstIndex { $0.contains("❯\(nbsp)") })
     lines[box - 1] = "Branched session (Branch)"
 
-    #expect(!ClaudeScreen.promptIsEmpty(lines.joined(separator: "\n")))
+    #expect(ClaudeScreen.promptBoxState(lines.joined(separator: "\n")) == .missing)
   }
 }
 
