@@ -91,7 +91,7 @@ extension Attention {
     if let card = facts.cards.first(where: { Triage.blocks($0.kind) }) {
       return Verdict(state: .needsYou, reason: oneLine(card.reason))
     }
-    if let v = launchRefusalVerdict(session, facts) { return v }
+    if let v = stuckClaudeVerdict(session, facts) { return v }
     if let v = openPromptVerdict(facts) { return v }
     if let v = askVerdict(facts.operatorItems) { return v }
     if facts.turnRunning { return workingVerdict(facts, now: now) }
