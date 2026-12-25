@@ -22,7 +22,7 @@ private func printListing(_ listing: MarketplaceListing) {
     printWrapped("  \(entry.id)  \(entry.name)  by \(entry.publisher)")
     if !entry.description.isEmpty { printWrapped("    \(entry.description)") }
   }
-  for problem in listing.problems { printWrapped("  skipped \(problem)") }
+  for problem in listing.problems { printWrapped("  skipped \(problem.text)") }
   if listing.entries.isEmpty && listing.problems.isEmpty { print("  no extensions") }
 }
 
@@ -140,9 +140,7 @@ func updateExtensions(_ a: Args) {
           warn("\(id) gets no updates: extensions.marketplaces doesn't name \(source.marketplace.text)")
           continue
         }
-        throw APIError(
-          listing.error ?? listing.problem(of: id).map { "sbd skipped its entry in the marketplace. \($0)" }
-            ?? "sbd can't tell whether it has an update. Try again")
+        throw APIError(listing.problem(of: id) ?? "sbd can't tell whether it has an update. Try again")
       }
       switch try install(id, from: source.marketplace.text, a) {
       case .installed(let info, _):

@@ -260,7 +260,7 @@ private func read(_ json: JSON) throws -> MarketplaceFile { try MarketplaceFile(
 
     #expect(file.entries.map(\.id) == ["acme.tickets", "acme.builds"])
     try #require(file.problems.count == 1, "\(file.problems)")
-    let problem = file.problems[0]
+    let problem = file.problems[0].text
     #expect(problem.contains("extensions[1]") || problem.contains("acme.bugs"), "\(problem)")
     #expect(change.named.allSatisfy(problem.contains), "\(problem)")
   }
@@ -284,7 +284,7 @@ private func read(_ json: JSON) throws -> MarketplaceFile { try MarketplaceFile(
     if place.isEmpty {
       message = try #require(#expect(throws: APIError.self) { try read(json) }).description
     } else {
-      message = try #require(try read(json).problems.first)
+      message = try #require(try read(json).problems.first).text
     }
 
     #expect(message.contains("mirror"))
@@ -316,7 +316,7 @@ private func read(_ json: JSON) throws -> MarketplaceFile { try MarketplaceFile(
     #expect(file.entries.map(\.id) == ["acme.tickets", "acme.builds"])
     #expect(file.problems.count == 1)
     #expect(
-      file.problems.first?.contains("runs code on this Mac, which Switchboard doesn't support yet") == true,
+      file.problems.first?.text.contains("runs code on this Mac, which Switchboard doesn't support yet") == true,
       "\(file.problems)")
   }
 
@@ -338,7 +338,7 @@ private func read(_ json: JSON) throws -> MarketplaceFile { try MarketplaceFile(
     ])
 
     #expect(file.entries.map(\.id) == ["acme.tickets"])
-    #expect(!file.problems.isEmpty && file.problems.allSatisfy { $0.contains("acme.bugs") }, "\(file.problems)")
+    #expect(!file.problems.isEmpty && file.problems.allSatisfy { $0.id == "acme.bugs" }, "\(file.problems)")
   }
 
   static let badTwins: [ManifestChange] = [

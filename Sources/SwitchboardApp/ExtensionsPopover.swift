@@ -51,7 +51,7 @@ struct ExtensionRow {
     guard let listing = listings.first(where: { $0.marketplace == source.marketplace }) else {
       return "It gets no updates, because config.json no longer names its marketplace."
     }
-    return (listing.error ?? listing.problem(of: info.id)).map { "Switchboard can't look for an update: \($0)" }
+    return listing.problem(of: info.id).map { "Switchboard can't look for an update: \($0)" }
   }
 }
 
@@ -175,10 +175,6 @@ private struct ExtensionsPopover: View {
     .padding(Spacing.medium)
     .frame(width: 360)
     .clickAnchor("ext-popover")
-    // `announcesRefusal` hears only changes, and a problem can be older than the popover.
-    .onAppear {
-      if let error = model.extensions.errors[.popover] { AccessibilityNotification.Announcement(error).post() }
-    }
     .task { await model.followExtensions(in: .popover) }
   }
 
@@ -216,9 +212,8 @@ struct ExtensionProblems: View {
   let surface: ExtensionSurface
 
   var body: some View {
-    let error = model.extensions.errors[surface]
     Group {
-      if let error {
+      if let error = model.extensions.errors[surface] {
         HStack(alignment: .top) {
           warning(error)
           Spacer(minLength: 0)
@@ -227,10 +222,11 @@ struct ExtensionProblems: View {
           }
         }
         .clickAnchor("ext-problem-\(surface)")
+        // The error can be older than this view.
+        .onChange(of: error, initial: true) { AccessibilityNotification.Announcement(error).post() }
       }
       if let error = model.extensions.readError { warning(error) }
     }
-    .announcesRefusal(error)
   }
 
   private func warning(_ text: String) -> some View {
@@ -317,7 +313,7 @@ private struct MarketplacePage: View {
                   entry, from: listing.marketplace, installed: installed.first { $0.id == entry.id }),
                 marketplace: listing.marketplace)
             }
-            ForEach(Array(listing.problems.enumerated()), id: \.offset) { note("Skipped \($0.element)") }
+            ForEach(Array(listing.problems.enumerated()), id: \.offset) { note("Skipped \($0.element.text)") }
             if listing.error == nil, listing.entries.isEmpty, listing.problems.isEmpty { note("No extensions") }
           }
         }

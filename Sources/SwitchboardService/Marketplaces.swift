@@ -60,8 +60,9 @@ final class Marketplaces: Sendable {
   /// Whether the last listing of the extension's marketplace has another version than the installed one. nil when sbd
   /// has no listing of it, or skipped the extension's entry. It reads only memory.
   func hasUpdate(_ id: String, from source: ExtensionOrigin) -> Bool? {
-    guard let listing = reads.withLock({ $0[source.marketplace] })?.listing, listing.error == nil else { return nil }
-    if listing.problem(of: id) != nil { return nil }
+    guard let listing = reads.withLock({ $0[source.marketplace] })?.listing, listing.problem(of: id) == nil else {
+      return nil
+    }
     return listing.entries.contains { $0.id == id && $0.source != source.pin }
   }
 
@@ -82,9 +83,8 @@ final class Marketplaces: Sendable {
       }
     }
     guard let origin = found.first else {
-      let why = listings.flatMap { listing in
-        [listing.error, listing.problem(of: id)].compactMap { $0 }
-          .map { "\(listing.marketplace.text): \($0)" }
+      let why = listings.compactMap { listing in
+        listing.problem(of: id).map { "\(listing.marketplace.text): \($0)" }
       }
       throw APIError((["sbd finds no extension \(id) in the marketplaces"] + why).joined(separator: ". "))
     }
@@ -115,7 +115,7 @@ final class Marketplaces: Sendable {
   private func requireOnDefaultBranch(_ pin: ExtensionPin) throws {
     let answer = try api(pin.comparePath, "can't compare commit \(pin.commit) with the default branch of \(pin.repo)")
     let status = JSON.parse(answer)?["status"]?.string
-    guard status == "behind" || status == "identical" else {
+    guard status.flatMap(DeployedAncestry.init(compareStatus:)) == .contains else {
       throw APIError(
         "commit \(pin.commit) isn't on the default branch of \(pin.repo), so sbd refuses it. It can come from a fork")
     }

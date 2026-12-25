@@ -137,8 +137,7 @@ private func message(_ body: () throws -> Void) -> String? {
     #expect(listing.name == "Example Marketplace")
     #expect(listing.entries.map(\.id) == [Sample.id])
     #expect(listing.entries.first?.source == pin)
-    #expect(listing.problems.count == 1)
-    #expect(listing.problems.first?.contains("acme.bugs") == true, "\(listing.problems)")
+    #expect(listing.problems.map(\.id) == ["acme.bugs"])
     #expect(listing.error == nil)
   }
 

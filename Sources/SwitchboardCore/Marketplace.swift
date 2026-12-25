@@ -71,7 +71,9 @@ public struct ExtensionPin: Codable, Equatable, Sendable {
 
   /// The path for `gh api` that compares the default branch with the pinned commit. GitHub lists the changed files on
   /// page 1 only, so page 2 keeps the answer small.
-  public var comparePath: String { "repos/\(repo)/compare/HEAD...\(commit)?per_page=1&page=2" }
+  public var comparePath: String {
+    DeployedAncestry.comparePath(repository: repo, deployed: "HEAD", merge: commit) + "?per_page=1&page=2"
+  }
 
   private static func isHex(_ text: String, digits: Int) -> Bool {
     text.utf8.count == digits && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
@@ -130,6 +132,14 @@ public struct MarketplaceEntry: Codable, Equatable, Sendable {
   public let source: ExtensionPin
 }
 
+/// An entry that sbd can't offer.
+public struct SkippedEntry: Codable, Equatable, Sendable {
+  /// nil when the entry has no valid id.
+  public let id: String?
+  /// Why sbd skipped it. The text starts with the id, or with the entry's place in the file.
+  public let text: String
+}
+
 /// What a marketplace's file says.
 public struct MarketplaceFile: Equatable, Sendable {
   public static let maxBytes = 256 * 1024
@@ -137,8 +147,7 @@ public struct MarketplaceFile: Equatable, Sendable {
 
   public let name: String
   public let entries: [MarketplaceEntry]
-  /// Why each skipped entry was skipped.
-  public let problems: [String]
+  public let problems: [SkippedEntry]
 
   /// Reads a file of schema 1. An entry that breaks a rule is skipped, and any other error fails the file.
   public init(text: String) throws {
@@ -153,7 +162,7 @@ public struct MarketplaceFile: Equatable, Sendable {
     // The bad entries count too, so whether an id is offered doesn't depend on what else is wrong with its twin.
     let uses = Dictionary(values.compactMap { $0["id"]?.string }.map { ($0, 1) }, uniquingKeysWith: +)
     var entries: [MarketplaceEntry] = []
-    var problems: [String] = []
+    var problems: [SkippedEntry] = []
     for (index, value) in values.enumerated() {
       do {
         let entry = try ManifestReader.read(value, at: "", Self.entry)
@@ -161,7 +170,8 @@ public struct MarketplaceFile: Equatable, Sendable {
         entries.append(entry)
       } catch {
         let id = value["id"]?.string.flatMap { ExtensionManifest.idProblem($0) == nil ? $0 : nil }
-        problems.append(ExtensionManifest.plainError(APIError("\(id ?? "extensions[\(index)]"): \(error)")))
+        let text = "\(id ?? "extensions[\(index)]"): \(error)"
+        problems.append(SkippedEntry(id: id, text: ExtensionManifest.plainError(APIError(text))))
       }
     }
     self.entries = entries
@@ -195,8 +205,7 @@ public struct MarketplaceListing: Codable, Equatable, Sendable {
   /// nil when the read failed.
   public let name: String?
   public let entries: [MarketplaceEntry]
-  /// Why each skipped entry was skipped.
-  public let problems: [String]
+  public let problems: [SkippedEntry]
   /// Why the read failed, or nil.
   public let error: String?
 
@@ -216,8 +225,8 @@ public struct MarketplaceListing: Codable, Equatable, Sendable {
     self.error = error
   }
 
-  /// Why the extension's entry was skipped, or nil.
-  public func problem(of id: String) -> String? { problems.first { $0.hasPrefix("\(id): ") } }
+  /// Why the listing can't say what it offers for the id, or nil.
+  public func problem(of id: String) -> String? { error ?? problems.first { $0.id == id }?.text }
 }
 
 /// GitHub's answer for `repos/<repo>/contents/<path>`.
