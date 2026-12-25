@@ -573,12 +573,15 @@ let usage = """
                                   describes them. Some save to a settings
                                   file. On a folder trust prompt, it trusts the
                                   folder, and the whole repository when cards
-                                  names one
+                                  names one. On a prompt about new MCP servers,
+                                  it enables them
     deny [--card N] <session> [message]
                                   deny it. With a message, Claude reads it and
                                   goes on. Without one, the turn stops. On a
                                   folder trust prompt, it exits claude and
-                                  keeps the message that started it
+                                  keeps the message that started it. On a prompt
+                                  about new MCP servers, it rejects them all and
+                                  claude goes on
     answer [--card N] <session> <answer>...
                                   answer the session's question, one answer per
                                   question in order. Separate the labels of a

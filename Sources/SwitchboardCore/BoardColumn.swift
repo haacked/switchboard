@@ -47,7 +47,7 @@ public enum BoardColumn: String, Codable, CaseIterable, Sendable {
     var placement = column(
       state: state, acknowledged: acknowledged, stateSince: stateSince, waits: waits, facts: facts, created: created,
       pause: pause, pauseDue: pauseDue)
-    placement.back = facts.boardBack
+    placement.back = facts.boardBack?.value
     return placement
   }
 
@@ -219,7 +219,7 @@ extension SessionFacts {
     let rank = now?.rank ?? 0
     if let back = boardBack, rank >= back.from.rank { boardBack = nil }
     if let from = was, rank < from.rank, let reason = BoardMove.reason(leaving: from, old, new) {
-      boardBack = BoardMove(from: from, reason: reason, at: t)
+      boardBack = Box(BoardMove(from: from, reason: reason, at: t))
     }
   }
 }

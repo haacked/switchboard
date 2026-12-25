@@ -151,8 +151,8 @@ public final class Service {
     /// The last launch whose dead Claude pane `noteCodeModeRefusals` read.
     var codeModeChecked: Int64?
     /// The id of the `sent` event of the message that the last launch passed to claude as its prompt. A prompt that
-    /// claude never read goes back to the queue with that event's send details. A restart of sbd forgets it, as it
-    /// forgets the `sent` event of each queued message.
+    /// claude never read goes back to the queue with that event's send details. A restart of sbd restores it only from
+    /// an open startup dialog's card.
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
@@ -626,6 +626,7 @@ public final class Service {
       e.facts = replay.facts
       e.pending = replay.pending.map { QueuedMessage(text: $0) }
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
+      e.launchSent = replay.facts.startupDialogCard?.input["sent"]?.int.map(Int64.init)
       e.events = replay.events
       entries[session.id] = e
       holdUnfinishedDoneWorktree(session)
@@ -4149,7 +4150,7 @@ public final class Service {
     }
     endIdleTurns()
     closeGoneDialogs()
-    noteTrustDialogs()
+    noteStartupDialogs()
     noteAccountDialogs()
     noteCodeModeRefusals()
     followCodexRollouts()

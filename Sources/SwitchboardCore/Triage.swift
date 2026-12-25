@@ -605,7 +605,7 @@ public enum Triage {
   /// wait for the user's decision.
   static func blocks(_ kind: Card.Kind) -> Bool {
     switch kind {
-    case .permission, .question, .trust, .mcp, .script, .account: true
+    case .permission, .question, .trust, .mcp, .script, .account, .projectServers: true
     case .send: false
     }
   }
@@ -1006,6 +1006,14 @@ public enum Triage {
       return TriageItem(
         title: title(card.reason), kind: .approval, summary: dialog.map(accountSummary) ?? "", options: options,
         source: .card, ref: card.ref)
+    case .projectServers:
+      // Enable runs a command that the checkout chose, so neither option is the default.
+      let dialog = card.serversDialog ?? ServersDialog(count: nil, servers: [])
+      return approval(
+        "Claude Code found \(dialog.title(name: codeSpan)) in this project, and asks about "
+          + "\(dialog.count == 1 ? "it" : "them") before it starts. " + dialog.note,
+        allow: dialog.enableLabel, deny: dialog.rejectLabel,
+        detail: dialog.isComplete ? nil : "Answer it in the terminal", recommended: false)
     case .mcp:
       return approval(
         card.mcpRequest?.effect ?? "", recommended: true,

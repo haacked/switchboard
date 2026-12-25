@@ -79,7 +79,7 @@ extension SessionFacts {
   /// wake of a new prompt, because a call can finish while nobody has seen a CI failure or a merge.
   private static let promptAnsweredKinds: Set = [
     "PostToolUse", "PostToolUseFailure", "send_decided", "mcp_decided", "script_decided", "trust_closed",
-    "account_closed",
+    "account_closed", "servers_closed",
   ]
 
   /// Folds the pause events, and wakes a paused session on an event after which `before.wake(after:)` names a reason.
