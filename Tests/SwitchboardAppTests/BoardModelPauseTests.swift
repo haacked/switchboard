@@ -350,11 +350,13 @@ import Testing
   }
 
   @Test(arguments: [PauseRow.Result.paused, .alreadyPaused, .skipped, .resumed])
-  func aGroupReplyWithoutFailuresClearsTheBanner(_ result: PauseRow.Result) async throws {
+  func aGroupReplyWithoutFailuresClearsTheGroupsEarlierRefusal(_ result: PauseRow.Result) async throws {
     let model = offlineModel()
+    model.send = { _, _ in throw APIError("an earlier failure") }
+    model.pauseGroup("g1")
+    await settle { model.actionError != nil }
     let reply = try Self.report([PauseRow(session: "s1", name: "cache", result: result)])
     model.send = { _, _ in reply }
-    model.actionError = "an earlier failure"
 
     model.pauseGroup("g1")
     await settle { model.actionError == nil }

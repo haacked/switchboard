@@ -189,7 +189,7 @@ extension BoardModel {
       "rm-queue", Self.queueRequest(ids, scope: scope, resolve: resolve), on: queue,
       then: { value in
         let skipped = (try? JSONCoding.convert(value, to: RemovalQueued.self))?.skipped ?? []
-        self.actionError = DoneRemovalText.skipped(refused + skipped)
+        if let error = DoneRemovalText.skipped(refused + skipped) { self.actionError = error }
       },
       finally: finally)
   }

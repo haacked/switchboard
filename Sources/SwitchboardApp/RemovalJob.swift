@@ -43,7 +43,7 @@ extension BoardModel {
       then: { value in
         let reply = try? JSONCoding.convert(value, to: RemovalCancelled.self)
         for id in reply?.cancelled ?? [] { self.update(id) { $0.removal = nil } }
-        self.actionError = DoneRemovalText.skipped(reply?.refused ?? [], "Not undone")
+        if let error = DoneRemovalText.skipped(reply?.refused ?? [], "Not undone") { self.actionError = error }
       },
       finally: { self.answeringRemovals.subtract(ids) })
   }

@@ -23,7 +23,6 @@ extension BoardModel {
     perform(
       "group-add", ["name": .string(name)],
       then: { result in
-        self.actionError = nil
         self.namingGroup = false
         self.showAnsweredGroup(result)
       },
@@ -76,7 +75,7 @@ extension BoardModel {
       let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
       if !title.isEmpty { args["title"] = .string(try ExternalLink.cleanTitle(title, url: clean)) }
     } catch {
-      actionError = "\(error)"
+      showError("\(error)", from: UserAction("group-link-add", args))
       return
     }
     perform("group-link-add", args, then: { _ in added?() })
