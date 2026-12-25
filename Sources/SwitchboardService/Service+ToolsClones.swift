@@ -56,11 +56,13 @@ extension Service {
   /// Throws unless the checkout at `path` shows that it is as the tool left it: `git status` is clean, no file can
   /// hide a change from git, and its git folder passes `requireFetchedGitFolder`. `git status` shows nothing about a
   /// file in the folder of a submodule that git didn't clone, so a submodule throws. It throws `GitUnanswered` when
-  /// git didn't answer.
-  func requireUntouchedCheckout(_ path: String, movedFrom cwd: String, to folder: String) throws {
+  /// git didn't answer. `trustsRemoteRefs` is as `requireFetchedGitFolder` takes it.
+  func requireUntouchedCheckout(
+    _ path: String, movedFrom cwd: String, to folder: String, trustsRemoteRefs: Bool = false
+  ) throws {
     let gitFolder = try gitOutput(path, ["rev-parse", "--absolute-git-dir"], at: untrustedGit(path, at: mac).site)
     let git = try toolsGit(path, gitFolder: gitFolder, movedFrom: cwd, to: folder)
-    try requireFetchedGitFolder(gitFolder, git, movedFrom: cwd, to: folder)
+    try requireFetchedGitFolder(gitFolder, git, movedFrom: cwd, to: folder, trustsRemoteRefs: trustsRemoteRefs)
     try requireNoSubmodules(stagedEntries(path, at: git.site), naming: path)
     try requireNoHidingAttributes(path, naming: path, at: git.site)
     guard try !checkoutHoldsWork(path, git) else {
@@ -68,18 +70,43 @@ extension Service {
     }
   }
 
+  /// Whether the folder, which holds a `.git` entry, has changed, untracked, or ignored files, a tracked file whose
+  /// changes `git status` skips, or a ref with a commit that none of its remotes or tags has. An ignored file counts
+  /// because no rule of the session's repository sorts a path inside another checkout. A folder that git can't read as
+  /// a checkout of its own counts, because nothing shows that it holds no work. It misses a commit that only a tag or a
+  /// log names, so only `requireUntouchedCheckout` shows that a delete is safe. It throws `GitUnanswered` when git
+  /// didn't answer. `git` is the one for the folder.
+  func checkoutHoldsWork(_ folder: String, _ git: UntrustedGit) throws -> Bool {
+    let site = git.site
+    do {
+      let top = try gitOutput(folder, ["rev-parse", "--show-toplevel"], at: site)
+      guard try mac.samePath(top, folder) else { return true }
+      try requireNoHiddenChanges(folder, naming: folder, strict: true, at: site)
+      // This status misses a change in a submodule. `requireUntouchedCheckout` refuses a checkout that has one.
+      let status = try readStatus(folder, listingIgnored: true, strict: true, at: site)
+      let unpushed = try gitOutput(folder, ["rev-list", "-n", "1", "--all", "--not", "--remotes", "--tags"], at: site)
+      return status.changed > 0 || !status.ignored.isEmpty || !unpushed.isEmpty
+    } catch let unanswered as GitUnanswered {
+      throw unanswered
+    } catch {
+      return true
+    }
+  }
+
   /// Throws unless the git folder at `path` holds only what git leaves there while no operation runs, and a fetch from
   /// the network brought every commit that a ref, HEAD, `ORIG_HEAD`, `FETCH_HEAD`, or a log names. A remote-tracking
-  /// ref shows nothing, because the URL of its remote can have changed since git wrote it. The same holds for each
-  /// repository below `modules`. Unless it is a mirror, HEAD must have a log, and the index must be the one of HEAD.
-  /// Every rule for a git folder belongs here, so that it reaches mirrors, checkouts, and submodules. `git` is that
-  /// repository's own. It returns the ids that the refs and HEAD name.
+  /// ref shows nothing, because the URL of its remote can have changed since git wrote it. With `trustsRemoteRefs`, it
+  /// counts as such a fetch, because a plain `git clone` writes no `FETCH_HEAD`, and a shallow clone passes. The same
+  /// holds for each repository below `modules`. Unless it is a mirror, HEAD must have a log with an entry, and the index
+  /// must be the one of HEAD. Every rule for a git folder belongs here, so that it reaches mirrors, checkouts, and
+  /// submodules. `git` is that repository's own. It returns the ids that the refs and HEAD name.
   @discardableResult
   private func requireFetchedGitFolder(
     _ path: String, _ git: UntrustedGit, isMirror: Bool = false, isModule: Bool = false, movedFrom cwd: String,
-    to folder: String
+    to folder: String, trustsRemoteRefs: Bool = false
   ) throws -> Set<String> {
-    let entries = try gitFolderEntries(path)
+    var entries = try gitFolderEntries(path)
+    if trustsRemoteRefs, case .file = entries["shallow"] { entries["shallow"] = nil }
     if let entry = DoneWorktree.unknownEntry(inToolsGitFolder: entries, isMirror: isMirror) {
       throw APIError("its git folder holds \(entry), which git doesn't leave there when no operation runs.")
     }
@@ -88,8 +115,11 @@ extension Service {
     }
     let site = git.site
     try requireToolsText(path, entries, isModule: isModule, at: site)
-    guard isMirror || entries["logs"]?.names?.contains("HEAD") == true else {
-      throw APIError("git keeps no log of its HEAD.")
+    if !isMirror {
+      // An expired log is an empty file.
+      guard case .folder(let logs) = entries["logs"], case .file(1...) = logs["HEAD"] else {
+        throw APIError("git keeps no log of its HEAD.")
+      }
     }
 
     let borrowed = try borrowedObjects(path, movedFrom: cwd, to: folder)
@@ -113,15 +143,18 @@ extension Service {
     }
     let sources = borrowed.values.filter { $0.hasSuffix("/objects") }
       .map { ($0 as NSString).deletingLastPathComponent }
-    try requireFetched(
-      named, from: ([path] + sources).reduce(into: []) { $0.formUnion(fetchedIds($1)) }, in: path, at: site)
+    var fetched = ([path] + sources).reduce(into: Set<String>()) { $0.formUnion(fetchedIds($1)) }
+    if trustsRemoteRefs { fetched.formUnion(refs.filter { $0[1].hasPrefix("refs/remotes/") }.map { $0[0] }) }
+    try requireFetched(named, from: fetched, in: path, at: site)
 
     if entries["index"] != nil {
       let r = try runGit(
         path, options + ["diff-index", "--cached", "--quiet", "--no-ext-diff", "HEAD", "--"], at: site)
       guard r.status == 0 else { throw APIError("the index in \(path) has staged changes, or git can't read it.") }
     }
-    if entries["modules"] != nil { try requireFetchedModules("\(path)/modules", movedFrom: cwd, to: folder) }
+    if entries["modules"] != nil {
+      try requireFetchedModules("\(path)/modules", movedFrom: cwd, to: folder, trustsRemoteRefs: trustsRemoteRefs)
+    }
     return current
   }
 
@@ -154,16 +187,19 @@ extension Service {
 
   /// Throws unless `folder`, a `modules` folder or a folder in one, holds only repositories that pass
   /// `requireFetchedGitFolder` and folders of such. A submodule's name can hold a slash.
-  private func requireFetchedModules(_ modules: String, movedFrom cwd: String, to folder: String) throws {
+  private func requireFetchedModules(
+    _ modules: String, movedFrom cwd: String, to folder: String, trustsRemoteRefs: Bool
+  ) throws {
     for (name, entry) in try gitFolderEntries(modules).sorted(by: { $0.key < $1.key }) {
       guard let inside = entry.names else { throw APIError("\(modules)/\(name) is no folder of a submodule.") }
       if inside.contains("HEAD") {
         let module = "\(modules)/\(name)"
         try requireFetchedGitFolder(
           module, toolsGit(module, movedFrom: cwd, to: folder), isModule: true,
-          movedFrom: cwd, to: folder)
+          movedFrom: cwd, to: folder, trustsRemoteRefs: trustsRemoteRefs)
       } else {
-        try requireFetchedModules("\(modules)/\(name)", movedFrom: cwd, to: folder)
+        try requireFetchedModules(
+          "\(modules)/\(name)", movedFrom: cwd, to: folder, trustsRemoteRefs: trustsRemoteRefs)
       }
     }
   }
