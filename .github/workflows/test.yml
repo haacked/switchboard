@@ -112,12 +112,9 @@ jobs:
           bin/lib/ci-jobs "$mode" "$count" "$package" <<<"$files" | tee -a "$GITHUB_OUTPUT"
 
   # The suite takes longer than one 3-CPU runner can finish within the time
-  # limit, so the matrix splits it across runners. Each part builds only the
-  # targets it needs and runs its share of the tests (bin/lib/shard-plan). The
-  # last part tests the app and runs MacOnlyTests. The part before it runs the
-  # other unit test targets and doesn't build the app. The parts before those
-  # two build and run IntegrationTests. The matrix holds only the parts that the
-  # changes job picked.
+  # limit, so the matrix splits it across runners. bin/lib/shard-plan says which
+  # tests each part runs. Each part builds only the test targets it runs. The
+  # matrix holds only the parts that the changes job picked.
   swift-test:
     needs: changes
     if: needs.changes.outputs.parts != '[]'

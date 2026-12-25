@@ -15,9 +15,10 @@
 # - The part before the last runs every other test target that does not need the
 #   app. The suites of SwitchboardServiceTests, which wait on sockets and child
 #   processes, share slots 0 to <shards>-1. Slot <shards> runs the rest.
-# - The last part runs the tests that need the app. Slot 0 runs MacOnlyTests
-#   except MeasureTests, slot <shards> runs SwitchboardAppTests, and slot
-#   <shards>+1 runs MeasureTests.
+# - The last part runs SwitchboardAppTests and MacOnlyTests (use_part_targets in
+#   bin/lib/swift-testing.sh says why). Slot 0 runs MacOnlyTests except
+#   MeasureTests, slot <shards> runs SwitchboardAppTests, and slot <shards>+1
+#   runs MeasureTests.
 # With one part, part 1 runs every process. MacOnlyTests then shares the slots
 # of IntegrationTests, and slot <shards> runs all the unit test targets. The
 # list can hold only one part's test targets (use_part_targets in
@@ -35,9 +36,8 @@
 # slot in CI. Without the file, every target splits by test count. The unit
 # tests never share a process with the tests of IntegrationTests and
 # MacOnlyTests, which block threads. Their time limits then never wait behind
-# those tests. MeasureTests skips
-# its timing check while the load average is above the CPU count, so bin/test
-# runs it last, once the load drops.
+# those tests. MeasureTests skips its timing check while the load average is
+# above the CPU count, so bin/test runs it last, once the load drops.
 #
 # Exits 1 when the list is empty, when it has MacOnlyTests suites but no
 # MeasureTests suite, or when a test matches no filter or more than one, and 2

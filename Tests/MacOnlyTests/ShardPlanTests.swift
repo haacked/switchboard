@@ -143,7 +143,7 @@ private let measureFilter = "^(MacOnlyTests\\.MeasureTests)/"
   @Test func onePartRunsEveryProcessInPartOne() throws {
     let tests = [
       "IntegrationTests.FxATests/a()", "IntegrationTests.FxBTests/b()", "MacOnlyTests.FxMacTests/m()",
-      "SwitchboardCoreTests.FxU/u()", measure,
+      "SwitchboardCoreTests.FxU/u()", "SwitchboardServiceTests.FxS/s()", measure,
     ]
 
     let r = try plan(
@@ -156,7 +156,7 @@ private let measureFilter = "^(MacOnlyTests\\.MeasureTests)/"
       lines(r) == [
         PlanLine(part: 1, slot: 0, filter: filter("FxATests")),
         PlanLine(part: 1, slot: 1, filter: "^(IntegrationTests\\.FxBTests|MacOnlyTests\\.FxMacTests)/"),
-        PlanLine(part: 1, slot: 2, filter: "^(SwitchboardCoreTests\\.FxU)/"),
+        PlanLine(part: 1, slot: 2, filter: "^(SwitchboardCoreTests\\.FxU|SwitchboardServiceTests\\.FxS)/"),
         PlanLine(part: 1, slot: 3, filter: measureFilter),
       ])
   }
@@ -199,11 +199,13 @@ private let measureFilter = "^(MacOnlyTests\\.MeasureTests)/"
 
   /// CI checks a target for warnings only in a part that builds it, and runs a test only in the part that both builds
   /// it and plans it. Reads the repo's own Package.swift, so a new target that no part builds fails here.
+  /// A PR runs only the last two parts, so those two must build every target but IntegrationTests.
   @Test func thePartsBuildEveryTargetAndRunEachTestTargetWhereTheyBuildIt() throws {
     let whole = try packageTargets(nil)
     let parts = try ["1", "2", "3"].map { try packageTargets(partTargets($0, of: "3")) }
 
-    #expect(Set(parts.flatMap(\.keys)) == Set(whole.keys))
+    #expect(Set(parts[1].keys).union(parts[2].keys) == Set(whole.keys).subtracting(["IntegrationTests"]))
+    #expect(parts[1]["SwitchboardApp"] == nil, "the part before the last builds the app")
     let testTargets = whole.filter { $0.value == "test" }.map(\.key)
     #expect(testTargets.contains("MacOnlyTests") && testTargets.contains("SwitchboardAppTests"))
     for target in testTargets {

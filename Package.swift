@@ -89,8 +89,8 @@ case "integration": package.targets.removeAll { $0.type == .test && $0.name != "
 case "app":
   package.targets.removeAll { $0.type == .test && !["SwitchboardAppTests", "MacOnlyTests"].contains($0.name) }
 case "core":
-  let left = ["IntegrationTests", "SwitchboardAppTests", "MacOnlyTests", "SwitchboardApp"]
-  package.targets.removeAll { left.contains($0.name) }
+  let excluded = ["IntegrationTests", "SwitchboardAppTests", "MacOnlyTests", "SwitchboardApp"]
+  package.targets.removeAll { excluded.contains($0.name) }
   package.products.removeAll { $0.name == "Switchboard" }
 default: fatalError("SB_TEST_TARGETS must be integration, core, app, or empty, not '\(testTargets)'")
 }
