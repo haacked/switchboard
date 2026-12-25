@@ -151,16 +151,8 @@ public struct ExtensionManifest: Equatable, Sendable {
   /// Reads a manifest of schema 1. Every error names the place in the file. `allowLoopback` is
   /// `extensions.allowLoopback` of config.json.
   public init(text: String, allowLoopback: Bool = false) throws {
-    guard text.utf8.count <= Self.maxBytes else {
-      throw APIError("the manifest is over \(Self.maxBytes / 1024) KB")
-    }
-    guard let json = JSON.parse(text) else { throw APIError("the manifest isn't JSON") }
-    var r = try ManifestReader(json, at: "")
-    // A later schema can have other keys, so this check comes before every other one.
-    guard try r.require("schema").int == 1 else { throw APIError("schema isn't 1. It needs a newer Switchboard") }
-    let id = try r.text("id")
-    if let problem = Self.idProblem(id) { throw APIError("id: \(problem)") }
-    self.id = id
+    var r = try ManifestReader(file: text, "the manifest", maxBytes: Self.maxBytes)
+    id = try r.extensionId()
     name = try r.text("name", max: 60)
     version = try r.text("version", max: 40)
     description = try r.optionalText("description", max: 500) ?? ""
@@ -234,6 +226,14 @@ public struct ExtensionManifest: Equatable, Sendable {
         "\(id) isn't an extension's id, which has at most 64 lowercase letters, digits, dots, and hyphens, starts with a letter, and has at least one dot, such as acme.tickets"
     }
     return nil
+  }
+
+  /// The error on one line, without the characters that a person can't see. An error about a manifest or a marketplace
+  /// holds parts of the file as the file spells them.
+  public static func plainError(_ error: any Error) -> String {
+    var plain = WorkItems.cleanedError("\(error)")
+    plain.unicodeScalars.removeAll { ManifestReader.hidesCharacters(String($0)) }
+    return plain
   }
 
   // MARK: Reading
@@ -577,7 +577,9 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
       switch self {
       case .list(let view): "sbd lists \(view)"
       case .detail: "sbd shows an item"
-      case .action(let title, let confirmed): "you choose \(title)\(confirmed ? " and confirm it" : "")"
+      case .action(let title, let confirmed):
+        // The quotes, with JSON's escapes, keep a title from reading like the words after it.
+        "you choose \(JSON.string(title).text)\(confirmed ? " and confirm it" : "")"
       case .link(let event): event.text
       }
     }
@@ -621,46 +623,5 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   public var hash: String {
     // `JSONCoding.encoder` sorts keys, so one set always gives one hash.
     sha256Hex((try? JSONCoding.encoder.encode(self)) ?? Data())
-  }
-
-  /// The set as lines of text for a person.
-  public var lines: [String] {
-    let hasTakeover = writes.contains { $0.use == .link(.takeover) }
-    func call(_ c: Call) -> String {
-      let takesOver = c.use == .link(.start) && !hasTakeover
-      return "  \(c.tool) \(c.args.text), when \(c.use.text)"
-        + (takesOver ? ", or you take one over from its holder" : "")
-    }
-    var lines = ["server: \(server)", "sign-in: \(signInText)", "tools that read:"]
-    lines += reads.map(call)
-    lines += writes.isEmpty ? ["tools that write: none"] : ["tools that write:"]
-    lines += writes.map(call)
-    if sessionServer == true {
-      lines.append(
-        "sessions: each session that you start from it on this Mac gets this server, with every tool that it has"
-          + (signIn == nil ? "" : ", and signs in itself")
-      )
-    }
-    if let startToken {
-      lines.append("{link.token}: the value at \(startToken) in the first answer when an item is started or taken over")
-    }
-    if let linkSources {
-      func places(_ sources: [String: String]) -> [String] {
-        sources.sorted { $0.key < $1.key }.map { "  \($0): \($1)" }
-      }
-      lines += ["where the calls for a session get their values:"] + places(linkSources.values)
-      if let checks = linkSources.checks {
-        lines += ["what sbd checks before it takes an item or gives it back:"] + places(checks)
-      }
-    }
-    if let prompt { lines += ["first message of a session:"] + prompt.split(separator: "\n").map { "  \($0)" } }
-    return lines
-  }
-
-  private var signInText: String {
-    if let keyHeader { return "an API key in the header \(keyHeader)" }
-    guard let signIn else { return "none" }
-    return "in the browser" + (signIn.clientId.map { ", as the client \($0)" } ?? "")
-      + (signIn.callbackPort.map { ", with the callback port \($0)" } ?? "")
   }
 }

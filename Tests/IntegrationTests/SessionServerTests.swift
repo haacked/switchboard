@@ -9,14 +9,14 @@ import Testing
   private let conversations = ManagerConversationsTests()
 
   /// A session that `items-start` made on the item T-1, after its first turn ended.
-  private func start(_ b: ExtensionBench) throws -> SessionSummary {
+  func start(_ b: ExtensionBench) throws -> SessionSummary {
     let answer = try b.sbd.appCall(
       "items-start", ["source": .string(ExtensionBench.id), "id": "T-1"], as: ItemStart.self)
     return try b.sbd.waitForReply(try #require(answer.started))
   }
 
   /// Stops the session, resumes it, and returns the arguments of the new launch, which the claude stub has run.
-  private func relaunch(_ b: ExtensionBench, _ s: SessionSummary) throws -> [String] {
+  func relaunch(_ b: ExtensionBench, _ s: SessionSummary) throws -> [String] {
     try b.sbd.stop(s.id)
     let before = conversations.launches(b.sbd, s).count
     try b.sbd.sb("resume", s.id)

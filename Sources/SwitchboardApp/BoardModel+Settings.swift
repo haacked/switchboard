@@ -17,7 +17,7 @@ enum LiveLimit: Equatable {
 
 /// A tab of the Settings window.
 enum SettingsTab: String, CaseIterable {
-  case general, issues, selfDriving, advanced
+  case general, issues, selfDriving, extensions, advanced
 }
 
 extension BoardModel {
@@ -147,6 +147,13 @@ extension BoardModel {
   func openSettings(_ tab: SettingsTab) {
     settingsTab = tab
     showSettings?()
+  }
+
+  /// Shows Settings ▸ Extensions at the extension.
+  func openExtensionSettings(_ id: String) {
+    showingExtensions = false
+    extensionInSettings = id
+    openSettings(.extensions)
   }
 
   /// Sends a Settings ▸ General change. A refusal shows in Settings instead of the main window's banner, and the

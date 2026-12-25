@@ -128,6 +128,8 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
 
   var isSet: Bool { progress.signedIn }
 
+  var isUnknown: Bool { needsRead }
+
   var signIn: SignInProgress? { progress }
 
   var progress: SignInProgress {
@@ -528,8 +530,7 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
     guard needsRead else { return }
     var access = Access.signedOut
     do {
-      let text = try ExtensionKey.stored(id: id, account: account, security: security, what: "sign-in")
-      if let found = text.flatMap(MCPOAuth.Record.decode), found.usable(for: server, allowLoopback: allowLoopback) {
+      if let found = try Self.saved(id, for: server, security: security, allowLoopback: allowLoopback) {
         record = found
         access = .signedIn
       }
@@ -573,7 +574,18 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
     return tokens.accessToken
   }
 
-  private var account: String { "oauth:\(server.origin)" }
+  /// The Keychain's sign-in of the extension to this exact server and client, or nil when it has none.
+  static func saved(
+    _ id: String, for server: ExtensionManifest.Server, security: String, allowLoopback: Bool
+  ) throws -> MCPOAuth.Record? {
+    try ExtensionKey.stored(id: id, account: account(server), security: security, what: "sign-in")
+      .flatMap(MCPOAuth.Record.decode)
+      .flatMap { $0.usable(for: server, allowLoopback: allowLoopback) ? $0 : nil }
+  }
+
+  private static func account(_ server: ExtensionManifest.Server) -> String { "oauth:\(server.origin)" }
+
+  private var account: String { Self.account(server) }
 
   /// The text of the record for the Keychain, without an access token that makes it too long for `security -i`. nil
   /// when nothing would be left to sign in with.

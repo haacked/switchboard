@@ -110,7 +110,6 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
   /// What the tab shows in place of the list, how far the sign-in is, the notice's buttons, and what its text says.
   @Test(
     arguments: [
-      (.needsApproval, idle, ["Try Again"], "sb ext approve acme.tickets"),
       (.needsSignIn, idle, ["Sign In"], "sign in"),
       (.needsSignIn, waiting, ["Open Again", "Cancel"], browser),
       (.needsSignIn, refused, ["Sign In"], "the user refused"),
@@ -129,9 +128,15 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
   }
 
   /// sbd refuses a sign-in to an extension that isn't approved, whatever the last sign-in did.
-  @Test(arguments: [.needsApproval, .needsSettings] as [WorkItemsContent], [idle, refused, waiting, signedIn])
-  func aSourceThatNeedsSomethingElseFirstOffersNoSignIn(_ content: WorkItemsContent, _ signIn: SignInProgress) throws {
-    #expect(try #require(notice(content, signIn)).buttons.map(\.title) == ["Try Again"])
+  @Test(
+    arguments: [(.needsApproval, "Review…"), (.needsSettings, "Open Settings…")] as [(WorkItemsContent, String)],
+    [idle, refused, waiting, signedIn, nil])
+  func aSourceThatNeedsSomethingElseFirstOffersThatAndNoSignIn(
+    _ need: (content: WorkItemsContent, button: String), _ signIn: SignInProgress?
+  ) throws {
+    let titles = try #require(notice(need.content, signIn)).buttons.map(\.title)
+
+    #expect(titles.sorted() == [need.button, "Try Again"].sorted())
   }
 
   @Test(arguments: [.loading, .empty, .noMatch, .sections([])] as [WorkItemsContent])

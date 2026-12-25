@@ -390,6 +390,8 @@ import os
 
     #expect(list.items == good.items)
     #expect(list.error?.contains("Keychain") == true, "\(list.error ?? "")")
+    let shown = try b.sbd.sb("ext")
+    #expect(shown.contains("sbd can't tell") && !shown.contains("not set"), "\(shown)")
   }
 
   /// Another key can belong to another person, whose items differ.
@@ -524,6 +526,24 @@ import os
     let config = try b.sbd.config()
     #expect(config["extensions"]?["installed"] == [:])
     #expect(config["extensions"]?["allowLoopback"] == true, "the other settings stay")
+  }
+
+  /// The folder can hold private text of items, so the error says where it is. The rest of the removal still happens.
+  @Test func aFolderThatCanNotBeDeletedIsAnError() throws {
+    let b = try ExtensionBench()
+    try b.add()
+    _ = try b.list("--refresh")
+    let files = FileManager.default
+    try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: b.folder)
+    defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: b.folder) }
+
+    let r = try b.sbd.run("ext", "rm", ExtensionBench.id)
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains(b.folder), "\(text(r))")
+    #expect(try b.infos().isEmpty)
+    #expect(try b.sources().isEmpty)
+    #expect(try b.sbd.config()["extensions"]?["installed"] == [:])
   }
 
   @Test func aManifestThatSbdCanNotReadStopsNoOtherAndCanBeRemoved() throws {

@@ -79,6 +79,9 @@ final class ManifestSource: WorkItemSource {
   /// Whether the last read of the Keychain found the credential.
   var hasKey: Bool { credential?.isSet ?? false }
 
+  /// Whether no read of the Keychain has worked, so it can hold the credential although `hasKey` is false.
+  var isKeyUnknown: Bool { credential?.isUnknown ?? false }
+
   /// What keeps the source from calling its server, or nil. It reads no Keychain, because the app asks for it every
   /// few seconds.
   private var blocked: SourceDescriptor.State? {

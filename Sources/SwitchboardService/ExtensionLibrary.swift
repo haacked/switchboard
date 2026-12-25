@@ -23,6 +23,8 @@ final class ExtensionLibrary: Sendable {
   private let open: String
   private let signInSeconds: Int
   private let entries = OSAllocatedUnfairLock<[String: Entry]>(initialState: [:])
+  /// config.json's `extensions.order`. It can hold ids that aren't installed.
+  private let order: OSAllocatedUnfairLock<[String]>
   /// Held through a change, so two changes of one extension don't mix. A sign-out or a removal can hold it for more
   /// than 30 seconds, while a refresh ends. So nothing that only reads takes it, and neither does a cancel.
   private let changing = NSLock()
@@ -33,6 +35,7 @@ final class ExtensionLibrary: Sendable {
     security = settings.security.expandingTilde
     open = settings.open.expandingTilde
     signInSeconds = settings.signInSeconds
+    order = OSAllocatedUnfairLock(initialState: settings.order)
   }
 
   /// The sources of the extensions that are on, by id.
@@ -58,8 +61,22 @@ final class ExtensionLibrary: Sendable {
   // MARK: Reading
 
   func infos() -> [ExtensionInfo] {
-    entries.withLock { $0 }.map { Self.info($0.key, $0.value) }.sorted { $0.id < $1.id }
+    inOrder(entries.withLock { $0 }.map { Self.info($0.key, $0.value) }, id: \.id)
   }
+
+  /// Sorts by the order that the user chose for the extensions, then by id. An id in that order that isn't installed
+  /// moves nothing.
+  func inOrder<Value>(_ values: [Value], id: (Value) -> String) -> [Value] {
+    let installed = entries.withLock { Set($0.keys) }
+    let order = order.withLock { $0 }.filter(installed.contains)
+    return values.sorted { a, b in
+      let (a, b) = (id(a), id(b))
+      return (order.firstIndex(of: a) ?? .max, a) < (order.firstIndex(of: b) ?? .max, b)
+    }
+  }
+
+  /// config.json's entry of the extension, or nil for one that isn't installed.
+  func installed(_ id: String) -> InstalledExtension? { entries.withLock { $0[id] }?.installed }
 
   private func info(_ id: String) throws -> ExtensionInfo { Self.info(id, try entry(id)) }
 
@@ -68,12 +85,13 @@ final class ExtensionLibrary: Sendable {
     switch entry.source {
     case .success(let found): source = found
     case .failure(let error):
-      return ExtensionInfo(
-        id: id, name: id, enabled: entry.installed.enabled, state: .failed(WorkItems.cleanedError("\(error)")))
+      var info = ExtensionInfo(id: id, name: id, enabled: entry.installed.enabled, state: .failed("\(error)"))
+      info.source = entry.installed.source
+      return info
     }
     let manifest = source.manifest
     let descriptor = WorkItems.cleaned(source.descriptor)
-    return ExtensionInfo(
+    var info = ExtensionInfo(
       id: id, name: manifest.name, version: manifest.version, description: manifest.description,
       enabled: entry.installed.enabled, approved: source.isApproved, state: descriptor.state,
       signIn: descriptor.signIn, permissions: manifest.permissions,
@@ -81,8 +99,11 @@ final class ExtensionLibrary: Sendable {
         let value = $0.secret ? nil : entry.installed.settings[$0.key]
         return .init(
           key: $0.key, label: $0.label, secret: $0.secret, optional: $0.optional, value: value,
-          isSet: $0.secret ? source.hasKey : value != nil)
+          isSet: $0.secret ? source.hasKey : value != nil,
+          isUnknown: $0.secret && source.isKeyUnknown ? true : nil)
       })
+    info.source = entry.installed.source
+    return info
   }
 
   private func entry(_ id: String) throws -> Entry {
@@ -103,7 +124,7 @@ final class ExtensionLibrary: Sendable {
     var auth = old?.auth
     let source: Result<ManifestSource, APIError>
     do {
-      let manifest = try readManifest(manifestFile(id), "\(id)'s manifest")
+      let manifest = try manifest(cached(id, installed.source))
       guard manifest.id == id else { throw APIError("the manifest in \(folder(id)) has the id \(manifest.id)") }
       if auth?.server != manifest.server { auth = makeAuth(for: manifest) }
       let origin = manifest.server.origin
@@ -113,7 +134,7 @@ final class ExtensionLibrary: Sendable {
       }
       source = .success(ManifestSource(manifest, installed, folder: folder(id), credential: auth ?? key))
     } catch {
-      let why = "\(error)"
+      let why = ExtensionManifest.plainError(error)
       logLine("can't load the extension \(id): \(why)")
       source = .failure(APIError(why))
     }
@@ -136,41 +157,192 @@ final class ExtensionLibrary: Sendable {
       open: { try Browser.open($0, with: open) }, seconds: signInSeconds, allowLoopback: allowLoopback)
   }
 
-  private func readManifest(_ path: String, _ what: String) throws -> ExtensionManifest {
-    let data = try BoundedFile.contents(of: path, maxBytes: ExtensionManifest.maxBytes) { APIError("\(what) \($0)") }
-    return try ExtensionManifest(text: String(decoding: data, as: UTF8.self), allowLoopback: allowLoopback)
+  /// The bytes of the installed manifest. For an extension from a marketplace, it throws unless they are the pinned
+  /// ones, so bytes that the user didn't approve never become a source, also after a crash in an update.
+  private func cached(_ id: String, _ source: ExtensionOrigin?) throws -> Data {
+    let data: Data
+    do {
+      data = try Self.read(manifestFile(id), "\(id)'s manifest")
+    } catch let error where source != nil {
+      throw APIError("\(error). Run sb ext update \(id) to install it again")
+    }
+    if let source, sha256Hex(data) != source.pin.sha256 {
+      throw APIError("\(id)'s manifest isn't the one that you installed. Run sb ext update \(id) to install it again")
+    }
+    return data
+  }
+
+  private static func read(_ path: String, _ what: String) throws -> Data {
+    try BoundedFile.contents(of: path, maxBytes: ExtensionManifest.maxBytes) { APIError("\(what) \($0)") }
+  }
+
+  /// The manifest that the bytes hold. Its text has exactly these bytes.
+  func manifest(_ data: Data) throws -> ExtensionManifest {
+    do {
+      return try ExtensionManifest(text: try Marketplaces.text(data, "the manifest"), allowLoopback: allowLoopback)
+    } catch {
+      throw APIError(ExtensionManifest.plainError(error))
+    }
   }
 
   // MARK: Changes
 
-  /// Installs the manifest file at `path`. An installed extension with the same id gets the new manifest and keeps its
-  /// approval, its switch, and the settings that the new manifest still has. The approval counts only while the new
-  /// manifest asks for the same permissions. A sign-in goes when the server or how to sign in to it changes. When sbd
-  /// can't delete the sign-in, the old manifest stays.
-  func add(path: String, save: Save) throws -> ExtensionInfo {
-    let manifest = try readManifest(path, "the path \(path)")
+  /// The bytes of the manifest file that `sb ext add` names.
+  static func file(at path: String) throws -> Data { try read(path, "the path \(path)") }
+
+  /// Installs a local manifest without an approval. An installed extension with the same id gets the new manifest and
+  /// keeps its approval, its switch, and the settings that the new manifest still has. The approval counts only while
+  /// the new manifest asks for the same permissions. A sign-in goes when the server or how to sign in to it changes.
+  /// When sbd can't delete the sign-in, the old manifest stays. An extension from a marketplace becomes a local one.
+  func add(_ data: Data, save: Save) throws -> ExtensionInfo {
+    try install(data, save: save) { _, old in
+      var installed = old ?? InstalledExtension()
+      installed.source = nil
+      return installed
+    }
+  }
+
+  /// What the user approved: the bytes and the permissions of the manifest that they saw.
+  struct Approval {
+    let sha256: String
+    let permissions: String
+  }
+
+  /// Why the extension can't come from the marketplace, or nil. An installed extension changes only from its own
+  /// source, so another marketplace can't take over its id.
+  static func problem(_ id: String, from marketplace: MarketplaceRef, over old: InstalledExtension?) -> APIError? {
+    guard let old, old.source?.marketplace != marketplace else { return nil }
+    let from = old.source.map { "the marketplace \($0.marketplace.text)" } ?? "a local file"
+    return APIError(
+      "\(id) is installed from \(from). Run sb ext rm \(id) before you install it from \(marketplace.text)")
+  }
+
+  /// What an install of the bytes would put in place. It changes nothing. `source` is nil for a local file, and `id`
+  /// is the one that the marketplace names.
+  func offer(_ data: Data, from source: ExtensionOrigin?, as id: String? = nil) throws -> ExtensionOffer {
+    let manifest = try manifest(data, as: id)
+    let entry = entries.withLock { $0[manifest.id] }
+    if let source, let problem = Self.problem(manifest.id, from: source.marketplace, over: entry?.installed) {
+      throw problem
+    }
+    return ExtensionOffer(
+      manifest: manifest, source: source, sha256: sha256Hex(data), installed: entry?.installed,
+      installedPermissions: try? entry?.source.get().manifest.permissions)
+  }
+
+  private func manifest(_ data: Data, as id: String?) throws -> ExtensionManifest {
+    let manifest = try manifest(data)
+    guard id == nil || manifest.id == id else {
+      throw APIError("the marketplace offers this manifest as \(id ?? ""), but its id is \(manifest.id)")
+    }
+    return manifest
+  }
+
+  /// Installs a local file's bytes as approved. It refuses others than the ones that the user saw.
+  func install(file data: Data, _ approval: Approval, save: Save) throws -> ExtensionInfo {
+    try install(data, save: save) { manifest, old in try Self.approved(old, manifest, data, approval, from: nil) }
+  }
+
+  /// Installs the bytes that `source` pins as approved. It refuses others than the ones that the user saw. `before` is
+  /// the extension's entry from before the download, and it refuses when the entry has changed since.
+  func install(
+    _ data: Data, from source: ExtensionOrigin, as id: String, _ approval: Approval, before: InstalledExtension?,
+    save: Save
+  ) throws -> ExtensionInfo {
+    try install(data, as: id, save: save) { manifest, old in
+      guard old == before else { throw APIError("\(id) changed during the download. Try again") }
+      if let problem = Self.problem(id, from: source.marketplace, over: old) { throw problem }
+      return try Self.approved(old, manifest, data, approval, from: source)
+    }
+  }
+
+  /// The entry of an approved manifest, with the switch and the settings of the old entry.
+  private static func approved(
+    _ old: InstalledExtension?, _ manifest: ExtensionManifest, _ data: Data, _ approval: Approval,
+    from source: ExtensionOrigin?
+  ) throws -> InstalledExtension {
+    guard sha256Hex(data) == approval.sha256 else {
+      throw APIError("this isn't the manifest that you looked at: its SHA-256 differs. Look at it again")
+    }
+    guard manifest.permissions.hash == approval.permissions else {
+      throw APIError("\(manifest.id) asks for other permissions than the ones you approved. Look at them again")
+    }
+    var installed = old ?? InstalledExtension()
+    installed.approved = approval.permissions
+    installed.source = source
+    return installed
+  }
+
+  /// Writes the manifest's bytes and saves the entry that `edit` makes from the installed one, which is nil for a new
+  /// extension. `edit` runs before anything changes, so it can refuse. It runs while `changing` is held, so
+  /// it must not call a method that takes the lock.
+  private func install(
+    _ data: Data, as id: String? = nil, save: Save,
+    edit: (_ manifest: ExtensionManifest, _ old: InstalledExtension?) throws -> InstalledExtension
+  ) throws -> ExtensionInfo {
+    let manifest = try manifest(data, as: id)
     return try changing.withLock {
       let id = manifest.id
       let old = entries.withLock { $0[id] }
-      var installed = old?.installed ?? InstalledExtension()
+      var installed = try edit(manifest, old?.installed)
       let keys = Set(manifest.settings.filter { !$0.secret }.map(\.key))
       installed.settings = installed.settings.filter { keys.contains($0.key) }
       let signsOut = old?.auth.map { $0.server != manifest.server } ?? false
       if signsOut {
         try old?.auth?.signOut()
         dropItems(id)
+      } else if let old, old.auth == nil, case .failure = old.source,
+        old.installed.approved != manifest.permissions.hash
+      {
+        try dropOtherSignIns(than: manifest)
       }
+      let file = URL(fileURLWithPath: manifestFile(id))
+      let oldData = try? Self.read(file.path, "")
+      var isWritten = false
       do {
         try FileManager.default.createDirectory(atPath: folder(id), withIntermediateDirectories: true)
-        // The entry comes last, so a crash in between leaves a folder that config.json doesn't name and nothing loads.
-        try manifest.text.write(toFile: manifestFile(id), atomically: true, encoding: .utf8)
+        // The entry comes last. After a crash in between, config.json doesn't name a new extension's folder, and the
+        // old entry of an extension from a marketplace pins other bytes. Neither loads.
+        try data.write(to: file, options: .atomic)
+        isWritten = true
         return try update(id, installed, save)
       } catch {
+        do {
+          if isWritten {
+            if let oldData {
+              try oldData.write(to: file, options: .atomic)
+            } else {
+              try FileManager.default.removeItem(at: file)
+            }
+          }
+        } catch {
+          logLine("can't put back the old manifest of \(id): \(error)")
+        }
         // `dropItems` retired the source, and a retired one makes no more calls for a link.
-        if signsOut, let old { load(id, old.installed) }
+        if let old { load(id, old.installed) }
         throw error
       }
     }
+  }
+
+  /// Deletes the API key and the sign-in of the extension, unless the Keychain holds one for the manifest's server. It
+  /// is for an extension whose old manifest sbd can't read, so sbd doesn't know the server that the user signed in to.
+  /// What sbd can't read from the Keychain goes too.
+  ///
+  /// When it keeps one, it changes nothing in the Keychain. An item of another server beside it stays until `remove`,
+  /// and sbd never sends it, because each read names the server's origin.
+  private func dropOtherSignIns(than manifest: ExtensionManifest) throws {
+    let (id, server) = (manifest.id, manifest.server)
+    if server.oauth != nil,
+      (try? MCPAuth.saved(id, for: server, security: security, allowLoopback: allowLoopback)) != nil
+    {
+      return
+    }
+    if server.apiKey != nil, (try? ExtensionKey.read(id: id, origin: server.origin, security: security)) != nil {
+      return
+    }
+    try ExtensionKey.delete(id: id, security: security)
+    dropItems(id)
   }
 
   /// Approves the permission set whose hash is `permissions`. It refuses another hash than the manifest's own, because
@@ -220,19 +392,39 @@ final class ExtensionLibrary: Sendable {
         }
       }
       guard let secret else { return try update(id, installed, save) }
-      if let key = secret.string {
-        try ExtensionKey.save(key, id: id, origin: manifest.server.origin, security: security)
-      } else {
-        try ExtensionKey.delete(id: id, security: security)
-      }
-      dropItems(id)
       do {
-        return try update(id, installed, save)
+        try ExtensionKey.delete(id: id, security: security)
       } catch {
-        // The retired source makes no more calls for a link, and only a new one reads the key again.
+        // `security` can have deleted the key before it failed. The items stay, because no other key can be there.
         load(id, entry.installed)
         throw error
       }
+      dropItems(id)
+      do {
+        if let key = secret.string {
+          try ExtensionKey.add(key, id: id, origin: manifest.server.origin, security: security)
+        }
+        return try update(id, installed, save)
+      } catch {
+        // The retired source makes no more calls for a link, and only a new one reads the key again. The add can have
+        // failed before or after it saved the key.
+        load(id, entry.installed)
+        throw error
+      }
+    }
+  }
+
+  /// Saves the order of the extensions: `ids`, and then the ids of the old order that `ids` doesn't name.
+  func setOrder(_ ids: [String], save: (_ order: [String]) throws -> Void) throws {
+    try changing.withLock {
+      var seen: Set<String> = []
+      for id in ids {
+        _ = try entry(id)
+        guard seen.insert(id).inserted else { throw APIError("the order names \(id) twice") }
+      }
+      let new = ids + order.withLock { $0 }.filter { !seen.contains($0) }
+      try save(new)
+      order.withLock { $0 = new }
     }
   }
 
@@ -245,21 +437,48 @@ final class ExtensionLibrary: Sendable {
 
   /// Removes the extension, its API key or its sign-in, and its folder. Sessions that started from it keep their
   /// item's reference. It returns the result of `dropLinks`, which runs once no start can find the source any more and
-  /// before another extension can get the id.
+  /// before another extension can get the id. When sbd can't delete the folder, it finishes the rest and then throws.
   func remove(_ id: String, save: Save, dropLinks: () throws -> Int) throws -> Int {
     try changing.withLock {
       // A key that stays in the Keychain has no command that finds it later, so its deletion comes first.
-      if let auth = try entry(id).auth {
-        try auth.signOut()
-      } else {
-        try ExtensionKey.delete(id: id, security: security)
+      let entry = try entry(id)
+      do {
+        if let auth = entry.auth {
+          try auth.signOut()
+        } else {
+          try ExtensionKey.delete(id: id, security: security)
+        }
+        try save(id, nil)
+      } catch {
+        // The key can be gone, and the source still has it in memory.
+        load(id, entry.installed)
+        throw error
       }
-      try save(id, nil)
+      order.withLock { $0.removeAll { $0 == id } }
       let old = entries.withLock { $0.removeValue(forKey: id) }
       try? old?.source.get().retire()
       old?.auth?.close()
-      try? FileManager.default.removeItem(atPath: folder(id))
-      return try dropLinks()
+      let folderProblem = deleteFolder(id)
+      let links = Result { try dropLinks() }
+      if let folderProblem {
+        if case .failure(let error) = links { throw APIError("\(folderProblem). \(error)") }
+        throw folderProblem
+      }
+      return try links.get()
+    }
+  }
+
+  /// Why the extension's folder stays, or nil once it is gone.
+  private func deleteFolder(_ id: String) -> APIError? {
+    do {
+      try FileManager.default.removeItem(atPath: folder(id))
+      return nil
+    } catch {
+      // The same error also comes when another process deletes a file in the folder first, and the folder then stays.
+      if !FileManager.default.fileExists(atPath: folder(id)) { return nil }
+      return APIError(
+        "sbd removed \(id), but it can't delete \(folder(id)), which can hold text of its items: \(error.localizedDescription)"
+      )
     }
   }
 
@@ -394,9 +613,8 @@ enum ExtensionKey {
     }
   }
 
-  /// Saves the key and reads it back. It deletes the keys of other origins first.
-  static func save(_ key: String, id: String, origin: String, security: String) throws {
-    try delete(id: id, security: security)
+  /// Adds the key and reads it back. The caller deletes the old one and those of other origins first.
+  static func add(_ key: String, id: String, origin: String, security: String) throws {
     try Keychain.setGenericPassword(
       service: service(id), account: origin, value: Data(key.utf8).base64EncodedString(), security: security)
     guard try read(id: id, origin: origin, security: security) == key else {

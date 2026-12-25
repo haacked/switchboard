@@ -132,6 +132,7 @@ Most of what the app does also works from `sb`, and every command takes `--json`
 - [Live cap and auto-continue](docs/live-cap.md)
 - [Follow-ups, issues, and docket reviews](docs/follow-ups-and-issues.md)
 - [sb on a remote host](docs/remote-hosts.md)
+- [Extensions](docs/extensions.md): add the tickets or bugs of another tool as a tab, and write or publish an extension
 - [Settings](docs/settings.md)
 - [Usage metrics](docs/metrics.md): weekly metrics on the Inbox, navigation, and failed opens
 - [How it works](docs/how-it-works.md)

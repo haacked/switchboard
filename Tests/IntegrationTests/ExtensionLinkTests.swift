@@ -1543,9 +1543,12 @@ import os
     #expect(ends(b) == ["drop_ticket": 1])
   }
 
-  /// The save of config.json fails after sbd deleted the sign-in and wrote the new manifest.
-  @Test func anUpdateThatCanNotBeSavedLoadsTheManifestThatItWrote() throws {
+  /// The save of config.json fails after sbd deleted the sign-in and wrote the new manifest. sbd puts the old manifest
+  /// back, so the extension keeps its approval and needs only a new sign-in.
+  @Test func anUpdateThatCanNotBeSavedKeepsTheOldManifest() throws {
     let b = try signedInBench()
+    let manifest = "\(b.folder)/manifest.json"
+    let old = try Data(contentsOf: URL(fileURLWithPath: manifest))
 
     try b.withUnsavableConfig {
       #expect(throws: (any Error).self) {
@@ -1553,8 +1556,10 @@ import os
       }
     }
 
+    #expect(try Data(contentsOf: URL(fileURLWithPath: manifest)) == old)
     #expect(b.accounts.isEmpty)
-    #expect(try b.state() == .needsApproval)
+    #expect(try b.infos().first?.approved == true)
+    #expect(try b.state() == .needsSignIn)
   }
 
   // MARK: A value that an old link lacks

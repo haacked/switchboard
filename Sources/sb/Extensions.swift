@@ -2,21 +2,19 @@ import Foundation
 import SwitchboardCore
 
 private let extensionsUsage =
-  "usage: sb ext [--json] | add <file> [--yes] | approve <id> [--yes] | rm <id> | on <id> | off <id> | signin <id> | signout <id> | set <id> <key>=<value> | set <id> <key>, with an API key on stdin"
+  "usage: sb ext [--json] | browse | add <file> [--yes] | add <id> [--from <owner/name:path>] [--yes] | update [<id>] [--yes] | approve <id> [--yes] | rm <id> | on <id> | off <id> | signin <id> | signout <id> | set <id> <key>=<value> | set <id> <key>, with an API key on stdin"
 
 /// sbd first waits for a running refresh of the sign-in, which can take 30 seconds. It then runs `security`.
-private let signOutTimeout: TimeInterval = 120
+let signOutTimeout: TimeInterval = 120
 
 /// `sb ext`: the installed extensions, each of which is a manifest that maps an MCP server to a source of work items.
 func ext(_ a: Args) {
   let words = Array(a.positional.dropFirst())
-  func takes(_ count: Int, switches: Set<String> = []) {
+  func takes(_ count: Int, switches: Set<String> = [], values: Set<String> = []) {
     guard words.count == count else { die(extensionsUsage) }
     requireKnownFlags(
-      a, (["ext"] + a.positional.prefix(1)).joined(separator: " "), switches: switches.union(["--json"]))
-  }
-  func show(_ result: JSON) {
-    if a.json { printJSON(result) } else { printExtension(decode(result, as: ExtensionInfo.self)) }
+      a, (["ext"] + a.positional.prefix(1)).joined(separator: " "), switches: switches.union(["--json"]),
+      values: values)
   }
   switch a.positional.first {
   case nil:
@@ -26,14 +24,23 @@ func ext(_ a: Args) {
     let installed = decode(result, as: [ExtensionInfo].self)
     installed.forEach(printExtension)
     if installed.isEmpty { print("No extensions. sb ext add <file> installs one.") }
+  case "browse":
+    takes(0)
+    browseExtensions(a)
   case "add":
-    takes(1, switches: ["--yes"])
+    takes(1, switches: ["--yes"], values: ["--from"])
+    if a.values["--from"] != nil || namesMarketplaceExtension(words[0]) {
+      return addFromMarketplace(words[0], a)
+    }
     let path = URL(fileURLWithPath: words[0].expandingTilde).standardizedFileURL.path
     let result = call("extension-add", ["path": .string(path)], timeout: signOutTimeout)
-    show(approved(result, a))
+    show(approved(result, a), a)
+  case "update":
+    takes(min(words.count, 1), switches: ["--yes"])
+    if let id = words.first { updateExtension(id, a) } else { updateExtensions(a) }
   case "approve":
     takes(1, switches: ["--yes"])
-    show(approved(installed(words[0]), a))
+    show(approved(installed(words[0]), a), a)
   case "rm":
     takes(1)
     let result = call("extension-rm", ["id": .string(words[0])], timeout: signOutTimeout)
@@ -47,10 +54,10 @@ func ext(_ a: Args) {
     takes(1)
     show(
       call(
-        "extension-enable", ["id": .string(words[0]), "enabled": .bool(a.positional[0] == "on")], timeout: 60))
+        "extension-enable", ["id": .string(words[0]), "enabled": .bool(a.positional[0] == "on")], timeout: 60), a)
   case "signin":
     takes(1)
-    show(signIn(words[0], a))
+    show(signIn(words[0], a), a)
   case "signout":
     takes(1)
     let result = call("extension-signout", ["id": .string(words[0])], timeout: signOutTimeout)
@@ -62,14 +69,18 @@ func ext(_ a: Args) {
   case "set":
     takes(2)
     let parts = words[1].split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-    show(call("extension-settings", ["id": .string(words[0]), "values": setting(words[0], parts)], timeout: 60))
+    show(call("extension-settings", ["id": .string(words[0]), "values": setting(words[0], parts)], timeout: 60), a)
   default:
     die(extensionsUsage)
   }
 }
 
+func show(_ info: JSON, _ a: Args) {
+  if a.json { printJSON(info) } else { printExtension(decode(info, as: ExtensionInfo.self)) }
+}
+
 /// The installed extension with the id. It ends `sb` when there is none.
-private func installed(_ id: String) -> JSON {
+func installed(_ id: String) -> JSON {
   guard let found = call("extensions").array?.first(where: { $0["id"]?.string == id }) else {
     die("no extension \(id). sb ext lists the installed ones")
   }
@@ -121,17 +132,18 @@ private func signIn(_ id: String, _ a: Args) -> JSON {
     timeout: TimeInterval(start.timeoutSeconds) + 120)
 }
 
-private func printExtension(_ e: ExtensionInfo) {
+func printExtension(_ e: ExtensionInfo) {
   var state = e.enabled ? e.state.text ?? "ready" : "off"
   if e.enabled && e.state == .needsSignIn { state = "needs you to sign in: sb ext signin \(e.id)" }
   if e.enabled && e.permissions != nil && !e.approved { state = "needs your approval: sb ext approve \(e.id)" }
-  print([e.id, e.name, e.version, state].filter { !$0.isEmpty }.joined(separator: "  ").printable)
+  printWrapped([e.id, e.name, e.version, state].filter { !$0.isEmpty }.joined(separator: "  "))
   if let signIn = e.signIn {
     let progress = signIn.waiting ? "waiting for your browser" : signIn.signedIn ? "signed in" : "not signed in"
-    print("  sign-in: \([progress, signIn.error].compactMap { $0 }.joined(separator: ", "))".printable)
+    printWrapped("  sign-in: \([progress, signIn.error].compactMap { $0 }.joined(separator: ", "))")
   }
   for s in e.settings {
-    let value = s.isSet ? s.value ?? "set" : s.optional ? "not set, optional" : "not set"
-    print("  \(s.key) (\(s.label)): \(value)".printable)
+    var value = s.isSet ? s.value ?? "set" : s.optional ? "not set, optional" : "not set"
+    if s.isUnknown == true { value = "sbd can't tell, because it has no answer from the login Keychain" }
+    printWrapped("  \(s.key) (\(s.label)): \(value)")
   }
 }

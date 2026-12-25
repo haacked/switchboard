@@ -35,6 +35,8 @@ enum SettingsWrite: String, CaseIterable, CustomTestStringConvertible, Sendable 
 @MainActor
 private final class TabBox {
   var tab: SettingsTab?
+  /// The place of the Extensions pane at each opening.
+  var extensions: [String?] = []
 }
 
 /// The Settings window's model: the General tab reads and writes the live cap, auto mode, the open shell setting,
@@ -423,6 +425,29 @@ private final class TabBox {
 
     #expect(seen.tab == .advanced)
     #expect(opened.value == 1)
+  }
+
+  /// `SB_SETTINGS` and the GUI check name the tab by its raw value.
+  @Test func theExtensionsPaneComesBeforeAdvanced() {
+    #expect(SettingsTab.allCases.map(\.rawValue) == ["general", "issues", "selfDriving", "extensions", "advanced"])
+  }
+
+  /// The second press finds the window open at another extension.
+  @Test func thePaneIsAtTheExtensionBeforeTheWindowOpens() {
+    let model = offlineModel()
+    let seen = TabBox()
+    model.showSettings = {
+      seen.tab = model.settingsTab
+      seen.extensions.append(model.paneExtension)
+    }
+
+    model.openPane(at: "acme.tickets")
+    #expect(seen.tab == .extensions)
+    model.settingsTab = .general
+    model.openPane(at: "acme.other")
+
+    #expect(seen.tab == .extensions)
+    #expect(seen.extensions == ["acme.tickets", "acme.other"])
   }
 
   @Test func openSettingsWithoutARegisteredOpenerOnlySelectsTheTab() {

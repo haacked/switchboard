@@ -259,7 +259,29 @@ func printDeliveries(_ sent: GroupSend) {
 /// sessions? [y/N]". It exits unless the answer is yes. Without a terminal,
 /// it exits and asks for --yes.
 func confirm(verb: String, _ count: String, _ list: String, refused: String) {
-  guard isatty(STDIN_FILENO) != 0 else { die("pass --yes to \(verb) \(count) without asking:\n\(list)") }
-  print("\(list)\n\(verb.prefix(1).uppercased() + verb.dropFirst()) \(count)? [y/N] ", terminator: "")
-  guard let answer = readLine()?.lowercased(), answer == "y" || answer == "yes" else { die(refused) }
+  do {
+    guard try isConfirmed(verb: verb, count, list) else { die(refused) }
+  } catch {
+    die("\(error)")
+  }
+}
+
+/// Asks as `confirm` does and returns whether the answer is yes. Without a terminal, it throws an error that holds the
+/// list. On a terminal too narrow for the list, it says so and answers no.
+func isConfirmed(verb: String, _ count: String, _ list: String) throws -> Bool {
+  guard isatty(STDIN_FILENO) != 0 else {
+    throw APIError("pass --yes to \(verb) \(count) without asking:\n\(list)")
+  }
+  // The output of `sb … | cat` still ends on the terminal that answers.
+  let columns = terminalColumns(STDOUT_FILENO) ?? terminalColumns(STDIN_FILENO)
+  if let columns, columns < String.minWrapColumns {
+    // `warn` prints a dot for a line that such a terminal can't show.
+    let message = "sb: the terminal is too narrow to show what you would \(verb). Make it wider and try again\n"
+    FileHandle.standardError.write(Data(message.utf8))
+    return false
+  }
+  let question = "\(list)\n\(verb.prefix(1).uppercased() + verb.dropFirst()) \(count)? [y/N] "
+  print(question.wrapped(columns: columns), terminator: "")
+  let answer = readLine()?.lowercased()
+  return answer == "y" || answer == "yes"
 }

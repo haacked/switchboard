@@ -28,11 +28,12 @@ import SwitchboardCore
       log("width: \(ShellSelfTest.setWidth("1024"))")
       var press = "no tab"
       _ = await WakeSelfTest.until(20) {
-        guard let index = model.tabs.firstIndex(where: { $0.view == view }) else { return false }
-        press = ShellSelfTest.pressToolbarSegment(index)
+        guard let tab = model.tabs.first(where: { $0.view == view }) else { return false }
+        press = ShellSelfTest.pressToolbarSegment(tab.pickerTitle)
         return press == "pressed"
       }
       log("open tab: \(press)")
+      log("strip: \(ShellSelfTest.tabStrip())")
       guard await WakeSelfTest.until(10, { model.visibleView == view }) else { return log("the tab did not open") }
       let rows = { shownIDs(model, source) }
       guard await WakeSelfTest.until(20, { !rows().isEmpty && model.issuePreset != nil }) else { return log("no rows") }

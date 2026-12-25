@@ -459,6 +459,8 @@ public final class Service {
   /// The sources of work items that aren't extensions, by id. sbd sets it once, before it takes requests.
   var itemSources: [String: any WorkItemSource] = [:]
   let extensions: ExtensionLibrary
+  /// Only a test sets it after `init`.
+  var marketplaces: Marketplaces
   /// The items that a start is in flight on.
   let itemSlots = ActionSlots()
   /// The links of the sources that aren't Self-driving, by the source's id. `links(of:)` fills it.
@@ -566,6 +568,9 @@ public final class Service {
     self.store = try Store(path: home.database)
     self.mac = try MacSite(home: home, config: config)
     self.extensions = ExtensionLibrary(root: home.extensions, settings: config.extensions)
+    self.marketplaces = Marketplaces(config.extensions.marketplaces) { [gh = config.github.gh] in
+      try Self.runGhResult(gh, ["api", $0], timeout: 30)
+    }
     self.sbPath = sbPath
     self.hostCLIRunner = HostCLIRunner(program: sbPath)
     self.keeper = SnapshotKeeper(path: home.database, every: config.snapshotEvery)
@@ -944,6 +949,9 @@ public final class Service {
     case "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve",
       "extension-settings":
       return .success(try extensionRequest(request.op, request.args, sender: sender))
+    case "extension-browse", "extension-preview", "extension-install", "extension-order":
+      // All but the last wait on GitHub, so they run off the state queue.
+      return .success(try marketplaceRequest(request.op, request.args, sender: sender))
     case "extension-signin", "extension-signin-wait", "extension-signin-cancel", "extension-signout":
       // They wait on the server, the browser, or the Keychain, so they run off the state queue.
       return .success(try extensionSignInRequest(request.op, request.args, sender: sender))

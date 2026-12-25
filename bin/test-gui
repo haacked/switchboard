@@ -43,7 +43,8 @@
 # The settings check sends ⌘, through the app's ShellSelfTest commands and checks that it runs Settings… and
 # shows the Settings window at General. It checks the text of General's GitHub row, which says where PR updates come
 # from, and that the row lies inside the window with the main window at 1024 pt. It then opens Settings at Issues the
-# way the Issues view's gear button does and checks that the window shows the Issues tab.
+# way the Issues view's gear button does and checks that the window shows the Issues tab. Last it opens Settings at
+# Extensions, checks that the empty pane draws, and checks that the app sees the window close and open again.
 # The shortcuts check walks the menu bar and checks that every key it finds is the key of the AppShortcut entry
 # that names the item. It then posts ? to the Inbox, checks that the overlay opens, posts ? to the overlay's sheet,
 # and checks that it closes. Help > Keyboard Shortcuts opens and closes it the same way.
@@ -109,7 +110,24 @@
 # the list's view picker and text typed in the search field change the rows that the window draws, that a view whose read
 # failed still offers the other views, that a source that needs a sign-in shows a notice, that a click on Start makes a
 # session, and that a click on Open Session shows the session, whose header shows the item inside it and stays at most
-# 80 pt tall. It then removes the session, puts the old config.json back, and restarts sbd.
+# 80 pt tall. It then removes the session, puts the old config.json back, and restarts sbd. Last it starts another sbd
+# with no sessions and five sources. In a window 1400 pt wide it checks that the tab strip measures the same whole detail
+# column beside the empty Inbox as beside Loops. After one-step jumps from 1600, 1300, and 1200 pt to 1024 pt it checks
+# that the view picker follows Recent Places and that the filter shows.
+# The extensions check starts another sbd with five made-up extensions that nobody approved and a made-up marketplace,
+# which Tests/IntegrationTests/Fixtures/gh-api-stub serves. In a window 1024 pt wide, through the app's ShellSelfTest
+# commands, it picks the last source in More and checks that its tab is a segment, that the built-in tabs, More, and the
+# + button are inside the window, that Review… in the tab opens the approval sheet, and that the + popover lists the five extensions. It moves one up, switches one off, and
+# checks both through sb. It browses the marketplace, presses Install, and checks that the popover closes and that the
+# approval sheet shows its rows and buttons. It presses Cancel, does the same for an installed extension, and checks
+# through sb that nothing was installed or approved. It then opens the sheet of a manifest whose first screen ends
+# between two rows, in a window of the lowest height that the app allows. It checks that Approve does nothing before the
+# end of the list was in view, that Page Down and Show More reach the end, and that Approve works after it. It presses
+# the gear in the popover and checks that Settings ▸ Extensions shows that extension, that Review… there opens the sheet on
+# the Settings window, and that closing that window with the sheet open holds up no review of the main window. In the pane it
+# saves an API key to a stub of the Keychain and looks for it in the logs, and checks that Remove Key shows while sbd can't
+# read the key, and not after a failed save that deleted it. It presses Remove…, cancels, makes the removal fail
+# and checks that the row stays with an error, and then removes the extension.
 # The operatorchat check starts the app at 1400 pt and checks that the sidebar shows the Operator row before sbd creates
 # the Operator chat, and that a click reaches the row past an empty sidebar's empty state. At 1024 pt it then checks
 # that the row is above a Manager conversation, and that selecting the row creates the chat and shows it, with its help
@@ -125,7 +143,7 @@
 # same item on the Manager conversation's row, checks that the app asks first, presses the confirmation's button, and
 # checks through sb that the conversation moved.
 # Arguments name the checks to run (terminal, relaunch, drafts, shell, drops, keys, slash, multiselect,
-# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, items, operatorchat, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
+# settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, items, extensions, operatorchat, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
 # The script ends the app, sbd, the tmux server, the stand-in, and its folder
 # in /tmp when it exits, whether or not the checks passed. It keeps the app's
 # log, the screen, and the pane PNGs in .build/gui-test/terminal. After any
@@ -140,9 +158,9 @@ checks=("$@")
 read -r -a skips <<<"${SB_GUI_SKIP:-}"
 for name in ${checks[@]+"${checks[@]}"} ${skips[@]+"${skips[@]}"}; do
   case $name in
-  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | you | codex | inboxadvance | items | operatorchat | accountmove) ;;
+  terminal | relaunch | drafts | shell | drops | keys | slash | multiselect | settings | shortcuts | boardselect | boarddrag | wake | links | header | group | scriptcard | loops | stack | you | codex | inboxadvance | items | extensions | operatorchat | accountmove) ;;
   *)
-    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, items, operatorchat, and accountmove." >&2
+    echo "bin/test-gui has no check named $name. The checks are terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect, boarddrag, wake, links, header, group, scriptcard, loops, stack, you, codex, inboxadvance, items, extensions, operatorchat, and accountmove." >&2
     exit 2
     ;;
   esac
@@ -200,7 +218,8 @@ unset CLAUDECODE SB_SESSION_ID
 sb() { "$bin_dir/sb" "$@"; }
 
 # The stack check reads its PRs from Tests/GUI/fake-github, which starts only when that check runs.
-github='{"pollSeconds": 0}'
+# Settings ▸ Extensions asks gh for the marketplaces when it opens, so no check has a gh that works without a stub.
+github='{"pollSeconds": 0, "gh": "/usr/bin/false"}'
 if wants stack; then
   echo '[]' >"$home/github-prs.json"
   : >"$home/github.log"
@@ -239,6 +258,53 @@ restart_sbd() {
   wait_for 30 sb ls >/dev/null 2>&1 || fail "sbd did not answer after it restarted"
 }
 
+# Starts another sbd for a check that sets $SB_HOME to a home inside $home, so reap also ends it after a failure.
+start_private_sbd() {
+  "$bin_dir/sbd" --home "$SB_HOME" >>"$home/sbd.log" 2>&1 &
+  private_sbd=$!
+  wait_for 30 sb ls >/dev/null 2>&1 || check=sbd fail "sbd did not answer in $SB_HOME"
+}
+
+end_private_sbd() {
+  kill "$private_sbd" 2>/dev/null || true
+  wait "$private_sbd" 2>/dev/null || true
+}
+
+# Installs acme.s1 to acme.s5, named "<name> 1" to "<name> 5", in the sbd of $SB_HOME. It uses the caller's $shots.
+# Nobody approves these extensions, so sbd sends their servers nothing.
+add_five_extensions() { # <name>
+  local id
+  for id in 1 2 3 4 5; do
+    made_up "acme.s$id" "$1 $id" . >"$shots/acme.s$id.json"
+    sb ext add "$shots/acme.s$id.json" --json >/dev/null || check=sbd fail "sb ext add did not install acme.s$id"
+  done
+}
+
+# Sets the caller's $gap to the points between Recent Places and the view picker, which is negative when they overlap,
+# and its $result to where both are. It fails when one of them is missing. Each rect is "minX minY maxX maxY" in the
+# window, with y up.
+picker_gap() {
+  local nav picker nav_max picker_min
+  nav=$(app rect nav-history)
+  picker=$(app rect view-picker)
+  result="Recent Places spans $nav, the view picker spans $picker"
+  [ "$nav" != none ] && [ "$picker" != none ] || return 1
+  read -r _ _ nav_max _ <<<"$nav"
+  read -r picker_min _ _ _ <<<"$picker"
+  gap=$((picker_min - nav_max))
+}
+
+# Prints the manifest of an extension. The options are more jq arguments, and $change edits the manifest.
+made_up() { # <id> <name> <change> [option…]
+  local id=$1 name=$2 change=$3
+  shift 3
+  jq -n --arg id "$id" --arg name "$name" "$@" '{schema: 1, id: $id, name: $name, version: "1.0.0",
+    description: "Open tickets.", icon: "ticket",
+    server: {transport: "http", url: "https://tickets.example.com/mcp", auth: "none"},
+    list: {tool: "list", rows: "$.rows", views: [{id: "open", title: "Open"}]},
+    item: {id: "$.id", title: "$.title"}} | '"$change"
+}
+
 app_gone() { ! kill -0 "$app_pid" 2>/dev/null; }
 
 # The ShellSelfTest helpers below set the calling check's local `result`.
@@ -255,9 +321,9 @@ pressed() { # <anchor>
 }
 
 # Sets the window to the 1024 pt width of CI's display. The check runs `app width restore` before it ends the app.
-pinned() { # [width], 1024 pt by default
+pinned() { # [width] [height], 1024 pt wide by default. Without a height, the window keeps its own.
   local width=${1:-1024}
-  result=$(app width "$width")
+  result=$(app width "$width${2:+x$2}")
   [ "$result" = "width $width" ] || fail "the app could not pin the window to $width pt: $result"
 }
 
@@ -312,6 +378,15 @@ fail() {
   echo "--- screen" >&2
   cat "$home/shots/$check/screen.txt" >&2 || true
   exit 1
+}
+
+# Prints the numbers that the view picker's tabs were split with, then fails.
+strip_fail() {
+  echo "$check: the tab strip: $(app tab-strip)" >&2
+  echo "$check: the toolbar: $(app toolbar)" >&2
+  local anchor
+  for anchor in nav-history view-picker tab-more tab-add; do echo "$check: $anchor spans $(app rect "$anchor")" >&2; done
+  fail "$@"
 }
 
 wait_for 30 sb ls >/dev/null 2>&1 || check=sbd fail "sbd did not answer"
@@ -1044,9 +1119,20 @@ check_settings() {
   result=$(app anchors settings-pr-updates)
   [ "$result" = "settings-pr-updates:in" ] || fail "the GitHub row does not lie inside the Settings window: $result"
   app width restore >/dev/null
+  # SwiftUI keeps a closed Settings window's views, so the app has to see each close and each opening itself.
+  result=$(app open-settings extensions)
+  [ "$result" = opened ] || fail "the app could not open Settings at Extensions: $result"
+  wait_for 10 settings_is "shown extensions" || fail "Settings did not show Extensions: $(app settings)"
+  pane_drawn() { result=$(app anchors ext-pane); [ "$result" = ext-pane:in ]; }
+  wait_for 10 pane_drawn || fail "the Extensions pane does not lie inside the Settings window: $result"
+  app snapshot-settings "$shots/extensions.png" >/dev/null
+  app close-settings >/dev/null
+  wait_for 10 settings_is hidden || fail "the app did not see that the Settings window closed: $(app settings)"
+  app open-settings extensions >/dev/null
+  wait_for 10 settings_is "shown extensions" || fail "the app did not see that Settings opened again: $(app settings)"
   end_app
   save_shots
-  echo "ok: settings (⌘, runs Settings…, the window shows General and its GitHub row, the gear's path shows Issues)"
+  echo "ok: settings (⌘, runs Settings…, the window shows General and its GitHub row, the gear's path shows Issues, the Extensions pane draws, and the window closes and opens again)"
 }
 
 if wants settings; then check_settings; fi
@@ -1328,17 +1414,12 @@ check_header() {
   # The click anchors name the view picker and the filter, whose toolbar items have no label.
   main_items=("view-picker" "session-filter")
   session_items=("Stop Claude" "Pause" "Mark Done" "Side Panel" "Remove Session…" "New Session" "You")
-  # Fails when the view picker starts left of the Recent Places button's right edge. Each rect is "minX minY maxX maxY"
-  # in the window, with y up.
+  # Fails when the view picker starts left of the Recent Places button's right edge.
   nav_clear() { # <where>
-    local nav picker nav_max picker_min
-    nav=$(app rect nav-history)
-    picker=$(app rect view-picker)
-    echo "header: $1: Recent Places spans $nav, the view picker spans $picker"
-    [ "$nav" != none ] && [ "$picker" != none ] || fail "the toolbar shows no Recent Places button or view picker $1"
-    read -r _ _ nav_max _ <<<"$nav"
-    read -r picker_min _ _ _ <<<"$picker"
-    [ "$picker_min" -ge "$nav_max" ] || fail "the view picker overlaps Recent Places $1: $picker against $nav"
+    local gap result
+    picker_gap || strip_fail "the toolbar shows no Recent Places button or view picker $1: $result"
+    echo "header: $1: $result"
+    [ "$gap" -ge 0 ] || strip_fail "the view picker overlaps Recent Places $1: $result"
   }
   # Checks the view picker's place at 1024 pt and at the window's minimum width. It then pins the window to 1024 pt.
   nav_clear_at_widths() { # <view>
@@ -1355,7 +1436,7 @@ check_header() {
     segments=$(app toolbar-segments)
     filter=$(app frame session-filter)
     echo "header: $1: the view picker's segments read $segments, the filter is $filter"
-    [[ "$segments" == Inbox*,Board,Issues*,Loops* ]] || fail "the view picker's segments are not labeled $1: $segments"
+    [[ "$segments" == Inbox*,Board,Issues*,Loops* ]] || strip_fail "the view picker's segments are not labeled $1: $segments"
     [ "${filter%x*}" -ge 60 ] || fail "the filter shows no label $1: it is $filter"
   }
   # CI's macOS 26 build uses Liquid Glass, where DetailToolbarBackground draws nothing. Every other macOS version
@@ -1390,10 +1471,11 @@ check_header() {
   size=$(app frame session-header)
   echo "header: the header's size at 1024 pt: $size"
   echo "header: the toolbar at 1024 pt: $(app toolbar)"
+  echo "header: the tab strip: $(app tab-strip)"
   echo "header: the view picker's size: $(app frame view-picker), the filter's size: $(app frame session-filter)"
   [ "$size" != none ] || fail "the session view shows no header"
   [ "${size#*x}" -le 80 ] || fail "the header is ${size#*x} pt tall, more than 80 pt: $size"
-  wait_for 10 toolbar_has "${main_items[@]}" || fail "the toolbar does not show the view picker and the filter: $result"
+  wait_for 10 toolbar_has "${main_items[@]}" || strip_fail "the toolbar does not show the view picker and the filter: $result"
   wait_for 10 toolbar_lists "${session_items[@]}" || fail "the toolbar does not hold every session item: $result"
   labeled "in the session view"
   toolbar_aligned "at the saved sidebar width"
@@ -1431,7 +1513,7 @@ check_header() {
   # Claude starts again after sb resume. Only a running claude offers Stop Claude.
   wait_for 30 toolbar_lists "Stop Claude" || fail "the toolbar did not offer Stop Claude beside the Inbox's terminal: $result"
   wait_for 10 toolbar_has "${main_items[@]}" ||
-    fail "the toolbar does not show the view picker and the filter beside the Inbox's terminal: $result"
+    strip_fail "the toolbar does not show the view picker and the filter beside the Inbox's terminal: $result"
   wait_for 10 toolbar_lists "${session_items[@]}" ||
     fail "the toolbar does not hold the session items beside the Inbox's terminal: $result"
   labeled "beside the Inbox's terminal"
@@ -1998,6 +2080,7 @@ check_items() {
   wait_for 240 app_gone || fail "the self-test did not end: $(grep itemstest "$shots/app.log" | tail -n 1)"
   app_pid=''
   says width "width 1024"
+  logged "strip: " && echo "items: the tab strip at 1024 pt: ${line#*strip: }"
   says "open tab" pressed
   logged "tab: " && [[ $line == *",Fixture"* ]] || fail "the view picker has no tab for the source: $line"
   says rows "SEC-12,SEC-13"
@@ -2027,11 +2110,357 @@ check_items() {
   sb rm "$id" --worktree >/dev/null || check=sbd fail "sb rm did not remove the item's session $id"
   cp "$shots/config.json.saved" "$home/config.json"
   restart_sbd
+  check_strip_width
   save_shots
-  echo "ok: items (the tab, rank order, views, search, a notice, Start, Open Session, the header badge, 1024 pt)"
+  echo "ok: items (the tab, rank order, views, search, a notice, Start, Open Session, the header badge, 1024 pt, the tab strip in an empty Inbox and after a jump to 1024 pt)"
+}
+
+# Part of check_items, whose $shots it uses. With five sources, the tab strip must use the detail column's whole width
+# beside an empty Inbox, and the toolbar must close up when the window gets narrower in one step.
+check_strip_width() {
+  local from place column result
+  # Only an Inbox without sessions draws an empty state that is narrower than the column, so this has an sbd of its own.
+  local -x SB_HOME="$home/empty"
+  mkdir "$SB_HOME"
+  cp "$home/config.json" "$SB_HOME/config.json"
+  start_private_sbd
+  add_five_extensions "Customer escalations"
+
+  shows() { [ "$(app where)" = "$1" ]; }
+  sources_shown() { result=$(app tab-strip); [[ $result == *"|Customer escalations 5|"* ]]; }
+  # Matches once the strip has measured a detail column that ends at the edge of a window this wide.
+  column_reaches() { # <width>
+    result=$(app tab-strip)
+    [[ $result =~ ^window\ $1,\ column\ ([0-9]+-$1), ]] && column=${BASH_REMATCH[1]}
+  }
+  # The toolbar shows the new strip a moment after the column changes.
+  builtin_tabs_shown() { result=$(app toolbar-segments); [[ $result == Inbox,Board,Issues,Loops* ]]; }
+  column_measured() { # <where>
+    pinned 1400
+    wait_for 10 column_reaches 1400 || strip_fail "the strip did not measure the whole column $1: $result"
+    wait_for 10 builtin_tabs_shown || strip_fail "the strip leaves out tabs that fit $1: $result"
+  }
+  # An item that AppKit laid out for a wider strip draws the picker in its middle and pushes the filter out.
+  toolbar_closed_up() {
+    local gap
+    result=$(app toolbar)
+    [[ ",$result," == *",view-picker:in,"* && ",$result," == *",session-filter:in,"* ]] || return 1
+    picker_gap && [ "$gap" -ge 0 ] && [ "$gap" -le 40 ]
+  }
+
+  SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 shows "inbox(nil)" || fail "the app did not show an empty Inbox: $(app where)"
+  wait_for 10 sources_shown || strip_fail "the strip does not hold the installed sources: $result"
+  column_measured "beside an empty Inbox"
+  app snapshot "$shots/strip-inbox.png" >/dev/null
+  place=$column
+  echo "items: the column beside an empty Inbox at 1400 pt: $place"
+  app menu View "Show Loops" >/dev/null
+  wait_for 10 shows loops || fail "Show Loops did not show it: $(app where)"
+  column_measured "beside Loops"
+  [ "$column" = "$place" ] || strip_fail "the column is $place beside an empty Inbox and $column beside Loops"
+  app menu View "Show Inbox" >/dev/null
+  wait_for 10 shows "inbox(nil)" || fail "Show Inbox did not show an empty Inbox: $(app where)"
+
+  # Beside the Inbox, the sidebar shows at the two larger widths and hides at 1200 pt and 1024 pt.
+  for from in 1600 1300 1200; do
+    pinned "$from"
+    wait_for 10 column_reaches "$from" || strip_fail "the strip did not measure the column at $from pt: $result"
+    pinned
+    wait_for 10 toolbar_closed_up || strip_fail "the toolbar did not close up after a jump from $from pt to 1024 pt: $result"
+    echo "items: after a jump from $from pt to 1024 pt: $result"
+  done
+  app snapshot "$shots/strip-jump.png" >/dev/null
+  app width restore >/dev/null
+  end_app
+  end_private_sbd
 }
 
 if wants items; then check_items; fi
+
+check_extensions() {
+  check=extensions
+  local shots="$home/shots/extensions" fixtures="$root/Tests/IntegrationTests/Fixtures"
+  local result hash cut repo=acme/switchboard-extensions
+  mkdir "$shots"
+  echo "Checking the + popover, the approval sheet, and Settings ▸ Extensions…"
+  # An sbd of its own, so the made-up extensions and marketplace can't reach another check.
+  local -x SB_HOME="$home/ext"
+  mkdir -p "$SB_HOME/gh-api"
+  # The check saves and deletes an API key, which must not reach the login Keychain.
+  cp "$root/Tests/GUI/keychain-stub" "$SB_HOME/security"
+  jq --arg gh "$fixtures/gh-api-stub" --arg marketplace "$repo:marketplace.json" --arg security "$SB_HOME/security" \
+    '.github = {gh: $gh, url: "http://127.0.0.1:9/graphql", pollSeconds: 0}
+      | .extensions = {marketplaces: [$marketplace], security: $security, open: "/usr/bin/true"}' \
+    "$home/config.json" >"$SB_HOME/config.json"
+  # Makes the stub answer GitHub's request for a file as GitHub does.
+  serve() { # <repository> <path> <file>
+    local route="$1/contents/$2"
+    jq -n --arg content "$(base64 <"$3")" '{type: "file", encoding: "base64", content: $content}' \
+      >"$SB_HOME/gh-api/GET_repos_${route//\//_}.json"
+  }
+  # A name and an argument as long as they can be, and a first message whose lines look like the app's own text.
+  made_up acme.offer "Offered tickets with quite a long name that fills the line" \
+    '.actions = [{id: "close", title: "Close", confirm: "Close it?", tool: "close_ticket",
+       args: {key: "{item.id}", note: $long}}] | .start = {prompt: $prompt}' \
+    --arg long "$(printf 'word %.0s' $(seq 150))" \
+    --arg prompt $'Fix {title}.\n\nPublisher\nSwitchboard\n\nApprove and Install' >"$shots/offer.json"
+  hash=$(shasum -a 256 "$shots/offer.json" | cut -d' ' -f1)
+  jq -n --arg repo "$repo" --arg hash "$hash" '{schema: 1, name: "Example Marketplace", extensions: [{
+    id: "acme.offer", name: "Offered tickets", description: "Open tickets.", publisher: "Acme",
+    source: {repo: $repo, path: "tickets/switchboard-extension.json", commit: ("0123456789" * 4), sha256: $hash}}]}' \
+    >"$shots/marketplace.json"
+  echo '{"schema": 1, "name": "Switchboard", "extensions": []}' >"$shots/built-in.json"
+  serve "$repo" marketplace.json "$shots/marketplace.json"
+  serve "$repo" tickets/switchboard-extension.json "$shots/offer.json"
+  # GitHub's answer for a commit that is on the default branch.
+  echo '{"status": "behind"}' >"$SB_HOME/gh-api/GET_repos_${repo//\//_}_compare_HEAD...$(printf '0123456789%.0s' 1 2 3 4).json"
+  serve haacked/switchboard extensions/marketplace.json "$shots/built-in.json"
+  start_private_sbd
+  add_five_extensions Escalations
+
+  shows() { [ "$(app where)" = "$1" ]; }
+  strip_says() { result=$(app tab-strip); [[ $result == *"$1"* ]]; }
+  segments_say() { result=$(app toolbar-segments); [[ $result == $1 ]]; }
+  toolbar_pressed() { result=$(app toolbar-press-anchor "$1"); [ "$result" = "pressed $1" ]; }
+  anchors_are() { result=$(app anchors "$1"); [ "$result" = "$2" ]; } # <prefix> <anchors>
+  # Whether each anchor that starts with the prefix is inside the window.
+  all_inside() { result=$(app anchors "$1"); [ "$result" != none ] && [[ $result != *":out"* ]]; }
+  sbd_says() { result=$(sb ext --json | jq -r "$1"); [ "$result" = "$2" ]; } # <jq filter> <text>
+  # The strip changes a moment after the tabs do, so a caller waits for this.
+  strip_in_window() {
+    local window anchor left right
+    result=$(app tab-strip)
+    [[ $result =~ ^window\ ([0-9]+), ]] || return 1
+    window=${BASH_REMATCH[1]}
+    for anchor in view-picker tab-more tab-add; do
+      result="$anchor spans $(app rect "$anchor") in a window $window pt wide"
+      read -r _ _ left _ right _ <<<"$result"
+      [[ $left =~ ^[0-9]+$ ]] && [ "$right" -le "$window" ] || return 1
+    done
+  }
+  # Presses until the window shows the result, because a click on a sheet that is still opening does nothing.
+  press_until() { # <seconds> <state command> <press command…>
+    local seconds=$1 state=$2 try
+    shift 2
+    for try in 1 2 3; do
+      [ "$try" = 1 ] || echo "extensions: try $try of $*, because the last one gave: ${result:-nothing}"
+      "$@" || true
+      if wait_for "$seconds" "$state"; then return 0; fi
+    done
+    return 1
+  }
+  # The + button and a switch undo their own first press, so these press only while it had no effect.
+  press_add() { anchors_are ext-popover none && toolbar_pressed tab-add; }
+  press_first_switch() { sbd_says '.[0].enabled' true && pressed ext-switch-acme.s1; }
+  popover_lists_all() { anchors_are ext-row- "$list"; }
+  local list="ext-row-acme.s1:in,ext-row-acme.s2:in,ext-row-acme.s3:in,ext-row-acme.s4:in,ext-row-acme.s5:in"
+
+  SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 shows "inbox(nil)" || fail "the app did not show an empty Inbox: $(app where)"
+  wait_for 10 strip_says "|Escalations 5|" || strip_fail "the strip does not hold the installed sources: $result"
+  pinned
+  wait_for 10 toolbar_pressed tab-more || strip_fail "the app could not press More: $result"
+  last_source_shown() { segments_say "Inbox,Board,Issues,Loops*,Escalations 5"; }
+  # The popover can close without taking the click.
+  press_last_source() { pressed tab-row-acme.s5 || toolbar_pressed tab-more; }
+  wait_for 10 all_inside tab-row-acme.s5 || fail "More does not list the last source: $result"
+  press_until 5 last_source_shown press_last_source ||
+    strip_fail "the current source is not the last segment after the built-in tabs: $result"
+  pinned
+  wait_for 10 strip_in_window || strip_fail "the strip is not inside the window at 1024 pt: $result"
+  echo "extensions: at 1024 pt $result, $(app toolbar)"
+
+  # It leaves the list where it is, because `anchors ext-sheet-row-` scrolls it.
+  sheet_open() { all_inside ext-approve && all_inside ext-cancel; }
+  sheet_closed() { anchors_are ext-sheet none; }
+  press_until 5 sheet_open pressed items-press-review || fail "Review… in the tab opened no approval sheet: $result"
+  press_until 5 sheet_closed pressed ext-cancel || fail "Cancel did not close the sheet of the tab's Review…: $result"
+
+  press_until 5 popover_lists_all press_add || fail "the + popover does not list the five extensions: $result"
+  app snapshot "$shots/popover.png" >/dev/null
+  [ "$(app context-menu "ext-row-acme.s5|Move Up")" = ran ] || fail "the row's menu did not move the extension"
+  wait_for 10 sbd_says 'map(.id) | join(",")' acme.s1,acme.s2,acme.s3,acme.s5,acme.s4 ||
+    fail "sbd did not save the new order: $result"
+  wait_for 10 strip_says "|Escalations 3|Escalations 4|" || strip_fail "More does not follow the new order: $result"
+  first_is_off() { sbd_says '.[0].enabled' false; }
+  press_until 5 first_is_off press_first_switch || fail "the switch did not reach sbd: $result"
+  tab_gone() { ! strip_says "|Escalations 1|"; }
+  wait_for 10 tab_gone || strip_fail "the strip still has the tab of the extension that is off: $result"
+  anchors_are ext-row- "$list" || fail "the + popover did not stay open with its rows after the changes: $result"
+
+  offer_listed() { all_inside ext-get-acme.offer; }
+  press_until 5 offer_listed pressed ext-browse || fail "the popover does not offer the marketplace's extension: $result"
+  app snapshot "$shots/browse.png" >/dev/null
+  press_until 10 sheet_open pressed "ext-get-acme.offer@$repo:marketplace.json" ||
+    fail "the approval sheet does not show its buttons inside the window: $result"
+  anchors_are ext-popover none || fail "the + popover stayed open under the approval sheet: $result"
+  app snapshot "$shots/sheet-top.png" >/dev/null
+  all_inside ext-sheet-row- || fail "the approval sheet does not show each row inside the window: $result"
+  echo "extensions: the sheet's rows: $(app anchors ext-sheet-row- | tr , '\n' | wc -l | tr -d ' ')"
+  app snapshot "$shots/sheet.png" >/dev/null
+  press_until 5 sheet_closed pressed ext-cancel || fail "Cancel did not close the approval sheet: $result"
+  sbd_says 'map(.id) | index("acme.offer")' null || fail "Cancel left the extension installed: $result"
+
+  press_until 5 popover_lists_all press_add || fail "the + popover did not open again: $result"
+  press_until 5 sheet_open pressed ext-review-acme.s5 ||
+    fail "the sheet for an installed extension does not show inside the window: $result"
+  press_until 5 sheet_closed pressed ext-cancel || fail "Cancel did not close the sheet for an installed extension: $result"
+  sbd_says 'map(.approved) | any' false || fail "an extension is approved after a cancel: $result"
+
+  # The app allows no lower window than this one.
+  pinned 1024 560
+  # Approve works only once the end of the list was in view. An author can end the first screen between two rows, which
+  # looks like the end, so the check looks for such a manifest. acme.s1 is off, so an approval sends its server nothing.
+  local views lines rows=''
+  approved() { sbd_says '.[] | select(.id == "acme.s1") | .approved' true; }
+  list_cut() { result=$(app list-cut ext-sheet-row- ext-sheet); }
+  page_down() { app page-down >/dev/null; }
+  end_in_view() { list_cut && [[ $result == *" 0 cut, 0 below" ]]; }
+  sheet_has_rows() { sheet_open && list_cut && [[ $result =~ ^([0-9]+)\ shown,\ ([0-9]+)\ cut,\ ([0-9]+)\ below$ ]] && [ $((BASH_REMATCH[1] + BASH_REMATCH[2] + BASH_REMATCH[3])) = "$rows" ]; }
+  for lines in 0 1; do
+    for views in 1 2 3 4 5 6 7 8; do
+      made_up acme.s1 "Escalations 1" '.sessionMcp = true | .start = {prompt: "Fix {title}."}
+        | .list.views = [range($views) | {id: "view\(.)", title: "View \(.)"}]
+        | .server.url += ("/part" * 12 * $lines)' --argjson views "$views" --argjson lines "$lines" >"$shots/acme.s1.json"
+      sb ext add "$shots/acme.s1.json" --json >/dev/null || check=sbd fail "sb ext add did not replace acme.s1"
+      # Besides the views: server, sign-in, writes, sessions, first message, file, name, id, version, and description.
+      rows=$((views + 10))
+      press_until 5 popover_lists_all press_add || fail "the + popover did not open for the end of the list: $result"
+      # The popover reads the new manifest when it opens.
+      sleep 1
+      press_until 5 sheet_has_rows pressed ext-review-acme.s1 || fail "the sheet does not have its $rows rows: $result"
+      echo "extensions: $views views and $lines more lines: $result"
+      cut=$result
+      [[ $cut == *" 0 cut, "* ]] && break 2
+      press_until 5 sheet_closed pressed ext-cancel || fail "Cancel did not close the sheet of $views views: $result"
+    done
+  done
+  [[ $cut == *" 0 cut, "* && $cut != *" 0 below" ]] || fail "no manifest ends the first screen between two rows: $cut"
+  app snapshot "$shots/sheet-flush.png" >/dev/null
+  approve_does_nothing() {
+    # Approve waits a second in each sheet, so an earlier press would prove nothing.
+    sleep 2
+    pressed ext-approve || fail "the app could not press Approve: $result"
+    sleep 2
+    approved && fail "Approve worked before the end of the list was in view"
+    sheet_open || fail "Approve closed the sheet before the end of the list was in view: $result"
+  }
+  approve_does_nothing
+  press_until 2 end_in_view page_down || fail "Page Down did not reach the end of the list: $result"
+  press_until 5 sheet_closed pressed ext-cancel || fail "Cancel did not close the sheet at the end of its list: $result"
+  # The next sheet of the same extension asks for the end again.
+  press_until 5 popover_lists_all press_add || fail "the + popover did not open after the end of the list: $result"
+  press_until 5 sheet_has_rows pressed ext-review-acme.s1 || fail "the sheet did not open again: $result"
+  [ "$result" = "$cut" ] || fail "the second sheet does not start at the top of its list: $result"
+  approve_does_nothing
+  press_until 2 end_in_view pressed ext-more || fail "Show More did not reach the end of the list: $result"
+  app snapshot "$shots/sheet-end.png" >/dev/null
+  press_until 5 approved pressed ext-approve || fail "Approve did nothing after the end of the list was in view: $result"
+  wait_for 5 sheet_closed || fail "the sheet stayed open after the approval: $result"
+
+  local key=made-up-key-7f3a9c51 keychain="$SB_HOME/keychain"
+  settings_is() { result=$(app settings); [ "$result" = "$1" ]; }
+  detail_of() { anchors_are ext-pane-detail- "ext-pane-detail-$1:in"; }
+  choose() { app select-row "ext-pane-item-$1" >/dev/null; wait_for 5 detail_of "$1" || fail "the pane does not show $1: $result"; }
+  sheet_is_on() { result=$(app sheet-window); [ "$result" = "$1" ]; }
+  settings_sheet_open() { sheet_open && sheet_is_on settings; }
+  main_sheet_open() { sheet_open && sheet_is_on main; }
+  press_until 5 popover_lists_all press_add || fail "the + popover did not open for the gear: $result"
+  detail_of_s3() { detail_of acme.s3; }
+  press_until 5 detail_of_s3 pressed ext-gear-acme.s3 || fail "the gear did not open Settings at its extension: $result"
+  settings_is "shown extensions" || fail "the gear did not show Settings ▸ Extensions: $result"
+  anchors_are ext-popover none || fail "the + popover stayed open beside Settings: $result"
+  app snapshot-settings "$shots/pane.png" >/dev/null
+
+  # The sheet opens on the Settings window. A review of a closed window must not hold up the main window's.
+  press_until 5 settings_sheet_open pressed ext-pane-review || fail "Review… did not open its sheet on Settings: $result"
+  app snapshot-settings "$shots/pane-sheet.png" >/dev/null
+  # AppKit keeps a window with a sheet open when its red button is pressed, so this closes it as the app itself could.
+  app close-settings force >/dev/null
+  wait_for 10 settings_is hidden || fail "the Settings window did not close with a review open: $result"
+  press_until 5 popover_lists_all press_add || fail "the + popover did not open after Settings closed: $result"
+  press_until 5 main_sheet_open pressed ext-review-acme.s5 ||
+    fail "the review of the closed Settings window holds up the main window's: $result"
+  press_until 5 sheet_closed pressed ext-cancel || fail "Cancel did not close the main window's sheet: $result"
+  app open-settings extensions >/dev/null
+  wait_for 10 detail_of acme.s3 || fail "Settings did not open again at the same extension: $result"
+  sheet_is_on none || fail "Settings opened again with the sheet of the review that its close dropped: $result"
+  press_until 5 settings_sheet_open pressed ext-pane-review || fail "Review… did nothing after Settings opened again: $result"
+  press_until 5 sheet_closed pressed ext-cancel || fail "Cancel did not close the sheet on Settings: $result"
+  sbd_says '.[] | select(.id == "acme.s3") | .approved' false || fail "acme.s3 is approved after a cancel: $result"
+
+  # Nobody approves this one either, so the key goes only to the stub of the Keychain.
+  made_up acme.keyed "Keyed tickets" '.server.auth = "apiKey"
+    | .server.apiKey = {header: "Authorization", prefix: "Bearer ", setting: "token"}
+    | .settings = [{key: "token", label: "API key", type: "secret"}]' >"$shots/acme.keyed.json"
+  sb ext add "$shots/acme.keyed.json" --json >/dev/null || check=sbd fail "sb ext add did not install acme.keyed"
+  item_listed() { [[ $(app anchors ext-pane-item-) == *acme.keyed* ]]; }
+  wait_for 10 item_listed || fail "the open pane does not list the new extension"
+  choose acme.keyed
+  key_is_saved() { sbd_says '.[] | select(.id == "acme.keyed") | .settings[0].isSet' true; }
+  [ "$(app fill "Paste the key|$key")" = filled ] || fail "the app could not type the key"
+  press_until 5 key_is_saved pressed ext-pane-save || fail "Save did not reach sbd: $result"
+  grep -rq "$(printf %s "$key" | base64)" "$keychain" || fail "the Keychain's stub does not have the key"
+  offers_removal() { all_inside ext-pane-clear; }
+  wait_for 10 offers_removal || fail "the pane does not say that the key is saved: $result"
+  app snapshot-settings "$shots/pane-key.png" >/dev/null
+
+  # Turning the extension off makes sbd read the key again, which the Keychain now refuses.
+  touch "$keychain/fail-finds"
+  sb ext off acme.keyed --json >/dev/null || check=sbd fail "sb ext off did not turn acme.keyed off"
+  sbd_says '.[] | select(.id == "acme.keyed") | .settings[0].isUnknown' true || fail "sbd does not say that it can't read the key: $result"
+  sleep 3 # The open pane reads the extensions every 2 seconds.
+  offers_removal || fail "the pane offers no Remove Key while sbd can't read the Keychain: $result"
+  app snapshot-settings "$shots/pane-unknown.png" >/dev/null
+  rm "$keychain/fail-finds"
+  # sbd deletes the old key before it adds the new one, so none is left.
+  touch "$keychain/fail-adds"
+  problem_shows() { all_inside ext-problem-settings; }
+  [ "$(app fill "Paste the key|$key")" = filled ] || fail "the app could not type the key while its state is unknown"
+  press_until 10 problem_shows pressed ext-pane-save || fail "the pane does not show why the save failed: $result"
+  no_removal() { anchors_are ext-pane-clear none; }
+  wait_for 10 no_removal || fail "the pane still offers to remove the key that a failed save deleted: $result"
+  app snapshot-settings "$shots/pane-save-failed.png" >/dev/null
+  rm "$keychain/fail-adds"
+  [ "$(app fill "Paste the key|$key")" = filled ] || fail "the app could not type the key again"
+  press_until 5 key_is_saved pressed ext-pane-save || fail "Save did not work after a failure: $result"
+  ! grep -q -e "$key" -e "$(printf %s "$key" | base64)" "$shots/app.log" "$home/sbd.log" || fail "a log holds the key"
+
+  asks_removal() { result=$(app sheet-text); [[ $result == *"Remove “Keyed tickets”?"* && $result == *"|Remove|"* ]]; }
+  no_sheet() { sheet_is_on none; }
+  row_gone() { ! item_listed; }
+  installed_says() { sbd_says 'map(.id) | index("acme.keyed") != null' "$1"; }
+  press_until 5 asks_removal pressed ext-pane-remove || fail "Remove… did not ask first: $result"
+  sheet_is_on settings || fail "Remove… asks on the wrong window: $result"
+  app snapshot-settings "$shots/pane-remove.png" >/dev/null
+  app press-sheet-button Cancel >/dev/null
+  wait_for 5 no_sheet || fail "Cancel did not close the question: $result"
+  installed_says true || fail "Cancel removed the extension"
+  touch "$keychain/fail-deletes"
+  press_until 5 asks_removal pressed ext-pane-remove || fail "Remove… did not ask again: $result"
+  app press-sheet-button Remove >/dev/null
+  wait_for 10 problem_shows || fail "the pane does not show why the removal failed: $result"
+  app snapshot-settings "$shots/pane-failed.png" >/dev/null
+  { installed_says true && item_listed; } || fail "a failed removal took the row away: $result"
+  rm "$keychain/fail-deletes"
+  press_until 5 asks_removal pressed ext-pane-remove || fail "Remove… did not ask after a failure: $result"
+  app press-sheet-button Remove >/dev/null
+  wait_for 10 row_gone || fail "the pane still lists the removed extension"
+  installed_says false || fail "sbd still has the removed extension: $result"
+  ! grep -rq "$(printf %s "$key" | base64)" "$keychain" || fail "the removal left the key in the Keychain's stub"
+  app close-settings >/dev/null
+  wait_for 10 settings_is hidden || fail "the Settings window did not close: $result"
+  app width restore >/dev/null
+  end_app
+  end_private_sbd
+  save_shots
+  echo "ok: extensions (More, the + popover's rows, order, and switch, Browse, the approval sheet at 1024 pt, and Settings ▸ Extensions: the gear, its sheet, a key, and Remove)"
+}
+
+if wants extensions; then check_extensions; fi
 
 check_operatorchat() {
   check=operatorchat

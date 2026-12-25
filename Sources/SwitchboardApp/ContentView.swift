@@ -137,8 +137,8 @@ struct ContentView: View {
       } message: { offer in
         Text(model.sessionNames.replacingIDs(in: offer.message))
       }
-      .mainToolbar(showsImport: model.shownSession == nil)
       .detailToolbarBackground()
+      .mainToolbar(showsImport: model.shownSession == nil)
     }
     .removingToolbarTitle()
     // The rule reads only whether the window is narrower than `collapseBelow`. Wider widths need no update.
@@ -206,6 +206,7 @@ struct ContentView: View {
         choices: LoopEditor.sessionChoices(model.sessions, operatorID: model.operatorSession?.id))
     }
     .sheet(model, presenting: \.loopOutput) { LoopOutputSheet(output: $0, schedule: model.schedule($0.schedule)) }
+    .extensionApprovalSheet(model, for: .popover)
     .inlineLinks(model)
   }
 }

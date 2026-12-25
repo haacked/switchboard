@@ -31,7 +31,7 @@ extension Service {
     "hosts",
     "snapshots", "activity", "usage", "poll-health", "live", "group-ls", "group-show", "accounts", "repos",
     "followup-ls", "group-suggest", "plan-proposals", "issues", "selfdriving", "items", "items-sources", "item",
-    "removal-notices", "removed-ls",
+    "removal-notices", "removed-ls", "extensions",
   ]
 
   static let unreadPlaceRefusal =

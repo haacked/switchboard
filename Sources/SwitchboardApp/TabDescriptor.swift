@@ -18,6 +18,12 @@ struct TabDescriptor: Identifiable, Equatable {
   /// The tab of `view`, with the view's own title and symbol.
   init(_ view: MainView) { self.init(view, title: view.title, symbol: view.symbol) }
 
+  /// The title that the view picker shows, cut after `pickerLength` characters so that one long name can't fill the
+  /// toolbar.
+  var pickerTitle: String { title.count > Self.pickerLength ? title.prefix(Self.pickerLength) + "…" : title }
+
+  private static let pickerLength = 18
+
   /// The title as a sentence names the view, such as "the Inbox".
   var phrase: String {
     switch view {

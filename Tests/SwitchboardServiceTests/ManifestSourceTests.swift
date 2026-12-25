@@ -9,6 +9,7 @@ import Testing
   private struct Broken: ExtensionCredential {
     var blocked: SourceDescriptor.State? { nil }
     var isSet: Bool { true }
+    var isUnknown: Bool { false }
     var signIn: SignInProgress? { nil }
     func load() {}
     func header() throws -> (name: String, value: String, secret: String) { throw APIError("sbtest no header") }

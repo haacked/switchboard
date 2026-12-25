@@ -172,7 +172,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: gui-test
-          path: .build/gui-test
+          path: |
+            .build/gui-test
+            ~/Library/Logs/DiagnosticReports/*.ips
           if-no-files-found: ignore
 
   # Runs IntegrationTests on Linux for a ready PR. A failure shows on the PR. A

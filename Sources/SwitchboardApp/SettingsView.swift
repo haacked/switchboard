@@ -18,12 +18,53 @@ struct SettingsView: View {
       SelfDrivingSetupView()
         .tabItem { Label("Self-driving", systemImage: MainView.selfDriving.symbol) }
         .tag(SettingsTab.selfDriving)
+      ExtensionSettingsView()
+        .tabItem { Label("Extensions", systemImage: "puzzlepiece.extension") }
+        .tag(SettingsTab.extensions)
       AdvancedSettings()
         .tabItem { Label("Advanced", systemImage: "gearshape.2") }
         .tag(SettingsTab.advanced)
     }
-    .onAppear { model.settingsShown = true }
-    .onDisappear { model.settingsShown = false }
+    // On the window's root, because the main window can change the tab while a sheet is open.
+    .extensionApprovalSheet(model, for: .settings)
+    .background(WindowPresence { if model.settingsShown != $0 { model.settingsShown = $0 } })
+  }
+}
+
+/// Reports when the window that holds it opens and closes. A closed Settings window keeps its views, so SwiftUI calls
+/// `onAppear` only at the first opening and `onDisappear` never.
+private struct WindowPresence: NSViewRepresentable {
+  let changed: @MainActor (Bool) -> Void
+
+  func makeNSView(context: Context) -> PresenceView { PresenceView() }
+  func updateNSView(_ view: PresenceView, context: Context) { view.changed = changed }
+
+  final class PresenceView: NSView {
+    var changed: (@MainActor (Bool) -> Void)?
+    private var opening: NSKeyValueObservation?
+    private var closing: NSObjectProtocol?
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      opening = nil
+      closing.map(NotificationCenter.default.removeObserver)
+      closing = nil
+      guard let window else { return }
+      opening = window.observe(\.isVisible, options: [.initial, .new]) { [weak self] window, _ in
+        // The window can become visible during a view update, which can't publish a change.
+        DispatchQueue.main.async { if window.isVisible { self?.changed?(true) } }
+      }
+      // A window in the Dock isn't visible either, and it isn't closed.
+      closing = NotificationCenter.default.addObserver(
+        forName: NSWindow.willCloseNotification, object: window, queue: .main
+      ) { [weak self] _ in MainActor.assumeIsolated { self?.changed?(false) } }
+    }
+  }
+}
+
+struct SettingsOfflineNote: View {
+  var body: some View {
+    Text("sbd isn't running, so these settings can't change.").foregroundStyle(.secondary)
   }
 }
 
@@ -37,9 +78,7 @@ struct GeneralSettings: View {
   var body: some View {
     let offline = model.unreachable != nil
     Form {
-      if offline {
-        Text("sbd isn't running, so these settings can't change.").foregroundStyle(.secondary)
-      }
+      if offline { SettingsOfflineNote() }
       Section {
         let cap = Binding(get: { model.liveLimit?.cap ?? capDraft }, set: { model.setLiveCap($0) })
         let unlimited = Binding(

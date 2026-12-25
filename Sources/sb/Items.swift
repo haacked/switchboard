@@ -20,7 +20,7 @@ func items(_ a: Args) {
     let result = call("items-sources")
     if a.json { return printJSON(result) }
     let sources = decode(result, as: [SourceDescriptor].self)
-    for s in sources { print(sourceLine(s).printable) }
+    for s in sources { printWrapped(sourceLine(s)) }
     if sources.isEmpty { print("No sources.") }
   case "show":
     takes(2)

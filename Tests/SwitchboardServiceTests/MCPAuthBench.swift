@@ -343,7 +343,11 @@ func queryFields(_ url: String) -> [String: [String]] {
 /// A `security` that keeps each item by its service and its account, and logs its runs. The shared security-stub
 /// can't delete an item or hold a write.
 struct SignInKeychain {
-  enum Command: String { case add, find, delete }
+  enum Command: String {
+    case add, find, delete
+    /// A deletion that deletes the item and then exits with 1.
+    case afterDelete = "after-delete"
+  }
 
   let dir: String
   var path: String { "\(dir)/security" }
@@ -396,7 +400,7 @@ struct SignInKeychain {
       [ -f "$file" ] || exit 44
       case "$command" in
       find-generic-password) cat "$file"; echo ;;
-      delete-generic-password) rm "$file" ;;
+      delete-generic-password) rm "$file"; [ ! -f "$dir/fail-after-delete" ] || exit 1 ;;
       *) exit 2 ;;
       esac
       """
@@ -406,7 +410,7 @@ struct SignInKeychain {
 
   func remove() { try? FileManager.default.removeItem(atPath: dir) }
 
-  /// Makes every later run of the command exit with 1 and change nothing, or ends that.
+  /// Makes every later run of the command exit with 1 and, but for `afterDelete`, change nothing, or ends that.
   func fail(_ command: Command, _ fails: Bool = true) throws {
     let marker = "\(dir)/fail-\(command.rawValue)"
     if fails {

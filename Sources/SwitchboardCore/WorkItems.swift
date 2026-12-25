@@ -341,6 +341,12 @@ public struct ExtensionSettings: Codable, Equatable, Sendable {
   public var signInSeconds = 300
   /// The installed extensions by id. An entry that sbd can't read is skipped, and the others stay.
   public var installed: [String: InstalledExtension] = [:]
+  /// The marketplaces that sbd reads, the built-in one first.
+  public var marketplaces: [MarketplaceRef] = [.builtIn]
+  /// The ids of the sources in the order of their tabs. It can hold an id that sbd doesn't know.
+  public var order: [String] = []
+
+  static let maxMarketplaces = 20
 
   public init(fixture: String? = nil) { self.fixture = fixture }
 
@@ -358,6 +364,38 @@ public struct ExtensionSettings: Codable, Equatable, Sendable {
         logLine("skipping the extension \(id) of config.json: \(error)")
       }
     }
+    for value in Self.list(c, .marketplaces) {
+      do {
+        let ref = try JSONCoding.convert(value, to: MarketplaceRef.self)
+        guard !marketplaces.contains(ref) else { continue }
+        guard marketplaces.count < Self.maxMarketplaces else {
+          logLine("skipping the marketplaces of config.json after the first \(Self.maxMarketplaces)")
+          break
+        }
+        marketplaces.append(ref)
+      } catch {
+        logLine("skipping the marketplace \(value.text) of config.json: \(error)")
+      }
+    }
+    for value in Self.list(c, .order) {
+      guard let id = value.string else {
+        logLine("skipping \(value.text) in extensions.order of config.json, because it isn't text")
+        continue
+      }
+      if !order.contains(id) { order.append(id) }
+    }
+  }
+
+  /// The key's list, or an empty one for a value that isn't a list. It doesn't throw, because an error here would drop
+  /// the installed extensions too.
+  private static func list<Key: CodingKey>(_ c: KeyedDecodingContainer<Key>, _ key: Key) -> [JSON] {
+    guard c.contains(key) else { return [] }
+    do {
+      return try c.decode([JSON].self, forKey: key)
+    } catch {
+      logLine("skipping extensions.\(key.stringValue) of config.json: \(error)")
+      return []
+    }
   }
 }
 
@@ -368,11 +406,16 @@ public struct InstalledExtension: Codable, Equatable, Sendable {
   public var enabled: Bool
   /// The values of the settings that aren't secret, by key.
   public var settings: [String: String]
+  /// nil for an extension from a local file.
+  public var source: ExtensionOrigin?
 
-  public init(approved: String? = nil, enabled: Bool = true, settings: [String: String] = [:]) {
+  public init(
+    approved: String? = nil, enabled: Bool = true, settings: [String: String] = [:], source: ExtensionOrigin? = nil
+  ) {
     self.approved = approved
     self.enabled = enabled
     self.settings = settings
+    self.source = source
   }
 
   public init(from decoder: Decoder) throws {
@@ -380,6 +423,8 @@ public struct InstalledExtension: Codable, Equatable, Sendable {
     approved = try c.decodeIfPresent(String.self, forKey: .approved)
     enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
     settings = try c.decodeIfPresent([String: String].self, forKey: .settings) ?? [:]
+    // `decodeIfPresent` would read a null as a local file, whose hash sbd doesn't check.
+    source = c.contains(.source) ? try c.decode(ExtensionOrigin.self, forKey: .source) : nil
   }
 }
 
@@ -393,14 +438,20 @@ public struct ExtensionInfo: Codable, Equatable, Sendable {
     /// The value, or nil for a secret and for a setting without one.
     public var value: String?
     public var isSet: Bool
+    /// Whether sbd couldn't read from the Keychain if the secret is there. `isSet` is then false. nil is the same as
+    /// false.
+    public var isUnknown: Bool?
 
-    public init(key: String, label: String, secret: Bool, optional: Bool, value: String?, isSet: Bool) {
+    public init(
+      key: String, label: String, secret: Bool, optional: Bool, value: String?, isSet: Bool, isUnknown: Bool? = nil
+    ) {
       self.key = key
       self.label = label
       self.secret = secret
       self.optional = optional
       self.value = value
       self.isSet = isSet
+      self.isUnknown = isUnknown
     }
   }
 
@@ -419,6 +470,10 @@ public struct ExtensionInfo: Codable, Equatable, Sendable {
   /// The hash that `extension-approve` takes.
   public var permissionsHash: String?
   public var settings: [Setting]
+  /// nil for an extension from a local file.
+  public var source: ExtensionOrigin?
+  /// Whether its marketplace has another version. nil when sbd doesn't know.
+  public var updateAvailable: Bool?
 
   public init(
     id: String, name: String, version: String = "", description: String = "", enabled: Bool, approved: Bool = false,

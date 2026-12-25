@@ -1041,6 +1041,13 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     Named("small", (smallManifest, "4d007ac00149dce22b02846714b907cd880f9ea02b515e285bdfa52fb70dfd10")),
     Named("full", (fullManifest, "b8e81d1c3a04f08c886d9367aa8baa56509df0f8d8bd8839f4b10c8dc9907cce")),
     Named("with a key", (withKey, "6eb1fcb9e2ffa61876665b47ef46a72912a04a5b0050f32921eef85ccbdcbd56")),
+    Named("with a link", (linkedManifest, "c30a9dcefbab0c0d37ddbc1d7ff50f395edaa0d63a17b044a07cbb6b8bd7b9a2")),
+    Named(
+      "with a browser sign-in",
+      (
+        oauthManifest.replacing(["sessionMcp"], with: true),
+        "b23392d4cdeb9f9775e2087b7989f8284d3b509bd581b0d2f6efc9d55f9da694"
+      )),
   ]
 
   @Test(arguments: storedHashes)
@@ -1243,10 +1250,101 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
     #expect(lines[..<writes].contains(#"  get_ticket {"key":"{item.id}"}, when sbd shows an item"#), "\(lines)")
     #expect(
-      lines[writes...].contains(#"  close_ticket {"key":"{item.id}"}, when you choose Close and confirm it"#),
+      lines[writes...].contains(#"  close_ticket {"key":"{item.id}"}, when you choose "Close" and confirm it"#),
       "\(lines)")
     #expect(lines.contains("  Fix {title} at {url}."), "\(lines)")
     #expect(lines.contains("  {body}"), "\(lines)")
+  }
+
+  @Test func theLinesOfALinkAndABrowserSignInReadInFull() throws {
+    let server = try #require(oauthManifest["server"])
+    let json = linkedManifest.replacing(["server"], with: server).replacing(["settings", 2], with: nil)
+      .replacing(["sessionMcp"], with: true)
+
+    let lines = try decode(json).permissions.lines
+
+    #expect(
+      lines.joined(separator: "\n") == #"""
+        server: https://tickets.example.com/mcp
+        sign-in: in the browser, as the client switchboard-desktop, with the callback port 8765
+        tools that read:
+          list_tickets {"skip":"(offset)","sort":"age","state":"open","take":"(page size)","team":"{setting.team}"}, when sbd lists open
+          list_tickets {"regions":["{setting.region}"],"skip":"(offset)","sort":"age","take":"(page size)","team":"{setting.team}"}, when sbd lists nearby
+          get_ticket {"key":"{item.id}"}, when sbd shows an item
+        tools that write:
+          close_ticket {"key":"{item.id}"}, when you choose "Close" and confirm it
+          bump_ticket {"by":1,"key":"{item.id}"}, when you choose "Bump"
+          take_ticket {"key":"{item.id}","note":"Switchboard: {session.name}"}, when a session starts on an item
+          take_over_ticket {"key":"{item.id}"}, when you take an item over from its holder
+          add_ticket_link {"key":"{item.id}","url":"{pr.url}"}, when a session's PR appears
+          note_ticket {"key":"{item.id}"}, when a session's PR appears
+          review_ticket {"key":"{item.id}"}, when a session with a PR ends or releases the item
+          finish_ticket {"key":"{item.id}"}, when a session with a merged PR ends or releases the item
+          drop_ticket {"key":"{item.id}"}, when a session without a PR that sbd saw ends or releases the item, or a start fails after it took the item
+        sessions: each session that you start from it on this Mac gets this server, with every tool that it has, and signs in itself
+        {link.token}: the value at $.claim.id in the first answer when an item is started or taken over
+        where the calls for a session get their values:
+          item.id: $.key
+          item.title: $.summary
+          list.rows: $.tickets
+        what sbd checks before it takes an item or gives it back:
+          detail.holder.name: $.owner
+          detail.holder.since: $.ownedAt
+          detail.holder.when.equals: doing
+          detail.holder.when.path: $.state
+          item.status: $.state
+        first message of a session:
+          Fix {title} at {url}.
+          {body}
+        """#)
+  }
+
+  @Test func theLinesOfASmallManifestReadInFull() throws {
+    let lines = try decode(smallManifest).permissions.lines
+
+    #expect(
+      lines == [
+        "server: https://tickets.example.com/mcp", "sign-in: none", "tools that read:",
+        "  list_tickets {}, when sbd lists open", "tools that write: none",
+      ])
+  }
+
+  @Test func theLinesOfAnAPIKeyAndALinkWithoutChecksReadInFull() throws {
+    let lines = try decode(Self.using("pr.url")).permissions.lines
+
+    #expect(
+      lines.joined(separator: "\n") == #"""
+        server: https://tickets.example.com/mcp
+        sign-in: an API key in the header X-Acme-Key
+        tools that read:
+          list_tickets {"skip":"(offset)","sort":"age","state":"open","take":"(page size)","team":"{setting.team}"}, when sbd lists open
+          list_tickets {"regions":["{setting.region}"],"skip":"(offset)","sort":"age","take":"(page size)","team":"{setting.team}"}, when sbd lists nearby
+          get_ticket {"key":"{item.id}"}, when sbd shows an item
+        tools that write:
+          close_ticket {"key":"{item.id}"}, when you choose "Close" and confirm it
+          bump_ticket {"by":1,"key":"{item.id}"}, when you choose "Bump"
+          note_ticket {"deep":[{"x":"a {pr.url}"}]}, when a session's PR appears
+        where the calls for a session get their values:
+          item.id: $.key
+          list.rows: $.tickets
+        first message of a session:
+          Fix {title} at {url}.
+          {body}
+        """#)
+  }
+
+  /// `sb ext` also prints a set that it decoded from sbd's answer, which no manifest's rules checked.
+  @Test func theLinesOfASetWithEmptyPartsKeepTheirTitles() {
+    let permissions = ExtensionPermissions(
+      server: "https://tickets.example.com/mcp", reads: [], writes: [], prompt: "\n\na\r\nb\n",
+      linkSources: .init(values: [:], checks: [:]))
+
+    #expect(
+      permissions.lines == [
+        "server: https://tickets.example.com/mcp", "sign-in: none", "tools that read:", "tools that write: none",
+        "where the calls for a session get their values:", "what sbd checks before it takes an item or gives it back:",
+        "first message of a session:", "  a\r\nb",
+      ])
   }
 
   // MARK: The lines of a link
