@@ -1756,16 +1756,6 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
         == "Ana holds this item. Switchboard starts a session on it in manual mode and tells Tickets that you work on it now."
     )
   }
-
-  @Test(
-    arguments: [
-      ("https://example.com", true), ("HTTP://example.com", true), ("mailto:a@example.com", true),
-      ("file:///Applications/Tool.app", false), ("smb://example.com/share", false), ("ssh://example.com", false),
-      ("docs/setup.md", false),
-    ])
-  func aBodyOpensOnlyWebAndMailLinks(_ link: String, _ opens: Bool) throws {
-    #expect(try #require(URL(string: link)).isWebOrMail == opens)
-  }
 }
 
 #if DEBUG

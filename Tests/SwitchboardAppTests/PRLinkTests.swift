@@ -169,6 +169,38 @@ private func recording<V: View>(_ view: V, model: BoardModel, into opened: Opene
   }
 }
 
+/// The tests press a `PRLink`, because a press on a link inside a `Text` crashes the test process. Both open their URL
+/// through the `openURL` environment action.
+@MainActor
+@Suite struct HostedOutsideTextLinks {
+  @Test(arguments: [
+    "https://example.com", "HTTP://example.com", "mailto:a@example.com", "switchboard://session/s1",
+    "SWITCHBOARD://session/s1", "switchboard://malformed",
+  ])
+  func aWebMailOrSessionLinkReachesTheActionAroundTheView(_ link: String) throws {
+    let url = try #require(URL(string: link))
+
+    #expect(try opened(pressing: url) == [url])
+  }
+
+  @Test(arguments: [
+    "file:///Applications/Tool.app", "FILE:///Applications/Tool.app", "smb://example.com/share", "ssh://example.com",
+    "x-apple.systempreferences:com.apple.preference.security", "javascript:alert(1)", "docs/setup.md",
+    "//example.com/a",
+  ])
+  func anyOtherLinkOpensNothing(_ link: String) throws {
+    #expect(try opened(pressing: #require(URL(string: link))) == [])
+  }
+
+  private func opened(pressing url: URL) throws -> [URL] {
+    let opened = OpenedURLs()
+    let view = PRLink(text: "#1", url: url).outsideTextLinks()
+    let hosted = HostedView(recording(view, model: offlineModel(), into: opened))
+    try #require(hosted.prLinks.first).press()
+    return opened.urls
+  }
+}
+
 @MainActor
 @Suite struct BoardCardPRLink {
   let model = offlineModel()

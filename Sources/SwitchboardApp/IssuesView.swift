@@ -243,6 +243,7 @@ private struct IssueDetail: View {
           MarkdownView(text: issue.body).padding(12)
             // A bare #N in a GitLab issue names a GitLab issue, which InlineText can't link yet.
             .environment(\.referenceRepo, issue.host == nil ? issue.repo : nil)
+            .outsideTextLinks()
         }
       }
     }
