@@ -12,11 +12,7 @@ extension Service {
     let heldMessages = entries[id]?.session.pendingPause != nil
     try update(id) { $0.atTurnEnd = Box(action) }
     // A start that the live cap queued would launch claude ahead of the pause.
-    if action.pause != nil {
-      entries[id]?.queuedSince = nil
-      entries[id]?.queuedTrigger = nil
-      entries[id]?.jumpedAt = nil
-    }
+    if action.pause != nil { dropQueuedStart(id) }
     record(id, action.pause == nil ? "removal-requested" : "pause-requested", try JSON(encoding: action))
     if heldMessages, action.pause == nil { releaseHeldMessages(id) }
   }

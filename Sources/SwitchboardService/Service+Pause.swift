@@ -269,9 +269,7 @@ extension Service {
       $0.atTurnEnd = nil
     }
     if let replaced { recordTurnEndCancelled(id, replaced, because: "paused by \(pause.byText)") }
-    entries[id]?.queuedSince = nil
-    entries[id]?.queuedTrigger = nil
-    entries[id]?.jumpedAt = nil
+    dropQueuedStart(id)
     entries[id]?.mcpRelaunch = nil
     entries[id]?.resumeLaunch = nil
     // tmux writes the dead message when claude exits, so it is set before the stop.
@@ -574,8 +572,9 @@ extension Service {
 
   /// Ends the session's pause and sends the resume message ahead of the held messages. `outcome` says why it
   /// resumes, and `message` replaces the pause's text. `by` is nil when sbd resumes the session on its own. A host
-  /// that sbd can't read keeps the pause. A folder that is gone ends the pause, then throws the folder's error
-  /// before anything is sent, so a gone folder never keeps a pause. A session that is being deleted keeps its pause,
+  /// that sbd can't read keeps the pause. A start that fails, such as in a folder that is gone, still ends the pause.
+  /// The message then waits first in the queue for the next start, and this throws the start's error. Only a message
+  /// that the store can't keep puts the pause back. A session that is being deleted keeps its pause,
   /// so a met condition resumes it after an Undo. When no stop was issued for the pause and claude still runs, the
   /// message goes to it after its turn. The default text goes only to a claude that had a call denied by the pause or that paused itself.
   /// `gone` is the folder's error when the caller already knows it.
@@ -585,6 +584,7 @@ extension Service {
   ) throws {
     guard let session = entries[id]?.session, let pause = session.pause else { throw APIError("\(id) isn't paused") }
     if let refusal = beingDeletedRefusal(id) { throw refusal }
+    if by == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
     try requireRead(id)
     var folderGone = gone
     do {
@@ -592,6 +592,24 @@ extension Service {
     } catch let gone as FolderGone {
       folderGone = gone
     }
+    let ended = try endPause(id, pause, outcome: outcome, by: by, from: from)
+    try sendResume(
+      id, ended, outcome: outcome, message: message, trigger: trigger, by: MessageAuthor(by), from: from,
+      folderGone: folderGone)
+  }
+
+  /// A pause that `endPause` cleared, with what `putBack` needs to restore it.
+  private struct EndedPause {
+    var pause: Pause
+    var stopIssued: Bool
+    var stopTriedAt: Int64?
+    var watch: Box<PauseWatch>?
+  }
+
+  /// Clears the session's pause and records `unpaused`. It changes nothing when the store can't save the session.
+  private func endPause(_ id: String, _ pause: Pause, outcome: String?, by: Author?, from: String?) throws -> EndedPause
+  {
+    let encoded = try JSON(encoding: pause)
     let now = nowMs()
     try update(id) { s in
       s.pause = nil
@@ -603,44 +621,97 @@ extension Service {
         return config.recheck.stamped(fresh, from: now)
       }
     }
-    let stopIssued = entries[id]?.pauseStopIssued == true
-    let deniedCall = entries[id]?.facts.pauseWatch?.deniedCall == true
+    let ended = EndedPause(
+      pause: pause, stopIssued: entries[id]?.pauseStopIssued == true, stopTriedAt: entries[id]?.pauseStopTriedAt,
+      watch: entries[id]?.facts.pauseWatch)
     entries[id]?.pauseStopIssued = false
     entries[id]?.pauseStopTriedAt = nil
-    var data: [String: JSON] = ["pause": try JSON(encoding: pause), "by": .string(by?.rawValue ?? "sbd")]
+    var data: [String: JSON] = ["pause": encoded, "by": .string(by?.rawValue ?? "sbd")]
     if let outcome { data["outcome"] = .string(outcome) }
     if let from { data["from"] = .string(from) }
     record(id, "unpaused", .object(data))
     refreshClaudeDeadMessage(id)
-    if let folderGone { throw folderGone }
-    let author = MessageAuthor(by)
+    return ended
+  }
+
+  /// Puts back a pause that `endPause` cleared, because the store can't keep its message. It drops a start that
+  /// `deliver` queued before the store refused the message.
+  private func putBack(_ id: String, _ ended: EndedPause) {
+    logFailure("can't save the pause of \(id) again") {
+      try update(id, keepUnsaved: true) { $0.pause = ended.pause }
+    }
+    dropQueuedStart(id)
+    entries[id]?.resumeLaunch = nil
+    entries[id]?.pauseStopIssued = ended.stopIssued
+    entries[id]?.pauseStopTriedAt = ended.stopTriedAt
+    if let data = try? JSON(encoding: ended.pause) { record(id, "paused", data) }
+    // The `unpaused` event cleared the watch, which knows whether the pause denied a call.
+    entries[id]?.facts.pauseWatch = ended.watch
+    refreshClaudeDeadMessage(id)
+  }
+
+  /// Sends the resume message of a pause that `endPause` cleared, and starts a stopped claude. With
+  /// `folderGone`, it only queues the message, then throws that error.
+  /// When the start fails, the message waits first in the queue, and this throws the start's error. When the store
+  /// can't keep the message, this puts the pause back and throws.
+  private func sendResume(
+    _ id: String, _ ended: EndedPause, outcome: String?, message: String?, trigger: LaunchTrigger,
+    by author: MessageAuthor, from: String?, folderGone: FolderGone?
+  ) throws {
+    let text = ended.pause.resumeText(outcome: outcome, override: message)
+    var failure: (any Error)? = folderGone
+    var extra: [String: JSON] = [:]
+    func queueText() throws {
+      do {
+        try queueFirst(id, text, by: author, from: from, extra: extra)
+      } catch {
+        putBack(id, ended)
+        guard let failure else { throw error }
+        logLine("can't keep the resume message of \(id), so it stays paused: \(error)")
+        throw failure
+      }
+    }
+    // The live cap can queue the start, which can still fail.
+    func keepTriggerWhileStopped() {
+      if claudeState(id) == .stopped { entries[id]?.resumeLaunch = trigger }
+    }
     // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
     settleExitedLaunch(id)
-    let text = pause.resumeText(outcome: outcome, override: message)
     // A claude that the pause never stopped needs no launch. It ends its turn after a denied call, so it needs the
     // default text to continue. Without a denied call it goes on with its work, so it gets only a message that the
     // resume or the pause gives. A session's own pause starts after its turn ended, so that claude has no work to go on
     // with, and it needs the default text too. A claude that `sb stop` or `/exit` ended is still exiting, so it takes the path that
     // launches claude again.
-    if !stopIssued, claudeState(id) != .stopped, entries[id]?.facts.exiting != true {
-      if deniedCall || pause.itself == true || (message ?? pause.message) != nil {
-        try queueFirst(id, text, by: author, from: from)
+    if !ended.stopIssued, claudeState(id) != .stopped, entries[id]?.facts.exiting != true {
+      if ended.watch?.deniedCall == true || ended.pause.itself == true || (message ?? ended.pause.message) != nil {
+        try queueText()
       }
       deliverPending(id, after: 0)
+      if let failure { throw failure }
       return
     }
-    if claudeState(id) == .stopped, entries[id]!.pending.isEmpty {
-      _ = try deliver(id, text, by: author, trigger: trigger, from: from)
-      return
+    if failure == nil, claudeState(id) == .stopped, entries[id]!.pending.isEmpty {
+      do {
+        _ = try deliver(
+          id, text, by: author, trigger: trigger, from: from,
+          onLaunchSent: { extra["resends"] = .number(Double($0.id)) })
+        keepTriggerWhileStopped()
+        return
+      } catch { failure = error }
     }
-    try queueFirst(id, text, by: author, from: from)
-    if claudeState(id) == .stopped {
-      try launch(id, prompt: nil, trigger: trigger)
-    } else {
-      entries[id]?.resumeLaunch = trigger
-      // The stop's event cleared `live`, so a claude that the pause stopped takes no paste.
-      deliverPending(id, after: 0)
+    try queueText()
+    if failure == nil, claudeState(id) == .stopped {
+      do {
+        try launch(id, prompt: nil, trigger: trigger)
+        keepTriggerWhileStopped()
+        return
+      } catch { failure = error }
     }
+    // The tick starts claude again for the message, even when the last claude never reported its SessionStart.
+    entries[id]?.resumeLaunch = trigger
+    // The stop's event cleared `live`, so a claude that the pause stopped takes no paste.
+    deliverPending(id, after: 0)
+    if let failure { throw failure }
   }
 
   /// The session that paused another. A chat goes by its group's name and its own name, as the Inbox names it.

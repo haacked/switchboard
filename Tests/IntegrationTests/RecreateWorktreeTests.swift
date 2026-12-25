@@ -1019,10 +1019,11 @@ import Testing
     #expect(try sbd.unpausedEvents(s.id, after: mark).count == 1)
   }
 
+  /// The message of the refused resume waits, so claude gets it from a later resume that has none.
   @Test func aRefusedResumeOfAPausedSessionStillEndsThePause() throws {
     let sbd = try Instance()
     let repo = try sbd.makeRepo()
-    let (s, _) = try goneSession(sbd, repo, paused: true)
+    let (s, tip) = try goneSession(sbd, repo, paused: true)
     try deleteLocalBranch(sbd, repo)
     let mark = try sbd.lastEventId(s.id)
 
@@ -1031,6 +1032,13 @@ import Testing
     #expect(error.contains(branch), "\(error)")
     #expect(try sbd.pauseField(s.id) == nil)
     #expect(try sbd.unpausedEvents(s.id, after: mark).count == 1)
+
+    try sbd.git(repo, "update-ref", "refs/heads/\(branch)", tip)
+    try sbd.sb("resume", s.id)
+
+    try expectResumed(sbd, s, after: mark, at: tip)
+    #expect(try sbd.promptsSince(s.id, after: mark) == ["go on"])
+    #expect(try sbd.launchEvents(s.id, after: mark).map { $0.data["prompt"] } == [.null])
   }
 
   // MARK: While git runs
