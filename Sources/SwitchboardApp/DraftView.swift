@@ -236,7 +236,9 @@ struct DraftReplyView: View {
     }
     .onAppear {
       // An emptied field starts again with the session's text when it next appears.
-      _ = model.replyDraft(session: session, ref: ref, number: draft.number, initial: draft.text)
+      _ = model.replyDraft(
+        session: session, ref: ref, number: draft.number, initial: draft.text, label: draft.label,
+        url: MessageDrafts.link(of: draft))
     }
     .onChange(of: draft.post) {
       model.draftErrors[key] = nil
@@ -271,11 +273,7 @@ struct DraftReplyView: View {
       DraftEditor(
         text: $field.text, editable: mode.fieldEditable, plainOnly: DraftView.copiesPlain(draft),
         accessibilityLabel: target.map { "Reply to @\($0.author)" } ?? "Reply")
-      if let error = shownError {
-        Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout)
-          .fixedSize(horizontal: false, vertical: true)
-          .textSelection(.enabled)
-      }
+      if let error = shownError { DraftErrorLabel(text: error) }
       if let caption = mode.caption { DraftCaption(text: caption) }
       buttons(mode)
     }
@@ -328,7 +326,17 @@ struct DraftReplyView: View {
   }
 }
 
-private struct DraftCaption: View {
+struct DraftErrorLabel: View {
+  let text: String
+
+  var body: some View {
+    Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout)
+      .fixedSize(horizontal: false, vertical: true)
+      .textSelection(.enabled)
+  }
+}
+
+struct DraftCaption: View {
   let text: String
 
   var body: some View {

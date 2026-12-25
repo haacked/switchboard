@@ -653,8 +653,8 @@ public enum Triage {
 
   /// Offers the two review thread options after the item's other options while its review covers a thread, so every
   /// other option keeps its number. Neither is the main option. Either option sends a prompt. A prompt drops the item
-  /// with its drafts and the user's edits of them. So an item with a draft that can post and is not posted yet offers
-  /// neither. A copy-only draft has no Post button, so it does not count.
+  /// with its drafts, and the user can then only copy an edited reply, not post it. So an item with a draft that can
+  /// post and is not posted yet offers neither. A copy-only draft has no Post button, so it does not count.
   /// `held` is true while a decision's clarification holds the item that the user asked from. That item's review
   /// is a saved copy whose threads can be stale, so it offers neither. The saved copy can carry both options. The
   /// function removes them.
@@ -696,7 +696,7 @@ public enum Triage {
     }
   }
 
-  /// Whether a draft in this state would lose the user's edits to the prompt that a review thread option sends: the
+  /// Whether a draft in this state would lose its Post button to the prompt that a review thread option sends: the
   /// draft can post, or may post after a check, and GitHub doesn't have it yet.
   static func blocksReviewThreadOptions(_ post: DraftPost) -> Bool {
     switch post {
