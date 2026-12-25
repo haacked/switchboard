@@ -67,9 +67,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The prompts that the user or another session sent.
   public var outsidePrompts: Int { prompts + peerPrompts }
   public var lastReply: String?
-  /// Whether a prompt arrived after `lastReply` was written. A turn can end
-  /// without a Stop. The reply then belongs to a turn that the user already
-  /// answered.
+  /// Whether a prompt arrived after `lastReply` was written. When that prompt's turn ended without a Stop, the
+  /// session never answered the prompt, and an ask in the reply is still open.
   public var promptSinceReply = false
   /// True when a prompt that the user sent arrived after `lastReply` was written. Nil otherwise.
   public var userPromptSinceReply: Bool?
@@ -864,6 +863,8 @@ public struct Verdict: Equatable, Sendable {
   public var fromOperator = false
   /// True for the Needs you of a turn that a failed login stopped. An acknowledgment does not move it to Waiting.
   public var loginFailed = false
+  /// True for the Needs you of a turn that the account's usage limit stopped.
+  public var usageLimited = false
   /// True for the Needs you of a claude that can't go on until the user fixes something outside the conversation: an
   /// exit at the trust dialog, a resume that claude refused for Code Mode, or a turn that a failed login stopped.
   public var claudeBlocked = false

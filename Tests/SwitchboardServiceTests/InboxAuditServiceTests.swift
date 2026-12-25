@@ -4,12 +4,12 @@ import Testing
 
 @testable import SwitchboardService
 
-private func waitingOnAQuestion(_ answered: Bool = false) -> SessionSummary {
+private func waitingOnAQuestion(acknowledged: Bool = false) -> SessionSummary {
   var s = SessionSummary(
     id: "s1", name: "widgets", cwd: "/tmp", repo: nil, branch: nil, claudeSessionId: "c-s1", state: .waiting,
     reason: "", since: 0, lastActivity: 0, live: false, claudePid: nil, attached: false,
     lastReply: "I compared both.\n\nWhich database should I use?", waits: [], notes: [])
-  if answered { s.replyAnswered = true }
+  if acknowledged { s.acknowledged = true }
   return s
 }
 
@@ -22,7 +22,7 @@ private func waitingOnAQuestion(_ answered: Bool = false) -> SessionSummary {
     h.service.runAudit([waitingOnAQuestion()], now: 2)
     #expect(saved() == ["s1-unanswered-question-1.json"])
 
-    h.service.runAudit([waitingOnAQuestion(true)], now: 3)
+    h.service.runAudit([waitingOnAQuestion(acknowledged: true)], now: 3)
     h.service.runAudit([waitingOnAQuestion()], now: 4)
     #expect(saved() == ["s1-unanswered-question-1.json", "s1-unanswered-question-4.json"])
 

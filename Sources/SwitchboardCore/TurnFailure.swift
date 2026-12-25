@@ -98,6 +98,7 @@ extension Attention {
         "Switchboard moved the session to \(TurnFailure.accountName($0.to)) since then. Send it a message to continue the turn there."
       } ?? "Send it a message once the limit resets\(onHost ? "" : ", or move it to another account")."
     verdict.summary = failure.quote + next
+    verdict.usageLimited = true
     return verdict
   }
 }

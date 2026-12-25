@@ -1239,7 +1239,8 @@ private func replyOnlyItem(_ reply: String) throws -> TriageItem {
     #expect(built.summary.contains("Done. CI is green."), "\(built.summary)")
   }
 
-  /// A turn can end without a Stop, as when the user presses Escape. Its prompt answered the reply that the facts keep.
+  /// A turn can end without a Stop, as when the user presses Escape. The reply that the facts keep is then older than
+  /// the prompt.
   @Test func aPromptAfterTheReplyKeepsTheRulesSummary() throws {
     var f = try turnFacts(failedDepotPR(), reply: foundReply)
     f.promptSinceReply = true

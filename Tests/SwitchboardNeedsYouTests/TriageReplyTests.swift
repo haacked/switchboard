@@ -448,24 +448,41 @@ private let decision = PendingDecision(
     #expect(built.options == v.options)
   }
 
-  /// A turn that ends without a Stop keeps the reply that the prompt answered.
+  /// The session never answered the prompt, so the ask of its last reply is open again. A usage limit changes nothing
+  /// while another rule gives the verdict.
   @Test(arguments: [
     event("StopFailure", 4, ["error": "rate_limit"]), event("idle", 4), event("exited", 4), event("stopped", 4),
   ])
-  func aTurnThatEndsWithoutAStopLeavesTheAnsweredAskOff(_ end: Event) throws {
-    let text = try replyFixture("rule-hides-question")
-    var f = try depotFacts(text)
-    let v = try depotRule()
+  func aTurnThatEndsWithoutAStopLeavesTheAskOpen(_ end: Event) throws {
+    var f = try depotFacts(yesNoOffer)
     f.apply(event("UserPromptSubmit", 3, ["prompt": "Yes"]))
     f.apply(end)
     try #require(!f.turnRunning)
-    try #require(f.lastReply == text, "the turn's end kept the reply that asks")
+
+    let built = try #require(Triage.item(f, try depotRule(), kind: .work))
+
+    #expect(fromTurn(built))
+    #expect(hasAnswers(built))
+  }
+
+  /// The user must fix what stopped claude before any answer reaches it.
+  @Test(
+    arguments: ["Yes", "<task-notification>the job ended</task-notification>"],
+    [
+      [event("StopFailure", 4, ["error": "rate_limit"])],
+      [event("StopFailure", 4, ["error": "authentication_failed"])],
+      [event("exited", 4), event("resumed", 5), event("trust_closed", 6)],
+    ])
+  func whatStoppedThePromptKeepsItsItem(_ prompt: String, _ end: [Event]) throws {
+    var f = try depotFacts(yesNoOffer)
+    for e in [event("UserPromptSubmit", 3, ["prompt": .string(prompt)])] + end { f.apply(e) }
+    let v = Attention.evaluate(session(), f, now: 10)
 
     let built = try #require(Triage.item(f, v, kind: .work))
 
     #expect(built.source == .rule)
+    #expect(built.title == Triage.ruleItem(v).title)
     #expect(!hasAnswers(built))
-    #expect(built.options == v.options)
   }
 
   @Test func aStopAfterThePromptGivesTheNewReplysItem() throws {
@@ -506,18 +523,17 @@ private let decision = PendingDecision(
     #expect(fromTurn(built))
   }
 
-  @Test func aReconciledCopyOfTheAnsweredReplyKeepsItAnswered() throws {
+  @Test func aReconciledCopyOfTheReplyLeavesItsAskOpen() throws {
     var f = try depotFacts(yesNoOffer)
-    let v = try depotRule()
     f.apply(event("UserPromptSubmit", 3, ["prompt": "Yes"]))
     f.apply(event("reconciled", 4, ["lastReply": .string(yesNoOffer)]))
     f.apply(event("idle", 5))
     try #require(!f.turnRunning)
 
-    let built = try #require(Triage.item(f, v, kind: .work))
+    let built = try #require(Triage.item(f, try depotRule(), kind: .work))
 
-    #expect(built.source == .rule)
-    #expect(!hasAnswers(built))
+    #expect(fromTurn(built))
+    #expect(hasAnswers(built))
   }
 
   @Test func aCardKeepsItsItem() throws {

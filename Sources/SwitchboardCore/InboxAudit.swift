@@ -4,13 +4,13 @@ import Foundation
 /// placement. `sb audit` runs it over every session.
 public enum InboxAudit {
   public enum Check: String, Codable, CaseIterable, Sendable {
-    /// The last reply ends in a question that no prompt answered, and the session has no item and the user did not
-    /// set it aside.
+    /// The last reply ends in a question, no turn runs, and the session has no item and the user did not set it aside.
+    /// A later prompt whose turn ended without a Stop leaves the question open.
     case unansweredQuestion = "unanswered-question"
     /// A rule item's summary is its title again, while the session has a last reply to summarize.
     case summaryRepeatsTitle = "summary-repeats-title"
-    /// A rule item leads while the last reply asks something that no prompt answered, so the answer to the ask has no
-    /// button of its own.
+    /// A rule item leads while the last reply asks something and the user sent no prompt after it, so the answer to
+    /// the ask has no button of its own.
     case mixedButtons = "mixed-buttons"
     /// The Board says that the user holds a Waiting card whose line names a dependency or a background job.
     case boardLine = "board-line"
@@ -71,7 +71,7 @@ public enum InboxAudit {
   }
 
   private static func questionFindings(_ s: SessionSummary, setAside: Bool) -> [Finding] {
-    guard Triage.summarizes(s.kind), s.triage == nil, !setAside, s.replyAnswered != true,
+    guard Triage.summarizes(s.kind), s.triage == nil, !setAside,
       [.waiting, .readyForReview].contains(s.state),
       case .question(let question) = Attention.classify(s.lastReply ?? "")
     else { return [] }

@@ -54,7 +54,7 @@ private func checks(_ s: SessionSummary) -> [InboxAudit.Check] { InboxAudit.chec
     #expect(checks(summary(state: .waiting, reply: question) { $0.acknowledged = true }).isEmpty)
     #expect(checks(summary(state: .waiting, reply: question) { $0.pause = pauseOf() }).isEmpty)
     #expect(checks(summary(state: .waiting, reply: question) { $0.requested = true }).isEmpty)
-    #expect(checks(summary(state: .waiting, reply: question) { $0.replyAnswered = true }).isEmpty)
+    #expect(checks(summary(state: .waiting, reply: question) { $0.replyAnswered = true }) == [.unansweredQuestion])
     #expect(checks(summary(state: .working, reply: question)).isEmpty)
     #expect(checks(summary(state: .done, reply: question)).isEmpty)
   }
