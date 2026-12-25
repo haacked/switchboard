@@ -48,6 +48,8 @@ final class Instance {
   static let codexStub = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/codex-stub").path
   static let slowShell = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/slow-shell").path
 
+  private static let offlineGit = root.appendingPathComponent("Tests/IntegrationTests/Fixtures/offline-git").path
+
   /// git's own folder of helper programs, or nil when git doesn't say.
   private static let gitCore: String? = {
     guard let r = try? runCommand("/usr/bin/git", ["--exec-path"]), r.status == 0 else { return nil }
@@ -69,8 +71,7 @@ final class Instance {
     }
     try files.createSymbolicLink(
       atPath: "\(folder)/\(https)",
-      withDestinationPath: Instance.root.appendingPathComponent("Tests/IntegrationTests/Fixtures/offline-git/\(https)")
-        .path)
+      withDestinationPath: "\(Instance.offlineGit)/\(https)")
     return folder
   }
 
@@ -227,6 +228,7 @@ final class Instance {
     // A runner that exports its own window would otherwise reach every stub claude.
     env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = nil
     env["GIT_EXEC_PATH"] = try makeOfflineGit()
+    env["GIT_SSH_COMMAND"] = "'\(Instance.offlineGit)/ssh'"
     env.merge(sbdEnvironment) { $1 }
     p.environment = env
     let log = FileHandle(forWritingAtPath: home.log)!
