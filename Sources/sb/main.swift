@@ -29,7 +29,11 @@ let usage = """
                                   start a session in the folder, or in a new
                                   worktree of its repo with --branch or
                                   --worktree. --worktree names the branch from
-                                  --name. It joins the project P, else its
+                                  --name. Without --base, a branch that isn't
+                                  in the repo starts at the remote's branch of
+                                  that name, or at HEAD when the remote has
+                                  none. It fails when the remote can't be asked.
+                                  It joins the project P, else its
                                   parent's project. It runs under the project's
                                   account, else the account A, else its
                                   parent's, else the active account. It fails
