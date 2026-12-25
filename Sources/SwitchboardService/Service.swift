@@ -4140,7 +4140,7 @@ public final class Service {
     }
     endIdleTurns()
     closeGoneDialogs()
-    noteTrustDialogs()
+    noteStartupDialogs()
     noteAccountDialogs()
     noteCodeModeRefusals()
     followCodexRollouts()

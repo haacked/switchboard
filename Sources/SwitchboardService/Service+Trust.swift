@@ -24,35 +24,45 @@ extension Service {
     }
   }
 
-  /// Records `trust_dialog` for each claude that shows the trust dialog,
-  /// which opens a trust card. It checks a claude that runs with no hook
-  /// since its launch, once per launch. While the open card can only be
-  /// answered in the terminal, it checks again, because a wider pane shows a
-  /// path that a narrow one wrapped. It captures the screens off the state
-  /// queue.
-  func noteTrustDialogs() {
-    let screens = claudeScreens { e in
-      !e.facts.hookSinceLaunch
-        && (e.facts.trustLaunch != e.facts.lastLaunch || e.facts.trustCard?.trustNeedsTerminal == true)
-        && supports(.trustDialog, e.session)
-    }
+  /// Reads the Claude pane of each claude that runs with no hook since its launch, and records the startup dialog that
+  /// it shows, which opens a card. It captures the screens off the state queue.
+  func noteStartupDialogs() {
+    let screens = claudeScreens { e in !e.facts.hookSinceLaunch && trustDialogDue(e) }
     guard !screens.isEmpty else { return }
     queue.sync {
       for s in screens {
-        guard let f = entries[s.id]?.facts, f.lastLaunch == s.launch, !f.hookSinceLaunch,
-          let cwd = entries[s.id]?.session.cwd,
-          let trust = ClaudeScreen.dialog(s.screen).flatMap(ClaudeScreen.trustDialog),
-          f.trustLaunch != s.launch || (f.trustCard?.trustNeedsTerminal == true && trust.repository != .unnamed)
-        else { continue }
-        var data = launchPromptData(s.id, f)
-        // A dialog whose folder sbd can't read still opens a card, which names the session's folder.
-        data["folder"] = .string(trust.folder ?? cwd)
-        data["repository"] = trust.repository.recorded.map(JSON.string)
-        // A restart of sbd forgets `launchSent`. The card that this event replaces still holds the id.
-        if data["sent"] == nil, f.trustLaunch == s.launch { data["sent"] = f.trustCard?.input["sent"] }
-        record(s.id, "trust_dialog", .object(data))
+        guard let e = entries[s.id], e.facts.lastLaunch == s.launch, !e.facts.hookSinceLaunch else { continue }
+        noteTrustDialog(s.id, e, screen: s.screen)
       }
     }
+  }
+
+  /// Whether sbd reads the pane for the trust dialog. It opens one card per launch. While the open card can only be
+  /// answered in the terminal, it checks again, because a wider pane shows a path that a narrow one wrapped.
+  private func trustDialogDue(_ e: Entry) -> Bool {
+    supports(.trustDialog, e.session)
+      && (e.facts.trustLaunch != e.facts.lastLaunch || e.facts.trustCard?.trustNeedsTerminal == true)
+  }
+
+  /// Records `trust_dialog` when the screen of the session's last launch shows the trust dialog.
+  private func noteTrustDialog(_ id: String, _ e: Entry, screen: String) {
+    let f = e.facts
+    guard trustDialogDue(e), let trust = ClaudeScreen.dialog(screen).flatMap(ClaudeScreen.trustDialog),
+      f.trustLaunch != f.lastLaunch || trust.repository != .unnamed
+    else { return }
+    var data = startupDialogData(id, f, shown: f.trustLaunch, card: f.trustCard)
+    // A dialog whose folder sbd can't read still opens a card, which names the session's folder.
+    data["folder"] = .string(trust.folder ?? e.session.cwd)
+    data["repository"] = trust.repository.recorded.map(JSON.string)
+    record(id, "trust_dialog", .object(data))
+  }
+
+  /// The launch fields of a startup dialog's event that can replace `card`, which the launch `shown` opened.
+  private func startupDialogData(_ id: String, _ f: SessionFacts, shown: Int64?, card: Card?) -> [String: JSON] {
+    var data = launchPromptData(id, f)
+    // A restart of sbd forgets `launchSent`. The card that this event replaces still holds the id.
+    if data["sent"] == nil, shown == f.lastLaunch { data["sent"] = card?.input["sent"] }
+    return data
   }
 
   /// The launch fields of a startup dialog's event: the launch, its prompt, and the id of the prompt's `sent` event.

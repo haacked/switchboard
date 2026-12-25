@@ -33,6 +33,14 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
       }
     }
 
+    /// Whether a deny of the startup dialog's card exits claude.
+    public var denyExits: Bool {
+      switch self {
+      case .trust, .account: true
+      case .permission, .question, .send, .mcp, .script: false
+      }
+    }
+
     /// Whether the card's prompt also shows as a dialog in claude's terminal. The other kinds show only in the app.
     public var hasTerminalDialog: Bool {
       switch self {
