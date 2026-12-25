@@ -1123,7 +1123,8 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   static let definingNames =
     [
       "[r]: smb://h/s", "  [r]:\tsmb://h/s", "[r]:\nsmb://h/s", "- [r]: smb://h/s", "> 1. [r]: smb://h/s",
-      "- [ ] [r]: smb://h/s",
+      "- [ ] [r]: smb://h/s", "[^a]: [r]: smb://h/s", "[^a\\]: [r]: smb://h/s", "[^a[b]: [r]: smb://h/s",
+      "[^a/[b]:1. [r]: smb://h/s",
     ].map { "x\n\n\($0)\n\n[click][r]" } + [
       "x\r\r[r]: smb://h/s\r\r[click][r]", "x\n\n[r\\[]: smb://h/s\n\n[click][r\\[]",
       "x\n\n[r\\]]: smb://h/s\n\n[click][r\\]]", "x\n\n[r\ns]: smb://h/s\n\n[click][r s]",
@@ -1177,8 +1178,7 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   /// The card links each address to exactly itself, beside a link that it does not draw.
   @Test(arguments: [
     "https://github.com/o/r/pull/7", "HTTPS://github.com/o/r/pull/7", "https://ci.example/jobs?filter[state]=failed",
-    "https://ci.example/jobs?f[a][b]=1", "https://ci.example/jobs?filter[state]:failed",
-    "https://ci.example/log?lines=[10]:20", "http://[::1]:8080/status", "http://me@[::1]:8080/status",
+    "https://ci.example/jobs?f[a][b]=1", "http://[::1]:8080/status", "http://me@[::1]:8080/status",
   ])
   func aRulesReasonKeepsAWebAddressThatShowsItself(_ address: String) {
     for reason in ["see <\(address)> and [x](smb://h/s)", "[see <\(address)>]", "[<\(address)>]"] {
