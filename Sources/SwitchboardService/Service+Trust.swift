@@ -27,21 +27,31 @@ extension Service {
   /// Reads the Claude pane of each claude that runs with no hook since its launch, and records the startup dialog that
   /// it shows, which opens a card. It captures the screens off the state queue.
   func noteStartupDialogs() {
-    let screens = claudeScreens { e in !e.facts.hookSinceLaunch && trustDialogDue(e) }
+    let screens = claudeScreens { e in !e.facts.hookSinceLaunch && (trustDialogDue(e) || serversDialogDue(e)) }
     guard !screens.isEmpty else { return }
     queue.sync {
       for s in screens {
         guard let e = entries[s.id], e.facts.lastLaunch == s.launch, !e.facts.hookSinceLaunch else { continue }
         noteTrustDialog(s.id, e, screen: s.screen)
+        noteServersDialog(s.id, e, screen: s.screen)
       }
     }
   }
 
-  /// Whether sbd reads the pane for the trust dialog. It opens one card per launch. While the open card can only be
-  /// answered in the terminal, it checks again, because a wider pane shows a path that a narrow one wrapped.
   private func trustDialogDue(_ e: Entry) -> Bool {
-    supports(.trustDialog, e.session)
-      && (e.facts.trustLaunch != e.facts.lastLaunch || e.facts.trustCard?.trustNeedsTerminal == true)
+    supports(.trustDialog, e.session) && startupDialogDue(e.facts, shown: e.facts.trustLaunch, card: e.facts.trustCard)
+  }
+
+  private func serversDialogDue(_ e: Entry) -> Bool {
+    supports(.dialogTyping, e.session)
+      && startupDialogDue(e.facts, shown: e.facts.serversLaunch, card: e.facts.serversCard)
+  }
+
+  /// Whether sbd reads the pane for a dialog that the launch `shown` last opened a card for. The dialog opens one card
+  /// per launch. While its open card can only be answered in the terminal, sbd checks again, because a larger pane can
+  /// show text that a small one wrapped or cut.
+  private func startupDialogDue(_ f: SessionFacts, shown: Int64?, card: Card?) -> Bool {
+    shown != f.lastLaunch || card?.needsTerminal == true
   }
 
   /// Records `trust_dialog` when the screen of the session's last launch shows the trust dialog.
@@ -55,6 +65,18 @@ extension Service {
     data["folder"] = .string(trust.folder ?? e.session.cwd)
     data["repository"] = trust.repository.recorded.map(JSON.string)
     record(id, "trust_dialog", .object(data))
+  }
+
+  /// Records `servers_dialog` when the screen of the session's last launch shows the new MCP servers dialog.
+  private func noteServersDialog(_ id: String, _ e: Entry, screen: String) {
+    let f = e.facts
+    guard serversDialogDue(e), let dialog = ClaudeScreen.serversDialog(screen),
+      f.serversLaunch != f.lastLaunch || dialog.isComplete
+    else { return }
+    var data = startupDialogData(id, f, shown: f.serversLaunch, card: f.serversCard)
+    data["count"] = dialog.count.map { .number(Double($0)) }
+    data["servers"] = .array(dialog.servers.map(JSON.string))
+    record(id, "servers_dialog", .object(data))
   }
 
   /// The launch fields of a startup dialog's event that can replace `card`, which the launch `shown` opened.

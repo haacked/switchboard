@@ -141,6 +141,11 @@ extension Service {
         refusal:
           "asks which account continues the session. Copy and continue with allow, or exit with deny and no message"
       ) { try typeAccount($0, card) }
+    case .projectServers:
+      return try answerStartupDialog(
+        card, args,
+        refusal: "asks about new MCP servers. Enable them with allow, or reject them with deny and no message"
+      ) { try typeServers($0, card) }
     case .mcp: return try answerMCPRequest(card, args)
     case .script: return try answerScriptProposal(card, args, origin: origin, caller: caller)
     case .permission, .question: return try answerPrompt(card, args, extra: extra)

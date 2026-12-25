@@ -18,7 +18,8 @@ enum ClaudeTier {
 }
 
 /// A private sbd that runs the installed claude with Haiku and no MCP
-/// servers. The work folder's local settings turn Remote Control and prompt
+/// servers, or with those that `projectServers` names in the work folder's
+/// `.mcp.json`, which exit at once, and the user's own. The work folder's local settings turn Remote Control and prompt
 /// suggestions off and hold the test's permission rules, and `slow.sh
 /// <seconds>` there gives a tool call that takes a known time. When the
 /// instance goes away, it stops claude and purges the work folder's Claude
@@ -32,7 +33,7 @@ final class ClaudeInstance {
   /// Claude stores trust for the folder, so only the first start asks for it.
   private var trusted = false
 
-  init(idleStopSeconds: Int = 600, allow: [String] = [], ask: [String] = []) throws {
+  init(idleStopSeconds: Int = 600, allow: [String] = [], ask: [String] = [], projectServers: [String] = []) throws {
     guard let claude = ClaudeTier.claude else {
       throw TestError(description: "can't find claude. Set SB_TEST_CLAUDE_PATH to its path")
     }
@@ -45,7 +46,8 @@ final class ClaudeInstance {
       inheriting: .runner,
       config: [
         "claude": .string(claude), "model": "haiku",
-        "claudeArgs": ["--strict-mcp-config", "--permission-mode", "manual"],
+        "claudeArgs": .array(
+          (projectServers.isEmpty ? ["--strict-mcp-config"] : []) + ["--permission-mode", "manual"]),
       ].merging(Instance.productionPasteSettle) { $1 })
     guard let real = realpath(sbd.work, nil) else { throw TestError(description: "can't resolve \(sbd.work)") }
     cwd = String(cString: real)
@@ -60,6 +62,11 @@ final class ClaudeInstance {
     try settings.text.write(toFile: "\(sbd.work)/.claude/settings.local.json", atomically: true, encoding: .utf8)
     try "#!/bin/sh\nsleep \"$1\"\n".write(toFile: "\(sbd.work)/slow.sh", atomically: true, encoding: .utf8)
     chmod("\(sbd.work)/slow.sh", 0o755)
+    if !projectServers.isEmpty {
+      let servers = projectServers.map { ($0, ["command": "/usr/bin/true"] as JSON) }
+      let mcp: JSON = ["mcpServers": .object(Dictionary(uniqueKeysWithValues: servers))]
+      try mcp.text.write(toFile: "\(sbd.work)/.mcp.json", atomically: true, encoding: .utf8)
+    }
   }
 
   /// claude writes its transcript until it exits, so the purge waits for that.

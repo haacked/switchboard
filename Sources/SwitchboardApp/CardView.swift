@@ -1,8 +1,8 @@
 import SwiftUI
 import SwitchboardCore
 
-/// A permission prompt, a question, a group message, a folder trust prompt, an MCP server request, or a script
-/// proposal, answered without opening the session.
+/// A permission prompt, a question, a group message, a folder trust prompt, a new MCP servers
+/// prompt, an MCP server request, or a script proposal, answered without opening the session.
 struct CardView: View {
   /// What the user picked or typed on the card and has not sent. BoardModel keeps one per card, so it outlives the view.
   final class Draft: ObservableObject {
@@ -20,7 +20,7 @@ struct CardView: View {
   /// which the Inbox's Details section shows.
   var compact = false
   /// Offers Open Terminal beside a hook-closed card's caption, on an account
-  /// card, and on a trust card that only the terminal can answer. The Inbox
+  /// card, and on a trust or new MCP servers card that only the terminal can answer. The Inbox
   /// shows the session's summary in place of its terminal.
   var offersTerminal = false
 
@@ -47,6 +47,7 @@ struct CardView: View {
       case .send: groupMessage
       case .trust: trust
       case .account: account
+      case .projectServers: projectServers
       case .mcp: mcpRequest
       case .script: scriptProposal
       }
@@ -108,6 +109,26 @@ struct CardView: View {
         "Trust lets Claude Code read, edit, and run files here. Exit stops it and keeps your message for the next start."
       )
       .secondaryCaption()
+    }
+  }
+
+  /// The names come from the checkout's `.mcp.json`, so they show verbatim.
+  @ViewBuilder
+  private var projectServers: some View {
+    if let dialog = card.serversDialog {
+      VStack(alignment: .leading, spacing: 8) {
+        Text("Claude Code found new MCP servers in this project").font(.headline)
+        if !dialog.servers.isEmpty { Self.textBox(dialog.servers.joined(separator: "\n"), maxHeight: 100) }
+        HStack {
+          Group {
+            Button(dialog.enableLabel) { model.answer(card, behavior: "allow") }
+            Button(dialog.rejectLabel) { model.answer(card, behavior: "deny") }
+          }
+          .disabled(!dialog.isComplete)
+          if offersTerminal, !dialog.isComplete { OpenTerminalButton() }
+        }
+        Text(verbatim: dialog.note).secondaryCaption()
+      }
     }
   }
 

@@ -75,6 +75,12 @@ public enum ClaudeScreen {
       guard let screen, let dialog = accountDialog(screen), shows(card, dialog) else { throw notShown() }
       return dialog
     }
+    if card.kind == .projectServers {
+      guard let screen, let shown = serversDialog(screen), card.serversDialog?.offersTheSame(as: shown) == true else {
+        throw notShown()
+      }
+      return screen.split(separator: "\n").map(String.init)
+    }
     guard let screen, let dialog = dialog(screen) else { throw notShown() }
     if shows(card, dialog) { return dialog }
     if card.kind == .trust { throw notShown() }
@@ -108,7 +114,8 @@ public enum ClaudeScreen {
     }
   }
 
-  private static func sameBytes(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+  /// Whether the texts have the same bytes. `==` calls two spellings of one character equal.
+  static func sameBytes(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
 
   /// The lines between the Bash dialog's two dashed rules, and the card's
   /// command. Every tool's dialog has the dashed rules, so the title must
