@@ -263,6 +263,9 @@ class Child:
         signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
         # The wakeup covers only signals that have a Python handler.
         signal.signal(signal.SIGCHLD, lambda *_: None)
+        # The caller's signal mask survives exec. A blocked SIGCHLD would
+        # leave `wait` asleep after the command exits.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
         self.process = None
         self.starting = False
         self.pending = []

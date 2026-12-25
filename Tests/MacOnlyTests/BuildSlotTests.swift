@@ -530,6 +530,29 @@ private struct BadSetting: Sendable, CustomTestStringConvertible {
     #expect(!r.stderr.contains("Traceback"), "\(r.stderr)")
   }
 
+  /// A process starts with the signal mask of the one that ran it.
+  @Test(arguments: [[], [SIGCHLD], [SIGCHLD, SIGTERM]])
+  func theHelperExitsWithTheCommandWhateverSignalsItsCallerBlocks(_ blocked: [Int32]) throws {
+    let q = try SlotQueue()
+    defer { q.stop() }
+    let caller = """
+      import os, signal, sys
+      signal.pthread_sigmask(signal.SIG_BLOCK, map(int, sys.argv[1].split()))
+      os.execv(sys.executable, [sys.executable, "-I", "-S"] + sys.argv[2:])
+      """
+
+    let r = try runCommand(
+      try SlotQueue.toolchainPython(),
+      [
+        "-I", "-S", "-c", caller, blocked.map(String.init).joined(separator: " "), SlotQueue.script, "--", "/bin/sh",
+        "-c", "exit 7",
+      ],
+      env: q.environment(), timeout: 20)
+
+    #expect(!r.timedOut)
+    #expect(r.status == 7, "\(r.stderr)")
+  }
+
   @Test func aFreeSlotPrintsNothing() throws {
     let q = try SlotQueue()
     defer { q.stop() }
