@@ -1064,11 +1064,11 @@ enum CaptureKeyMode: CaseIterable {
   /// sbd refuses held text for Codex, so a hold would lose all of it.
   @Test func onlyAClaudeSessionsPaneHoldsInput() {
     var session = stoppedSession()
-    #expect(SessionView.holdsInput(session))
+    #expect(SessionView.canHoldInput(session))
 
     session.agent = .codex
 
-    #expect(!SessionView.holdsInput(session))
+    #expect(!SessionView.canHoldInput(session))
   }
 
   @Test func theOverlayNamesEscOnlyWhileItCanStillDiscard() {

@@ -87,9 +87,13 @@ extension BoardModel {
     var input = old
     let composing = held.panes[id]?.view?.terminal.hasMarkedText() ?? false
     let effects = input.handle(event, now: nowMs(), composing: composing)
-    if !input.captures { objectWillChange.send() }
-    // Assigning a `@Published` property redraws the overlay, even for an equal value.
-    if !input.captures { endHold(id) } else if input != old { held.inputs[id] = input }
+    if !input.captures {
+      objectWillChange.send()
+      endHold(id)
+    } else if input != old {
+      // Assigning a `@Published` property redraws the overlay, even for an equal value.
+      held.inputs[id] = input
+    }
     for effect in effects {
       switch effect {
       case .send(let text, let launch, let expires): sendHeld(text, launch: launch, expires: expires, id)

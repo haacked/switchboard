@@ -4036,7 +4036,7 @@ public final class Service {
   /// wait, because each check of its pane runs a command over ssh.
   private func awaitExit(_ args: JSON) {
     let exiting: (id: String, pane: String)? = queue.sync {
-      guard let id = try? lookup(args), let e = entries[id], e.session.host == nil, e.facts.endedSinceLaunch,
+      guard let id = try? lookup(args), let e = entries[id], e.session.host == nil, !mayRunClaude(e),
         e.session.messageHold ?? e.session.startHold == nil
       else { return nil }
       return (id, paneName(id, .claude))
@@ -4044,7 +4044,7 @@ public final class Service {
     guard let exiting else { return }
     let terminals = mac.terminals()
     poll(seconds: config.stopWaitSeconds) {
-      terminals.isDead(exiting.pane) != false || queue.sync { entries[exiting.id]?.facts.endedSinceLaunch != true }
+      terminals.isDead(exiting.pane) != false || queue.sync { entries[exiting.id].map(mayRunClaude) ?? true }
     }
   }
 
@@ -4495,7 +4495,4 @@ extension SessionFacts {
   /// Whether the claude that the last launch started has ended, so that its
   /// process is exiting.
   var exiting: Bool { !live && startedSinceLaunch }
-
-  /// `exiting`, or claude ended before it reported its start.
-  var endedSinceLaunch: Bool { exiting || (!live && (lastExit ?? 0) > (lastLaunch ?? 0)) }
 }
