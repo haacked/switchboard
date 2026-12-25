@@ -59,7 +59,10 @@ import SwitchboardCore
   /// menu of the view with that click anchor, and reports `ran`, `disabled`, or what it could not find. `sheet-text`
   /// reports the main window's sheet's texts and then its button titles, each between bars, or `no sheet`.
   /// `press-sheet-button <title>` clicks that button in the sheet and reports `pressed`. `banner` reports the error that
-  /// the window's banner shows, on one line, or `none`.
+  /// the window's banner shows, on one line, or `none`. `tab-strip` reports what the last split of the view picker's
+  /// tabs read and answered: the window's width, the detail column's extent, the end of Recent Places, the budget, the
+  /// measured and the real width of the segments, the tabs that show and the ones in More, and how often the tabs were
+  /// split.
   @MainActor
   enum ShellSelfTest {
     /// The shortcuts that `nav-keys` sends, in order. Search Sessions is last, because it opens a sheet. New
@@ -249,6 +252,8 @@ import SwitchboardCore
         guard let id = model.selection, let stack = model.summary(id)?.stack else { return "none" }
         return StackChip.text(for: stack) + " | "
           + stack.entries.reversed().map { "\($0.number)" }.joined(separator: ",")
+      case "tab-strip":
+        return tabStrip()
       case "toolbar-segments":
         return toolbarSegments()
       case "frame":
@@ -653,6 +658,23 @@ import SwitchboardCore
       return (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }.joined(separator: ",")
     }
 
+    static func tabStrip() -> String {
+      guard let (room, strip) = ViewPicker.last else { return "none" }
+      let labels = viewPicker.map { control in
+        (0..<control.segmentCount).map { control.label(forSegment: $0) ?? "" }
+      }
+      let end = room.navigationEnd.map { "\(Int($0))" } ?? "none"
+      let widths = labels.map { labels in
+        let width = Int(TabStrip.width(ofSegments: labels))
+        return "\(width) (\(width / max(labels.count, 1)) each), real \(frame(of: "view-picker"))"
+      }
+      return
+        "window \(Int(window?.frame.width ?? 0)), column \(Int(room.column.lowerBound))-\(Int(room.column.upperBound)), navigation ends at \(end), "
+        + "budget \(Int(room.budget)), measured \(widths ?? "none"), "
+        + "shown \(titleList(strip.shown.map(\.title))), more \(titleList(strip.more.map(\.title))), "
+        + "splits \(ViewPicker.splits)"
+    }
+
     /// Selects the view picker's segment for the tab `title` and sends the picker's action, as a click on the segment
     /// does.
     static func pressToolbarSegment(_ title: String) -> String {
@@ -703,6 +725,8 @@ import SwitchboardCore
     /// SwiftUI leaves some items' labels empty, and then only the hosted view's accessibility label or a click anchor
     /// inside the hosted view names the item. A spacer has only a palette label, so it reports no title.
     private static func title(of item: NSToolbarItem) -> String? {
+      // The More button's label would otherwise name the picker's item.
+      if let view = item.view, ClickAnchorView.find("view-picker", in: view) != nil { return "view-picker" }
       if !item.label.isEmpty { return item.label }
       if let label = item.view?.accessibilityLabel(), !label.isEmpty { return label }
       return item.view.flatMap { ClickAnchorView.all(prefix: "", in: $0).first?.name }

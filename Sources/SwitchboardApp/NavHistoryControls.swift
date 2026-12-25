@@ -5,10 +5,23 @@ import SwitchboardCore
 /// The toolbar's Back, Forward, and Recent Places buttons. Each is its own toolbar item, so the toolbar spaces them as
 /// it spaces its other buttons.
 struct NavHistoryControls: ToolbarContent {
+  /// Gets the trailing edge of Recent Places, the last of the three, in window coordinates each time it moves in the
+  /// toolbar.
+  let onEndChange: (CGFloat) -> Void
+
   var body: some ToolbarContent {
     ToolbarItem(placement: .navigation) { NavButton(direction: .back) }
     ToolbarItem(placement: .navigation) { NavButton(direction: .forward) }
-    ToolbarItem(placement: .navigation) { RecentPlacesButton() }
+    ToolbarItem(placement: .navigation) {
+      RecentPlacesButton()
+        .onGeometryChange(for: CGRect.self) {
+          $0.frame(in: .global)
+        } action: {
+          // In the toolbar's overflow menu, the button's frame starts at about 0. In the toolbar, two buttons as wide
+          // as this one come before it.
+          if $0.minX >= 2 * $0.width { onEndChange($0.maxX) }
+        }
+    }
   }
 }
 

@@ -109,7 +109,10 @@
 # the list's view picker and text typed in the search field change the rows that the window draws, that a view whose read
 # failed still offers the other views, that a source that needs a sign-in shows a notice, that a click on Start makes a
 # session, and that a click on Open Session shows the session, whose header shows the item inside it and stays at most
-# 80 pt tall. It then removes the session, puts the old config.json back, and restarts sbd.
+# 80 pt tall. It then removes the session, puts the old config.json back, and restarts sbd. Last it starts another sbd
+# with no sessions and five sources. In a window 1400 pt wide it checks that the tab strip measures the same whole detail
+# column beside the empty Inbox as beside Loops. After one-step jumps from 1600, 1300, and 1200 pt to 1024 pt it checks
+# that the view picker follows Recent Places and that the filter shows.
 # The operatorchat check starts the app at 1400 pt and checks that the sidebar shows the Operator row before sbd creates
 # the Operator chat, and that a click reaches the row past an empty sidebar's empty state. At 1024 pt it then checks
 # that the row is above a Manager conversation, and that selecting the row creates the chat and shows it, with its help
@@ -312,6 +315,15 @@ fail() {
   echo "--- screen" >&2
   cat "$home/shots/$check/screen.txt" >&2 || true
   exit 1
+}
+
+# Prints the numbers that the view picker's tabs were split with, then fails.
+strip_fail() {
+  echo "$check: the tab strip: $(app tab-strip)" >&2
+  echo "$check: the toolbar: $(app toolbar)" >&2
+  local anchor
+  for anchor in nav-history view-picker tab-more tab-add; do echo "$check: $anchor spans $(app rect "$anchor")" >&2; done
+  fail "$@"
 }
 
 wait_for 30 sb ls >/dev/null 2>&1 || check=sbd fail "sbd did not answer"
@@ -1335,10 +1347,10 @@ check_header() {
     nav=$(app rect nav-history)
     picker=$(app rect view-picker)
     echo "header: $1: Recent Places spans $nav, the view picker spans $picker"
-    [ "$nav" != none ] && [ "$picker" != none ] || fail "the toolbar shows no Recent Places button or view picker $1"
+    [ "$nav" != none ] && [ "$picker" != none ] || strip_fail "the toolbar shows no Recent Places button or view picker $1"
     read -r _ _ nav_max _ <<<"$nav"
     read -r picker_min _ _ _ <<<"$picker"
-    [ "$picker_min" -ge "$nav_max" ] || fail "the view picker overlaps Recent Places $1: $picker against $nav"
+    [ "$picker_min" -ge "$nav_max" ] || strip_fail "the view picker overlaps Recent Places $1: $picker against $nav"
   }
   # Checks the view picker's place at 1024 pt and at the window's minimum width. It then pins the window to 1024 pt.
   nav_clear_at_widths() { # <view>
@@ -1355,7 +1367,7 @@ check_header() {
     segments=$(app toolbar-segments)
     filter=$(app frame session-filter)
     echo "header: $1: the view picker's segments read $segments, the filter is $filter"
-    [[ "$segments" == Inbox*,Board,Issues*,Loops* ]] || fail "the view picker's segments are not labeled $1: $segments"
+    [[ "$segments" == Inbox*,Board,Issues*,Loops* ]] || strip_fail "the view picker's segments are not labeled $1: $segments"
     [ "${filter%x*}" -ge 60 ] || fail "the filter shows no label $1: it is $filter"
   }
   # CI's macOS 26 build uses Liquid Glass, where DetailToolbarBackground draws nothing. Every other macOS version
@@ -1390,10 +1402,11 @@ check_header() {
   size=$(app frame session-header)
   echo "header: the header's size at 1024 pt: $size"
   echo "header: the toolbar at 1024 pt: $(app toolbar)"
+  echo "header: the tab strip: $(app tab-strip)"
   echo "header: the view picker's size: $(app frame view-picker), the filter's size: $(app frame session-filter)"
   [ "$size" != none ] || fail "the session view shows no header"
   [ "${size#*x}" -le 80 ] || fail "the header is ${size#*x} pt tall, more than 80 pt: $size"
-  wait_for 10 toolbar_has "${main_items[@]}" || fail "the toolbar does not show the view picker and the filter: $result"
+  wait_for 10 toolbar_has "${main_items[@]}" || strip_fail "the toolbar does not show the view picker and the filter: $result"
   wait_for 10 toolbar_lists "${session_items[@]}" || fail "the toolbar does not hold every session item: $result"
   labeled "in the session view"
   toolbar_aligned "at the saved sidebar width"
@@ -1431,7 +1444,7 @@ check_header() {
   # Claude starts again after sb resume. Only a running claude offers Stop Claude.
   wait_for 30 toolbar_lists "Stop Claude" || fail "the toolbar did not offer Stop Claude beside the Inbox's terminal: $result"
   wait_for 10 toolbar_has "${main_items[@]}" ||
-    fail "the toolbar does not show the view picker and the filter beside the Inbox's terminal: $result"
+    strip_fail "the toolbar does not show the view picker and the filter beside the Inbox's terminal: $result"
   wait_for 10 toolbar_lists "${session_items[@]}" ||
     fail "the toolbar does not hold the session items beside the Inbox's terminal: $result"
   labeled "beside the Inbox's terminal"
@@ -1998,6 +2011,7 @@ check_items() {
   wait_for 240 app_gone || fail "the self-test did not end: $(grep itemstest "$shots/app.log" | tail -n 1)"
   app_pid=''
   says width "width 1024"
+  logged "strip: " && echo "items: the tab strip at 1024 pt: ${line#*strip: }"
   says "open tab" pressed
   logged "tab: " && [[ $line == *",Fixture"* ]] || fail "the view picker has no tab for the source: $line"
   says rows "SEC-12,SEC-13"
@@ -2027,8 +2041,88 @@ check_items() {
   sb rm "$id" --worktree >/dev/null || check=sbd fail "sb rm did not remove the item's session $id"
   cp "$shots/config.json.saved" "$home/config.json"
   restart_sbd
+  check_strip_width
   save_shots
-  echo "ok: items (the tab, rank order, views, search, a notice, Start, Open Session, the header badge, 1024 pt)"
+  echo "ok: items (the tab, rank order, views, search, a notice, Start, Open Session, the header badge, 1024 pt, the tab strip in an empty Inbox and after a jump to 1024 pt)"
+}
+
+# Part of check_items, whose $shots it uses. With five sources, the tab strip must use the detail column's whole width
+# beside an empty Inbox, and the toolbar must close up when the window gets narrower in one step.
+check_strip_width() {
+  local id from place column result empty_sbd
+  # Only an Inbox without sessions draws an empty state that is narrower than the column, so this has an sbd of its own.
+  # Its home is inside $home, so reap also ends it after a failure.
+  local -x SB_HOME="$home/empty"
+  mkdir "$SB_HOME"
+  cp "$home/config.json" "$SB_HOME/config.json"
+  "$bin_dir/sbd" --home "$SB_HOME" >>"$home/sbd.log" 2>&1 &
+  empty_sbd=$!
+  wait_for 30 sb ls >/dev/null 2>&1 || check=sbd fail "sbd did not answer in the empty home"
+  # Nobody approves these extensions, so sbd sends their servers nothing.
+  for id in 1 2 3 4 5; do
+    jq -n --arg id "acme.s$id" --arg name "Customer escalations $id" '{schema: 1, id: $id, name: $name,
+      version: "1.0.0", icon: "ticket",
+      server: {transport: "http", url: "https://tickets.example.com/mcp", auth: "none"},
+      list: {tool: "list", rows: "$.rows", views: [{id: "open", title: "Open"}]},
+      item: {id: "$.id", title: "$.title"}}' >"$shots/acme.s$id.json"
+    sb ext add "$shots/acme.s$id.json" --json >/dev/null || check=sbd fail "sb ext add did not install acme.s$id"
+  done
+
+  shows() { [ "$(app where)" = "$1" ]; }
+  sources_shown() { result=$(app tab-strip); [[ $result == *"|Customer escalations 5|"* ]]; }
+  # Matches once the strip has measured a detail column that ends at the edge of a window this wide.
+  column_reaches() { # <width>
+    result=$(app tab-strip)
+    [[ $result =~ ^window\ $1,\ column\ ([0-9]+-$1), ]] && column=${BASH_REMATCH[1]}
+  }
+  column_measured() { # <where>
+    pinned 1400
+    wait_for 10 column_reaches 1400 || strip_fail "the strip did not measure the whole column $1: $result"
+    result=$(app toolbar-segments)
+    [[ $result == Inbox,Board,Issues,Loops* ]] || strip_fail "the strip leaves out tabs that fit $1: $result"
+  }
+  # An item that AppKit laid out for a wider strip draws the picker in its middle and pushes the filter out.
+  toolbar_closed_up() {
+    local nav picker nav_max picker_min
+    result=$(app toolbar)
+    [[ ",$result," == *",view-picker:in,"* && ",$result," == *",session-filter:in,"* ]] || return 1
+    nav=$(app rect nav-history)
+    picker=$(app rect view-picker)
+    result="Recent Places spans $nav, the view picker spans $picker"
+    [ "$nav" != none ] && [ "$picker" != none ] || return 1
+    read -r _ _ nav_max _ <<<"$nav"
+    read -r picker_min _ _ _ <<<"$picker"
+    [ "$picker_min" -ge "$nav_max" ] && [ $((picker_min - nav_max)) -le 40 ]
+  }
+
+  SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+  app_pid=$!
+  wait_for 60 shows "inbox(nil)" || fail "the app did not show an empty Inbox: $(app where)"
+  wait_for 10 sources_shown || strip_fail "the strip does not hold the installed sources: $result"
+  column_measured "beside an empty Inbox"
+  app snapshot "$shots/strip-inbox.png" >/dev/null
+  place=$column
+  echo "items: the column beside an empty Inbox at 1400 pt: $place"
+  app menu View "Show Loops" >/dev/null
+  wait_for 10 shows loops || fail "Show Loops did not show it: $(app where)"
+  column_measured "beside Loops"
+  [ "$column" = "$place" ] || strip_fail "the column is $place beside an empty Inbox and $column beside Loops"
+  app menu View "Show Inbox" >/dev/null
+  wait_for 10 shows "inbox(nil)" || fail "Show Inbox did not show an empty Inbox: $(app where)"
+
+  # Beside the Inbox, the sidebar shows at the two larger widths and hides at 1200 pt and 1024 pt.
+  for from in 1600 1300 1200; do
+    pinned "$from"
+    wait_for 10 column_reaches "$from" || strip_fail "the strip did not measure the column at $from pt: $result"
+    pinned
+    wait_for 10 toolbar_closed_up || strip_fail "the toolbar did not close up after a jump from $from pt to 1024 pt: $result"
+    echo "items: after a jump from $from pt to 1024 pt: $result"
+  done
+  app snapshot "$shots/strip-jump.png" >/dev/null
+  app width restore >/dev/null
+  end_app
+  kill "$empty_sbd" 2>/dev/null || true
+  wait "$empty_sbd" 2>/dev/null || true
 }
 
 if wants items; then check_items; fi

@@ -4,22 +4,44 @@ import SwitchboardCore
 extension View {
   /// The main window's toolbar. macOS 26 draws each group in its own capsule and puts the system's gap between groups.
   /// Earlier versions draw no capsules and get no spacers. Apply it to the split view's detail column. On the split
-  /// view itself, SwiftUI puts every spacer in the sidebar's part of the toolbar. Import Sessions shows only when
+  /// view itself, SwiftUI puts every spacer in the sidebar's part of the toolbar. The result is as wide as the column,
+  /// so apply it after `detailToolbarBackground`, which reads the content's own frame. Import Sessions shows only when
   /// `showsImport` is true.
-  @ViewBuilder func mainToolbar(showsImport: Bool) -> some View {
+  func mainToolbar(showsImport: Bool) -> some View { modifier(MainToolbar(showsImport: showsImport)) }
+}
+
+private struct MainToolbar: ViewModifier {
+  let showsImport: Bool
+  @State private var room = TabStripRoom()
+
+  func body(content: Content) -> some View {
+    VStack(spacing: 0) {
+      // `content` can be narrower or wider than the column. This is as wide as the column.
+      Color.clear.frame(height: 0)
+        .onGeometryChange(for: ClosedRange<CGFloat>.self) {
+          let frame = $0.frame(in: .global)
+          return frame.minX...frame.maxX
+        } action: {
+          room.column = $0
+        }
+      toolbar(of: content)
+    }
+  }
+
+  @ViewBuilder private func toolbar(of content: Content) -> some View {
     if #available(macOS 26, *) {
-      toolbar {
-        NavHistoryControls()
+      content.toolbar {
+        NavHistoryControls { room.navigationEnd = $0 }
         // A spacer with the navigation placement lands after the picker, so the picker takes the default placement.
         ToolbarSpacer(.fixed)
-        ToolbarItem { ViewPicker() }
+        ToolbarItem { ViewPicker(room: room) }
         ToolbarSpacer(.flexible)
         TrailingItems(showsImport: showsImport)
       }
     } else {
-      toolbar {
-        NavHistoryControls()
-        ToolbarItem(placement: .navigation) { ViewPicker() }
+      content.toolbar {
+        NavHistoryControls { room.navigationEnd = $0 }
+        ToolbarItem(placement: .navigation) { ViewPicker(room: room) }
         ToolbarItem(placement: .navigation) { SessionFilterMenu() }
         AccountItems()
         if showsImport { ToolbarItem { ImportButton() } }
