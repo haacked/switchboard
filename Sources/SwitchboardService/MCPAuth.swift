@@ -165,24 +165,14 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
         found.server, clientId: client.id, redirectURI: redirectURI, pkce: pkce, resource: found.resource.resource,
         scope: found.scope
       ).absoluteString
-      let thread = Thread { [self] in
-        finishAttempt(
-          attempt,
-          Result {
-            let code = try listener.result()
-            try requireCurrent(attempt)
-            let grant = MCPOAuth.Grant.code(code, verifier: pkce.verifier, redirectURI: redirectURI)
-            var record = MCPOAuth.Record(
-              server: server.url.absoluteString, manifestClientId: server.oauth?.clientId,
-              resource: found.resource.resource, issuer: found.server.issuer, clientId: client.id,
-              clientSecret: client.secret, clientAuth: client.auth,
-              tokenEndpoint: found.server.tokenEndpoint.absoluteString)
-            record.take(try requestTokens(grant, for: record, secrets: [code] + secrets))
-            try finish(attempt.id, record)
-          })
-      }
-      thread.name = "mcp-signin"
-      thread.start()
+      let record = MCPOAuth.Record(
+        server: server.url.absoluteString, manifestClientId: server.oauth?.clientId,
+        resource: found.resource.resource, issuer: found.server.issuer, clientId: client.id,
+        clientSecret: client.secret, clientAuth: client.auth,
+        tokenEndpoint: found.server.tokenEndpoint.absoluteString)
+      exchangeLater(
+        attempt, listener, for: record, verifier: pkce.verifier, redirectURI: redirectURI, secrets: secrets,
+        finish: finish)
       try requireCurrent(attempt)
       note("the sign-in started")
       var openError: String?
@@ -200,6 +190,28 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
       try requireCurrent(attempt)
       throw error
     }
+  }
+
+  /// Waits on a thread of its own for the callback, exchanges the code, and passes the record with its tokens to
+  /// `finish`.
+  private func exchangeLater(
+    _ attempt: Attempt, _ listener: OAuthCallbackListener, for record: MCPOAuth.Record, verifier: String,
+    redirectURI: String, secrets: [String], finish: @escaping Finish
+  ) {
+    let thread = Thread { [self] in
+      finishAttempt(
+        attempt,
+        Result {
+          let code = try listener.result()
+          try requireCurrent(attempt)
+          let grant = MCPOAuth.Grant.code(code, verifier: verifier, redirectURI: redirectURI)
+          var record = record
+          record.take(try requestTokens(grant, for: record, secrets: [code] + secrets))
+          try finish(attempt.id, record)
+        })
+    }
+    thread.name = "mcp-signin"
+    thread.start()
   }
 
   /// Waits until the attempt has ended, and throws why it failed. It works until the next attempt begins.
