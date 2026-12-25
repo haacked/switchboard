@@ -1,6 +1,6 @@
 #!/bin/sh
 # Git's remote helper for each https URL in the tests, so no test reaches the network. It answers as an empty
-# repository does. `Instance.startSbd` puts it in place of git's own helper.
+# repository does. `Instance.startSbd` and bin/test-gui put it in place of git's own helper.
 while read -r line; do
   case $line in
   capabilities) printf 'fetch\n\n' ;;
