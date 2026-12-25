@@ -592,6 +592,21 @@ extension Service {
     } catch let gone as FolderGone {
       folderGone = gone
     }
+    let ended = try endPause(id, pause, outcome: outcome, by: by, from: from)
+    if let folderGone { throw folderGone }
+    try sendResume(id, ended, outcome: outcome, message: message, trigger: trigger, by: MessageAuthor(by), from: from)
+  }
+
+  /// A pause that `endPause` cleared, with what sbd knew about its stop.
+  private struct EndedPause {
+    var pause: Pause
+    var stopIssued: Bool
+    var deniedCall: Bool
+  }
+
+  /// Clears the session's pause and records `unpaused`. It changes nothing when the store can't save the session.
+  private func endPause(_ id: String, _ pause: Pause, outcome: String?, by: Author?, from: String?) throws -> EndedPause
+  {
     let now = nowMs()
     try update(id) { s in
       s.pause = nil
@@ -603,8 +618,9 @@ extension Service {
         return config.recheck.stamped(fresh, from: now)
       }
     }
-    let stopIssued = entries[id]?.pauseStopIssued == true
-    let deniedCall = entries[id]?.facts.pauseWatch?.deniedCall == true
+    let ended = EndedPause(
+      pause: pause, stopIssued: entries[id]?.pauseStopIssued == true,
+      deniedCall: entries[id]?.facts.pauseWatch?.deniedCall == true)
     entries[id]?.pauseStopIssued = false
     entries[id]?.pauseStopTriedAt = nil
     var data: [String: JSON] = ["pause": try JSON(encoding: pause), "by": .string(by?.rawValue ?? "sbd")]
@@ -612,8 +628,15 @@ extension Service {
     if let from { data["from"] = .string(from) }
     record(id, "unpaused", .object(data))
     refreshClaudeDeadMessage(id)
-    if let folderGone { throw folderGone }
-    let author = MessageAuthor(by)
+    return ended
+  }
+
+  /// Sends the resume message of a pause that `endPause` cleared, and starts a stopped claude.
+  private func sendResume(
+    _ id: String, _ ended: EndedPause, outcome: String?, message: String?, trigger: LaunchTrigger,
+    by author: MessageAuthor, from: String?
+  ) throws {
+    let pause = ended.pause
     // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
     settleExitedLaunch(id)
     let text = pause.resumeText(outcome: outcome, override: message)
@@ -622,8 +645,8 @@ extension Service {
     // resume or the pause gives. A session's own pause starts after its turn ended, so that claude has no work to go on
     // with, and it needs the default text too. A claude that `sb stop` or `/exit` ended is still exiting, so it takes the path that
     // launches claude again.
-    if !stopIssued, claudeState(id) != .stopped, entries[id]?.facts.exiting != true {
-      if deniedCall || pause.itself == true || (message ?? pause.message) != nil {
+    if !ended.stopIssued, claudeState(id) != .stopped, entries[id]?.facts.exiting != true {
+      if ended.deniedCall || pause.itself == true || (message ?? pause.message) != nil {
         try queueFirst(id, text, by: author, from: from)
       }
       deliverPending(id, after: 0)
