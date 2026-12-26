@@ -238,6 +238,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var sessionSummaryId: Int64 = 0
   /// Whether the turn of `sessionSummary` has ended at a main Stop. The next main Stop drops the card.
   public var sessionSummaryStopped = false
+  /// Whether a message answered `sessionSummary`, which has no decision list. `submittedDecisionsRef` names the last
+  /// card whose list was submitted.
+  public var sessionSummaryMessaged = false
   /// What the session is for, which a model wrote from the session's first prompt. It is nil when the prompt didn't
   /// say, or when no model read the prompt. Later prompts, a `/clear`, and a `conversation-reset` keep it.
   /// The box keeps `SessionFacts` small enough for the server threads' stacks.

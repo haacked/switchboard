@@ -492,6 +492,14 @@ extension SessionFacts {
       sessionSummaryId = event.id
       // A card recorded after its turn's Stop belongs to that ended turn.
       sessionSummaryStopped = !turnRunning
+      sessionSummaryMessaged = false
+    case "sent":
+      // The app deletes unsent text on a decision once no item shows the list, so only a submit answers a list.
+      if let own = sessionSummary?.value, !own.decisions.formList,
+        event.data[Triage.answersKey]?.string == ownSummaryRef
+      {
+        sessionSummaryMessaged = true
+      }
     case "triage":
       countSummaryCall(event)
       guard let summary = Triage.summary(event, forStop: lastStop) else { return }
@@ -505,6 +513,17 @@ extension SessionFacts {
     sessionSummary = nil
     sessionSummaryId = 0
     sessionSummaryStopped = false
+    sessionSummaryMessaged = false
+  }
+
+  /// The ref of the session's own summary card, whether or not it gives the item, or nil without a card.
+  public var ownSummaryRef: String? { sessionSummary.map { _ in Triage.summaryRef(sessionSummaryId) } }
+
+  /// Whether the user or a Claude Code answered the session's own summary card. A submit whose delivery is unknown
+  /// doesn't count, because only its card offers Resend.
+  var ownSummaryAnswered: Bool {
+    guard let ref = ownSummaryRef else { return false }
+    return sessionSummaryMessaged || (submittedDecisionsRef == ref && decisionsDelivery != .unknown)
   }
 
   /// Counts a model call that the event records toward `triage.perHour`. A
@@ -534,6 +553,9 @@ public enum Triage {
   public static let ruleTitleLength = 100
   /// The kind of the event that `sb summary set` records.
   public static let sessionEvent = "summary"
+
+  /// The field of a `sent` event that holds the ref of the session's own summary card that the message answers.
+  public static let answersKey = "answers"
 
   /// The session's item, or nil when it needs nothing from the user.
   /// `verdict` is the session's attention verdict. An open decision list
@@ -721,10 +743,11 @@ public enum Triage {
   }
 
   /// The ref of the item that the session's own summary gives, or nil when a
-  /// card, an open permission, or an open question gives the item instead.
+  /// card, an open permission, or an open question gives the item instead. It is nil too for an answered summary
+  /// of a blocked claude, which hasn't taken the answer. A second click on an option would queue a second answer.
   static func sessionSummaryRef(_ facts: SessionFacts, _ verdict: Verdict) -> String? {
-    guard facts.sessionSummary != nil, !promptLeads(facts, verdict) else { return nil }
-    return summaryRef(facts.sessionSummaryId)
+    guard !(verdict.claudeBlocked && facts.ownSummaryAnswered), !promptLeads(facts, verdict) else { return nil }
+    return facts.ownSummaryRef
   }
 
   /// Whether a card, an open permission, or an open question decides the session's item under `verdict`, in place of

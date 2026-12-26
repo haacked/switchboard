@@ -2476,6 +2476,9 @@ public final class Service {
     // Only the user's message closes the operator's reports, so `reports` from a Claude Code is dropped.
     var extra: [String: JSON] = [:]
     if let reports, author == .you, id == operatorID() { extra["reports"] = .array(reports) }
+    if let ref = args["ref"]?.string, ref == entries[id]?.facts.ownSummaryRef {
+      extra[Triage.answersKey] = .string(ref)
+    }
     // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
     let jumps = author == .you && entries[id]?.session.kind == .operatorChat && claudeState(id) == .stopped
     let jumpedAt = entries[id]?.jumpedAt
