@@ -103,22 +103,31 @@ extension Service {
         throw APIError("a choice from the phone page names the item's ref and the option's label and action")
       }
     }
+    let stale = APIError("\(name) has a new item since you looked. Look again")
     // The caller's `ref` names the item that the user saw.
     if let ref = args["ref"]?.string, ref != item.ref {
-      throw APIError("\(name) has a new item since you looked. Look again")
+      throw stale
     }
     let option: TriageOption
     if let keys = args["options"]?.array {
-      option = Triage.combined(try item.picks(keys.map { $0.string ?? "" }))
+      let keys = keys.map { $0.string ?? "" }
+      if let labels = args["labels"] {
+        guard let shownLabels = labels.strings, shownLabels.count == keys.count else {
+          throw APIError("labels must list one label for each of the options")
+        }
+        // `picks` merges two identical options, so its result can hold fewer options than there are labels.
+        guard zip(keys, shownLabels).allSatisfy({ (try? item.option($0))?.label == $1 }) else { throw stale }
+      }
+      option = Triage.combined(try item.picks(keys))
     } else {
       guard let key = args["option"]?.string else { throw APIError("name an option, by number or label") }
       option = try item.option(key)
       // A poll can change the rules beside a reply's ask without a new ref, which moves the options under a number.
       if let action = args["action"]?.string, action != option.action.rawValue {
-        throw APIError("\(name) has a new item since you looked. Look again")
+        throw stale
       }
       if let label = args["label"]?.string, label != option.label {
-        throw APIError("\(name) has a new item since you looked. Look again")
+        throw stale
       }
     }
     if web, !Self.webActions.contains(option.action) || item.source == .report {

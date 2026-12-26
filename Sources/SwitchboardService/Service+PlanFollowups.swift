@@ -10,6 +10,7 @@ extension Service {
   /// Makes a follow-up from a row that links no PR and whose status reads
   /// Not started. The row's item is its title and prompt. The checks and the
   /// add run in one turn of the state queue, so two requests make one follow-up.
+  /// The caller's `item` is the item of the row that the user saw. `sb plan followup` and an older app send none.
   func planFollowup(_ args: JSON) throws -> SessionSummary {
     try queue.sync {
       let plan = plans[try lookupPlan(args)]!
@@ -17,6 +18,12 @@ extension Service {
         throw APIError("name a row of \(plan.id)")
       }
       let row = try Plans.row(ref, in: reported(plan, planRowFollowups()).rows)
+      if let shown = args["item"] {
+        guard let shown = shown.string else { throw APIError("item must be the text of the row's item") }
+        guard shown == row.item else {
+          throw APIError("row \(oneLine(ref, max: 80)) of the plan has changed since you looked. Look again")
+        }
+      }
       if let pr = row.prs.first {
         throw APIError("row \(row.label) links \(pr.link.text). A follow-up comes from a row with no PR")
       }
