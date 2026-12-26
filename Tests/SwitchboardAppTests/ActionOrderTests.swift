@@ -51,9 +51,10 @@ private final class HoldingSbd: Sendable {
 
   /// Sessions a and b are in the project g, and the others are in none. Session d is inside a's worktree. Session e
   /// has a worktree of a's repository, and the repository of f is a folder inside a's.
-  private func model(_ sbd: HoldingSbd) -> BoardModel {
+  private func model(_ sbd: HoldingSbd, reportOnD: Bool = false) -> BoardModel {
     var d = groupedSession("d", group: nil)
     d.cwd = "/r/a/app"
+    if reportOnD { d.triage?.source = .report }
     var e = groupedSession("e", group: nil)
     e.repo = "/r/a"
     var f = groupedSession("f", group: nil)
@@ -67,7 +68,8 @@ private final class HoldingSbd: Sendable {
   }
 
   /// Sends a request that waits for no action and waits for its answer. Every earlier action took its turn on the
-  /// queue by then, and one that wrongly got through has started.
+  /// queue by then, and one that wrongly got through has started. An earlier action that waits on the queue keeps
+  /// the request from its answer.
   private func letOthersThrough(_ model: BoardModel, _ sbd: HoldingSbd) async {
     model.loadRepos()
     await settle { sbd.ended("repos") }
@@ -117,18 +119,6 @@ private final class HoldingSbd: Sendable {
     #expect(!sbd.ended("resume a"))
   }
 
-  @Test func twoSessionsResumeAtTheSameTime() async {
-    let sbd = HoldingSbd(holding: ["resume a", "resume b"])
-    defer { sbd.releaseAll() }
-    let model = model(sbd)
-
-    model.resume("a")
-    model.resume("b")
-    await settle { sbd.started("resume a") && sbd.started("resume b") }
-
-    #expect(sbd.started("resume a") && sbd.started("resume b"))
-  }
-
   nonisolated static let earlier: [Action] = [
     Named("stop a") { $0.stop("a") },
     Named("pause a") { $0.pause("a") },
@@ -136,6 +126,7 @@ private final class HoldingSbd: Sendable {
     Named("resume d") { $0.resume("d") },
     Named("resume e") { $0.resume("e") },
     Named("resume f") { $0.resume("f") },
+    Named("resume c") { $0.resume("c") },
   ]
 
   @Test(arguments: earlier)
@@ -143,7 +134,8 @@ private final class HoldingSbd: Sendable {
     await expectInOrder(action, Self.resumeA)
   }
 
-  /// The actions on a or in its worktree, and the actions that can reach another session than they name.
+  /// The actions on a or in its worktree, each Resume that recreates a worktree, and the actions that can reach
+  /// another session than they name. The app can't tell whether c's repository shares its branches with a's.
   nonisolated static let later: [Action] = [
     Named("stop a") { $0.stop("a") },
     Named("pause a") { $0.pause("a") },
@@ -153,6 +145,7 @@ private final class HoldingSbd: Sendable {
     Named("ack d") { $0.acknowledge("d") },
     Named("resume e") { $0.resume("e") },
     Named("resume f") { $0.resume("f") },
+    Named("resume c") { $0.resume("c") },
     Named("group-describe g") { $0.perform("group-describe", ["group": "g", "text": "new"]) },
     Named("group-describe-approve g") { $0.perform("group-describe-approve", ["group": "g", "text": "new"]) },
     Named("chat g") { $0.newChat("g") },
@@ -179,31 +172,63 @@ private final class HoldingSbd: Sendable {
     await expectInOrder(Self.resumeA, action)
   }
 
-  @Test func actionsThatWaitForAResumeKeepTheirOrder() async {
-    let sbd = HoldingSbd(holding: ["resume a", "stop a"])
+  /// Each row follows a held Resume of a. Every action in it waits apart from the queue: d is inside a's worktree,
+  /// an ack can act on the operator, and a Resume that recreates a worktree waits for every earlier one.
+  nonisolated static let waiting: [[Action]] = [
+    [Named("stop a") { $0.stop("a") }, Named("send a") { $0.send("a", "hello") }],
+    [Named("send d") { $0.send("d", "hello") }, Named("send a") { $0.send("a", "hello") }],
+    [
+      Named("ack d") { $0.acknowledge("d") }, Named("send b") { $0.send("b", "hello") },
+      Named("send c") { $0.send("c", "hello") },
+    ],
+    [Named("ack d") { $0.acknowledge("d") }, Named("stop b") { $0.stop("b") }],
+    [Named("send d") { $0.send("d", "hello") }, Named("ack b") { $0.acknowledge("b") }],
+    [Named("ack d") { $0.acknowledge("d") }, Named("resume c") { $0.resume("c") }],
+    [Named("send d") { $0.send("d", "hello") }, Named("resume c") { $0.resume("c") }],
+    [Named("resume c") { $0.resume("c") }, Named("resume b") { $0.resume("b") }],
+  ]
+
+  /// sbd holds each request. The next one starts only after the test releases the one before it.
+  @Test(arguments: waiting)
+  func actionsThatWaitApartFromTheQueueKeepTheirOrder(_ actions: [Action]) async {
+    let names = ["resume a"] + actions.map(\.testDescription)
+    let sbd = HoldingSbd(holding: names)
     defer { sbd.releaseAll() }
     let model = model(sbd)
 
     model.resume("a")
-    model.stop("a")
-    model.send("a", "hello")
+    for action in actions { action.value(model) }
     await letOthersThrough(model, sbd)
-    await settle { sbd.started("resume a") }
-    #expect(Set(sbd.log) == ["start resume a", "start repos", "end repos"])
+    var expected = ["start resume a"]
+    #expect(sbd.log.filter { !$0.hasSuffix("repos") } == expected)
 
-    sbd.release("resume a")
-    await settle { sbd.started("stop a") }
-    await SwitchboardAppTests.pause()
-    #expect(sbd.started("stop a") && !sbd.started("send a"))
-
-    sbd.release("stop a")
-    await settle { sbd.ended("send a") }
-    #expect(sbd.ended("send a"))
+    for (held, next) in zip(names, names.dropFirst()) {
+      sbd.release(held)
+      await settle { sbd.started(next) }
+      await SwitchboardAppTests.pause()
+      expected += ["end \(held)", "start \(next)"]
+      #expect(sbd.log.filter { !$0.hasSuffix("repos") } == expected)
+    }
   }
 
-  /// Two Resumes in one repository can ask git for the same branch, so the second waits. A message to another session
-  /// passes both.
-  @Test func aMessagePassesTwoResumesOfOneRepository() async {
+  /// A message to a's session waits for a's Resume and not for c's, which waits for a's too.
+  @Test func anActionWaitsOnlyForTheResumeThatItMeets() async {
+    let sbd = HoldingSbd(holding: ["resume a", "resume c"])
+    defer { sbd.releaseAll() }
+    let model = model(sbd)
+
+    model.resume("a")
+    model.resume("c")
+    model.send("a", "hello")
+    await letOthersThrough(model, sbd)
+    sbd.release("resume a")
+    await settle { sbd.ended("send a") }
+
+    #expect(sbd.ended("send a") && !sbd.ended("resume c"))
+  }
+
+  /// The second Resume waits for the first. A message to another session passes both.
+  @Test func aMessagePassesTwoResumes() async {
     let sbd = HoldingSbd(holding: ["resume a", "resume e"])
     defer { sbd.releaseAll() }
     let model = model(sbd)
@@ -217,70 +242,38 @@ private final class HoldingSbd: Sendable {
     #expect(Set(sbd.log) == ["start resume a", "start send c", "end send c", "start repos", "end repos"])
   }
 
-  /// sbd closes the operator's question when the session's item is one by the time the ack arrives. So an ack that
-  /// waits for a Resume holds every later action except a Resume of another worktree.
+  /// sbd closes the operator's question when the session's item is one by the time the ack arrives, whatever item
+  /// the app last read. So an ack that waits for a Resume holds a later request that can reach any session, and a
+  /// later Resume of another worktree.
   @Test(arguments: [
-    Action("send c") { $0.send("c", "hello") },
-    Action("stop b") { $0.stop("b") },
-    Action("operator") { $0.perform("operator", [:]) },
+    (false, Action("operator") { $0.perform("operator", [:]) }), (false, Action("resume c") { $0.resume("c") }),
+    (true, Action("operator") { $0.perform("operator", [:]) }), (true, Action("resume c") { $0.resume("c") }),
   ])
-  func anActionAfterAnAckThatWaitsForAResumeWaitsForTheAck(_ action: Action) async {
+  func anActionAfterAnAckThatWaitsForAResumeWaitsForTheAck(reportOnD: Bool, action: Action) async {
     let name = action.testDescription
     let sbd = HoldingSbd(holding: ["resume a", "ack d"])
     defer { sbd.releaseAll() }
-    let model = model(sbd)
+    let model = model(sbd, reportOnD: reportOnD)
 
     model.resume("a")
     model.acknowledge("d")
+    // An ack of the operator's question waits on the queue, so no later request gets through.
+    if !reportOnD { await letOthersThrough(model, sbd) }
     action.value(model)
     await settle { sbd.started("resume a") }
     await SwitchboardAppTests.pause()
-    #expect(sbd.log == ["start resume a"])
+    #expect(sbd.log.filter { !$0.hasSuffix("repos") } == ["start resume a"])
 
     sbd.release("resume a")
     await settle { sbd.started("ack d") }
     await SwitchboardAppTests.pause()
-    #expect(!sbd.started(name))
+    #expect(sbd.started("ack d") && !sbd.started(name))
 
     sbd.release("ack d")
     await settle { sbd.ended(name) }
-    #expect(sbd.log.firstIndex(of: "end ack d") ?? .max < sbd.log.firstIndex(of: "start \(name)") ?? .min)
-  }
-
-  @Test func aResumeOfAnotherWorktreePassesAnAckThatWaits() async {
-    let sbd = HoldingSbd(holding: ["resume a"])
-    defer { sbd.releaseAll() }
-    let model = model(sbd)
-
-    model.resume("a")
-    model.acknowledge("d")
-    model.resume("c")
-    await settle { sbd.ended("resume c") }
-
-    #expect(sbd.ended("resume c") && !sbd.started("ack d"))
-  }
-
-  /// An earlier action that waits for a Resume can be on the operator, so a later ack waits for it.
-  @Test func anAckWaitsForAnEarlierActionThatWaitsForAResume() async {
-    let sbd = HoldingSbd(holding: ["resume a", "send d"])
-    defer { sbd.releaseAll() }
-    let model = model(sbd)
-
-    model.resume("a")
-    model.send("d", "hello")
-    model.acknowledge("b")
-    await letOthersThrough(model, sbd)
-    await settle { sbd.started("resume a") }
-    #expect(Set(sbd.log) == ["start resume a", "start repos", "end repos"])
-
-    sbd.release("resume a")
-    await settle { sbd.started("send d") }
-    await SwitchboardAppTests.pause()
-    #expect(!sbd.started("ack b"))
-
-    sbd.release("send d")
-    await settle { sbd.ended("ack b") }
-    #expect(sbd.ended("ack b"))
+    #expect(
+      sbd.log.filter { !$0.hasSuffix("repos") }
+        == ["start resume a", "end resume a", "start ack d", "end ack d", "start \(name)", "end \(name)"])
   }
 
   /// An action that can reach any session also holds the actions after it. A pause of g reads g's sessions when sbd
@@ -379,8 +372,7 @@ private final class HoldingSbd: Sendable {
 
   @Test func onlyAResumeOfAWorktreeOnThisMacRecreatesIt() {
     let local = work("a")
-    #expect(
-      reach("resume", [:], local) == .only(ActionOrder.Target(session: "a", folder: local.cwd, recreates: "/r/main")))
+    #expect(reach("resume", [:], local) == .only(ActionOrder.Target(session: "a", folder: local.cwd, recreates: true)))
     #expect(reach("send", [:], local) == .only(ActionOrder.Target(session: "a", folder: local.cwd)))
     #expect(reach("resume", [:], work("a", host: "box")) == .only(ActionOrder.Target(session: "a", folder: nil)))
     let plain = work("a", repo: nil)
@@ -487,22 +479,28 @@ private final class HoldingSbd: Sendable {
   }
 
   /// The app may not read `locked`, so it can't see that `locked/link` leads into the worktree. sbd can have access
-  /// that the app lacks.
-  @Test(arguments: [
-    ("locked/link", true), ("locked/link/app", true), ("locked/gone", true), ("real/there", false), ("", true),
-    ("relative/gone", true),
-  ])
-  func aFolderThatTheAppCannotPlaceCountsAsInside(path: String, inside: Bool) throws {
+  /// that the app lacks. Root may read every folder, so the test needs another user.
+  @Test(.enabled(if: getuid() != 0), arguments: ["locked/link", "locked/link/app", "locked/gone"])
+  func aFolderBehindOneThatTheAppCannotReadCountsAsInside(path: String) throws {
     try inFolders { top in
       let files = FileManager.default
       try files.createDirectory(atPath: "\(top)/locked", withIntermediateDirectories: true)
       try files.createSymbolicLink(atPath: "\(top)/locked/link", withDestinationPath: "\(top)/real/gone")
       try files.setAttributes([.posixPermissions: 0], ofItemAtPath: "\(top)/locked")
       defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(top)/locked") }
-      let folder = path.hasPrefix("locked") || path.hasPrefix("real") ? "\(top)/\(path)" : path
 
-      #expect(ActionOrder.isInside(folder, "\(top)/real/gone") == inside)
-      #expect(ActionOrder.isInside("\(top)/real/gone", folder) == inside)
+      #expect(ActionOrder.isInside("\(top)/\(path)", "\(top)/real/gone"))
+      #expect(ActionOrder.isInside("\(top)/real/gone", "\(top)/\(path)"))
+    }
+  }
+
+  /// A path that is empty or not absolute names no place on the disk.
+  @Test(arguments: ["", "relative/gone"])
+  func aFolderThatTheAppCannotPlaceCountsAsInside(path: String) throws {
+    try inFolders { top in
+      #expect(ActionOrder.isInside(path, "\(top)/real/gone"))
+      #expect(ActionOrder.isInside("\(top)/real/gone", path))
+      #expect(!ActionOrder.isInside("\(top)/real/there", "\(top)/real/gone"))
     }
   }
 

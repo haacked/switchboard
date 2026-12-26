@@ -3,9 +3,9 @@ import SwitchboardCore
 
 /// The order of the user's actions. Each one takes its turn on `worker`. A Resume that can recreate a worktree can wait
 /// minutes for `git worktree add`, so at its turn it leaves `worker`. A later action doesn't wait for it when
-/// `Reach` shows that the action has nothing to do with the resumed session. An action that `meet` pairs with one
-/// that left `worker` waits for that one apart from `worker` too. Any other action waits on `worker`, so the actions
-/// after it also wait.
+/// `Reach` shows that the action has nothing to do with the resumed session. An action that `waits` for one that
+/// left `worker` leaves `worker` too, and sbd gets the actions that left in the user's order. Any other action waits
+/// on `worker`, so the actions after it also wait.
 final class ActionOrder: @unchecked Sendable {
   /// What a request acts on.
   enum Reach: Equatable, Sendable {
@@ -21,8 +21,8 @@ final class ActionOrder: @unchecked Sendable {
     var session: String
     /// The session's folder, or nil when it is on a host.
     var folder: String?
-    /// The repository whose worktree the request can recreate, when it is such a Resume.
-    var recreates: String?
+    /// Whether the request is a Resume that can recreate the session's worktree.
+    var recreates = false
     /// Whether sbd can run the request on the operator in place of the session.
     var orOperator = false
   }
@@ -58,24 +58,25 @@ final class ActionOrder: @unchecked Sendable {
 
   private func run(_ target: Target, _ body: @escaping @Sendable () -> Void) {
     left.removeAll { $0.action?.isFinished ?? true }
-    let earlier = left.filter { Self.meet(target, $0.target) }.compactMap(\.action)
-    guard target.recreates != nil || !earlier.isEmpty else { return body() }
+    guard target.recreates || left.contains(where: { Self.waits(target, for: $0.target) }) else { return body() }
     let action = BlockOperation(block: body)
-    for operation in earlier { action.addDependency(operation) }
+    // The action also waits for each earlier one that waits, so sbd gets the two in the user's order.
+    for earlier in left where !earlier.target.recreates || Self.waits(target, for: earlier.target) {
+      if let operation = earlier.action { action.addDependency(operation) }
+    }
     left.append(Left(action: action, target: target))
     apart.addOperation(action)
   }
 
-  /// Whether sbd must get two actions in the user's order. Two actions on one session meet. A Resume that recreates a
-  /// folder meets an action on a session in that folder, because sbd refuses to start a session there. It meets a
-  /// Resume that recreates a worktree of the same repository, because both can ask for one branch. An action that sbd
-  /// can run on the operator meets every action except such a Resume.
-  private static func meet(_ a: Target, _ b: Target) -> Bool {
-    if a.session == b.session { return true }
-    if let repo = a.recreates, let other = b.recreates, isInside(repo, other) || isInside(other, repo) { return true }
-    if a.recreates != nil, isInside(b.folder, a.folder) { return true }
-    if b.recreates != nil, isInside(a.folder, b.folder) { return true }
-    return (a.orOperator || b.orOperator) && a.recreates == nil && b.recreates == nil
+  /// Whether sbd must get the action after an earlier one that left `worker`. A Resume that recreates a worktree waits
+  /// for every earlier one, because the app can't tell whether two Resumes ask one repository for the same branch.
+  /// Two actions on one session wait in order. An action on a session in a folder that a Resume recreates waits for
+  /// the Resume, because sbd refuses to start a session there. An action that sbd can run on the operator waits for
+  /// every action that isn't such a Resume, and every later action waits for it.
+  private static func waits(_ action: Target, for earlier: Target) -> Bool {
+    if action.recreates || action.session == earlier.session { return true }
+    if earlier.recreates { return isInside(action.folder, earlier.folder) }
+    return action.orOperator || earlier.orOperator
   }
 
   /// Whether the folder is `root` or below it, as sbd compares them. A folder that the app can't read counts as
@@ -111,7 +112,7 @@ extension ActionOrder.Reach {
       ActionOrder.Target(
         session: session.id, folder: local ? session.cwd : nil,
         // sbd recreates only a worktree that it made on this Mac, and only such a session has a `repo`.
-        recreates: op == "resume" && local && session.kind == .work ? session.repo : nil,
+        recreates: op == "resume" && local && session.kind == .work && session.repo != nil,
         // sbd closes the operator's question when the session's item is one by then, and the request names no item.
         orOperator: op == "ack"))
   }

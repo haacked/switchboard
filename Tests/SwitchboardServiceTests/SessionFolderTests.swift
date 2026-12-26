@@ -100,8 +100,8 @@ import Testing
   }
 
   /// sbd takes a name that it may not look up for one that is gone. The app passes `unreadIsInside`, because sbd can
-  /// have access that the app lacks.
-  @Test(arguments: [false, true])
+  /// have access that the app lacks. Root may look up every name, so the test needs another user.
+  @Test(.enabled(if: getuid() != 0), arguments: [false, true])
   func aFolderBehindAnUnreadableOneIsInsideOnlyWhenAsked(unreadIsInside: Bool) throws {
     let files = FileManager.default
     let base = files.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
@@ -112,8 +112,19 @@ import Testing
     try files.setAttributes([.posixPermissions: 0], ofItemAtPath: "\(base)/locked")
     defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(base)/locked") }
 
+    #expect(
+      isFolderPath("\(base)/locked/link", atOrInside: "\(base)/real/topic", unreadIsInside: unreadIsInside)
+        == unreadIsInside)
+  }
+
+  /// No lookup can place a path that isn't absolute. A folder that is gone is read, so it is inside only by its name.
+  @Test(arguments: [false, true])
+  func aRelativeFolderIsInsideOnlyWhenAsked(unreadIsInside: Bool) throws {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+    defer { try? FileManager.default.removeItem(atPath: base) }
+    try FileManager.default.createDirectory(atPath: "\(base)/real", withIntermediateDirectories: true)
+
     let inside = { isFolderPath($0, atOrInside: "\(base)/real/topic", unreadIsInside: unreadIsInside) }
-    #expect(inside("\(base)/locked/link") == unreadIsInside)
     #expect(inside("relative/topic") == unreadIsInside)
     #expect(!inside("\(base)/real/other"))
     #expect(!inside("\(base)/gone/topic"))
