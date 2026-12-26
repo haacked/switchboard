@@ -43,6 +43,14 @@ private let checks = TriageOption(label: "Fix the checks", action: .send)
     #expect(picks.keys == ["1", "3"])
   }
 
+  @Test func theLabelsFollowTheNumbers() {
+    var picks = OptionPicks()
+    picks.toggle(3, fixes[2])
+    picks.toggle(1, fixes[0])
+
+    #expect(picks.labels == ["Fix item 3", "Rename the flag"])
+  }
+
   @Test func submitStaysOffUntilSomethingIsTicked() {
     var picks = OptionPicks()
     #expect(!picks.canSubmit)

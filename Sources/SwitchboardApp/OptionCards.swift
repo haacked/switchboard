@@ -153,6 +153,9 @@ struct OptionPicks: Equatable {
   /// The picks as `choose` names them, in the options' order.
   var keys: [String] { ticked.keys.sorted().map(String.init) }
 
+  /// The label of each pick, in the order of `keys`.
+  var labels: [String] { ticked.keys.sorted().map { ticked[$0]!.label } }
+
   static let prompt = "Tick the options that apply."
 
   /// What Submit sends, which its box shows because it sends text as the user.
@@ -253,7 +256,7 @@ struct OptionList: View {
   private var submit: some View {
     let picks = current
     return Button {
-      model.choose(session.id, ref: item.ref, picks: picks.keys)
+      model.choose(session.id, picks: picks)
     } label: {
       OptionCardLabel(mark: .go, title: "Submit", note: picks.effect(in: item), shortcut: picks.canSubmit)
     }

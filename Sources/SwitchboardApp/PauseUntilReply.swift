@@ -56,6 +56,7 @@ extension BoardModel {
           switch result {
           case .success:
             self.pausingUntilReply = nil
+            self.clearError(from: UserAction("pause", args))
             self.stepInboxPast(state.session)
           case .failure(let error):
             self.recordError("pause", error, session: state.session)

@@ -95,17 +95,17 @@ import Testing
     #expect(sent.args == ["session": "a", "option": "2", "ref": "summary:1", "action": "reply", "text": "Use SQLite."])
   }
 
-  @Test func chooseSendsTheTickedOptionsAsAList() async {
-    let sent = await firstRequest { $0.choose("a", ref: "summary:1", picks: ["1", "3"]) }
+  @Test func chooseSendsTheTickedOptionsAndTheirLabelsByNumber() async {
+    let sent = await firstRequest { $0.choose("a", picks: tickedPicks([3: "No", 1: "Yes"], ref: "summary:1")) }
 
     #expect(sent.op == "choose")
-    #expect(sent.args == ["session": "a", "options": ["1", "3"], "ref": "summary:1"])
+    #expect(sent.args == ["session": "a", "options": ["1", "3"], "labels": ["Yes", "No"], "ref": "summary:1"])
   }
 
   @Test func ignoresASecondSubmitWhileTheFirstRuns() async {
     let sent = await firstRequest { model in
-      model.choose("a", ref: "summary:1", picks: ["1"])
-      model.choose("a", ref: "summary:1", picks: ["1"])
+      model.choose("a", picks: tickedPicks([1: "Yes"], ref: "summary:1"))
+      model.choose("a", picks: tickedPicks([1: "Yes"], ref: "summary:1"))
       #expect(model.choosing == ["a/picks"])
     }
     #expect(sent.count == 1)
@@ -113,12 +113,12 @@ import Testing
 
   @Test func submitWithNoPicksSendsNothing() async {
     let sent = await firstRequest { model in
-      model.choose("a", ref: "summary:1", picks: [])
+      model.choose("a", picks: tickedPicks(ref: "summary:1"))
       #expect(model.choosing.isEmpty)
-      model.choose("a", ref: "summary:1", picks: ["2"])
+      model.choose("a", picks: tickedPicks([2: "No"], ref: "summary:1"))
     }
     #expect(sent.count == 1)
-    #expect(sent.args == ["session": "a", "options": ["2"], "ref": "summary:1"])
+    #expect(sent.args == ["session": "a", "options": ["2"], "labels": ["No"], "ref": "summary:1"])
   }
 
   @Test func ignoresACardsMergeWhileAMergeRuns() async {
