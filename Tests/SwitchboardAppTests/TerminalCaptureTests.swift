@@ -850,6 +850,24 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(pane.wakes == 1)
   }
 
+  /// The monitor outlasts the stop, so it must forget a press whose release arrives while claude runs.
+  @Test func aPressReleasedWhileClaudeRunsIsNoClickAfterItStops() throws {
+    let pane = Pane(stopped: true)
+    defer { pane.program.close() }
+    let point = pane.terminal.convert(
+      NSPoint(x: pane.terminal.bounds.midX, y: pane.terminal.bounds.midY), to: nil)
+    let down = try #require(NSEvent.mouse(.leftMouseDown, at: point, in: pane.window))
+    let up = try #require(NSEvent.mouse(.leftMouseUp, at: point, in: pane.window))
+
+    #expect(pane.view.handleMonitored(down) === down)
+    pane.keysReachClaude = true
+    #expect(pane.view.handleMonitored(up) === up)
+    pane.keysReachClaude = false
+    #expect(pane.view.handleMonitored(up) === up)
+
+    #expect(pane.wakes == 0)
+  }
+
   // MARK: Drops
 
   private func drop(_ text: String, on pane: Pane) -> Bool {

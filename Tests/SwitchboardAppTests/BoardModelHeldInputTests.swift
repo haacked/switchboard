@@ -561,6 +561,28 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.requests("type-held").map { $0["text"] } == ["x"])
   }
 
+  /// A dropped file that arrives after the discard finds another number and is not pasted.
+  @Test(arguments: [true, false])
+  func onlyTheCancelThatDiscardsGivesTheHoldANewNumber(inFlight: Bool) async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.typed)
+    stub.hold("type-held")
+    let model = inFlight ? makeModel() : makeModel([queuedSession()])
+    take(.text("x"), model)
+    if inFlight { await settle { !stub.requests("type-held").isEmpty } }
+    let capture = model.terminalCapture(for: "a")
+    let atDrop = try #require(capture.hold())
+
+    take(.cancel, model)
+    let afterDiscard = try #require(capture.hold())
+    #expect(afterDiscard != atDrop)
+    #expect(model.held.inputs["a"]?.isCancelling == inFlight)
+
+    take(.text("y"), model)
+    take(.cancel, model)
+    #expect(capture.hold() == afterDiscard)
+  }
+
   // MARK: Kept text
 
   nonisolated static let refused = HeldText.Reply(outcome: .refused, reason: "claude shows a dialog")

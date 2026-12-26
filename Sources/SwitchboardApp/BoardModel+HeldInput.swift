@@ -24,7 +24,7 @@ final class HeldInputStore: ObservableObject {
   /// removal clears it.
   @Published var kept: [String: KeptText] = [:]
 
-  /// The number of each hold.
+  /// The number of each hold, which changes when the user discards its text.
   var holds: [String: Int] = [:]
   var lastHold = 0
   /// The number of the last request of each hold.
@@ -81,13 +81,12 @@ extension BoardModel {
     case .newline, .delete, .cancel, .other, .click: return
     }
     if held.notices[id] != nil { held.notices[id] = nil }
-    // The pane's monitor and a pending insert read the hold only when the model redraws the views.
+    // A pending insert reads the hold only when the model redraws the views.
     objectWillChange.send()
     // A start that already waits needs no `open`, and the pane shows at once why it waits.
     let queued = allSessions.first { $0.id == id }?.queuedSince
     held.inputs[id] = HeldInput(queued: queued)
-    held.lastHold += 1
-    held.holds[id] = held.lastHold
+    numberHold(id)
     handleHeld(.key(key), id)
     if queued == nil { wake(id) }
   }
@@ -117,6 +116,10 @@ extension BoardModel {
     } else if input != old {
       // Assigning a `@Published` property redraws the overlay, even for an equal value.
       held.inputs[id] = input
+    }
+    // A file that the user dropped before the discard belongs to the discarded text.
+    if case .key(.cancel) = event, !old.isCancelling, !old.isQuiet, input.isCancelling || input.isQuiet {
+      numberHold(id)
     }
     updateHeldTimer(id)
     // Whether the pane may take the user's next keys depends on whether claude runs now.
@@ -162,6 +165,13 @@ extension BoardModel {
   func dismissHeldNotice(_ id: String) {
     held.notices[id] = nil
     handleHeld(.dismissed, id)
+  }
+
+  /// Gives the hold a new number. A dropped file that arrives later is pasted only into the hold whose number it had
+  /// at the drop.
+  private func numberHold(_ id: String) {
+    held.lastHold += 1
+    held.holds[id] = held.lastHold
   }
 
   private func endHold(_ id: String) {

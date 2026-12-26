@@ -1046,6 +1046,22 @@ private struct Held {
     #expect(!held.input.captures)
   }
 
+  @Test(arguments: EscEnd.allCases, [true, false])
+  func aSecondCancelDropsTheCompositionThatBeganAfterTheFirst(_ end: EscEnd, answered: Bool) {
+    var held = end.cancelled(composing: false)
+    if answered { end.answer(&held) }
+    held.composing = true
+    let before = held
+
+    held.key(.cancel)
+
+    #expect(!held.composing)
+    #expect(held.input.captures)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices == before.notices)
+    #expect(held.sends == before.sends)
+  }
+
   // MARK: Quiet
 
   private func discarded() -> Held {
@@ -1855,7 +1871,6 @@ private struct Held {
   }
 
   /// The hold has no text to hand back, so only the reason tells the user that the prompt can still hold the text.
-  /// A notice would drop the composed text, which the hold keeps once the user commits it.
   @Test(arguments: [Loss.refused, .sbdError, .lost], Composition.allCases)
   func aFailedDeleteOfAllTheTextSaysWhyAtOnceWhileTheUserComposes(_ loss: Loss, _ composition: Composition) throws {
     var held = Entrance.startedQueued.settled
@@ -2101,6 +2116,17 @@ private struct Held {
     held.list(live: false)
     held.advance(Self.quiet)
     #expect(!held.input.captures)
+  }
+
+  @Test func aCancelAfterKeptTextDropsOnlyTheComposition() {
+    var held = Self.kept()
+    held.composing = true
+
+    held.key(.cancel)
+
+    #expect(!held.composing)
+    #expect(held.keeps.map(\.text) == ["ab"])
+    #expect(held.notices.isEmpty)
   }
 
   @Test(arguments: QuietStart.allCases)
