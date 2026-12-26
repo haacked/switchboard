@@ -15,7 +15,7 @@ struct KeptDraft: Equatable, Identifiable {
     case cardMessage
     /// The typed answer to a question on a question card.
     case cardAnswer
-    /// A message or the text of an item's option, which is kept only once its session is gone.
+    /// A message that the user sent and sbd hasn't accepted, which is kept once its session is gone.
     case message
   }
 
@@ -156,22 +156,12 @@ final class MessageDrafts {
 
   private static let replyKeyPrefix = "reply:"
 
-  /// The key of an option's text field, which its view holds.
-  static func optionKey(ref: String, option: Int) -> String { "\(optionKeyPrefix)\(ref)/\(option)" }
-
-  private static let optionKeyPrefix = "option/"
-
-  /// The prefix of the key of a sent text's copy, with the session and the field's key after it.
+  /// The prefix of the key of a sent message's copy, with the session and an id of the send after it.
   private static let sentKeyPrefix = "sent:"
 
   /// The kind and the session of a key whose draft `keptDrafts` can return, or nil for any other key. A session id
   /// holds no "/".
   private static func keptTarget(_ key: String) -> (kind: KeptDraft.Kind, session: String)? {
-    if key.hasPrefix(sentKeyPrefix) {
-      let parts = key.dropFirst(sentKeyPrefix.count).split(separator: "/", maxSplits: 1).map(String.init)
-      guard parts.count == 2 else { return nil }
-      return (keptTarget(parts[1])?.kind ?? .message, parts[0])
-    }
     let kind: KeptDraft.Kind
     let prefix: String
     if key.hasPrefix(replyKeyPrefix) {
@@ -180,6 +170,8 @@ final class MessageDrafts {
       (kind, prefix) = (key.hasSuffix("/ask") ? .question : .answer, decisionKeyPrefix)
     } else if key.hasPrefix(cardKeyPrefix) {
       (kind, prefix) = (key.hasSuffix("/message") ? .cardMessage : .cardAnswer, cardKeyPrefix)
+    } else if key.hasPrefix(sentKeyPrefix) {
+      (kind, prefix) = (.message, sentKeyPrefix)
     } else {
       return nil
     }
@@ -279,30 +271,25 @@ final class MessageDrafts {
     draft.post.target?.url ?? draft.replyTo.flatMap { (try? ReplyTarget.parse($0)) == nil ? nil : $0 }
   }
 
-  /// Stores a copy of what the user sent from the field with the key `field`, and returns the copy's key. It returns
-  /// nil when that field doesn't hold the text, as for a button's own message or a picked option, unless the field is
-  /// an option's, which this store doesn't have. The user can change the field before sbd answers, and the field can go with its item, so
-  /// the field itself can't keep the text. The next send from the field replaces the copy.
-  func noteSent(_ field: String, _ text: String, session: String, name: String) -> String? {
+  /// Stores a copy of a message that the user sends to the session named `name`. The field can't keep the message,
+  /// because the user can change it before sbd answers, and it goes with its session.
+  func noteSent(_ text: String, images: [(name: String, data: Data)], to session: String, name: String) {
     let copy = MessageField.Draft()
     copy.text = text
-    let from = drafts[field]
-    if let from, from.trimmed == copy.trimmed {
-      copy.images = from.images
-    } else if !field.hasPrefix(Self.optionKeyPrefix) {
-      return nil
-    }
-    guard !copy.isEmpty else { return nil }
-    copy.source = MessageField.DraftSource(
-      label: from?.source?.label, question: from?.source?.question, url: from?.source?.url, sentTo: name)
-    let key = "\(Self.sentKeyPrefix)\(session)/\(field)"
-    add(copy, for: key)
+    for image in images { copy.append(id: UUID(), name: image.name, data: image.data) }
+    copy.source = MessageField.DraftSource(sentTo: name)
+    // The time puts the copies in the order of their sends.
+    let sent = Int64(Date().timeIntervalSince1970 * 1000)
+    add(copy, for: "\(Self.sentKeyPrefix)\(session)/\(sent)-\(UUID().uuidString)")
     scheduleSave()
-    return key
   }
 
-  /// The keys of the copies of sent texts. No field shows them, so a prune keeps them until sbd accepts the text or
-  /// the user discards it.
+  /// Drops the copies of the messages that the user sent to the session.
+  func removeSent(to session: String) {
+    for key in sentKeys where key.hasPrefix("\(Self.sentKeyPrefix)\(session)/") { remove(key) }
+  }
+
+  /// The keys of the copies of sent messages. No field shows them, so a prune keeps them.
   var sentKeys: Set<String> { Set(drafts.keys.filter { $0.hasPrefix(Self.sentKeyPrefix) }) }
 
   /// Records that a post of the reply is on its way. The item can go before a refresh lists the draft as posting.
@@ -330,7 +317,7 @@ final class MessageDrafts {
   /// view shows, and the text typed on cards that closed, in a fixed order. The session's next prompt, a newer card,
   /// or a prompt card can take the item away, so this looks at the draft and never at the cause. It leaves out a
   /// reply that the item shows as posted with the same text. For a session that is not listed, it returns only the
-  /// copies of what the user sent and sbd hasn't accepted.
+  /// copies of the messages that the user sent and sbd hasn't accepted.
   func keptDrafts(_ sessions: [SessionSummary]) -> [KeptDraft] {
     let listed = Set(sessions.map(\.id))
     let shown = Self.replyKeys(sessions).union(Self.decisionKeys(sessions.filter { $0.stepList != nil }))
@@ -339,7 +326,7 @@ final class MessageDrafts {
     return drafts.compactMap { key, draft in
       guard let (kind, session) = Self.keptTarget(key) else { return nil }
       let gone = !listed.contains(session)
-      if key.hasPrefix(Self.sentKeyPrefix) {
+      if kind == .message {
         guard gone else { return nil }
       } else {
         guard !gone, !shown.contains(key), draft.isEdited,

@@ -48,7 +48,7 @@ extension KeptDraft {
 
   var caption: String {
     if let goneSession {
-      return "\(goneSession) is no longer listed, and sbd didn't confirm that it got what you sent from this field. "
+      return "\(goneSession) is no longer listed, and sbd didn't confirm that it got this message. "
         + "Copy it to send it to another session."
     }
     return switch kind {

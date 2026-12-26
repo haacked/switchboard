@@ -16,7 +16,7 @@ extension MessageField {
     var url: String?
     /// Whether a post may have reached GitHub without an answer that says so.
     var mayBePosted: Bool?
-    /// The name of the session that the user sent the text to. Only the store's copy of a sent text has it.
+    /// The name of the session that the user sent the text to. Only the store's copy of a sent message has it.
     var sentTo: String?
   }
 
@@ -62,7 +62,7 @@ extension MessageField {
       }
       let sent = trimmed
       let ids = images.map(\.id)
-      model.send(session, sent, images: images.map { ($0.name, $0.data) }, ref: ref) { [weak self] in
+      model.send(session, sent, images: images.map { ($0.name, $0.data) }, ref: ref, typed: true) { [weak self] in
         self?.clear(ifStill: sent, images: ids)
       }
     }

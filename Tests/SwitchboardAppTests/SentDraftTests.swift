@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import SwitchboardCore
@@ -5,232 +6,150 @@ import Testing
 
 @testable import SwitchboardApp
 
-/// sbd refuses a message to a session that it is deleting (#1156). The session then leaves the list, and the text that
-/// the user sent must stay where they can copy it.
+/// sbd refuses a message to a session that it is deleting (#1156). The session then leaves the list, and the message
+/// must stay where the user can copy it.
 @MainActor
 @Suite struct SentDraftTests {
-  enum Field: String, CaseIterable, Sendable {
-    case message, imageAlone, operatorAnswer, replyOption, pauseOption, gitHubReply, cardMessage, cardAnswer,
-      otherAnswer, ask
+  enum Content: String, CaseIterable, Sendable {
+    case text, imageAlone, both
 
-    var op: String {
-      switch self {
-      case .message, .imageAlone: "send"
-      case .operatorAnswer, .replyOption, .pauseOption: "choose"
-      case .gitHubReply: "draft-post"
-      case .cardMessage, .cardAnswer: "answer"
-      case .otherAnswer: "decision-answer"
-      case .ask: "decision-ask"
-      }
-    }
-
-    var text: String {
-      switch self {
-      case .imageAlone: ""
-      case .pauseOption: "https://acme.slack.com/archives/C0123ABCD/p1700000000000100"
-      default: "Use rg."
-      }
-    }
+    var text: String { self == .imageAlone ? "" : "Use rg." }
+    var images: Int { self == .text ? 0 : 1 }
   }
 
-  private static let ref = "session:3"
-
-  private static func card(_ kind: String) throws -> Card {
-    let json: JSON = [
-      "id": 7, "session": "a", "kind": .string(kind), "tool": "Bash", "summary": "`ls`", "input": [:],
-      "questions": [
-        [
-          "question": "Which?", "header": "Color", "multiSelect": false,
-          "options": [["label": "Red"], ["label": "Blue"]],
-        ]
-      ],
-      "since": 0, "deferred": false, "hookClosed": false,
-    ]
-    return try JSONCoding.convert(json, to: Card.self)
+  /// A model that lists `a` and `b`, with `content` in the message field of `a`, and an sbd that refuses each send.
+  private static func model(_ content: Content = .text) throws -> (BoardModel, MessageField.Draft, FakeSelfDrivingSbd) {
+    let model = appliedModel([needsItem("a"), needsItem("b")])
+    let draft = model.messageDraft(for: needsItem("a"))
+    fill(draft, content)
+    let sbd = FakeSelfDrivingSbd()
+    sbd.refuse("send", "a is being deleted")
+    model.send = sbd.send
+    return (model, draft, sbd)
   }
 
-  /// A model that lists `a` and `b`, with the user's text in the field of `a`.
-  private static func model(_ field: Field) throws -> (BoardModel, MessageField.Draft) {
-    var s = needsItem("a")
-    if field == .operatorAnswer {
-      s.triage = TriageItem(
-        title: "Operator: Merge #7?", kind: .question, summary: "",
-        options: [TriageOption(label: "Reply", action: .reply)], source: .report, ref: "report:7")
+  private static func fill(_ draft: MessageField.Draft, _ content: Content) {
+    draft.text = content.text
+    guard content.images > 0 else { return }
+    let picture = NSImage(size: NSSize(width: 2, height: 2), flipped: false) {
+      NSColor.red.setFill()
+      $0.fill()
+      return true
     }
-    if field == .gitHubReply { s = withDrafts("a", [.ready(replyTarget)]) }
-    let model = appliedModel([s, needsItem("b")])
-    let draft =
-      switch field {
-      case .message, .imageAlone: model.messageDraft(for: s)
-      case .operatorAnswer: model.inboxDraft(for: s)
-      // The option's field belongs to its view.
-      case .replyOption, .pauseOption: MessageField.Draft()
-      case .gitHubReply: model.replyDraft(session: "a", ref: "summary:1", number: 1, initial: "Draft 1")
-      case .cardMessage: model.draft(for: try card("permission")).messageField
-      case .cardAnswer: model.draft(for: try card("question")).typed[0]
-      case .otherAnswer: model.otherAnswerDraft(session: "a", ref: ref, decision: 1)
-      case .ask: model.askDraft(session: "a", ref: ref, decision: 1)
-      }
-    draft.text = field.text
-    if field == .imageAlone {
-      draft.images = [MessageField.Draft.Image(name: "shot.png", data: Data([1]), thumbnail: nil)]
-    }
-    return (model, draft)
+    draft.images = [.init(name: "shot.png", data: picture.tiffRepresentation ?? Data(), thumbnail: nil)]
   }
 
-  private static func submit(_ field: Field, _ draft: MessageField.Draft, _ model: BoardModel) throws {
-    switch field {
-    case .message, .imageAlone: draft.submit("a", to: model)
-    case .operatorAnswer: draft.submit("a", ref: "report:7", to: model)
-    case .gitHubReply: model.postDraft("a", ref: "summary:1", number: 1, text: draft.text)
-    case .replyOption, .pauseOption:
-      TextOption.submit(
-        Binding(get: { draft.text }, set: { draft.text = $0 }), session: "a", ref: "summary:1", option: 1,
-        action: field == .pauseOption ? .pause : .reply, to: model)
-    case .cardMessage: model.answer(try card("permission"), behavior: "deny", message: draft.trimmed)
-    case .cardAnswer: model.answer(try card("question"), answers: [draft.trimmed])
-    case .otherAnswer: model.answerDecision("a", ref: ref, number: 1, .text(draft.trimmed)) { draft.text = "" }
-    case .ask: model.askDecision("a", ref: ref, number: 1, text: draft.trimmed) { draft.text = "" }
-    }
-  }
-
-  private static func idle(_ model: BoardModel) -> Bool {
-    model.sending.isEmpty && model.answering.isEmpty && model.deciding.isEmpty && model.choosing.isEmpty
-      && model.postingDrafts.isEmpty
+  /// Submits the field and waits for the answer.
+  private static func submit(_ draft: MessageField.Draft, _ model: BoardModel) async {
+    draft.submit("a", to: model)
+    await settle { model.sending.isEmpty }
   }
 
   private static func aGoes(_ model: BoardModel) { model.apply(.success([needsItem("b")]), followups: nil) }
 
-  @Test(arguments: Field.allCases, [false, true])
-  func aRefusedTextOutlivesItsSession(_ field: Field, goneFirst: Bool) async throws {
-    let (model, draft) = try Self.model(field)
-    let sbd = FakeSelfDrivingSbd()
-    sbd.refuse(field.op, "a is being deleted")
-    model.send = sbd.send
+  @Test(arguments: Content.allCases, [false, true])
+  func aRefusedMessageOutlivesItsSession(_ content: Content, goneFirst: Bool) async throws {
+    let (model, draft, _) = try Self.model(content)
 
-    try Self.submit(field, draft, model)
+    draft.submit("a", to: model)
     if goneFirst { Self.aGoes(model) }
-    await settle { !sbd.sent.ops.isEmpty && Self.idle(model) }
-    // The session can lose its item before it goes.
-    if !goneFirst { model.apply(.success([prompted(needsItem("a")), needsItem("b")]), followups: nil) }
+    await settle { model.sending.isEmpty }
+    // The removal can take several refreshes, and each one prunes the drafts.
+    if !goneFirst { model.apply(.success([needsItem("a"), needsItem("b")]), followups: nil) }
     Self.aGoes(model)
-    // The prune runs on each refresh.
     Self.aGoes(model)
 
     let kept = try #require(model.goneSessionDrafts.first)
     #expect(model.goneSessionDrafts.count == 1)
-    #expect(kept.text == field.text)
-    #expect(kept.images == (field == .imageAlone ? 1 : 0))
+    #expect(kept.text == content.text)
+    #expect(model.keptImages(kept).map(\.name) == (content.images > 0 ? ["shot.png"] : []))
     #expect(kept.goneSession == model.sessionNames.name("a"))
 
     model.discardKeptDraft(kept)
     #expect(model.goneSessionDrafts.isEmpty)
   }
 
-  @Test(arguments: Field.allCases)
-  func anAcceptedTextLeavesNothing(_ field: Field) async throws {
-    let (model, draft) = try Self.model(field)
-    let sbd = FakeSelfDrivingSbd()
-    model.send = sbd.send
-
-    try Self.submit(field, draft, model)
-    await settle { draft.isEmpty }
-    // A text typed after sbd accepted the first one was never sent.
-    draft.text = "Another."
-    Self.aGoes(model)
-
-    #expect(sbd.sent.ops.contains(field.op))
-    #expect(model.keptDrafts.isEmpty)
-  }
-
-  @Test(arguments: Field.allCases)
-  func aTextThatWasNeverSentGoesWithItsSession(_ field: Field) throws {
-    let (model, _) = try Self.model(field)
-
-    Self.aGoes(model)
-
-    #expect(model.keptDrafts.isEmpty)
-  }
-
   /// The field stays editable while sbd answers.
-  @Test(arguments: Field.allCases, [false, true])
-  func theSentTextIsKeptAndNotALaterEdit(_ field: Field, afterTheAnswer: Bool) async throws {
-    let (model, draft) = try Self.model(field)
-    let sbd = FakeSelfDrivingSbd()
-    sbd.refuse(field.op, "a is being deleted")
-    model.send = sbd.send
+  @Test(arguments: Content.allCases, [false, true])
+  func aLaterEditOfTheFieldChangesNothing(_ content: Content, afterTheAnswer: Bool) async throws {
+    let (model, draft, _) = try Self.model(content)
 
-    try Self.submit(field, draft, model)
-    if afterTheAnswer { await settle { !sbd.sent.ops.isEmpty && Self.idle(model) } }
+    draft.submit("a", to: model)
+    if afterTheAnswer { await settle { model.sending.isEmpty } }
     draft.text = "note to self"
     draft.images = []
     Self.aGoes(model)
 
-    #expect(model.goneSessionDrafts.map(\.text) == [field.text])
-    #expect(model.goneSessionDrafts.map(\.images) == [field == .imageAlone ? 1 : 0])
+    #expect(model.goneSessionDrafts.map(\.text) == [content.text])
+    #expect(model.goneSessionDrafts.map(\.images) == [content.images])
   }
 
-  @Test func theTextsOfTwoReplyOptionsAreBothKept() async throws {
-    let model = appliedModel([needsItem("a"), needsItem("b")])
-    let sbd = FakeSelfDrivingSbd()
-    sbd.refuse("choose", "a is being deleted")
-    model.send = sbd.send
-
-    model.choose("a", ref: "summary:1", option: 1, action: .reply, text: "First.")
-    model.choose("a", ref: "summary:1", option: 2, action: .reply, text: "Second.")
-    await settle { model.choosing.isEmpty }
+  @Test func eachRefusedMessageIsKeptInOrder() async throws {
+    let (model, draft, _) = try Self.model()
+    for text in ["First.", "Second."] {
+      draft.text = text
+      await Self.submit(draft, model)
+      try await Task.sleep(for: .milliseconds(5))
+    }
     Self.aGoes(model)
 
     #expect(model.goneSessionDrafts.map(\.text) == ["First.", "Second."])
   }
 
-  enum Generated: String, CaseIterable, Sendable { case buttonMessage, pickedOption, reviewers }
-
-  /// The user typed none of these, so they leave no row, and they don't replace the copy of what the user typed.
-  @Test(arguments: Generated.allCases)
-  func aTextThatTheAppMadeIsNotKept(_ made: Generated) async throws {
-    let (model, draft) = try Self.model(.message)
-    let sbd = FakeSelfDrivingSbd()
-    let ops = ["send", "answer", "choose"]
-    for op in ops { sbd.refuse(op, "a is being deleted") }
-    func sends() -> Int { ops.map(sbd.count).reduce(0, +) }
-    model.send = sbd.send
-    draft.submit("a", to: model)
-    await settle { !sbd.sent.ops.isEmpty && Self.idle(model) }
-
-    switch made {
-    case .buttonMessage: model.send("a", "Merge main into the branch.")
-    case .pickedOption: model.answer(try Self.card("question"), answers: ["Red"])
-    case .reviewers: model.choose("a", ref: "summary:1", option: 1, action: .requestReview, text: "ann,bob")
-    }
-    await settle { sends() == 2 && Self.idle(model) }
+  @Test(arguments: [false, true])
+  func anAcceptedMessageLeavesNothing(afterARefusal: Bool) async throws {
+    let (model, draft, sbd) = try Self.model()
+    if afterARefusal { await Self.submit(draft, model) }
+    sbd.reply("send", .null)
+    await Self.submit(draft, model)
+    #expect(draft.isEmpty)
+    // The user never sent this one.
+    draft.text = "Another."
     Self.aGoes(model)
 
-    #expect(sends() == 2)
+    #expect(model.keptDrafts.isEmpty)
+  }
+
+  /// The merge card's button sends its own message with `send`. The field can hold the same text and an image.
+  @Test(arguments: [false, true])
+  func aButtonsMessageLeavesTheCopiesAlone(accepted: Bool) async throws {
+    let (model, draft, sbd) = try Self.model()
+    await Self.submit(draft, model)
+    Self.fill(draft, .both)
+    if accepted { sbd.reply("send", .null) }
+    model.send("a", "Use rg.")
+    await settle { model.sending.isEmpty }
+    Self.aGoes(model)
+
+    #expect(sbd.count("send") == 2)
     #expect(model.goneSessionDrafts.map(\.text) == ["Use rg."])
+    #expect(model.goneSessionDrafts.map(\.images) == [0])
+  }
+
+  @Test func aMessageThatWasNeverSentGoesWithItsSession() throws {
+    let (model, _, _) = try Self.model(.both)
+
+    Self.aGoes(model)
+
+    #expect(model.keptDrafts.isEmpty)
   }
 
   /// While the session is listed, its own field shows the text.
   @Test func aRefusedMessageOfAListedSessionHasNoKeptRow() async throws {
-    let (model, draft) = try Self.model(.message)
-    let sbd = FakeSelfDrivingSbd()
-    sbd.refuse("send", "refused")
-    model.send = sbd.send
+    let (model, draft, _) = try Self.model()
 
-    draft.submit("a", to: model)
-    await settle { model.actionError != nil }
+    await Self.submit(draft, model)
     model.apply(.success([needsItem("a")]), followups: nil)
 
     #expect(model.keptDrafts.isEmpty)
     #expect(draft.text == "Use rg.")
   }
 
-  @Test func aSentTextSurvivesARelaunch() throws {
+  @Test func aSentMessageSurvivesARelaunch() throws {
     let folder = "\(NSTemporaryDirectory())sent-draft-\(UUID().uuidString)"
     defer { try? FileManager.default.removeItem(atPath: folder) }
     let drafts = MessageDrafts(folder: folder)
-    drafts.draft(for: "a").text = "Use rg."
-    #expect(drafts.noteSent("a", "Use rg.", session: "a", name: "charts") != nil)
+    drafts.noteSent("Use rg.", images: [], to: "a", name: "charts")
     drafts.saveNow()
 
     let kept = MessageDrafts(folder: folder).keptDrafts([needsItem("b")])
@@ -239,8 +158,8 @@ import Testing
     #expect(kept.map(\.goneSession) == ["charts"])
   }
 
-  @Test func theStripShowsTheTextWithCopyAndDiscard() async throws {
-    let kept = KeptDraft(key: "a", kind: .message, session: "a", text: "Use rg.", goneSession: "charts")
+  @Test func theStripShowsTheMessageWithCopyAndDiscard() async throws {
+    let kept = KeptDraft(key: "sent:a/1", kind: .message, session: "a", text: "Use rg.", goneSession: "charts")
     let hosted = HostedView(
       KeptDraftsStrip(drafts: [kept]).environmentObject(offlineModel()).frame(width: 700, height: 400))
 
@@ -257,18 +176,8 @@ import Testing
   @Test func aKeptImageCopies() async throws {
     let board = NSPasteboard(name: NSPasteboard.Name("kept-image-test-\(UUID().uuidString)"))
     defer { board.releaseGlobally() }
-    let (model, draft) = try Self.model(.message)
-    let picture = NSImage(size: NSSize(width: 2, height: 2), flipped: false) {
-      NSColor.red.setFill()
-      $0.fill()
-      return true
-    }
-    draft.text = ""
-    draft.images = [.init(name: "shot.png", data: try #require(picture.tiffRepresentation), thumbnail: nil)]
-    let sbd = FakeSelfDrivingSbd()
-    sbd.refuse("send", "a is being deleted")
-    model.send = sbd.send
-    draft.submit("a", to: model)
+    let (model, draft, _) = try Self.model(.imageAlone)
+    await Self.submit(draft, model)
     Self.aGoes(model)
     let kept = try #require(model.goneSessionDrafts.first)
     let hosted = HostedView(
