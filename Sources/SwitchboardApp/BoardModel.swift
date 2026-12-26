@@ -1484,7 +1484,7 @@ final class BoardModel: ObservableObject {
   /// also when a click sent the request before the hold began.
   func wake(_ id: String) {
     performOnce(
-      id, in: \.waking, "open", ["session": .string(id)],
+      id, in: \.waking, "open", ["session": .string(id), "keepsQueue": true],
       then: { _ in
         self.actionError = nil
         self.handleHeld(.opened, id)

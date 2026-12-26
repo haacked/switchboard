@@ -8,12 +8,14 @@ struct HeldInputOverlay: View {
 
   @ObservedObject var store: HeldInputStore
   let id: String
+  /// sbd's reason why claude's start waits, from the last list of sessions.
+  var waitReason: String? = nil
 
   private func dismiss() { store.notices[id] = nil }
 
   var body: some View {
     if let notice = store.notices[id] {
-      card {
+      HeldCard {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
           Text(notice).fixedSize(horizontal: false, vertical: true).allowsHitTesting(false)
           CardIconButton(systemImage: "xmark", label: "Dismiss", help: "Dismiss", action: dismiss)
@@ -24,13 +26,13 @@ struct HeldInputOverlay: View {
         if (try? await Task.sleep(for: .seconds(Self.noticeSeconds))) != nil { dismiss() }
       }
     } else if let held = store.inputs[id], Self.shows(held) {
-      let status = Self.status(held)
+      let status = Self.status(held, waitReason: waitReason)
       let unsent = Self.lastLines(held.unsent)
-      card {
+      HeldCard {
         VStack(alignment: .leading, spacing: 4) {
-          Text(status).secondaryCaption()
+          Text(status).secondaryCaption().fixedSize(horizontal: false, vertical: true)
           if !unsent.isEmpty {
-            Text(unsent).font(.body.monospaced()).lineLimit(Self.lineLimit).truncationMode(.head)
+            HeldLines(text: unsent)
           }
         }
       }
@@ -42,26 +44,68 @@ struct HeldInputOverlay: View {
     }
   }
 
-  private func card(@ViewBuilder _ content: () -> some View) -> some View {
-    content()
-      .padding(10)
-      .background {
-        RoundedRectangle(cornerRadius: 10).fill(.regularMaterial).shadow(radius: 4).allowsHitTesting(false)
-      }
-      .padding(16)
-  }
-
   /// Whether the hold still has text to show or to type. The terminal shows what the prompt already holds.
   static func shows(_ held: HeldInput) -> Bool { !held.isQuiet && !held.isSettled }
 
-  static func status(_ held: HeldInput) -> String {
-    held.isCancelling
-      ? "Discarding this text…" : "Waiting for claude's prompt. Return won't send this text. Esc discards it."
+  static func status(_ held: HeldInput, waitReason: String? = nil) -> String {
+    if held.isCancelling { return "Discarding this text…" }
+    guard held.isQueued else { return "Waiting for claude's prompt. Return won't send this text. Esc discards it." }
+    let reason = waitReason.map { " (\($0))" } ?? ""
+    return "claude hasn't started yet\(reason). sbd types this text into its prompt once it starts. "
+      + "Return won't send it. Esc discards it."
   }
 
   /// The end of the text, where the user types. A long paste would make each redraw slow.
   static func lastLines(_ text: String) -> String {
     text.suffix(2_000).split(separator: "\n", omittingEmptySubsequences: false).suffix(lineLimit).joined(
       separator: "\n")
+  }
+}
+
+/// Shows text that sbd could not type into claude's prompt, until the user dismisses it. Clicks pass through all of it
+/// but the buttons.
+struct KeptTextCard: View {
+  @ObservedObject var store: HeldInputStore
+  let id: String
+
+  var body: some View {
+    if let kept = store.kept[id] {
+      HeldCard {
+        VStack(alignment: .leading, spacing: 8) {
+          Group {
+            Text(kept.reason).fixedSize(horizontal: false, vertical: true)
+            HeldLines(text: HeldInputOverlay.lastLines(kept.text))
+          }
+          .allowsHitTesting(false)
+          HStack {
+            DraftCopyButton(text: kept.text, plainOnly: true, accessibilityLabel: "Copy text")
+            Button("Dismiss") { store.kept[id] = nil }.help("Discard this text")
+          }
+          .controlSize(.small)
+        }
+      }
+      .onAppear { AccessibilityNotification.Announcement(kept.reason).post() }
+    }
+  }
+}
+
+private struct HeldLines: View {
+  let text: String
+
+  var body: some View {
+    Text(text).font(.body.monospaced()).lineLimit(HeldInputOverlay.lineLimit).truncationMode(.head)
+  }
+}
+
+private struct HeldCard<Content: View>: View {
+  @ViewBuilder let content: Content
+
+  var body: some View {
+    content
+      .padding(10)
+      .background {
+        RoundedRectangle(cornerRadius: 10).fill(.regularMaterial).shadow(radius: 4).allowsHitTesting(false)
+      }
+      .padding(16)
   }
 }

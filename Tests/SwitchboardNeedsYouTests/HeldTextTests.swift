@@ -71,6 +71,7 @@ import Testing
     HeldText.Reply(outcome: .typed, launch: nil, reason: nil),
     HeldText.Reply(outcome: .wait, launch: 1_766_000_000_123, reason: nil),
     HeldText.Reply(outcome: .refused, launch: nil, reason: "the session is paused"),
+    HeldText.Reply(outcome: .wait, queued: 900),
   ])
   func theReplySurvivesAnEncodeAndDecode(_ reply: HeldText.Reply) throws {
     #expect(try JSONCoding.decode(HeldText.Reply.self, from: try JSONCoding.encode(reply)) == reply)
@@ -79,6 +80,7 @@ import Testing
   @Test(arguments: [
     (#"{"outcome":"typed"}"#, HeldText.Reply(outcome: .typed, launch: nil, reason: nil)),
     (#"{"outcome":"wait","launch":7}"#, HeldText.Reply(outcome: .wait, launch: 7, reason: nil)),
+    (#"{"outcome":"wait","queued":900}"#, HeldText.Reply(outcome: .wait, queued: 900)),
     (#"{"outcome":"refused","reason":"no"}"#, HeldText.Reply(outcome: .refused, launch: nil, reason: "no")),
   ])
   func theReplyReadsItsWireForm(_ text: String, _ reply: HeldText.Reply) throws {

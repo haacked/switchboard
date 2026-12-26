@@ -36,19 +36,25 @@ public enum HeldText {
   public struct Reply: Codable, Equatable, Sendable {
     public var outcome: Outcome
     /// On `wait` and `typed`, the launch that sbd checked. The app's next request names it, so a later launch never
-    /// gets the text.
+    /// gets the text. A `queued` wait has none, because the launch that the text is for hasn't happened.
     public var launch: Int64?
     /// On `refused`, a sentence that never holds the text.
     public var reason: String?
     /// On `typed`, the pane and the process that got the text. The app's next request for the same prompt names it,
     /// so that sbd adds to the text only there.
     public var pane: String?
+    /// On a `wait` for a start that is queued behind the live cap, when that start queued. The app's next request
+    /// names it, so that only the claude of that start gets the text.
+    public var queued: Int64?
 
-    public init(outcome: Outcome, launch: Int64? = nil, reason: String? = nil, pane: String? = nil) {
+    public init(
+      outcome: Outcome, launch: Int64? = nil, reason: String? = nil, pane: String? = nil, queued: Int64? = nil
+    ) {
       self.outcome = outcome
       self.launch = launch
       self.reason = reason
       self.pane = pane
+      self.queued = queued
     }
   }
 }

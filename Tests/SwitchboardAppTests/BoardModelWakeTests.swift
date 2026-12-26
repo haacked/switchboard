@@ -13,7 +13,7 @@ import Testing
     let sent = await firstRequest { $0.wake("a") }
 
     #expect(sent.op == "open")
-    #expect(sent.args == ["session": "a"])
+    #expect(sent.args == ["session": "a", "keepsQueue": true])
   }
 
   @Test func aWakeMarksTheSessionWakingUntilSbdAnswers() async {

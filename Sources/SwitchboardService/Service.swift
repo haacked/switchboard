@@ -118,9 +118,9 @@ public final class Service {
     var queuedSince: Int64?
     /// What caused the queued start. It is set and cleared with `queuedSince`.
     var queuedTrigger: LaunchTrigger?
-    /// Whether the last start of claude ran from the live cap's queue. While that start's message waits for its
-    /// paste, the session stays in Waiting.
-    var startedFromQueue = false
+    /// The `queuedSince` of the start that ran the current claude from the live cap's queue, or nil when claude
+    /// started another way. While that start's message waits for its paste, the session stays in Waiting.
+    var startedFromQueue: Int64?
     /// When the user opened the stopped session, which starts it ahead of
     /// every queued start. A start of claude clears it.
     var jumpedAt: Int64?
@@ -1171,7 +1171,7 @@ public final class Service {
       } else if let refusal = removalRefusal(id) {
         throw refusal
       }
-      try openSession(id)
+      try openSession(id, keepsQueue: args["keepsQueue"]?.bool == true)
       if Self.isUser(args) { userLooksAtPR(id) }
       if args["terminals"]?.bool == true { return try JSON(encoding: terminals(id, for: origin)) }
       return try JSON(encoding: summary(id, for: origin))
@@ -2286,7 +2286,7 @@ public final class Service {
     let (started, codexProject) = try requireStartable(id)
     let local = started.host == nil
     entries[id]?.jumpedAt = nil
-    entries[id]?.startedFromQueue = false
+    entries[id]?.startedFromQueue = nil
     if local {
       moveToGroupAccount(id)
       trustOwnFolder(id)
@@ -4247,7 +4247,7 @@ public final class Service {
       // Without the event, the session reads Working until `launchPromptWindowMs` passes.
       if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
       // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
-      entries[id]?.startedFromQueue = false
+      entries[id]?.startedFromQueue = nil
       // A relaunch for a held message would start the turn that the pause holds back.
       applyAtTurnEnd(id, now: now)
       relaunchIfDue(id, now: now)
@@ -4405,7 +4405,10 @@ public final class Service {
     if facts.subagentsRunning(now: now) { out.subagents = facts.subagents.count }
     out.pr?.mergeMethod = facts.mergeMethod
     if verdict.state == .readyToMerge, let since = facts.readyToMergeSince { out.since = since }
-    if e.queuedSince != nil { out.queued = true }
+    if let since = e.queuedSince {
+      out.queued = true
+      out.queuedSince = since
+    }
     // The box's reason says why a start waits, and the place in line does not.
     let setupError = s.siteKey.flatMap { sites.site($0)?.setupError }
     let queuedPlace = e.queuedSince != nil && facts.box == nil ? queuedReason(id, onHost: e.session.host) : nil

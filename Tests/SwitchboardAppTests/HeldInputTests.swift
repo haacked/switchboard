@@ -6,17 +6,33 @@ import Testing
 /// Runs a `HeldInput` with a clock that the test moves, and records the effects that it answers with. `prompt` stands
 /// in for claude's prompt: it gets each request that the test answers with `typed`.
 private struct Held {
+  /// When the start that the hold waits for queued.
+  static let queuedAt: Int64 = 900_000
+
+  struct Kept: Equatable {
+    var text: String
+    var reason: String
+    var continues: Bool
+  }
+
   var input = HeldInput()
   var composing = false
   var now: Int64 = 1_000_000
   var sends: [HeldInput.Request] = []
   var notices: [String] = []
   var hints: [String] = []
+  var keeps: [Kept] = []
   var refreshes = 0
   var prompt = ""
 
   /// A hold that `text` started, whose `open` has not answered.
   init(_ text: String = "ab") { key(.text(text)) }
+
+  /// A hold that `text` started in a session whose start waits behind the live cap.
+  init(queued text: String) {
+    input = HeldInput(queued: Self.queuedAt)
+    key(.text(text))
+  }
 
   var changes: [HeldInput.Request.Change] { sends.map(\.change) }
 
@@ -26,6 +42,8 @@ private struct Held {
       case .send(let request): sends.append(request)
       case .notice(let text): notices.append(text)
       case .hint(let text): hints.append(text)
+      case .keep(let text, let reason, let continues):
+        keeps.append(Kept(text: text, reason: reason, continues: continues))
       case .refresh: refreshes += 1
       }
     }
@@ -67,7 +85,12 @@ private struct Held {
     if input.awaitsReply { Issue.record("the hold still asks after 20 requests") }
   }
 
-  mutating func list(live: Bool = true, dialog: Bool = false) { handle(.listed(live: live, dialog: dialog)) }
+  mutating func list(live: Bool = true, dialog: Bool = false, queued: Bool = false) {
+    handle(.listed(live: live, dialog: dialog, queued: queued))
+  }
+
+  /// Answers the request in flight as an sbd whose live cap queued the start.
+  mutating func replyQueued() { handle(.reply(HeldText.Reply(outcome: .wait, queued: Self.queuedAt))) }
 
   /// Moves the clock a minute on in steps, as the model's timer does.
   mutating func runAMinute() { for _ in 0..<240 { advance(250) } }
@@ -98,11 +121,7 @@ private struct Held {
   }
 
   /// A hold whose prompt holds "ab" and that waits for a list.
-  private static func settledHold() -> Held {
-    var held = Phase.asking.held
-    held.typed()
-    return held
-  }
+  private static func settledHold() -> Held { Entrance.neverQueued.settled }
 
   static let edits: [Named<(key: HeldInput.Key, text: String)>] = [
     Named("text", (.text("c"), "abc")),
@@ -1122,5 +1141,697 @@ private struct Held {
     held.list(live: true)
 
     #expect(held.input.isQuiet)
+  }
+
+  // MARK: A queued start
+
+  static let hour: Int64 = 60 * 60_000
+  static let didNotType = "sbd didn't type your text:"
+
+  /// How a hold came to its request in flight. Only one that waited in the queue keeps its text.
+  enum Entrance: CaseIterable {
+    case neverQueued, startedQueued, queuedByAReply
+
+    static let waited: [Entrance] = [.startedQueued, .queuedByAReply]
+
+    /// A hold whose request for "ab" is in flight.
+    fileprivate var asking: Held {
+      switch self {
+      case .neverQueued: return Phase.asking.held
+      case .startedQueued:
+        var held = Held(queued: "ab")
+        held.list(live: false)
+        return held
+      case .queuedByAReply:
+        var held = Phase.asking.held
+        held.replyQueued()
+        held.list(live: false)
+        return held
+      }
+    }
+
+    /// A hold whose prompt holds "ab" and that waits for a list.
+    fileprivate var settled: Held {
+      var held = asking
+      held.typed()
+      return held
+    }
+  }
+
+  @Test func aQueuedHoldSendsNothingAndStaysForAnHour() {
+    var held = Held(queued: "ab")
+
+    for _ in 0..<60 { held.advance(Self.hour / 60) }
+
+    #expect(held.input.isQueued)
+    #expect(held.input.waitedInQueue)
+    #expect(held.input.captures)
+    #expect(held.input.text == "ab")
+    #expect(held.sends.isEmpty)
+    #expect(held.refreshes == 0)
+    #expect(held.notices.isEmpty)
+    #expect(held.keeps.isEmpty)
+  }
+
+  @Test(arguments: edits)
+  func aKeyChangesTheTextOfAQueuedHoldAndSendsNothing(_ edit: Named<(key: HeldInput.Key, text: String)>) {
+    var held = Held(queued: "ab")
+
+    held.key(edit.value.key)
+
+    #expect(held.input.isQueued)
+    #expect(held.input.text == edit.value.text)
+    #expect(held.sends.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test func escDiscardsTheTextOfAQueuedHold() {
+    var held = Held(queued: "ab")
+
+    held.key(.cancel)
+    held.key(.text("c"))
+
+    #expect(held.notices == ["Your text was discarded."])
+    #expect(held.keeps.isEmpty)
+    #expect(held.input.isQuiet)
+    held.advance(Self.quiet)
+    #expect(!held.input.captures)
+    #expect(held.sends.isEmpty)
+  }
+
+  /// A click can have sent an `open` before the hold began.
+  @Test(arguments: [true, false])
+  func anAnswerOfOpenChangesNothingInAQueuedHold(fails: Bool) {
+    var held = Held(queued: "ab")
+    let before = held
+
+    held.handle(fails ? .openFailed("no room") : .opened)
+
+    #expect(held.input == before.input)
+    #expect(held.sends.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func aListWithoutTheQueueSendsAtOnceWithAFreshDeadline(live: Bool) throws {
+    var held = Held(queued: "ab")
+    held.advance(Self.hour)
+
+    held.list(live: live)
+
+    #expect(!held.input.isQueued)
+    #expect(held.input.waitedInQueue)
+    try #require(held.sends.count == 1)
+    #expect(held.sends[0].change == .text("ab"))
+    #expect(held.sends[0].launch == nil)
+    #expect(held.sends[0].pane == nil)
+    #expect(held.sends[0].fromQueue == Held.queuedAt)
+    #expect(held.sends[0].expires == held.now + Self.deadline)
+  }
+
+  @Test(arguments: [true, false])
+  func aListThatStillShowsTheQueueChangesNothing(dialog: Bool) {
+    var held = Held(queued: "ab")
+    let before = held
+
+    held.list(live: false, dialog: dialog, queued: true)
+
+    #expect(held.input == before.input)
+    #expect(held.sends.isEmpty)
+  }
+
+  /// Only a queued reply puts a hold that already asks into the queue.
+  @Test(arguments: Phase.allCases)
+  func aListThatShowsTheQueueChangesNothingInAnotherPhase(_ phase: Phase) {
+    var held = phase.held
+    let before = held
+
+    held.list(live: false, queued: true)
+
+    #expect(held.input == before.input)
+    #expect(held.sends == before.sends)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test func aStartThatRunsWhileTheUserComposesSendsNothingUntilTheCommit() {
+    var held = Held(queued: "ab")
+    held.composing = true
+
+    held.list()
+    held.advance(5_000)
+    #expect(!held.input.isQueued)
+    #expect(held.sends.isEmpty)
+    held.composing = false
+    held.key(.text("に"))
+
+    #expect(held.changes == [.text("abに")])
+    #expect(held.sends.first?.fromQueue == Held.queuedAt)
+  }
+
+  @Test func aQueuedHoldWithNoTextEndsOnlyWhenClaudeRuns() {
+    var held = Held(queued: "a")
+    held.key(.delete)
+    held.advance(Self.hour)
+
+    held.list(live: false, queued: true)
+    #expect(held.input.isQueued)
+    held.list(live: true)
+
+    #expect(!held.input.captures)
+    #expect(held.sends.isEmpty)
+    #expect(held.notices.isEmpty)
+    #expect(held.keeps.isEmpty)
+  }
+
+  /// The list can show that the start ran before claude runs.
+  @Test func aQueuedHoldWithNoTextStaysUntilClaudeRuns() {
+    var held = Held(queued: "a")
+    held.key(.delete)
+
+    held.list(live: false)
+    #expect(held.input.captures)
+    held.key(.text("z"))
+
+    #expect(held.changes == [.text("z")])
+    #expect(held.sends.first?.fromQueue == Held.queuedAt)
+  }
+
+  /// The launch that the text is for has not happened, so the request after the queue names none. The start can also
+  /// queue again.
+  @Test func aQueuedReplyPutsTheHoldInTheQueueEachTime() {
+    var held = Phase.asking.held
+
+    for round in 1...3 {
+      held.replyQueued()
+      #expect(held.input.isQueued)
+      #expect(held.input.waitedInQueue)
+      held.advance(Self.hour)
+      #expect(held.sends.count == round)
+
+      held.list(live: false)
+
+      #expect(held.sends.count == round + 1)
+      #expect(held.sends.last?.launch == nil)
+      #expect(held.sends.last?.fromQueue == Held.queuedAt)
+      #expect(held.sends.last?.expires == held.now + Self.deadline)
+    }
+    #expect(held.notices.isEmpty)
+    #expect(held.keeps.isEmpty)
+  }
+
+  /// sbd checks a named launch itself, so only a request without one says that the text waited in the queue.
+  @Test(arguments: Entrance.allCases)
+  func aRequestSaysThatTheTextWaitedInTheQueueUntilItNamesALaunch(_ entrance: Entrance) {
+    var held = entrance.asking
+    let waited = entrance != .neverQueued
+    #expect(held.sends.last?.fromQueue == (waited ? Held.queuedAt : nil))
+
+    held.reply(.wait)
+    held.advance(Self.retry)
+    #expect(held.sends.last?.launch == nil)
+    #expect(held.sends.last?.fromQueue == (waited ? Held.queuedAt : nil))
+    held.reply(.wait, launch: 7)
+    held.advance(Self.retry)
+    #expect(held.sends.last?.launch == 7)
+    #expect(held.sends.last?.fromQueue == nil)
+    held.typed()
+    held.key(.text("c"))
+
+    #expect(held.sends.last?.change == .text("c"))
+    #expect(held.sends.last?.fromQueue == nil)
+  }
+
+  // MARK: Kept text
+
+  /// Each way that a hold ends without the user's Esc, while a request for text is in flight or waits.
+  enum Loss: CaseIterable {
+    case refused, sbdError, lost, deadline, lateRefused, lateWait, lateError, lateLost, noAnswer
+
+    /// Whether the reason starts with the sentence for a refusal and for the deadline.
+    var namesTheCause: Bool { [.refused, .deadline, .lateRefused, .lateWait].contains(self) }
+
+    fileprivate func apply(to held: inout Held) throws {
+      let expires = try #require(held.sends.last?.expires)
+      switch self {
+      case .refused, .sbdError, .lost, .deadline: break
+      case .lateRefused, .lateWait, .lateError, .lateLost, .noAnswer: held.advance(to: expires)
+      }
+      #expect(held.keeps.isEmpty)
+      #expect(held.notices.isEmpty)
+      switch self {
+      case .refused, .lateRefused: held.reply(.refused, reason: HeldInputTests.reason)
+      case .sbdError, .lateError: held.handle(.replyFailed("tmux went away"))
+      case .lost, .lateLost: held.handle(.replyFailed(nil))
+      case .deadline:
+        held.reply(.wait, launch: 7)
+        held.advance(to: expires)
+      case .lateWait: held.reply(.wait, launch: 7)
+      case .noAnswer:
+        held.advance(to: expires + HeldInputTests.lostReply - 1)
+        #expect(held.keeps.isEmpty)
+        #expect(held.notices.isEmpty)
+        held.advance(1)
+      }
+    }
+  }
+
+  struct Asked: Sendable, CustomTestStringConvertible {
+    var entrance: Entrance
+    /// Whether sbd typed a first part, which claude can have lost since then.
+    var earlier: Bool
+
+    var testDescription: String { "\(entrance)\(earlier ? " with an earlier part" : "")" }
+
+    static let all = Entrance.allCases.flatMap { entrance in
+      [true, false].map { Asked(entrance: entrance, earlier: $0) }
+    }
+  }
+
+  @Test(arguments: Asked.all, Loss.allCases)
+  func anEndThatTheUserDidNotCauseKeepsAllTextOfAHoldThatWaited(_ asked: Asked, _ loss: Loss) throws {
+    let (entrance, earlier) = (asked.entrance, asked.earlier)
+    var held = entrance.asking
+    held.key(.text("c"))
+    if earlier {
+      held.typed()
+      held.key(.text("d"))
+    }
+
+    try loss.apply(to: &held)
+
+    if entrance == .neverQueued {
+      #expect(held.keeps.isEmpty)
+      #expect(held.notices.count == 1)
+    } else {
+      #expect(held.keeps.map(\.text) == [earlier ? "abcd" : "abc"])
+      #expect(held.keeps.first?.continues == false)
+      #expect(held.notices.isEmpty)
+      let reason = held.keeps.first?.reason ?? ""
+      if loss.namesTheCause { #expect(reason.hasPrefix(Self.didNotType)) }
+      if loss == .refused || loss == .lateRefused { #expect(reason.contains(Self.reason)) }
+      #expect(!reason.isEmpty)
+      #expect(!reason.contains("discarded"))
+      #expect(!reason.contains("abc"))
+    }
+    #expect(held.input.isQuiet)
+    let sent = held.sends.count
+    held.runAMinute()
+    #expect(held.sends.count == sent)
+    #expect(!held.input.captures)
+  }
+
+  @Test(arguments: Loss.allCases)
+  func aKeptReasonSaysThatThePromptMayHoldAnEarlierPart(_ loss: Loss) throws {
+    var plain = Entrance.startedQueued.asking
+    var partly = Entrance.startedQueued.settled
+    partly.key(.text("c"))
+
+    try loss.apply(to: &plain)
+    try loss.apply(to: &partly)
+
+    let reason = try #require(partly.keeps.first?.reason)
+    #expect(reason != plain.keeps.first?.reason)
+    #expect(reason.contains("may"))
+    #expect(reason.contains("prompt"))
+  }
+
+  /// A Delete takes the character out of the kept text too, although the prompt can still hold it.
+  @Test func theKeptTextIsTheTextAsTheUserLastEditedIt() {
+    var held = Entrance.startedQueued.asking
+    held.keys([.delete, .text("x"), .newline])
+
+    held.reply(.refused, reason: Self.reason)
+
+    #expect(held.keeps.map(\.text) == ["ax\n"])
+  }
+
+  // MARK: The deadline of a hold that waited, with a request in flight
+
+  /// A hold that waited, just past its deadline with its request in flight.
+  private static func late(_ entrance: Entrance) -> Held {
+    var held = entrance.asking
+    held.advance(deadline)
+    return held
+  }
+
+  @Test(arguments: Entrance.waited)
+  func theDeadlineDoesNotEndAHoldThatWaitedWhileARequestIsInFlight(_ entrance: Entrance) {
+    var held = Self.late(entrance)
+    let sent = held.sends.count
+
+    held.keys([.text("c"), .delete, .paste("d\ne")])
+
+    #expect(!held.input.isCancelling)
+    #expect(!held.input.isQuiet)
+    #expect(held.input.text == "abd\ne")
+    #expect(held.sends.count == sent)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test(arguments: Entrance.waited)
+  func aLateTypedReplySettlesAHoldThatWaited(_ entrance: Entrance) {
+    var held = Self.late(entrance)
+
+    held.typed()
+
+    #expect(held.input.isSettled)
+    #expect(held.refreshes == 1)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.isEmpty)
+    held.list(live: true)
+    #expect(!held.input.captures)
+  }
+
+  @Test(arguments: Entrance.waited)
+  func aLateTypedReplySendsTheRestOfAHoldThatWaited(_ entrance: Entrance) {
+    var held = Self.late(entrance)
+    held.key(.text("c"))
+
+    held.typed()
+
+    #expect(held.sends.last?.change == .text("c"))
+    #expect(held.sends.last?.launch == 7)
+    #expect(held.sends.last?.pane == "%1 42")
+    #expect(held.sends.last?.expires == held.now + Self.deadline)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test(arguments: Entrance.waited, [HeldText.Outcome.refused, .wait])
+  func textTypedAfterTheDeadlineIsKeptWithTheRest(_ entrance: Entrance, _ outcome: HeldText.Outcome) {
+    var held = Self.late(entrance)
+    held.key(.text("c"))
+
+    held.reply(outcome, reason: Self.reason)
+
+    #expect(held.keeps.map(\.text) == ["abc"])
+  }
+
+  @Test(arguments: Entrance.waited)
+  func aLateQueuedReplyPutsTheHoldBackInTheQueue(_ entrance: Entrance) {
+    var held = Self.late(entrance)
+    let sent = held.sends.count
+
+    held.replyQueued()
+    held.advance(Self.hour)
+
+    #expect(held.input.isQueued)
+    #expect(held.input.text == "ab")
+    #expect(held.sends.count == sent)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
+  /// sbd typed nothing and the start still waits, so the hold goes into the queue also when it had not waited before.
+  @Test func aLateQueuedReplyPutsAHoldThatNeverWaitedInTheQueue() {
+    var held = Phase.asking.held
+    held.advance(Self.deadline)
+
+    held.replyQueued()
+
+    #expect(held.input.isQueued)
+    #expect(held.input.waitedInQueue)
+    #expect(held.input.text == "ab")
+    #expect(held.notices.isEmpty)
+    #expect(held.keeps.isEmpty)
+  }
+
+  /// The hold goes on when the start turns out to be queued, so it must not lack what the user typed meanwhile.
+  @Test func keysWhileALateReplyIsAwaitedStayInAHoldThatThenQueues() {
+    var held = Phase.asking.held
+    held.advance(Self.deadline)
+    held.keys([.text("cde"), .delete, .newline])
+
+    held.replyQueued()
+
+    #expect(held.input.isQueued)
+    #expect(held.input.text == "abcd\n")
+  }
+
+  @Test func escWhileALateReplyIsAwaitedStillDiscards() {
+    var held = Phase.asking.held
+    held.advance(Self.deadline)
+    held.key(.cancel)
+
+    held.replyQueued()
+
+    #expect(held.notices == ["Your text was discarded."])
+    #expect(!held.input.isQueued)
+  }
+
+  /// claude can have stopped right after sbd typed. Only a list says so, and a slow refresh takes longer than the
+  /// time that a hold otherwise waits for one.
+  @Test func aHoldThatWaitedStaysUntilAListShowsWhetherItsTextIsLost() {
+    var held = Entrance.startedQueued.settled
+    held.advance(10 * Self.settled)
+    #expect(held.input.captures)
+
+    held.list(live: false)
+
+    #expect(held.keeps.map(\.text) == ["ab"])
+  }
+
+  /// The user deleted what sbd typed and composes new text, so the hold's own text is empty when it ends.
+  @Test func textComposedInAnEmptiedPromptIsKept() {
+    var held = Entrance.startedQueued.settled
+    held.keys([.delete, .delete])
+    held.advance(0)
+    held.composing = true
+
+    held.reply(.refused, reason: Self.reason)
+    #expect(held.notices.isEmpty)
+    held.composing = false
+    held.key(.text("に"))
+
+    #expect(held.keeps.map(\.text) == ["に"])
+    #expect(held.keeps.first?.reason.contains(Self.reason) == true)
+  }
+
+  /// The model's timer ticks every 100 ms, so a reply can arrive after the deadline and before its tick.
+  @Test(arguments: [
+    HeldText.Reply(outcome: .typed, launch: 7, pane: "%1 42"), .init(outcome: .wait, launch: 7),
+    .init(outcome: .refused, reason: reason), .init(outcome: .wait, queued: Held.queuedAt),
+  ])
+  func aLateReplyToAHoldThatWaitedReadsTheSameBeforeAndAfterItsTick(_ reply: HeldText.Reply) {
+    func run(ticked: Bool) -> Held {
+      var held = Entrance.startedQueued.asking
+      held.key(.text("c"))
+      held.now += Self.deadline + 10
+      if ticked { held.handle(.tick) }
+      held.handle(.reply(reply))
+      return held
+    }
+
+    let (early, late) = (run(ticked: false), run(ticked: true))
+
+    #expect(early.input == late.input)
+    #expect(early.keeps == late.keeps)
+    #expect(early.sends == late.sends)
+    #expect(early.notices == late.notices)
+  }
+
+  // MARK: Esc in a hold that waited
+
+  /// Esc is the user's own discard, before and after the deadline, whatever sbd then answers.
+  @Test(arguments: [true, false], Answer.allCases)
+  func escNeverKeepsText(late: Bool, _ answer: Answer) throws {
+    var held = late ? Self.late(.startedQueued) : Entrance.startedQueued.asking
+    let expires = try #require(held.sends.last?.expires)
+    held.keys([.text("c"), .cancel])
+
+    switch answer {
+    case .typed: held.typed()
+    case .refused: held.reply(.refused, reason: Self.reason)
+    case .wait: held.reply(.wait, launch: 7)
+    case .sbdError: held.handle(.replyFailed("tmux went away"))
+    case .lost: held.handle(.replyFailed(nil))
+    case .none: held.advance(to: expires + Self.lostReply)
+    }
+    held.key(.text("d"))
+
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.count == 1)
+    #expect(held.input.isQuiet)
+  }
+
+  /// The prompt never got the text, so a start that queued must not bring the hold back.
+  @Test(arguments: [true, false])
+  func aQueuedReplyAfterEscDiscards(late: Bool) {
+    var held = late ? Self.late(.startedQueued) : Phase.asking.held
+    held.key(.cancel)
+
+    held.replyQueued()
+
+    #expect(!held.input.isQueued)
+    #expect(held.input.isQuiet)
+    #expect(held.notices == ["Your text was discarded."])
+    #expect(held.keeps.isEmpty)
+  }
+
+  // MARK: Lists after sbd typed for a hold that waited
+
+  @Test(arguments: Entrance.waited)
+  func aStopAfterTheTextReachedThePromptKeepsTheText(_ entrance: Entrance) {
+    var held = entrance.settled
+
+    held.list(live: false)
+
+    #expect(held.keeps.map(\.text) == ["ab"])
+    #expect(held.keeps.first?.continues == false)
+    #expect(held.keeps.first?.reason.isEmpty == false)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test func aStopAfterTheUserEmptiedThePromptKeepsNothing() {
+    var held = Entrance.startedQueued.settled
+    held.keys([.delete, .delete])
+    held.typeEverything()
+
+    held.list(live: false)
+
+    #expect(!held.input.captures)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test func aRunningClaudeAfterTypedKeepsNothing() {
+    var held = Entrance.startedQueued.settled
+
+    held.list(live: true)
+
+    #expect(!held.input.captures)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
+  /// The prompt holds the first text, so only what the user types at the dialog has nowhere to go. A real pane sends
+  /// an empty text before the text of each key.
+  @Test(arguments: Entrance.allCases)
+  func textTypedAtADialogThatEndedASettledHoldIsKeptOnlyWhenTheHoldWaited(_ entrance: Entrance) {
+    var held = entrance.settled
+    held.list(live: true, dialog: true)
+    #expect(held.input.isQuiet)
+    #expect(held.keeps.isEmpty)
+    let sent = held.sends.count
+
+    held.keys([.text(""), .text("y"), .text(""), .paste("z\r\n\u{1B}w")])
+
+    if entrance == .neverQueued {
+      #expect(held.keeps.isEmpty)
+    } else {
+      #expect(held.keeps.map(\.text) == ["y", "z\nw"])
+      #expect(held.keeps.map(\.continues) == [false, true])
+      #expect(held.keeps.allSatisfy { $0.reason.contains("dialog") })
+    }
+    #expect(held.notices.isEmpty)
+    #expect(held.sends.count == sent)
+  }
+
+  /// The hold has no text when the dialog shows, but the user can still be typing.
+  @Test func textTypedAtADialogThatEndedAnEmptyHoldThatWaitedIsKept() {
+    var held = Held(queued: "a")
+    held.key(.delete)
+
+    held.list(live: true, dialog: true)
+    held.key(.text("y"))
+
+    #expect(held.keeps.map(\.text) == ["y"])
+    #expect(held.keeps.first?.continues == false)
+    #expect(held.sends.isEmpty)
+  }
+
+  // MARK: Quiet after kept text
+
+  /// A hold whose text "ab" was kept, and that now swallows the rest of what the user types.
+  private static func kept() -> Held {
+    var held = Entrance.startedQueued.asking
+    held.reply(.refused, reason: reason)
+    return held
+  }
+
+  @Test(arguments: [
+    Named("text", (HeldInput.Key.text("c\r\u{1B}"), "c\n")), Named("a paste", (.paste("c\r\nd"), "c\nd")),
+    Named("Shift+Return", (.newline, "\n")),
+  ])
+  func textInQuietGoesOnFromTheKeptText(_ row: Named<(HeldInput.Key, String)>) {
+    var held = Self.kept()
+    held.advance(900)
+
+    held.key(row.value.0)
+
+    #expect(held.keeps.map(\.text) == ["ab", row.value.1])
+    #expect(held.keeps.map(\.continues) == [false, true])
+    held.advance(Self.quiet - 1)
+    #expect(held.input.captures)
+    held.advance(1)
+    #expect(!held.input.captures)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test(arguments: [HeldInput.Key.delete, .cancel, .other, .text("")])
+  func aKeyWithoutTextInQuietLeavesTheKeptTextAlone(_ key: HeldInput.Key) {
+    var held = Self.kept()
+
+    held.key(key)
+
+    #expect(held.keeps.map(\.text) == ["ab"])
+    #expect(held.notices.isEmpty)
+    #expect(held.input.captures)
+  }
+
+  @Test func aClickEndsQuietAfterKeptText() {
+    var held = Self.kept()
+
+    held.key(.click)
+
+    #expect(!held.input.captures)
+    #expect(held.keeps.map(\.text) == ["ab"])
+  }
+
+  /// The composition can begin before the text is kept or during quiet. Its commit belongs to the kept text.
+  @Test(arguments: [true, false])
+  func quietAfterKeptTextLastsUntilTheUserCommits(composingBefore: Bool) {
+    var held = Entrance.startedQueued.asking
+    held.composing = composingBefore
+    held.reply(.refused, reason: Self.reason)
+    held.composing = true
+
+    held.advance(500)
+    held.advance(5 * Self.quiet)
+    #expect(held.input.captures)
+    held.composing = false
+    held.key(.text("に"))
+
+    #expect(held.keeps.map(\.text) == ["ab", "に"])
+    #expect(held.keeps.map(\.continues) == [false, true])
+    #expect(held.keeps.allSatisfy { !$0.reason.contains(HeldInput.composedDiscarded) })
+    #expect(held.notices.isEmpty)
+    held.advance(Self.quiet)
+    #expect(!held.input.captures)
+  }
+
+  @Test func aClickWhileTheUserComposesDoesNotEndQuietAfterKeptText() {
+    var held = Self.kept()
+    held.composing = true
+
+    held.key(.click)
+    #expect(held.input.captures)
+    held.composing = false
+    held.key(.text("に"))
+
+    #expect(held.keeps.map(\.text) == ["ab", "に"])
+  }
+
+  @Test func quietAfterKeptTextEndsWhenTheUserCancelsTheComposition() {
+    var held = Self.kept()
+    held.composing = true
+    held.advance(5 * Self.quiet)
+    held.composing = false
+
+    held.advance(Self.quiet)
+
+    #expect(!held.input.captures)
+    #expect(held.keeps.map(\.text) == ["ab"])
   }
 }

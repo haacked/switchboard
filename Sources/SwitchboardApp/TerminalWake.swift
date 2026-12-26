@@ -43,6 +43,8 @@ enum TerminalWake {
 }
 
 extension SessionSummary {
+  /// Whether the session has a Claude pane whose claude is stopped.
+  var showsStoppedClaude: Bool { hasTerminals && !live && !waitsToStart }
   /// A queued session waits for a live slot, and the header's Start Now starts it.
-  var wakesOnTerminalInput: Bool { hasTerminals && !live && queued != true && !waitsToStart }
+  var wakesOnTerminalInput: Bool { showsStoppedClaude && queued != true }
 }

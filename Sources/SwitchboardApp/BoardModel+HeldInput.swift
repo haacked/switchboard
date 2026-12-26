@@ -1,6 +1,12 @@
 import AppKit
 import SwitchboardCore
 
+/// Text that sbd could not type into claude's prompt, for the user to copy. It can be a secret, so it stays in memory.
+struct KeptText: Equatable {
+  var text: String
+  var reason: String
+}
+
 /// The input that stopped sessions' Claude panes hold, by session id. It is apart from `BoardModel`, because each held
 /// key changes it and only the pane's overlay shows it.
 @MainActor
@@ -12,6 +18,9 @@ final class HeldInputStore: ObservableObject {
   @Published var inputs: [String: HeldInput] = [:]
   /// What happened to a session's last held text when sbd did not simply type it.
   @Published var notices: [String: String] = [:]
+  /// The text that each session's holds handed back, with the reason of the last one. Only the user or the session's
+  /// removal clears it.
+  @Published var kept: [String: KeptText] = [:]
 
   /// The number of each hold.
   var holds: [String: Int] = [:]
@@ -31,7 +40,8 @@ final class HeldInputStore: ObservableObject {
 }
 
 /// The text that a stopped session's Claude pane takes before claude can read it. The app holds the text until sbd
-/// types it into claude's prompt, or discards it and says why. The text can be a secret, so no log gets it.
+/// types it into claude's prompt, keeps it for the user to copy, or discards it and says why. The text can be a
+/// secret, so no log gets it.
 extension BoardModel {
   private static let heldTick = Duration.milliseconds(100)
 
@@ -70,16 +80,22 @@ extension BoardModel {
     if held.notices[id] != nil { held.notices[id] = nil }
     // The pane's monitor and a pending insert read the hold only when the model redraws the views.
     objectWillChange.send()
-    held.inputs[id] = HeldInput()
+    // A start that already waits needs no `open`, and the pane shows at once why it waits.
+    let queued = allSessions.first { $0.id == id }?.queuedSince
+    held.inputs[id] = HeldInput(queued: queued)
     held.lastHold += 1
     held.holds[id] = held.lastHold
     handleHeld(.key(key), id)
-    startHeldTimer(id)
-    wake(id)
+    if queued == nil { wake(id) }
   }
 
-  private func startHeldTimer(_ id: String) {
-    held.timers[id]?.cancel()
+  /// Runs the hold's timer, except while the hold waits for a queued start, which can take hours.
+  private func updateHeldTimer(_ id: String) {
+    guard let input = held.inputs[id], !input.isQueued else {
+      held.timers.removeValue(forKey: id)?.cancel()
+      return
+    }
+    guard held.timers[id] == nil else { return }
     held.timers[id] = Task { [weak self] in
       while (try? await Task.sleep(for: Self.heldTick)) != nil, let self, held.inputs[id] != nil {
         handleHeld(.tick, id)
@@ -101,6 +117,7 @@ extension BoardModel {
       // Assigning a `@Published` property redraws the overlay, even for an equal value.
       held.inputs[id] = input
     }
+    updateHeldTimer(id)
     // The hint would hide the text that the hold shows while it has some to type.
     if !input.isSettled, held.notices[id] == HeldInput.keyDidNothing { held.notices[id] = nil }
     for effect in effects {
@@ -115,8 +132,14 @@ extension BoardModel {
         held.notices[id] = text
         // Text that the user still composes belongs to the discarded text.
         held.panes[id]?.view?.terminal.dropMarkedText()
+      case .keep(let text, let reason, let continues): keep(text, reason, continues: continues, id)
       }
     }
+  }
+
+  private func keep(_ text: String, _ reason: String, continues: Bool, _ id: String) {
+    let earlier = held.kept[id].map { continues ? $0.text : $0.text + "\n" } ?? ""
+    held.kept[id] = KeptText(text: earlier + text, reason: reason)
   }
 
   private func endHold(_ id: String) {
@@ -138,6 +161,7 @@ extension BoardModel {
     }
     if let launch = request.launch { args["launch"] = .number(Double(launch)) }
     if let pane = request.pane { args["pane"] = .string(pane) }
+    if let since = request.fromQueue { args["fromQueue"] = .number(Double(since)) }
     perform(
       "type-held", args, on: heldWork,
       then: { json in
@@ -163,18 +187,19 @@ extension BoardModel {
     return held.refreshes
   }
 
-  /// Forgets the holds and notices of the sessions that are not in `list`, and tells each other hold what the list
-  /// shows. `began` is the number of the refresh that read the list. Only a refresh that began after sbd's last
+  /// Forgets the holds, notices, and kept text of the sessions that are not in `list`, and tells each other hold what
+  /// the list shows. `began` is the number of the refresh that read the list. Only a refresh that began after sbd's last
   /// answer to a hold asked sbd after it, so an earlier one says nothing about the claude that got the text.
   func dropStaleHeldInput(_ list: [SessionSummary], began: Int) {
-    guard !(held.inputs.isEmpty && held.notices.isEmpty) else { return }
+    guard !(held.inputs.isEmpty && held.notices.isEmpty && held.kept.isEmpty) else { return }
     let ids = Set(list.map(\.id))
-    for id in Set(held.inputs.keys).union(held.notices.keys).subtracting(ids) {
+    for id in Set(held.inputs.keys).union(held.notices.keys).union(held.kept.keys).subtracting(ids) {
       endHold(id)
       held.notices[id] = nil
+      held.kept[id] = nil
     }
     for s in list where held.inputs[s.id] != nil && began > held.repliedAt[s.id] ?? 0 {
-      handleHeld(.listed(live: s.live, dialog: Self.showsDialog(s)), s.id)
+      handleHeld(.listed(live: s.live, dialog: Self.showsDialog(s), queued: s.queued == true), s.id)
     }
   }
 }
