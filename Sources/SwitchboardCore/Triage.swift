@@ -521,7 +521,7 @@ extension SessionFacts {
 
   /// Whether the user or a Claude Code answered the session's own summary card. A submit whose delivery is unknown
   /// doesn't count, because only its card offers Resend.
-  var ownSummaryAnswered: Bool {
+  public var ownSummaryAnswered: Bool {
     guard let ref = ownSummaryRef else { return false }
     return sessionSummaryMessaged || (submittedDecisionsRef == ref && decisionsDelivery != .unknown)
   }

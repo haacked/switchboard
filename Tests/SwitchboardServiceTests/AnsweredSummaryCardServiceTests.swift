@@ -4,23 +4,75 @@ import Testing
 
 @testable import SwitchboardService
 
-/// A choice on the session's own summary card while the terminal shows no prompt box (#1084).
+/// Where a message to a session with a summary card comes from, and whether it answers the card.
+enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
+  case ownOption, ownOptionFromClaude, slashOption, slashOptionOnThePhone, replyOption, replyOptionWithASlash
+  case ownOptionWithARulesText
+  case ruleOption, reviewThreadOption
+  case typedInTheInbox, typedSlashCommand, typedLogin
+  case boardMerge, withoutARef
+
+  var answers: Bool {
+    switch self {
+    case .ownOption, .ownOptionFromClaude, .slashOption, .slashOptionOnThePhone, .replyOption, .replyOptionWithASlash,
+      .ownOptionWithARulesText, .typedInTheInbox:
+      true
+    case .ruleOption, .reviewThreadOption, .typedSlashCommand, .typedLogin, .boardMerge, .withoutARef: false
+    }
+  }
+
+  /// A card of a blocked claude shows no option of a PR rule and no review thread option.
+  var worksWithoutABox: Bool { self != .ruleOption && self != .reviewThreadOption }
+
+  var testDescription: String { rawValue }
+}
+
+/// A message to a session whose own summary card gives its item (#1084).
 @Suite struct AnsweredSummaryCardServiceTests {
-  static let card: JSON = [
-    "summary": "It asks which way to go.",
-    "options": [
+  static let mergeMain = Attention.mergeBaseMessage(base: "main")
+
+  static func card(_ message: CardMessage) -> JSON {
+    var options: [JSON] = [
       ["label": "Ship it", "action": "send", "message": "ship it"], ["label": "Tell it", "action": "reply"],
       ["label": "Compact it", "action": "send", "message": "/compact"],
-    ],
-  ]
+    ]
+    if message == .ownOptionWithARulesText {
+      options.append(["label": "Do the merge", "action": "send", "message": .string(mergeMain)])
+    }
+    return ["summary": "It asks which way to go.", "options": .array(options)]
+  }
+
+  /// A PR that conflicts with main, or one that is ready to merge with an open review thread.
+  static func pr(_ message: CardMessage) throws -> PullRequest {
+    let threads = message == .reviewThreadOption
+    var pr = PullRequest(
+      id: "PR_42", number: 42, url: "https://github.com/acme/widgets/pull/42", repo: "acme/widgets", head: "feature",
+      headSha: "abc123", mergeable: threads ? .mergeable : .conflicting,
+      reviewDecision: threads ? .approved : nil,
+      verdicts: threads ? [Review(author: "ann", state: "APPROVED", commit: "abc123")] : [],
+      checks: "SUCCESS", reviewRequests: [], trunkConfig: false, reviewDecisionRead: true, mergeQueue: false)
+    pr.codeOwnerRequests = []
+    let thread: JSON = [
+      "rootId": 7, "url": "https://github.com/acme/widgets/pull/42#discussion_r7", "path": "a.swift", "line": 3,
+      "outdated": false, "author": "ann", "excerpt": "Why?", "replied": false,
+    ]
+    pr.mergeDetails = MergeDetails(
+      threads: 1, threadsRead: 1, openThreads: 1,
+      threadDetails: [try JSONCoding.convert(thread, to: MergeDetails.ThreadDetail.self)])
+    return pr
+  }
 
   /// Runs `body` with the item of a session's summary card. The session pauses when its turn ends, so sbd queues each
   /// message.
-  static func withCard(after events: [Event] = [], _ body: (Service, TriageItem) throws -> Void) throws {
+  static func withCard(_ message: CardMessage = .ownOption, _ body: (Service, TriageItem) throws -> Void) throws {
     try withService { service, _ in
       try service.addLive("s1", name: "s1")
+      let events = [
+        event("UserPromptSubmit", 1, ["prompt": "go"]), stop(2, 2, "Pushed."),
+        event("pr", 3, ["pr": try JSON(encoding: pr(message)), "comments": []]),
+      ]
       service.queue.sync { for e in events { service.entries["s1"]?.facts.apply(e) } }
-      let set = service.handleOnLargeStack(Request(op: "summary-set", args: ["session": "s1", "card": card]))
+      let set = service.handleOnLargeStack(Request(op: "summary-set", args: ["session": "s1", "card": card(message)]))
       try #require(set.ok, "\(set.error ?? "")")
       service.queue.sync { service.entries["s1"]?.session.atTurnEnd = Box(.pause(pauseOf(), requested: 1_000)) }
       try body(service, try service.shownItem("s1"))
@@ -28,14 +80,42 @@ import Testing
   }
 
   static func choose(
-    _ service: Service, _ item: TriageItem, option: String = "Ship it", insideClaude: Bool = false
-  ) -> Response {
-    service.handleOnLargeStack(
-      Request(
-        op: "choose",
-        args: [
-          "session": "s1", "ref": .string(item.ref), "option": .string(option), "insideClaude": .bool(insideClaude),
-        ]))
+    _ service: Service, _ item: TriageItem, option: String = "Ship it", _ extra: [String: JSON] = [:],
+    caller: Caller = .inProcess
+  ) throws -> Response {
+    let i = try #require(item.options.firstIndex { $0.label == option }, "\(item.options.map(\.label))")
+    let args: [String: JSON] = [
+      "session": "s1", "ref": .string(item.ref), "option": .string(String(i + 1)), "label": .string(option),
+      "action": .string(item.options[i].action.rawValue),
+    ]
+    return service.handleOnLargeStack(
+      Request(op: "choose", args: .object(args.merging(extra) { $1 })), caller: caller)
+  }
+
+  static func send(_ service: Service, _ text: String, _ extra: [String: JSON]) -> Response {
+    let args: [String: JSON] = ["session": "s1", "text": .string(text)]
+    return service.handleOnLargeStack(Request(op: "send", args: .object(args.merging(extra) { $1 })))
+  }
+
+  static func deliver(_ message: CardMessage, _ service: Service, _ item: TriageItem) throws -> Response {
+    let ref = JSON.string(item.ref)
+    return switch message {
+    case .ownOption: try choose(service, item)
+    case .ownOptionFromClaude: try choose(service, item, ["insideClaude": true])
+    case .slashOption: try choose(service, item, option: "Compact it")
+    case .slashOptionOnThePhone:
+      try choose(service, item, option: "Compact it", caller: .web(device: "phone-1"))
+    case .replyOption: try choose(service, item, option: "Tell it", ["text": "not yet"])
+    case .replyOptionWithASlash: try choose(service, item, option: "Tell it", ["text": "/compact"])
+    case .ownOptionWithARulesText: try choose(service, item, option: "Do the merge")
+    case .ruleOption: try choose(service, item, option: "Merge main")
+    case .reviewThreadOption: try choose(service, item, option: "Evaluate review comments")
+    case .typedInTheInbox: send(service, "ship it tomorrow", ["ref": ref, "via": "inbox"])
+    case .typedSlashCommand: send(service, "/compact", ["ref": ref, "via": "inbox"])
+    case .typedLogin: send(service, "/login", ["ref": ref, "via": "inbox"])
+    case .boardMerge: send(service, mergeMain, ["ref": ref, "via": "field"])
+    case .withoutARef: send(service, "hello", [:])
+    }
   }
 
   static func loseBox(_ service: Service) {
@@ -44,78 +124,56 @@ import Testing
 
   static func sent(_ service: Service) throws -> [Event] { try service.store.events(session: "s1", kinds: ["sent"]) }
 
-  /// An answer that a Claude Code chooses, such as the Manager's, counts too.
-  @Test(arguments: [false, true])
-  func aSecondChoiceOnAnAnsweredCardIsRefused(insideClaude: Bool) throws {
-    try Self.withCard { service, item in
-      let first = Self.choose(service, item, insideClaude: insideClaude)
-      try #require(first.ok, "\(first.error ?? "")")
+  static func expect(_ message: CardMessage, _ service: Service, _ item: TriageItem) throws {
+    #expect(try sent(service).map { $0.data["answers"]?.string } == [message.answers ? item.ref : nil])
+    let now = try service.shownItem("s1")
+    #expect(now.source == (message.answers ? .rule : .session))
+    #expect((now.ref == item.ref) == !message.answers)
+  }
+
+  @Test(arguments: CardMessage.allCases)
+  func onlyAnAnswerRetiresTheCard(_ message: CardMessage) throws {
+    try Self.withCard(message) { service, item in
+      let response = try Self.deliver(message, service, item)
+      try #require(response.ok, "\(response.error ?? "")")
       Self.loseBox(service)
 
-      let second = Self.choose(service, item)
-
-      #expect(!second.ok)
-      #expect(try Self.sent(service).map { $0.data["answers"]?.string } == [item.ref])
-      #expect(try service.shownItem("s1").source == .rule)
+      try Self.expect(message, service, item)
     }
   }
 
-  /// The Inbox field sends the ref of the item with every message.
-  @Test(arguments: ["/compact", "/login"])
-  func aTypedSlashCommandLeavesTheCard(_ command: String) throws {
-    try Self.withCard { service, item in
-      let send = service.handleOnLargeStack(
-        Request(
-          op: "send",
-          args: ["session": "s1", "text": .string(command), "ref": .string(item.ref), "via": "inbox"]))
-      try #require(send.ok, "\(send.error ?? "")")
+  @Test(arguments: CardMessage.allCases.filter(\.worksWithoutABox))
+  func onlyAnAnswerRetiresTheCardOnceTheBoxIsMissing(_ message: CardMessage) throws {
+    try Self.withCard(message) { service, item in
       Self.loseBox(service)
+      let response = try Self.deliver(message, service, try service.shownItem("s1"))
+      try #require(response.ok, "\(response.error ?? "")")
 
-      #expect(try Self.sent(service).map { $0.data["answers"] } == [nil])
-      #expect(try service.shownItem("s1").ref == item.ref)
+      try Self.expect(message, service, item)
     }
   }
 
-  @Test func anOptionThatSendsASlashCommandAnswersTheCard() throws {
+  @Test func aSecondChoiceOnAnAnsweredCardIsRefused() throws {
     try Self.withCard { service, item in
-      let choice = Self.choose(service, item, option: "Compact it")
-      try #require(choice.ok, "\(choice.error ?? "")")
+      try #require(try Self.choose(service, item).ok)
       Self.loseBox(service)
 
-      #expect(try Self.sent(service).map { $0.data["answers"]?.string } == [item.ref])
-      #expect(try service.shownItem("s1").source == .rule)
+      #expect(try !Self.choose(service, item).ok)
+      #expect(try Self.sent(service).count == 1)
     }
   }
 
-  /// The Board's merge button sends the ref of the item, whatever the card asks.
-  @Test func aMessageThatAnswersAPRRuleLeavesTheCard() throws {
-    let pr = PullRequest(
-      id: "PR_42", number: 42, url: "https://github.com/acme/widgets/pull/42", repo: "acme/widgets", head: "feature",
-      headSha: "abc123", mergeable: .conflicting)
-    let events = [
-      event("UserPromptSubmit", 1, ["prompt": "go"]), stop(2, 2, "Pushed."),
-      event("pr", 3, ["pr": try JSON(encoding: pr), "comments": []]),
-    ]
-    try Self.withCard(after: events) { service, item in
-      let merge = try #require(item.options.first { $0.byRule == true && $0.action == .send }?.message)
-      let send = service.handleOnLargeStack(
-        Request(op: "send", args: ["session": "s1", "text": .string(merge), "ref": .string(item.ref)]))
-      try #require(send.ok, "\(send.error ?? "")")
-      Self.loseBox(service)
-
-      #expect(try Self.sent(service).map { $0.data["answers"] } == [nil])
-      #expect(try service.shownItem("s1").ref == item.ref)
-    }
-  }
-
-  @Test func aMessageThatNamesNoItemLeavesTheCard() throws {
+  /// Two choices can pass `choose`'s checks before sbd sends either, so the send of the second one checks again.
+  @Test func theSendOfASecondChoiceIsRefused() throws {
     try Self.withCard { service, item in
-      let send = service.handleOnLargeStack(Request(op: "send", args: ["session": "s1", "text": "hello"]))
-      try #require(send.ok, "\(send.error ?? "")")
       Self.loseBox(service)
+      let chosen: [String: JSON] = ["ref": .string(item.ref), "via": "option", "answersCard": true]
+      try #require(Self.send(service, "ship it", chosen).ok)
 
-      #expect(try Self.sent(service).map { $0.data["answers"] } == [nil])
-      #expect(try service.shownItem("s1").ref == item.ref)
+      let second = Self.send(service, "ship it", chosen)
+
+      #expect(second.error?.contains("new item since you looked") == true, "\(second.error ?? "answered")")
+      #expect(try Self.sent(service).count == 1)
     }
   }
 }

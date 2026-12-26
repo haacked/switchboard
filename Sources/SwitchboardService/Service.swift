@@ -2470,18 +2470,13 @@ public final class Service {
     // claude's prompt shows an attached image as `[Image #n]` after the text, so the request keeps the text alone.
     let typed = (Attachments.split(text, folder: home.attachmentsFolder(id))?.text ?? text)
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    let ruleRequest = args["ref"]?.string.flatMap { inboxRequest(id, ref: $0, message: typed) }
     // A message from a Claude Code, such as the Manager's, doesn't hold the session for the user.
-    let request = author == .claude ? nil : ruleRequest
+    let request = author == .claude ? nil : args["ref"]?.string.flatMap { inboxRequest(id, ref: $0, message: typed) }
     let trigger: LaunchTrigger = sender == nil || sender == id ? .send : .session
     // Only the user's message closes the operator's reports, so `reports` from a Claude Code is dropped.
     var extra: [String: JSON] = [:]
     if let reports, author == .you, id == operatorID() { extra["reports"] = .array(reports) }
-    // The Inbox field sends the ref with a typed slash command too, such as /compact, which answers nothing. The
-    // fixed message of a card's option can be one, and it is an answer.
-    let answers = args["via"]?.string == "option" || SkillCommand.name(inPrompt: typed) == nil
-    // The message of a PR rule's option beside the card, such as Merge main, answers the rule and not the card.
-    if answers, ruleRequest == nil, let ref = args["ref"]?.string, ref == entries[id]?.facts.ownSummaryRef {
+    if let ref = args["ref"]?.string, ref == entries[id]?.facts.ownSummaryRef, try answersCard(id, args, typed: typed) {
       extra[Triage.answersKey] = .string(ref)
     }
     // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
@@ -2507,6 +2502,20 @@ public final class Service {
       reply["name"] = .string(session.name)
     }
     return .object(reply)
+  }
+
+  /// Whether a send with the ref of the session's own summary card answers the card. `choose` says so in
+  /// `answersCard`. Otherwise only text that the user typed in the Inbox field answers it. A slash command, such as
+  /// /compact, and the Board's Merge main button don't. It throws for a choice on a card that is already answered and
+  /// no longer gives the item, because two choices can pass `choose`'s checks before either is sent.
+  private func answersCard(_ id: String, _ args: JSON, typed: String) throws -> Bool {
+    guard let chosen = args["answersCard"]?.bool else {
+      return args["via"]?.string == "inbox" && SkillCommand.name(inPrompt: typed) == nil
+    }
+    if chosen, let e = entries[id], e.facts.ownSummaryAnswered, summary(id).triage?.ref != e.facts.ownSummaryRef {
+      throw APIError("\(e.session.name) has a new item since you looked. Look again")
+    }
+    return chosen
   }
 
   /// How `deliver` handled a message, and the `sent` event it stored.
