@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import SwitchboardCore
 
@@ -6,11 +7,30 @@ import SwitchboardCore
 struct CardView: View {
   /// What the user picked or typed on the card and has not sent. BoardModel keeps one per card, so it outlives the view.
   final class Draft: ObservableObject {
-    @Published var message = ""
+    var message: String {
+      get { messageField.text }
+      set { messageField.text = newValue }
+    }
+    /// `MessageDrafts` holds the text fields, so their text outlives the card.
+    let messageField: MessageField.Draft
+    /// Typed text for each question, which wins over its picks.
+    let typed: [MessageField.Draft]
     /// The labels picked for each question, by the question's index.
     @Published var picks: [Int: Set<String>] = [:]
-    /// Typed text for each question, which wins over its picks.
-    @Published var typed: [Int: String] = [:]
+    private var changes: AnyCancellable?
+
+    init(message: MessageField.Draft, typed: [MessageField.Draft]) {
+      messageField = message
+      self.typed = typed
+      changes = Publishers.MergeMany(([message] + typed).map(\.objectWillChange))
+        .sink { [weak self] in self?.objectWillChange.send() }
+    }
+
+    /// Empties the fields whose text an answer sent, unless the user changed it meanwhile.
+    func clear(sentMessage: String, sentAnswers: [String]) {
+      messageField.clear(ifStill: sentMessage)
+      for (field, sent) in zip(typed, sentAnswers) { field.clear(ifStill: sent) }
+    }
   }
 
   @EnvironmentObject var model: BoardModel
@@ -303,7 +323,7 @@ struct CardView: View {
           HStack {
             TextField(
               "Or type an answer",
-              text: Binding(get: { draft.typed[i] ?? "" }, set: { draft.typed[i] = $0 }),
+              text: Binding(get: { draft.typed[i].text }, set: { draft.typed[i].text = $0 }),
               axis: .vertical
             )
             .textFieldStyle(.roundedBorder)
@@ -350,13 +370,13 @@ struct CardView: View {
       picked = [label]
     }
     draft.picks[i] = picked
-    draft.typed[i] = nil
+    draft.typed[i].text = ""
   }
 
   /// One answer per question: its typed text, or its picks in the options' order.
   private var answers: [String] {
     card.questions.enumerated().map { i, q in
-      let typed = (draft.typed[i] ?? "").trimmed
+      let typed = draft.typed[i].trimmed
       if !typed.isEmpty { return typed }
       let picked = draft.picks[i] ?? []
       return q.options.map(\.label).filter(picked.contains).joined(separator: ", ")

@@ -9,7 +9,7 @@ private let replyURL = "https://github.com/acme/widgets/pull/42#discussion_r5001
 
 /// A gh whose user is `viewer`. A POST loses its connection while the file `post-breaks` is beside the script. The
 /// thread's list always has the reply, as when GitHub created it before the connection broke.
-private let gh = """
+let ghWithReply = """
   #!/bin/sh
   here="$(dirname "$0")"
   printf '%s\\n' "$*" >>"$here/gh-calls.log"
@@ -57,8 +57,8 @@ private let gh = """
     service.handleOnLargeStack(postRequest(ref: ref), caller: .inProcess)
   }
 
-  static func check(_ service: Service) -> Response {
-    service.handleOnLargeStack(Request(op: "draft-check", args: ["session": "s1", "draft": 1]))
+  static func check(_ service: Service, ref: String? = cardRef) -> Response {
+    service.handleOnLargeStack(checkRequest(ref: ref))
   }
 
   static func posts(_ home: Home) -> [String] { ghCalls(home).filter { $0.hasPrefix("api -X POST ") } }
@@ -77,7 +77,7 @@ private let gh = """
   // MARK: Posting
 
   @Test func aDraftPostsToItsThreadWhileClaudeIsBlocked() throws {
-    try withSessions(gh: gh) { service, home in
+    try withSessions(gh: ghWithReply) { service, home in
       try Self.block(service)
 
       let response = Self.post(service)
@@ -113,7 +113,7 @@ private let gh = """
 
   @Test(arguments: Order.allCases, FirstPost.allCases)
   func aSecondPostIsRefused(_ order: Order, _ first: FirstPost) throws {
-    try withSessions(gh: gh) { service, home in
+    try withSessions(gh: ghWithReply) { service, home in
       if first == .unknown { try "".write(toFile: "\(home.path)/post-breaks", atomically: true, encoding: .utf8) }
       if order != .cardThenBlocked { try Self.block(service) }
       let sent = Self.post(service)
@@ -135,7 +135,7 @@ private let gh = """
   }
 
   @Test func aPostThatNamesAnotherCardIsRefusedWhileClaudeIsBlocked() throws {
-    try withSessions(gh: gh) { service, home in
+    try withSessions(gh: ghWithReply) { service, home in
       try Self.block(service)
 
       #expect(!Self.post(service, ref: "summary:9").ok)
@@ -144,7 +144,7 @@ private let gh = """
   }
 
   @Test func anOpenPermissionPromptRefusesAPostFromTheAnsweredCard() throws {
-    try withSessions(gh: gh) { service, home in
+    try withSessions(gh: ghWithReply) { service, home in
       try Self.block(service)
       let request: JSON = ["tool_name": "Bash", "tool_input": ["command": "ls"]]
       service.queue.sync { _ = service.record("s1", "PermissionRequest", request) }
@@ -159,7 +159,7 @@ private let gh = """
 
   /// The block is the first event that sbd records, so no read starts while the card still gives the item.
   @Test func aCommentThatWasNotReadBeforeTheBlockIsRead() throws {
-    try withSessions(gh: gh, target: nil) { service, home in
+    try withSessions(gh: ghWithReply, target: nil) { service, home in
       try #require(try Self.shownPost(service) == .checking)
       try Self.block(service)
       service.ghJobs.waitUntilAllOperationsAreFinished()
@@ -172,7 +172,7 @@ private let gh = """
   }
 
   @Test func aCheckReadsAnUnresolvedCommentWhileClaudeIsBlocked() throws {
-    try withSessions(gh: gh, target: .failed("gh had no network")) { service, _ in
+    try withSessions(gh: ghWithReply, target: .failed("gh had no network")) { service, _ in
       try Self.block(service)
 
       let response = Self.check(service)
@@ -183,7 +183,7 @@ private let gh = """
   }
 
   @Test func aCheckFindsTheReplyOfAnUnknownPostWhileClaudeIsBlocked() throws {
-    try withSessions(gh: gh) { service, home in
+    try withSessions(gh: ghWithReply) { service, home in
       try "".write(toFile: "\(home.path)/post-breaks", atomically: true, encoding: .utf8)
       #expect(!Self.post(service).ok)
       try Self.block(service)

@@ -14,12 +14,23 @@ func draftCommand(_ a: Args) {
   let id = a.positional[1]
   if sub == "post" { return postDraft(a, id, number) }
   // sbd reads the comment and its thread's root, each with a 30 s limit.
-  let result = call("draft-check", ["session": .string(id), "draft": .number(Double(number))], timeout: 120)
+  let args: [String: JSON] = [
+    "session": .string(id), "ref": .string(shownDraft(id, number).ref), "draft": .number(Double(number)),
+  ]
+  let result = call("draft-check", args, timeout: 120)
   if a.json { return printJSON(result) }
   // A session that left the Inbox when the draft settled answers with the draft alone.
   let drafts = result["draft"].map { [decode($0, as: InboxDraft.self)] } ?? decode(result, as: TriageItem.self).drafts
   guard let draft = drafts.first(where: { $0.number == number }) else { die("\(id) has no draft \(number)") }
   print((draftStateLine(draft, session: id) ?? "Copy only").printable)
+}
+
+/// Draft `number` of the session's item, and the ref of its card. sbd refuses a request whose ref is not the ref of
+/// the card that it has when it acts.
+private func shownDraft(_ id: String, _ number: Int) -> (ref: String, draft: InboxDraft) {
+  guard let item = summary(call("get", ["session": .string(id)])).triage else { die("\(id) needs nothing from you") }
+  guard let draft = item.drafts.first(where: { $0.number == number }) else { die("\(id) has no draft \(number)") }
+  return (item.draftRef, draft)
 }
 
 /// Posts the text of `--text`, of stdin with `--text -`, or else the draft's
@@ -28,13 +39,11 @@ private func postDraft(_ a: Args, _ id: String, _ number: Int) {
   // A session that read injected instructions could otherwise post as the user.
   refuseInsideAgent(
     "draft post needs your click, so it doesn't run inside Claude Code. Post it from the Switchboard app.")
-  // The item that the user read, so a draft of a newer item is not posted by mistake.
-  guard let item = summary(call("get", ["session": .string(id)])).triage else { die("\(id) needs nothing from you") }
-  guard let draft = item.drafts.first(where: { $0.number == number }) else { die("\(id) has no draft \(number)") }
+  let (ref, draft) = shownDraft(id, number)
   var text = a.values["--text"] ?? draft.text
   if text == "-" { text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self) }
   let args: [String: JSON] = [
-    "session": .string(id), "ref": .string(item.draftRef), "draft": .number(Double(number)), "text": .string(text),
+    "session": .string(id), "ref": .string(ref), "draft": .number(Double(number)), "text": .string(text),
   ]
   // sbd waits up to 60 s for the POST.
   guard let result = resultUnlessJSON(a, "draft-post", args, timeout: 180) else { return }

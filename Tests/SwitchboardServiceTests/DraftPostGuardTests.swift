@@ -109,6 +109,12 @@ func postRequest(text: String = draftText, ref: String = cardRef) -> Request {
     args: ["session": .string(session), "ref": .string(ref), "draft": 1, "text": .string(text)])
 }
 
+func checkRequest(ref: String? = cardRef) -> Request {
+  var args: [String: JSON] = ["session": .string(session), "draft": 1]
+  if let ref { args["ref"] = .string(ref) }
+  return Request(op: "draft-check", args: .object(args))
+}
+
 /// The refusal that sbd sends every caller but the app and sbd's own code.
 private let refusal = "only you can post a reply, from the Switchboard app"
 
@@ -344,7 +350,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
       service.queue.sync { service.mac.snapshot.panes[service.paneName(session, .claude)] = live(Int(getppid())) }
 
       let response = service.handleOnLargeStack(
-        Request(op: "draft-check", args: ["session": .string(session), "draft": 1]),
+        checkRequest(),
         caller: .client(pid: Int(getpid())))
 
       #expect(response.ok, "\(String(describing: response.error))")
