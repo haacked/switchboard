@@ -607,6 +607,8 @@ final class BoardModel: ObservableObject {
   /// poll. The queue is serial, so two reads for one session answer in the order the user asked for them.
   private let contextWork = DispatchQueue(label: "switchboard.context")
   let worker = DispatchQueue(label: "switchboard.actions")
+  /// Keeps the order of the actions on `worker` while a Resume runs apart from it.
+  private lazy var actionOrder = ActionOrder(worker: worker)
   /// Host reads run apart from `worker`, because sbd can read `coder list` for up to 30 s before it answers `hosts`.
   private let hostsWork = DispatchQueue(label: "switchboard.hosts")
   /// The You panel's stats reads. A stats read waits on GitHub for seconds, so it runs apart from `worker`.
@@ -1260,8 +1262,8 @@ final class BoardModel: ObservableObject {
   /// `Wait.parseTime` reads.
   static func requestTime(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
 
-  /// Runs a request off the main thread, then refreshes. `finally` runs
-  /// whether the request succeeds or fails. `failed` takes sbd's refusal in
+  /// Runs a request off the main thread, then refreshes. Without `queue`, `ActionOrder` says which
+  /// earlier actions it waits for. `finally` runs whether the request succeeds or fails. `failed` takes sbd's refusal in
   /// place of the window's error banner. An error that the request leaves in the banner goes away when the
   /// same action succeeds. `advance` moves the Inbox on after `then` when sbd accepts. A request that
   /// changes nothing the app lists passes false for `refreshes`.
@@ -1273,7 +1275,7 @@ final class BoardModel: ObservableObject {
     let send = send
     let action = UserAction(op, args)
     let args = addingPlace(op, args, place)
-    (queue ?? worker).async {
+    let request: @Sendable () -> Void = {
       let result = Result { try send(op, args) }
       Task { @MainActor in
         self.answeredAction = action
@@ -1292,6 +1294,8 @@ final class BoardModel: ObservableObject {
         if refreshes { self.refresh(followups: true) }
       }
     }
+    if let queue { return queue.async(execute: request) }
+    actionOrder.run(ActionOrder.Reach(op, args, sessions: allSessions), request)
   }
 
   /// Registers `handler` as the undo of an action named `name` on `actionUndoManager`. An answer from sbd arrives
@@ -2600,7 +2604,7 @@ final class BoardModel: ObservableObject {
   nonisolated static func deleteScope(_ s: SessionSummary) -> RemovalScope { s.isRemovableDone ? .done : .work }
 
   /// Hands a session to sbd's removal job, which deletes everything `deletePlan` names after the
-  /// safety checks of `rm`. The request runs on `worker`, in order with the other actions.
+  /// safety checks of `rm`. The request runs in order with the other actions.
   func deleteSession(_ s: SessionSummary, resolve: [String] = []) {
     guard deleting.insert(s.id).inserted else { return }
     queueRemovals([s.id], scope: Self.deleteScope(s), resolve: resolve, finally: { self.deleting.remove(s.id) })

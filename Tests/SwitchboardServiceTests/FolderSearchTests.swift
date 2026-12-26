@@ -42,7 +42,7 @@ import Testing
     func eitherFormOfAnAccentNamesTheSameFolder(_ path: String, _ root: String) {
       #expect(isPath(path, atOrBelow: root))
       #expect(isPath("\(path)/build/x", atOrBelow: root))
-      #expect(Service.folder("\(path)/build", isAtOrInside: root))
+      #expect(isFolderPath("\(path)/build", atOrInside: root))
       #expect(!isPath("\(path)-2", atOrBelow: root))
     }
   #endif
