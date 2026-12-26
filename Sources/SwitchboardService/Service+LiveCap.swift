@@ -174,6 +174,8 @@ extension Service {
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
           logLine("can't start queued \(id): \(error)")
+          // The tick queues the start again for a waiting message, so it needs the delay of a failed start.
+          if entries[id]?.pending.isEmpty == false { noteFailedRelaunch(id, error, now: now) }
         }
       }
     }

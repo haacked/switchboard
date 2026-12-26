@@ -477,7 +477,7 @@ import Testing
     #expect(Self.relaunch(Self.entry(pending: ["hello"], started: true)) == .pending)
   }
 
-  /// A claude that died before its SessionStart isn't launched again for a message alone.
+  /// A claude that died before its SessionStart isn't launched again until `noteEarlyExit` counts the exit.
   @Test func aMessageAfterAClaudeThatNeverStartedWaits() throws {
     #expect(Self.relaunch(Self.entry(pending: ["hello"])) == nil)
   }

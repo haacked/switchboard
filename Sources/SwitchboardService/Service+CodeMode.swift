@@ -35,7 +35,7 @@ extension Service {
   }
 
   /// The last launch of the session when sbd reads its dead Claude pane for a Code Mode refusal, or nil.
-  private func codeModeReadDue(_ id: String, now: Int64, window: Bool = true) -> Int64? {
+  func codeModeReadDue(_ id: String, now: Int64, window: Bool = true) -> Int64? {
     guard let e = entries[id],
       CodeModeRefusal.shouldRead(e.facts, session: e.session, checked: e.codeModeChecked, now: now, window: window),
       claudeState(id) == .stopped
