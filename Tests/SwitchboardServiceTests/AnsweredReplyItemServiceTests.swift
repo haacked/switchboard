@@ -61,6 +61,7 @@ import Testing
       let response = try Cards.choose(service, try service.shownItem("s1"), option: "Yes")
 
       #expect(response.ok == !refused, "\(response.error ?? "sent")")
+      #expect((response.error?.contains("already holds your answer") == true) == refused)
     }
   }
 
