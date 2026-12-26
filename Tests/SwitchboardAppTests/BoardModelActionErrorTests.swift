@@ -383,13 +383,41 @@ private let undoable = "s23456"
         } else {
           model.addGroupLink("g1", url: "https://example.com/rfc", title: "RFC")
         }
-      case .picks: model.choose(first, ref: "r", picks: [other ? "5" : "3"])
-      case .pickLabel:
-        model.choose(first, ref: "r", picks: ["2"], labels: [other ? "Fix the checks" : "Merge main"])
+      case .picks: model.choose(first, picks: tickedPicks([(other ? 5 : 3): "Merge main"], ref: "r"))
+      case .pickLabel: model.choose(first, picks: tickedPicks([2: other ? "Fix the checks" : "Merge main"], ref: "r"))
       case .planRow:
-        model.followUp(plan: "p", row: "2", label: other ? "#2 Add index" : "#2 Operator")
+        model.followUp(plan: "p", row: followUpRow(other ? "Add index" : "Operator", number: "2", ref: "2"))
       }
     }
+  }
+
+  /// A request and a retry that names the same thing after the card or the plan changed how it shows it.
+  enum Renamed: String, CaseIterable {
+    case picksTickedInAnotherOrder, planRowWithoutItsNumber
+
+    var op: String { self == .planRowWithoutItsNumber ? "plan-followup" : "choose" }
+
+    @MainActor func run(on model: BoardModel, retry: Bool = false) {
+      switch self {
+      case .picksTickedInAnotherOrder:
+        model.choose(first, picks: tickedPicks(retry ? [3: "B", 1: "A"] : [1: "A", 3: "B"], ref: "r"))
+      case .planRowWithoutItsNumber:
+        // Two rows had the number 2, so sbd resolves this one by its item.
+        model.followUp(plan: "p", row: followUpRow("Docs", number: retry ? nil : "2", ref: "Docs"))
+      }
+    }
+  }
+
+  @Test(arguments: Renamed.allCases)
+  func aRetryThatNamesTheSameThingClearsItsRefusal(_ renamed: Renamed) async throws {
+    let (model, sbd) = board()
+    _ = try await refuse(renamed.op, model, sbd) { renamed.run(on: model) }
+
+    renamed.run(on: model, retry: true)
+    await drain(model)
+
+    #expect(sbd.count(renamed.op) == 2)
+    #expect(model.actionError == nil)
   }
 
   @Test(arguments: Made.allCases)
@@ -872,6 +900,9 @@ private let undoable = "s23456"
     Pair("group of plan-attach", "plan-attach", ["group": "g", "doc": "x"], ["group": "h", "doc": "x"]),
     Pair("plan", "plan-followup", ["plan": "p", "row": "1"], ["plan": "q", "row": "1"]),
     Pair("row", "plan-followup", ["plan": "p", "row": "1"], ["plan": "p", "row": "2"]),
+    Pair(
+      "item under the same row number", "plan-followup", ["plan": "p", "row": "2", "item": "Operator"],
+      ["plan": "p", "row": "2", "item": "Add index"]),
     Pair("note", "resolve-note", ["session": "a", "note": "n"], ["session": "a", "note": "m"]),
     Pair("link of a session", "link-rm", ["session": "a", "link": "l"], ["session": "a", "link": "m"]),
     Pair("link of a group", "group-link-rm", ["group": "g", "link": "l"], ["group": "g", "link": "m"]),

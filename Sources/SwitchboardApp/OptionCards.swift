@@ -256,7 +256,7 @@ struct OptionList: View {
   private var submit: some View {
     let picks = current
     return Button {
-      model.choose(session.id, ref: item.ref, picks: picks.keys, labels: picks.labels)
+      model.choose(session.id, picks: picks)
     } label: {
       OptionCardLabel(mark: .go, title: "Submit", note: picks.effect(in: item), shortcut: picks.canSubmit)
     }

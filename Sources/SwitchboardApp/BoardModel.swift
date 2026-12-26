@@ -1623,15 +1623,15 @@ final class BoardModel: ObservableObject {
   /// Makes a follow-up from a plan row that reads Not started. The row's
   /// button stays off until sbd answers. `then` removes the row when sbd
   /// makes the follow-up, so its button does not turn back on before the
-  /// refresh lists the plan again. sbd doesn't read `label`. It keeps two rows that had the same number apart for the
-  /// error banner.
-  func followUp(plan: String, row: String, label: String? = nil) {
-    let key = followUpKey(plan: plan, row: row)
-    var args: [String: JSON] = ["plan": .string(plan), "row": .string(row)]
-    if let label { args["label"] = .string(label) }
+  /// refresh lists the plan again. sbd reads `row`, which is the row's ref. It doesn't read `item`. The item keeps
+  /// two rows that had the same ref apart for the error banner.
+  func followUp(plan: String, row: PlanRow) {
+    let ref = row.ref ?? row.text
+    var args: [String: JSON] = ["plan": .string(plan), "row": .string(ref)]
+    if let item = row.item { args["item"] = .string(item) }
     performOnce(
-      key, in: \.followingUp, "plan-followup", args,
-      then: { _ in self.changePlan(plan) { $0.canFollowUp.removeAll { ($0.ref ?? $0.text) == row } } })
+      followUpKey(plan: plan, row: ref), in: \.followingUp, "plan-followup", args,
+      then: { _ in self.changePlan(plan) { $0.canFollowUp.removeAll { ($0.ref ?? $0.text) == ref } } })
   }
 
   /// Changes the plan's summary in each group that lists it, before the
@@ -1987,16 +1987,15 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// Submits a multi-select card's ticked options, by number, as one reply. `labels` are the labels of those
-  /// options, in the same order. sbd doesn't read them. They make a submit of another option under the same number
-  /// a different action for the error banner.
-  func choose(_ session: String, ref: String, picks: [String], labels: [String]? = nil) {
+  /// Submits a multi-select card's ticked options, by number, as one reply. sbd doesn't read `labels`. They make a
+  /// submit of another option under the same number a different action for the error banner.
+  func choose(_ session: String, picks: OptionPicks) {
     let key = "\(session)/picks"
-    guard !picks.isEmpty else { return }
-    var args: [String: JSON] = [
-      "session": .string(session), "options": .array(picks.map(JSON.string)), "ref": .string(ref),
+    guard picks.canSubmit else { return }
+    let args: [String: JSON] = [
+      "session": .string(session), "options": .array(picks.keys.map(JSON.string)),
+      "labels": .array(picks.labels.map(JSON.string)), "ref": .string(picks.ref),
     ]
-    if let labels { args["labels"] = .array(labels.map(JSON.string)) }
     performOnce(key, in: \.choosing, "choose", args, advance: inboxAdvance(for: session))
   }
 
