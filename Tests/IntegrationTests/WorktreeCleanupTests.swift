@@ -182,6 +182,29 @@ private func tmuxHas(_ t: Terminals, _ target: String) throws -> Bool {
     #expect(after.cleanup?.state == .removed)
   }
 
+  /// Cleanup keeps the session, so a message that arrives while it checks the worktree isn't lost.
+  @Test func aMessageDuringACleanupOfAPausedSessionIsTaken() throws {
+    let github = try FakeGitHub()
+    let (sbd, _, s) = try finishedSession(github)
+    try sbd.sb("pause", s.id)
+    try sbd.waitForPausedExit(s.id)
+    let gate = try sbd.holdRemovalChecks(ofCleanup: true)
+    let cleanup = Outcome.detached { try sbd.cleanup(s.id) }
+    try sbd.waitFor("the cleanup's checks", timeout: 60) { FileManager.default.fileExists(atPath: gate.started) }
+
+    let sent = try sbd.run("send", s.id, "one more thing")
+    gate.release()
+
+    #expect(sent.status == 0, Comment(rawValue: sent.stderr))
+    try #require(cleanup.done.wait(timeout: .now() + 60) == .success)
+    let cleaned = try #require(cleanup.result).get()
+    #expect(cleaned.status == 0, Comment(rawValue: cleaned.stderr))
+    #expect(!FileManager.default.fileExists(atPath: s.cwd))
+    let kept = try sbd.get(s.id)
+    #expect(kept.heldMessages == 1)
+    #expect(try sbd.events(s.id).contains { $0.kind == "sent" && $0.data["text"]?.string == "one more thing" })
+  }
+
   /// Cleanup keeps the record. An open to-do therefore does not stop it.
   @Test func cleanupSucceedsWithAnOpenToDoAndKeepsTheSessionAndTheToDo() throws {
     let github = try FakeGitHub()
