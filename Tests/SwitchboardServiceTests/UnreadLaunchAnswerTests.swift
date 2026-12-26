@@ -1,0 +1,115 @@
+import Foundation
+import SwitchboardCore
+import Testing
+
+@testable import SwitchboardService
+
+/// A choice on a card whose first answer launched claude on a host, and the host has not yet shown why that claude
+/// exited (#1149).
+@Suite struct UnreadLaunchAnswerTests {
+  /// A session on the host whose card's option launched claude with "ship it", as `deliver` and `startClaude` record
+  /// it. Its Claude pane is dead. The live cap of 0 queues each start.
+  static func answerWithALaunch(_ service: Service, prompt: String = "ship it", answers: Bool = true) throws
+    -> TriageItem
+  {
+    var session = Session(id: "s1", name: "s1", cwd: "/srv/repo", claudeSessionId: "u-s1", created: 5)
+    session.host = "mini"
+    session.started = true
+    try service.store.save(session)
+    try service.queue.sync {
+      service.entries["s1"] = Service.Entry(session: session)
+      service.liveCap = 0
+      var read = Service.Snapshot()
+      read.taken = nowMs()
+      read.connection = try #require(service.sites.site(.host("mini"))).prepare().epoch
+      service.install(read, onSite: .host("mini"))
+      service.entries["s1"]?.facts.apply(event("UserPromptSubmit", 1, ["prompt": "go"]))
+      service.entries["s1"]?.facts.apply(stop(2, 2, "Pushed."))
+    }
+    let card: JSON = [
+      "summary": "It asks which way to go.", "options": [["label": "Ship it", "action": "send", "message": "ship it"]],
+    ]
+    let set = service.handleOnLargeStack(Request(op: "summary-set", args: ["session": "s1", "card": card]))
+    try #require(set.ok, "\(set.error ?? "")")
+    let item = try service.shownItem("s1")
+    try service.queue.sync {
+      let sent = try service.recordSent(
+        "s1", prompt, .resumed, by: .you, from: nil, extra: answers ? [Triage.answersKey: .string(item.ref)] : [:])
+      service.record(
+        "s1", "resumed",
+        [
+          "prompt": .string(prompt), "trigger": .string(LaunchTrigger.send.rawValue),
+          "sent": .number(Double(sent.id)),
+        ])
+      service.entries["s1"]?.launchSent = sent.id
+    }
+    return item
+  }
+
+  static func pending(_ service: Service) -> [String]? {
+    service.queue.sync { service.entries["s1"]?.pending.map(\.text) }
+  }
+
+  static func expectRefusedAsUnread(_ service: Service, _ item: TriageItem) throws {
+    let response = try AnsweredSummaryCardServiceTests.choose(service, item)
+
+    #expect(response.error?.contains("can't tell yet") == true, "\(response.error ?? "sent")")
+    #expect(try AnsweredSummaryCardServiceTests.sent(service).count == 1)
+    #expect(pending(service) == [])
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aChoiceIsRefusedUntilTheHostShowsTheDeadPane() throws {
+    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { b, service, folder in
+      let item = try Self.answerWithALaunch(service)
+      try makeUnanswered("a read that its timeout ends", b, service, folder: folder)
+      try Self.expectRefusedAsUnread(service, item)
+      try FileManager.default.removeItem(atPath: "\(folder)/hang")
+
+      let read = try AnsweredSummaryCardServiceTests.choose(service, item)
+
+      #expect(read.error?.contains("already holds your answer") == true, "\(read.error ?? "sent")")
+      #expect(try AnsweredSummaryCardServiceTests.sent(service).count == 1)
+      #expect(Self.pending(service) == ["ship it"])
+    }
+  }
+
+  /// The host's list of panes got no answer, so sbd can't tell whether claude stopped.
+  @Test(.timeLimit(.minutes(1)))
+  func aChoiceIsRefusedWhileTheHostsPanesAreUnread() throws {
+    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { b, service, folder in
+      let item = try Self.answerWithALaunch(service)
+      try makeUnanswered("a read that its timeout ends", b, service, folder: folder)
+      service.queue.sync { service.install(nil, onSite: .host("mini")) }
+
+      try Self.expectRefusedAsUnread(service, item)
+    }
+  }
+
+  /// The launch's prompt answers no card, so the choice is the card's first answer.
+  @Test(.timeLimit(.minutes(1)))
+  func aChoiceGoesWhenTheUnreadLaunchAnsweredNothing() throws {
+    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { b, service, folder in
+      let item = try Self.answerWithALaunch(service, prompt: "Report from s2.", answers: false)
+      try makeUnanswered("a read that its timeout ends", b, service, folder: folder)
+
+      let response = try AnsweredSummaryCardServiceTests.choose(service, item)
+
+      #expect(response.ok, "\(response.error ?? "")")
+    }
+  }
+
+  /// The user can still add to the first answer.
+  @Test(.timeLimit(.minutes(1)))
+  func aTypedMessageGoesWhileTheLaunchIsUnread() throws {
+    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { b, service, folder in
+      let item = try Self.answerWithALaunch(service)
+      try makeUnanswered("a read that its timeout ends", b, service, folder: folder)
+
+      let response = AnsweredSummaryCardServiceTests.send(
+        service, "ship it tomorrow", ["ref": .string(item.ref), "via": "inbox"])
+
+      #expect(response.ok, "\(response.error ?? "")")
+    }
+  }
+}

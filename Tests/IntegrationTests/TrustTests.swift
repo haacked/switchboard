@@ -351,6 +351,8 @@ private func canonicalJSON(_ value: Any) throws -> String {
     let closed = try events(sbd, s.id, "trust_closed")
     #expect(closed.count == 1)
     #expect(closed.first?.data["prompt"]?.string == "hello")
+    // `--prompt` records no `sent` event.
+    #expect(try events(sbd, s.id, "started").last?.data["sent"] == .null)
     let reason = try sbd.waitFor(s.id, "the exit's reason") {
       $0.reason.hasPrefix("claude exited at the folder trust prompt")
     }
@@ -594,6 +596,7 @@ private func canonicalJSON(_ value: Any) throws -> String {
     try #require(first.trustNeedsTerminal)
     let sent = try #require(try events(sbd, s.id, "sent").last?.id)
     try #require(first.input["sent"]?.int.map(Int64.init) == sent)
+    #expect(try events(sbd, s.id, "started").last?.data["sent"]?.int.map(Int64.init) == sent)
 
     sbd.stopSbd()
     try sbd.startSbd()

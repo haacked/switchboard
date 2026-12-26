@@ -501,6 +501,10 @@ struct TrackedMessage: Codable, Equatable, Sendable {
   var text: String
   /// Whether sbd still has the message to deliver. It is false for a prompt that sbd launched claude with.
   var held: Bool
+  /// The id of the message's `sent` event, or nil for a launch's prompt that has none.
+  var sent: Int64?
+  /// Whether a paste of the held message started and has not ended.
+  var pasting = false
 }
 
 extension Attention {
@@ -549,14 +553,27 @@ extension SessionFacts {
       dropDeliveredMessages()
     case "sent":
       let message = TrackedMessage(
-        ref: event.data[Triage.answersKey]?.string, text: event.data["text"]?.string ?? "",
-        held: Delivery.awaitsDelivered(event))
-      // A failed launch puts back the last launch's prompt. So that prompt is kept even when it answers no item, and
-      // `holdAgain` finds it ahead of an earlier equal answer.
+        ref: event.data[Triage.answersKey]?.string ?? resentRef(event), text: event.data["text"]?.string ?? "",
+        held: Delivery.awaitsDelivered(event), sent: event.id > 0 ? event.id : nil)
       let launched = Delivery(of: event) == .resumed
       guard message.held || message.ref != nil || launched else { return }
-      if launched { tracked.removeAll { !$0.held && $0.ref == nil } }
-      tracked.insert(message, at: event.data["first"]?.bool == true ? 0 : tracked.endIndex)
+      if launched {
+        trackLaunch(message)
+      } else {
+        tracked.insert(message, at: event.data["first"]?.bool == true ? 0 : tracked.endIndex)
+      }
+    case "started", "resumed":
+      // A log from before this field leaves it out. Then the prompt can still have a `sent` event.
+      guard event.data["sent"] == .null, let prompt = event.data["prompt"]?.string, !prompt.isEmpty else { return }
+      trackLaunch(TrackedMessage(ref: nil, text: prompt, held: false))
+    case "pasting":
+      startPaste(of: event)
+    case "requeued":
+      // `Service.requeue` puts the message at the front of the queue.
+      guard let i = tracked.firstIndex(where: { $0.pasting && $0.text == event.data["text"]?.string }) else { return }
+      var message = tracked.remove(at: i)
+      message.pasting = false
+      tracked.insert(message, at: 0)
     case "delivered", "delivery_unknown":
       endHold(of: event.data["text"]?.string ?? "")
     case "triage":
@@ -581,10 +598,42 @@ extension SessionFacts {
     tracked.removeAll { !$0.held }
   }
 
-  /// Ends the hold of the oldest held message with `text`.
+  /// Keeps the prompt that sbd launches claude with, and drops the last launch's. A failed launch puts its prompt back
+  /// in the queue. So the prompt is kept even when it answers no item, and `holdAgain` finds it ahead of an earlier
+  /// equal answer.
+  private mutating func trackLaunch(_ message: TrackedMessage) {
+    tracked.removeAll { !$0.held && $0.ref == nil }
+    tracked.append(message)
+  }
+
+  /// The ref of the item that the message of the event's `resends` answered. sbd recorded a launch's prompt that a
+  /// pause queued again without its ref before #1134.
+  private func resentRef(_ event: Event) -> String? {
+    guard let resends = event.data["resends"]?.int else { return nil }
+    return tracked.first { $0.sent == Int64(resends) }?.ref
+  }
+
+  /// Marks the held message that a paste started for. `pasting` names no `sent` event for a message that a restart of
+  /// sbd rebuilt from its text, so the first one with that text is marked.
+  private mutating func startPaste(of event: Event) {
+    let sent = event.data["sent"]?.int.map(Int64.init)
+    let waiting = tracked.indices.filter {
+      tracked[$0].held && !tracked[$0].pasting && tracked[$0].text == event.data["text"]?.string
+    }
+    guard let i = waiting.first(where: { sent != nil && tracked[$0].sent == sent }) ?? waiting.first else { return }
+    tracked[i].pasting = true
+  }
+
+  /// Ends the hold of the message with `text` whose paste runs, or of the oldest held one when the log has no
+  /// `pasting` for it.
   private mutating func endHold(of text: String) {
-    guard let i = tracked.firstIndex(where: { $0.held && $0.text == text }) else { return }
-    if tracked[i].ref == nil { tracked.remove(at: i) } else { tracked[i].held = false }
+    guard
+      let i = tracked.firstIndex(where: { $0.pasting && $0.text == text })
+        ?? tracked.firstIndex(where: { $0.held && $0.text == text })
+    else { return }
+    tracked[i].held = false
+    tracked[i].pasting = false
+    if tracked[i].ref == nil { tracked.remove(at: i) }
   }
 
   /// Holds a launch's prompt that claude never read, at the front, where `SessionReplay` puts it. It answers the item
@@ -592,10 +641,20 @@ extension SessionFacts {
   /// event.
   private mutating func holdAgain(_ prompt: String) {
     var message = TrackedMessage(ref: nil, text: prompt, held: true)
-    if let i = tracked.lastIndex(where: { !$0.held && $0.text == prompt }) {
-      message.ref = tracked.remove(at: i).ref
+    if let i = launchedIndex(prompt) {
+      message = tracked.remove(at: i)
+      message.held = true
     }
     tracked.insert(message, at: 0)
+  }
+
+  /// The index of the message that the last launch had as its prompt.
+  private func launchedIndex(_ prompt: String) -> Int? { tracked.lastIndex { !$0.held && $0.text == prompt } }
+
+  /// Whether the last launch's prompt answered the item that `ref` names.
+  public func launchAnswered(_ ref: String) -> Bool {
+    guard let i = lastLaunchPrompt.flatMap(launchedIndex) else { return false }
+    return tracked[i].ref == ref
   }
 
   /// `trackedMessages` without its box.

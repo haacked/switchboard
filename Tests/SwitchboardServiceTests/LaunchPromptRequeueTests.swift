@@ -20,7 +20,12 @@ import Testing
       service.entries["s1"] = Service.Entry(session: s)
       let sent = try service.recordSent(
         "s1", prompt, .resumed, by: by, from: from, extra: ["runHere": true, "answers": "summary:9"])
-      service.record("s1", "resumed", ["prompt": .string(prompt), "trigger": .string(LaunchTrigger.send.rawValue)])
+      service.record(
+        "s1", "resumed",
+        [
+          "prompt": .string(prompt), "trigger": .string(LaunchTrigger.send.rawValue),
+          "sent": .number(Double(sent.id)),
+        ])
       // `startClaude` keeps the id of the `sent` event whose message it launches with.
       service.entries["s1"]?.launchSent = sent.id
       return sent
@@ -219,6 +224,22 @@ import Testing
       #expect(held.sent?.data["from"]?.string == "m1")
       #expect(held.sent?.data["answers"]?.string == "summary:9")
       #expect(held.sent?.data["held"]?.bool == true)
+      #expect(held.sent?.data["resends"] == .number(Double(sent.id)))
+    }
+  }
+
+  /// The launch event names the prompt's `sent` event, so a restarted sbd still finds it.
+  @Test func aPauseAfterARestartHoldsTheLaunchPromptWithTheSendsDetails() throws {
+    try withService { service, _ in
+      let sent = try Self.resumedWithRunHere(service)
+      service.queue.sync { service.entries = [:] }
+      try service.load()
+
+      service.queue.sync { service.holdUnreadLaunchPrompt("s1", service.entries["s1"]!) }
+
+      let held = try #require(Self.pending(service).first)
+      #expect(held.runHere)
+      #expect(held.sent?.data["answers"]?.string == "summary:9")
       #expect(held.sent?.data["resends"] == .number(Double(sent.id)))
     }
   }

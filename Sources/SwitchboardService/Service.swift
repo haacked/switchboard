@@ -657,7 +657,7 @@ public final class Service {
       e.facts = replay.facts
       e.pending = replay.pending.map { QueuedMessage(text: $0) }
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
-      e.launchSent = replay.facts.startupDialogCard?.input["sent"]?.int.map(Int64.init)
+      e.launchSent = try unreadLaunchSent(session.id, replay.facts)
       e.events = replay.events
       entries[session.id] = e
       holdUnfinishedDoneWorktree(session)
@@ -2289,6 +2289,7 @@ public final class Service {
       "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
       "permission_mode": mode.map(JSON.string) ?? .null,
       "trigger": .string(trigger.rawValue),
+      "sent": sent.map { .number(Double($0.id)) } ?? .null,
     ]
     // A pause before claude reads the prompt queues it again with this author.
     if prompt != nil, author == .claude {
@@ -2382,6 +2383,15 @@ public final class Service {
       }
     }
     return (local, resume, start.mode)
+  }
+
+  /// The id of the `sent` event of the last launch's prompt, or nil when claude may have read the prompt, when the
+  /// prompt has no `sent` event, or in a log from before the launch events named it.
+  private func unreadLaunchSent(_ id: String, _ f: SessionFacts) throws -> Int64? {
+    if let sent = f.startupDialogCard?.input["sent"]?.int { return Int64(sent) }
+    guard !f.hookSinceLaunch, f.lastLaunchPrompt != nil else { return nil }
+    let launch = try store.events(session: id, kinds: ["started", "resumed"], limit: 1, newest: true).last
+    return launch?.data["sent"]?.int.map(Int64.init)
   }
 
   /// Resets what sbd kept about the session's last claude, and notes the prompt that the new one launched with.
@@ -2554,9 +2564,12 @@ public final class Service {
       let item = summary(id).triage
       let name = entries[id]!.session.name
       guard let item, item.ref == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
-      if chosen, item.answerHeld {
-        throw APIError(
-          "sbd already holds your answer to \(name) until Claude can take it. To add to it, send a message")
+      if chosen {
+        if item.answerHeld {
+          throw APIError(
+            "sbd already holds your answer to \(name) until Claude can take it. To add to it, send a message")
+        }
+        try refuseUnreadAnswer(id, ref: ref)
       }
     }
     guard entries[id]?.facts.namesAnswerableItem(ref) == true else { return false }
