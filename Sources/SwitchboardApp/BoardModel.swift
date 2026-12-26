@@ -549,8 +549,8 @@ final class BoardModel: ObservableObject {
   private var drafts: [Int64: CardView.Draft] = [:]
   /// What the user typed in each message field and has not sent.
   private let messageDrafts: MessageDrafts
-  /// The replies that the user edited and that no Inbox item offers for posting any more.
-  @Published private(set) var keptReplies: [KeptReply] = []
+  /// What the user typed and did not send, in the fields of a draft reply or a decision that no Inbox item shows now.
+  @Published private(set) var keptDrafts: [KeptDraft] = []
 
   private let client: Client
   /// Sends one request to sbd. Tests replace it.
@@ -716,6 +716,7 @@ final class BoardModel: ObservableObject {
   func update(_ id: String, _ change: (inout SessionSummary) -> Void) {
     for i in allSessions.indices where allSessions[i].id == id { change(&allSessions[i]) }
     for i in allFollowups.indices where allFollowups[i].id == id { change(&allFollowups[i]) }
+    updateKeptDrafts(allSessions)
   }
 
   /// The sessions and the follow-ups that wait to start, whatever the org
@@ -1162,11 +1163,11 @@ final class BoardModel: ObservableObject {
       // Before the prune, which drops the group keys.
       messageDrafts.moveGroupDrafts { BoardModel.chat(of: $0, in: list)?.id }
       messageDrafts.noteReplies(list, posting: postingDrafts)
-      updateKeptReplies(list)
+      updateKeptDrafts(list)
       messageDrafts.prune(
         keeping: Set(list.map(MessageDrafts.key)).union(MessageDrafts.decisionKeys(list))
           .union(MessageDrafts.replyKeys(list)).union(MessageDrafts.operatorAnswerKeys(list))
-          .union(keptReplies.map(\.key)))
+          .union(keptDrafts.map(\.key)))
       let ids = Set(list.map(\.id))
       if decisionSteps.keys.contains(where: { !ids.contains($0) }) {
         decisionSteps = decisionSteps.filter { ids.contains($0.key) }
@@ -2069,6 +2070,7 @@ final class BoardModel: ObservableObject {
           self.update(session) { $0.decisions = list }
         }
         then?()
+        self.updateKeptDrafts(self.allSessions)
       },
       failed: { self.decisionErrors[session] = "\($0)" }, advance: advance)
   }
@@ -2339,14 +2341,19 @@ final class BoardModel: ObservableObject {
     return messageDrafts.draft(for: MessageDrafts.operatorAnswerKey(session: session.id))
   }
 
-  /// What the user typed as the Other answer to one decision and has not sent.
-  func otherAnswerDraft(session: String, ref: String, decision: Int) -> MessageField.Draft {
-    messageDrafts.draft(for: MessageDrafts.otherAnswerKey(session: session, ref: ref, decision: decision))
+  /// What the user typed as the Other answer to one decision and has not sent. `about` names the decision once its
+  /// item is gone.
+  func otherAnswerDraft(session: String, ref: String, decision: Int, about: PendingDecision? = nil)
+    -> MessageField.Draft
+  {
+    messageDrafts.decisionDraft(
+      for: MessageDrafts.otherAnswerKey(session: session, ref: ref, decision: decision), about: about)
   }
 
-  /// What the user typed as a question about one decision and has not asked.
-  func askDraft(session: String, ref: String, decision: Int) -> MessageField.Draft {
-    messageDrafts.draft(for: MessageDrafts.askKey(session: session, ref: ref, decision: decision))
+  /// What the user typed as a question about one decision and has not asked. `about` is as in `otherAnswerDraft`.
+  func askDraft(session: String, ref: String, decision: Int, about: PendingDecision? = nil) -> MessageField.Draft {
+    messageDrafts.decisionDraft(
+      for: MessageDrafts.askKey(session: session, ref: ref, decision: decision), about: about)
   }
 
   /// The user's edit of a draft reply. An empty field starts again with `initial`, the session's text. `label` and
@@ -2356,19 +2363,22 @@ final class BoardModel: ObservableObject {
   ) -> MessageField.Draft {
     messageDrafts.startReply(
       for: MessageDrafts.replyKey(session: session, ref: ref, number: number),
-      from: MessageField.ReplySource(original: initial, label: label, url: url))
+      from: MessageField.DraftSource(original: initial, label: label, url: url))
   }
 
   /// Assigns only a change, because each assignment draws every view that observes the model again.
-  private func updateKeptReplies(_ sessions: [SessionSummary]) {
-    let kept = messageDrafts.keptReplies(sessions)
-    if keptReplies != kept { keptReplies = kept }
+  private func updateKeptDrafts(_ sessions: [SessionSummary]) {
+    let kept = messageDrafts.keptDrafts(sessions)
+    if keptDrafts != kept { keptDrafts = kept }
   }
 
-  func discardKeptReply(_ key: String) {
-    messageDrafts.remove(key)
-    draftErrors[key] = nil
-    updateKeptReplies(allSessions)
+  /// Leaves a draft whose text is no longer the text that `kept` shows, because its field can be back in the item.
+  func discardKeptDraft(_ kept: KeptDraft) {
+    if messageDrafts.draft(for: kept.key).text == kept.text {
+      messageDrafts.remove(kept.key)
+      draftErrors[kept.key] = nil
+    }
+    updateKeptDrafts(allSessions)
   }
 
   /// The user's edit of a draft reply, as it is. A view reads it here and fills an empty one on appearance, so
@@ -2402,7 +2412,7 @@ final class BoardModel: ObservableObject {
           else { return }
           s.triage?.drafts[i].post = .posting(target)
         }
-        self.updateKeptReplies(self.allSessions)
+        self.updateKeptDrafts(self.allSessions)
       },
       failed: { self.draftErrors[key] = "\($0)" },
       advance: advance)
@@ -2442,7 +2452,7 @@ final class BoardModel: ObservableObject {
       guard s.triage?.ref == ref, let i = s.triage?.drafts.firstIndex(where: { $0.number == number }) else { return }
       s.triage?.drafts[i].post = settled.post
     }
-    updateKeptReplies(allSessions)
+    updateKeptDrafts(allSessions)
   }
 
   func draft(for card: Card) -> CardView.Draft {

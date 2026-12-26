@@ -4,11 +4,14 @@ import ImageIO
 import SwitchboardCore
 
 extension MessageField {
-  /// What the app still needs to know about a draft reply once the item that held it is gone.
-  struct ReplySource: Codable, Equatable {
+  /// What the app still needs to know about a draft reply, or text typed on a decision, once the item that held it is
+  /// gone.
+  struct DraftSource: Codable, Equatable {
     /// The session's text, which the field starts with. Nil for a draft that an older app saved.
     var original: String?
     var label: String?
+    /// The question of the decision that the text was typed on.
+    var question: String?
     /// The GitHub comment that the draft answers.
     var url: String?
     /// Whether a post may have reached GitHub without an answer that says so.
@@ -26,18 +29,18 @@ extension MessageField {
 
     @Published var text = ""
     @Published var images: [Image] = []
-    /// What the app knows about the draft reply that this text edits, or nil for any other draft.
-    var reply: ReplySource?
+    /// What the app knows about the draft reply that this text edits, or about the decision that it was typed on.
+    var source: DraftSource?
     /// Why the last drop or paste left files out.
     @Published var error: String?
     /// The time of the first Esc. A second Esc within `escapeWindow` of it clears the draft.
     @Published private var armedAt: Date?
     var escapeHint: Bool { armedAt != nil }
 
-    /// Whether a draft reply holds text that the user typed. A text with no known original counts, because the app
-    /// can't show that the user left it as it was. Outer blank lines don't count, because sbd posts without them.
-    var isEditedReply: Bool {
-      !trimmed.isEmpty && TriageDrafts.trimBlankLines(text) != reply?.original.map(TriageDrafts.trimBlankLines)
+    /// Whether the field holds text that the user typed. A text with no known original counts, because the app can't
+    /// show that the user left it as it was. Outer blank lines don't count, because sbd posts without them.
+    var isEdited: Bool {
+      !trimmed.isEmpty && TriageDrafts.trimBlankLines(text) != source?.original.map(TriageDrafts.trimBlankLines)
     }
 
     var isEmpty: Bool { trimmed.isEmpty && images.isEmpty }

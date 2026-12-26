@@ -101,7 +101,8 @@ struct DecisionStepView: View {
   private func decisionBody(_ decision: PendingDecision) -> some View {
     let thread = DecisionThread(
       session: session.id, list: list, decision: decision.number,
-      draft: model.askDraft(session: session.id, ref: list.ref, decision: decision.number), focus: $focus)
+      draft: model.askDraft(session: session.id, ref: list.ref, decision: decision.number, about: decision),
+      focus: $focus)
     return Group {
       switch placement {
       case .beside:
@@ -143,7 +144,8 @@ struct DecisionStepView: View {
       OtherAnswer(
         session: session.id, ref: list.ref, decision: decision.number, answered: answer?.text,
         disabledReason: pendingAskReason,
-        draft: model.otherAnswerDraft(session: session.id, ref: list.ref, decision: decision.number),
+        draft: model.otherAnswerDraft(
+          session: session.id, ref: list.ref, decision: decision.number, about: decision),
         focus: $focus)
       HStack(alignment: .firstTextBaseline) {
         if let pendingAskReason { PendingAskNote(reason: pendingAskReason) }

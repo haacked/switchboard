@@ -86,7 +86,7 @@ struct SessionStrips: View {
     if session.kind == .manager { ManagerStatusStrip(session: session) }
     if model.showsOperatorControls(session) { OperatorChatStrip(session: session) }
     if session.kind.isConversation { SchedulesStrip(session: session) }
-    KeptRepliesSection(session: session, collapses: true)
+    KeptDraftsSection(session: session, collapses: true)
   }
 }
 

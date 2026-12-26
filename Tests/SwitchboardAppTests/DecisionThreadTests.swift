@@ -91,14 +91,14 @@ private func failed(_ askId: String, about number: Int) -> DecisionExchange {
   }
 
   /// A later list's decision 2 asks something else, so the old question must not open in its field.
-  @Test func aRefreshDropsTheAskDraftOfAListThatNoLongerShows() {
+  @Test func aLaterListsAskDraftStartsEmptyAndTheEarlierOneStays() {
     let model = appliedModel([listed("a", ref: "summary:1")])
     model.askDraft(session: "a", ref: "summary:1", decision: 2).text = "why not B?"
 
     model.apply(.success([listed("a", ref: "summary:2")]), followups: nil)
 
     #expect(model.askDraft(session: "a", ref: "summary:2", decision: 2).text.isEmpty)
-    #expect(model.askDraft(session: "a", ref: "summary:1", decision: 2).text.isEmpty)
+    #expect(model.askDraft(session: "a", ref: "summary:1", decision: 2).text == "why not B?")
   }
 
   @Test func anUnsentQuestionSurvivesARelaunch() async {

@@ -7,7 +7,7 @@ import Testing
 
 /// Where the user reads, copies, and discards an edited reply that its Inbox item no longer offers.
 @MainActor
-@Suite struct KeptRepliesViewTests {
+@Suite struct KeptDraftsViewTests {
   private nonisolated static let edited = "Edited after lunch."
   private static let key = MessageDrafts.replyKey(session: "a", ref: "summary:1", number: 1)
   private static let working = prompted(needsItem("a"))
@@ -22,7 +22,7 @@ import Testing
       .text = text
     if post != .ready(replyTarget) { model.apply(.success([before]), followups: nil) }
     model.apply(.success([s]), followups: nil)
-    try #require(model.keptReplies.map(\.key) == [key])
+    try #require(model.keptDrafts.map(\.key) == [key])
     return model
   }
 
@@ -41,7 +41,7 @@ import Testing
   }
 
   private static func section(_ model: BoardModel) -> HostedView {
-    hosted(KeptRepliesSection(session: working), model)
+    hosted(KeptDraftsSection(session: working), model)
   }
 
   private static func strips(_ s: SessionSummary, _ model: BoardModel) -> HostedView {
@@ -133,7 +133,7 @@ import Testing
     let other = prompted(needsItem("b"))
     let model = try Self.model(Self.working)
     model.apply(.success([Self.working, other]), followups: nil)
-    try #require(model.keptReplies.map(\.key) == [Self.key])
+    try #require(model.keptDrafts.map(\.key) == [Self.key])
 
     let drawn = Self.strips(other, model).elements
 
@@ -144,7 +144,7 @@ import Testing
     let other = prompted(needsItem("b"))
     let model = try Self.model(Self.working)
     model.apply(.success([Self.working, other]), followups: nil)
-    try #require(model.keptReplies.map(\.key) == [Self.key])
+    try #require(model.keptDrafts.map(\.key) == [Self.key])
 
     let hosted = Self.detail(other, model)
 
@@ -215,8 +215,8 @@ import Testing
     let markdown = "Use `x`, not **y**.\n\n- done"
     let model = try Self.model(Self.working, text: markdown)
     let hosted = HostedView(
-      KeptRepliesSection(session: Self.working).environmentObject(model).environment(\.copyPasteboard, board.name))
-    let button = try #require(Self.buttons("Copy draft", in: hosted.elements).first)
+      KeptDraftsSection(session: Self.working).environmentObject(model).environment(\.copyPasteboard, board.name))
+    let button = try #require(Self.buttons("Copy edited reply: Reply to ann", in: hosted.elements).first)
 
     #expect(button.press())
 
@@ -231,7 +231,7 @@ import Testing
     #expect(try #require(Self.discards(in: hosted.elements).first).press())
     await settle { !Self.shows(Self.edited, in: hosted) }
 
-    #expect(model.keptReplies.isEmpty)
+    #expect(model.keptDrafts.isEmpty)
     #expect(!Self.shows(Self.edited, in: hosted))
   }
 }
