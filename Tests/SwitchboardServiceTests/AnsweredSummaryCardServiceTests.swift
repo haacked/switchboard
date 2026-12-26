@@ -118,10 +118,6 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
     }
   }
 
-  static func loseBox(_ service: Service) {
-    service.queue.sync { _ = service.record("s1", SessionFacts.promptBoxEvent, ["shown": false]) }
-  }
-
   static func sent(_ service: Service) throws -> [Event] { try service.store.events(session: "s1", kinds: ["sent"]) }
 
   static func expect(_ message: CardMessage, _ service: Service, _ item: TriageItem) throws {
@@ -136,7 +132,7 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
     try Self.withCard(message) { service, item in
       let response = try Self.deliver(message, service, item)
       try #require(response.ok, "\(response.error ?? "")")
-      Self.loseBox(service)
+      setPromptBox(service, shown: false)
 
       try Self.expect(message, service, item)
     }
@@ -145,7 +141,7 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
   @Test(arguments: CardMessage.allCases.filter(\.worksWithoutABox))
   func onlyAnAnswerRetiresTheCardOnceTheBoxIsMissing(_ message: CardMessage) throws {
     try Self.withCard(message) { service, item in
-      Self.loseBox(service)
+      setPromptBox(service, shown: false)
       let response = try Self.deliver(message, service, try service.shownItem("s1"))
       try #require(response.ok, "\(response.error ?? "")")
 
@@ -156,7 +152,7 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
   @Test func aSecondChoiceOnAnAnsweredCardIsRefused() throws {
     try Self.withCard { service, item in
       try #require(try Self.choose(service, item).ok)
-      Self.loseBox(service)
+      setPromptBox(service, shown: false)
 
       #expect(try !Self.choose(service, item).ok)
       #expect(try Self.sent(service).count == 1)
@@ -177,7 +173,7 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
       switch change {
       case .nothing: break
       case .answered:
-        Self.loseBox(service)
+        setPromptBox(service, shown: false)
         try #require(Self.send(service, "ship it", chosen).ok)
       case .newCard:
         let card: JSON = [

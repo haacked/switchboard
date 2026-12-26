@@ -34,7 +34,7 @@ private func postDraft(_ a: Args, _ id: String, _ number: Int) {
   var text = a.values["--text"] ?? draft.text
   if text == "-" { text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self) }
   let args: [String: JSON] = [
-    "session": .string(id), "ref": .string(item.ref), "draft": .number(Double(number)), "text": .string(text),
+    "session": .string(id), "ref": .string(item.draftRef), "draft": .number(Double(number)), "text": .string(text),
   ]
   // sbd waits up to 60 s for the POST.
   guard let result = resultUnlessJSON(a, "draft-post", args, timeout: 180) else { return }
