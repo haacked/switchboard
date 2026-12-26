@@ -348,7 +348,7 @@ struct DraftQuote: View {
   let text: String
   /// Copies the text as written, without rich text.
   let plainOnly: Bool
-  /// Draws the text as written, without parsing Markdown.
+  /// Draws the text as written, without its Markdown or the names of the sessions in it.
   var verbatim = false
   var copyLabel = DraftCopyButton.draftLabel
 
@@ -358,7 +358,7 @@ struct DraftQuote: View {
       ScrollView {
         // The trailing padding leaves room for the copy button.
         Group {
-          if verbatim { InlineText(plain: text).textSelection(.enabled) } else { MarkdownView(text: text) }
+          if verbatim { Text(verbatim: text).textSelection(.enabled) } else { MarkdownView(text: text) }
         }
         .padding(.leading, 10)
         .padding(.trailing, 36)
@@ -420,7 +420,7 @@ struct DraftCopyButton: View {
 
   let content: Content
   var help = "Copy the draft's text"
-  var accessibilityLabel = Self.draftLabel
+  let accessibilityLabel: String
   @Environment(\.copyPasteboard) private var pasteboardName
   @State private var copied = false
   /// Counts the clicks, so that only the latest click's timer ends the "Copied" label.

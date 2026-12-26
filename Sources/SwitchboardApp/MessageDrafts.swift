@@ -91,19 +91,25 @@ final class MessageDrafts {
 
   private static let decisionKeyPrefix = "decision:"
 
+  /// The keys of the two fields on every decision that the sessions show.
+  private static func decisionFields(
+    _ sessions: [SessionSummary]
+  ) -> [(list: DecisionList, decision: Int, answerKey: String, askKey: String)] {
+    sessions.flatMap { s in
+      s.shownDecisions.map { list in
+        list.decisions.map { d in
+          (
+            list, d.number, otherAnswerKey(session: s.id, ref: list.ref, decision: d.number),
+            askKey(session: s.id, ref: list.ref, decision: d.number)
+          )
+        }
+      } ?? []
+    }
+  }
+
   /// The draft keys of every decision that the sessions show.
   static func decisionKeys(_ sessions: [SessionSummary]) -> Set<String> {
-    Set(
-      sessions.flatMap { s in
-        s.shownDecisions.map { list in
-          list.decisions.flatMap { d in
-            [
-              otherAnswerKey(session: s.id, ref: list.ref, decision: d.number),
-              askKey(session: s.id, ref: list.ref, decision: d.number),
-            ]
-          }
-        } ?? []
-      })
+    Set(decisionFields(sessions).flatMap { [$0.answerKey, $0.askKey] })
   }
 
   /// The key of the unsent answer to the Operator's question on a session. It is apart from the session's own draft,
@@ -187,6 +193,20 @@ final class MessageDrafts {
     return draft
   }
 
+  /// Records which of the held decision drafts sbd has as an answer or a question. The app can miss sbd's reply to the
+  /// request and then leave the text in its field.
+  func noteDecisions(_ sessions: [SessionSummary]) {
+    for (list, decision, answerKey, askKey) in Self.decisionFields(sessions) {
+      note(sent: [list.answer(decision)?.text], for: answerKey)
+      note(sent: list.exchanges(about: decision).map(\.text), for: askKey)
+    }
+  }
+
+  private func note(sent texts: [String?], for key: String) {
+    guard let draft = drafts[key], !draft.isEmpty else { return }
+    note(MessageField.DraftSource(mayBePosted: texts.contains(draft.trimmed)), on: draft)
+  }
+
   /// Records what the sessions' items say about each draft reply that the store already holds, while the items
   /// still list it. `posting` holds the keys of the app's own posts that sbd hasn't answered.
   func noteReplies(_ sessions: [SessionSummary], posting: Set<String>) {
@@ -230,18 +250,13 @@ final class MessageDrafts {
     if !draft.isEmpty { scheduleSave() }
   }
 
-  /// Whether the session's step view shows, or comes back once the running turn ends or the user answers the prompt.
-  private static func keepsStepView(_ session: SessionSummary) -> Bool {
-    session.stepList != nil || session.state == .working || session.triage?.source == .card
-  }
-
   /// The edited replies that no item of `sessions` offers for posting, and the text typed on decisions that no step
-  /// view shows or brings back, in a fixed order. The session's next prompt, a newer card, or a prompt card can take
+  /// view shows, in a fixed order. The session's next prompt, a newer card, or a prompt card can take
   /// the item away, so this looks at the draft and never at the cause. It leaves out a draft whose session is not
   /// listed, and a reply that the item shows as posted with the same text.
   func keptDrafts(_ sessions: [SessionSummary]) -> [KeptDraft] {
     let listed = Set(sessions.map(\.id))
-    let shown = Self.replyKeys(sessions).union(Self.decisionKeys(sessions.filter(Self.keepsStepView)))
+    let shown = Self.replyKeys(sessions).union(Self.decisionKeys(sessions.filter { $0.stepList != nil }))
     let posted = Self.postedTexts(sessions)
     return drafts.compactMap { key, draft in
       guard let (kind, session) = Self.keptTarget(key), listed.contains(session), !shown.contains(key), draft.isEdited,

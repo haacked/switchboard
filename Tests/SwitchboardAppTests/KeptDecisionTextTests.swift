@@ -105,42 +105,124 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     #expect(question(model).text == "why not B?")
   }
 
-  /// The text of an open list whose turn runs comes back with its step view, so nothing asks the user to copy it.
-  @Test func anOpenListKeepsItsTextWithoutAKeptDraft() {
-    let model = typedModel(opened())
+  /// How the Inbox stops drawing the steps of a list that an answer opened. sbd still lists the open list.
+  enum HiddenSteps: String, CaseIterable, CustomTestStringConvertible, Sendable {
+    case runningTurn, permissionCard, questionCard, failedRemoval, duePause, waiting, readyForReview, done, stale
 
-    apply(prompted(opened()), to: model)
+    func session() throws -> SessionSummary {
+      var s = opened()
+      func moved(to state: AttentionState) -> SessionSummary {
+        s.state = state
+        s.triage = nil
+        return s
+      }
+      switch self {
+      case .runningTurn: return prompted(s)
+      case .permissionCard: return try carded(s, kind: .permission)
+      case .questionCard: return try carded(s, kind: .question)
+      case .failedRemoval: s.removal = removalSession("a", .failed).removal
+      case .duePause: s.pauseDue = .reminder
+      case .waiting: return moved(to: .waiting)
+      case .readyForReview: return moved(to: .readyForReview)
+      case .done: return moved(to: .done)
+      case .stale: return moved(to: .stale)
+      }
+      return s
+    }
 
-    #expect(model.keptDrafts.isEmpty)
-    #expect(answer(model).text == "Call it task")
+    var testDescription: String { rawValue }
   }
 
-  /// The step view comes back once the user answers the card.
-  @Test func aPromptCardOverAnOpenListKeepsItsTextWithoutAKeptDraft() throws {
-    let model = typedModel(opened())
-
-    apply(try carded(opened(), kind: .permission), to: model)
-
-    #expect(model.keptDrafts.isEmpty)
-    #expect(answer(model).text == "Call it task")
-  }
-
-  /// sbd still sends the open list for a session outside the Inbox, but no step view draws it.
-  @Test(arguments: [AttentionState.waiting, .readyForReview, .done, .stale])
-  func anOpenListWhoseSessionLeavesTheInboxShowsItsText(_ state: AttentionState) {
+  /// The text shows in its field while the Inbox draws the steps, and under Unsent text otherwise.
+  @Test(arguments: HiddenSteps.allCases)
+  func anOpenListWhoseStepsAreHiddenShowsItsTextUntilTheyComeBack(_ hidden: HiddenSteps) throws {
     let model = typedModel(opened())
     let field = answer(model)
-    var s = opened()
-    s.state = state
-    s.triage = nil
+    try #require(model.keptDrafts.isEmpty)
 
-    apply(s, to: model)
+    apply(try hidden.session(), to: model)
     #expect(model.keptDrafts.map(\.text) == ["why not B?", "Call it task"])
 
     apply(opened(), to: model)
     #expect(model.keptDrafts.isEmpty)
     #expect(answer(model) === field)
     #expect(field.text == "Call it task")
+  }
+
+  // MARK: Text that sbd already has
+
+  struct Recorded: CustomTestStringConvertible, Sendable {
+    var name: String
+    var answers: [DecisionAnswer] = []
+    var exchanges: [DecisionExchange] = []
+    var marked: [KeptDraft.Kind]
+    var testDescription: String { name }
+  }
+
+  /// The app can miss sbd's reply to a request that sbd recorded, and the field then keeps the text.
+  @Test(arguments: [
+    Recorded(name: "nothing", marked: []),
+    Recorded(name: "the answer", answers: [DecisionAnswer(number: 2, text: "Call it task")], marked: [.answer]),
+    Recorded(
+      name: "another text", answers: [DecisionAnswer(number: 2, text: "Call it")], marked: []),
+    Recorded(
+      name: "an option", answers: [DecisionAnswer(number: 2, labels: ["Yes"])], marked: []),
+    Recorded(
+      name: "another decision's answer", answers: [DecisionAnswer(number: 1, text: "Call it task")],
+      marked: []),
+    Recorded(
+      name: "a pending question", exchanges: [decisionExchange("q-1", about: 2, pending: true)], marked: [.question]),
+    Recorded(
+      name: "another decision's question", exchanges: [decisionExchange("q-1", about: 1, pending: true)], marked: []),
+    Recorded(
+      name: "an answered question",
+      exchanges: [
+        decisionExchange("q-1", about: 2, reply: "Because.", pending: false),
+        decisionExchange("q-2", about: 2, text: "and C?", reply: "No.", pending: false),
+      ], marked: [.question]),
+    Recorded(
+      name: "a question whose turn failed",
+      exchanges: [decisionExchange("q-1", about: 2, error: "The turn ended without an answer.", pending: false)],
+      marked: [.question]),
+  ])
+  func theTextStaysAndSaysWhetherSbdMayHaveIt(_ recorded: Recorded) {
+    var s = opened()
+    s.decisions?.answers = recorded.answers
+    s.decisions?.exchanges = recorded.exchanges
+    let model = typedModel(s)
+    apply(s, to: model)
+
+    apply(prompted(listed("a")), to: model)
+
+    #expect(model.keptDrafts.map(\.text) == ["why not B?", "Call it task"])
+    #expect(model.keptDrafts.filter(\.mayBePosted).map(\.kind) == recorded.marked)
+    #expect(model.keptDrafts.allSatisfy { $0.caption.contains("not sent") != $0.mayBePosted })
+  }
+
+  /// Discard answers drops sbd's copy too, so the field holds the only one.
+  @Test func aTextWhoseRecordedAnswerWasDiscardedStaysAndLosesItsMark() {
+    var s = opened()
+    s.decisions?.answers = [DecisionAnswer(number: 2, text: "Call it task")]
+    let model = typedModel(s)
+    apply(s, to: model)
+    apply(listed("a"), to: model)
+
+    apply(prompted(listed("a")), to: model)
+
+    #expect(model.keptDrafts.map(\.text) == ["why not B?", "Call it task"])
+    #expect(model.keptDrafts.map(\.mayBePosted) == [false, false])
+  }
+
+  /// "Answer the new ones…" discards the open list, and the newer item takes its place at once.
+  @Test func aTextWhoseListANewerOneReplacedStays() {
+    var s = opened()
+    s.decisions?.answers = [DecisionAnswer(number: 2, text: "Call it task")]
+    let model = typedModel(s)
+    apply(s, to: model)
+
+    apply(listed("a", ref: "summary:2"), to: model)
+
+    #expect(model.keptDrafts.map(\.text) == ["why not B?", "Call it task"])
   }
 
   @Test func blankTextIsNotKept() {
@@ -195,11 +277,15 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
   /// Neither one sends the text, so only the user drops it.
   @Test(arguments: ["decision-submit", "decision-discard"])
   func textLeftInAFieldStaysAfterItsListCloses(_ op: String) async {
-    let (model, _) = recordingModel([opened()])
+    var s = opened()
+    s.decisions?.answers = [1, 2, 3].map { DecisionAnswer(number: $0, labels: ["Yes"]) }
+    #expect(s.decisions?.message != nil)
+    let (model, sent) = recordingModel([s])
     answer(model).text = "Call it task"
 
     if op == "decision-submit" { model.submitDecisions("a") } else { model.discardDecisions("a") }
     await settle { model.deciding.isEmpty }
+    #expect(sent.ops == [op])
     apply(prompted(listed("a")), to: model)
 
     #expect(model.keptDrafts.map(\.text) == ["Call it task"])
@@ -288,14 +374,15 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
   }
 
   /// The decision fields are plain text fields, so Markdown would change what the user typed.
-  @Test func typedTextShowsAsWritten() {
+  @Test(arguments: ["Put it in __init__.py", "See [cache](switchboard://session/seb4ec)"])
+  func typedTextShowsAsWritten(_ text: String) {
     let model = appliedModel([listed("a")])
-    answer(model).text = "Put it in __init__.py"
+    answer(model).text = text
     apply(prompted(listed("a")), to: model)
 
     let hosted = section(model)
 
-    #expect(hosted.staticTexts("Put it in __init__.py").count == 1)
+    #expect(hosted.staticTexts(text).count == 1)
   }
 
   /// The step view, and not a test, tells the draft which decision it is about.

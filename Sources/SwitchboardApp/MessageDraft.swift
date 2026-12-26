@@ -14,7 +14,8 @@ extension MessageField {
     var question: String?
     /// The GitHub comment that the draft answers.
     var url: String?
-    /// Whether a post may have reached GitHub without an answer that says so.
+    /// Whether the text may have been sent without a reply that says so. A reply's text goes to GitHub, and a decision's
+    /// answer or question goes to sbd.
     var mayBePosted: Bool?
   }
 

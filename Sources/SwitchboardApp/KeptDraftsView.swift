@@ -50,6 +50,10 @@ extension KeptDraft {
       "sbd can't tell whether GitHub got this reply. Check the thread before you post it."
     case .reply:
       "Your edited reply, not posted. The Inbox item no longer offers it, so copy it to post it yourself."
+    case .answer where mayBePosted:
+      "Your typed answer, which sbd may already have. The Inbox item doesn't show this decision now."
+    case .question where mayBePosted:
+      "Your question, which may already have reached the session. The Inbox item doesn't show this decision now."
     case .answer:
       "Your typed answer, not sent. The Inbox item doesn't show this decision now."
     case .question:

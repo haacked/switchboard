@@ -1155,6 +1155,7 @@ final class BoardModel: ObservableObject {
       // Before the prune, which drops the group keys.
       messageDrafts.moveGroupDrafts { BoardModel.chat(of: $0, in: list)?.id }
       messageDrafts.noteReplies(list, posting: postingDrafts)
+      messageDrafts.noteDecisions(list)
       updateKeptDrafts(list)
       messageDrafts.prune(
         keeping: Set(list.map(MessageDrafts.key)).union(MessageDrafts.decisionKeys(list))
