@@ -156,7 +156,7 @@ final class MessageDrafts {
 
   private static let replyKeyPrefix = "reply:"
 
-  /// The prefix of the key of a sent message's copy, with the session and an id of the send after it.
+  /// The prefix of the key of a sent message's copy, with the session, the route, and an id of the send after it.
   private static let sentKeyPrefix = "sent:"
 
   /// The kind and the session of a key whose draft `keptDrafts` can return, or nil for any other key. A session id
@@ -272,22 +272,33 @@ final class MessageDrafts {
   }
 
   /// Stores a copy of a message that the user sends to the session named `name`. The field can't keep the message,
-  /// because the user can change it before sbd answers, and it goes with its session.
-  func noteSent(_ text: String, images: [(name: String, data: Data)], to session: String, name: String) {
+  /// because the user can change it before sbd answers, and it goes with its session. `route` names the request that
+  /// carries the message. A route has one request at a time. Returns the copy's key.
+  func noteSent(
+    _ text: String, images: [(name: String, data: Data)] = [], to session: String, name: String, route: String
+  ) -> String {
     let copy = MessageField.Draft()
     copy.text = text
     for image in images { copy.append(id: UUID(), name: image.name, data: image.data) }
     copy.source = MessageField.DraftSource(sentTo: name)
     // The time puts the copies in the order of their sends.
     let sent = Int64(Date().timeIntervalSince1970 * 1000)
-    add(copy, for: "\(Self.sentKeyPrefix)\(session)/\(sent)-\(UUID().uuidString)")
+    let key = "\(Self.sentKeyPrefix)\(session)/\(route)/\(sent)-\(UUID().uuidString)"
+    add(copy, for: key)
     scheduleSave()
+    return key
   }
 
-  /// Drops the copies of the messages that the user sent to the session.
-  func removeSent(to session: String) {
-    for key in sentKeys where key.hasPrefix("\(Self.sentKeyPrefix)\(session)/") { remove(key) }
+  /// Drops the copy with the key, which sbd accepted, and the earlier copies of its session and route. Another
+  /// route's request can still be on its way.
+  func removeSent(_ key: String) {
+    guard let end = key.lastIndex(of: "/") else { return }
+    for other in sentKeys where other.hasPrefix(key[...end]) { remove(other) }
   }
+
+  /// The images of the draft with the key. Unlike `draft(for:)`, it makes no draft, so a view that still shows a
+  /// removed draft doesn't bring it back.
+  func images(for key: String) -> [MessageField.Draft.Image] { drafts[key]?.images ?? [] }
 
   /// The keys of the copies of sent messages. No field shows them, so a prune keeps them.
   var sentKeys: Set<String> { Set(drafts.keys.filter { $0.hasPrefix(Self.sentKeyPrefix) }) }

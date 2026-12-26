@@ -126,6 +126,51 @@ import Testing
     #expect(model.goneSessionDrafts.map(\.images) == [0])
   }
 
+  /// On an Operator question, the Inbox message field sends through the item's Reply.
+  @Test(arguments: [false, true], [false, true])
+  func theOperatorsAnswerAndTheMessageKeepTheirOwnCopies(answerAccepted: Bool, messageAccepted: Bool) async throws {
+    var s = needsItem("a")
+    s.triage = TriageItem(
+      title: "Operator: Merge #7?", kind: .question, summary: "",
+      options: [TriageOption(label: "Reply", action: .reply)], source: .report, ref: "report:7")
+    let model = appliedModel([s, needsItem("b")])
+    let sbd = FakeSelfDrivingSbd()
+    for (op, accepted) in [("choose", answerAccepted), ("send", messageAccepted)] where !accepted {
+      sbd.refuse(op, "a is being deleted")
+    }
+    model.send = sbd.send
+    let answer = model.inboxDraft(for: s)
+    answer.text = "Wait for CI."
+    let message = model.messageDraft(for: s)
+    message.text = "Use rg."
+
+    answer.submit("a", ref: "report:7", to: model)
+    message.submit("a", to: model)
+    await settle { model.sending.isEmpty && model.choosing.isEmpty }
+    Self.aGoes(model)
+
+    #expect(sbd.count("choose") == 1 && sbd.count("send") == 1)
+    #expect(
+      Set(model.goneSessionDrafts.map(\.text))
+        == Set((answerAccepted ? [] : ["Wait for CI."]) + (messageAccepted ? [] : ["Use rg."])))
+  }
+
+  /// The strip can draw a row once more after sbd accepts a later message.
+  @Test func aRowThatOutlivesItsCopyDoesNotBringItBack() async throws {
+    let (model, draft, sbd) = try Self.model(.both)
+    await Self.submit(draft, model)
+    Self.aGoes(model)
+    let row = try #require(model.goneSessionDrafts.first)
+    sbd.reply("send", .null)
+    model.send("a", "Use fd.", typed: true)
+    await settle { model.sending.isEmpty }
+
+    #expect(model.keptImages(row).isEmpty)
+    Self.aGoes(model)
+
+    #expect(model.goneSessionDrafts.isEmpty)
+  }
+
   @Test func aMessageThatWasNeverSentGoesWithItsSession() throws {
     let (model, _, _) = try Self.model(.both)
 
@@ -149,7 +194,7 @@ import Testing
     let folder = "\(NSTemporaryDirectory())sent-draft-\(UUID().uuidString)"
     defer { try? FileManager.default.removeItem(atPath: folder) }
     let drafts = MessageDrafts(folder: folder)
-    drafts.noteSent("Use rg.", images: [], to: "a", name: "charts")
+    _ = drafts.noteSent("Use rg.", to: "a", name: "charts", route: "message")
     drafts.saveNow()
 
     let kept = MessageDrafts(folder: folder).keptDrafts([needsItem("b")])

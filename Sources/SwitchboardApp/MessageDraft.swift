@@ -83,7 +83,7 @@ extension MessageField {
         return
       }
       let sent = trimmed
-      model.choose(session, ref: ref, option: index + 1, action: .reply, text: sent) { [weak self] in
+      model.choose(session, ref: ref, option: index + 1, action: .reply, text: sent, typed: true) { [weak self] in
         self?.clear(ifStill: sent)
       }
     }
