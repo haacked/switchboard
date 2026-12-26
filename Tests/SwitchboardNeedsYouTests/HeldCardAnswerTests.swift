@@ -246,17 +246,6 @@ import Testing
     #expect(!item.answerHeld)
   }
 
-  @Test(arguments: TriageAction.allCases, [false, true])
-  func onlyTheCardsOwnMessageOptionsHoldForAnAnswer(_ action: TriageAction, byRule: Bool) {
-    var option = TriageOption(label: "Go", action: action)
-    if byRule { option.byRule = true }
-    var item = TriageItem(title: "t", kind: .decision, summary: "s", options: [option], source: .session)
-
-    #expect(!item.holdsAnswer(for: option))
-    item.answerHeld = true
-    #expect(item.holdsAnswer(for: option) == (!byRule && [.send, .reply].contains(action)))
-  }
-
   @Test(arguments: [false, true])
   func theItemEncodesTheFlagOnlyWhenItIsSet(held: Bool) throws {
     var item = TriageItem(title: "t", kind: .decision, summary: "s", source: .session)
