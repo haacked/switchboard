@@ -429,15 +429,18 @@ import Testing
     #expect(try b.approvedSignIn() == b.asked, "\(piped)\n\(text(r))")
   }
 
-  /// The output is open only for reading, so it takes no question.
+  /// The output is open only for reading, so it takes no question. The shell then reads the line that `sb` left on the
+  /// terminal.
   @Test(arguments: ["y", "n"]) func anOutputThatTakesNoQuestionGetsNoAnswer(_ answer: String) throws {
     let b = try benchThatAsks()
 
     let r = try GroupTests().onTerminal(
-      b.sbd, ["ext", "signin", Self.id], answer: answer, shell: #""$@" 1</dev/null"#)
+      b.sbd, ["ext", "signin", Self.id], answer: answer,
+      shell: #""$@" 1</dev/null; status=$?; IFS= read -r line; echo "left=[$line]"; exit $status"#)
 
     #expect(r.status != 0, "\(text(r))")
-    #expect(unwrapped(r.stdout).contains("so sb asked nothing"), "\(text(r))")
+    #expect(unwrapped(r.stdout).contains("so sb read no answer"), "\(text(r))")
+    #expect(r.stdout.contains("left=[\(answer)]"), "\(text(r))")
     expectNothingSent(b, "the answer \(answer)")
     #expect(try b.approvedSignIn() == nil)
     #expect(try b.progress() == SignInProgress(signedIn: false, waiting: false))
