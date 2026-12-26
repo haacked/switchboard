@@ -23,6 +23,15 @@ public enum TriageSource: String, Codable, Sendable {
   case fallback
   /// The operator's open reports that need the user.
   case report
+
+  /// Whether a message to the session answers the item: the session's own card, or an item that sbd wrote from the last
+  /// reply.
+  var takesAnswer: Bool {
+    switch self {
+    case .session, .summary, .fallback: true
+    case .card, .rule, .report: false
+    }
+  }
 }
 
 /// What a click on an option does. Each one runs a request that sbd already
@@ -329,7 +338,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
   /// Whether a rule leads the item while the turn's summary asks something. Acknowledging the item puts the ask in
   /// its place.
   public var askBehind = false
-  /// Whether the item is the session's own card and sbd holds an answer to it that Claude hasn't taken.
+  /// Whether sbd holds an answer to the item that Claude hasn't taken. Only an item whose source `takesAnswer` has one.
   public var answerHeld = false
   /// What Acknowledge does on an item with `askBehind`.
   public static let askBehindDetail = "The session's question takes the item's place in the Inbox."
@@ -419,13 +428,13 @@ public struct TriageItem: Codable, Equatable, Sendable {
     try c.encode(message, forKey: .message)
   }
 
-  /// Whether a choice of the option answers the session's own card. An option of a PR rule and a review thread option
-  /// don't.
+  /// Whether a choice of the option answers the session's own card or its last reply. An option of a PR rule and a
+  /// review thread option don't.
   public func answersCard(_ option: TriageOption) -> Bool {
-    source == .session && option.byRule != true && !option.action.isReviewThreads
+    source.takesAnswer && option.byRule != true && !option.action.isReviewThreads
   }
 
-  /// Whether the option is off because sbd holds an answer to the card, and the option would send another one.
+  /// Whether the option is off because sbd holds an answer to the item, and the option would send another one.
   public func holdsAnswer(for option: TriageOption) -> Bool {
     answerHeld && answersCard(option) && (option.action == .send || option.action == .reply)
   }
@@ -483,11 +492,11 @@ public struct TriageItem: Codable, Equatable, Sendable {
   }
 }
 
-/// A message to the session that answered one of its own summary cards, that sbd still has to deliver, or that sbd
-/// last launched claude with.
+/// A message to the session that answered its own summary card or its last reply, that sbd still has to deliver, or
+/// that sbd last launched claude with.
 struct TrackedMessage: Codable, Equatable, Sendable {
-  /// The ref of the card that the message answered, or nil for a message that answered none. A `delivered` event names
-  /// only a text, so a message that answers no card is tracked too, in case an answer has the same text.
+  /// The ref of the item that the message answered, or nil for a message that answered none. A `delivered` event names
+  /// only a text, so a message that answers no item is tracked too, in case an answer has the same text.
   var ref: String?
   var text: String
   /// Whether sbd still has the message to deliver. It is false for a prompt that sbd launched claude with.
@@ -542,7 +551,7 @@ extension SessionFacts {
       let message = TrackedMessage(
         ref: event.data[Triage.answersKey]?.string, text: event.data["text"]?.string ?? "",
         held: Delivery.awaitsDelivered(event))
-      // A failed launch puts back the last launch's prompt. So that prompt is kept even when it answers no card, and
+      // A failed launch puts back the last launch's prompt. So that prompt is kept even when it answers no item, and
       // `holdAgain` finds it ahead of an earlier equal answer.
       let launched = Delivery(of: event) == .resumed
       guard message.held || message.ref != nil || launched else { return }
@@ -566,7 +575,7 @@ extension SessionFacts {
     dropDeliveredMessages()
   }
 
-  /// Keeps the messages that sbd still has to deliver. One can answer the card that `heldAsk` keeps on screen after the
+  /// Keeps the messages that sbd still has to deliver. One can answer the item that `heldAsk` keeps on screen after the
   /// question's prompt dropped `sessionSummary`.
   private mutating func dropDeliveredMessages() {
     tracked.removeAll { !$0.held }
@@ -578,7 +587,7 @@ extension SessionFacts {
     if tracked[i].ref == nil { tracked.remove(at: i) } else { tracked[i].held = false }
   }
 
-  /// Holds a launch's prompt that claude never read, at the front, where `SessionReplay` puts it. It answers the card
+  /// Holds a launch's prompt that claude never read, at the front, where `SessionReplay` puts it. It answers the item
   /// that the last unheld message with its text answered. That message is the launch's own when the log has its `sent`
   /// event.
   private mutating func holdAgain(_ prompt: String) {
@@ -598,12 +607,15 @@ extension SessionFacts {
   /// The ref of the session's own summary card, whether or not it gives the item, or nil without a card.
   public var ownSummaryRef: String? { sessionSummary.map { _ in Triage.summaryRef(sessionSummaryId) } }
 
-  /// Whether `ref` names a summary card of the session's own that a message can answer: `sessionSummary`, or the card
-  /// that a question about one of its decisions keeps on screen after `sessionSummary` is gone.
-  public func namesOwnCard(_ ref: String) -> Bool {
-    if ref == ownSummaryRef { return true }
+  /// The ref of the item that the last reply gives, whether or not it shows. A kept ask keeps the ref of its own Stop.
+  var replyItemRef: String { Triage.stopRef(openAsk?.stop ?? lastStop) }
+
+  /// Whether `ref` names an item that a message can answer: the session's own summary card, the item of its last reply,
+  /// or either one that a question about one of its decisions keeps on screen after that question's prompt.
+  public func namesAnswerableItem(_ ref: String) -> Bool {
+    if ref == ownSummaryRef || ref == replyItemRef { return true }
     guard let ask = heldAsk?.value else { return false }
-    return ask.ref == ref && ask.item.source == .session
+    return ask.ref == ref && ask.item.source.takesAnswer
   }
 
   /// Whether the user or a Claude Code answered the session's own summary card. A submit whose delivery is unknown
@@ -615,7 +627,7 @@ extension SessionFacts {
     return messaged || (submittedDecisionsRef == ref && decisionsDelivery != .unknown)
   }
 
-  /// Whether sbd holds an answer to the card that `ref` names, in its queue or in a paste that hasn't ended.
+  /// Whether sbd holds an answer to the item that `ref` names, in its queue or in a paste that hasn't ended.
   func answerHeld(to ref: String) -> Bool {
     tracked.contains { $0.held && $0.ref == ref }
       || (submittedDecisionsRef == ref && decisionsDelivery == .sending)
@@ -649,7 +661,8 @@ public enum Triage {
   /// The kind of the event that `sb summary set` records.
   public static let sessionEvent = "summary"
 
-  /// The field of a `sent` event that holds the ref of the session's own summary card that the message answers.
+  /// The field of a `sent` event that holds the ref of the item that the message answers: the session's own summary card
+  /// or the item of its last reply.
   public static let answersKey = "answers"
 
   /// The session's item, or nil when it needs nothing from the user.
@@ -900,7 +913,7 @@ public enum Triage {
         item.drafts = drafts
       }
     }
-    item.answerHeld = item.source == .session && facts.answerHeld(to: item.ref)
+    item.answerHeld = item.source.takesAnswer && facts.answerHeld(to: item.ref)
     return item
   }
 
@@ -909,16 +922,14 @@ public enum Triage {
   /// answer, a draft, or an open decision list that the user started on the ask still matches the item.
   private static func turnItem(_ facts: SessionFacts, _ verdict: @autoclosure () -> Verdict) -> TriageItem {
     var item: TriageItem
-    var stop = facts.lastStop
     if let kept = facts.openAsk {
       item = kept.triage.map { TriageItem($0, source: .summary) } ?? fallbackItem(kept.reply, verdict())
       if let newer = lastTurnSummary(facts) { item.summary = newer }
-      stop = kept.stop
     } else {
       item =
         facts.triage.map { TriageItem($0.value, source: .summary) } ?? fallbackItem(facts.lastReply ?? "", verdict())
     }
-    item.ref = stopRef(stop)
+    item.ref = facts.replyItemRef
     addPRChange(to: &item, pr: facts.pr)
     return item
   }

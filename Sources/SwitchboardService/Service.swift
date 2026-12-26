@@ -2510,17 +2510,17 @@ public final class Service {
     return .object(reply)
   }
 
-  /// Whether a send that names the item `ref` answers a summary card of the session's own. `choose` says so in
-  /// `answersCard`. Otherwise only text that the user typed in the Inbox field answers it. A slash command, such as
+  /// Whether a send that names the item `ref` answers the session's own summary card or its last reply. `choose` says
+  /// so in `answersCard`. Otherwise only text that the user typed in the Inbox field answers it. A slash command, such as
   /// /compact, and the Board's Merge main button don't. It throws for a request that carries `answersCard`, true or
   /// false, once `ref` no longer names the item. The item can change after `choose` checks it, because the send can
   /// first wait for a starting claude or a host. A reply to the operator's report carries no `answersCard`, because it
   /// goes to the operator and its `ref` can name an item of another session. It also throws for a choice while sbd
-  /// holds an earlier answer to the card. The user can still add to that answer from the Inbox field.
+  /// holds an earlier answer to the item. The user can still add to that answer from the Inbox field.
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
     let chosen = args["answersCard"]?.bool
     if let chosen {
-      // `deliver` puts a dead launch's unread prompt back in the queue. That prompt can be an answer to this card, so
+      // `deliver` puts a dead launch's unread prompt back in the queue. That prompt can be an answer to this item, so
       // it goes back before the check.
       if chosen { settleExitedLaunch(id) }
       let item = summary(id).triage
@@ -2531,7 +2531,7 @@ public final class Service {
           "sbd already holds your answer to \(name) until Claude can take it. To add to it, send a message")
       }
     }
-    guard entries[id]?.facts.namesOwnCard(ref) == true else { return false }
+    guard entries[id]?.facts.namesAnswerableItem(ref) == true else { return false }
     return chosen ?? (args["via"]?.string == "inbox" && SkillCommand.name(inPrompt: typed) == nil)
   }
 
