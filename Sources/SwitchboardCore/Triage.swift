@@ -595,9 +595,10 @@ extension SessionFacts {
   }
 
   /// Keeps the messages that sbd still has to deliver. One can answer the item that `heldAsk` keeps on screen after the
-  /// question's prompt dropped `sessionSummary`.
+  /// question's prompt dropped `sessionSummary`. It also keeps the last launch's prompt, which a failed launch can
+  /// still put back.
   private mutating func dropDeliveredMessages() {
-    tracked.removeAll { !$0.held }
+    tracked.removeAll { !$0.held && !$0.launched }
   }
 
   /// Keeps the prompt that sbd launches claude with, and drops the last launch's. A failed launch puts its prompt back
@@ -686,6 +687,11 @@ extension SessionFacts {
     let named = sent.flatMap { id in messages.firstIndex { $0.sent == id } }
     if let i = named ?? messages.lastIndex(where: { $0.held && $0.text == text }) { messages[i].submit = true }
     tracked = messages
+  }
+
+  /// Whether the running paste of `text` is of a message that has a `sent` event.
+  func pastesMessageWithSentEvent(_ text: String) -> Bool {
+    tracked.contains { $0.pasting && $0.text == text && $0.sent != nil }
   }
 
   mutating func unmarkSubmit() {

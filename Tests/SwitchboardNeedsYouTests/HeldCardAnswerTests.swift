@@ -245,15 +245,11 @@ import Testing
   @Test(
     arguments: [
       Named("pasted", [AnsweredSummaryCardTests.submitted(), after("delivered", "My decisions")]),
-      Named(
-        "launched and read",
-        [
-          AnsweredSummaryCardTests.submitted(delivery: "resumed"),
-          event("UserPromptSubmit", 61, ["prompt": "My decisions"]),
-        ]),
+      Named("launched and read", relaunched + [event("UserPromptSubmit", 61, ["prompt": "My decisions"])]),
     ], FailedLaunch.allCases)
   func anUnreadLaunchLeavesAConfirmedSubmitDelivered(_ confirmed: Named<[Event]>, _ launch: FailedLaunch) throws {
-    let f = try AnsweredSummaryCardTests.turn(confirmed.value + launch.events("My decisions"), card: Self.list)
+    let f = try AnsweredSummaryCardTests.turn(
+      confirmed.value + Self.launch(launch, sent: nil, prompt: "My decisions"), card: Self.list)
 
     #expect(f.decisionsDelivery == .delivered)
   }
@@ -276,8 +272,8 @@ import Testing
   }
 
   /// The events of a failed launch whose `started` or `resumed` event names the `sent` event of its prompt, or null.
-  static func launch(_ launch: FailedLaunch, sent: Int64?) -> [Event] {
-    launch.events(text).map {
+  static func launch(_ launch: FailedLaunch, sent: Int64?, prompt: String = text) -> [Event] {
+    launch.events(prompt).map {
       guard ["started", "resumed"].contains($0.kind) else { return $0 }
       return logged(0, $0, ["sent": sent.map { .number(Double($0)) } ?? .null])
     }
@@ -392,33 +388,39 @@ import Testing
   enum Prompt: String, CaseIterable, Sendable, CustomTestStringConvertible {
     case answer, plain, none
 
-    /// The message's `sent` event with the id `id`. A prompt of `sb resume --prompt`, and no attempt, have none.
-    func sent(_ id: Int64) -> [Event] {
+    /// The message's `sent` event with the id `id`, which answers the card that `ref` names. A prompt of
+    /// `sb resume --prompt`, and no attempt, have none.
+    func sent(_ id: Int64, answers ref: String = AnsweredSummaryCardTests.ref) -> [Event] {
       self == .none ? [] : [logged(id, HeldCardAnswerTests.sent(text, .resumed, answers: self == .answer ? ref : nil))]
     }
 
-    var ref: String { AnsweredSummaryCardTests.ref }
     var testDescription: String { rawValue }
   }
 
   /// `deliver` records a message's `sent` event before it starts claude with the message, and that start can fail.
-  /// The failed attempt comes while the pane of the last launch is still unread.
+  /// The failed attempt comes while the pane of the last launch is still unread. Only a Code Mode refusal can
+  /// follow it, because `deliver` closes a stopped claude's startup dialog before it records the `sent` event.
+  /// `sb summary set` can record a new card before the attempt, and the attempt can answer that card.
   @Test(
     arguments: Prompt.allCases.flatMap { launched in
       Prompt.allCases.map { Named("\(launched), then \($0)", [launched, $0]) }
     },
-    FailedLaunch.allCases)
-  func anUnreadLaunchPutsBackTheMessageThatItsEventNames(_ prompts: Named<[Prompt]>, _ launch: FailedLaunch) throws {
+    [false, true])
+  func anUnreadLaunchPutsBackTheMessageThatItsEventNames(_ prompts: Named<[Prompt]>, newCard: Bool) throws {
     let (launched, failed) = (prompts.value[0], prompts.value[1])
-    var events = launched.sent(40) + Self.launch(launch, sent: launched == .none ? nil : 40)
+    let shown = newCard ? "summary:70" : AnsweredSummaryCardTests.ref
+    var events = launched.sent(40) + Self.launch(.codeMode, sent: launched == .none ? nil : 40)
     let closed = events.removeLast()
-    events += failed.sent(42)
+    if newCard { events.append(try summaryEvent(70, 70, AnsweredSummaryCardTests.card())) }
+    events += failed.sent(42, answers: shown)
     let answered = launched == .answer
 
-    #expect(try Self.replayed(events).facts.launchAnswered(AnsweredSummaryCardTests.ref) == answered)
+    let unread = try Self.replayed(events).facts
+    #expect(unread.launchAnswered(AnsweredSummaryCardTests.ref) == answered)
+    #expect(unread.launchAnswered(shown) == (answered && !newCard))
     let queued = try Self.replayed(events + [closed])
     try #require(queued.pending == [Self.text])
-    #expect(try Self.held(queued.facts) == answered)
+    #expect(try Self.held(queued.facts) == (answered && !newCard))
     let delivered = try Self.replayed(events + [closed, Self.after("pasting"), Self.after("delivered")])
     #expect(try !Self.held(delivered.facts))
   }
@@ -449,6 +451,13 @@ import Testing
   static let submit = [queued(40), AnsweredSummaryCardTests.submitted()]
   static let lost = submit + [pasting(40), after("delivery_unknown", decisions)]
   static let resent = lost + [queued(44)]
+  /// `sb resume --prompt` records no `sent` event for its prompt, so the paste of the prompt that claude refused
+  /// names none.
+  static let refusedPrompt = launch(.codeMode, sent: nil, prompt: decisions)
+  static let refused = launch(.codeMode, sent: 44, prompt: decisions)
+  /// An equal message after an unknown delivery reads as a resend, and this one started claude.
+  static let relaunched = lost + [logged(44, sent(decisions, .resumed, answers: nil)), refused[0]]
+  static let putBack = logged(50, queued(0, first: true), ["held": true, "resends": 44])
 
   /// The submit's delivery follows the paste of the submit's own message.
   @Test(
@@ -505,14 +514,49 @@ import Testing
           resent + [queued(46, first: true), pasting(46), after("delivered", decisions)]), .sending
       ),
       (Named("a resend lands", resent + [pasting(44), after("delivered", decisions)]), .delivered),
-      // A log from before a submit started claude without a prompt.
       (
         Named(
-          "a submit that a pause put back in front of an equal message lands",
-          [
-            logged(40, sent(decisions, .resumed, answers: nil)),
-            AnsweredSummaryCardTests.submitted(delivery: "resumed"),
-            queued(42), logged(50, queued(0, first: true), ["held": true, "resends": 40]), pasting(50),
+          "a refused prompt without a sent event lands in front of the submit",
+          refusedPrompt + submit + [after("pasting", decisions), after("delivered", decisions)]), .sending
+      ),
+      (
+        Named(
+          "a refused prompt without a sent event is lost in front of the submit",
+          refusedPrompt + submit + [after("pasting", decisions), after("delivery_unknown", decisions)]), .sending
+      ),
+      (
+        Named(
+          "a refused prompt without a sent event lands after it went in front of the submit",
+          [refusedPrompt[0]] + submit + [refusedPrompt[1], after("pasting", decisions), after("delivered", decisions)]),
+        .sending
+      ),
+      (
+        Named(
+          "the submit lands after a refused prompt without a sent event",
+          refusedPrompt + submit + [
+            after("pasting", decisions), after("delivered", decisions), pasting(40), after("delivered", decisions),
+          ]), .delivered
+      ),
+      (Named("an equal message starts claude", relaunched), .delivered),
+      (Named("a refused launch puts back the equal message that started claude", relaunched + [refused[1]]), .sending),
+      (
+        Named(
+          "the equal message that a refused launch put back lands",
+          relaunched + [refused[1], pasting(44), after("delivered", decisions)]), .delivered
+      ),
+      (Named("a pause puts back the equal message that started claude", relaunched + [putBack]), .sending),
+      (
+        Named(
+          "the equal message that a pause put back lands in front of a later one",
+          relaunched + [putBack, logged(52, queued(0), ["held": true]), pasting(50), after("delivered", decisions)]),
+        .delivered
+      ),
+      // A resume message goes to the front of the queue, and this one reads as a resend.
+      (
+        Named(
+          "a resume message with the submit's text lands in front of an equal message",
+          submit + [
+            queued(42), pasting(40), after("delivery_unknown", decisions), queued(44, first: true), pasting(44),
             after("delivered", decisions),
           ]), .delivered
       ),
