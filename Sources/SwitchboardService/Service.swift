@@ -40,8 +40,9 @@ public final class Service {
   /// The sweep of `removeDoneAfterDays` runs `rm`'s checks here, off the state queue.
   let autoRemovalQueue = DispatchQueue(label: "sbd.auto-remove")
   let gitStalls = GitStalls()
-  /// Deletes the trash folders, one at a time.
-  let trashQueue = DispatchQueue(label: "sbd.trash", qos: .background)
+  /// Deletes the trash folders, one at a time. A reclaim on another volume than the trash ends only after its deletes
+  /// here, and macOS can keep `.background` work from running for minutes on a busy Mac.
+  let trashQueue = DispatchQueue(label: "sbd.trash", qos: .utility)
 
   struct Entry {
     var session: Session
@@ -2481,6 +2482,9 @@ public final class Service {
     // Only the user's message closes the operator's reports, so `reports` from a Claude Code is dropped.
     var extra: [String: JSON] = [:]
     if let reports, author == .you, id == operatorID() { extra["reports"] = .array(reports) }
+    if let ref = args["ref"]?.string, try answersCard(id, args, ref: ref, typed: typed) {
+      extra[Triage.answersKey] = .string(ref)
+    }
     // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
     let jumps = author == .you && entries[id]?.session.kind == .operatorChat && claudeState(id) == .stopped
     let jumpedAt = entries[id]?.jumpedAt
@@ -2504,6 +2508,21 @@ public final class Service {
       reply["name"] = .string(session.name)
     }
     return .object(reply)
+  }
+
+  /// Whether a send that names the item `ref` answers the session's own summary card. `choose` says so in
+  /// `answersCard`. Otherwise only text that the user typed in the Inbox field answers it. A slash command, such as
+  /// /compact, and the Board's Merge main button don't. It throws for a request that carries `answersCard`, true or
+  /// false, once `ref` no longer names the item. The item can change after `choose` checks it, because the send can
+  /// first wait for a starting claude or a host. A reply to the operator's report carries no `answersCard`, because it
+  /// goes to the operator and its `ref` can name an item of another session.
+  private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
+    let chosen = args["answersCard"]?.bool
+    if chosen != nil, summary(id).triage?.ref != ref {
+      throw APIError("\(entries[id]!.session.name) has a new item since you looked. Look again")
+    }
+    guard ref == entries[id]?.facts.ownSummaryRef else { return false }
+    return chosen ?? (args["via"]?.string == "inbox" && SkillCommand.name(inPrompt: typed) == nil)
   }
 
   /// How `deliver` handled a message, and the `sent` event it stored.

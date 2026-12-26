@@ -98,7 +98,8 @@ private final class ShardRig {
       if [ "$id" = list ]; then
         case "${SB_TEST_TARGETS-}" in
         integration) grep '^IntegrationTests[.]' "$FAKE_SWIFT_TESTS" ;;
-        units) grep -v '^IntegrationTests[.]' "$FAKE_SWIFT_TESTS" ;;
+        core) grep -Ev '^(IntegrationTests|SwitchboardAppTests|MacOnlyTests)[.]' "$FAKE_SWIFT_TESTS" ;;
+        app) grep -E '^(SwitchboardAppTests|MacOnlyTests)[.]' "$FAKE_SWIFT_TESTS" ;;
         *) cat "$FAKE_SWIFT_TESTS" ;;
         esac
         exit 0
@@ -596,6 +597,19 @@ private enum ShardFailure: String, CaseIterable, Sendable, CustomTestStringConve
     #expect(rig.swiftCalls().isEmpty, "\(rig.swiftCalls())")
   }
 
+  /// Two parts would leave none for IntegrationTests, because the last two hold the other targets.
+  @Test(arguments: ["1/2", "2/2", "0/3", "4/3", "3", "x/3"])
+  func aPartThatDoesNotFitExitsTwoBeforeSwiftRuns(_ part: String) throws {
+    let rig = try ShardRig()
+    defer { rig.stop() }
+
+    let r = try rig.run(["--shards", "2", "--part", part], env: ["CI": "true"])
+
+    #expect(r.status == 2, "\(r.stderr)")
+    #expect(r.stderr.contains("--part needs K/P"), "\(r.stderr)")
+    #expect(rig.swiftCalls().isEmpty, "\(rig.swiftCalls())")
+  }
+
   @Test func anEmptyShardCountExitsTwoBeforeSwiftRuns() throws {
     let rig = try ShardRig()
     defer { rig.stop() }
@@ -627,13 +641,13 @@ private enum ShardFailure: String, CaseIterable, Sendable, CustomTestStringConve
     }
   }
 
-  /// shard-plan runs the integration suites in the parts before the last, and
-  /// CoreTests in the last part only. The last part then runs MeasureTests.
-  /// With --shards 2 and 3 parts, Alpha and Beta fill part 1's two shards, so
+  /// shard-plan runs the integration suites in the parts before the last two,
+  /// CoreTests in the part before the last, and MeasureTests in the last part.
+  /// With --shards 2 and 4 parts, Alpha and Beta fill part 1's two shards, so
   /// part 2 runs nothing and passes.
   @Test(arguments: [
-    ("1/2", ["AlphaTests", "BetaTests"]), ("2/2", ["CoreTests", "MeasureTests"]),
-    ("1/3", ["AlphaTests", "BetaTests"]), ("2/3", []), ("3/3", ["CoreTests", "MeasureTests"]),
+    ("1/3", ["AlphaTests", "BetaTests"]), ("2/3", ["CoreTests"]), ("3/3", ["MeasureTests"]),
+    ("1/4", ["AlphaTests", "BetaTests"]), ("2/4", []), ("3/4", ["CoreTests"]), ("4/4", ["MeasureTests"]),
   ])
   func aPartRunsOnlyThatPartsShards(_ part: String, _ expected: [String]) throws {
     let rig = try ShardRig()
@@ -649,7 +663,8 @@ private enum ShardFailure: String, CaseIterable, Sendable, CustomTestStringConve
   /// another value than the build's would look for bundles that the build did
   /// not make. An inherited value never narrows a run that has one part.
   @Test(arguments: [
-    (["--part", "1/2"], "integration"), (["--part", "2/2"], "units"), (["--part", "1/1"], ""), ([], ""),
+    (["--part", "1/3"], "integration"), (["--part", "2/3"], "core"), (["--part", "3/3"], "app"),
+    (["--part", "1/1"], ""), ([], ""),
   ])
   func everySwiftCallOfAPartGetsThePartsTestTargets(_ part: [String], _ targets: String) throws {
     let rig = try ShardRig()

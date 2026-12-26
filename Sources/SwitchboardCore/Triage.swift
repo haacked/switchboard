@@ -128,6 +128,11 @@ public struct TriageOption: Codable, Equatable, Sendable {
   /// sbd wrote its text, so `PRCrossCheck` does not read that text. Nil for every other option.
   public var byRule: Bool?
 
+  /// The text that a click on a `send` or `answer` option sends. Nil for every other action.
+  public var sentText: String? { isCheckable ? messageOrLabel : nil }
+
+  public var messageOrLabel: String { message ?? label }
+
   /// Whether the user gives the link of the Slack thread, because a `pause` option has none.
   public var needsThreadLink: Bool { action == .pause && until == nil }
 
@@ -153,7 +158,7 @@ public struct TriageOption: Codable, Equatable, Sendable {
   /// queue adds the PR to that queue.
   public func effect(mergeMethod: MergeMethod?) -> String {
     switch action {
-    case .send: return "Sends: \(oneLine(message ?? label, max: 200))"
+    case .send: return "Sends: \(oneLine(messageOrLabel, max: 200))"
     case .reply: return "Sends the text you type"
     case .merge: return mergeMethod?.enqueues == true ? "Adds the PR to its merge queue" : "Merges the PR"
     case .dismiss: return "Hides the merge card until the PR gets a new commit or a new turn starts"
@@ -166,7 +171,7 @@ public struct TriageOption: Codable, Equatable, Sendable {
     case .allow: return "Allows the prompt"
     case .allowAutoMode: return "Allows the prompt and switches the session to auto mode"
     case .deny: return "Denies the prompt"
-    case .answer: return "Answers: \(oneLine(message ?? label, max: 200))"
+    case .answer: return "Answers: \(oneLine(messageOrLabel, max: 200))"
     case .evaluateThreads: return "Asks the session to judge each review thread and change nothing"
     case .addressThreads: return "Asks the session to fix the checked threads and draft a reply to each thread"
     }
@@ -307,6 +312,15 @@ public struct TriageItem: Codable, Equatable, Sendable {
   /// ended. `choose` refuses a ref that is no longer the session's, so a
   /// click never lands on an item the user did not see.
   public var ref: String
+  /// The ref of the session's own answered card, on the item that says what blocks Claude in place of that card. The
+  /// item then shows the card's drafts. Nil on any other item.
+  public var hiddenCardRef: String?
+  /// The ref that names the item's drafts. A draft keeps one name on its card and on the item that hides the card, so a
+  /// post from one is known on the other.
+  public var draftRef: String { hiddenCardRef ?? ref }
+  /// Whether the drafts are from the session's own card. Only such a draft can name a target. A summarizer's draft
+  /// could carry a target copied from quoted text.
+  public var showsCardDrafts: Bool { source == .session || hiddenCardRef != nil }
   /// What the writer of a `session` or `summary` item saw, or of the turn's summary under a rule item's
   /// `lastReplyLabel`. Other items have none.
   public var seen: TriageSeen?
@@ -346,8 +360,8 @@ public struct TriageItem: Codable, Equatable, Sendable {
   }
 
   private enum CodingKeys: String, CodingKey {
-    case title, kind, summary, options, callouts, multiSelect, decisions, source, ref, seen, besideAsk, askBehind,
-      message
+    case title, kind, summary, options, callouts, multiSelect, decisions, source, ref, hiddenCardRef, seen, besideAsk,
+      askBehind, message
   }
 
   private struct Sections: Decodable {
@@ -377,6 +391,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
     decisions = try c.decodeIfPresent([PendingDecision].self, forKey: .decisions) ?? []
     source = try c.decode(TriageSource.self, forKey: .source)
     ref = try c.decode(String.self, forKey: .ref)
+    hiddenCardRef = try c.decodeIfPresent(String.self, forKey: .hiddenCardRef)
     seen = try c.decodeIfPresent(TriageSeen.self, forKey: .seen)
     besideAsk = try c.decodeIfPresent(Bool.self, forKey: .besideAsk) ?? false
     askBehind = try c.decodeIfPresent(Bool.self, forKey: .askBehind) ?? false
@@ -393,6 +408,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
     try c.encode(decisions, forKey: .decisions)
     try c.encode(source, forKey: .source)
     try c.encode(ref, forKey: .ref)
+    try c.encodeIfPresent(hiddenCardRef, forKey: .hiddenCardRef)
     try c.encodeIfPresent(seen, forKey: .seen)
     if besideAsk { try c.encode(besideAsk, forKey: .besideAsk) }
     if askBehind { try c.encode(askBehind, forKey: .askBehind) }
@@ -492,6 +508,14 @@ extension SessionFacts {
       sessionSummaryId = event.id
       // A card recorded after its turn's Stop belongs to that ended turn.
       sessionSummaryStopped = !turnRunning
+      sessionSummaryMessaged = false
+    case "sent":
+      // The app deletes unsent text on a decision once no item shows the list, so only a submit answers a list.
+      if let own = sessionSummary?.value, !own.decisions.formList,
+        event.data[Triage.answersKey]?.string == ownSummaryRef
+      {
+        sessionSummaryMessaged = true
+      }
     case "triage":
       countSummaryCall(event)
       guard let summary = Triage.summary(event, forStop: lastStop) else { return }
@@ -505,6 +529,17 @@ extension SessionFacts {
     sessionSummary = nil
     sessionSummaryId = 0
     sessionSummaryStopped = false
+    sessionSummaryMessaged = false
+  }
+
+  /// The ref of the session's own summary card, whether or not it gives the item, or nil without a card.
+  public var ownSummaryRef: String? { sessionSummary.map { _ in Triage.summaryRef(sessionSummaryId) } }
+
+  /// Whether the user or a Claude Code answered the session's own summary card. A submit whose delivery is unknown
+  /// doesn't count, because only its card offers Resend.
+  var ownSummaryAnswered: Bool {
+    guard let ref = ownSummaryRef else { return false }
+    return sessionSummaryMessaged || (submittedDecisionsRef == ref && decisionsDelivery != .unknown)
   }
 
   /// Counts a model call that the event records toward `triage.perHour`. A
@@ -534,6 +569,9 @@ public enum Triage {
   public static let ruleTitleLength = 100
   /// The kind of the event that `sb summary set` records.
   public static let sessionEvent = "summary"
+
+  /// The field of a `sent` event that holds the ref of the session's own summary card that the message answers.
+  public static let answersKey = "answers"
 
   /// The session's item, or nil when it needs nothing from the user.
   /// `verdict` is the session's attention verdict. An open decision list
@@ -620,9 +658,8 @@ public enum Triage {
     guard var item = live else { return nil }
     if let list = facts.decisionList, item.source != .card { item.decisions = list.decisions }
     for i in item.drafts.indices {
-      // Only the session's own card names a target. The model's summary reads text that can quote PR comments.
-      if item.source == .session {
-        item.drafts[i].post = sessionDraftPost(item.drafts[i], ref: item.ref, facts: facts)
+      if item.showsCardDrafts {
+        item.drafts[i].post = sessionDraftPost(item.drafts[i], ref: item.draftRef, facts: facts)
       } else {
         item.drafts[i].replyTo = nil
         item.drafts[i].post = .copyOnly(reason: nil)
@@ -672,7 +709,7 @@ public enum Triage {
     item.options += reviewThreadOptions.filter { !item.offers($0) }
   }
 
-  /// The `post` of a draft on the item of the session's own summary, whose ref is `ref`.
+  /// The `post` of a draft of the session's own summary, whose ref is `ref`.
   static func sessionDraftPost(_ draft: InboxDraft, ref: String, facts: SessionFacts) -> DraftPost {
     DraftReplies.state(draft, ref: ref, pr: facts.pr, facts: facts.draftReplies)
   }
@@ -683,9 +720,9 @@ public enum Triage {
     sessionDrafts(facts, verdict).filter { blocksReviewThreadOptions($0.post) }.count
   }
 
-  /// The drafts of the session's own summary, each with the `post` that the summary's item shows.
+  /// The drafts of the session's own summary that the item shows, each with its `post`.
   public static func sessionDrafts(_ facts: SessionFacts, _ verdict: Verdict) -> [InboxDraft] {
-    guard let own = facts.sessionSummary?.value, !own.drafts.isEmpty, let ref = sessionSummaryRef(facts, verdict)
+    guard let own = facts.sessionSummary?.value, !own.drafts.isEmpty, let ref = shownDraftsRef(facts, verdict)
     else {
       return []
     }
@@ -721,10 +758,20 @@ public enum Triage {
   }
 
   /// The ref of the item that the session's own summary gives, or nil when a
-  /// card, an open permission, or an open question gives the item instead.
+  /// card, an open permission, or an open question gives the item instead. It is nil too for an answered summary
+  /// of a blocked claude, which hasn't taken the answer. A second click on an option would queue a second answer.
   static func sessionSummaryRef(_ facts: SessionFacts, _ verdict: Verdict) -> String? {
-    guard facts.sessionSummary != nil, !promptLeads(facts, verdict) else { return nil }
-    return summaryRef(facts.sessionSummaryId)
+    hidesAnsweredSummary(facts, verdict) ? nil : shownDraftsRef(facts, verdict)
+  }
+
+  /// The ref of the session's own summary when the item shows its drafts: the summary's own item, or the item that says
+  /// what blocks Claude in place of the answered summary.
+  static func shownDraftsRef(_ facts: SessionFacts, _ verdict: Verdict) -> String? {
+    promptLeads(facts, verdict) ? nil : facts.ownSummaryRef
+  }
+
+  private static func hidesAnsweredSummary(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
+    verdict.claudeBlocked && facts.ownSummaryAnswered
   }
 
   /// Whether a card, an open permission, or an open question decides the session's item under `verdict`, in place of
@@ -767,6 +814,12 @@ public enum Triage {
         }
       }
       addLastReply(facts, verdict, to: &item)
+      let drafts = hidesAnsweredSummary(facts, verdict) ? sessionDrafts(facts, verdict) : []
+      if !drafts.isEmpty {
+        item.hiddenCardRef = facts.ownSummaryRef
+        // The item keeps a posted draft too, because a draft's number is its place in the list.
+        item.drafts = drafts
+      }
     }
     return item
   }
@@ -1272,7 +1325,7 @@ public enum Triage {
   /// their labels separated by commas, as `Card.match` reads them. Messages
   /// go one per line as a list, or alone for a single pick.
   public static func message(for picks: [TriageOption]) -> String {
-    let texts = picks.map { $0.message ?? $0.label }
+    let texts = picks.map(\.messageOrLabel)
     if picks.first?.action == .answer { return texts.joined(separator: ", ") }
     return texts.count == 1 ? texts[0] : texts.map { "- \($0)" }.joined(separator: "\n")
   }

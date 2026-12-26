@@ -14,17 +14,17 @@
 # draft mode runs none, because GitHub does not merge a draft, and marking the
 # PR ready starts a run in pr mode.
 # none mode runs none, for a run whose commit another run tests.
-# pr mode never runs the parts before the last, whatever changed. Those parts
+# pr mode never runs the parts before the last two, whatever changed. Those parts
 # build and run IntegrationTests (bin/lib/shard-plan), and they would hold 3 of
 # the account's 5 macOS runners.
 # The Linux integration jobs run IntegrationTests in their place, unless
 # bin/lib/integration-unread shows that the tests read no changed path.
-# In pr mode, the last part and gui-test run unless these rules show that no
+# In pr mode, the last two parts and gui-test run unless these rules show that no
 # changed path can affect them:
 # - A Markdown file at the repository root affects no job, because no build
 #   or test reads it.
-# - The last part builds every target but IntegrationTests, fails
-#   on a warning, and runs the test targets it builds. It runs for every other
+# - The last two parts together build every target but IntegrationTests, fail
+#   on a warning, and run the test targets they build. They run for every other
 #   change, even one that only IntegrationTests reads.
 # - gui-test builds the products and runs bin/test-gui. It runs for a path of a
 #   non-test target, and for a path that bin/test-gui or a file in bin/lib
@@ -46,7 +46,8 @@ mode=$1 count=$2 package=$3
 case $mode in pr | draft | full | none) ;; *) usage ;; esac
 [[ $count =~ ^[0-9]+$ ]] || usage
 parts=${SB_CI_PARTS:-}
-[[ $parts =~ ^[1-9][0-9]*$ ]] || { echo "ci-jobs: SB_CI_PARTS must be a positive whole number, not '$parts'" >&2; exit 2; }
+[[ $parts =~ ^[1-9][0-9]*$ ]] && [ "$parts" -ge 3 ] || { echo "ci-jobs: SB_CI_PARTS must be a whole number from 3, not '$parts'" >&2; exit 2; }
+unit_parts="$((parts - 1)),$parts"
 # shellcheck source=bin/lib/test-selection.sh
 source "$(dirname "${BASH_SOURCE[0]}")/test-selection.sh"
 
@@ -62,11 +63,11 @@ run() {
 # The Linux jobs run until integration-unread shows that no test needs them.
 linux=true
 
-# Runs the last part and gui-test, for a PR whose changes the rules cannot map.
+# Runs the last two parts and gui-test, for a PR whose changes the rules cannot map.
 # The Linux jobs run too while `linux` is true.
 fallback() {
-  echo "ci-jobs: $1, so the last part and gui-test run (linux=$linux)" >&2
-  run "$parts" true "$linux"
+  echo "ci-jobs: $1, so the last two parts and gui-test run (linux=$linux)" >&2
+  run "$unit_parts" true "$linux"
 }
 
 if [ "$mode" = none ]; then run '' false false; fi
@@ -78,7 +79,7 @@ if [ "$mode" = full ]; then
   echo "ci-jobs: this is a full run, so every macOS job runs" >&2
   run "$(seq 1 "$parts" | paste -sd, -)" true false
 fi
-echo "ci-jobs: a PR never runs the parts before the last, which test IntegrationTests on macOS. Full runs on main do." >&2
+echo "ci-jobs: a PR never runs the parts before the last two, which test IntegrationTests on macOS. Full runs on main do." >&2
 paths=$(grep . || true)
 listed=$(grep -c . <<<"$paths" || true)
 if [ "$count" -eq 0 ] || [ "$listed" -ne "$count" ]; then
@@ -147,5 +148,5 @@ while IFS= read -r path; do
     echo "ci-jobs: $path: gui-test does not need it" >&2
   fi
 done <<<"$paths"
-echo "ci-jobs: the last part runs for every change outside root Markdown files" >&2
-run "$parts" "$gui" "$linux"
+echo "ci-jobs: the last two parts run for every change outside root Markdown files" >&2
+run "$unit_parts" "$gui" "$linux"

@@ -255,6 +255,17 @@ class Child:
     `pending` and reaches the command after Popen returns."""
 
     def __init__(self):
+        # Each signal writes a byte here when it arrives. Python runs a
+        # signal's handler only between bytecodes, so a signal that arrives
+        # right before a blocking waitpid would wait until the command exits.
+        self.woken, wake = os.pipe()
+        os.set_blocking(wake, False)
+        signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
+        # The wakeup covers only signals that have a Python handler.
+        signal.signal(signal.SIGCHLD, lambda *_: None)
+        # The caller's signal mask survives exec. A blocked SIGCHLD would
+        # leave `wait` asleep after the command exits.
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
         self.process = None
         self.starting = False
         self.pending = []
@@ -278,7 +289,14 @@ class Child:
             return cannot_run(command, error)
         for signum in self.pending:
             self.process.send_signal(signum)
-        return exit_status(self.process.wait())
+        return exit_status(self.wait())
+
+    def wait(self):
+        while self.process.poll() is None:
+            # This returns once any signal, SIGCHLD included, has arrived
+            # since the last read. Its handler runs before the next poll.
+            os.read(self.woken, 512)
+        return self.process.returncode
 
 
 def main(argv):

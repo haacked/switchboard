@@ -517,16 +517,37 @@ final class ExtensionLibrary: Sendable {
     return auth
   }
 
-  /// Opens the sign-in page. The sign-in goes on after this returns. `signedIn` runs once sbd has saved the tokens and
-  /// loaded the source again.
-  func beginSignIn(_ id: String, signedIn: @escaping @Sendable () -> Void) throws -> SignInStart {
+  /// Opens the sign-in page, or answers what the user has to say yes to. `answered` is the user's yes, which is the
+  /// value of the question that it answers. The sign-in goes on after this returns. `signedIn` runs once sbd has saved
+  /// the tokens and loaded the source again.
+  func beginSignIn(
+    _ id: String, answered: ApprovedSignIn?, save: Save, signedIn: @escaping @Sendable () -> Void
+  ) throws -> SignInAnswer {
     let auth = try changing.withLock { try requireSignIn(id).auth }
     return try auth.begin(
       check: { _ = try changing.withLock { try requireSignIn(id, through: auth) } },
+      isAllowed: { asked in
+        try changing.withLock {
+          let installed = try requireSignIn(id, through: auth)
+          if installed.approvedSignIn == asked { return true }
+          guard answered == asked else { return false }
+          try remember(asked, of: id, installed, save)
+          return true
+        }
+      },
       finish: { [self] in
         try finishSignIn(id, auth, $0, $1)
         signedIn()
       })
+  }
+
+  /// Saves the yes before the sign-in goes on, because Open Again begins another one. It keeps the loaded source, which
+  /// the sign-in uses. The caller holds `changing`.
+  private func remember(_ yes: ApprovedSignIn, of id: String, _ installed: InstalledExtension, _ save: Save) throws {
+    var installed = installed
+    installed.approvedSignIn = yes
+    try save(id, installed)
+    entries.withLock { [installed] in $0[id]?.installed = installed }
   }
 
   /// Saves the tokens of the attempt and loads the source again without the items of an earlier sign-in. An attempt

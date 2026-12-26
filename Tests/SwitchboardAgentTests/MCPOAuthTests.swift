@@ -1076,14 +1076,14 @@ extension MCPOAuthTests {
 extension MCPOAuthTests {
   @Suite struct RecordTests {
     private func record(
-      server: String = serverText, manifestClientId: String? = nil,
-      tokenEndpoint: String = "https://auth.example.com/tenant1/token"
+      server: String = serverText, manifestClientId: String? = nil, issuer: String = issuerText,
+      tokenEndpoint: String = "https://auth.example.com/tenant1/token", hostsPassed: Bool? = nil
     ) -> MCPOAuth.Record {
       MCPOAuth.Record(
-        server: server, manifestClientId: manifestClientId, resource: server, issuer: issuerText,
+        server: server, manifestClientId: manifestClientId, resource: server, issuer: issuer,
         clientId: manifestClientId ?? "c-1", clientSecret: "sbtest-client-secret", clientAuth: .post,
         tokenEndpoint: tokenEndpoint, refreshToken: "sbtest-refresh", accessToken: "sbtest-access",
-        expiresAtMs: nowMs + 3_600_000, renewAtMs: nowMs + 3_540_000)
+        expiresAtMs: nowMs + 3_600_000, renewAtMs: nowMs + 3_540_000, hostsPassed: hostsPassed)
     }
 
     private func isUsable(
@@ -1122,8 +1122,9 @@ extension MCPOAuthTests {
       "https://auth.example.com/token#x", "http://localhost:8080/token", "",
     ])
     func aRecordWithATokenEndpointThatBreaksTheURLRuleIsUnusable(_ endpoint: String) throws {
-      #expect(try !isUsable(record(tokenEndpoint: endpoint)))
-      #expect(try !isUsable(record(tokenEndpoint: endpoint), allowLoopback: true))
+      let record = record(tokenEndpoint: endpoint, hostsPassed: true)
+      #expect(try !isUsable(record))
+      #expect(try !isUsable(record, allowLoopback: true))
     }
 
     @Test(arguments: ["none", "apiKey"])
@@ -1136,10 +1137,27 @@ extension MCPOAuthTests {
     }
 
     @Test func aLoopbackTokenEndpointNeedsTheSwitch() throws {
-      let record = record(tokenEndpoint: "http://127.0.0.1:8080/token")
+      let record = record(issuer: "http://127.0.0.1:8080", tokenEndpoint: "http://127.0.0.1:8080/token")
 
       #expect(try !isUsable(record))
       #expect(try isUsable(record, allowLoopback: true))
+    }
+
+    @Test(arguments: ["https://other.example.com/token", "https://auth.example.com:8443/token"])
+    func aTokenEndpointOnAnotherHostNeedsTheMark(_ endpoint: String) throws {
+      #expect(try !isUsable(record(tokenEndpoint: endpoint)))
+      #expect(try !isUsable(record(tokenEndpoint: endpoint, hostsPassed: false)))
+      #expect(try isUsable(record(tokenEndpoint: endpoint, hostsPassed: true)))
+    }
+
+    @Test func aRecordWithAnIssuerThatIsNoURLIsUnusable() throws {
+      #expect(try !isUsable(record(issuer: "auth", hostsPassed: true)))
+    }
+
+    @Test func onlyARecordOfDifferentHostsHoldsTheMark() throws {
+      #expect(try JSON(encoding: record())["hostsPassed"] == nil)
+      let marked = record(hostsPassed: true)
+      #expect(MCPOAuth.Record.decode(try marked.encoded()) == marked)
     }
 
     @Test func aRecordRoundTrips() throws {

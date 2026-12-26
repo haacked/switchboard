@@ -128,11 +128,17 @@ extension BoardModel {
     extensionRequests.reads += 1
     let read = extensionRequests.reads
     let again = { if let then { self.loadExtensions(then: then, failed: failed) } }
+    let askedAt = nowMs()
     request(
       "extensions", [:], as: [ExtensionInfo].self,
       then: { infos in
         guard read > self.extensionRequests.lastRead else { return again() }
         self.extensionRequests.lastRead = read
+        let infos = infos.map { info in
+          var info = info
+          info.signIn = self.signIn(info.signIn, of: info.id, readAt: askedAt)
+          return info
+        }
         if self.extensions.listed != infos { self.extensions.listed = infos }
         if self.extensions.readError != nil { self.extensions.readError = nil }
         then?()
@@ -263,15 +269,17 @@ extension BoardModel {
   /// list is empty or old while neither the popover nor Settings shows it. Without a sheet to open, the main window
   /// says why, because the user clicked there.
   func reviewExtensionOfTab(_ id: String) {
+    let action = UserAction("review-extension", ["id": .string(id)])
     loadExtensions(
       then: {
         guard self.extensions.installed.contains(where: { $0.id == id && $0.permissions != nil }) else {
-          self.actionError = "\(id): \(Self.noPermissions)"
+          self.showError("\(id): \(Self.noPermissions)", from: action)
           return
         }
+        self.clearError(from: action)
         self.reviewExtension(id, in: .popover)
       },
-      failed: { self.actionError = "\(id): \($0)" })
+      failed: { self.showError("\(id): \($0)", from: action) })
   }
 
   /// Drops the reviews that Settings asked for, because no window can show their sheets now.

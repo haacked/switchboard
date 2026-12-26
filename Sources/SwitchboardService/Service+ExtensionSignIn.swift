@@ -7,7 +7,17 @@ extension Service {
     let id = args["id"]?.string ?? ""
     switch op {
     case "extension-signin":
-      return try JSON(encoding: extensions.beginSignIn(id) { [weak self] in self?.retryLinks(of: id) })
+      let answered = try args["answer"].map { answer in
+        do {
+          return try JSONCoding.convert(answer, to: ApprovedSignIn.self)
+        } catch {
+          throw APIError("extension-signin needs the answer as its question gave it")
+        }
+      }
+      return try JSON(
+        encoding: extensions.beginSignIn(id, answered: answered, save: saveExtension) { [weak self] in
+          self?.retryLinks(of: id)
+        })
     case "extension-signin-wait":
       guard let attempt = args["attempt"]?.string else {
         throw APIError("extension-signin-wait needs the attempt that extension-signin answered")

@@ -296,7 +296,7 @@ extension TriageOption {
   /// Whether the option's box shows `effect` under its description. A
   /// session writes the label, so the box shows what a click does unless the
   /// label is the text that a click sends.
-  var showsEffect: Bool { action != .send || (message ?? label) != label }
+  var showsEffect: Bool { action != .send || messageOrLabel != label }
 
   /// What VoiceOver reads after the label: the option's detail and what a
   /// click does.

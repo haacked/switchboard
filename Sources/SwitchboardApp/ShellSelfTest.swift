@@ -11,7 +11,8 @@ import SwitchboardCore
   /// window. `click open` clicks Open Shell on the Claude pane's label the same way. SwiftUI builds no
   /// accessibility elements without an assistive app, so the test can't press a button by its label.
   /// `menu <menu> <item>` runs a menu item. `titles <menu>` reports the menu's item titles, each between bars, as in
-  /// `|Back|Forward|`. `show-terminal` shows the terminals of an Inbox item, as its Terminal
+  /// `|Back|Forward|`. `menu-states <menu>` reports the same titles, with `(disabled)` after each item that is off.
+  /// `show-terminal` shows the terminals of an Inbox item, as its Terminal
   /// toggle does. `select <session>` selects a session. `type <text>` types the text and
   /// Return into the shell pane. `ctrl-d` types Ctrl-D there. `panes` reports how many terminals the window
   /// shows. `cmd-w` sends ⌘W to the menu bar and reports the menu item that owns ⌘W. `nav-keys` sends each of
@@ -128,6 +129,9 @@ import SwitchboardCore
       case "titles":
         guard let menu = refreshedMenu(rest) else { return "no menu" }
         return titles(of: menu)
+      case "menu-states":
+        guard let menu = refreshedMenu(rest) else { return "no menu" }
+        return states(of: menu)
       case "select":
         model.selection = rest
         return "selected"
@@ -431,8 +435,8 @@ import SwitchboardCore
       titleList(menu.items.filter { !$0.isSeparatorItem }.map(\.title))
     }
 
-    /// The menu's titles, with `(disabled)` after each item that the user can't choose. `titles` answers the plain
-    /// titles, because the hidden app never refreshes the enabled state of the main menu's items.
+    /// The menu's titles, with `(disabled)` after each item that the user can't choose. `titles` answers the
+    /// plain titles, for a check of which items a menu holds.
     private static func states(of menu: NSMenu) -> String {
       titleList(menu.items.filter { !$0.isSeparatorItem }.map { $0.isEnabled ? $0.title : "\($0.title) (disabled)" })
     }

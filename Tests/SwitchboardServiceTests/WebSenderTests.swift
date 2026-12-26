@@ -16,15 +16,17 @@ extension Service {
     return event
   }
 
-  /// The arguments of a `choose` of the shown item's option at `index`, with the ref, label, and action that the
-  /// phone page sends.
+  /// The arguments of a `choose` of the shown item's option at `index`, with the ref, label, action, and message that
+  /// the phone page sends.
   fileprivate func choice(_ id: String, _ index: Int) throws -> [String: JSON] {
     let item = try shownItem(id)
     let option = try #require(item.options.indices.contains(index) ? item.options[index] : nil)
-    return [
+    var args: [String: JSON] = [
       "session": .string(id), "ref": .string(item.ref), "option": .string(String(index + 1)),
       "label": .string(option.label), "action": .string(option.action.rawValue),
     ]
+    args["message"] = option.sentText.map(JSON.string)
+    return args
   }
 
   /// Adds the live session s1 with `card` as its summary card.
@@ -290,8 +292,8 @@ private func refusesFromThePhone(_ response: Response) -> Bool {
     }
   }
 
-  /// Without each of the ref, label, and action, the stale-item checks that read it would not run.
-  @Test(arguments: ["ref", "label", "action", "option"])
+  /// Without each of the ref, label, action, and message, the stale-item checks that read it would not run.
+  @Test(arguments: ["ref", "label", "action", "message", "option"])
   func aPhoneChoiceThatLacksAFieldIsRefused(_ field: String) throws {
     try withService { service, _ in
       try service.addLiveWithCard()

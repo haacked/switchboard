@@ -20,6 +20,9 @@
 # Claude terminal keeps its tmux client and claude its process throughout.
 # It reads the titles in the View, Go, and Session menus and checks which menu holds each
 # view and navigation item, and that the Session menu holds Stop Claude and no Message Claude.
+# It opens the Remove confirmation of a session and of a follow-up, and checks that New
+# Session…, Import Sessions…, Show Board, Next Needing You, Open Operator, Open Manager, and
+# the next and previous session and Inbox items are off until Cancel.
 # It also presses mouse buttons 4 and 5 and checks that they go back and forward
 # between two selected sessions, and that the activity log records them.
 # Last it drops sets of files on the Inbox message field through the app's
@@ -324,6 +327,17 @@ clicked() { # <anchor>
 pressed() { # <anchor>
   result=$(app press-anchor "$1")
   [[ $result == "clicked at "* ]]
+}
+
+sheet_is_on() { # <main | settings | none>
+  result=$(app sheet-window)
+  [ "$result" = "$1" ]
+}
+
+# Finds only the buttons of a dialog that AppKit draws, such as a confirmation dialog.
+sheet_pressed() { # <title>
+  result=$(app press-sheet-button "$1")
+  [ "$result" = pressed ]
 }
 
 # Sets the window to the 1024 pt width of CI's display. The check runs `app width restore` before it ends the app.
@@ -753,6 +767,55 @@ check_shell() {
   same_claude "$work"
   [ "$(app menu Session Close Shell)" = ran ] || fail "the Session menu has no Close Shell"
   closes "$work" "the menu's Close Shell"
+
+  # A sheet does not block the menu bar. A command that replaces the detail view would close a Remove confirmation.
+  local followup
+  followup=$(sb followup add "made-up follow-up" --json | jq -r '.id')
+  [ -n "$followup" ] && [ "$followup" != null ] || fail "sb followup add returned no id"
+  commands_are() { # <suffix after each title>
+    local item
+    result=$(app menu-states Go)
+    for item in "Next Needing You" "Next Session" "Previous Session" "Next Inbox Item" "Previous Inbox Item" \
+      "Open Operator" "Open Manager"; do
+      [[ $result == *"|$item$1|"* ]] || return 1
+    done
+    result=$(app menu-states View)
+    [[ $result == *"|Show Board$1|"* ]] || return 1
+    result=$(app menu-states File)
+    [[ $result == *"|New Session…$1|"* && $result == *"|Import Sessions…$1|"* ]]
+  }
+  keeps_confirmation() { # <what> <cancel command…>
+    wait_for 10 sheet_is_on main || fail "the trash button of $1 opened no confirmation: $result"
+    wait_for 10 commands_are " (disabled)" || fail "the menus stay on under the confirmation of $1: $result"
+    result=$(app menu Go Next Needing You)
+    [ "$result" = disabled ] || fail "Next Needing You ran under the confirmation of $1: $result"
+    sheet_is_on main || fail "the confirmation of $1 closed: $result"
+    "${@:2}" || fail "the confirmation of $1 has no Cancel: $result"
+    wait_for 10 sheet_is_on none || fail "Cancel did not close the confirmation of $1: $result"
+    wait_for 10 commands_are "" || fail "the menus stay off after the confirmation of $1: $result"
+  }
+  # At 1024 pt the toolbar can move Remove Session… into its overflow menu.
+  pinned 1400
+  wait_for 10 commands_are "" || fail "the menus are off with no sheet open: $result"
+  # Acknowledge is on only for a session that needs the user.
+  SB_SESSION_ID="$work" sb summary set >/dev/null <<'CARD' || fail "sb summary set refused the card"
+{"title": "One decision", "summary": "It needs a decision.", "decisions": [
+ {"number": 1, "header": "Name", "question": "What name?", "options": [{"label": "to-do"}, {"label": "note"}]}]}
+CARD
+  acknowledge_is() { result=$(app menu-states Session); [[ $result == *"|Acknowledge$1|"* ]]; }
+  wait_for 20 acknowledge_is "" || fail "Acknowledge is off for a session with a card: $result"
+  result=$(app toolbar-press "Remove Session…")
+  [ "$result" = "pressed Remove Session…" ] || fail "the toolbar has no Remove Session…: $result"
+  wait_for 10 acknowledge_is " (disabled)" || fail "Acknowledge stays on under the confirmation: $result"
+  keeps_confirmation "a session" pressed session-remove-cancel
+  wait_for 10 acknowledge_is "" || fail "Acknowledge stays off after the confirmation: $result"
+  # The app reads the follow-ups every 5 s. Its refresh, every 1 s, clears the selection of a session that it does not
+  # list, so each try selects the follow-up again. Only the follow-up's own view has the trash button.
+  followup_trash_pressed() { app select "$followup" >/dev/null; pressed followup-remove; }
+  wait_for 20 followup_trash_pressed || fail "the app did not show the follow-up's trash button: $result"
+  keeps_confirmation "a follow-up" sheet_pressed Cancel
+  sb followup rm "$followup" >/dev/null
+  app width restore >/dev/null
   end_app
 
   # The Inbox shows an item's terminals without selecting the session.
@@ -842,7 +905,7 @@ sys.exit(0 if cmds.get("back", {}).get("mouse-button") and cmds.get("forward", {
   sb activity off >/dev/null
   end_app
   save_shots
-  echo "ok: shell (close button, exit, Ctrl-D, menu, relaunch, switch, reopen; Manager, work, Inbox, chat; mouse back and forward)"
+  echo "ok: shell (close button, exit, Ctrl-D, menu, relaunch, switch, reopen; Manager, work, Inbox, chat; Remove confirmations; mouse back and forward)"
 }
 
 if wants shell; then check_shell; fi
@@ -1164,8 +1227,9 @@ check_shortcuts() {
   app question sheet >/dev/null
   wait_for 10 overlay_is hidden || fail "? in the overlay did not close it: $(app overlay)"
 
-  result=$(app menu Help Keyboard Shortcuts)
-  [ "$result" = ran ] || fail "Help > Keyboard Shortcuts did not run: $result"
+  # The item stays off until the overlay's sheet has finished closing.
+  help_ran() { result=$(app menu Help Keyboard Shortcuts); [ "$result" = ran ]; }
+  wait_for 10 help_ran || fail "Help > Keyboard Shortcuts did not run: $result"
   wait_for 10 overlay_shows || fail "Help > Keyboard Shortcuts did not open the overlay: $(app overlay)"
   result=$(app menu Help Keyboard Shortcuts)
   [ "$result" = ran ] || fail "Help > Keyboard Shortcuts did not run while the overlay showed: $result"
@@ -2371,7 +2435,6 @@ check_extensions() {
   settings_is() { result=$(app settings); [ "$result" = "$1" ]; }
   detail_of() { anchors_are ext-pane-detail- "ext-pane-detail-$1:in"; }
   choose() { app select-row "ext-pane-item-$1" >/dev/null; wait_for 5 detail_of "$1" || fail "the pane does not show $1: $result"; }
-  sheet_is_on() { result=$(app sheet-window); [ "$result" = "$1" ]; }
   settings_sheet_open() { sheet_open && sheet_is_on settings; }
   main_sheet_open() { sheet_open && sheet_is_on main; }
   press_until 5 popover_lists_all press_add || fail "the + popover did not open for the gear: $result"
@@ -2654,7 +2717,6 @@ check_accountmove() {
   # The submenu appears once the app has listed both accounts, a moment after it starts.
   moved_by_menu() { result=$(app context-menu "$1|Move to Account|beta"); [ "$result" = ran ]; }
   asking() { result=$(app sheet-text); [ "$result" != "no sheet" ]; }
-  sheet_pressed() { result=$(app press-sheet-button "$1"); [ "$result" = pressed ]; }
 
   SB_SELECT="$stayer" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
   app_pid=$!

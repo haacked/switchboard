@@ -86,9 +86,9 @@ extension Service {
 
   /// The request that does what a click on the option does. Each action is a
   /// request that sbd already has, which makes its own checks. A choice from the phone page must name one option
-  /// with its `ref`, `label`, and `action`, so every stale-item check runs. It may pick only `webActions`. It may not
-  /// reply to the operator's report.
-  private func chooseRequest(_ args: JSON, caller: Caller) throws -> Request {
+  /// with its `ref`, `label`, and `action`, and with its `message` when it sends one, so every stale-item check runs.
+  /// It may pick only `webActions`. It may not reply to the operator's report.
+  func chooseRequest(_ args: JSON, caller: Caller) throws -> Request {
     let id = try lookup(args)
     let name = entries[id]!.session.name
     let shown = summary(id)
@@ -103,22 +103,42 @@ extension Service {
         throw APIError("a choice from the phone page names the item's ref and the option's label and action")
       }
     }
+    let stale = APIError("\(name) has a new item since you looked. Look again")
     // The caller's `ref` names the item that the user saw.
     if let ref = args["ref"]?.string, ref != item.ref {
-      throw APIError("\(name) has a new item since you looked. Look again")
+      throw stale
     }
     let option: TriageOption
     if let keys = args["options"]?.array {
-      option = Triage.combined(try item.picks(keys.map { $0.string ?? "" }))
+      let keys = keys.map { $0.string ?? "" }
+      let checks: [(field: String, now: (TriageOption) -> String?)] = [
+        ("labels", { $0.label }), ("messages", { $0.sentText }),
+      ]
+      for (field, now) in checks {
+        guard let value = args[field] else { continue }
+        guard let seen = value.strings, seen.count == keys.count else {
+          throw APIError("\(field) must list one text for each of the options")
+        }
+        // `picks` merges two identical options, so its result can hold fewer options than there are texts.
+        guard zip(keys, seen).allSatisfy({ (try? item.option($0)).flatMap(now) == $1 }) else { throw stale }
+      }
+      option = Triage.combined(try item.picks(keys))
     } else {
       guard let key = args["option"]?.string else { throw APIError("name an option, by number or label") }
       option = try item.option(key)
       // A poll can change the rules beside a reply's ask without a new ref, which moves the options under a number.
       if let action = args["action"]?.string, action != option.action.rawValue {
-        throw APIError("\(name) has a new item since you looked. Look again")
+        throw stale
       }
       if let label = args["label"]?.string, label != option.label {
-        throw APIError("\(name) has a new item since you looked. Look again")
+        throw stale
+      }
+      // Two PR rules can write the same label with different messages.
+      if let message = args["message"] {
+        guard let message = message.string else { throw APIError("message must be the text that the option sends") }
+        guard message == option.sentText else { throw stale }
+      } else if web, option.sentText != nil {
+        throw APIError("a choice from the phone page names the message that the option sends")
       }
     }
     if web, !Self.webActions.contains(option.action) || item.source == .report {
@@ -137,12 +157,15 @@ extension Service {
     // The ref lets `send` record that the user's message answered a rule's item. `send` drops it for a choice
     // made inside Claude Code, as by the Manager.
     let insideClaude = args["insideClaude"] ?? false
+    // Only `choose` knows whose option the user picked. The text can be the same as a PR rule's message.
+    // `send` checks the item's ref again for each request that carries `answersCard`, whether it is true or false.
+    let answersCard = item.source == .session && option.byRule != true && !option.action.isReviewThreads
     func send(_ text: String, via: String) -> Request {
       Request(
         op: "send",
         args: [
           "session": session, "text": .string(text), "ref": .string(item.ref), "insideClaude": insideClaude,
-          "via": .string(via),
+          "via": .string(via), "answersCard": .bool(answersCard),
         ])
     }
     func reviewed() throws -> (MergeReview, PRSummary) {
@@ -151,7 +174,7 @@ extension Service {
     }
     switch option.action {
     case .send:
-      return send(option.message ?? option.label, via: "option")
+      return send(option.messageOrLabel, via: "option")
     case .reply:
       let text = args["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       guard !text.isEmpty else { throw APIError("\(option.label) needs the text to send") }
@@ -204,7 +227,7 @@ extension Service {
       }
       var answer: [String: JSON] = ["session": session, "card": .number(Double(card.id))]
       switch option.action {
-      case .answer: answer["answers"] = [.string(option.message ?? option.label)]
+      case .answer: answer["answers"] = [.string(option.messageOrLabel)]
       case .allowAutoMode:
         answer["behavior"] = "allow"
         answer[AllowExtra.autoMode.argument] = true

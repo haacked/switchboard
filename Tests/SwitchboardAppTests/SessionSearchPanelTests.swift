@@ -245,7 +245,7 @@ private func childSession(_ id: String, of parent: String) -> SessionSummary {
     #expect(model.listFocusTarget == .sidebar)
   }
 
-  /// A sheet does not block the menu bar, so the menu commands that open a sheet check `presentingSheet`.
+  /// A sheet does not block the menu bar, so the commands that open a sheet are off while `presentingSheet` is true.
   @Test func theSearchSheetCountsAsASheet() throws {
     let model = appliedModel([workSession("a")])
     try #require(!model.presentingSheet)

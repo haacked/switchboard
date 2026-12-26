@@ -56,6 +56,22 @@ import Testing
       #expect(model.selection == "a")
     }
 
+    /// A confirmation dialog attaches a sheet that `presentingSheet` does not count.
+    @Test func aSideButtonDoesNothingWhileTheMainWindowHasASheet() throws {
+      let model = appliedModel(["a", "b"].map { needsItem($0) })
+      model.selection = "a"
+      model.selection = "b"
+      model.mainWindowHasSheet = true
+
+      #expect(!NavMouse.handle(try sideButtonPress(3), model))
+      #expect(model.selection == "b")
+
+      model.mainWindowHasSheet = false
+
+      #expect(NavMouse.handle(try sideButtonPress(3), model))
+      #expect(model.selection == "a")
+    }
+
     /// The terminal under the pointer must never get a side button, even when there is nowhere to go.
     @Test func aSideButtonWithNowhereToGoIsStillUsed() throws {
       let model = appliedModel([needsItem("a")])

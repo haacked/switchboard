@@ -169,7 +169,7 @@ enum NavMouse {
     let deltaX = event.type == .swipe ? event.deltaX : 0
     let buttonNumber = event.type == .otherMouseDown ? event.buttonNumber : 0
     guard let direction = direction(type: event.type, buttonNumber: buttonNumber, deltaX: deltaX),
-      !model.presentingSheet, event.window === NSApp.switchboardWindow
+      !model.anySheetOpen, event.window === NSApp.switchboardWindow
     else { return false }
     model.go(direction, input: BoardModel.input(event))
     return true

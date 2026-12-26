@@ -153,6 +153,14 @@ struct OptionPicks: Equatable {
   /// The picks as `choose` names them, in the options' order.
   var keys: [String] { ticked.keys.sorted().map(String.init) }
 
+  /// The label of each pick, in the order of `keys`.
+  var labels: [String] { options.map(\.label) }
+
+  /// The text that each pick sends, in the order of `keys`. Only an option that sends a text can be ticked.
+  var messages: [String] { options.compactMap(\.sentText) }
+
+  private var options: [TriageOption] { ticked.sorted { $0.key < $1.key }.map(\.value) }
+
   static let prompt = "Tick the options that apply."
 
   /// What Submit sends, which its box shows because it sends text as the user.
@@ -161,7 +169,7 @@ struct OptionPicks: Equatable {
     guard !chosen.isEmpty else { return Self.prompt }
     guard chosen.count > 1, chosen[0].action == .send else { return Triage.combined(chosen).effect(mergeMethod: nil) }
     // `effect` puts the text on one line. Several messages read better as the list that they send.
-    return "Sends:\n" + chosen.map { "- \(oneLine($0.message ?? $0.label, max: 200))" }.joined(separator: "\n")
+    return "Sends:\n" + chosen.map { "- \(oneLine($0.messageOrLabel, max: 200))" }.joined(separator: "\n")
   }
 }
 
@@ -253,7 +261,7 @@ struct OptionList: View {
   private var submit: some View {
     let picks = current
     return Button {
-      model.choose(session.id, ref: item.ref, picks: picks.keys)
+      model.choose(session.id, picks: picks)
     } label: {
       OptionCardLabel(mark: .go, title: "Submit", note: picks.effect(in: item), shortcut: picks.canSubmit)
     }
@@ -283,7 +291,7 @@ struct OptionButton: View {
         if let onClick {
           onClick()
         } else {
-          model.choose(session.id, ref: ref, option: number, action: option.action, label: option.label)
+          model.choose(session.id, ref: ref, option: number, option)
         }
       } label: {
         OptionCardLabel(

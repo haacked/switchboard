@@ -65,6 +65,11 @@ enum CheckAnswer: String, CaseIterable, CustomTestStringConvertible, Sendable {
   }
 }
 
+/// The items of a failed check and of an Operator question, which take the place of a session's own item.
+let failedCIItem = TriageItem(title: "CI failed", kind: .review, summary: "", source: .rule, ref: "rule:CI failed")
+let operatorQuestionItem = TriageItem(
+  title: "Operator: Merge #7?", kind: .question, summary: "", source: .report, ref: "report:7")
+
 /// Every way for sbd to stop offering draft 2 of session `a`'s `summary:1` while the session stays listed.
 enum LostDraft: String, CaseIterable, CustomTestStringConvertible, Sendable {
   case prompt, newRef, numberGone, copyOnly, copyOnlyWithReason, permissionCard, questionCard, rule, duePause
@@ -83,13 +88,12 @@ enum LostDraft: String, CaseIterable, CustomTestStringConvertible, Sendable {
     case .questionCard: return try carded(before, kind: .question)
     case .rule:
       var s = before
-      s.triage = TriageItem(title: "CI failed", kind: .review, summary: "", source: .rule, ref: "rule:CI failed")
+      s.triage = failedCIItem
       return s
     case .duePause: return pausedItem("a", state: .needsYou, due: .reminder)
     case .operatorQuestion:
       var s = before
-      s.triage = TriageItem(
-        title: "Operator: Merge #7?", kind: .question, summary: "", source: .report, ref: "report:7")
+      s.triage = operatorQuestionItem
       return s
     }
   }
@@ -387,8 +391,8 @@ private let sessionText = "Good catch, fixed in the next commit."
 
     model.apply(.success([withDrafts("a", ref: "summary:2", [.ready(replyTarget)])]), followups: nil)
 
-    #expect(model.keptReplies.map(\.key) == [key])
-    #expect(model.keptReplies.map(\.text) == ["Edited."])
+    #expect(model.keptDrafts.map(\.key) == [key])
+    #expect(model.keptDrafts.map(\.text) == ["Edited."])
     #expect(model.replyDraft(session: "a", ref: "summary:2", number: 1, initial: "New draft").text == "New draft")
   }
 
@@ -435,8 +439,8 @@ private let sessionText = "Good catch, fixed in the next commit."
 
     apply(prompted(s), to: model)
 
-    try #require(model.keptReplies.count == 1)
-    let kept = model.keptReplies[0]
+    try #require(model.keptDrafts.count == 1)
+    let kept = model.keptDrafts[0]
     #expect(kept.key == key)
     #expect(kept.id == key)
     #expect(kept.session == "a")
@@ -453,8 +457,8 @@ private let sessionText = "Good catch, fixed in the next commit."
 
     apply(try loss.session(), to: model)
 
-    #expect(model.keptReplies.map(\.key) == [MessageDrafts.replyKey(session: "a", ref: "summary:1", number: 2)])
-    #expect(model.keptReplies.map(\.text) == ["Edited."])
+    #expect(model.keptDrafts.map(\.key) == [MessageDrafts.replyKey(session: "a", ref: "summary:1", number: 2)])
+    #expect(model.keptDrafts.map(\.text) == ["Edited."])
     #expect(model.replyField(session: "a", ref: "summary:1", number: 2) === field)
   }
 
@@ -480,8 +484,8 @@ private let sessionText = "Good catch, fixed in the next commit."
     apply(s, to: model)
     apply(prompted(s), to: model)
 
-    #expect(model.keptReplies.map(\.label) == ["Reply to ann"])
-    #expect(model.keptReplies.map(\.url) == [url])
+    #expect(model.keptDrafts.map(\.label) == ["Reply to ann"])
+    #expect(model.keptDrafts.map(\.url) == [url])
   }
 
   @Test func aRefreshWithoutALabelOrALinkKeepsTheKnownOnes() {
@@ -499,8 +503,8 @@ private let sessionText = "Good catch, fixed in the next commit."
     apply(s, to: model)
     apply(prompted(s), to: model)
 
-    #expect(model.keptReplies.map(\.label) == ["Reply to ann"])
-    #expect(model.keptReplies.map(\.url) == [replyTarget.url])
+    #expect(model.keptDrafts.map(\.label) == ["Reply to ann"])
+    #expect(model.keptDrafts.map(\.url) == [replyTarget.url])
   }
 
   @Test(arguments: [Card.Kind.permission, .question])
@@ -508,11 +512,11 @@ private let sessionText = "Good catch, fixed in the next commit."
     let s = withDrafts("a", [.ready(replyTarget)])
     let (model, field) = editedModel()
     apply(try carded(s, kind: kind), to: model)
-    try #require(model.keptReplies.map(\.key) == [key])
+    try #require(model.keptDrafts.map(\.key) == [key])
 
     apply(s, to: model)
 
-    #expect(model.keptReplies.isEmpty)
+    #expect(model.keptDrafts.isEmpty)
     #expect(model.replyDraft(session: "a", ref: "summary:1", number: 1, initial: "Draft 1") === field)
     #expect(field.text == "Edited.")
   }
@@ -520,11 +524,11 @@ private let sessionText = "Good catch, fixed in the next commit."
   @Test func aCopyOnlyDraftThatIsReadyAgainShowsTheEditOnlyInItsField() throws {
     let (model, field) = editedModel()
     apply(withDrafts("a", [.copyOnly(reason: "sbd hasn't read this session's PR yet")]), to: model)
-    try #require(model.keptReplies.map(\.text) == ["Edited."])
+    try #require(model.keptDrafts.map(\.text) == ["Edited."])
 
     apply(withDrafts("a", [.ready(replyTarget)]), to: model)
 
-    #expect(model.keptReplies.isEmpty)
+    #expect(model.keptDrafts.isEmpty)
     #expect(model.replyDraft(session: "a", ref: "summary:1", number: 1, initial: "Draft 1") === field)
     #expect(field.text == "Edited.")
   }
@@ -543,7 +547,7 @@ private let sessionText = "Good catch, fixed in the next commit."
 
     apply(prompted(s), to: model)
 
-    #expect(model.keptReplies.isEmpty)
+    #expect(model.keptDrafts.isEmpty)
     #expect(model.replyField(session: "a", ref: "summary:1", number: 1).text.isEmpty)
   }
 
@@ -561,18 +565,18 @@ private let sessionText = "Good catch, fixed in the next commit."
 
     apply(withDrafts("a", [.posted(replyTarget, url: replyTarget.url, text: posted)]), to: model)
 
-    #expect(model.keptReplies.map(\.text) == (kept ? [text] : []))
+    #expect(model.keptDrafts.map(\.text) == (kept ? [text] : []))
     #expect(model.replyField(session: "a", ref: "summary:1", number: 1).text == (kept ? text : ""))
   }
 
   @Test func aSessionThatLeavesDropsItsKeptReply() throws {
     let (model, _) = editedModel()
     apply(prompted(withDrafts("a", [])), to: model)
-    try #require(model.keptReplies.count == 1)
+    try #require(model.keptDrafts.count == 1)
 
     model.apply(.success([needsItem("b")]), followups: nil)
 
-    #expect(model.keptReplies.isEmpty)
+    #expect(model.keptDrafts.isEmpty)
     #expect(model.replyField(session: "a", ref: "summary:1", number: 1).text.isEmpty)
   }
 
@@ -582,7 +586,7 @@ private let sessionText = "Good catch, fixed in the next commit."
 
     model.apply(.failure(Boom()), followups: nil)
 
-    #expect(model.keptReplies.map(\.text) == ["Edited."])
+    #expect(model.keptDrafts.map(\.text) == ["Edited."])
     #expect(model.replyField(session: "a", ref: "summary:1", number: 1) === field)
   }
 
@@ -592,12 +596,12 @@ private let sessionText = "Good catch, fixed in the next commit."
     let model = appliedModel([s])
     for number in [10, 2, 1] { edit(model, number: number, to: "Edited \(number).") }
     var published = 0
-    let subscription = model.$keptReplies.dropFirst().sink { _ in published += 1 }
+    let subscription = model.$keptDrafts.dropFirst().sink { _ in published += 1 }
     defer { subscription.cancel() }
 
     for _ in 0..<3 { apply(prompted(s), to: model) }
 
-    #expect(model.keptReplies.map(\.text) == ["Edited 1.", "Edited 2.", "Edited 10."])
+    #expect(model.keptDrafts.map(\.text) == ["Edited 1.", "Edited 2.", "Edited 10."])
     #expect(published == 1)
   }
 
@@ -607,16 +611,16 @@ private let sessionText = "Good catch, fixed in the next commit."
     edit(model, number: 1, to: "Edited 1.")
     edit(model, number: 2, to: "Edited 2.")
     apply(prompted(s), to: model)
-    try #require(model.keptReplies.count == 2)
+    try #require(model.keptDrafts.count == 2)
     model.draftErrors[key] = "HTTP 502"
 
-    model.discardKeptReply(key)
-    let discarded = model.keptReplies.map(\.text)
+    model.discardKeptDraft(try #require(model.keptDrafts.first { $0.key == key }))
+    let discarded = model.keptDrafts.map(\.text)
     apply(prompted(s), to: model)
 
     #expect(model.draftErrors[key] == nil)
     #expect(discarded == ["Edited 2."])
-    #expect(model.keptReplies.map(\.text) == ["Edited 2."])
+    #expect(model.keptDrafts.map(\.text) == ["Edited 2."])
     #expect(model.replyField(session: "a", ref: "summary:1", number: 1).text.isEmpty)
   }
 
@@ -646,14 +650,14 @@ private let sessionText = "Good catch, fixed in the next commit."
   @Test(arguments: [false, true])
   func aPostThatSucceedsAfterItsItemWentClearsTheKeptReply(refreshed: Bool) async {
     let (model, release) = await heldPost(refreshed: refreshed) { .null }
-    let held = model.keptReplies
+    let held = model.keptDrafts
 
     release.signal()
     await settle { model.postingDrafts.isEmpty }
 
     #expect(held.map(\.text) == ["Edited."])
     #expect(held.map(\.mayBePosted) == [true])
-    #expect(model.keptReplies.isEmpty)
+    #expect(model.keptDrafts.isEmpty)
     #expect(model.replyField(session: "a", ref: "summary:1", number: 1).text.isEmpty)
   }
 
@@ -661,15 +665,15 @@ private let sessionText = "Good catch, fixed in the next commit."
   @Test(arguments: [false, true])
   func aPostThatFailsAfterItsItemWentKeepsTheReplyAndItsWarning(refreshed: Bool) async {
     let (model, release) = await heldPost(refreshed: refreshed) { throw Boom() }
-    let held = model.keptReplies
+    let held = model.keptDrafts
 
     release.signal()
     await settle { model.postingDrafts.isEmpty && model.draftErrors[key] != nil }
     apply(prompted(withDrafts("a", [])), to: model)
 
     #expect(held.map(\.mayBePosted) == [true])
-    #expect(model.keptReplies.map(\.text) == ["Edited."])
-    #expect(model.keptReplies.map(\.mayBePosted) == [true])
+    #expect(model.keptDrafts.map(\.text) == ["Edited."])
+    #expect(model.keptDrafts.map(\.mayBePosted) == [true])
     #expect(model.draftErrors[key] != nil)
   }
 
@@ -692,7 +696,7 @@ private let sessionText = "Good catch, fixed in the next commit."
     await settle { model.checkingDrafts.isEmpty }
     apply(prompted(unknown), to: model)
 
-    #expect(model.keptReplies.map(\.text) == (answer.clears ? [] : ["Edited."]))
+    #expect(model.keptDrafts.map(\.text) == (answer.clears ? [] : ["Edited."]))
     #expect(model.replyField(session: "a", ref: "summary:1", number: 1).text == (answer.clears ? "" : "Edited."))
   }
 
@@ -703,8 +707,8 @@ private let sessionText = "Good catch, fixed in the next commit."
 
     apply(prompted(withDrafts("a", [])), to: model)
 
-    #expect(model.keptReplies.map(\.text) == ["Edited."])
-    #expect(model.keptReplies.map(\.mayBePosted) == [true])
+    #expect(model.keptDrafts.map(\.text) == ["Edited."])
+    #expect(model.keptDrafts.map(\.mayBePosted) == [true])
   }
 
   /// sbd lists a draft as failed or ready only once it knows that GitHub has no reply.
@@ -719,8 +723,8 @@ private let sessionText = "Good catch, fixed in the next commit."
 
     apply(prompted(withDrafts("a", [])), to: model)
 
-    #expect(model.keptReplies.map(\.text) == ["Edited."])
-    #expect(model.keptReplies.map(\.mayBePosted) == [false])
+    #expect(model.keptDrafts.map(\.text) == ["Edited."])
+    #expect(model.keptDrafts.map(\.mayBePosted) == [false])
   }
 }
 
@@ -770,10 +774,10 @@ extension BoardModelDraftPostTests {
 
       let relaunched = launched(prompted(item))
 
-      #expect(relaunched.keptReplies.map(\.key) == [key])
-      #expect(relaunched.keptReplies.map(\.text) == ["Edited."])
-      #expect(relaunched.keptReplies.map(\.label) == ["Reply to ann"])
-      #expect(relaunched.keptReplies.map(\.url) == [replyTarget.url])
+      #expect(relaunched.keptDrafts.map(\.key) == [key])
+      #expect(relaunched.keptDrafts.map(\.text) == ["Edited."])
+      #expect(relaunched.keptDrafts.map(\.label) == ["Reply to ann"])
+      #expect(relaunched.keptDrafts.map(\.url) == [replyTarget.url])
     }
 
     @Test func anUntouchedReplyGoes() async throws {
@@ -782,7 +786,7 @@ extension BoardModelDraftPostTests {
 
       let relaunched = launched(prompted(item))
 
-      #expect(relaunched.keptReplies.isEmpty)
+      #expect(relaunched.keptDrafts.isEmpty)
       #expect(relaunched.replyField(session: "a", ref: "summary:1", number: 1).text.isEmpty)
     }
 
@@ -796,8 +800,8 @@ extension BoardModelDraftPostTests {
 
       let relaunched = launched(prompted(item))
 
-      #expect(relaunched.keptReplies.map(\.text) == ["Edited."])
-      #expect(relaunched.keptReplies.map(\.mayBePosted) == [true])
+      #expect(relaunched.keptDrafts.map(\.text) == ["Edited."])
+      #expect(relaunched.keptDrafts.map(\.mayBePosted) == [true])
     }
 
     /// The text stays the same, so only the change of the warning can start the save.
@@ -811,7 +815,7 @@ extension BoardModelDraftPostTests {
       await settle { (try? String(contentsOfFile: "\(self.folder)/drafts.json", encoding: .utf8)) != before }
       let relaunched = launched(prompted(item))
 
-      #expect(relaunched.keptReplies.map(\.mayBePosted) == [true])
+      #expect(relaunched.keptDrafts.map(\.mayBePosted) == [true])
     }
 
     @Test func aDiscardedReplyStaysGone() async throws {
@@ -820,11 +824,11 @@ extension BoardModelDraftPostTests {
       model.apply(.success([prompted(item)]), followups: nil)
       try await requireSaved("Edited.")
 
-      model.discardKeptReply(key)
+      model.discardKeptDraft(try #require(model.keptDrafts.first { $0.key == key }))
       try await requireSaved("Edited.", holds: false)
       let relaunched = launched(prompted(item))
 
-      #expect(relaunched.keptReplies.isEmpty)
+      #expect(relaunched.keptDrafts.isEmpty)
     }
 
     /// The app can't show that the user left this text as it was, so it keeps it.
@@ -833,9 +837,9 @@ extension BoardModelDraftPostTests {
 
       let model = launched(prompted(item))
 
-      #expect(model.keptReplies.map(\.key) == [key])
-      #expect(model.keptReplies.map(\.session) == ["a"])
-      #expect(model.keptReplies.map(\.text) == ["Draft 1"])
+      #expect(model.keptDrafts.map(\.key) == [key])
+      #expect(model.keptDrafts.map(\.session) == ["a"])
+      #expect(model.keptDrafts.map(\.text) == ["Draft 1"])
       #expect(model.messageDraft(for: item).text == "message")
     }
 
@@ -848,7 +852,7 @@ extension BoardModelDraftPostTests {
       model.apply(.success([prompted(item)]), followups: nil)
 
       #expect(field == text)
-      #expect(model.keptReplies.map(\.text) == (kept ? [text] : []))
+      #expect(model.keptDrafts.map(\.text) == (kept ? [text] : []))
     }
 
     /// The text stays the same, so only the change of the source can start the save.
@@ -859,7 +863,7 @@ extension BoardModelDraftPostTests {
 
       let relaunched = launched(prompted(item))
 
-      #expect(relaunched.keptReplies.isEmpty)
+      #expect(relaunched.keptDrafts.isEmpty)
     }
   }
 }
