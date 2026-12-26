@@ -40,6 +40,7 @@ private struct Held {
       switch effect {
       case .send(let request): sends.append(request)
       case .notice(let text): notices.append(text)
+      case .discarded: break
       case .dropComposed: composing = false
       case .keep(let text, let reason, let continues):
         keeps.append(Kept(text: text, reason: reason, continues: continues))

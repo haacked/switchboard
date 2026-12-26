@@ -62,6 +62,8 @@ struct HeldInput: Equatable {
     /// Hands back text that sbd did not type, for the user to copy, and says why. `continues` says that it goes on
     /// from the text that the hold handed back before.
     case keep(text: String, reason: String, continues: Bool)
+    /// The user discarded the hold's text. What they add to the hold from now on is new.
+    case discarded
     /// Ends the text that the user composes without a commit, because they discarded it.
     case dropComposed
     /// Asks sbd for the list of sessions. The list says whether claude reads the pane's keys now. Only a list that
@@ -243,13 +245,12 @@ struct HeldInput: Equatable {
   /// Discards the text, and what the user composes at its end. With a request in flight, the notice waits for the
   /// answer.
   private mutating func cancel(now: Int64, composing: Bool) -> [Effect] {
-    let dropped: [Effect] = composing ? [.dropComposed] : []
     if case .asking(let becomes) = phase {
       phase = .cancelling(Cancel(becomes: becomes, composed: composing))
-      return dropped
+      return [.discarded, .dropComposed]
     }
     let cancel = Cancel(becomes: typed, composed: composing)
-    return dropped + discard(cancel, Self.discarded, earlierStays: true, now: now)
+    return [.discarded, .dropComposed] + discard(cancel, Self.discarded, earlierStays: true, now: now)
   }
 
   private mutating func edit(_ key: Key) {

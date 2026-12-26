@@ -117,10 +117,6 @@ extension BoardModel {
       // Assigning a `@Published` property redraws the overlay, even for an equal value.
       held.inputs[id] = input
     }
-    // A file that the user dropped before the discard belongs to the discarded text.
-    if case .key(.cancel) = event, !old.isCancelling, !old.isQuiet, input.isCancelling || input.isQuiet {
-      numberHold(id)
-    }
     updateHeldTimer(id)
     // Whether the pane may take the user's next keys depends on whether claude runs now.
     if input.isQuiet, !old.isQuiet { askForList(id) }
@@ -131,6 +127,8 @@ extension BoardModel {
       case .send(let request): sendHeld(request, id)
       case .refresh: askForList(id)
       case .notice(let text): held.notices[id] = text
+      // A file that the user dropped before the discard belongs to the discarded text.
+      case .discarded: numberHold(id)
       case .dropComposed: held.panes[id]?.view?.terminal.dropMarkedText()
       case .keep(let text, let reason, let continues): keep(text, reason, continues: continues, id)
       }

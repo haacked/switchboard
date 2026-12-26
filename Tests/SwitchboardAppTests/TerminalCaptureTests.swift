@@ -136,6 +136,13 @@ private final class Pane {
 
   func press(_ key: Press) throws { deliver(try key.event(in: window)) }
 
+  /// Gives the monitor a mouse event at the terminal's center, and expects it to pass on to AppKit.
+  func passMouse(_ type: NSEvent.EventType) throws {
+    let point = terminal.convert(NSPoint(x: terminal.bounds.midX, y: terminal.bounds.midY), to: nil)
+    let event = try #require(NSEvent.mouse(type, at: point, in: window))
+    #expect(view.handleMonitored(event) === event)
+  }
+
   func compose(_ text: String) {
     terminal.setMarkedText(
       text, selectedRange: NSRange(location: text.utf16.count, length: 0), replacementRange: noRange)
@@ -577,13 +584,9 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
   @Test func aClickInAQueuedPanePassesAndStartsNoHold() throws {
     let pane = Pane(stopped: true, queued: true)
     defer { pane.program.close() }
-    let point = pane.terminal.convert(
-      NSPoint(x: pane.terminal.bounds.midX, y: pane.terminal.bounds.midY), to: nil)
 
-    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-      let event = try #require(NSEvent.mouse(type, at: point, in: pane.window))
-      #expect(pane.view.handleMonitored(event) === event)
-    }
+    try pane.passMouse(.leftMouseDown)
+    try pane.passMouse(.leftMouseUp)
 
     #expect(pane.taken.isEmpty)
     #expect(pane.wakes == 0)
@@ -838,13 +841,9 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
   @Test func aClickDuringAHoldGoesToTheHoldAndWakesAStoppedSession() throws {
     let pane = Pane(stopped: true, holding: true)
     defer { pane.program.close() }
-    let point = pane.terminal.convert(
-      NSPoint(x: pane.terminal.bounds.midX, y: pane.terminal.bounds.midY), to: nil)
 
-    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-      let event = try #require(NSEvent.mouse(type, at: point, in: pane.window))
-      #expect(pane.view.handleMonitored(event) === event)
-    }
+    try pane.passMouse(.leftMouseDown)
+    try pane.passMouse(.leftMouseUp)
 
     #expect(pane.takenKeys == [.click])
     #expect(pane.wakes == 1)
@@ -854,16 +853,12 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
   @Test func aPressReleasedWhileClaudeRunsIsNoClickAfterItStops() throws {
     let pane = Pane(stopped: true)
     defer { pane.program.close() }
-    let point = pane.terminal.convert(
-      NSPoint(x: pane.terminal.bounds.midX, y: pane.terminal.bounds.midY), to: nil)
-    let down = try #require(NSEvent.mouse(.leftMouseDown, at: point, in: pane.window))
-    let up = try #require(NSEvent.mouse(.leftMouseUp, at: point, in: pane.window))
 
-    #expect(pane.view.handleMonitored(down) === down)
+    try pane.passMouse(.leftMouseDown)
     pane.keysReachClaude = true
-    #expect(pane.view.handleMonitored(up) === up)
+    try pane.passMouse(.leftMouseUp)
     pane.keysReachClaude = false
-    #expect(pane.view.handleMonitored(up) === up)
+    try pane.passMouse(.leftMouseUp)
 
     #expect(pane.wakes == 0)
   }
