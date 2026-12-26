@@ -49,6 +49,16 @@ import Testing
     #expect(ClaudeScreen.promptReading(screen, cursorRow: nil) == .unknown)
   }
 
+  /// A screen can't tell a draft of spaces from an empty box. Held text then follows the spaces in the box, unsent.
+  @Test func aDraftOfSpacesReadsAsAnEmptyBox() throws {
+    let screen = try screenFixture("prompt-empty")
+    let row = try #require(Self.boxRow(screen))
+    var lines = screen.components(separatedBy: "\n")
+    lines[row] = "❯\u{A0}   "
+
+    #expect(ClaudeScreen.promptReading(lines.joined(separator: "\n"), cursorRow: row) == .empty)
+  }
+
   // MARK: Captured screens
 
   /// Every captured screen that isn't a dialog. The rest must read as a dialog.

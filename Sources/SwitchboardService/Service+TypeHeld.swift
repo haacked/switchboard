@@ -81,35 +81,79 @@ extension Service {
   private func typeHeld(_ text: String, into target: HeldTarget, expires: Int) throws -> HeldText.Reply {
     func refused(_ reason: String) -> HeldText.Reply { HeldText.Reply(outcome: .refused, reason: reason) }
     let terminals = try target.site.terminals()
-    let reading = heldReading(target)
+    let (reading, bracketedPaste) = heldReading(target)
     let dead = terminals.isDead(target.pane)
     let verdict = queue.sync { heldVerdict(target.id, launch: target.launch, now: nowMs()) }
     if case .refused(let reason) = verdict { return refused(reason) }
     if dead == true { return refused("claude is not running") }
     if reading == .dialog { return refused(Self.heldAtDialog) }
-    guard target.launch != nil, target.verdict == .ready, verdict == .ready, dead == false, reading != .unknown else {
-      return HeldText.Reply(outcome: .wait, launch: target.launch)
-    }
+    guard let launch = target.launch, target.verdict == .ready, verdict == .ready, dead == false, reading != .unknown
+    else { return HeldText.Reply(outcome: .wait, launch: target.launch) }
     if reading == .holdsText { return refused("claude's prompt already holds text") }
-    guard Date().timeIntervalSince1970 * 1000 < Double(expires) else {
-      return refused("claude's prompt took too long to show")
-    }
+    // Without bracketed paste, tmux pastes each new line as a Return, which would send the text.
+    if text.contains("\n"), !bracketedPaste { return refused("sbd can't tell that claude would keep the lines unsent") }
+    let tooLate = "claude's prompt took too long to show"
+    let inTime = { Date().timeIntervalSince1970 * 1000 < Double(expires) }
+    guard inTime() else { return refused(tooLate) }
     if text.isEmpty { return HeldText.Reply(outcome: .typed) }
 
     let failure = APIError("sbd can't tell whether it typed the text, which may be in claude's prompt")
-    do { try terminals.insert(target.pane, text) } catch { throw failure }
+    // White space never shows as text in the box, so no message waits for it.
+    let shows = !text.allSatisfy(\.isWhitespace)
+    // The mark comes before the paste, because a paste that reports a failure can still have reached claude, and a
+    // prompt that claude takes meanwhile clears it.
+    if shows { markUnseen(target.id, UnseenHeldText(launch: launch, since: nowMs())) }
+    let typed: Bool
+    do { typed = try terminals.insert(target.pane, text, while: inTime) } catch { throw failure }
+    guard typed else {
+      markUnseen(target.id, nil)
+      return refused(tooLate)
+    }
     guard terminals.isDead(target.pane) == false else { throw failure }
     waitAtGate("hold-typed")
-    // The next message's paste ends with Enter. It reads the box first, and a box that still showed empty would let
-    // that Enter submit the typed text. White space never shows as text in the box.
-    if !text.allSatisfy(\.isWhitespace) { poll(seconds: 1) { heldReading(target) == .holdsText } }
+    // A message's paste reads the box first, so the paste queue stays taken until the box shows the text.
+    if shows {
+      poll(seconds: 1) {
+        guard heldReading(target).reading == .holdsText else { return false }
+        markUnseen(target.id, nil)
+        return true
+      }
+    }
     return HeldText.Reply(outcome: .typed)
   }
 
-  /// What the pane shows, or `unknown` when sbd can't read it.
-  private func heldReading(_ target: HeldTarget) -> ClaudeScreen.PromptReading {
-    (try? target.site.screenAndCursor(target.pane)).map {
-      ClaudeScreen.promptReading($0.text, cursorRow: $0.cursorRow)
-    } ?? .unknown
+  private func markUnseen(_ id: String, _ unseen: UnseenHeldText?) {
+    queue.sync { entries[id]?.unseenHeldText = unseen }
+  }
+
+  /// What the pane shows and whether its program has bracketed paste on. The reading is `unknown` when sbd can't read
+  /// the pane, or when the tmux session has another pane that the text could reach.
+  private func heldReading(_ target: HeldTarget) -> (reading: ClaudeScreen.PromptReading, bracketedPaste: Bool) {
+    guard let capture = try? target.site.screenAndCursor(target.pane), capture.solePane else {
+      return (.unknown, false)
+    }
+    return (ClaudeScreen.promptReading(capture.text, cursorRow: capture.cursorRow), capture.bracketedPaste)
+  }
+
+  /// Held text that `type-held` pasted, or can have pasted, into the prompt of `launch` and that no screen read has
+  /// shown.
+  struct UnseenHeldText {
+    var launch: Int64
+    var since: Int64
+  }
+
+  /// How long a session's messages wait for held text that the prompt box never showed.
+  static let unseenHeldMs: Int64 = 30_000
+
+  /// Whether the session's prompt box can hold text that `type-held` pasted and claude has not drawn. A message's
+  /// paste ends with Enter, which would send that text, so the message waits. The wait ends when `box` shows typed
+  /// text, when claude starts again, when claude gets a prompt, or after `unseenHeldMs`. It runs on the state queue.
+  func awaitsHeldText(_ id: String, box: ClaudeScreen.PromptBoxState?, now: Int64) -> Bool {
+    guard let unseen = entries[id]?.unseenHeldText else { return false }
+    if unseen.launch == entries[id]?.facts.lastLaunch, box != .typed, now - unseen.since < Self.unseenHeldMs {
+      return true
+    }
+    entries[id]?.unseenHeldText = nil
+    return false
   }
 }

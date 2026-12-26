@@ -207,6 +207,7 @@ struct Press: Sendable, CustomTestStringConvertible {
 
   static let other: [Press] = [
     returnKey, keypadEnter, shiftReturn, escape, delete, tab, up, controlC,
+    Press("Shift+keypad Enter", "\u{3}", code: 76, [.shift, .numericPad], held: .other),
     Press("Shift+Tab", "\u{19}", code: 48, .shift, held: .other),
     Press("down", "\u{F701}", code: 125, arrow, held: .other),
     Press("left", "\u{F702}", code: 123, arrow, held: .other),
@@ -639,6 +640,19 @@ enum CaptureKeyMode: CaseIterable {
     #expect(pane.takenKeys == [.paste("one\ntwo")])
   }
 
+  /// The user's key bindings can give a command such as `insertNewline:` to a key that types text, and SwiftTerm
+  /// sends bytes for a command. AppKit gives that command to the Return character, which stands for such a key here.
+  @Test func aHeldKeyThatAppKitBindsToACommandSendsNothing() async throws {
+    let pane = Pane(holding: true)
+    defer { pane.program.close() }
+    try await pane.program.start()
+    let event = try Press.returnKey.event(in: pane.window)
+
+    let sent = try await pane.program.bytes { pane.terminal.interpretHeldKey(event) }
+
+    #expect(sent == "")
+  }
+
   // MARK: Marked text during a hold
 
   @Test(arguments: [Press.returnKey, .keypadEnter])
@@ -939,6 +953,29 @@ enum CaptureKeyMode: CaseIterable {
     stub.release("open")
     await settle { model.held.notices["a"] != nil }
 
+    #expect(!pane.terminal.hasMarkedText())
+  }
+
+  /// The hold swallows the keys of a composition that begins after the discard. Its text is the end of the discarded
+  /// text, so a commit after the hold must not type it into a dialog.
+  @Test(arguments: [false, true])
+  func theEndOfQuietDropsTextComposedDuringIt(byClick: Bool) async throws {
+    let model = stoppedModel()
+    let pane = makePane(on: model)
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
+    stub.answer("open", .failure(APIError("the host is asleep")))
+    try pane.press(.letter)
+    await settle { model.held.inputs["a"]?.isQuiet == true }
+    try #require(model.held.inputs["a"]?.isQuiet == true)
+    pane.compose("に")
+
+    if byClick { model.handleHeld(.key(.click), "a") }
+    await settle { model.held.inputs["a"] == nil }
+
+    try #require(model.held.inputs["a"] == nil)
     #expect(!pane.terminal.hasMarkedText())
   }
 

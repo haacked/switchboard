@@ -288,6 +288,10 @@
 # reader for, after SessionStart and the launch's prompt and before its prompt
 # box. The dialog shows with no prompt box when the file holds alone, and under
 # an old empty prompt box when it holds under-box. See unknown_dialog.
+# While $SB_HOME/no-echo exists, a prompt box that it draws shows no typed text,
+# as a claude that has not drawn the text yet.
+# While $SB_HOME/no-bracketed-paste exists at its start, it leaves bracketed
+# paste off, so tmux pastes each new line as a Return.
 # While $SB_HOME/no-box exists, it draws no prompt box and reads no input, as
 # claude does while a panel or a menu covers the box. It draws the box once the
 # file is gone. A box that already shows stays on the screen.
@@ -1739,7 +1743,7 @@ start_fsmonitor() {
   rm -f "$fifo"
 }
 [ -e "$SB_HOME/fsmonitor" ] && start_fsmonitor
-printf '\033[?2004h'
+[ -e "$SB_HOME/no-bracketed-paste" ] || printf '\033[?2004h'
 play "$source"
 [ -e "$SB_HOME/ask-account" ] && [ "$source" = resume ] && account_dialog
 at_rest idle
@@ -1754,6 +1758,7 @@ echo "claude-stub $session ($source)"
 # before the turn prints.
 box() {
   while [ -e "$SB_HOME/no-box" ]; do sleep 0.1; done
+  if [ -e "$SB_HOME/no-echo" ]; then stty -echo; else stty echo; fi
   printf '%s\n❯\xc2\xa0\033[2mTry "fix lint errors"\033[0m\n%s\033[1A\033[3G' "$rule" "$rule"
   boxed=0
 }

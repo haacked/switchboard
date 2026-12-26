@@ -106,8 +106,31 @@ final class ThemedTerminalView: LocalProcessTerminalView {
   }
 
   /// Lets the input method turn the key into text for the hold. Pass only a key that types text. For any other key
-  /// AppKit calls SwiftTerm's `doCommand`, which sends bytes and is not open.
-  func interpretHeldKey(_ event: NSEvent) { super.interpretKeyEvents([event]) }
+  /// AppKit calls SwiftTerm's `doCommand`, which sends bytes. The user's key bindings can also give a command to a key
+  /// that types text, so no command runs during the call. The key is dropped when that can't be ensured.
+  func interpretHeldKey(_ event: NSEvent) {
+    guard Self.guardsCommands else { return }
+    interpretsHeldKey = true
+    defer { interpretsHeldKey = false }
+    super.interpretKeyEvents([event])
+  }
+
+  private var interpretsHeldKey = false
+
+  /// SwiftTerm's `doCommand(by:)` is not open, so Swift can't override it. AppKit calls it by its Objective-C
+  /// selector, and this gives the class its own method for that selector. The method runs SwiftTerm's, except while
+  /// `interpretHeldKey` runs. It is false when the method could not be added.
+  private static let guardsCommands: Bool = {
+    let selector = #selector(NSResponder.doCommand(by:))
+    guard let method = class_getInstanceMethod(ThemedTerminalView.self, selector) else { return false }
+    typealias Command = @convention(c) (ThemedTerminalView, Selector, Selector) -> Void
+    let original = unsafeBitCast(method_getImplementation(method), to: Command.self)
+    let block: @convention(block) (ThemedTerminalView, Selector) -> Void = { view, command in
+      if !MainActor.assumeIsolated({ view.interpretsHeldKey }) { original(view, selector, command) }
+    }
+    return class_addMethod(
+      ThemedTerminalView.self, selector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
+  }()
 
   /// Receives a clicked `switchboard:` link. The app focuses the session itself, so the click does not depend on
   /// Launch Services delivering the URL back to this process.

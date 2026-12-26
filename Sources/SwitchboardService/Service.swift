@@ -80,6 +80,8 @@ public final class Service {
     }
     /// The text of the last message that waited for claude's empty prompt box. The log names each held message once.
     var heldText: String?
+    /// Text that `type-held` pasted and that claude's prompt box has not shown. See `awaitsHeldText`.
+    var unseenHeldText: UnseenHeldText?
     /// When a check for a held message first found no prompt box on the screen, until a check finds one.
     var noPromptBoxSince: Int64?
     /// Counts the calls to `deliverPending`. Only the newest call's timer
@@ -1512,6 +1514,7 @@ public final class Service {
       }
     case "UserPromptSubmit":
       entries[id]?.inFlight = nil
+      entries[id]?.unseenHeldText = nil
       if !event.fromSubagent { entries[id]?.promptUnstored = event.id == 0 }
       if let block = managerSkillPromptGate(id, payload, stamp: stamp) {
         answer = block
@@ -2702,7 +2705,7 @@ public final class Service {
   /// follows only a paste that succeeded. A failed paste records `requeued`
   /// and puts the message back at the front of the session's queue. A paste
   /// also submits text that the user left in claude's prompt box, so a
-  /// message waits at the front of the queue until the box shows empty.
+  /// message waits at the front of the queue until the box shows empty. It also waits while `awaitsHeldText`.
   /// `notePromptBox` tells the user when no box shows for long.
   func paste(_ id: String, _ message: QueuedMessage) {
     let text = message.text
@@ -2721,10 +2724,10 @@ public final class Service {
       defer { queue.async { self.entries[id]?.pastesOpen -= 1 } }
       waitAtGate("hold-paste")
       let screen = readsPromptBox ? try? site?.screen(name, colors: true) : nil
-      guard let terminals,
+      let box = screen.map(ClaudeScreen.promptBoxState)
+      guard let terminals, !queue.sync(execute: { awaitsHeldText(id, box: box, now: nowMs()) }),
         !readsPromptBox || screen.map({ ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove) }) == true
       else {
-        let box = screen.map(ClaudeScreen.promptBoxState)
         queue.async { [self] in
           if entries[id]?.heldText != text {
             logLine("holds a message for \(id) until claude's prompt box shows empty")

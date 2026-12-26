@@ -271,4 +271,51 @@ import Testing
 
     #expect(both.reason == expected)
   }
+
+  // MARK: Held text that the prompt box has not shown
+
+  /// What a message's paste finds: the held text that `type-held` left unseen, the launch that claude runs in, what
+  /// the screen shows of the prompt box, and the time since the paste of the held text.
+  struct Unseen: CustomTestStringConvertible, Sendable {
+    var testDescription: String
+    var pastedIn: Int64? = TypeHeldVerdictTests.launch
+    var box: ClaudeScreen.PromptBoxState? = .empty
+    var age: Int64 = 1_000
+    var promptSubmitted = false
+    var waits: Bool
+  }
+
+  /// A message's paste ends with Enter. It must wait while the box can hold held text that claude has not drawn.
+  @Test(arguments: [
+    Unseen(testDescription: "no held text", pastedIn: nil, waits: false),
+    Unseen(testDescription: "unseen text and an empty box", waits: true),
+    Unseen(testDescription: "unseen text and no box", box: .missing, waits: true),
+    Unseen(testDescription: "unseen text and an unread screen", box: nil, waits: true),
+    Unseen(testDescription: "the box shows text", box: .typed, waits: false),
+    Unseen(testDescription: "an earlier launch got the text", pastedIn: launch - 1, waits: false),
+    Unseen(testDescription: "claude got a prompt", promptSubmitted: true, waits: false),
+    Unseen(testDescription: "just under the longest wait", age: Service.unseenHeldMs - 1, waits: true),
+    Unseen(testDescription: "the longest wait", age: Service.unseenHeldMs, waits: false),
+  ])
+  func aMessageWaitsForHeldTextThatTheBoxHasNotShown(_ row: Unseen) throws {
+    try withService { service, _ in
+      var entry = Service.Entry(session: makeSession("s1", name: "t"))
+      entry.facts.apply(Event(id: 1, session: "s1", t: Self.launch, kind: "resumed", data: ["trigger": "open"]))
+      entry.unseenHeldText = row.pastedIn.map { Service.UnseenHeldText(launch: $0, since: Self.now) }
+      service.queue.sync { service.entries["s1"] = entry }
+      if row.promptSubmitted {
+        let payload: JSON = ["hook_event_name": "UserPromptSubmit", "prompt": "go"]
+        _ = try service.queue.sync { try service.hook(["session": "s1", "payload": payload]) }
+      }
+
+      let (waits, again) = service.queue.sync {
+        let first = service.awaitsHeldText("s1", box: row.box, now: Self.now + row.age)
+        // A wait that ended stays ended, also when the box reads empty again.
+        return (first, service.awaitsHeldText("s1", box: .empty, now: Self.now + 1_000))
+      }
+
+      #expect(waits == row.waits)
+      #expect(again == row.waits)
+    }
+  }
 }

@@ -16,9 +16,9 @@ extension SessionSite {
     return try confirmed("the screen read of \(pane)") { try terminals.answeredScreen(pane, colors: colors, on: $0) }
   }
 
-  /// The visible screen and the cursor's row, as `TerminalHost.screenAndCursor` gives them. A site that names a host
+  /// The pane's screen, cursor, and modes, as `TerminalHost.screenAndCursor` gives them. A site that names a host
   /// throws `HostUnread` when the host did not answer.
-  func screenAndCursor(_ pane: String) throws -> (text: String, cursorRow: Int?) {
+  func screenAndCursor(_ pane: String) throws -> TerminalHost.PromptCapture {
     let terminals = try terminals()
     return try confirmed("the prompt read of \(pane)") { try terminals.screenAndCursor(pane, on: $0) }
   }

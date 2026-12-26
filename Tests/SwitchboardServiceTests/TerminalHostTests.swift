@@ -212,29 +212,51 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
 
   // MARK: screenAndCursor
 
+  private static let modes = "cursor 1 2 1 1 paste1"
+
   @Test func readsTheScreenAndTheCursorInOneCall() throws {
-    let machine = RecordingMachine(screen: "cursor 1 2\none\n\n❯\n\ncursor 1 2\n")
+    let machine = RecordingMachine(screen: "\(Self.modes)\none\n\n❯\n\n\(Self.modes)\n")
 
-    let (text, row) = try host(machine).screenAndCursor("a")
+    let capture = try host(machine).screenAndCursor("a")
 
-    #expect(text == "one\n\n❯\n")
-    #expect(row == 2)
-    let cursor = ["display-message", "-p", "-t", "=a:", "cursor #{cursor_flag} #{cursor_y}"]
+    #expect(capture.text == "one\n\n❯\n")
+    #expect(capture.cursorRow == 2)
+    let cursor = [
+      "display-message", "-p", "-t", "=a:",
+      "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag}",
+    ]
     #expect(
       commands(machine) == [TmuxCommand(cursor + [";", "capture-pane", "-p", "-e", "-t", "=a:", ";"] + cursor)])
   }
 
   @Test func aHiddenCursorHasNoRow() throws {
-    let machine = RecordingMachine(screen: "cursor 0 2\none\ncursor 0 2\n")
+    let machine = RecordingMachine(screen: "cursor 0 2 1 1 paste1\none\ncursor 0 2 1 1 paste1\n")
 
     #expect(try host(machine).screenAndCursor("a").cursorRow == nil)
   }
 
+  /// The windows of the tmux session, the panes of its window, and what tmux prints for the pane's bracketed paste.
+  /// A tmux before 3.7 prints nothing for it. `type-held` types only into a sole pane, and types a text of several
+  /// lines only with bracketed paste.
+  @Test(arguments: [
+    ("1 1 paste1", true, true), ("2 1 paste1", false, true), ("1 2 paste1", false, true), ("2 2 paste1", false, true),
+    ("1 1 paste0", true, false), ("1 1 paste", true, false), ("2 1 paste0", false, false),
+  ])
+  func readsWhetherThePaneIsAloneAndHasBracketedPaste(_ modes: String, solePane: Bool, bracketedPaste: Bool) throws {
+    let machine = RecordingMachine(screen: "cursor 1 2 \(modes)\none\ncursor 1 2 \(modes)\n")
+
+    let capture = try host(machine).screenAndCursor("a")
+
+    #expect(capture.solePane == solePane)
+    #expect(capture.bracketedPaste == bracketedPaste)
+  }
+
   /// A cut screen can lack the dialog below the prompt box.
   @Test(arguments: [
-    "", "\n", "one\ntwo\n", "cursor 1 2\n", "cursor 1 2\none\n", "cursor 1 2\none\ncursor 1",
-    "cursor 1 2\ncursor 1 2\n",
-    "cursor 1 2\none\ncursor 1 2", "cursor 1 2\none\ncursor 1 3\n", "cursor  \none\ncursor  \n",
+    "", "\n", "one\ntwo\n", "\(modes)\n", "\(modes)\none\n", "\(modes)\none\ncursor 1",
+    "\(modes)\n\(modes)\n",
+    "\(modes)\none\n\(modes)", "\(modes)\none\ncursor 1 3 1 1 paste1\n", "cursor  \none\ncursor  \n",
+    "cursor 1 2\none\ncursor 1 2\n", "cursor 1 2 1 1\none\ncursor 1 2 1 1\n",
   ])
   func aCutScreenIsAnError(_ output: String) {
     #expect(throws: APIError.self) { try host(RecordingMachine(screen: output)).screenAndCursor("a") }
@@ -296,15 +318,39 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   @Test func insertPastesWithoutPressingAKey() throws {
     let machine = RecordingMachine()
 
-    try host(machine).insert("a", "hello")
+    #expect(try host(machine).insert("a", "hello"))
 
     #expect(commands(machine) == [Self.readMode, Self.loadBuffer("hello"), Self.pasteBuffer])
+  }
+
+  /// The deadline of held text can pass while tmux on a host loads the buffer.
+  @Test func insertPastesNothingAndDeletesTheBufferWhenTheTextIsNoLongerWanted() throws {
+    let machine = RecordingMachine()
+
+    let typed = try host(machine).insert("a", "hello", while: { false })
+
+    #expect(!typed)
+    #expect(commands(machine) == [Self.readMode, Self.loadBuffer("hello"), Self.deleteBuffer])
+  }
+
+  @Test func insertAsksWhetherTheTextIsStillWantedRightBeforeThePaste() throws {
+    let machine = RecordingMachine()
+    var before: [TmuxCommand] = []
+
+    let typed = try host(machine).insert("a", "hello") {
+      before = commands(machine)
+      return true
+    }
+
+    #expect(typed)
+    #expect(before == [Self.readMode, Self.loadBuffer("hello")])
+    #expect(commands(machine).last == Self.pasteBuffer)
   }
 
   @Test func insertLeavesCopyModeFirst() throws {
     let machine = RecordingMachine(inCopyMode: true)
 
-    try host(machine).insert("a", "hello")
+    _ = try host(machine).insert("a", "hello")
 
     #expect(commands(machine) == [Self.readMode, Self.cancelMode, Self.loadBuffer("hello"), Self.pasteBuffer])
   }
@@ -314,7 +360,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   func insertSendsTheTextOnlyOnStdin(text: String) throws {
     let machine = RecordingMachine()
 
-    try host(machine).insert("a", text)
+    _ = try host(machine).insert("a", text)
 
     #expect(machine.commands.compactMap { $0.input } == [Data(text.utf8)])
     #expect(!machine.commands.contains { $0.args.contains { $0.contains("cret") } })
@@ -323,7 +369,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   @Test func insertWaitsForClaudeToReadThePaste() throws {
     let host = host(RecordingMachine())
 
-    let elapsed = try ContinuousClock().measure { try host.insert("a", "hello") }
+    let elapsed = try ContinuousClock().measure { _ = try host.insert("a", "hello") }
 
     #expect(elapsed >= .milliseconds(300))
   }

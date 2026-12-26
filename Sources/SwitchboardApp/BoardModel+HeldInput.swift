@@ -90,6 +90,8 @@ extension BoardModel {
     if !input.captures {
       objectWillChange.send()
       endHold(id)
+      // Text that the user began to compose while the hold swallowed the keys belongs to the discarded text.
+      if old.isQuiet { held.panes[id]?.view?.terminal.dropMarkedText() }
     } else if input != old {
       // Assigning a `@Published` property redraws the overlay, even for an equal value.
       held.inputs[id] = input

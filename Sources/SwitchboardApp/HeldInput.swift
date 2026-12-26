@@ -81,6 +81,8 @@ struct HeldInput: Equatable {
   /// `composing` says whether the pane shows text that an input method has not committed. Nothing is sent then,
   /// because the commit belongs to the same text.
   mutating func handle(_ event: Event, now: Int64, composing: Bool = false) -> [Effect] {
+    // An event after the deadline reads the same before and after the deadline's tick.
+    expireRequest(now: now)
     let effects: [Effect] =
       switch event {
       case .key(let key): take(key, now: now)
@@ -210,13 +212,19 @@ struct HeldInput: Equatable {
     case .waiting(let next) where now >= next && !composing:
       phase = .asking(sentText: !text.isEmpty)
       return [.send(text: text, launch: launch, expires: expires)]
-    case .asking(let sentText) where now >= expires:
-      phase = .cancelling(notice: Self.tooLate, sentText: sentText)
     case .cancelling where now >= expires + Self.lostReplyMs: return lostReply(now: now)
     case .quiet(let until) where now >= until: clear(.ended)
     case .opening, .waiting, .asking, .cancelling, .quiet, .ended: break
     }
     return []
+  }
+
+  /// Ends the hold at the deadline while a request is in flight. sbd can already be typing, so the reply decides
+  /// what the user reads.
+  private mutating func expireRequest(now: Int64) {
+    if case .asking(let sentText) = phase, now >= expires {
+      phase = .cancelling(notice: Self.tooLate, sentText: sentText)
+    }
   }
 
   private mutating func discard(_ notice: String, now: Int64) -> [Effect] {

@@ -114,6 +114,17 @@ extension Instance {
     return try JSONCoding.convert(try #require(answer["result"], "\(answer.text)"), to: HeldText.Reply.self)
   }
 
+  fileprivate func tmux(_ id: String, _ args: [String]) throws {
+    let t = try client.terminals(id)
+    let r = try runCommand(t.tmux, ["-S", t.socket] + args)
+    guard r.status == 0 else { throw TestError(description: "tmux \(args.first ?? ""): \(r.stderr)") }
+  }
+
+  /// Makes a file in the stub's `SB_HOME` that changes what the stub does.
+  fileprivate func stubFlag(_ name: String) {
+    FileManager.default.createFile(atPath: "\(home.path)/\(name)", contents: nil)
+  }
+
   /// The item that the cursor of the stub's unknown dialog is on. `highlighted` reads only dialogs that sbd knows.
   fileprivate func unknownDialogItem(_ id: String) throws -> String? {
     ClaudeScreen.highlighted(try screen(id).components(separatedBy: "\n"))
@@ -571,6 +582,101 @@ extension Instance {
     try sbd.expectUnlogged()
     try sbd.press(s.id, "Enter")
     #expect(try sbd.waitForPrompts(s.id, after: mark, count: 2) == [text, "the message"])
+  }
+
+  /// The stub shows no typed text here, as a claude that is slow to draw it. The message's own check of the box then
+  /// finds it empty.
+  @Test func aMessageWaitsBehindTypedTextThatTheBoxNeverShowed() throws {
+    let sbd = try Instance()
+    sbd.stubFlag("no-echo")
+    let s = try sbd.readySession()
+    let mark = try sbd.lastEventId(s.id)
+    let text = "\(token) one"
+
+    #expect(try sbd.typeHeld(s.id, text).outcome == .typed)
+    try #require(try sbd.promptIsEmpty(s.id))
+    try #require(try sbd.sb("send", s.id, "the message") == "pasted\n")
+
+    try sbd.waitFor("sbd to hold the message") {
+      try String(contentsOfFile: sbd.home.log, encoding: .utf8).contains("holds a message for \(s.id)")
+    }
+    // sbd tries the message again every 2 s.
+    usleep(3_000_000)
+    #expect(try sbd.promptsSince(s.id, after: mark).isEmpty, "the message submitted the typed text")
+    #expect(sbd.stubInputCount("the message") == 0)
+    try sbd.expectUnlogged()
+    try sbd.press(s.id, "Enter")
+    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 2) == [text, "the message"])
+  }
+
+  /// claude can take the typed text as a prompt before sbd looks for it in the box. The next message must not wait for
+  /// text that is gone.
+  @Test func aMessageGoesOutAtOnceWhenClaudeTookTheTypedTextUnseen() throws {
+    let sbd = try Instance()
+    sbd.stubFlag("no-echo")
+    let s = try sbd.readySession()
+    let mark = try sbd.lastEventId(s.id)
+    let text = "\(token) one"
+    sbd.hold("hold-typed")
+    let request = try sbd.startTypeHeld(s.id, text)
+    try sbd.waitFor("the typed text to become a prompt") {
+      try sbd.press(s.id, "Enter")
+      return try sbd.promptsSince(s.id, after: mark) == [text]
+    }
+
+    try sbd.release("hold-typed")
+    #expect(try sbd.heldReply(request).outcome == .typed)
+    try sbd.sb("send", s.id, "the message")
+
+    // sbd would hold the message for 30 s behind text that it still waits to see.
+    try sbd.waitFor(s.id, "the message's reply", timeout: 15) { $0.lastReply == "Done: the message" }
+    #expect(try sbd.promptsSince(s.id, after: mark) == [text, "the message"])
+  }
+
+  // MARK: The pane
+
+  /// Without bracketed paste, tmux pastes each new line as a Return, which would send the lines before it.
+  @Test(arguments: [(heldText, false), ("\(token) one", true)])
+  func aPaneWithoutBracketedPasteGetsOnlyTextOfOneLine(_ text: String, typed: Bool) throws {
+    let sbd = try Instance()
+    sbd.stubFlag("no-bracketed-paste")
+    let s = try sbd.readySession()
+    let mark = try sbd.lastEventId(s.id)
+
+    let reply = try sbd.typeHeld(s.id, text)
+
+    guard typed else {
+      try sbd.expectRefused(reply)
+      return try sbd.expectNoHeldByte(s.id)
+    }
+    #expect(reply.outcome == .typed)
+    usleep(1_000_000)
+    #expect(try sbd.promptsSince(s.id, after: mark).isEmpty, "type-held pressed Enter")
+    try sbd.press(s.id, "Enter")
+    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 1) == [text])
+  }
+
+  /// sbd checks the process of the session's first pane, and tmux types into its active pane. The second pane here
+  /// shows an empty prompt box with the cursor in it and keeps what it reads.
+  @Test func aSecondPaneInTheClaudeSessionGetsNoText() throws {
+    let sbd = try Instance()
+    let s = try sbd.readySession()
+    let read = "\(sbd.home.path)/second-pane-input"
+    let rule = String(repeating: "─", count: 40)
+    let script = "\(sbd.home.path)/second-pane"
+    try """
+    printf '\\033[?2004h%s\\n❯\\302\\240\\n%s\\033[1A\\033[3G' '\(rule)' '\(rule)'
+    exec cat >'\(read)'
+
+    """.write(toFile: script, atomically: true, encoding: .utf8)
+    try sbd.tmux(s.id, ["split-window", "-t", "=\(try sbd.client.terminals(s.id).claude):", "sh '\(script)'"])
+    try sbd.waitFor("the second pane's prompt box") { FileManager.default.fileExists(atPath: read) }
+    try #require(try sbd.promptIsEmpty(s.id))
+
+    for _ in 0..<3 { try sbd.expectWait(try sbd.typeHeld(s.id)) }
+
+    #expect(try String(contentsOfFile: read, encoding: .utf8).isEmpty)
+    #expect(sbd.stubInputCount(token) == 0, "\(sbd.stubInput())")
   }
 
   // MARK: The request

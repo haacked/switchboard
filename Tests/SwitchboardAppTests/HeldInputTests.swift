@@ -502,6 +502,55 @@ private func typing(_ keys: [HeldInput.Key], after text: String) -> String {
     #expect(held.replays.isEmpty)
   }
 
+  /// The model's timer ticks every 100 ms, so a reply can arrive after the deadline and before its tick. The
+  /// deadline ended the hold either way, so the keys since the request never replay.
+  @Test(arguments: [HeldText.Outcome.typed, .refused, .wait])
+  func aReplyAfterTheDeadlineReadsTheSameBeforeAndAfterItsTick(_ outcome: HeldText.Outcome) {
+    func run(ticked: Bool) -> Held {
+      var held = Phase.asking.held
+      held.key(.text("c"))
+      held.now += Self.deadline + 10
+      if ticked { held.handle(.tick) }
+      held.reply(outcome, launch: 7, reason: Self.reason)
+      return held
+    }
+
+    let late = run(ticked: false)
+
+    #expect(late.replays.isEmpty)
+    #expect(late.notices.count == 1)
+    #expect(late.notices == run(ticked: true).notices)
+    #expect(late.notices.first?.contains("in the prompt") == (outcome == .typed))
+    #expect(late.sends.count == 1)
+  }
+
+  @Test(arguments: [HeldInput.Key.cancel, .text("d")])
+  func aKeyAfterTheDeadlineReadsTheSameBeforeAndAfterItsTick(_ key: HeldInput.Key) {
+    func run(ticked: Bool) -> Held {
+      var held = Phase.asking.held
+      held.now += Self.deadline + 5
+      if ticked { held.handle(.tick) }
+      held.key(key)
+      held.reply(key == .cancel ? .refused : .typed, reason: Self.reason)
+      return held
+    }
+
+    #expect(run(ticked: false).notices == run(ticked: true).notices)
+    #expect(run(ticked: false).replays.isEmpty)
+  }
+
+  /// A reply before the deadline is not late, however close.
+  @Test func aTypedReplyJustBeforeTheDeadlineReplaysTheTail() {
+    var held = Phase.asking.held
+    held.key(.text("c"))
+    held.now += Self.deadline - 1
+
+    held.reply(.typed)
+
+    #expect(held.replays == [[.text("c")]])
+    #expect(held.notices.isEmpty)
+  }
+
   static let everyKey: [HeldInput.Key] = [.text("z"), .paste("z"), .newline, .delete, .cancel, .other, .click]
 
   @Test(arguments: everyKey)
@@ -551,6 +600,18 @@ private func typing(_ keys: [HeldInput.Key], after text: String) -> String {
     #expect(held.sends == before.sends)
     #expect(held.notices == before.notices)
     #expect(held.replays.isEmpty)
+  }
+
+  /// The quiet second ends at the model's next tick, which can come 100 ms after it.
+  @Test func aKeyAfterTheQuietSecondAndBeforeItsTickIsDropped() {
+    var held = refused()
+    held.now += Self.quiet + 10
+
+    held.key(.text("z"))
+
+    #expect(held.input.captures)
+    #expect(held.replays.isEmpty)
+    #expect(held.sends.count == 1)
   }
 
   @Test func aClickEndsQuiet() {

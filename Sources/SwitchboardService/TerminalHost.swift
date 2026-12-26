@@ -493,17 +493,23 @@ final class TerminalHost {
   }
 
   /// Pastes `text` with bracketed paste and presses no key, so the text stays in claude's prompt unsent. It leaves
-  /// copy mode first.
-  func insert(_ name: String, _ text: String) throws {
+  /// copy mode first. `wanted` runs right before the paste, because each command before it can take a round trip to
+  /// a host. When it returns false, this pastes nothing and returns false.
+  func insert(_ name: String, _ text: String, while wanted: () -> Bool = { true }) throws -> Bool {
     try leaveCopyMode("=\(name):")
-    try pastePart(name, text)
+    return try pastePart(name, text, while: wanted)
   }
 
-  private func pastePart(_ name: String, _ text: String) throws {
+  @discardableResult
+  private func pastePart(_ name: String, _ text: String, while wanted: () -> Bool = { true }) throws -> Bool {
     // The text goes in on stdin, because tmux strips a trailing semicolon
     // from a command argument.
     let buffer = "sb-\(name)"
     try run(["load-buffer", "-b", buffer, "-"], input: Data(text.utf8))
+    guard wanted() else {
+      _ = try? run(["delete-buffer", "-b", buffer])
+      return false
+    }
     do {
       try run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", "=\(name):"])
     } catch {
@@ -514,6 +520,7 @@ final class TerminalHost {
     // Claude Code treats an Enter or a paste that arrives in the same read
     // as the paste as part of the pasted text.
     usleep(300_000)
+    return true
   }
 
   /// Presses tmux keys, such as Up or Escape, in the pane. It leaves copy
@@ -537,12 +544,26 @@ final class TerminalHost {
     try run(Self.captureArgs(name, colors: colors, start: history > 0 ? "-\(history)" : nil))
   }
 
-  /// The visible screen with its colors, one row of the pane per line, and the row of the visible cursor, or nil when
-  /// the program hides the cursor. tmux reads both in one call. The cursor prints before and after the screen, and
-  /// this throws unless both lines are there and equal, so an output that a timeout cut short never reads as a screen.
-  func screenAndCursor(_ name: String, on machine: (any Machine)? = nil) throws -> (text: String, cursorRow: Int?) {
+  /// What `screenAndCursor` reads of a tmux session's active pane.
+  struct PromptCapture {
+    /// The visible screen with its colors, one row of the pane per line.
+    var text: String
+    /// The row of the visible cursor, or nil when the program hides the cursor.
+    var cursorRow: Int?
+    /// Whether the tmux session has one window with one pane. Only then is the active pane the one whose process
+    /// sbd checked.
+    var solePane: Bool
+    /// Whether the pane's program has bracketed paste on. Without it, tmux pastes each new line as a Return. It is
+    /// false for a tmux before 3.7, which can't say.
+    var bracketedPaste: Bool
+  }
+
+  /// The pane's screen, cursor, and modes. tmux reads them in one call. The modes print before and after the screen,
+  /// and this throws unless both lines are there and equal, so an output that a timeout cut short never reads as a
+  /// screen.
+  func screenAndCursor(_ name: String, on machine: (any Machine)? = nil) throws -> PromptCapture {
     let target = "=\(name):"
-    let cursor = ["display-message", "-p", "-t", target, "cursor #{cursor_flag} #{cursor_y}"]
+    let cursor = ["display-message", "-p", "-t", target, Self.cursorFormat]
     let output = try run(
       cursor + [";"] + Self.captureArgs(name, colors: true, joined: false) + [";"] + cursor, on: machine)
     let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
@@ -550,11 +571,17 @@ final class TerminalHost {
       throw APIError("the screen read of \(name) is cut short")
     }
     let fields = first.split(separator: " ")
-    guard fields.count == 3, fields[0] == "cursor", let row = Int(fields[2]) else {
+    guard fields.count == 6, fields[0] == "cursor", let row = Int(fields[2]) else {
       throw APIError("tmux display-message: can't read the cursor of \(name)")
     }
-    return (lines[1..<(lines.count - 2)].joined(separator: "\n"), fields[1] == "1" ? row : nil)
+    return PromptCapture(
+      text: lines[1..<(lines.count - 2)].joined(separator: "\n"), cursorRow: fields[1] == "1" ? row : nil,
+      solePane: fields[3] == "1" && fields[4] == "1", bracketedPaste: fields[5] == "paste1")
   }
+
+  /// A tmux that lacks `bracket_paste_flag` prints nothing for it, so the word before it keeps the field in place.
+  static let cursorFormat =
+    "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag}"
 
   /// The pane's whole scrollback and its visible screen as text, without colors. After `clearHistory` and a
   /// respawn, a dead pane's text is only the new program's output.

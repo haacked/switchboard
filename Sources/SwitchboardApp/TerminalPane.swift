@@ -358,9 +358,10 @@ final class PaddedTerminalView: NSView {
 
   /// Types the keys that followed the text that sbd typed. A new line goes in a paste or as Shift+Return, because a
   /// typed one would submit the prompt. It returns false and types nothing when the pane can't reach claude. The
-  /// terminal has bracketed paste only while its tmux client is attached.
+  /// terminal has bracketed paste only while its tmux client is attached. SwiftTerm's `running` stays true while it
+  /// reads the last output of a client that exited, and it drops what is sent then. The client's pid is 0 by then.
   func replay(_ keys: [HeldInput.Key]) -> Bool {
-    guard capture != nil, window != nil, terminal.process.running,
+    guard capture != nil, window != nil, terminal.process.running, terminal.process.shellPid != 0,
       terminal.terminalStateSnapshot().bracketedPasteMode
     else { return false }
     // SwiftTerm's `pasteText` sends later than `send` does, so the next keys would arrive before the paste. One `send`
