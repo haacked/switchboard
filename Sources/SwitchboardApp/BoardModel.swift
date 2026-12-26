@@ -1266,11 +1266,12 @@ final class BoardModel: ObservableObject {
   /// actions on its sessions. `finally` runs whether the request succeeds or fails. `failed` takes sbd's refusal in
   /// place of the window's error banner. An error that the request leaves in the banner goes away when the
   /// same action succeeds. `advance` moves the Inbox on after `then` when sbd accepts. A request that
-  /// changes nothing the app lists passes false for `refreshes`.
+  /// changes nothing the app lists passes false for `refreshes`. `others` are sessions that the request acts on and
+  /// `args` doesn't name.
   func perform(
     _ op: String, _ args: [String: JSON], on queue: DispatchQueue? = nil, then: ((JSON) -> Void)? = nil,
     failed: ((Error) -> Void)? = nil, finally: (() -> Void)? = nil, advance: InboxAdvance? = nil,
-    place: ActionPlace? = nil, refreshes: Bool = true
+    place: ActionPlace? = nil, refreshes: Bool = true, alsoOn others: Set<String> = []
   ) {
     let send = send
     let action = UserAction(op, args)
@@ -1296,7 +1297,8 @@ final class BoardModel: ObservableObject {
     }
     if let queue { return queue.async(execute: request) }
     actionOrder.run(
-      on: ActionOrder.targets(op, args, sessions: allSessions), slow: ActionOrder.isSlow(op, args), request)
+      on: ActionOrder.targets(op, args, sessions: allSessions).union(others), slow: ActionOrder.isSlow(op, args),
+      request)
   }
 
   /// Registers `handler` as the undo of an action named `name` on `actionUndoManager`. An answer from sbd arrives
@@ -1542,11 +1544,12 @@ final class BoardModel: ObservableObject {
   func moveToGroup(_ ids: [String], _ group: String?) -> Bool {
     let moving = movableIDs(ids, to: group)
     guard !moving.isEmpty else { return false }
-    for id in moving { update(id) { $0.group = group } }
-    for id in moving { showHidden(id) }
     var args: [String: JSON] = ["sessions": .array(moving.map { .string($0) })]
     if let group { args["group"] = .string(group) } else { args["ungrouped"] = true }
+    // `ActionOrder` reads the project that each session leaves, so this comes before the update.
     perform("group-move", args)
+    for id in moving { update(id) { $0.group = group } }
+    for id in moving { showHidden(id) }
     return true
   }
   /// Sets the account that the group's sessions run under, or clears it when
@@ -1907,7 +1910,8 @@ final class BoardModel: ObservableObject {
         if !failed.isEmpty { self.actionError = "send: \(failed.joined(separator: "; "))" }
       },
       failed: { self.cardErrors[card.id] = "\($0)" },
-      finally: { self.answering.remove(card.id) }, advance: advance, place: place)
+      finally: { self.answering.remove(card.id) }, advance: advance, place: place,
+      alsoOn: behavior == "allow" ? Set((card.send?.targets ?? []).map(\.id)) : [])
   }
 
   /// `place` is for a batch, whose other sessions are not on screen.

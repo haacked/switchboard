@@ -48,10 +48,12 @@ private final class HoldingSbd: Sendable {
 @Suite struct ActionOrderDuringAResume {
   typealias Action = Named<@MainActor @Sendable (BoardModel) -> Void>
 
-  /// Sessions a and b are in the project g, and c is in none.
+  /// Sessions a and b are in the project g, and c and d are in none. Session d shares a's worktree.
   private func model(_ sbd: HoldingSbd) -> BoardModel {
+    var d = groupedSession("d", group: nil)
+    d.cwd = "/r/a"
     let model = appliedModel([
-      groupedSession("a", group: "g"), groupedSession("b", group: "g"), groupedSession("c", group: nil),
+      groupedSession("a", group: "g"), groupedSession("b", group: "g"), groupedSession("c", group: nil), d,
     ])
     model.groups = [group("g", ["a", "b"])]
     model.send = sbd.send
@@ -92,6 +94,7 @@ private final class HoldingSbd: Sendable {
     Named("repos") { $0.loadRepos() },
     // It opens the chat of a's project and doesn't touch a.
     Named("chat g") { $0.newChat("g") },
+    Named("group-rm g") { $0.deleteGroup("g") },
   ]
 
   @Test(arguments: unrelated)
@@ -142,6 +145,8 @@ private final class HoldingSbd: Sendable {
     Named("rm-queue a") { $0.queueRemovals(["a"], scope: .work) },
     Named("account-move a") { $0.perform("account-move", ["sessions": ["a"], "account": "/tmp/other"]) },
     Named("account-move") { $0.perform("account-move", ["account": "/tmp/other"]) },
+    Named("resume d") { $0.resume("d") },
+    Named("send d") { $0.send("d", "hello") },
   ]
 
   @Test(arguments: later)
@@ -187,6 +192,118 @@ private final class HoldingSbd: Sendable {
     sbd.release("pause g")
     await settle { sbd.ended("send b") }
     #expect(sbd.ended("send b"))
+  }
+
+  /// sbd reads the project's account when it makes a session, so the new session waits for the change.
+  @Test func aNewSessionWaitsForAnEarlierChangeOfItsProject() async {
+    let sbd = HoldingSbd(holding: ["resume a", "group-account g"])
+    defer { sbd.releaseAll() }
+    let model = model(sbd)
+
+    model.resume("a")
+    model.setGroupAccount("g", "/tmp/other")
+    model.create(NewSession(path: "/tmp/repo", group: "g"))
+    sbd.release("resume a")
+    await settle { sbd.started("group-account g") }
+    await letOthersThrough(model, sbd)
+    #expect(sbd.started("group-account g") && !sbd.started("new g"))
+
+    sbd.release("group-account g")
+    await settle { sbd.ended("new g") }
+    #expect(sbd.ended("new g"))
+  }
+
+  /// Until sbd moves a out of g, a pause of g would also pause a.
+  @Test func aProjectsPauseWaitsForAnEarlierMoveOutOfIt() async {
+    let sbd = HoldingSbd(holding: ["resume a", "group-move a"])
+    defer { sbd.releaseAll() }
+    let model = model(sbd)
+
+    model.resume("a")
+    #expect(model.moveToGroup(["a"], nil))
+    model.pauseGroup("g")
+    await letOthersThrough(model, sbd)
+    #expect(!sbd.started("group-move a") && !sbd.started("pause g"))
+
+    sbd.release("resume a")
+    await settle { sbd.started("group-move a") }
+    await SwitchboardAppTests.pause()
+    #expect(sbd.started("group-move a") && !sbd.started("pause g"))
+
+    sbd.release("group-move a")
+    await settle { sbd.ended("pause g") }
+    #expect(sbd.ended("pause g"))
+  }
+
+  nonisolated static let onProjectG: [Action] = [
+    Named("group-move b") { $0.moveToGroup(["b"], nil) },
+    Named("group-rm g") { $0.deleteGroup("g") },
+  ]
+
+  @Test(arguments: onProjectG)
+  func aWaitingMoveDoesNotHoldOtherActionsOnTheProjectItLeaves(_ action: Action) async {
+    let sbd = HoldingSbd(holding: ["resume a"])
+    defer { sbd.releaseAll() }
+    let model = model(sbd)
+
+    model.resume("a")
+    #expect(model.moveToGroup(["a"], nil))
+    action.value(model)
+    await settle { sbd.ended(action.testDescription) }
+
+    #expect(sbd.ended(action.testDescription))
+    #expect(!sbd.started("group-move a"))
+  }
+
+  /// A card of session c that sends a message to session a.
+  private func sendCard() throws -> Card {
+    let json: JSON = [
+      "id": 7, "session": "c", "kind": "send", "tool": "send_group", "summary": "", "input": [:], "questions": [],
+      "since": 0, "deferred": false, "hookClosed": false,
+      "send": [
+        "group": "g", "groupName": "g", "text": "Rebase.", "targets": [["id": "a", "name": "a"]], "expires": 0,
+      ],
+    ]
+    return try JSONCoding.convert(json, to: Card.self)
+  }
+
+  @Test func aProjectMessageWaitsForTheResumeOfARecipient() async throws {
+    let card = try sendCard()
+    await expectInOrder(Self.resumeA, Named("answer c") { $0.answer(card, behavior: "allow") })
+  }
+
+  @Test func aDeniedProjectMessageDoesNotWaitForAResume() async throws {
+    let card = try sendCard()
+    let sbd = HoldingSbd(holding: ["resume a"])
+    defer { sbd.releaseAll() }
+    let model = model(sbd)
+
+    model.resume("a")
+    model.answer(card, behavior: "deny")
+    await settle { sbd.ended("answer c") }
+
+    #expect(sbd.ended("answer c"))
+    #expect(!sbd.ended("resume a"))
+  }
+
+  /// A Resume counts the sessions at or below its worktree's folder on this Mac, and only when sbd made the worktree.
+  @Test func aResumeCountsTheSessionsInItsWorktree() {
+    func session(_ id: String, _ cwd: String, repo: String? = "/r/main", host: String? = nil) -> SessionSummary {
+      var s = groupedSession(id, group: nil)
+      (s.cwd, s.repo, s.host) = (cwd, repo, host)
+      return s
+    }
+    let sessions = [
+      session("a", "/w/fix"), session("same", "/w/fix"), session("below", "/w/fix/app", repo: nil),
+      session("prefix", "/w/fix-2"), session("remote", "/w/fix", host: "box"), session("above", "/w", repo: nil),
+      session("none", ""),
+    ]
+    func targets(_ id: String) -> Set<String> {
+      ActionOrder.targets("resume", ["session": .string(id)], sessions: sessions)
+    }
+
+    #expect(targets("a") == ["a", "same", "below"])
+    for id in ["below", "prefix", "remote", "above", "none"] { #expect(targets(id) == [id]) }
   }
 
   /// An action that waits for a Resume also waits for the actions that were on the queue before it.
