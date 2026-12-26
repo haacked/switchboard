@@ -113,31 +113,29 @@ extension Service {
     case job(CheckJob)
   }
 
-  /// `draft-check` {session, draft} reads the target of an `unresolved`
+  /// `draft-check` {session, ref, draft} reads the target of an `unresolved`
   /// draft again, or looks on GitHub for the reply of an `unknown` post. A
   /// draft whose post waits on another draft's unknown post of the same text
-  /// to the same thread checks that post. It returns the session's item. Any
-  /// other draft's item comes back unchanged. A failed look for a reply
-  /// throws, and the post stays unknown.
+  /// to the same thread checks that post. `ref` names the draft's card, as in
+  /// `draft-post`, and sbd refuses a draft of a card that the caller didn't
+  /// see. It returns the session's item, unchanged when the draft has nothing to
+  /// check. A failed look for a reply throws, and the post stays unknown.
   func checkDraft(_ args: JSON) throws -> JSON {
-    guard let number = args["draft"]?.int else { throw APIError("name a draft by its number") }
+    let (ref, number) = try namedDraft(args)
     let start: CheckStart = try queue.sync {
       let id = try lookup(args)
       let e = entries[id]!
-      guard let item = summary(id).triage else { throw APIError("\(e.session.name) needs nothing from you") }
-      guard let draft = item.drafts.first(where: { $0.number == number }) else {
-        throw APIError("\(e.session.name)'s item has no draft \(number)")
-      }
-      let own = DraftReplies.key(ref: item.draftRef, number: number)
+      let draft = try shownDraft(id, ref: ref, number: number)
+      let own = DraftReplies.key(ref: ref, number: number)
       var work: (ref: String, number: Int, check: DraftCheck)?
       switch draft.post {
       case .unresolved:
         if let replyTo = draft.replyTo, let target = try? ReplyTarget.parse(replyTo) {
-          work = (item.draftRef, number, .target(target))
+          work = (ref, number, .target(target))
         }
       case .unknown(let target, _):
         if let attempt = e.facts.draftReplies.attempts[own] {
-          work = (item.draftRef, number, .outcome(attempt))
+          work = (ref, number, .outcome(attempt))
         } else if let other = e.facts.draftReplies.sameReply(draft.text, to: target, except: own)?.attempt {
           work = (other.ref, other.number, .outcome(other))
         }
