@@ -296,6 +296,40 @@ import Testing
     case nothing = "no message"
     case retried = "a kept message that the tick retries"
     case unretried = "a kept message that the tick no longer retries"
+    case pasting = "a message whose paste has not ended after the in-flight window"
+    case unconfirmed = "a pasted message that claude has not confirmed after the in-flight window"
+    case builtIn = "a built-in command inside the in-flight window"
+    case builtInLanded = "a built-in command after the in-flight window"
+    case turn = "a turn that runs"
+    case turnAndKept = "a turn that runs and a kept message"
+
+    var keepsAMessage: Bool { [.retried, .unretried, .turnAndKept].contains(self) }
+
+    /// What holds the removal of the session `name`, or nil when the session goes.
+    func reason(_ name: String) -> String? {
+      switch self {
+      // sbd can miss a UserPromptSubmit, so a message that claude never confirmed must not hold the session forever.
+      case .nothing, .unconfirmed, .builtInLanded: nil
+      case .turn, .turnAndKept: "the turn of \(name) runs"
+      default: "a message waits for \(name)"
+      }
+    }
+
+    func prepare(_ e: inout Service.Entry, now: Int64) {
+      let old = now - 2 * Service.inFlightMs
+      switch self {
+      case .nothing, .retried: break
+      // A launch whose pane exits before SessionStart clears the trigger and leaves the queue.
+      case .unretried: e.resumeLaunch = nil
+      case .pasting:
+        e.inFlight = Service.InFlight(old)
+        e.pastesOpen = 1
+      case .unconfirmed: e.inFlight = Service.InFlight(old)
+      case .builtIn: e.inFlight = Service.InFlight(now, startsTurn: false)
+      case .builtInLanded: e.inFlight = Service.InFlight(old, startsTurn: false)
+      case .turn, .turnAndKept: e.facts.turnRunning = true
+      }
+    }
   }
 
   private func landWithFailedStart(_ service: Service) throws {
@@ -306,17 +340,17 @@ import Testing
   @Test(arguments: Failure.allCases, Waiting.allCases)
   func aRemovalThatNobodyAskedForWaitsForAKeptMessage(_ failure: Failure, _ waiting: Waiting) throws {
     try withStopped(failure) { service, _ in
-      if waiting != .nothing { try landWithFailedStart(service) }
-      let (verdict, refusal) = try onQueue(service) {
-        // A launch whose pane exits before SessionStart clears the trigger and leaves the queue.
-        if waiting == .unretried { service.entries["s1"]?.resumeLaunch = nil }
+      if waiting.keepsAMessage { try landWithFailedStart(service) }
+      let (verdict, refusal, name) = try onQueue(service) {
+        waiting.prepare(&service.entries["s1"]!, now: nowMs())
         let e = service.entries["s1"]!
         let input = service.removalGuardInput("s1", name: e.session.name, worktree: false)
-        return (RemovalGuard.check(input), service.notIdle(e)?.description)
+        return (RemovalGuard.check(input), service.notIdle(e)?.description, e.session.name)
       }
 
-      #expect((verdict == .remove) == (waiting == .nothing), "\(verdict)")
-      #expect((refusal == nil) == (waiting == .nothing), "\(refusal ?? "no refusal")")
+      let reason = waiting.reason(name)
+      #expect(verdict == reason.map { .hold(reason: $0) } ?? .remove)
+      #expect(refusal == reason)
     }
   }
 

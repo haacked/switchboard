@@ -635,8 +635,8 @@ extension Service {
 
   // MARK: Removal and report
 
-  /// `remove`'s refusal, with `whileIdle`, of a session whose turn runs, whose message is on its way or in its queue,
-  /// or that was paused after `RemovalGuard` passed.
+  /// `remove`'s refusal, with `whileIdle`, of a session whose turn runs, that sbd holds a message for, or that was
+  /// paused after `RemovalGuard` passed.
   struct NotIdleError: Error, CustomStringConvertible {
     var description: String
   }
@@ -645,16 +645,21 @@ extension Service {
   /// on the state queue.
   func turnRuns(_ e: Entry) -> Bool { e.facts.turnRunning || messageWaiting(e, now: nowMs()) }
 
-  /// Whether a message waits that a removal would delete with the session. The queue of a stopped claude counts here,
-  /// and `messageWaiting` leaves it out. It runs on the state queue.
-  func removalDropsMessage(_ e: Entry) -> Bool { !e.pending.isEmpty || messageWaiting(e, now: nowMs()) }
+  /// Whether sbd holds a message that a removal would delete with the session: one in its queue, one whose paste has
+  /// not ended, or a launch's prompt or a paste inside its in-flight window. A message that claude never confirmed
+  /// stops counting when that window ends, which `messageWaits` never does. A UserPromptSubmit that sbd missed would
+  /// otherwise keep a Done session forever. It runs on the state queue.
+  func removalDropsMessage(_ e: Entry) -> Bool {
+    !e.pending.isEmpty || e.pastesOpen > 0 || promptInFlight(e, now: nowMs())
+  }
 
   /// Why a removal that the user didn't ask for must not stop the session now, or nil. A paused session would lose its
-  /// held messages, and a stopped one the messages in its queue. It runs on the state queue.
+  /// held messages, and any other session the message that `removalDropsMessage` finds. It runs on the state queue.
   func notIdle(_ e: Entry) -> NotIdleError? {
     if e.session.isPausedNotDone { return NotIdleError(description: "\(e.session.name) is paused") }
-    let holds = e.facts.turnRunning || removalDropsMessage(e)
-    return holds ? NotIdleError(description: "the turn of \(e.session.name) runs") : nil
+    return RemovalGuard.notIdleReason(
+      name: e.session.name, turnRunning: e.facts.turnRunning, messageWaiting: removalDropsMessage(e)
+    ).map { NotIdleError(description: $0) }
   }
 
   /// What `RemovalGuard` reads about the session. `name` is the session's name when the session no longer exists.

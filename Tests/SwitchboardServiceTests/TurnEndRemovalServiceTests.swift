@@ -1308,12 +1308,21 @@ enum RemovalBlocker: String, CaseIterable, Sendable, CustomTestStringConvertible
 
   // MARK: Retry and decoding
 
-  /// The user asks for the retry, so a later prompt must not drop it as the session's own request.
-  @Test func retryMakesTheRemovalTheUsers() throws {
+  enum RemovalOrigin: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case user = "the user queued it"
+    case session = "the session asked for it"
+    case sweep = "the sweep of Done sessions queued it"
+  }
+
+  /// The user asks for the retry. So a later prompt must not drop it as the session's own request, and a turn or a
+  /// waiting message must not drop it as the sweep's.
+  @Test(arguments: RemovalOrigin.allCases)
+  func retryMakesTheRemovalTheUsers(_ origin: RemovalOrigin) throws {
     let b = try Bench(slot: false)
     try b.send(.stop("p1"))
     b.change {
-      var removal = storedRemoval(.failed)
+      var removal = storedRemoval(.failed, prompts: origin == .session ? 1 : nil)
+      removal.auto = origin == .sweep
       removal.error = "the worktree has uncommitted files: notes.txt"
       $0.session.removal = removal
     }
@@ -1324,5 +1333,6 @@ enum RemovalBlocker: String, CaseIterable, Sendable, CustomTestStringConvertible
     let removal = try #require(b.h.removal())
     #expect(removal.state != .failed)
     #expect(removal.prompts == nil)
+    #expect(!removal.auto)
   }
 }

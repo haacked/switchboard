@@ -469,8 +469,17 @@ public enum RemovalGuard {
             + "its worktree")
       }
     }
-    if input.turnRunning || input.messageWaiting { return .hold(reason: "the turn of \(name) runs") }
+    if let reason = notIdleReason(name: name, turnRunning: input.turnRunning, messageWaiting: input.messageWaiting) {
+      return .hold(reason: reason)
+    }
     return .remove
+  }
+
+  /// Why a removal that the user didn't ask for must not stop the session now, or nil. A waiting message has its own
+  /// reason, because a wait measures how long one reason has held its action. A running turn comes first.
+  public static func notIdleReason(name: String, turnRunning: Bool, messageWaiting: Bool) -> String? {
+    if turnRunning { return "the turn of \(name) runs" }
+    return messageWaiting ? "a message waits for \(name)" : nil
   }
 }
 
