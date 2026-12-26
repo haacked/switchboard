@@ -366,26 +366,52 @@ import Testing
       ({ $0.facts.box = Box(BoxFact(workspace: "devbox-tester-s1", state: .failed)) }, false)),
   ]
 
-  /// A pause or a reclaim dropped the queued start before the restart. The creation time names the start again, so a
-  /// start that sbd dropped must not come back under it.
+  /// A session with a per-session box whose first claude has not started. It runs on the state queue.
+  static func addBoxSession(_ service: Service, _ id: String, created: Int64 = created) {
+    var session = makeSession(id, name: id)
+    session.created = created
+    session.box = Box(BoxRecord(workspace: "devbox-tester-\(id)"))
+    service.entries[id] = Service.Entry(session: session)
+  }
+
+  /// A pause or a reclaim dropped the queued start before the restart.
   @Test(arguments: restarts)
   func aRestartQueuesABoxsFirstStartOnlyForASessionThatMayStart(
     _ row: Named<(change: @Sendable (inout Service.Entry) -> Void, queued: Bool)>
   ) throws {
     try withService { service, _ in
       let entry = try service.queue.sync { () -> Service.Entry in
-        var session = makeSession("s1", name: "t")
-        session.created = Self.created
-        session.box = Box(BoxRecord(workspace: "devbox-tester-s1"))
-        var entry = Service.Entry(session: session)
+        Self.addBoxSession(service, "s1")
+        var entry = try #require(service.entries["s1"])
         row.value.change(&entry)
         service.entries["s1"] = entry
         service.resumeBoxSessions()
         return try #require(service.entries["s1"])
       }
 
-      #expect(entry.queuedSince == (row.value.queued ? Self.created : nil))
+      #expect((entry.queuedSince != nil) == row.value.queued)
       #expect(entry.queuedTrigger == (row.value.queued ? .create : nil))
+    }
+  }
+
+  /// The time of a queued start names it. A start that a resume queued after a pause must not get the name of the
+  /// start that the pause dropped, and the starts keep the order in which their sessions were created.
+  @Test func eachRestartNamesTheFirstStartsAnewAndKeepsTheirOrder() throws {
+    try withService { service, _ in
+      let ids = ["s3", "s1", "s2", "s4"]
+      let names = try service.queue.sync { () -> [[Int64]] in
+        for (id, created) in zip(ids, [10, 20, 30, 30] as [Int64]) { Self.addBoxSession(service, id, created: created) }
+        return try (0..<2).map { _ in
+          service.resumeBoxSessions()
+          let names = try ids.map { try #require(service.entries[$0]?.queuedSince) }
+          usleep(20_000)
+          return names
+        }
+      }
+
+      for round in names { #expect(round == round.sorted() && Set(round).count == ids.count) }
+      #expect(Set(names[0]).isDisjoint(with: names[1]))
+      #expect(try #require(names[0].first) > Self.created)
     }
   }
 

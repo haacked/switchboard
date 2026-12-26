@@ -1116,7 +1116,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
       model.apply(.success([replacement]), followups: nil)
       #expect(model.terminalCapture(for: "a").captures())
       pane.terminal.insertText("に", replacementRange: noRange)
-      await settle { model.held.notices["a"] != nil }
+      await settle { model.held.kept["a"] != nil }
       try pane.press(.returnKey)
     }
 
@@ -1124,7 +1124,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(typedBySbd == ["a", "に"])
     #expect(stub.requests("type-held").last?["pane"] == "%1 42")
     #expect(stub.requests("type-held").last?["launch"] == 7)
-    #expect(model.held.notices["a"]?.contains("claude started again") == true)
+    #expect(model.held.kept["a"]?.reason.contains("claude started again") == true)
   }
 
   /// A menu takes ⌘V, so the pane sees no key for the paste.
@@ -1161,12 +1161,12 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
       await settle { !stub.requests("type-held").isEmpty }
       for key in [Press.letter, .returnKey] { try pane.press(key) }
       stub.release("type-held")
-      await settle { model.held.notices["a"] != nil }
+      await settle { model.held.kept["a"] != nil }
       for key in [Press.letter, .returnKey, .escape] { try pane.press(key) }
     }
 
     #expect(sent == "")
-    #expect(model.held.notices["a"] != nil)
+    #expect(model.held.kept["a"] != nil)
     #expect(stub.ops == ["open", "type-held"])
   }
 
@@ -1198,12 +1198,14 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
       stub.finish()
       pane.program.close()
     }
-    stub.answer("open", .failure(APIError("the host is asleep")))
-    stub.hold("open")
+    try stub.answerHeld(Self.typed)
+    stub.hold("type-held")
     try pane.press(.letter)
+    await settle { !stub.requests("type-held").isEmpty }
+    try pane.press(.escape)
     pane.compose("´")
 
-    stub.release("open")
+    stub.release("type-held")
     await settle { model.held.notices["a"] != nil }
 
     #expect(!pane.terminal.hasMarkedText())
@@ -1219,8 +1221,9 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
       stub.finish()
       pane.program.close()
     }
-    stub.answer("open", .failure(APIError("the host is asleep")))
+    stub.hold("open")
     try pane.press(.letter)
+    try pane.press(.escape)
     await settle { model.held.inputs["a"]?.isQuiet == true }
     try #require(model.held.inputs["a"]?.isQuiet == true)
     pane.compose("に")
@@ -1232,7 +1235,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(!pane.terminal.hasMarkedText())
   }
 
-  /// The app keeps the text of a queued start, so the text that the user composes at its end is kept too, whether the
+  /// The app keeps text that sbd refuses, so the text that the user composes at its end is kept too, whether the
   /// composition began before the refusal or in the quiet second after it.
   @Test(arguments: [true, false])
   func markedTextGoesOnAfterTheTextIsKeptAndItsCommitIsKeptToo(composingBefore: Bool) async throws {
@@ -1450,5 +1453,36 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
 
     #expect(store.kept["a"] == nil)
     #expect(store.kept["b"]?.text == "another session's")
+  }
+
+  /// The card can lie over a dialog that the user must answer in the terminal. A click on its text reaches the
+  /// terminal, one press of Dismiss removes it, and the terminal keeps the keys.
+  @Test func onePressDismissesTheKeptCardAndLeavesTheTerminalUsable() throws {
+    HostedView.accessibilityOn
+    let store = keptStore("x\ny\nz")
+    let pane = TerminalPane(command: ["/bin/cat"]).overlay(alignment: .top) { KeptTextCard(store: store, id: "a") }
+    try withHostedPane(pane) { view in
+      let window = try #require(view.window)
+      let host = try #require(window.contentView)
+      window.makeFirstResponder(view.terminal)
+      let dismiss = try #require(HostedView.elements(under: host).button("Dismiss"))
+      let area = try #require(dismiss.object as? any NSAccessibilityElementProtocol).accessibilityFrame()
+      let button = window.convertPoint(fromScreen: NSPoint(x: area.midX, y: area.midY))
+      // The card starts 26 points from the left edge, and its last line of text lies above the buttons.
+      let text = NSPoint(x: 30, y: button.y + 24)
+      @MainActor func reachesTerminal(_ point: NSPoint) -> Bool {
+        host.superview?.hitTest(point)?.isDescendant(of: view) == true
+      }
+      #expect(!reachesTerminal(button))
+      #expect(reachesTerminal(text))
+
+      #expect(dismiss.press())
+      RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+      host.layoutSubtreeIfNeeded()
+
+      #expect(store.kept["a"] == nil)
+      #expect(reachesTerminal(button))
+      #expect(window.firstResponder === view.terminal)
+    }
   }
 }

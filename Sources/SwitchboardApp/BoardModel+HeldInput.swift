@@ -24,17 +24,6 @@ final class HeldInputStore: ObservableObject {
   /// removal clears it.
   @Published var kept: [String: KeptText] = [:]
 
-  /// What sbd's last answer to an `open` said about a session's queued start. `refreshes` is the value of
-  /// `HeldInputStore.refreshes` at that answer.
-  struct Opened {
-    var queued: Int64?
-    var refreshes: Int
-  }
-
-  /// The last answer to an `open` of each session, until a refresh that began after the answer reads a list. Until
-  /// then the answer is newer than the list of sessions.
-  var opened: [String: Opened] = [:]
-
   /// The number of each hold.
   var holds: [String: Int] = [:]
   var lastHold = 0
@@ -53,8 +42,8 @@ final class HeldInputStore: ObservableObject {
 }
 
 /// The text that a stopped session's Claude pane takes before claude can read it. The app holds the text until sbd
-/// types it into claude's prompt, keeps it for the user to copy, or discards it and says why. The text can be a
-/// secret, so no log gets it.
+/// types it into claude's prompt or the user cancels it. When sbd can't type it, the app keeps it for the user to copy.
+/// The text can be a secret, so no log gets it.
 extension BoardModel {
   private static let heldTick = Duration.milliseconds(100)
 
@@ -93,15 +82,11 @@ extension BoardModel {
     if held.notices[id] != nil { held.notices[id] = nil }
     // The pane's monitor and a pending insert read the hold only when the model redraws the views.
     objectWillChange.send()
-    // A start that already waits needs no `open`, and the pane shows at once why it waits. An `open` that answered
-    // since the list was read names the start that waits now. sbd refuses the text of a start that no longer waits.
-    let opened = held.opened[id]
-    let queued = opened?.queued ?? allSessions.first { $0.id == id }?.queuedSince
+    // A start that already waits needs no `open`, and the pane shows at once why it waits.
+    let queued = allSessions.first { $0.id == id }?.queuedSince
     held.inputs[id] = HeldInput(queued: queued)
     held.lastHold += 1
     held.holds[id] = held.lastHold
-    // A list that the app asked for before that answer is older than the answer.
-    if let opened { held.repliedAt[id] = opened.refreshes }
     handleHeld(.key(key), id)
     if queued == nil { wake(id) }
   }
@@ -201,10 +186,8 @@ extension BoardModel {
       refreshes: false)
   }
 
-  /// Records what sbd answered to an `open` of the session, whoever sent it, and tells a hold that waits for `open`.
-  /// A hold that starts before the next list is held for the start that the answer names.
+  /// Tells a hold that waits for `open` that sbd answered it.
   func heldOpened(queued: Int64?, _ id: String) {
-    held.opened[id] = HeldInputStore.Opened(queued: queued, refreshes: held.refreshes)
     guard held.inputs[id]?.isOpening == true else { return }
     held.repliedAt[id] = held.refreshes
     handleHeld(.opened(queued: queued), id)
@@ -223,11 +206,9 @@ extension BoardModel {
   }
 
   /// Forgets the holds, notices, and kept text of the sessions that are not in `list`, and tells each other hold what
-  /// the list shows. It forgets each answer to an `open` that is older than the list. `began` is the number of the
-  /// refresh that read the list. Only a refresh that began after sbd's last answer to a hold asked sbd after it, so an
-  /// earlier one says nothing about the claude that got the text.
+  /// the list shows. `began` is the number of the refresh that read the list. Only a refresh that began after sbd's last
+  /// answer to a hold asked sbd after it, so an earlier one says nothing about the claude that got the text.
   func dropStaleHeldInput(_ list: [SessionSummary], began: Int) {
-    if !held.opened.isEmpty { held.opened = held.opened.filter { began <= $0.value.refreshes } }
     guard !(held.inputs.isEmpty && held.notices.isEmpty && held.kept.isEmpty) else { return }
     let ids = Set(list.map(\.id))
     for id in Set(held.inputs.keys).union(held.notices.keys).union(held.kept.keys).subtracting(ids) {

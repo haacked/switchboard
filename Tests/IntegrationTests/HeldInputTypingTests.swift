@@ -110,11 +110,11 @@ extension Instance {
 
   /// The reply names the session's launch and the pane's process, which the app's next request for the same prompt
   /// depends on.
-  fileprivate func expectTyped(_ reply: HeldText.Reply, _ id: String, queued: Int64? = nil) throws {
+  fileprivate func expectTyped(_ reply: HeldText.Reply, _ id: String) throws {
     let launch = try #require(try launchEvents(id, after: 0).last).t
     let pane = try tmux(id, ["list-panes", "-s", "-t", try claudeTarget(id), "-F", "#{pane_id} #{pane_pid}"])
     #expect(pane.contains("%"))
-    #expect(reply == HeldText.Reply(outcome: .typed, launch: launch, reason: nil, pane: pane, queued: queued))
+    #expect(reply == HeldText.Reply(outcome: .typed, launch: launch, reason: nil, pane: pane))
   }
 
   /// Checks that the session's message waits and that claude got no prompt since `mark`. sbd tries a message that
@@ -1253,12 +1253,10 @@ extension Instance {
     try sbd.expectUnlogged()
     try sbd.sb("stop", busy.id)
     _ = try sbd.waitFor(s.id, "the queued start to run", timeout: 45) { $0.queued != true && $0.claudePid != nil }
-    let refused = try sbd.typeHeld(s.id, fromQueue: since - 1)
-    try sbd.expectRefused(refused)
-    #expect(refused.queued == since)
+    try sbd.expectRefused(try sbd.typeHeld(s.id, fromQueue: since - 1))
     let reply = try sbd.typeHeldWhenReady(s.id, heldText, fromQueue: since)
 
-    try sbd.expectTyped(reply, s.id, queued: since)
+    try sbd.expectTyped(reply, s.id)
     let screen = try sbd.screen(s.id)
     for line in heldText.components(separatedBy: "\n") { #expect(screen.contains(line), "\(screen)") }
     usleep(1_000_000)

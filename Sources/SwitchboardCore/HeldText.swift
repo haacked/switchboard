@@ -43,9 +43,8 @@ public enum HeldText {
     /// On `typed`, the pane and the process that got the text. The app's next request for the same prompt names it,
     /// so that sbd adds to the text only there.
     public var pane: String?
-    /// When the start that waits behind the live cap queued, or else when the start that this launch ran queued. On a
-    /// `wait` without `launch`, the start still waits, and the app's next request names it, so that only the claude
-    /// of that start gets the text.
+    /// On a `wait` for a start that is queued behind the live cap, when that start queued. The app's next request
+    /// names it, so that only the claude of that start gets the text.
     public var queued: Int64?
 
     public init(
