@@ -252,6 +252,23 @@ enum CaptureKeyMode: CaseIterable {
   }
 }
 
+/// Runs `body` with the terminal view of the pane that `root` draws in a window.
+@MainActor
+private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) throws -> T) throws -> T {
+  let host = NSHostingView(rootView: root)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.contentView = host
+  defer { window.close() }
+  host.layoutSubtreeIfNeeded()
+  let view = try #require(host.firstDescendant(PaddedTerminalView.self))
+  defer {
+    view.stopMonitor()
+    view.terminal.terminate()
+  }
+  return try body(view)
+}
+
 /// While sbd has not yet typed the held text, a byte that reaches the pane can answer a dialog.
 @MainActor
 @Suite(.timeLimit(.minutes(2))) struct TerminalCaptureTests {
@@ -373,19 +390,9 @@ enum CaptureKeyMode: CaseIterable {
 
   /// A queued session's pane has no wake action. Without the monitor, its keys would vanish.
   @Test func aHostedStoppedPaneWithoutAWakeActionMonitorsInput() throws {
-    let host = NSHostingView(rootView: TerminalPane(command: ["/bin/cat"], stopped: true))
-    let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false
-    window.contentView = host
-    host.layoutSubtreeIfNeeded()
-    let view = try #require(host.firstDescendant(PaddedTerminalView.self))
-    defer {
-      view.stopMonitor()
-      view.terminal.terminate()
-      window.close()
-    }
+    let monitors = try withHostedPane(TerminalPane(command: ["/bin/cat"], stopped: true)) { $0.monitorsInput }
 
-    #expect(view.monitorsInput)
+    #expect(monitors)
   }
 
   /// The list shows that claude runs before sbd has typed the text.
@@ -1320,17 +1327,7 @@ enum CaptureKeyMode: CaseIterable {
       let pane = TerminalPane(command: ["/bin/cat"])
         .overlay(alignment: .bottom) { HeldInputOverlay(store: store, id: "a") }
         .overlay(alignment: .top) { KeptTextCard(store: store, id: "a") }
-      let host = NSHostingView(rootView: pane)
-      let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-      window.isReleasedWhenClosed = false
-      window.contentView = host
-      host.layoutSubtreeIfNeeded()
-      let view = try #require(host.firstDescendant(PaddedTerminalView.self))
-      defer {
-        view.terminal.terminate()
-        window.close()
-      }
-      let size = view.terminal.terminalStateSnapshot().dimensions
+      let size = try withHostedPane(pane) { $0.terminal.terminalStateSnapshot().dimensions }
       return [size.cols, size.rows]
     }
     let plain = try size(nil, nil)

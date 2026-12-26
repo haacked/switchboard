@@ -140,13 +140,17 @@ extension BoardModel {
   }
 
   private func keep(_ text: String, _ reason: String, continues: Bool, _ id: String) {
-    guard let earlier = held.kept[id] else {
+    guard var kept = held.kept[id] else {
       held.kept[id] = KeptText(text: text, reason: reason)
       return
     }
-    held.kept[id] = KeptText(
-      text: earlier.text + (continues ? "" : "\n") + text, reason: reason,
-      failures: earlier.failures + (continues ? 0 : 1))
+    if !continues {
+      kept.text += "\n"
+      kept.failures += 1
+    }
+    kept.text += text
+    kept.reason = reason
+    held.kept[id] = kept
   }
 
   private func endHold(_ id: String) {
