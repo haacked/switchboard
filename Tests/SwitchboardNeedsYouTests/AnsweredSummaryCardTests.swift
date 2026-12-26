@@ -53,14 +53,18 @@ import Testing
     #expect(!DraftReplies.mayBeChecking(f, v), sourceLocation: sourceLocation)
   }
 
-  @Test func anAnsweredCardGivesWayToTheMissingBox() throws {
-    try expectMissingBoxLeads(try Self.turn([Self.answer(), Self.missing]))
+  /// A lone decision makes no list, so a message answers its card.
+  @Test(arguments: [0, 1])
+  func anAnsweredCardGivesWayToTheMissingBox(decisions: Int) throws {
+    try expectMissingBoxLeads(try Self.turn([Self.answer(), Self.missing], card: Self.card(decisions: decisions)))
   }
 
   /// The message goes back to the queue when claude exits at a dialog. No prompt dropped the card.
-  @Test(arguments: [BlockedClaude.trustExit, .codeModeRefusal])
-  func anAnsweredCardGivesWayToAClaudeThatDidNotStart(_ blocked: BlockedClaude) throws {
-    let f = try Self.turn([Self.answer()] + blocked.events)
+  @Test(arguments: [BlockedClaude.trustExit, .codeModeRefusal, .loginFailure])
+  func anAnsweredCardGivesWayToAnotherBlock(_ blocked: BlockedClaude) throws {
+    // A failed login's own prompt would drop the card.
+    let block = blocked == .loginFailure ? Array(blocked.events.dropFirst()) : blocked.events
+    let f = try Self.turn([Self.answer()] + block)
     let v = verdict(f)
     try #require(v.claudeBlocked && f.sessionSummary != nil)
 
