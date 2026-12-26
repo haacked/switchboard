@@ -2476,7 +2476,7 @@ public final class Service {
     // Only the user's message closes the operator's reports, so `reports` from a Claude Code is dropped.
     var extra: [String: JSON] = [:]
     if let reports, author == .you, id == operatorID() { extra["reports"] = .array(reports) }
-    if let ref = args["ref"]?.string, ref == entries[id]?.facts.ownSummaryRef, try answersCard(id, args, typed: typed) {
+    if let ref = args["ref"]?.string, try answersCard(id, args, ref: ref, typed: typed) {
       extra[Triage.answersKey] = .string(ref)
     }
     // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
@@ -2504,18 +2504,17 @@ public final class Service {
     return .object(reply)
   }
 
-  /// Whether a send with the ref of the session's own summary card answers the card. `choose` says so in
+  /// Whether a send that names the item `ref` answers the session's own summary card. `choose` says so in
   /// `answersCard`. Otherwise only text that the user typed in the Inbox field answers it. A slash command, such as
-  /// /compact, and the Board's Merge main button don't. It throws for a choice on a card that is already answered and
-  /// no longer gives the item, because two choices can pass `choose`'s checks before either is sent.
-  private func answersCard(_ id: String, _ args: JSON, typed: String) throws -> Bool {
-    guard let chosen = args["answersCard"]?.bool else {
-      return args["via"]?.string == "inbox" && SkillCommand.name(inPrompt: typed) == nil
+  /// /compact, and the Board's Merge main button don't. It throws for a choice on a card that no longer gives the
+  /// item, because the item can change after `choose` checks it and before this send.
+  private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
+    let chosen = args["answersCard"]?.bool
+    if chosen == true, summary(id).triage?.ref != ref {
+      throw APIError("\(entries[id]!.session.name) has a new item since you looked. Look again")
     }
-    if chosen, let e = entries[id], e.facts.ownSummaryAnswered, summary(id).triage?.ref != e.facts.ownSummaryRef {
-      throw APIError("\(e.session.name) has a new item since you looked. Look again")
-    }
-    return chosen
+    guard ref == entries[id]?.facts.ownSummaryRef else { return false }
+    return chosen ?? (args["via"]?.string == "inbox" && SkillCommand.name(inPrompt: typed) == nil)
   }
 
   /// How `deliver` handled a message, and the `sent` event it stored.

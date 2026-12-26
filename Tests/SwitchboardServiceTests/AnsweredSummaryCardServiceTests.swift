@@ -163,17 +163,43 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
     }
   }
 
-  /// Two choices can pass `choose`'s checks before sbd sends either, so the send of the second one checks again.
-  @Test func theSendOfASecondChoiceIsRefused() throws {
+  /// What happens after `choose` checks a choice and before sbd sends it.
+  enum Change: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case nothing, answered, newCard, permissionPrompt
+
+    var testDescription: String { rawValue }
+  }
+
+  @Test(arguments: Change.allCases)
+  func aChoiceIsSentOnlyWhileItsCardGivesTheItem(_ change: Change) throws {
     try Self.withCard { service, item in
-      Self.loseBox(service)
       let chosen: [String: JSON] = ["ref": .string(item.ref), "via": "option", "answersCard": true]
-      try #require(Self.send(service, "ship it", chosen).ok)
+      switch change {
+      case .nothing: break
+      case .answered:
+        Self.loseBox(service)
+        try #require(Self.send(service, "ship it", chosen).ok)
+      case .newCard:
+        let card: JSON = [
+          "summary": "It asks something else.", "options": [["label": "Go", "action": "send", "message": "go"]],
+        ]
+        try #require(service.handleOnLargeStack(Request(op: "summary-set", args: ["session": "s1", "card": card])).ok)
+      case .permissionPrompt:
+        service.queue.sync {
+          service.entries["s1"]?.facts.apply(
+            event("PermissionRequest", 5, ["tool_name": "Bash", "tool_input": ["command": "ls"]]))
+        }
+      }
+      let before = try Self.sent(service).count
+      if change != .nothing { try #require(try service.shownItem("s1").ref != item.ref) }
 
-      let second = Self.send(service, "ship it", chosen)
+      let response = Self.send(service, "ship it", chosen)
 
-      #expect(second.error?.contains("new item since you looked") == true, "\(second.error ?? "answered")")
-      #expect(try Self.sent(service).count == 1)
+      #expect(response.ok == (change == .nothing), "\(response.error ?? "")")
+      if change != .nothing {
+        #expect(response.error?.contains("new item since you looked") == true, "\(response.error ?? "sent")")
+      }
+      #expect(try Self.sent(service).count == before + (change == .nothing ? 1 : 0))
     }
   }
 }
