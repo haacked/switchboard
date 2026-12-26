@@ -261,9 +261,14 @@ struct HeldInput: Equatable {
   }
 
   private mutating func replied(_ reply: HeldText.Reply, now: Int64) -> [Effect] {
+    // The start can have queued and run before any list or `open` showed it. The deadline doesn't end a hold that
+    // waited in the queue, so a hold that ended at it goes on.
+    if awaitsReply, queuedStart == nil, let since = reply.queued {
+      queuedStart = since
+      if case .cancelling(late: true, let becomes) = phase { phase = .asking(becomes: becomes) }
+    }
     switch (phase, reply.outcome) {
-    case (.asking, .wait) where reply.queued != nil,
-      (.cancelling(late: true, becomes: _), .wait) where reply.queued != nil:
+    case (.asking, .wait) where reply.queued != nil && reply.launch == nil:
       if let since = reply.queued { queue(since: since) }
       return []
     case (.asking(let becomes), .typed):

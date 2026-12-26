@@ -1485,9 +1485,10 @@ final class BoardModel: ObservableObject {
   /// Starts claude in a stopped session after a key, a paste, or a click in its terminal. It sends `open`, not
   /// `resume`. sbd launches on `open` only while claude is stopped, so a wake before the summary shows claude starting
   /// does nothing. A second `resume` would fail with "already running". A hold that waits for `open` gets the answer,
-  /// also when a click sent the request before the hold began. `keepsQueue` leaves a start that already waits behind
-  /// the live cap in its place. An `open` that goes ahead of the queue is sent while one that keeps the queue is in
-  /// flight, because sbd does nothing for that one when the start already waits.
+  /// also when a click sent the request before the hold began. It gets a failure only when no other `open` of the
+  /// session is in flight. `keepsQueue` leaves a start that already waits behind the live cap in its place. An `open`
+  /// that goes ahead of the queue is sent while one that keeps the queue is in flight, because sbd does nothing for
+  /// that one when the start already waits.
   func wake(_ id: String, keepsQueue: Bool = true) {
     guard !keepsQueue || !wakingAhead.contains(id) else { return }
     performOnce(
@@ -1498,11 +1499,13 @@ final class BoardModel: ObservableObject {
         self.heldOpened(queued: summary["queuedSince"]?.int.map(Int64.init), id)
       },
       failed: { error in
-        if self.held.inputs[id]?.isOpening == true {
-          self.handleHeld(.openFailed("\(error)"), id)
-        } else {
+        guard self.held.inputs[id]?.isOpening == true else {
           self.actionError = "open: \(error)"
+          return
         }
+        // The hold waits for the answer of the other `open` while that one is in flight.
+        guard !(keepsQueue ? self.wakingAhead : self.waking).contains(id) else { return }
+        self.handleHeld(.openFailed("\(error)"), id)
       })
   }
   /// Starts a queued session now. When the live cap is full, sbd stops the

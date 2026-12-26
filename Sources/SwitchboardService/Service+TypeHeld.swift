@@ -61,6 +61,8 @@ extension Service {
     var launch: Int64?
     var running: Bool
     var fromQueue: Int64?
+    /// When the start that waits queued, or else when the start that the launch ran queued.
+    var queuedStart: Int64?
     var verdict: HeldVerdict
   }
 
@@ -106,17 +108,25 @@ extension Service {
       return HeldTarget(
         id: id, pane: paneName(id, .claude), site: try site(of: id), launch: entries[id]?.facts.lastLaunch,
         running: running, fromQueue: fromQueue,
+        queuedStart: entries[id]?.queuedSince ?? entries[id]?.startedFromQueue,
         verdict: heldVerdict(id, launch: asked, continues: earlier != nil, fromQueue: fromQueue, now: nowMs()))
     }
-    if case .refused(let reason) = target.verdict { return HeldText.Reply(outcome: .refused, reason: reason) }
     if case .queued(let since) = target.verdict { return HeldText.Reply(outcome: .wait, queued: since) }
-    guard target.running else { return HeldText.Reply(outcome: .wait, launch: target.launch) }
-    return try withSiteUse(target.site) {
-      try pasteQueue.sync {
-        waitAtGate("hold-paste")
-        return try typeHeld(action, into: target, after: earlier, expires: expires)
+    var reply: HeldText.Reply
+    if case .refused(let reason) = target.verdict {
+      reply = HeldText.Reply(outcome: .refused, reason: reason)
+    } else if !target.running {
+      reply = HeldText.Reply(outcome: .wait, launch: target.launch)
+    } else {
+      reply = try withSiteUse(target.site) {
+        try pasteQueue.sync {
+          waitAtGate("hold-paste")
+          return try typeHeld(action, into: target, after: earlier, expires: expires)
+        }
       }
     }
+    reply.queued = target.queuedStart
+    return reply
   }
 
   /// Gives tmux the text, reads the pane, checks sbd's state again, and types only while the pane is as it was read.

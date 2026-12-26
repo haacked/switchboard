@@ -337,6 +337,58 @@ import Testing
     }
   }
 
+  // MARK: A box's first start after a restart
+
+  static let created: Int64 = 77
+
+  /// What the session of a per-session box holds when sbd starts again, and whether sbd queues its first start.
+  static let restarts: [Named<(change: @Sendable (inout Service.Entry) -> Void, queued: Bool)>] = [
+    Named("a first launch that has not run", ({ _ in }, true)),
+    Named("a pause", ({ $0.session.pause = Pause(by: .you, since: start) }, false)),
+    Named(
+      "a pause at the end of the turn",
+      (
+        {
+          $0.session.atTurnEnd = Box(
+            .pause(Pause(by: .claude, reason: "wait for Alex", since: start), requested: start))
+        },
+        false
+      )),
+    Named(
+      "a reclaim",
+      (
+        { $0.session.reclaim = Box(Reclaim(state: .reclaimed, at: start, repository: "acme/widgets", paths: [])) },
+        false
+      )),
+    Named("a first launch that ran", ({ $0.session.started = true }, false)),
+    Named(
+      "a creation that ended",
+      ({ $0.facts.box = Box(BoxFact(workspace: "devbox-tester-s1", state: .failed)) }, false)),
+  ]
+
+  /// A pause or a reclaim dropped the queued start before the restart. The creation time names the start again, so a
+  /// start that sbd dropped must not come back under it.
+  @Test(arguments: restarts)
+  func aRestartQueuesABoxsFirstStartOnlyForASessionThatMayStart(
+    _ row: Named<(change: @Sendable (inout Service.Entry) -> Void, queued: Bool)>
+  ) throws {
+    try withService { service, _ in
+      let entry = try service.queue.sync { () -> Service.Entry in
+        var session = makeSession("s1", name: "t")
+        session.created = Self.created
+        session.box = Box(BoxRecord(workspace: "devbox-tester-s1"))
+        var entry = Service.Entry(session: session)
+        row.value.change(&entry)
+        service.entries["s1"] = entry
+        service.resumeBoxSessions()
+        return try #require(service.entries["s1"])
+      }
+
+      #expect(entry.queuedSince == (row.value.queued ? Self.created : nil))
+      #expect(entry.queuedTrigger == (row.value.queued ? .create : nil))
+    }
+  }
+
   // MARK: The account dialog
 
   /// The verdict for a session that sbd moved to another account and resumed, after sbd noted `screens`.

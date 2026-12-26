@@ -66,8 +66,10 @@ private struct Held {
     handle(.tick)
   }
 
-  mutating func reply(_ outcome: HeldText.Outcome, launch: Int64? = nil, reason: String? = nil) {
-    handle(.reply(HeldText.Reply(outcome: outcome, launch: launch, reason: reason)))
+  mutating func reply(
+    _ outcome: HeldText.Outcome, launch: Int64? = nil, reason: String? = nil, pane: String? = nil, queued: Int64? = nil
+  ) {
+    handle(.reply(HeldText.Reply(outcome: outcome, launch: launch, reason: reason, pane: pane, queued: queued)))
   }
 
   /// Answers the request in flight as an sbd that typed it. A Delete removes one character from the prompt.
@@ -1715,6 +1717,45 @@ private struct Held {
     #expect(held.input.text == "ab")
     #expect(held.notices.isEmpty)
     #expect(held.keeps.isEmpty)
+  }
+
+  // MARK: A queued start that ran before the hold knew of it
+
+  /// What sbd answers about a claude that a queued start ran, and what then ends the hold.
+  fileprivate static let ranFromTheQueue: [Named<@Sendable (inout Held) -> Void>] = [
+    Named("refused") { $0.reply(.refused, reason: reason, queued: Held.queuedAt) },
+    Named("waits, then the deadline") {
+      $0.reply(.wait, launch: 7, queued: Held.queuedAt)
+      $0.advance(deadline)
+    },
+    Named("typed, then claude stopped") {
+      $0.reply(.typed, launch: 7, pane: "%1 42", queued: Held.queuedAt)
+      $0.list(live: false)
+    },
+  ]
+
+  @Test(arguments: ranFromTheQueue, [false, true])
+  fileprivate func aReplyFromAClaudeThatAQueuedStartRanKeepsTheText(
+    _ end: Named<@Sendable (inout Held) -> Void>, late: Bool
+  ) {
+    var held = Phase.asking.held
+    if late { held.advance(Self.deadline) }
+
+    end.value(&held)
+
+    #expect(held.keeps.map(\.text) == ["ab"])
+    #expect(held.notices.isEmpty)
+    #expect(!held.input.isQueued)
+  }
+
+  @Test func escStillDiscardsWhenTheReplySaysThatTheStartWasQueued() {
+    var held = Phase.asking.held
+    held.key(.cancel)
+
+    held.reply(.refused, reason: Self.reason, queued: Held.queuedAt)
+
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices == ["Your text was discarded."])
   }
 
   /// The hold goes on when the start turns out to be queued, so it must not lack what the user typed meanwhile.

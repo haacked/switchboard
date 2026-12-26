@@ -335,6 +335,21 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.requests("type-held").first?["fromQueue"] == 900)
   }
 
+  /// Showing a session sends an `open` whose answer names no queued start, and that start can run before the next
+  /// list. Only sbd's refusal then says that it was queued.
+  @Test func textRefusedByAClaudeThatAnUnseenQueuedStartRanIsKept() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude is working", queued: 900))
+    let model = makeModel()
+    take(.text("x"), model)
+
+    await settle { model.held.kept["a"] != nil }
+
+    #expect(stub.ops == ["open", "type-held"])
+    #expect(model.held.kept["a"]?.text == "x")
+    #expect(model.held.notices["a"] == nil)
+  }
+
   /// What the next list shows of the queue to a hold that waits for the start of `queuedSession`.
   enum NextList: CaseIterable {
     case theSameStart, anotherStart
@@ -400,6 +415,209 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
 
     #expect(model.held.inputs["a"]?.isQueued == true)
     #expect(stub.ops == ["open"])
+  }
+
+  // MARK: An open that answered before the first key
+
+  /// A model whose `open` of the session answered before any key. A pane click sends one that keeps the queue, and an
+  /// example of the Operator chat sends one that goes ahead.
+  private func openedModel(keepsQueue: Bool = true, queued: Bool = true) async throws -> BoardModel {
+    stub.answer("open", .success(queued ? try JSON(encoding: queuedSession()) : .null))
+    let model = makeModel()
+    model.wake("a", keepsQueue: keepsQueue)
+    await settle { stub.ops == ["open"] && model.waking.isEmpty && model.wakingAhead.isEmpty }
+    try #require(stub.ops == ["open"] && model.waking.isEmpty && model.wakingAhead.isEmpty)
+    return model
+  }
+
+  /// The list still shows the session as it was before that `open`, so only the answer names the queued start.
+  @Test(arguments: [true, false], [true, false])
+  func aHoldThatStartsAfterAnOpenAnsweredIsHeldForWhatTheAnswerSaid(keepsQueue: Bool, queued: Bool) async throws {
+    defer { stub.finish() }
+    stub.hold("type-held")
+    let model = try await openedModel(keepsQueue: keepsQueue, queued: queued)
+
+    take(.text("x"), model)
+    if queued { await pastTheRetry() } else { await settle { stub.ops.count == 3 } }
+
+    #expect(model.held.inputs["a"]?.text == "x")
+    #expect(model.held.inputs["a"]?.isQueued == queued)
+    #expect((model.held.timers["a"] == nil) == queued)
+    #expect(stub.ops == (queued ? ["open"] : ["open", "open", "type-held"]))
+    #expect(stub.requests("type-held").allSatisfy { $0["fromQueue"] == nil })
+  }
+
+  /// An `open` that goes ahead can answer that no start waits while the list still names one. The hold then names
+  /// the list's start, so sbd types the text only into the claude of that start, and a refusal keeps the text.
+  @Test func aHoldAfterAnOpenThatNamedNoStartIsHeldForTheStartThatTheListNames() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.refused)
+    let model = makeModel([queuedSession()])
+    model.wake("a", keepsQueue: false)
+    await settle { stub.ops == ["open"] && model.wakingAhead.isEmpty }
+
+    take(.text("x"), model)
+    #expect(model.held.inputs["a"]?.isQueued == true)
+    model.apply(.success([live]), followups: nil)
+    await settle { model.held.kept["a"] != nil }
+
+    #expect(stub.ops == ["open", "type-held"])
+    #expect(stub.requests("type-held").first?["fromQueue"] == 900)
+    #expect(model.held.kept["a"]?.text == "x")
+  }
+
+  /// What follows a key that came after an `open` answered that the start of `queuedSession` waits.
+  enum AfterOpened: CaseIterable {
+    case theStartStillWaits, theStartRanAndSbdTypes, theStartRanAndSbdRefuses, anotherStartWaits
+    case aListFromBeforeTheAnswerShowsNoQueue
+
+    var list: SessionSummary {
+      var queued = queuedSession()
+      switch self {
+      case .theStartStillWaits: return queued
+      case .theStartRanAndSbdTypes, .theStartRanAndSbdRefuses: return needsItem("a", state: .waiting)
+      case .anotherStartWaits:
+        queued.queuedSince = 905
+        return queued
+      case .aListFromBeforeTheAnswerShowsNoQueue: return stoppedSession()
+      }
+    }
+
+    var asksSbd: Bool {
+      switch self {
+      case .theStartStillWaits, .aListFromBeforeTheAnswerShowsNoQueue: false
+      case .theStartRanAndSbdTypes, .theStartRanAndSbdRefuses, .anotherStartWaits: true
+      }
+    }
+  }
+
+  /// The text is held for the start that the answer named. sbd refuses it for any other claude, and the refused text
+  /// is kept.
+  @Test(arguments: AfterOpened.allCases)
+  func textTypedAfterAnOpenThatQueuedTheStartIsTypedOrKeptForThatStart(_ after: AfterOpened) async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(after == .theStartRanAndSbdTypes ? Self.typed : Self.refused)
+    stub.answer("open", .success(try JSON(encoding: queuedSession())))
+    stub.hold("open")
+    let model = makeModel()
+    model.wake("a")
+    await settle { stub.ops == ["open"] }
+    let before = model.beginRefresh()
+    stub.release("open")
+    await settle { model.waking.isEmpty }
+    take(.paste("x"), model)
+
+    model.apply(
+      .success([after.list]), followups: nil, began: after == .aListFromBeforeTheAnswerShowsNoQueue ? before : nil)
+    if after.asksSbd { await settle { !stub.requests("type-held").isEmpty } }
+    await pastTheRetry()
+
+    #expect(stub.ops == (after.asksSbd ? ["open", "type-held"] : ["open"]))
+    #expect(stub.requests("type-held").allSatisfy { $0["fromQueue"] == 900 && $0["launch"] == nil })
+    #expect(model.held.notices["a"] == nil)
+    switch after {
+    case .theStartStillWaits, .aListFromBeforeTheAnswerShowsNoQueue:
+      #expect(model.held.inputs["a"]?.isQueued == true)
+      #expect(model.held.inputs["a"]?.text == "x")
+      #expect(model.held.kept["a"] == nil)
+    case .theStartRanAndSbdTypes:
+      #expect(model.held.inputs["a"]?.typed == "x")
+      #expect(model.held.kept["a"] == nil)
+    case .theStartRanAndSbdRefuses, .anotherStartWaits: #expect(model.held.kept["a"]?.text == "x")
+    }
+  }
+
+  /// A list that the app asked for after the answer is newer, so the hold starts from what that list shows.
+  @Test(arguments: [nil, 905] as [Int64?])
+  func aListAfterAnOpenAnsweredDecidesHowTheNextHoldStarts(listed: Int64?) async throws {
+    defer { stub.finish() }
+    let model = try await openedModel()
+    var list = stoppedSession()
+    if let listed {
+      list = queuedSession()
+      list.queuedSince = listed
+    }
+    try stub.answerHeld(Self.typed)
+    stub.answer("open", .success(.null))
+    stub.hold("open")
+
+    model.apply(.success([list]), followups: nil)
+    take(.text("x"), model)
+    await pause()
+
+    #expect(model.held.inputs["a"]?.isOpening == (listed == nil))
+    #expect(model.held.inputs["a"]?.isQueued == (listed != nil))
+    #expect(stub.ops == (listed == nil ? ["open", "open"] : ["open"]))
+    guard listed != nil else { return }
+    model.apply(.success([live]), followups: nil)
+    await settle { !stub.requests("type-held").isEmpty }
+    #expect(stub.requests("type-held").first?["fromQueue"] == 905)
+  }
+
+  // MARK: Two opens in flight
+
+  /// How an `open` ends.
+  enum OpenEnd: Sendable {
+    case fails(String)
+    case queues, starts
+
+    var answer: Result<JSON, any Error> {
+      get throws {
+        switch self {
+        case .fails(let reason): .failure(APIError(reason))
+        case .queues: .success(try JSON(encoding: queuedSession()))
+        case .starts: .success(.null)
+        }
+      }
+    }
+  }
+
+  /// What becomes of a hold that waits for `open`.
+  enum Opening: Equatable {
+    case discarded(String)
+    case queued, goesOn
+  }
+
+  /// A pane click's `open` and an example's `open` can both be in flight. The hold waits for the last answer.
+  @Test(arguments: [
+    Named("the first fails, the second queues", ([OpenEnd.fails("asleep"), .queues], Opening.queued, String?.none)),
+    Named("the first fails, the second starts claude", ([.fails("asleep"), .starts], .goesOn, nil)),
+    Named("both fail", ([.fails("asleep"), .fails("offline")], .discarded("offline"), nil)),
+    Named("the first queues, the second fails", ([.queues, .fails("offline")], .queued, "open: offline")),
+    Named("only one, which fails", ([.fails("asleep")], .discarded("asleep"), nil)),
+  ])
+  func aFailedOpenEndsTheHoldOnlyWhenNoOtherOpenIsInFlight(_ row: Named<([OpenEnd], Opening, String?)>) async throws {
+    defer { stub.finish() }
+    let (ends, expected, banner) = row.value
+    let answers = try ends.map { try $0.answer }
+    stub.answer("open", answers[0], answers.last!)
+    stub.hold("open")
+    stub.hold("type-held")
+    let model = makeModel()
+    model.wake("a")
+    if ends.count == 2 { model.wake("a", keepsQueue: false) }
+    take(.text("x"), model)
+    try #require(model.held.inputs["a"]?.isOpening == true)
+
+    stub.release("open")
+    await settle { model.waking.isEmpty && model.wakingAhead.isEmpty }
+    await pause()
+
+    #expect(stub.requests("open").count == ends.count)
+    #expect(model.actionError == banner)
+    switch expected {
+    case .discarded(let reason):
+      #expect(model.held.notices["a"]?.contains(reason) == true)
+      #expect(model.held.inputs["a"]?.isQuiet != false)
+    case .queued:
+      #expect(model.held.inputs["a"]?.isQueued == true)
+      #expect(model.held.inputs["a"]?.text == "x")
+      #expect(model.held.notices["a"] == nil)
+    case .goesOn:
+      #expect(model.held.inputs["a"]?.text == "x")
+      #expect(model.held.notices["a"] == nil)
+      #expect(stub.requests("type-held").count == 1)
+    }
   }
 
   /// A quiet hold without a timer would swallow the pane's keys for good.

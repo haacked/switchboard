@@ -216,8 +216,9 @@ extension Service {
       guard !e.session.started else { continue }
       let ended = fact?.state == .failed
       boxCreations[e.session.id] = BoxCreation(ended: ended)
-      // The queued start lives in memory, so it is queued again here.
-      if !ended {
+      // The queued start lives in memory, so it is queued again here. A pause or a reclaim dropped it before the
+      // restart, and the creation time would name it again as the start that a hold in the app waits for.
+      if !ended, e.session.startHold == nil, e.session.pendingPause == nil {
         entries[e.session.id]?.queuedSince = e.session.created
         entries[e.session.id]?.queuedTrigger = .create
       }
