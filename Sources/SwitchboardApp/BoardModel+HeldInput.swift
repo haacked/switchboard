@@ -114,8 +114,6 @@ extension BoardModel {
     if !input.captures {
       objectWillChange.send()
       endHold(id)
-      // Text that the user began to compose while the hold swallowed the keys belongs to the discarded text.
-      if old.isQuiet { held.panes[id]?.view?.terminal.dropMarkedText() }
     } else if input != old {
       // Assigning a `@Published` property redraws the overlay, even for an equal value.
       held.inputs[id] = input
@@ -123,17 +121,14 @@ extension BoardModel {
     updateHeldTimer(id)
     // Whether the pane may take the user's next keys depends on whether claude runs now.
     if input.isQuiet, !old.isQuiet { askForList(id) }
-    // The hint would hide the text that the hold shows while it has some to type.
+    // That notice would hide the text that the hold shows while it has some to type.
     if !input.isSettled, held.notices[id] == HeldInput.keyDidNothing { held.notices[id] = nil }
     for effect in effects {
       switch effect {
       case .send(let request): sendHeld(request, id)
       case .refresh: askForList(id)
-      case .hint(let text): held.notices[id] = text
-      case .notice(let text):
-        held.notices[id] = text
-        // Text that the user still composes belongs to the discarded text.
-        held.panes[id]?.view?.terminal.dropMarkedText()
+      case .notice(let text): held.notices[id] = text
+      case .dropComposed: held.panes[id]?.view?.terminal.dropMarkedText()
       case .keep(let text, let reason, let continues): keep(text, reason, continues: continues, id)
       }
     }

@@ -254,7 +254,7 @@ final class PaddedTerminalView: NSView {
 
   /// The monitor reads this when an event arrives, because `updateNSView` replaces it on every refresh.
   var wake: (() -> Void)?
-  /// The monitor runs only while this is true or a hold lasts, and the view is in a window.
+  /// The monitor also runs without this in a pane with a `capture`, because the pane learns late that claude stopped.
   var stopped = false {
     didSet { updateMonitor() }
   }
@@ -278,7 +278,7 @@ final class PaddedTerminalView: NSView {
 
   /// SwiftTerm's key and mouse handlers are not open to subclasses, so a local monitor sees the events first.
   private func updateMonitor() {
-    guard stopped || holds, window != nil else { return stopMonitor() }
+    guard stopped || capture != nil, window != nil else { return stopMonitor() }
     guard monitor == nil else { return }
     monitor = NSEvent.addLocalMonitorForEvents(
       matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp]
@@ -298,7 +298,11 @@ final class PaddedTerminalView: NSView {
   /// at the terminal, and text aimed at a stopped pane starts one. Any other event passes unchanged. tmux drops a key
   /// that reaches a stopped pane.
   func handleMonitored(_ event: NSEvent) -> NSEvent? {
-    guard let window, event.window === window, holds || isStopped else { return event }
+    guard let window, event.window === window else { return event }
+    guard holds || isStopped else {
+      clickStart = nil
+      return event
+    }
     switch event.type {
     case .keyDown where window.firstResponder === terminal: return holds ? takeHeldKey(event) : takeFirstKey(event)
     case .keyUp, .flagsChanged:

@@ -4,8 +4,9 @@ import SwitchboardCore
 /// known to read the pane's keys itself, or the hold gives up the text. Only sbd types it into claude's prompt. Every
 /// event carries the time, so the struct reads no clock.
 ///
-/// The user can't be expected to type the text again, so only their own Esc discards it. Any other end hands the text
-/// back to be kept. The app can miss that a start queued, so what it knows of the queue must not decide this.
+/// The user can't be expected to type the text again, so only their own Esc discards it, and only what came before that
+/// Esc. Any other end hands the text back to be kept. The app can miss that a start queued, so what it knows of the
+/// queue must not decide this.
 struct HeldInput: Equatable {
   enum Key: Equatable {
     /// Typed characters. A dead key is an empty text.
@@ -61,8 +62,8 @@ struct HeldInput: Equatable {
     /// Hands back text that sbd did not type, for the user to copy, and says why. `continues` says that it goes on
     /// from the text that the hold handed back before.
     case keep(text: String, reason: String, continues: Bool)
-    /// Tells the user something that changes neither the hold nor its text nor the text that the user composes.
-    case hint(String)
+    /// Ends the text that the user composes without a commit, because they discarded it with the hold's text.
+    case dropComposed
     /// Asks sbd for the list of sessions. The list says whether claude reads the pane's keys now. Only a list that
     /// the app asks for from now on says so.
     case refresh
@@ -76,8 +77,8 @@ struct HeldInput: Equatable {
     case waiting(next: Int64)
     /// A request is in flight. `becomes` is what the prompt holds once sbd has typed it.
     case asking(becomes: String)
-    /// The user ended the hold while a request was in flight, and sbd can already be typing.
-    case cancelling(becomes: String)
+    /// The user ended the hold. It lasts while a request is in flight, because sbd can already be typing.
+    case cancelling(Cancel)
     /// The prompt holds all of the text, and no list has shown yet that claude reads the keys. A list can be older
     /// than the reply, so the hold still takes the keys. `until` is when the hold ends without such a list.
     /// `composed` says that the user composed text since the hold last asked for a list. A list can be older than
@@ -90,19 +91,35 @@ struct HeldInput: Equatable {
     case ended
   }
 
+  private struct Cancel: Equatable {
+    /// What the prompt holds once sbd has typed the request in flight.
+    var becomes: String
+    /// Whether the user discarded text that they were still composing.
+    var composed: Bool
+    var rest = Rest(reason: HeldInput.afterDiscard, followsDiscard: true)
+  }
+
   private struct Quiet: Equatable {
     var until: Int64
-    var rest = Rest.discarded
+    var rest: Rest
     /// Whether a list that the app asked for since the hold went quiet has arrived.
     var listed = false
     /// Whether the user dismissed what the hold showed or clicked in the terminal, so the hold needs no pause.
     var released = false
   }
 
-  /// What happens to the text that the user types while the hold is quiet.
-  private enum Rest: Equatable {
-    case discarded
-    case kept(reason: String, continues: Bool)
+  /// How the hold hands back the text that the user types after it gave up or discarded its own.
+  private struct Rest: Equatable {
+    var reason: String
+    /// Whether `reason` says that the text came right after a discard, which stops being so once the user pauses.
+    var followsDiscard = false
+    /// Whether the text goes on from text that the hold handed back before.
+    var continues = false
+
+    mutating func keep(_ text: String) -> Effect {
+      defer { continues = true }
+      return .keep(text: text, reason: reason, continues: continues)
+    }
   }
 
   static let deadlineMs: Int64 = 30_000
@@ -144,7 +161,7 @@ struct HeldInput: Equatable {
 
   var isCancelling: Bool { if case .cancelling = phase { true } else { false } }
 
-  /// Whether the hold gave up its text, and discards or keeps the rest of what the user types.
+  /// Whether the hold gave up its text, and keeps the rest of what the user types.
   var isQuiet: Bool { if case .quiet = phase { true } else { false } }
 
   /// Whether the prompt holds all of the text and the hold only waits to learn that claude reads the keys.
@@ -202,13 +219,7 @@ struct HeldInput: Equatable {
       case .dismissed: release()
       case .tick: []
       }
-    // The pane drops the text that an input method composes with every notice. That text was in no request. A hold
-    // that keeps the rest gives a hint instead, because the user can cancel the composition and never commit.
-    return (effects + advance(now: now, composing: composing)).map { effect in
-      guard composing, case .notice(let text) = effect else { return effect }
-      if case .quiet(let quiet) = phase, quiet.rest != .discarded { return .hint(text) }
-      return .notice("\(text) \(Self.composedDiscarded)")
-    }
+    return effects + advance(now: now, composing: composing)
   }
 
   private mutating func take(_ key: Key, now: Int64, composing: Bool) -> [Effect] {
@@ -218,15 +229,27 @@ struct HeldInput: Equatable {
       quiet.until = now + Self.quietMs
       phase = .quiet(quiet)
       return keepRest(key)
-    case .cancelling, .ended: break
-    case .asking(let becomes) where key == .cancel: phase = .cancelling(becomes: becomes)
+    case .cancelling: return keepRest(key)
+    case .ended: break
     case .opening, .queued, .waiting, .asking, .settled:
       // The prompt holds all of the text, so Esc discards nothing, and the key can't reach claude yet.
-      if isSettled, key == .cancel || key == .other { return [.hint(Self.keyDidNothing)] }
-      if key == .cancel { return discard(Self.discarded, earlierStays: true, now: now) }
+      if isSettled, key == .cancel || key == .other { return [.notice(Self.keyDidNothing)] }
+      if key == .cancel { return cancel(now: now, composing: composing) }
       edit(key)
     }
     return []
+  }
+
+  /// Discards the text, and what the user composes at its end. With a request in flight, the notice waits for the
+  /// answer.
+  private mutating func cancel(now: Int64, composing: Bool) -> [Effect] {
+    let dropped: [Effect] = composing ? [.dropComposed] : []
+    if case .asking(let becomes) = phase {
+      phase = .cancelling(Cancel(becomes: becomes, composed: composing))
+      return dropped
+    }
+    phase = .cancelling(Cancel(becomes: typed, composed: composing))
+    return dropped + discard(Self.discarded, earlierStays: true, now: now)
   }
 
   private mutating func edit(_ key: Key) {
@@ -242,10 +265,7 @@ struct HeldInput: Equatable {
   /// as typed.
   private mutating func delete() {
     var limit = fixed
-    switch phase {
-    case .asking(let becomes), .cancelling(let becomes): limit = fixedLength(after: becomes)
-    default: break
-    }
+    if case .asking(let becomes) = phase { limit = fixedLength(after: becomes) }
     if text.count > limit { text.removeLast() }
   }
 
@@ -285,8 +305,8 @@ struct HeldInput: Equatable {
     case (.asking, .refused):
       let reason = reply.reason ?? "sbd refused it"
       return untyped(Wait.sentence(reason), now: now)
-    case (.cancelling(let becomes), .typed):
-      typed = becomes
+    case (.cancelling(let cancel), .typed):
+      typed = cancel.becomes
       // sbd typed just now, so the prompt holds what it typed.
       return change == nil && !typed.isEmpty
         ? end("The text is already in the prompt.", now: now)
@@ -351,12 +371,12 @@ struct HeldInput: Equatable {
     return []
   }
 
-  /// Ends a quiet hold whose user paused or released it. Without a new list the hold goes on, and keeps what the user
-  /// types from now on, also after a discard, because that text is new.
+  /// Ends a quiet hold whose user paused or released it. Without a new list the hold goes on. Text that comes long
+  /// after a discard then gets the reason that still applies.
   private mutating func endQuiet(_ quiet: Quiet) {
     guard !quiet.listed else { return clear(.ended) }
     var quiet = quiet
-    if quiet.rest == .discarded { quiet.rest = .kept(reason: Self.notListed, continues: false) }
+    if quiet.rest.followsDiscard { quiet.rest = Rest(reason: Self.notListed, continues: quiet.rest.continues) }
     phase = .quiet(quiet)
   }
 
@@ -385,7 +405,7 @@ struct HeldInput: Equatable {
     case .asking, .cancelling:
       guard now >= expires + Self.lostReplyMs else { break }
       return lostReply(now: now)
-    case .quiet(var quiet) where composing && quiet.rest != .discarded:
+    case .quiet(var quiet) where composing:
       quiet.until = now + Self.quietMs
       phase = .quiet(quiet)
     case .quiet(let quiet) where quiet.released || now >= quiet.until: endQuiet(quiet)
@@ -421,12 +441,11 @@ struct HeldInput: Equatable {
 
   /// Ends the hold's own text, and keeps the rest of what the user types until they pause.
   private mutating func goQuiet(keeping reason: String, now: Int64) {
-    clear(.quiet(Quiet(until: now + Self.quietMs, rest: .kept(reason: reason, continues: false))))
+    clear(.quiet(Quiet(until: now + Self.quietMs, rest: Rest(reason: reason))))
   }
 
-  /// Hands back the text that the key types in a quiet hold that keeps it.
+  /// Hands back the text that the key types after the hold gave up or discarded its own.
   private mutating func keepRest(_ key: Key) -> [Effect] {
-    guard case .quiet(var quiet) = phase, case .kept(let reason, let continues) = quiet.rest else { return [] }
     let more: String
     switch key {
     case .text(let text), .paste(let text): more = HeldText.cleaned(text)
@@ -434,12 +453,18 @@ struct HeldInput: Equatable {
     case .delete, .cancel, .other, .click: return []
     }
     guard !more.isEmpty else { return [] }
-    quiet.rest = .kept(reason: reason, continues: true)
-    phase = .quiet(quiet)
-    return [.keep(text: more, reason: reason, continues: continues)]
+    switch phase {
+    case .quiet(var quiet):
+      defer { phase = .quiet(quiet) }
+      return [quiet.rest.keep(more)]
+    case .cancelling(var cancel):
+      defer { phase = .cancelling(cancel) }
+      return [cancel.rest.keep(more)]
+    case .opening, .queued, .waiting, .asking, .settled, .ended: return []
+    }
   }
 
-  /// Discards what the prompt does not hold. Every discard comes through here, so the quiet second follows each one.
+  /// Discards what the prompt does not hold, in a hold that the user cancelled.
   /// `earlierStays` says that nothing happened to claude's prompt. After a refusal, an error, a lost reply, or the
   /// deadline, claude can have stopped or started again, and the part that sbd typed earlier can be gone.
   private mutating func discard(_ notice: String, earlierStays: Bool = false, now: Int64) -> [Effect] {
@@ -447,9 +472,11 @@ struct HeldInput: Equatable {
     return end(notice + (typed.isEmpty ? "" : " The part that sbd typed earlier \(earlier)"), now: now)
   }
 
+  /// Ends a hold that the user cancelled. The quiet second follows, so that what they still type answers no dialog.
   private mutating func end(_ notice: String, now: Int64) -> [Effect] {
-    clear(.quiet(Quiet(until: now + Self.quietMs)))
-    return [.notice(notice)]
+    guard case .cancelling(let cancel) = phase else { return [] }
+    clear(.quiet(Quiet(until: now + Self.quietMs, rest: cancel.rest)))
+    return [.notice(cancel.composed ? "\(notice) \(Self.composedDiscarded)" : notice)]
   }
 
   private mutating func clear(_ next: Phase) {
@@ -463,6 +490,7 @@ struct HeldInput: Equatable {
     "That key did nothing, because the app has not seen yet that claude runs. Press it again in a moment."
   private static let discarded = "Your text was discarded."
   static let composedDiscarded = "The text that you were still composing was discarded."
+  private static let afterDiscard = "You typed this right after you discarded your text, so the app kept it."
   private static let notListed = "The app had not seen yet whether claude runs, so it kept this text."
   private static let untyped = "sbd didn't type your text:"
   private static let noPrompt = "claude's prompt didn't show within \(deadlineMs / 1000) seconds."

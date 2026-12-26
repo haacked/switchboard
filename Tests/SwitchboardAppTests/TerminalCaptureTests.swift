@@ -274,11 +274,12 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
 @Suite(.timeLimit(.minutes(2))) struct TerminalCaptureTests {
   // MARK: A running pane
 
-  @Test func aRunningPaneInstallsNoMonitor() {
+  /// The list can show that claude stopped before the pane redraws, and the monitor must take the next key then.
+  @Test func aRunningPaneWithACaptureInstallsTheMonitor() {
     let pane = Pane()
     defer { pane.program.close() }
 
-    #expect(!pane.view.monitorsInput)
+    #expect(pane.view.monitorsInput)
   }
 
   @Test func aPaneWithoutACaptureInstallsNoMonitor() {
@@ -318,7 +319,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
       if key.sends { #expect(!sent.isEmpty, "\(key.testDescription)") }
     }
     #expect(pane.taken.isEmpty)
-    #expect(!pane.view.monitorsInput)
+    #expect(pane.view.monitorsInput)
   }
 
   /// Claude Code reads ESC CR as a new line in its prompt.
@@ -378,12 +379,13 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
 
   // MARK: The monitor
 
-  @Test func aStoppedPaneInstallsTheMonitorAndARunningOneRemovesIt() {
+  @Test func aPaneWithoutACaptureHasTheMonitorOnlyWhileItIsStopped() {
     let pane = Pane(stopped: true)
     defer { pane.program.close() }
+    pane.view.capture = nil
     #expect(pane.view.monitorsInput)
 
-    pane.update(stopped: false)
+    pane.view.stopped = false
 
     #expect(!pane.view.monitorsInput)
   }
@@ -396,7 +398,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
   }
 
   /// The list shows that claude runs before sbd has typed the text.
-  @Test func aHoldKeepsTheMonitorWhenWakeGoesAway() throws {
+  @Test func aHoldTakesTheKeysWhenWakeGoesAwayAndTheMonitorOutlastsIt() throws {
     let pane = Pane(stopped: true)
     defer { pane.program.close() }
     try pane.press(.letter)
@@ -409,7 +411,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
 
     pane.holding = false
     pane.update(stopped: false)
-    #expect(!pane.view.monitorsInput)
+    #expect(pane.view.monitorsInput)
   }
 
   /// Keys for a message field must not go to the held text.
@@ -1033,10 +1035,13 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
         #expect(model.held.notices["a"] == HeldInput.keyDidNothing, "\(key)")
       }
       pane.compose("に")
-      try pane.press(.up)
-      #expect(pane.terminal.hasMarkedText())
-      #expect(model.held.notices["a"] == HeldInput.keyDidNothing)
-      #expect(model.held.inputs["a"]?.isSettled == true)
+      for key in [Press.up, .controlC] {
+        model.held.notices["a"] = nil
+        try pane.press(key)
+        #expect(pane.terminal.hasMarkedText(), "\(key)")
+        #expect(model.held.notices["a"] == HeldInput.keyDidNothing, "\(key)")
+        #expect(model.held.inputs["a"]?.isSettled == true, "\(key)")
+      }
       pane.terminal.dropMarkedText()
     }
 
@@ -1190,50 +1195,77 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(stub.requests("type-held").first?["text"] == "aé")
   }
 
-  /// The marked text is the end of the discarded text. A later commit must not type it into a dialog.
-  @Test func aDiscardDropsTheMarkedText() async throws {
+  /// Text composed at the discard is the end of the discarded text. Text composed after it is new, and only the card
+  /// can take it, because a dialog could read it.
+  @Test(arguments: [true, false])
+  func aDiscardDropsOnlyTheTextThatWasComposedAtIt(composedBefore: Bool) async throws {
     let model = stoppedModel()
     let pane = makePane(on: model)
     defer {
       stub.finish()
       pane.program.close()
     }
+    try await pane.program.start()
     try stub.answerHeld(Self.typed)
     stub.hold("type-held")
-    try pane.press(.letter)
-    await settle { !stub.requests("type-held").isEmpty }
-    try pane.press(.escape)
-    pane.compose("´")
 
-    stub.release("type-held")
-    await settle { model.held.notices["a"] != nil }
+    let sent = try await pane.program.bytes {
+      try pane.press(.letter)
+      await settle { !stub.requests("type-held").isEmpty }
+      if composedBefore { pane.compose("に") }
+      try pane.press(.controlC)
+      #expect(!pane.terminal.hasMarkedText())
+      #expect(model.held.notices["a"] == nil)
+      pane.compose("日")
+      stub.release("type-held")
+      await settle { model.held.notices["a"] != nil }
 
-    #expect(!pane.terminal.hasMarkedText())
+      #expect(model.held.notices["a"]?.hasSuffix(HeldInput.composedDiscarded) == composedBefore)
+      #expect(pane.terminal.hasMarkedText())
+      pane.terminal.insertText("日", replacementRange: noRange)
+    }
+
+    #expect(sent == "")
+    #expect(model.held.kept["a"]?.text == "日")
+    #expect(typedBySbd == ["a"])
   }
 
-  /// The hold swallows the keys of a composition that begins after the discard. Its text is the end of the discarded
-  /// text, so a commit after the hold must not type it into a dialog.
-  @Test(arguments: [false, true])
-  func theEndOfQuietDropsTextComposedDuringIt(byClick: Bool) async throws {
+  @Test(arguments: HeldInputTests.QuietEnd.allCases)
+  func textComposedAfterADiscardOutlastsQuietAndItsCommitIsKept(_ end: HeldInputTests.QuietEnd) async throws {
     let model = stoppedModel()
     let pane = makePane(on: model)
     defer {
       stub.finish()
       pane.program.close()
     }
+    try await pane.program.start()
     stub.hold("open")
-    try pane.press(.letter)
-    try pane.press(.escape)
-    await settle { model.held.inputs["a"]?.isQuiet == true }
-    try #require(model.held.inputs["a"]?.isQuiet == true)
-    pane.compose("に")
 
-    model.apply(.success(model.allSessions), followups: nil)
-    if byClick { model.handleHeld(.key(.click), "a") }
-    await settle { model.held.inputs["a"] == nil }
+    let sent = try await pane.program.bytes {
+      try pane.press(.letter)
+      pane.compose("´")
+      try pane.press(.controlC)
+      try #require(model.held.inputs["a"]?.isQuiet == true)
+      #expect(!pane.terminal.hasMarkedText())
+      pane.compose("に")
 
-    try #require(model.held.inputs["a"] == nil)
-    #expect(!pane.terminal.hasMarkedText())
+      model.apply(.success(model.allSessions), followups: nil)
+      switch end {
+      case .click: model.handleHeld(.key(.click), "a")
+      case .dismiss: model.dismissHeldNotice("a")
+      case .pause: try await Task.sleep(for: .milliseconds(1_500))
+      }
+      await pause()
+      #expect(model.held.inputs["a"]?.isQuiet == true)
+      #expect(pane.terminal.hasMarkedText())
+      pane.terminal.insertText("に", replacementRange: noRange)
+      await settle { model.held.inputs["a"] == nil }
+    }
+
+    #expect(sent == "")
+    #expect(model.held.kept["a"]?.text == "に")
+    #expect(model.held.inputs["a"] == nil)
+    #expect(stub.requests("type-held").isEmpty)
   }
 
   /// The list can still show a claude that has just stopped. Its pane would lose the key.
@@ -1271,20 +1303,43 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(model.held.kept["a"] == nil)
   }
 
-  /// The view last redrew while claude ran, and the list has shown since that claude stopped.
-  @Test func aPasteBeforeThePaneRedrawsAsStoppedStartsAHold() async throws {
+  /// A model whose list shows that claude stopped, and a pane that last redrew while claude ran.
+  private func paneBeforeItsRedraw() async throws -> (model: BoardModel, pane: Pane) {
     let model = appliedModel([needsItem("a", state: .waiting)])
     model.send = stub.send
     let pane = makePane(on: model)
+    stub.hold("open")
+    try await pane.program.start()
+    pane.view.stopped = false
+    model.apply(.success([stoppedSession()]), followups: nil)
+    return (model, pane)
+  }
+
+  /// SwiftTerm sends a keypad key itself, without the input method, so only the monitor can take it.
+  @Test(arguments: CaptureKeyMode.allCases, Press.text.filter { $0.held == .text("a") || $0.flags == .numericPad })
+  func aTextKeyBeforeThePaneRedrawsAsStoppedStartsAHold(_ mode: CaptureKeyMode, _ key: Press) async throws {
+    let (model, pane) = try await paneBeforeItsRedraw()
     defer {
       stub.finish()
       pane.program.close()
     }
-    stub.hold("open")
-    try await pane.program.start()
-    pane.view.stopped = false
+    mode.set(on: pane.terminal)
+
+    let sent = try await pane.program.bytes { try pane.press(key) }
+    await settle { !stub.ops.isEmpty }
+
+    #expect(sent == "")
+    #expect(model.held.inputs["a"]?.text == key.characters)
+    #expect(stub.ops == ["open"])
+  }
+
+  @Test func aPasteBeforeThePaneRedrawsAsStoppedStartsAHold() async throws {
+    let (model, pane) = try await paneBeforeItsRedraw()
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
     pane.clipboard = "new draft"
-    model.apply(.success([stoppedSession()]), followups: nil)
 
     let sent = try await pane.program.bytes { pane.terminal.paste(self) }
 

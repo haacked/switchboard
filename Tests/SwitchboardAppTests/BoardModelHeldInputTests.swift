@@ -540,6 +540,27 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.ops == [])
   }
 
+  @Test func textTypedAfterEscGoesToTheKeptTextAndNeverToSbd() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.typed)
+    stub.hold("type-held")
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { !stub.requests("type-held").isEmpty }
+
+    take(.cancel, model)
+    take(.text("y"), model)
+    stub.release("type-held")
+    await settle { model.held.inputs["a"]?.isQuiet == true }
+    take(.text("z"), model)
+    await pastTheRetry()
+
+    #expect(model.held.kept["a"]?.text == "yz")
+    #expect(model.held.kept["a"]?.failures == 1)
+    #expect(model.held.notices["a"] == "The text is already in the prompt.")
+    #expect(stub.requests("type-held").map { $0["text"] } == ["x"])
+  }
+
   // MARK: Kept text
 
   nonisolated static let refused = HeldText.Reply(outcome: .refused, reason: "claude shows a dialog")
