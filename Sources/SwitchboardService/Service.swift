@@ -155,8 +155,8 @@ public final class Service {
     /// The last launch whose dead Claude pane `noteCodeModeRefusals` read.
     var codeModeChecked: Int64?
     /// The id of the `sent` event of the message that the last launch passed to claude as its prompt. A prompt that
-    /// claude never read goes back to the queue with that event's send details. A restart of sbd restores it only from
-    /// an open startup dialog's card.
+    /// claude never read goes back to the queue with that event's send details. After a restart of sbd,
+    /// `unreadLaunchSent` finds it.
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
@@ -2554,7 +2554,8 @@ public final class Service {
   /// false, once `ref` no longer names the item. The item can change after `choose` checks it, because the send can
   /// first wait for a starting claude or a host. A reply to the operator's report carries no `answersCard`, because it
   /// goes to the operator and its `ref` can name an item of another session. It also throws for a choice while sbd
-  /// holds an earlier answer to the item. The user can still add to that answer from the Inbox field.
+  /// holds an earlier answer to the item, or can't tell yet whether claude read one. The user can still add to that
+  /// answer from the Inbox field.
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
     let chosen = args["answersCard"]?.bool
     if let chosen {

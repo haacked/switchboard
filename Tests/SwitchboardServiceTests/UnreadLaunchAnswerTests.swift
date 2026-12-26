@@ -33,15 +33,8 @@ import Testing
     try #require(set.ok, "\(set.error ?? "")")
     let item = try service.shownItem("s1")
     try service.queue.sync {
-      let sent = try service.recordSent(
-        "s1", prompt, .resumed, by: .you, from: nil, extra: answers ? [Triage.answersKey: .string(item.ref)] : [:])
-      service.record(
-        "s1", "resumed",
-        [
-          "prompt": .string(prompt), "trigger": .string(LaunchTrigger.send.rawValue),
-          "sent": .number(Double(sent.id)),
-        ])
-      service.entries["s1"]?.launchSent = sent.id
+      _ = try recordResume(
+        service, with: prompt, extra: answers ? [Triage.answersKey: .string(item.ref)] : [:])
     }
     return item
   }
@@ -96,6 +89,23 @@ import Testing
       let response = try AnsweredSummaryCardServiceTests.choose(service, item)
 
       #expect(response.ok, "\(response.error ?? "")")
+    }
+  }
+
+  /// A claude that is still starting can read the first answer, so sbd doesn't refuse the choice for an unread host.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartingClaudeDoesNotCountAsUnread() throws {
+    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { _, service, _ in
+      let item = try Self.answerWithALaunch(service)
+
+      service.queue.sync {
+        // sbd uses a host's read only after a reconcile finished on its connection.
+        let connection = service.siteStates[.host("mini")]?.snapshot?.connection
+        service.siteStates[.host("mini")]?.reconciledOn = connection
+        #expect(throws: APIError.self) { try service.refuseUnreadAnswer("s1", ref: item.ref) }
+        service.markStarting(service.paneName("s1", .claude))
+        #expect(throws: Never.self) { try service.refuseUnreadAnswer("s1", ref: item.ref) }
+      }
     }
   }
 

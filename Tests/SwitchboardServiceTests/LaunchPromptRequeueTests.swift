@@ -18,17 +18,8 @@ import Testing
     try service.store.save(s)
     return try service.queue.sync {
       service.entries["s1"] = Service.Entry(session: s)
-      let sent = try service.recordSent(
-        "s1", prompt, .resumed, by: by, from: from, extra: ["runHere": true, "answers": "summary:9"])
-      service.record(
-        "s1", "resumed",
-        [
-          "prompt": .string(prompt), "trigger": .string(LaunchTrigger.send.rawValue),
-          "sent": .number(Double(sent.id)),
-        ])
-      // `startClaude` keeps the id of the `sent` event whose message it launches with.
-      service.entries["s1"]?.launchSent = sent.id
-      return sent
+      return try recordResume(
+        service, with: prompt, by: by, from: from, extra: ["runHere": true, "answers": "summary:9"])
     }
   }
 
