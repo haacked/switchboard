@@ -98,6 +98,10 @@ private final class FakeSbd: Sendable {
     /// The extensions with an update, which sbd knows once it has read the marketplaces.
     var updates: Set<String> = []
     var hasBrowsed = false
+    /// The hosts that a sign-in has to name before sbd begins it.
+    var question: ApprovedSignIn?
+    /// What sbd answers to a sign-in that it begins.
+    var start: SignInStart?
   }
 
   let sent = SentRequests()
@@ -171,6 +175,11 @@ private final class FakeSbd: Sendable {
       let order = args["order"]?.strings ?? []
       state.installed.sort { (order.firstIndex(of: $0.id) ?? .max) < (order.firstIndex(of: $1.id) ?? .max) }
       return ["order": .array(order.map(JSON.string))]
+    case "extension-signin":
+      let started = try state.start.map { try JSON(encoding: $0) } ?? .null
+      guard let asked = state.question else { return started }
+      let yes = try JSON(encoding: asked)
+      return args["answer"] == yes ? started : try JSON(encoding: SignInAnswer.question(asked))
     case "extension-rm":
       guard state.installed.contains(where: { $0.id == id }) else { throw APIError("no \(id)") }
       state.installed.removeAll { $0.id == id }
@@ -296,6 +305,9 @@ private struct Bench {
     dump(model, to: &all)
     return all.contains(text)
   }
+
+  /// What the pane asks before the sign-in.
+  var question: SignInQuestion? { model.signInQuestion(of: SampleExtension.id) }
 
   var installed: [ExtensionInfo] { model.extensions.installed }
   var ids: [String] { installed.map(\.id) }
@@ -1307,6 +1319,171 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     let titles = ExtensionRow(info).signInButtons.map(\.title)
 
     #expect(titles.filter(["Sign In", "Cancel", "Sign Out"].contains) == [button].compactMap { $0 })
+  }
+
+  /// A bench whose sign-in got a question, with the pane at the extension.
+  private func askedBench(_ signIn: SignInProgress = signedOut) async throws -> Bench {
+    let bench = await benchWithSignIn(signIn)
+    bench.sbd.change { $0.question = .sample }
+    bench.signIn()
+    await settle { bench.question != nil }
+    try #require(bench.question != nil)
+    bench.model.extensionInSettings = SampleExtension.id
+    return bench
+  }
+
+  private func hostedPane(_ bench: Bench) -> HostedView {
+    HostedView(ExtensionSettingsView().environmentObject(bench.model))
+  }
+
+  @Test func thePaneShowsTheQuestionAndNoSignInButton() async throws {
+    let bench = try await askedBench()
+
+    let pane = hostedPane(bench)
+
+    #expect(bench.question?.hosts == .sample)
+    #expect(bench.paneError == nil)
+    #expect(pane.currentElements().missingParts(of: .sample, name: "Tickets") == [])
+    #expect(pane.currentElements().button("Continue") != nil)
+    #expect(pane.currentElements().button("Cancel") != nil)
+    #expect(pane.currentElements().button("Sign In") == nil)
+    #expect(pane.currentElements().button("Remove…") != nil)
+  }
+
+  @Test(arguments: [.needsSignIn, .failed(String(repeating: "made up ", count: 62))] as [SourceDescriptor.State])
+  func longHostsLeaveTheButtonsInViewInThePane(_ state: SourceDescriptor.State) async throws {
+    let bench = try await askedBench()
+    var info = SampleExtension.info(state: state)
+    info.signIn = Self.signedOut
+    let installed = [info]
+    bench.sbd.change { $0.installed = installed }
+    bench.load()
+    await settle { bench.installed == installed }
+    let hosts = ExtensionRowTests.DrawnSignInQuestion.longHosts()
+    bench.model.work.signIns[SampleExtension.id]?.question = ApprovedSignIn(
+      server: ApprovedSignIn.sample.server, hosts: hosts)
+
+    let pane = hostedPane(bench)
+
+    func scrolls(under view: NSView) -> [NSScrollView] {
+      ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrolls(under:))
+    }
+    let content = try #require(pane.window.contentView)
+    let around = scrolls(under: content).first { scroll in scrolls(under: scroll).count > 1 }
+    let detail = try #require(around, "no part of the question scrolls")
+    let room = pane.window.convertToScreen(detail.convert(detail.bounds, to: nil)).insetBy(dx: -1, dy: -1)
+    for title in ["Continue", "Cancel"] {
+      let button = try #require(pane.currentElements().button(title), "\(title)")
+      let frame = try #require(button.frame)
+      #expect(!frame.isEmpty && room.contains(frame), "\(title): \(frame) in \(room)")
+    }
+  }
+
+  @Test func continueInThePaneSendsTheShownHosts() async throws {
+    let bench = try await askedBench()
+    let pane = hostedPane(bench)
+    await settle {
+      // The refresh after each request finds no sbd, and the pane is disabled while sbd is offline.
+      if bench.model.unreachable != nil { bench.model.unreachable = nil }
+      return pane.currentElements().button("Continue")?.isEnabled == true
+    }
+
+    try #require(pane.currentElements().button("Continue")).press()
+    await settle { bench.sbd.requests("extension-signin").count == 2 }
+
+    let answer = try JSON(encoding: ApprovedSignIn.sample)
+    let id = JSON.string(SampleExtension.id)
+    #expect(bench.sbd.requests("extension-signin") == [["id": id], ["id": id, "answer": answer]])
+    #expect(bench.sbd.actions == ["extension-signin", "extension-signin"])
+  }
+
+  /// sbd refuses a sign-in to an extension that is off, not approved, or without a sign-in in the browser.
+  @Test(
+    arguments: [(true, .needsApproval, signedOut), (false, .needsSignIn, signedOut), (true, .ready, nil)]
+      as [(Bool, SourceDescriptor.State, SignInProgress?)])
+  func thePaneShowsNoQuestionForAnExtensionThatCannotSignIn(
+    _ isOn: Bool, _ state: SourceDescriptor.State, _ signIn: SignInProgress?
+  ) async throws {
+    let bench = try await askedBench()
+    var changed = SampleExtension.info(enabled: isOn, state: state)
+    changed.signIn = signIn
+    let installed = [changed]
+    bench.sbd.change { $0.installed = installed }
+    bench.load()
+    await settle { bench.installed == installed }
+
+    let pane = hostedPane(bench)
+
+    #expect(pane.currentElements().button("Remove…") != nil)
+    #expect(pane.currentElements().button("Continue") == nil)
+  }
+
+  /// sbd ended the sign-in that waited before it asked, and the tab doesn't list the extension's source here.
+  @Test(arguments: [false, true]) func aCancelledQuestionLeavesNoWaitInThePane(_ wasSignedIn: Bool) async throws {
+    let bench = try await askedBench(SignInProgress(signedIn: wasSignedIn, waiting: true))
+    try #require(bench.model.itemSource(SampleExtension.id) == nil)
+
+    bench.model.dropSignInQuestion(of: SampleExtension.id)
+
+    let info = try #require(bench.installed.first)
+    #expect(bench.model.signInProgress(of: info) == SignInProgress(signedIn: wasSignedIn, waiting: false))
+    #expect(!ExtensionRow(info).signInButtons.map(\.title).contains("Open Again"))
+  }
+
+  /// A read of the extensions that began before the question can arrive after it.
+  @Test(arguments: [(-1, false), (0, false), (1, true)] as [(Int64, Bool)])
+  func onlyAReadFromAfterTheQuestionShowsAWait(_ offset: Int64, _ waits: Bool) async throws {
+    let bench = try await askedBench()
+    let asked = try #require(bench.model.work.signIns[SampleExtension.id]?.askedAboutHostsAt)
+    bench.model.dropSignInQuestion(of: SampleExtension.id)
+
+    let shown = bench.model.signIn(Self.waiting, of: SampleExtension.id, readAt: asked + offset)
+
+    #expect(shown == SignInProgress(signedIn: false, waiting: waits))
+    #expect(bench.model.signIn(Self.waiting, of: "another", readAt: asked + offset) == Self.waiting)
+  }
+
+  /// The read begins before the question and its reply arrives after it, so it counts as a read from before.
+  @Test func aReadOfTheExtensionsThatTheQuestionOvertakesShowsNoWait() async throws {
+    let bench = await benchWithSignIn(Self.signedOut)
+    bench.sbd.change {
+      $0.question = .sample
+      $0.installed[0].signIn = SignInProgress(signedIn: true, waiting: true)
+    }
+    let reads = bench.sbd.requests("extensions").count
+    let held = bench.sbd.holdNext("extensions")
+    bench.load()
+    await settle { bench.sbd.requests("extensions").count > reads }
+    bench.signIn()
+    await settle { bench.question != nil }
+    try #require(bench.question != nil)
+    // The reply to the read arrives in a later millisecond than the question.
+    try await Task.sleep(for: .milliseconds(5))
+
+    held.signal()
+    await settle { bench.installed.first?.signIn?.signedIn == true }
+
+    #expect(bench.installed.first?.signIn == Self.signedIn)
+  }
+
+  /// The tab's list doesn't hold the extension here, so the pane shows the sign-in of the Settings list.
+  @Test(arguments: [nil, "no browser"] as [String?])
+  func continueInThePaneShowsTheWaitThatItStarts(_ openError: String?) async throws {
+    let bench = try await askedBench(Self.waiting)
+    try #require(bench.model.itemSource(SampleExtension.id) == nil)
+    let start = SignInStart(
+      attempt: "a1", url: "https://auth.example.com/authorize", timeoutSeconds: 300, opened: openError == nil,
+      openError: openError)
+    bench.sbd.change { $0.start = start }
+
+    bench.model.signIn(to: SampleExtension.id, answer: .sample)
+    await settle { bench.model.work.signIns[SampleExtension.id]?.isSending == false }
+
+    var shown = try #require(bench.installed.first)
+    shown.signIn = bench.model.signInProgress(of: shown)
+    #expect(shown.signIn?.waiting == true)
+    #expect(ExtensionRow(shown).signInButtons.map(\.title) == ["Open Again", "Cancel"])
+    #expect((bench.paneError?.contains("no browser") == true) == (openError != nil), "\(bench.paneError ?? "")")
   }
 
   // MARK: Remove

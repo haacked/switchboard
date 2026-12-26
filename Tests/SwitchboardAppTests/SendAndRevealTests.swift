@@ -22,9 +22,9 @@ import Testing
   }
 
   @Test(arguments: ["a", "c", "m", "op"])
-  func anAcceptedSendReportsTheSendOnceAndClearsAnEarlierErrorBanner(_ session: String) async {
+  func anAcceptedSendReportsTheSendOnceAndKeepsTheBannerOfAnotherAction(_ session: String) async {
     let (model, _) = recordingModel(everyKind)
-    model.actionError = "merge: refused"
+    model.showError("merge: refused", from: UserAction("merge", ["session": "b"]))
     let sent = Counter()
 
     model.send(session, "hello") { sent.increment() }
@@ -33,7 +33,7 @@ import Testing
     try? await Task.sleep(nanoseconds: 100_000_000)
 
     #expect(sent.value == 1)
-    #expect(model.actionError == nil)
+    #expect(model.actionError == "merge: refused")
   }
 
   @Test(arguments: ["a", "c", "m", "op"])

@@ -82,6 +82,11 @@ struct WorkItemsState {
     /// In ms.
     let askedAt = nowMs()
     var problem: Problem?
+    /// What sbd asks the user about, as sbd gave it.
+    var question: ApprovedSignIn?
+    /// When the last question came, in ms. sbd ended the source's sign-in before it asked. A cancel of the question
+    /// keeps this time.
+    var askedAboutHostsAt: Int64?
   }
 
   /// The sources as sbd last listed them, each with a title and a symbol that the app can draw.
@@ -222,6 +227,7 @@ extension BoardModel {
   func apply(itemSources sources: [SourceDescriptor], askedAt: Int64 = nowMs()) {
     let drawable = sources.map { source in
       var source = source
+      source.signIn = signIn(source.signIn, of: source.id, readAt: askedAt)
       if case .failed = source.state, let last = itemSource(source.id) { source.views = last.views }
       if source.title.isEmpty { source.title = source.id }
       let hasSymbol = NSImage(systemSymbolName: source.symbol, accessibilityDescription: nil) != nil
@@ -252,18 +258,44 @@ extension BoardModel {
     return progress
   }
 
-  /// Opens the source's sign-in page. sbd ends an earlier sign-in that still waits. The polls show how this one ends.
-  func signIn(to source: String) {
+  /// What the user has to answer before the source's sign-in goes on, or nil.
+  func signInQuestion(of source: String) -> SignInQuestion? {
+    work.signIns[source].flatMap { request in request.question.map { .init(id: request.id, asked: $0) } }
+  }
+
+  /// The question that the source's tab shows with this content, or nil. A tab whose source needs something else first
+  /// shows none.
+  func signInQuestion(of source: String, in content: WorkItemsContent) -> SignInQuestion? {
+    content.offersSignIn ? signInQuestion(of: source) : nil
+  }
+
+  /// Whether the source's tab is in view and tells VoiceOver how the sign-in goes on, so Settings stays silent.
+  /// `question` is the one that Settings shows.
+  func tabAnnouncesSignIn(of id: String, question: SignInQuestion?) -> Bool {
+    guard visibleView == .source(id) else { return false }
+    guard question != nil else { return true }
+    return itemSource(id).flatMap { signInQuestion(of: id, in: itemsContent(of: $0)) } != nil
+  }
+
+  /// Drops the question without an answer. sbd hears nothing, because no sign-in waits there.
+  func dropSignInQuestion(of source: String) { work.signIns[source]?.question = nil }
+
+  /// Opens the source's sign-in page, or gets the question about its hosts. `answer` is the user's yes, which is the
+  /// value that a question showed. sbd ends an earlier sign-in that still waits. The polls show how this one ends.
+  func signIn(to source: String, answer: ApprovedSignIn? = nil) {
     let request = WorkItemsState.SignInRequest(isSending: true)
+    var args: [String: JSON] = ["id": .string(source)]
+    if let answer { args["answer"] = try? JSON(encoding: answer) }
     work.signIns[source] = request
     perform(
-      "extension-signin", ["id": .string(source)], on: itemWork,
+      "extension-signin", args, on: itemWork,
       then: { reply in
         guard self.work.signIns[source]?.id == request.id else { return }
         self.work.signIns[source]?.isSending = false
-        if let i = self.work.sources.firstIndex(where: { $0.id == source }), self.work.sources[i].signIn != nil {
-          self.work.sources[i].signIn?.waiting = true
-          self.work.sources[i].signIn?.error = nil
+        if reply["question"] != nil { return self.ask(reply, about: source) }
+        self.changeSignIn(of: source) {
+          $0.waiting = true
+          $0.error = nil
         }
         let start = try? JSONCoding.convert(reply, to: SignInStart.self)
         if let error = start?.openError {
@@ -275,6 +307,40 @@ extension BoardModel {
         self.work.signIns[source]?.isSending = false
         self.work.signIns[source]?.problem = .init("\(error)", isWaiting: false)
       })
+  }
+
+  /// Keeps the reply's question for the user. sbd has ended any earlier sign-in that waited.
+  private func ask(_ reply: JSON, about source: String) {
+    work.signIns[source]?.askedAboutHostsAt = nowMs()
+    changeSignIn(of: source) { $0.waiting = false }
+    guard case .question(let asked)? = try? JSONCoding.convert(reply, to: SignInAnswer.self) else {
+      work.signIns[source]?.problem = .init(
+        "sbd asked about the sign-in in a way that this app can't read", isWaiting: false)
+      return
+    }
+    work.signIns[source]?.question = asked
+  }
+
+  /// Changes the source's sign-in in the tab's list and in the Settings list, because each of them can be the one that
+  /// the app shows.
+  private func changeSignIn(of source: String, _ change: (inout SignInProgress) -> Void) {
+    if let i = work.sources.firstIndex(where: { $0.id == source }), var signIn = work.sources[i].signIn {
+      change(&signIn)
+      work.sources[i].signIn = signIn
+    }
+    if let i = extensions.listed.firstIndex(where: { $0.id == source }), var signIn = extensions.listed[i].signIn {
+      change(&signIn)
+      extensions.listed[i].signIn = signIn
+    }
+  }
+
+  /// `signIn` as a read of sbd that began at `askedAt` gave it. A read that isn't newer than the source's last question
+  /// can still say that the sign-in waits, which sbd ended before it asked.
+  func signIn(_ signIn: SignInProgress?, of source: String, readAt askedAt: Int64) -> SignInProgress? {
+    guard let asked = work.signIns[source]?.askedAboutHostsAt, askedAt <= asked else { return signIn }
+    var signIn = signIn
+    signIn?.waiting = false
+    return signIn
   }
 
   /// Ends the sign-in that waits for the browser. An earlier sign-in stays.
@@ -290,17 +356,21 @@ extension BoardModel {
       })
   }
 
-  /// Forgets the request of each source that left the list, and each problem that sbd's newer answer replaces. sbd
+  /// Forgets the request of each source that left the list or lost its sign-in in the browser, and each problem that
+  /// sbd's newer answer replaces. The app then drops the reply to a forgotten request that is still on its way. sbd
   /// keeps the error of a sign-in that it began, so the app keeps only the ones that sbd doesn't list, until the source
-  /// changes. A poll that began at `askedAt`, before the answer that gave the problem, says nothing about it.
+  /// changes. A poll that began at `askedAt` says something about a request only when that is a later millisecond than
+  /// the request's, because the times don't order two events of one millisecond. One from before the answer that gave
+  /// the problem says nothing about the problem. No poll ends a question for a sign-in from outside the app, because
+  /// sbd checks each yes.
   private func forgetOldSignIns(_ sources: [SourceDescriptor], askedAt: Int64) {
-    for (id, request) in work.signIns {
-      guard let source = sources.first(where: { $0.id == id }) else {
+    for (id, request) in work.signIns where askedAt > request.askedAt {
+      guard let source = sources.first(where: { $0.id == id }), source.signIn != nil else {
         work.signIns[id] = nil
         continue
       }
       // `sb ext signin` began another sign-in after the cancel.
-      if askedAt >= request.askedAt, source.signIn?.waiting == true, itemSource(id)?.signIn?.waiting != true {
+      if source.signIn?.waiting == true, itemSource(id)?.signIn?.waiting != true {
         work.signIns[id]?.isCancel = false
       }
       guard let problem = request.problem, askedAt >= problem.answeredAt else { continue }

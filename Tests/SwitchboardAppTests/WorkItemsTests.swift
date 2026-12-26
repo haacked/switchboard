@@ -188,6 +188,33 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     #expect(text(from: Self.waiting) == "You're signed in to Tickets", "sbd was already saving the tokens")
   }
 
+  /// The progress of a Sign In Again that gets a question ends as one that worked does, and the progress of a second
+  /// question doesn't change at all.
+  @Test(
+    arguments: [
+      (waitingAgain, signedIn), (waiting, idle), (idle, idle), (signedIn, signedIn), (idle, signedIn),
+    ] as [(SignInProgress, SignInProgress)])
+  func voiceOverReadsTheQuestion(_ old: SignInProgress, _ new: SignInProgress) {
+    let text = SignInProgress.announcement(from: old, to: new, source: "Tickets", question: .sample)
+
+    #expect(text == ApprovedSignIn.sample.text(for: "Tickets"))
+  }
+
+  @Test func voiceOverReadsEachQuestionOnce() {
+    let first = SignInQuestion(id: UUID(), hosts: .sample)
+    let second = SignInQuestion(id: UUID(), hosts: .sample)
+    func text(_ old: (SignInProgress, SignInQuestion?), _ new: (SignInProgress, SignInQuestion?)) -> String? {
+      AnnouncedSignIn(progress: new.0, question: new.1)
+        .announcement(after: .init(progress: old.0, question: old.1), source: "Tickets", cancelled: false)
+    }
+    let question = ApprovedSignIn.sample.text(for: "Tickets")
+
+    #expect(text((Self.idle, nil), (Self.idle, first)) == question)
+    #expect(text((Self.idle, first), (Self.idle, second)) == question)
+    #expect(text((Self.waitingAgain, first), (Self.signedIn, first)) == nil)
+    #expect(text((Self.waiting, nil), (Self.signedIn, nil)) == "You're signed in to Tickets")
+  }
+
   @Test(
     arguments: [
       (nil, nil, nil), (false, idle, nil),
@@ -306,13 +333,17 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     model.cancelSignIn(of: "fixture")
     await sent.wait(for: "extension-signin-cancel")
     #expect(isCancel() == true)
-    poll(waiting: false, askedAt: nowMs())
+    let cancelled = try #require(model.work.signIns["fixture"]).askedAt
+    poll(waiting: false, askedAt: cancelled + 1)
     #expect(isCancel() == true)
     poll(waiting: true, askedAt: 0)
     #expect(isCancel() == true, "the poll began before the cancel")
+    poll(waiting: false, askedAt: cancelled + 1)
+    poll(waiting: true, askedAt: cancelled)
+    #expect(isCancel() == true, "the poll began in the cancel's millisecond")
 
-    poll(waiting: false, askedAt: nowMs())
-    poll(waiting: true, askedAt: nowMs())
+    poll(waiting: false, askedAt: cancelled + 1)
+    poll(waiting: true, askedAt: cancelled + 1)
     #expect(isCancel() == false)
   }
 
@@ -523,6 +554,374 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     model.apply(itemList: list([item("A")]), for: openPage)
     #expect(buttons() == nil)
     #expect(model.shownItems(of: "fixture").map(\.id) == ["A"])
+  }
+}
+
+/// sbd can answer a sign-in with a question about its hosts.
+extension BoardModelSignInTests {
+  private func question(_ model: BoardModel) -> SignInQuestion? { model.signInQuestion(of: "fixture") }
+
+  private func progress(_ model: BoardModel) -> SignInProgress? {
+    model.itemSource("fixture").flatMap { model.signInProgress(of: $0) }
+  }
+
+  private func startReply() throws -> JSON {
+    try JSON(
+      encoding: SignInStart(
+        attempt: "a1", url: "https://auth.example.com/authorize", timeoutSeconds: 300, opened: true))
+  }
+
+  /// A model that sent a sign-in to `source` and got the question about `hosts`. sbd begins the sign-in once a
+  /// request names exactly these hosts.
+  private func askedModel(
+    _ source: SourceDescriptor? = nil, about hosts: SignInHosts = .sample, listed: Bool = true
+  ) async throws -> (BoardModel, SentRequests) {
+    let (model, sent) = try signInModel()
+    if let source { model.apply(itemSources: [source]) }
+    if !listed { model.apply(itemSources: []) }
+    let asked = ApprovedSignIn(server: ApprovedSignIn.sample.server, hosts: hosts)
+    let asks = try JSON(encoding: SignInAnswer.question(asked))
+    let yes = try JSON(encoding: asked)
+    let start = try startReply()
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "extension-signin" else { return .null }
+      // sbd's reply comes in a later millisecond than the request, and the tests of the read times depend on it.
+      Thread.sleep(forTimeInterval: 0.002)
+      return args["answer"] == yes ? start : asks
+    }
+    model.signIn(to: "fixture")
+    await settle { question(model) != nil }
+    try #require(question(model) != nil)
+    return (model, sent)
+  }
+
+  private func hostedTab(_ model: BoardModel) -> HostedView {
+    HostedView(WorkItemsView(sourceID: "fixture").environmentObject(model).frame(width: 900, height: 600))
+  }
+
+  /// Open Again gets the question while the source already waits.
+  @Test(arguments: [false, true]) func aQuestionIsNoWaitingSignIn(_ isOpenAgain: Bool) async throws {
+    let before = source(state: .needsSignIn, signIn: SignInProgress(signedIn: false, waiting: isOpenAgain))
+
+    let (model, sent) = try await askedModel(before)
+
+    #expect(question(model)?.hosts == .sample)
+    #expect(progress(model) == Self.idle)
+    #expect(shownNotice(model)?.title != SignInProgress.waitingText)
+    #expect(model.actionError == nil)
+    #expect(signInRequests(sent) == ["extension-signin"])
+    #expect(sent.value.first { $0.op == "extension-signin" }?.args == ["id": "fixture"])
+  }
+
+  @Test func theYesSendsTheHostsAndBeginsTheSignIn() async throws {
+    let (model, sent) = try await askedModel()
+
+    model.signIn(to: "fixture", answer: .sample)
+    #expect(question(model) == nil)
+    await settle { model.work.signIns["fixture"]?.isSending == false }
+
+    #expect(signInRequests(sent) == ["extension-signin", "extension-signin"])
+    let answer = try JSON(encoding: ApprovedSignIn.sample)
+    #expect(sent.value.last { $0.op == "extension-signin" }?.args == ["id": "fixture", "answer": answer])
+    #expect(question(model) == nil)
+    #expect(progress(model)?.waiting == true)
+  }
+
+  /// sbd asks again when the hosts changed between the question and the yes.
+  @Test func aYesToOldHostsGetsANewQuestion() async throws {
+    let (model, sent) = try await askedModel(about: .changed)
+    let first = try #require(question(model))
+
+    model.signIn(to: "fixture", answer: .sample)
+    await settle { question(model) != nil }
+
+    let second = try #require(question(model))
+    #expect(second.asked == .changed)
+    #expect(second.id != first.id)
+    let answered = try JSON(encoding: ApprovedSignIn.sample)
+    #expect(sent.value.last { $0.op == "extension-signin" }?.args["answer"] == answered)
+    #expect(progress(model)?.waiting == false)
+  }
+
+  /// Nothing waits in sbd after a question, and a cancel could end a sign-in that `sb ext signin` began.
+  @Test func theCancelOfAQuestionSendsNothing() async throws {
+    let (model, sent) = try await askedModel()
+
+    model.dropSignInQuestion(of: "fixture")
+    #expect(question(model) == nil)
+    await pause()
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+
+    #expect(question(model) == nil)
+    #expect(signInRequests(sent) == ["extension-signin"])
+    #expect(shownNotice(model)?.buttons.map(\.title) == ["Sign In"])
+  }
+
+  @Test func aNewerSignInRemovesTheQuestionAtOnce() async throws {
+    let (model, _) = try await askedModel()
+
+    model.signIn(to: "fixture")
+
+    #expect(question(model) == nil)
+  }
+
+  /// When a read of the sources began: before the app's request, at it, at the question, or after the question.
+  enum ReadTime: String, Sendable, CaseIterable { case beforeTheRequest, atTheRequest, atTheQuestion, afterTheQuestion }
+
+  /// What a read says about the source.
+  enum Read: String, Sendable, CaseIterable {
+    case notListed, noSignIn, signedOut, signedIn, waiting
+
+    var sources: [SourceDescriptor] {
+      switch self {
+      case .notListed: []
+      case .noSignIn: [source(signIn: nil)]
+      case .signedOut: [source(state: .needsSignIn, signIn: .init(signedIn: false, waiting: false))]
+      case .signedIn: [source(signIn: .init(signedIn: true, waiting: false))]
+      case .waiting: [source(state: .needsSignIn, signIn: .init(signedIn: false, waiting: true))]
+      }
+    }
+  }
+
+  struct ReadRow: Sendable, CustomTestStringConvertible {
+    let time: ReadTime
+    let read: Read
+    var testDescription: String { "\(read.rawValue) \(time.rawValue)" }
+
+    /// Only a read from a later millisecond than the request can say that the source has no sign-in in the browser.
+    /// The question came in a later millisecond than the request.
+    var endsTheRequest: Bool {
+      (time == .atTheQuestion || time == .afterTheQuestion) && (read == .notListed || read == .noSignIn)
+    }
+    /// sbd ended the sign-in before it asked, so only a newer read can show one that began outside the app.
+    var showsAWait: Bool { read == .waiting && time == .afterTheQuestion }
+
+    static let all = ReadTime.allCases.flatMap { time in Read.allCases.map { ReadRow(time: time, read: $0) } }
+  }
+
+  @Test(arguments: ReadRow.all) func aReadEndsTheQuestionOnlyForASourceWithoutASignIn(_ row: ReadRow) async throws {
+    let (model, _) = try await askedModel()
+    let request = try #require(model.work.signIns["fixture"])
+    let asked = try #require(request.askedAboutHostsAt)
+    let askedAt =
+      switch row.time {
+      case .beforeTheRequest: request.askedAt - 1
+      case .atTheRequest: request.askedAt
+      case .atTheQuestion: asked
+      case .afterTheQuestion: asked + 1
+      }
+
+    model.apply(itemSources: row.read.sources, askedAt: askedAt)
+
+    #expect((question(model) == nil) == row.endsTheRequest)
+    #expect((model.work.signIns["fixture"] == nil) == row.endsTheRequest)
+    model.dropSignInQuestion(of: "fixture")
+    #expect((progress(model)?.waiting == true) == row.showsAWait)
+  }
+
+  /// What the app knew of the source when the question came, and the reads after it.
+  @Test(
+    arguments: [nil, false, true] as [Bool?], [[Read.signedIn], [.signedOut, .signedIn], [.waiting, .signedIn]])
+  func noSignInFromOutsideEndsTheQuestion(_ wasSignedIn: Bool?, _ reads: [Read]) async throws {
+    let before = wasSignedIn.map { source(signIn: SignInProgress(signedIn: $0, waiting: false)) }
+    let (model, _) = try await askedModel(before, listed: wasSignedIn != nil)
+    let asked = try #require(model.work.signIns["fixture"]?.askedAboutHostsAt)
+
+    for (place, read) in reads.enumerated() {
+      model.apply(itemSources: read.sources, askedAt: asked + Int64(place) + 1)
+    }
+
+    #expect(question(model)?.asked == .sample)
+  }
+
+  /// The tab offers Sign In Again for a source that is ready and whose list failed.
+  @Test(arguments: [false, true]) func theQuestionOfAReadySourceStays(_ signedIn: Bool) async throws {
+    let ready = source(signIn: SignInProgress(signedIn: signedIn, waiting: false))
+    let (model, _) = try await askedModel(ready)
+
+    for _ in 0..<2 { model.apply(itemSources: [ready]) }
+
+    #expect(question(model)?.hosts == .sample)
+  }
+
+  /// What sbd answers to a request after a read of the sources that began later.
+  enum LateReply: String, Sendable, CaseIterable { case question, start }
+
+  /// A read that began in the request's millisecond, or in a later one, with the reply that follows it.
+  struct LateReplyRow: Sendable, CustomTestStringConvertible {
+    let read: Read
+    let isLater: Bool
+    let reply: LateReply
+    var testDescription: String {
+      "\(read.rawValue) \(isLater ? "after" : "in the millisecond of") the request, then a \(reply.rawValue)"
+    }
+
+    static let all = [Read.notListed, .noSignIn, .signedOut].flatMap { read in
+      [false, true].flatMap { isLater in
+        LateReply.allCases.map { LateReplyRow(read: read, isLater: isLater, reply: $0) }
+      }
+    }
+  }
+
+  /// A read that ends the request also ends the reply that is still on its way.
+  @Test(arguments: LateReplyRow.all) func aReadWithoutASignInEndsTheReplyOnItsWay(_ row: LateReplyRow) async throws {
+    let (read, isLater, reply) = (row.read, row.isLater, row.reply)
+    let (model, sent) = try signInModel()
+    let release = DispatchSemaphore(value: 0)
+    let answer = try reply == .question ? JSON(encoding: SignInAnswer.question(.sample)) : startReply()
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "extension-signin" else { return .null }
+      release.wait()
+      return answer
+    }
+    model.signIn(to: "fixture")
+    await sent.wait(for: "extension-signin")
+    let request = try #require(model.work.signIns["fixture"])
+
+    model.apply(itemSources: read.sources, askedAt: request.askedAt + (isLater ? 1 : 0))
+    release.signal()
+    await pause()
+
+    let ends = isLater && read != .signedOut
+    #expect((model.work.signIns["fixture"] == nil) == ends)
+    #expect((question(model) != nil) == (!ends && reply == .question))
+    #expect((progress(model)?.waiting == true) == (read == .signedOut && reply == .start))
+    #expect(model.work.signIns["fixture"]?.isSending != true)
+  }
+
+  @Test(arguments: [true, false]) func theLateQuestionOfAnEndedSignInShowsNothing(_ cancels: Bool) async throws {
+    let (model, sent) = try signInModel()
+    let release = DispatchSemaphore(value: 0)
+    let calls = Counter()
+    let asks = try JSON(encoding: SignInAnswer.question(ApprovedSignIn.sample))
+    let start = try startReply()
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "extension-signin" else { return .null }
+      guard calls.increment() == 1 else { return start }
+      release.wait()
+      return asks
+    }
+    model.signIn(to: "fixture")
+    await sent.wait(for: "extension-signin")
+    if cancels {
+      model.cancelSignIn(of: "fixture")
+      await sent.wait(for: "extension-signin-cancel")
+    } else {
+      model.signIn(to: "fixture")
+      await settle { model.work.signIns["fixture"]?.isSending == false }
+    }
+    let shown = shownNotice(model)
+
+    release.signal()
+    await pause()
+
+    #expect(question(model) == nil)
+    #expect(shownNotice(model) == shown)
+  }
+
+  /// The replies hold the keys of a sign-in that began too, so only the damaged question can stop the app from waiting.
+  @Test(
+    arguments: [
+      Named("null", .null), Named("list", []), Named("text", "id.acme.example"),
+      Named("no token host", ["issuer": "id.acme.example", "page": "login.umbrella.example"]),
+      Named(
+        "hosts without a server",
+        [
+          "issuer": "id.acme.example", "page": "login.umbrella.example", "token": "tokens.initech.example",
+        ]),
+    ] as [Named<JSON>])
+  func aDamagedQuestionIsAnError(_ damaged: Named<JSON>) async throws {
+    let (model, _) = try signInModel()
+    var fields = try #require(try startReply().object)
+    fields["question"] = damaged.value
+    let reply = JSON.object(fields)
+    model.send = { op, _ in op == "extension-signin" ? reply : .null }
+
+    model.signIn(to: "fixture")
+    await settle { progress(model)?.error != nil }
+
+    #expect(question(model) == nil)
+    let shown = try #require(progress(model))
+    #expect(shown.error?.isEmpty == false)
+    #expect(!shown.waiting)
+    #expect(shownNotice(model)?.buttons.map(\.title) == ["Sign In"])
+  }
+
+  // MARK: The drawn tab
+
+  /// The question takes the place of the sign-in buttons, for a source without a sign-in and for a failed read.
+  @Test(arguments: [false, true]) func theTabShowsTheQuestionAndNoSignInButton(_ isFailedRead: Bool) async throws {
+    let signedIn = source(signIn: SignInProgress(signedIn: true, waiting: false))
+    let (model, _) = try await askedModel(isFailedRead ? signedIn : nil)
+    if isFailedRead { model.apply(itemList: list([], error: "no answer", polledAt: nil), for: openPage) }
+
+    let tab = hostedTab(model)
+
+    #expect(tab.currentElements().missingParts(of: .sample, name: "Fixture") == [])
+    #expect(tab.currentElements().button("Continue") != nil)
+    #expect(tab.currentElements().button("Cancel") != nil)
+    for title in ["Sign In", "Sign In Again", "Open Again"] {
+      #expect(tab.currentElements().button(title) == nil, "\(title)")
+    }
+  }
+
+  /// sbd refuses a sign-in to a source that needs something else first.
+  @Test(
+    arguments: [(.needsApproval, "Review…"), (.needsSettings, "Open Settings…")] as [(SourceDescriptor.State, String)])
+  func theTabShowsWhatTheSourceNeedsBeforeTheQuestion(
+    _ state: SourceDescriptor.State, _ button: String
+  ) async throws {
+    let (model, _) = try await askedModel()
+    model.apply(itemSources: [source(state: state, signIn: Self.idle)])
+
+    let tab = hostedTab(model)
+
+    #expect(tab.currentElements().button(button) != nil)
+    #expect(tab.currentElements().button("Continue") == nil)
+  }
+
+  /// Settings offers a sign-in also when the tab says that the source needs settings.
+  @Test(arguments: [(.needsSignIn, true), (.needsSettings, false)] as [(SourceDescriptor.State, Bool)])
+  func settingsIsSilentOnlyWhileTheTabShowsTheQuestionToo(
+    _ state: SourceDescriptor.State, _ tabSpeaks: Bool
+  ) async throws {
+    let (model, _) = try await askedModel()
+    model.apply(itemSources: [source(state: state, signIn: Self.idle)])
+    let asked = try #require(question(model))
+
+    #expect(model.tabAnnouncesSignIn(of: "fixture", question: asked) == tabSpeaks)
+    #expect(model.tabAnnouncesSignIn(of: "fixture", question: nil))
+    model.show(.inbox)
+    #expect(!model.tabAnnouncesSignIn(of: "fixture", question: asked))
+  }
+
+  @Test func continueInTheTabSendsTheShownHosts() async throws {
+    let (model, sent) = try await askedModel()
+    let tab = hostedTab(model)
+    await settle { tab.currentElements().button("Continue")?.isEnabled == true }
+
+    try #require(tab.currentElements().button("Continue")).press()
+    await settle { signInRequests(sent).count == 2 }
+
+    #expect(signInRequests(sent) == ["extension-signin", "extension-signin"])
+    let answer = try JSON(encoding: ApprovedSignIn.sample)
+    #expect(sent.value.last { $0.op == "extension-signin" }?.args == ["id": "fixture", "answer": answer])
+  }
+
+  @Test func cancelInTheTabSendsNothing() async throws {
+    let (model, sent) = try await askedModel()
+    let tab = hostedTab(model)
+
+    try #require(tab.currentElements().button("Cancel")).press()
+    await settle { question(model) == nil }
+    await pause()
+
+    #expect(question(model) == nil)
+    #expect(signInRequests(sent) == ["extension-signin"])
+    #expect(tab.currentElements().button("Sign In") != nil)
   }
 }
 
@@ -1719,10 +2118,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     model.show(.source("fixture"))
     let host = NSHostingView(rootView: WorkItemsView(sourceID: "fixture").environmentObject(model))
     host.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
-    host.layoutSubtreeIfNeeded()
-    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-    host.cacheDisplay(in: host.bounds, to: bitmap)
-    return try #require(bitmap.tiffRepresentation)
+    return try host.picture()
   }
 
   /// These states are what the links wait for, so the notice must not hide the banner. Two pictures without a banner

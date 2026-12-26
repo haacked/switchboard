@@ -105,6 +105,22 @@ func orgFilterModel(
 
 let posthogOnly = OrgFilter(keys: ["posthog"])
 
+/// The picks of the item with `ref`: an option with each label, ticked at its number in the order given.
+func tickedPicks(_ ticked: KeyValuePairs<Int, String> = [:], ref: String) -> OptionPicks {
+  var picks = OptionPicks(ref: ref)
+  for (number, label) in ticked { picks.toggle(number, TriageOption(label: label, action: .send)) }
+  return picks
+}
+
+/// A plan row as `PlanSummary` lists it for a follow-up. `ref` is what sbd resolves the row by.
+func followUpRow(_ item: String, number: String? = nil, ref: String) -> PlanRow {
+  var row = PlanRow(text: "| \(number ?? "") | \(item) | Not started |", changed: 0, prs: [])
+  row.number = number
+  row.item = item
+  row.ref = ref
+  return row
+}
+
 /// A model that has applied `list`.
 @MainActor
 func appliedModel(_ list: [SessionSummary], followups: [SessionSummary]? = nil) -> BoardModel {

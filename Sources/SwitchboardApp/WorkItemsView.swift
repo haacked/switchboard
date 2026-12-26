@@ -17,25 +17,45 @@ struct WorkItemsView: View {
   var body: some View {
     // The tab closes a moment after sbd drops its source.
     if let source = model.itemSource(sourceID) {
-      WorkItemsPane(source: source, content: model.itemsContent(of: source))
+      let content = model.itemsContent(of: source)
+      let question = model.signInQuestion(of: sourceID, in: content)
+      WorkItemsPane(source: source, content: content, question: question)
         .onAppear { model.refreshItems(sourceID, olderThan: 60) }
-        .announcesSignIn(model.signInProgress(of: source), of: sourceID, title: source.title, model: model)
+        // Settings reads a question that this tab doesn't show. Without the mute, the tab could say that the user is
+        // signed in while the question waits.
+        .announcesSignIn(
+          model.signInProgress(of: source), question: question, of: sourceID, title: source.title, model: model,
+          isMuted: question == nil && model.signInQuestion(of: sourceID) != nil)
     }
   }
 }
 
 extension View {
-  /// Has VoiceOver say how the extension's sign-in goes on, unless `isMuted`.
+  /// Has VoiceOver say how the extension's sign-in goes on, unless `isMuted`. `question` is the one that the view shows.
   func announcesSignIn(
-    _ progress: SignInProgress?, of id: String, title: String, model: BoardModel, isMuted: Bool = false
+    _ progress: SignInProgress?, question: SignInQuestion?, of id: String, title: String, model: BoardModel,
+    isMuted: Bool = false
   ) -> some View {
-    onChange(of: progress) { old, new in
+    onChange(of: AnnouncedSignIn(progress: progress, question: question)) { old, new in
       guard !isMuted else { return }
       let cancelled = model.work.signIns[id]?.isCancel == true
-      if let text = SignInProgress.announcement(from: old, to: new, source: title, cancelled: cancelled) {
+      if let text = new.announcement(after: old, source: title, cancelled: cancelled) {
         AccessibilityNotification.Announcement(text).post()
       }
     }
+  }
+}
+
+/// What a view shows of a sign-in, for VoiceOver.
+struct AnnouncedSignIn: Equatable {
+  let progress: SignInProgress?
+  let question: SignInQuestion?
+
+  /// nil while the question that `old` had still shows, because VoiceOver reads each question once.
+  func announcement(after old: Self, source: String, cancelled: Bool) -> String? {
+    guard question == nil || question != old.question else { return nil }
+    return SignInProgress.announcement(
+      from: old.progress, to: progress, source: source, cancelled: cancelled, question: question?.asked)
   }
 }
 
@@ -43,6 +63,7 @@ private struct WorkItemsPane: View {
   @EnvironmentObject var model: BoardModel
   let source: SourceDescriptor
   let content: WorkItemsContent
+  let question: SignInQuestion?
 
   var body: some View {
     VStack(spacing: 0) {
@@ -58,7 +79,16 @@ private struct WorkItemsPane: View {
   }
 
   @ViewBuilder private var list: some View {
-    if let notice = model.itemsNotice(content, of: source) {
+    if let question {
+      SignInQuestionView(question: question, name: source.title) {
+        model.signIn(to: source.id, answer: $0)
+      } cancel: {
+        model.dropSignInQuestion(of: source.id)
+      }
+      .frame(maxWidth: 520)
+      .padding(Spacing.large)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else if let notice = model.itemsNotice(content, of: source) {
       VStack(alignment: .leading, spacing: 0) {
         if notice.offersViews, source.views.count > 1 {
           WorkItemViewPicker(source: source)
@@ -206,7 +236,11 @@ extension SignInProgress {
 
   /// What VoiceOver says when a source's sign-in goes from `old` to `new`, or nil for a change that needs no word, such
   /// as a cancel. `cancelled` tells a cancelled Sign In Again from one that worked, because both end signed in.
-  static func announcement(from old: Self?, to new: Self?, source: String, cancelled: Bool = false) -> String? {
+  /// `question` is a new question about the hosts, which comes before everything else.
+  static func announcement(
+    from old: Self?, to new: Self?, source: String, cancelled: Bool = false, question: ApprovedSignIn? = nil
+  ) -> String? {
+    if let question { return question.text(for: source) }
     guard let new else { return nil }
     let waited = old?.waiting == true
     if let error = new.error, error != old?.error { return error }

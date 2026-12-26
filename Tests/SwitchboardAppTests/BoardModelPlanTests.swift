@@ -7,17 +7,17 @@ import Testing
 
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct BoardModelPlanFollowups {
-  @Test func followUpSendsPlanFollowupWithThePlanAndRow() async {
-    let sent = await firstRequest { $0.followUp(plan: "p1", row: "2") }
+  @Test func followUpSendsThePlanTheRowsRefAndItsItem() async {
+    let sent = await firstRequest { $0.followUp(plan: "p1", row: followUpRow("Docs", number: "2", ref: "2")) }
 
     #expect(sent.op == "plan-followup")
-    #expect(sent.args == ["plan": "p1", "row": "2"])
+    #expect(sent.args == ["plan": "p1", "row": "2", "item": "Docs"])
   }
 
   @Test func ignoresASecondFollowUpWhileTheFirstRuns() async {
     let sent = await firstRequest { model in
-      model.followUp(plan: "p1", row: "2")
-      model.followUp(plan: "p1", row: "2")
+      model.followUp(plan: "p1", row: followUpRow("Docs", number: "2", ref: "2"))
+      model.followUp(plan: "p1", row: followUpRow("Docs", number: "2", ref: "2"))
       #expect(model.followingUp == ["p1 2"])
     }
     #expect(sent.count == 1)
@@ -42,7 +42,7 @@ import Testing
       turnedOn = model.$followingUp.dropFirst().first(where: \.isEmpty).sink { _ in
         done.resume(returning: MainActor.assumeIsolated { rows() })
       }
-      model.followUp(plan: "p1", row: "2")
+      model.followUp(plan: "p1", row: followUpRow("Docs", number: "2", ref: "2"))
     }
     turnedOn?.cancel()
     #expect(rowsWhenTheButtonTurnsOn?.isEmpty == true)

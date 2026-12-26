@@ -267,9 +267,28 @@ final class ExtensionBench {
     try #require(r.status == 0, "\(text(r))\n\(log)")
   }
 
-  /// Begins a sign-in without waiting for its end, as the app does.
-  func beginSignIn() throws -> SignInStart {
-    try sbd.client.call("extension-signin", ["id": .string(Self.id)], as: SignInStart.self, timeout: 60)
+  /// What sbd asks about for the fake MCP server with the sign-in server's hosts as they are now.
+  var asked: ApprovedSignIn { ApprovedSignIn(server: fake.url.absoluteString, hosts: oauth.hosts) }
+
+  /// Asks for a sign-in without waiting for its end, as the app does. `answer` is what the user said yes to.
+  func beginSignIn(answer: ApprovedSignIn? = nil) throws -> SignInAnswer {
+    var args: [String: JSON] = ["id": .string(Self.id)]
+    if let answer { args["answer"] = try JSON(encoding: answer) }
+    return try sbd.client.call("extension-signin", args, as: SignInAnswer.self, timeout: 60)
+  }
+
+  /// Begins a sign-in that must not ask.
+  func startSignIn(answer: ApprovedSignIn? = nil) throws -> SignInStart {
+    switch try beginSignIn(answer: answer) {
+    case .started(let start): return start
+    case .question(let asked): throw TestError(description: "sbd asked about \(asked)")
+    }
+  }
+
+  /// The hosts that config.json holds as the user's yes.
+  func approvedSignIn() throws -> ApprovedSignIn? {
+    let entry = try #require(try sbd.config()["extensions"]?["installed"]?[Self.id])
+    return try JSONCoding.convert(entry, to: InstalledExtension.self).approvedSignIn
   }
 
   func waitForSignIn(_ attempt: String) throws -> JSON {
@@ -290,10 +309,16 @@ final class ExtensionBench {
 
   var accounts: [String] { keychain.accounts(service: Self.service) }
 
+  private var account: String { "oauth:http:127.0.0.1:\(fake.url.port ?? 0)" }
+
   /// The sign-in that the Keychain holds for `fake`.
   var record: MCPOAuth.Record? {
-    keychain.value(account: "oauth:http:127.0.0.1:\(fake.url.port ?? 0)", service: Self.service)
-      .flatMap(MCPOAuth.Record.decode)
+    keychain.value(account: account, service: Self.service).flatMap(MCPOAuth.Record.decode)
+  }
+
+  /// Replaces the sign-in that the Keychain holds for `fake`, while sbd is stopped.
+  func store(_ record: MCPOAuth.Record) throws {
+    try keychain.store(record.encoded(), account: account, service: Self.service)
   }
 
   var itemsFile: String { "\(folder)/items.json" }

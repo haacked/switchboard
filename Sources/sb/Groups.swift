@@ -267,7 +267,8 @@ func confirm(verb: String, _ count: String, _ list: String, refused: String) {
 }
 
 /// Asks as `confirm` does and returns whether the answer is yes. Without a terminal, it throws an error that holds the
-/// list. On a terminal too narrow for the list, it says so and answers no.
+/// list. On a terminal too narrow for the list, it says so and answers no. When stdout doesn't take the whole
+/// question, it throws and reads no answer.
 func isConfirmed(verb: String, _ count: String, _ list: String) throws -> Bool {
   guard isatty(STDIN_FILENO) != 0 else {
     throw APIError("pass --yes to \(verb) \(count) without asking:\n\(list)")
@@ -281,7 +282,14 @@ func isConfirmed(verb: String, _ count: String, _ list: String) throws -> Bool {
     return false
   }
   let question = "\(list)\n\(verb.prefix(1).uppercased() + verb.dropFirst()) \(count)? [y/N] "
-  print(question.wrapped(columns: columns), terminator: "")
+  // Sends the text that `sb` printed before the question. A failure there says nothing about the question.
+  fflush(stdout)
+  do {
+    // `print` would hold the question back on a pipe until `sb` ends, and the answer comes before that.
+    try UnixSocket.write(STDOUT_FILENO, Data(question.wrapped(columns: columns).utf8))
+  } catch {
+    throw APIError("couldn't write the whole question to stdout, so sb read no answer")
+  }
   let answer = readLine()?.lowercased()
   return answer == "y" || answer == "yes"
 }

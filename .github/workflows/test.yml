@@ -23,7 +23,7 @@ permissions:
 env:
   SB_BUILD_SLOTS: 0
   # The number of swift-test parts. bin/lib/ci-jobs picks which of them run.
-  SB_CI_PARTS: 4
+  SB_CI_PARTS: 5
 
 concurrency:
   # A PR's runs share a group named for the PR's number. Scheduled runs and
@@ -46,9 +46,9 @@ jobs:
   # Decides which jobs the run needs (bin/lib/ci-jobs). A draft PR runs none. A
   # manual run runs every macOS job. So does a scheduled run, unless a
   # scheduled or manual run already passed at the same commit. A ready PR runs
-  # the last swift-test part, unless only root Markdown files changed, and
+  # the last two swift-test parts, unless only root Markdown files changed, and
   # gui-test and the Linux integration jobs when its changed files can affect
-  # them. It never runs the parts before the last, so only scheduled and manual
+  # them. It never runs the parts before those two, so only scheduled and manual
   # runs run IntegrationTests on macOS. A skipped job counts as passed, so a PR
   # whose files no job reads still gets passing checks. A closed event skips
   # this job and every job that needs it. A closed PR needs no test. Its merge
@@ -112,11 +112,9 @@ jobs:
           bin/lib/ci-jobs "$mode" "$count" "$package" <<<"$files" | tee -a "$GITHUB_OUTPUT"
 
   # The suite takes longer than one 3-CPU runner can finish within the time
-  # limit, so the matrix splits it across runners. Each part builds the tests
-  # and runs its share of them (bin/lib/shard-plan). The last part builds and
-  # runs the unit test targets and MacOnlyTests. The parts before it build and
-  # run IntegrationTests. The matrix holds only the parts that the changes job
-  # picked.
+  # limit, so the matrix splits it across runners. bin/lib/shard-plan says which
+  # tests each part runs. Each part builds only the test targets it runs. The
+  # matrix holds only the parts that the changes job picked.
   swift-test:
     needs: changes
     if: needs.changes.outputs.parts != '[]'

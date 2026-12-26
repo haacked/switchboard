@@ -86,8 +86,13 @@ let package = Package(
 switch testTargets {
 case "": break
 case "integration": package.targets.removeAll { $0.type == .test && $0.name != "IntegrationTests" }
-case "units": package.targets.removeAll { $0.name == "IntegrationTests" }
-default: fatalError("SB_TEST_TARGETS must be integration, units, or empty, not '\(testTargets)'")
+case "app":
+  package.targets.removeAll { $0.type == .test && !["SwitchboardAppTests", "MacOnlyTests"].contains($0.name) }
+case "core":
+  let excluded = ["IntegrationTests", "SwitchboardAppTests", "MacOnlyTests", "SwitchboardApp"]
+  package.targets.removeAll { excluded.contains($0.name) }
+  package.products.removeAll { $0.name == "Switchboard" }
+default: fatalError("SB_TEST_TARGETS must be integration, core, app, or empty, not '\(testTargets)'")
 }
 
 // Linux builds only the sbd and sb products and the IntegrationTests target. Every target of macOS stays in the manifest
