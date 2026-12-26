@@ -89,7 +89,10 @@ extension Service {
     let fresh = try freshSnapshot(of: session)
     let inside = queue.sync {
       install(fresh, of: session)
-      return isInside(id, ancestry)
+      let inside = isInside(id, ancestry)
+      // This request deletes nothing, and a message cancels it.
+      if inside { forgetting.remove(id) }
+      return inside
     }
     guard inside else { return nil }
     let entry = try removalEntry(id, resolving: resolving, for: .rm)

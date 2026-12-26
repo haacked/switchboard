@@ -970,8 +970,14 @@ extension Instance {
     let mark = try sbd.lastEventId(s.id)
     let text = "\(token) one"
     sbd.hold("hold-typed")
-    let request = try sbd.startTypeHeld(s.id, text)
+    var request = try sbd.startTypeHeld(s.id, text)
     try sbd.waitFor("the typed text to become a prompt") {
+      // An Enter that lands while sbd checks the pane changes the pane, so sbd types nothing. The app asks again then.
+      if request.answered {
+        try #require(try sbd.heldReply(request).outcome == .wait)
+        request = try sbd.startTypeHeld(s.id, text)
+        return false
+      }
       try sbd.press(s.id, "Enter")
       return try sbd.promptsSince(s.id, after: mark) == [text]
     }
