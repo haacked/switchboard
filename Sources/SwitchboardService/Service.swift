@@ -142,12 +142,12 @@ public final class Service {
     /// answers the hook that ended it.
     var lastCallEnd: Int64?
     /// The trigger of a resume that came while the paused claude still ran, or whose start failed or waits for a slot
-    /// of the live cap. The tick launches claude for the queued resume message once claude is stopped, even when it
-    /// exited before its SessionStart. It stays set until a launch starts claude or the running claude reports
-    /// SessionStart.
+    /// of the live cap, or of a message that `keepMessage` queued. The tick launches claude for the queued message once
+    /// claude is stopped, even when it exited before its SessionStart. It stays set until a launch starts claude or the
+    /// running claude reports SessionStart.
     var resumeLaunch: LaunchTrigger?
-    /// When the tick's last launch for a waiting message failed, or nil once claude started.
-    var relaunchFailedAt: Int64?
+    /// The last failed start for a waiting message, or nil once claude started.
+    var relaunchFailure: RelaunchFailure?
     /// The judge of the session's Slack pause condition.
     var slackJudge: SlackJudgeState?
     /// The user's `sb send --run-here` for a work skill in a manager-kind session.
@@ -163,6 +163,14 @@ public final class Service {
     var accountDialogs = AccountDialogWatch()
     /// sbd keeps it in memory only, so a restart reads each moved session's pane again.
     var accountDialogPassed = AccountDialogPassed()
+  }
+
+  /// A failed start of claude for a waiting message.
+  struct RelaunchFailure {
+    var at: Int64
+    var error: String
+    /// How long the tick waits before it tries again.
+    var delayMs: Int64
   }
 
   /// A message on its way to claude.
@@ -197,15 +205,15 @@ public final class Service {
 
   /// The trigger of the launch that the tick starts for the session's stopped claude, or nil for none. A message
   /// sent while claude exited waits in `pending` for a launch. A claude that died before its SessionStart isn't
-  /// launched again for it, unless a resume came while it ran. A Code Mode retry that hasn't started claude launches
-  /// with or without a message. These launches come at most every 5 s, and at
-  /// least `relaunchRetryMs` after one that failed. A paused session's messages wait for the
+  /// launched again for it, unless `resumeLaunch` is set. A Code Mode retry that hasn't started claude launches
+  /// with or without a message. These launches come at most every 5 s, and
+  /// after one that failed only once its `delayMs` passed. A paused session's messages wait for the
   /// resume, and so do those of a session that pauses when its turn ends. A reclaimed session's wait for the restore,
   /// and a start that the live cap queued waits for its slot. A claude that exited at the account dialog waits for a
   /// new message.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
     guard e.session.startHold == nil, e.session.pendingPause == nil, e.queuedSince == nil,
-      now - (e.facts.lastLaunch ?? 0) >= 5_000, now - (e.relaunchFailedAt ?? 0) >= relaunchRetryMs,
+      now - (e.facts.lastLaunch ?? 0) >= 5_000, e.relaunchFailure.map({ now - $0.at >= $0.delayMs }) ?? true,
       !e.facts.exitedAtAccountDialog
     else { return nil }
     if let retry = e.facts.codeModeRetry { return retry }
@@ -220,10 +228,19 @@ public final class Service {
   func relaunchIfDue(_ id: String, now: Int64) {
     guard let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now) else { return }
     applyRequestedResetOrDrop(id)
-    let launched = logFailure("can't start \(id) for its waiting message") {
-      try launch(id, prompt: nil, trigger: trigger)
+    do { try launch(id, prompt: nil, trigger: trigger) } catch { noteFailedRelaunch(id, error, now: now) }
+  }
+
+  /// Records a failed start for a waiting message, and logs it when its error differs from the last one.
+  private func noteFailedRelaunch(_ id: String, _ error: any Error, now: Int64) {
+    let text = "\(error)"
+    var delay = Self.relaunchRetryMs
+    if let last = entries[id]?.relaunchFailure, last.error == text {
+      delay = min(last.delayMs * 2, Self.relaunchRetryMaxMs)
+    } else {
+      logLine("can't start \(id) for its waiting message: \(text)")
     }
-    if !launched { entries[id]?.relaunchFailedAt = now }
+    entries[id]?.relaunchFailure = RelaunchFailure(at: now, error: text, delayMs: delay)
   }
 
   /// How long a message counts as in flight without its UserPromptSubmit.
@@ -267,9 +284,11 @@ public final class Service {
   /// starting. The tick counts it as live after `unreportedMs`, but a slow
   /// start has not read its launch's prompt yet.
   static let startingMs: Int64 = 60_000
-  /// How long after a failed launch the tick tries it again. A folder that is gone can stay gone, and each try on a
-  /// host reads the host on the state queue.
+  /// How long after a failed launch the tick tries it again. The wait doubles while the error stays the same. A folder
+  /// that is gone can stay gone, and each try on a host reads the host on the state queue.
   static let relaunchRetryMs: Int64 = 10_000
+  /// The longest wait of the tick between two failed launches with the same error.
+  static let relaunchRetryMaxMs: Int64 = 300_000
   /// How long sbd keeps a lookup that found no repo before it reads the folder again.
   static let checkoutRetryMs: Int64 = 60_000
 
@@ -2362,7 +2381,7 @@ public final class Service {
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
     entries[id]?.resumeLaunch = nil
-    entries[id]?.relaunchFailedAt = nil
+    entries[id]?.relaunchFailure = nil
     entries[id]?.unreportedSince = nil
     // A claude that exits before SessionStart records no exit event. So only the next start can clear its armed bypass.
     entries[id]?.skillBypass = nil
@@ -2543,6 +2562,8 @@ public final class Service {
   /// `runHere` lets the message's work skill run in a manager-kind session, from the moment claude gets it.
   /// `extra` adds fields to the `sent` event. `onLaunchSent` gets the stored event of a message that starts claude,
   /// before the start, which can still fail.
+  /// When the start fails, this throws its error and doesn't queue the message, so the caller can send it again. A
+  /// caller that doesn't send it again passes it to `keepMessage`.
   func deliver(
     _ id: String, _ text: String, by: MessageAuthor, launchesWithPrompt: Bool = true, trigger: LaunchTrigger,
     from: String? = nil, runHere: Bool = false, extra: [String: JSON] = [:], onLaunchSent: (Event) -> Void = { _ in }
@@ -2624,6 +2645,22 @@ public final class Service {
     entries[id]?.pending.append(QueuedMessage(text: text, sent: sent))
     deliverPending(id, after: 0.2)
     return sent
+  }
+
+  /// Queues a message of sbd's own that `deliver` threw `error` for and that nothing sends again. The tick starts
+  /// claude for it. `extra` holds the fields that `deliver` got, and in `resends` the id of the `sent` event that
+  /// `onLaunchSent` got. It throws `error` when the store can't keep the message.
+  func keepMessage(
+    _ id: String, _ text: String, trigger: LaunchTrigger, extra: [String: JSON], after error: any Error
+  ) throws {
+    do {
+      try queueMessage(id, text, by: .sbd, extra: extra)
+    } catch let refused {
+      logLine("can't keep the message of \(id) whose start failed: \(refused)")
+      throw error
+    }
+    entries[id]?.resumeLaunch = trigger
+    noteFailedRelaunch(id, error, now: nowMs())
   }
 
   /// `extra` adds fields to the event, such as `held`.
