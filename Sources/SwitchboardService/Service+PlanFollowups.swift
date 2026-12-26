@@ -10,7 +10,7 @@ extension Service {
   /// Makes a follow-up from a row that links no PR and whose status reads
   /// Not started. The row's item is its title and prompt. The checks and the
   /// add run in one turn of the state queue, so two requests make one follow-up.
-  /// The caller's `item` is the item of the row that the user saw. An older client sends none.
+  /// The caller's `item` is the item of the row that the user saw. `sb plan followup` and an older app send none.
   func planFollowup(_ args: JSON) throws -> SessionSummary {
     try queue.sync {
       let plan = plans[try lookupPlan(args)]!

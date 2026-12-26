@@ -120,6 +120,7 @@ private let runbookRow = "| 2 | Runbook | Not started |"
       let response = Self.followUp(service, row: "2", item: item.value)
 
       #expect(!response.ok)
+      #expect(response.error?.contains("item must be") == true, "\(response.error ?? "made a follow-up")")
       #expect(Self.prompts(service) == [])
     }
   }

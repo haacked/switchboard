@@ -653,6 +653,40 @@ extension Instance {
     #expect(try sbd.sentTexts(s.id) == [message])
   }
 
+  /// The proxy holds sb's read of the card while a poll puts Merge #18303 in place of Merge main, which is option 3.
+  /// sbd skips a blank key, so one must not turn the check off.
+  @Test(arguments: ["1,3", "1, ,3"])
+  func choosingSeveralOptionsIsRefusedOnceAPollReplacesOne(_ keys: String) throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withMergeStub(github)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+    try sbd.poll()
+    let own = Array(Self.fixes.prefix(2))
+    try sbd.setSummary(
+      s.id, JSON.object(["summary": "Two review items.", "multiSelect": true, "options": .array(own)]).text)
+    github.change(MergeTests.number) { $0["mergeable"] = "CONFLICTING" }
+    try sbd.poll(all: true)
+    let shown = try #require(try sbd.get(s.id).triage)
+    try #require(shown.options.map(\.label) == ["Fix item 3", "Fix item 5", "Merge main"])
+    let sent = try sbd.sentTexts(s.id)
+
+    let proxy = try HoldingProxy(sbd, holding: "Merge main")
+    let choosing = try BackgroundSb(sbd, ["choose", s.id, keys], env: ["SB_HOME": proxy.home.path])
+    try sbd.waitFor("sb's read of the card") { proxy.isHolding }
+    github.change(MergeTests.number) { $0["mergeable"] = "MERGEABLE" }
+    try sbd.poll(all: true)
+    let now = try #require(try sbd.get(s.id).triage)
+    try #require(now.ref == shown.ref)
+    try #require(now.options.dropFirst(2).first?.label == "Merge #18303", "\(now.options.map(\.label))")
+    proxy.release()
+    let r = try choosing.finish()
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("new item since you looked"), "\(r.stderr)")
+    #expect(try sbd.sentTexts(s.id) == sent)
+    #expect(sbd.ghMerges().isEmpty)
+  }
+
   /// The app names the ticked options by number.
   @Test func theAppsOptionsListSendsOneMessage() throws {
     let sbd = try Instance()

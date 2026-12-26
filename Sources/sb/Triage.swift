@@ -105,10 +105,11 @@ func choose(_ a: Args) {
   // A multi-select card takes several options separated by commas, as `sb answer` does.
   // A label that holds a comma still names its own option.
   if item.multiSelect, key.contains(","), (try? item.option(key)) == nil {
-    let keys = commaKeys(key)
-    args["options"] = keys
+    // sbd skips a blank key. Here it would match no option, so `labels` would stay out.
+    let keys = (commaKeys(key).strings ?? []).filter { !$0.isEmpty }
+    args["options"] = .array(keys.map(JSON.string))
     // Without `labels`, sbd's own error names the key that matches no option.
-    if let labels = try? (keys.array ?? []).map({ JSON.string(try item.option($0.string ?? "").label) }) {
+    if let labels = try? keys.map({ JSON.string(try item.option($0).label) }) {
       args["labels"] = .array(labels)
     }
   } else {
