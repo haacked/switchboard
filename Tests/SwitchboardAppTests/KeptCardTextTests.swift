@@ -34,7 +34,9 @@ private func asking(_ count: Int = 1, card id: Int64 = 1) throws -> SessionSumma
 }
 
 private func permission(card id: Int64 = 1) throws -> SessionSummary {
-  try carded(needsItem("a"), kind: .permission, card: id)
+  var s = try carded(needsItem("a"), kind: .permission, card: id)
+  s.cards[0].input = ["command": "touch x"]
+  return s
 }
 
 /// Text that the user typed on a prompt card and did not send, after the card closes.
@@ -59,7 +61,7 @@ private func permission(card id: Int64 = 1) throws -> SessionSummary {
       model.keptDrafts == [
         KeptDraft(
           key: MessageDrafts.cardMessageKey(s.cards[0]), kind: .cardMessage, session: "a",
-          text: "Use the staging key", label: "Claude wanted to use Bash", question: "`touch x`")
+          text: "Use the staging key", label: "Claude wanted to use Bash", question: "touch x")
       ])
     if let card = next.cards.first {
       #expect(model.draft(for: card).message.isEmpty)
@@ -121,6 +123,44 @@ private func permission(card id: Int64 = 1) throws -> SessionSummary {
     apply(gone, to: model)
 
     #expect(model.keptDrafts.isEmpty)
+  }
+
+  @Test(
+    arguments: [
+      ("Bash", ["command": "make a\nmake b"], "make a make b"),
+      ("Bash", ["command": " \n"], "a summary"),
+      (
+        "Edit", ["file_path": "/r/a.swift", "new_string": "b"],
+        #"{ "file_path" : "/r/a.swift", "new_string" : "b" }"#
+      ),
+      ("Write", ["file_path": "/r/plan.md", "content": "# Move the cache"], "# Move the cache"),
+      ("ExitPlanMode", ["plan": "# Move the cache\n\nFirst, copy it."], "# Move the cache First, copy it."),
+      ("ExitPlanMode", ["plan": "\n\n"], "a summary"),
+      ("mcp__github__create_issue", ["title": "Bug"], #"{ "title" : "Bug" }"#),
+    ] as [(String, JSON, String)])
+  func aKeptMessageNamesWhatItsCardAsked(_ tool: String, _ input: JSON, _ asked: String) throws {
+    var s = try permission()
+    s.cards[0].tool = tool
+    s.cards[0].input = input
+    s.cards[0].permissionMode = "plan"
+    s.cards[0].summary = "a summary"
+    let model = appliedModel([s])
+    model.draft(for: s.cards[0]).message = "Wait"
+
+    apply(gone, to: model)
+
+    #expect(model.keptDrafts.map(\.question) == [asked])
+  }
+
+  @Test func aKeptMessageShowsOnlyTheStartOfALongCall() throws {
+    var s = try permission()
+    s.cards[0].input = ["command": .string(String(repeating: "x", count: 5_000))]
+    let model = appliedModel([s])
+    model.draft(for: s.cards[0]).message = "Wait"
+
+    apply(gone, to: model)
+
+    #expect(model.keptDrafts.first?.question?.count == 200)
   }
 
   // MARK: Answers
@@ -265,34 +305,37 @@ private func permission(card id: Int64 = 1) throws -> SessionSummary {
     #expect(hosted.staticTexts("Put it in __init__.py").count == 1)
     #expect(hosted.staticTexts("Your typed message for Claude. This permission prompt is closed.").count == 1)
     #expect(hosted.staticTexts("Your typed answer. This question is closed.").count == 1)
-    #expect(labels.contains("Copy typed message: Claude wanted to use Bash, `touch x`"))
-    #expect(labels.contains("Copy typed answer: Header 1"))
+    #expect(labels.contains("Copy typed message: Claude wanted to use Bash, touch x"))
+    #expect(labels.contains("Copy typed answer: Header 1, Question 1?"))
 
-    let discard = hosted.elements.button("Discard typed message: Claude wanted to use Bash, `touch x`")
+    let discard = hosted.elements.button("Discard typed message: Claude wanted to use Bash, touch x")
     #expect(try #require(discard).press())
     #expect(model.keptDrafts.map(\.text) == ["Neither"])
   }
 
-  @Test func eachButtonNamesTheTextThatItActsOn() throws {
+  /// The header can be missing, and questions can share one.
+  @Test(arguments: [nil, "Deployment"])
+  func eachButtonNamesTheTextThatItActsOn(_ header: String?) throws {
     var s = try asking(2)
-    s.cards[0].questions[0].header = nil
-    s.cards[0].questions[1].header = nil
+    s.cards[0].questions[0].header = header
+    s.cards[0].questions[1].header = header
     s.cards += try [2, 3].map { try cardFixture($0, session: "a", kind: .permission) }
-    s.cards[1].summary = "`make a`"
-    s.cards[2].summary = "`make b`"
+    s.cards[1].input = ["command": "make a"]
+    s.cards[2].input = ["command": "make b"]
     let model = appliedModel([s])
     for field in model.draft(for: s.cards[0]).typed { field.text = "Neither" }
     for card in s.cards.dropFirst() { model.draft(for: card).message = "Use the staging key" }
     apply(gone, to: model)
 
     let hosted = HostedView(KeptDraftsSection(session: gone).environmentObject(model).frame(width: 700))
+    let prefix = header.map { "\($0), " } ?? ""
     let discards = hosted.elements.map(\.label).filter { $0.hasPrefix("Discard") }
 
     #expect(
       Set(discards) == [
-        "Discard typed answer: Question 1?", "Discard typed answer: Question 2?",
-        "Discard typed message: Claude wanted to use Bash, `make a`",
-        "Discard typed message: Claude wanted to use Bash, `make b`",
+        "Discard typed answer: \(prefix)Question 1?", "Discard typed answer: \(prefix)Question 2?",
+        "Discard typed message: Claude wanted to use Bash, make a",
+        "Discard typed message: Claude wanted to use Bash, make b",
       ])
   }
 }

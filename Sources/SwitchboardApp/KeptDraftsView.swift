@@ -102,10 +102,10 @@ struct KeptDraftView: View {
   @EnvironmentObject var model: BoardModel
   let draft: KeptDraft
 
-  /// `name` with what tells the draft from the others. A permission card's label names only its tool, so its tool
-  /// call follows. A draft without a label uses its question.
+  /// `name` with what tells the draft from the others. Two cards can share a tool or a question's header, so a card's
+  /// question follows its label. A draft without a label uses its question.
   private func labeled(_ name: String) -> String {
-    let question = draft.label == nil || draft.kind == .cardMessage ? draft.question : nil
+    let question = draft.label == nil || draft.kind == .cardMessage || draft.kind == .cardAnswer ? draft.question : nil
     let about = [draft.label, question].compactMap { $0 }
     return about.isEmpty ? name : "\(name): \(about.joined(separator: ", "))"
   }

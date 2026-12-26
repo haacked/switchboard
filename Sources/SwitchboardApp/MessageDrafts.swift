@@ -214,12 +214,19 @@ final class MessageDrafts {
     CardView.Draft(
       message: draft(
         for: Self.cardMessageKey(card),
-        noting: MessageField.DraftSource(label: "Claude wanted to use \(card.tool)", question: card.summary)),
+        noting: MessageField.DraftSource(label: "Claude wanted to use \(card.tool)", question: Self.asked(card))),
       typed: card.questions.enumerated().map { i, question in
         draft(
           for: Self.cardAnswerKey(card, question: i),
           noting: MessageField.DraftSource(label: question.header, question: question.question))
       })
+  }
+
+  /// The start of what a permission card showed of its call, on one line. The card's summary can name only the tool, as
+  /// ExitPlanMode's does, so it is used only for a blank plan or command.
+  private static func asked(_ card: Card) -> String {
+    let shown = oneLine(card.markdown ?? card.details, max: 200)
+    return shown.isEmpty ? card.summary : shown
   }
 
   /// The draft with `key`, with `source` merged into what it knows.
