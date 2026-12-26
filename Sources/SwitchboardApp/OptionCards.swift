@@ -154,7 +154,12 @@ struct OptionPicks: Equatable {
   var keys: [String] { ticked.keys.sorted().map(String.init) }
 
   /// The label of each pick, in the order of `keys`.
-  var labels: [String] { ticked.keys.sorted().map { ticked[$0]!.label } }
+  var labels: [String] { options.map(\.label) }
+
+  /// The text that each pick sends, in the order of `keys`. Only an option that sends a text can be ticked.
+  var messages: [String] { options.compactMap(\.sentText) }
+
+  private var options: [TriageOption] { ticked.sorted { $0.key < $1.key }.map(\.value) }
 
   static let prompt = "Tick the options that apply."
 
@@ -286,7 +291,9 @@ struct OptionButton: View {
         if let onClick {
           onClick()
         } else {
-          model.choose(session.id, ref: ref, option: number, action: option.action, label: option.label)
+          model.choose(
+            session.id, ref: ref, option: number, action: option.action, label: option.label,
+            message: option.sentText)
         }
       } label: {
         OptionCardLabel(

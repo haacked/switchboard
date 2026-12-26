@@ -687,6 +687,47 @@ extension Instance {
     #expect(sbd.ghMerges().isEmpty)
   }
 
+  /// The proxy holds sb's read of the card while a poll puts ann in place of bob, so Address the review keeps its
+  /// label and names another reviewer.
+  @Test(arguments: ["Address the review", "1,2"])
+  func choosingAnOptionIsRefusedOnceAPollChangesItsMessage(_ key: String) throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withMergeStub(github)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+    let head = try #require(github.pr(MergeTests.number)["headRefOid"])
+    func requestChanges(by reviewer: String) throws {
+      github.change(MergeTests.number) {
+        $0["reviewDecision"] = "CHANGES_REQUESTED"
+        $0["latestOpinionatedReviews"] = [
+          "nodes": [["author": ["login": .string(reviewer)], "state": "CHANGES_REQUESTED", "commit": ["oid": head]]]
+        ]
+      }
+      try sbd.poll(all: true)
+    }
+    try sbd.poll()
+    let card: JSON = ["summary": "One review item.", "multiSelect": true, "options": [Self.fixes[0]]]
+    try sbd.setSummary(s.id, card.text)
+    try requestChanges(by: "bob")
+    let shown = try #require(try sbd.get(s.id).triage)
+    try #require(shown.options.prefix(2).map(\.label) == ["Fix item 3", "Address the review"], "\(shown.options)")
+    let sent = try sbd.sentTexts(s.id)
+
+    let proxy = try HoldingProxy(sbd, holding: "Address the review")
+    let choosing = try BackgroundSb(sbd, ["choose", s.id, key], env: ["SB_HOME": proxy.home.path])
+    try sbd.waitFor("sb's read of the card") { proxy.isHolding }
+    try requestChanges(by: "ann")
+    let now = try #require(try sbd.get(s.id).triage)
+    try #require(now.ref == shown.ref)
+    try #require(now.options.map(\.label) == shown.options.map(\.label))
+    try #require(now.options[1].message != shown.options[1].message)
+    proxy.release()
+    let r = try choosing.finish()
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("new item since you looked"), "\(r.stderr)")
+    #expect(try sbd.sentTexts(s.id) == sent)
+  }
+
   /// The app names the ticked options by number.
   @Test func theAppsOptionsListSendsOneMessage() throws {
     let sbd = try Instance()

@@ -105,19 +105,23 @@ func choose(_ a: Args) {
   // A multi-select card takes several options separated by commas, as `sb answer` does.
   // A label that holds a comma still names its own option.
   if item.multiSelect, key.contains(","), (try? item.option(key)) == nil {
-    // sbd skips a blank key. Here it would match no option, so `labels` would stay out.
+    // sbd skips a blank key. Here it would match no option, so `labels` and `messages` would stay out.
     let keys = (commaKeys(key).strings ?? []).filter { !$0.isEmpty }
     args["options"] = .array(keys.map(JSON.string))
-    // Without `labels`, sbd's own error names the key that matches no option.
-    if let labels = try? keys.map({ JSON.string(try item.option($0).label) }) {
-      args["labels"] = .array(labels)
+    // Without `labels` and `messages`, sbd's own error names the key that matches no option or that runs on its own.
+    if let options = try? keys.map({ try item.option($0) }) {
+      args["labels"] = .array(options.map { .string($0.label) })
+      let messages = options.compactMap(\.sentText)
+      if messages.count == options.count { args["messages"] = .array(messages.map(JSON.string)) }
     }
   } else {
     args["option"] = .string(key)
-    // sbd refuses the choice when a poll put another option under the number since the `get` above.
+    // sbd refuses the choice when a poll put another option under the number, or another message under the label,
+    // since the `get` above.
     if let option = try? item.option(key) {
       args["action"] = .string(option.action.rawValue)
       args["label"] = .string(option.label)
+      args["message"] = option.sentText.map(JSON.string)
     }
   }
   if let text { args["text"] = .string(text) }

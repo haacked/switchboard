@@ -31,6 +31,41 @@ extension Service {
   }
 }
 
+/// Runs `body` with the item of the session's own card, whose send options are label and message pairs, beside the
+/// PR's rule. The session pauses when its turn ends, so sbd queues each message.
+private func withQueuedCard(
+  _ pr: PullRequest, _ options: [(String, String)], multiSelect: Bool, _ body: (Service, TriageItem) throws -> Void
+) throws {
+  try withService { service, _ in
+    try service.addLive("s1", name: "s1")
+    service.apply(
+      [
+        event("UserPromptSubmit", 1, ["prompt": "go"]), stop(2, "I found two bugs."),
+        event("pr", 3, ["pr": try JSON(encoding: pr), "comments": []]),
+      ], to: "s1")
+    let card: JSON = [
+      "summary": "It asks what to fix.", "multiSelect": .bool(multiSelect),
+      "options": .array(options.map { ["label": .string($0), "action": "send", "message": .string($1)] }),
+    ]
+    let set = service.handleOnLargeStack(Request(op: "summary-set", args: ["session": "s1", "card": card]))
+    try #require(set.ok, "\(set.error ?? "")")
+    service.queue.sync { service.entries["s1"]?.session.atTurnEnd = Box(.pause(pauseOf(), requested: 1_000)) }
+    try body(service, try service.shownItem("s1"))
+  }
+}
+
+private func sentTexts(_ service: Service) throws -> [String?] {
+  try service.store.events(session: "s1", kinds: ["sent"]).map { $0.data["text"]?.string }
+}
+
+private func expectStale(_ response: Response, _ service: Service) throws {
+  #expect(!response.ok)
+  #expect(
+    response.error?.contains("s1 has a new item since you looked. Look again") == true,
+    "\(response.error ?? "answered")")
+  #expect(try sentTexts(service) == [])
+}
+
 @Suite struct StaleReplyAskChoiceTests {
   /// The card shows Yes, No, Merge #42, and Acknowledge. A later Stop that asks nothing leaves Merge first, so the
   /// still-shown Yes would send option 1 to Merge.
@@ -170,26 +205,11 @@ struct Picks: Sendable {
 @Suite struct MultiSelectStaleReplyAskChoiceTests {
   private static let ownOptions = ["Fix item 3", "Fix item 5"]
 
-  /// Runs `body` with the item of a card whose option 3 is Merge main. The session pauses when its turn ends, so sbd
-  /// queues each message.
+  /// Runs `body` with the item of a card whose option 3 is Merge main.
   private static func withCard(options: [String] = ownOptions, _ body: (Service, TriageItem) throws -> Void) throws {
-    try withService { service, _ in
-      try service.addLive("s1", name: "s1")
-      var conflicting = readyToMergePR()
-      conflicting.mergeable = .conflicting
-      service.apply(
-        [
-          event("UserPromptSubmit", 1, ["prompt": "go"]), stop(2, "I found two bugs."),
-          event("pr", 3, ["pr": try JSON(encoding: conflicting), "comments": []]),
-        ], to: "s1")
-      let card: JSON = [
-        "summary": "It asks what to fix.", "multiSelect": true,
-        "options": .array(options.map { ["label": .string($0), "action": "send", "message": .string("\($0).")] }),
-      ]
-      let set = service.handleOnLargeStack(Request(op: "summary-set", args: ["session": "s1", "card": card]))
-      try #require(set.ok, "\(set.error ?? "")")
-      service.queue.sync { service.entries["s1"]?.session.atTurnEnd = Box(.pause(pauseOf(), requested: 1_000)) }
-      let shown = try service.shownItem("s1")
+    var conflicting = readyToMergePR()
+    conflicting.mergeable = .conflicting
+    try withQueuedCard(conflicting, options.map { ($0, "\($0).") }, multiSelect: true) { service, shown in
       try #require(shown.options.map(\.label) == options + ["Merge main"], "\(shown.options.map(\.label))")
       try #require(shown.options.allSatisfy(shown.isTickable))
       try body(service, shown)
@@ -214,18 +234,6 @@ struct Picks: Sendable {
     return service.handleOnLargeStack(Request(op: "choose", args: .object(args)))
   }
 
-  private static func sentTexts(_ service: Service) throws -> [String?] {
-    try service.store.events(session: "s1", kinds: ["sent"]).map { $0.data["text"]?.string }
-  }
-
-  private static func expectStale(_ response: Response, _ service: Service) throws {
-    #expect(!response.ok)
-    #expect(
-      response.error?.contains("s1 has a new item since you looked. Look again") == true,
-      "\(response.error ?? "answered")")
-    #expect(try sentTexts(service) == [])
-  }
-
   @Test(
     arguments: ThirdOption.allCases,
     [
@@ -239,7 +247,7 @@ struct Picks: Sendable {
 
       let response = Self.choose(service, shown, picks.value.options, labels: picks.value.labels)
 
-      try Self.expectStale(response, service)
+      try expectStale(response, service)
     }
   }
 
@@ -247,7 +255,7 @@ struct Picks: Sendable {
     try Self.withCard { service, shown in
       let response = Self.choose(service, shown, ["2", "1"], labels: ["Fix item 3", "Fix item 5"])
 
-      try Self.expectStale(response, service)
+      try expectStale(response, service)
     }
   }
 
@@ -260,7 +268,7 @@ struct Picks: Sendable {
   func malformedLabelsAreRefusedWithTheirOwnError(_ labels: Named<JSON>) throws {
     try Self.withCard { service, shown in
       let response = Self.choose(service, shown, ["1", "2"], labels: labels.value)
-      let sent = try Self.sentTexts(service)
+      let sent = try sentTexts(service)
 
       #expect(!response.ok)
       #expect(response.error?.contains("labels") == true, "\(response.error ?? "answered")")
@@ -278,7 +286,7 @@ struct Picks: Sendable {
   func matchingLabelsSendOneMessage(_ picks: Named<Picks>) throws {
     try Self.withCard { service, shown in
       let response = Self.choose(service, shown, picks.value.options, labels: picks.value.labels)
-      let sent = try Self.sentTexts(service)
+      let sent = try sentTexts(service)
 
       #expect(response.ok, "\(response.error ?? "")")
       #expect(sent == ["- Fix item 3.\n- Fix item 5."])
@@ -288,7 +296,7 @@ struct Picks: Sendable {
   @Test func matchingLabelsOfTwoIdenticalOptionsAreAccepted() throws {
     try Self.withCard(options: ["Fix item 3", "Fix item 3"]) { service, shown in
       let response = Self.choose(service, shown, ["1", "2"], labels: ["Fix item 3", "Fix item 3"])
-      let sent = try Self.sentTexts(service)
+      let sent = try sentTexts(service)
 
       #expect(response.ok, "\(response.error ?? "")")
       #expect(sent == ["Fix item 3."])
@@ -300,7 +308,7 @@ struct Picks: Sendable {
       try Self.replaceThirdOption(service, shown, with: .tickable)
 
       let response = Self.choose(service, shown, ["1", "2"], labels: ["Fix item 3", "Fix item 5"])
-      let sent = try Self.sentTexts(service)
+      let sent = try sentTexts(service)
 
       #expect(response.ok, "\(response.error ?? "")")
       #expect(sent == ["- Fix item 3.\n- Fix item 5."])
@@ -312,10 +320,194 @@ struct Picks: Sendable {
       try Self.replaceThirdOption(service, shown, with: .tickable)
 
       let response = Self.choose(service, shown, ["1", "3"], labels: nil)
-      let sent = try Self.sentTexts(service)
+      let sent = try sentTexts(service)
 
       #expect(response.ok, "\(response.error ?? "")")
       #expect(sent == ["- Fix item 3.\n- Fix the failing checks on #42."])
+    }
+  }
+}
+
+/// A card holds its own option Fix item 3, then a PR rule's Fix the checks. A poll swaps the rule for failed Depot CI
+/// for the rule for failed GitHub checks, which has the same label and action and another message (#1107).
+@Suite struct ChangedMessageChoiceTests {
+  static let own = "Fix item 3."
+  static let githubMessage = "Fix the failing checks on #42."
+
+  /// Whether the user clicks an option alone or submits it as a pick of a multi-select card.
+  enum Way: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case clicked, picked
+
+    var testDescription: String { rawValue }
+  }
+
+  private static func failingPR(onDepot: Bool) -> PullRequest {
+    var pr = readyToMergePR()
+    pr.checks = "FAILURE"
+    if onDepot { pr.depot = sampleDepot(headSha: head, errors: ["ci.yml doesn't compile"]) }
+    return pr
+  }
+
+  private static func withCard(_ way: Way, _ body: (Service, TriageItem) throws -> Void) throws {
+    try withQueuedCard(failingPR(onDepot: true), [("Fix item 3", own)], multiSelect: way == .picked) { service, shown in
+      try #require(shown.options.prefix(2).map(\.label) == ["Fix item 3", "Fix the checks"], "\(shown.options)")
+      try #require(shown.options[1].message?.contains("Depot CI") == true, "\(shown.options)")
+      try body(service, shown)
+    }
+  }
+
+  private static func swapRule(_ service: Service, _ shown: TriageItem) throws {
+    service.apply([event("pr", 4, ["pr": try JSON(encoding: failingPR(onDepot: false)), "comments": []])], to: "s1")
+    let now = try service.shownItem("s1")
+    try #require(now.ref == shown.ref)
+    try #require(now.options.count > 1)
+    try #require(now.options[1].label == shown.options[1].label)
+    try #require(now.options[1].action == shown.options[1].action)
+    try #require(now.options[1].message == githubMessage)
+  }
+
+  /// Chooses the option with the 1-based number as the app does. `message` is left out when it is nil.
+  private static func choose(
+    _ service: Service, _ shown: TriageItem, _ way: Way, option number: Int = 2, message: JSON?
+  ) -> Response {
+    let option = shown.options[number - 1]
+    var args: [String: JSON] = ["session": "s1", "ref": .string(shown.ref)]
+    switch way {
+    case .clicked:
+      args["option"] = .string(String(number))
+      args["label"] = .string(option.label)
+      args["action"] = .string(option.action.rawValue)
+      args["message"] = message
+    case .picked:
+      args["options"] = [.string(String(number))]
+      args["labels"] = [.string(option.label)]
+      args["messages"] = message.map { [$0] }
+    }
+    return service.handleOnLargeStack(Request(op: "choose", args: .object(args)))
+  }
+
+  @Test(arguments: Way.allCases)
+  func aChoiceWhoseMessageChangedUnderItsLabelIsRefused(_ way: Way) throws {
+    try Self.withCard(way) { service, shown in
+      try Self.swapRule(service, shown)
+
+      let response = Self.choose(service, shown, way, message: .string(shown.options[1].message!))
+
+      try expectStale(response, service)
+    }
+  }
+
+  @Test(arguments: Way.allCases)
+  func aChoiceWithTheMessageThatTheOptionStillHasIsSent(_ way: Way) throws {
+    try Self.withCard(way) { service, shown in
+      let message = try #require(shown.options[1].message)
+
+      let response = Self.choose(service, shown, way, message: .string(message))
+
+      #expect(response.ok, "\(response.error ?? "")")
+      #expect(try sentTexts(service) == [message])
+    }
+  }
+
+  @Test(arguments: Way.allCases)
+  func aChoiceOfAnotherOptionThanTheChangedOneIsSent(_ way: Way) throws {
+    try Self.withCard(way) { service, shown in
+      try Self.swapRule(service, shown)
+
+      let response = Self.choose(service, shown, way, option: 1, message: .string(Self.own))
+
+      #expect(response.ok, "\(response.error ?? "")")
+      #expect(try sentTexts(service) == [Self.own])
+    }
+  }
+
+  @Test(arguments: Way.allCases)
+  func anOlderClientThatSendsNoMessageSendsWhatTheOptionHoldsNow(_ way: Way) throws {
+    try Self.withCard(way) { service, shown in
+      try Self.swapRule(service, shown)
+
+      let response = Self.choose(service, shown, way, message: nil)
+
+      #expect(response.ok, "\(response.error ?? "")")
+      #expect(try sentTexts(service) == [Self.githubMessage])
+    }
+  }
+
+  /// A value that sbd can't compare must not turn the check off.
+  @Test(
+    arguments: Way.allCases, [Named<JSON>("a number", 5), Named<JSON>("null", .null), Named<JSON>("a list", ["a"])])
+  func aMalformedMessageIsRefusedWithItsOwnError(_ way: Way, _ message: Named<JSON>) throws {
+    try Self.withCard(way) { service, shown in
+      let response = Self.choose(service, shown, way, message: message.value)
+      let sent = try sentTexts(service)
+
+      #expect(!response.ok)
+      #expect(response.error?.contains("message") == true, "\(response.error ?? "sent")")
+      #expect(response.error?.contains("new item since you looked") != true, "\(response.error ?? "sent")")
+      #expect(sent == [])
+    }
+  }
+
+  @Test(arguments: [Named<JSON>("too few", []), Named<JSON>("too many", ["a", "b"]), Named<JSON>("a string", "a")])
+  func messagesThatDontMatchTheOptionsOneForOneAreRefused(_ messages: Named<JSON>) throws {
+    try Self.withCard(.picked) { service, shown in
+      let response = service.handleOnLargeStack(
+        Request(
+          op: "choose",
+          args: ["session": "s1", "ref": .string(shown.ref), "options": ["2"], "messages": messages.value]))
+      let sent = try sentTexts(service)
+
+      #expect(!response.ok)
+      #expect(response.error?.contains("messages") == true, "\(response.error ?? "sent")")
+      #expect(sent == [])
+    }
+  }
+}
+
+/// `send` runs after `choose` has checked the item, and it can first wait for a starting claude or for a host (#1105).
+@Suite struct ItemChangedBeforeTheSendTests {
+  static let choices: [(CardMessage, String)] = [
+    (.ownOption, "Ship it"), (.ruleOption, "Merge main"), (.reviewThreadOption, "Evaluate review comments"),
+    (.reviewThreadOption, "Address review comments"),
+  ]
+
+  /// Runs `body` with the item and the request that sbd makes from a choice of its option with the label.
+  private static func withChosen(
+    _ message: CardMessage, _ label: String, _ body: (Service, TriageItem, Request) throws -> Void
+  ) throws {
+    try AnsweredSummaryCardServiceTests.withCard(message) { service, item in
+      let i = try #require(item.options.firstIndex { $0.label == label }, "\(item.options.map(\.label))")
+      let args: JSON = [
+        "session": "s1", "ref": .string(item.ref), "option": .string(String(i + 1)), "label": .string(label),
+      ]
+      nonisolated(unsafe) let unsafe = service
+      let chosen = try onLargeStack { try unsafe.queue.sync { try unsafe.chooseRequest(args, caller: .inProcess) } }
+      try #require(chosen.op == "send")
+      try body(service, item, chosen)
+    }
+  }
+
+  @Test(arguments: choices)
+  func aChoiceIsNotQueuedOnceAPromptTakesOverTheItem(_ message: CardMessage, _ label: String) throws {
+    try Self.withChosen(message, label) { service, item, chosen in
+      service.apply(
+        [event("PermissionRequest", 5, ["tool_name": "Bash", "tool_input": ["command": "ls"]])], to: "s1")
+      try #require(try service.shownItem("s1").ref != item.ref)
+
+      let response = service.handleOnLargeStack(chosen)
+
+      try expectStale(response, service)
+    }
+  }
+
+  @Test(arguments: choices)
+  func aChoiceOnTheSameItemIsQueued(_ message: CardMessage, _ label: String) throws {
+    try Self.withChosen(message, label) { service, _, chosen in
+      let response = service.handleOnLargeStack(chosen)
+      let sent = try AnsweredSummaryCardServiceTests.sent(service).map { $0.data["text"] }
+
+      #expect(response.ok, "\(response.error ?? "")")
+      #expect(sent == [chosen.args["text"]])
     }
   }
 }

@@ -1930,7 +1930,8 @@ final class BoardModel: ObservableObject {
     if let s = try? JSONCoding.convert(reply, to: SessionSummary.self) { lastSeen[id] = s }
   }
 
-  /// Clicks the item's option. `text` is what the user typed for a reply
+  /// Clicks the item's option. sbd refuses the click when the option no longer has `label` or no longer sends
+  /// `message`, the texts that the user saw. `text` is what the user typed for a reply
   /// option, or the reviewers, separated by commas, for a review request.
   /// `threads` are the root ids of the review threads to fix. sbd fixes the
   /// legit threads when it is nil. `seen` are the root ids of the covered
@@ -1938,7 +1939,8 @@ final class BoardModel: ObservableObject {
   /// covered now. `sent` runs once sbd accepts the choice.
   func choose(
     _ session: String, ref: String, option number: Int, action: TriageAction, label: String? = nil,
-    text: String? = nil, threads: Set<Int64>? = nil, seen: Set<Int64>? = nil, sent: (() -> Void)? = nil
+    message: String? = nil, text: String? = nil, threads: Set<Int64>? = nil, seen: Set<Int64>? = nil,
+    sent: (() -> Void)? = nil
   ) {
     let key = "\(session)/\(number)"
     // The Board's merge buttons read `merging`, so a merge from the card shows there too.
@@ -1951,6 +1953,7 @@ final class BoardModel: ObservableObject {
       "action": .string(action.rawValue),
     ]
     if let label { args["label"] = .string(label) }
+    if let message { args["message"] = .string(message) }
     if let text { args["text"] = .string(text) }
     if let threads { args["threads"] = Self.threadIDs(threads) }
     if let seen { args["seen"] = Self.threadIDs(seen) }
@@ -1990,14 +1993,15 @@ final class BoardModel: ObservableObject {
   }
 
   /// Submits a multi-select card's ticked options, by number, as one reply. sbd refuses the submit when a number no
-  /// longer names the option with its label. `labels` also make a submit of another option under the same number a
-  /// different action for the error banner.
+  /// longer names the option with its label and message. `labels` and `messages` also make a submit of another option
+  /// under the same number a different action for the error banner.
   func choose(_ session: String, picks: OptionPicks) {
     let key = "\(session)/picks"
     guard picks.canSubmit else { return }
     let args: [String: JSON] = [
       "session": .string(session), "options": .array(picks.keys.map(JSON.string)),
-      "labels": .array(picks.labels.map(JSON.string)), "ref": .string(picks.ref),
+      "labels": .array(picks.labels.map(JSON.string)), "messages": .array(picks.messages.map(JSON.string)),
+      "ref": .string(picks.ref),
     ]
     performOnce(key, in: \.choosing, "choose", args, advance: inboxAdvance(for: session))
   }

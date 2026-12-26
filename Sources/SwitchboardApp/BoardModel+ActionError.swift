@@ -42,12 +42,15 @@ struct UserAction: Equatable {
   /// the Inbox item that the first one answered. A `choose` clicks one button of an Inbox item. Its `label` names the
   /// button, its `text` can name the reviewers, `threads` and `seen` name the review threads, and `options` are the
   /// picks of a multi-select reply. `labels` name the option at each pick, because a poll can put another option
-  /// under the same number. A `note` with another text or kind is another note. A `group-link-add` with another URL
-  /// adds another link.
+  /// under the same number. `message` and `messages` tell two options with the same label apart. A `note` with another
+  /// text or kind is another note. A `group-link-add` with another URL adds another link.
   private static let targets: [String: Set<String>] = [
     "new": ["path", "host", "issue", "parent"], "followup-add": ["repository", "branch"], "send": ["session"],
     "manager": ["new", "text"],
-    "choose": ["session", "ref", "option", "options", "labels", "action", "label", "text", "threads", "seen"],
+    "choose": [
+      "session", "ref", "option", "options", "labels", "messages", "action", "label", "message", "text", "threads",
+      "seen",
+    ],
     "note": ["session", "text", "kind"], "group-link-add": ["group", "url"],
   ]
 

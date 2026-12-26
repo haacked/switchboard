@@ -128,6 +128,11 @@ public struct TriageOption: Codable, Equatable, Sendable {
   /// sbd wrote its text, so `PRCrossCheck` does not read that text. Nil for every other option.
   public var byRule: Bool?
 
+  /// The text that a click on a `send` or `answer` option sends. Nil for every other action.
+  public var sentText: String? { isCheckable ? messageOrLabel : nil }
+
+  public var messageOrLabel: String { message ?? label }
+
   /// Whether the user gives the link of the Slack thread, because a `pause` option has none.
   public var needsThreadLink: Bool { action == .pause && until == nil }
 
@@ -1295,7 +1300,7 @@ public enum Triage {
   /// their labels separated by commas, as `Card.match` reads them. Messages
   /// go one per line as a list, or alone for a single pick.
   public static func message(for picks: [TriageOption]) -> String {
-    let texts = picks.map { $0.message ?? $0.label }
+    let texts = picks.map(\.messageOrLabel)
     if picks.first?.action == .answer { return texts.joined(separator: ", ") }
     return texts.count == 1 ? texts[0] : texts.map { "- \($0)" }.joined(separator: "\n")
   }
