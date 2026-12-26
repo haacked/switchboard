@@ -108,7 +108,7 @@ private final class Pane {
   func update(stopped: Bool, queued: Bool = false) {
     view.capture = TerminalCapture(
       hold: { [weak self] in self?.holding == true ? 1 : nil },
-      keysReachClaude: { [weak self] in self?.keysReachClaude ?? false },
+      keysReachClaude: { [weak self] in self?.keysReachClaude ?? false }, showsStopped: { false },
       take: { [weak self] key in
         guard let self else { return }
         taken.append(key)
@@ -1228,6 +1228,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     try #require(model.held.inputs["a"]?.isQuiet == true)
     pane.compose("に")
 
+    model.apply(.success(model.allSessions), followups: nil)
     if byClick { model.handleHeld(.key(.click), "a") }
     await settle { model.held.inputs["a"] == nil }
 
@@ -1268,6 +1269,27 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
 
     #expect(sent == "b")
     #expect(model.held.kept["a"] == nil)
+  }
+
+  /// The view last redrew while claude ran, and the list has shown since that claude stopped.
+  @Test func aPasteBeforeThePaneRedrawsAsStoppedStartsAHold() async throws {
+    let model = appliedModel([needsItem("a", state: .waiting)])
+    model.send = stub.send
+    let pane = makePane(on: model)
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
+    stub.hold("open")
+    try await pane.program.start()
+    pane.view.stopped = false
+    pane.clipboard = "new draft"
+    model.apply(.success([stoppedSession()]), followups: nil)
+
+    let sent = try await pane.program.bytes { pane.terminal.paste(self) }
+
+    #expect(sent == "")
+    #expect(model.held.inputs["a"]?.text == "new draft")
   }
 
   /// The commit of text that the user still composes has nowhere to go but the card, because a dialog could get it.
@@ -1320,6 +1342,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
       #expect(pane.terminal.hasMarkedText())
       #expect(model.terminalCapture(for: "a").captures())
       pane.terminal.insertText("に", replacementRange: noRange)
+      model.apply(.success(model.allSessions), followups: nil)
       await settle { model.held.inputs["a"] == nil }
     }
 

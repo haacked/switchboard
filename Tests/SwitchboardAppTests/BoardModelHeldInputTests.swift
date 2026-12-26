@@ -524,7 +524,7 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
   }
 
   /// A quiet hold without a timer would swallow the pane's keys for good.
-  @Test func escInAQueuedHoldDiscardsAndThenFreesThePane() async {
+  @Test func escInAQueuedHoldDiscardsAndThenFreesThePane() async throws {
     defer { stub.finish() }
     let model = makeModel([queuedSession()])
     take(.text("x"), model)
@@ -534,7 +534,7 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     #expect(model.held.notices["a"] == "Your text was discarded.")
     #expect(model.held.kept["a"] == nil)
     #expect(model.held.timers["a"] != nil)
-    await settle { !model.terminalCapture(for: "a").captures() }
+    try await quietEnds(model)
     #expect(!model.terminalCapture(for: "a").captures())
     #expect(model.held.timers["a"] == nil)
     #expect(stub.ops == [])
@@ -554,7 +554,9 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     return model
   }
 
+  /// The app asks for a new list when a hold goes quiet, and the hold lasts until it arrives.
   private func quietEnds(_ model: BoardModel) async throws {
+    model.apply(.success(model.allSessions), followups: nil)
     await settle { !model.terminalCapture(for: "a").captures() }
     try #require(!model.terminalCapture(for: "a").captures())
   }
@@ -757,7 +759,7 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
 
     take(.text("y"), model)
     #expect(model.terminalCapture(for: "a").captures())
-    await settle { !model.terminalCapture(for: "a").captures() }
+    try await quietEnds(model)
 
     #expect(!model.terminalCapture(for: "a").captures())
     #expect(model.held.kept["a"]?.text == "xy")
@@ -798,6 +800,7 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     try #require(model.held.notices["a"] != nil && model.held.inputs["a"]?.isQuiet == true)
 
     model.dismissHeldNotice("a")
+    #expect(model.terminalCapture(for: "a").captures())
     model.apply(.success([stoppedSession()]), followups: nil)
 
     #expect(model.held.notices["a"] == nil)
@@ -827,7 +830,7 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     take(.text("x"), model)
     take(.cancel, model)
     try #require(model.held.notices["a"] != nil)
-    await settle { !model.terminalCapture(for: "a").captures() }
+    try await quietEnds(model)
 
     take(.text("y"), model)
 
@@ -1174,7 +1177,7 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     #expect(model.terminalCapture(for: "a").captures())
     #expect(model.held.inputs["a"]?.isQuiet == true)
     #expect(model.held.notices["a"] == nil)
-    await settle { !model.terminalCapture(for: "a").captures() }
+    try await quietEnds(model)
     #expect(!model.terminalCapture(for: "a").captures())
     #expect(model.terminalCapture(for: "a").keysReachClaude())
     #expect(stub.ops == ["open", "type-held"])

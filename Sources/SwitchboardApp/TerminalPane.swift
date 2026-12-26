@@ -108,6 +108,8 @@ struct TerminalCapture {
   /// Whether claude reads the keys, because the last list of sessions shows that it runs or shows a dialog. The pane
   /// can still be `stopped` then.
   var keysReachClaude: () -> Bool
+  /// Whether the last list shows that claude is stopped. The pane learns of it only when it redraws.
+  var showsStopped: () -> Bool
   /// Takes one key or paste. Text starts a hold and wakes the session when none lasts.
   var take: (HeldInput.Key) -> Void
 
@@ -266,7 +268,7 @@ final class PaddedTerminalView: NSView {
 
   private var holds: Bool { capture?.captures() == true }
   /// Whether claude is stopped, as far as anyone knows.
-  private var isStopped: Bool { stopped && capture?.keysReachClaude() != true }
+  private var isStopped: Bool { (stopped || capture?.showsStopped() == true) && capture?.keysReachClaude() != true }
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()

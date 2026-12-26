@@ -586,6 +586,7 @@ private struct Held {
 
     #expect(held.input.isQuiet)
     #expect(held.notices.isEmpty)
+    held.list(live: false)
     held.advance(Self.quiet)
     #expect(!held.input.captures)
   }
@@ -654,6 +655,7 @@ private struct Held {
     #expect(held.input.isQuiet)
     #expect(held.notices.isEmpty)
     #expect(held.sends.count == 1)
+    held.list(live: false)
     held.advance(Self.quiet)
     #expect(!held.input.captures)
   }
@@ -983,6 +985,7 @@ private struct Held {
   private func discarded() -> Held {
     var held = Phase.waiting.held
     held.key(.cancel)
+    held.list(live: false)
     return held
   }
 
@@ -1053,32 +1056,58 @@ private struct Held {
     }
   }
 
-  @Test(arguments: QuietStart.allCases, [true, false])
-  func aDismissedHoldEndsOnceANewListAndTheDismissCame(_ start: QuietStart, listFirst: Bool) {
-    var held = start.held
+  /// What ends a quiet hold, once a new list has arrived too.
+  enum QuietEnd: CaseIterable {
+    case dismiss, click, pause
 
-    if listFirst { held.list(live: false) } else { held.handle(.dismissed) }
+    fileprivate func apply(to held: inout Held) {
+      switch self {
+      case .dismiss: held.handle(.dismissed)
+      case .click: held.key(.click)
+      case .pause: held.advance(HeldInputTests.quiet)
+      }
+    }
+  }
+
+  nonisolated static let quietEnds = QuietStart.allCases.flatMap { start in
+    QuietEnd.allCases.map { Named("\(start), \($0)", (start: start, end: $0)) }
+  }
+
+  @Test(arguments: quietEnds, [true, false])
+  func aQuietHoldEndsOnceANewListAndItsEndCame(_ row: Named<(start: QuietStart, end: QuietEnd)>, listFirst: Bool) {
+    var held = row.value.start.held
+
+    if listFirst { held.list(live: false) } else { row.value.end.apply(to: &held) }
     #expect(held.input.isQuiet)
-    if listFirst { held.handle(.dismissed) } else { held.list(live: false) }
+    if listFirst { row.value.end.apply(to: &held) } else { held.list(live: false) }
 
     #expect(!held.input.captures)
   }
 
   /// The app's last list can show a claude that has stopped since, and its pane would lose the key.
-  @Test(arguments: QuietStart.allCases, [0, quiet, hour])
-  func textTypedAfterADismissAndBeforeTheNextListIsKept(_ start: QuietStart, later: Int64) {
-    var held = start.held
+  @Test(arguments: quietEnds, [0, quiet, hour])
+  func textTypedBeforeTheNextListIsKept(_ row: Named<(start: QuietStart, end: QuietEnd)>, later: Int64) {
+    var held = row.value.start.held
     let before = held.keeps.count
-    held.handle(.dismissed)
+    row.value.end.apply(to: &held)
     held.advance(later)
 
     held.key(.text("n"))
     held.key(.text("ew"))
 
     #expect(held.keeps.dropFirst(before).map(\.text) == ["n", "ew"])
-    #expect(held.input.isQuiet)
     held.list(live: true)
+    held.advance(Self.quiet)
     #expect(!held.input.captures)
+  }
+
+  @Test func theReasonForTextTypedAfterADiscardNamesTheMissingList() {
+    var held = QuietStart.discarded.held
+    held.handle(.dismissed)
+
+    held.key(.text("new"))
+
+    #expect(held.keeps.map(\.reason) == ["The app had not seen yet whether claude runs, so it kept this text."])
   }
 
   /// Whatever ends the composition, the key after it goes to the terminal.
@@ -1188,6 +1217,7 @@ private struct Held {
     #expect(held.notices == ["Your text was discarded."])
     #expect(held.keeps.isEmpty)
     #expect(held.input.isQuiet)
+    held.list(live: false)
     held.advance(Self.quiet)
     #expect(!held.input.captures)
     #expect(held.sends.isEmpty)
@@ -1553,6 +1583,8 @@ private struct Held {
     let sent = held.sends.count
     held.runAMinute()
     #expect(held.sends.count == sent)
+    #expect(held.input.captures)
+    held.list(live: false)
     #expect(!held.input.captures)
   }
 
@@ -1754,6 +1786,7 @@ private struct Held {
     case .isCancelled:
       held.composing = false
       held.key(.cancel)
+      held.list(live: false)
       held.advance(Self.quiet)
       #expect(!held.input.captures)
       #expect(held.keeps.isEmpty)
@@ -1763,6 +1796,7 @@ private struct Held {
       #expect(held.keeps.isEmpty)
     case .isCancelledBeforeAClick:
       held.composing = false
+      held.list(live: false)
       held.key(.click)
       #expect(!held.input.captures)
       #expect(held.keeps.isEmpty)
@@ -1912,6 +1946,7 @@ private struct Held {
   private static func kept() -> Held {
     var held = Entrance.startedQueued.asking
     held.reply(.refused, reason: reason)
+    held.list(live: false)
     return held
   }
 
@@ -1972,6 +2007,7 @@ private struct Held {
     #expect(held.keeps.map(\.continues) == [false, true])
     #expect(held.keeps.allSatisfy { !$0.reason.contains(HeldInput.composedDiscarded) })
     #expect(held.notices.isEmpty)
+    held.list(live: false)
     held.advance(Self.quiet)
     #expect(!held.input.captures)
   }

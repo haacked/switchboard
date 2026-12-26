@@ -53,6 +53,7 @@ extension BoardModel {
       keysReachClaude: { [weak self] in
         self?.allSessions.first { $0.id == id }.map { $0.live || Self.showsDialog($0) } ?? false
       },
+      showsStopped: { [weak self] in self?.allSessions.first { $0.id == id }?.showsStoppedClaude ?? false },
       take: { [weak self] in self?.takeInput($0, id) })
   }
 

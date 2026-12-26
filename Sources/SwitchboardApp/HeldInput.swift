@@ -83,7 +83,9 @@ struct HeldInput: Equatable {
     /// `composed` says that the user composed text since the hold last asked for a list. A list can be older than
     /// the end of that composition, so the hold asks again.
     case settled(until: Int64, composed: Bool = false)
-    /// The hold gave up the text, and the user can still be typing the rest of it.
+    /// The hold gave up the text, and the user can still be typing the rest of it. It ends once the user pauses or
+    /// releases it, and never before a new list. An older one can show a claude that has stopped since, and the pane
+    /// would lose the next key.
     case quiet(Quiet)
     case ended
   }
@@ -93,9 +95,8 @@ struct HeldInput: Equatable {
     var rest = Rest.discarded
     /// Whether a list that the app asked for since the hold went quiet has arrived.
     var listed = false
-    /// Whether the user dismissed what the hold showed. The hold then ends once `listed` is true, and not
-    /// before. An older list can show a claude that has stopped since, and the pane would lose the next key.
-    var dismissed = false
+    /// Whether the user dismissed what the hold showed or clicked in the terminal, so the hold needs no pause.
+    var released = false
   }
 
   /// What happens to the text that the user types while the hold is quiet.
@@ -198,7 +199,7 @@ struct HeldInput: Equatable {
       case .reply(let reply): replied(reply, now: now)
       case .replyFailed(let reason): replyFailed(reason, now: now)
       case .listed(let live, let dialog, _): listed(live: live, dialog: dialog, now: now, composing: composing)
-      case .dismissed: dismissed()
+      case .dismissed: release()
       case .tick: []
       }
     // The pane drops the text that an input method composes with every notice. That text was in no request. A hold
@@ -212,12 +213,11 @@ struct HeldInput: Equatable {
 
   private mutating func take(_ key: Key, now: Int64, composing: Bool) -> [Effect] {
     switch phase {
-    // Text that the user still composes is kept too, so only its end lets a click end the hold.
-    case .quiet(var quiet) where key != .click || (composing && quiet.rest != .discarded):
+    case .quiet where key == .click: return release()
+    case .quiet(var quiet):
       quiet.until = now + Self.quietMs
       phase = .quiet(quiet)
       return keepRest(key)
-    case .quiet: phase = .ended
     case .cancelling, .ended: break
     case .asking(let becomes) where key == .cancel: phase = .cancelling(becomes: becomes)
     case .opening, .queued, .waiting, .asking, .settled:
@@ -344,13 +344,20 @@ struct HeldInput: Equatable {
     return []
   }
 
-  /// Keeps what the user types before the hold ends, also after a discard, because that text is new.
-  private mutating func dismissed() -> [Effect] {
+  private mutating func release() -> [Effect] {
     guard case .quiet(var quiet) = phase else { return [] }
-    quiet.dismissed = true
-    if quiet.rest == .discarded { quiet.rest = .kept(reason: Self.notListed, continues: false) }
+    quiet.released = true
     phase = .quiet(quiet)
     return []
+  }
+
+  /// Ends a quiet hold whose user paused or released it. Without a new list the hold goes on, and keeps what the user
+  /// types from now on, also after a discard, because that text is new.
+  private mutating func endQuiet(_ quiet: Quiet) {
+    guard !quiet.listed else { return clear(.ended) }
+    var quiet = quiet
+    if quiet.rest == .discarded { quiet.rest = .kept(reason: Self.notListed, continues: false) }
+    phase = .quiet(quiet)
   }
 
   private mutating func advance(now: Int64, composing: Bool) -> [Effect] {
@@ -381,7 +388,7 @@ struct HeldInput: Equatable {
     case .quiet(var quiet) where composing && quiet.rest != .discarded:
       quiet.until = now + Self.quietMs
       phase = .quiet(quiet)
-    case .quiet(let quiet) where quiet.dismissed ? quiet.listed : now >= quiet.until: clear(.ended)
+    case .quiet(let quiet) where quiet.released || now >= quiet.until: endQuiet(quiet)
     case .opening, .queued, .waiting, .settled, .quiet, .ended: break
     }
     return []
