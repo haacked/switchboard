@@ -1930,6 +1930,13 @@ final class BoardModel: ObservableObject {
     if let s = try? JSONCoding.convert(reply, to: SessionSummary.self) { lastSeen[id] = s }
   }
 
+  /// Clicks `option`, which the user saw under the number. sbd refuses the click when the option's label, action, or
+  /// message changed since then.
+  func choose(_ session: String, ref: String, option number: Int, _ option: TriageOption) {
+    choose(
+      session, ref: ref, option: number, action: option.action, label: option.label, message: option.sentText)
+  }
+
   /// Clicks the item's option. sbd refuses the click when the option no longer has `label` or no longer sends
   /// `message`, the texts that the user saw. `text` is what the user typed for a reply
   /// option, or the reviewers, separated by commas, for a review request.

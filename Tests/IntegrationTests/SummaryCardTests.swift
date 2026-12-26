@@ -687,6 +687,26 @@ extension Instance {
     #expect(sbd.ghMerges().isEmpty)
   }
 
+  /// Merge sends no message, so sb sends no `messages`. sbd's error then names the option.
+  @Test func choosingMergeWithAnotherOptionSaysThatItRunsOnItsOwn() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withMergeStub(github)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+    try sbd.poll()
+    let card: JSON = ["summary": "One review item.", "multiSelect": true, "options": [Self.fixes[0]]]
+    try sbd.setSummary(s.id, card.text)
+    let shown = try #require(try sbd.get(s.id).triage)
+    try #require(shown.options.prefix(2).map(\.label) == ["Fix item 3", "Merge #18303"], "\(shown.options)")
+    let sent = try sbd.sentTexts(s.id)
+
+    let r = try sbd.run(["choose", s.id, "1,2"])
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("\"Merge #18303\" runs on its own"), "\(r.stderr)")
+    #expect(try sbd.sentTexts(s.id) == sent)
+    #expect(sbd.ghMerges().isEmpty)
+  }
+
   /// The proxy holds sb's read of the card while a poll puts ann in place of bob, so Address the review keeps its
   /// label and names another reviewer.
   @Test(arguments: ["Address the review", "1,2"])

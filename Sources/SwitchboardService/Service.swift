@@ -2506,9 +2506,10 @@ public final class Service {
 
   /// Whether a send that names the item `ref` answers the session's own summary card. `choose` says so in
   /// `answersCard`. Otherwise only text that the user typed in the Inbox field answers it. A slash command, such as
-  /// /compact, and the Board's Merge main button don't. It throws for any choice, also of a PR rule's option, once
-  /// `ref` no longer names the item. The item can change after `choose` checks it, because the send can first wait
-  /// for a starting claude or a host.
+  /// /compact, and the Board's Merge main button don't. It throws for a request that carries `answersCard`, true or
+  /// false, once `ref` no longer names the item. The item can change after `choose` checks it, because the send can
+  /// first wait for a starting claude or a host. A reply to the operator's report carries no `answersCard`, because it
+  /// goes to the operator and its `ref` can name an item of another session.
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
     let chosen = args["answersCard"]?.bool
     if chosen != nil, summary(id).triage?.ref != ref {

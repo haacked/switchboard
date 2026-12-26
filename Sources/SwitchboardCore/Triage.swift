@@ -158,7 +158,7 @@ public struct TriageOption: Codable, Equatable, Sendable {
   /// queue adds the PR to that queue.
   public func effect(mergeMethod: MergeMethod?) -> String {
     switch action {
-    case .send: return "Sends: \(oneLine(message ?? label, max: 200))"
+    case .send: return "Sends: \(oneLine(messageOrLabel, max: 200))"
     case .reply: return "Sends the text you type"
     case .merge: return mergeMethod?.enqueues == true ? "Adds the PR to its merge queue" : "Merges the PR"
     case .dismiss: return "Hides the merge card until the PR gets a new commit or a new turn starts"
@@ -171,7 +171,7 @@ public struct TriageOption: Codable, Equatable, Sendable {
     case .allow: return "Allows the prompt"
     case .allowAutoMode: return "Allows the prompt and switches the session to auto mode"
     case .deny: return "Denies the prompt"
-    case .answer: return "Answers: \(oneLine(message ?? label, max: 200))"
+    case .answer: return "Answers: \(oneLine(messageOrLabel, max: 200))"
     case .evaluateThreads: return "Asks the session to judge each review thread and change nothing"
     case .addressThreads: return "Asks the session to fix the checked threads and draft a reply to each thread"
     }

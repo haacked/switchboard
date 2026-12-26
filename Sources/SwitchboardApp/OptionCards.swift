@@ -169,7 +169,7 @@ struct OptionPicks: Equatable {
     guard !chosen.isEmpty else { return Self.prompt }
     guard chosen.count > 1, chosen[0].action == .send else { return Triage.combined(chosen).effect(mergeMethod: nil) }
     // `effect` puts the text on one line. Several messages read better as the list that they send.
-    return "Sends:\n" + chosen.map { "- \(oneLine($0.message ?? $0.label, max: 200))" }.joined(separator: "\n")
+    return "Sends:\n" + chosen.map { "- \(oneLine($0.messageOrLabel, max: 200))" }.joined(separator: "\n")
   }
 }
 
@@ -291,9 +291,7 @@ struct OptionButton: View {
         if let onClick {
           onClick()
         } else {
-          model.choose(
-            session.id, ref: ref, option: number, action: option.action, label: option.label,
-            message: option.sentText)
+          model.choose(session.id, ref: ref, option: number, option)
         }
       } label: {
         OptionCardLabel(

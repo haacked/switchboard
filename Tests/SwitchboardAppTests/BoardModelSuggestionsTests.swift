@@ -96,12 +96,16 @@ import Testing
   }
 
   @Test func chooseSendsTheMessageThatTheUserSaw() async {
-    let sent = await firstRequest {
-      $0.choose("a", ref: "summary:1", option: 1, action: .send, label: "Fix it", message: "Fix the checks.")
-    }
+    let option = TriageOption(label: "Fix it", action: .send, message: "Fix the checks.")
 
-    #expect(sent.args["label"] == "Fix it")
-    #expect(sent.args["message"] == "Fix the checks.")
+    let sent = await firstRequest { $0.choose("a", ref: "summary:1", option: 1, option) }
+
+    #expect(sent.op == "choose")
+    #expect(
+      sent.args == [
+        "session": "a", "option": "1", "ref": "summary:1", "action": "send", "label": "Fix it",
+        "message": "Fix the checks.",
+      ])
   }
 
   @Test func chooseSendsTheTickedOptionsAndTheirTextsByNumber() async {
