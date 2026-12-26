@@ -66,7 +66,7 @@ extension BoardModel {
     let shown = Set(board.map(\.id))
     let pending = pendingSelection
     let inbox = Set(sessions.map(\.id))
-    let first = triage.first?.id
+    let first = firstInboxRow
     let views = Set(shownMainViews)
     return { location in
       if let view = location.place.mainView, !views.contains(view) { return nil }

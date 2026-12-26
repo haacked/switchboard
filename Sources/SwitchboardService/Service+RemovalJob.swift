@@ -88,6 +88,7 @@ extension Service {
   /// folder that can't move back keeps the removal, and so does one whose
   /// worktree record git already dropped.
   /// Both drop a removal that the session asked for and that hasn't stopped the session, before any refusal.
+  /// `rm-retry` makes the removal the user's, so the job runs it as it runs one that the user queued.
   /// Both refuse a session with no failed removal. `removal-notices` lists the notices,
   /// oldest first. `removal-notice-dismiss` deletes the notice `id`.
   func removalRequest(_ op: String, _ args: JSON) throws -> JSON {
@@ -100,8 +101,10 @@ extension Service {
         $0.removal?.state = .queued
         $0.removal?.notBefore = nowMs()
         $0.removal?.error = nil
-        // The user asks for this delete, so a prompt since the session's own request doesn't drop it.
+        // The user asks for this delete. So a prompt since the session's own request doesn't drop it, and neither do
+        // the checks of a removal that the sweep queued.
         $0.removal?.prompts = nil
+        $0.removal?.auto = false
       }
       removalOrder.append(id)
       runRemovals()
@@ -300,7 +303,7 @@ extension Service {
   /// failure before the session is forgotten records the removal as failed
   /// with `rm`'s message, and the session stays. A branch or remote branch
   /// that stayed becomes a removal notice, stored as the session is forgotten.
-  /// A turn that runs when the job would stop a removal that the
+  /// A turn that runs, or a message that waits, when the job would stop a removal that the
   /// `removeDoneAfterDays` sweep queued drops the removal instead, unless an
   /// earlier run moved the folder to the trash. A removal that the session asked for goes to `settleSelfRemoval` then.
   /// When such a removal fails after something cancelled it, and its folder is in place, the job drops it instead.
