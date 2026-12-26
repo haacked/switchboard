@@ -21,9 +21,7 @@ struct InboxView: View {
       let hiddenKept = model.hiddenKeptText
       let scope = model.filter.scope
       ContentUnavailableView {
-        Label(
-          emptyTitle,
-          systemImage: "checkmark.circle")
+        Label(emptyTitle, systemImage: "checkmark.circle")
       } description: {
         Text(Self.emptyMessage(hiddenNeedingYou: hidden, hiddenKeptText: hiddenKept, scope: scope))
       } actions: {
@@ -37,9 +35,7 @@ struct InboxView: View {
         TriageList()
           .overlay {
             if model.inboxRows.isEmpty {
-              ContentUnavailableView(
-                emptyTitle,
-                systemImage: "checkmark.circle")
+              ContentUnavailableView(emptyTitle, systemImage: "checkmark.circle")
             }
           }
       } detail: {

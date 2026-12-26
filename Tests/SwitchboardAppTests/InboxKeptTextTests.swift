@@ -46,7 +46,6 @@ private func model(kept: [String], items: [SessionSummary] = []) throws -> Board
 private func closed(_ s: SessionSummary) -> SessionSummary {
   var s = prompted(s)
   s.cards = []
-  s.reason = "working (0 min)"
   return s
 }
 
@@ -85,8 +84,7 @@ private func inbox(_ model: BoardModel) -> HostedView {
 
   /// A highlighted session with kept text doesn't join the Highlighted section, which comes first.
   @Test func theSessionsWithKeptTextComeAfterEveryItem() throws {
-    var highlighted = needsItem("k2", state: .working)
-    highlighted.triage = nil
+    var highlighted = prompted(needsItem("k2"))
     highlighted.highlighted = true
     let model = try model(
       kept: ["k1", "k2"], items: [needsItem("a", state: .canContinue), needsItem("b", state: .needsYou)])
@@ -207,14 +205,8 @@ private func inbox(_ model: BoardModel) -> HostedView {
 
   @Test func anInboxWhoseFilterHidesKeptTextSaysSo() throws {
     let model = try model(kept: ["a"])
-    var other = orgSession("b", "PostHog/posthog")
-    other.triage = nil
-    var hidden = try #require(model.allSessions.first)
-    hidden.cwd = "/r/a"
-    hidden.repo = "/r/a"
-    hidden.repository = "haacked/x"
-    hidden.repositoryRead = true
-    model.apply(.success([hidden, other]), followups: nil)
+    model.apply(
+      .success([prompted(orgSession("a", "haacked/x")), prompted(orgSession("b", "PostHog/posthog"))]), followups: nil)
     model.orgFilter = posthogOnly
 
     #expect(model.inboxRows.isEmpty)
