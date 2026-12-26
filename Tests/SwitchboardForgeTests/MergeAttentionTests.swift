@@ -1135,6 +1135,15 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
     return try #require(Triage.item(f, verdict(f), kind: .work))
   }
 
+  private func prWithFailedCheck(_ name: String) -> PullRequest {
+    var pr = readyPR(
+      reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED", on: samplePRHead)], checks: "FAILURE",
+      queue: .submitted, trunkConfig: true)
+    pr.failedChecks = Box(
+      FailedChecks(failed: [FailedCheck(name: name, conclusion: "FAILURE", required: true)], onlyCancelled: false))
+    return pr
+  }
+
   /// The strings of the item that the card draws as Markdown.
   private func markdown(_ item: TriageItem) -> [String] { [item.summary] + item.callouts.map(\.body) }
 
@@ -1163,13 +1172,7 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
 
   @Test(arguments: names + definingNames)
   func aFailedCheckNameHidesNoLinkAndShowsAsWritten(_ name: String) throws {
-    var pr = readyPR(
-      reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED", on: samplePRHead)], checks: "FAILURE",
-      queue: .submitted, trunkConfig: true)
-    pr.failedChecks = Box(
-      FailedChecks(failed: [FailedCheck(name: name, conclusion: "FAILURE", required: true)], onlyCancelled: false))
-
-    let item = try item(pr)
+    let item = try item(prWithFailedCheck(name))
 
     #expect(!markdown(item).contains(where: hidesALinkOrImage), "\(markdown(item))")
     #expect(item.callouts.map { asPlainText($0.body) } == ["Failed: \(name)."])
@@ -1179,6 +1182,7 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   @Test(arguments: [
     "https://github.com/o/r/pull/7", "HTTPS://github.com/o/r/pull/7", "https://ci.example/jobs?filter[state]=failed",
     "https://ci.example/jobs?f[a][b]=1", "http://[::1]:8080/status", "http://me@[::1]:8080/status",
+    "https://ci.example/jobs?filter[state]:failed",
   ])
   func aRulesReasonKeepsAWebAddressThatShowsItself(_ address: String) {
     for reason in ["see <\(address)> and [x](smb://h/s)", "[see <\(address)>]", "[<\(address)>]"] {
@@ -1186,6 +1190,24 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
 
       #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == [address], "\(reason)")
     }
+  }
+
+  @Test(arguments: [
+    "https://ci.example/jobs?filter[state]:failed", "https://ci.example/jobs?f[a][b]:1", "https://ci.example/a:[b]:c",
+    "https://ci.example/f[a]:[b]:c", "https://ci.example/a]:b",
+  ])
+  func everyCardTextLinksABareWebAddressToItself(_ address: String) throws {
+    var titled = samplePR(reviewDecision: .reviewRequired, reviewRequests: [])
+    titled.title = "Fix \(address) now"
+    let depot = withDepot(samplePR(reviewDecision: .reviewRequired), sampleDepot([address]))
+
+    let texts = [
+      try item(titled).summary, try #require(try item(depot).callouts.first).body,
+      try #require(try item(prWithFailedCheck(address)).callouts.first).body,
+      Triage.ruleItem(Verdict(state: .waiting, reason: "see \(address) now")).summary,
+    ]
+
+    for text in texts { #expect(runs(MarkdownBlock.parse(text)).compactMap(\.link) == [address], "\(text)") }
   }
 
   @Test func aRulesReasonKeepsItsSessionLink() {
@@ -1200,6 +1222,56 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   func aRulesReasonHidesNoDefinedLink(_ reason: String) {
     #expect(hidesALinkOrImage(reason))
     #expect(!hidesALinkOrImage(Triage.ruleItem(Verdict(state: .waiting, reason: reason)).summary))
+  }
+
+  /// A definition's `[` after each ASCII character and some others, in each container that can hold a definition.
+  @Test func noCharacterBeforeABracketLetsADefinitionThrough() {
+    let characters = (0..<128).map { String(UnicodeScalar(UInt8($0))) } + ["", "\u{FEFF}", "\u{0600}", "\u{A0}", "é"]
+    let containers = [
+      "", "> ", "- ", "1. ", "- [ ] ", "[^a]:", "[^a]: ", "[^a[b]:", "[^a\\]: ", "[^https://x/f[a]:", "[q]: /u\n",
+      "https://x/f[a]:1\n\n",
+    ]
+    var hiding = 0
+    for container in containers {
+      for character in characters {
+        for label in ["r", "r\\[", "r\\]", "r\ns"] {
+          let reason = "\(container)\(character)[\(label)]: smb://h/s\n\n[click][\(label)] [^a] [^a[b]"
+          if hidesALinkOrImage(reason) { hiding += 1 }
+          let guarded = MarkdownText.withoutHiddenLinks(reason)
+          #expect(!hidesALinkOrImage(guarded), "\(guarded.debugDescription)")
+        }
+      }
+    }
+    #expect(hiding > 100)
+  }
+
+  /// Every short sequence of the pieces that make labels, definitions, footnotes, and addresses.
+  @Test func noSequenceOfPiecesDefinesALinkOrAFootnote() {
+    let pieces = ["[", "]:", "]", "\\", "^", "r", " ", "\n", ">", "- ", "https://x/", ":"]
+    var texts = [""]
+    var hiding = 0
+    for _ in 0..<4 {
+      texts = texts.flatMap { text in pieces.map { text + $0 } }
+      for text in texts {
+        let reason = "\(text)[r]: smb://h/s\n\n[click][r] [^r]"
+        if hidesALinkOrImage(reason) { hiding += 1 }
+        let guarded = MarkdownText.withoutHiddenLinks(reason)
+        let blocks = MarkdownBlock.parse(guarded)
+        let hasFootnotes = blocks.contains { if case .footnotes = $0 { true } else { false } }
+        if hasFootnotes || hidesALinkOrImage(guarded) { Issue.record("\(guarded.debugDescription)") }
+      }
+    }
+    #expect(hiding > 100)
+  }
+
+  /// cmark-gfm drops a footnote that nothing cites, so a footnote definition would hide its text.
+  @Test(arguments: ["[^a]: gone", "[^a[b]: gone", "[^a/[b]:1 gone", "[^https://x/f[a]:1 gone", "> [^a\\]: gone"])
+  func aRulesReasonHidesNoTextInAFootnote(_ reason: String) {
+    #expect(!runs(MarkdownBlock.parse(reason)).contains { $0.text.contains("gone") })
+
+    let summary = Triage.ruleItem(Verdict(state: .waiting, reason: reason)).summary
+
+    #expect(runs(MarkdownBlock.parse(summary)).contains { $0.text.contains("gone") }, "\(summary)")
   }
 
   /// Beside a reply's ask, a reason too long for the callout's title goes in the callout's body.

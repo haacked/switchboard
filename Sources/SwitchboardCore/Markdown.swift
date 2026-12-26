@@ -790,27 +790,31 @@ extension MarkdownText {
   }
 
   /// The text with a word joiner, which draws nothing, where Markdown could hide a URL behind a label: after a `]` that a
-  /// link's `(` or a reference definition's `:` follows, and after a `<` that could open a tag or a link.
+  /// link's `(` follows, after a `]` that a `:` follows and that could end the label of a reference definition or a
+  /// footnote, and after a `<` that could open a tag or a link.
   /// A link to a session stays, because wait lines hold them. A web address stays as it is, in angle brackets or with
-  /// brackets inside it, unless it holds `](`, or a `]:` that is not an IPv6 host's port. The text keeps its other Markdown.
+  /// brackets inside it, unless it holds `](`, or a `]:` that could end a label that starts before the address.
+  /// The text keeps its other Markdown.
   /// Use it instead of `escaped` for a string that is also shown as plain text, where a backslash would show.
   static func withoutHiddenLinks(_ text: String) -> String {
     let scalars = Array(text.unicodeScalars)
     var out = String.UnicodeScalarView()
-    var beforeBracket: Unicode.Scalar?
+    var label = OpenLabel.none
     for (i, c) in scalars.enumerated() {
       out.append(c)
+      let previous = i > 0 ? scalars[i - 1] : nil
       let rest = scalars[(i + 1)...]
       let hides: Bool
       switch c {
       case "[":
-        beforeBracket = i > 0 ? scalars[i - 1] : nil
+        label = label.opening(after: previous, before: rest.first)
         hides = false
-      case "]" where rest.first == "(": hides = !rest.starts(with: "(\(SessionLink.prefix)".unicodeScalars)
-      case "]" where rest.first == ":":
-        // The port of an IPv6 host, as in `http://[::1]:80`. A definition's `[` starts its line, so it follows neither.
-        let isPort = rest.dropFirst().first.map { ("0"..."9").contains($0) } == true
-        hides = !(isPort && (beforeBracket == "/" || beforeBracket == "@"))
+      case "]":
+        hides =
+          rest.first == "(" && !rest.starts(with: "(\(SessionLink.prefix)".unicodeScalars)
+          || rest.first == ":" && label != .none
+        // A backslash can keep the `]` inside the label.
+        if previous != "\\" { label = .none }
       case "<":
         let start = String(String.UnicodeScalarView(rest.prefix(8))).lowercased()
         hides = !start.hasPrefix("http://") && !start.hasPrefix("https://")
@@ -819,6 +823,26 @@ extension MarkdownText {
       if hides { out.append("\u{2060}") }
     }
     return String(out)
+  }
+
+  /// The label of a reference definition or a footnote that could be open at a point in the text.
+  private enum OpenLabel {
+    case none, reference, footnote
+
+    /// Characters that a web address can hold and that show, directly before a `[`, that the `[` starts no label.
+    /// cmark-gfm starts one only at the start of a block's text, which follows a line's start, white space, a `>`, or a
+    /// footnote's `]:`. `withoutHiddenLinks` breaks each such `]:`, so a `:` can be here. A backslash can't, because it
+    /// escapes the `[`.
+    private static let addressCharacters = Set(
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#]@!$&'()*+,;=%".unicodeScalars)
+
+    /// The label that is open after a `[` between `previous` and `next`.
+    func opening(after previous: Unicode.Scalar?, before next: Unicode.Scalar?) -> OpenLabel {
+      // A footnote's label can hold a `[`. In a reference's label, a `[` without a backslash ends it.
+      if self == .footnote { return .footnote }
+      if let previous, Self.addressCharacters.contains(previous) { return .none }
+      return next == "^" ? .footnote : .reference
+    }
   }
 
   static let alwaysEscaped = Set("\\`*_[]<>!#|~&".unicodeScalars)
