@@ -2419,7 +2419,7 @@ final class BoardModel: ObservableObject {
         if field.text == text { field.text = "" }
         // sbd lists the draft as ready until the next refresh. A ready draft keeps the next post from moving on.
         self.update(session) { s in
-          guard s.triage?.ref == ref, let i = s.triage?.drafts.firstIndex(where: { $0.number == number }),
+          guard s.triage?.draftRef == ref, let i = s.triage?.drafts.firstIndex(where: { $0.number == number }),
             let target = s.triage?.drafts[i].post.target
           else { return }
           s.triage?.drafts[i].post = .posting(target)
@@ -2451,7 +2451,7 @@ final class BoardModel: ObservableObject {
     let item = try? JSONCoding.convert(answer, to: TriageItem.self)
     let settled =
       if let item {
-        item.ref == ref ? item.drafts.first { $0.number == number } : nil
+        item.draftRef == ref ? item.drafts.first { $0.number == number } : nil
       } else {
         try? JSONCoding.convert(answer["draft"] ?? .null, to: InboxDraft.self)
       }
@@ -2461,7 +2461,9 @@ final class BoardModel: ObservableObject {
     field.text = ""
     // The item lists the draft as unknown until the next refresh, and that state shows the field.
     update(session) { s in
-      guard s.triage?.ref == ref, let i = s.triage?.drafts.firstIndex(where: { $0.number == number }) else { return }
+      guard s.triage?.draftRef == ref, let i = s.triage?.drafts.firstIndex(where: { $0.number == number }) else {
+        return
+      }
       s.triage?.drafts[i].post = settled.post
     }
     updateKeptDrafts(allSessions)

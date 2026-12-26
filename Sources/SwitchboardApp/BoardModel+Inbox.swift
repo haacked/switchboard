@@ -116,7 +116,7 @@ extension BoardModel {
     let cards = item.source == .card ? session.cards.filter { !(message && $0.deferred) } : []
     let drafts = item.drafts.filter { draft in
       draft.post.postable != nil && draft.number != posting
-        && !postingDrafts.contains(MessageDrafts.replyKey(session: id, ref: item.ref, number: draft.number))
+        && !postingDrafts.contains(MessageDrafts.replyKey(session: id, ref: item.draftRef, number: draft.number))
     }
     // A held wait's key starts with the Operator's id, not the item's, and a session id holds no "/".
     let clearing = Set(clearingWaits.map { String($0.drop { $0 != "/" }.dropFirst()) })

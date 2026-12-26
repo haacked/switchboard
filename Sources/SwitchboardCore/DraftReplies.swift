@@ -242,10 +242,10 @@ public enum DraftReplies {
   /// How much of an edited reply the notice quotes.
   static let noticeTextLength = 2_000
 
-  /// Names one draft: the item's ref and the draft's 1-based number.
+  /// Names one draft: its card's ref and the draft's 1-based number.
   public static func key(ref: String, number: Int) -> String { "\(ref)/\(number)" }
 
-  /// The draft's state on the session's item with `ref`. `pr` is the
+  /// The state of a draft of the card with `ref`. `pr` is the
   /// session's PR as the poller last read it.
   /// A recorded post comes first, so a later change to the PR never hides
   /// a posted link or an attempt whose outcome sbd doesn't know. A draft
@@ -377,7 +377,7 @@ public enum DraftReplies {
   /// session summary's draft names a target. A draft with a recorded
   /// attempt or a recorded target is not waiting for a read.
   public static func mayBeChecking(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
-    guard let summary = facts.sessionSummary?.value, let ref = Triage.sessionSummaryRef(facts, verdict) else {
+    guard let summary = facts.sessionSummary?.value, let ref = Triage.shownDraftsRef(facts, verdict) else {
       return false
     }
     return summary.drafts.enumerated().contains { i, draft in
