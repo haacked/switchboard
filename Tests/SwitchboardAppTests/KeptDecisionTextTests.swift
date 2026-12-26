@@ -156,6 +156,11 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     for text in [kept[0].caption, kept[0].noun, KeptDraft.summary(kept), KeptDraft.title(kept)] {
       #expect(!text.localizedCaseInsensitiveContains("sent"), "\(text)")
     }
+
+    // Only a reply's caption reads the mark.
+    var marked = kept[0]
+    marked.mayBePosted = true
+    #expect(marked.caption == kept[0].caption)
   }
 
   /// sbd's copy of an answer goes with Discard answers, so the field holds the only one.
