@@ -119,6 +119,7 @@ private final class Pane {
         }
       })
     view.wake = stopped ? { [weak self] in self?.wakes += 1 } : nil
+    view.stopped = stopped
   }
 
   /// The keys that the hold got. A hold can start with an empty text before the text of the first key arrives.
@@ -780,7 +781,7 @@ enum CaptureKeyMode: CaseIterable {
 
   // MARK: Right after sbd typed
 
-  /// The view keeps its `wake` until the next list, and a second hold would find text in the prompt.
+  /// The view stays `stopped` until the next list, and a second hold would find text in the prompt.
   @Test func keysGoStraightToAPaneThatIsProvenLive() async throws {
     let pane = Pane(stopped: true)
     defer { pane.program.close() }
@@ -829,6 +830,7 @@ enum CaptureKeyMode: CaseIterable {
     let pane = Pane()
     pane.view.capture = model.terminalCapture(for: "a")
     pane.view.wake = { [weak model] in model?.wake("a") }
+    pane.view.stopped = true
     model.setClaudePane(pane.view, for: "a")
     return pane
   }
@@ -880,7 +882,7 @@ enum CaptureKeyMode: CaseIterable {
     #expect(stub.requests("open").count == 1)
   }
 
-  /// The view keeps its `wake` until a list shows claude running, so the paste belongs to the hold.
+  /// The view stays `stopped` until a list shows claude running, so the paste belongs to the hold.
   @Test func aPasteRightAfterTypedGoesThroughSbd() async throws {
     let model = stoppedModel()
     let pane = makePane(on: model)

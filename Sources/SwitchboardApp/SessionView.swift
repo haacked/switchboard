@@ -253,6 +253,7 @@ struct SessionView: View {
           takesFocus: model.terminalFocus == session.id,
           onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
           loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
+          stopped: session.wakesOnTerminalInput,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,
           onView: { [model, id = session.id] in model.setClaudePane($0, for: id) },
