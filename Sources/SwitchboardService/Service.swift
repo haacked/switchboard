@@ -40,8 +40,9 @@ public final class Service {
   /// The sweep of `removeDoneAfterDays` runs `rm`'s checks here, off the state queue.
   let autoRemovalQueue = DispatchQueue(label: "sbd.auto-remove")
   let gitStalls = GitStalls()
-  /// Deletes the trash folders, one at a time.
-  let trashQueue = DispatchQueue(label: "sbd.trash", qos: .background)
+  /// Deletes the trash folders, one at a time. A reclaim on another volume than the trash ends only after its deletes
+  /// here, and macOS can keep `.background` work from running for minutes on a busy Mac.
+  let trashQueue = DispatchQueue(label: "sbd.trash", qos: .utility)
 
   struct Entry {
     var session: Session

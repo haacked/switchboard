@@ -73,7 +73,7 @@ extension Service {
     let dryRun = args["dryRun"]?.bool == true
     if !dryRun {
       if let refusal = plan.refusal { throw APIError(refusal) }
-      let taken = try reclaim(id, plan)
+      let taken = try reclaim(id, &plan)
       plan.deletes = taken.moved
       pending = taken.pending
     }
@@ -190,8 +190,10 @@ extension Service {
         addPaths(to: &plan, keep: rules.keep, rebuildable: rules.rebuildable)
       }
     }
+    let waitsForGit = plan.refusal == nil
     do {
-      plan.checks.append(("folder users", try folderUseRefusal(session)?.description))
+      let refusal = try folderUseRefusal(&plan, waitsForGit: waitsForGit)
+      plan.checks.append(("folder users", refusal?.description))
     } catch {
       plan.checks.append(("folder users", "sbd can't list the processes that use \(session.cwd): \(error)"))
     }
@@ -282,16 +284,77 @@ extension Service {
     ]
   }
 
-  /// The refusal that names the processes that use the session's folder, or nil when none does. The session's own
-  /// shell pane counts as no use while it runs no command. It runs off the state queue.
-  func folderUseRefusal(_ session: Session) throws -> APIError? {
-    let (table, idle) = queue.sync { (processes(of: session.id), idleShell(session.id)) }
-    let users = try mac.folderUsers(session.cwd).filter { $0.pid != idle }
-    guard !users.isEmpty else { return nil }
-    let named = users.map { "\($0.pid) (\(table.command(of: $0.pid) ?? "?"), \($0.use.rawValue) \($0.path))" }
-    return APIError(
-      "Processes use \(session.cwd): \(named.joined(separator: ", ")). Stop them, then reclaim \(session.mention) again."
-    )
+  /// The refusal that names the processes that use the plan's folder, or nil when a look finds none. The session's own
+  /// shell pane counts as no use while it runs no command. sbd's own git commands run in the folder too, such as the
+  /// read of each worktree's HEAD at sbd's start. With `waitsForGit`, while only those use it, this looks again for up
+  /// to `gitTimeoutSeconds`. A path can gain work during the wait. So after a wait it removes from the plan's `deletes`
+  /// each path that a reclaim must now keep, and looks once more. It runs off the state queue.
+  private func folderUseRefusal(_ plan: inout ReclaimPlan, waitsForGit: Bool = true) throws -> APIError? {
+    let session = plan.session
+    let deadline = Date().addingTimeInterval(waitsForGit ? config.gitTimeoutSeconds : 0)
+    var waited = false
+    var idle = queue.sync { idleShell(session.id) }
+    while true {
+      let users = try mac.folderUsers(session.cwd).filter { $0.pid != idle }
+      if users.isEmpty {
+        guard waited else { return nil }
+        if let refusal = dropPathsToKeep(from: &plan) { return refusal }
+        waited = false
+        // The shell can start a command during the wait, and only a new snapshot shows one that it ran with `exec`.
+        let fresh = buildSnapshot()
+        idle = fresh.flatMap { fresh in
+          queue.sync {
+            install(fresh)
+            return idleShell(session.id)
+          }
+        }
+        continue
+      }
+      let table = mac.processes()
+      let git = Self.ownGit(in: table)
+      // A process that exited after `folderUsers` listed it has no command, or is a zombie until its parent reaps it.
+      let onlyGit = users.allSatisfy { user in
+        guard let command = table.command(of: user.pid), command != "<defunct>" else { return true }
+        return git.contains(user.pid)
+      }
+      if onlyGit, Date() < deadline {
+        waited = true
+        Thread.sleep(forTimeInterval: 0.25)
+        continue
+      }
+      let named = users.map { "\($0.pid) (\(table.command(of: $0.pid) ?? "?"), \($0.use.rawValue) \($0.path))" }
+      return APIError(
+        "Processes use \(session.cwd): \(named.joined(separator: ", ")). Stop them, then reclaim \(session.mention) again."
+      )
+    }
+  }
+
+  /// Removes from the plan's `deletes` each path that a new read of the folder would not delete. It returns a refusal
+  /// when the read fails or leaves nothing to delete.
+  private func dropPathsToKeep(from plan: inout ReclaimPlan) -> APIError? {
+    guard let settings = currentConfig?.reclaim, settings.unread.isEmpty else {
+      return APIError("sbd can't read \(home.config) again, so it can't tell which files a reclaim must keep.")
+    }
+    let rules = settings.rules(for: plan.repository)
+    var fresh = ReclaimPlan(session: plan.session, checkedAt: nowMs())
+    addPaths(to: &fresh, keep: rules.keep, rebuildable: rules.rebuildable)
+    if let refusal = fresh.refusal { return APIError(refusal) }
+    let deletes = plan.deletes.filter(Set(fresh.deletes).contains)
+    guard !deletes.isEmpty else {
+      return APIError("The ignored files of \(plan.session.cwd) changed while sbd checked them. Reclaim it again.")
+    }
+    plan.deletes = deletes
+    plan.keeps = fresh.keeps
+    plan.leaves = fresh.leaves
+    return nil
+  }
+
+  /// The git commands that this process started, and every process below them.
+  private static func ownGit(in table: ProcessTable) -> Set<Int> {
+    let commands = table.children(of: Int(getpid())).map(\.pid).filter { pid in
+      table.command(of: pid).map { runs($0, program: "git") } ?? false
+    }
+    return table.descendants(of: commands)
   }
 
   /// The pid of the session's shell pane while it runs no command, as `isIdleShell` decides, or nil. It runs on the
@@ -327,10 +390,11 @@ extension Service {
   // MARK: Reclaiming
 
   /// Records the reclaim, checks the folder's users again, and moves the paths to the trash. A failed check clears
-  /// the record and throws, and so does a reclaim that could move no path. It returns the paths that it moved, and
-  /// the paths that wait for their delete on another volume than the trash. It runs off the state queue.
-  private func reclaim(_ id: String, _ plan: ReclaimPlan) throws -> (moved: [String], pending: [String]) {
-    let session = plan.session
+  /// the record and throws, and so does a reclaim that could move no path. It updates `plan` when that check finds
+  /// that a path must stay. It returns the paths that it moved, and the paths that wait for their delete on another
+  /// volume than the trash. It runs off the state queue.
+  private func reclaim(_ id: String, _ plan: inout ReclaimPlan) throws -> (moved: [String], pending: [String]) {
+    let (session, deletes) = (plan.session, plan.deletes)
     try queue.sync {
       guard let e = entries[id], e.session.cwd == session.cwd else {
         throw APIError("\(session.mention) changed while sbd checked it")
@@ -342,12 +406,12 @@ extension Service {
       }
       guard let repository = plan.repository else { throw APIError("\(session.mention) has no GitHub remote") }
       try updateReclaim(id) {
-        $0 = Reclaim(state: .reclaiming, at: nowMs(), repository: repository, paths: plan.deletes)
+        $0 = Reclaim(state: .reclaiming, at: nowMs(), repository: repository, paths: deletes)
       }
     }
     // A process that started after the gate and before the record would lose files that it uses.
     do {
-      if let refusal = try folderUseRefusal(session) { throw refusal }
+      if let refusal = try folderUseRefusal(&plan) { throw refusal }
     } catch {
       queue.sync {
         _ = logFailure("can't clear the reclaim of \(id)") {
@@ -829,6 +893,8 @@ extension Service {
   /// moves only the saved paths that the gate's read of the folder would delete now, and none when a check of the
   /// folder fails. It runs off the state queue.
   func resumeReclaim(_ session: Session, saved: [String]) {
+    // Without a snapshot, the session's own idle shell counts as a user of the folder. The read at sbd's start can fail.
+    if let fresh = buildSnapshot() { queue.sync { install(fresh) } }
     var plan = ReclaimPlan(session: session, checkedAt: nowMs())
     addFolderChecks(to: &plan)
     let deletes = Set(plan.deletes)

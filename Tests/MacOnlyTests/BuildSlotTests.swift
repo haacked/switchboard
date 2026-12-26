@@ -436,21 +436,20 @@ private struct BadSetting: Sendable, CustomTestStringConvertible {
     #expect(q.tickets().isEmpty)
   }
 
-  /// The child can exec and run before Popen returns in the helper. The
-  /// driver sends the signal from inside Popen, after the command sets its
-  /// trap and before the helper records the command's process.
-  @Test(arguments: [SIGTERM, SIGINT, SIGHUP])
-  func aSignalWhileTheHelperStartsTheCommandReachesTheCommand(_ signal: Int32) throws {
+  /// Runs the helper in a driver that calls `started()` once the command has set its trap, before the helper's Popen
+  /// returns. `script` defines `started` and can change the helper's module, `slot`, first. It sends `signum`, which
+  /// must reach the command.
+  private func expectSignalReachesCommand(_ signal: Int32, _ script: String) throws {
     let q = try SlotQueue()
     defer { q.stop() }
-    let driver = #"""
-      import importlib.util, os, subprocess, sys, time
+    let driver = """
+      import ctypes, functools, importlib.util, operator, os, subprocess, sys, time
       script, log, signum = sys.argv[1], sys.argv[2], int(sys.argv[3])
       spec = importlib.util.spec_from_file_location("build_slot", script)
       slot = importlib.util.module_from_spec(spec)
       spec.loader.exec_module(slot)
 
-      class SignalDuringStart(subprocess.Popen):
+      class Started(subprocess.Popen):
           def __init__(self, *args, **kwargs):
               super().__init__(*args, **kwargs)
               deadline = time.time() + 15
@@ -458,11 +457,12 @@ private struct BadSetting: Sendable, CustomTestStringConvertible {
                   if time.time() > deadline:
                       os._exit(99)
                   time.sleep(0.01)
-              os.kill(os.getpid(), signum)
+              started()
 
-      slot.subprocess.Popen = SignalDuringStart
+      slot.subprocess.Popen = Started
+      \(script)
       sys.exit(slot.main(sys.argv[4:]))
-      """#
+      """
 
     let r = try runCommand(
       try SlotQueue.toolchainPython(),
@@ -474,6 +474,39 @@ private struct BadSetting: Sendable, CustomTestStringConvertible {
     #expect(r.status == 42, "\(r.stderr)")
     #expect(q.logLines().contains("signal A"), "\(q.diagnostics())")
     #expect(q.tickets().isEmpty)
+  }
+
+  /// The child can exec and run before Popen returns in the helper. The
+  /// driver sends the signal from inside Popen, after the command sets its
+  /// trap and before the helper records the command's process.
+  @Test(arguments: [SIGTERM, SIGINT, SIGHUP])
+  func aSignalWhileTheHelperStartsTheCommandReachesTheCommand(_ signal: Int32) throws {
+    try expectSignalReachesCommand(signal, "started = lambda: os.kill(os.getpid(), signum)")
+  }
+
+  /// Python runs a signal's handler only between bytecodes. The driver sends the signal and makes the helper's next
+  /// blocking call from one C loop, so the signal arrives after the last bytecode and before the call blocks.
+  @Test(arguments: [SIGTERM, SIGINT, SIGHUP])
+  func aSignalRightBeforeTheHelperBlocksReachesTheCommand(_ signal: Int32) throws {
+    try expectSignalReachesCommand(
+      signal,
+      """
+      send = functools.partial(ctypes.CDLL(None).kill, os.getpid(), signum)
+      armed = []
+      started = lambda: armed.append(True)
+
+      def signalled(call, blocks):
+          def run(*args):
+              if not armed or not blocks(args):
+                  return call(*args)
+              armed.clear()
+              steps = [send, functools.partial(call, *args)]
+              return list(map(operator.methodcaller("__call__"), steps))[-1]
+          return run
+
+      os.waitpid = signalled(os.waitpid, lambda args: args[1] == 0)
+      os.read = signalled(os.read, lambda args: True)
+      """)
   }
 
   @Test(arguments: [
@@ -495,6 +528,29 @@ private struct BadSetting: Sendable, CustomTestStringConvertible {
 
     #expect(r.status == c.status, "\(r.stderr)")
     #expect(!r.stderr.contains("Traceback"), "\(r.stderr)")
+  }
+
+  /// A process starts with the signal mask of the one that ran it.
+  @Test(arguments: [[], [SIGCHLD], [SIGCHLD, SIGTERM]])
+  func theHelperExitsWithTheCommandWhateverSignalsItsCallerBlocks(_ blocked: [Int32]) throws {
+    let q = try SlotQueue()
+    defer { q.stop() }
+    let caller = """
+      import os, signal, sys
+      signal.pthread_sigmask(signal.SIG_BLOCK, map(int, sys.argv[1].split()))
+      os.execv(sys.executable, [sys.executable, "-I", "-S"] + sys.argv[2:])
+      """
+
+    let r = try runCommand(
+      try SlotQueue.toolchainPython(),
+      [
+        "-I", "-S", "-c", caller, blocked.map(String.init).joined(separator: " "), SlotQueue.script, "--", "/bin/sh",
+        "-c", "exit 7",
+      ],
+      env: q.environment(), timeout: 20)
+
+    #expect(!r.timedOut)
+    #expect(r.status == 7, "\(r.stderr)")
   }
 
   @Test func aFreeSlotPrintsNothing() throws {

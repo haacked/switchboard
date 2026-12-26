@@ -1177,22 +1177,46 @@ private func expectRefusal(_ sbd: Instance, _ s: SessionSummary, _ words: [Strin
     try sbd.waitFor("the restore to fail", timeout: 30) { try sbd.reclaimState(s.id) == "failed" }
   }
 
-  /// A crash between the `reclaiming` record and the moves leaves that record. No gate stops sbd there, so the test
-  /// writes the record to the store while sbd is stopped.
-  @Test func sbdRestartFinishesTheMovesOfAReclaimThatWasReclaiming() throws {
-    let github = try FakeGitHub()
-    let (sbd, s) = try reclaimable(github)
-    sbd.stopSbd()
+  /// Writes the record that a crash between the `reclaiming` record and the moves leaves. No gate stops sbd there, so
+  /// the test writes it to the store while sbd is stopped.
+  private func recordReclaiming(_ sbd: Instance, _ s: SessionSummary) throws {
     let record = #"{"state":"reclaiming","at":1,"repository":"\#(repository)","paths":["node_modules/"]}"#
     let r = try sbd.sqlite(
       "UPDATE sessions SET json = json_set(json, '$.reclaim', json('\(record)')) WHERE id = '\(s.id)'")
     try #require(r.status == 0, Comment(rawValue: r.stderr))
+  }
+
+  @Test func sbdRestartFinishesTheMovesOfAReclaimThatWasReclaiming() throws {
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github)
+    sbd.stopSbd()
+    try recordReclaiming(sbd, s)
 
     try sbd.startSbd()
 
     try sbd.waitFor("the reclaim to finish", timeout: 30) { try sbd.reclaimState(s.id) == "reclaimed" }
-    #expect(!itemExists(at: "\(s.cwd)/node_modules"))
+    let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"), Comment(rawValue: log))
     #expect(try sbd.reclaimEvents(s.id, "reclaimed").count == 1)
+  }
+
+  /// sbd can't list the panes when it starts, so it doesn't know that the shell in the folder is the session's own.
+  @Test func aRestartThatCannotListThePanesFinishesTheMoves() throws {
+    let (tmux, flag) = try PaneListTests.failingTmux("list-panes", once: true)
+    defer { try? FileManager.default.removeItem(atPath: (flag as NSString).deletingLastPathComponent) }
+    let github = try FakeGitHub()
+    let (sbd, s) = try reclaimable(github, config: ["tmux": .string(tmux)])
+    sbd.stopSbd()
+    try sbd.set("tickSeconds", to: 3600)
+    try recordReclaiming(sbd, s)
+    FileManager.default.createFile(atPath: flag, contents: nil)
+
+    try sbd.startSbd()
+
+    try sbd.waitFor("the reclaim to finish", timeout: 30) { try sbd.reclaimState(s.id) == "reclaimed" }
+    let log = try String(contentsOfFile: sbd.home.log, encoding: .utf8)
+    #expect(!itemExists(at: flag), "sbd listed no panes")
+    #expect(!itemExists(at: "\(s.cwd)/node_modules"), Comment(rawValue: log))
   }
 
   /// The second restore waits for the first one's slot, and it records no start time until it runs.
