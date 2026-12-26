@@ -285,12 +285,16 @@ private let undoable = "s23456"
 
   /// A click on option 1 of one Inbox item. Each case names the argument in which the other click differs.
   enum Click: String, CaseIterable {
-    case label, reviewers, threads, seen
+    case label, message, reviewers, threads, seen
 
     @MainActor func run(on model: BoardModel, other: Bool = false) {
       switch self {
       case .label:
         model.choose(first, ref: "r", option: 1, action: .send, label: other ? "Fix the checks" : "Merge main")
+      case .message:
+        model.choose(
+          first, ref: "r", option: 1, action: .send, label: "Fix the checks",
+          message: other ? "Fix the failing checks." : "Fix the failing Depot CI.")
       case .reviewers:
         model.choose(first, ref: "r", option: 1, action: .requestReview, text: other ? "bob" : "alice,bob")
       case .threads:
@@ -969,6 +973,13 @@ private let undoable = "s23456"
     Pair("action of choose", "choose", click(.send), click(.merge)),
     Pair(
       "label of choose", "choose", click(.send, ["label": "Merge main"]), click(.send, ["label": "Fix the checks"])),
+    Pair(
+      "message of choose", "choose", click(.send, ["label": "Fix", "message": "Fix Depot CI."]),
+      click(.send, ["label": "Fix", "message": "Fix the checks."])),
+    Pair(
+      "message of a pick of choose", "choose",
+      ["session": "a", "ref": "r", "options": ["2"], "labels": ["Fix"], "messages": ["Fix Depot CI."]],
+      ["session": "a", "ref": "r", "options": ["2"], "labels": ["Fix"], "messages": ["Fix the checks."]]),
     Pair("choose with a label and without", "choose", click(.send, ["label": "Merge main"]), click(.send)),
     Pair(
       "reviewers of choose", "choose", click(.requestReview, ["text": "alice,bob"]),

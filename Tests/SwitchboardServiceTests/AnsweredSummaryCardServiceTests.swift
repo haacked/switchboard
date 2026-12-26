@@ -84,10 +84,11 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
     caller: Caller = .inProcess
   ) throws -> Response {
     let i = try #require(item.options.firstIndex { $0.label == option }, "\(item.options.map(\.label))")
-    let args: [String: JSON] = [
+    var args: [String: JSON] = [
       "session": "s1", "ref": .string(item.ref), "option": .string(String(i + 1)), "label": .string(option),
       "action": .string(item.options[i].action.rawValue),
     ]
+    args["message"] = item.options[i].sentText.map(JSON.string)
     return service.handleOnLargeStack(
       Request(op: "choose", args: .object(args.merging(extra) { $1 })), caller: caller)
   }

@@ -95,11 +95,27 @@ import Testing
     #expect(sent.args == ["session": "a", "option": "2", "ref": "summary:1", "action": "reply", "text": "Use SQLite."])
   }
 
-  @Test func chooseSendsTheTickedOptionsAndTheirLabelsByNumber() async {
+  @Test func chooseSendsTheMessageThatTheUserSaw() async {
+    let option = TriageOption(label: "Fix it", action: .send, message: "Fix the checks.")
+
+    let sent = await firstRequest { $0.choose("a", ref: "summary:1", option: 1, option) }
+
+    #expect(sent.op == "choose")
+    #expect(
+      sent.args == [
+        "session": "a", "option": "1", "ref": "summary:1", "action": "send", "label": "Fix it",
+        "message": "Fix the checks.",
+      ])
+  }
+
+  @Test func chooseSendsTheTickedOptionsAndTheirTextsByNumber() async {
     let sent = await firstRequest { $0.choose("a", picks: tickedPicks([3: "No", 1: "Yes"], ref: "summary:1")) }
 
     #expect(sent.op == "choose")
-    #expect(sent.args == ["session": "a", "options": ["1", "3"], "labels": ["Yes", "No"], "ref": "summary:1"])
+    #expect(
+      sent.args == [
+        "session": "a", "options": ["1", "3"], "labels": ["Yes", "No"], "messages": ["Yes", "No"], "ref": "summary:1",
+      ])
   }
 
   @Test func ignoresASecondSubmitWhileTheFirstRuns() async {
@@ -118,7 +134,7 @@ import Testing
       model.choose("a", picks: tickedPicks([2: "No"], ref: "summary:1"))
     }
     #expect(sent.count == 1)
-    #expect(sent.args == ["session": "a", "options": ["2"], "labels": ["No"], "ref": "summary:1"])
+    #expect(sent.args == ["session": "a", "options": ["2"], "labels": ["No"], "messages": ["No"], "ref": "summary:1"])
   }
 
   @Test func ignoresACardsMergeWhileAMergeRuns() async {
