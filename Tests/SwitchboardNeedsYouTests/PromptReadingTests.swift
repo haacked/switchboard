@@ -131,7 +131,8 @@ import Testing
   ])
   func aMenuItemUnderAnEmptyBoxIsUnknown(_ item: String) throws {
     let screen = try Self.underAnEmptyBox(["  Try the new renderer?", item, "    Later"])
-    try #require(ClaudeScreen.promptIsEmpty(screen))
+    // A line that starts as a prompt box does also holds a message.
+    try #require(ClaudeScreen.promptIsEmpty(screen) != item.hasPrefix("❯\u{A0}"))
 
     #expect(Self.reading(screen) == .unknown)
   }

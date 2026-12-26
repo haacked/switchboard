@@ -463,11 +463,13 @@ public enum ClaudeScreen {
 
   /// Reads the prompt box as `promptIsEmpty` describes. Bash mode puts ! in place of the box's ❯, and only the
   /// user's typing starts it, so that box counts as typed text. An earlier frame can leave a box of either kind
-  /// above the one that takes the keys, so this reads the lowest box on the screen, as `promptReading` does.
+  /// above the one that takes the keys, so this reads the lowest box on the screen, as `promptReading` does. When a
+  /// box opens below that one and can't be read, the lower box can hold a draft, so the answer is `typed`.
   public static func promptBoxState(_ coloredScreen: String) -> PromptBoxState {
     let lines = styledLines(coloredScreen)
-    guard let box = lowestPromptBox(lines.map { String($0.map(\.char)) }) else { return .missing }
-    if box.bash { return .typed }
+    let plain = lines.map { String($0.map(\.char)) }
+    guard let box = lowestPromptBox(plain) else { return .missing }
+    if box.bash || plain[(box.rows.lowerBound + 1)...].contains(where: opensPromptBox) { return .typed }
     return lines[box.rows].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace } ? .empty : .typed
   }
 
@@ -523,6 +525,13 @@ public enum ClaudeScreen {
     let ordinary = promptBox(plain).map { (rows: $0, bash: false) }
     let bash = promptBox(plain, marker: "!").map { (rows: $0, bash: true) }
     return [ordinary, bash].compactMap(\.self).max { $0.rows.lowerBound < $1.rows.lowerBound }
+  }
+
+  /// Whether a prompt box of either kind starts on the line, also when `promptBox` can't read its rules.
+  /// `capture-pane -J` keeps the spaces after a rule and can join the top rule to the box's first line. A marker
+  /// after other text doesn't count, because the user's own status line can show one below the box.
+  private static func opensPromptBox(_ line: String) -> Bool {
+    line.range(of: "^(.*───.*)?[❯!]\u{A0}", options: .regularExpression) != nil
   }
 
   /// The lines of the prompt box on a screen without colors, from the line that starts with `marker` and a no-break

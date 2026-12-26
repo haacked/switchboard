@@ -672,6 +672,24 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     #expect(capture.dead)
   }
 
+  /// The read for held text drops the spaces that a program wrote after a rule, and the read for a message keeps them.
+  /// Both must see the draft in the lower box, because the held text's read ends the message's wait.
+  @Test(arguments: ["", " ", "     "])
+  func bothReadsOfThePaneSeeABashDraftUnderAnOlderEmptyBox(_ afterRule: String) throws {
+    let host = try host()
+    defer { stop(host) }
+    let rule = String(repeating: "─", count: 40)
+    let screen = [rule, "❯\u{A0}", rule, "", rule, "!\u{A0}echo draft", rule + afterRule, "  ! for shell mode"]
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("sb-box-\(UUID().uuidString)")
+    try screen.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: file) }
+    try host.create("a", cwd: "/tmp", env: [:], command: "cat '\(file.path)'; exec sleep 600")
+    try waitUntil("the boxes") { (try? host.screen("a").contains("shell mode")) == true }
+
+    #expect(ClaudeScreen.promptReading(try host.screenAndCursor("a").text, cursorRow: 5) == .holdsText)
+    #expect(!ClaudeScreen.takesPaste(try host.screen("a", colors: true), launchFollowsMove: false))
+  }
+
   /// A pane that is unchanged takes several requests, each compared with its own read.
   @Test func aSecondRequestAddsToTheFirst() throws {
     let host = try host()
