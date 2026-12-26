@@ -1608,6 +1608,20 @@ private struct Held {
     #expect(held.keeps.first?.reason.contains(Self.reason) == true)
   }
 
+  /// The hold has no text to hand back, and claude's prompt can still hold what the user deleted.
+  @Test func aRefusedDeleteOfAllTheTextSaysThatThePromptMayHoldIt() {
+    var held = Entrance.startedQueued.settled
+    held.keys([.delete, .delete])
+    held.advance(0)
+
+    held.reply(.refused, reason: Self.reason)
+
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.count == 1)
+    #expect(held.notices.first?.contains(Self.reason) == true)
+    #expect(held.notices.first?.contains("may already hold some of it") == true)
+  }
+
   /// The model's timer ticks every 100 ms, so a reply can arrive after the deadline and before its tick.
   @Test(arguments: [
     HeldText.Reply(outcome: .typed, launch: 7, pane: "%1 42"), .init(outcome: .wait, launch: 7),

@@ -40,7 +40,7 @@ struct HeldInputOverlay: View {
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(status)
       .accessibilityValue(unsent)
-      .onAppear { AccessibilityNotification.Announcement(status).post() }
+      .onChange(of: held.isQueued, initial: true) { AccessibilityNotification.Announcement(status).post() }
     }
   }
 
@@ -78,13 +78,13 @@ struct KeptTextCard: View {
           }
           .allowsHitTesting(false)
           HStack {
-            DraftCopyButton(text: kept.text, plainOnly: true, accessibilityLabel: "Copy text")
+            DraftCopyButton.typed(kept.text)
             Button("Dismiss") { store.kept[id] = nil }.help("Discard this text")
           }
           .controlSize(.small)
         }
       }
-      .onAppear { AccessibilityNotification.Announcement(kept.reason).post() }
+      .onChange(of: kept.failures, initial: true) { AccessibilityNotification.Announcement(kept.reason).post() }
     }
   }
 }

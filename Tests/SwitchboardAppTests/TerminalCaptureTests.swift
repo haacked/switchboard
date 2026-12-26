@@ -371,6 +371,23 @@ enum CaptureKeyMode: CaseIterable {
     #expect(!pane.view.monitorsInput)
   }
 
+  /// A queued session's pane has no wake action. Without the monitor, its keys would vanish.
+  @Test func aHostedStoppedPaneWithoutAWakeActionMonitorsInput() throws {
+    let host = NSHostingView(rootView: TerminalPane(command: ["/bin/cat"], stopped: true))
+    let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    let view = try #require(host.firstDescendant(PaddedTerminalView.self))
+    defer {
+      view.stopMonitor()
+      view.terminal.terminate()
+      window.close()
+    }
+
+    #expect(view.monitorsInput)
+  }
+
   /// The list shows that claude runs before sbd has typed the text.
   @Test func aHoldKeepsTheMonitorWhenWakeGoesAway() throws {
     let pane = Pane(stopped: true)
@@ -1413,6 +1430,18 @@ enum CaptureKeyMode: CaseIterable {
 
     #expect(board.string(forType: .string) == text)
     #expect(store.kept["a"]?.text == text)
+  }
+
+  @Test func aSessionWithoutTerminalsShowsItsKeptText() throws {
+    var session = stoppedSession()
+    session.cleanup = CleanupStatus(state: .removed)
+    try #require(!session.hasTerminals)
+    let model = appliedModel([session])
+    model.held.kept["a"] = KeptText(text: "x", reason: "claude is working")
+
+    let hosted = HostedView(SessionView(session: session).environmentObject(model).inlineLinks(model))
+
+    #expect(hosted.elements.button("Copy text") != nil)
   }
 
   @Test func dismissForgetsOnlyThatSessionsKeptText() throws {

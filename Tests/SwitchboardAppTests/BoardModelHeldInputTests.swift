@@ -398,6 +398,7 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     take(.paste("z"), model)
 
     #expect(model.held.kept["a"]?.text == "xyz")
+    #expect(model.held.kept["a"]?.failures == 1)
     #expect(model.held.notices["a"] == nil)
     #expect(stub.requests("type-held").count == 1)
   }
@@ -414,6 +415,7 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     await settle { stub.requests("type-held").count == 2 && model.held.inputs["a"]?.isQuiet == true }
 
     #expect(model.held.kept["a"]?.text == "x\nz")
+    #expect(model.held.kept["a"]?.failures == 2)
     #expect(model.held.kept["a"]?.reason.contains("claude is working") == true)
     #expect(model.held.kept["a"]?.reason.contains("claude shows a dialog") == false)
   }

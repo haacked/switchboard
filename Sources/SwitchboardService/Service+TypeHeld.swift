@@ -37,7 +37,8 @@ extension Service {
     if let hold = e.session.messageHold ?? e.session.startHold { return .refused(hold) }
     if let since = e.queuedSince {
       guard launch == nil, !continues else { return .refused("the session waits for another session to stop") }
-      return fromQueue ?? since == since ? .queued(since: since) : .refused(Self.otherStart)
+      if let fromQueue, fromQueue != since { return .refused(Self.otherStart) }
+      return .queued(since: since)
     }
     let state = claudeState(id)
     if state == .stopped { return .refused("claude is not running") }
@@ -85,19 +86,19 @@ extension Service {
     default: throw APIError("type-held needs either text or deletes")
     }
     guard let expires = args["expires"]?.int else { throw APIError("type-held needs expires in milliseconds") }
-    let asked = try args["launch"].map { value -> Int64 in
-      guard let launch = value.int else { throw APIError("type-held needs launch in milliseconds") }
-      return Int64(launch)
+    func milliseconds(_ name: String) throws -> Int64? {
+      try args[name].map { value -> Int64 in
+        guard let time = value.int else { throw APIError("type-held needs \(name) in milliseconds") }
+        return Int64(time)
+      }
     }
+    let asked = try milliseconds("launch")
     let earlier = try args["pane"].map { value -> String in
       guard let pane = value.string, asked != nil else { throw APIError("type-held needs pane with its launch") }
       return pane
     }
     if case .delete = action, earlier == nil { throw APIError("type-held needs the pane that deletes apply to") }
-    let fromQueue = try args["fromQueue"].map { value -> Int64 in
-      guard let since = value.int else { throw APIError("type-held needs fromQueue in milliseconds") }
-      return Int64(since)
-    }
+    let fromQueue = try milliseconds("fromQueue")
     let target = try prepared(request, origin: origin) {
       let id = try lookup(args)
       var running = false

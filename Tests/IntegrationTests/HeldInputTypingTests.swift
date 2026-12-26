@@ -1193,6 +1193,7 @@ extension Instance {
         ["text": "\u{1B}"], ["expires": nil], ["expires": "soon"], ["launch": "first"],
         ["deletes": 2], ["text": nil, "deletes": 2], ["text": nil, "deletes": 2, "launch": 5],
         ["text": nil, "deletes": 2, "pane": "%0 1"], ["pane": "%0 1"], ["pane": 3, "launch": 5],
+        ["fromQueue": "first"],
       ] + [0, -1, 201, 1.5, "two"].map { ["text": nil, "deletes": $0, "launch": 5, "pane": "%0 1"] }
 
     for change in changes {

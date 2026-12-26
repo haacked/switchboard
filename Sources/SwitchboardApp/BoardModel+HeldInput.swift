@@ -5,6 +5,8 @@ import SwitchboardCore
 struct KeptText: Equatable {
   var text: String
   var reason: String
+  /// How many holds handed back text, so that the card announces each one, also when the reason stays the same.
+  var failures = 1
 }
 
 /// The input that stopped sessions' Claude panes hold, by session id. It is apart from `BoardModel`, because each held
@@ -138,8 +140,13 @@ extension BoardModel {
   }
 
   private func keep(_ text: String, _ reason: String, continues: Bool, _ id: String) {
-    let earlier = held.kept[id].map { continues ? $0.text : $0.text + "\n" } ?? ""
-    held.kept[id] = KeptText(text: earlier + text, reason: reason)
+    guard let earlier = held.kept[id] else {
+      held.kept[id] = KeptText(text: text, reason: reason)
+      return
+    }
+    held.kept[id] = KeptText(
+      text: earlier.text + (continues ? "" : "\n") + text, reason: reason,
+      failures: earlier.failures + (continues ? 0 : 1))
   }
 
   private func endHold(_ id: String) {

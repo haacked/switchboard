@@ -1483,10 +1483,11 @@ final class BoardModel: ObservableObject {
   /// Starts claude in a stopped session after a key, a paste, or a click in its terminal. It sends `open`, not
   /// `resume`. sbd launches on `open` only while claude is stopped, so a wake before the summary shows claude starting
   /// does nothing. A second `resume` would fail with "already running". A hold that waits for `open` gets the answer,
-  /// also when a click sent the request before the hold began.
-  func wake(_ id: String) {
+  /// also when a click sent the request before the hold began. `keepsQueue` leaves a start that already waits behind
+  /// the live cap in its place.
+  func wake(_ id: String, keepsQueue: Bool = true) {
     performOnce(
-      id, in: \.waking, "open", ["session": .string(id), "keepsQueue": true],
+      id, in: \.waking, "open", ["session": .string(id), "keepsQueue": .bool(keepsQueue)],
       then: { _ in
         self.actionError = nil
         self.handleHeld(.opened, id)

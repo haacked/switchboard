@@ -132,7 +132,7 @@ struct HeldInput: Equatable {
 
   var isCancelling: Bool { if case .cancelling = phase { true } else { false } }
 
-  /// Whether the text was discarded and the hold only swallows the rest of what the user types.
+  /// Whether the hold gave up its text, and discards or keeps the rest of what the user types.
   var isQuiet: Bool { if case .quiet = phase { true } else { false } }
 
   /// Whether the prompt holds all of the text and the hold only waits to learn that claude reads the keys.
