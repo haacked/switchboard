@@ -1,8 +1,11 @@
 import SwitchboardCore
 
 /// The text that the user typed or pasted into a stopped session's Claude pane, from the first key until claude is
-/// known to read the pane's keys itself, or the app discards the text. Only sbd types it into claude's prompt. Every
+/// known to read the pane's keys itself, or the hold gives up the text. Only sbd types it into claude's prompt. Every
 /// event carries the time, so the struct reads no clock.
+///
+/// The user can't be expected to type the text again, so only their own Esc discards it. Any other end hands the text
+/// back to be kept. The app can miss that a start queued, so what it knows of the queue must not decide this.
 struct HeldInput: Equatable {
   enum Key: Equatable {
     /// Typed characters. A dead key is an empty text.
@@ -19,14 +22,17 @@ struct HeldInput: Equatable {
 
   enum Event {
     case key(Key)
-    case opened
+    /// `open` answered. `queued` is when claude's start queued, if the answer shows that it waits behind the live cap.
+    case opened(queued: Int64? = nil)
     case openFailed(String)
     case reply(HeldText.Reply)
     /// sbd's error, or nil when the reply was lost, so sbd may have typed the text.
     case replyFailed(String?)
     /// A list of sessions that the app asked sbd for after sbd's last reply. `dialog` says that the list shows a
-    /// dialog in claude's terminal.
-    case listed(live: Bool, dialog: Bool)
+    /// dialog in claude's terminal. `queued` is when claude's start queued, if it waits behind the live cap.
+    case listed(live: Bool, dialog: Bool, queued: Int64?)
+    /// The user dismissed the card or the notice of a hold.
+    case dismissed
     case tick
   }
 
@@ -44,13 +50,18 @@ struct HeldInput: Equatable {
     /// The pane that an earlier request of the hold typed into. A prompt that the user emptied again still names it,
     /// because a message that arrived meanwhile waits for the hold.
     var pane: String?
+    /// The queued start that the text was held for, while no reply has named its launch.
+    var fromQueue: Int64?
     var expires: Int64
   }
 
   enum Effect: Equatable {
     case send(Request)
     case notice(String)
-    /// Tells the user that a key did nothing. The hold, its text, and the text that the user composes stay.
+    /// Hands back text that sbd did not type, for the user to copy, and says why. `continues` says that it goes on
+    /// from the text that the hold handed back before.
+    case keep(text: String, reason: String, continues: Bool)
+    /// Tells the user something that changes neither the hold nor its text nor the text that the user composes.
     case hint(String)
     /// Asks sbd for the list of sessions. The list says whether claude reads the pane's keys now. Only a list that
     /// the app asks for from now on says so.
@@ -59,20 +70,39 @@ struct HeldInput: Equatable {
 
   private enum Phase: Equatable {
     case opening
+    /// claude's start waits behind the live cap. It lasts until a list no longer shows that start, with no deadline
+    /// and no request.
+    case queued
     case waiting(next: Int64)
     /// A request is in flight. `becomes` is what the prompt holds once sbd has typed it.
     case asking(becomes: String)
-    /// The user or the deadline ended the hold while a request was in flight, and sbd can already be typing.
-    /// `notice` is what the user reads when sbd typed nothing.
-    case cancelling(notice: String, becomes: String)
+    /// The user ended the hold while a request was in flight, and sbd can already be typing.
+    case cancelling(becomes: String)
     /// The prompt holds all of the text, and no list has shown yet that claude reads the keys. A list can be older
     /// than the reply, so the hold still takes the keys. `until` is when the hold ends without such a list.
     /// `composed` says that the user composed text since the hold last asked for a list. A list can be older than
     /// the end of that composition, so the hold asks again.
     case settled(until: Int64, composed: Bool = false)
-    /// The text was discarded, and the user can still be typing the rest of it.
-    case quiet(until: Int64)
+    /// The hold gave up the text, and the user can still be typing the rest of it. It ends once the user pauses or
+    /// releases it, and never before a new list. An older one can show a claude that has stopped since, and the pane
+    /// would lose the next key.
+    case quiet(Quiet)
     case ended
+  }
+
+  private struct Quiet: Equatable {
+    var until: Int64
+    var rest = Rest.discarded
+    /// Whether a list that the app asked for since the hold went quiet has arrived.
+    var listed = false
+    /// Whether the user dismissed what the hold showed or clicked in the terminal, so the hold needs no pause.
+    var released = false
+  }
+
+  /// What happens to the text that the user types while the hold is quiet.
+  private enum Rest: Equatable {
+    case discarded
+    case kept(reason: String, continues: Bool)
   }
 
   static let deadlineMs: Int64 = 30_000
@@ -85,7 +115,7 @@ struct HeldInput: Equatable {
   private(set) var text = ""
   /// The text that sbd has typed into the prompt.
   private(set) var typed = ""
-  private var phase = Phase.opening
+  private var phase: Phase
   private var launch: Int64?
   private var pane: String?
   private var expires: Int64 = 0
@@ -93,6 +123,15 @@ struct HeldInput: Equatable {
   /// as one item, and a Delete then removes all of it. So the prompt is fixed up to the end of each batch that is
   /// long or has more than one line.
   private var fixed = 0
+  /// When the start that the hold waited for queued, which is how sbd names that start.
+  private var queuedStart: Int64?
+
+  /// `queued` is when claude's start queued, if it already waits behind the live cap. The hold then waits for no
+  /// `open`.
+  init(queued: Int64? = nil) {
+    phase = queued == nil ? .opening : .queued
+    queuedStart = queued
+  }
 
   /// Whether the pane's keys and pastes belong to the hold. No byte of them may reach the terminal then.
   var captures: Bool { phase != .ended }
@@ -100,9 +139,12 @@ struct HeldInput: Equatable {
   /// Whether the hold waits for `open` to answer.
   var isOpening: Bool { phase == .opening }
 
+  /// Whether the hold waits for a queued start. No tick changes anything then.
+  var isQueued: Bool { phase == .queued }
+
   var isCancelling: Bool { if case .cancelling = phase { true } else { false } }
 
-  /// Whether the text was discarded and the hold only swallows the rest of what the user types.
+  /// Whether the hold gave up its text, and discards or keeps the rest of what the user types.
   var isQuiet: Bool { if case .quiet = phase { true } else { false } }
 
   /// Whether the prompt holds all of the text and the hold only waits to learn that claude reads the keys.
@@ -111,7 +153,7 @@ struct HeldInput: Equatable {
   var awaitsReply: Bool {
     switch phase {
     case .asking, .cancelling: true
-    case .opening, .waiting, .settled, .quiet, .ended: false
+    case .opening, .queued, .waiting, .settled, .quiet, .ended: false
     }
   }
 
@@ -146,32 +188,39 @@ struct HeldInput: Equatable {
   /// `composing` says whether the pane shows text that an input method has not committed. Nothing is sent then,
   /// because the commit belongs to the same text, and the hold does not end.
   mutating func handle(_ event: Event, now: Int64, composing: Bool = false) -> [Effect] {
-    // An event after the deadline reads the same before and after the deadline's tick.
-    expireRequest(now: now)
+    // sbd refuses the text of a start that another one replaced, so the request that follows hands the text back.
+    if case .listed(_, _, let queued) = event, isQueued, queued != queuedStart { wait(now: now) }
     let effects: [Effect] =
       switch event {
-      case .key(let key): take(key, now: now)
-      case .opened: opened(now: now)
+      case .key(let key): take(key, now: now, composing: composing)
+      case .opened(let queued): opened(queued: queued, now: now)
       case .openFailed(let reason):
-        isOpening
-          ? discard("Your text was discarded because claude didn't start: \(Wait.sentence(reason))", now: now) : []
+        isOpening ? untyped("claude didn't start: \(Wait.sentence(reason))", now: now) : []
       case .reply(let reply): replied(reply, now: now)
       case .replyFailed(let reason): replyFailed(reason, now: now)
-      case .listed(let live, let dialog): composing ? [] : listed(live: live, dialog: dialog, now: now)
+      case .listed(let live, let dialog, _): listed(live: live, dialog: dialog, now: now, composing: composing)
+      case .dismissed: release()
       case .tick: []
       }
-    // The pane drops the text that an input method composes with every notice. That text was in no request.
+    // The pane drops the text that an input method composes with every notice. That text was in no request. A hold
+    // that keeps the rest gives a hint instead, because the user can cancel the composition and never commit.
     return (effects + advance(now: now, composing: composing)).map { effect in
-      if composing, case .notice(let text) = effect { .notice("\(text) \(Self.composedDiscarded)") } else { effect }
+      guard composing, case .notice(let text) = effect else { return effect }
+      if case .quiet(let quiet) = phase, quiet.rest != .discarded { return .hint(text) }
+      return .notice("\(text) \(Self.composedDiscarded)")
     }
   }
 
-  private mutating func take(_ key: Key, now: Int64) -> [Effect] {
+  private mutating func take(_ key: Key, now: Int64, composing: Bool) -> [Effect] {
     switch phase {
-    case .quiet: phase = key == .click ? .ended : .quiet(until: now + Self.quietMs)
+    case .quiet where key == .click: return release()
+    case .quiet(var quiet):
+      quiet.until = now + Self.quietMs
+      phase = .quiet(quiet)
+      return keepRest(key)
     case .cancelling, .ended: break
-    case .asking(let becomes) where key == .cancel: phase = .cancelling(notice: Self.discarded, becomes: becomes)
-    case .opening, .waiting, .asking, .settled:
+    case .asking(let becomes) where key == .cancel: phase = .cancelling(becomes: becomes)
+    case .opening, .queued, .waiting, .asking, .settled:
       // The prompt holds all of the text, so Esc discards nothing, and the key can't reach claude yet.
       if isSettled, key == .cancel || key == .other { return [.hint(Self.keyDidNothing)] }
       if key == .cancel { return discard(Self.discarded, earlierStays: true, now: now) }
@@ -193,19 +242,35 @@ struct HeldInput: Equatable {
   /// as typed.
   private mutating func delete() {
     var limit = fixed
-    if case .asking(let becomes) = phase { limit = fixedLength(after: becomes) }
+    switch phase {
+    case .asking(let becomes), .cancelling(let becomes): limit = fixedLength(after: becomes)
+    default: break
+    }
     if text.count > limit { text.removeLast() }
   }
 
-  private mutating func opened(now: Int64) -> [Effect] {
+  private mutating func opened(queued: Int64?, now: Int64) -> [Effect] {
     guard isOpening else { return [] }
+    if let queued { queue(since: queued) } else { wait(now: now) }
+    return []
+  }
+
+  private mutating func queue(since: Int64) {
+    phase = .queued
+    queuedStart = since
+  }
+
+  /// Gives claude's prompt until the deadline to show, and lets the first request go at once.
+  private mutating func wait(now: Int64) {
     expires = now + Self.deadlineMs
     phase = .waiting(next: now)
-    return []
   }
 
   private mutating func replied(_ reply: HeldText.Reply, now: Int64) -> [Effect] {
     switch (phase, reply.outcome) {
+    case (.asking, .wait) where reply.queued != nil:
+      if let since = reply.queued { queue(since: since) }
+      return []
     case (.asking(let becomes), .typed):
       fixed = fixedLength(after: becomes)
       typed = becomes
@@ -219,32 +284,39 @@ struct HeldInput: Equatable {
       return []
     case (.asking, .refused):
       let reason = reply.reason ?? "sbd refused it"
-      return discard("Your text was discarded: \(Wait.sentence(reason))", now: now)
-    case (.cancelling(let notice, let becomes), .typed):
+      return untyped(Wait.sentence(reason), now: now)
+    case (.cancelling(let becomes), .typed):
       typed = becomes
       // sbd typed just now, so the prompt holds what it typed.
       return change == nil && !typed.isEmpty
-        ? end("The text is already in the prompt.", now: now) : discard(notice, earlierStays: true, now: now)
-    case (.cancelling(let notice, _), _): return discard(notice, now: now)
-    case (.opening, _), (.waiting, _), (.settled, _), (.quiet, _), (.ended, _): return []
+        ? end("The text is already in the prompt.", now: now)
+        : discard(Self.discarded, earlierStays: true, now: now)
+    case (.cancelling, _): return discard(Self.discarded, now: now)
+    case (.opening, _), (.queued, _), (.waiting, _), (.settled, _), (.quiet, _), (.ended, _): return []
     }
   }
 
   private mutating func replyFailed(_ reason: String?, now: Int64) -> [Effect] {
     guard awaitsReply else { return [] }
     guard let reason else { return lostReply(now: now) }
-    return discard("Typing the text failed: \(Wait.sentence(reason))", now: now)
+    return giveUp("Typing the text failed: \(Wait.sentence(reason))", now: now)
   }
 
   private mutating func lostReply(now: Int64) -> [Effect] {
-    discard("sbd didn't answer, so the text may be in the prompt.", now: now)
+    giveUp("sbd didn't answer, so the text may be in the prompt.", now: now)
   }
 
   /// Ends a hold that has nothing more to type once a list says who reads the keys. A dialog would get the keys that
   /// the user still types, so the hold goes quiet for it. A hold that never typed anything keeps waiting for a claude
   /// that does not run yet.
-  private mutating func listed(live: Bool, dialog: Bool, now: Int64) -> [Effect] {
-    guard change == nil else { return [] }
+  private mutating func listed(live: Bool, dialog: Bool, now: Int64, composing: Bool) -> [Effect] {
+    if case .quiet(var quiet) = phase {
+      quiet.listed = true
+      phase = .quiet(quiet)
+    }
+    guard !composing else { return [] }
+    // `change` reads the whole text, and a queued hold gets a list each second for as long as the start waits.
+    guard !isQueued, change == nil else { return [] }
     let settled: Bool
     switch phase {
     case .settled(_, let composed):
@@ -253,19 +325,39 @@ struct HeldInput: Equatable {
     case .opening, .waiting:
       guard typed.isEmpty else { return [] }
       settled = false
-    case .asking, .cancelling, .quiet, .ended: return []
+    case .queued, .asking, .cancelling, .quiet, .ended: return []
     }
     if dialog {
-      clear(.quiet(until: now + Self.quietMs))
+      goQuiet(keeping: "\(Self.untyped) claude shows a dialog that you must answer first.", now: now)
     } else if live {
       clear(.ended)
     } else if settled {
       // A prompt that the user emptied again holds nothing to lose.
-      let lost = !typed.isEmpty
+      guard !typed.isEmpty else {
+        clear(.ended)
+        return []
+      }
+      let (text, reason) = (text, "claude stopped after your text reached its prompt, so the text may be lost.")
       clear(.ended)
-      return lost ? [.notice("claude stopped after your text reached its prompt, so the text may be lost.")] : []
+      return [.keep(text: text, reason: reason, continues: false)]
     }
     return []
+  }
+
+  private mutating func release() -> [Effect] {
+    guard case .quiet(var quiet) = phase else { return [] }
+    quiet.released = true
+    phase = .quiet(quiet)
+    return []
+  }
+
+  /// Ends a quiet hold whose user paused or released it. Without a new list the hold goes on, and keeps what the user
+  /// types from now on, also after a discard, because that text is new.
+  private mutating func endQuiet(_ quiet: Quiet) {
+    guard !quiet.listed else { return clear(.ended) }
+    var quiet = quiet
+    if quiet.rest == .discarded { quiet.rest = .kept(reason: Self.notListed, continues: false) }
+    phase = .quiet(quiet)
   }
 
   private mutating func advance(now: Int64, composing: Bool) -> [Effect] {
@@ -278,7 +370,7 @@ struct HeldInput: Equatable {
     case .waiting where change == nil:
       phase = .settled(until: now + Self.settledMs)
       return [.refresh]
-    case .waiting where now >= expires: return discard(Self.tooLate, now: now)
+    case .waiting where now >= expires: return untyped(Self.noPrompt, now: now)
     case .waiting(let next) where now >= next && !composing: return send(now: now)
     case .settled where composing: phase = .settled(until: now + Self.settledMs, composed: true)
     case .settled where change != nil:
@@ -287,10 +379,17 @@ struct HeldInput: Equatable {
     case .settled(let until, true):
       phase = .settled(until: until)
       return [.refresh]
+    // claude can have stopped, and only a list says so. The keys still go to sbd until then.
+    case .settled where !typed.isEmpty: break
     case .settled(let until, _) where now >= until: clear(.ended)
-    case .cancelling where now >= expires + Self.lostReplyMs: return lostReply(now: now)
-    case .quiet(let until) where now >= until: clear(.ended)
-    case .opening, .waiting, .asking, .settled, .cancelling, .quiet, .ended: break
+    case .asking, .cancelling:
+      guard now >= expires + Self.lostReplyMs else { break }
+      return lostReply(now: now)
+    case .quiet(var quiet) where composing && quiet.rest != .discarded:
+      quiet.until = now + Self.quietMs
+      phase = .quiet(quiet)
+    case .quiet(let quiet) where quiet.released || now >= quiet.until: endQuiet(quiet)
+    case .opening, .queued, .waiting, .settled, .quiet, .ended: break
     }
     return []
   }
@@ -301,15 +400,43 @@ struct HeldInput: Equatable {
     case .text: phase = .asking(becomes: text)
     case .deletes(let count): phase = .asking(becomes: String(typed.dropLast(count)))
     }
-    return [.send(Request(change: change, launch: launch, pane: pane, expires: expires))]
+    let fromQueue = launch == nil ? queuedStart : nil
+    return [.send(Request(change: change, launch: launch, pane: pane, fromQueue: fromQueue, expires: expires))]
   }
 
-  /// Ends the hold at the deadline while a request is in flight. sbd can already be typing, so the reply decides
-  /// what the user reads.
-  private mutating func expireRequest(now: Int64) {
-    if case .asking(let becomes) = phase, now >= expires {
-      phase = .cancelling(notice: Self.tooLate, becomes: becomes)
+  /// Ends the hold because sbd did not type the text. `cause` is a sentence.
+  private mutating func untyped(_ cause: String, now: Int64) -> [Effect] {
+    giveUp("\(Self.untyped) \(cause)", now: now)
+  }
+
+  /// Ends the hold for a reason that the user did not choose, and hands the text back. The text of a hold that the
+  /// user already cancelled is discarded.
+  private mutating func giveUp(_ notice: String, now: Int64) -> [Effect] {
+    guard !isCancelling else { return discard(notice, now: now) }
+    let reason = notice + (typed.isEmpty ? "" : " claude's prompt may already hold some of it.")
+    let text = text
+    goQuiet(keeping: reason, now: now)
+    return text.isEmpty ? [.notice(reason)] : keepRest(.text(text))
+  }
+
+  /// Ends the hold's own text, and keeps the rest of what the user types until they pause.
+  private mutating func goQuiet(keeping reason: String, now: Int64) {
+    clear(.quiet(Quiet(until: now + Self.quietMs, rest: .kept(reason: reason, continues: false))))
+  }
+
+  /// Hands back the text that the key types in a quiet hold that keeps it.
+  private mutating func keepRest(_ key: Key) -> [Effect] {
+    guard case .quiet(var quiet) = phase, case .kept(let reason, let continues) = quiet.rest else { return [] }
+    let more: String
+    switch key {
+    case .text(let text), .paste(let text): more = HeldText.cleaned(text)
+    case .newline: more = "\n"
+    case .delete, .cancel, .other, .click: return []
     }
+    guard !more.isEmpty else { return [] }
+    quiet.rest = .kept(reason: reason, continues: true)
+    phase = .quiet(quiet)
+    return [.keep(text: more, reason: reason, continues: continues)]
   }
 
   /// Discards what the prompt does not hold. Every discard comes through here, so the quiet second follows each one.
@@ -321,7 +448,7 @@ struct HeldInput: Equatable {
   }
 
   private mutating func end(_ notice: String, now: Int64) -> [Effect] {
-    clear(.quiet(until: now + Self.quietMs))
+    clear(.quiet(Quiet(until: now + Self.quietMs)))
     return [.notice(notice)]
   }
 
@@ -336,6 +463,7 @@ struct HeldInput: Equatable {
     "That key did nothing, because the app has not seen yet that claude runs. Press it again in a moment."
   private static let discarded = "Your text was discarded."
   static let composedDiscarded = "The text that you were still composing was discarded."
-  private static let tooLate =
-    "Your text was discarded: claude's prompt didn't show within \(deadlineMs / 1000) seconds."
+  private static let notListed = "The app had not seen yet whether claude runs, so it kept this text."
+  private static let untyped = "sbd didn't type your text:"
+  private static let noPrompt = "claude's prompt didn't show within \(deadlineMs / 1000) seconds."
 }

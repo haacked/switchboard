@@ -5,7 +5,7 @@ import Testing
 
 @testable import SwitchboardApp
 
-/// Where the user reads, copies, and discards an edited reply that its Inbox item no longer offers.
+/// Where the user reads, copies, and discards an edited reply that no shown Inbox item offers.
 @MainActor
 @Suite struct KeptDraftsViewTests {
   private nonisolated static let edited = "Edited after lunch."
@@ -68,8 +68,8 @@ import Testing
   // MARK: Where the reply shows
 
   @Test(arguments: [
-    Named("failed removal", removalSession("a", .failed)),
-    Named("due pause", pausedItem("a", state: .needsYou, due: .reminder)),
+    Named("failed removal", HiddenItem.failedRemoval.session()),
+    Named("due pause", HiddenItem.duePause.session()),
     Named("another item", needsItem("a")),
     Named("no item", prompted(needsItem("a"))),
   ])
@@ -78,6 +78,21 @@ import Testing
 
     #expect(Self.shows(Self.edited, in: hosted))
     #expect(Self.discards(in: hosted.elements).count == 1)
+    #expect(Self.buttons("Post", in: hosted.elements).isEmpty)
+  }
+
+  /// The reply's own field has a Post button, and a kept reply has a Discard button.
+  @Test(arguments: HiddenItem.allCases)
+  func theInboxShowsTheReplyOnlyInItsFieldOnceTheItemIsBack(_ hidden: HiddenItem) throws {
+    let model = try Self.model(hidden.session())
+    let back = withDrafts("a", [.ready(replyTarget)])
+    model.apply(.success([back]), followups: nil)
+
+    let hosted = Self.detail(back, model)
+
+    #expect(Self.shows(Self.edited, in: hosted))
+    #expect(Self.buttons("Post", in: hosted.elements).count == 1)
+    #expect(Self.discards(in: hosted.elements).isEmpty)
   }
 
   /// sbd removed this session's worktree, so the terminal pane shows text and starts no process.
@@ -207,6 +222,21 @@ import Testing
 
     #expect(Self.shows("Posting…", in: hosted))
     #expect(Self.discards(in: hosted.elements).isEmpty)
+  }
+
+  /// The item lists a post that `sb draft post` or an earlier run of the app started, which `postingDrafts` lacks.
+  @Test(
+    arguments: HiddenItem.allCases,
+    [
+      (.ready(replyTarget), 1), (.posting(replyTarget), 0), (.unknown(replyTarget, error: "HTTP 502"), 1),
+      (.failed(replyTarget, error: "HTTP 422"), 1),
+    ] as [(DraftPost, Int)])
+  func aHiddenItemsReplyHasDiscardUnlessTheItemListsItAsPosting(_ hidden: HiddenItem, _ row: (DraftPost, Int)) throws {
+    let (post, discards) = row
+    let hosted = Self.section(try Self.model(hidden.session(post), post: post))
+
+    #expect(Self.discards(in: hosted.elements).count == discards)
+    #expect(Self.shows("Posting…", in: hosted) == (discards == 0))
   }
 
   @Test func copyWritesTheReplysMarkdownAsPlainText() throws {

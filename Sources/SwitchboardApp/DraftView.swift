@@ -442,6 +442,11 @@ struct DraftCopyButton: View {
     Self(.rich(.quote(blocks, alert: alert)), help: "Copy the quote's text", accessibilityLabel: quoteLabel)
   }
 
+  /// The button on text that the user typed, which copies it as written.
+  static func typed(_ text: String) -> Self {
+    Self(.exact(text), help: "Copy the text that you typed", accessibilityLabel: "Copy text")
+  }
+
   /// The button beside a Markdown Mermaid diagram, which copies its source.
   static func diagram(_ source: String) -> Self {
     Self(.exact(source), help: "Copy the diagram's Mermaid source", accessibilityLabel: "Copy diagram source")
