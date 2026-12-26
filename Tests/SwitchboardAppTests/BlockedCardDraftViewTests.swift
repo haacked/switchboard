@@ -57,30 +57,38 @@ import Testing
     #expect(model.sessions.first?.triage?.drafts.first?.post == .posting(replyTarget))
   }
 
-  /// A post that starts on the card and one that starts on the blocking item share a key, so a press on either waits.
+  /// A post that starts on the card and one that starts on the blocking item share a key, so the other item's Post
+  /// button waits.
   @Test(arguments: [false, true])
-  func aPressOnOneItemHoldsTheOther(startsOnTheCard: Bool) async {
+  func aPressOnOneItemHoldsTheOther(startsOnTheCard: Bool) async throws {
     let card = withDrafts("a", ref: Self.ref, [.ready(replyTarget)])
     let block = Self.blocked([.ready(replyTarget)])
-    let (model, release, requests) = heldModel([startsOnTheCard ? card : block])
+    let release = DispatchSemaphore(value: 0)
+    let (model, sent) = recordingModel([startsOnTheCard ? card : block])
+    let record = model.send
+    model.send = { op, args in
+      let answer = try record(op, args)
+      if op == "draft-post" { release.wait() }
+      return answer
+    }
+    let requests = { sent.value.filter { $0.op == "draft-post" }.count }
+    model.replyDraft(session: "a", ref: Self.ref, number: 1, initial: "Draft 1").text = "Edited."
     model.postDraft("a", ref: Self.ref, number: 1, text: "Edited.")
-    await settle { requests.value == 1 }
+    await settle { requests() == 1 }
 
     let next = startsOnTheCard ? block : card
     apply(next, to: model)
-    let mode = next.triage.map {
-      DraftReplyView.mode(
-        for: $0.drafts[0],
-        posting: model.postingDrafts.contains(
-          MessageDrafts.replyKey(session: "a", ref: $0.draftRef, number: 1)))
-    }
+    let hosted = KeptDraftsViewTests.detail(next, model)
+    let posts = hosted.buttons(naming: "Post reply to \(replyTarget.author)")
+    let enabled = posts.map(\.isEnabled)
+    try #require(posts.first).press()
     model.postDraft("a", ref: next.triage?.draftRef ?? "", number: 1, text: "Edited.")
     release.signal()
     release.signal()
     await settle { model.postingDrafts.isEmpty }
 
-    #expect(mode == .posting)
-    #expect(requests.value == 1)
+    #expect(enabled == [false])
+    #expect(requests() == 1, "\(sent.value.map(\.op))")
   }
 
   @Test func aPostedDraftLeavesNoEditedReply() {
