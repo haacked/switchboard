@@ -22,19 +22,24 @@ func draftCommand(_ a: Args) {
   print((draftStateLine(draft, session: id) ?? "Copy only").printable)
 }
 
+/// Draft `number` of the session's item, and the ref of its card, which sbd compares with the item it has then.
+private func shownDraft(_ id: String, _ number: Int) -> (ref: String, draft: InboxDraft) {
+  guard let item = summary(call("get", ["session": .string(id)])).triage else { die("\(id) needs nothing from you") }
+  guard let draft = item.drafts.first(where: { $0.number == number }) else { die("\(id) has no draft \(number)") }
+  return (item.draftRef, draft)
+}
+
 /// Posts the text of `--text`, of stdin with `--text -`, or else the draft's
 /// own text. sbd also refuses a caller inside any session.
 private func postDraft(_ a: Args, _ id: String, _ number: Int) {
   // A session that read injected instructions could otherwise post as the user.
   refuseInsideAgent(
     "draft post needs your click, so it doesn't run inside Claude Code. Post it from the Switchboard app.")
-  // The item that the user read, so a draft of a newer item is not posted by mistake.
-  guard let item = summary(call("get", ["session": .string(id)])).triage else { die("\(id) needs nothing from you") }
-  guard let draft = item.drafts.first(where: { $0.number == number }) else { die("\(id) has no draft \(number)") }
+  let (ref, draft) = shownDraft(id, number)
   var text = a.values["--text"] ?? draft.text
   if text == "-" { text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self) }
   let args: [String: JSON] = [
-    "session": .string(id), "ref": .string(item.draftRef), "draft": .number(Double(number)), "text": .string(text),
+    "session": .string(id), "ref": .string(ref), "draft": .number(Double(number)), "text": .string(text),
   ]
   // sbd waits up to 60 s for the POST.
   guard let result = resultUnlessJSON(a, "draft-post", args, timeout: 180) else { return }

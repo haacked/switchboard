@@ -76,6 +76,25 @@ extension Service {
     return .object(out)
   }
 
+  /// The card's ref and the draft's number in the caller's request.
+  private func namedDraft(_ args: JSON) throws -> (ref: String, number: Int) {
+    guard let number = args["draft"]?.int else { throw APIError("name a draft by its number") }
+    guard let ref = args["ref"]?.string else { throw APIError("name the item that you looked at by its ref") }
+    return (ref, number)
+  }
+
+  /// The draft `number` that the session's item shows, or a refusal when its card is not the one that `ref` names.
+  /// Call it in the `queue.sync` that acts on the draft, because the session can write a new card between two of them.
+  private func shownDraft(_ id: String, ref: String, number: Int) throws -> InboxDraft {
+    let name = entries[id]!.session.name
+    guard let item = summary(id).triage else { throw APIError("\(name) needs nothing from you") }
+    guard item.draftRef == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
+    guard let draft = item.drafts.first(where: { $0.number == number }) else {
+      throw APIError("\(name)'s item has no draft \(number)")
+    }
+    return draft
+  }
+
   /// What `draft-check` reads with gh.
   private enum DraftCheck {
     case target(ReplyTarget)
@@ -221,19 +240,14 @@ extension Service {
   /// the POST leaves a record that the restart turns into `unknown`.
   func postDraft(_ args: JSON) throws -> JSON {
     try requireUser(args, "only you can post a reply, from the Switchboard app")
-    guard let number = args["draft"]?.int else { throw APIError("name a draft by its number") }
-    guard let ref = args["ref"]?.string else { throw APIError("name the item that you looked at by its ref") }
+    let (ref, number) = try namedDraft(args)
     guard let raw = args["text"]?.string else { throw APIError("give the reply's text") }
     let text = TriageDrafts.trimBlankLines(raw)
     let (id, flight, attempt) = try queue.sync { () -> (String, String, PostAttempt) in
       let id = try lookup(args)
       let e = entries[id]!
       let name = e.session.name
-      guard let item = summary(id).triage else { throw APIError("\(name) needs nothing from you") }
-      guard item.draftRef == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
-      guard let draft = item.drafts.first(where: { $0.number == number }) else {
-        throw APIError("\(name)'s item has no draft \(number)")
-      }
+      let draft = try shownDraft(id, ref: ref, number: number)
       let target = try postableTarget(draft, session: id)
       guard let pr = e.facts.pr, target.target.matches(pr) else {
         throw APIError(
