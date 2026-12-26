@@ -1080,12 +1080,13 @@ extension MergeAttentionTests {
   }
 }
 
-/// Every run that draws text, at any depth of `blocks`.
+/// Every run that draws text, at any depth of `blocks`. A code block's text is one run.
 private func runs(_ blocks: [MarkdownBlock]) -> [MarkdownText.Run] {
   blocks.flatMap { block -> [MarkdownText.Run] in
     switch block {
     case .heading(_, let text), .paragraph(let text): text.runs
-    case .images, .code, .rule: []
+    case .code(_, let text): MarkdownText(stringLiteral: text).runs
+    case .images, .rule: []
     case .list(_, let items): items.flatMap { runs($0.blocks) }
     case .quote(let blocks, _, _): runs(blocks)
     case .table(let header, _, let rows): (header + rows.flatMap { $0 }).flatMap(\.runs)
@@ -1135,11 +1136,47 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
     return try #require(Triage.item(f, verdict(f), kind: .work))
   }
 
+  private func prWithFailedCheck(_ name: String) -> PullRequest {
+    var pr = readyPR(
+      reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED", on: samplePRHead)], checks: "FAILURE",
+      queue: .submitted, trunkConfig: true)
+    pr.failedChecks = Box(
+      FailedChecks(failed: [FailedCheck(name: name, conclusion: "FAILURE", required: true)], onlyCancelled: false))
+    return pr
+  }
+
   /// The strings of the item that the card draws as Markdown.
   private func markdown(_ item: TriageItem) -> [String] { [item.summary] + item.callouts.map(\.body) }
 
   private func asPlainText(_ text: String) -> String {
     String(String.UnicodeScalarView(text.unicodeScalars.filter { $0 != "\u{2060}" }))
+  }
+
+  /// How the card draws a text that holds the line `[label]: smb://h/s`.
+  private struct Reading {
+    let hidesALink: Bool
+    let hasFootnotes: Bool
+    /// cmark-gfm read the line as a definition, so the card draws none of its text. cmark-gfm drops a footnote that
+    /// nothing cites, so such a text has no hidden link and no footnotes.
+    let dropsTheLine: Bool
+
+    var keepsTheLine: Bool { !hidesALink && !hasFootnotes && !dropsTheLine }
+    var dropsTheLineOnly: Bool { !hidesALink && !hasFootnotes && dropsTheLine }
+
+    init(_ markdown: String) {
+      let blocks = MarkdownBlock.parse(markdown)
+      hidesALink = hidesALinkOrImage(markdown)
+      hasFootnotes = blocks.contains { if case .footnotes = $0 { true } else { false } }
+      dropsTheLine = !runs(blocks).map(\.text).joined().contains("smb://h/s")
+    }
+  }
+
+  /// Records an issue unless the card draws the guarded `reason` with its definition line as text. Returns how the
+  /// card would draw `reason` without the guard.
+  private func expectTheGuardKeepsTheLine(of reason: String) -> Reading {
+    let guarded = MarkdownText.withoutHiddenLinks(reason)
+    if !Reading(guarded).keepsTheLine { Issue.record("\(guarded.debugDescription)") }
+    return Reading(reason)
   }
 
   @Test(arguments: hostileText + names + ["Fix user_id lookup in `Auth` (#12)", "[Flags] Fix #12"])
@@ -1163,13 +1200,7 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
 
   @Test(arguments: names + definingNames)
   func aFailedCheckNameHidesNoLinkAndShowsAsWritten(_ name: String) throws {
-    var pr = readyPR(
-      reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED", on: samplePRHead)], checks: "FAILURE",
-      queue: .submitted, trunkConfig: true)
-    pr.failedChecks = Box(
-      FailedChecks(failed: [FailedCheck(name: name, conclusion: "FAILURE", required: true)], onlyCancelled: false))
-
-    let item = try item(pr)
+    let item = try item(prWithFailedCheck(name))
 
     #expect(!markdown(item).contains(where: hidesALinkOrImage), "\(markdown(item))")
     #expect(item.callouts.map { asPlainText($0.body) } == ["Failed: \(name)."])
@@ -1179,6 +1210,7 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   @Test(arguments: [
     "https://github.com/o/r/pull/7", "HTTPS://github.com/o/r/pull/7", "https://ci.example/jobs?filter[state]=failed",
     "https://ci.example/jobs?f[a][b]=1", "http://[::1]:8080/status", "http://me@[::1]:8080/status",
+    "https://ci.example/jobs?filter[state]:failed",
   ])
   func aRulesReasonKeepsAWebAddressThatShowsItself(_ address: String) {
     for reason in ["see <\(address)> and [x](smb://h/s)", "[see <\(address)>]", "[<\(address)>]"] {
@@ -1186,6 +1218,29 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
 
       #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == [address], "\(reason)")
     }
+  }
+
+  @Test(arguments: [
+    "https://ci.example/jobs?filter[state]:failed", "https://ci.example/jobs?f[a][b]:1", "https://ci.example/a:[b]:c",
+    "https://ci.example/f[a]:[b]:c", "https://ci.example/a]:b",
+    "https://ci.example/jobs?f={x}[state]:1", "https://ci.example/jobs?a|[state]:1",
+    "https://ci.example/jobs?a\"[state]:1",
+    "https://ci.example/jobs?a`[state]:1", "https://ci.example/jobs?a{[state]:1",
+  ])
+  func everyCardTextLinksABareWebAddressToItself(_ address: String) throws {
+    var titled = samplePR(reviewDecision: .reviewRequired, reviewRequests: [])
+    titled.title = "Fix \(address) now"
+    let depot = withDepot(samplePR(reviewDecision: .reviewRequired), sampleDepot([address]))
+
+    let texts = [
+      try item(titled).summary, try #require(try item(depot).callouts.first).body,
+      try #require(try item(prWithFailedCheck(address)).callouts.first).body,
+      Triage.ruleItem(Verdict(state: .waiting, reason: "see \(address) now")).summary,
+      Triage.ruleItem(Verdict(state: .waiting, reason: "[^1] see \(address) now")).summary,
+      Triage.ruleItem(Verdict(state: .waiting, reason: "[Flags] see \(address) now")).summary,
+    ]
+
+    for text in texts { #expect(runs(MarkdownBlock.parse(text)).compactMap(\.link) == [address], "\(text)") }
   }
 
   @Test func aRulesReasonKeepsItsSessionLink() {
@@ -1200,6 +1255,156 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   func aRulesReasonHidesNoDefinedLink(_ reason: String) {
     #expect(hidesALinkOrImage(reason))
     #expect(!hidesALinkOrImage(Triage.ruleItem(Verdict(state: .waiting, reason: reason)).summary))
+  }
+
+  /// A definition's `[` after each ASCII character and some others, in each container that can hold a definition.
+  @Test func noCharacterBeforeABracketLetsADefinitionThrough() {
+    let characters = (0..<128).map { String(UnicodeScalar(UInt8($0))) } + ["", "\u{FEFF}", "\u{0600}", "\u{A0}", "é"]
+    let containers = [
+      "", "> ", "- ", "1. ", "- [ ] ", "[^a]:", "[^a]: ", "[^a[b]:", "[^a\\]: ", "[^https://x/f[a]:", "[q]: /u\n",
+      "https://x/f[a]:1\n\n",
+    ]
+    var hiding = 0
+    var droppingOnly = 0
+    for container in containers {
+      for character in characters {
+        for label in ["r", "r\\[", "r\\]", "r\ns"] {
+          let unguarded = expectTheGuardKeepsTheLine(
+            of: "\(container)\(character)[\(label)]: smb://h/s\n\n[click][\(label)] [^a] [^a[b]")
+          if unguarded.hidesALink { hiding += 1 }
+          if unguarded.dropsTheLineOnly { droppingOnly += 1 }
+        }
+      }
+    }
+    #expect(hiding > 100)
+    #expect(droppingOnly > 0)
+  }
+
+  /// Every short sequence of the pieces that make labels, definitions, footnotes, and addresses.
+  @Test func noSequenceOfPiecesDefinesALinkOrAFootnote() {
+    let pieces = ["[", "]:", "]", "\\", "^", "r", " ", "\n", ">", "- ", "https://x/", ":"]
+    var texts = [""]
+    var hiding = 0
+    var droppingOnly = 0
+    for _ in 0..<4 {
+      texts = texts.flatMap { text in pieces.map { text + $0 } }
+      for text in texts {
+        let unguarded = expectTheGuardKeepsTheLine(of: "\(text)[r]: smb://h/s\n\n[click][r] [^r]")
+        if unguarded.hidesALink { hiding += 1 }
+        if unguarded.dropsTheLineOnly { droppingOnly += 1 }
+      }
+    }
+    #expect(hiding > 100)
+    #expect(droppingOnly > 0)
+  }
+
+  /// cmark-gfm ends a footnote's label at white space, so a `]:` after that white space ends no footnote's label.
+  /// The `[^` after white space or at the start of the text opens a label. The one after a backtick opens none.
+  @Test(
+    arguments: [" ", "\t", "\n", "\r"].flatMap { ["[^draft\($0)", "Fix [^draft\($0)", "Fix `[^`\($0)handling at "] },
+    ["http://[::1]:8080/status", "https://ci.example/jobs?filter[state]:failed"])
+  func anAddressAfterAnUnfinishedFootnoteLabelLinksToItself(_ start: String, _ address: String) throws {
+    // cmark-gfm links no bare address after a `[` that nothing closes.
+    let text = "\(start)<\(address)>"
+    var titled = samplePR(reviewDecision: .reviewRequired, reviewRequests: [])
+    titled.title = text
+
+    let summaries = [try item(titled).summary, Triage.ruleItem(Verdict(state: .waiting, reason: text)).summary]
+
+    for summary in summaries {
+      #expect(runs(MarkdownBlock.parse(summary)).compactMap(\.link) == [address], "\(summary)")
+    }
+  }
+
+  /// Text where no label is open at the address's `]:`, with the address that the card links to itself.
+  /// A `[` without a backslash ends a reference's label, and the first `]` ends a footnote's label.
+  @Test(arguments: [
+    ("[^a[b <https://ci.example/?state]:failed> now", "https://ci.example/?state]:failed"),
+    ("[^x\\]see<http://[::1]:8080/status>", "http://[::1]:8080/status"),
+    ("[^1]see<https://ci.example/a]:b>", "https://ci.example/a]:b"),
+    ("See <https://ci.example/a\\[b]:c> now", "https://ci.example/a\\[b]:c"),
+    ("See <https://ci.example/a\\\\[b]:c> now", "https://ci.example/a\\\\[b]:c"),
+  ])
+  func anAddressAfterAnEndedLabelLinksToItself(_ reason: String, _ address: String) {
+    let item = Triage.ruleItem(Verdict(state: .waiting, reason: reason))
+
+    #expect(item.summary.hasPrefix(reason), "\(item.summary)")
+    #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == [address], "\(item.summary)")
+  }
+
+  /// A backslash keeps a bracket inside a reference's label.
+  @Test(arguments: [
+    "x\n\n[^a\\[b c]: smb://h/s\n\n[click][^a\\[b c]", "x\n\n[r\\]\\[s]: smb://h/s\n\n[click][r\\]\\[s]",
+    "x\n\n[r\\[/\\[s]: smb://h/s\n\n[click][r\\[/\\[s]",
+  ])
+  func aLabelWithEscapedBracketsDefinesNoLink(_ reason: String) {
+    #expect(Reading(reason).hidesALink)
+    #expect(Reading(MarkdownText.withoutHiddenLinks(reason)).keepsTheLine)
+  }
+
+  /// The card can draw the first line of a summary by itself, and cmark-gfm skips a byte order mark at the start of
+  /// the text that it parses.
+  @Test func aByteOrderMarkAfterALineBreakDefinesNoLinkInTheFirstLine() throws {
+    let reason = "\n\u{FEFF}[r]: smb://h/s\r\r[click][r]"
+    func firstLine(_ text: String) throws -> String { String(try #require(text.split(separator: "\n").first)) }
+
+    #expect(!hidesALinkOrImage(reason))
+    #expect(hidesALinkOrImage(try firstLine(reason)))
+    #expect(Reading(try firstLine(MarkdownText.withoutHiddenLinks(reason))).keepsTheLine)
+  }
+
+  /// A label that starts with `^` and holds white space is a reference's label.
+  @Test(arguments: [" ", "\t", "\n", "\r"])
+  func aCaretLabelWithWhiteSpaceDefinesNoLink(_ whiteSpace: String) {
+    let reason = "x\n\n[^a\(whiteSpace)b]: smb://h/s\n\n[click][^a b]"
+
+    #expect(Reading(reason).hidesALink)
+    #expect(Reading(MarkdownText.withoutHiddenLinks(reason)).keepsTheLine)
+  }
+
+  /// A character outside ASCII directly before a `[`, and whether the `]:` after that `[` stays as written. The
+  /// byte order mark is the one that cmark-gfm skips, at the start of the text.
+  static let charactersOutsideASCII: [(Unicode.Scalar, staysAsWritten: Bool)] = [
+    ("é", true), ("日", true), ("\u{85}", true), ("\u{A0}", true), ("\u{2028}", true), ("\u{3000}", true),
+    ("\u{0600}", true), ("\u{2060}", true), ("\u{10FFFF}", true), ("\u{FEFF}", false),
+  ]
+
+  @Test(arguments: charactersOutsideASCII)
+  func aCharacterOutsideASCIIBeforeABracketKeepsTheAddress(_ character: Unicode.Scalar, staysAsWritten: Bool) {
+    let address = "https://ci.example/jobs?caf\(character)[state]:failed"
+
+    let guarded = MarkdownText.withoutHiddenLinks("See \(address) now")
+
+    #expect((guarded == "See \(address) now") == staysAsWritten, "\(guarded.debugDescription)")
+  }
+
+  @Test func aRulesReasonLinksAnAddressWithAnAccentedLetterToItself() {
+    let address = "https://ci.example/jobs?café[state]:failed"
+
+    let item = Triage.ruleItem(Verdict(state: .waiting, reason: "See \(address) now"))
+
+    #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == [address], "\(item.summary)")
+  }
+
+  /// A definition's `[` after each such character, at the start of the text and in each container.
+  @Test(arguments: charactersOutsideASCII.map(\.0), ["", "x\n\n", "> ", "- ", "[^a]: ", "[q]: /u\n"])
+  func aCharacterOutsideASCIIBeforeADefinitionHidesNoLink(_ character: Unicode.Scalar, _ container: String) {
+    let reason = "\(container)\(character)[r]: smb://h/s\n\n[click][r] [^a]"
+
+    #expect(Reading(MarkdownText.withoutHiddenLinks(reason)).keepsTheLine)
+  }
+
+  /// cmark-gfm drops a footnote that nothing cites and an attribute definition (`^[a]:`), so both would hide text.
+  @Test(arguments: [
+    "[^a]: gone", "[^a[b]: gone", "[^a/[b]:1 gone", "[^https://x/f[a]:1 gone", "> [^a\\]: gone", "^[a]: gone",
+    "[^a>[b/[c]: gone", "[^a\\[b/[c]: gone",
+  ])
+  func aRulesReasonHidesNoTextInADefinition(_ reason: String) {
+    #expect(!runs(MarkdownBlock.parse(reason)).contains { $0.text.contains("gone") })
+
+    let summary = Triage.ruleItem(Verdict(state: .waiting, reason: reason)).summary
+
+    #expect(runs(MarkdownBlock.parse(summary)).contains { $0.text.contains("gone") }, "\(summary)")
   }
 
   /// Beside a reply's ask, a reason too long for the callout's title goes in the callout's body.
