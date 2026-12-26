@@ -121,6 +121,9 @@ public final class Service {
     /// Whether the last start of claude ran from the live cap's queue. While that start's message waits for its
     /// paste, the session stays in Waiting.
     var startedFromQueue = false
+    /// Whether the last start of claude ran its tmux command. A start that throws before that command started no
+    /// program.
+    var startRanTmux = false
     /// When the user opened the stopped session, which starts it ahead of
     /// every queued start. A start of claude clears it.
     var jumpedAt: Int64?
@@ -232,7 +235,7 @@ public final class Service {
   }
 
   /// Records a failed start for a waiting message, and logs it when its error differs from the last one.
-  private func noteFailedRelaunch(_ id: String, _ error: any Error, now: Int64) {
+  func noteFailedRelaunch(_ id: String, _ error: any Error, now: Int64) {
     let text = "\(error)"
     var delay = Self.relaunchRetryMs
     if let last = entries[id]?.relaunchFailure, last.error == text {
@@ -2302,6 +2305,7 @@ public final class Service {
     // A session on a host runs under the host's Claude login, with the host's hook settings and no shared
     // MCP servers or `claudeArgs` of this Mac. It gets the triage nudge, because claude on the host runs `sb`
     // through the host's wrapper. This Mac's trust file and groups do not apply.
+    entries[id]?.startRanTmux = false
     let (started, codexProject) = try requireStartable(id)
     let local = started.host == nil
     entries[id]?.jumpedAt = nil
@@ -2356,6 +2360,7 @@ public final class Service {
     let command =
       "\(terminals.shell) \(Service.claudeShellFlags.joined(separator: " ")) 'source \"$SB_HOME/sessions/$SB_SESSION_ID/claude.sh\"'"
     let name = paneName(id, .claude)
+    entries[id]?.startRanTmux = true
     if paneRow(id, .claude) != nil {
       try terminals.respawn(name, cwd: session.cwd, env: spec.env, command: command)
     } else {
@@ -2651,23 +2656,46 @@ public final class Service {
   /// Makes the tick start a stopped claude for its queued message. The live cap can queue the start, which can still
   /// fail.
   func keepTriggerWhileStopped(_ id: String, _ trigger: LaunchTrigger) {
-    if claudeState(id) == .stopped { entries[id]?.resumeLaunch = trigger }
+    if claudeState(id) == .stopped { keepTrigger(id, trigger) }
   }
 
   /// Queues a message of sbd's own that `deliver` threw `error` for and that nothing sends again. The tick starts
   /// claude for it. `extra` holds the fields that `deliver` got, and in `resends` the id of the `sent` event that
   /// `onLaunchSent` got. It throws `error` when the store can't keep the message.
+  ///
+  /// With `resends`, the failed start had the message as its prompt. When that start ran its tmux command, tmux can
+  /// have started the pane and still reported a failure. This then queues the message only when the site's panes show
+  /// that no program runs in the Claude pane. Otherwise it queues nothing and throws `error`, so claude never gets the
+  /// message twice.
   func keepMessage(
     _ id: String, _ text: String, trigger: LaunchTrigger, extra: [String: JSON], after error: any Error
   ) throws {
+    if extra["resends"] != nil, entries[id]?.startRanTmux == true, !panesShowNoClaude(id) {
+      logLine("can't tell whether the failed start of \(id) gave claude its message, so the message isn't kept")
+      throw error
+    }
     do {
       try queueMessage(id, text, by: .sbd, extra: extra)
     } catch let refused {
       logLine("can't keep the message of \(id) whose start failed: \(refused)")
       throw error
     }
-    entries[id]?.resumeLaunch = trigger
+    keepTrigger(id, trigger)
     noteFailedRelaunch(id, error, now: nowMs())
+  }
+
+  /// Sets the trigger of the tick's start for a queued message. As in `queueStart`, the first trigger stays, unless the
+  /// user caused the new one and not the first.
+  private func keepTrigger(_ id: String, _ trigger: LaunchTrigger) {
+    if let kept = entries[id]?.resumeLaunch, kept.userCaused || !trigger.userCaused { return }
+    entries[id]?.resumeLaunch = trigger
+  }
+
+  /// Whether a read of the site's panes shows that the session's Claude pane is missing or dead. A read that fails
+  /// shows nothing, so this answers false.
+  private func panesShowNoClaude(_ id: String) -> Bool {
+    guard let panes = try? site(of: id).terminals().checkedPanes() else { return false }
+    return panes[paneName(id, .claude)]?.dead ?? true
   }
 
   /// `extra` adds fields to the event, such as `held`.
