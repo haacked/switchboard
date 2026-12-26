@@ -235,6 +235,23 @@ private func inbox(_ model: BoardModel) -> HostedView {
     #expect(model.currentInboxItem == shown)
   }
 
+  /// The filter hides the focused session a, so the Inbox shows the first row, which is b.
+  @Test(arguments: [false, true])
+  func aDiscardKeepsTheFocusOnASessionThatTheFilterHides(_ inOwnView: Bool) throws {
+    let model = try model(kept: ["b"])
+    model.apply(
+      .success([prompted(orgSession("a", "haacked/x")), prompted(orgSession("b", "PostHog/posthog"))]), followups: nil)
+    model.inboxFocus = "a"
+    model.orgFilter = posthogOnly
+    try #require(model.currentInboxItem == "b")
+    if inOwnView { model.selection = "b" }
+
+    model.discardKeptDraft(try #require(model.keptDrafts.first))
+    model.showAll()
+
+    #expect(model.inboxFocus == "a")
+  }
+
   @Test func discardingOneOfTwoTextsStaysOnTheSession() throws {
     var s = try KeptSource.card.session("a")
     s.cards.append(try cardFixture(2, session: "a", kind: .permission))
