@@ -16,6 +16,8 @@ extension MessageField {
     var url: String?
     /// Whether a post may have reached GitHub without an answer that says so.
     var mayBePosted: Bool?
+    /// The name of the session that the user sent the text to, until sbd accepts it.
+    var sentTo: String?
   }
 
   /// What the field holds. MessageDrafts keeps one per target, so it outlives the view.

@@ -32,6 +32,7 @@ extension KeptDraft {
     case .answer, .cardAnswer: "typed answer"
     case .cardMessage: "typed message"
     case .question: "typed question"
+    case .message: "message"
     }
   }
 
@@ -46,7 +47,11 @@ extension KeptDraft {
   }
 
   var caption: String {
-    switch kind {
+    if let goneSession {
+      return "\(goneSession) is no longer listed, and sbd didn't confirm that it got what you sent from this field. "
+        + "Copy it to send it to another session."
+    }
+    return switch kind {
     case .reply where mayBePosted:
       "sbd can't tell whether GitHub got this reply. Check the thread before you post it."
     case .reply:
@@ -60,13 +65,15 @@ extension KeptDraft {
       "Your typed message for Claude. This permission prompt is closed."
     case .cardAnswer:
       "Your typed answer. This question is closed."
+    case .message:
+      "Your message to the session."
     }
   }
 }
 
 /// One line that opens to the drafts. It holds `open` itself, so a strip that goes with its last draft starts closed
 /// when the next draft is kept.
-private struct KeptDraftsStrip: View {
+struct KeptDraftsStrip: View {
   let drafts: [KeptDraft]
   @State private var open = false
 
@@ -100,7 +107,15 @@ private struct KeptDraftList: View {
 /// One kept draft, which copies but never sends, because sbd refuses text for an item that the session no longer shows.
 struct KeptDraftView: View {
   @EnvironmentObject var model: BoardModel
+  @Environment(\.copyPasteboard) private var pasteboardName
   let draft: KeptDraft
+
+  private func copy(_ image: MessageField.Draft.Image) {
+    guard let picture = NSImage(data: image.data) else { return }
+    let board = NSPasteboard(name: pasteboardName)
+    board.clearContents()
+    board.writeObjects([picture])
+  }
 
   /// `name` with what tells the draft from the others. Two cards can share a tool or a question's header, so a card's
   /// question follows its label. A draft without a label uses its question.
@@ -121,8 +136,20 @@ struct KeptDraftView: View {
       if let error = model.draftErrors[draft.key] { DraftErrorLabel(text: error) }
       if !posting { DraftCaption(text: draft.caption) }
       // The decision and card fields are plain text fields, so only a reply is Markdown.
-      DraftQuote(
-        text: draft.text, plainOnly: true, verbatim: draft.kind != .reply, copyLabel: labeled("Copy \(draft.noun)"))
+      if !draft.text.isBlank {
+        DraftQuote(
+          text: draft.text, plainOnly: true, verbatim: draft.kind != .reply, copyLabel: labeled("Copy \(draft.noun)"))
+      }
+      ForEach(model.keptImages(draft)) { image in
+        HStack(spacing: 8) {
+          if let thumbnail = image.thumbnail {
+            Image(nsImage: thumbnail).resizable().scaledToFit().frame(maxWidth: 80, maxHeight: 48)
+              .accessibilityHidden(true)
+          }
+          Text(verbatim: image.name)
+          Button("Copy Image") { copy(image) }.accessibilityLabel("Copy image \(image.name)")
+        }
+      }
       WrappingRow(spacing: 8) {
         if let url = MergeReviewPanel.link(draft.url) { Link("Open the thread", destination: url) }
         if posting {

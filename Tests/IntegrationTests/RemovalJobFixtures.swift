@@ -206,18 +206,21 @@ extension Instance {
   /// Restarts sbd with a `git` script ahead of the real one on `PATH`. Only `rm`'s checks run
   /// `status --porcelain -z` without `--ignored=matching`. For that call, the script creates the file `started` and
   /// then blocks on a FIFO until `release` runs. The poller's cleanup checks pass `--ignored=matching`, so they never
-  /// block. `release` deletes the FIFO, so later calls run at once.
-  func holdRemovalChecks() throws -> (started: String, release: () -> Void) {
+  /// block. `release` deletes the FIFO, so later calls run at once. With `ofCleanup`, it is the other way round, and
+  /// the calls with `--ignored=matching` block, which `sb cleanup` makes.
+  func holdRemovalChecks(ofCleanup: Bool = false) throws -> (started: String, release: () -> Void) {
     let dir = "\(home.path)/git-gate"
     let gate = "\(dir)/gate"
     let started = "\(dir)/started"
     try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
     guard mkfifo(gate, 0o600) == 0 else { throw TestError(description: "mkfifo failed") }
+    let (passes, holds) =
+      ofCleanup ? ("--no-such-flag", "--ignored=matching") : ("--ignored=matching", "status --porcelain -z")
     let script = """
       #!/bin/sh
       case " $* " in
-        *" --ignored=matching "*) ;;
-        *" status --porcelain -z "*) if [ -p '\(gate)' ]; then : > '\(started)'; cat '\(gate)' > /dev/null; fi;;
+        *" \(passes) "*) ;;
+        *" \(holds) "*) if [ -p '\(gate)' ]; then : > '\(started)'; cat '\(gate)' > /dev/null; fi;;
       esac
       exec /usr/bin/git "$@"
       """

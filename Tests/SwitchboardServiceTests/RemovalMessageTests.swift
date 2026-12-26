@@ -122,15 +122,84 @@ import Testing
     }
   }
 
-  /// `sb cleanup` puts the session in `removing` and keeps it.
-  @Test func aSessionThatCleanupKeepsTakesMessages() throws {
-    try withSession(.paused) { service, _ in
-      service.queue.sync { _ = service.removing.insert("s1") }
+  enum Busy: String, CaseIterable, Sendable { case merging, starting }
 
-      let refusal = try send(.send, service)
+  /// `rm` refuses such a session, so the message that a finished merge sends must not be refused with it.
+  @Test(arguments: Busy.allCases, [false, true])
+  func aRemovalThatRefusesABusySessionRefusesNoMessage(_ busy: Busy, whileIdle: Bool) throws {
+    try withSession(.stopped) { service, home in
+      service.queue.sync {
+        switch busy {
+        case .merging: _ = service.merging.insert("s1")
+        case .starting: _ = service.starting.insert("s1")
+        }
+      }
+      // `rm` clears this reason in the block that marks the session, so it shows that `rm` refused before that.
+      service.queue.sync { service.entries["s1"]?.selfRemovalDropped = "a reason" }
 
+      #expect(throws: APIError.self) {
+        try service.remove(["session": "s1"], caller: .inProcess, whileIdle: whileIdle)
+      }
+
+      #expect(service.queue.sync { service.entries["s1"]?.selfRemovalDropped } == "a reason")
+      service.queue.sync { _ = service.starting.remove("s1") }
+      let refusal = try send(.kept, service)
       #expect(refusal == nil)
       #expect(pending(service) == ["note"])
+    }
+  }
+
+  struct Answer: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    let kind: String
+    let args: [String: JSON]
+    let sendsText: Bool
+  }
+
+  private static let answers = [
+    Answer(testDescription: "allow", kind: "permission", args: ["behavior": "allow"], sendsText: false),
+    Answer(testDescription: "deny", kind: "permission", args: ["behavior": "deny"], sendsText: false),
+    Answer(
+      testDescription: "deny with a message", kind: "permission", args: ["behavior": "deny", "message": "use rg"],
+      sendsText: true),
+    Answer(testDescription: "a question's answer", kind: "question", args: ["answers": ["Red"]], sendsText: true),
+  ]
+
+  /// The hook closed, so sbd types the answer into the terminal and sends its text as a message. The session has no
+  /// pane, so an answer that passes the check fails as sbd looks for the dialog.
+  @Test(arguments: answers)
+  func anAnswerWhoseTextWouldBeRefusedTypesNothing(_ answer: Answer) throws {
+    try withSession(.stopped) { service, _ in
+      let json: JSON = [
+        "id": 7, "session": "s1", "kind": .string(answer.kind), "tool": "Bash", "summary": "`ls`", "input": [:],
+        "questions": [
+          [
+            "question": "Which?", "header": "Color", "multiSelect": false,
+            "options": [["label": "Red"], ["label": "Blue"]],
+          ]
+        ],
+        "since": 0, "deferred": false, "hookClosed": true,
+      ]
+      let card = try JSONCoding.convert(json, to: Card.self)
+      let refusal: String? = try onLargeStack {
+        service.queue.sync {
+          service.entries["s1"]?.facts.cards = [card]
+          service.forgetting.insert("s1")
+          var args = answer.args
+          args["card"] = 7
+          args["session"] = "s1"
+          do {
+            _ = try service.answer(.object(args), origin: .mac, caller: .inProcess)
+            return nil
+          } catch { return "\(error)" }
+        }
+      }
+
+      #expect(refusal != nil)
+      #expect(refusal?.contains("is being deleted") == answer.sendsText, "\(String(describing: refusal))")
+      let events = try service.queue.sync { try service.store.events(session: "s1", kinds: ["answered"]) }
+      #expect(events.isEmpty)
+      #expect(service.queue.sync { service.entries["s1"]?.facts.cards.count } == 1)
     }
   }
 }

@@ -3064,6 +3064,8 @@ public final class Service {
             "The worktree of \(session.mention) is back at \(session.cwd), so sbd deleted nothing. Remove the session again to see what goes with it"
           )
         }
+        // A session that `rm` can't delete now still takes messages, such as the one that a finished merge sends.
+        if let refusal = busyRefusal(id) { throw refusal }
         removing.insert(id)
         if !whileIdle { forgetting.insert(id) }
         return (id, beginRemovalRequest(id))

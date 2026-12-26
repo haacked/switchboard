@@ -27,6 +27,9 @@ extension BoardModel {
 
   func keptDrafts(of session: String) -> [KeptDraft] { keptDrafts.filter { $0.session == session } }
 
+  /// What the user sent to sessions that are gone and sbd hasn't accepted.
+  var goneSessionDrafts: [KeptDraft] { keptDrafts.filter { $0.goneSession != nil } }
+
   private var sessionsWithKeptText: Set<String> { Set(keptDrafts.map(\.session)) }
 
   /// The shown sessions that hold kept text and have no Inbox item, longest in their state first. They don't count

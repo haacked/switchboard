@@ -1180,7 +1180,7 @@ final class BoardModel: ObservableObject {
         keeping: Set(list.map(MessageDrafts.key)).union(MessageDrafts.decisionKeys(list))
           .union(MessageDrafts.replyKeys(list)).union(MessageDrafts.operatorAnswerKeys(list))
           .union(MessageDrafts.cardKeys(list))
-          .union(keptDrafts.map(\.key)))
+          .union(keptDrafts.map(\.key)).union(messageDrafts.sentKeys))
       let ids = Set(list.map(\.id))
       if decisionSteps.keys.contains(where: { !ids.contains($0) }) {
         decisionSteps = decisionSteps.filter { ids.contains($0.key) }
@@ -1729,9 +1729,39 @@ final class BoardModel: ObservableObject {
     if !images.isEmpty { args["images"] = .array(images.map { Attachments.json(name: $0.name, data: $0.data) }) }
     // A slash command runs a Claude Code command, such as /compact, and doesn't answer the item.
     let answers = ref != nil && text.drop(while: \.isWhitespace).first != "/"
+    let accepted = noteSent([(id, text)], to: id)
     performOnce(
-      id, in: \.sending, "send", args, then: { _ in sent?() },
+      id, in: \.sending, "send", args,
+      then: { _ in
+        accepted()
+        sent?()
+      },
       advance: inboxAdvance(for: id, finishes: answers && inboxItemFinishes(id, message: true)))
+  }
+
+  /// Marks each field in `texts` that still holds its text as sent to the session, so that a refresh keeps the text
+  /// when the session goes. It marks them before sbd answers, because the session can go first. The caller runs the
+  /// closure once sbd accepts the text.
+  private func noteSent(_ texts: [(key: String, text: String)], to session: String) -> () -> Void {
+    let name = sessionNames.name(session)
+    let keys = texts.filter { messageDrafts.noteSent($0.key, $0.text, to: name) }.map(\.key)
+    return { [messageDrafts] in for key in keys { messageDrafts.noteAccepted(key) } }
+  }
+
+  /// Does what `noteSent` does for the text of a Reply option. An Operator answer has a field of its own in the
+  /// store. Any other reply's field goes with its item, so this stores a copy of the text until sbd accepts it.
+  private func noteSentReply(_ text: String, to session: String) -> () -> Void {
+    let name = sessionNames.name(session)
+    let field = MessageDrafts.operatorAnswerKey(session: session)
+    if messageDrafts.noteSent(field, text, to: name) { return { [messageDrafts] in messageDrafts.noteAccepted(field) } }
+    let key = MessageDrafts.sentReplyKey(session: session)
+    messageDrafts.draft(for: key).text = text
+    _ = messageDrafts.noteSent(key, text, to: name)
+    return { [messageDrafts] in if messageDrafts.draft(for: key).text == text { messageDrafts.remove(key) } }
+  }
+
+  func keptImages(_ kept: KeptDraft) -> [MessageField.Draft.Image] {
+    kept.images == 0 ? [] : messageDrafts.draft(for: kept.key).images
   }
 
   /// Opens the window when the user has closed it. The always-present menu bar item sets this.
@@ -1918,11 +1948,16 @@ final class BoardModel: ObservableObject {
     if let answers { args["answers"] = .array(answers.map(JSON.string)) }
     // Read at the click, because a refresh can drop the card before sbd answers.
     let draft = draft(for: card)
+    let accepted = noteSent(
+      [(MessageDrafts.cardMessageKey(card), message)]
+        + (answers ?? []).enumerated().map { (MessageDrafts.cardAnswerKey(card, question: $0), $1) },
+      to: card.session)
     // A sent group message succeeds even when some targets fail, so the
     // failures come back in its deliveries.
     perform(
       "answer", args,
       then: { result in
+        accepted()
         draft.clear(sentMessage: message, sentAnswers: answers ?? [])
         // sbd lists an answered card until the next refresh. A listed card counts as open, so the answer to the
         // session's last card would not move the Inbox to the next item.
@@ -1997,8 +2032,13 @@ final class BoardModel: ObservableObject {
     if let threads { args["threads"] = Self.threadIDs(threads) }
     if let seen { args["seen"] = Self.threadIDs(seen) }
     if merge { merging.insert(session) }
+    let accepted = action == .reply ? text.map { noteSentReply($0, to: session) } : nil
     perform(
-      "choose", args, on: action.isSlow ? slowWork : nil, then: { _ in sent?() },
+      "choose", args, on: action.isSlow ? slowWork : nil,
+      then: { _ in
+        accepted?()
+        sent?()
+      },
       finally: {
         self.choosing.remove(key)
         self.choosingRefs[key] = nil
@@ -2070,7 +2110,11 @@ final class BoardModel: ObservableObject {
     case .text(let text): args["text"] = .string(text)
     case .skip: args["skip"] = true
     }
-    decide(session, "decision-answer", args, key: "\(session)/\(number)", then: answered)
+    var typed: (key: String, text: String)?
+    if case .text(let text) = reply {
+      typed = (MessageDrafts.otherAnswerKey(session: session, ref: ref, decision: number), text)
+    }
+    decide(session, "decision-answer", args, key: "\(session)/\(number)", typed: typed, then: answered)
   }
 
   /// Sends the answers. `stale` sends a list that a turn made stale, which the card asks about first.
@@ -2097,14 +2141,19 @@ final class BoardModel: ObservableObject {
     let args: [String: JSON] = [
       "session": .string(session), "ref": .string(ref), "number": .number(Double(number)), "text": .string(text),
     ]
-    decide(session, "decision-ask", args, key: "\(session)/ask", then: asked)
+    decide(
+      session, "decision-ask", args, key: "\(session)/ask",
+      typed: (MessageDrafts.askKey(session: session, ref: ref, decision: number), text), then: asked)
   }
 
-  /// A second request with the same key does nothing until sbd answers the first.
+  /// A second request with the same key does nothing until sbd answers the first. `typed` is the text that the
+  /// request sends and the key of its field.
   private func decide(
-    _ session: String, _ op: String, _ args: [String: JSON], key: String, then: (() -> Void)? = nil,
-    advance: InboxAdvance? = nil
+    _ session: String, _ op: String, _ args: [String: JSON], key: String, typed: (key: String, text: String)? = nil,
+    then: (() -> Void)? = nil, advance: InboxAdvance? = nil
   ) {
+    guard !deciding.contains(key) else { return }
+    let accepted = noteSent(typed.map { [$0] } ?? [], to: session)
     performOnce(
       key, in: \.deciding, op, args,
       then: { value in
@@ -2113,6 +2162,7 @@ final class BoardModel: ObservableObject {
         if op == "decision-answer", let list = try? JSONCoding.convert(value, to: DecisionList.self) {
           self.update(session) { $0.decisions = list }
         }
+        accepted()
         then?()
         self.updateKeptDrafts(self.allSessions)
       },
