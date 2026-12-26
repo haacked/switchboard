@@ -18,7 +18,8 @@ import Testing
     try service.store.save(s)
     return try service.queue.sync {
       service.entries["s1"] = Service.Entry(session: s)
-      let sent = try service.recordSent("s1", prompt, .resumed, by: by, from: from, extra: ["runHere": true])
+      let sent = try service.recordSent(
+        "s1", prompt, .resumed, by: by, from: from, extra: ["runHere": true, "answers": "summary:9"])
       service.record("s1", "resumed", ["prompt": .string(prompt), "trigger": .string(LaunchTrigger.send.rawValue)])
       // `startClaude` keeps the id of the `sent` event whose message it launches with.
       service.entries["s1"]?.launchSent = sent.id
@@ -204,7 +205,7 @@ import Testing
   }
 
   /// A pause holds the prompt of a launch whose claude never read it. The held message keeps the send's author,
-  /// its sender, and its `runHere`.
+  /// its sender, its `runHere`, and the card that it answers.
   @Test func aPauseHoldsTheLaunchPromptWithTheSendsDetails() throws {
     try withService { service, _ in
       let sent = try Self.resumedWithRunHere(service, by: .claude, from: "m1")
@@ -216,6 +217,7 @@ import Testing
       #expect(held.runHere)
       #expect(held.sent?.data["by"]?.string == "claude")
       #expect(held.sent?.data["from"]?.string == "m1")
+      #expect(held.sent?.data["answers"]?.string == "summary:9")
       #expect(held.sent?.data["held"]?.bool == true)
       #expect(held.sent?.data["resends"] == .number(Double(sent.id)))
     }

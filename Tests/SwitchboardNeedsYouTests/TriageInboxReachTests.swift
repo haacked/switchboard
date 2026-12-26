@@ -23,13 +23,14 @@ private let permissionDialog = [
 
 /// A resume that claude refused for Code Mode, as sbd records it after it reads the dead pane. sbd retries a refusal
 /// with `retry` at once, so only a refusal without it leaves the session Needs you.
-func codeModeRefusedResume(retry: Bool = false) -> [Event] {
-  [
-    event("resumed", 1, ["trigger": "send"]),
+func codeModeRefusedResume(retry: Bool = false, prompt: String? = nil) -> [Event] {
+  let prompt = prompt.map(JSON.string) ?? .null
+  return [
+    event("resumed", 1, ["trigger": "send", "prompt": prompt]),
     event(
       "code_mode_refused", 2,
       [
-        "cause": .string(CodeModeRefusal.settings.rawValue), "retry": .bool(retry), "launch": 1, "prompt": .null,
+        "cause": .string(CodeModeRefusal.settings.rawValue), "retry": .bool(retry), "launch": 1, "prompt": prompt,
       ]),
   ]
 }
