@@ -18,15 +18,16 @@ struct InboxView: View {
   private var sessions: some View {
     if model.triage.isEmpty && model.currentInboxItem == nil {
       let hidden = model.hiddenNeedingYou
+      let hiddenKept = model.hiddenKeptText
       let scope = model.filter.scope
       ContentUnavailableView {
         Label(
-          Self.emptyTitle(hiddenNeedingYou: hidden, scope: scope, hasPlanProposals: !model.planProposals.isEmpty),
+          emptyTitle,
           systemImage: "checkmark.circle")
       } description: {
-        Text(Self.emptyMessage(hiddenNeedingYou: hidden, scope: scope))
+        Text(Self.emptyMessage(hiddenNeedingYou: hidden, hiddenKeptText: hiddenKept, scope: scope))
       } actions: {
-        if hidden > 0 { Button("Show All") { model.showAll() } }
+        if hidden > 0 || hiddenKept > 0 { Button("Show All") { model.showAll() } }
         Button("Show Board") { model.show(.board) }
       }
     } else {
@@ -35,11 +36,9 @@ struct InboxView: View {
         // field when an item arrives, and ⌘L would have no list to focus.
         TriageList()
           .overlay {
-            if model.triage.isEmpty {
+            if model.inboxRows.isEmpty {
               ContentUnavailableView(
-                Self.emptyTitle(
-                  hiddenNeedingYou: model.hiddenNeedingYou, scope: model.filter.scope,
-                  hasPlanProposals: !model.planProposals.isEmpty),
+                emptyTitle,
                 systemImage: "checkmark.circle")
             }
           }
@@ -60,30 +59,45 @@ struct InboxView: View {
     }
   }
 
+  private var emptyTitle: String {
+    Self.emptyTitle(
+      hiddenNeedingYou: model.hiddenNeedingYou, hiddenKeptText: model.hiddenKeptText, scope: model.filter.scope,
+      hasPlanProposals: !model.planProposals.isEmpty)
+  }
+
   /// The empty Inbox's title. It adds "in these orgs", "in these projects", or "in these orgs and projects" when the
-  /// filter hides sessions that need the user.
-  static func emptyTitle(hiddenNeedingYou: Int, scope: SessionFilter.Scope?, hasPlanProposals: Bool) -> String {
+  /// filter hides sessions that need the user or hold kept text.
+  static func emptyTitle(
+    hiddenNeedingYou: Int, hiddenKeptText: Int, scope: SessionFilter.Scope?, hasPlanProposals: Bool
+  ) -> String {
     let subject = hasPlanProposals ? "No session" : "Nothing"
-    guard hiddenNeedingYou > 0, let scope else { return "\(subject) needs you" }
+    guard hiddenNeedingYou > 0 || hiddenKeptText > 0, let scope else { return "\(subject) needs you" }
     return "\(subject) in these \(scope.selection) needs you"
   }
 
-  /// The line under the empty Inbox's title. With no hidden sessions that need the user, it says what the Inbox lists.
-  /// Otherwise it gives how many of those sessions the filter hides.
-  static func emptyMessage(hiddenNeedingYou n: Int, scope: SessionFilter.Scope?) -> String {
+  /// The line under the empty Inbox's title. It gives how many sessions that need the user the filter hides, else how
+  /// many with kept text. With neither, it says what the Inbox lists.
+  static func emptyMessage(hiddenNeedingYou: Int, hiddenKeptText: Int, scope: SessionFilter.Scope?) -> String {
+    let n = hiddenNeedingYou > 0 ? hiddenNeedingYou : hiddenKeptText
     guard n > 0, let scope else { return "Sessions show here when they need an answer, an approval, or a decision." }
     let sessions = n == 1 ? "1 session" : "\(n) sessions"
-    let need = n == 1 ? "needs" : "need"
+    let has =
+      if hiddenNeedingYou > 0 {
+        n == 1 ? "needs you" : "need you"
+      } else {
+        "\(n == 1 ? "holds" : "hold") text that you typed and didn't send"
+      }
     return switch scope {
-    case .orgs: "\(sessions) in \(n == 1 ? "an org" : "orgs") the filter hides \(need) you."
-    case .groups: "\(sessions) in \(n == 1 ? "a project" : "projects") the filter hides \(need) you."
-    case .both: "\(sessions) that the filters hide \(need) you."
+    case .orgs: "\(sessions) in \(n == 1 ? "an org" : "orgs") the filter hides \(has)."
+    case .groups: "\(sessions) in \(n == 1 ? "a project" : "projects") the filter hides \(has)."
+    case .both: "\(sessions) that the filters hide \(has)."
     }
   }
 }
 
 /// One row for each session that needs you, then one for each that Claude
-/// can continue. No Claude output appears here, only what the user does.
+/// can continue, then one for each other session that holds kept text.
+/// No Claude output appears here, only what the user does.
 /// While the list has focus, j and k move to the next and previous item
 /// around the ends, ↓ and ↑ move and stop at the ends, and Return goes into
 /// the item's Claude terminal.
@@ -94,6 +108,7 @@ struct TriageList: View {
 
   var body: some View {
     let items = model.triage
+    let kept = model.keptTextSessions
     let current = model.currentInboxItem
     let repos = model.repoLabels
     ScrollViewReader { proxy in
@@ -101,9 +116,14 @@ struct TriageList: View {
         LazyVStack(alignment: .leading, spacing: 2) {
           ForEach(Triage.sections(items)) { section in
             ListSectionHeader(title: section.title, count: section.sessions.count)
-            ForEach(section.sessions) { s in
-              TriageRow(session: s, repo: repos[s.id], current: s.id == current).id(s.id)
-                .simultaneousGesture(TapGesture().onEnded { focused = true })
+            ForEach(section.sessions) { row($0, current: current, repos: repos) }
+          }
+          if !kept.isEmpty {
+            ListSectionHeader(title: "Kept text", count: kept.count)
+            ForEach(kept) { s in
+              row(
+                s, current: current, repos: repos,
+                title: KeptDraft.summary(model.keptDrafts(of: s.id)))
             }
           }
         }
@@ -123,6 +143,11 @@ struct TriageList: View {
       }
     }
   }
+
+  private func row(_ s: SessionSummary, current: String?, repos: [String: String], title: String? = nil) -> some View {
+    TriageRow(session: s, repo: repos[s.id], current: s.id == current, title: title).id(s.id)
+      .simultaneousGesture(TapGesture().onEnded { focused = true })
+  }
 }
 
 struct TriageRow: View {
@@ -130,6 +155,8 @@ struct TriageRow: View {
   let session: SessionSummary
   let repo: String?
   let current: Bool
+  /// Replaces the title of the session's item.
+  var title: String?
 
   var body: some View {
     HStack(alignment: .top, spacing: 8) {
@@ -140,7 +167,7 @@ struct TriageRow: View {
         .help(session.state.title)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
-        InlineText(plain: session.inboxTitle, links: false).fontWeight(.medium).lineLimit(2)
+        InlineText(plain: title ?? session.inboxTitle, links: false).fontWeight(.medium).lineLimit(2)
         HStack(spacing: Spacing.xSmall) {
           HostBadge(session: session)
           if let group = Self.groupLabel(for: session) {
@@ -226,7 +253,7 @@ struct LeftInboxBanner: View {
       Text(Self.message(session.state)).foregroundStyle(.secondary).lineLimit(1)
       Spacer(minLength: 0)
       if hasNext {
-        Button("Next Item") { model.moveInbox(by: 1) }.fixedSize()
+        Button("Next Item") { model.moveToNextInboxItem() }.fixedSize()
           .help("Show the first item that still needs you")
       }
     }

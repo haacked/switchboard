@@ -10,7 +10,7 @@ struct KeptDraftsSection: View {
   var collapses = false
 
   var body: some View {
-    let drafts = model.keptDrafts.filter { $0.session == session.id }
+    let drafts = model.keptDrafts(of: session.id)
     if !drafts.isEmpty {
       if collapses {
         KeptDraftsStrip(drafts: drafts)

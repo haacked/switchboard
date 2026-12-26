@@ -15,11 +15,32 @@ struct InboxAdvance: Equatable {
 }
 
 extension BoardModel {
-  /// The focused Inbox session while it exists, else the first item. A session
+  /// The focused Inbox session while it exists, else the first item, else the first session with kept text. A session
   /// that leaves the list on its own, such as one that starts a turn, stays
   /// shown. An action that the user takes on the item moves the Inbox on.
   var currentInboxItem: String? {
-    sessions.contains { $0.id == inboxFocus } ? inboxFocus : triage.first?.id
+    sessions.contains { $0.id == inboxFocus } ? inboxFocus : (triage.first ?? keptTextSessions.first)?.id
+  }
+
+  func keptDrafts(of session: String) -> [KeptDraft] { keptDrafts.filter { $0.session == session } }
+
+  private var sessionsWithKeptText: Set<String> { Set(keptDrafts.map(\.session)) }
+
+  /// The shown sessions that hold kept text and have no Inbox item, longest in their state first. They don't count
+  /// as needing the user.
+  var keptTextSessions: [SessionSummary] {
+    let kept = sessionsWithKeptText
+    // `triage` sorts every session, so the cheap check runs first.
+    guard !kept.isEmpty else { return [] }
+    let items = Set(triage.map(\.id))
+    return sessions.filter { kept.contains($0.id) && !items.contains($0.id) }
+      .sorted { ($0.since, $0.id) < ($1.since, $1.id) }
+  }
+
+  /// How many sessions with kept text the filter hides.
+  var hiddenKeptText: Int {
+    let kept = sessionsWithKeptText
+    return listedBoard.count { kept.contains($0.id) } - board.count { kept.contains($0.id) }
   }
 
   /// Moves the Inbox's focus to the next item when `id` is the current one,
@@ -40,8 +61,8 @@ extension BoardModel {
   var canAcknowledgeFromMenu: Bool { !anySheetOpen && acknowledgeTarget?.canAcknowledge == true }
 
   /// Opens a Board card. A session in the Inbox list is focused there and
-  /// scrolled into view. Any other session opens directly, because the Inbox
-  /// has no row for it.
+  /// scrolled into view. Any other session opens directly. Its own view shows
+  /// its kept text.
   func openFromBoard(_ id: String) {
     guard triage.contains(where: { $0.id == id }) else {
       selection = id
@@ -55,10 +76,15 @@ extension BoardModel {
     inboxJumps += 1
   }
 
-  /// Focuses the Inbox item `step` places after the current one. With `wrap`,
+  /// Focuses the Inbox row `step` places after the current one. With `wrap`,
   /// the step goes around the end of the list, else it stops there.
-  func moveInbox(by step: Int, wrap: Bool = true) {
-    guard let next = ListStep.step(inboxOrder, from: currentInboxItem, by: step, wrap: wrap) else { return }
+  func moveInbox(by step: Int, wrap: Bool = true) { moveInbox(by: step, wrap: wrap, in: inboxRows) }
+
+  /// Focuses the next Inbox item and skips the sessions that only hold kept text.
+  func moveToNextInboxItem() { moveInbox(by: 1, wrap: true, in: inboxOrder) }
+
+  private func moveInbox(by step: Int, wrap: Bool, in ids: [String]) {
+    guard let next = ListStep.step(ids, from: currentInboxItem, by: step, wrap: wrap) else { return }
     inboxFocus = next
     inboxJumps += 1
   }
@@ -68,7 +94,7 @@ extension BoardModel {
   func selectNextNeedingYou() {
     if visibleView == .inbox {
       guard !triage.isEmpty else { return }
-      moveInbox(by: 1)
+      moveToNextInboxItem()
       resignInboxField()
     } else if let next = ListStep.step(needsUser.map(\.id), from: selection, by: 1, wrap: true) {
       selection = next
@@ -78,14 +104,14 @@ extension BoardModel {
   /// Moves the Inbox's focus `step` items on while the Inbox shows and no multi-selection replaces it. The list then
   /// takes keyboard focus, and the arrow keys move from the new item. Otherwise selects the Inbox session `step` places
   /// from the selected one, which opens its view. With no selected session, or a selected session that has no Inbox
-  /// item, the step starts before the first item, or after the last for a backward step. The step goes around the
+  /// row, the step starts before the first item, or after the last for a backward step. The step goes around the
   /// ends of the list.
   func selectAdjacentInboxItem(by step: Int) {
     if visibleView == .inbox, !showsMultiSelectionPane {
-      guard !triage.isEmpty else { return }
+      guard !inboxRows.isEmpty else { return }
       moveInbox(by: step)
       requestListFocus()
-    } else if let next = ListStep.step(inboxOrder, from: selection, by: step, wrap: true) {
+    } else if let next = ListStep.step(inboxRows, from: selection, by: step, wrap: true) {
       selection = next
     }
   }
@@ -124,8 +150,12 @@ extension BoardModel {
       && item.details.overdueWaits.allSatisfy(clearing.contains)
   }
 
-  /// The Inbox's ids in the order that the list draws them: the highlighted items, then one section per state.
+  /// The ids of the Inbox's items in the order that the list draws them: the highlighted items, then one section per
+  /// state. An action moves the Inbox on in this order, so it never passes an item for a session with kept text.
   var inboxOrder: [String] { Triage.sections(triage).flatMap { $0.sessions.map(\.id) } }
+
+  /// The ids of every row that the Inbox list draws: the items, then the sessions with kept text.
+  var inboxRows: [String] { inboxOrder + keptTextSessions.map(\.id) }
 
   /// Moves to the successor of the acted item when `inboxAdvanceHolds` says the user is still where they acted. A
   /// nil advance does nothing.
@@ -148,7 +178,7 @@ extension BoardModel {
 
   /// Focuses the item after `advance.item` in the order the user saw, scrolls to it, and takes the keyboard
   /// focus from a field that the Inbox reuses for the next item. With no other item, the focus clears, so the
-  /// Inbox shows its empty state once the acted item leaves the list.
+  /// Inbox shows the first session with kept text, or its empty state, once the acted item leaves the list.
   func advanceInbox(_ advance: InboxAdvance, record: NavRecord) {
     let next = ListStep.successor(of: advance.item, in: advance.order, remaining: inboxOrder)
     navigate(record) { inboxFocus = next }
@@ -170,7 +200,7 @@ extension BoardModel {
 
   /// The shown Inbox session when it is not in the Inbox list, such as one Claude works on after an answer.
   var leftInboxItem: SessionSummary? {
-    guard let id = currentInboxItem, !triage.contains(where: { $0.id == id }) else { return nil }
+    guard let id = currentInboxItem, !inboxRows.contains(id) else { return nil }
     return sessions.first { $0.id == id }
   }
 }
