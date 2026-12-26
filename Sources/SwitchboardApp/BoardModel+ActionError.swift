@@ -9,7 +9,13 @@ struct UserAction: Equatable {
   init(_ op: String, _ args: [String: JSON] = [:]) {
     self.op = op
     let targets = Self.targets[op]
-    target = args.filter { targets?.contains($0.key) ?? !Self.retryChanges.contains($0.key) }
+    var target = args.filter { targets?.contains($0.key) ?? !Self.retryChanges.contains($0.key) }
+    for key in Self.sets {
+      if case .array(let members) = target[key] {
+        target[key] = .array(members.sorted { ($0.string ?? "") < ($1.string ?? "") })
+      }
+    }
+    self.target = target
   }
 
   init(opening link: SessionLink.Target) { self.init("link", ["id": .string(link.text)]) }
@@ -17,19 +23,26 @@ struct UserAction: Equatable {
   static let installService = UserAction("service-install")
 
   /// The arguments that a retry can change. An argument that is missing here makes a changed retry a different action,
-  /// so the old error stays until the user dismisses it.
+  /// so the old error stays until the user dismisses it. An argument belongs here only when two requests that differ
+  /// in it alone are the same action, for every request that sends it and has no entry in `targets`.
   private static let retryChanges: Set<String> = [
     "text", "name", "title", "url", "kind", "label", "options", "threads", "seen",
     "at", "until", "by", "place", "account", "parent", "from", "path",
     "clear", "undo", "done", "open", "pinned", "paused", "highlighted", "all", "none",
-    "drop", "resolve", "scope", "stop", "dryRun", "worktree", "branch", "only_saved_files", "skipCommand",
+    "drop", "resolve", "scope", "stop", "worktree", "branch", "only_saved_files", "skipCommand",
   ]
 
-  /// The only arguments that count for these requests. The first two make something, so the user can change any other
-  /// field before a retry. A retried `send` can lack the `ref` of the Inbox item that the first one answered.
+  /// The only arguments that count for these requests. `new` and `followup-add` make something, so the user can change
+  /// any other field before a retry. The New Session form sets `issue` and `parent` when it opens. The `text` of a
+  /// `manager` request carries the task that the new conversation continues. A retried `send` can lack the `ref` of
+  /// the Inbox item that the first one answered.
   private static let targets: [String: Set<String>] = [
-    "new": ["path", "host"], "followup-add": ["repository", "branch"], "send": ["session"],
+    "new": ["path", "host", "issue", "parent"], "followup-add": ["repository", "branch"], "send": ["session"],
+    "manager": ["new", "text"],
   ]
+
+  /// The arguments whose arrays name the same things in any order.
+  private static let sets: Set<String> = ["sessions", "targets"]
 }
 
 extension BoardModel {

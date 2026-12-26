@@ -1411,6 +1411,7 @@ final class BoardModel: ObservableObject {
   /// that exists resumes only when the user sends it a message or shows its terminal.
   func openChat(_ group: String) {
     if let chat = chat(of: group) {
+      clearError(from: UserAction("chat", ["group": .string(group)]))
       openArchive(of: chat)
       selection = chat.id
       return
@@ -1492,13 +1493,17 @@ final class BoardModel: ObservableObject {
   @discardableResult
   func describeGroup(_ id: String, _ text: String, opened: String?) -> Bool {
     guard let index = groups.firstIndex(where: { $0.id == id }) else { return true }
+    // An accepted draft that sends nothing must not clear sbd's refusal of an earlier one, so this check is its own
+    // action.
+    let check = UserAction("group-describe-check", ["group": .string(id)])
     let clean: String?
     do {
       clean = try SessionGroup.cleanDescription(text)
     } catch {
-      showError("\(error)", from: UserAction("group-describe", ["group": .string(id)]))
+      showError("\(error)", from: check)
       return false
     }
+    clearError(from: check)
     guard clean != opened else { return true }
     // sbd stores the app's text as approved.
     groups[index].describe(clean, by: .you, approved: true)

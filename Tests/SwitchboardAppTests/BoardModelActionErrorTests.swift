@@ -160,6 +160,129 @@ private let undoable = "s23456"
     #expect(model.actionError == nil)
   }
 
+  // MARK: Requests of one op that act on different things
+
+  enum Fixed: String, CaseIterable {
+    case issue, parent
+
+    func request(_ number: Int, prompt: String) -> NewSession {
+      switch self {
+      case .issue: NewSession(path: "/tmp/r", prompt: prompt, issue: IssueRef(repo: "o/r", number: number))
+      case .parent: NewSession(path: "/tmp/r", prompt: prompt, parent: "s\(number)")
+      }
+    }
+  }
+
+  private func refuseStart(_ fixed: Fixed, _ model: BoardModel, _ sbd: FakeSelfDrivingSbd) async throws -> String {
+    let banner = try await refuse("new", model, sbd) { model.create(fixed.request(17, prompt: "Fix it")) }
+    sbd.reply("new", ["id": "s9new1"])
+    return banner
+  }
+
+  @Test(arguments: Fixed.allCases)
+  func aRefusedStartsBannerStaysAfterAStartForAnotherIssueOrParent(_ fixed: Fixed) async throws {
+    let (model, sbd) = board()
+    let banner = try await refuseStart(fixed, model, sbd)
+
+    model.create(fixed.request(18, prompt: "Fix it"))
+    await drain(model)
+
+    #expect(sbd.count("new") == 2)
+    #expect(model.actionError == banner)
+  }
+
+  @Test(arguments: Fixed.allCases)
+  func aStartWithAnotherPromptClearsTheRefusedStartOfTheSameIssueOrParent(_ fixed: Fixed) async throws {
+    let (model, sbd) = board()
+    _ = try await refuseStart(fixed, model, sbd)
+
+    model.create(fixed.request(17, prompt: "Fix it another way"))
+    await drain(model)
+
+    #expect(sbd.count("new") == 2)
+    #expect(model.actionError == nil)
+  }
+
+  /// The request that Keep as Conversation and Continue as Chat send.
+  private func refuseConversation(_ model: BoardModel, _ sbd: FakeSelfDrivingSbd) async throws -> String {
+    let banner = try await refuse("manager", model, sbd) {
+      model.performAndSelect("manager", ["new": true, "text": "Continue task 1"])
+    }
+    sbd.reply("manager", ["id": "s9man1"])
+    return banner
+  }
+
+  @Test func aRefusedConversationWithATasksPromptStaysAfterABlankNewConversation() async throws {
+    let (model, sbd) = board()
+    let banner = try await refuseConversation(model, sbd)
+
+    model.openManager(new: true)
+    await drain(model)
+
+    #expect(sbd.count("manager") == 2)
+    #expect(model.actionError == banner)
+  }
+
+  @Test func aConversationWithTheSamePromptClearsTheRefusedOne() async throws {
+    let (model, sbd) = board()
+    _ = try await refuseConversation(model, sbd)
+
+    model.performAndSelect("manager", ["new": true, "text": "Continue task 1"])
+    await drain(model)
+
+    #expect(sbd.count("manager") == 2)
+    #expect(model.actionError == nil)
+  }
+
+  private static let account = "/Users/me/.claude-work"
+
+  /// Confirms a move of `first` that sbd refuses. sbd then accepts a dry run and a move.
+  private func refuseAccountMove(_ model: BoardModel, _ sbd: FakeSelfDrivingSbd) async throws
+    -> (banner: String, move: SessionAccountMove)
+  {
+    let move = SessionAccountMove(
+      session: first, name: first, folder: Self.account, title: "", message: "", button: "", stop: true)
+    let banner = try await refuse("account-move", model, sbd) { model.confirmAccountMove(move) }
+    sbd.reply("account-move", try JSON(encoding: AccountMove(account: Self.account, moved: [first])))
+    return (banner, move)
+  }
+
+  @Test func aRefusedAccountMovesBannerStaysAfterItsDryRun() async throws {
+    let (model, sbd) = board()
+    let (banner, _) = try await refuseAccountMove(model, sbd)
+
+    model.requestAccountMove(first, to: Self.account)
+    await settle { model.confirmingAccountMove != nil }
+
+    try #require(model.confirmingAccountMove != nil)
+    #expect(sbd.sent.value.last { $0.op == "account-move" }?.args["dryRun"] == true)
+    #expect(model.actionError == banner)
+  }
+
+  @Test func aConfirmedAccountMoveClearsTheRefusedOne() async throws {
+    let (model, sbd) = board()
+    let (_, move) = try await refuseAccountMove(model, sbd)
+
+    model.confirmAccountMove(move)
+    await drain(model)
+
+    #expect(sbd.count("account-move") == 2)
+    #expect(model.actionError == nil)
+  }
+
+  @Test func aGroupMoveOfTheSameSessionsInAnotherOrderClearsTheRefusedMove() async throws {
+    let (model, sbd) = board()
+    _ = try await refuse("group-move", model, sbd) { model.moveToGroup([first, second], "g1") }
+    // The Board showed the cards in g1 before sbd refused. A refresh puts them back.
+    model.apply(.success([needsItem(first), needsItem(second)]), followups: nil)
+
+    try #require(model.moveToGroup([second, first], "g1"))
+    await drain(model)
+
+    #expect(sbd.sent.value.last { $0.op == "group-move" }?.args["sessions"] == [.string(second), .string(first)])
+    #expect(model.actionError == nil)
+  }
+
   // MARK: An error in an accepted request's answer
 
   /// sbd accepts an `rm-queue` that skips a session, and the answer names the session.
@@ -287,6 +410,89 @@ private let undoable = "s23456"
     await drain(model)
 
     #expect(sbd.sent.ops == ["group-describe"])
+    #expect(model.actionError == banner)
+  }
+
+  @Test func aDraftThatMatchesTheOpenedTextKeepsTheBannerOfARefusedSave() async throws {
+    let (model, sbd) = board()
+    let banner = try await refuse("group-describe", model, sbd) {
+      model.describeGroup("g1", "Flag evaluation", opened: nil)
+    }
+
+    #expect(model.describeGroup("g1", "", opened: nil))
+    await drain(model)
+
+    #expect(sbd.sent.ops == ["group-describe"])
+    #expect(model.actionError == banner)
+  }
+
+  @Test func aDraftThatMatchesTheOpenedTextClearsTheGroupsRefusedDescription() throws {
+    let (model, sbd) = board()
+    _ = try refuseDescription(model, sbd)
+
+    #expect(model.describeGroup("g1", "", opened: nil))
+
+    #expect(sbd.sent.ops.isEmpty)
+    #expect(model.actionError == nil)
+  }
+
+  @Test func aRefusedDescriptionsBannerStaysAfterAnotherGroupsUnchangedDraft() throws {
+    let (model, sbd) = board()
+    let banner = try refuseDescription(model, sbd)
+
+    #expect(model.describeGroup("g2", "", opened: nil))
+
+    #expect(sbd.sent.ops.isEmpty)
+    #expect(model.actionError == banner)
+  }
+
+  @Test func aRefusedSendsBannerStaysAfterAnUnchangedDescriptionDraft() async throws {
+    let (model, sbd) = board()
+    let banner = try await refuse("send", model, sbd) { model.send(first, "hello") }
+
+    #expect(model.describeGroup("g1", "", opened: nil))
+
+    #expect(model.actionError == banner)
+  }
+
+  // MARK: A group chat that is already listed
+
+  /// Refuses `action`'s `chat` request, then lists a chat of g1 and one of g2.
+  private func refuseChat(_ model: BoardModel, _ sbd: FakeSelfDrivingSbd, _ action: () -> Void) async throws -> String {
+    let banner = try await refuse("chat", model, sbd, action)
+    model.apply(
+      .success([needsItem(first), chatItem("chat-g1", group: "g1"), chatItem("chat-g2", group: "g2")]), followups: nil)
+    return banner
+  }
+
+  @Test func openingTheListedChatClearsTheGroupsRefusedChat() async throws {
+    let (model, sbd) = board()
+    _ = try await refuseChat(model, sbd) { model.openChat("g1") }
+
+    model.openChat("g1")
+
+    #expect(model.selection == "chat-g1")
+    #expect(sbd.count("chat") == 1)
+    #expect(model.actionError == nil)
+  }
+
+  @Test func aRefusedChatsBannerStaysAfterAnotherGroupsListedChatOpens() async throws {
+    let (model, sbd) = board()
+    let banner = try await refuseChat(model, sbd) { model.openChat("g1") }
+
+    model.openChat("g2")
+
+    #expect(model.selection == "chat-g2")
+    #expect(model.actionError == banner)
+  }
+
+  @Test func aRefusedNewChatsBannerStaysAfterTheListedChatOpens() async throws {
+    let (model, sbd) = board()
+    let banner = try await refuseChat(model, sbd) { model.newChat("g1") }
+
+    model.openChat("g1")
+
+    #expect(model.selection == "chat-g1")
     #expect(model.actionError == banner)
   }
 
@@ -532,6 +738,35 @@ private let undoable = "s23456"
     Pair(
       "branch of followup-add", "followup-add", ["repository": "o/r", "branch": "x"],
       ["repository": "o/r", "branch": "y"]),
+    Pair(
+      "issue of new", "new", newSession(NewSession(path: "/a", issue: IssueRef(repo: "o/r", number: 17))),
+      newSession(NewSession(path: "/a", issue: IssueRef(repo: "o/r", number: 18)))),
+    Pair(
+      "new for an issue and for none", "new",
+      newSession(NewSession(path: "/a", issue: IssueRef(repo: "o/r", number: 17))), newSession(NewSession(path: "/a"))),
+    Pair(
+      "parent of new", "new", newSession(NewSession(path: "/a", parent: "p")),
+      newSession(NewSession(path: "/a", parent: "q"))),
+    Pair(
+      "new with a parent and with none", "new", newSession(NewSession(path: "/a", parent: "p")),
+      newSession(NewSession(path: "/a"))),
+    Pair(
+      "account-move after its dry run", "account-move",
+      ["sessions": ["a"], "account": "x", "stop": true, "dryRun": true], ["sessions": ["a"], "account": "x"]),
+    Pair(
+      "a dry run of other sessions", "account-move", ["sessions": ["a"], "account": "x", "dryRun": true],
+      ["sessions": ["b"], "account": "x", "dryRun": true]),
+    Pair("manager with another text", "manager", ["new": true, "text": "x"], ["new": true, "text": "y"]),
+    Pair(
+      "a new Manager conversation with a prompt and a blank one", "manager", ["new": true, "text": "x"],
+      ["new": true]),
+    Pair("a blank new Manager conversation and the latest one", "manager", ["new": true], [:]),
+    Pair(
+      "part of the targets", "rm-queue", BoardModel.queueRequest(["a", "b"], scope: .work),
+      BoardModel.queueRequest(["a"], scope: .work)),
+    Pair(
+      "the same sessions moved to another group in another order", "group-move",
+      ["sessions": ["a", "b"], "group": "g"], ["sessions": ["b", "a"], "group": "h"]),
     Pair("an argument that UserAction doesn't know", "op", ["unknown": "a"], ["unknown": "b"]),
     Pair("a new Manager conversation and the latest one", "manager", ["new": true, "text": "x"], [:]),
     Pair("a new group chat and the latest one", "chat", ["group": "g", "new": true], ["group": "g"]),
@@ -566,6 +801,15 @@ private let undoable = "s23456"
       "group-move of the same sessions", "group-move", ["sessions": ["a", "b"], "group": "g"],
       ["sessions": ["a", "b"], "group": "g"]),
     Pair(
+      "group-move of the same sessions in another order", "group-move", ["sessions": ["a", "b"], "group": "g"],
+      ["sessions": ["b", "a"], "group": "g"]),
+    Pair(
+      "rm-cancel of the same sessions in another order", "rm-cancel", ["sessions": ["a", "b"]],
+      ["sessions": ["b", "a"]]),
+    Pair(
+      "rm-queue of the same targets in another order", "rm-queue", BoardModel.queueRequest(["a", "b"], scope: .work),
+      BoardModel.queueRequest(["b", "a"], scope: .work)),
+    Pair(
       "choose with other picks", "choose", ["session": "a", "ref": "r", "options": ["1"]],
       ["session": "a", "ref": "r", "options": ["1", "2"]]),
     Pair(
@@ -576,8 +820,12 @@ private let undoable = "s23456"
       ["session": "a", "clear": true, "from": "p"]),
     Pair("follow-up started in another checkout", "followup-start", ["session": "a"], ["session": "a", "path": "/x"]),
     Pair(
-      "account-move after its dry run", "account-move",
-      ["sessions": ["a"], "account": "x", "stop": true, "dryRun": true], ["sessions": ["a"], "account": "x"]),
+      "account-move dry run for another account", "account-move",
+      ["sessions": ["a"], "account": "x", "stop": true, "dryRun": true],
+      ["sessions": ["a"], "account": "y", "stop": true, "dryRun": true]),
+    Pair(
+      "account-move with and without stop", "account-move", ["sessions": ["a"], "account": "x", "stop": true],
+      ["sessions": ["a"], "account": "x"]),
     Pair(
       "rm without the branch", "rm", ["session": "a", "worktree": true, "branch": true],
       ["session": "a", "worktree": true, "branch": false, "only_saved_files": true]),
@@ -589,8 +837,16 @@ private let undoable = "s23456"
     Pair("account-use of another account", "account-use", ["account": "x"], ["account": "y"]),
     Pair("account-move without sessions", "account-move", ["account": "x"], ["account": "y"]),
     Pair("operator-chat", "operator-chat", [:], [:]),
-    Pair("manager with another text", "manager", ["new": true, "text": "x"], ["new": true, "text": "y"]),
+    Pair("manager with the same text", "manager", ["new": true, "text": "x"], ["new": true, "text": "x"]),
+    Pair("a blank new Manager conversation twice", "manager", ["new": true], ["new": true]),
     Pair("group-add with another name", "group-add", ["name": "x"], ["name": "y"]),
+    Pair(
+      "new for the same issue and parent with other fields", "new",
+      newSession(
+        NewSession(path: "/a", name: "x", prompt: "do x", parent: "p", issue: IssueRef(repo: "o/r", number: 17))),
+      newSession(
+        NewSession(
+          path: "/a", name: "y", prompt: "do y", parent: "p", group: "g", issue: IssueRef(repo: "o/r", number: 17)))),
     Pair(
       "new with other fields", "new", newSession(NewSession(path: "/a", name: "x", prompt: "do x", group: "g")),
       newSession(NewSession(path: "/a", branch: "y", name: "y", account: "work", planMode: true))),

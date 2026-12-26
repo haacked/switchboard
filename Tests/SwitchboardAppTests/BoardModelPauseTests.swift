@@ -355,6 +355,7 @@ import Testing
     model.send = { _, _ in throw APIError("an earlier failure") }
     model.pauseGroup("g1")
     await settle { model.actionError != nil }
+    try #require(model.actionError == "pause: an earlier failure")
     let reply = try Self.report([PauseRow(session: "s1", name: "cache", result: result)])
     model.send = { _, _ in reply }
 
