@@ -247,6 +247,20 @@ import Testing
     #expect(try JSONCoding.convert(extensions, to: ExtensionSettings.self) == extensions)
   }
 
+  // MARK: The yes to a sign-in
+
+  @Test func aYesToASignInRoundTripsAndOneThatCannotBeReadIsNone() throws {
+    let yes = ApprovedSignIn(
+      server: "https://tickets.example.com/mcp", hosts: .init(issuer: "a.test", page: "b.test", token: "a.test"))
+    let entry = InstalledExtension(approved: "abc123", approvedSignIn: yes)
+    #expect(try JSONCoding.convert(entry, to: InstalledExtension.self) == entry)
+
+    for damaged in [JSON.null, "yes", ["server": "https://tickets.example.com/mcp"]] {
+      let json = JSON.object(["approved": "abc123", "enabled": true, "approvedSignIn": damaged])
+      #expect(try JSONCoding.convert(json, to: InstalledExtension.self) == InstalledExtension(approved: "abc123"))
+    }
+  }
+
   // MARK: The list of extensions
 
   @Test func anExtensionInfoWithoutASourceDecodesFromAnAnswerThatLacksTheKeys() throws {

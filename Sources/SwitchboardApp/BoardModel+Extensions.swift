@@ -128,11 +128,17 @@ extension BoardModel {
     extensionRequests.reads += 1
     let read = extensionRequests.reads
     let again = { if let then { self.loadExtensions(then: then, failed: failed) } }
+    let askedAt = nowMs()
     request(
       "extensions", [:], as: [ExtensionInfo].self,
       then: { infos in
         guard read > self.extensionRequests.lastRead else { return again() }
         self.extensionRequests.lastRead = read
+        let infos = infos.map { info in
+          var info = info
+          info.signIn = self.signIn(info.signIn, of: info.id, readAt: askedAt)
+          return info
+        }
         if self.extensions.listed != infos { self.extensions.listed = infos }
         if self.extensions.readError != nil { self.extensions.readError = nil }
         then?()

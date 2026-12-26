@@ -133,3 +133,13 @@ func anchoredWindow() -> (NSWindow, NSView) {
   window.contentView?.addSubview(anchor)
   return (window, anchor)
 }
+
+extension NSView {
+  /// The view as it draws now, also in a window that is never shown.
+  func picture() throws -> Data {
+    layoutSubtreeIfNeeded()
+    let bitmap = try #require(bitmapImageRepForCachingDisplay(in: bounds))
+    cacheDisplay(in: bounds, to: bitmap)
+    return try #require(bitmap.tiffRepresentation)
+  }
+}

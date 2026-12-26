@@ -33,11 +33,13 @@ struct ExtensionRow {
     (info.state == .needsApproval ? [.review] : []) + (info.updateAvailable == true ? [.update] : [])
   }
 
+  /// Whether sbd begins a sign-in in the browser for the extension now.
+  var canSignIn: Bool { info.signIn != nil && info.enabled && info.approved && info.state != .needsApproval }
+
   /// What the user can do about the sign-in in the browser. sbd begins none for an extension that is off or not
   /// approved, and it cancels and signs out in every state.
   var signInButtons: [WorkItemsNotice.Action] {
     guard let signIn = info.signIn else { return [] }
-    let canSignIn = info.enabled && info.approved && info.state != .needsApproval
     if signIn.waiting { return canSignIn ? [.openAgain, .cancel] : [.cancel] }
     if signIn.signedIn { return [.signOut] }
     return canSignIn ? [.signIn] : []

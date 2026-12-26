@@ -408,14 +408,18 @@ public struct InstalledExtension: Codable, Equatable, Sendable {
   public var settings: [String: String]
   /// nil for an extension from a local file.
   public var source: ExtensionOrigin?
+  /// The user's last yes to a sign-in on different hosts.
+  public var approvedSignIn: ApprovedSignIn?
 
   public init(
-    approved: String? = nil, enabled: Bool = true, settings: [String: String] = [:], source: ExtensionOrigin? = nil
+    approved: String? = nil, enabled: Bool = true, settings: [String: String] = [:], source: ExtensionOrigin? = nil,
+    approvedSignIn: ApprovedSignIn? = nil
   ) {
     self.approved = approved
     self.enabled = enabled
     self.settings = settings
     self.source = source
+    self.approvedSignIn = approvedSignIn
   }
 
   public init(from decoder: Decoder) throws {
@@ -425,6 +429,8 @@ public struct InstalledExtension: Codable, Equatable, Sendable {
     settings = try c.decodeIfPresent([String: String].self, forKey: .settings) ?? [:]
     // `decodeIfPresent` would read a null as a local file, whose hash sbd doesn't check.
     source = c.contains(.source) ? try c.decode(ExtensionOrigin.self, forKey: .source) : nil
+    // sbd asks again when it can't read the yes.
+    approvedSignIn = try? c.decodeIfPresent(ApprovedSignIn.self, forKey: .approvedSignIn)
   }
 }
 
