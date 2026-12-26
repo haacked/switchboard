@@ -139,6 +139,14 @@ private func inbox(_ model: BoardModel) -> HostedView {
     #expect(model.inboxFocus == "a")
   }
 
+  @Test func theAdjacentItemStepsMoveThroughAnInboxOfOnlyKeptText() throws {
+    let model = try model(kept: ["k1", "k2"])
+
+    model.selectAdjacentInboxItem(by: 1)
+
+    #expect(model.currentInboxItem == "k2")
+  }
+
   @Test func theAdjacentItemStepsReachARowFromOutsideTheInbox() throws {
     let model = try model(kept: ["k"], items: [needsItem("a")])
     model.selection = "a"
@@ -169,23 +177,55 @@ private func inbox(_ model: BoardModel) -> HostedView {
     #expect(model.currentInboxItem == "k")
   }
 
-  @Test func anActionOnASessionWithKeptTextStaysOnIt() throws {
+  @Test func anAnswerToASessionWithKeptTextStaysOnIt() throws {
     let model = try model(kept: ["k"], items: [needsItem("a")])
     model.inboxFocus = "k"
 
     #expect(model.inboxAdvance(for: "k") == nil)
   }
 
+  @Test func aPauseOfASessionWithKeptTextMovesToTheFirstItem() throws {
+    let model = try model(kept: ["k"], items: [needsItem("a")])
+    model.inboxFocus = "k"
+
+    model.pause("k")
+
+    #expect(model.inboxFocus == "a")
+  }
+
+  @Test func backIsOffWhenItsRemovedItemFallsBackToTheShownKeptText() throws {
+    let model = try model(kept: ["k"], items: [needsItem("a")])
+    model.inboxFocus = "a"
+    model.inboxFocus = "k"
+
+    model.apply(.success(model.allSessions.filter { $0.id == "k" }), followups: nil)
+
+    try #require(model.currentInboxItem == "k")
+    #expect(!model.canGoBack)
+    #expect(!model.hasRecentPlaces)
+  }
+
   // MARK: Until the text is gone
 
-  @Test func discardingTheTextBringsTheEmptyInboxBack() throws {
+  @Test(arguments: [nil, "a"] as [String?])
+  func discardingTheTextBringsTheEmptyInboxBack(_ focus: String?) throws {
     let model = try model(kept: ["a"])
+    model.inboxFocus = focus
 
     model.discardKeptDraft(try #require(model.keptDrafts.first))
 
     #expect(model.inboxRows.isEmpty)
     #expect(model.currentInboxItem == nil)
     #expect(inbox(model).staticTexts("Nothing needs you").count == 1)
+  }
+
+  @Test func discardingTheFocusedTextMovesToAnItemBeforeKeptText() throws {
+    let model = try model(kept: ["k1", "k2"], items: [needsItem("a")])
+    model.inboxFocus = "k1"
+
+    model.discardKeptDraft(try #require(model.keptDrafts.first { $0.session == "k1" }))
+
+    #expect(model.currentInboxItem == "a")
   }
 
   @Test func theSessionIsListedAfterARelaunch() async throws {

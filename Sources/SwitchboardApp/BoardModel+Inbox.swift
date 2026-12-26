@@ -15,12 +15,15 @@ struct InboxAdvance: Equatable {
 }
 
 extension BoardModel {
-  /// The focused Inbox session while it exists, else the first item, else the first session with kept text. A session
+  /// The focused Inbox session while it exists, else `firstInboxRow`. A session
   /// that leaves the list on its own, such as one that starts a turn, stays
   /// shown. An action that the user takes on the item moves the Inbox on.
   var currentInboxItem: String? {
-    sessions.contains { $0.id == inboxFocus } ? inboxFocus : (triage.first ?? keptTextSessions.first)?.id
+    sessions.contains { $0.id == inboxFocus } ? inboxFocus : firstInboxRow
   }
+
+  /// The session that the Inbox shows without a focus: the first item, else the first session with kept text.
+  var firstInboxRow: String? { (triage.first ?? keptTextSessions.first)?.id }
 
   func keptDrafts(of session: String) -> [KeptDraft] { keptDrafts.filter { $0.session == session } }
 
