@@ -23,13 +23,14 @@ import Testing
     try FileManager.default.moveItem(atPath: s.cwd, toPath: s.cwd + ".away")
   }
 
-  func logLines(_ sbd: Instance, naming wait: Wait) -> [Substring] {
+  func logLines(_ sbd: Instance, containing text: String) -> [Substring] {
     let log = (try? String(contentsOfFile: sbd.home.log, encoding: .utf8)) ?? ""
-    return log.split(separator: "\n").filter { $0.contains(wait.id) }
+    return log.split(separator: "\n").filter { $0.contains(text) }
   }
 
-  /// The folder does not come back, so a retry on every tick would only log the same error again.
-  @Test func aDueResumeWaitOnASessionWhoseFolderIsGoneClosesOnceAndLogsOnce() throws {
+  /// A folder can stay gone, so sbd closes the wait and doesn't log each retry of the start. The message waits for the
+  /// folder, and claude gets it once.
+  @Test func aDueResumeWaitOnASessionWhoseFolderIsGoneClosesOnceAndKeepsItsMessage() throws {
     let sbd = try Instance()
     let (s, wait) = try stoppedSessionWithADateWait(sbd)
     try moveFolderAway(s)
@@ -44,9 +45,23 @@ import Testing
     #expect(resolved.first?.data["outcome"]?.string == "the time came")
     #expect(resolved.first?.data["error"]?.string?.contains("is gone") == true, "\(resolved)")
     #expect(try sbd.launchEvents(s.id, after: mark).isEmpty)
-    #expect(try sbd.events(s.id, after: mark).filter { $0.kind == "sent" }.isEmpty)
-    let lines = logLines(sbd, naming: wait)
+    #expect(try sbd.events(s.id, after: mark).filter { $0.kind == "sent" }.count == 1)
+    for _ in 1...2 {
+      try sbd.advanceClock(WaitFolderGoneTests.hourMs)
+      try sbd.tickThrice()
+    }
+    let lines = logLines(sbd, containing: wait.id)
     #expect(lines.count == 1, "\(lines)")
+    #expect(logLines(sbd, containing: "for its waiting message").count == 1)
+
+    try FileManager.default.moveItem(atPath: s.cwd + ".away", toPath: s.cwd)
+    try sbd.advanceClock(WaitFolderGoneTests.hourMs)
+
+    let text = wait.message(outcome: "the time came", met: true)
+    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 1) == [text])
+    try sbd.tickThrice()
+    #expect(try sbd.promptsSince(s.id, after: mark) == [text])
+    #expect(try sbd.launchEvents(s.id, after: mark).count == 1)
   }
 
   @Test func resolvingAResumeWaitOnASessionWhoseFolderIsGoneClosesIt() throws {

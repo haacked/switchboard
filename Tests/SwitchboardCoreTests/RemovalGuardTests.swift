@@ -69,15 +69,32 @@ import Testing
     #expect(Self.check(worktree: false) { $0.pr = pr } == .remove)
   }
 
-  @Test(arguments: [true, false])
-  func aRunningTurnHolds(_ worktree: Bool) {
-    #expect(Self.holds(Self.check(worktree: worktree) { $0.turnRunning = true }))
+  struct Idle: Sendable, CustomTestStringConvertible {
+    var testDescription: String
+    var turnRunning = false
+    var messageWaiting = false
+    /// What holds the removal, or nil when the session goes.
+    var reason: String?
   }
 
-  /// A message on its way, such as the merge's post-merge message, starts a turn that `remove` would stop.
-  @Test(arguments: [true, false])
-  func aMessageOnItsWayHolds(_ worktree: Bool) {
-    #expect(Self.holds(Self.check(worktree: worktree) { $0.messageWaiting = true }))
+  /// A message that waits, such as the merge's post-merge message, starts a turn that `remove` would stop. A wait
+  /// restarts a hold's time when the reason changes, so the message and its turn each have their own reason.
+  @Test(
+    arguments: [
+      Idle(testDescription: "idle"),
+      Idle(testDescription: "a turn runs", turnRunning: true, reason: "the turn of fix-cache runs"),
+      Idle(testDescription: "a message waits", messageWaiting: true, reason: "a message waits for fix-cache"),
+      Idle(
+        testDescription: "a turn runs and a message waits", turnRunning: true, messageWaiting: true,
+        reason: "the turn of fix-cache runs"),
+    ], [true, false])
+  func aRunningTurnAndAWaitingMessageHoldForTheirOwnReasons(_ idle: Idle, _ worktree: Bool) {
+    let verdict = Self.check(worktree: worktree) {
+      $0.turnRunning = idle.turnRunning
+      $0.messageWaiting = idle.messageWaiting
+    }
+
+    #expect(verdict == idle.reason.map { .hold(reason: $0) } ?? .remove)
   }
 
   /// A busy session holds before anything asks the holder.
