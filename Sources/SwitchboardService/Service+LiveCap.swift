@@ -94,7 +94,10 @@ extension Service {
   ) throws {
     if prompt != nil, author == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
     if entries[id]?.session.reclaim != nil {
-      if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: author, from: from) }
+      if let prompt, !prompt.isEmpty {
+        try requireTakesMessage(id)
+        try queueMessage(id, prompt, by: author, from: from)
+      }
       holdForRestore(id, trigger: trigger)
       return
     }
