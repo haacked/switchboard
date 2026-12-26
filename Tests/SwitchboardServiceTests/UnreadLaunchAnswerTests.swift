@@ -11,9 +11,10 @@ import Testing
   /// it. Its Claude pane is dead. The live cap of 0 queues each start. sbd uses a host's read only after a reconcile
   /// finished on its connection, so the session reads `.unknown` without `reconciled`.
   static func answerWithALaunch(
-    _ service: Service, prompt: String = "ship it", answers: Bool = true, reconciled: Bool = true
+    _ service: Service, cwd: String = "/srv/repo", prompt: String = "ship it", answers: Bool = true,
+    reconciled: Bool = true
   ) throws -> TriageItem {
-    var session = Session(id: "s1", name: "s1", cwd: "/srv/repo", claudeSessionId: "u-s1", created: 5)
+    var session = Session(id: "s1", name: "s1", cwd: cwd, claudeSessionId: "u-s1", created: 5)
     session.host = "mini"
     session.started = true
     try service.store.save(session)
@@ -57,13 +58,17 @@ import Testing
     service.queue.sync { service.claudeState("s1") }
   }
 
-  /// The host answers the choice's read of its panes, and only the capture of the dead pane runs until its timeout.
-  /// That timeout keeps its real length, because a short one can end the read of the panes too.
+  /// Makes each capture of the dead pane run until its timeout, while the host still answers the reads of its panes.
+  /// The timeouts keep their real length, because a short one can end those reads too.
+  static func hangCaptures(_ folder: String) throws {
+    try Data().write(to: URL(fileURLWithPath: "\(folder)/hang"))
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func aChoiceIsRefusedUntilTheHostShowsTheDeadPane() throws {
     try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { _, service, folder in
       let item = try Self.answerWithALaunch(service)
-      try Data().write(to: URL(fileURLWithPath: "\(folder)/hang"))
+      try Self.hangCaptures(folder)
       try #require(Self.claudeState(service) == .stopped)
 
       try Self.expectRefusedAsUnread(service, item)
@@ -92,16 +97,18 @@ import Testing
     }
   }
 
-  /// The launch's prompt answers no card, so the choice is the card's first answer.
+  /// The launch's prompt answers no card, so the choice is the card's first answer. sbd refuses to start claude in a
+  /// folder that doesn't exist, so the session's folder is a real one.
   @Test(.timeLimit(.minutes(1)))
   func aChoiceGoesWhenTheUnreadLaunchAnsweredNothing() throws {
-    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { b, service, folder in
-      let item = try Self.answerWithALaunch(service, prompt: "Report from s2.", answers: false)
-      try makeUnanswered("a read that its timeout ends", b, service, folder: folder)
+    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { _, service, folder in
+      let item = try Self.answerWithALaunch(service, cwd: folder, prompt: "Report from s2.", answers: false)
+      try Self.hangCaptures(folder)
 
       let response = try AnsweredSummaryCardServiceTests.choose(service, item)
 
       #expect(response.ok, "\(response.error ?? "")")
+      #expect(service.queue.sync { service.entries["s1"]?.facts.codeModeRefusedLaunch } == nil)
     }
   }
 
@@ -122,14 +129,15 @@ import Testing
   /// The user can still add to the first answer.
   @Test(.timeLimit(.minutes(1)))
   func aTypedMessageGoesWhileTheLaunchIsUnread() throws {
-    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { b, service, folder in
-      let item = try Self.answerWithALaunch(service)
-      try makeUnanswered("a read that its timeout ends", b, service, folder: folder)
+    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { _, service, folder in
+      let item = try Self.answerWithALaunch(service, cwd: folder)
+      try Self.hangCaptures(folder)
 
       let response = AnsweredSummaryCardServiceTests.send(
         service, "ship it tomorrow", ["ref": .string(item.ref), "via": "inbox"])
 
       #expect(response.ok, "\(response.error ?? "")")
+      #expect(service.queue.sync { service.entries["s1"]?.facts.codeModeRefusedLaunch } == nil)
     }
   }
 }
