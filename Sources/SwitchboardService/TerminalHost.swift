@@ -248,6 +248,33 @@ final class TerminalHost {
     display(name, Self.deadFormat).map { $0 == "1" }
   }
 
+  /// `isDead` for the pane with the tmux id `id`, or nil when the session has no such pane. `display-message` can't
+  /// look the pane up, because it answers for another pane when its target names none of the session's.
+  func isDead(_ name: String, paneId id: String) -> Bool? {
+    guard let panes = try? run(["list-panes", "-s", "-t", "=\(name):", "-F", "#{pane_id}:\(Self.deadFormat)"]) else {
+      return nil
+    }
+    return panes.split(separator: "\n").first { $0.hasPrefix("\(id):") }.map { $0.hasSuffix(":1") }
+  }
+
+  /// A pane option that holds `ownerFormat` as it read when sbd started the pane's program: the name of the tmux
+  /// session and the pid of that program. It moves with the pane, so a pane that another tmux client moved into
+  /// another session, as `swap-pane` does, names the session that it came from. It stays when another tmux client
+  /// starts another program in the pane, as `respawn-pane` does, and then names a pid that the pane no longer has.
+  /// A pane that sbd did not start, or that it started before it set the option in this form, does not match.
+  static let ownerOption = "@sb-pane"
+
+  /// What `ownerOption` holds for a pane whose program sbd started and that is still where sbd started it. tmux 3.8
+  /// prints no pid for a pane whose program exited, and `screenAndCursor` reads a pane without a pid as dead.
+  private static let ownerFormat = "#{session_name} #{pane_pid}"
+
+  /// Sets `ownerOption` of the target's pane. In one tmux call it comes after the command that starts the program,
+  /// so it reads that program's pid. tmux skips it when that command fails, and a pane whose program still runs
+  /// keeps the option that names it.
+  static func ownerArgs(_ target: String) -> [String] {
+    ["set-option", "-Fp", "-t", target, ownerOption, ownerFormat]
+  }
+
   /// A pane option that sbd sets to `startingFormat` just before `respawn-pane` and removes after it. tmux skips the
   /// call's later commands when one fails, so a pane whose `respawn-pane` failed keeps it.
   static let startingOption = "@sb-starting"
@@ -325,7 +352,8 @@ final class TerminalHost {
       try retryingRefusedTerminal {
         try run(
           ["new-session", "-d", "-E", "-s", name, "-x", "200", "-y", "50", "-c", cwd] + envArgs(env)
-            + (command.map { [$0] } ?? []) + (deadMessage.map { [";"] + deadMessageArgs(name, $0) } ?? []))
+            + (command.map { [$0] } ?? []) + (deadMessage.map { [";"] + deadMessageArgs(name, $0) } ?? []) + [";"]
+            + Self.ownerArgs("=\(name):"))
       }
     } catch {
       guard TerminalHost.isDuplicateSession(error) else { throw error }
@@ -390,7 +418,7 @@ final class TerminalHost {
   static func respawnArgs(_ target: String, _ launch: [String]) -> [String] {
     let pane = ["-t", target]
     return ["set-option", "-Fp"] + pane + [startingOption, startingFormat, ";", "respawn-pane"] + pane + launch
-      + [";", "set-option", "-pu"] + pane + [startingOption]
+      + [";"] + ownerArgs(target) + [";", "set-option", "-pu"] + pane + [startingOption]
   }
 
   /// Starts a new window in the broken pane's tmux session, which keeps the attached terminals, and closes the
@@ -404,7 +432,9 @@ final class TerminalHost {
         format.isEmpty
         ? [] : [";"] + deadMessageFormatArgs(name, String(decoding: format.utf8.dropLast(), as: UTF8.self))
       try retryingRefusedTerminal(attempts: attempts) {
-        try run(["new-window", "-t", "=\(name):"] + launch + keepFormat + [";"] + closeBrokenArgs(broken))
+        try run(
+          ["new-window", "-t", "=\(name):"] + launch + [";"] + Self.ownerArgs("=\(name):") + keepFormat + [";"]
+            + closeBrokenArgs(broken))
       }
     } catch {
       closeBrokenPane(broken)
@@ -501,6 +531,69 @@ final class TerminalHost {
     try run(["send-keys", "-t", target, "Enter"])
   }
 
+  /// What `type-held` types into a pane, without Enter.
+  enum HeldAction: Equatable {
+    /// A bracketed paste of the text.
+    case paste(String)
+    /// This many presses of Delete.
+    case delete(Int)
+  }
+
+  enum HeldResult: Equatable {
+    case typed
+    /// The pane no longer reads as the capture, and nothing was typed.
+    case changed
+    /// This tmux can't compare the pane with the capture, and nothing was typed.
+    case cantCompare
+  }
+
+  private static func heldBuffer(_ name: String) -> String { "sb-held-\(name)" }
+
+  /// Leaves copy mode and gives tmux the text of a paste. The text goes in on stdin, so no process argument holds it.
+  /// Both take a round trip to a host each, so they run before the read that `typeHeld` compares the pane with. A
+  /// load that reports a failure can still have reached tmux, so the buffer is deleted then.
+  func prepareHeld(_ name: String, _ action: HeldAction) throws {
+    try leaveCopyMode("=\(name):")
+    guard case .paste(let text) = action else { return }
+    do {
+      try run(["load-buffer", "-b", Self.heldBuffer(name), "-"], input: Data(text.utf8))
+    } catch {
+      forgetHeld(name, action)
+      throw error
+    }
+  }
+
+  /// Deletes the text that `prepareHeld` gave tmux. A paste that succeeds deletes it itself.
+  func forgetHeld(_ name: String, _ action: HeldAction) {
+    if case .paste = action { _ = try? run(["delete-buffer", "-b", Self.heldBuffer(name)]) }
+  }
+
+  /// Types into the pane that `capture` read, only while that pane still prints the capture's `modes`. tmux compares
+  /// and types in one command, so no restart of the pane's program, new pane, or mode change comes between them. tmux
+  /// answers for the active pane when the target names a pane that is gone, so the compared line holds the pane's id.
+  /// It throws when tmux doesn't say what it did, and the text can then be in the pane.
+  func typeHeld(_ name: String, _ action: HeldAction, ifStill capture: PromptCapture) throws -> HeldResult {
+    let target = "=\(name):.\(capture.paneId)"
+    let types: String
+    switch action {
+    case .paste: types = "paste-buffer -p -d -b '\(Self.heldBuffer(name))' -t '\(target)'"
+    case .delete(let count): types = "send-keys -N \(count) -t '\(target)' BSpace"
+    }
+    let output = try run([
+      "if-shell", "-F", "-t", target, "#{==:\(Self.cursorFormat),\(capture.modes)}",
+      "\(types) ; display-message -p typed", "display-message -p 'changed #{==:1,1}'",
+    ])
+    switch output.trimmingCharacters(in: .whitespacesAndNewlines) {
+    case "typed":
+      // Claude Code treats a paste that arrives in the same read as this one as part of it.
+      usleep(300_000)
+      return .typed
+    case "changed 1": return .changed
+    case let other where other.hasPrefix("changed"): return .cantCompare
+    default: throw APIError("tmux did not say whether it typed into \(name)")
+    }
+  }
+
   /// Presses tmux keys, such as Up or Escape, in the pane. It leaves copy
   /// mode first, where the keys would not reach the program.
   func press(_ name: String, _ keys: [String]) throws {
@@ -522,6 +615,71 @@ final class TerminalHost {
     try run(Self.captureArgs(name, colors: colors, start: history > 0 ? "-\(history)" : nil))
   }
 
+  /// What `screenAndCursor` reads of a tmux session's active pane.
+  struct PromptCapture {
+    /// The tmux id of the pane, such as `%3`.
+    var paneId: String
+    /// The pid of the pane's process, or nil when the pane has none.
+    var pid: Int?
+    /// The visible screen with its colors, one row of the pane per line.
+    var text: String
+    /// The row of the visible cursor, or nil when the program hides the cursor.
+    var cursorRow: Int?
+    /// Whether the tmux session has one window with one pane. Only then is the active pane the one whose process
+    /// sbd checked.
+    var solePane: Bool
+    /// Whether the pane's program has bracketed paste on. Without it, tmux pastes each new line as a Return. It is
+    /// false for a tmux before 3.7, which can't say.
+    var bracketedPaste: Bool
+    /// Whether the pane's program exited or never started.
+    var dead: Bool
+    /// Whether a key that tmux sends reaches the pane's program: the pane is in no tmux mode and its input is on.
+    var takesKeys: Bool
+    /// Whether the pane runs the program that sbd started in it, in this tmux session, as `ownerOption` says.
+    var ownPane: Bool
+    /// The line of `cursorFormat` as tmux printed it.
+    var modes: String
+
+    /// The pane and its process, as a `type-held` reply names them.
+    var process: String? { pid.map { "\(paneId) \($0)" } }
+  }
+
+  /// The pane's screen, cursor, and modes. tmux reads them in one call. The modes print before and after the screen,
+  /// and this throws unless both lines are there and equal, so an output that a timeout cut short never reads as a
+  /// screen.
+  func screenAndCursor(_ name: String, on machine: (any Machine)? = nil) throws -> PromptCapture {
+    let target = "=\(name):"
+    let cursor = ["display-message", "-p", "-t", target, Self.cursorFormat]
+    let output = try run(
+      cursor + [";"] + Self.captureArgs(name, colors: true, joined: false) + [";"] + cursor, on: machine)
+    let lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+    guard lines.count > 3, lines.last == "", let first = lines.first, first == lines[lines.count - 2] else {
+      throw APIError("the screen read of \(name) is cut short")
+    }
+    let fields = first.split(separator: " ")
+    // `typeHeld` puts the line in a tmux format and in a quoted command, where another character could end either.
+    guard fields.count == 13, fields[0] == "cursor", let row = Int(fields[2]), fields[6].hasPrefix("%"),
+      fields[6].dropFirst().allSatisfy(\.isNumber), fields[7].hasPrefix("pid"),
+      first.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || " %-".contains($0)) })
+    else {
+      throw APIError("tmux display-message: can't read the cursor of \(name)")
+    }
+    let pid = Int(fields[7].dropFirst(3)).flatMap { $0 > 0 ? $0 : nil }
+    return PromptCapture(
+      paneId: String(fields[6]), pid: pid, text: lines[1..<(lines.count - 2)].joined(separator: "\n"),
+      cursorRow: fields[1] == "1" ? row : nil,
+      solePane: fields[3] == "1" && fields[4] == "1", bracketedPaste: fields[5] == "paste1",
+      dead: fields[8] != "dead0" || pid == nil, takesKeys: fields[9] == "mode0" && fields[10] == "off0",
+      ownPane: fields[12] == "own1", modes: String(first))
+  }
+
+  /// A tmux that lacks a variable prints nothing for it, and tmux 3.8 prints no pid for a pane whose program exited.
+  /// The word before each such variable keeps the field in place.
+  static let cursorFormat =
+    "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag} #{pane_id} "
+    + "pid#{pane_pid} dead#{pane_dead} mode#{pane_in_mode} off#{pane_input_off} x#{cursor_x} "
+    + "own#{==:#{\(ownerOption)},\(ownerFormat)}"
+
   /// The pane's whole scrollback and its visible screen as text, without colors. After `clearHistory` and a
   /// respawn, a dead pane's text is only the new program's output.
   func deadScreen(_ name: String) throws -> String {
@@ -532,9 +690,14 @@ final class TerminalHost {
   static let firstHistoryLine = "-"
 
   /// The `capture-pane` arguments of the pane's screen. Here `-S` is the first line of scrollback, not the socket.
-  /// A nil `start` captures only the visible screen.
-  private static func captureArgs(_ name: String, colors: Bool, start: String? = nil) -> [String] {
-    ["capture-pane", "-p", "-J"] + (colors ? ["-e"] : []) + (start.map { ["-S", $0] } ?? []) + ["-t", "=\(name):"]
+  /// A nil `start` captures only the visible screen. `joined` puts the rows of a wrapped line on one line, so the
+  /// lines no longer match the cursor's row.
+  private static func captureArgs(
+    _ name: String, colors: Bool, start: String? = nil, joined: Bool = true
+  ) -> [String] {
+    ["capture-pane", "-p"] + (joined ? ["-J"] : []) + (colors ? ["-e"] : []) + (start.map { ["-S", $0] } ?? []) + [
+      "-t", "=\(name):",
+    ]
   }
 
   /// Prints the exit status of the command in `$@` and its output, with a NUL after each. An `x` ends the

@@ -194,6 +194,8 @@ enum TerminalDropTests {
     let view = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
     var pasted: [String] = []
     var beeps = 0
+    /// The number of the hold that the view's capture reports.
+    var hold: Int?
     let source = MessageAttachmentTests.Source()
 
     init() throws {
@@ -438,6 +440,31 @@ enum TerminalDropTests {
       #expect(UUID(uuidString: received.lastPathComponent) != nil)
       #expect(try FileManager.default.attributesOfItem(atPath: received.path)[.posixPermissions] as? Int == 0o700)
       #expect(pasted == ["\(received.path)/Screenshot\\ 2026-12-02\\ at\\ 9.41.00\\\u{202F}PM.png "])
+    }
+
+    /// The number of the hold at the drop and when the file arrives, and where the file's path goes. A hold that
+    /// ended took its text along or discarded it, and claude can show a dialog by then.
+    @Test(arguments: [
+      (Int?.none, Int?.none, "the terminal"), (nil, 1, "the hold"), (1, 1, "the hold"), (1, nil, "nowhere"),
+      (1, 2, "nowhere"),
+    ])
+    func aPromisedImageGoesOnlyToTheHoldThatLastedAtItsDrop(atDrop: Int?, atArrival: Int?, goes: String) async throws {
+      var taken: [HeldInput.Key] = []
+      hold = atDrop
+      view.capture = TerminalCapture(
+        hold: { [unowned self] in hold }, keysReachClaude: { true }, take: { taken.append($0) })
+      #expect(drop(boards.board([boards.promise("shot.png")])))
+      try #require(source.calls.count == 1)
+
+      hold = atArrival
+      source.fulfill(0, "shot.png", MessageAttachmentTests.png)
+      await TerminalDropTests.drainMainQueue()
+
+      let path = "\(source.calls[0].folder.path)/shot.png "
+      #expect(pasted == (goes == "the terminal" ? [path] : []))
+      #expect(taken == (goes == "the hold" ? [.paste(path)] : []))
+      #expect(beeps == (goes == "nowhere" ? 1 : 0))
+      #expect(FileManager.default.fileExists(atPath: source.calls[0].folder.appendingPathComponent("shot.png").path))
     }
 
     /// The screenshot thumbnail moves its file, so the received file is the only copy. Claude reads it after the
