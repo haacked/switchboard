@@ -4,6 +4,9 @@ import Testing
 
 private let readme = "README.md"
 
+/// The parts that a PR runs, of the 5 that `CIJobsRepo.run` passes by default.
+private let prParts = [4, 5]
+
 private let appFile = "Sources/SwitchboardApp/App.swift"
 private let coreFile = "Sources/SwitchboardCore/Core.swift"
 private let unitTestFile = "Tests/SwitchboardCoreTests/FxCoreTests.swift"
@@ -154,11 +157,11 @@ private final class CIJobsRepo {
 
   /// Runs bin/lib/ci-jobs from the repo with `paths` on stdin, one per line. `count` defaults to the number of
   /// non-empty paths. A nil `parts` leaves SB_CI_PARTS unset.
-  func run(_ paths: [String], count: Int? = nil, parts: String? = "4") throws -> CIJobs {
+  func run(_ paths: [String], count: Int? = nil, parts: String? = "5") throws -> CIJobs {
     try run("pr", paths, count: count, parts: parts)
   }
 
-  func run(_ mode: String, _ paths: [String], count: Int? = nil, parts: String? = "4") throws -> CIJobs {
+  func run(_ mode: String, _ paths: [String], count: Int? = nil, parts: String? = "5") throws -> CIJobs {
     var env = ProcessInfo.processInfo.environment
     env.removeValue(forKey: "SB_CI_PARTS")
     if let parts { env["SB_CI_PARTS"] = parts }
@@ -189,13 +192,13 @@ private func expectJobs(
   #expect(run.parts == parts, "\(run.result.stdout)\n\(run.result.stderr)", sourceLocation: sourceLocation)
   #expect(run.gui == gui, "\(run.result.stdout)\n\(run.result.stderr)", sourceLocation: sourceLocation)
   #expect(
-    run.result.stderr.contains("so the last part and gui-test run") == fallback, "\(run.result.stderr)",
+    run.result.stderr.contains("so the last two parts and gui-test run") == fallback, "\(run.result.stderr)",
     sourceLocation: sourceLocation)
 }
 
-/// Checks that a PR run whose changes the rules cannot map runs the last part and gui-test.
+/// Checks that a PR run whose changes the rules cannot map runs the last two parts and gui-test.
 private func expectFallback(_ run: CIJobs, sourceLocation: SourceLocation = #_sourceLocation) {
-  expectJobs(run, parts: [4], gui: true, fallback: true, sourceLocation: sourceLocation)
+  expectJobs(run, parts: prParts, gui: true, fallback: true, sourceLocation: sourceLocation)
 }
 
 private func expectNoJob(_ run: CIJobs, sourceLocation: SourceLocation = #_sourceLocation) {
@@ -230,10 +233,10 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     appFile, coreFile, "Sources/SwitchboardCoreKit/Kit.swift", "Sources/SwitchboardService/Service.swift",
     "Sources/sbd/main.swift", "Sources/sb/main.swift",
   ])
-  func aSourceFileRunsTheLastPartAndGuiTest(_ path: String) throws {
+  func aSourceFileRunsTheLastTwoPartsAndGuiTest(_ path: String) throws {
     let repo = try CIJobsRepo()
 
-    expectJobs(try repo.run([path]), parts: [4], gui: true)
+    expectJobs(try repo.run([path]), parts: prParts, gui: true)
   }
 
   /// gui-test builds the products without the tests, so a test change does not need it.
@@ -241,10 +244,10 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     unitTestFile, "Tests/SwitchboardServiceTests/FxServiceTests.swift", "Tests/SwitchboardAppTests/FxAppTests.swift",
     integrationFile,
   ])
-  func aTestSwiftFileRunsTheLastPartOnly(_ path: String) throws {
+  func aTestSwiftFileRunsTheLastTwoPartsOnly(_ path: String) throws {
     let repo = try CIJobsRepo()
 
-    expectJobs(try repo.run([path]), parts: [4], gui: false)
+    expectJobs(try repo.run([path]), parts: prParts, gui: false)
   }
 
   @Test(arguments: [
@@ -258,13 +261,13 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   func aChangeRunsTheUnionOfWhatItsPathsRun(_ paths: [String], _ gui: Bool, _ fallback: Bool) throws {
     let repo = try CIJobsRepo()
 
-    expectJobs(try repo.run(paths), parts: [4], gui: gui, fallback: fallback)
+    expectJobs(try repo.run(paths), parts: prParts, gui: gui, fallback: fallback)
   }
 
   // MARK: Paths that no rule shows irrelevant
 
   @Test(arguments: pathsOutsideEveryTarget)
-  func aPathOutsideEveryTargetRunsTheLastPartAndGuiTest(_ path: String) throws {
+  func aPathOutsideEveryTargetRunsTheLastTwoPartsAndGuiTest(_ path: String) throws {
     let repo = try CIJobsRepo()
 
     expectFallback(try repo.run([path]))
@@ -272,7 +275,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
 
   /// A target's excluded Fixtures folder holds files that tests read at run time, Swift files included.
   @Test(arguments: pathsInsideATargetThatAreNotSources)
-  func aNonSourceFileInsideATargetRunsTheLastPartAndGuiTest(_ path: String) throws {
+  func aNonSourceFileInsideATargetRunsTheLastTwoPartsAndGuiTest(_ path: String) throws {
     let repo = try CIJobsRepo()
 
     expectFallback(try repo.run([path]))
@@ -282,7 +285,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   @Test(arguments: [
     "docs/x.md", "docs/sub/y.md", ".github/FxNotes.md", "Tests/IntegrationTests/Fixtures/notes.md", "bin/FxNotes.md",
   ])
-  func markdownOutsideTheRootRunsTheLastPartAndGuiTest(_ path: String) throws {
+  func markdownOutsideTheRootRunsTheLastTwoPartsAndGuiTest(_ path: String) throws {
     let repo = try CIJobsRepo()
 
     expectFallback(try repo.run([path]))
@@ -386,27 +389,27 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   // MARK: Counts
 
   /// A rename lists its old path and its new path for a count of 1.
-  @Test func aListLongerThanTheCountRunsTheLastPartAndGuiTest() throws {
+  @Test func aListLongerThanTheCountRunsTheLastTwoPartsAndGuiTest() throws {
     let repo = try CIJobsRepo()
 
     expectFallback(try repo.run([unitTestFile, integrationFile], count: 1))
   }
 
-  @Test func aListShorterThanTheCountRunsTheLastPartAndGuiTest() throws {
+  @Test func aListShorterThanTheCountRunsTheLastTwoPartsAndGuiTest() throws {
     let repo = try CIJobsRepo()
 
     expectFallback(try repo.run([readme], count: 2))
   }
 
   @Test(arguments: [[unitTestFile], [readme], [String]()])
-  func aCountOfZeroRunsTheLastPartAndGuiTest(_ paths: [String]) throws {
+  func aCountOfZeroRunsTheLastTwoPartsAndGuiTest(_ paths: [String]) throws {
     let repo = try CIJobsRepo()
 
     expectFallback(try repo.run(paths, count: 0))
   }
 
   @Test(arguments: [0, 2])
-  func anEmptyListRunsTheLastPartAndGuiTest(_ count: Int) throws {
+  func anEmptyListRunsTheLastTwoPartsAndGuiTest(_ count: Int) throws {
     let repo = try CIJobsRepo()
 
     expectFallback(try repo.run([], count: count))
@@ -415,7 +418,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   @Test func blankLinesDoNotCountAsPaths() throws {
     let repo = try CIJobsRepo()
 
-    expectJobs(try repo.run([unitTestFile, ""], count: 1), parts: [4], gui: false)
+    expectJobs(try repo.run([unitTestFile, ""], count: 1), parts: prParts, gui: false)
   }
 
   // MARK: Drafts and full runs
@@ -449,13 +452,13 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     let repo = try CIJobsRepo()
     try repo.setPackage(nil)
 
-    expectJobs(try repo.run("full", paths), parts: [1, 2, 3, 4], gui: true)
+    expectJobs(try repo.run("full", paths), parts: [1, 2, 3, 4, 5], gui: true)
   }
 
   // MARK: Package JSON
 
   @Test(arguments: [nil, "", "not json", "{}", "{\"targets\": 3}", "{\"targets\": []}"] as [String?])
-  func aPackageThatDoesNotDescribeTheTargetsRunsTheLastPartAndGuiTest(_ text: String?) throws {
+  func aPackageThatDoesNotDescribeTheTargetsRunsTheLastTwoPartsAndGuiTest(_ text: String?) throws {
     let repo = try CIJobsRepo()
     try repo.setPackage(text)
 
@@ -467,7 +470,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     let repo = try CIJobsRepo(
       files: ["Sources/FxAppFolder/App.swift": "let fxApp = 1\n"], targets: packageTargets(appPath: appPath))
 
-    expectJobs(try repo.run(["Sources/FxAppFolder/App.swift"]), parts: [4], gui: true)
+    expectJobs(try repo.run(["Sources/FxAppFolder/App.swift"]), parts: prParts, gui: true)
   }
 
   /// With an explicit path, the app's default folder belongs to no target.
@@ -493,21 +496,21 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   private static let helperFile = "Tests/FxTestSupport/Helpers.swift"
 
   @Test(arguments: ["Tests", "Sources"])
-  func aLibraryThatOnlyUnitTestsUseRunsTheLastPartOnly(_ folder: String) throws {
+  func aLibraryThatOnlyUnitTestsUseRunsTheLastTwoPartsOnly(_ folder: String) throws {
     let repo = try CIJobsRepo(targets: Self.helperTargets(in: folder))
 
-    expectJobs(try repo.run(["\(folder)/FxTestSupport/Helpers.swift"]), parts: [4], gui: false)
+    expectJobs(try repo.run(["\(folder)/FxTestSupport/Helpers.swift"]), parts: prParts, gui: false)
   }
 
   /// Both libraries are regular targets, and only tests use the outer one.
-  @Test func aLibraryThatOnlyATestLibraryUsesRunsTheLastPartOnly() throws {
+  @Test func aLibraryThatOnlyATestLibraryUsesRunsTheLastTwoPartsOnly() throws {
     let repo = try CIJobsRepo(
       targets: Self.helperTargets(extra: [
         target("FxOuterSupport", "regular", path: "Tests/FxOuterSupport", [byName("FxTestSupport")]),
         target("FxOuterTests", "test", [byName("FxOuterSupport")]),
       ]))
 
-    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: false)
+    expectJobs(try repo.run([Self.helperFile]), parts: prParts, gui: false)
   }
 
   /// The tool reaches the library only through another library.
@@ -518,7 +521,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
         target("FxTool", "executable", [byName("FxOuterSupport")]),
       ]))
 
-    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
+    expectJobs(try repo.run([Self.helperFile]), parts: prParts, gui: true)
   }
 
   /// The library is in the Tests folder, but gui-test builds it into a tool.
@@ -528,7 +531,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     let repo = try CIJobsRepo(
       targets: Self.helperTargets(extra: [target("FxTool", "executable", [dependency])]))
 
-    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
+    expectJobs(try repo.run([Self.helperFile]), parts: prParts, gui: true)
   }
 
   @Test func aLibraryThatAProductListsRunsGuiTest() throws {
@@ -536,7 +539,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
       targets: Self.helperTargets(),
       extraProducts: [["name": "FxKit", "targets": ["FxTestSupport"], "type": ["library": ["automatic"]]]])
 
-    expectJobs(try repo.run([Self.helperFile]), parts: [4], gui: true)
+    expectJobs(try repo.run([Self.helperFile]), parts: prParts, gui: true)
   }
 
   // MARK: gui-test
@@ -548,7 +551,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
   func aTestFileRunsGuiTestWhenTheGuiScriptsNameIt(_ script: (path: String, text: String), _ path: String) throws {
     let repo = try CIJobsRepo(files: [script.path: "\(script.text)\(path)\n"])
 
-    expectJobs(try repo.run([path]), parts: [4], gui: true)
+    expectJobs(try repo.run([path]), parts: prParts, gui: true)
   }
 
   @Test(arguments: [
@@ -570,7 +573,7 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
 
   // MARK: SB_CI_PARTS
 
-  @Test(arguments: [nil, "", "0", "-1", "x", "1.5", "4x"] as [String?])
+  @Test(arguments: [nil, "", "0", "1", "2", "-1", "x", "1.5", "4x"] as [String?])
   func aMissingOrInvalidPartCountExitsTwo(_ parts: String?) throws {
     let repo = try CIJobsRepo()
 
@@ -580,16 +583,16 @@ private let rootMarkdown = [readme, "FxNotes.md", "-fxnotes.md"]
     #expect(!run.result.stdout.contains("parts="), "\(run.result.stdout)")
   }
 
-  @Test(arguments: [1, 2, 6], [coreFile, integrationFile, "bin/test"])
-  func aPRRunsOnlyTheLastOfAnyPartCount(_ count: Int, _ path: String) throws {
+  @Test(arguments: [3, 4, 6], [coreFile, integrationFile, "bin/test"])
+  func aPRRunsOnlyTheLastTwoOfAnyPartCount(_ count: Int, _ path: String) throws {
     let repo = try CIJobsRepo()
 
     expectJobs(
-      try repo.run([path], parts: "\(count)"), parts: [count], gui: path != integrationFile,
+      try repo.run([path], parts: "\(count)"), parts: [count - 1, count], gui: path != integrationFile,
       fallback: path == "bin/test")
   }
 
-  @Test(arguments: [1, 2, 6])
+  @Test(arguments: [3, 4, 6])
   func aFullRunRunsEveryPartOfAnyPartCount(_ count: Int) throws {
     let repo = try CIJobsRepo()
 

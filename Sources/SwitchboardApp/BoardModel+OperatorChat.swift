@@ -73,7 +73,7 @@ extension BoardModel {
   /// because no list shows it and a selection of it would show nothing.
   func openTaskSession(_ id: String) {
     if allSessions.contains(where: { $0.id == id && $0.isBeingRemoved }) {
-      actionError = "Session \(id) is being removed"
+      showError("Session \(id) is being removed", from: UserAction(opening: .id(id)))
       return
     }
     withNavVia("list") { openInAppLink(.id(id)) }

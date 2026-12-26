@@ -71,7 +71,7 @@ private func cards(of model: BoardModel, _ id: String) -> [Card] {
 /// The actions that answer the item, so the Inbox moves on.
 private let finishingActions: [Named<InboxAdvanceAction>] = [
   Named("chooseAnOption", InboxAdvanceAction { $0.choose($1, ref: itemRef, option: 1, action: .send) }),
-  Named("submitMultiSelectPicks", InboxAdvanceAction { $0.choose($1, ref: itemRef, picks: ["1"]) }),
+  Named("submitMultiSelectPicks", InboxAdvanceAction { $0.choose($1, picks: tickedPicks([1: "Go"], ref: itemRef)) }),
   Named(
     "answerTheOnlyCard",
     InboxAdvanceAction(shape: { try cardedSession($0) }) { model, id in

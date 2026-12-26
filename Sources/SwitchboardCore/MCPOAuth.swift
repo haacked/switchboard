@@ -174,6 +174,8 @@ public enum MCPOAuth {
   /// What the authorization server says about itself (RFC 8414).
   public struct ServerMetadata: Equatable, Sendable {
     public let issuer: String
+    /// `issuer` as a URL that passed the URL rule.
+    public let issuerURL: URL
     public let authorizationEndpoint: URL
     public let tokenEndpoint: URL
     /// nil for a server that registers no client by itself.
@@ -214,7 +216,8 @@ public enum MCPOAuth {
     let registration = "registration_endpoint"
     let methods = json["token_endpoint_auth_methods_supported"]?.array ?? []
     return ServerMetadata(
-      issuer: issuer, authorizationEndpoint: try endpoint("authorization_endpoint"),
+      issuer: issuer, issuerURL: try url(issuer, allowLoopback: allowLoopback, at: "issuer"),
+      authorizationEndpoint: try endpoint("authorization_endpoint"),
       tokenEndpoint: try endpoint("token_endpoint"),
       registrationEndpoint: json[registration] ?? .null == .null ? nil : try endpoint(registration),
       scopesSupported: scopes(json),
@@ -399,11 +402,13 @@ public enum MCPOAuth {
     public var accessToken: String?
     public var expiresAtMs: Int64?
     public var renewAtMs: Int64?
+    /// true when the sign-in used different hosts and sbd allowed them. nil for a sign-in on one host.
+    public var hostsPassed: Bool?
 
     public init(
       server: String, manifestClientId: String?, resource: String, issuer: String, clientId: String,
       clientSecret: String?, clientAuth: ClientAuth, tokenEndpoint: String, refreshToken: String? = nil,
-      accessToken: String? = nil, expiresAtMs: Int64? = nil, renewAtMs: Int64? = nil
+      accessToken: String? = nil, expiresAtMs: Int64? = nil, renewAtMs: Int64? = nil, hostsPassed: Bool? = nil
     ) {
       self.server = server
       self.manifestClientId = manifestClientId
@@ -417,6 +422,7 @@ public enum MCPOAuth {
       self.accessToken = accessToken
       self.expiresAtMs = expiresAtMs
       self.renewAtMs = renewAtMs
+      self.hostsPassed = hostsPassed
     }
 
     public var client: Client { Client(id: clientId, secret: clientSecret, auth: clientAuth) }
@@ -438,11 +444,18 @@ public enum MCPOAuth {
         .flatMap { try? JSONCoding.decoder.decode(Record.self, from: $0) }
     }
 
-    /// Whether the tokens belong to this exact server and client, and the token endpoint still passes the URL rule.
+    /// Whether the tokens belong to this exact server and client, and the token endpoint still passes the URL rule. A
+    /// token endpoint on another host than the issuer's also needs `hostsPassed`, so a renewal never goes to a host that
+    /// sbd didn't check.
     public func usable(for current: ExtensionManifest.Server, allowLoopback: Bool) -> Bool {
       guard let signIn = current.oauth else { return false }
-      return isSame(server, current.url.absoluteString) && manifestClientId == signIn.clientId
-        && (try? MCPOAuth.url(tokenEndpoint, allowLoopback: allowLoopback, at: "tokenEndpoint")) != nil
+      func host(_ text: String) -> String? {
+        try? SignInHosts.text(of: MCPOAuth.url(text, allowLoopback: allowLoopback, at: "the sign-in"))
+      }
+      guard isSame(server, current.url.absoluteString), manifestClientId == signIn.clientId,
+        let token = host(tokenEndpoint), let issuer = host(issuer)
+      else { return false }
+      return token == issuer || hostsPassed == true
     }
   }
 }

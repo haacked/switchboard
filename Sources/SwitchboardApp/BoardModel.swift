@@ -111,8 +111,15 @@ final class BoardModel: ObservableObject {
   let you = YouStore()
   /// Why sbd can't be reached, or nil while it answers.
   @Published var unreachable: String?
-  /// The last failed action, shown until the next one succeeds.
-  @Published var actionError: String?
+  /// The last failed action's error, shown until the user dismisses it or the same action succeeds. A plain write outside
+  /// `perform` has no action, so no success clears it. `showError(_:from:)` names the action.
+  @Published var actionError: String? {
+    didSet { actionErrorSource = actionError == nil ? nil : answeredAction }
+  }
+  /// The action whose success clears `actionError`.
+  var actionErrorSource: UserAction?
+  /// The action whose answer `perform` is handling. It becomes the source of an error that a handler sets.
+  private var answeredAction: UserAction?
   /// Selecting a session that the filter hides changes the filter to show it. The filter change runs inside
   /// the navigation, so it records nothing of its own. Every change ends a multi-selection.
   @Published var selection: String? {
@@ -1255,7 +1262,8 @@ final class BoardModel: ObservableObject {
 
   /// Runs a request off the main thread, then refreshes. `finally` runs
   /// whether the request succeeds or fails. `failed` takes sbd's refusal in
-  /// place of the window's error banner. `advance` moves the Inbox on after `then` when sbd accepts. A request that
+  /// place of the window's error banner. An error that the request leaves in the banner goes away when the
+  /// same action succeeds. `advance` moves the Inbox on after `then` when sbd accepts. A request that
   /// changes nothing the app lists passes false for `refreshes`.
   func perform(
     _ op: String, _ args: [String: JSON], on queue: DispatchQueue? = nil, then: ((JSON) -> Void)? = nil,
@@ -1263,13 +1271,16 @@ final class BoardModel: ObservableObject {
     place: ActionPlace? = nil, refreshes: Bool = true
   ) {
     let send = send
+    let action = UserAction(op, args)
     let args = addingPlace(op, args, place)
     (queue ?? worker).async {
       let result = Result { try send(op, args) }
       Task { @MainActor in
+        self.answeredAction = action
+        defer { self.answeredAction = nil }
         switch result {
         case .success(let value):
-          if failed == nil { self.actionError = nil }
+          self.clearError(from: action)
           let advance = advance.flatMap { self.inboxAdvanceHolds($0) ? $0 : nil }
           then?(value)
           if let advance { self.advanceInbox(advance, record: .push) }
@@ -1402,6 +1413,7 @@ final class BoardModel: ObservableObject {
   /// that exists resumes only when the user sends it a message or shows its terminal.
   func openChat(_ group: String) {
     if let chat = chat(of: group) {
+      clearError(from: UserAction("chat", ["group": .string(group)]))
       openArchive(of: chat)
       selection = chat.id
       return
@@ -1483,13 +1495,17 @@ final class BoardModel: ObservableObject {
   @discardableResult
   func describeGroup(_ id: String, _ text: String, opened: String?) -> Bool {
     guard let index = groups.firstIndex(where: { $0.id == id }) else { return true }
+    // An accepted draft that sends nothing must not clear sbd's refusal of an earlier one, so this check is its own
+    // action.
+    let check = UserAction("group-describe-check", ["group": .string(id)])
     let clean: String?
     do {
       clean = try SessionGroup.cleanDescription(text)
     } catch {
-      actionError = "\(error)"
+      showError("\(error)", from: check)
       return false
     }
+    clearError(from: check)
     guard clean != opened else { return true }
     // sbd stores the app's text as approved.
     groups[index].describe(clean, by: .you, approved: true)
@@ -1609,12 +1625,15 @@ final class BoardModel: ObservableObject {
   /// Makes a follow-up from a plan row that reads Not started. The row's
   /// button stays off until sbd answers. `then` removes the row when sbd
   /// makes the follow-up, so its button does not turn back on before the
-  /// refresh lists the plan again.
-  func followUp(plan: String, row: String) {
-    let key = followUpKey(plan: plan, row: row)
+  /// refresh lists the plan again. sbd reads `row`, which is the row's ref. It doesn't read `item`. The item keeps
+  /// two rows that had the same ref apart for the error banner.
+  func followUp(plan: String, row: PlanRow) {
+    let ref = row.ref ?? row.text
+    var args: [String: JSON] = ["plan": .string(plan), "row": .string(ref)]
+    if let item = row.item { args["item"] = .string(item) }
     performOnce(
-      key, in: \.followingUp, "plan-followup", ["plan": .string(plan), "row": .string(row)],
-      then: { _ in self.changePlan(plan) { $0.canFollowUp.removeAll { ($0.ref ?? $0.text) == row } } })
+      followUpKey(plan: plan, row: ref), in: \.followingUp, "plan-followup", args,
+      then: { _ in self.changePlan(plan) { $0.canFollowUp.removeAll { ($0.ref ?? $0.text) == ref } } })
   }
 
   /// Changes the plan's summary in each group that lists it, before the
@@ -1718,9 +1737,10 @@ final class BoardModel: ObservableObject {
   func openInAppLink(_ target: SessionLink.Target) {
     let outcome = linkOutcome(target)
     if case .reveal(let s) = outcome {
+      clearError(from: UserAction(opening: target))
       reveal(s.id)
-    } else {
-      actionError = outcome.error(for: target)
+    } else if let error = outcome.error(for: target) {
+      showError(error, from: UserAction(opening: target))
     }
   }
 
@@ -1761,9 +1781,10 @@ final class BoardModel: ObservableObject {
   private func settleFocus(_ target: SessionLink.Target) -> Bool {
     switch linkOutcome(target) {
     case .reveal(let s):
+      clearError(from: UserAction(opening: target))
       reveal(s.id)
     case .error(let text):
-      actionError = text
+      showError(text, from: UserAction(opening: target))
       showWindow?()
     case .notListed:
       return false
@@ -1809,7 +1830,7 @@ final class BoardModel: ObservableObject {
     if selection != nil && selection != wait.selection { return }
     if settleFocus(wait.target) { return }
     if wait.misses + 1 >= Self.focusRefreshLimit {
-      actionError = Self.unknownLinkError(wait.target)
+      showError(Self.unknownLinkError(wait.target), from: UserAction(opening: wait.target))
     } else {
       focusWait = (wait.target, wait.misses + 1, wait.selection)
     }
@@ -1871,7 +1892,6 @@ final class BoardModel: ObservableObject {
     perform(
       "answer", args,
       then: { result in
-        self.actionError = nil
         // sbd lists an answered card until the next refresh. A listed card counts as open, so the answer to the
         // session's last card would not move the Inbox to the next item.
         self.update(card.session) { $0.cards.removeAll { $0.id == card.id } }
@@ -1969,12 +1989,14 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// Submits a multi-select card's ticked options, by number, as one reply.
-  func choose(_ session: String, ref: String, picks: [String]) {
+  /// Submits a multi-select card's ticked options, by number, as one reply. sbd doesn't read `labels`. They make a
+  /// submit of another option under the same number a different action for the error banner.
+  func choose(_ session: String, picks: OptionPicks) {
     let key = "\(session)/picks"
-    guard !picks.isEmpty else { return }
+    guard picks.canSubmit else { return }
     let args: [String: JSON] = [
-      "session": .string(session), "options": .array(picks.map(JSON.string)), "ref": .string(ref),
+      "session": .string(session), "options": .array(picks.keys.map(JSON.string)),
+      "labels": .array(picks.labels.map(JSON.string)), "ref": .string(picks.ref),
     ]
     performOnce(key, in: \.choosing, "choose", args, advance: inboxAdvance(for: session))
   }
@@ -2695,7 +2717,7 @@ final class BoardModel: ObservableObject {
   /// Starts sbd as a launchd agent with the `sb` that ships next to the app.
   func installService() {
     guard let sb = Self.sbPath else {
-      actionError = "can't find sb next to the app"
+      showError("can't find sb next to the app", from: .installService)
       return
     }
     worker.async {
@@ -2708,8 +2730,13 @@ final class BoardModel: ObservableObject {
       p.waitUntilExit()
       let message = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
       Task { @MainActor in
-        if case .failure(let e) = result { self.actionError = "\(e)" }
-        if p.terminationStatus != 0 { self.actionError = message }
+        if case .failure(let e) = result {
+          self.showError("\(e)", from: .installService)
+        } else if p.terminationStatus != 0 {
+          self.showError(message, from: .installService)
+        } else {
+          self.clearError(from: .installService)
+        }
         self.refresh()
       }
     }

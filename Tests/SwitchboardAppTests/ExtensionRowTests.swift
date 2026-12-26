@@ -592,3 +592,148 @@ extension ExtensionRowTests {
     }
   }
 }
+
+extension ExtensionRowTests {
+  /// The question about the hosts of a sign-in, as the tab and the pane draw it.
+  @MainActor
+  @Suite struct DrawnSignInQuestion {
+    /// 200 characters, with another one at `index`.
+    nonisolated static func longHost(changedAt index: Int? = nil) -> String {
+      var host = Array(String(repeating: "made-up-x.", count: 20))
+      host[199] = "t"
+      if let index { host[index] = "w" }
+      return String(host)
+    }
+
+    /// Four long hosts. The host of the role at place `role` differs at `index`.
+    static func longHosts(changing role: Int? = nil, at index: Int? = nil) -> SignInHosts {
+      let hosts = (0..<4).map { longHost(changedAt: $0 == role ? index : nil) }
+      return SignInHosts(issuer: hosts[0], page: hosts[1], token: hosts[2], registration: hosts[3])
+    }
+
+    private static func question(_ hosts: SignInHosts = .sample) -> SignInQuestion {
+      SignInQuestion(id: UUID(), hosts: hosts)
+    }
+
+    @Test func eachHostIsShownWithItsPurpose() throws {
+      let view = try HostedQuestion(Self.question())
+
+      #expect(view.elements.missingParts(of: .sample, name: "Tickets") == [])
+    }
+
+    /// A character that the view cuts off changes no picture of it.
+    @Test(arguments: [300, 1600] as [CGFloat]) func aLongHostIsDrawnWhole(_ height: CGFloat) async throws {
+      let id = UUID()
+      let view = try HostedQuestion(
+        SignInQuestion(id: id, hosts: Self.longHosts()), size: CGSize(width: 400, height: height))
+      try await view.waitUntilItCanContinue()
+      func screens(_ hosts: SignInHosts) async throws -> [Data] {
+        try view.show(SignInQuestion(id: id, hosts: hosts))
+        return try await view.screens()
+      }
+
+      var drawn: Set<[Data]> = [try await screens(Self.longHosts())]
+      for index in [1, 100, 198] {
+        for role in 0..<4 {
+          let changed = try await screens(Self.longHosts(changing: role, at: index))
+          #expect(drawn.insert(changed).inserted, "role \(role) at \(index)")
+        }
+      }
+      // The same text gives the same pictures, so each difference above comes from its host.
+      let again = try await screens(Self.longHosts())
+      #expect(!drawn.insert(again).inserted)
+    }
+
+    @Test func theButtonsStayInViewWhileLongHostsScroll() throws {
+      let view = try HostedQuestion(Self.question(Self.longHosts()))
+      let room = view.window.contentRect(forFrameRect: view.window.frame).insetBy(dx: -1, dy: -1)
+
+      for title in ["Continue", "Cancel"] {
+        let button = try #require(view.elements.button(title), "\(title)")
+        let frame = try #require(button.frame)
+        #expect(!frame.isEmpty)
+        #expect(room.contains(frame), "\(title): \(frame) in \(room)")
+      }
+      let scroll = try #require(view.scroll)
+      let text = try #require(scroll.documentView).frame.height
+      #expect(text > scroll.documentVisibleRect.height)
+    }
+
+    @Test func shortTextLeavesNoGapAboveTheButtonsInATallTab() throws {
+      let view = try HostedQuestion(Self.question(), size: CGSize(width: 900, height: 600))
+
+      let button = try #require(view.elements.button("Continue"))
+      let top = try #require(button.frame).maxY
+      let texts = view.elements.filter { $0.role == "AXStaticText" }.compactMap(\.frame)
+      let lowest = try #require(texts.map(\.minY).min())
+      #expect((0..<30).contains(lowest - top), "\(lowest - top) pt")
+    }
+
+    /// A second click on Sign In can land on Continue.
+    @Test func continueWaitsAndThenAnswersTheShownHosts() async throws {
+      let start = ContinuousClock.now
+      let view = try HostedQuestion(Self.question())
+
+      #expect(!view.canContinue)
+      view.press("Continue")
+      #expect(view.answers == [])
+
+      try await view.waitUntilItCanContinue()
+      #expect(ContinuousClock.now - start >= .seconds(1))
+      view.press("Continue")
+      #expect(view.answers == [.sample])
+      #expect(view.cancels == 0)
+    }
+
+    @Test func cancelWorksAtOnce() throws {
+      let view = try HostedQuestion(Self.question())
+
+      view.press("Cancel")
+
+      #expect(view.cancels == 1)
+      #expect(view.answers == [])
+    }
+
+    @Test(arguments: [SignInHosts.sample, .changed])
+    func aNewQuestionMakesContinueWaitAgain(_ hosts: SignInHosts) async throws {
+      let view = try HostedQuestion(Self.question())
+      try await view.waitUntilItCanContinue()
+
+      let start = ContinuousClock.now
+      try view.show(Self.question(hosts))
+      #expect(!view.canContinue)
+      view.press("Continue")
+      #expect(view.answers == [])
+
+      try await view.waitUntilItCanContinue()
+      #expect(ContinuousClock.now - start >= .seconds(1))
+      view.press("Continue")
+      #expect(view.answers.map(\.hosts) == [hosts])
+    }
+
+    /// Each poll can draw the view again.
+    @Test func theSameQuestionDrawnAgainKeepsContinue() async throws {
+      let question = Self.question()
+      let view = try HostedQuestion(question)
+      try await view.waitUntilItCanContinue()
+
+      try view.show(question)
+
+      #expect(view.canContinue)
+    }
+
+    @Test func returnDoesNotPressContinue() async throws {
+      let pressed = Counter()
+      let control = HostedView(Button("Go") { pressed.increment() }.keyboardShortcut(.defaultAction))
+      try pressReturn(in: control.window)
+      try #require(pressed.value == 1, "Return reaches no default button in a window that is never shown")
+      let view = try HostedQuestion(Self.question())
+      try await view.waitUntilItCanContinue()
+
+      try pressReturn(in: view.window)
+      await pause()
+
+      #expect(view.answers == [])
+    }
+  }
+}
