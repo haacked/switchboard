@@ -1318,19 +1318,19 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
       "[^", "[\\^", "![^", "[&#94;", "[", "]", "\n", "\r\n> ", "`", "**", "\\", "](smb://h/s)", "]: smb://h/s\n",
       "][^a b]", "<a href=\"smb://h/s\">", "<smb://h/s>", "https://x.example/", "<https://x.example/>",
     ]
-    func marks(_ text: String) -> String { text.filter { "①②③④⑤".contains($0) } }
+    func marks(_ text: String) -> String { text.filter { "①②③④⑤⑥".contains($0) } }
     var texts = ["[^a b①", "①[^a b②", "①[\\^a b②"]
     var hiding = 0
     for _ in 0..<3 {
       texts = texts.flatMap { text in pieces.map { "\(text)\($0)③" } }
       for text in texts {
-        let reason = "\(text)\n④] ⑤ [^a b][x]\n\n[^a b]: smb://h/s"
+        let reason = "\(text)\n④] ⑤ [^a b][x]\n\n[^a b]: smb://h/s⑥"
         if hidesALinkOrImage(reason) { hiding += 1 }
         let guarded = MarkdownText.withoutHiddenLinks(reason)
         let reading = Reading(guarded)
         let drawn = runs(MarkdownBlock.parse(guarded)).map(\.text).joined()
         if reading.hidesALink || reading.hasFootnotes || marks(drawn) != marks(reason)
-          || drawn.unicodeScalars.contains(where: { (0xFDD0...0xFDEF).contains($0.value) })
+          || drawn.unicodeScalars.contains(where: { $0 == "\u{2064}" })
         {
           Issue.record("\(guarded.debugDescription) draws \(drawn.debugDescription)")
         }

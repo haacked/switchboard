@@ -160,37 +160,42 @@ public enum MarkdownBlock: Equatable, Sendable {
     _ = registered
     // A single tilde means "about" in replies, such as "~5 min", so only a
     // double tilde strikes text through.
-    guard let parser = cmark_parser_new(options | CMARK_OPT_FOOTNOTES | CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE) else {
-      return nil
-    }
+    var options = options | CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE
+    // With this option, cmark-gfm reads each `[^…]` as a footnote reference. When no footnote has the label, it turns
+    // the reference back into text and measures it with column numbers, which start again on each line. So it loses
+    // text when the `[` and its `]` are on different lines.
+    if canDefineAFootnote(markdown) { options |= CMARK_OPT_FOOTNOTES }
+    guard let parser = cmark_parser_new(options) else { return nil }
     defer { cmark_parser_free(parser) }
     for name in ["table", "strikethrough", "tasklist", "autolink"] {
       if let syntax = cmark_find_syntax_extension(name) { cmark_parser_attach_syntax_extension(parser, syntax) }
     }
-    let brackets = SeparatedBrackets(markdown)
-    let source = brackets?.markdown ?? markdown
-    cmark_parser_feed(parser, source, source.utf8.count)
+    cmark_parser_feed(parser, markdown, markdown.utf8.count)
     guard let document = cmark_parser_finish(parser) else { return nil }
     defer { cmark_node_free(document) }
-    if let brackets { remove(brackets.separator, from: document) }
     return body(document)
   }
 
-  /// Removes `separator` from each string of the tree that this file reads.
-  private static func remove(_ separator: Unicode.Scalar, from document: Node) {
-    guard let iterator = cmark_iter_new(document) else { return }
-    defer { cmark_iter_free(iterator) }
-    func clean(_ get: (Node?) -> UnsafePointer<CChar>?, _ set: (Node?, UnsafePointer<CChar>?) -> Int32, _ node: Node) {
-      let text = string(get(node)).unicodeScalars
-      guard text.contains(separator) else { return }
-      _ = set(node, String(text.filter { $0 != separator }))
+  /// Whether the text holds a `[^label]:` that cmark-gfm could read as a footnote's definition. The label holds no
+  /// space, tab, or line break. Only a line's start, white space, a quote's `>`, or a byte order mark can come directly
+  /// before the text's first definition.
+  private static func canDefineAFootnote(_ markdown: String) -> Bool {
+    guard markdown.utf8.contains(UInt8(ascii: "^")) else { return false }
+    let scalars = Array(markdown.unicodeScalars)
+    var labelStart: Int?
+    for (i, c) in scalars.enumerated() {
+      let next = i + 1 < scalars.count ? scalars[i + 1] : nil
+      switch c {
+      case " ", "\t", "\n", "\r": labelStart = nil
+      case "]":
+        if let labelStart, i > labelStart, next == ":" { return true }
+        labelStart = nil
+      case "[" where labelStart == nil && next == "^":
+        if i == 0 || " \t\n\r>\u{FEFF}".unicodeScalars.contains(scalars[i - 1]) { labelStart = i + 2 }
+      default: break
+      }
     }
-    while case let event = cmark_iter_next(iterator), event != CMARK_EVENT_DONE {
-      guard event == CMARK_EVENT_ENTER, let node = cmark_iter_get_node(iterator) else { continue }
-      clean(cmark_node_get_literal, cmark_node_set_literal, node)
-      clean(cmark_node_get_url, cmark_node_set_url, node)
-      clean(cmark_node_get_fence_info, cmark_node_set_fence_info, node)
-    }
+    return false
   }
 
   /// cmark-gfm registers its extensions in a global list without a lock, so
@@ -768,105 +773,6 @@ private struct InlineBuilder {
       if text.runs[i].text.isEmpty { text.runs.removeLast() }
     }
     if let last = text.runs.last, last.image != nil || last.text.last != "\n" { add("\n") }
-  }
-}
-
-/// Markdown with a separator after each `[` that cmark-gfm could read as the start of a footnote reference and that
-/// cites no footnote.
-/// cmark-gfm turns such a reference back into text, and measures the text with column numbers, which start again on
-/// each line. So it loses text when the `[` and its `]` are on different lines. A `[` that a separator follows starts
-/// no footnote reference.
-/// The text up to the first `]` is compared with the labels of the defined footnotes. A `[` gets no separator when that
-/// text names a footnote, even if cmark-gfm ends the bracket at a later `]`, as it does when the first is in a code span,
-/// an autolink, or HTML.
-private struct SeparatedBrackets {
-  let markdown: String
-  /// A noncharacter that the original text does not hold, unless the text holds all of them.
-  let separator: Unicode.Scalar
-
-  /// Nil when `markdown` needs no separator.
-  init?(_ markdown: String) {
-    // cmark-gfm resolves a backslash or an entity before it looks for the `^`.
-    // This compares bytes because a combining or prepend mark can join the `[` or the `^` in one `Character`.
-    let bytes = markdown.utf8
-    guard zip(bytes, bytes.dropFirst()).contains(where: { $0 == UInt8(ascii: "[") && "^\\&".utf8.contains($1) })
-    else { return nil }
-    let scalars = Array(markdown.unicodeScalars)
-    let candidates = Self.separators.compactMap(Unicode.Scalar.init)
-    guard let separator = candidates.first(where: { !scalars.contains($0) }) ?? candidates.first else { return nil }
-
-    // cmark-gfm ignores case in a label, and white space around a citation's label. Upper case after lower case also
-    // joins `ẞ`, `ß`, and `ss`. In a table cell, cmark-gfm reads `\|` as `|` before it reads the label.
-    func label(_ start: Int, _ end: Int) -> String {
-      String(String.UnicodeScalarView(scalars[(start + 2)..<end])).trimmingCharacters(in: .whitespaces).lowercased()
-        .uppercased().replacingOccurrences(of: "\\|", with: "|")
-    }
-    let labels = Self.labels(in: scalars)
-    var definitions: Set<Int> = []
-    var defined: Set<String> = []
-    var definitionEnd = 0
-    for (i, (end, citable)) in labels.sorted(by: { $0.key < $1.key }) where scalars[(end + 1)...].first == ":" {
-      guard i >= definitionEnd, !scalars[i..<end].contains(where: { $0 == " " || $0 == "\t" }),
-        Self.canStartADefinition(scalars[definitionEnd..<i])
-      else { continue }
-      definitions.insert(i)
-      if citable { defined.insert(label(i, end)) }
-      definitionEnd = end + 2
-    }
-
-    var out = String.UnicodeScalarView()
-    var separated = false
-    for (i, c) in scalars.enumerated() {
-      out.append(c)
-      guard c == "[" else { continue }
-      let rest = scalars[(i + 1)...]
-      let citesAFootnote =
-        !defined.isEmpty && labels[i].map { $0.citable && defined.contains(label(i, $0.end)) } == true
-      if rest.first == "&" || rest.starts(with: "\\^".unicodeScalars)
-        || rest.first == "^" && !citesAFootnote && !definitions.contains(i)
-      {
-        out.append(separator)
-        separated = true
-      }
-    }
-    guard separated else { return nil }
-    self.markdown = String(out)
-    self.separator = separator
-  }
-
-  /// The noncharacters U+FDD0 to U+FDEF, which Unicode reserves for use inside a program.
-  private static let separators: ClosedRange<UInt32> = 0xFDD0...0xFDEF
-
-  /// The longest label that a citation can have.
-  private static let maxLabel = 1000
-
-  /// The label that follows each `[^`, up to the first `]`. A label holds no line break.
-  /// A definition's label can hold any other character. No citation has a label that holds a `[` without a backslash or
-  /// that ends in a backslash, because cmark-gfm then ends the bracket at a later `]`. No two citable labels overlap, so
-  /// the time to compare them grows with the length of the text.
-  private static func labels(in scalars: [Unicode.Scalar]) -> [Int: (end: Int, citable: Bool)] {
-    var labels: [Int: (end: Int, citable: Bool)] = [:]
-    var close: (end: Int, citable: Bool)?
-    func isEscaped(_ i: Int) -> Bool { !scalars[..<i].reversed().prefix { $0 == "\\" }.count.isMultiple(of: 2) }
-    for i in scalars.indices.reversed() {
-      switch scalars[i] {
-      case "]": close = (i, !isEscaped(i))
-      case "\r", "\n", "\0": close = nil
-      case "[" where !isEscaped(i):
-        if let close, scalars[i + 1] == "^", (1...maxLabel).contains(close.end - i - 2) { labels[i] = close }
-        close?.citable = false
-      default: break
-      }
-    }
-    return labels
-  }
-
-  /// Whether a footnote's definition can follow `text`, which starts at the start of the Markdown or after the last
-  /// definition's `]:`. Only white space and the marks of quotes and lists can come before a definition on its line.
-  private static func canStartADefinition(_ text: ArraySlice<Unicode.Scalar>) -> Bool {
-    guard text.last.map({ " \t\r\n>\u{FEFF}".unicodeScalars.contains($0) }) ?? true else { return false }
-    let other = text.last { !" \t>-+*.)0123456789\u{FEFF}".unicodeScalars.contains($0) }
-    return other == nil || other == "\n" || other == "\r"
   }
 }
 

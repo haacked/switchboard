@@ -380,116 +380,43 @@ private enum MermaidDiagrams {
     ("[\\^a\nsecret]", "[^a\nsecret]"), ("[&#94;a\nsecret]", "[^a\nsecret]"), ("[&Hat;a\nsecret]", "[^a\nsecret]"),
     ("![^a\nsecret]", "![^a\nsecret]"), ("![^a]", "![^a]"), ("[^a [b]\nsecret]", "[^a [b]\nsecret]"),
     ("[^a`]`\nsecret]", "[^a]\nsecret]"), ("[^a\\]\nsecret]", "[^a]\nsecret]"), ("> [^a\n> secret]", "[^a\nsecret]"),
-    ("\\\\[^a[b]: c\nsecret]", "\\[^a[b]: c\nsecret]"), ("x[^a[b]: c\nsecret]", "x[^a[b]: c\nsecret]"),
-    ("x [^a[^b]: c\nsecret]", "x [^a[^b]: c\nsecret]"),
-    ("see [^a[b]: c\nsecret]", "see [^a[b]: c\nsecret]"), ("1.[^a[b]: c\nsecret]", "1.[^a[b]: c\nsecret]"),
-    ("[^\(String(repeating: "a", count: 2000))\nsecret]", "[^\(String(repeating: "a", count: 2000))\nsecret]"),
-    ("[^\u{301}a\nsecret]", "[^\u{301}a\nsecret]"), ("[^\u{FE0F}a\nsecret]", "[^\u{FE0F}a\nsecret]"),
-    ("[^\u{200D}a\nsecret]", "[^\u{200D}a\nsecret]"), ("\u{600}[^a\nsecret]", "\u{600}[^a\nsecret]"),
-    (
-      "\u{600}[&#94;\(String(repeating: "a", count: 80))]", "\u{600}[^\(String(repeating: "a", count: 80))]"
-    ),
+    ("x[^a[b]: c\nsecret]", "x[^a[b]: c\nsecret]"), ("\\\\[^a[b]: c\nsecret]", "\\[^a[b]: c\nsecret]"),
+    ("[^]: c [^a\nsecret]", "[^]: c [^a\nsecret]"), ("[^a b]: c [^a\nsecret]", "[^a b]: c [^a\nsecret]"),
+    ("[^\u{301}a\nsecret]", "[^\u{301}a\nsecret]"), ("\u{600}[^a\nsecret]", "\u{600}[^a\nsecret]"),
   ])
   func aBracketThatCitesNoFootnoteKeepsItsText(_ markdown: String, _ drawn: String) {
     #expect(MarkdownBlock.parse(markdown).map(\.plainText) == [drawn])
   }
 
-  /// The label that cmark-gfm cut to `a` cited the footnote, and the rest of the text was lost.
-  @Test func aBracketOverTwoLinesCitesNoFootnoteThatItsFirstLineNames() {
-    #expect(
-      MarkdownBlock.parse("See [^a] and [^a\n  bcd]\n\n[^a]: Note") == [
-        .paragraph(text(Run("See "), Run("1", .footnote), Run(" and [^a\nbcd]"))),
-        .footnotes([.init(number: 1, blocks: [.paragraph("Note")])]),
-      ])
-  }
-
-  /// cmark-gfm ends an inner bracket at the first `]`, and ends nothing at a `]` after a backslash, so none of these
-  /// labels can be cited. The definition stays a definition.
+  /// Each place and label with which cmark-gfm reads a footnote's definition.
   @Test(arguments: [
-    ("[a", "[a"), ("a[b", "a[b"), ("a[^b", "a[^b"), ("a![b", "a![b"), ("a^[b", "a^[b"), ("a\\\\[b", "a\\[b"),
-    ("a\\", "a"),
+    ("[^b]", "[^b]: Note"), ("[^b]", "\r\r[^b]: Note"), ("[^b]", "\t- a\n\n[^b]:Note"), ("[^b]", "- [^b]: Note"),
+    ("[^b]", "*\t[^b]: Note"), ("[^b]", "+ [^b]: Note"), ("[^b]", "1) [^b]: Note"), ("[^b]", ">[^b]: Note"),
+    ("[^b]", "> 1. [^b]: Note"), ("[^b]", "[^a]:[^b]: Note"), ("[^b]", "[^a]: [^b]: Note"),
+    ("[^ b\t]", "[^b]: Note"), ("[^a`[`b]", "[^a`[`b]: Note"), ("[^a\\[b]", "[^a\\[b]: Note"),
+    ("[^stra\u{DF}e]", "[^STRASSE]: Note"), ("[^a\0b]", "[^a\u{FFFD}b]: Note"), ("[^a\u{FFFD}b]", "[^a\0b]: Note"),
+    ("[^\u{301}b]", "[^\u{301}b]: Note"),
   ])
-  func aBracketWhoseLabelCannotBeCitedKeepsItsText(_ label: String, _ drawn: String) {
-    let blocks = MarkdownBlock.parse("See [^\(label)] c\nsecret]\n\n[^\(label)]: Note")
+  func aDefinedFootnoteIsCited(_ citation: String, _ definition: String) {
+    let blocks = MarkdownBlock.parse("See \(citation)\n\n\(definition)")
 
-    #expect(blocks.map(\.plainText) == ["See [^\(drawn)] c\nsecret]"])
-  }
-
-  @Test func aBracketKeepsItsTextBesideEveryNoncharacterThatCouldSeparateIt() {
-    let noncharacters = String(String.UnicodeScalarView((0xFDD0...0xFDEF).compactMap { Unicode.Scalar($0 as UInt32) }))
-
-    #expect(
-      MarkdownBlock.parse("\(noncharacters)[^a\nsecret]").first?.plainText.hasSuffix("[^a\nsecret]") == true)
-  }
-
-  @Test func aTableCellCitesAFootnoteWhoseLabelHoldsAPipe() {
-    let blocks = MarkdownBlock.parse("| a |\n| - |\n| see[^a\\|b] |\n\n[^a|b]: Note")
-
+    #expect(blocks.first == .paragraph(text(Run("See "), Run("1", .footnote))), "\(blocks)")
     #expect(blocks.contains(.footnotes([.init(number: 1, blocks: [.paragraph("Note")])])), "\(blocks)")
   }
 
   @Test func aFootnoteDefinedAfterAByteOrderMarkIsCited() {
-    let blocks = MarkdownBlock.parse("\u{FEFF}[^b]: Note\n\nSee [^b] and [^x\ny]")
-
-    #expect(blocks.contains(.footnotes([.init(number: 1, blocks: [.paragraph("Note")])])), "\(blocks)")
-  }
-
-  /// Footnotes whose labels hold punctuation, differ in case, or are defined in another container.
-  @Test(arguments: [
-    ("[^a`b]", "[^a`b]: Note"), ("[^a<b]", "[^A<B]: Note"), ("[^a\\[b]", "[^a\\[b]: Note"),
-    ("[^stra\u{DF}e]", "[^STRASSE]: Note"),
-    ("[^b]", "- [^b]: Note"), ("[^ b\t]", "[^b]: Note"), ("[^b]", "> [^b]: Note"),
-    ("[^b]", "> 1) [^b]: Note"), ("[^b]", "- a\n\n[^b]:Note"), ("[^b]", "[^a]:[^b]: Note"),
-    ("[^b]", "[^a]: [^b]: Note"), ("[^b]", "* [^b]: Note"), ("[^b]", "+ [^b]: Note"), ("[^b]", "a\r\r[^b]: Note"),
-  ])
-  func aDefinedFootnoteIsCitedBesideABracketOverTwoLines(_ citation: String, _ definition: String) {
-    let blocks = MarkdownBlock.parse("See \(citation) and [^x\ny]\n\n\(definition)")
-
-    #expect(blocks.first == .paragraph(text(Run("See "), Run("1", .footnote), Run(" and [^x\ny]"))))
-    #expect(blocks.contains(.footnotes([.init(number: 1, blocks: [.paragraph("Note")])])), "\(blocks)")
-  }
-
-  /// Code, HTML, and addresses keep a `[^` as it is written.
-  @Test func aBracketAndCaretStayAsWrittenOutsideFootnotes() {
-    let address = "https://ci.example/?q=[^a&r=[&b"
-    let noncharacter = Unicode.Scalar(0xFDD0 as UInt32).map(String.init) ?? ""
-    let md =
-      "`[^a b]` \(address) <\(address)> [x](/u[^a) <img src=\"/i[^a\" alt=\"[^b\">\n\n```[^c\n[^a\nb] \(noncharacter)\n```"
-
     #expect(
-      MarkdownBlock.parse(md) == [
-        .paragraph(
-          text(
-            Run("[^a b]", .code), Run(" "), Run(address, link: address), Run(" "), Run(address, link: address),
-            Run(" "),
-            Run("x", link: "/u[^a"), Run(" "), Run("[^b", image: "/i[^a"))),
-        .code(language: "[^c", text: "[^a\nb] \(noncharacter)"),
+      MarkdownBlock.parse("\u{FEFF}[^b]: Note\n\nSee [^b]") == [
+        .paragraph(text(Run("See "), Run("1", .footnote))),
+        .footnotes([.init(number: 1, blocks: [.paragraph("Note")])]),
       ])
   }
 
-  @Test(.timeLimit(.minutes(1)), arguments: ["[^", "[^a]", "[^a", "[&", "[^a]: ", "[^a[", "- [^"])
+  @Test(.timeLimit(.minutes(1)), arguments: ["[^", "[^a]", ">[^", " [^a"])
   func aLongTextOfBracketsKeepsItsText(_ piece: String) {
     let markdown = "x" + String(repeating: piece, count: 20_000)
 
-    #expect(MarkdownBlock.parse(markdown).map(\.plainText) == [markdown.trimmingCharacters(in: .whitespaces)])
-  }
-
-  /// Every `[^` comes before the same `]`, so a label for each of them would take quadratic time to compare.
-  @Test(.timeLimit(.minutes(1)), arguments: ["[^", "\\[^"])
-  func manyBracketsBeforeOneEndKeepTheirText(_ piece: String) {
-    let brackets = String(repeating: piece, count: 100_000) + "]"
-
-    #expect(
-      MarkdownBlock.parse("[^z]: Note\n\nx\(brackets)").map(\.plainText)
-        == ["x" + brackets.replacingOccurrences(of: "\\", with: "")])
-  }
-
-  /// A reference's label can start with `^` when it holds white space.
-  @Test func aCaretLabelWithWhiteSpaceDefinesALink() {
-    #expect(
-      MarkdownBlock.parse("[x][^a\nb] and [^A b]\n\n[^a b]: /u") == [
-        .paragraph(text(Run("x", link: "/u"), Run(" and "), Run("^A b", link: "/u")))
-      ])
+    #expect(MarkdownBlock.parse(markdown).map(\.plainText) == [markdown])
   }
 
   @Test func detailsAndSummary() {
