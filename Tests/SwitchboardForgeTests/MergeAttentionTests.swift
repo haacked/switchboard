@@ -1205,6 +1205,8 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
       try item(titled).summary, try #require(try item(depot).callouts.first).body,
       try #require(try item(prWithFailedCheck(address)).callouts.first).body,
       Triage.ruleItem(Verdict(state: .waiting, reason: "see \(address) now")).summary,
+      Triage.ruleItem(Verdict(state: .waiting, reason: "[^1] see \(address) now")).summary,
+      Triage.ruleItem(Verdict(state: .waiting, reason: "[Flags] see \(address) now")).summary,
     ]
 
     for text in texts { #expect(runs(MarkdownBlock.parse(text)).compactMap(\.link) == [address], "\(text)") }
@@ -1264,9 +1266,11 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
     #expect(hiding > 100)
   }
 
-  /// cmark-gfm drops a footnote that nothing cites, so a footnote definition would hide its text.
-  @Test(arguments: ["[^a]: gone", "[^a[b]: gone", "[^a/[b]:1 gone", "[^https://x/f[a]:1 gone", "> [^a\\]: gone"])
-  func aRulesReasonHidesNoTextInAFootnote(_ reason: String) {
+  /// cmark-gfm drops a footnote that nothing cites and an attribute definition (`^[a]:`), so both would hide text.
+  @Test(arguments: [
+    "[^a]: gone", "[^a[b]: gone", "[^a/[b]:1 gone", "[^https://x/f[a]:1 gone", "> [^a\\]: gone", "^[a]: gone",
+  ])
+  func aRulesReasonHidesNoTextInADefinition(_ reason: String) {
     #expect(!runs(MarkdownBlock.parse(reason)).contains { $0.text.contains("gone") })
 
     let summary = Triage.ruleItem(Verdict(state: .waiting, reason: reason)).summary

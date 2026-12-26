@@ -793,7 +793,7 @@ extension MarkdownText {
   /// link's `(` follows, after a `]` that a `:` follows and that could end the label of a reference definition or a
   /// footnote, and after a `<` that could open a tag or a link.
   /// A link to a session stays, because wait lines hold them. A web address stays as it is, in angle brackets or with
-  /// brackets inside it, unless it holds `](`, or a `]:` that could end a label that starts before the address.
+  /// brackets inside it, unless it holds `](`, or a `]:` that could end a label.
   /// The text keeps its other Markdown.
   /// Use it instead of `escaped` for a string that is also shown as plain text, where a backslash would show.
   static func withoutHiddenLinks(_ text: String) -> String {
@@ -831,8 +831,9 @@ extension MarkdownText {
 
     /// Characters that a web address can hold and that show, directly before a `[`, that the `[` starts no label.
     /// cmark-gfm starts one only at the start of a block's text, which follows a line's start, white space, a `>`, or a
-    /// footnote's `]:`. `withoutHiddenLinks` breaks each such `]:`, so a `:` can be here. A backslash can't, because it
-    /// escapes the `[`.
+    /// footnote's `]:`. `withoutHiddenLinks` breaks each such `]:`, so a `:` can be here.
+    /// A `^` can't, because cmark-gfm drops a line that starts with `^[label]:`. A backslash can't, because the label
+    /// around a `\[` stays open.
     private static let addressCharacters = Set(
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#]@!$&'()*+,;=%".unicodeScalars)
 
