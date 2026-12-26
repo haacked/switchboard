@@ -90,7 +90,7 @@ struct HeldInput: Equatable {
       case .openFailed(let reason):
         isOpening
           ? discard("Your text was discarded because claude didn't start: \(Wait.sentence(reason))", now: now) : []
-      case .reply(let reply): replied(reply, now: now)
+      case .reply(let reply): replied(reply, now: now, composing: composing)
       case .replyFailed(let reason): replyFailed(reason, now: now)
       case .tick: []
       }
@@ -184,11 +184,12 @@ struct HeldInput: Equatable {
     return []
   }
 
-  private mutating func replied(_ reply: HeldText.Reply, now: Int64) -> [Effect] {
+  private mutating func replied(_ reply: HeldText.Reply, now: Int64, composing: Bool) -> [Effect] {
     switch (phase, reply.outcome) {
-    case (.asking(sentText: false), .typed) where !tail.isEmpty:
+    case (.asking(sentText: false), .typed) where !tail.isEmpty || composing:
       // The box is still empty, and only sbd's paste makes a queued message wait behind new text. So the text that
-      // followed the empty request goes in a request of its own and never through the terminal.
+      // followed the empty request goes in a request of its own and never through the terminal. Text that the user
+      // still composes is such text.
       tail = []
       launch = reply.launch ?? launch
       phase = .waiting(next: now)

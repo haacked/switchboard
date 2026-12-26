@@ -546,6 +546,52 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.ops == ["open", "type-held"])
   }
 
+  /// What the app's last list says about the session when a `typed` reply for claude 42 arrives with keys after it.
+  /// `asked` is when the app asked for that list, counted from sbd's check. sbd's own stop and open put another
+  /// program in the same pane, so the keys go to the terminal only when the newer of the two says that claude 42 runs.
+  struct Tail: CustomTestStringConvertible, Sendable {
+    var testDescription: String
+    var asked: Int64 = 1
+    var live = true
+    var listed: Int? = 42
+    var checked: Int? = 42
+    var replays: Bool
+  }
+
+  @Test(arguments: [
+    Tail(testDescription: "an older list says stopped", asked: -1_000, live: false, listed: nil, replays: true),
+    Tail(testDescription: "a list of the same time says stopped", asked: 0, live: false, listed: nil, replays: true),
+    Tail(testDescription: "a newer list shows the same claude", replays: true),
+    Tail(testDescription: "a newer list says stopped", live: false, listed: nil, replays: false),
+    Tail(testDescription: "a newer list shows a claude that exits", live: false, replays: false),
+    Tail(testDescription: "a newer list shows another claude", listed: 43, replays: false),
+    Tail(testDescription: "a newer list shows a claude without a pid", listed: nil, checked: nil, replays: false),
+  ])
+  func theTailGoesToTheTerminalOnlyWhileTheCheckedClaudeRuns(_ row: Tail) async throws {
+    defer { stub.finish() }
+    let checked = nowMs()
+    try stub.answerHeld(HeldText.Reply(outcome: .typed, launch: 7, at: checked, pid: row.checked))
+    stub.hold("type-held")
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { !stub.requests("type-held").isEmpty }
+    take(.text("y"), model)
+    var listed = needsItem("a", state: .waiting)
+    listed.live = row.live
+    listed.claudePid = row.listed
+
+    model.apply(.success([listed]), followups: nil, askedAt: checked + row.asked)
+    stub.release("type-held")
+    await settle { model.held.notices["a"] != nil }
+
+    // No pane shows the session here, so a replay ends in the notice of a terminal that isn't ready.
+    let notice = try #require(model.held.notices["a"])
+    #expect(notice.contains("terminal wasn't ready") == row.replays, "\(notice)")
+    #expect(notice.contains("the same claude still runs") == !row.replays, "\(notice)")
+    #expect(!model.terminalCapture(for: "a").captures())
+    #expect(stub.requests("type-held").count == 1)
+  }
+
   /// The replay goes through the pane that shows the session.
   @Test func aTailWithNoPaneToTypeItIsDiscardedWithANotice() async throws {
     defer { stub.finish() }

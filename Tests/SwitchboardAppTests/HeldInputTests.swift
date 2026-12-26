@@ -223,6 +223,25 @@ private func typing(_ keys: [HeldInput.Key], after text: String) -> String {
     #expect(held.input.captures)
   }
 
+  /// Text that an input method has not committed is in no key yet. Its commit must not go through the terminal.
+  @Test func anEmptyRequestAnsweredWhileTheUserComposesKeepsTheHold() {
+    var held = Held("")
+    held.open()
+    held.composing = true
+
+    held.reply(.typed, launch: 7)
+    held.advance(1_000)
+
+    #expect(held.input.captures)
+    #expect(held.sends.map(\.text) == [""])
+    held.composing = false
+    held.key(.text("に"))
+    #expect(held.sends.map(\.text) == ["", "に"])
+    #expect(held.sends.last?.launch == 7)
+    #expect(held.replays.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
   /// Nothing is left to type, so the hold ends as after any empty request.
   @Test func textThatWasDeletedAgainAfterAnEmptyRequestEndsTheHold() {
     var held = Held("")

@@ -20,9 +20,26 @@ import Testing
     #expect(order == ["followup-ls", "ls"])
   }
 
+  /// A typed reply of `type-held` is compared with the time that the app asked for the list.
+  @Test(arguments: [true, false])
+  func theListsTimeIsThatOfItsOwnRequest(followups: Bool) {
+    var clock: Int64 = 100
+    let (_, _, askedAt) = BoardModel.read(
+      sessions: {
+        clock += 5
+        return []
+      },
+      followups: followups
+        ? {
+          clock += 30
+          return []
+        } : nil, now: { clock })
+    #expect(askedAt == (followups ? 130 : 100))
+  }
+
   @Test func readsOnlyTheSessionsWithoutAFollowupRead() {
     var order: [String] = []
-    let (_, more) = BoardModel.read(
+    let (_, more, _) = BoardModel.read(
       sessions: {
         order.append("ls")
         return []

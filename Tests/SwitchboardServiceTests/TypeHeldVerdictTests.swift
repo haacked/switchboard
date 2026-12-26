@@ -294,7 +294,8 @@ import Testing
     Unseen(testDescription: "unseen text and an unread screen", box: nil, waits: true),
     Unseen(testDescription: "the box shows text", box: .typed, waits: false),
     Unseen(testDescription: "an earlier launch got the text", pastedIn: launch - 1, waits: false),
-    Unseen(testDescription: "claude got a prompt", prompt: [:], waits: false),
+    // A scheduled prompt has the same fields as one from the box, so no prompt ends the wait.
+    Unseen(testDescription: "claude got a prompt", prompt: [:], waits: true),
     Unseen(testDescription: "a subagent got a prompt", prompt: ["agent_id": "a1"], waits: true),
     Unseen(
       testDescription: "a background task's result arrived", prompt: ["prompt": "<task-notification>done"], waits: true),

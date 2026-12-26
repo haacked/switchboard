@@ -1316,11 +1316,6 @@ public enum Attention {
   /// Claude Code sends this prompt when a session that claude asked to hear about goes idle.
   static func isIdleNotice(_ prompt: String) -> Bool { prompt.hasPrefix("[Cross-session idle notice] ") }
 
-  /// Whether the prompt came from claude's prompt box, and not from a subagent, another session, or a notice.
-  public static func isFromPromptBox(_ prompt: String) -> Bool {
-    !isSubagentResult(prompt) && !isPeerMessage(prompt) && !isIdleNotice(prompt)
-  }
-
   static func call(_ tool: String, _ d: JSON, _ t: Int64) -> ToolCall {
     let input = d["tool_input"]
     return ToolCall(

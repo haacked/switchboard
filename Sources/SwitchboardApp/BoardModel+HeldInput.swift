@@ -84,7 +84,8 @@ extension BoardModel {
     }
   }
 
-  func handleHeld(_ event: HeldInput.Event, _ id: String) {
+  /// `replays` says whether the keys after a request may go to the terminal.
+  func handleHeld(_ event: HeldInput.Event, _ id: String, replays: Bool = true) {
     guard let old = held.inputs[id] else { return }
     var input = old
     let composing = held.panes[id]?.view?.terminal.hasMarkedText() ?? false
@@ -101,7 +102,13 @@ extension BoardModel {
     for effect in effects {
       switch effect {
       case .send(let text, let launch, let expires): sendHeld(text, launch: launch, expires: expires, id)
-      case .replay(let keys): replay(keys, id)
+      case .replay(let keys):
+        if replays {
+          replay(keys, id)
+        } else {
+          held.notices[id] =
+            "What you typed after the text was discarded, because the app can't tell that the same claude still runs."
+        }
       case .notice(let text):
         held.notices[id] = text
         // Text that the user still composes belongs to the discarded text.
@@ -140,12 +147,18 @@ extension BoardModel {
   private func heldReply(_ event: HeldInput.Event, to request: Int, _ id: String) {
     guard held.requests[id] == request, held.inputs[id]?.awaitsReply == true else { return }
     var typed = false
+    var replays = true
     if case .reply(let reply) = event, reply.outcome == .typed {
       typed = true
-      // A list that the app asked for after sbd's check says itself whether claude runs.
-      if let at = reply.at, at >= held.listedAt { held.typedAt[id] = at }
+      // A list that the app asked for after sbd's check says itself whether claude runs, and which claude.
+      if let at = reply.at, at >= held.listedAt {
+        held.typedAt[id] = at
+      } else {
+        let listed = allSessions.first { $0.id == id }
+        replays = listed?.live == true && reply.pid != nil && listed?.claudePid == reply.pid
+      }
     }
-    handleHeld(event, id)
+    handleHeld(event, id, replays: replays)
     if typed { refresh() }
   }
 

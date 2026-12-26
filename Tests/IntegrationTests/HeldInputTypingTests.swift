@@ -70,9 +70,12 @@ extension Instance {
   }
 
   /// The reply names a time between the request and the answer, so the app can tell which list of sessions is newer.
-  fileprivate func expectTyped(_ reply: HeldText.Reply, askedAt: Int64) throws {
+  /// It also names the session's launch and claude, which the app's next request and its replay of keys depend on.
+  fileprivate func expectTyped(_ reply: HeldText.Reply, _ id: String, askedAt: Int64) throws {
     let at = try #require(reply.at, "\(reply)")
-    #expect(reply == HeldText.Reply(outcome: .typed, launch: reply.launch, reason: nil, at: at))
+    let launch = try #require(try launchEvents(id, after: 0).last).t
+    let pid = try #require(try get(id).claudePid)
+    #expect(reply == HeldText.Reply(outcome: .typed, launch: launch, reason: nil, at: at, pid: pid))
     #expect((askedAt...nowMs()).contains(at), "\(reply) asked at \(askedAt)")
   }
 
@@ -106,11 +109,13 @@ extension Instance {
     try HeldLine(Instance.requestLine("type-held", typeHeldArgs(id, text, expires: expires)), to: client.home.socket)
   }
 
-  /// Starts a `type-held` that passes its first check and then waits at `hold-paste`. A request that failed that
-  /// check would have answered within the second.
-  fileprivate func typeHeldAtTheGate(_ id: String, expires: Int64 = nowMs() + 10 * 60_000) throws -> HeldLine {
-    hold("hold-paste")
-    let request = try startTypeHeld(id, expires: expires)
+  /// Starts a `type-held` that passes its first check and then waits at `gate`. A request that failed that check
+  /// would have answered within the second. At `hold-insert`, it has also read the screen and passed its second check.
+  fileprivate func typeHeldAtTheGate(
+    _ id: String, _ gate: String = "hold-paste", text: String = heldText, expires: Int64 = nowMs() + 10 * 60_000
+  ) throws -> HeldLine {
+    hold(gate)
+    let request = try startTypeHeld(id, text, expires: expires)
     usleep(1_000_000)
     try #require(!request.answered, "type-held answered before the gate opened")
     return request
@@ -159,7 +164,7 @@ extension Instance {
     let asked = nowMs()
     let reply = try sbd.typeHeld(s.id, text)
 
-    try sbd.expectTyped(reply, askedAt: asked)
+    try sbd.expectTyped(reply, s.id, askedAt: asked)
     let screen = try sbd.screen(s.id)
     for line in prompt.components(separatedBy: "\n") { #expect(screen.contains(line), "\(screen)") }
     usleep(1_000_000)
@@ -178,7 +183,7 @@ extension Instance {
     let asked = nowMs()
     let reply = try sbd.typeHeld(s.id, "")
 
-    try sbd.expectTyped(reply, askedAt: asked)
+    try sbd.expectTyped(reply, s.id, askedAt: asked)
     #expect(try sbd.promptIsEmpty(s.id))
     try sbd.expectNoHeldByte(s.id)
     #expect(sbd.stubInputCount("[200~") == 0, "sbd pasted an empty text")
@@ -549,6 +554,53 @@ extension Instance {
     try sbd.expectNoHeldByte(s.id)
   }
 
+  /// tmux loads the text before it pastes it, and claude can stop or start again meanwhile in the same pane. The
+  /// request is past both checks and its screen read here.
+  @Test(arguments: [true, false])
+  func aStopOrANewLaunchWhileTmuxLoadsTheTextIsRefused(startsAgain: Bool) throws {
+    let sbd = try Instance()
+    let s = try sbd.readySession()
+    let request = try sbd.typeHeldAtTheGate(s.id, "hold-insert")
+    try sbd.stop(s.id)
+    if startsAgain {
+      try sbd.sb("open", s.id)
+      try sbd.waitFor(s.id, "the new claude") { $0.live && $0.claudePid != nil }
+      try sbd.waitFor("the new claude's empty box") { try sbd.promptIsEmpty(s.id) }
+      Thread.sleep(forTimeInterval: Instance.pasteSettleSeconds + 1)
+    }
+
+    try sbd.release("hold-insert")
+
+    try sbd.expectRefused(try sbd.heldReply(request))
+    if !startsAgain { try sbd.sb("open", s.id) }
+    try sbd.waitUntilReady(s.id)
+    try sbd.expectNoHeldByte(s.id)
+  }
+
+  /// sbd records a stop before claude exits, and tmux has the pane alive meanwhile. A `typed` reply would tell the
+  /// app that claude takes keys.
+  @Test func aClaudeThatSbdStoppedRightAfterThePasteGivesNoTypedReply() throws {
+    let sbd = try Instance()
+    let s = try sbd.readySession()
+    try sbd.sb("send", s.id, "linger 6")
+    try sbd.waitFor(s.id, "the reply", timeout: 30) { $0.lastReply == "I'll linger 6 s when I stop." }
+    try sbd.waitUntilReady(s.id)
+    let text = "\(token) one"
+    sbd.hold("hold-typed")
+    let request = try sbd.startTypeHeld(s.id, text)
+    try sbd.waitFor("the text in the box") { try sbd.screen(s.id).contains(text) }
+
+    try sbd.sb("stop", s.id)
+    try sbd.waitFor(s.id, "sbd to record the stop") { !$0.live }
+    try #require(try sbd.get(s.id).claudePid != nil, "claude exited before the reply")
+    try sbd.release("hold-typed")
+
+    let answer = try #require(request.wait(20), "type-held gave no answer")
+    #expect(answer["result"] == nil, "\(answer.text)")
+    #expect(answer.text.contains("can't tell whether it typed the text"), "\(answer.text)")
+    sbd.expectNoToken(answer.text, "the error")
+  }
+
   /// The message is in flight from the moment that sbd accepts it, so the second check waits.
   @Test func aMessageSentAfterTheFirstCheckGoesFirst() throws {
     let sbd = try Instance()
@@ -618,13 +670,16 @@ extension Instance {
     #expect(try sbd.waitForPrompts(s.id, after: mark, count: 2) == [text, "the message"])
   }
 
-  /// The box reads empty with white space in it, and the app then types the keys that followed without sbd.
+  /// The box reads empty with white space in it, and the app then types the keys that followed without sbd. The
+  /// stub's terminal would echo the paste's markers into the box, which would then read as a draft.
   @Test func aMessageWaitsBehindTypedWhiteSpace() throws {
     let sbd = try Instance()
+    sbd.stubFlag("no-echo")
     let s = try sbd.readySession()
     let mark = try sbd.lastEventId(s.id)
 
     #expect(try sbd.typeHeld(s.id, "  ").outcome == .typed)
+    try #require(try sbd.promptIsEmpty(s.id))
     try #require(try sbd.sb("send", s.id, "the message") == "pasted\n")
 
     try sbd.waitFor("sbd to hold the message") {
@@ -633,9 +688,28 @@ extension Instance {
     #expect(try sbd.promptsSince(s.id, after: mark).isEmpty)
   }
 
-  /// claude can take the typed text as a prompt before sbd looks for it in the box. The next message must not wait for
-  /// text that is gone.
-  @Test func aMessageGoesOutAtOnceWhenClaudeTookTheTypedTextUnseen() throws {
+  /// A request that pastes nothing says nothing about the text of the request before it.
+  @Test func aRequestThatPastedNothingKeepsTheWaitForEarlierText() throws {
+    let sbd = try Instance()
+    sbd.stubFlag("no-echo")
+    let s = try sbd.readySession()
+    let mark = try sbd.lastEventId(s.id)
+    #expect(try sbd.typeHeld(s.id, "  ").outcome == .typed)
+    let request = try sbd.typeHeldAtTheGate(s.id, "hold-insert")
+    try #require(try sbd.sb("send", s.id, "the message") == "pasted\n")
+
+    try sbd.release("hold-insert")
+
+    try sbd.expectWait(try sbd.heldReply(request))
+    try sbd.waitFor("sbd to hold the message") {
+      try String(contentsOfFile: sbd.home.log, encoding: .utf8).contains("holds a message for \(s.id)")
+    }
+    #expect(try sbd.promptsSince(s.id, after: mark).isEmpty)
+  }
+
+  /// claude can take the typed text as a prompt before sbd looks for it in the box. No hook says that a prompt came
+  /// from the box, so the next message still waits, for at most `unseenHeldMs`.
+  @Test func aMessageWaitsWhenClaudeTookTheTypedTextUnseen() throws {
     let sbd = try Instance()
     sbd.stubFlag("no-echo")
     let s = try sbd.readySession()
@@ -650,11 +724,14 @@ extension Instance {
 
     try sbd.release("hold-typed")
     #expect(try sbd.heldReply(request).outcome == .typed)
+    try sbd.waitFor(s.id, "the reply to the typed text") { $0.lastReply == "Done: \(text)" }
     try sbd.sb("send", s.id, "the message")
 
-    // sbd would hold the message for 30 s behind text that it still waits to see.
-    try sbd.waitFor(s.id, "the message's reply", timeout: 15) { $0.lastReply == "Done: the message" }
-    #expect(try sbd.promptsSince(s.id, after: mark) == [text, "the message"])
+    try sbd.waitFor("sbd to hold the message") {
+      try String(contentsOfFile: sbd.home.log, encoding: .utf8).contains("holds a message for \(s.id)")
+    }
+    #expect(try sbd.promptsSince(s.id, after: mark) == [text])
+    #expect(sbd.stubInputCount("the message") == 0)
   }
 
   // MARK: The pane
@@ -701,6 +778,31 @@ extension Instance {
 
     #expect(try String(contentsOfFile: read, encoding: .utf8).isEmpty)
     #expect(sbd.stubInputCount(token) == 0, "\(sbd.stubInput())")
+  }
+
+  /// Another client can split the Claude session after sbd read its only pane. The new pane is then the active one,
+  /// and it keeps what it reads.
+  @Test func aPaneAddedAfterTheScreenReadGetsNoText() throws {
+    let sbd = try Instance()
+    let s = try sbd.readySession()
+    let mark = try sbd.lastEventId(s.id)
+    let text = "\(token) one"
+    let read = "\(sbd.home.path)/second-pane-input"
+    let session = "=\(try sbd.client.terminals(s.id).claude):"
+    let asked = nowMs()
+    let request = try sbd.typeHeldAtTheGate(s.id, "hold-insert", text: text)
+    try sbd.tmux(s.id, ["split-window", "-t", session, "exec cat >'\(read)'"])
+    try sbd.waitFor("the second pane") { FileManager.default.fileExists(atPath: read) }
+
+    try sbd.release("hold-insert")
+
+    try sbd.expectTyped(try sbd.heldReply(request), s.id, askedAt: asked)
+    // The new pane's terminal would show the text, and its `cat` reads nothing before a new line.
+    sbd.expectNoToken(try sbd.screen(s.id), "the new pane")
+    try sbd.tmux(s.id, ["kill-pane", "-t", session])
+    try sbd.waitFor("the text in claude's box") { try sbd.screen(s.id).contains(text) }
+    try sbd.press(s.id, "Enter")
+    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 1) == [text])
   }
 
   // MARK: The request

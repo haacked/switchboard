@@ -39,12 +39,16 @@ public enum HeldText {
     /// On `typed`, a time at or before sbd's last check that claude's pane was alive, in ms since 1970. A list of
     /// sessions that the app asked for later is newer than this reply.
     public var at: Int64?
+    /// On `typed`, the pid of the claude that sbd checked. A newer list of sessions that shows another claude, or
+    /// none, says that the keys after the request would reach something else.
+    public var pid: Int?
 
-    public init(outcome: Outcome, launch: Int64? = nil, reason: String? = nil, at: Int64? = nil) {
+    public init(outcome: Outcome, launch: Int64? = nil, reason: String? = nil, at: Int64? = nil, pid: Int? = nil) {
       self.outcome = outcome
       self.launch = launch
       self.reason = reason
       self.at = at
+      self.pid = pid
     }
   }
 }

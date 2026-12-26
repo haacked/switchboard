@@ -122,7 +122,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
       return CommandResult(status: 1, stdout: "", stderr: "no such command\n")
     }
     if let screen, args.contains("capture-pane") { return CommandResult(status: 0, stdout: screen, stderr: "") }
-    if args.contains("display-message") {
+    if args.contains("display-message") || args.contains("list-panes") {
       return CommandResult(status: 0, stdout: display ?? (inCopyMode ? "1\n" : "0\n"), stderr: "")
     }
     return CommandResult(status: 0, stdout: "out", stderr: "")
@@ -351,10 +351,18 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     #expect(commands(machine).last == Self.pasteBuffer)
   }
 
-  /// For a missing pane, tmux prints the format with empty values and exits 0.
-  @Test(arguments: [("%3:0\n", false), ("%3:1\n", true), ("%4:0\n", nil), (":0\n", nil)] as [(String, Bool?)])
-  func onlyThePaneThatWasReadCanBeAlive(_ line: String, _ dead: Bool?) throws {
-    #expect(try host(RecordingMachine(display: line)).isDead("a", paneId: "%3") == dead)
+  /// The pane is looked up among the session's panes, in any order, so the active pane does not matter.
+  @Test(
+    arguments: [
+      ("%3:0\n", false), ("%3:1\n", true), ("%4:1\n%3:0\n", false), ("%3:1\n%4:0\n", true), ("%4:0\n", nil),
+      ("%33:0\n", nil), ("", nil),
+    ] as [(String, Bool?)])
+  func onlyThePaneThatWasReadCanBeAlive(_ panes: String, _ dead: Bool?) throws {
+    let machine = RecordingMachine(display: panes)
+
+    #expect(host(machine).isDead("a", paneId: "%3") == dead)
+
+    #expect(commands(machine).map { Array($0.args.prefix(4)) } == [["list-panes", "-s", "-t", "=a:"]])
   }
 
   /// Another client can make a second pane the active one after sbd read the first. The text must stay in the pane

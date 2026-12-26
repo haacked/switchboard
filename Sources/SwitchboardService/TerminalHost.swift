@@ -248,10 +248,13 @@ final class TerminalHost {
     display(name, Self.deadFormat).map { $0 == "1" }
   }
 
-  /// `isDead` for the pane with the tmux id `id`, or nil when it is not the session's active pane.
+  /// `isDead` for the pane with the tmux id `id`, or nil when the session has no such pane. `display-message` can't
+  /// look the pane up, because it answers for another pane when its target names none of the session's.
   func isDead(_ name: String, paneId id: String) -> Bool? {
-    guard let pane = try? readPane(name, Self.deadFormat), pane.id == id else { return nil }
-    return pane.value == "1"
+    guard let panes = try? run(["list-panes", "-s", "-t", "=\(name):", "-F", "#{pane_id}:\(Self.deadFormat)"]) else {
+      return nil
+    }
+    return panes.split(separator: "\n").first { $0.hasPrefix("\(id):") }.map { $0.hasSuffix(":1") }
   }
 
   /// A pane option that sbd sets to `startingFormat` just before `respawn-pane` and removes after it. tmux skips the
