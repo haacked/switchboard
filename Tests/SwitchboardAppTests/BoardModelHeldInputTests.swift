@@ -53,7 +53,13 @@ final class TypeHeldStub: Sendable {
         if answers.count > 1 { state.answers[op] = Array(answers.dropFirst()) }
         return first
       }
-      return try answer?.get() ?? .null
+      let json = try answer?.get() ?? .null
+      // sbd names the time of its check in each `typed` reply.
+      guard op == "type-held", var reply = try? JSONCoding.convert(json, to: HeldText.Reply.self),
+        reply.outcome == .typed, reply.at == nil
+      else { return json }
+      reply.at = nowMs()
+      return try JSON(encoding: reply)
     }
   }
 }
@@ -481,6 +487,26 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
 
     #expect(!model.terminalCapture(for: "a").captures())
     #expect(stub.ops == ["open", "type-held"])
+  }
+
+  /// sbd types, claude stops, and the app shows a list from after the stop before it gets the reply. `asked` is when
+  /// the app asked for that list, counted from sbd's check of the pane.
+  @Test(arguments: [(asked: Int64(-1_000), live: true), (asked: 0, live: true), (asked: 1, live: false)])
+  func aTypedReplyProvesNothingAgainstAListAskedAfterSbdsCheck(asked: Int64, live: Bool) async throws {
+    defer { stub.finish() }
+    let checked = nowMs()
+    try stub.answerHeld(HeldText.Reply(outcome: .typed, at: checked))
+    stub.hold("type-held")
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { !stub.requests("type-held").isEmpty }
+
+    model.apply(.success([stoppedSession()]), followups: nil, askedAt: checked + asked)
+    stub.release("type-held")
+    await settle { !model.terminalCapture(for: "a").captures() }
+
+    try #require(!model.terminalCapture(for: "a").captures())
+    #expect(model.terminalCapture(for: "a").keysReachClaude() == live)
   }
 
   @Test func aListRequestedBeforeTheReplyKeepsTheMark() async throws {

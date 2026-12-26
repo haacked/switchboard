@@ -100,12 +100,14 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   private let failing: Set<String>
   private let inCopyMode: Bool
   private let screen: String?
+  private let display: String?
   private var recorded: [(executable: String, args: [String], env: [String: String]?, input: Data?)] = []
 
-  init(failing: Set<String> = ["failing"], inCopyMode: Bool = false, screen: String? = nil) {
+  init(failing: Set<String> = ["failing"], inCopyMode: Bool = false, screen: String? = nil, display: String? = nil) {
     self.failing = failing
     self.inCopyMode = inCopyMode
     self.screen = screen
+    self.display = display
   }
 
   var commands: [(executable: String, args: [String], env: [String: String]?, input: Data?)] {
@@ -121,7 +123,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     }
     if let screen, args.contains("capture-pane") { return CommandResult(status: 0, stdout: screen, stderr: "") }
     if args.contains("display-message") {
-      return CommandResult(status: 0, stdout: inCopyMode ? "1\n" : "0\n", stderr: "")
+      return CommandResult(status: 0, stdout: display ?? (inCopyMode ? "1\n" : "0\n"), stderr: "")
     }
     return CommandResult(status: 0, stdout: "out", stderr: "")
   }
@@ -212,7 +214,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
 
   // MARK: screenAndCursor
 
-  private static let modes = "cursor 1 2 1 1 paste1"
+  private static let modes = "cursor 1 2 1 1 paste1 %3"
 
   @Test func readsTheScreenAndTheCursorInOneCall() throws {
     let machine = RecordingMachine(screen: "\(Self.modes)\none\n\n❯\n\n\(Self.modes)\n")
@@ -221,16 +223,17 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
 
     #expect(capture.text == "one\n\n❯\n")
     #expect(capture.cursorRow == 2)
+    #expect(capture.paneId == "%3")
     let cursor = [
       "display-message", "-p", "-t", "=a:",
-      "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag}",
+      "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag} #{pane_id}",
     ]
     #expect(
       commands(machine) == [TmuxCommand(cursor + [";", "capture-pane", "-p", "-e", "-t", "=a:", ";"] + cursor)])
   }
 
   @Test func aHiddenCursorHasNoRow() throws {
-    let machine = RecordingMachine(screen: "cursor 0 2 1 1 paste1\none\ncursor 0 2 1 1 paste1\n")
+    let machine = RecordingMachine(screen: "cursor 0 2 1 1 paste1 %3\none\ncursor 0 2 1 1 paste1 %3\n")
 
     #expect(try host(machine).screenAndCursor("a").cursorRow == nil)
   }
@@ -243,7 +246,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     ("1 1 paste0", true, false), ("1 1 paste", true, false), ("2 1 paste0", false, false),
   ])
   func readsWhetherThePaneIsAloneAndHasBracketedPaste(_ modes: String, solePane: Bool, bracketedPaste: Bool) throws {
-    let machine = RecordingMachine(screen: "cursor 1 2 \(modes)\none\ncursor 1 2 \(modes)\n")
+    let machine = RecordingMachine(screen: "cursor 1 2 \(modes) %3\none\ncursor 1 2 \(modes) %3\n")
 
     let capture = try host(machine).screenAndCursor("a")
 
@@ -255,8 +258,9 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   @Test(arguments: [
     "", "\n", "one\ntwo\n", "\(modes)\n", "\(modes)\none\n", "\(modes)\none\ncursor 1",
     "\(modes)\n\(modes)\n",
-    "\(modes)\none\n\(modes)", "\(modes)\none\ncursor 1 3 1 1 paste1\n", "cursor  \none\ncursor  \n",
+    "\(modes)\none\n\(modes)", "\(modes)\none\ncursor 1 3 1 1 paste1 %3\n", "cursor  \none\ncursor  \n",
     "cursor 1 2\none\ncursor 1 2\n", "cursor 1 2 1 1\none\ncursor 1 2 1 1\n",
+    "cursor 1 2 1 1 paste1\none\ncursor 1 2 1 1 paste1\n", "cursor 1 2 1 1 paste1 3\none\ncursor 1 2 1 1 paste1 3\n",
   ])
   func aCutScreenIsAnError(_ output: String) {
     #expect(throws: APIError.self) { try host(RecordingMachine(screen: output)).screenAndCursor("a") }
@@ -345,6 +349,27 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     #expect(typed)
     #expect(before == [Self.readMode, Self.loadBuffer("hello")])
     #expect(commands(machine).last == Self.pasteBuffer)
+  }
+
+  /// For a missing pane, tmux prints the format with empty values and exits 0.
+  @Test(arguments: [("%3:0\n", false), ("%3:1\n", true), ("%4:0\n", nil), (":0\n", nil)] as [(String, Bool?)])
+  func onlyThePaneThatWasReadCanBeAlive(_ line: String, _ dead: Bool?) throws {
+    #expect(try host(RecordingMachine(display: line)).isDead("a", paneId: "%3") == dead)
+  }
+
+  /// Another client can make a second pane the active one after sbd read the first. The text must stay in the pane
+  /// that was read.
+  @Test(arguments: [false, true])
+  func insertIntoAPaneIdNamesOnlyThatPane(inCopyMode: Bool) throws {
+    let machine = RecordingMachine(inCopyMode: inCopyMode)
+
+    #expect(try host(machine).insert("a", "hello", paneId: "%3"))
+
+    let cancel = inCopyMode ? [TmuxCommand(["send-keys", "-t", "=a:.%3", "-X", "cancel"])] : []
+    #expect(
+      commands(machine) == [TmuxCommand(["display-message", "-p", "-t", "=a:.%3", "#{pane_in_mode}"])] + cancel + [
+        Self.loadBuffer("hello"), TmuxCommand(["paste-buffer", "-p", "-d", "-b", "sb-a", "-t", "=a:.%3"]),
+      ])
   }
 
   @Test func insertLeavesCopyModeFirst() throws {

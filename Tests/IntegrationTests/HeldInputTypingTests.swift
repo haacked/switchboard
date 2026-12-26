@@ -69,6 +69,13 @@ extension Instance {
     try expectUnlogged()
   }
 
+  /// The reply names a time between the request and the answer, so the app can tell which list of sessions is newer.
+  fileprivate func expectTyped(_ reply: HeldText.Reply, askedAt: Int64) throws {
+    let at = try #require(reply.at, "\(reply)")
+    #expect(reply == HeldText.Reply(outcome: .typed, launch: reply.launch, reason: nil, at: at))
+    #expect((askedAt...nowMs()).contains(at), "\(reply) asked at \(askedAt)")
+  }
+
   fileprivate func expectWait(_ reply: HeldText.Reply) throws {
     #expect(reply.outcome == .wait, "\(reply)")
     #expect(reply.launch != nil)
@@ -149,9 +156,10 @@ extension Instance {
     let s = try sbd.readySession()
     let mark = try sbd.lastEventId(s.id)
 
+    let asked = nowMs()
     let reply = try sbd.typeHeld(s.id, text)
 
-    #expect(reply == HeldText.Reply(outcome: .typed, launch: nil, reason: nil))
+    try sbd.expectTyped(reply, askedAt: asked)
     let screen = try sbd.screen(s.id)
     for line in prompt.components(separatedBy: "\n") { #expect(screen.contains(line), "\(screen)") }
     usleep(1_000_000)
@@ -167,9 +175,10 @@ extension Instance {
     let sbd = try Instance()
     let s = try sbd.readySession()
 
+    let asked = nowMs()
     let reply = try sbd.typeHeld(s.id, "")
 
-    #expect(reply == HeldText.Reply(outcome: .typed, launch: nil, reason: nil))
+    try sbd.expectTyped(reply, askedAt: asked)
     #expect(try sbd.promptIsEmpty(s.id))
     try sbd.expectNoHeldByte(s.id)
     #expect(sbd.stubInputCount("[200~") == 0, "sbd pasted an empty text")
@@ -607,6 +616,21 @@ extension Instance {
     try sbd.expectUnlogged()
     try sbd.press(s.id, "Enter")
     #expect(try sbd.waitForPrompts(s.id, after: mark, count: 2) == [text, "the message"])
+  }
+
+  /// The box reads empty with white space in it, and the app then types the keys that followed without sbd.
+  @Test func aMessageWaitsBehindTypedWhiteSpace() throws {
+    let sbd = try Instance()
+    let s = try sbd.readySession()
+    let mark = try sbd.lastEventId(s.id)
+
+    #expect(try sbd.typeHeld(s.id, "  ").outcome == .typed)
+    try #require(try sbd.sb("send", s.id, "the message") == "pasted\n")
+
+    try sbd.waitFor("sbd to hold the message") {
+      try String(contentsOfFile: sbd.home.log, encoding: .utf8).contains("holds a message for \(s.id)")
+    }
+    #expect(try sbd.promptsSince(s.id, after: mark).isEmpty)
   }
 
   /// claude can take the typed text as a prompt before sbd looks for it in the box. The next message must not wait for

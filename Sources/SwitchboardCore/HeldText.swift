@@ -31,15 +31,20 @@ public enum HeldText {
   /// What sbd answers to `type-held`.
   public struct Reply: Codable, Equatable, Sendable {
     public var outcome: Outcome
-    /// On `wait`, the launch that sbd checked. The app's next request names it, so a later launch never gets the text.
+    /// On `wait` and `typed`, the launch that sbd checked. The app's next request names it, so a later launch never
+    /// gets the text.
     public var launch: Int64?
     /// On `refused`, a sentence that never holds the text.
     public var reason: String?
+    /// On `typed`, a time at or before sbd's last check that claude's pane was alive, in ms since 1970. A list of
+    /// sessions that the app asked for later is newer than this reply.
+    public var at: Int64?
 
-    public init(outcome: Outcome, launch: Int64? = nil, reason: String? = nil) {
+    public init(outcome: Outcome, launch: Int64? = nil, reason: String? = nil, at: Int64? = nil) {
       self.outcome = outcome
       self.launch = launch
       self.reason = reason
+      self.at = at
     }
   }
 }

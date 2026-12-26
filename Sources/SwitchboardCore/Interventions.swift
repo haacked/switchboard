@@ -112,9 +112,7 @@ public struct InterventionLog: Codable, Equatable, Sendable {
   }
 
   private mutating func applyPrompt(_ prompt: String, at t: Int64) {
-    guard !Attention.isSubagentResult(prompt), !Attention.isPeerMessage(prompt),
-      !Attention.isIdleNotice(prompt)
-    else { return }
+    guard Attention.isFromPromptBox(prompt) else { return }
     requests = []
     // Claude Code changes the whitespace of some prompts.
     let forms = [prompt, PermissionMode.withoutPlanCommand(prompt), Self.unwrapped(prompt)].map(collapsingWhitespace)

@@ -1514,7 +1514,10 @@ public final class Service {
       }
     case "UserPromptSubmit":
       entries[id]?.inFlight = nil
-      entries[id]?.unseenHeldText = nil
+      // Any other prompt takes nothing from the prompt box.
+      if !event.fromSubagent, Attention.isFromPromptBox(event.data["prompt"]?.string ?? "") {
+        entries[id]?.unseenHeldText = nil
+      }
       if !event.fromSubagent { entries[id]?.promptUnstored = event.id == 0 }
       if let block = managerSkillPromptGate(id, payload, stamp: stamp) {
         answer = block

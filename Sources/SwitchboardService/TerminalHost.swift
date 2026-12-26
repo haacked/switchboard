@@ -248,6 +248,12 @@ final class TerminalHost {
     display(name, Self.deadFormat).map { $0 == "1" }
   }
 
+  /// `isDead` for the pane with the tmux id `id`, or nil when it is not the session's active pane.
+  func isDead(_ name: String, paneId id: String) -> Bool? {
+    guard let pane = try? readPane(name, Self.deadFormat), pane.id == id else { return nil }
+    return pane.value == "1"
+  }
+
   /// A pane option that sbd sets to `startingFormat` just before `respawn-pane` and removes after it. tmux skips the
   /// call's later commands when one fails, so a pane whose `respawn-pane` failed keeps it.
   static let startingOption = "@sb-starting"
@@ -495,13 +501,20 @@ final class TerminalHost {
   /// Pastes `text` with bracketed paste and presses no key, so the text stays in claude's prompt unsent. It leaves
   /// copy mode first. `wanted` runs right before the paste, because each command before it can take a round trip to
   /// a host. When it returns false, this pastes nothing and returns false.
-  func insert(_ name: String, _ text: String, while wanted: () -> Bool = { true }) throws -> Bool {
-    try leaveCopyMode("=\(name):")
-    return try pastePart(name, text, while: wanted)
+  /// `paneId` keeps the text in the pane that the caller read, also when another pane becomes the active one
+  /// meanwhile. Without it, the session's active pane gets the text.
+  func insert(_ name: String, _ text: String, paneId: String? = nil, while wanted: () -> Bool = { true }) throws -> Bool
+  {
+    // A new tmux server uses the ids again, so the target also names the session.
+    let target = "=\(name):" + (paneId.map { ".\($0)" } ?? "")
+    try leaveCopyMode(target)
+    return try pastePart(name, text, target: target, while: wanted)
   }
 
   @discardableResult
-  private func pastePart(_ name: String, _ text: String, while wanted: () -> Bool = { true }) throws -> Bool {
+  private func pastePart(
+    _ name: String, _ text: String, target: String? = nil, while wanted: () -> Bool = { true }
+  ) throws -> Bool {
     // The text goes in on stdin, because tmux strips a trailing semicolon
     // from a command argument.
     let buffer = "sb-\(name)"
@@ -511,7 +524,7 @@ final class TerminalHost {
       return false
     }
     do {
-      try run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", "=\(name):"])
+      try run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target ?? "=\(name):"])
     } catch {
       // `-d` deletes the buffer only after a paste that succeeds.
       _ = try? run(["delete-buffer", "-b", buffer])
@@ -546,6 +559,8 @@ final class TerminalHost {
 
   /// What `screenAndCursor` reads of a tmux session's active pane.
   struct PromptCapture {
+    /// The tmux id of the pane, such as `%3`.
+    var paneId: String
     /// The visible screen with its colors, one row of the pane per line.
     var text: String
     /// The row of the visible cursor, or nil when the program hides the cursor.
@@ -571,17 +586,18 @@ final class TerminalHost {
       throw APIError("the screen read of \(name) is cut short")
     }
     let fields = first.split(separator: " ")
-    guard fields.count == 6, fields[0] == "cursor", let row = Int(fields[2]) else {
+    guard fields.count == 7, fields[0] == "cursor", let row = Int(fields[2]), fields[6].hasPrefix("%") else {
       throw APIError("tmux display-message: can't read the cursor of \(name)")
     }
     return PromptCapture(
-      text: lines[1..<(lines.count - 2)].joined(separator: "\n"), cursorRow: fields[1] == "1" ? row : nil,
+      paneId: String(fields[6]), text: lines[1..<(lines.count - 2)].joined(separator: "\n"),
+      cursorRow: fields[1] == "1" ? row : nil,
       solePane: fields[3] == "1" && fields[4] == "1", bracketedPaste: fields[5] == "paste1")
   }
 
   /// A tmux that lacks `bracket_paste_flag` prints nothing for it, so the word before it keeps the field in place.
   static let cursorFormat =
-    "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag}"
+    "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag} #{pane_id}"
 
   /// The pane's whole scrollback and its visible screen as text, without colors. After `clearHistory` and a
   /// respawn, a dead pane's text is only the new program's output.

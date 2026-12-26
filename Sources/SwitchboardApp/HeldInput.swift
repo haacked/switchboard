@@ -152,15 +152,24 @@ struct HeldInput: Equatable {
   /// a sent text that is long or has more than one line.
   private mutating func deleteInFlight() {
     switch tail.last {
-    case .text(let last), .paste(let last):
-      let left = String(last.dropLast())
-      // A combining mark in the tail joins the sent character before it, which must stay, so this counts scalars.
-      text.unicodeScalars.removeLast(last.unicodeScalars.count - left.unicodeScalars.count)
-      tail.removeLast()
-      if !left.isEmpty { tail.append(.text(left)) }
-    case .newline:
-      text.unicodeScalars.removeLast()
-      tail.removeLast()
+    case .text, .paste, .newline:
+      // The character can span several keys, such as a typed letter and a pasted combining mark. A mark in the tail
+      // can also join the sent character before it, which must stay, so this removes scalars only from the tail.
+      var left = text.last?.unicodeScalars.count ?? 0
+      while left > 0 {
+        let arrived: String
+        switch tail.last {
+        case .text(let last), .paste(let last): arrived = last
+        case .newline: arrived = "\n"
+        case .delete, .cancel, .other, .click, nil: return
+        }
+        let removed = min(left, arrived.unicodeScalars.count)
+        text.unicodeScalars.removeLast(removed)
+        tail.removeLast()
+        let kept = String(String.UnicodeScalarView(arrived.unicodeScalars.dropLast(removed)))
+        if !kept.isEmpty { tail.append(.text(kept)) }
+        left -= removed
+      }
     case .delete, .cancel, .other, .click, nil:
       guard !text.isEmpty, text.count <= Self.deletableLength, !text.contains(where: \.isNewline) else { return }
       text.removeLast()
@@ -177,6 +186,13 @@ struct HeldInput: Equatable {
 
   private mutating func replied(_ reply: HeldText.Reply, now: Int64) -> [Effect] {
     switch (phase, reply.outcome) {
+    case (.asking(sentText: false), .typed) where !tail.isEmpty:
+      // The box is still empty, and only sbd's paste makes a queued message wait behind new text. So the text that
+      // followed the empty request goes in a request of its own and never through the terminal.
+      tail = []
+      launch = reply.launch ?? launch
+      phase = .waiting(next: now)
+      return []
     case (.asking, .typed):
       let keys = tail
       clear(.ended)

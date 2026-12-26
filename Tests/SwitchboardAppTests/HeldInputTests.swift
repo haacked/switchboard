@@ -180,6 +180,63 @@ private func typing(_ keys: [HeldInput.Key], after text: String) -> String {
     #expect(held.notices.isEmpty)
   }
 
+  /// The box is still empty after an empty request, so only sbd's paste makes a queued message wait behind the text
+  /// that followed. That text goes in a request of its own and never through the terminal.
+  @Test(arguments: [
+    Named("text", [HeldInput.Key.text("c")]),
+    Named("a paste", [.paste("x\ny")]),
+    Named("a new line", [.newline]),
+    Named("text with a delete", [.text("c"), .text("d"), .delete, .text("e")]),
+  ])
+  func textThatFollowedAnEmptyRequestGoesInARequestOfItsOwn(_ keys: Named<[HeldInput.Key]>) {
+    var held = Held("")
+    held.open()
+    let expires = held.sends[0].expires
+    for key in keys.value { held.key(key) }
+    let shown = held.input.text
+
+    held.reply(.typed, launch: 7)
+
+    #expect(held.replays.isEmpty)
+    #expect(held.input.captures)
+    #expect(held.sends.map(\.text) == ["", shown])
+    #expect(held.sends.last?.launch == 7)
+    #expect(held.sends.last?.expires == expires)
+    held.key(.text("z"))
+    held.reply(.typed)
+    #expect(held.replays == [[.text("z")]])
+    #expect(!held.input.captures)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test func textThatFollowedAnEmptyRequestWaitsWhileTheUserComposes() {
+    var held = Held("")
+    held.open()
+    held.key(.text("c"))
+    held.composing = true
+
+    held.reply(.typed)
+    held.advance(1_000)
+
+    #expect(held.sends.count == 1)
+    #expect(held.replays.isEmpty)
+    #expect(held.input.captures)
+  }
+
+  /// Nothing is left to type, so the hold ends as after any empty request.
+  @Test func textThatWasDeletedAgainAfterAnEmptyRequestEndsTheHold() {
+    var held = Held("")
+    held.open()
+    held.key(.text("c"))
+    held.key(.delete)
+
+    held.reply(.typed)
+
+    #expect(!held.input.captures)
+    #expect(held.sends.count == 1)
+    #expect(held.replays.isEmpty)
+  }
+
   // MARK: Requests
 
   @Test func nothingIsSentBeforeOpenAnswers() {
@@ -289,6 +346,26 @@ private func typing(_ keys: [HeldInput.Key], after text: String) -> String {
     #expect(typing(held.replays.flatMap { $0 }, after: "ab") == shown)
     #expect(!held.input.captures)
     #expect(held.notices.isEmpty)
+  }
+
+  /// A character can span two keys, and a mark can join the character that sbd already typed. The keys follow a
+  /// request for `ab`. A Delete removes the last character as far as it arrived since the request.
+  @Test(arguments: [
+    Named(
+      "a letter and a pasted mark", ([HeldInput.Key.text("e"), .paste("\u{301}"), .delete], "ab", [HeldInput.Key]())),
+    Named("a mark in two pastes", ([.text("e"), .paste("\u{301}"), .paste("\u{302}"), .delete], "ab", [])),
+    Named("a mark on the sent letter", ([.paste("\u{301}"), .delete], "ab", [])),
+    Named("a mark after a new line", ([.newline, .paste("\u{301}"), .delete], "ab\n", [.newline])),
+    Named("a mark after a delete of a sent letter", ([.delete, .paste("\u{301}"), .delete], "a", [.delete])),
+    Named("two letters", ([.text("c"), .text("d"), .delete], "abc", [.text("c")])),
+  ])
+  func aDeleteRemovesACharacterThatSpansSeveralKeys(_ row: Named<([HeldInput.Key], String, [HeldInput.Key])>) {
+    var held = Phase.asking.held
+    for key in row.value.0 { held.key(key) }
+
+    #expect(held.input.text == row.value.1)
+    held.reply(.typed)
+    #expect(held.replays.flatMap { $0 } == row.value.2)
   }
 
   /// Claude Code can show a long paste as one item, which one Delete removes.

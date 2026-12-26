@@ -17,8 +17,10 @@ final class HeldInputStore: ObservableObject {
   var requests: [String: Int] = [:]
   /// It only grows, so a late reply never matches the request of a newer hold.
   var lastRequest = 0
-  /// When sbd answered that it typed the text, which proves that claude runs, in ms.
+  /// When sbd saw claude's pane alive for a text that it typed, which proves that claude runs, in ms.
   var typedAt: [String: Int64] = [:]
+  /// When the app asked sbd for the list of sessions that it applied last, in ms.
+  var listedAt: Int64 = 0
   /// The pane that shows the session.
   var panes: [String: Pane] = [:]
   var timers: [String: Task<Void, Never>] = [:]
@@ -138,8 +140,11 @@ extension BoardModel {
   private func heldReply(_ event: HeldInput.Event, to request: Int, _ id: String) {
     guard held.requests[id] == request, held.inputs[id]?.awaitsReply == true else { return }
     var typed = false
-    if case .reply(let reply) = event { typed = reply.outcome == .typed }
-    if typed { held.typedAt[id] = nowMs() }
+    if case .reply(let reply) = event, reply.outcome == .typed {
+      typed = true
+      // A list that the app asked for after sbd's check says itself whether claude runs.
+      if let at = reply.at, at >= held.listedAt { held.typedAt[id] = at }
+    }
     handleHeld(event, id)
     if typed { refresh() }
   }
@@ -152,6 +157,7 @@ extension BoardModel {
   /// Forgets the holds and notices of the sessions that are not in `list`, which sbd was asked for at `askedAt`. A
   /// list that is newer than a `typed` reply says itself whether claude runs.
   func dropStaleHeldInput(_ list: [SessionSummary], askedAt: Int64) {
+    held.listedAt = askedAt
     guard !(held.inputs.isEmpty && held.notices.isEmpty && held.typedAt.isEmpty) else { return }
     let ids = Set(list.map(\.id))
     held.typedAt = held.typedAt.filter { ids.contains($0.key) && askedAt <= $0.value }

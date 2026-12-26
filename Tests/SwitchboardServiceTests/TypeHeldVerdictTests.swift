@@ -281,7 +281,8 @@ import Testing
     var pastedIn: Int64? = TypeHeldVerdictTests.launch
     var box: ClaudeScreen.PromptBoxState? = .empty
     var age: Int64 = 1_000
-    var promptSubmitted = false
+    /// The payload fields of a `UserPromptSubmit` hook that arrives after the paste, or nil for no hook.
+    var prompt: [String: JSON]?
     var waits: Bool
   }
 
@@ -293,7 +294,12 @@ import Testing
     Unseen(testDescription: "unseen text and an unread screen", box: nil, waits: true),
     Unseen(testDescription: "the box shows text", box: .typed, waits: false),
     Unseen(testDescription: "an earlier launch got the text", pastedIn: launch - 1, waits: false),
-    Unseen(testDescription: "claude got a prompt", promptSubmitted: true, waits: false),
+    Unseen(testDescription: "claude got a prompt", prompt: [:], waits: false),
+    Unseen(testDescription: "a subagent got a prompt", prompt: ["agent_id": "a1"], waits: true),
+    Unseen(
+      testDescription: "a background task's result arrived", prompt: ["prompt": "<task-notification>done"], waits: true),
+    Unseen(
+      testDescription: "an idle notice arrived", prompt: ["prompt": "[Cross-session idle notice] s2"], waits: true),
     Unseen(testDescription: "just under the longest wait", age: Service.unseenHeldMs - 1, waits: true),
     Unseen(testDescription: "the longest wait", age: Service.unseenHeldMs, waits: false),
   ])
@@ -303,8 +309,10 @@ import Testing
       entry.facts.apply(Event(id: 1, session: "s1", t: Self.launch, kind: "resumed", data: ["trigger": "open"]))
       entry.unseenHeldText = row.pastedIn.map { Service.UnseenHeldText(launch: $0, since: Self.now) }
       service.queue.sync { service.entries["s1"] = entry }
-      if row.promptSubmitted {
-        let payload: JSON = ["hook_event_name": "UserPromptSubmit", "prompt": "go"]
+      if var fields = row.prompt {
+        fields["hook_event_name"] = "UserPromptSubmit"
+        fields["prompt"] = fields["prompt"] ?? "go"
+        let payload = JSON.object(fields)
         _ = try service.queue.sync { try service.hook(["session": "s1", "payload": payload]) }
       }
 
