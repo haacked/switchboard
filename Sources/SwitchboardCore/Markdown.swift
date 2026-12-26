@@ -799,7 +799,7 @@ extension MarkdownText {
   static func withoutHiddenLinks(_ text: String) -> String {
     let scalars = Array(text.unicodeScalars)
     var out = String.UnicodeScalarView()
-    var label = OpenLabel.none
+    var labels = OpenLabels()
     for (i, c) in scalars.enumerated() {
       out.append(c)
       let previous = i > 0 ? scalars[i - 1] : nil
@@ -807,16 +807,15 @@ extension MarkdownText {
       let hides: Bool
       switch c {
       case "[":
-        label = label.opening(after: previous, before: rest.first)
+        labels.readOpeningBracket(after: previous, before: rest.first)
         hides = false
       case "]":
         hides =
           rest.first == "(" && !rest.starts(with: "(\(SessionLink.prefix)".unicodeScalars)
-          || rest.first == ":" && label != .none
-        // A backslash can keep the `]` inside the label.
-        if previous != "\\" { label = .none }
+          || rest.first == ":" && labels.anyOpen
+        labels.readClosingBracket(after: previous)
       case " ", "\t", "\n", "\r":
-        label = label.afterWhiteSpace
+        labels.readWhiteSpace()
         hides = false
       case "<":
         let start = String(String.UnicodeScalarView(rest.prefix(8))).lowercased()
@@ -828,33 +827,48 @@ extension MarkdownText {
     return String(out)
   }
 
-  /// The label of a reference definition or a footnote that could be open at a point in the text.
-  private enum OpenLabel {
-    case none, reference, footnote
+  /// The labels that cmark-gfm could still complete at a point in the text. A reference definition's label and a
+  /// footnote's label can be open at once, and each ends by its own rule.
+  private struct OpenLabels {
+    private var reference = false
+    private var footnote = false
+
+    var anyOpen: Bool { reference || footnote }
 
     /// Characters that a web address can hold and that show, directly before a `[`, that the `[` starts no label.
     /// cmark-gfm starts one only at the start of a block's text, which follows a line's start, white space, a `>`, or a
     /// footnote's `]:`. `withoutHiddenLinks` breaks each such `]:`, so a `:` can be here.
-    /// A `^` can't, because cmark-gfm drops a line that starts with `^[label]:`. A backslash can't, because the label
-    /// around a `\[` stays open.
-    /// A character outside ASCII shows the same. cmark-gfm reads none of them as white space or as part of a block's
-    /// start, except a byte order mark, which it skips at the start of the text.
+    /// A `^` can't, because cmark-gfm drops a line that starts with `^[label]:`.
     private static let addressCharacters = Set(
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#]@!$&'()*+,;=%{}|\"`".unicodeScalars)
 
-    /// The label that is open after a `[` between `previous` and `next`.
-    func opening(after previous: Unicode.Scalar?, before next: Unicode.Scalar?) -> OpenLabel {
-      // A footnote's label can hold a `[`. In a reference's label, a `[` without a backslash ends it.
-      if self == .footnote { return .footnote }
-      if let previous, Self.addressCharacters.contains(previous) || !previous.isASCII && previous != "\u{FEFF}" {
-        return .none
-      }
-      return next == "^" ? .footnote : .reference
+    /// Whether `previous`, directly before a `[`, shows that the `[` starts no label.
+    /// A character outside ASCII shows it as an address character does. cmark-gfm reads none of them as white space
+    /// or as part of a block's start, except a byte order mark, which it skips at the start of the text that it
+    /// parses. The card can draw the first line of a summary by itself, so a byte order mark after a line break can
+    /// be at that start. A byte order mark at any place counts as able to start a label.
+    private static func startsNoLabel(_ previous: Unicode.Scalar?) -> Bool {
+      guard let previous else { return false }
+      return addressCharacters.contains(previous) || !previous.isASCII && previous != "\u{FEFF}"
     }
 
-    /// The label that is open after a space, a tab, or a line break. cmark-gfm ends a footnote's label there. A
-    /// reference's label can hold white space and can start with `^`, so that label can still be open.
-    var afterWhiteSpace: OpenLabel { self == .footnote ? .reference : self }
+    mutating func readOpeningBracket(after previous: Unicode.Scalar?, before next: Unicode.Scalar?) {
+      // cmark-gfm keeps a `\[` inside a reference's label, and no label starts directly after a backslash.
+      if previous == "\\" { return }
+      // A `[` without a backslash ends a reference's label. A footnote's label can hold it.
+      reference = !Self.startsNoLabel(previous)
+      if reference, next == "^" { footnote = true }
+    }
+
+    mutating func readClosingBracket(after previous: Unicode.Scalar?) {
+      // cmark-gfm ends a footnote's label at its first `]`. A backslash keeps the `]` inside a reference's label.
+      footnote = false
+      if previous != "\\" { reference = false }
+    }
+
+    /// cmark-gfm ends a footnote's label at a space, a tab, or a line break. A reference's label can hold them and can
+    /// start with `^`.
+    mutating func readWhiteSpace() { footnote = false }
   }
 
   static let alwaysEscaped = Set("\\`*_[]<>!#|~&".unicodeScalars)

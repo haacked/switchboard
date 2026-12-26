@@ -1299,21 +1299,58 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   }
 
   /// cmark-gfm ends a footnote's label at white space, so a `]:` after that white space ends no footnote's label.
+  /// The `[^` after white space or at the start of the text opens a label. The one after a backtick opens none.
   @Test(
-    arguments: [" ", "\t", "\n", "\r"],
-    [
-      "<http://[::1]:8080/status>", "<https://ci.example/jobs?filter[state]:failed>",
-      "https://ci.example/jobs?filter[state]:failed",
-    ])
-  func anAddressAfterAnUnfinishedFootnoteLabelLinksToItself(_ whiteSpace: String, _ address: String) throws {
-    let text = "Fix `[^`\(whiteSpace)handling at \(address) now"
+    arguments: [" ", "\t", "\n", "\r"].flatMap { ["[^draft\($0)", "Fix [^draft\($0)", "Fix `[^`\($0)handling at "] },
+    ["http://[::1]:8080/status", "https://ci.example/jobs?filter[state]:failed"])
+  func anAddressAfterAnUnfinishedFootnoteLabelLinksToItself(_ start: String, _ address: String) throws {
+    // cmark-gfm links no bare address after a `[` that nothing closes.
+    let text = "\(start)<\(address)>"
     var titled = samplePR(reviewDecision: .reviewRequired, reviewRequests: [])
     titled.title = text
 
     let summaries = [try item(titled).summary, Triage.ruleItem(Verdict(state: .waiting, reason: text)).summary]
 
-    let link = address.trimmingCharacters(in: ["<", ">"])
-    for summary in summaries { #expect(runs(MarkdownBlock.parse(summary)).compactMap(\.link) == [link], "\(summary)") }
+    for summary in summaries {
+      #expect(runs(MarkdownBlock.parse(summary)).compactMap(\.link) == [address], "\(summary)")
+    }
+  }
+
+  /// Text where no label is open at the address's `]:`, with the address that the card links to itself.
+  /// A `[` without a backslash ends a reference's label, and the first `]` ends a footnote's label.
+  @Test(arguments: [
+    ("[^a[b <https://ci.example/?state]:failed> now", "https://ci.example/?state]:failed"),
+    ("[^x\\]see<http://[::1]:8080/status>", "http://[::1]:8080/status"),
+    ("[^1]see<https://ci.example/a]:b>", "https://ci.example/a]:b"),
+    ("See <https://ci.example/a\\[b]:c> now", "https://ci.example/a\\[b]:c"),
+    ("See <https://ci.example/a\\\\[b]:c> now", "https://ci.example/a\\\\[b]:c"),
+  ])
+  func anAddressAfterAnEndedLabelLinksToItself(_ reason: String, _ address: String) {
+    let item = Triage.ruleItem(Verdict(state: .waiting, reason: reason))
+
+    #expect(item.summary.hasPrefix(reason), "\(item.summary)")
+    #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == [address], "\(item.summary)")
+  }
+
+  /// A backslash keeps a bracket inside a reference's label.
+  @Test(arguments: [
+    "x\n\n[^a\\[b c]: smb://h/s\n\n[click][^a\\[b c]", "x\n\n[r\\]\\[s]: smb://h/s\n\n[click][r\\]\\[s]",
+    "x\n\n[r\\[/\\[s]: smb://h/s\n\n[click][r\\[/\\[s]",
+  ])
+  func aLabelWithEscapedBracketsDefinesNoLink(_ reason: String) {
+    #expect(Reading(reason).hidesALink)
+    #expect(Reading(MarkdownText.withoutHiddenLinks(reason)).keepsTheLine)
+  }
+
+  /// The card can draw the first line of a summary by itself, and cmark-gfm skips a byte order mark at the start of
+  /// the text that it parses.
+  @Test func aByteOrderMarkAfterALineBreakDefinesNoLinkInTheFirstLine() throws {
+    let reason = "\n\u{FEFF}[r]: smb://h/s\r\r[click][r]"
+    func firstLine(_ text: String) throws -> String { String(try #require(text.split(separator: "\n").first)) }
+
+    #expect(!hidesALinkOrImage(reason))
+    #expect(hidesALinkOrImage(try firstLine(reason)))
+    #expect(Reading(try firstLine(MarkdownText.withoutHiddenLinks(reason))).keepsTheLine)
   }
 
   /// A label that starts with `^` and holds white space is a reference's label.
@@ -1360,6 +1397,7 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   /// cmark-gfm drops a footnote that nothing cites and an attribute definition (`^[a]:`), so both would hide text.
   @Test(arguments: [
     "[^a]: gone", "[^a[b]: gone", "[^a/[b]:1 gone", "[^https://x/f[a]:1 gone", "> [^a\\]: gone", "^[a]: gone",
+    "[^a>[b/[c]: gone", "[^a\\[b/[c]: gone",
   ])
   func aRulesReasonHidesNoTextInADefinition(_ reason: String) {
     #expect(!runs(MarkdownBlock.parse(reason)).contains { $0.text.contains("gone") })
