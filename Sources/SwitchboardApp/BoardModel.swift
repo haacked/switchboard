@@ -1625,8 +1625,8 @@ final class BoardModel: ObservableObject {
   /// Makes a follow-up from a plan row that reads Not started. The row's
   /// button stays off until sbd answers. `then` removes the row when sbd
   /// makes the follow-up, so its button does not turn back on before the
-  /// refresh lists the plan again. sbd reads `row`, which is the row's ref. It doesn't read `item`. The item keeps
-  /// two rows that had the same ref apart for the error banner.
+  /// refresh lists the plan again. sbd refuses the request when `row`, the row's ref, no longer names `item`. The item
+  /// also keeps two rows that had the same ref apart for the error banner.
   func followUp(plan: String, row: PlanRow) {
     let ref = row.ref ?? row.text
     var args: [String: JSON] = ["plan": .string(plan), "row": .string(ref)]
@@ -1989,8 +1989,9 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// Submits a multi-select card's ticked options, by number, as one reply. sbd doesn't read `labels`. They make a
-  /// submit of another option under the same number a different action for the error banner.
+  /// Submits a multi-select card's ticked options, by number, as one reply. sbd refuses the submit when a number no
+  /// longer names the option with its label. `labels` also make a submit of another option under the same number a
+  /// different action for the error banner.
   func choose(_ session: String, picks: OptionPicks) {
     let key = "\(session)/picks"
     guard picks.canSubmit else { return }

@@ -136,3 +136,186 @@ extension StaleReplyAskChoiceTests {
     }
   }
 }
+
+/// What a poll puts in place of the conflict's Merge main, which is option 3 of the card.
+enum ThirdOption: String, CaseIterable, Sendable, CustomTestStringConvertible {
+  case tickable, clickedAlone, gone
+
+  var pr: PullRequest {
+    var pr = readyToMergePR()
+    switch self {
+    case .tickable: pr.checks = "FAILURE"
+    case .clickedAlone: break
+    case .gone: pr.base = "release"
+    }
+    return pr
+  }
+
+  var label: String? {
+    switch self {
+    case .tickable: "Fix the checks"
+    case .clickedAlone: "Merge #42"
+    case .gone: nil
+    }
+  }
+}
+
+/// The options and labels of a multi-select choice.
+struct Picks: Sendable {
+  var options: [String]
+  var labels: JSON
+}
+
+/// A multi-select card holds its own two options, then the PR rule's. A poll replaces the rule's under the same ref.
+@Suite struct MultiSelectStaleReplyAskChoiceTests {
+  private static let ownOptions = ["Fix item 3", "Fix item 5"]
+
+  /// Runs `body` with the item of a card whose option 3 is Merge main. The session pauses when its turn ends, so sbd
+  /// queues each message.
+  private static func withCard(options: [String] = ownOptions, _ body: (Service, TriageItem) throws -> Void) throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+      var conflicting = readyToMergePR()
+      conflicting.mergeable = .conflicting
+      service.apply(
+        [
+          event("UserPromptSubmit", 1, ["prompt": "go"]), stop(2, "I found two bugs."),
+          event("pr", 3, ["pr": try JSON(encoding: conflicting), "comments": []]),
+        ], to: "s1")
+      let card: JSON = [
+        "summary": "It asks what to fix.", "multiSelect": true,
+        "options": .array(options.map { ["label": .string($0), "action": "send", "message": .string("\($0).")] }),
+      ]
+      let set = service.handleOnLargeStack(Request(op: "summary-set", args: ["session": "s1", "card": card]))
+      try #require(set.ok, "\(set.error ?? "")")
+      service.queue.sync { service.entries["s1"]?.session.atTurnEnd = Box(.pause(pauseOf(), requested: 1_000)) }
+      let shown = try service.shownItem("s1")
+      try #require(shown.options.map(\.label) == options + ["Merge main"], "\(shown.options.map(\.label))")
+      try #require(shown.options.allSatisfy(shown.isTickable))
+      try body(service, shown)
+    }
+  }
+
+  private static func replaceThirdOption(_ service: Service, _ shown: TriageItem, with third: ThirdOption) throws {
+    service.apply([event("pr", 4, ["pr": try JSON(encoding: third.pr), "comments": []])], to: "s1")
+    let now = try service.shownItem("s1")
+    try #require(now.ref == shown.ref)
+    try #require(now.options.dropFirst(2).first?.label == third.label, "\(now.options.map(\.label))")
+    if let option = now.options.dropFirst(2).first {
+      try #require(now.isTickable(option) == (third == .tickable))
+    }
+  }
+
+  private static func choose(_ service: Service, _ shown: TriageItem, _ options: [String], labels: JSON?) -> Response {
+    var args: [String: JSON] = [
+      "session": "s1", "ref": .string(shown.ref), "options": .array(options.map(JSON.string)),
+    ]
+    if let labels { args["labels"] = labels }
+    return service.handleOnLargeStack(Request(op: "choose", args: .object(args)))
+  }
+
+  private static func sentTexts(_ service: Service) throws -> [String?] {
+    try service.store.events(session: "s1", kinds: ["sent"]).map { $0.data["text"]?.string }
+  }
+
+  private static func expectStale(_ response: Response, _ service: Service) throws {
+    #expect(!response.ok)
+    #expect(
+      response.error?.contains("s1 has a new item since you looked. Look again") == true,
+      "\(response.error ?? "answered")")
+    #expect(try sentTexts(service) == [])
+  }
+
+  @Test(
+    arguments: ThirdOption.allCases,
+    [
+      Named("in order", Picks(options: ["1", "3"], labels: ["Fix item 3", "Merge main"])),
+      Named("out of order", Picks(options: ["3", "1"], labels: ["Merge main", "Fix item 3"])),
+      Named("by label", Picks(options: ["1", "Merge main"], labels: ["Fix item 3", "Merge main"])),
+    ])
+  func aChoiceOfAReplacedOptionIsRefused(_ third: ThirdOption, _ picks: Named<Picks>) throws {
+    try Self.withCard { service, shown in
+      try Self.replaceThirdOption(service, shown, with: third)
+
+      let response = Self.choose(service, shown, picks.value.options, labels: picks.value.labels)
+
+      try Self.expectStale(response, service)
+    }
+  }
+
+  @Test func labelsInAnotherOrderThanTheirOptionsAreRefused() throws {
+    try Self.withCard { service, shown in
+      let response = Self.choose(service, shown, ["2", "1"], labels: ["Fix item 3", "Fix item 5"])
+
+      try Self.expectStale(response, service)
+    }
+  }
+
+  @Test(arguments: [
+    Named<JSON>("a string", "Fix item 3"), Named<JSON>("null", .null),
+    Named<JSON>("a number in the list", ["Fix item 3", 5]),
+    Named<JSON>("too few", ["Fix item 3"]), Named<JSON>("too many", ["Fix item 3", "Fix item 5", "Merge main"]),
+    Named<JSON>("none", []),
+  ])
+  func malformedLabelsAreRefusedWithTheirOwnError(_ labels: Named<JSON>) throws {
+    try Self.withCard { service, shown in
+      let response = Self.choose(service, shown, ["1", "2"], labels: labels.value)
+      let sent = try Self.sentTexts(service)
+
+      #expect(!response.ok)
+      #expect(response.error?.contains("labels") == true, "\(response.error ?? "answered")")
+      #expect(response.error?.contains("new item since you looked") != true, "\(response.error ?? "answered")")
+      #expect(sent == [])
+    }
+  }
+
+  @Test(arguments: [
+    Named("in order", Picks(options: ["1", "2"], labels: ["Fix item 3", "Fix item 5"])),
+    Named("out of order", Picks(options: ["2", "1"], labels: ["Fix item 5", "Fix item 3"])),
+    Named("a repeated key", Picks(options: ["1", "2", "1"], labels: ["Fix item 3", "Fix item 5", "Fix item 3"])),
+    Named("a key that is a label", Picks(options: ["fix item 3", "2"], labels: ["Fix item 3", "Fix item 5"])),
+  ])
+  func matchingLabelsSendOneMessage(_ picks: Named<Picks>) throws {
+    try Self.withCard { service, shown in
+      let response = Self.choose(service, shown, picks.value.options, labels: picks.value.labels)
+      let sent = try Self.sentTexts(service)
+
+      #expect(response.ok, "\(response.error ?? "")")
+      #expect(sent == ["- Fix item 3.\n- Fix item 5."])
+    }
+  }
+
+  @Test func matchingLabelsOfTwoIdenticalOptionsAreAccepted() throws {
+    try Self.withCard(options: ["Fix item 3", "Fix item 3"]) { service, shown in
+      let response = Self.choose(service, shown, ["1", "2"], labels: ["Fix item 3", "Fix item 3"])
+      let sent = try Self.sentTexts(service)
+
+      #expect(response.ok, "\(response.error ?? "")")
+      #expect(sent == ["Fix item 3."])
+    }
+  }
+
+  @Test func anUnchangedOptionIsAcceptedAfterAnotherIsReplaced() throws {
+    try Self.withCard { service, shown in
+      try Self.replaceThirdOption(service, shown, with: .tickable)
+
+      let response = Self.choose(service, shown, ["1", "2"], labels: ["Fix item 3", "Fix item 5"])
+      let sent = try Self.sentTexts(service)
+
+      #expect(response.ok, "\(response.error ?? "")")
+      #expect(sent == ["- Fix item 3.\n- Fix item 5."])
+    }
+  }
+
+  @Test func anOlderClientThatSendsNoLabelsPicksWhatTheNumbersNameNow() throws {
+    try Self.withCard { service, shown in
+      try Self.replaceThirdOption(service, shown, with: .tickable)
+
+      let response = Self.choose(service, shown, ["1", "3"], labels: nil)
+      let sent = try Self.sentTexts(service)
+
+      #expect(response.ok, "\(response.error ?? "")")
+      #expect(sent == ["- Fix item 3.\n- Fix the failing checks on #42."])
+    }
+  }
+}
