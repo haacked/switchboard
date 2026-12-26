@@ -20,32 +20,37 @@ private let fakeGh = """
   printf '%s\\n' '{"id": 5001, "html_url": "https://github.com/acme/widgets/pull/42#discussion_r5001"}'
   """
 
+/// What gh reads for review comment 1001 on acme/widgets#42.
+let draftTarget = ResolvedTarget(
+  target: ReplyTarget(repo: "acme/widgets", pr: 42, kind: .reviewComment, id: 1001), root: 1001, author: "ann",
+  path: "a.swift", line: 3, excerpt: "Why not use a guard?", url: commentURL)
+
 /// The facts of a session whose card has one draft that replies to review
-/// comment 1001 on acme/widgets#42, which gh resolved, while the session's
-/// PR is that PR. The draft is `ready`. The events end at `now`, so the
-/// session is not stale.
-private func readyFacts(now: Int64) throws -> SessionFacts {
+/// comment 1001 on acme/widgets#42, while the session's PR is that PR.
+/// `target` is what sbd recorded for the comment, or nil before it read the
+/// comment. The events end at `now`, so the session is not stale.
+private func draftFacts(now: Int64, target: TargetResult?) throws -> SessionFacts {
   let card = TriageSummary(
     title: "Post the reply", kind: .decision, summary: "Drafted a reply to ann.\nPost it when it reads right.",
     drafts: [TriageDraft(label: "Reply to ann", text: draftText, replyTo: commentURL)])
-  let target = ResolvedTarget(
-    target: ReplyTarget(repo: "acme/widgets", pr: 42, kind: .reviewComment, id: 1001), root: 1001, author: "ann",
-    path: "a.swift", line: 3, excerpt: "Why not use a guard?", url: commentURL)
   // A draft PR whose checks run, so no PR rule decides the session's state.
   let pr = PullRequest(
     id: "PR_42", number: 42, url: "https://github.com/acme/widgets/pull/42", repo: "acme/widgets", draft: true,
     checks: "PENDING")
+  let read = try target.map {
+    Event(
+      id: 4, session: session, t: now - 1, kind: DraftReplies.targetEvent,
+      data: try DraftReplies.targetData(ref: cardRef, number: 1, $0))
+  }
   var facts = SessionFacts()
   for event in [
     Event(id: 1, session: session, t: now - 4, kind: "UserPromptSubmit", data: ["prompt": "go"]),
     Event(id: 2, session: session, t: now - 3, kind: "summary", data: try JSON(encoding: card)),
     Event(
       id: 3, session: session, t: now - 2, kind: "Stop", data: ["last_assistant_message": "I drafted a reply to ann."]),
-    Event(
-      id: 4, session: session, t: now - 1, kind: DraftReplies.targetEvent,
-      data: try DraftReplies.targetData(ref: cardRef, number: 1, .resolved(target))),
+    read,
     Event(id: 5, session: session, t: now, kind: "pr", data: ["pr": try JSON(encoding: pr)]),
-  ] {
+  ].compactMap({ $0 }) {
     facts.apply(event)
   }
   return facts
@@ -63,20 +68,23 @@ private func outsidePids() throws -> (Int, Int) {
   return (free[0], free[1])
 }
 
-/// A `Service` in a temporary home with two work sessions. s1 has a ready
-/// draft. Each pane runs a pid outside the test's ancestry. The service never
-/// loads, so it starts no tmux server and no claude. config.json points gh at
-/// `fakeGh` and claude at /usr/bin/false.
-private func withSessions(_ body: (Service, Home) throws -> Void) throws {
+/// A `Service` in a temporary home with two work sessions. s1 has a draft,
+/// which is ready unless `target` says otherwise. Each pane runs a pid outside
+/// the test's ancestry. The service never loads, so it starts no tmux server
+/// and no claude. config.json points gh at the script `gh` and claude at
+/// /usr/bin/false.
+func withSessions(
+  gh script: String = fakeGh, target: TargetResult? = .resolved(draftTarget), _ body: (Service, Home) throws -> Void
+) throws {
   let home = Home(path: try makeShortTempFolder())
   defer { try? FileManager.default.removeItem(atPath: home.path) }
   let gh = "\(home.path)/gh"
-  try fakeGh.write(toFile: gh, atomically: true, encoding: .utf8)
+  try script.write(toFile: gh, atomically: true, encoding: .utf8)
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gh)
   let service = try makeService(home: home, config: ["github": ["gh": .string(gh), "pollSeconds": 0]])
   let app = try service.trustTestProcessAsTheApp()
   defer { app.remove() }
-  let facts = try readyFacts(now: Int64(Date().timeIntervalSince1970 * 1000))
+  let facts = try draftFacts(now: Int64(Date().timeIntervalSince1970 * 1000), target: target)
   let (first, second) = try outsidePids()
   try service.queue.sync {
     for id in [session, other] {
@@ -95,10 +103,10 @@ private func withSessions(_ body: (Service, Home) throws -> Void) throws {
   try body(service, home)
 }
 
-private func postRequest(text: String = draftText) -> Request {
+func postRequest(text: String = draftText, ref: String = cardRef) -> Request {
   Request(
     op: "draft-post",
-    args: ["session": .string(session), "ref": .string(cardRef), "draft": 1, "text": .string(text)])
+    args: ["session": .string(session), "ref": .string(ref), "draft": 1, "text": .string(text)])
 }
 
 /// The refusal that sbd sends every caller but the app and sbd's own code.
@@ -107,8 +115,8 @@ private let refusal = "only you can post a reply, from the Switchboard app"
 /// The app as the test process connects.
 private var app: Caller { testProcessAsApp }
 
-/// The gh calls that `fakeGh` logged.
-private func ghCalls(_ home: Home) -> [String] {
+/// The gh calls that the home's fake gh logged.
+func ghCalls(_ home: Home) -> [String] {
   let text = (try? String(contentsOfFile: "\(home.path)/gh-calls.log", encoding: .utf8)) ?? ""
   return text.split(separator: "\n").map(String.init)
 }
@@ -299,9 +307,6 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
   @Test(arguments: [7, nil] as [Int?])
   func aFailedDraftWhosePRChangedIsRefused(_ number: Int?) throws {
     try withSessions { service, home in
-      let target = ResolvedTarget(
-        target: ReplyTarget(repo: "acme/widgets", pr: 42, kind: .reviewComment, id: 1001), root: 1001,
-        author: "ann", path: "a.swift", line: 3, excerpt: "Why not use a guard?", url: commentURL)
       let now = Int64(Date().timeIntervalSince1970 * 1000)
       let attempt: [String: JSON] = ["ref": .string(cardRef), "number": 1]
       service.queue.sync {
@@ -311,7 +316,7 @@ private func expectNothingDone(_ service: Service, _ home: Home) throws {
             id: 6, session: session, t: now, kind: "draft_posting",
             data: .object(
               attempt.merging([
-                "target": try! JSON(encoding: target), "root": 1001, "text": .string(draftText),
+                "target": try! JSON(encoding: draftTarget), "root": 1001, "text": .string(draftText),
                 "draftText": .string(draftText),
               ]) { $1 })))
         facts.apply(

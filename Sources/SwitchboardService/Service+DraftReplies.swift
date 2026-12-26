@@ -21,10 +21,10 @@ extension Service {
     }
     for draft in item.drafts where draft.post == .checking {
       guard let replyTo = draft.replyTo, let target = try? ReplyTarget.parse(replyTo) else { continue }
-      startGhJob(draftFlightKey(id, ref: item.ref, number: draft.number), session: id) {
+      startGhJob(draftFlightKey(id, ref: item.draftRef, number: draft.number), session: id) {
         self.resolve(target)
       } settle: { result in
-        self.recordTarget(id, ref: item.ref, number: draft.number, result)
+        self.recordTarget(id, ref: item.draftRef, number: draft.number, result)
       }
     }
   }
@@ -109,16 +109,16 @@ extension Service {
       guard let draft = item.drafts.first(where: { $0.number == number }) else {
         throw APIError("\(e.session.name)'s item has no draft \(number)")
       }
-      let own = DraftReplies.key(ref: item.ref, number: number)
+      let own = DraftReplies.key(ref: item.draftRef, number: number)
       var work: (ref: String, number: Int, check: DraftCheck)?
       switch draft.post {
       case .unresolved:
         if let replyTo = draft.replyTo, let target = try? ReplyTarget.parse(replyTo) {
-          work = (item.ref, number, .target(target))
+          work = (item.draftRef, number, .target(target))
         }
       case .unknown(let target, _):
         if let attempt = e.facts.draftReplies.attempts[own] {
-          work = (item.ref, number, .outcome(attempt))
+          work = (item.draftRef, number, .outcome(attempt))
         } else if let other = e.facts.draftReplies.sameReply(draft.text, to: target, except: own)?.attempt {
           work = (other.ref, other.number, .outcome(other))
         }
@@ -212,8 +212,9 @@ extension Service {
 
   /// `draft-post` {session, ref, draft, text} posts `text`, trimmed of its
   /// leading and trailing blank lines, as the user's reply to the draft's
-  /// target. Only a `ready` or `failed` draft on the item that the caller
-  /// saw posts, and only while its target is on the session's current PR.
+  /// target. `ref` names the draft's card. Only a `ready` or `failed` draft of
+  /// the card that the caller saw posts, and only while the session's item
+  /// shows it and its target is on the session's current PR.
   /// Only the user's click may post, so sbd refuses a request that the user
   /// didn't send, as `isUser` decides. It refuses a text with a NUL, which gh
   /// can't take. It stores `draft_posting` before gh runs, so a crash during
@@ -229,7 +230,7 @@ extension Service {
       let e = entries[id]!
       let name = e.session.name
       guard let item = summary(id).triage else { throw APIError("\(name) needs nothing from you") }
-      guard item.ref == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
+      guard item.draftRef == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
       guard let draft = item.drafts.first(where: { $0.number == number }) else {
         throw APIError("\(name)'s item has no draft \(number)")
       }

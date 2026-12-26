@@ -299,3 +299,8 @@ func addOfflineOrigin(_ repository: String) -> String {
   "git init -q --bare .git/origin.git && git remote add origin \"$PWD/.git/origin.git\""
     + " && git remote set-url --push origin https://github.com/\(repository).git"
 }
+
+/// Records whether the terminal of session `s1` shows Claude's prompt box.
+func setPromptBox(_ service: Service, shown: Bool) {
+  service.queue.sync { _ = service.record("s1", SessionFacts.promptBoxEvent, ["shown": .bool(shown)]) }
+}
