@@ -101,28 +101,32 @@ func choose(_ a: Args) {
   if key.isEmpty { die("choose needs an option, by number or label") }
   // The item that the user is about to click, so a new one is not clicked by mistake.
   guard let item = summary(call("get", ["session": .string(id)])).triage else { die("\(id) needs nothing from you") }
+  guard !item.options.isEmpty else { die("\(id) offers no options. Send it a message instead") }
+  /// The option of the item that sb read. A poll can add an option to the item before the choice reaches sbd, so sb
+  /// never sends a key that names no option here.
+  func option(_ key: String) -> TriageOption {
+    do { return try item.option(key) } catch { die("\(error)") }
+  }
   var args: [String: JSON] = ["session": .string(id), "ref": .string(item.ref)]
   // A multi-select card takes several options separated by commas, as `sb answer` does.
   // A label that holds a comma still names its own option.
   if item.multiSelect, key.contains(","), (try? item.option(key)) == nil {
-    // sbd skips a blank key. Here it would match no option, so `labels` and `messages` would stay out.
+    // sbd skips a blank key, which would match no option here.
     let keys = (commaKeys(key).strings ?? []).filter { !$0.isEmpty }
+    let options = keys.map(option)
     args["options"] = .array(keys.map(JSON.string))
-    // Without `labels` and `messages`, sbd's own error names the key that matches no option or that runs on its own.
-    if let options = try? keys.map({ try item.option($0) }) {
-      args["labels"] = .array(options.map { .string($0.label) })
-      let messages = options.compactMap(\.sentText)
-      if messages.count == options.count { args["messages"] = .array(messages.map(JSON.string)) }
-    }
+    args["labels"] = .array(options.map { .string($0.label) })
+    // Without `messages`, sbd's own error names the option that runs on its own.
+    let messages = options.compactMap(\.sentText)
+    if messages.count == options.count { args["messages"] = .array(messages.map(JSON.string)) }
   } else {
-    args["option"] = .string(key)
+    let option = option(key)
     // sbd refuses the choice when a poll put another option under the number, or another message under the label,
     // since the `get` above.
-    if let option = try? item.option(key) {
-      args["action"] = .string(option.action.rawValue)
-      args["label"] = .string(option.label)
-      args["message"] = option.sentText.map(JSON.string)
-    }
+    args["option"] = .string(key)
+    args["action"] = .string(option.action.rawValue)
+    args["label"] = .string(option.label)
+    args["message"] = option.sentText.map(JSON.string)
   }
   if let text { args["text"] = .string(text) }
   if let threads { args["threads"] = commaKeys(threads) }
