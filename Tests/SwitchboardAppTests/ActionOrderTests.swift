@@ -199,6 +199,7 @@ private final class HoldingSbd: Sendable {
     model.resume("a")
     for action in actions { action.value(model) }
     await letOthersThrough(model, sbd)
+    await settle { sbd.started("resume a") }
     var expected = ["start resume a"]
     #expect(sbd.log.filter { !$0.hasSuffix("repos") } == expected)
 
@@ -221,6 +222,7 @@ private final class HoldingSbd: Sendable {
     model.resume("c")
     model.send("a", "hello")
     await letOthersThrough(model, sbd)
+    #expect(!sbd.started("send a"))
     sbd.release("resume a")
     await settle { sbd.ended("send a") }
 
