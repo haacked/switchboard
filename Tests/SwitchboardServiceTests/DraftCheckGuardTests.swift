@@ -48,7 +48,9 @@ private let changed = "s1 has a new item since you looked. Look again"
 
   /// The calls that a check makes. sbd also reads the PR for its brief.
   private static func checkCalls(_ home: Home) -> [String] {
-    ghCalls(home).filter { $0.hasPrefix("api --paginate ") || $0.contains("/pulls/comments/") }
+    ghCalls(home).filter {
+      $0.hasPrefix("api user ") || $0.hasPrefix("api --paginate ") || $0.contains("/pulls/comments/")
+    }
   }
 
   @Test(arguments: Work.allCases) func aCheckOfAnOlderCardLeavesTheNewCardsDraft(_ work: Work) throws {
