@@ -152,7 +152,7 @@ final class MessageDrafts {
   {
     sessions.flatMap { s in
       guard let item = s.triage else { return [(key: String, item: TriageItem, draft: InboxDraft)]() }
-      return item.drafts.map { (replyKey(session: s.id, ref: item.ref, number: $0.number), item, $0) }
+      return item.drafts.map { (replyKey(session: s.id, ref: item.draftRef, number: $0.number), item, $0) }
     }
   }
 

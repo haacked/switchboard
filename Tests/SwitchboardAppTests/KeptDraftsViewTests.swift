@@ -26,7 +26,7 @@ import Testing
     return model
   }
 
-  private static func detail(_ s: SessionSummary, _ model: BoardModel) -> HostedView {
+  static func detail(_ s: SessionSummary, _ model: BoardModel) -> HostedView {
     HostedView(TriageDetail(session: s).environmentObject(model).frame(width: 700, height: 1200))
   }
 

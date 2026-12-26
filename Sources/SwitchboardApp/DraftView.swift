@@ -70,9 +70,8 @@ struct DraftsSection: View {
     }
   }
 
-  /// Only the session's own card names a target. A summarizer's draft could carry a target copied from quoted text.
   static func usesReplyView(_ draft: InboxDraft, in item: TriageItem) -> Bool {
-    draft.replyTo != nil && item.source == .session
+    draft.replyTo != nil && item.showsCardDrafts
   }
 }
 
@@ -88,10 +87,10 @@ struct DraftEntry: View {
   var body: some View {
     if DraftsSection.usesReplyView(draft, in: item) {
       DraftReplyView(
-        session: session.id, ref: item.ref, draft: draft,
-        field: model.replyField(session: session.id, ref: item.ref, number: draft.number)
+        session: session.id, ref: item.draftRef, draft: draft,
+        field: model.replyField(session: session.id, ref: item.draftRef, number: draft.number)
       )
-      .id("\(item.ref)/\(draft.number)")
+      .id("\(item.draftRef)/\(draft.number)")
     } else {
       DraftView(draft: draft)
     }
