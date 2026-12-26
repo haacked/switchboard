@@ -83,15 +83,19 @@ build_tests_without_warnings() {
 # use_part_targets <part> <parts>
 # Makes every later swift call build and list only the test targets that part
 # <part> of bin/test --shards runs, as bin/lib/shard-plan splits them. The last
-# part gets every test target but IntegrationTests, so it gets MacOnlyTests. The
-# parts before it get IntegrationTests. With one part, it gets every target.
-# Package.swift reads SB_TEST_TARGETS. CI's prebuild and bin/test both call
-# this, so they share one build.
+# part gets SwitchboardAppTests and MacOnlyTests, because AppCallerExecTests in
+# MacOnlyTests runs the built app. The part before it gets every other test
+# target but IntegrationTests, and leaves out the app. The parts before those
+# two get IntegrationTests. With one part, it gets every target. Package.swift
+# reads SB_TEST_TARGETS. CI's prebuild and bin/test both call this, so they
+# share one build.
 use_part_targets() {
   if [ "$2" -eq 1 ]; then
     unset SB_TEST_TARGETS
   elif [ "$1" -eq "$2" ]; then
-    export SB_TEST_TARGETS=units
+    export SB_TEST_TARGETS=app
+  elif [ "$1" -eq $(($2 - 1)) ]; then
+    export SB_TEST_TARGETS=core
   else
     export SB_TEST_TARGETS=integration
   fi

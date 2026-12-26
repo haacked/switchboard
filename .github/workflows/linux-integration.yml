@@ -17,9 +17,9 @@ permissions:
 env:
   SB_BUILD_SLOTS: 0
   SB_BUILD_JOBS: 0
-  # The matrix lists every part but the last, which would hold the unit tests
-  # and MacOnlyTests. Those stay on macOS.
-  PARTS: 5
+  # The matrix lists every part but the last two, which would hold the unit
+  # tests and MacOnlyTests. Those stay on macOS.
+  PARTS: 6
 
 # A run on main finishes even when a newer merge waits. GitHub keeps only the
 # newest waiting run.
