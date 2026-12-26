@@ -329,6 +329,8 @@ public struct TriageItem: Codable, Equatable, Sendable {
   /// Whether a rule leads the item while the turn's summary asks something. Acknowledging the item puts the ask in
   /// its place.
   public var askBehind = false
+  /// Whether the item is the session's own card and sbd holds an answer to it that Claude hasn't taken.
+  public var answerHeld = false
   /// What Acknowledge does on an item with `askBehind`.
   public static let askBehindDetail = "The session's question takes the item's place in the Inbox."
 
@@ -361,7 +363,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case title, kind, summary, options, callouts, multiSelect, decisions, source, ref, hiddenCardRef, seen, besideAsk,
-      askBehind, message
+      askBehind, answerHeld, message
   }
 
   private struct Sections: Decodable {
@@ -395,6 +397,7 @@ public struct TriageItem: Codable, Equatable, Sendable {
     seen = try c.decodeIfPresent(TriageSeen.self, forKey: .seen)
     besideAsk = try c.decodeIfPresent(Bool.self, forKey: .besideAsk) ?? false
     askBehind = try c.decodeIfPresent(Bool.self, forKey: .askBehind) ?? false
+    answerHeld = try c.decodeIfPresent(Bool.self, forKey: .answerHeld) ?? false
   }
 
   public func encode(to encoder: Encoder) throws {
@@ -412,7 +415,19 @@ public struct TriageItem: Codable, Equatable, Sendable {
     try c.encodeIfPresent(seen, forKey: .seen)
     if besideAsk { try c.encode(besideAsk, forKey: .besideAsk) }
     if askBehind { try c.encode(askBehind, forKey: .askBehind) }
+    if answerHeld { try c.encode(answerHeld, forKey: .answerHeld) }
     try c.encode(message, forKey: .message)
+  }
+
+  /// Whether a choice of the option answers the session's own card. An option of a PR rule and a review thread option
+  /// don't.
+  public func answersCard(_ option: TriageOption) -> Bool {
+    source == .session && option.byRule != true && !option.action.isReviewThreads
+  }
+
+  /// Whether the option is off because sbd holds an answer to the card, and the option would send another one.
+  public func holdsAnswer(for option: TriageOption) -> Bool {
+    answerHeld && answersCard(option) && (option.action == .send || option.action == .reply)
   }
 
   /// Whether the user ticks the option rather than clicks it.
@@ -465,6 +480,13 @@ public struct TriageItem: Codable, Equatable, Sendable {
   }
 }
 
+/// A message that answered the session's own summary card.
+struct CardAnswer: Codable, Equatable, Sendable {
+  var text: String
+  /// Whether sbd still has the message to deliver. It is false for a prompt that sbd launched claude with.
+  var held: Bool
+}
+
 extension Attention {
   /// The verdict for a turn that ended with no card, rule, or wait to decide
   /// the session's state.
@@ -508,20 +530,19 @@ extension SessionFacts {
       sessionSummaryId = event.id
       // A card recorded after its turn's Stop belongs to that ended turn.
       sessionSummaryStopped = !turnRunning
-      sessionSummaryMessaged = false
+      sessionSummaryAnswers = nil
     case "sent":
-      // The app deletes unsent text on a decision once no item shows the list, so only a submit answers a list.
-      if let own = sessionSummary?.value, !own.decisions.formList,
-        event.data[Triage.answersKey]?.string == ownSummaryRef
-      {
-        sessionSummaryMessaged = true
-      }
+      guard let ref = ownSummaryRef, event.data[Triage.answersKey]?.string == ref else { return }
+      let answer = CardAnswer(text: event.data["text"]?.string ?? "", held: Delivery.awaitsDelivered(event))
+      sessionSummaryAnswers = Box((sessionSummaryAnswers?.value ?? []) + [answer])
+    case "delivered", "delivery_unknown":
+      setAnswer(event.data["text"]?.string, held: false)
     case "triage":
       countSummaryCall(event)
       guard let summary = Triage.summary(event, forStop: lastStop) else { return }
       triage = Box(summary)
     default:
-      break
+      setAnswer(event.unreadPrompt, held: true)
     }
   }
 
@@ -529,7 +550,16 @@ extension SessionFacts {
     sessionSummary = nil
     sessionSummaryId = 0
     sessionSummaryStopped = false
-    sessionSummaryMessaged = false
+    sessionSummaryAnswers = nil
+  }
+
+  /// Sets `held` on the first answer with `text` whose value differs.
+  private mutating func setAnswer(_ text: String?, held: Bool) {
+    guard let text, var answers = sessionSummaryAnswers?.value,
+      let i = answers.firstIndex(where: { $0.text == text && $0.held != held })
+    else { return }
+    answers[i].held = held
+    sessionSummaryAnswers = Box(answers)
   }
 
   /// The ref of the session's own summary card, whether or not it gives the item, or nil without a card.
@@ -539,7 +569,16 @@ extension SessionFacts {
   /// doesn't count, because only its card offers Resend.
   var ownSummaryAnswered: Bool {
     guard let ref = ownSummaryRef else { return false }
-    return sessionSummaryMessaged || (submittedDecisionsRef == ref && decisionsDelivery != .unknown)
+    // The app deletes unsent text on a decision once no item shows the list, so only a submit answers a list.
+    let messaged = sessionSummaryAnswers != nil && sessionSummary?.value.decisions.formList == false
+    return messaged || (submittedDecisionsRef == ref && decisionsDelivery != .unknown)
+  }
+
+  /// Whether sbd holds an answer to the session's own summary card, in its queue or in a paste that hasn't ended.
+  var ownSummaryAnswerHeld: Bool {
+    guard let ref = ownSummaryRef else { return false }
+    return sessionSummaryAnswers?.value.contains(where: \.held) == true
+      || (submittedDecisionsRef == ref && decisionsDelivery == .sending)
   }
 
   /// Counts a model call that the event records toward `triage.perHour`. A
@@ -821,6 +860,7 @@ public enum Triage {
         item.drafts = drafts
       }
     }
+    item.answerHeld = item.source == .session && item.ref == facts.ownSummaryRef && facts.ownSummaryAnswerHeld
     return item
   }
 

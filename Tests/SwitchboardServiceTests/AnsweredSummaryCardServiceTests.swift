@@ -199,4 +199,54 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
       #expect(try Self.sent(service).count == before + (change == .nothing ? 1 : 0))
     }
   }
+
+  // MARK: A second answer while sbd holds the first (#1103)
+
+  /// The session's end-of-turn pause holds the first answer, and sbd reports nothing about the prompt box.
+  @Test(arguments: [CardMessage.ownOption, .ownOptionFromClaude, .slashOption, .slashOptionOnThePhone, .replyOption])
+  func aSecondChoiceWhileSbdHoldsTheFirstIsRefused(_ second: CardMessage) throws {
+    try Self.withCard { service, item in
+      try #require(try Self.choose(service, item).ok)
+
+      let response = try Self.deliver(second, service, try service.shownItem("s1"))
+
+      #expect(!response.ok)
+      #expect(response.error?.contains("already holds your answer") == true, "\(response.error ?? "sent")")
+      #expect(try Self.sent(service).count == 1)
+    }
+  }
+
+  @Test(arguments: [CardMessage.typedInTheInbox, .typedSlashCommand, .ruleOption, .reviewThreadOption, .boardMerge])
+  func aMessageThatIsNoOptionOfTheCardStillGoes(_ second: CardMessage) throws {
+    try Self.withCard(second) { service, item in
+      try #require(try Self.choose(service, item).ok)
+
+      let response = try Self.deliver(second, service, try service.shownItem("s1"))
+
+      try #require(response.ok, "\(response.error ?? "")")
+      #expect(try Self.sent(service).count == 2)
+    }
+  }
+
+  /// The second request passed `choose` before the first one was sent.
+  @Test func aChoiceThatWasCheckedBeforeTheFirstWasSentIsRefused() throws {
+    try Self.withCard { service, item in
+      let chosen: [String: JSON] = ["ref": .string(item.ref), "via": "option", "answersCard": true]
+      try #require(Self.send(service, "ship it", chosen).ok)
+
+      #expect(!Self.send(service, "ship it", chosen).ok)
+      #expect(try Self.sent(service).count == 1)
+    }
+  }
+
+  /// `/compact` starts no turn, so its card stays after Claude Code ran it.
+  @Test(arguments: ["delivered", "delivery_unknown"])
+  func theCardTakesAnAnswerAgainOnceSbdHoldsNone(_ end: String) throws {
+    try Self.withCard { service, item in
+      try #require(try Self.deliver(.slashOption, service, item).ok)
+      service.queue.sync { _ = service.record("s1", end, ["text": "/compact"]) }
+
+      #expect(try Self.choose(service, try service.shownItem("s1")).ok)
+    }
+  }
 }

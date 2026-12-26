@@ -136,12 +136,12 @@ struct OptionPicks: Equatable {
   /// These picks when they belong to the item, else none. A rule can remove
   /// or replace an option without a change to the item's ref. This keeps a
   /// pick only while its number still holds the option that the user ticked.
-  /// That option must also still be tickable.
+  /// That option must also still be tickable, and sbd must not hold an earlier answer to its card.
   func on(_ item: TriageItem) -> OptionPicks {
     guard item.ref == ref else { return OptionPicks(ref: item.ref) }
     var kept = self
     kept.ticked = ticked.filter { number, option in
-      (try? item.option(String(number))) == option && item.isTickable(option)
+      (try? item.option(String(number))) == option && item.isTickable(option) && !item.holdsAnswer(for: option)
     }
     return kept
   }
@@ -217,29 +217,39 @@ struct OptionList: View {
     VStack(alignment: .leading, spacing: 8) {
       ForEach(indices, id: \.self) { i in
         let option = item.options[i]
-        if option.takesText {
-          let key = "\(item.ref)/\(i)"
-          TextOption(
-            session: session, ref: item.ref, number: i + 1, option: option,
-            text: Binding(get: { replies[key, default: ""] }, set: { replies[key] = $0 }),
-            shortcut: Self.claimsShortcut(.option(i), item: item, takesShortcut: takesShortcut)
-          )
-          .id(key)
-        } else if item.isTickable(option) {
-          tickBox(i, option)
-        } else if option.action == .requestReview {
-          RequestReviewOption(
-            session: session, ref: item.ref, number: i + 1, option: option, primary: i == primary,
-            shortcut: Self.claimsShortcut(.option(i), item: item, takesShortcut: takesShortcut))
-        } else {
-          OptionButton(
-            session: session, ref: item.ref, number: i + 1, option: option, primary: i == primary,
-            shortcut: Self.claimsShortcut(.option(i), item: item, takesShortcut: takesShortcut))
-        }
+        optionView(i, option, primary: i == primary).disabled(item.holdsAnswer(for: option))
       }
       if owner == .submit { submit }
+      if item.options.contains(where: item.holdsAnswer) {
+        Text("Your answer is waiting for Claude to take it. To add to it, send a message.")
+          .font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  @ViewBuilder
+  private func optionView(_ i: Int, _ option: TriageOption, primary: Bool) -> some View {
+    if option.takesText {
+      let key = "\(item.ref)/\(i)"
+      TextOption(
+        session: session, ref: item.ref, number: i + 1, option: option,
+        text: Binding(get: { replies[key, default: ""] }, set: { replies[key] = $0 }),
+        shortcut: Self.claimsShortcut(.option(i), item: item, takesShortcut: takesShortcut)
+      )
+      .id(key)
+    } else if item.isTickable(option) {
+      tickBox(i, option)
+    } else if option.action == .requestReview {
+      RequestReviewOption(
+        session: session, ref: item.ref, number: i + 1, option: option, primary: primary,
+        shortcut: Self.claimsShortcut(.option(i), item: item, takesShortcut: takesShortcut))
+    } else {
+      OptionButton(
+        session: session, ref: item.ref, number: i + 1, option: option, primary: primary,
+        shortcut: Self.claimsShortcut(.option(i), item: item, takesShortcut: takesShortcut))
+    }
   }
 
   private func tickBox(_ i: Int, _ option: TriageOption) -> some View {

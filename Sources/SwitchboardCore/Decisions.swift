@@ -377,7 +377,9 @@ extension SessionFacts {
         && event.kind != "decisions_discarded"
       if !open && !sent { heldAsk = nil }
     }
-    guard let message = submittedDecisionsMessage, event.data["text"]?.string == message else { return }
+    guard let message = submittedDecisionsMessage else { return }
+    if event.unreadPrompt == message, decisionsDelivery == .delivered { decisionsDelivery = .sending }
+    guard event.data["text"]?.string == message else { return }
     switch (event.kind, decisionsDelivery) {
     case ("delivered", .sending): decisionsDelivery = .delivered
     case ("delivery_unknown", .sending): decisionsDelivery = .unknown

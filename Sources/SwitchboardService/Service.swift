@@ -2509,11 +2509,18 @@ public final class Service {
   /// /compact, and the Board's Merge main button don't. It throws for a request that carries `answersCard`, true or
   /// false, once `ref` no longer names the item. The item can change after `choose` checks it, because the send can
   /// first wait for a starting claude or a host. A reply to the operator's report carries no `answersCard`, because it
-  /// goes to the operator and its `ref` can name an item of another session.
+  /// goes to the operator and its `ref` can name an item of another session. It also throws for a choice while sbd
+  /// holds an earlier answer to the card. The user can still add to that answer from the Inbox field.
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
     let chosen = args["answersCard"]?.bool
-    if chosen != nil, summary(id).triage?.ref != ref {
-      throw APIError("\(entries[id]!.session.name) has a new item since you looked. Look again")
+    if let chosen {
+      let item = summary(id).triage
+      let name = entries[id]!.session.name
+      guard let item, item.ref == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
+      if chosen, item.answerHeld {
+        throw APIError(
+          "sbd already holds your answer to \(name) until Claude can take it. To add to it, send a message")
+      }
     }
     guard ref == entries[id]?.facts.ownSummaryRef else { return false }
     return chosen ?? (args["via"]?.string == "inbox" && SkillCommand.name(inPrompt: typed) == nil)
