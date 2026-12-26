@@ -65,6 +65,11 @@ enum CheckAnswer: String, CaseIterable, CustomTestStringConvertible, Sendable {
   }
 }
 
+/// The items of a failed check and of an Operator question, which take the place of a session's own item.
+let failedCIItem = TriageItem(title: "CI failed", kind: .review, summary: "", source: .rule, ref: "rule:CI failed")
+let operatorQuestionItem = TriageItem(
+  title: "Operator: Merge #7?", kind: .question, summary: "", source: .report, ref: "report:7")
+
 /// Every way for sbd to stop offering draft 2 of session `a`'s `summary:1` while the session stays listed.
 enum LostDraft: String, CaseIterable, CustomTestStringConvertible, Sendable {
   case prompt, newRef, numberGone, copyOnly, copyOnlyWithReason, permissionCard, questionCard, rule, duePause
@@ -83,13 +88,12 @@ enum LostDraft: String, CaseIterable, CustomTestStringConvertible, Sendable {
     case .questionCard: return try carded(before, kind: .question)
     case .rule:
       var s = before
-      s.triage = TriageItem(title: "CI failed", kind: .review, summary: "", source: .rule, ref: "rule:CI failed")
+      s.triage = failedCIItem
       return s
     case .duePause: return pausedItem("a", state: .needsYou, due: .reminder)
     case .operatorQuestion:
       var s = before
-      s.triage = TriageItem(
-        title: "Operator: Merge #7?", kind: .question, summary: "", source: .report, ref: "report:7")
+      s.triage = operatorQuestionItem
       return s
     }
   }

@@ -542,7 +542,7 @@ final class BoardModel: ObservableObject {
   private var drafts: [Int64: CardView.Draft] = [:]
   /// What the user typed in each message field and has not sent.
   private let messageDrafts: MessageDrafts
-  /// The replies that the user edited and that no Inbox item offers for posting any more.
+  /// What the user typed and did not send, in the fields of a draft reply or a decision that no Inbox item shows now.
   @Published private(set) var keptDrafts: [KeptDraft] = []
 
   private let client: Client
@@ -2047,6 +2047,7 @@ final class BoardModel: ObservableObject {
           self.update(session) { $0.decisions = list }
         }
         then?()
+        self.updateKeptDrafts(self.allSessions)
       },
       failed: { self.decisionErrors[session] = "\($0)" }, advance: advance)
   }
@@ -2317,14 +2318,19 @@ final class BoardModel: ObservableObject {
     return messageDrafts.draft(for: MessageDrafts.operatorAnswerKey(session: session.id))
   }
 
-  /// What the user typed as the Other answer to one decision and has not sent.
-  func otherAnswerDraft(session: String, ref: String, decision: Int) -> MessageField.Draft {
-    messageDrafts.draft(for: MessageDrafts.otherAnswerKey(session: session, ref: ref, decision: decision))
+  /// What the user typed as the Other answer to one decision and has not sent. `about` names the decision once its
+  /// item is gone.
+  func otherAnswerDraft(session: String, ref: String, decision: Int, about: PendingDecision? = nil)
+    -> MessageField.Draft
+  {
+    messageDrafts.decisionDraft(
+      for: MessageDrafts.otherAnswerKey(session: session, ref: ref, decision: decision), about: about)
   }
 
-  /// What the user typed as a question about one decision and has not asked.
-  func askDraft(session: String, ref: String, decision: Int) -> MessageField.Draft {
-    messageDrafts.draft(for: MessageDrafts.askKey(session: session, ref: ref, decision: decision))
+  /// What the user typed as a question about one decision and has not asked. `about` is as in `otherAnswerDraft`.
+  func askDraft(session: String, ref: String, decision: Int, about: PendingDecision? = nil) -> MessageField.Draft {
+    messageDrafts.decisionDraft(
+      for: MessageDrafts.askKey(session: session, ref: ref, decision: decision), about: about)
   }
 
   /// The user's edit of a draft reply. An empty field starts again with `initial`, the session's text. `label` and

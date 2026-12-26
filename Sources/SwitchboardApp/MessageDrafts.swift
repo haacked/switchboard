@@ -2,12 +2,24 @@ import AppKit
 import Combine
 import SwitchboardCore
 
-/// A reply that the user edited and did not post, and that the session's item no longer offers for posting.
+/// Text that the user typed and did not send, in a field that the session's item no longer shows.
 struct KeptDraft: Equatable, Identifiable {
+  enum Kind: Equatable {
+    /// An edited draft reply, which the item no longer offers for posting.
+    case reply
+    /// The Other answer to a decision.
+    case answer
+    /// A question to the session about a decision.
+    case question
+  }
+
   let key: String
+  let kind: Kind
   let session: String
   let text: String
   var label: String?
+  /// The question of the decision that an answer or a question is about.
+  var question: String?
   var url: String?
   var mayBePosted = false
 
@@ -63,13 +75,15 @@ final class MessageDrafts {
   /// The key of the unsent Other answer to one decision of a session's list. The list's ref is part of the key,
   /// so a later list's decision with the same number starts empty.
   static func otherAnswerKey(session: String, ref: String, decision: Int) -> String {
-    "decision:\(session)/\(ref)/\(decision)/other"
+    "\(decisionKeyPrefix)\(session)/\(ref)/\(decision)/other"
   }
 
   /// The key of the unsent question in one decision's thread, keyed like `otherAnswerKey`.
   static func askKey(session: String, ref: String, decision: Int) -> String {
-    "decision:\(session)/\(ref)/\(decision)/ask"
+    "\(decisionKeyPrefix)\(session)/\(ref)/\(decision)/ask"
   }
+
+  private static let decisionKeyPrefix = "decision:"
 
   /// The draft keys of every decision that the sessions show.
   static func decisionKeys(_ sessions: [SessionSummary]) -> Set<String> {
@@ -107,10 +121,24 @@ final class MessageDrafts {
 
   private static let replyKeyPrefix = "reply:"
 
-  /// The session of a reply key, or nil for any other key. A session id holds no "/".
-  private static func replySession(_ key: String) -> String? {
-    guard key.hasPrefix(replyKeyPrefix) else { return nil }
-    return String(key.dropFirst(replyKeyPrefix.count).prefix { $0 != "/" })
+  /// The kind and the session of a key whose draft `keptDrafts` can return, or nil for any other key. A session id
+  /// holds no "/".
+  private static func keptTarget(_ key: String) -> (kind: KeptDraft.Kind, session: String)? {
+    let kind: KeptDraft.Kind
+    let prefix: String
+    if key.hasPrefix(replyKeyPrefix) {
+      (kind, prefix) = (.reply, replyKeyPrefix)
+    } else if key.hasPrefix(decisionKeyPrefix) {
+      (kind, prefix) = (key.hasSuffix("/ask") ? .question : .answer, decisionKeyPrefix)
+    } else {
+      return nil
+    }
+    return (kind, String(key.dropFirst(prefix.count).prefix { $0 != "/" }))
+  }
+
+  /// The label of a decision draft that has no source. The number is the part of the key before its last one.
+  private static func decisionLabel(_ key: String) -> String? {
+    key.split(separator: "/").dropLast().last.map { "Decision \($0)" }
   }
 
   /// The drafts that the sessions' items list, with their reply keys.
@@ -139,6 +167,17 @@ final class MessageDrafts {
     let draft = draft(for: key)
     note(source, on: draft)
     if draft.text.isEmpty, let original = source.original { draft.text = original }
+    return draft
+  }
+
+  /// The draft with `key` of a field on `decision`. A nil `decision` leaves what the draft knows about it.
+  func decisionDraft(for key: String, about decision: PendingDecision?) -> MessageField.Draft {
+    let draft = draft(for: key)
+    if let decision {
+      note(
+        MessageField.DraftSource(
+          label: "Decision \(decision.number): \(decision.header)", question: decision.question), on: draft)
+    }
     return draft
   }
 
@@ -176,26 +215,31 @@ final class MessageDrafts {
     var source = new
     source.original = draft.source?.original ?? new.original
     source.label = new.label ?? draft.source?.label
+    source.question = new.question ?? draft.source?.question
     source.url = new.url ?? draft.source?.url
     source.mayBePosted = new.mayBePosted ?? draft.source?.mayBePosted
     guard source != draft.source else { return }
     draft.source = source
-    scheduleSave()
+    // An empty draft is not saved. The first text or image schedules its own save.
+    if !draft.isEmpty { scheduleSave() }
   }
 
-  /// The edited replies that no item of `sessions` offers for posting, in a fixed order. The session's next prompt,
-  /// a newer card, or a prompt card can take the item away, so this looks at the draft and never at the cause. It
-  /// leaves out a reply whose session is not listed, and one that the item shows as posted with the same text.
+  /// The edited replies that no item of `sessions` offers for posting, and the text typed on decisions that no session
+  /// shows, in a fixed order. The session's next prompt, a newer card, or a prompt card can take the item away, so this
+  /// looks at the draft and never at the cause. It leaves out a draft whose session is not listed, and a reply that the
+  /// item shows as posted with the same text.
   func keptDrafts(_ sessions: [SessionSummary]) -> [KeptDraft] {
     let listed = Set(sessions.map(\.id))
-    let shown = Self.replyKeys(sessions)
+    let shown = Self.replyKeys(sessions).union(Self.decisionKeys(sessions))
     let posted = Self.postedTexts(sessions)
     return drafts.compactMap { key, draft in
-      guard let session = Self.replySession(key), listed.contains(session), !shown.contains(key), draft.isEdited,
+      guard let (kind, session) = Self.keptTarget(key), listed.contains(session), !shown.contains(key), draft.isEdited,
         posted[key] != TriageDrafts.trimBlankLines(draft.text)
       else { return nil }
       return KeptDraft(
-        key: key, session: session, text: draft.text, label: draft.source?.label, url: draft.source?.url,
+        key: key, kind: kind, session: session, text: draft.text,
+        label: draft.source?.label ?? (kind == .reply ? nil : Self.decisionLabel(key)),
+        question: draft.source?.question, url: draft.source?.url,
         mayBePosted: draft.source?.mayBePosted == true)
     }.sorted { $0.key.compare($1.key, options: .numeric) == .orderedAscending }
   }

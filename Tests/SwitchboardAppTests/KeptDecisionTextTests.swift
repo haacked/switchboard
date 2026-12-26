@@ -1,0 +1,272 @@
+import AppKit
+import SwiftUI
+import SwitchboardCore
+import Testing
+
+@testable import SwitchboardApp
+
+/// How a session stops showing the decisions of `summary:1`, which no answer has opened as a list.
+enum LostDecisions: String, CaseIterable, CustomTestStringConvertible, Sendable {
+  case prompt, newRef, permissionCard, questionCard, rule, duePause, operatorQuestion, sent
+
+  func session() throws -> SessionSummary {
+    var s = listed("a")
+    switch self {
+    case .prompt: return prompted(s)
+    case .newRef: return listed("a", ref: "summary:2")
+    case .permissionCard: return try carded(s, kind: .permission)
+    case .questionCard: return try carded(s, kind: .question)
+    case .rule:
+      s.triage = failedCIItem
+    case .duePause: return pausedItem("a", state: .needsYou, due: .reminder)
+    case .operatorQuestion: s.triage = operatorQuestionItem
+    case .sent: s.decisionsSent = true
+    }
+    return s
+  }
+
+  var testDescription: String { rawValue }
+}
+
+/// The session once the first answer opened the list of `summary:1`.
+private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
+  var s = s
+  s.decisions = DecisionList(decisions: [1, 2, 3].map(yesNoDecision), ref: "summary:1")
+  return s
+}
+
+@MainActor private func answer(_ model: BoardModel, ref: String = "summary:1") -> MessageField.Draft {
+  model.otherAnswerDraft(session: "a", ref: ref, decision: 2, about: yesNoDecision(2))
+}
+
+@MainActor private func question(_ model: BoardModel, ref: String = "summary:1") -> MessageField.Draft {
+  model.askDraft(session: "a", ref: ref, decision: 2, about: yesNoDecision(2))
+}
+
+/// Text that the user typed on a decision and did not send, after the Inbox item stops showing the decision.
+@MainActor
+@Suite struct KeptDecisionTextTests {
+  private let answerKey = MessageDrafts.otherAnswerKey(session: "a", ref: "summary:1", decision: 2)
+  private let askKey = MessageDrafts.askKey(session: "a", ref: "summary:1", decision: 2)
+
+  /// A model whose session `a` shows `s`, with both fields of decision 2 filled in.
+  private func typedModel(_ s: SessionSummary = listed("a")) -> BoardModel {
+    let model = appliedModel([s])
+    answer(model).text = "Call it task"
+    question(model).text = "why not B?"
+    return model
+  }
+
+  private func apply(_ s: SessionSummary, to model: BoardModel) { model.apply(.success([s]), followups: nil) }
+
+  @Test(arguments: LostDecisions.allCases)
+  func typedTextStaysHoweverItsDecisionsGo(_ loss: LostDecisions) throws {
+    let model = typedModel()
+    let (answerField, questionField) = (answer(model), question(model))
+    try #require(model.keptDrafts.isEmpty)
+
+    apply(try loss.session(), to: model)
+
+    #expect(answer(model) === answerField)
+    #expect(question(model) === questionField)
+    let label = "Decision 2: Header 2"
+    #expect(
+      model.keptDrafts == [
+        KeptDraft(
+          key: askKey, kind: .question, session: "a", text: "why not B?", label: label, question: "Question 2?"),
+        KeptDraft(
+          key: answerKey, kind: .answer, session: "a", text: "Call it task", label: label, question: "Question 2?"),
+      ])
+  }
+
+  /// A later list's decision 2 asks something else.
+  @Test func aNewerListsFieldsStartEmpty() {
+    let model = typedModel()
+
+    apply(listed("a", ref: "summary:2"), to: model)
+
+    #expect(answer(model, ref: "summary:2").text.isEmpty)
+    #expect(question(model, ref: "summary:2").text.isEmpty)
+  }
+
+  /// sbd leaves the open list out while an Operator question or a due pause leads the item.
+  @Test(arguments: [LostDecisions.operatorQuestion, .duePause])
+  func anOpenListThatComesBackShowsTheTextInItsFieldsAgain(_ loss: LostDecisions) throws {
+    let model = typedModel(opened())
+    let field = answer(model)
+    apply(try loss.session(), to: model)
+    try #require(model.keptDrafts.count == 2)
+
+    apply(opened(), to: model)
+
+    #expect(model.keptDrafts.isEmpty)
+    #expect(answer(model) === field)
+    #expect(field.text == "Call it task")
+    #expect(question(model).text == "why not B?")
+  }
+
+  /// The text of an open list whose turn runs comes back with its step view, so nothing asks the user to copy it.
+  @Test func anOpenListKeepsItsTextWithoutAKeptDraft() {
+    let model = typedModel(opened())
+
+    apply(prompted(opened()), to: model)
+
+    #expect(model.keptDrafts.isEmpty)
+    #expect(answer(model).text == "Call it task")
+  }
+
+  @Test func blankTextIsNotKept() {
+    let model = appliedModel([listed("a")])
+    answer(model).text = " \n"
+
+    apply(prompted(listed("a")), to: model)
+
+    #expect(model.keptDrafts.isEmpty)
+    #expect(answer(model).text.isEmpty)
+  }
+
+  @Test func aSessionThatLeavesDropsItsText() {
+    let model = typedModel()
+    apply(prompted(listed("a")), to: model)
+
+    model.apply(.success([listed("b")]), followups: nil)
+
+    #expect(model.keptDrafts.isEmpty)
+    #expect(answer(model).text.isEmpty)
+  }
+
+  @Test func aDiscardDropsOnlyItsOwnText() {
+    let model = typedModel()
+    apply(prompted(listed("a")), to: model)
+
+    model.discardKeptDraft(answerKey)
+
+    #expect(model.keptDrafts.map(\.key) == [askKey])
+    #expect(answer(model).text.isEmpty)
+  }
+
+  /// The kept text goes at once, and not on the next refresh.
+  @Test func anAnswerThatSbdTakesAfterItsItemWentClearsTheKeptText() async {
+    let (model, release, requests) = heldModel([listed("a")])
+    let field = answer(model)
+    field.text = "Call it task"
+    model.answerDecision("a", ref: "summary:1", number: 2, .text("Call it task")) { field.text = "" }
+    await settle { requests.value == 1 }
+    apply(prompted(listed("a")), to: model)
+    let held = model.keptDrafts.map(\.text)
+
+    release.signal()
+    await settle { model.deciding.isEmpty }
+
+    #expect(held == ["Call it task"])
+    #expect(model.keptDrafts.isEmpty)
+  }
+
+  // MARK: Submit and Discard answers
+
+  /// Neither one sends the text, so only the user drops it.
+  @Test(arguments: ["decision-submit", "decision-discard"])
+  func textLeftInAFieldStaysAfterItsListCloses(_ op: String) async {
+    let (model, _) = recordingModel([opened()])
+    answer(model).text = "Call it task"
+
+    if op == "decision-submit" { model.submitDecisions("a") } else { model.discardDecisions("a") }
+    await settle { model.deciding.isEmpty }
+    apply(prompted(listed("a")), to: model)
+
+    #expect(model.keptDrafts.map(\.text) == ["Call it task"])
+  }
+
+  // MARK: A relaunch
+
+  /// A model on the drafts of `folder` that has applied `s`, as the app after a launch.
+  private func launched(_ folder: String, _ s: SessionSummary) -> BoardModel {
+    _ = NSApplication.shared
+    let model = BoardModel(client: offlineClient(), draftsFolder: folder)
+    apply(s, to: model)
+    return model
+  }
+
+  /// An older app saved no header and no question.
+  @Test func textThatAnOlderAppSavedNamesItsDecisionByNumber() throws {
+    let folder = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    try #"{"\#(answerKey)":{"text":"Call it task","images":[]}}"#
+      .write(toFile: "\(folder)/drafts.json", atomically: true, encoding: .utf8)
+
+    let model = launched(folder, prompted(listed("a")))
+
+    #expect(
+      model.keptDrafts == [
+        KeptDraft(key: answerKey, kind: .answer, session: "a", text: "Call it task", label: "Decision 2")
+      ])
+  }
+
+  @Test func theDecisionsHeaderAndQuestionSurviveARelaunch() async throws {
+    let folder = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let first = launched(folder, listed("a"))
+    question(first).text = "why not B?"
+    await settle {
+      (try? String(contentsOfFile: "\(folder)/drafts.json", encoding: .utf8))?.contains("why not B?") == true
+    }
+
+    let model = launched(folder, prompted(listed("a")))
+
+    #expect(model.keptDrafts.map(\.label) == ["Decision 2: Header 2"])
+    #expect(model.keptDrafts.map(\.question) == ["Question 2?"])
+    #expect(model.keptDrafts.map(\.text) == ["why not B?"])
+  }
+
+  // MARK: What the user sees
+
+  private func labels(_ model: BoardModel, collapses: Bool = false) -> [String] {
+    HostedView(
+      KeptDraftsSection(session: prompted(listed("a")), collapses: collapses).environmentObject(model)
+        .frame(width: 700)
+    ).elements.map(\.label)
+  }
+
+  @Test func theInboxOffersDiscardForEachText() {
+    let model = typedModel()
+    apply(prompted(listed("a")), to: model)
+
+    let labels = labels(model)
+
+    #expect(labels.contains("Discard unsent answer: Decision 2: Header 2"))
+    #expect(labels.contains("Discard unsent question: Decision 2: Header 2"))
+    #expect(!labels.contains { $0.contains("edited repl") })
+  }
+
+  /// The step view, and not a test, tells the draft which decision it is about.
+  @Test func theStepViewNamesTheDecisionOfItsFields() {
+    let s = listed("a")
+    let model = appliedModel([s])
+    _ = HostedView(
+      DecisionStepView(session: s, list: s.shownDecisions!, step: .constant(.decision(2)))
+        .environmentObject(model).frame(width: 700))
+    model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 2).text = "Call it task"
+    model.askDraft(session: "a", ref: "summary:1", decision: 2).text = "why not B?"
+
+    apply(prompted(s), to: model)
+
+    #expect(model.keptDrafts.map(\.label) == ["Decision 2: Header 2", "Decision 2: Header 2"])
+  }
+
+  private static func kept(_ kinds: [KeptDraft.Kind]) -> [KeptDraft] {
+    kinds.map { KeptDraft(key: "\($0)", kind: $0, session: "a", text: "text") }
+  }
+
+  @Test(
+    arguments: [
+      ([.reply], "1 edited reply kept", "Edited replies"),
+      ([.reply, .reply], "2 edited replies kept", "Edited replies"),
+      ([.answer], "1 unsent answer kept", "Unsent text"),
+      ([.question], "1 unsent question kept", "Unsent text"),
+      ([.answer, .reply], "2 unsent texts kept", "Unsent text"),
+    ] as [([KeptDraft.Kind], String, String)])
+  func theStripAndTheTitleNameWhatTheyHold(_ kinds: [KeptDraft.Kind], _ summary: String, _ title: String) {
+    #expect(KeptDraft.summary(Self.kept(kinds)) == summary)
+    #expect(KeptDraft.title(Self.kept(kinds)) == title)
+  }
+}
