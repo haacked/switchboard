@@ -41,6 +41,7 @@ import Testing
       config: ["tmux": .string("\(home.path)/tmux"), "codexHomes": [], "github": ["gh": "/usr/bin/true"]])
     try service.queue.sync {
       try service.addEntry(s)
+      service.entries["s1"]?.facts.lastLaunch = 1
       if held { try service.queueMessage("s1", "held", by: .you) }
     }
     try body(service, home)
@@ -141,9 +142,48 @@ import Testing
     }
   }
 
+  /// A refused message must not keep the wait open, because the folder can stay gone.
+  @Test func aWaitWhoseMessageTheStoreRefusesStillCloses() throws {
+    let wait = Wait(id: "w1", kind: .date, until: 1, created: 0)
+    try withStopped(.folderGone, kind: .operator, { $0.waits = [wait] }) { service, home in
+      try refuseEvents("sent", home)
+
+      try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
+
+      #expect(try entry(service).session.waits?.isEmpty != false)
+      #expect(try events(service, ["wait-resolved"]).count == 1)
+      try expectWaiting(service, [])
+    }
+  }
+
+  /// The live cap queues the start, so the send succeeds before the start fails.
+  @Test(arguments: [LaunchTrigger.merge, .wait])
+  func aMessageWhoseQueuedStartFailsIsRetried(_ trigger: LaunchTrigger) throws {
+    let wait = Wait(id: "w1", kind: .date, until: 1, created: 0)
+    try withStopped(.tmux, { if trigger == .wait { $0.waits = [wait] } }) { service, _ in
+      service.queue.sync { service.liveCap = 0 }
+      if trigger == .merge {
+        _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
+      } else {
+        try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
+      }
+      #expect(try entry(service).queuedSince != nil)
+
+      try onQueue(service) {
+        service.liveCap = nil
+        service.runQueuedStarts(now: nowMs())
+      }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil)
+      #expect(e.pending.count == 1)
+      #expect(Service.relaunchTrigger(e, now: nowMs() + 60_000) == trigger)
+    }
+  }
+
   /// A folder can stay gone, and each retry on a host runs commands there.
   @Test func theTickWaitsLongerWhileTheErrorStaysTheSame() throws {
-    try withStopped(.folderGone) { service, _ in
+    try withStopped(.folderGone) { service, home in
       _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
 
       var delays: [Int64] = []
@@ -157,6 +197,15 @@ import Testing
       }
 
       #expect(delays == [10, 20, 40, 80, 160, 300, 300])
+
+      try FileManager.default.createDirectory(atPath: "\(home.path)/work", withIntermediateDirectories: true)
+      try "".write(toFile: "\(home.path)/down", atomically: true, encoding: .utf8)
+      let last = try #require(try entry(service).relaunchFailure)
+      try onQueue(service) { service.relaunchIfDue("s1", now: last.at + last.delayMs) }
+
+      let changed = try #require(try entry(service).relaunchFailure)
+      #expect(changed.error.contains(Failure.tmux.error))
+      #expect(changed.delayMs == Service.relaunchRetryMs)
     }
   }
 

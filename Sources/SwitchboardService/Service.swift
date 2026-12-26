@@ -142,9 +142,9 @@ public final class Service {
     /// answers the hook that ended it.
     var lastCallEnd: Int64?
     /// The trigger of a resume that came while the paused claude still ran, or whose start failed or waits for a slot
-    /// of the live cap, or of a message that `keepMessage` queued. The tick launches claude for the queued message once
-    /// claude is stopped, even when it exited before its SessionStart. It stays set until a launch starts claude or the
-    /// running claude reports SessionStart.
+    /// of the live cap, or of a message that `keepMessage` queued or whose start waits for such a slot. The tick
+    /// launches claude for the queued message once claude is stopped, even when it exited before its SessionStart. It
+    /// stays set until a launch starts claude or the running claude reports SessionStart.
     var resumeLaunch: LaunchTrigger?
     /// The last failed start for a waiting message, or nil once claude started.
     var relaunchFailure: RelaunchFailure?
@@ -206,8 +206,8 @@ public final class Service {
   /// The trigger of the launch that the tick starts for the session's stopped claude, or nil for none. A message
   /// sent while claude exited waits in `pending` for a launch. A claude that died before its SessionStart isn't
   /// launched again for it, unless `resumeLaunch` is set. A Code Mode retry that hasn't started claude launches
-  /// with or without a message. These launches come at most every 5 s, and
-  /// after one that failed only once its `delayMs` passed. A paused session's messages wait for the
+  /// with or without a message. These launches come at most every 5 s. After
+  /// a launch that failed, the next one waits for the failure's `delayMs`. A paused session's messages wait for the
   /// resume, and so do those of a session that pauses when its turn ends. A reclaimed session's wait for the restore,
   /// and a start that the live cap queued waits for its slot. A claude that exited at the account dialog waits for a
   /// new message.
@@ -2608,6 +2608,8 @@ public final class Service {
       // queued. Its messages arrive in order after SessionStart.
       if claudeState(id) == .stopped { try launch(id, prompt: nil, trigger: trigger) }
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
+      // The live cap can queue the start, which can still fail.
+      if claudeState(id) == .stopped { entries[id]?.resumeLaunch = trigger }
       return SentMessage(delivery: .queued, sent: sent)
     }
   }
