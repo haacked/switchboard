@@ -469,12 +469,13 @@ extension Service {
       let prompt = e.facts.lastLaunchPrompt, !prompt.isEmpty,
       !e.pending.contains(where: { $0.text == prompt })
     else { return }
-    // The held message keeps the author, `from`, and `runHere` of the prompt's own `sent` event. A new session's
-    // first prompt has no `sent` event, so its launch event records the author and `from`.
+    // The held message keeps the author, `from`, `runHere`, and the answered card of the prompt's own `sent` event. A
+    // new session's first prompt has no `sent` event, so its launch event records the author and `from`.
     let sent = sentEvent(id, eventId: e.launchSent, text: prompt)
     let launch = sent == nil ? (try? store.events(session: id, kinds: ["started", "resumed"]))?.last : nil
     var extra: [String: JSON] = ["held": true]
     if sent?.data["runHere"]?.bool == true { extra["runHere"] = true }
+    extra[Triage.answersKey] = sent?.data[Triage.answersKey]
     if let sent { extra["resends"] = .number(Double(sent.id)) }
     let by = (sent?.data["by"] ?? launch?.data["promptBy"])?.string.flatMap(MessageAuthor.init(rawValue:)) ?? .you
     let from = (sent?.data["from"] ?? launch?.data["promptFrom"])?.string

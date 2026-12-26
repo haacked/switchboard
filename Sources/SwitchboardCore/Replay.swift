@@ -55,20 +55,12 @@ public struct SessionReplay: Codable, Equatable, Sendable {
       } else if !pending.contains(text) {
         pending.append(text)
       }
-    case "trust_closed", "account_closed", "servers_closed", "code_mode_refused":
-      // claude exited at a startup dialog, or refused the resume, before it read the launch's prompt.
-      requeueLaunchPrompt(of: event)
     default:
-      break
+      // `Service.requeueLaunchPrompt` puts the prompt at the front too.
+      if let prompt = event.unreadPrompt { pending.insert(prompt, at: 0) }
     }
     events += 1
     if event.id > 0 { lastEvent = event.id }
-  }
-
-  /// Puts the event's `prompt`, a launch's prompt that claude never read, at the front, as
-  /// `Service.requeueLaunchPrompt` puts it.
-  private mutating func requeueLaunchPrompt(of event: Event) {
-    if let prompt = event.data["prompt"]?.string, !prompt.isEmpty { pending.insert(prompt, at: 0) }
   }
 
   /// A restart ended every held request, as `card_closed` does for one.
@@ -77,6 +69,18 @@ public struct SessionReplay: Codable, Equatable, Sendable {
   public mutating func restarted() {
     for i in facts.cards.indices.reversed() where !facts.cards[i].outlivesTurn {
       facts.closeHook(at: i)
+    }
+  }
+}
+
+extension Event {
+  /// The launch's prompt that the event puts back in the queue, or nil for any other event. claude exited at a startup
+  /// dialog, or refused the resume, before it read the prompt.
+  var unreadPrompt: String? {
+    switch kind {
+    case "trust_closed", "account_closed", "servers_closed", "code_mode_refused":
+      data["prompt"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+    default: nil
     }
   }
 }
