@@ -590,8 +590,13 @@ struct SignInBench {
 
   // MARK: The sign-in
 
-  /// What sbd answers when the user said yes to the hosts for which `isAllowed` is true.
-  func answer(_ auth: MCPAuth, isAllowed: (SignInHosts) throws -> Bool) throws -> SignInAnswer {
+  /// What sbd asks about when the sign-in of `auth` has these hosts.
+  static func asked(_ hosts: SignInHosts, at server: String = FakeSignInServer.mcp) -> ApprovedSignIn {
+    ApprovedSignIn(server: server, hosts: hosts)
+  }
+
+  /// What sbd answers when the user said yes to the values for which `isAllowed` is true.
+  func answer(_ auth: MCPAuth, isAllowed: (ApprovedSignIn) throws -> Bool) throws -> SignInAnswer {
     let finishes = finishes
     return try auth.begin(isAllowed: isAllowed) { attempt, tokens in
       try finishes.run { try auth.store(tokens, attempt) }
@@ -599,8 +604,9 @@ struct SignInBench {
   }
 
   /// `begin` without a limit on its time, for a `Worker`. It throws a `BenchFailure` when sbd asks about the hosts.
-  func beginDirectly(_ auth: MCPAuth, isAllowed: (SignInHosts) throws -> Bool = { _ in false }) throws -> StartedSignIn
-  {
+  func beginDirectly(
+    _ auth: MCPAuth, isAllowed: (ApprovedSignIn) throws -> Bool = { _ in false }
+  ) throws -> StartedSignIn {
     guard case .started(let start) = try answer(auth, isAllowed: isAllowed) else {
       throw BenchFailure("sbd asked about the hosts")
     }

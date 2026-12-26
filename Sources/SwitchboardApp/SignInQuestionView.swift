@@ -1,19 +1,23 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The hosts that a sign-in asks the user about, as sbd answered them.
+/// What a sign-in asks the user about, as sbd answered it.
 struct SignInQuestion: Equatable, Identifiable {
   /// The id of the request that got the question.
   let id: UUID
-  let hosts: SignInHosts
+  /// The user's yes sends this value back.
+  let asked: ApprovedSignIn
+
+  var hosts: SignInHosts { asked.hosts }
 }
 
 /// Asks whether a sign-in may use its hosts. No host is ever cut off, and the buttons stay below the part that scrolls.
+/// The text scrolls only where the view around it limits the height.
 struct SignInQuestionView: View {
   let question: SignInQuestion
   let name: String
-  /// Gets the hosts that this view shows.
-  let answer: (SignInHosts) -> Void
+  /// Gets the question that this view shows.
+  let answer: (ApprovedSignIn) -> Void
   let cancel: () -> Void
   /// The question can appear under a double-click on Sign In, so Continue waits a second for each question.
   @State private var ready: UUID?
@@ -26,7 +30,7 @@ struct SignInQuestionView: View {
       }
       HStack(spacing: Spacing.small) {
         Button("Cancel", role: .cancel, action: cancel).clickAnchor("signin-question-cancel")
-        Button("Continue") { answer(question.hosts) }
+        Button("Continue") { answer(question.asked) }
           .disabled(ready != question.id)
           .clickAnchor("signin-question-continue")
       }

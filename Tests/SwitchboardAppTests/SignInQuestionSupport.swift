@@ -16,6 +16,18 @@ extension SignInHosts {
     registration: "apps.hooli.example")
 }
 
+extension ApprovedSignIn {
+  static let sample = ApprovedSignIn(server: "https://tickets.example.com/mcp", hosts: .sample)
+  static let changed = ApprovedSignIn(server: sample.server, hosts: .changed)
+}
+
+extension SignInQuestion {
+  /// A question of the sample server about `hosts`.
+  init(id: UUID, hosts: SignInHosts) {
+    self.init(id: id, asked: ApprovedSignIn(server: ApprovedSignIn.sample.server, hosts: hosts))
+  }
+}
+
 @MainActor
 extension [HostedElement] {
   func button(_ label: String) -> HostedElement? { first { $0.role == "AXButton" && $0.label == label } }
@@ -41,7 +53,7 @@ extension [HostedElement] {
 /// `SignInQuestionView` at a fixed size, in a window that is never shown.
 @MainActor
 final class HostedQuestion {
-  private(set) var answers: [SignInHosts] = []
+  private(set) var answers: [ApprovedSignIn] = []
   private(set) var cancels = 0
   let window: NSWindow
   private let host = NSHostingView(rootView: AnyView(EmptyView()))

@@ -126,7 +126,7 @@ private func approved(_ result: JSON, _ a: Args) -> JSON {
 /// when the user doesn't say yes to the hosts that sbd asks about.
 private func signIn(_ id: String, _ a: Args) -> JSON {
   var args: [String: JSON] = ["id": .string(id)]
-  // The hosts can change between the question and the yes, and sbd then asks again.
+  // The hosts or the server can change between the question and the yes, and sbd then asks again.
   while true {
     switch decode(call("extension-signin", args, timeout: 120), as: SignInAnswer.self) {
     case .started(let start):
@@ -135,15 +135,15 @@ private func signIn(_ id: String, _ a: Args) -> JSON {
         "extension-signin-wait", ["id": .string(id), "attempt": .string(start.attempt)],
         // The exchange of the code and the Keychain come after the browser's time limit.
         timeout: TimeInterval(start.timeoutSeconds) + 120)
-    case .question(let hosts):
-      let question = hosts.text(for: id).printableLines
+    case .question(let asked):
+      let question = asked.hosts.text(for: id).printableLines
       if a.json || isatty(STDIN_FILENO) == 0 {
         die("\(question)\nRun sb ext signin \(id) in a terminal to answer")
       }
       confirm(
         verb: "continue", "with the sign-in to \(id)", question,
         refused: "Not signed in. sb ext signin \(id) asks again.")
-      args["hosts"] = try? JSON(encoding: hosts)
+      args["answer"] = try? JSON(encoding: asked)
     }
   }
 }

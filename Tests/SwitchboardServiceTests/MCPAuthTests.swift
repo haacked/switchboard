@@ -1846,7 +1846,7 @@ extension MCPAuthTests {
 
       let answer = try bounded { try b.answer(auth) { _ in false } }
 
-      #expect(answer == .question(hosts))
+      #expect(answer == .question(SignInBench.asked(hosts)))
       #expect(b.server.requests.allSatisfy { [.initialize, .resourceMetadata, .serverMetadata].contains($0.endpoint) })
       #expect(b.browser.opened.isEmpty)
       #expect(auth.progress == SignInProgress(signedIn: false, waiting: false))
@@ -1859,7 +1859,7 @@ extension MCPAuthTests {
       defer { b.remove() }
       b.server.setServerMetadata([key: .string(url)])
       let auth = try b.auth()
-      let start = try bounded { try b.beginDirectly(auth) { $0 == hosts } }
+      let start = try bounded { try b.beginDirectly(auth) { $0 == SignInBench.asked(hosts) } }
       try b.approve(start)
       try b.outcome(auth, start)
       #expect(b.keychain.record()?.hostsPassed == true)
@@ -1918,7 +1918,7 @@ extension MCPAuthTests {
 
       let answer = try bounded { try b.answer(b.auth()) { _ in false } }
 
-      #expect(answer == .question(Self.cases[0].2))
+      #expect(answer == .question(SignInBench.asked(Self.cases[0].2)))
     }
 
     @Test(arguments: SignInEnder.allCases) func anEndDuringTheLookupComesBeforeTheQuestion(_ ender: SignInEnder) throws

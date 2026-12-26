@@ -570,17 +570,19 @@ extension BoardModelSignInTests {
   /// A model that sent a sign-in to `source` and got the question about `hosts`. sbd begins the sign-in once a
   /// request names exactly these hosts.
   private func askedModel(
-    _ source: SourceDescriptor? = nil, about hosts: SignInHosts = .sample
+    _ source: SourceDescriptor? = nil, about hosts: SignInHosts = .sample, listed: Bool = true
   ) async throws -> (BoardModel, SentRequests) {
     let (model, sent) = try signInModel()
     if let source { model.apply(itemSources: [source]) }
-    let asks = try JSON(encoding: SignInAnswer.question(hosts))
-    let yes = try JSON(encoding: hosts)
+    if !listed { model.apply(itemSources: []) }
+    let asked = ApprovedSignIn(server: ApprovedSignIn.sample.server, hosts: hosts)
+    let asks = try JSON(encoding: SignInAnswer.question(asked))
+    let yes = try JSON(encoding: asked)
     let start = try startReply()
     model.send = { op, args in
       sent.append(op, args)
       guard op == "extension-signin" else { return .null }
-      return args["hosts"] == yes ? start : asks
+      return args["answer"] == yes ? start : asks
     }
     model.signIn(to: "fixture")
     await settle { question(model) != nil }
@@ -609,13 +611,13 @@ extension BoardModelSignInTests {
   @Test func theYesSendsTheHostsAndBeginsTheSignIn() async throws {
     let (model, sent) = try await askedModel()
 
-    model.signIn(to: "fixture", hosts: .sample)
+    model.signIn(to: "fixture", answer: .sample)
     #expect(question(model) == nil)
     await settle { model.work.signIns["fixture"]?.isSending == false }
 
     #expect(signInRequests(sent) == ["extension-signin", "extension-signin"])
-    let hosts = try JSON(encoding: SignInHosts.sample)
-    #expect(sent.value.last { $0.op == "extension-signin" }?.args == ["id": "fixture", "hosts": hosts])
+    let answer = try JSON(encoding: ApprovedSignIn.sample)
+    #expect(sent.value.last { $0.op == "extension-signin" }?.args == ["id": "fixture", "answer": answer])
     #expect(question(model) == nil)
     #expect(progress(model)?.waiting == true)
   }
@@ -625,14 +627,14 @@ extension BoardModelSignInTests {
     let (model, sent) = try await askedModel(about: .changed)
     let first = try #require(question(model))
 
-    model.signIn(to: "fixture", hosts: .sample)
+    model.signIn(to: "fixture", answer: .sample)
     await settle { question(model) != nil }
 
     let second = try #require(question(model))
-    #expect(second.hosts == .changed)
+    #expect(second.asked == .changed)
     #expect(second.id != first.id)
-    let answered = try JSON(encoding: SignInHosts.sample)
-    #expect(sent.value.last { $0.op == "extension-signin" }?.args["hosts"] == answered)
+    let answered = try JSON(encoding: ApprovedSignIn.sample)
+    #expect(sent.value.last { $0.op == "extension-signin" }?.args["answer"] == answered)
     #expect(progress(model)?.waiting == false)
   }
 
@@ -658,32 +660,71 @@ extension BoardModelSignInTests {
     #expect(question(model) == nil)
   }
 
-  struct Poll: Sendable {
-    let sources: [SourceDescriptor]
-    /// Whether the poll read the sources after sbd asked.
-    var isNew = true
+  /// When a read of the sources began: before the app's request, at it, at the question, or after the question.
+  enum ReadTime: String, Sendable, CaseIterable { case beforeTheRequest, atTheRequest, atTheQuestion, afterTheQuestion }
 
-    static let unchanged = Poll(sources: [source(state: .needsSignIn, signIn: .init(signedIn: false, waiting: false))])
-    static let waiting = Poll(sources: [source(state: .needsSignIn, signIn: .init(signedIn: false, waiting: true))])
-    static let signedIn = Poll(sources: [source(signIn: .init(signedIn: true, waiting: false))])
-    static let removed = Poll(sources: [])
-    var old: Poll { Poll(sources: sources, isNew: false) }
+  /// What a read says about the source.
+  enum Read: String, Sendable, CaseIterable {
+    case notListed, noSignIn, signedOut, signedIn, waiting
+
+    var sources: [SourceDescriptor] {
+      switch self {
+      case .notListed: []
+      case .noSignIn: [source(signIn: nil)]
+      case .signedOut: [source(state: .needsSignIn, signIn: .init(signedIn: false, waiting: false))]
+      case .signedIn: [source(signIn: .init(signedIn: true, waiting: false))]
+      case .waiting: [source(state: .needsSignIn, signIn: .init(signedIn: false, waiting: true))]
+      }
+    }
   }
 
-  @Test(
-    arguments: [
-      ("waiting", [.waiting], true), ("signed in", [.signedIn], true), ("removed", [.removed, .unchanged], true),
-      ("an old and a new waiting", [Poll.waiting.old, .waiting], true),
-      ("an old and a new signed in", [Poll.signedIn.old, .signedIn], true),
-      ("unchanged", [.unchanged, .unchanged], false), ("an old waiting", [Poll.waiting.old, .unchanged], false),
-      ("an old signed in", [Poll.signedIn.old, .unchanged], false),
-    ] as [(String, [Poll], Bool)])
-  func aPollEndsTheQuestionOnlyForANewSignIn(_ name: String, _ polls: [Poll], _ endsTheQuestion: Bool) async throws {
+  struct ReadRow: Sendable, CustomTestStringConvertible {
+    let time: ReadTime
+    let read: Read
+    var testDescription: String { "\(read.rawValue) \(time.rawValue)" }
+
+    /// Only a read that isn't older than the request can say that the source has no sign-in in the browser.
+    var endsTheQuestion: Bool { time != .beforeTheRequest && (read == .notListed || read == .noSignIn) }
+    /// sbd ended the sign-in before it asked, so only a newer read can show one that began outside the app.
+    var showsAWait: Bool { read == .waiting && time == .afterTheQuestion }
+
+    static let all = ReadTime.allCases.flatMap { time in Read.allCases.map { ReadRow(time: time, read: $0) } }
+  }
+
+  @Test(arguments: ReadRow.all) func aReadEndsTheQuestionOnlyForASourceWithoutASignIn(_ row: ReadRow) async throws {
     let (model, _) = try await askedModel()
+    let request = try #require(model.work.signIns["fixture"])
+    let asked = try #require(request.askedAboutHostsAt)
+    let askedAt =
+      switch row.time {
+      case .beforeTheRequest: request.askedAt - 1
+      case .atTheRequest: request.askedAt
+      case .atTheQuestion: asked
+      case .afterTheQuestion: asked + 1
+      }
 
-    for poll in polls { model.apply(itemSources: poll.sources, askedAt: poll.isNew ? nowMs() : 0) }
+    model.apply(itemSources: row.read.sources, askedAt: askedAt)
 
-    #expect((question(model) == nil) == endsTheQuestion)
+    #expect((question(model) == nil) == row.endsTheQuestion)
+    let dropsTheRequest = row.read == .notListed && row.time != .beforeTheRequest
+    #expect((model.work.signIns["fixture"] == nil) == dropsTheRequest)
+    model.dropSignInQuestion(of: "fixture")
+    #expect((progress(model)?.waiting == true) == row.showsAWait)
+  }
+
+  /// What the app knew of the source when the question came, and the reads after it.
+  @Test(
+    arguments: [nil, false, true] as [Bool?], [[Read.signedIn], [.signedOut, .signedIn], [.waiting, .signedIn]])
+  func noSignInFromOutsideEndsTheQuestion(_ wasSignedIn: Bool?, _ reads: [Read]) async throws {
+    let before = wasSignedIn.map { source(signIn: SignInProgress(signedIn: $0, waiting: false)) }
+    let (model, _) = try await askedModel(before, listed: wasSignedIn != nil)
+    let asked = try #require(model.work.signIns["fixture"]?.askedAboutHostsAt)
+
+    for (place, read) in reads.enumerated() {
+      model.apply(itemSources: read.sources, askedAt: asked + Int64(place) + 1)
+    }
+
+    #expect(question(model)?.asked == .sample)
   }
 
   /// The tab offers Sign In Again for a source that is ready and whose list failed.
@@ -700,7 +741,7 @@ extension BoardModelSignInTests {
     let (model, sent) = try signInModel()
     let release = DispatchSemaphore(value: 0)
     let calls = Counter()
-    let asks = try JSON(encoding: SignInAnswer.question(.sample))
+    let asks = try JSON(encoding: SignInAnswer.question(ApprovedSignIn.sample))
     let start = try startReply()
     model.send = { op, args in
       sent.append(op, args)
@@ -732,6 +773,11 @@ extension BoardModelSignInTests {
     arguments: [
       Named("null", .null), Named("list", []), Named("text", "id.acme.example"),
       Named("no token host", ["issuer": "id.acme.example", "page": "login.umbrella.example"]),
+      Named(
+        "hosts without a server",
+        [
+          "issuer": "id.acme.example", "page": "login.umbrella.example", "token": "tokens.initech.example",
+        ]),
     ] as [Named<JSON>])
   func aDamagedQuestionIsAnError(_ damaged: Named<JSON>) async throws {
     let (model, _) = try signInModel()
@@ -807,8 +853,8 @@ extension BoardModelSignInTests {
     await settle { signInRequests(sent).count == 2 }
 
     #expect(signInRequests(sent) == ["extension-signin", "extension-signin"])
-    let hosts = try JSON(encoding: SignInHosts.sample)
-    #expect(sent.value.last { $0.op == "extension-signin" }?.args == ["id": "fixture", "hosts": hosts])
+    let answer = try JSON(encoding: ApprovedSignIn.sample)
+    #expect(sent.value.last { $0.op == "extension-signin" }?.args == ["id": "fixture", "answer": answer])
   }
 
   @Test func cancelInTheTabSendsNothing() async throws {

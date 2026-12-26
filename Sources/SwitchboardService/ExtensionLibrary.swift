@@ -517,22 +517,21 @@ final class ExtensionLibrary: Sendable {
     return auth
   }
 
-  /// Opens the sign-in page, or answers the hosts that the user has to say yes to. `answered` is the user's yes to the
-  /// hosts that a question showed. The sign-in goes on after this returns. `signedIn` runs once sbd has saved the tokens
-  /// and loaded the source again.
+  /// Opens the sign-in page, or answers what the user has to say yes to. `answered` is the user's yes, which is the
+  /// value of the question that it answers. The sign-in goes on after this returns. `signedIn` runs once sbd has saved
+  /// the tokens and loaded the source again.
   func beginSignIn(
-    _ id: String, answered: SignInHosts?, save: Save, signedIn: @escaping @Sendable () -> Void
+    _ id: String, answered: ApprovedSignIn?, save: Save, signedIn: @escaping @Sendable () -> Void
   ) throws -> SignInAnswer {
     let auth = try changing.withLock { try requireSignIn(id).auth }
     return try auth.begin(
       check: { _ = try changing.withLock { try requireSignIn(id, through: auth) } },
-      isAllowed: { hosts in
+      isAllowed: { asked in
         try changing.withLock {
           let installed = try requireSignIn(id, through: auth)
-          let yes = ApprovedSignIn(server: auth.server.url.absoluteString, hosts: hosts)
-          if installed.approvedSignIn == yes { return true }
-          guard answered == hosts else { return false }
-          try remember(yes, of: id, installed, save)
+          if installed.approvedSignIn == asked { return true }
+          guard answered == asked else { return false }
+          try remember(asked, of: id, installed, save)
           return true
         }
       },

@@ -110,10 +110,12 @@ private struct ExtensionDetail: View {
         state(question == nil ? signIn : nil)
         if let question {
           SignInQuestionView(question: question, name: info.name) {
-            model.signIn(to: info.id, hosts: $0)
+            model.signIn(to: info.id, answer: $0)
           } cancel: {
             model.dropSignInQuestion(of: info.id)
           }
+          // The pane scrolls, so it limits no height itself. This one fits below the name and the longest state.
+          .frame(maxHeight: 300)
           .disabled(working)
         }
         buttons(signIn, asks: question != nil).disabled(working)

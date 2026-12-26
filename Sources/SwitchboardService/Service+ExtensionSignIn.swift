@@ -7,11 +7,11 @@ extension Service {
     let id = args["id"]?.string ?? ""
     switch op {
     case "extension-signin":
-      let answered = try args["hosts"].map { hosts in
+      let answered = try args["answer"].map { answer in
         do {
-          return try JSONCoding.convert(hosts, to: SignInHosts.self)
+          return try JSONCoding.convert(answer, to: ApprovedSignIn.self)
         } catch {
-          throw APIError("extension-signin needs the hosts as its question gave them")
+          throw APIError("extension-signin needs the answer as its question gave it")
         }
       }
       return try JSON(

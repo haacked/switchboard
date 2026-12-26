@@ -78,7 +78,8 @@ extension MCPOAuth.ServerMetadata {
   public var provesItsPage: Bool { promisesIssuer && !authorizationEndpoint.absoluteString.contains("?") }
 }
 
-/// The user's yes to the hosts of an extension's sign-in. It counts only for this server URL and these hosts.
+/// The hosts of an extension's sign-in at one server URL. sbd asks with this value, and the user's yes is the same value.
+/// sbd takes and remembers a yes only when it equals the value that sbd works out at that time.
 public struct ApprovedSignIn: Codable, Equatable, Sendable {
   public var server: String
   public var hosts: SignInHosts
@@ -89,11 +90,11 @@ public struct ApprovedSignIn: Codable, Equatable, Sendable {
   }
 }
 
-/// What sbd answers to a sign-in: one that began, or the hosts that the user has to say yes to first. After a question
-/// nothing waits in sbd.
+/// What sbd answers to a sign-in: one that began, or what the user has to say yes to first. After a question nothing
+/// waits in sbd.
 public enum SignInAnswer: Codable, Equatable, Sendable {
   case started(SignInStart)
-  case question(SignInHosts)
+  case question(ApprovedSignIn)
 
   private enum CodingKeys: String, CodingKey { case question }
 
@@ -101,15 +102,15 @@ public enum SignInAnswer: Codable, Equatable, Sendable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self =
       c.contains(.question)
-      ? .question(try c.decode(SignInHosts.self, forKey: .question)) : .started(try SignInStart(from: decoder))
+      ? .question(try c.decode(ApprovedSignIn.self, forKey: .question)) : .started(try SignInStart(from: decoder))
   }
 
   public func encode(to encoder: Encoder) throws {
     switch self {
     case .started(let start): try start.encode(to: encoder)
-    case .question(let hosts):
+    case .question(let asked):
       var c = encoder.container(keyedBy: CodingKeys.self)
-      try c.encode(hosts, forKey: .question)
+      try c.encode(asked, forKey: .question)
     }
   }
 }

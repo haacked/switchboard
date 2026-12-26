@@ -106,13 +106,19 @@ import Testing
   @Test func bothAnswersRoundTripAndADamagedQuestionThrows() throws {
     let start = SignInStart(attempt: "a", url: "https://a.test/x", timeoutSeconds: 5, opened: true)
     let hosts = SignInHosts(issuer: "a.test", page: "b.test", token: "a.test")
-    for answer in [SignInAnswer.started(start), .question(hosts)] {
+    let asked = ApprovedSignIn(server: "https://tickets.example.com/mcp", hosts: hosts)
+    for answer in [SignInAnswer.started(start), .question(asked)] {
       #expect(try JSONCoding.convert(answer, to: SignInAnswer.self) == answer)
     }
     let flat = try JSON(encoding: SignInAnswer.started(start))
     #expect(flat["attempt"] == "a")
 
-    for question in [JSON.null, "a.test", ["issuer": "a.test", "page": "b.test"]] {
+    let whole = try JSON(encoding: asked)
+    #expect(try JSON(encoding: SignInAnswer.question(asked)) == ["question": whole])
+    let parts: [JSON] = [
+      .null, "a.test", try JSON(encoding: hosts), ["server": .string(asked.server)], ["hosts": whole["hosts"] ?? .null],
+    ]
+    for question in parts + [["server": .string(asked.server), "hosts": ["issuer": "a.test", "page": "b.test"]]] {
       let damaged = JSON.object((flat.object ?? [:]).merging(["question": question]) { $1 })
       #expect(throws: (any Error).self) { try JSONCoding.convert(damaged, to: SignInAnswer.self) }
     }

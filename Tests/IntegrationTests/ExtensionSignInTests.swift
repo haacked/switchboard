@@ -252,7 +252,7 @@ import Testing
     #expect(b.browser.calls.first?.hasPrefix("\(b.oauth.pageOrigin)/authorize?") == true)
     #expect(try b.list("--refresh").items.count == 2)
     #expect(b.record?.hostsPassed == true)
-    let approved = ApprovedSignIn(server: b.fake.url.absoluteString, hosts: b.oauth.hosts)
+    let approved = b.asked
     #expect(try b.approvedSignIn() == approved)
 
     // Before any restart, so sbd still has the entry that it held in memory at the yes.
@@ -280,39 +280,150 @@ import Testing
     let b = try benchThatAsks()
     let other = try FakeMCP()
     other.requireSignIn(at: b.oauth)
-    let hosts = b.oauth.hosts
+    let (asked, hosts) = (b.asked, b.oauth.hosts)
     func finish(_ start: SignInStart) throws { _ = try b.waitForSignIn(start.attempt) }
 
     let swapped = SignInHosts(
       issuer: hosts.issuer, page: hosts.token, token: hosts.page, registration: hosts.registration)
     let partial = SignInHosts(issuer: hosts.issuer, page: hosts.page, token: hosts.token)
     for wrong in [swapped, partial] {
-      #expect(try b.beginSignIn(hosts: wrong) == .question(hosts), "\(wrong)")
+      let answer = ApprovedSignIn(server: asked.server, hosts: wrong)
+      #expect(try b.beginSignIn(answer: answer) == .question(asked), "\(wrong)")
       #expect(try b.approvedSignIn() == nil, "\(wrong)")
     }
     expectNothingSent(b, "after answers about other hosts")
-    try finish(b.startSignIn(hosts: hosts))
+    try finish(b.startSignIn(answer: asked))
 
     try b.add(b.withSignIn(url: other.url.absoluteString))
-    #expect(try b.beginSignIn() == .question(hosts), "another server URL")
+    let elsewhere = ApprovedSignIn(server: other.url.absoluteString, hosts: hosts)
+    #expect(try b.beginSignIn() == .question(elsewhere), "another server URL")
     try b.add(b.withSignIn())
     try finish(b.startSignIn())
 
     try b.sbd.sb("ext", "rm", Self.id)
     try b.add(b.withSignIn())
-    #expect(try b.beginSignIn() == .question(hosts), "a new install")
-    try finish(b.startSignIn(hosts: hosts))
+    #expect(try b.beginSignIn() == .question(asked), "a new install")
+    try finish(b.startSignIn(answer: asked))
 
     try b.oauth.movePage()
-    let moved = b.oauth.hosts
-    try #require(moved != hosts)
+    let moved = b.asked
+    try #require(moved != asked)
     #expect(try b.beginSignIn() == .question(moved), "another page")
-    #expect(try b.beginSignIn(hosts: hosts) == .question(moved), "a yes to the earlier page")
-    #expect(try b.approvedSignIn()?.hosts == hosts)
+    #expect(try b.beginSignIn(answer: asked) == .question(moved), "a yes to the earlier page")
+    #expect(try b.approvedSignIn() == asked)
     #expect(try b.progress() == SignInProgress(signedIn: true, waiting: false), "a question ends no sign-in")
-    try finish(b.startSignIn(hosts: moved))
-    #expect(try b.approvedSignIn()?.hosts == moved)
+    try finish(b.startSignIn(answer: moved))
+    #expect(try b.approvedSignIn() == moved)
     #expect(b.browser.calls.count == 4)
+  }
+
+  /// Which server the extension has when the yes comes. The question came for the first server.
+  enum ServerAtTheYes: String, Sendable { case first, second, secondAfterItsQuestion, firstAgain }
+  /// `first` and `second` name the server of the yes or of the remembered yes. `otherHosts` is the current server
+  /// with hosts that sbd doesn't ask about.
+  enum Yes: String, Sendable { case none, first, second, otherHosts }
+
+  struct YesRow: Sendable, CustomTestStringConvertible {
+    let server: ServerAtTheYes
+    let answer: Yes
+    let remembered: Yes
+    let starts: Bool
+    var testDescription: String { "\(server.rawValue), yes \(answer.rawValue), remembered \(remembered.rawValue)" }
+  }
+
+  /// A yes counts only when it is the value that sbd works out for the server and the hosts at that time.
+  @Test(
+    arguments: [
+      YesRow(server: .first, answer: .first, remembered: .none, starts: true),
+      YesRow(server: .first, answer: .otherHosts, remembered: .none, starts: false),
+      YesRow(server: .first, answer: .none, remembered: .none, starts: false),
+      YesRow(server: .first, answer: .none, remembered: .first, starts: true),
+      YesRow(server: .first, answer: .second, remembered: .none, starts: false),
+      YesRow(server: .second, answer: .first, remembered: .none, starts: false),
+      YesRow(server: .secondAfterItsQuestion, answer: .first, remembered: .none, starts: false),
+      YesRow(server: .second, answer: .none, remembered: .first, starts: false),
+      YesRow(server: .second, answer: .first, remembered: .first, starts: false),
+      YesRow(server: .second, answer: .second, remembered: .first, starts: true),
+      YesRow(server: .firstAgain, answer: .first, remembered: .none, starts: true),
+      YesRow(server: .firstAgain, answer: .second, remembered: .none, starts: false),
+    ])
+  func aYesCountsOnlyForTheServerThatSbdAsksAbout(_ row: YesRow) throws {
+    let b = try benchThatAsks()
+    let other = try FakeMCP()
+    other.requireSignIn(at: b.oauth)
+    let first = b.asked
+    let second = ApprovedSignIn(server: other.url.absoluteString, hosts: first.hosts)
+    func use(_ server: ApprovedSignIn) throws { try b.add(b.withSignIn(url: server.server)) }
+    if row.remembered != .none {
+      let remembered = row.remembered == .first ? first : second
+      try use(remembered)
+      _ = try b.waitForSignIn(b.startSignIn(answer: remembered).attempt)
+      try b.sbd.sb("ext", "signout", Self.id)
+      try use(first)
+    } else {
+      #expect(try b.beginSignIn() == .question(first))
+    }
+    let before = try b.approvedSignIn()
+    let (calls, sent) = (b.browser.calls.count, b.oauth.requests.count)
+    let current: ApprovedSignIn
+    switch row.server {
+    case .first: current = first
+    case .second, .secondAfterItsQuestion:
+      try use(second)
+      current = second
+      if row.server == .secondAfterItsQuestion { #expect(try b.beginSignIn() == .question(second)) }
+    case .firstAgain:
+      try use(second)
+      try use(first)
+      current = first
+    }
+    let swapped = SignInHosts(
+      issuer: first.hosts.issuer, page: first.hosts.token, token: first.hosts.page,
+      registration: first.hosts.registration)
+    let answer: ApprovedSignIn? =
+      switch row.answer {
+      case .none: nil
+      case .first: first
+      case .second: second
+      case .otherHosts: ApprovedSignIn(server: current.server, hosts: swapped)
+      }
+
+    let answered = try b.beginSignIn(answer: answer)
+
+    if row.starts {
+      guard case .started(let start) = answered else {
+        Issue.record("sbd asked about \(answered)")
+        return
+      }
+      _ = try b.waitForSignIn(start.attempt)
+      #expect(try b.approvedSignIn() == current)
+    } else {
+      #expect(answered == .question(current))
+      #expect(try b.approvedSignIn() == before)
+      #expect(b.browser.calls.count == calls)
+      let routes = b.oauth.requests.dropFirst(sent).map(\.route).filter { !$0.hasPrefix("/.well-known/") }
+      #expect(routes.isEmpty, "\(routes)")
+    }
+  }
+
+  /// The feeder types y only once the question is in the file that the pipe fills, and n when it never comes.
+  @Test func theQuestionShowsThroughAPipeBeforeSbReadsTheAnswer() throws {
+    let b = try benchThatAsks()
+    let shown = "\(b.sbd.home.path)/shown"
+    FileManager.default.createFile(atPath: shown, contents: nil)
+    let feeder = """
+      i=0; while [ $i -lt 100 ] && ! grep -q 'y/N' "$SHOWN"; do sleep 0.1; i=$((i+1)); done
+      if grep -q 'y/N' "$SHOWN"; then echo y; else echo n; fi; sleep 3
+      """
+    let command = ["/bin/sh", "-c", #""$@" | tee "$SHOWN""#, "sh", "\(Instance.bin)/sb", "ext", "signin", Self.id]
+
+    let r = try runCommand(
+      "/bin/sh", ["-c", "( \(feeder) ) | /usr/bin/script \"$@\"", "sh"] + scriptArguments(command),
+      env: b.sbd.environment(["SHOWN": shown]), timeout: 60)
+
+    let piped = (try? String(contentsOfFile: shown, encoding: .utf8)) ?? ""
+    #expect(names(b.oauth.hosts, in: piped), "\(piped)\n\(text(r))")
+    #expect(try b.approvedSignIn() == b.asked, "\(piped)\n\(text(r))")
   }
 
   /// The metadata changes right after the answer that the first question comes from.
@@ -331,7 +442,7 @@ import Testing
       if status == 0 {
         #expect(b.browser.calls.map { $0.hasPrefix("\(second.page)/authorize?") } == [true])
         #expect(b.oauth.registrations.count == 1 && b.oauth.codeGrants.count == 1)
-        #expect(try b.approvedSignIn()?.hosts == second)
+        #expect(try b.approvedSignIn() == b.asked)
         #expect(try b.state() == .ready)
       } else {
         expectNothingSent(b, "after a yes and a no")
@@ -342,15 +453,15 @@ import Testing
 
   @Test func aYesThatSbdCanNotSaveSendsNothing() throws {
     let b = try benchThatAsks()
-    let hosts = b.oauth.hosts
+    let asked = b.asked
 
     try b.withUnsavableConfig {
-      #expect(throws: (any Error).self) { try b.beginSignIn(hosts: hosts) }
+      #expect(throws: (any Error).self) { try b.beginSignIn(answer: asked) }
     }
 
     expectNothingSent(b, "after the save failed")
     try expectNoSignIn(b, "after the save failed")
-    #expect(try b.beginSignIn() == .question(hosts), "sbd kept the yes in memory")
+    #expect(try b.beginSignIn() == .question(asked), "sbd kept the yes in memory")
     expectNothingSent(b, "after the second question")
   }
 
@@ -370,7 +481,7 @@ import Testing
     #expect(try b.runSignIn().status == 1)
     #expect(b.oauth.codeGrants.count == 1, "a callback without the promised iss")
     b.oauth.promisesIssuer = false
-    #expect(try b.beginSignIn() == .question(b.oauth.hosts))
+    #expect(try b.beginSignIn() == .question(b.asked))
   }
 
   /// The second round has the same record with the mark, so only the missing mark stops the first one.
@@ -904,7 +1015,7 @@ import Testing
     try b.sbd.waitFor(s.id, "claude's pid") { $0.claudePid != nil }
     let ops = ["extension-signin", "extension-signin-wait", "extension-signin-cancel", "extension-signout"]
     let args: [String: JSON] = ["id": .string(Self.id), "attempt": .string(start.attempt)]
-    let answer = args.merging(["hosts": try JSON(encoding: b.oauth.hosts)]) { $1 }
+    let answer = args.merging(["answer": try JSON(encoding: b.asked)]) { $1 }
     let requests: [(op: String, args: [String: JSON])] = ops.map { ($0, args) } + [("extension-signin", answer)]
     let raw = requests.map { op, args in
       "printf '%s\\n' \(shellQuote(Instance.requestLine(op, args))) | \(ncCommand(to: b.sbd.home.socket));"

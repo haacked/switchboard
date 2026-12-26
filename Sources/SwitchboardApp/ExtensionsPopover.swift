@@ -33,7 +33,8 @@ struct ExtensionRow {
     (info.state == .needsApproval ? [.review] : []) + (info.updateAvailable == true ? [.update] : [])
   }
 
-  var canSignIn: Bool { info.enabled && info.approved && info.state != .needsApproval }
+  /// Whether sbd begins a sign-in in the browser for the extension now.
+  var canSignIn: Bool { info.signIn != nil && info.enabled && info.approved && info.state != .needsApproval }
 
   /// What the user can do about the sign-in in the browser. sbd begins none for an extension that is off or not
   /// approved, and it cancels and signs out in every state.

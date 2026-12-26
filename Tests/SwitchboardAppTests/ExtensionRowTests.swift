@@ -598,7 +598,7 @@ extension ExtensionRowTests {
   @MainActor
   @Suite struct DrawnSignInQuestion {
     /// 200 characters, with another one at `index`.
-    nonisolated private static func longHost(changedAt index: Int? = nil) -> String {
+    nonisolated static func longHost(changedAt index: Int? = nil) -> String {
       var host = Array(String(repeating: "made-up-x.", count: 20))
       host[199] = "t"
       if let index { host[index] = "w" }
@@ -606,7 +606,7 @@ extension ExtensionRowTests {
     }
 
     /// Four long hosts. The host of the role at place `role` differs at `index`.
-    private static func longHosts(changing role: Int? = nil, at index: Int? = nil) -> SignInHosts {
+    static func longHosts(changing role: Int? = nil, at index: Int? = nil) -> SignInHosts {
       let hosts = (0..<4).map { longHost(changedAt: $0 == role ? index : nil) }
       return SignInHosts(issuer: hosts[0], page: hosts[1], token: hosts[2], registration: hosts[3])
     }
@@ -659,6 +659,16 @@ extension ExtensionRowTests {
       #expect(text > scroll.documentVisibleRect.height)
     }
 
+    @Test func shortTextLeavesNoGapAboveTheButtonsInATallTab() throws {
+      let view = try HostedQuestion(Self.question(), size: CGSize(width: 900, height: 600))
+
+      let button = try #require(view.elements.button("Continue"))
+      let top = try #require(button.frame).maxY
+      let texts = view.elements.filter { $0.role == "AXStaticText" }.compactMap(\.frame)
+      let lowest = try #require(texts.map(\.minY).min())
+      #expect((0..<30).contains(lowest - top), "\(lowest - top) pt")
+    }
+
     /// A second click on Sign In can land on Continue.
     @Test func continueWaitsAndThenAnswersTheShownHosts() async throws {
       let start = ContinuousClock.now
@@ -698,7 +708,7 @@ extension ExtensionRowTests {
       try await view.waitUntilItCanContinue()
       #expect(ContinuousClock.now - start >= .seconds(1))
       view.press("Continue")
-      #expect(view.answers == [hosts])
+      #expect(view.answers.map(\.hosts) == [hosts])
     }
 
     /// Each poll can draw the view again.

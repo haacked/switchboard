@@ -81,7 +81,7 @@ private struct WorkItemsPane: View {
   @ViewBuilder private var list: some View {
     if let question {
       SignInQuestionView(question: question, name: source.title) {
-        model.signIn(to: source.id, hosts: $0)
+        model.signIn(to: source.id, answer: $0)
       } cancel: {
         model.dropSignInQuestion(of: source.id)
       }

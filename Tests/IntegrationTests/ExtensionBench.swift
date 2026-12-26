@@ -267,16 +267,19 @@ final class ExtensionBench {
     try #require(r.status == 0, "\(text(r))\n\(log)")
   }
 
-  /// Asks for a sign-in without waiting for its end, as the app does. `hosts` are the ones that the user said yes to.
-  func beginSignIn(hosts: SignInHosts? = nil) throws -> SignInAnswer {
+  /// What sbd asks about for the fake MCP server with the sign-in server's hosts as they are now.
+  var asked: ApprovedSignIn { ApprovedSignIn(server: fake.url.absoluteString, hosts: oauth.hosts) }
+
+  /// Asks for a sign-in without waiting for its end, as the app does. `answer` is what the user said yes to.
+  func beginSignIn(answer: ApprovedSignIn? = nil) throws -> SignInAnswer {
     var args: [String: JSON] = ["id": .string(Self.id)]
-    if let hosts { args["hosts"] = try JSON(encoding: hosts) }
+    if let answer { args["answer"] = try JSON(encoding: answer) }
     return try sbd.client.call("extension-signin", args, as: SignInAnswer.self, timeout: 60)
   }
 
   /// Begins a sign-in that must not ask.
-  func startSignIn(hosts: SignInHosts? = nil) throws -> SignInStart {
-    switch try beginSignIn(hosts: hosts) {
+  func startSignIn(answer: ApprovedSignIn? = nil) throws -> SignInStart {
+    switch try beginSignIn(answer: answer) {
     case .started(let start): return start
     case .question(let asked): throw TestError(description: "sbd asked about \(asked)")
     }

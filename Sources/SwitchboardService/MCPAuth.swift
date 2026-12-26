@@ -147,11 +147,11 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
   /// exchanges the code, and passes the tokens to `finish`. `check` throws to refuse the sign-in. It runs once a
   /// `cancel` can end this sign-in, so no change that cancels one falls between the two.
   ///
-  /// `isAllowed` says whether the user said yes to exactly these hosts. It runs, without a lock held, when the sign-in
-  /// uses different hosts and sbd could accept a callback that doesn't name the issuer. For false, this answers the
-  /// question, and nothing was registered, opened, or sent to a token endpoint.
+  /// `isAllowed` says whether the user said yes to exactly these hosts at this server URL. It runs, without a lock held,
+  /// when the sign-in uses different hosts and sbd could accept a callback that doesn't name the issuer. For false, this
+  /// answers the same value as the question, and nothing was registered, opened, or sent to a token endpoint.
   func begin(
-    check: () throws -> Void = {}, isAllowed: (SignInHosts) throws -> Bool, finish: @escaping Finish
+    check: () throws -> Void = {}, isAllowed: (ApprovedSignIn) throws -> Bool, finish: @escaping Finish
   ) throws -> SignInAnswer {
     let attempt = Attempt(id: OAuth.base64URL(random(9)))
     end("a newer sign-in replaced this one", next: attempt)
@@ -164,9 +164,10 @@ final class MCPAuth: ExtensionCredential, @unchecked Sendable {
       let hosts = try found.server.signInHosts(registers: server.oauth?.clientId == nil)
       if !hosts.isOneHost, !found.server.provesItsPage {
         try requireCurrent(attempt)
-        guard try isAllowed(hosts) else {
+        let asked = ApprovedSignIn(server: server.url.absoluteString, hosts: hosts)
+        guard try isAllowed(asked) else {
           try endWithQuestion(attempt)
-          return .question(hosts)
+          return .question(asked)
         }
       }
       let pkce = OAuthPKCE.make(random: random)

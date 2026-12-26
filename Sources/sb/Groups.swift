@@ -282,6 +282,8 @@ func isConfirmed(verb: String, _ count: String, _ list: String) throws -> Bool {
   }
   let question = "\(list)\n\(verb.prefix(1).uppercased() + verb.dropFirst()) \(count)? [y/N] "
   print(question.wrapped(columns: columns), terminator: "")
+  // A pipe holds the text back until `sb` ends, and the answer comes before that.
+  fflush(stdout)
   let answer = readLine()?.lowercased()
   return answer == "y" || answer == "yes"
 }
