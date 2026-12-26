@@ -687,6 +687,97 @@ extension Instance {
     #expect(sbd.ghMerges().isEmpty)
   }
 
+  /// Merge sends no message, so sb sends no `messages`. sbd's error then names the option.
+  @Test func choosingMergeWithAnotherOptionSaysThatItRunsOnItsOwn() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withMergeStub(github)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+    try sbd.poll()
+    let card: JSON = ["summary": "One review item.", "multiSelect": true, "options": [Self.fixes[0]]]
+    try sbd.setSummary(s.id, card.text)
+    let shown = try #require(try sbd.get(s.id).triage)
+    try #require(shown.options.prefix(2).map(\.label) == ["Fix item 3", "Merge #18303"], "\(shown.options)")
+    let sent = try sbd.sentTexts(s.id)
+
+    let r = try sbd.run(["choose", s.id, "1,2"])
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("\"Merge #18303\" runs on its own"), "\(r.stderr)")
+    #expect(try sbd.sentTexts(s.id) == sent)
+    #expect(sbd.ghMerges().isEmpty)
+  }
+
+  /// Makes `reviewer` the only one who requests changes on #18303, then polls.
+  private func requestChanges(_ github: FakeGitHub, _ sbd: Instance, by reviewer: String) throws {
+    let head = try #require(github.pr(MergeTests.number)["headRefOid"])
+    github.change(MergeTests.number) {
+      $0["reviewDecision"] = "CHANGES_REQUESTED"
+      $0["latestOpinionatedReviews"] = [
+        "nodes": [["author": ["login": .string(reviewer)], "state": "CHANGES_REQUESTED", "commit": ["oid": head]]]
+      ]
+    }
+    try sbd.poll(all: true)
+  }
+
+  /// The proxy holds sb's read of the card while a poll puts ann in place of bob, so Address the review keeps its
+  /// label and names another reviewer.
+  @Test(arguments: ["Address the review", "1,2"])
+  func choosingAnOptionIsRefusedOnceAPollChangesItsMessage(_ key: String) throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withMergeStub(github)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+    try sbd.poll()
+    let card: JSON = ["summary": "One review item.", "multiSelect": true, "options": [Self.fixes[0]]]
+    try sbd.setSummary(s.id, card.text)
+    try requestChanges(github, sbd, by: "bob")
+    let shown = try #require(try sbd.get(s.id).triage)
+    try #require(shown.options.prefix(2).map(\.label) == ["Fix item 3", "Address the review"], "\(shown.options)")
+    let sent = try sbd.sentTexts(s.id)
+
+    let proxy = try HoldingProxy(sbd, holding: "Address the review")
+    let choosing = try BackgroundSb(sbd, ["choose", s.id, key], env: ["SB_HOME": proxy.home.path])
+    try sbd.waitFor("sb's read of the card") { proxy.isHolding }
+    try requestChanges(github, sbd, by: "ann")
+    let now = try #require(try sbd.get(s.id).triage)
+    try #require(now.ref == shown.ref)
+    try #require(now.options.map(\.label) == shown.options.map(\.label))
+    try #require(now.options[1].message != shown.options[1].message)
+    proxy.release()
+    let r = try choosing.finish()
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("new item since you looked"), "\(r.stderr)")
+    #expect(try sbd.sentTexts(s.id) == sent)
+  }
+
+  /// The proxy holds sb's read of a card with one option while a poll adds Address the review as option 2. sb read no
+  /// such option, so the choice must not reach the one that sbd has now.
+  @Test(arguments: ["2", "Address the review", "1,2", "1,Address the review"])
+  func choosingAnOptionThatAppearsAfterTheReadIsRefused(_ key: String) throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withMergeStub(github)
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+    let card: JSON = ["summary": "One review item.", "multiSelect": true, "options": [Self.fixes[0]]]
+    try sbd.setSummary(s.id, card.text)
+    let shown = try #require(try sbd.get(s.id).triage)
+    try #require(shown.options.map(\.label) == ["Fix item 3"], "\(shown.options)")
+    let sent = try sbd.sentTexts(s.id)
+
+    let proxy = try HoldingProxy(sbd, holding: "Fix item 3")
+    let choosing = try BackgroundSb(sbd, ["choose", s.id, key], env: ["SB_HOME": proxy.home.path])
+    try sbd.waitFor("sb's read of the card") { proxy.isHolding }
+    try requestChanges(github, sbd, by: "bob")
+    let now = try #require(try sbd.get(s.id).triage)
+    try #require(now.ref == shown.ref)
+    try #require(now.options.dropFirst().first?.label == "Address the review", "\(now.options)")
+    proxy.release()
+    let r = try choosing.finish()
+
+    #expect(r.status != 0)
+    #expect(r.stderr.contains("no option"), "\(r.stderr)")
+    #expect(try sbd.sentTexts(s.id) == sent)
+  }
+
   /// The app names the ticked options by number.
   @Test func theAppsOptionsListSendsOneMessage() throws {
     let sbd = try Instance()

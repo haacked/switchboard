@@ -128,6 +128,11 @@ public struct TriageOption: Codable, Equatable, Sendable {
   /// sbd wrote its text, so `PRCrossCheck` does not read that text. Nil for every other option.
   public var byRule: Bool?
 
+  /// The text that a click on a `send` or `answer` option sends. Nil for every other action.
+  public var sentText: String? { isCheckable ? messageOrLabel : nil }
+
+  public var messageOrLabel: String { message ?? label }
+
   /// Whether the user gives the link of the Slack thread, because a `pause` option has none.
   public var needsThreadLink: Bool { action == .pause && until == nil }
 
@@ -153,7 +158,7 @@ public struct TriageOption: Codable, Equatable, Sendable {
   /// queue adds the PR to that queue.
   public func effect(mergeMethod: MergeMethod?) -> String {
     switch action {
-    case .send: return "Sends: \(oneLine(message ?? label, max: 200))"
+    case .send: return "Sends: \(oneLine(messageOrLabel, max: 200))"
     case .reply: return "Sends the text you type"
     case .merge: return mergeMethod?.enqueues == true ? "Adds the PR to its merge queue" : "Merges the PR"
     case .dismiss: return "Hides the merge card until the PR gets a new commit or a new turn starts"
@@ -166,7 +171,7 @@ public struct TriageOption: Codable, Equatable, Sendable {
     case .allow: return "Allows the prompt"
     case .allowAutoMode: return "Allows the prompt and switches the session to auto mode"
     case .deny: return "Denies the prompt"
-    case .answer: return "Answers: \(oneLine(message ?? label, max: 200))"
+    case .answer: return "Answers: \(oneLine(messageOrLabel, max: 200))"
     case .evaluateThreads: return "Asks the session to judge each review thread and change nothing"
     case .addressThreads: return "Asks the session to fix the checked threads and draft a reply to each thread"
     }
@@ -1320,7 +1325,7 @@ public enum Triage {
   /// their labels separated by commas, as `Card.match` reads them. Messages
   /// go one per line as a list, or alone for a single pick.
   public static func message(for picks: [TriageOption]) -> String {
-    let texts = picks.map { $0.message ?? $0.label }
+    let texts = picks.map(\.messageOrLabel)
     if picks.first?.action == .answer { return texts.joined(separator: ", ") }
     return texts.count == 1 ? texts[0] : texts.map { "- \($0)" }.joined(separator: "\n")
   }
