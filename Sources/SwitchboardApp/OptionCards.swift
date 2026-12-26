@@ -141,7 +141,7 @@ struct OptionPicks: Equatable {
     guard item.ref == ref else { return OptionPicks(ref: item.ref) }
     var kept = self
     kept.ticked = ticked.filter { number, option in
-      (try? item.option(String(number))) == option && item.isTickable(option) && !item.holdsAnswer(for: option)
+      (try? item.option(String(number))) == option && item.canTick(option)
     }
     return kept
   }
@@ -270,7 +270,7 @@ struct OptionList: View {
 
   private var submit: some View {
     let picks = current
-    let canTick = item.options.contains { item.isTickable($0) && !item.holdsAnswer(for: $0) }
+    let canTick = item.options.contains(where: item.canTick)
     return Button {
       model.choose(session.id, picks: picks)
     } label: {

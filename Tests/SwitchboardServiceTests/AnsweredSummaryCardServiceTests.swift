@@ -243,13 +243,10 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
   @Test func aSecondChoiceOnACardThatAQuestionKeepsIsRefused() throws {
     try Self.withCard { service, item in
       let question = "About decision 2: why not call it task?"
-      let asked = event(
-        "decision_asked", 5,
-        [
-          "ref": .string(item.ref), "number": 2, "askId": "ask-1", "text": "Why not call it task?",
-          "message": .string(question), "verdict": ["state": "needs_you", "reason": "Pick a way"],
-          "item": try JSON(encoding: item),
-        ])
+      let ask = DecisionAsk(
+        ref: item.ref, number: 2, askId: "ask-1", text: "Why not call it task?", message: question,
+        verdict: .init(state: .needsYou, reason: "Pick a way"), item: item)
+      let asked = event("decision_asked", 5, try JSON(encoding: ask).object ?? [:])
       service.queue.sync {
         for e in [
           decisionsOpened(4, ref: item.ref), asked, event("UserPromptSubmit", 6, ["prompt": .string(question)]),

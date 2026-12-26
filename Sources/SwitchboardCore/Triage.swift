@@ -433,6 +433,9 @@ public struct TriageItem: Codable, Equatable, Sendable {
   /// Whether the user ticks the option rather than clicks it.
   public func isTickable(_ option: TriageOption) -> Bool { multiSelect && option.isCheckable }
 
+  /// Whether the option's tick box works now. It doesn't while sbd holds an answer that the option would repeat.
+  public func canTick(_ option: TriageOption) -> Bool { isTickable(option) && !holdsAnswer(for: option) }
+
   /// The options that the keys name, in the options' order and each once.
   /// Every one must be tickable on a multi-select item.
   public func picks(_ keys: [String]) throws -> [TriageOption] {
@@ -539,7 +542,7 @@ extension SessionFacts {
         ref: event.data[Triage.answersKey]?.string, text: event.data["text"]?.string ?? "",
         held: Delivery.awaitsDelivered(event))
       guard message.held || message.ref != nil else { return }
-      track(message, first: event.data["first"]?.bool == true)
+      tracked.insert(message, at: event.data["first"]?.bool == true ? 0 : tracked.endIndex)
     case "delivered", "delivery_unknown":
       endHold(of: event.data["text"]?.string ?? "")
     case "triage":
@@ -561,36 +564,28 @@ extension SessionFacts {
   /// Keeps the messages that sbd still has to deliver. One can answer the card that `heldAsk` keeps on screen after the
   /// question's prompt dropped `sessionSummary`.
   private mutating func dropDeliveredMessages() {
-    setTracked((trackedMessages?.value ?? []).filter(\.held))
-  }
-
-  private mutating func track(_ message: TrackedMessage, first: Bool) {
-    var messages = trackedMessages?.value ?? []
-    messages.insert(message, at: first ? 0 : messages.endIndex)
-    setTracked(messages)
+    tracked.removeAll { !$0.held }
   }
 
   /// Ends the hold of the oldest held message with `text`.
   private mutating func endHold(of text: String) {
-    var messages = trackedMessages?.value ?? []
-    guard let i = messages.firstIndex(where: { $0.held && $0.text == text }) else { return }
-    if messages[i].ref == nil { messages.remove(at: i) } else { messages[i].held = false }
-    setTracked(messages)
+    guard let i = tracked.firstIndex(where: { $0.held && $0.text == text }) else { return }
+    if tracked[i].ref == nil { tracked.remove(at: i) } else { tracked[i].held = false }
   }
 
   /// Holds a launch's prompt that claude never read, at the front, where `SessionReplay` puts it.
   private mutating func holdAgain(_ prompt: String) {
-    var messages = trackedMessages?.value ?? []
     var message = TrackedMessage(ref: nil, text: prompt, held: true)
-    if let i = messages.firstIndex(where: { !$0.held && $0.text == prompt }) {
-      message.ref = messages.remove(at: i).ref
+    if let i = tracked.firstIndex(where: { !$0.held && $0.text == prompt }) {
+      message.ref = tracked.remove(at: i).ref
     }
-    messages.insert(message, at: 0)
-    setTracked(messages)
+    tracked.insert(message, at: 0)
   }
 
-  private mutating func setTracked(_ messages: [TrackedMessage]) {
-    trackedMessages = messages.isEmpty ? nil : Box(messages)
+  /// `trackedMessages` without its box.
+  private var tracked: [TrackedMessage] {
+    get { trackedMessages?.value ?? [] }
+    set { trackedMessages = newValue.isEmpty ? nil : Box(newValue) }
   }
 
   /// The ref of the session's own summary card, whether or not it gives the item, or nil without a card.
@@ -609,15 +604,13 @@ extension SessionFacts {
   var ownSummaryAnswered: Bool {
     guard let ref = ownSummaryRef else { return false }
     // The app deletes unsent text on a decision once no item shows the list, so only a submit answers a list.
-    let messaged =
-      trackedMessages?.value.contains { $0.ref == ref } == true
-      && sessionSummary?.value.decisions.formList == false
+    let messaged = tracked.contains { $0.ref == ref } && sessionSummary?.value.decisions.formList == false
     return messaged || (submittedDecisionsRef == ref && decisionsDelivery != .unknown)
   }
 
   /// Whether sbd holds an answer to the card that `ref` names, in its queue or in a paste that hasn't ended.
   func answerHeld(to ref: String) -> Bool {
-    trackedMessages?.value.contains { $0.held && $0.ref == ref } == true
+    tracked.contains { $0.held && $0.ref == ref }
       || (submittedDecisionsRef == ref && decisionsDelivery == .sending)
   }
 
