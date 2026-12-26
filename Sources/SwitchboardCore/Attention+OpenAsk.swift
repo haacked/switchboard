@@ -32,7 +32,7 @@ extension SessionFacts {
   /// shows its card.
   func cardAskRef(kind: SessionKind) -> String? {
     guard Triage.summarizes(kind), sessionSummary?.value.asks == true else { return nil }
-    return Triage.summaryRef(sessionSummaryId)
+    return ownSummaryRef
   }
 
   /// `cardAskRef` when the item of `verdict` is that card. A prompt, a due pause, or a held ask gives another item.

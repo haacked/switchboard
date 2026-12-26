@@ -137,12 +137,14 @@ extension Service {
     // The ref lets `send` record that the user's message answered a rule's item. `send` drops it for a choice
     // made inside Claude Code, as by the Manager.
     let insideClaude = args["insideClaude"] ?? false
+    // Only `choose` knows whose option the user picked. The text can be the same as a PR rule's message.
+    let answersCard = item.source == .session && option.byRule != true && !option.action.isReviewThreads
     func send(_ text: String, via: String) -> Request {
       Request(
         op: "send",
         args: [
           "session": session, "text": .string(text), "ref": .string(item.ref), "insideClaude": insideClaude,
-          "via": .string(via),
+          "via": .string(via), "answersCard": .bool(answersCard),
         ])
     }
     func reviewed() throws -> (MergeReview, PRSummary) {

@@ -50,7 +50,7 @@ A card whose item has two or more decisions (see [Decision lists](#decision-list
 
 ## Session summaries
 
-A session writes its Inbox card at the end of a turn that needs you, and sbd shows it until the session's next turn starts. `sb summary set` reads the card as JSON on stdin, for the session in `$SB_SESSION_ID` or the one it names:
+A session writes its Inbox card at the end of a turn that needs you, and sbd shows it until the session's next turn starts. While something blocks Claude from taking your answer to the card, the Inbox shows that instead (see [Messages](sessions.md#messages)). `sb summary set` reads the card as JSON on stdin, for the session in `$SB_SESSION_ID` or the one it names:
 
 ```json
 {
