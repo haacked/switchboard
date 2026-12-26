@@ -26,6 +26,8 @@ struct KeptDraft: Equatable, Identifiable {
   var question: String?
   var url: String?
   var mayBePosted = false
+  /// True while the session's item lists a post of the reply as running.
+  var posting = false
 
   var id: String { key }
 }
@@ -292,6 +294,7 @@ final class MessageDrafts {
       .union(Self.decisionKeys(sessions.filter { $0.stepList != nil }))
       .union(Self.cardKeys(sessions))
     let posted = Self.postedTexts(sessions)
+    let posting = Self.postingKeys(sessions)
     return drafts.compactMap { key, draft in
       guard let (kind, session) = Self.keptTarget(key), listed.contains(session), !shown.contains(key), draft.isEdited,
         posted[key] != TriageDrafts.trimBlankLines(draft.text)
@@ -300,7 +303,7 @@ final class MessageDrafts {
         key: key, kind: kind, session: session, text: draft.text,
         label: draft.source?.label ?? (kind == .answer || kind == .question ? Self.decisionLabel(key) : nil),
         question: draft.source?.question, url: draft.source?.url,
-        mayBePosted: draft.source?.mayBePosted == true)
+        mayBePosted: draft.source?.mayBePosted == true, posting: posting.contains(key))
     }.sorted { $0.key.compare($1.key, options: .numeric) == .orderedAscending }
   }
 
@@ -311,6 +314,15 @@ final class MessageDrafts {
       if case .posted(_, _, let text) = draft.post { texts[key] = TriageDrafts.trimBlankLines(text) }
     }
     return texts
+  }
+
+  /// The reply key of each draft that an item lists with a running post. The app's own `postingDrafts` lacks a post
+  /// that `sb draft post` or an earlier run of the app started.
+  private static func postingKeys(_ sessions: [SessionSummary]) -> Set<String> {
+    Set(
+      listedDrafts(sessions).filter {
+        if case .posting = $0.draft.post { true } else { false }
+      }.map(\.key))
   }
 
   func draft(for key: String) -> MessageField.Draft {

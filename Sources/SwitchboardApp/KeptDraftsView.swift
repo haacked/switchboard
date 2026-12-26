@@ -111,7 +111,7 @@ struct KeptDraftView: View {
   }
 
   var body: some View {
-    let posting = model.postingDrafts.contains(draft.key)
+    let posting = draft.posting || model.postingDrafts.contains(draft.key)
     VStack(alignment: .leading, spacing: 4) {
       if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
       if let question = draft.question {
