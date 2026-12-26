@@ -14,7 +14,9 @@
 #   those parts hold.
 # - The part before the last runs every other test target that does not need the
 #   app. The suites of SwitchboardServiceTests, which wait on sockets and child
-#   processes, share slots 0 to <shards>-1. Slot <shards> runs the rest.
+#   processes, share slots 0 and 1, or slot 0 with one shard. Slot <shards> runs
+#   the rest. A CI runner has 3 CPUs. With more processes, the tests that limit
+#   their own time fail.
 # - The last part runs SwitchboardAppTests and MacOnlyTests (use_part_targets in
 #   bin/lib/swift-testing.sh says why). Slot 0 runs MacOnlyTests except
 #   MeasureTests, slot <shards> runs SwitchboardAppTests, and slot <shards>+1
@@ -68,7 +70,7 @@ plan=$(awk -F/ -v weights="$weights" '
     p = int(b / n) + 1
     s = b % n
   }
-  BEGIN { split_parts = parts > 1; integration = split_parts ? parts - 2 : 1 }
+  BEGIN { split_parts = parts > 1; integration = split_parts ? parts - 2 : 1; service = n < 2 ? n : 2 }
   { key = $2
     gsub(/\./, "\\.", key)
     p = parts
@@ -76,7 +78,7 @@ plan=$(awk -F/ -v weights="$weights" '
     if ($2 == quiet) s = n + 1
     else if (split_parts && $2 ~ /^MacOnlyTests($|\.)/) s = 0
     else if ($2 ~ /^(IntegrationTests|MacOnlyTests)($|\.)/) place(0, n * integration, $1)
-    else if (split_parts && $2 ~ /^SwitchboardServiceTests($|\.)/) place(n * integration, n, $1)
+    else if (split_parts && $2 ~ /^SwitchboardServiceTests($|\.)/) place(n * integration, service, $1)
     else if (split_parts && $2 !~ /^SwitchboardAppTests($|\.)/) p = parts - 1
     slot = p " " s
     keys[slot] = (slot in keys) ? keys[slot] "|" key : key }

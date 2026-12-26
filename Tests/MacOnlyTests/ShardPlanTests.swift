@@ -92,7 +92,7 @@ private let measureFilter = "^(MacOnlyTests\\.MeasureTests)/"
       ])
   }
 
-  /// SwitchboardServiceTests shares its part's slots, and the other unit test
+  /// SwitchboardServiceTests shares slots 0 and 1 of its part, and the other unit test
   /// targets run in a process of their own. So do the suites of MacOnlyTests,
   /// so the app tests' time limits never wait behind tests that block threads.
   @Test func threePartsRunIntegrationThenTheUnitTestsThenTheTestsThatNeedTheApp() throws {
@@ -123,6 +123,18 @@ private let measureFilter = "^(MacOnlyTests\\.MeasureTests)/"
         PlanLine(part: 3, slot: 2, filter: "^(SwitchboardAppTests\\.FxA)/"),
         PlanLine(part: 3, slot: 3, filter: measureFilter),
       ])
+  }
+
+  /// The CI runner has 3 CPUs, so more processes make the tests that limit their own time fail.
+  @Test(arguments: [("1", [0, 1]), ("2", [0, 1, 2]), ("4", [0, 1, 4])])
+  func theServiceTestsShareAtMostTwoSlots(_ shards: String, _ slots: [Int]) throws {
+    let tests = ["SwitchboardCoreTests.FxU/u()"] + (1...8).map { "SwitchboardServiceTests.Fx\($0)/s()" }
+
+    let r = try plan([shards, "3"], tests: tests)
+
+    #expect(r.status == 0, "\(r.stderr)")
+    #expect(lines(r).map(\.part) == slots.map { _ in 2 })
+    #expect(lines(r).map(\.slot) == slots)
   }
 
   @Test func everyTestMatchesExactlyOneFilterAcrossTheParts() throws {
