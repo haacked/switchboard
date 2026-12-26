@@ -382,6 +382,9 @@ private enum MermaidDiagrams {
     ("[^a`]`\nsecret]", "[^a]\nsecret]"), ("[^a\\]\nsecret]", "[^a]\nsecret]"), ("> [^a\n> secret]", "[^a\nsecret]"),
     ("x[^a[b]: c\nsecret]", "x[^a[b]: c\nsecret]"), ("\\\\[^a[b]: c\nsecret]", "\\[^a[b]: c\nsecret]"),
     ("[^]: c [^a\nsecret]", "[^]: c [^a\nsecret]"), ("[^a b]: c [^a\nsecret]", "[^a b]: c [^a\nsecret]"),
+    ("see [^a[b]: c\nsecret]", "see [^a[b]: c\nsecret]"), ("x [^a[^b]: c\nsecret]", "x [^a[^b]: c\nsecret]"),
+    ("1 + 2 [^a[b]: c\nsecret]", "1 + 2 [^a[b]: c\nsecret]"), ("1.[^a[b]: c\nsecret]", "1.[^a[b]: c\nsecret]"),
+    ("a>[^a[b]: c\nsecret]", "a>[^a[b]: c\nsecret]"),
     ("[^\u{301}a\nsecret]", "[^\u{301}a\nsecret]"), ("\u{600}[^a\nsecret]", "\u{600}[^a\nsecret]"),
   ])
   func aBracketThatCitesNoFootnoteKeepsItsText(_ markdown: String, _ drawn: String) {
@@ -392,7 +395,8 @@ private enum MermaidDiagrams {
   @Test(arguments: [
     ("[^b]", "[^b]: Note"), ("[^b]", "\r\r[^b]: Note"), ("[^b]", "\t- a\n\n[^b]:Note"), ("[^b]", "- [^b]: Note"),
     ("[^b]", "*\t[^b]: Note"), ("[^b]", "+ [^b]: Note"), ("[^b]", "1) [^b]: Note"), ("[^b]", ">[^b]: Note"),
-    ("[^b]", "> 1. [^b]: Note"), ("[^b]", "[^a]:[^b]: Note"), ("[^b]", "[^a]: [^b]: Note"),
+    ("[^b]", "> 1. [^b]: Note"), ("[^b]", ">- 123456789. [^b]: Note"), ("[^b]", "[^a]:[^b]: Note"),
+    ("[^b]", "[^a]: [^b]: Note"),
     ("[^ b\t]", "[^b]: Note"), ("[^a`[`b]", "[^a`[`b]: Note"), ("[^a\\[b]", "[^a\\[b]: Note"),
     ("[^stra\u{DF}e]", "[^STRASSE]: Note"), ("[^a\0b]", "[^a\u{FFFD}b]: Note"), ("[^a\u{FFFD}b]", "[^a\0b]: Note"),
     ("[^\u{301}b]", "[^\u{301}b]: Note"),
@@ -412,11 +416,11 @@ private enum MermaidDiagrams {
       ])
   }
 
-  @Test(.timeLimit(.minutes(1)), arguments: ["[^", "[^a]", ">[^", " [^a"])
+  @Test(.timeLimit(.minutes(1)), arguments: ["[^", "[^a]", ">[^", " [^a", " [^a]:", " 1. "])
   func aLongTextOfBracketsKeepsItsText(_ piece: String) {
     let markdown = "x" + String(repeating: piece, count: 20_000)
 
-    #expect(MarkdownBlock.parse(markdown).map(\.plainText) == [markdown])
+    #expect(MarkdownBlock.parse(markdown).map(\.plainText) == [markdown.trimmingCharacters(in: .whitespaces)])
   }
 
   @Test func detailsAndSummary() {

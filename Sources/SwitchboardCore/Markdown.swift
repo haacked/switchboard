@@ -176,23 +176,32 @@ public enum MarkdownBlock: Equatable, Sendable {
     return body(document)
   }
 
-  /// Whether the text holds a `[^label]:` that cmark-gfm could read as a footnote's definition. The label holds no
-  /// space, tab, or line break. Only a line's start, white space, a quote's `>`, or a byte order mark can come directly
-  /// before the text's first definition.
+  /// Whether a line holds a `[^label]:` that cmark-gfm could read as a footnote's definition. The label holds no space,
+  /// tab, or line break. Only white space and the marks of quotes and lists come before the line's first definition.
   private static func canDefineAFootnote(_ markdown: String) -> Bool {
     guard markdown.utf8.contains(UInt8(ascii: "^")) else { return false }
     let scalars = Array(markdown.unicodeScalars)
+    // cmark-gfm skips a byte order mark at the start of the text.
+    var lineStart: Int? = scalars.first == "\u{FEFF}" ? 1 : 0
     var labelStart: Int?
     for (i, c) in scalars.enumerated() {
       let next = i + 1 < scalars.count ? scalars[i + 1] : nil
       switch c {
-      case " ", "\t", "\n", "\r": labelStart = nil
+      case " ", "\t": labelStart = nil
+      case "\n", "\r":
+        labelStart = nil
+        lineStart = i + 1
       case "]":
         if let labelStart, i > labelStart, next == ":" { return true }
         labelStart = nil
-      case "[" where labelStart == nil && next == "^":
-        if i == 0 || " \t\n\r>\u{FEFF}".unicodeScalars.contains(scalars[i - 1]) { labelStart = i + 2 }
       default: break
+      }
+      if let start = lineStart, i >= start, !" \t>-+*.)0123456789".unicodeScalars.contains(c) {
+        let marks = String(String.UnicodeScalarView(scalars[start..<i]))
+        if c == "[", next == "^", marks.wholeMatch(of: #/(?:[ \t>]|[-+*][ \t]|[0-9]{1,9}[.)][ \t])*/#) != nil {
+          labelStart = i + 2
+        }
+        lineStart = nil
       }
     }
     return false
