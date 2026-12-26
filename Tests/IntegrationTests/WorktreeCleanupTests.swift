@@ -197,6 +197,9 @@ private func tmuxHas(_ t: Terminals, _ target: String) throws -> Bool {
 
     #expect(sent.status == 0, Comment(rawValue: sent.stderr))
     try #require(cleanup.done.wait(timeout: .now() + 60) == .success)
+    let cleaned = try #require(cleanup.result).get()
+    #expect(cleaned.status == 0, Comment(rawValue: cleaned.stderr))
+    #expect(!FileManager.default.fileExists(atPath: s.cwd))
     #expect(try sbd.client.sessions().map(\.id) == [s.id])
     #expect(try sbd.events(s.id).contains { $0.kind == "sent" && $0.data["text"]?.string == "one more thing" })
   }

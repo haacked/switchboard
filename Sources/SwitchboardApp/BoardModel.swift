@@ -1739,25 +1739,13 @@ final class BoardModel: ObservableObject {
       advance: inboxAdvance(for: id, finishes: answers && inboxItemFinishes(id, message: true)))
   }
 
-  /// Marks each field in `texts` that still holds its text as sent to the session, so that a refresh keeps the text
-  /// when the session goes. It marks them before sbd answers, because the session can go first. The caller runs the
-  /// closure once sbd accepts the text.
-  private func noteSent(_ texts: [(key: String, text: String)], to session: String) -> () -> Void {
+  /// Stores a copy of each text that the user sends to the session, with the key of its field, so that the text
+  /// outlives the field and the session. It stores them before sbd answers, because the session can go first. The
+  /// caller runs the closure once sbd accepts the request.
+  private func noteSent(_ texts: [(field: String, text: String)], to session: String) -> () -> Void {
     let name = sessionNames.name(session)
-    let keys = texts.filter { messageDrafts.noteSent($0.key, $0.text, to: name) }.map(\.key)
-    return { [messageDrafts] in for key in keys { messageDrafts.noteAccepted(key) } }
-  }
-
-  /// Does what `noteSent` does for the text of a Reply option. An Operator answer has a field of its own in the
-  /// store. Any other reply's field goes with its item, so this stores a copy of the text until sbd accepts it.
-  private func noteSentReply(_ text: String, to session: String) -> () -> Void {
-    let name = sessionNames.name(session)
-    let field = MessageDrafts.operatorAnswerKey(session: session)
-    if messageDrafts.noteSent(field, text, to: name) { return { [messageDrafts] in messageDrafts.noteAccepted(field) } }
-    let key = MessageDrafts.sentReplyKey(session: session)
-    messageDrafts.draft(for: key).text = text
-    _ = messageDrafts.noteSent(key, text, to: name)
-    return { [messageDrafts] in if messageDrafts.draft(for: key).text == text { messageDrafts.remove(key) } }
+    let keys = texts.compactMap { messageDrafts.noteSent($0.field, $0.text, session: session, name: name) }
+    return { [messageDrafts] in for key in keys { messageDrafts.remove(key) } }
   }
 
   func keptImages(_ kept: KeptDraft) -> [MessageField.Draft.Image] {
@@ -2032,11 +2020,14 @@ final class BoardModel: ObservableObject {
     if let threads { args["threads"] = Self.threadIDs(threads) }
     if let seen { args["seen"] = Self.threadIDs(seen) }
     if merge { merging.insert(session) }
-    let accepted = action == .reply ? text.map { noteSentReply($0, to: session) } : nil
+    // The text of a review request is the reviewers, which the user picked.
+    let typed = action == .reply || action == .pause ? text : nil
+    let accepted = noteSent(
+      typed.map { [(MessageDrafts.optionKey(ref: ref, option: number), $0)] } ?? [], to: session)
     perform(
       "choose", args, on: action.isSlow ? slowWork : nil,
       then: { _ in
-        accepted?()
+        accepted()
         sent?()
       },
       finally: {
@@ -2110,7 +2101,7 @@ final class BoardModel: ObservableObject {
     case .text(let text): args["text"] = .string(text)
     case .skip: args["skip"] = true
     }
-    var typed: (key: String, text: String)?
+    var typed: (field: String, text: String)?
     if case .text(let text) = reply {
       typed = (MessageDrafts.otherAnswerKey(session: session, ref: ref, decision: number), text)
     }
@@ -2149,7 +2140,7 @@ final class BoardModel: ObservableObject {
   /// A second request with the same key does nothing until sbd answers the first. `typed` is the text that the
   /// request sends and the key of its field.
   private func decide(
-    _ session: String, _ op: String, _ args: [String: JSON], key: String, typed: (key: String, text: String)? = nil,
+    _ session: String, _ op: String, _ args: [String: JSON], key: String, typed: (field: String, text: String)? = nil,
     then: (() -> Void)? = nil, advance: InboxAdvance? = nil
   ) {
     guard !deciding.contains(key) else { return }
@@ -2499,10 +2490,13 @@ final class BoardModel: ObservableObject {
     let posting = Set(drafts.map { MessageDrafts.replyKey(session: session, ref: ref, number: $0.number) })
       .subtracting([key]).intersection(postingDrafts)
     let advance = inboxAdvance(for: session, finishes: inboxItemFinishes(session, posting: number), drafts: posting)
+    guard !postingDrafts.contains(key) else { return }
     messageDrafts.notePosting(key)
+    let accepted = noteSent([(key, text)], to: session)
     performOnce(
       key, in: \.postingDrafts, "draft-post", args, on: slowWork,
       then: { _ in
+        accepted()
         self.draftErrors[key] = nil
         let field = self.replyField(session: session, ref: ref, number: number)
         if field.text == text { field.text = "" }

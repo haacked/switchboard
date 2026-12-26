@@ -10,19 +10,27 @@ import Testing
 @MainActor
 @Suite struct SentDraftTests {
   enum Field: String, CaseIterable, Sendable {
-    case message, imageAlone, operatorAnswer, replyOption, cardMessage, cardAnswer, otherAnswer, ask
+    case message, imageAlone, operatorAnswer, replyOption, pauseOption, gitHubReply, cardMessage, cardAnswer,
+      otherAnswer, ask
 
     var op: String {
       switch self {
       case .message, .imageAlone: "send"
-      case .operatorAnswer, .replyOption: "choose"
+      case .operatorAnswer, .replyOption, .pauseOption: "choose"
+      case .gitHubReply: "draft-post"
       case .cardMessage, .cardAnswer: "answer"
       case .otherAnswer: "decision-answer"
       case .ask: "decision-ask"
       }
     }
 
-    var text: String { self == .imageAlone ? "" : "Use rg." }
+    var text: String {
+      switch self {
+      case .imageAlone: ""
+      case .pauseOption: "https://acme.slack.com/archives/C0123ABCD/p1700000000000100"
+      default: "Use rg."
+      }
+    }
   }
 
   private static let ref = "session:3"
@@ -49,13 +57,15 @@ import Testing
         title: "Operator: Merge #7?", kind: .question, summary: "",
         options: [TriageOption(label: "Reply", action: .reply)], source: .report, ref: "report:7")
     }
+    if field == .gitHubReply { s = withDrafts("a", [.ready(replyTarget)]) }
     let model = appliedModel([s, needsItem("b")])
     let draft =
       switch field {
       case .message, .imageAlone: model.messageDraft(for: s)
       case .operatorAnswer: model.inboxDraft(for: s)
       // The option's field belongs to its view.
-      case .replyOption: MessageField.Draft()
+      case .replyOption, .pauseOption: MessageField.Draft()
+      case .gitHubReply: model.replyDraft(session: "a", ref: "summary:1", number: 1, initial: "Draft 1")
       case .cardMessage: model.draft(for: try card("permission")).messageField
       case .cardAnswer: model.draft(for: try card("question")).typed[0]
       case .otherAnswer: model.otherAnswerDraft(session: "a", ref: ref, decision: 1)
@@ -72,15 +82,21 @@ import Testing
     switch field {
     case .message, .imageAlone: draft.submit("a", to: model)
     case .operatorAnswer: draft.submit("a", ref: "report:7", to: model)
-    case .replyOption:
+    case .gitHubReply: model.postDraft("a", ref: "summary:1", number: 1, text: draft.text)
+    case .replyOption, .pauseOption:
       TextOption.submit(
         Binding(get: { draft.text }, set: { draft.text = $0 }), session: "a", ref: "summary:1", option: 1,
-        action: .reply, to: model)
+        action: field == .pauseOption ? .pause : .reply, to: model)
     case .cardMessage: model.answer(try card("permission"), behavior: "deny", message: draft.trimmed)
     case .cardAnswer: model.answer(try card("question"), answers: [draft.trimmed])
     case .otherAnswer: model.answerDecision("a", ref: ref, number: 1, .text(draft.trimmed)) { draft.text = "" }
     case .ask: model.askDecision("a", ref: ref, number: 1, text: draft.trimmed) { draft.text = "" }
     }
+  }
+
+  private static func idle(_ model: BoardModel) -> Bool {
+    model.sending.isEmpty && model.answering.isEmpty && model.deciding.isEmpty && model.choosing.isEmpty
+      && model.postingDrafts.isEmpty
   }
 
   private static func aGoes(_ model: BoardModel) { model.apply(.success([needsItem("b")]), followups: nil) }
@@ -94,10 +110,7 @@ import Testing
 
     try Self.submit(field, draft, model)
     if goneFirst { Self.aGoes(model) }
-    await settle {
-      !sbd.sent.ops.isEmpty && model.sending.isEmpty && model.answering.isEmpty && model.deciding.isEmpty
-        && model.choosing.isEmpty
-    }
+    await settle { !sbd.sent.ops.isEmpty && Self.idle(model) }
     // The session can lose its item before it goes.
     if !goneFirst { model.apply(.success([prompted(needsItem("a")), needsItem("b")]), followups: nil) }
     Self.aGoes(model)
@@ -139,6 +152,64 @@ import Testing
     #expect(model.keptDrafts.isEmpty)
   }
 
+  /// The field stays editable while sbd answers.
+  @Test(arguments: Field.allCases, [false, true])
+  func theSentTextIsKeptAndNotALaterEdit(_ field: Field, afterTheAnswer: Bool) async throws {
+    let (model, draft) = try Self.model(field)
+    let sbd = FakeSelfDrivingSbd()
+    sbd.refuse(field.op, "a is being deleted")
+    model.send = sbd.send
+
+    try Self.submit(field, draft, model)
+    if afterTheAnswer { await settle { !sbd.sent.ops.isEmpty && Self.idle(model) } }
+    draft.text = "note to self"
+    draft.images = []
+    Self.aGoes(model)
+
+    #expect(model.goneSessionDrafts.map(\.text) == [field.text])
+    #expect(model.goneSessionDrafts.map(\.images) == [field == .imageAlone ? 1 : 0])
+  }
+
+  @Test func theTextsOfTwoReplyOptionsAreBothKept() async throws {
+    let model = appliedModel([needsItem("a"), needsItem("b")])
+    let sbd = FakeSelfDrivingSbd()
+    sbd.refuse("choose", "a is being deleted")
+    model.send = sbd.send
+
+    model.choose("a", ref: "summary:1", option: 1, action: .reply, text: "First.")
+    model.choose("a", ref: "summary:1", option: 2, action: .reply, text: "Second.")
+    await settle { model.choosing.isEmpty }
+    Self.aGoes(model)
+
+    #expect(model.goneSessionDrafts.map(\.text) == ["First.", "Second."])
+  }
+
+  enum Generated: String, CaseIterable, Sendable { case buttonMessage, pickedOption, reviewers }
+
+  /// The user typed none of these, so they leave no row, and they don't replace the copy of what the user typed.
+  @Test(arguments: Generated.allCases)
+  func aTextThatTheAppMadeIsNotKept(_ made: Generated) async throws {
+    let (model, draft) = try Self.model(.message)
+    let sbd = FakeSelfDrivingSbd()
+    let ops = ["send", "answer", "choose"]
+    for op in ops { sbd.refuse(op, "a is being deleted") }
+    func sends() -> Int { ops.map(sbd.count).reduce(0, +) }
+    model.send = sbd.send
+    draft.submit("a", to: model)
+    await settle { !sbd.sent.ops.isEmpty && Self.idle(model) }
+
+    switch made {
+    case .buttonMessage: model.send("a", "Merge main into the branch.")
+    case .pickedOption: model.answer(try Self.card("question"), answers: ["Red"])
+    case .reviewers: model.choose("a", ref: "summary:1", option: 1, action: .requestReview, text: "ann,bob")
+    }
+    await settle { sends() == 2 && Self.idle(model) }
+    Self.aGoes(model)
+
+    #expect(sends() == 2)
+    #expect(model.goneSessionDrafts.map(\.text) == ["Use rg."])
+  }
+
   /// While the session is listed, its own field shows the text.
   @Test func aRefusedMessageOfAListedSessionHasNoKeptRow() async throws {
     let (model, draft) = try Self.model(.message)
@@ -159,7 +230,7 @@ import Testing
     defer { try? FileManager.default.removeItem(atPath: folder) }
     let drafts = MessageDrafts(folder: folder)
     drafts.draft(for: "a").text = "Use rg."
-    #expect(drafts.noteSent("a", "Use rg.", to: "charts"))
+    #expect(drafts.noteSent("a", "Use rg.", session: "a", name: "charts") != nil)
     drafts.saveNow()
 
     let kept = MessageDrafts(folder: folder).keptDrafts([needsItem("b")])
