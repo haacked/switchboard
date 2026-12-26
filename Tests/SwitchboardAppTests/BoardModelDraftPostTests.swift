@@ -99,7 +99,8 @@ enum LostDraft: String, CaseIterable, CustomTestStringConvertible, Sendable {
   }
 }
 
-/// What the Inbox draws in place of session `a`'s item. sbd still lists the item and its draft of `summary:1`.
+/// What the Inbox draws in place of session `a`'s item, which still lists its draft of `summary:1`. sbd sends a due
+/// pause's item without drafts, so `duePause` checks that the app doesn't depend on that.
 enum HiddenItem: String, CaseIterable, CustomTestStringConvertible, Sendable {
   case failedRemoval, duePause
 
