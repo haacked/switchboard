@@ -88,9 +88,9 @@ extension Service {
 
   /// Merges or enqueues the session's PR by `method` and records a `merge` event with the attempt.
   ///
-  /// After a merge it resumes the session with a message. After an enqueue it sets a queue wait. A session marked
-  /// done gets neither. A failed command throws its error after the record. The caller must not hold the state
-  /// queue, because the gh command runs outside it.
+  /// After a merge it resumes the session with a message, which waits in the queue when claude can't start. After an
+  /// enqueue it sets a queue wait. A session marked done gets neither. A failed command throws its error after the
+  /// record. The caller must not hold the state queue, because the gh command runs outside it.
   func landPR(_ id: String, pr: PullRequest, method: MergeMethod) throws -> MergeAttempt {
     let error: String?
     if GitLab.isMR(pr.id) {
@@ -109,7 +109,14 @@ extension Service {
         if method.enqueues {
           try waitForQueue(id, pr)
         } else {
-          _ = try deliver(id, "PR #\(pr.number) merged; finish the post-merge steps", by: .sbd, trigger: .merge)
+          let text = "PR #\(pr.number) merged; finish the post-merge steps"
+          var extra: [String: JSON] = [:]
+          do {
+            _ = try deliver(
+              id, text, by: .sbd, trigger: .merge, onLaunchSent: { extra["resends"] = .number(Double($0.id)) })
+          } catch {
+            try keepMessage(id, text, trigger: .merge, extra: extra, after: error)
+          }
         }
       }
       return attempt

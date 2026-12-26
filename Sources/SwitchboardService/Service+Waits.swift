@@ -319,8 +319,8 @@ extension Service {
 
   /// Sends the message of a `resume` wait, then removes the wait. A failed
   /// send leaves the wait open, so the next tick or the poller tries again.
-  /// A send that fails because the session's folder is gone still removes the wait, because a retry would fail on
-  /// every tick. The `wait-resolved` event records the failure in `error`, and sbd logs it once.
+  /// A send that fails because the session's folder is gone still removes the wait. The message then waits in the
+  /// session's queue for the next start, and the `wait-resolved` event records the failure in `error`.
   /// A met action wait starts its action and stays, unless its action waits for an answer, a retry, or a run.
   ///
   /// An unmet outcome resolves a held or questioned action wait with a message that says sbd did not run the action.
@@ -345,10 +345,15 @@ extension Service {
     }
     var extra: [String: JSON] = ["outcome": .string(outcome)]
     if wait.then == .resume {
+      let text = wait.message(outcome: outcome, met: met)
+      var sentData = handedFromData(id, wait)
       do {
         _ = try deliver(
-          id, wait.message(outcome: outcome, met: met), by: .sbd, trigger: .wait, extra: handedFromData(id, wait))
+          id, text, by: .sbd, trigger: .wait, extra: sentData,
+          onLaunchSent: { sentData["resends"] = .number(Double($0.id)) })
       } catch let gone as FolderGone {
+        // A message that the store refuses must not keep the wait open, because the folder can stay gone.
+        try? keepMessage(id, text, trigger: .wait, extra: sentData, after: gone)
         extra["error"] = .string(gone.description)
         logLine("closed wait \(wait.id) of \(id) without resuming it: \(gone)")
       }
@@ -365,7 +370,7 @@ extension Service {
   }
 
   /// Removes the wait from `holder` and records `wait-resolved` with `extra`. `acted` says that sbd sent the
-  /// wait's message, ran its action, or gave up on a message whose session's folder is gone. The wait then goes from
+  /// wait's message, ran its action, or closed it because its session's folder is gone. The wait then goes from
   /// memory even when the store can't save that, and this logs the failed save and doesn't throw it.
   func closeWait(_ holder: String, _ wait: Wait, acted: Bool, extra: [String: JSON]) throws {
     do {

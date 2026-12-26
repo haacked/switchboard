@@ -1,0 +1,202 @@
+import Foundation
+import Testing
+
+@testable import SwitchboardCore
+@testable import SwitchboardService
+
+/// A message whose start of claude fails waits in the queue when nothing sends it again. A caller that sends it again,
+/// or whose sender gets the error, queues nothing, so claude never gets the message twice (#1064).
+@Suite(.timeLimit(.minutes(1))) struct FailedStartMessageTests {
+  static let mergeText = "PR #7 merged; finish the post-merge steps"
+
+  enum Failure: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case folderGone = "the folder is gone"
+    case tmux = "tmux fails"
+
+    var error: String { self == .folderGone ? "is gone" : "tmux new-session" }
+  }
+
+  /// Runs `body` with a service whose session s1 is stopped. The last claude never reported its SessionStart. While
+  /// `<home>/down` exists, each tmux call fails.
+  private func withStopped(
+    _ failure: Failure, kind: SessionKind = .work, held: Bool = false, _ change: (inout Session) -> Void = { _ in },
+    _ body: (Service, Home) throws -> Void
+  ) throws {
+    let home = Home(path: try makeShortTempFolder())
+    defer { try? FileManager.default.removeItem(atPath: home.path) }
+    let account = "\(home.path)/account"
+    var s = session("s1", kind)
+    s.cwd = "\(home.path)/work"
+    s.started = true
+    s.claudeConfigDir = account
+    for folder in [account] + (failure == .folderGone ? [] : [s.cwd]) {
+      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    }
+    try "{}".write(toFile: "\(account)/.claude.json", atomically: true, encoding: .utf8)
+    try writeStub("\(home.path)/tmux", "[ ! -e '\(home.path)/down' ] || { echo down >&2; exit 1; }")
+    if failure == .tmux { try "".write(toFile: "\(home.path)/down", atomically: true, encoding: .utf8) }
+    change(&s)
+    let service = try makeService(
+      home: home,
+      config: ["tmux": .string("\(home.path)/tmux"), "codexHomes": [], "github": ["gh": "/usr/bin/true"]])
+    try service.queue.sync {
+      try service.addEntry(s)
+      if held { try service.queueMessage("s1", "held", by: .you) }
+    }
+    try body(service, home)
+  }
+
+  private func entry(_ service: Service) throws -> Service.Entry {
+    try #require(service.queue.sync { service.entries["s1"] })
+  }
+
+  private func events(_ service: Service, _ kinds: [String]) throws -> [Event] {
+    try service.queue.sync { try service.store.events(session: "s1", kinds: kinds) }
+  }
+
+  /// Checks that `texts` wait in this order, also after a restart replays the log.
+  private func expectWaiting(
+    _ service: Service, _ texts: [String], sourceLocation: SourceLocation = #_sourceLocation
+  ) throws {
+    let e = try entry(service)
+    let log = try service.queue.sync { try service.store.events(session: "s1") }
+    #expect(e.pending.map(\.text) == texts, sourceLocation: sourceLocation)
+    #expect(SessionReplay.replaying(log, session: e.session).pending == texts, sourceLocation: sourceLocation)
+  }
+
+  private func onQueue<T: Sendable>(_ service: Service, _ body: @escaping () throws -> T) throws -> T {
+    nonisolated(unsafe) let body = body
+    return try onLargeStack { try service.queue.sync { try body() } }
+  }
+
+  /// Checks that the tick waits after the failure, then starts claude once for the messages that wait.
+  private func expectRetried(
+    _ service: Service, _ home: Home, _ failure: Failure, _ trigger: LaunchTrigger, _ texts: [String]
+  ) throws {
+    #expect(Service.relaunchTrigger(try entry(service), now: nowMs()) == nil)
+    switch failure {
+    case .folderGone:
+      try FileManager.default.createDirectory(atPath: "\(home.path)/work", withIntermediateDirectories: true)
+    case .tmux: try FileManager.default.removeItem(atPath: "\(home.path)/down")
+    }
+    try onQueue(service) {
+      service.relaunchIfDue("s1", now: nowMs() + Service.relaunchRetryMs)
+      service.relaunchIfDue("s1", now: nowMs() + 2 * Service.relaunchRetryMs)
+    }
+    #expect(try events(service, ["started", "resumed"]).map { $0.data["trigger"]?.string } == [trigger.rawValue])
+    try expectWaiting(service, texts)
+  }
+
+  // MARK: Nothing sends it again
+
+  /// The PR is merged, so the merge can't run again for its message.
+  @Test(arguments: Failure.allCases, [false, true])
+  func aMergeKeepsItsMessageAndSucceeds(_ failure: Failure, held: Bool) throws {
+    try withStopped(failure, held: held) { service, home in
+      let attempt = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
+
+      #expect(attempt.result == .merged)
+      let texts = (held ? ["held"] : []) + [Self.mergeText]
+      try expectWaiting(service, texts)
+      let sent = try events(service, ["sent"])
+      let launch = sent.first { $0.data["delivery"]?.string == "resumed" }
+      let kept = try #require(try entry(service).pending.last?.sent)
+      #expect((launch != nil) == (failure == .tmux && !held))
+      #expect(kept.data["resends"]?.int == launch.map { Int($0.id) })
+      #expect(kept.data["by"]?.string == MessageAuthor.sbd.rawValue)
+      try expectRetried(service, home, failure, .merge, texts)
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func aWaitWhoseFolderIsGoneClosesAndKeepsItsMessage(held: Bool) throws {
+    var wait = Wait(id: "w1", kind: .date, until: 1, created: 0)
+    wait.handedFrom = Wait.SessionTarget(id: "s9", name: "asker")
+    let text = wait.message(outcome: "the time came", met: true)
+    try withStopped(.folderGone, kind: .operator, held: held, { $0.waits = [wait] }) { service, home in
+      try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
+
+      #expect(try entry(service).session.waits?.isEmpty != false)
+      let resolved = try events(service, ["wait-resolved"])
+      #expect(resolved.count == 1)
+      #expect(resolved.first?.data["error"]?.string?.contains("is gone") == true, "\(resolved)")
+      let texts = (held ? ["held"] : []) + [text]
+      try expectWaiting(service, texts)
+      #expect(try entry(service).pending.last?.sent?.data["handedFrom"]?.string == "s9")
+      try expectRetried(service, home, .folderGone, .wait, texts)
+    }
+  }
+
+  /// The caller reports the start's error, and the log holds no message that could arrive later.
+  @Test func aMessageThatTheStoreRefusesReportsTheStartError() throws {
+    try withStopped(.folderGone) { service, home in
+      try refuseEvents("sent", home)
+
+      #expect(throws: FolderGone.self) {
+        try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
+      }
+
+      try expectWaiting(service, [])
+      #expect(try entry(service).resumeLaunch == nil)
+    }
+  }
+
+  /// A folder can stay gone, and each retry on a host runs commands there.
+  @Test func theTickWaitsLongerWhileTheErrorStaysTheSame() throws {
+    try withStopped(.folderGone) { service, _ in
+      _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
+
+      var delays: [Int64] = []
+      for _ in 1...7 {
+        let failure = try #require(try entry(service).relaunchFailure)
+        delays.append(failure.delayMs / 1000)
+        try onQueue(service) {
+          service.relaunchIfDue("s1", now: failure.at + failure.delayMs - 1)
+          service.relaunchIfDue("s1", now: failure.at + failure.delayMs)
+        }
+      }
+
+      #expect(delays == [10, 20, 40, 80, 160, 300, 300])
+    }
+  }
+
+  // MARK: Somebody sends it again
+
+  @Test(arguments: [false, true])
+  func aWaitWhoseStartFailsInTmuxStaysOpenAndQueuesNothing(held: Bool) throws {
+    try withStopped(.tmux, held: held, { $0.waits = [Wait(id: "w1", kind: .date, until: 1, created: 0)] }) {
+      service, _ in
+      try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
+
+      #expect(try entry(service).session.waits?.map(\.id) == ["w1"])
+      #expect(try events(service, ["wait-resolved"]).isEmpty)
+      try expectWaiting(service, held ? ["held"] : [])
+    }
+  }
+
+  @Test(arguments: Failure.allCases, [false, true])
+  func aSendReportsTheErrorAndQueuesNothing(_ failure: Failure, held: Bool) throws {
+    try withStopped(failure, held: held) { service, _ in
+      let error = try onQueue(service) { () -> String? in
+        do {
+          _ = try service.sendRequest(["session": "s1", "text": "go on"], by: .you)
+          return nil
+        } catch { return "\(error)" }
+      }
+
+      #expect(error?.contains(failure.error) == true, "\(error ?? "no error")")
+      try expectWaiting(service, held ? ["held"] : [])
+    }
+  }
+
+  @Test(arguments: Failure.allCases, [false, true])
+  func aScheduledRunFailsAndQueuesNothing(_ failure: Failure, held: Bool) throws {
+    let schedule = Schedule(id: "l1", prompt: "tick", every: 60_000, next: 1, by: .you, created: 0)
+    try withStopped(failure, held: held, { $0.schedules = [schedule] }) { service, _ in
+      try onQueue(service) { service.sendAndRecord("s1", schedule, text: "tick", skipped: 0, now: nowMs()) }
+
+      #expect(try events(service, ["schedule-ran"]).map { $0.data["outcome"]?.string } == ["failed"])
+      try expectWaiting(service, held ? ["held"] : [])
+    }
+  }
+}
