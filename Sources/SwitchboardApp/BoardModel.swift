@@ -2458,13 +2458,14 @@ final class BoardModel: ObservableObject {
   }
 
   /// Asks sbd to read the draft's GitHub comment again, or to look for the reply of a post whose outcome it
-  /// doesn't know. `draft-check` takes no ref. The ref only names the draft's error. A second press does nothing
-  /// until sbd answers the first.
+  /// doesn't know. A second press does nothing until sbd answers the first.
   func checkDraft(_ session: String, ref: String, number: Int) {
     let key = MessageDrafts.replyKey(session: session, ref: ref, number: number)
+    let args: [String: JSON] = [
+      "session": .string(session), "ref": .string(ref), "draft": .number(Double(number)),
+    ]
     performOnce(
-      key, in: \.checkingDrafts, "draft-check", ["session": .string(session), "draft": .number(Double(number))],
-      on: slowWork,
+      key, in: \.checkingDrafts, "draft-check", args, on: slowWork,
       then: { answer in
         self.draftErrors[key] = nil
         self.clearPostedReply(session, ref: ref, number: number, answer)
