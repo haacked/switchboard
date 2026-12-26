@@ -2723,10 +2723,10 @@ public final class Service {
       defer { queue.async { self.entries[id]?.pastesOpen -= 1 } }
       waitAtGate("hold-paste")
       let screen = readsPromptBox ? try? site?.screen(name, colors: true) : nil
-      let box = screen.map(ClaudeScreen.promptBoxState)
-      guard let terminals, !queue.sync(execute: { awaitsHeldText(id, box: box, now: nowMs()) }),
+      guard let terminals, !queue.sync(execute: { awaitsHeldText(id, now: nowMs()) }),
         !readsPromptBox || screen.map({ ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove) }) == true
       else {
+        let box = screen.map(ClaudeScreen.promptBoxState)
         queue.async { [self] in
           if entries[id]?.heldText != text {
             logLine("holds a message for \(id) until claude's prompt box shows empty")

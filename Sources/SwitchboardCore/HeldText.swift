@@ -28,6 +28,10 @@ public enum HeldText {
     case refused
   }
 
+  /// The most Deletes that one request presses. The app sends none into a batch that is longer, because Claude Code
+  /// can show a long paste as one item that a single Delete removes.
+  public static let maxDeletes = 200
+
   /// What sbd answers to `type-held`.
   public struct Reply: Codable, Equatable, Sendable {
     public var outcome: Outcome
@@ -36,19 +40,15 @@ public enum HeldText {
     public var launch: Int64?
     /// On `refused`, a sentence that never holds the text.
     public var reason: String?
-    /// On `typed`, a time at or before sbd's last check that claude's pane was alive, in ms since 1970. A list of
-    /// sessions that the app asked for later is newer than this reply.
-    public var at: Int64?
-    /// On `typed`, the pid of the claude that sbd checked. A newer list of sessions that shows another claude, or
-    /// none, says that the keys after the request would reach something else.
-    public var pid: Int?
+    /// On `typed`, the pane and the process that got the text. The app's next request for the same prompt names it,
+    /// so that sbd adds to the text only there.
+    public var pane: String?
 
-    public init(outcome: Outcome, launch: Int64? = nil, reason: String? = nil, at: Int64? = nil, pid: Int? = nil) {
+    public init(outcome: Outcome, launch: Int64? = nil, reason: String? = nil, pane: String? = nil) {
       self.outcome = outcome
       self.launch = launch
       self.reason = reason
-      self.at = at
-      self.pid = pid
+      self.pane = pane
     }
   }
 }

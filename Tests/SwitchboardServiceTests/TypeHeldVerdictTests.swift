@@ -19,7 +19,8 @@ import Testing
 
   /// Runs `change` on a ready session, and returns the verdict and the reason of a refusal.
   static func verdict(
-    launch asked: Int64? = nil, at time: Int64 = now, _ change: (Service) -> Void = { _ in }
+    launch asked: Int64? = nil, continues: Bool = false, at time: Int64 = now,
+    _ change: (Service) -> Void = { _ in }
   ) throws -> (outcome: Outcome, reason: String?) {
     var result: (Outcome, String?) = (.ready, nil)
     try withService { service, _ in
@@ -30,7 +31,7 @@ import Testing
         service.entries["s1"] = entry
         showClaude(service)
         change(service)
-        return read(service.heldVerdict("s1", launch: asked, now: time))
+        return read(service.heldVerdict("s1", launch: asked, continues: continues, now: time))
       }
     }
     return result
@@ -178,6 +179,22 @@ import Testing
     #expect(try Self.verdict(condition.value).outcome == .wait)
   }
 
+  /// A message that arrived after the first part of the held text waits for the prompt box to empty, so the rest of
+  /// the text must not wait for the message. Every other reason still holds for the rest.
+  @Test(arguments: waits + refusals)
+  func theRestOfHeldTextWaitsOnlyForNoQueuedMessage(_ condition: Condition) throws {
+    let first = try Self.verdict(launch: Self.launch, condition.value)
+    let rest = try Self.verdict(launch: Self.launch, continues: true, condition.value)
+
+    if condition.testDescription == Self.pending.testDescription {
+      #expect(first.outcome == .wait)
+      #expect(rest.outcome == .ready)
+    } else {
+      #expect(rest.outcome == first.outcome)
+      #expect(rest.reason == first.reason)
+    }
+  }
+
   @Test func theVerdictWaitsUntilThePromptSettles() throws {
     let settled = Self.start + Int64(Config().pasteSettleSeconds * 1000)
 
@@ -274,25 +291,22 @@ import Testing
 
   // MARK: Held text that the prompt box has not shown
 
-  /// What a message's paste finds: the held text that `type-held` left unseen, the launch that claude runs in, what
-  /// the screen shows of the prompt box, and the time since the paste of the held text.
+  /// What a message's paste finds: the held text that `type-held` left unseen, the launch that claude runs in, and the
+  /// time since the paste of the held text.
   struct Unseen: CustomTestStringConvertible, Sendable {
     var testDescription: String
     var pastedIn: Int64? = TypeHeldVerdictTests.launch
-    var box: ClaudeScreen.PromptBoxState? = .empty
     var age: Int64 = 1_000
     /// The payload fields of a `UserPromptSubmit` hook that arrives after the paste, or nil for no hook.
     var prompt: [String: JSON]?
     var waits: Bool
   }
 
-  /// A message's paste ends with Enter. It must wait while the box can hold held text that claude has not drawn.
+  /// A message's paste ends with Enter. It must wait while the box can hold held text that claude has not drawn. What
+  /// the message's own read of the screen shows does not count, because another pane can show a draft.
   @Test(arguments: [
     Unseen(testDescription: "no held text", pastedIn: nil, waits: false),
-    Unseen(testDescription: "unseen text and an empty box", waits: true),
-    Unseen(testDescription: "unseen text and no box", box: .missing, waits: true),
-    Unseen(testDescription: "unseen text and an unread screen", box: nil, waits: true),
-    Unseen(testDescription: "the box shows text", box: .typed, waits: false),
+    Unseen(testDescription: "unseen text", waits: true),
     Unseen(testDescription: "an earlier launch got the text", pastedIn: launch - 1, waits: false),
     // A scheduled prompt has the same fields as one from the box, so no prompt ends the wait.
     Unseen(testDescription: "claude got a prompt", prompt: [:], waits: true),
@@ -318,9 +332,9 @@ import Testing
       }
 
       let (waits, again) = service.queue.sync {
-        let first = service.awaitsHeldText("s1", box: row.box, now: Self.now + row.age)
-        // A wait that ended stays ended, also when the box reads empty again.
-        return (first, service.awaitsHeldText("s1", box: .empty, now: Self.now + 1_000))
+        let first = service.awaitsHeldText("s1", now: Self.now + row.age)
+        // A wait that ended stays ended.
+        return (first, service.awaitsHeldText("s1", now: Self.now + 1_000))
       }
 
       #expect(waits == row.waits)

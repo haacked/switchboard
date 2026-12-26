@@ -483,6 +483,8 @@ public enum ClaudeScreen {
   /// the cursor in its trust dialog and in the menus of `/help`, `/status`, `/mcp`, and `/resume`. A dialog can show
   /// under an old empty box, so a mark of any dialog below the box also makes the screen unknown. The
   /// conversation above the box can quote a dialog.
+  /// A typed `!` turns the box into the bash mode's, which counts as a box that holds text. The menus that `/` and
+  /// `@` open draw above the box and leave the cursor in it.
   public static func promptReading(_ coloredScreen: String, cursorRow: Int?) -> PromptReading {
     let lines = plainLines(coloredScreen)
     let plain = lines.joined(separator: "\n")
@@ -491,7 +493,8 @@ public enum ClaudeScreen {
     {
       return .dialog
     }
-    guard let box = promptBox(lines), let cursorRow, box.contains(cursorRow), !showsAccountDialog(coloredScreen),
+    guard let box = promptBox(lines) ?? promptBox(lines, marker: "!"), let cursorRow, box.contains(cursorRow),
+      !showsAccountDialog(coloredScreen),
       !lines[(box.upperBound + 1)...].contains(where: isDialogMark)
     else { return .unknown }
     return promptIsEmpty(coloredScreen) ? .empty : .holdsText

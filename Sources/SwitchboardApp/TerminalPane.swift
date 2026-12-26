@@ -24,7 +24,7 @@ struct TerminalPane: NSViewRepresentable {
   /// Takes the text typed or pasted while claude is stopped or a hold lasts. A pane without one sends all its input
   /// to the terminal.
   var capture: TerminalCapture? = nil
-  /// Gets the view on every update, so that the owner of the hold can type into it.
+  /// Gets the view on every update, so that the owner of the hold can read and drop its marked text.
   var onView: ((PaddedTerminalView) -> Void)? = nil
   /// Whether a drop on the pane pastes. Pass false while the pane's program does not run, because tmux discards
   /// input to such a pane.
@@ -102,8 +102,8 @@ struct TerminalPane: NSViewRepresentable {
 struct TerminalCapture {
   /// Whether a hold takes the pane's input now.
   var captures: () -> Bool
-  /// Whether claude reads the keys, because it is known to run or shows a dialog. The pane can still have a `wake`
-  /// then.
+  /// Whether claude reads the keys, because the last list of sessions shows that it runs or shows a dialog. The pane
+  /// can still have a `wake` then.
   var keysReachClaude: () -> Bool
   /// Takes one key or paste. Text starts a hold and wakes the session when none lasts.
   var take: (HeldInput.Key) -> Void
@@ -228,8 +228,9 @@ final class PaddedTerminalView: NSView {
     return true
   }
 
+  /// A hold takes the text as a paste, so that no byte passes the held text on its way to claude's prompt.
   private func pasteWithFocus(_ text: String) {
-    paste(text)
+    if holds, let capture { capture.take(.paste(text)) } else { paste(text) }
     window?.makeFirstResponder(terminal)
   }
 
@@ -341,7 +342,8 @@ final class PaddedTerminalView: NSView {
         capture.take(.text(terminal.takeMarkedText()))
       case TerminalWake.escapeCode, TerminalWake.deleteCode:
         terminal.dropMarkedText()
-        capture.take(.other)
+        // The key did something, so the hold gets no key that it would report as dropped.
+        capture.take(.text(""))
       default: capture.take(key)
       }
     } else {
@@ -354,31 +356,6 @@ final class PaddedTerminalView: NSView {
   private func interpret(_ event: NSEvent, for capture: TerminalCapture) {
     capture.take(.text(""))
     terminal.interpretHeldKey(event)
-  }
-
-  /// Types the keys that followed the text that sbd typed. A new line goes in a paste or as Shift+Return, because a
-  /// typed one would submit the prompt. It returns false and types nothing when the pane can't reach claude. The
-  /// terminal has bracketed paste only while its tmux client is attached. SwiftTerm's `running` stays true while it
-  /// reads the last output of a client that exited, and it drops what is sent then. The client's pid is 0 by then.
-  func replay(_ keys: [HeldInput.Key]) -> Bool {
-    guard capture != nil, window != nil, terminal.process.running, terminal.process.shellPid != 0,
-      terminal.terminalStateSnapshot().bracketedPasteMode
-    else { return false }
-    // SwiftTerm's `pasteText` sends later than `send` does, so the next keys would arrive before the paste. One `send`
-    // keeps the order. Cleaned text has no ESC that could end the paste.
-    var bytes: [UInt8] = []
-    for key in keys {
-      switch key {
-      case .text(let text), .paste(let text):
-        bytes += EscapeSequences.bracketedPasteStart + Array(HeldText.cleaned(text).utf8)
-        bytes += EscapeSequences.bracketedPasteEnd
-      case .newline: bytes += TerminalReturnKey.newline
-      case .delete: bytes.append(0x7f)
-      case .cancel, .other, .click: break
-      }
-    }
-    terminal.send(bytes)
-    return true
   }
 
   /// A click on the copy button or the scroller hits that view instead, so it doesn't wake.

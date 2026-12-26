@@ -3,7 +3,8 @@ import Testing
 
 @testable import SwitchboardCore
 
-/// `ClaudeScreen.promptReading`, which decides whether sbd may type held text. Only `.empty` lets it type.
+/// `ClaudeScreen.promptReading`, which decides whether sbd may type held text. `.empty` lets it type, and `.holdsText`
+/// lets it add to text of the same hold.
 @Suite struct PromptReadingTests {
   /// The reading of a screen whose cursor is in its last prompt box, where only the screen can stop the text.
   static func reading(_ screen: String) -> ClaudeScreen.PromptReading {
@@ -12,18 +13,20 @@ import Testing
 
   /// The first row of the screen's last prompt box.
   static func boxRow(_ screen: String) -> Int? {
-    ClaudeScreen.styledLines(screen).map { String($0.map(\.char)) }.lastIndex { $0.hasPrefix("❯\u{A0}") }
+    ClaudeScreen.styledLines(screen).map { String($0.map(\.char)) }.lastIndex {
+      $0.hasPrefix("❯\u{A0}") || $0.hasPrefix("!\u{A0}")
+    }
   }
 
   // MARK: The cursor
 
-  @Test(arguments: ["prompt-empty", "prompt-typed"])
+  @Test(arguments: ["prompt-empty", "prompt-typed", "bash-empty", "bash-typed"])
   func aHiddenCursorIsUnknown(_ fixture: String) throws {
     #expect(ClaudeScreen.promptReading(try screenFixture(fixture), cursorRow: nil) == .unknown)
   }
 
   /// The rules above and below the box are not part of it.
-  @Test(arguments: ["prompt-empty", "prompt-typed"])
+  @Test(arguments: ["prompt-empty", "prompt-typed", "bash-empty", "bash-typed"])
   func aCursorOutsideTheBoxIsUnknown(_ fixture: String) throws {
     let screen = try screenFixture(fixture)
     let row = try #require(Self.boxRow(screen))
@@ -67,6 +70,8 @@ import Testing
     "perm-after-yes": .empty, "perm-after-esc": .empty, "q-after-esc": .empty, "edit-after-esc": .empty,
     "write-restart-after-esc": .empty,
     "prompt-typed": .holdsText, "prompt-multiline": .holdsText,
+    // A typed `!` starts bash mode, whose box shows a placeholder until more text follows.
+    "bash-empty": .holdsText, "bash-typed": .holdsText,
     "trust-dead": .unknown,
   ]
 
@@ -219,6 +224,19 @@ import Testing
     let screen = try Self.underAnEmptyBox(["  ❯ Yes", "  Esc to cancel"], box: "prompt-typed")
 
     #expect(Self.reading(screen) == .dialog)
+  }
+
+  /// The bash mode's box gets the rest of held text, so the same marks of a dialog stop it there.
+  @Test(arguments: ["bash-empty", "bash-typed"], ["  ❯ Yes", String(repeating: "─", count: 60), "  Esc to close"])
+  func anUnknownDialogUnderABashBoxIsUnknown(_ box: String, _ mark: String) throws {
+    try #require(Self.reading(try screenFixture(box)) == .holdsText)
+
+    #expect(Self.reading(try Self.underAnEmptyBox([mark, "  Version 3"], box: box)) == .unknown)
+  }
+
+  @Test(arguments: ["bash-empty", "bash-typed"])
+  func aDialogUnderABashBoxIsADialog(_ box: String) throws {
+    #expect(Self.reading(try Self.underAnEmptyBox(["  ❯ Yes", "  Esc to cancel"], box: box)) == .dialog)
   }
 
   // MARK: No box

@@ -1041,8 +1041,9 @@ final class BoardModel: ObservableObject {
     let readNotices = readFollowups || !removalNotices.isEmpty || allSessions.contains(where: \.isBeingRemoved)
     let readRemoved = takeRemovedRead()
     let page = readFollowups ? shownItems : nil
+    let began = beginRefresh()
     poller.async {
-      let (result, more, askedAt) = Self.read(
+      let (result, more) = Self.read(
         sessions: client.sessions,
         followups: readFollowups ? { try client.call("followup-ls", as: [SessionSummary].self) } : nil)
       let accounts = readFollowups ? try? client.accounts() : nil
@@ -1076,8 +1077,7 @@ final class BoardModel: ObservableObject {
         if let usage, self.usage != usage { self.usage = usage }
         if let pollHealth, self.pollHealth != pollHealth { self.pollHealth = pollHealth }
         if let notices, self.removalNotices != notices { self.removalNotices = notices }
-        self.apply(
-          result, followups: more, groups: groups, removed: removed, readRemoved: readRemoved, askedAt: askedAt)
+        self.apply(result, followups: more, groups: groups, removed: removed, readRemoved: readRemoved, began: began)
         self.noteFront()
       }
     }
@@ -1087,12 +1087,10 @@ final class BoardModel: ObservableObject {
   /// `followup-ls` to `ls` in one step, so this order lists it in at least one
   /// of the two.
   nonisolated static func read(
-    sessions: () throws -> [SessionSummary], followups: (() throws -> [SessionSummary])?,
-    now: () -> Int64 = { nowMs() }
-  ) -> (Result<[SessionSummary], Error>, [SessionSummary]?, askedAt: Int64) {
+    sessions: () throws -> [SessionSummary], followups: (() throws -> [SessionSummary])?
+  ) -> (Result<[SessionSummary], Error>, [SessionSummary]?) {
     let more = followups.flatMap { try? $0() }
-    let askedAt = now()
-    return (Result { try sessions() }, more, askedAt)
+    return (Result { try sessions() }, more)
   }
 
   /// Whether two lists differ only in the `lastActivity` of sessions other than Manager conversations and group
@@ -1129,10 +1127,11 @@ final class BoardModel: ObservableObject {
   }
 
   /// A nil `followups`, `groups`, or `removed` means the refresh did not read that list.
-  /// `readRemoved` says whether it tried to read `removed-ls`. `askedAt` is when it began to ask sbd, in ms.
+  /// `readRemoved` says whether it tried to read `removed-ls`. `began` is the number that `beginRefresh` gave the
+  /// refresh, or nil for a refresh that begins now.
   func apply(
     _ result: Result<[SessionSummary], Error>, followups more: [SessionSummary]?, groups: [GroupSummary]? = nil,
-    removed: [RemovedSession]? = nil, readRemoved: Bool = false, askedAt: Int64 = nowMs()
+    removed: [RemovedSession]? = nil, readRemoved: Bool = false, began: Int? = nil
   ) {
     if readRemoved, removed == nil || (try? result.get()) == nil { readRemovedNext = true }
     switch result {
@@ -1173,7 +1172,7 @@ final class BoardModel: ObservableObject {
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
       forgetItemSessions(keeping: list)
       dropStaleTerminalInserts(list)
-      dropStaleHeldInput(list, askedAt: askedAt)
+      dropStaleHeldInput(list, began: began ?? beginRefresh())
       dropLogsOfReplacedConversations(list)
       if !sameShown(allSessions, list) { allSessions = list }
       // After the new list, so that the filter change reads each session's group from the same poll as the groups.

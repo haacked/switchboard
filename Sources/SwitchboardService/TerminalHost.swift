@@ -497,46 +497,80 @@ final class TerminalHost {
   func paste(_ name: String, _ text: String, attachments: String? = nil) throws {
     let target = "=\(name):"
     try leaveCopyMode(target)
-    for part in [text, attachments ?? ""] where !part.isEmpty { try pastePart(name, part) }
-    try run(["send-keys", "-t", target, "Enter"])
-  }
-
-  /// Pastes `text` with bracketed paste and presses no key, so the text stays in claude's prompt unsent. It leaves
-  /// copy mode first. `wanted` runs right before the paste, because each command before it can take a round trip to
-  /// a host. When it returns false, this pastes nothing and returns false.
-  /// `paneId` keeps the text in the pane that the caller read, also when another pane becomes the active one
-  /// meanwhile. Without it, the session's active pane gets the text.
-  func insert(_ name: String, _ text: String, paneId: String? = nil, while wanted: () -> Bool = { true }) throws -> Bool
-  {
-    // A new tmux server uses the ids again, so the target also names the session.
-    let target = "=\(name):" + (paneId.map { ".\($0)" } ?? "")
-    try leaveCopyMode(target)
-    return try pastePart(name, text, target: target, while: wanted)
-  }
-
-  @discardableResult
-  private func pastePart(
-    _ name: String, _ text: String, target: String? = nil, while wanted: () -> Bool = { true }
-  ) throws -> Bool {
     // The text goes in on stdin, because tmux strips a trailing semicolon
     // from a command argument.
     let buffer = "sb-\(name)"
-    try run(["load-buffer", "-b", buffer, "-"], input: Data(text.utf8))
-    guard wanted() else {
-      _ = try? run(["delete-buffer", "-b", buffer])
-      return false
+    for part in [text, attachments ?? ""] where !part.isEmpty {
+      try run(["load-buffer", "-b", buffer, "-"], input: Data(part.utf8))
+      try run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target])
+      // Claude Code treats an Enter or a paste that arrives in the same read
+      // as the paste as part of the pasted text.
+      usleep(300_000)
     }
+    try run(["send-keys", "-t", target, "Enter"])
+  }
+
+  /// What `type-held` types into a pane, without Enter.
+  enum HeldAction: Equatable {
+    /// A bracketed paste of the text.
+    case paste(String)
+    /// This many presses of Delete.
+    case delete(Int)
+  }
+
+  enum HeldResult: Equatable {
+    case typed
+    /// The pane no longer reads as the capture, and nothing was typed.
+    case changed
+    /// This tmux can't compare the pane with the capture, and nothing was typed.
+    case cantCompare
+  }
+
+  private static func heldBuffer(_ name: String) -> String { "sb-held-\(name)" }
+
+  /// Leaves copy mode and gives tmux the text of a paste. The text goes in on stdin, so no process argument holds it.
+  /// Both take a round trip to a host each, so they run before the read that `typeHeld` compares the pane with. A
+  /// load that reports a failure can still have reached tmux, so the buffer is deleted then.
+  func prepareHeld(_ name: String, _ action: HeldAction) throws {
+    try leaveCopyMode("=\(name):")
+    guard case .paste(let text) = action else { return }
     do {
-      try run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target ?? "=\(name):"])
+      try run(["load-buffer", "-b", Self.heldBuffer(name), "-"], input: Data(text.utf8))
     } catch {
-      // `-d` deletes the buffer only after a paste that succeeds.
-      _ = try? run(["delete-buffer", "-b", buffer])
+      forgetHeld(name, action)
       throw error
     }
-    // Claude Code treats an Enter or a paste that arrives in the same read
-    // as the paste as part of the pasted text.
-    usleep(300_000)
-    return true
+  }
+
+  /// Deletes the text that `prepareHeld` gave tmux. A paste that succeeds deletes it itself.
+  func forgetHeld(_ name: String, _ action: HeldAction) {
+    if case .paste = action { _ = try? run(["delete-buffer", "-b", Self.heldBuffer(name)]) }
+  }
+
+  /// Types into the pane that `capture` read, only while that pane still prints the capture's `modes`. tmux compares
+  /// and types in one command, so no restart of the pane's program, new pane, or mode change comes between them. tmux
+  /// answers for the active pane when the target names a pane that is gone, so the compared line holds the pane's id.
+  /// It throws when tmux doesn't say what it did, and the text can then be in the pane.
+  func typeHeld(_ name: String, _ action: HeldAction, ifStill capture: PromptCapture) throws -> HeldResult {
+    let target = "=\(name):.\(capture.paneId)"
+    let types: String
+    switch action {
+    case .paste: types = "paste-buffer -p -d -b '\(Self.heldBuffer(name))' -t '\(target)'"
+    case .delete(let count): types = "send-keys -N \(count) -t '\(target)' BSpace"
+    }
+    let output = try run([
+      "if-shell", "-F", "-t", target, "#{==:\(Self.cursorFormat),\(capture.modes)}",
+      "\(types) ; display-message -p typed", "display-message -p 'changed #{==:1,1}'",
+    ])
+    switch output.trimmingCharacters(in: .whitespacesAndNewlines) {
+    case "typed":
+      // Claude Code treats a paste that arrives in the same read as this one as part of it.
+      usleep(300_000)
+      return .typed
+    case "changed 1": return .changed
+    case let other where other.hasPrefix("changed"): return .cantCompare
+    default: throw APIError("tmux did not say whether it typed into \(name)")
+    }
   }
 
   /// Presses tmux keys, such as Up or Escape, in the pane. It leaves copy
@@ -564,6 +598,8 @@ final class TerminalHost {
   struct PromptCapture {
     /// The tmux id of the pane, such as `%3`.
     var paneId: String
+    /// The pid of the pane's process, or nil when the pane has none.
+    var pid: Int?
     /// The visible screen with its colors, one row of the pane per line.
     var text: String
     /// The row of the visible cursor, or nil when the program hides the cursor.
@@ -574,6 +610,15 @@ final class TerminalHost {
     /// Whether the pane's program has bracketed paste on. Without it, tmux pastes each new line as a Return. It is
     /// false for a tmux before 3.7, which can't say.
     var bracketedPaste: Bool
+    /// Whether the pane's program exited or never started.
+    var dead: Bool
+    /// Whether a key that tmux sends reaches the pane's program: the pane is in no tmux mode and its input is on.
+    var takesKeys: Bool
+    /// The line of `cursorFormat` as tmux printed it.
+    var modes: String
+
+    /// The pane and its process, as a `type-held` reply names them.
+    var process: String? { pid.map { "\(paneId) \($0)" } }
   }
 
   /// The pane's screen, cursor, and modes. tmux reads them in one call. The modes print before and after the screen,
@@ -589,18 +634,27 @@ final class TerminalHost {
       throw APIError("the screen read of \(name) is cut short")
     }
     let fields = first.split(separator: " ")
-    guard fields.count == 7, fields[0] == "cursor", let row = Int(fields[2]), fields[6].hasPrefix("%") else {
+    // `typeHeld` puts the line in a tmux format and in a quoted command, where another character could end either.
+    guard fields.count == 12, fields[0] == "cursor", let row = Int(fields[2]), fields[6].hasPrefix("%"),
+      fields[6].dropFirst().allSatisfy(\.isNumber), fields[7].hasPrefix("pid"),
+      first.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || " %-".contains($0)) })
+    else {
       throw APIError("tmux display-message: can't read the cursor of \(name)")
     }
+    let pid = Int(fields[7].dropFirst(3)).flatMap { $0 > 0 ? $0 : nil }
     return PromptCapture(
-      paneId: String(fields[6]), text: lines[1..<(lines.count - 2)].joined(separator: "\n"),
+      paneId: String(fields[6]), pid: pid, text: lines[1..<(lines.count - 2)].joined(separator: "\n"),
       cursorRow: fields[1] == "1" ? row : nil,
-      solePane: fields[3] == "1" && fields[4] == "1", bracketedPaste: fields[5] == "paste1")
+      solePane: fields[3] == "1" && fields[4] == "1", bracketedPaste: fields[5] == "paste1",
+      dead: fields[8] != "dead0" || pid == nil, takesKeys: fields[9] == "mode0" && fields[10] == "off0",
+      modes: String(first))
   }
 
-  /// A tmux that lacks `bracket_paste_flag` prints nothing for it, so the word before it keeps the field in place.
+  /// A tmux that lacks a variable prints nothing for it, and tmux 3.8 prints no pid for a pane whose program exited.
+  /// The word before each such variable keeps the field in place.
   static let cursorFormat =
-    "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag} #{pane_id}"
+    "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag} #{pane_id} "
+    + "pid#{pane_pid} dead#{pane_dead} mode#{pane_in_mode} off#{pane_input_off} x#{cursor_x}"
 
   /// The pane's whole scrollback and its visible screen as text, without colors. After `clearHistory` and a
   /// respawn, a dead pane's text is only the new program's output.

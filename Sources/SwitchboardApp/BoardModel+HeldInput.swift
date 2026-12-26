@@ -17,10 +17,11 @@ final class HeldInputStore: ObservableObject {
   var requests: [String: Int] = [:]
   /// It only grows, so a late reply never matches the request of a newer hold.
   var lastRequest = 0
-  /// When sbd saw claude's pane alive for a text that it typed, which proves that claude runs, in ms.
-  var typedAt: [String: Int64] = [:]
-  /// When the app asked sbd for the list of sessions that it applied last, in ms.
-  var listedAt: Int64 = 0
+  /// How many refreshes of the list of sessions have begun.
+  var refreshes = 0
+  /// The value of `refreshes` when sbd last answered a hold's request, or when the hold last asked for a list. A
+  /// refresh that began later asked sbd after that.
+  var repliedAt: [String: Int] = [:]
   /// The pane that shows the session.
   var panes: [String: Pane] = [:]
   var timers: [String: Task<Void, Never>] = [:]
@@ -34,11 +35,14 @@ extension BoardModel {
   func terminalCapture(for id: String) -> TerminalCapture {
     TerminalCapture(
       captures: { [weak self] in self?.holdsInput(id) ?? false },
-      keysReachClaude: { [weak self] in self.map { $0.isProvenLive(id) || $0.showsDialog(id) } ?? false },
+      keysReachClaude: { [weak self] in
+        self?.allSessions.first { $0.id == id }.map { $0.live || Self.showsDialog($0) } ?? false
+      },
       take: { [weak self] in self?.takeInput($0, id) })
   }
 
-  /// Names the pane that types what the user typed after sbd's last request. A pane shows one session at a time.
+  /// Names the pane that shows the session. The hold reads and drops the text that an input method composes there. A
+  /// pane shows one session at a time.
   func setClaudePane(_ view: PaddedTerminalView, for id: String) {
     guard held.panes[id]?.view !== view else { return }
     held.panes = held.panes.filter { $0.value.view != nil && $0.value.view !== view }
@@ -47,25 +51,19 @@ extension BoardModel {
 
   func holdsInput(_ id: String) -> Bool { held.inputs[id] != nil }
 
-  /// Whether claude runs, by sbd's last list or by a newer `typed`. A pane's `wake` can be older than both.
-  private func isProvenLive(_ id: String) -> Bool {
-    held.typedAt[id] != nil || allSessions.first { $0.id == id }?.live == true
+  /// Whether a claude shows a dialog in its terminal, such as the trust dialog before it reports its start. The user
+  /// answers it in the terminal, so its keys must not start a hold.
+  private static func showsDialog(_ s: SessionSummary) -> Bool {
+    s.claudePid != nil && s.cards.contains(where: \.showsTerminalDialog)
   }
 
-  /// Whether a claude that has not reported its start shows a dialog, such as the trust dialog. The user answers it in
-  /// the terminal, so its keys must not start a hold.
-  private func showsDialog(_ id: String) -> Bool {
-    guard let s = allSessions.first(where: { $0.id == id }), s.claudePid != nil else { return false }
-    return s.cards.contains(where: \.showsTerminalDialog)
-  }
-
+  /// The view calls this only for a hold or for a pane whose claude the last list shows stopped.
   private func takeInput(_ key: HeldInput.Key, _ id: String) {
     if holdsInput(id) { return handleHeld(.key(key), id) }
     switch key {
     case .text, .paste: break
     case .newline, .delete, .cancel, .other, .click: return
     }
-    if isProvenLive(id) { return replay([key], id) }
     if held.notices[id] != nil { held.notices[id] = nil }
     // The pane's monitor and a pending insert read the hold only when the model redraws the views.
     objectWillChange.send()
@@ -84,8 +82,7 @@ extension BoardModel {
     }
   }
 
-  /// `replays` says whether the keys after a request may go to the terminal.
-  func handleHeld(_ event: HeldInput.Event, _ id: String, replays: Bool = true) {
+  func handleHeld(_ event: HeldInput.Event, _ id: String) {
     guard let old = held.inputs[id] else { return }
     var input = old
     let composing = held.panes[id]?.view?.terminal.hasMarkedText() ?? false
@@ -93,6 +90,7 @@ extension BoardModel {
     if !input.captures {
       objectWillChange.send()
       endHold(id)
+      if held.notices[id] == HeldInput.keyDidNothing { held.notices[id] = nil }
       // Text that the user began to compose while the hold swallowed the keys belongs to the discarded text.
       if old.isQuiet { held.panes[id]?.view?.terminal.dropMarkedText() }
     } else if input != old {
@@ -101,14 +99,12 @@ extension BoardModel {
     }
     for effect in effects {
       switch effect {
-      case .send(let text, let launch, let expires): sendHeld(text, launch: launch, expires: expires, id)
-      case .replay(let keys):
-        if replays {
-          replay(keys, id)
-        } else {
-          held.notices[id] =
-            "What you typed after the text was discarded, because the app can't tell that the same claude still runs."
-        }
+      case .send(let request): sendHeld(request, id)
+      case .refresh:
+        // A list that the app asked for earlier says nothing about what the hold asks now.
+        held.repliedAt[id] = held.refreshes
+        refresh()
+      case .hint(let text): held.notices[id] = text
       case .notice(let text):
         held.notices[id] = text
         // Text that the user still composes belongs to the discarded text.
@@ -120,63 +116,58 @@ extension BoardModel {
   private func endHold(_ id: String) {
     held.inputs[id] = nil
     held.requests[id] = nil
+    held.repliedAt[id] = nil
     held.timers.removeValue(forKey: id)?.cancel()
   }
 
-  private func sendHeld(_ text: String, launch: Int64?, expires: Int64, _ id: String) {
+  private func sendHeld(_ request: HeldInput.Request, _ id: String) {
     held.lastRequest += 1
-    let request = held.lastRequest
-    held.requests[id] = request
-    var args: [String: JSON] = [
-      "session": .string(id), "text": .string(text), "expires": .number(Double(expires)),
-    ]
-    if let launch { args["launch"] = .number(Double(launch)) }
+    let number = held.lastRequest
+    held.requests[id] = number
+    var args: [String: JSON] = ["session": .string(id), "expires": .number(Double(request.expires))]
+    switch request.change {
+    case .text(let text): args["text"] = .string(text)
+    case .deletes(let count): args["deletes"] = .number(Double(count))
+    }
+    if let launch = request.launch { args["launch"] = .number(Double(launch)) }
+    if let pane = request.pane { args["pane"] = .string(pane) }
     perform(
       "type-held", args, on: heldWork,
       then: { json in
         let reply = try? JSONCoding.convert(json, to: HeldText.Reply.self)
-        self.heldReply(reply.map { .reply($0) } ?? .replyFailed(nil), to: request, id)
+        self.heldReply(reply.map { .reply($0) } ?? .replyFailed(nil), to: number, id)
       },
       failed: { error in
         // Any other error leaves open whether sbd typed the text.
-        self.heldReply(.replyFailed((error as? APIError)?.description), to: request, id)
+        self.heldReply(.replyFailed((error as? APIError)?.description), to: number, id)
       },
       refreshes: false)
   }
 
   private func heldReply(_ event: HeldInput.Event, to request: Int, _ id: String) {
     guard held.requests[id] == request, held.inputs[id]?.awaitsReply == true else { return }
-    var typed = false
-    var replays = true
-    if case .reply(let reply) = event, reply.outcome == .typed {
-      typed = true
-      // A list that the app asked for after sbd's check says itself whether claude runs, and which claude.
-      if let at = reply.at, at >= held.listedAt {
-        held.typedAt[id] = at
-      } else {
-        let listed = allSessions.first { $0.id == id }
-        replays = listed?.live == true && reply.pid != nil && listed?.claudePid == reply.pid
-      }
-    }
-    handleHeld(event, id, replays: replays)
-    if typed { refresh() }
+    held.repliedAt[id] = held.refreshes
+    handleHeld(event, id)
   }
 
-  private func replay(_ keys: [HeldInput.Key], _ id: String) {
-    if keys == [.text("")] || held.panes[id]?.view?.replay(keys) == true { return }
-    held.notices[id] = "What you typed last was discarded, because the session's terminal wasn't ready."
+  /// Counts a refresh of the list of sessions as begun, and returns its number.
+  func beginRefresh() -> Int {
+    held.refreshes += 1
+    return held.refreshes
   }
 
-  /// Forgets the holds and notices of the sessions that are not in `list`, which sbd was asked for at `askedAt`. A
-  /// list that is newer than a `typed` reply says itself whether claude runs.
-  func dropStaleHeldInput(_ list: [SessionSummary], askedAt: Int64) {
-    held.listedAt = askedAt
-    guard !(held.inputs.isEmpty && held.notices.isEmpty && held.typedAt.isEmpty) else { return }
+  /// Forgets the holds and notices of the sessions that are not in `list`, and tells each other hold what the list
+  /// shows. `began` is the number of the refresh that read the list. Only a refresh that began after sbd's last
+  /// answer to a hold asked sbd after it, so an earlier one says nothing about the claude that got the text.
+  func dropStaleHeldInput(_ list: [SessionSummary], began: Int) {
+    guard !(held.inputs.isEmpty && held.notices.isEmpty) else { return }
     let ids = Set(list.map(\.id))
-    held.typedAt = held.typedAt.filter { ids.contains($0.key) && askedAt <= $0.value }
     for id in Set(held.inputs.keys).union(held.notices.keys).subtracting(ids) {
       endHold(id)
       held.notices[id] = nil
+    }
+    for s in list where held.inputs[s.id] != nil && began > held.repliedAt[s.id] ?? 0 {
+      handleHeld(.listed(live: s.live, dialog: Self.showsDialog(s)), s.id)
     }
   }
 }
