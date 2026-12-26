@@ -480,8 +480,11 @@ public struct TriageItem: Codable, Equatable, Sendable {
   }
 }
 
-/// A message that answered the session's own summary card.
-struct CardAnswer: Codable, Equatable, Sendable {
+/// A message to the session that answered one of its own summary cards, or that sbd still has to deliver.
+struct TrackedMessage: Codable, Equatable, Sendable {
+  /// The ref of the card that the message answered, or nil for a message that answered none. A `delivered` event names
+  /// only a text, so a message that answers no card is tracked too, in case an answer has the same text.
+  var ref: String?
   var text: String
   /// Whether sbd still has the message to deliver. It is false for a prompt that sbd launched claude with.
   var held: Bool
@@ -530,19 +533,21 @@ extension SessionFacts {
       sessionSummaryId = event.id
       // A card recorded after its turn's Stop belongs to that ended turn.
       sessionSummaryStopped = !turnRunning
-      sessionSummaryAnswers = nil
+      dropDeliveredMessages()
     case "sent":
-      guard let ref = ownSummaryRef, event.data[Triage.answersKey]?.string == ref else { return }
-      let answer = CardAnswer(text: event.data["text"]?.string ?? "", held: Delivery.awaitsDelivered(event))
-      sessionSummaryAnswers = Box((sessionSummaryAnswers?.value ?? []) + [answer])
+      let message = TrackedMessage(
+        ref: event.data[Triage.answersKey]?.string, text: event.data["text"]?.string ?? "",
+        held: Delivery.awaitsDelivered(event))
+      guard message.held || message.ref != nil else { return }
+      track(message, first: event.data["first"]?.bool == true)
     case "delivered", "delivery_unknown":
-      setAnswer(event.data["text"]?.string, held: false)
+      endHold(of: event.data["text"]?.string ?? "")
     case "triage":
       countSummaryCall(event)
       guard let summary = Triage.summary(event, forStop: lastStop) else { return }
       triage = Box(summary)
     default:
-      setAnswer(event.unreadPrompt, held: true)
+      if let prompt = event.unreadPrompt { holdAgain(prompt) }
     }
   }
 
@@ -550,34 +555,69 @@ extension SessionFacts {
     sessionSummary = nil
     sessionSummaryId = 0
     sessionSummaryStopped = false
-    sessionSummaryAnswers = nil
+    dropDeliveredMessages()
   }
 
-  /// Sets `held` on the first answer with `text` whose value differs.
-  private mutating func setAnswer(_ text: String?, held: Bool) {
-    guard let text, var answers = sessionSummaryAnswers?.value,
-      let i = answers.firstIndex(where: { $0.text == text && $0.held != held })
-    else { return }
-    answers[i].held = held
-    sessionSummaryAnswers = Box(answers)
+  /// Keeps the messages that sbd still has to deliver. One can answer the card that `heldAsk` keeps on screen after the
+  /// question's prompt dropped `sessionSummary`.
+  private mutating func dropDeliveredMessages() {
+    setTracked((trackedMessages?.value ?? []).filter(\.held))
+  }
+
+  private mutating func track(_ message: TrackedMessage, first: Bool) {
+    var messages = trackedMessages?.value ?? []
+    messages.insert(message, at: first ? 0 : messages.endIndex)
+    setTracked(messages)
+  }
+
+  /// Ends the hold of the oldest held message with `text`.
+  private mutating func endHold(of text: String) {
+    var messages = trackedMessages?.value ?? []
+    guard let i = messages.firstIndex(where: { $0.held && $0.text == text }) else { return }
+    if messages[i].ref == nil { messages.remove(at: i) } else { messages[i].held = false }
+    setTracked(messages)
+  }
+
+  /// Holds a launch's prompt that claude never read, at the front, where `SessionReplay` puts it.
+  private mutating func holdAgain(_ prompt: String) {
+    var messages = trackedMessages?.value ?? []
+    var message = TrackedMessage(ref: nil, text: prompt, held: true)
+    if let i = messages.firstIndex(where: { !$0.held && $0.text == prompt }) {
+      message.ref = messages.remove(at: i).ref
+    }
+    messages.insert(message, at: 0)
+    setTracked(messages)
+  }
+
+  private mutating func setTracked(_ messages: [TrackedMessage]) {
+    trackedMessages = messages.isEmpty ? nil : Box(messages)
   }
 
   /// The ref of the session's own summary card, whether or not it gives the item, or nil without a card.
   public var ownSummaryRef: String? { sessionSummary.map { _ in Triage.summaryRef(sessionSummaryId) } }
+
+  /// Whether `ref` names a summary card of the session's own that a message can answer: `sessionSummary`, or the card
+  /// that a question about one of its decisions keeps on screen after `sessionSummary` is gone.
+  public func namesOwnCard(_ ref: String) -> Bool {
+    if ref == ownSummaryRef { return true }
+    guard let ask = heldAsk?.value else { return false }
+    return ask.ref == ref && ask.item.source == .session
+  }
 
   /// Whether the user or a Claude Code answered the session's own summary card. A submit whose delivery is unknown
   /// doesn't count, because only its card offers Resend.
   var ownSummaryAnswered: Bool {
     guard let ref = ownSummaryRef else { return false }
     // The app deletes unsent text on a decision once no item shows the list, so only a submit answers a list.
-    let messaged = sessionSummaryAnswers != nil && sessionSummary?.value.decisions.formList == false
+    let messaged =
+      trackedMessages?.value.contains { $0.ref == ref } == true
+      && sessionSummary?.value.decisions.formList == false
     return messaged || (submittedDecisionsRef == ref && decisionsDelivery != .unknown)
   }
 
-  /// Whether sbd holds an answer to the session's own summary card, in its queue or in a paste that hasn't ended.
-  var ownSummaryAnswerHeld: Bool {
-    guard let ref = ownSummaryRef else { return false }
-    return sessionSummaryAnswers?.value.contains(where: \.held) == true
+  /// Whether sbd holds an answer to the card that `ref` names, in its queue or in a paste that hasn't ended.
+  func answerHeld(to ref: String) -> Bool {
+    trackedMessages?.value.contains { $0.held && $0.ref == ref } == true
       || (submittedDecisionsRef == ref && decisionsDelivery == .sending)
   }
 
@@ -860,7 +900,7 @@ public enum Triage {
         item.drafts = drafts
       }
     }
-    item.answerHeld = item.source == .session && item.ref == facts.ownSummaryRef && facts.ownSummaryAnswerHeld
+    item.answerHeld = item.source == .session && facts.answerHeld(to: item.ref)
     return item
   }
 

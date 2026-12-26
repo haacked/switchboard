@@ -270,10 +270,12 @@ struct OptionList: View {
 
   private var submit: some View {
     let picks = current
+    let canTick = item.options.contains { item.isTickable($0) && !item.holdsAnswer(for: $0) }
     return Button {
       model.choose(session.id, picks: picks)
     } label: {
-      OptionCardLabel(mark: .go, title: "Submit", note: picks.effect(in: item), shortcut: picks.canSubmit)
+      OptionCardLabel(
+        mark: .go, title: "Submit", note: canTick ? picks.effect(in: item) : nil, shortcut: picks.canSubmit)
     }
     .buttonStyle(OptionCardStyle(prominent: picks.canSubmit))
     .disabled(!picks.canSubmit || model.choosing.contains("\(session.id)/picks"))

@@ -239,6 +239,37 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
     }
   }
 
+  /// The question's prompt drops the session's own summary, and the ask keeps the card on screen.
+  @Test func aSecondChoiceOnACardThatAQuestionKeepsIsRefused() throws {
+    try Self.withCard { service, item in
+      let question = "About decision 2: why not call it task?"
+      let asked = event(
+        "decision_asked", 5,
+        [
+          "ref": .string(item.ref), "number": 2, "askId": "ask-1", "text": "Why not call it task?",
+          "message": .string(question), "verdict": ["state": "needs_you", "reason": "Pick a way"],
+          "item": try JSON(encoding: item),
+        ])
+      service.queue.sync {
+        for e in [
+          decisionsOpened(4, ref: item.ref), asked, event("UserPromptSubmit", 6, ["prompt": .string(question)]),
+        ] {
+          service.entries["s1"]?.facts.apply(e)
+        }
+      }
+      try #require(service.queue.sync { service.entries["s1"]?.facts.ownSummaryRef } == nil)
+      let kept = try service.shownItem("s1")
+      try #require(kept.ref == item.ref && !kept.answerHeld)
+
+      let first = try Self.choose(service, kept)
+      try #require(first.ok, "\(first.error ?? "")")
+
+      #expect(try service.shownItem("s1").answerHeld)
+      #expect(try !Self.choose(service, kept).ok)
+      #expect(try Self.sent(service).map { $0.data["answers"]?.string } == [item.ref])
+    }
+  }
+
   /// `/compact` starts no turn, so its card stays after Claude Code ran it.
   @Test(arguments: ["delivered", "delivery_unknown"])
   func theCardTakesAnAnswerAgainOnceSbdHoldsNone(_ end: String) throws {

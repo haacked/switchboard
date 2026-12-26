@@ -384,6 +384,9 @@ extension SessionFacts {
     case ("delivered", .sending): decisionsDelivery = .delivered
     case ("delivery_unknown", .sending): decisionsDelivery = .unknown
     case ("sent", .unknown): decisionsDelivery = DecisionsDelivery(Delivery(of: event))
+    // A pause queues a launch's prompt again when claude never read it.
+    case ("sent", .delivered) where event.data["resends"] != nil:
+      decisionsDelivery = DecisionsDelivery(Delivery(of: event))
     default: break
     }
   }

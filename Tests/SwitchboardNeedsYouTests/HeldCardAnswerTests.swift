@@ -37,7 +37,7 @@ import Testing
 
   // MARK: The answer's delivery
 
-  /// The card reads as answered exactly while the queue or a running paste has the message.
+  /// The card's item is marked held exactly while the queue or a running paste has the message.
   @Test(
     arguments: [
       (Named("queued", [sent()]), true),
@@ -48,6 +48,9 @@ import Testing
       (Named("one of two answers delivered", [sent(), sent("Skip it."), after("pasting"), after("delivered")]), true),
       (Named("one of two equal answers delivered", [sent(), sent(), after("pasting"), after("delivered")]), true),
       (Named("one of two equal answers lost", [sent(), sent(), after("pasting"), after("delivery_unknown")]), true),
+      (
+        Named("an equal message that is no answer delivered", [sent(answers: nil), sent(), after("delivered")]), true
+      ),
       (Named("no answer", []), false),
       (Named("delivered", [sent(), after("pasting"), after("delivered")]), false),
       (Named("delivery unknown", [sent(), after("pasting"), after("delivery_unknown")]), false),
@@ -66,6 +69,14 @@ import Testing
   @Test(arguments: [nil, "summary:9"] as [String?])
   func aMessageThatDoesNotAnswerTheCardLeavesItsOptionsOn(answers: String?) throws {
     #expect(try !Self.held(try Self.replayed([Self.sent(answers: answers)]).facts))
+  }
+
+  /// The queue still has the message that isn't an answer.
+  @Test func theCardIsFreeOnceItsAnswerIsDeliveredBeforeAnEqualMessage() throws {
+    let replay = try Self.replayed([Self.sent(), Self.sent(answers: nil), Self.after("delivered")])
+
+    try #require(replay.pending == [Self.text])
+    #expect(try !Self.held(replay.facts))
   }
 
   @Test func aNewCardStartsWithoutAHeldAnswer() throws {
@@ -122,6 +133,17 @@ import Testing
     #expect(try !Self.held(try Self.replayed(events).facts))
   }
 
+  /// The launch's prompt is ahead of the answer in the queue, so the first delivery is the prompt's.
+  @Test(arguments: FailedLaunch.allCases)
+  func anEqualPromptThatAFailedLaunchPutsBackLeavesTheAnswerHeld(_ launch: FailedLaunch) throws {
+    let events =
+      [Self.sent(Self.text, .resumed, answers: nil)] + launch.events(Self.text)
+      + [Self.sent(), Self.after("delivered")]
+
+    #expect(try Self.held(try Self.replayed(events).facts))
+    #expect(try !Self.held(try Self.replayed(events + [Self.after("delivered")]).facts))
+  }
+
   /// The answer in the terminal let claude read the launch's prompt.
   @Test func anAccountDialogThatLeftTheScreenPutsNoAnswerBack() throws {
     let events =
@@ -148,6 +170,18 @@ import Testing
   @Test(arguments: FailedLaunch.allCases)
   func aSubmitThatAFailedLaunchPutsBackIsHeldUntilItsDelivery(_ launch: FailedLaunch) throws {
     let back = [AnsweredSummaryCardTests.submitted(delivery: "resumed")] + launch.events("My decisions")
+
+    #expect(try Self.held(AnsweredSummaryCardTests.turn(back, card: Self.list)))
+    let delivered = back + [Self.after("delivered", "My decisions")]
+    #expect(try !Self.held(AnsweredSummaryCardTests.turn(delivered, card: Self.list)))
+  }
+
+  /// The pause stopped claude before it read the launch's prompt, so sbd queued the prompt again.
+  @Test func aSubmitThatAPausePutsBackIsHeldUntilItsDelivery() throws {
+    let again: [String: JSON] = [
+      "text": "My decisions", "delivery": "queued", "by": "you", "held": true, "first": true, "resends": 1,
+    ]
+    let back = [AnsweredSummaryCardTests.submitted(delivery: "resumed"), event("sent", 70, again)]
 
     #expect(try Self.held(AnsweredSummaryCardTests.turn(back, card: Self.list)))
     let delivered = back + [Self.after("delivered", "My decisions")]

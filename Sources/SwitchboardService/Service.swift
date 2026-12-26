@@ -2510,7 +2510,7 @@ public final class Service {
     return .object(reply)
   }
 
-  /// Whether a send that names the item `ref` answers the session's own summary card. `choose` says so in
+  /// Whether a send that names the item `ref` answers a summary card of the session's own. `choose` says so in
   /// `answersCard`. Otherwise only text that the user typed in the Inbox field answers it. A slash command, such as
   /// /compact, and the Board's Merge main button don't. It throws for a request that carries `answersCard`, true or
   /// false, once `ref` no longer names the item. The item can change after `choose` checks it, because the send can
@@ -2528,7 +2528,7 @@ public final class Service {
           "sbd already holds your answer to \(name) until Claude can take it. To add to it, send a message")
       }
     }
-    guard ref == entries[id]?.facts.ownSummaryRef else { return false }
+    guard entries[id]?.facts.namesOwnCard(ref) == true else { return false }
     return chosen ?? (args["via"]?.string == "inbox" && SkillCommand.name(inPrompt: typed) == nil)
   }
 
