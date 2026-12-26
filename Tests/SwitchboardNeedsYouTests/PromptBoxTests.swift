@@ -161,6 +161,52 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
   }
 }
 
+/// An earlier frame can leave a box above the one that takes the keys. Every reader reads the lowest box, so a
+/// message's paste, which ends with Enter, never goes to a screen whose lowest box `promptReading` reads as text.
+@Suite struct PromptBoxUnderAnOlderBox {
+  static let boxes = ["prompt-empty", "prompt-typed", "bash-empty", "bash-typed"]
+
+  /// The box above, the box below, and what the screen reads as.
+  static let rows: [(String, String, ClaudeScreen.PromptBoxState)] = [
+    ("prompt-empty", "prompt-empty", .empty), ("prompt-typed", "prompt-empty", .empty),
+    ("bash-empty", "prompt-empty", .empty), ("bash-typed", "prompt-empty", .empty),
+    ("prompt-empty", "prompt-typed", .typed), ("prompt-typed", "prompt-typed", .typed),
+    ("bash-empty", "prompt-typed", .typed), ("bash-typed", "prompt-typed", .typed),
+    ("prompt-empty", "bash-empty", .typed), ("prompt-typed", "bash-empty", .typed),
+    ("bash-empty", "bash-empty", .typed), ("bash-typed", "bash-empty", .typed),
+    ("prompt-empty", "bash-typed", .typed), ("prompt-typed", "bash-typed", .typed),
+    ("bash-empty", "bash-typed", .typed), ("bash-typed", "bash-typed", .typed),
+  ]
+
+  @Test(arguments: rows)
+  func theLowestBoxDecides(_ above: String, _ below: String, _ state: ClaudeScreen.PromptBoxState) throws {
+    let screen = try screenFixture(above) + "\n" + (try screenFixture(below))
+
+    #expect(ClaudeScreen.promptBoxState(screen) == state)
+    #expect(ClaudeScreen.promptIsEmpty(screen) == (state == .empty))
+    for followsMove in [true, false] {
+      #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: followsMove) == (state == .empty))
+    }
+  }
+
+  /// The read that ends the wait for held text and the read that lets a message paste are of the same box.
+  @Test(arguments: boxes, boxes)
+  func aMessageIsPastedOnlyWhereHeldTextWouldFindAnEmptyBox(_ above: String, _ below: String) throws {
+    let screen = try screenFixture(above) + "\n" + (try screenFixture(below))
+    let reading = PromptReadingTests.reading(screen)
+
+    try #require(reading == .empty || reading == .holdsText)
+    #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: false) == (reading == .empty))
+  }
+
+  @Test(arguments: boxes)
+  func aLoneBoxReadsAsBefore(_ box: String) throws {
+    let state = ClaudeScreen.promptBoxState(try screenFixture(box))
+
+    #expect(state == (box == "prompt-empty" ? .empty : .typed))
+  }
+}
+
 /// Only a screen without a box makes a session with a held message need the user.
 @Suite struct PromptBoxMissing {
   @Test(arguments: [

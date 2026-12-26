@@ -462,12 +462,13 @@ public enum ClaudeScreen {
   }
 
   /// Reads the prompt box as `promptIsEmpty` describes. Bash mode puts ! in place of the box's ❯, and only the
-  /// user's typing starts it, so that box counts as typed text.
+  /// user's typing starts it, so that box counts as typed text. An earlier frame can leave a box of either kind
+  /// above the one that takes the keys, so this reads the lowest box on the screen, as `promptReading` does.
   public static func promptBoxState(_ coloredScreen: String) -> PromptBoxState {
     let lines = styledLines(coloredScreen)
-    let plain = lines.map { String($0.map(\.char)) }
-    guard let box = promptBox(plain) else { return promptBox(plain, marker: "!") == nil ? .missing : .typed }
-    return lines[box].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace } ? .empty : .typed
+    guard let box = lowestPromptBox(lines.map { String($0.map(\.char)) }) else { return .missing }
+    if box.bash { return .typed }
+    return lines[box.rows].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace } ? .empty : .typed
   }
 
   /// What a screen shows about claude's prompt.
@@ -495,9 +496,7 @@ public enum ClaudeScreen {
   public static func promptReading(_ coloredScreen: String, cursorRow: Int?) -> PromptReading {
     let lines = plainLines(coloredScreen)
     let plain = lines.joined(separator: "\n")
-    let ordinary = promptBox(lines)
-    let bash = promptBox(lines, marker: "!")
-    let box = [ordinary, bash].compactMap(\.self).max { $0.lowerBound < $1.lowerBound }
+    let box = lowestPromptBox(lines)?.rows
     let accountParts = accountDialogParts(lines, from: box?.lowerBound ?? 0)
     if dialog(plain) != nil || serversDialog(plain) != nil || accountDialog(coloredScreen).flatMap(accountChoice) != nil
       || accountParts > 1
@@ -507,7 +506,7 @@ public enum ClaudeScreen {
     guard let box, let cursorRow, box.contains(cursorRow), accountParts == 0,
       !lines[(box.upperBound + 1)...].contains(where: isDialogMark)
     else { return .unknown }
-    return box == bash || !promptIsEmpty(coloredScreen) ? .holdsText : .empty
+    return promptIsEmpty(coloredScreen) ? .empty : .holdsText
   }
 
   /// Whether the line is a menu's highlighted item, a full-width rule, or a footer that offers Enter or Esc.
@@ -516,6 +515,14 @@ public enum ClaudeScreen {
     return text.hasPrefix("❯") || isRule(text) || isUpperRule(text) || isDashedRule(text)
       || text.lowercased().range(
         of: "\\b(enter|esc) to (confirm|cancel|select|exit|close)\\b", options: .regularExpression) != nil
+  }
+
+  /// The lowest prompt box on a screen without colors, and whether it is the bash mode's. The read that ends the
+  /// wait for held text and the read that lets a message paste both use it, so they agree.
+  private static func lowestPromptBox(_ plain: [String]) -> (rows: Range<Int>, bash: Bool)? {
+    let ordinary = promptBox(plain).map { (rows: $0, bash: false) }
+    let bash = promptBox(plain, marker: "!").map { (rows: $0, bash: true) }
+    return [ordinary, bash].compactMap(\.self).max { $0.rows.lowerBound < $1.rows.lowerBound }
   }
 
   /// The lines of the prompt box on a screen without colors, from the line that starts with `marker` and a no-break

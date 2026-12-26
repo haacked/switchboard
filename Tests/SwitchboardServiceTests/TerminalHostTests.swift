@@ -228,7 +228,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   private static let format =
     "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag} #{pane_id} "
     + "pid#{pane_pid} dead#{pane_dead} mode#{pane_in_mode} off#{pane_input_off} x#{cursor_x} "
-    + "own#{==:#{@sb-pane},#{session_name}}"
+    + "own#{==:#{@sb-pane},#{session_name} #{pane_pid}}"
   private static let rest = "pid77 dead0 mode0 off0 x2 own1"
   private static let modes = "cursor 1 2 1 1 paste1 %3 \(rest)"
 
@@ -613,6 +613,63 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
 
     try host.run(["new-window", "-t", "=a:", Self.reader])
     #expect(try !host.screenAndCursor("a").ownPane)
+  }
+
+  /// What can happen to a pane that sbd started, and whether the pane then still reads as its own. Only sbd's own
+  /// start names the pane's program, so a program that another tmux client starts in the pane is not the pane's own.
+  @Test(arguments: [
+    ("nothing", true), ("sbd starts it again", true), ("another client starts a program in it", false),
+    ("another client starts a program in it, and sbd starts it again", true),
+    ("the option names only the session", false), ("the option names another pid", false),
+    ("the option has no pid", false), ("the option is gone", false),
+  ])
+  func aPaneIsItsOwnOnlyWhileItRunsTheProgramThatSbdStarted(_ change: String, own: Bool) throws {
+    let host = try host()
+    defer { stop(host) }
+    try host.create("a", cwd: "/tmp", env: [:], command: Self.reader)
+    try #require(try host.screenAndCursor("a").ownPane)
+    let pid = try #require(host.panePid("a"))
+    let set = ["set-option", "-p", "-t", "=a:", TerminalHost.ownerOption]
+    let restart = { _ = try host.run(["respawn-pane", "-k", "-t", "=a:", Self.reader]) }
+    // The program exits in place, so the pane keeps the option of its last start.
+    let sbdRestarts = {
+      kill(pid_t(try #require(host.panePid("a"))), SIGKILL)
+      try waitUntil("the pane to exit") { host.isDead("a") == true }
+      try #require(try host.run(["show-options", "-pv", "-t", "=a:", TerminalHost.ownerOption]) == "a \(pid)\n")
+      try host.respawn("a", cwd: "/tmp", env: [:], command: Self.reader)
+    }
+
+    switch change {
+    case "sbd starts it again": try sbdRestarts()
+    case "another client starts a program in it": try restart()
+    case "another client starts a program in it, and sbd starts it again":
+      try restart()
+      try sbdRestarts()
+    case "the option names only the session": try host.run(set + ["a"])
+    case "the option names another pid": try host.run(set + ["a \(pid + 1)"])
+    case "the option has no pid": try host.run(set + ["a "])
+    case "the option is gone": try host.run(["set-option", "-pu", "-t", "=a:", TerminalHost.ownerOption])
+    default: break
+    }
+
+    let capture = try host.screenAndCursor("a")
+    #expect(capture.ownPane == own)
+    #expect(!capture.dead)
+    if change.hasPrefix("another client"), !own { #expect(capture.pid != pid) }
+  }
+
+  /// A pane whose program exited never reads as a pane that takes text. tmux 3.8 prints no pid for it, so the
+  /// option that a start set after the exit holds none.
+  @Test func aPaneWhoseProgramExitedBeforeTheOptionWasSetTakesNoText() throws {
+    let host = try host()
+    defer { stop(host) }
+    try host.create("a", cwd: "/tmp", env: [:], command: "true")
+    try waitUntil("the pane to exit") { host.isDead("a") == true }
+    try host.run(TerminalHost.ownerArgs("=a:"))
+
+    let capture = try host.screenAndCursor("a")
+
+    #expect(capture.dead)
   }
 
   /// A pane that is unchanged takes several requests, each compared with its own read.

@@ -1048,6 +1048,8 @@ extension Instance {
     let s = try sbd.readySession()
     let other = try sbd.readySession()
     let swap = ["swap-pane", "-d", "-s", try sbd.claudeTarget(s.id), "-t", try sbd.claudeTarget(other.id)]
+    let pids = [s.id, other.id].map { id in { try sbd.get(id).claudePid } }
+    let before = try pids.map { try $0() }
     if duringARequest {
       let request = try sbd.typeHeldAtTheGate(s.id)
       try sbd.tmux(s.id, swap)
@@ -1056,8 +1058,6 @@ extension Instance {
     } else {
       try sbd.tmux(s.id, swap)
     }
-    let pids = [s.id, other.id].map { id in { try sbd.get(id).claudePid } }
-    let before = try pids.map { try $0() }
     try sbd.waitFor("sbd to list each pane's process for the other session", timeout: 20) {
       try pids.map { try $0() } == before.reversed()
     }
@@ -1071,6 +1071,70 @@ extension Instance {
     try sbd.waitFor("sbd to list each session's own process", timeout: 20) { try pids.map { try $0() } == before }
     for id in [s.id, other.id] { try sbd.expectNoHeldByte(id) }
     #expect(try sbd.tmux(s.id, ["list-buffers"]).isEmpty, "tmux kept the text")
+  }
+
+  /// While another session's pane is swapped in, the screen is not this session's. So neither that pane's dialog
+  /// nor its process, which differs from the one that got the first part, refuses the text. The request waits, and
+  /// sbd types the text once the session's own pane is back.
+  @Test(arguments: [false, true])
+  func textWaitsWhateverAPaneSwappedInFromAnotherSessionShows(afterAFirstPart: Bool) throws {
+    let sbd = try Instance()
+    let s = try sbd.readySession()
+    let other = try sbd.readySession()
+    var first: HeldText.Reply?
+    if afterAFirstPart {
+      first = try sbd.typeHeld(s.id, "first part")
+      try sbd.expectTyped(try #require(first), s.id)
+    } else {
+      try sbd.expectTyped(try sbd.typeHeld(other.id, "perm echo hi"), other.id)
+      try sbd.press(other.id, "Enter")
+      try sbd.waitFor(other.id, "the card") { !$0.cards.isEmpty }
+      try sbd.waitFor("the dialog") { try sbd.highlighted(other.id) == "1. Yes" }
+    }
+    let swap = ["swap-pane", "-d", "-s", try sbd.claudeTarget(s.id), "-t", try sbd.claudeTarget(other.id)]
+    try sbd.tmux(s.id, swap)
+
+    for _ in 0..<2 { try sbd.expectWait(try sbd.typeHeld(s.id, launch: first?.launch, after: first)) }
+
+    #expect(sbd.stubInputCount(token) == 0, "\(sbd.stubInput())")
+    try sbd.tmux(s.id, swap)
+    try sbd.expectTyped(try sbd.typeHeldWhenReady(s.id, "\(token) rest", after: first), s.id)
+    if !afterAFirstPart { #expect(try sbd.highlighted(other.id) == "1. Yes") }
+  }
+
+  /// Another tmux client can start claude again in the session's pane. sbd records no launch for that claude, so
+  /// the launch of the held text is unchanged and the new claude's empty prompt box shows. The pane still names
+  /// the process that sbd started, so the text waits.
+  @Test func aClaudeThatAnotherClientStartedInThePaneGetsNoText() throws {
+    let sbd = try Instance()
+    let s = try sbd.readySession()
+    let launch = try #require(try sbd.launchEvents(s.id, after: 0).last).t
+    let pid = try sbd.get(s.id).claudePid
+    let mark = try sbd.lastEventId(s.id)
+
+    // sbd's launcher starts a conversation, and the stub refuses to start one that exists.
+    let folder = "\(sbd.home.path)/sessions/\(s.id)"
+    let launcher = try String(contentsOfFile: "\(folder)/claude.sh", encoding: .utf8)
+    try #require(launcher.contains("--session-id"))
+    try launcher.replacingOccurrences(of: "--session-id", with: "--resume")
+      .write(toFile: "\(folder)/other.sh", atomically: true, encoding: .utf8)
+    try sbd.tmux(s.id, ["respawn-pane", "-k", "-t", try sbd.claudeTarget(s.id), "sh '\(folder)/other.sh'"])
+
+    try sbd.waitFor("the new claude's SessionStart", timeout: 20) {
+      try sbd.events(s.id, after: mark).contains { $0.kind == "SessionStart" }
+    }
+    try sbd.waitFor("sbd to list the new claude", timeout: 20) {
+      let now = try sbd.get(s.id)
+      return now.live && now.claudePid != nil && now.claudePid != pid
+    }
+    try sbd.waitFor("the empty prompt box") { try sbd.promptIsEmpty(s.id) }
+    try #require(try sbd.launchEvents(s.id, after: 0).last?.t == launch)
+    for _ in 0..<4 {
+      try sbd.expectWait(try sbd.typeHeld(s.id, launch: launch))
+      sleep(1)
+    }
+
+    try sbd.expectNoHeldByte(s.id)
   }
 
   /// The pane keeps the name of its tmux session while sbd restarts, and a start by the new sbd sets it again.

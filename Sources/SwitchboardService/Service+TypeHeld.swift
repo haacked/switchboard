@@ -102,11 +102,12 @@ extension Service {
   /// Gives tmux the text, reads the pane, checks sbd's state again, and types only while the pane is as it was read.
   /// `startClaude` starts the pane's program and records the launch in one step on the state queue. So a launch that
   /// is unchanged at the second check is the launch that sbd itself last started in the session's pane. Another
-  /// tmux client can put another session's pane in its place, as `swap-pane` does, and sbd's list of processes then
-  /// names that pane's process for this session. So the pane must also name this tmux session as the one in which
-  /// sbd started its program (`TerminalHost.ownerOption`), and the request waits when it does not. tmux compares
-  /// that name again as it types, and types only while the pane still runs the process that was read. It runs on
-  /// the paste queue.
+  /// tmux client can put another session's pane in its place, as `swap-pane` does, or start another program in the
+  /// pane, as `respawn-pane` does. sbd's list of processes then names that process for this session, and sbd records
+  /// no launch. So the pane must also name this tmux session and its own process as the ones that sbd started
+  /// (`TerminalHost.ownerOption`). When it does not, the request waits and the screen decides nothing, because it
+  /// is not this session's. tmux compares the option again as it types, and types only while the pane still runs
+  /// the process that was read. It runs on the paste queue.
   private func typeHeld(
     _ action: TerminalHost.HeldAction, into target: HeldTarget, after earlier: String?, expires: Int
   ) throws -> HeldText.Reply {
@@ -126,14 +127,14 @@ extension Service {
       heldVerdict(target.id, launch: target.launch, continues: earlier != nil, now: nowMs())
     }
     if case .refused(let reason) = verdict { return refused(reason) }
-    if capture?.dead == true { return refused("claude is not running") }
-    let reading = capture.map(heldReading) ?? .unknown
+    guard let capture, capture.ownPane else { return waits }
+    if capture.dead { return refused("claude is not running") }
+    let reading = heldReading(capture)
     if reading == .dialog { return refused(Self.heldAtDialog) }
-    if let earlier, let capture, capture.process != earlier {
+    if let earlier, capture.process != earlier {
       return refused("claude's pane changed after sbd typed the first part")
     }
-    guard let launch = target.launch, let capture, capture.takesKeys, prepared, verdict == .ready, reading != .unknown,
-      capture.ownPane
+    guard let launch = target.launch, capture.takesKeys, prepared, verdict == .ready, reading != .unknown
     else { return waits }
     if reading == .holdsText, earlier == nil { return refused("claude's prompt already holds text") }
     // Without bracketed paste, tmux pastes each new line as a Return, which would send the text.

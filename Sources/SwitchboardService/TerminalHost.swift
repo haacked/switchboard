@@ -257,16 +257,22 @@ final class TerminalHost {
     return panes.split(separator: "\n").first { $0.hasPrefix("\(id):") }.map { $0.hasSuffix(":1") }
   }
 
-  /// A pane option that holds the name of the tmux session in which sbd started the pane's program. It moves with
-  /// the pane, so a pane that another tmux client moved into another session, as `swap-pane` does, names the
-  /// session that it came from. A pane that sbd did not start, or that it started before it set the option, has
-  /// none.
+  /// A pane option that holds `ownerFormat` as it read when sbd started the pane's program: the name of the tmux
+  /// session and the pid of that program. It moves with the pane, so a pane that another tmux client moved into
+  /// another session, as `swap-pane` does, names the session that it came from. It stays when another tmux client
+  /// starts another program in the pane, as `respawn-pane` does, and then names a pid that the pane no longer has.
+  /// A pane that sbd did not start, or that it started before it set the option in this form, does not match.
   static let ownerOption = "@sb-pane"
 
+  /// What `ownerOption` holds for a pane whose program sbd started and that is still where sbd started it. tmux 3.8
+  /// prints no pid for a pane whose program exited, and `screenAndCursor` reads a pane without a pid as dead.
+  private static let ownerFormat = "#{session_name} #{pane_pid}"
+
   /// Sets `ownerOption` of the target's pane. In one tmux call it comes after the command that starts the program,
-  /// because tmux skips it when that command fails, and a pane whose program still runs keeps its name.
+  /// so it reads that program's pid. tmux skips it when that command fails, and a pane whose program still runs
+  /// keeps the option that names it.
   static func ownerArgs(_ target: String) -> [String] {
-    ["set-option", "-Fp", "-t", target, ownerOption, "#{session_name}"]
+    ["set-option", "-Fp", "-t", target, ownerOption, ownerFormat]
   }
 
   /// A pane option that sbd sets to `startingFormat` just before `respawn-pane` and removes after it. tmux skips the
@@ -629,7 +635,7 @@ final class TerminalHost {
     var dead: Bool
     /// Whether a key that tmux sends reaches the pane's program: the pane is in no tmux mode and its input is on.
     var takesKeys: Bool
-    /// Whether sbd started the pane's program in this tmux session, as `ownerOption` says.
+    /// Whether the pane runs the program that sbd started in it, in this tmux session, as `ownerOption` says.
     var ownPane: Bool
     /// The line of `cursorFormat` as tmux printed it.
     var modes: String
@@ -672,7 +678,7 @@ final class TerminalHost {
   static let cursorFormat =
     "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag} #{pane_id} "
     + "pid#{pane_pid} dead#{pane_dead} mode#{pane_in_mode} off#{pane_input_off} x#{cursor_x} "
-    + "own#{==:#{\(ownerOption)},#{session_name}}"
+    + "own#{==:#{\(ownerOption)},\(ownerFormat)}"
 
   /// The pane's whole scrollback and its visible screen as text, without colors. After `clearHistory` and a
   /// respawn, a dead pane's text is only the new program's output.
