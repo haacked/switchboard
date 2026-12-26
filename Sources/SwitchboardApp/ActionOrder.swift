@@ -69,7 +69,7 @@ final class ActionOrder {
   /// recreates only a worktree on this Mac that it made, and such a session has a `repo`.
   private nonisolated static func isInWorktree(_ session: SessionSummary, of resumed: SessionSummary) -> Bool {
     guard resumed.repo != nil, resumed.host == nil, session.host == nil, !resumed.cwd.isEmpty else { return false }
-    return session.cwd == resumed.cwd || session.cwd.hasPrefix(resumed.cwd + "/")
+    return isPath(session.cwd, atOrBelow: resumed.cwd)
   }
 
   /// Whether the request is a Resume of one session. A project's Resume never recreates a worktree.

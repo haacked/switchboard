@@ -257,14 +257,9 @@ private final class HoldingSbd: Sendable {
 
   /// A card of session c that sends a message to session a.
   private func sendCard() throws -> Card {
-    let json: JSON = [
-      "id": 7, "session": "c", "kind": "send", "tool": "send_group", "summary": "", "input": [:], "questions": [],
-      "since": 0, "deferred": false, "hookClosed": false,
-      "send": [
-        "group": "g", "groupName": "g", "text": "Rebase.", "targets": [["id": "a", "name": "a"]], "expires": 0,
-      ],
-    ]
-    return try JSONCoding.convert(json, to: Card.self)
+    var card = try cardFixture(7, session: "c", kind: .send)
+    card.send?.targets = [GroupSend.Target(id: "a", name: "a")]
+    return card
   }
 
   @Test func aProjectMessageWaitsForTheResumeOfARecipient() async throws {
@@ -274,16 +269,8 @@ private final class HoldingSbd: Sendable {
 
   @Test func aDeniedProjectMessageDoesNotWaitForAResume() async throws {
     let card = try sendCard()
-    let sbd = HoldingSbd(holding: ["resume a"])
-    defer { sbd.releaseAll() }
-    let model = model(sbd)
-
-    model.resume("a")
-    model.answer(card, behavior: "deny")
-    await settle { sbd.ended("answer c") }
-
-    #expect(sbd.ended("answer c"))
-    #expect(!sbd.ended("resume a"))
+    await anActionThatDoesNotTouchTheSessionIsSentWhileItResumes(
+      Named("answer c") { $0.answer(card, behavior: "deny") })
   }
 
   /// A Resume counts the sessions at or below its worktree's folder on this Mac, and only when sbd made the worktree.

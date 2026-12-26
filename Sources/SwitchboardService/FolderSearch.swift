@@ -120,13 +120,3 @@ func entryName(_ entry: UnsafeMutablePointer<dirent>) -> [CChar] {
     }
   }
 }
-
-/// Whether `path` is `root` or a path below it. It resolves no symlink. On macOS, git lists the composed form of a name,
-/// `readdir` gives the form on the disk, and a volume finds the file by either one. Swift joins a slash with a combining
-/// mark that follows it, so `hasPrefix` misses a name that starts with one.
-func isPath(_ path: String, atOrBelow root: String) -> Bool {
-  let (path, root) = (Array(IgnoredPath.asGitLists(path).utf8), Array(IgnoredPath.asGitLists(root).utf8))
-  let slash = UInt8(ascii: "/")
-  guard path.starts(with: root) else { return false }
-  return path.count == root.count || root.last == slash || path[root.count] == slash
-}
