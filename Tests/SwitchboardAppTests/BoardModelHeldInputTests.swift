@@ -297,6 +297,76 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.requests("type-held").last?["launch"] == nil)
   }
 
+  /// sbd answers `open` with the session's summary, which names the start that the live cap queued.
+  @Test func anOpenThatQueuesTheStartHoldsTheTextForThatStart() async throws {
+    defer { stub.finish() }
+    stub.answer("open", .success(try JSON(encoding: queuedSession())))
+    try stub.answerHeld(Self.typed)
+    let model = makeModel()
+
+    take(.text("x"), model)
+    await settle { model.held.inputs["a"]?.isQueued == true }
+    await pastTheRetry()
+    #expect(model.held.inputs["a"]?.isQueued == true)
+    #expect(model.held.timers["a"] == nil)
+    #expect(stub.ops == ["open"])
+    model.apply(.success([live]), followups: nil)
+    await settle { model.held.inputs["a"]?.isSettled == true }
+
+    #expect(stub.ops == ["open", "type-held"])
+    #expect(stub.requests("type-held").first?["fromQueue"] == 900)
+    #expect(stub.requests("type-held").first?["launch"] == nil)
+  }
+
+  /// A pause can drop the queued start before the app asks sbd to type.
+  @Test func aRefusalAfterAnOpenThatQueuedTheStartKeepsTheText() async throws {
+    defer { stub.finish() }
+    stub.answer("open", .success(try JSON(encoding: queuedSession())))
+    try stub.answerHeld(Self.refused)
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { model.held.inputs["a"]?.isQueued == true }
+
+    model.apply(.success([stoppedSession()]), followups: nil)
+    await settle { model.held.kept["a"] != nil }
+
+    #expect(model.held.kept["a"]?.text == "x")
+    #expect(model.held.notices["a"] == nil)
+    #expect(stub.requests("type-held").first?["fromQueue"] == 900)
+  }
+
+  /// What the next list shows of the queue to a hold that waits for the start of `queuedSession`.
+  enum NextList: CaseIterable {
+    case theSameStart, anotherStart
+
+    var since: Int64 { self == .theSameStart ? 900 : 905 }
+  }
+
+  /// sbd refuses the text of a start that another one replaced, so the app asks it at once and names the old start.
+  @Test(arguments: NextList.allCases)
+  func aListWithAnotherQueuedStartAsksSbdAndKeepsTheRefusedText(_ next: NextList) async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(
+      HeldText.Reply(outcome: .refused, reason: "claude's start is not the one that your text waited for"))
+    let model = makeModel([queuedSession()])
+    take(.text("x"), model)
+    var listed = queuedSession()
+    listed.queuedSince = next.since
+
+    model.apply(.success([listed]), followups: nil)
+    if next == .theSameStart { await pause() } else { await settle { model.held.kept["a"] != nil } }
+
+    guard next == .anotherStart else {
+      #expect(stub.ops == [])
+      #expect(model.held.inputs["a"]?.isQueued == true)
+      return
+    }
+    #expect(stub.ops == ["type-held"])
+    #expect(stub.requests("type-held").first?["fromQueue"] == 900)
+    #expect(model.held.kept["a"]?.text == "x")
+    #expect(model.held.kept["a"]?.reason.contains("not the one that your text waited for") == true)
+  }
+
   /// Such a list can show the session before its start queued.
   @Test func aListRequestedBeforeAQueuedReplyDoesNotTakeTheHoldOutOfTheQueue() async throws {
     defer { stub.finish() }
@@ -313,6 +383,23 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
 
     #expect(model.held.inputs["a"]?.isQueued == true)
     #expect(stub.requests("type-held").count == 1)
+  }
+
+  @Test func aListRequestedBeforeAnOpenThatQueuedTheStartDoesNotTakeTheHoldOutOfTheQueue() async throws {
+    defer { stub.finish() }
+    stub.answer("open", .success(try JSON(encoding: queuedSession())))
+    stub.hold("open")
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { stub.ops == ["open"] }
+    let before = model.beginRefresh()
+    stub.release("open")
+    await settle { model.held.inputs["a"]?.isQueued == true }
+
+    model.apply(.success([stoppedSession()]), followups: nil, began: before)
+
+    #expect(model.held.inputs["a"]?.isQueued == true)
+    #expect(stub.ops == ["open"])
   }
 
   /// A quiet hold without a timer would swallow the pane's keys for good.

@@ -60,8 +60,9 @@ private struct Held {
 
   mutating func advance(to time: Int64) { advance(time - now) }
 
-  mutating func open() {
-    handle(.opened)
+  /// `queued` is when the start queued, if the answer of `open` shows that it waits behind the live cap.
+  mutating func open(queued: Int64? = nil) {
+    handle(.opened(queued: queued))
     handle(.tick)
   }
 
@@ -85,7 +86,7 @@ private struct Held {
     if input.awaitsReply { Issue.record("the hold still asks after 20 requests") }
   }
 
-  mutating func list(live: Bool = true, dialog: Bool = false, queued: Bool = false) {
+  mutating func list(live: Bool = true, dialog: Bool = false, queued: Int64? = nil) {
     handle(.listed(live: live, dialog: dialog, queued: queued))
   }
 
@@ -788,7 +789,7 @@ private struct Held {
     var held = phase.held
     let before = held
 
-    held.handle(fails ? .openFailed("no room") : .opened)
+    held.handle(fails ? .openFailed("no room") : .opened(queued: Self.otherStart))
 
     #expect(held.input == before.input)
     #expect(held.sends == before.sends)
@@ -1150,24 +1151,31 @@ private struct Held {
 
   /// How a hold came to its request in flight. Only one that waited in the queue keeps its text.
   enum Entrance: CaseIterable {
-    case neverQueued, startedQueued, queuedByAReply
+    case neverQueued, startedQueued, queuedByAReply, queuedByOpen
 
-    static let waited: [Entrance] = [.startedQueued, .queuedByAReply]
+    static let waited: [Entrance] = [.startedQueued, .queuedByAReply, .queuedByOpen]
 
-    /// A hold whose request for "ab" is in flight.
-    fileprivate var asking: Held {
+    /// A hold with "ab" that waits for the start `Held.queuedAt`, or nil for a hold that never waited.
+    fileprivate var inQueue: Held? {
       switch self {
-      case .neverQueued: return Phase.asking.held
-      case .startedQueued:
-        var held = Held(queued: "ab")
-        held.list(live: false)
-        return held
+      case .neverQueued: return nil
+      case .startedQueued: return Held(queued: "ab")
       case .queuedByAReply:
         var held = Phase.asking.held
         held.replyQueued()
-        held.list(live: false)
+        return held
+      case .queuedByOpen:
+        var held = Held("ab")
+        held.open(queued: Held.queuedAt)
         return held
       }
+    }
+
+    /// A hold whose request for "ab" is in flight.
+    fileprivate var asking: Held {
+      guard var held = inQueue else { return Phase.asking.held }
+      held.list(live: false)
+      return held
     }
 
     /// A hold whose prompt holds "ab" and that waits for a list.
@@ -1225,7 +1233,7 @@ private struct Held {
     var held = Held(queued: "ab")
     let before = held
 
-    held.handle(fails ? .openFailed("no room") : .opened)
+    held.handle(fails ? .openFailed("no room") : .opened(queued: Self.otherStart))
 
     #expect(held.input == before.input)
     #expect(held.sends.isEmpty)
@@ -1254,7 +1262,7 @@ private struct Held {
     var held = Held(queued: "ab")
     let before = held
 
-    held.list(live: false, dialog: dialog, queued: true)
+    held.list(live: false, dialog: dialog, queued: Held.queuedAt)
 
     #expect(held.input == before.input)
     #expect(held.sends.isEmpty)
@@ -1266,7 +1274,7 @@ private struct Held {
     var held = phase.held
     let before = held
 
-    held.list(live: false, queued: true)
+    held.list(live: false, queued: Held.queuedAt)
 
     #expect(held.input == before.input)
     #expect(held.sends == before.sends)
@@ -1293,7 +1301,7 @@ private struct Held {
     held.key(.delete)
     held.advance(Self.hour)
 
-    held.list(live: false, queued: true)
+    held.list(live: false, queued: Held.queuedAt)
     #expect(held.input.isQueued)
     held.list(live: true)
 
@@ -1335,6 +1343,158 @@ private struct Held {
       #expect(held.sends.last?.fromQueue == Held.queuedAt)
       #expect(held.sends.last?.expires == held.now + Self.deadline)
     }
+    #expect(held.notices.isEmpty)
+    #expect(held.keeps.isEmpty)
+  }
+
+  // MARK: A queued start that `open` or a list names
+
+  /// What follows an `open` whose answer shows that the start waits behind the live cap.
+  enum AfterQueuedOpen: CaseIterable {
+    case anHour, anHourOfComposing, aListWithTheStart, anotherOpen, aFailedOpen
+  }
+
+  /// The start can wait for hours, so the hold has no deadline and sends no request that names no start.
+  @Test(arguments: AfterQueuedOpen.allCases)
+  func anOpenThatShowsAQueuedStartPutsTheHoldInTheQueue(_ next: AfterQueuedOpen) {
+    var held = Held("ab")
+
+    held.open(queued: Held.queuedAt)
+    switch next {
+    case .anHour: for _ in 0..<60 { held.advance(Self.hour / 60) }
+    case .anHourOfComposing:
+      held.composing = true
+      for _ in 0..<60 { held.advance(Self.hour / 60) }
+    case .aListWithTheStart: held.list(live: false, queued: Held.queuedAt)
+    case .anotherOpen: held.open()
+    case .aFailedOpen: held.handle(.openFailed("no room"))
+    }
+
+    #expect(held.input.isQueued)
+    #expect(held.input.waitedInQueue)
+    #expect(held.input.text == "ab")
+    #expect(held.sends.isEmpty)
+    #expect(held.notices.isEmpty)
+    #expect(held.keeps.isEmpty)
+  }
+
+  @Test func escDiscardsTheTextOfAHoldThatOpenPutInTheQueue() {
+    var held = Held("ab")
+    held.open(queued: Held.queuedAt)
+
+    held.key(.cancel)
+
+    #expect(held.notices == ["Your text was discarded."])
+    #expect(held.keeps.isEmpty)
+    #expect(held.sends.isEmpty)
+  }
+
+  /// An older sbd's answer names no start, and so does the answer for a start that did not queue.
+  @Test func anOpenThatShowsNoQueuedStartSendsTheTextWithoutAStart() {
+    var held = Held("ab")
+
+    held.open()
+
+    #expect(!held.input.isQueued)
+    #expect(!held.input.waitedInQueue)
+    #expect(held.changes == [.text("ab")])
+    #expect(held.sends.first?.fromQueue == nil)
+  }
+
+  static let otherStart = Held.queuedAt + 5
+
+  /// What a list shows of the queue to a hold that waits for the start `Held.queuedAt`.
+  enum ListedStart: CaseIterable {
+    case theSame, none, another
+
+    var since: Int64? {
+      switch self {
+      case .theSame: Held.queuedAt
+      case .none: nil
+      case .another: HeldInputTests.otherStart
+      }
+    }
+  }
+
+  /// Only sbd knows whether the start that the text waited for ran, so the hold asks it and names that start.
+  @Test(arguments: Entrance.waited, ListedStart.allCases)
+  func aQueuedHoldAsksSbdOnceAListNoLongerShowsItsStart(_ entrance: Entrance, _ listed: ListedStart) throws {
+    var held = try #require(entrance.inQueue)
+    held.advance(Self.hour)
+    let sent = held.sends.count
+
+    held.list(live: false, queued: listed.since)
+
+    guard listed != .theSame else {
+      #expect(held.input.isQueued)
+      #expect(held.sends.count == sent)
+      return
+    }
+    #expect(!held.input.isQueued)
+    #expect(held.input.waitedInQueue)
+    try #require(held.sends.count == sent + 1)
+    #expect(held.sends.last?.change == .text("ab"))
+    #expect(held.sends.last?.fromQueue == Held.queuedAt)
+    #expect(held.sends.last?.launch == nil)
+    #expect(held.sends.last?.expires == held.now + Self.deadline)
+  }
+
+  /// sbd refuses the text of a start that another one replaced, so the user gets it back while the new start waits.
+  @Test(arguments: Entrance.waited)
+  func theTextOfAStartThatAnotherOneReplacedIsKeptAtOnce(_ entrance: Entrance) throws {
+    var held = try #require(entrance.inQueue)
+    held.key(.text("c"))
+
+    held.list(live: false, queued: Self.otherStart)
+    held.reply(.refused, reason: "claude's start is not the one that your text waited for")
+
+    #expect(held.keeps.map(\.text) == ["abc"])
+    #expect(held.keeps.first?.reason.hasPrefix(Self.didNotType) == true)
+    #expect(held.notices.isEmpty)
+    #expect(held.input.isQuiet)
+  }
+
+  /// A list can be wrong about the start. sbd's answer then names the start that waits, and the hold waits for it.
+  @Test(arguments: Entrance.waited)
+  func aQueuedReplyAfterAListWithAnotherStartPutsTheHoldBackInTheQueue(_ entrance: Entrance) throws {
+    var held = try #require(entrance.inQueue)
+    held.list(live: false, queued: Self.otherStart)
+    let sent = held.sends.count
+    #expect(!held.input.isQueued)
+
+    held.replyQueued()
+    held.list(live: false, queued: Held.queuedAt)
+    held.advance(Self.hour)
+
+    #expect(held.input.isQueued)
+    #expect(held.sends.count == sent)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test func aListWithAnotherStartSendsNothingWhileTheUserComposes() {
+    var held = Held(queued: "ab")
+    held.composing = true
+
+    held.list(live: false, queued: Self.otherStart)
+    held.advance(5_000)
+    #expect(held.sends.isEmpty)
+    held.composing = false
+    held.key(.text("に"))
+
+    #expect(held.changes == [.text("abに")])
+    #expect(held.sends.first?.fromQueue == Held.queuedAt)
+  }
+
+  @Test func aQueuedHoldWithNoTextSendsNothingForAnotherStart() {
+    var held = Held(queued: "a")
+    held.key(.delete)
+
+    held.list(live: false, queued: Self.otherStart)
+
+    #expect(!held.input.isQueued)
+    #expect(held.sends.isEmpty)
+    #expect(held.input.captures)
     #expect(held.notices.isEmpty)
     #expect(held.keeps.isEmpty)
   }
@@ -1620,6 +1780,53 @@ private struct Held {
     #expect(held.notices.count == 1)
     #expect(held.notices.first?.contains(Self.reason) == true)
     #expect(held.notices.first?.contains("may already hold some of it") == true)
+  }
+
+  /// What the user does with a composition that was under way when sbd refused to delete the hold's last text.
+  enum Composition: CaseIterable {
+    case commits, isCancelled, goesOn, isCancelledBeforeAClick
+  }
+
+  /// The hold has no text to hand back, so only the reason tells the user that the prompt can still hold the text.
+  /// A notice would drop the composed text, which the hold keeps once the user commits it.
+  @Test(arguments: [Loss.refused, .sbdError, .lost], Composition.allCases)
+  func aFailedDeleteOfAllTheTextSaysWhyAtOnceWhileTheUserComposes(_ loss: Loss, _ composition: Composition) throws {
+    var held = Entrance.startedQueued.settled
+    held.keys([.delete, .delete])
+    held.advance(0)
+    held.composing = true
+
+    try loss.apply(to: &held)
+
+    #expect(held.notices.isEmpty)
+    try #require(held.hints.count == 1)
+    #expect(held.hints[0].contains("may already hold some of it"))
+    if loss == .refused { #expect(held.hints[0].contains(Self.reason)) }
+    #expect(!held.hints[0].contains(HeldInput.composedDiscarded))
+    switch composition {
+    case .commits:
+      held.composing = false
+      held.key(.text("に"))
+      #expect(held.keeps.map(\.text) == ["に"])
+      #expect(held.keeps.first?.reason == held.hints[0])
+    case .isCancelled:
+      held.composing = false
+      held.key(.cancel)
+      held.advance(Self.quiet)
+      #expect(!held.input.captures)
+      #expect(held.keeps.isEmpty)
+    case .goesOn:
+      held.advance(5 * Self.quiet)
+      #expect(held.input.captures)
+      #expect(held.keeps.isEmpty)
+    case .isCancelledBeforeAClick:
+      held.composing = false
+      held.key(.click)
+      #expect(!held.input.captures)
+      #expect(held.keeps.isEmpty)
+    }
+    #expect(held.hints.count == 1)
+    #expect(held.notices.isEmpty)
   }
 
   /// The model's timer ticks every 100 ms, so a reply can arrive after the deadline and before its tick.

@@ -186,6 +186,13 @@ extension BoardModel {
       refreshes: false)
   }
 
+  /// Tells a hold that waits for `open` that sbd answered it.
+  func heldOpened(queued: Int64?, _ id: String) {
+    guard held.inputs[id]?.isOpening == true else { return }
+    held.repliedAt[id] = held.refreshes
+    handleHeld(.opened(queued: queued), id)
+  }
+
   private func heldReply(_ event: HeldInput.Event, to request: Int, _ id: String) {
     guard held.requests[id] == request, held.inputs[id]?.awaitsReply == true else { return }
     held.repliedAt[id] = held.refreshes
@@ -210,7 +217,7 @@ extension BoardModel {
       held.kept[id] = nil
     }
     for s in list where held.inputs[s.id] != nil && began > held.repliedAt[s.id] ?? 0 {
-      handleHeld(.listed(live: s.live, dialog: Self.showsDialog(s), queued: s.queued == true), s.id)
+      handleHeld(.listed(live: s.live, dialog: Self.showsDialog(s), queued: s.queuedSince), s.id)
     }
   }
 }

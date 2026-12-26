@@ -43,6 +43,30 @@ import Testing
     #expect(requests.value == 1)
   }
 
+  /// sbd does nothing for an `open` that keeps the queue while the start waits, so one in flight must not stand in
+  /// for an `open` that goes ahead of the queue.
+  @Test(arguments: [
+    Named("keeps, then keeps", (true, true, [true])), Named("keeps, then goes ahead", (true, false, [true, false])),
+    Named("goes ahead, then goes ahead", (false, false, [false])),
+    Named("goes ahead, then keeps", (false, true, [false])),
+  ])
+  func aSecondWakeGoesOutOnlyWhenItAsksForMore(_ row: Named<(Bool, Bool, [Bool])>) async {
+    let stub = TypeHeldStub()
+    defer { stub.finish() }
+    stub.hold("open")
+    let model = offlineModel()
+    model.send = stub.send
+
+    model.wake("a", keepsQueue: row.value.0)
+    await settle { stub.ops == ["open"] }
+    model.wake("a", keepsQueue: row.value.1)
+    stub.release("open")
+    await settle { model.waking.isEmpty && model.wakingAhead.isEmpty }
+    try? await Task.sleep(nanoseconds: 50_000_000)
+
+    #expect(stub.requests("open").map { $0["keepsQueue"]?.bool } == row.value.2)
+  }
+
   @Test func aBurstOfWakesSendsOneRequest() async {
     let (model, release, requests) = heldModel()
 

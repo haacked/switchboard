@@ -325,6 +325,8 @@ final class BoardModel: ObservableObject {
   @Published var resuming: Set<String> = []
   /// Sessions whose wake is on its way to sbd, so a burst of keys sends one request at a time. No view reads it.
   private(set) var waking: Set<String> = []
+  /// The sessions whose `open` that goes ahead of the queue is in flight.
+  private(set) var wakingAhead: Set<String> = []
   /// Group suggestions whose Accept or Decline is on its way to sbd. Their
   /// rows stay disabled until sbd replies, so a second click can't answer again.
   @Published var answeringSuggestions: Set<String> = []
@@ -1484,13 +1486,16 @@ final class BoardModel: ObservableObject {
   /// `resume`. sbd launches on `open` only while claude is stopped, so a wake before the summary shows claude starting
   /// does nothing. A second `resume` would fail with "already running". A hold that waits for `open` gets the answer,
   /// also when a click sent the request before the hold began. `keepsQueue` leaves a start that already waits behind
-  /// the live cap in its place.
+  /// the live cap in its place. An `open` that goes ahead of the queue is sent while one that keeps the queue is in
+  /// flight, because sbd does nothing for that one when the start already waits.
   func wake(_ id: String, keepsQueue: Bool = true) {
+    guard !keepsQueue || !wakingAhead.contains(id) else { return }
     performOnce(
-      id, in: \.waking, "open", ["session": .string(id), "keepsQueue": .bool(keepsQueue)],
-      then: { _ in
+      id, in: keepsQueue ? \.waking : \.wakingAhead, "open",
+      ["session": .string(id), "keepsQueue": .bool(keepsQueue)],
+      then: { summary in
         self.actionError = nil
-        self.handleHeld(.opened, id)
+        self.heldOpened(queued: summary["queuedSince"]?.int.map(Int64.init), id)
       },
       failed: { error in
         if self.held.inputs[id]?.isOpening == true {

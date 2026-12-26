@@ -22,14 +22,15 @@ struct HeldInput: Equatable {
 
   enum Event {
     case key(Key)
-    case opened
+    /// `open` answered. `queued` is when claude's start queued, if the answer shows that it waits behind the live cap.
+    case opened(queued: Int64? = nil)
     case openFailed(String)
     case reply(HeldText.Reply)
     /// sbd's error, or nil when the reply was lost, so sbd may have typed the text.
     case replyFailed(String?)
     /// A list of sessions that the app asked sbd for after sbd's last reply. `dialog` says that the list shows a
-    /// dialog in claude's terminal. `queued` says that claude's start waits behind the live cap.
-    case listed(live: Bool, dialog: Bool, queued: Bool)
+    /// dialog in claude's terminal. `queued` is when claude's start queued, if it waits behind the live cap.
+    case listed(live: Bool, dialog: Bool, queued: Int64?)
     case tick
   }
 
@@ -58,7 +59,7 @@ struct HeldInput: Equatable {
     /// Hands back text that sbd did not type, for the user to copy, and says why. `continues` says that it goes on
     /// from the text that the hold handed back before.
     case keep(text: String, reason: String, continues: Bool)
-    /// Tells the user that a key did nothing. The hold, its text, and the text that the user composes stay.
+    /// Tells the user something that changes neither the hold nor its text nor the text that the user composes.
     case hint(String)
     /// Asks sbd for the list of sessions. The list says whether claude reads the pane's keys now. Only a list that
     /// the app asks for from now on says so.
@@ -67,8 +68,8 @@ struct HeldInput: Equatable {
 
   private enum Phase: Equatable {
     case opening
-    /// claude's start waits behind the live cap. It lasts until a list shows that the start no longer waits, with no
-    /// deadline and no request.
+    /// claude's start waits behind the live cap. It lasts until a list no longer shows that start, with no deadline
+    /// and no request.
     case queued
     case waiting(next: Int64)
     /// A request is in flight. `becomes` is what the prompt holds once sbd has typed it.
@@ -176,13 +177,14 @@ struct HeldInput: Equatable {
   /// `composing` says whether the pane shows text that an input method has not committed. Nothing is sent then,
   /// because the commit belongs to the same text, and the hold does not end.
   mutating func handle(_ event: Event, now: Int64, composing: Bool = false) -> [Effect] {
-    if case .listed(_, _, queued: false) = event, isQueued { wait(now: now) }
+    // sbd refuses the text of a start that another one replaced, so the request that follows hands the text back.
+    if case .listed(_, _, let queued) = event, isQueued, queued != queuedStart { wait(now: now) }
     // An event after the deadline reads the same before and after the deadline's tick.
     expireRequest(now: now)
     let effects: [Effect] =
       switch event {
       case .key(let key): take(key, now: now, composing: composing)
-      case .opened: opened(now: now)
+      case .opened(let queued): opened(queued: queued, now: now)
       case .openFailed(let reason):
         isOpening
           ? discard("Your text was discarded because claude didn't start: \(Wait.sentence(reason))", now: now) : []
@@ -191,11 +193,11 @@ struct HeldInput: Equatable {
       case .listed(let live, let dialog, _): composing ? [] : listed(live: live, dialog: dialog, now: now)
       case .tick: []
       }
-    // The pane drops the text that an input method composes with every notice. That text was in no request. When the
-    // hold keeps the rest, it gives no notice, and the commit brings the reason.
-    return (effects + advance(now: now, composing: composing)).compactMap { effect in
+    // The pane drops the text that an input method composes with every notice. That text was in no request. A hold
+    // that keeps the rest gives a hint instead, because the user can cancel the composition and never commit.
+    return (effects + advance(now: now, composing: composing)).map { effect in
       guard composing, case .notice(let text) = effect else { return effect }
-      if case .quiet(_, .kept) = phase { return nil }
+      if case .quiet(_, .kept) = phase { return .hint(text) }
       return .notice("\(text) \(Self.composedDiscarded)")
     }
   }
@@ -241,10 +243,15 @@ struct HeldInput: Equatable {
     if text.count > limit { text.removeLast() }
   }
 
-  private mutating func opened(now: Int64) -> [Effect] {
+  private mutating func opened(queued: Int64?, now: Int64) -> [Effect] {
     guard isOpening else { return [] }
-    wait(now: now)
+    if let queued { queue(since: queued) } else { wait(now: now) }
     return []
+  }
+
+  private mutating func queue(since: Int64) {
+    phase = .queued
+    queuedStart = since
   }
 
   /// Gives claude's prompt until the deadline to show, and lets the first request go at once.
@@ -257,8 +264,7 @@ struct HeldInput: Equatable {
     switch (phase, reply.outcome) {
     case (.asking, .wait) where reply.queued != nil,
       (.cancelling(late: true, becomes: _), .wait) where reply.queued != nil:
-      phase = .queued
-      queuedStart = reply.queued
+      if let since = reply.queued { queue(since: since) }
       return []
     case (.asking(let becomes), .typed):
       fixed = fixedLength(after: becomes)

@@ -1357,7 +1357,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
   /// The terminal shows what the prompt holds, so the overlay shows only the rest.
   @Test func theOverlayShowsOnlyWhatThePromptDoesNotHoldYet() {
     var held = held("ab")
-    _ = held.handle(.opened, now: 0)
+    _ = held.handle(.opened(), now: 0)
     _ = held.handle(.tick, now: 0)
     #expect(HeldInputOverlay.shows(held))
     #expect(held.unsent == "ab")
@@ -1381,7 +1381,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(
       HeldInputOverlay.status(held, waitReason: nil)
         == "Waiting for claude's prompt. Return won't send this text. Esc discards it.")
-    _ = held.handle(.opened, now: 0)
+    _ = held.handle(.opened(), now: 0)
 
     _ = held.handle(.key(.cancel), now: 0)
 
