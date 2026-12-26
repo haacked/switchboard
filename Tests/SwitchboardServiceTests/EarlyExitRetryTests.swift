@@ -7,7 +7,7 @@ import Testing
 /// claude can exit before its SessionStart while a message waits. The tick then starts claude again for the message,
 /// and waits longer after each such exit (#1146).
 @Suite(.timeLimit(.minutes(1))) struct EarlyExitRetryTests {
-  private static let message = "go on"
+  fileprivate static let message = "go on"
 
   /// A stopped session s1 with a waiting message. Its last claude launched at `launch` and never reported a
   /// SessionStart. `prompt` is that launch's own prompt.
@@ -50,26 +50,39 @@ import Testing
 
   // MARK: The tick
 
-  /// sbd records `running` for a claude that sends no hook, and the delay grows after its exit too.
+  /// The tick records `running` for a claude that sends no hook. It keeps the delay then, so the delay grows after
+  /// that claude's exit too.
   @Test func theTickStartsClaudeAgainAfterEachEarlyExit() throws {
     let b = try strand()
+    let service = b.service
+    try withSleepingChild { child in
+      let pid = Int(child.processIdentifier)
+      for (launches, delay) in [(0, Int64(10_000)), (1, 20_000), (2, 40_000)] {
+        try b.tick()
+        #expect(try count(service, "started") == launches)
+        #expect(try entry(service).relaunchFailure?.delayMs == delay)
 
-    for (launches, delay) in [(0, Int64(10_000)), (1, 20_000), (2, 40_000)] {
-      try b.tick()
-      #expect(try count(b.service, "started") == launches)
-      #expect(try entry(b.service).relaunchFailure?.delayMs == delay)
+        endDelay(service)
+        try b.tick()
+        try #require(
+          try count(service, "started") == launches + 1, "sbd launched nothing after the delay of \(delay) ms")
+        #expect(try entry(service).pending.map(\.text) == [Self.message])
 
-      endDelay(b.service)
-      try b.tick()
-      try #require(
-        try count(b.service, "started") == launches + 1, "sbd launched nothing after the delay of \(delay) ms")
-      #expect(try entry(b.service).pending.map(\.text) == [Self.message])
+        service.queue.sync {
+          service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(pid)
+          service.mac.snapshot.claudePids["s1"] = pid
+          service.entries["s1"]?.unreportedSince = nowMs() - Service.unreportedMs - 1
+        }
+        try b.tick()
+        try #require(try count(service, "running") == launches + 1, "the tick never saw the claude run")
+        #expect(try entry(service).relaunchFailure?.delayMs == delay)
 
-      b.service.queue.sync {
-        b.service.record("s1", "running")
-        b.service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000
+        service.queue.sync {
+          service.mac.snapshot.claudePids["s1"] = nil
+          service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000
+        }
+        exit(service)
       }
-      exit(b.service)
     }
   }
 
@@ -139,37 +152,117 @@ import Testing
     let b = try strand()
     try b.add(b.work("s2"))
     try writeStub("\(b.home.path)/tmux-stub", "echo down >&2; exit 1")
-    let now = nowMs()
     try onQueue(b.service) {
       b.service.liveCap = 1
-      b.service.entries["s1"]?.resumeLaunch = .wait
       b.service.queueStart("s1", trigger: .wait)
       b.service.queueStart("s2", trigger: .wait)
-      b.service.runQueuedStarts(now: now)
+      b.service.runQueuedStarts(now: nowMs())
     }
     try #require(try entry(b.service).queuedSince == nil)
     try #require(b.service.queue.sync { b.service.entries["s2"]?.queuedSince } != nil)
+    let failure = try #require(try entry(b.service).relaunchFailure)
+    let due = failure.at + failure.delayMs
 
-    try onQueue(b.service) { b.service.relaunchIfDue("s1", now: now + Service.relaunchRetryMs - 1) }
+    try onQueue(b.service) { b.service.relaunchIfDue("s1", now: due - 1) }
     #expect(try count(b.service, "start-queued") == 1, "sbd queued the start again before its delay ended")
 
-    try onQueue(b.service) { b.service.relaunchIfDue("s1", now: now + Service.relaunchRetryMs) }
+    try onQueue(b.service) { b.service.relaunchIfDue("s1", now: due) }
     #expect(try count(b.service, "start-queued") == 2)
   }
 
-  /// The tick reads the dead pane after it supervises the session, so the retry must wait for that read.
-  @Test func aFinalCodeModeRefusalThatTheTickHasNotReadStopsTheRetry() throws {
-    let b = try strand(launch: nowMs() - 6_000, resumed: true)
-    try writeStub(
-      "\(b.home.path)/tmux-stub",
-      """
-      case "$*" in *capture-pane*) cat <<'END'
-      This session was started in Code Mode (experimental), which your organization's settings don't allow, so it can't be resumed.
+  /// What asked for the start of s1 that the live cap queued. tmux refuses every start but that of `sendThatStarts`.
+  enum FailedQueuedStart: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case sendAfterTrustExit = "a send after an exit at the trust dialog"
+    case sendAfterServersExit = "a send after an exit at the servers dialog"
+    case sendAfterEarlyExit = "a send after an exit before SessionStart"
+    case sendAfterStart = "a send after a claude that had started"
+    case urgentSend = "a send whose start ran before sbd queued its message"
+    case urgentSendAfterTrustExit =
+      "a send whose start ran before sbd queued its message, after an exit at the trust dialog"
+    case urgentSendBehindKeptTrigger =
+      "a send whose start ran at once, behind a message whose retry already has a trigger"
+    case keptTrigger = "a message whose retry already has a trigger"
+    case sendStillQueued = "a send whose start still waits for a slot"
+    case sendThatStarts = "a send that starts claude behind a waiting message"
+    case codeModeRetry = "a Code Mode retry with no message"
+    case open = "an open with no message"
 
-      \(Service.stoppedPaneMessage)
-      END
-      esac
-      """)
+    /// The trigger of the launch that the tick makes once the delay ends, or nil when the tick starts nothing.
+    var retried: LaunchTrigger? {
+      switch self {
+      case .keptTrigger, .urgentSendBehindKeptTrigger: .merge
+      case .open, .sendStillQueued, .sendThatStarts: nil
+      default: .send
+      }
+    }
+
+    /// Runs on the state queue. `tick` is when the tick that runs the queued starts began.
+    func run(_ service: Service, tick: Int64) throws {
+      // The queued start of s2 leaves no room, so the start of s1 queues.
+      if self != .sendThatStarts { service.queueStart("s2", trigger: .wait) }
+      let launch = service.entries["s1"]?.facts.lastLaunch
+      switch self {
+      case .sendAfterTrustExit, .urgentSendAfterTrustExit: service.record("s1", "trust_closed")
+      case .sendAfterServersExit: service.record("s1", "servers_closed")
+      case .sendAfterStart: service.entries["s1"]?.facts.lastStart = launch
+      case .keptTrigger, .urgentSendBehindKeptTrigger: service.entries["s1"]?.resumeLaunch = .merge
+      case .codeModeRetry:
+        service.record(
+          "s1", "code_mode_refused", ["cause": "off", "launch": .number(Double(launch ?? 0)), "retry": true])
+      case .sendAfterEarlyExit, .urgentSend, .open, .sendStillQueued, .sendThatStarts: break
+      }
+      switch self {
+      case .sendAfterTrustExit, .sendAfterServersExit, .sendAfterEarlyExit, .sendAfterStart:
+        _ = try service.deliver("s1", "new", by: .you, trigger: .send)
+        service.runQueuedStarts(now: tick)
+      case .urgentSend, .urgentSendAfterTrustExit, .urgentSendBehindKeptTrigger:
+        if self != .urgentSendBehindKeptTrigger { service.entries["s1"]?.pending = [] }
+        // The start of a session that the user opened runs at once, inside `deliver`.
+        service.entries["s1"]?.jumpedAt = tick
+        _ = try service.deliver("s1", "new", by: .you, trigger: .send)
+      case .sendStillQueued, .sendThatStarts:
+        _ = try service.deliver("s1", "new", by: .you, trigger: .send)
+      case .keptTrigger:
+        service.queueStart("s1", trigger: .wait)
+        service.runQueuedStarts(now: tick)
+      case .codeModeRetry, .open:
+        service.entries["s1"]?.pending = []
+        service.queueStart("s1", trigger: self == .open ? .open : .send)
+        service.runQueuedStarts(now: tick)
+      }
+    }
+  }
+
+  @Test(arguments: FailedQueuedStart.allCases)
+  func aQueuedStartThatFailsIsTriedAgainAfterItsDelay(_ start: FailedQueuedStart) throws {
+    let b = try strand(resumed: start == .codeModeRetry)
+    try b.add(b.work("s2"))
+    if start != .sendThatStarts { try writeStub("\(b.home.path)/tmux-stub", "echo down >&2; exit 1") }
+    let began = nowMs()
+
+    // An earlier start of the same tick took longer than the first delay.
+    try onQueue(b.service) { try start.run(b.service, tick: began - 2 * Service.relaunchRetryMs) }
+
+    let e = try entry(b.service)
+    #expect((e.queuedSince != nil) == (start == .sendStillQueued))
+    #expect(try count(b.service, "started") == (start == .sendThatStarts ? 1 : 0))
+    guard let trigger = start.retried else {
+      #expect(e.relaunchFailure == nil)
+      #expect(e.resumeLaunch == nil)
+      return
+    }
+    let failure = try #require(e.relaunchFailure, "the failed start left no delay")
+    #expect(failure.at >= began, "the delay began before the start failed")
+    #expect(Service.relaunchTrigger(e, now: failure.at + failure.delayMs - 1) == nil)
+    #expect(Service.relaunchTrigger(e, now: failure.at + failure.delayMs) == trigger)
+  }
+
+  /// The tick reads the dead pane after it supervises the session, so the retry must wait for that read. No tick reads
+  /// the pane of a launch older than the window, so the retry reads that one itself.
+  @Test(arguments: [Int64(6_000), CodeModeRefusal.windowMs + 1_000])
+  func aFinalCodeModeRefusalThatTheTickHasNotReadStopsTheRetry(_ age: Int64) throws {
+    let b = try strand(launch: nowMs() - age, resumed: true)
+    try writeStub("\(b.home.path)/tmux-stub", DeadPane.capture(DeadPane.finalRefusal))
 
     for _ in 0..<3 {
       try b.tick()
@@ -275,14 +368,76 @@ import Testing
     #expect(try isNoted(b.service) == row.noted)
   }
 
-  /// No tick reads the pane of a launch this old, so the retry must not wait for the read.
-  @Test func aPaneThatNoTickWillReadDoesNotHoldTheRetry() throws {
+  /// What the dead pane of a resume holds when the tick supervises the session, and whether a tick still reads it.
+  enum DeadPane: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case unreadInWindow = "a final refusal that a later tick reads"
+    case finalPastWindow = "a final refusal that no tick reads"
+    case fixablePastWindow = "a refusal that Code Mode can fix and that no tick reads"
+    case plainPastWindow = "no refusal, in a pane that no tick reads"
+    case unreadablePastWindow = "a pane that no tick reads and tmux can't capture"
+    case captureFailedInWindow = "a pane that the tick could not capture"
+
+    static let finalRefusal =
+      "This session was started in Code Mode (experimental), which your organization's settings don't allow, "
+      + "so it can't be resumed."
+    static let fixableRefusal = "This session was started in Code Mode (experimental). Turn it on to resume it."
+
+    /// A tmux whose `capture-pane` prints `screen` above the line that tmux writes when claude exits.
+    static func capture(_ screen: String) -> String {
+      """
+      case "$*" in *capture-pane*) cat <<'END'
+      \(screen)
+
+      \(Service.stoppedPaneMessage)
+      END
+      esac
+      """
+    }
+
+    var tmux: String {
+      switch self {
+      case .unreadInWindow, .finalPastWindow: Self.capture(Self.finalRefusal)
+      case .fixablePastWindow: Self.capture(Self.fixableRefusal)
+      case .plainPastWindow, .captureFailedInWindow: Self.capture("claude: command not found")
+      case .unreadablePastWindow: "case \"$*\" in *capture-pane*) echo down >&2; exit 1;; esac"
+      }
+    }
+
+    /// The age of the launch when the tick supervises the session.
+    var age: Int64 {
+      switch self {
+      case .unreadInWindow, .captureFailedInWindow: 6_000
+      default: CodeModeRefusal.windowMs
+      }
+    }
+
+    var noted: Bool {
+      switch self {
+      case .plainPastWindow, .unreadablePastWindow, .captureFailedInWindow: true
+      case .unreadInWindow, .finalPastWindow, .fixablePastWindow: false
+      }
+    }
+
+    var refusal: CodeModeRefusal? { self == .finalPastWindow ? .managed : nil }
+    var retry: LaunchTrigger? { self == .fixablePastWindow ? .send : nil }
+  }
+
+  /// A capture that fails counts as a read of that launch, so the exit counts and the retry is one launch.
+  @Test(arguments: DeadPane.allCases)
+  func anEarlyExitOfAResumeCountsOnceSbdReadItsDeadPane(_ pane: DeadPane) throws {
     let launch = nowMs()
     let b = try strand(launch: launch, resumed: true)
+    try writeStub("\(b.home.path)/tmux-stub", pane.tmux)
+    if pane == .captureFailedInWindow {
+      b.service.queue.sync { b.service.noteDeadScreen("s1", launch: launch, .failure(APIError("down"))) }
+    }
 
-    note(b.service, at: launch + CodeModeRefusal.windowMs)
+    note(b.service, at: launch + pane.age)
 
-    #expect(try isNoted(b.service))
+    let e = try entry(b.service)
+    #expect(try isNoted(b.service) == pane.noted)
+    #expect(e.facts.codeModeRefusal == pane.refusal)
+    #expect(e.facts.codeModeRetry == pane.retry)
   }
 
   /// What keeps an exit from counting as an early exit. Each case breaks one condition.
@@ -299,6 +454,9 @@ import Testing
     case queued = "the start waits for the live cap"
     case emptyQueue = "no message waits"
     case started = "claude reported its SessionStart"
+    case pasteFailed = "the paste of the message failed, so the agent may have it"
+    case pasteFailureNotStored = "the paste of the message failed, and the store refused the event"
+    case pasteRuns = "a paste still runs"
 
     /// The trigger of the launch that is due without an early exit.
     var due: LaunchTrigger? {
@@ -332,6 +490,9 @@ import Testing
       case .queued: service.entries["s1"]?.queuedSince = launch
       case .emptyQueue: service.entries["s1"]?.pending = []
       case .started: service.entries["s1"]?.facts.lastStart = launch + 1
+      case .pasteFailed: service.record("s1", "requeued", ["text": .string(EarlyExitRetryTests.message)])
+      case .pasteFailureNotStored: service.record("s1", "pasting", ["text": .string(EarlyExitRetryTests.message)])
+      case .pasteRuns: service.entries["s1"]?.pastesOpen = 1
       }
     }
   }
@@ -349,5 +510,37 @@ import Testing
     try onQueue(b.service) { b.service.relaunchIfDue("s1", now: launch + 5_000) }
     let launches = try b.events("s1", ["started", "resumed"]).dropFirst(before)
     #expect(launches.map { $0.data["trigger"]?.string } == (hold.due.map { [$0.rawValue] } ?? []))
+  }
+
+  /// A paste that does not show that the agent may have the waiting message.
+  enum HarmlessPaste: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case earlierLaunch = "a paste that failed during an earlier launch"
+    case otherMessage = "a paste of another message that failed"
+    case delivered = "a paste of the same text that succeeded after a failure"
+  }
+
+  @Test(arguments: HarmlessPaste.allCases)
+  func aPasteThatCannotHoldTheWaitingMessageDoesNotStopTheRetry(_ paste: HarmlessPaste) throws {
+    let launch = nowMs() + (paste == .earlierLaunch ? 60_000 : -60_000)
+    let b = try strand(launch: launch)
+    b.service.queue.sync {
+      b.service.record("s1", "requeued", ["text": .string(paste == .otherMessage ? "other" : Self.message)])
+      if paste == .delivered { b.service.record("s1", "delivered", ["text": .string(Self.message)]) }
+    }
+
+    note(b.service, at: launch + 5_000)
+
+    #expect(try isNoted(b.service))
+  }
+
+  /// No tick reads this launch's pane, so `noteEarlyExit` reads it, and the host does not answer.
+  @Test func aHostThatDoesNotAnswerTheReadDoesNotCountTheExit() throws {
+    let launch = nowMs() - CodeModeRefusal.windowMs - 60_000
+    let b = try strand(launch: launch, resumed: true)
+    b.service.queue.sync { b.service.entries["s1"]?.session.host = "mini" }
+
+    note(b.service, at: launch + CodeModeRefusal.windowMs)
+
+    #expect(try !isNoted(b.service))
   }
 }

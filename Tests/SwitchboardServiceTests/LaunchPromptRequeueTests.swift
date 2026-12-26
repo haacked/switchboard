@@ -483,15 +483,13 @@ import Testing
   }
 
   /// A retry that the live cap queued, whose start then fails for a reason other than an unread host, loses its
-  /// place in the queue. The fact keeps the retry, so the tick launches it again.
+  /// place in the queue. The fact keeps the retry, so the tick launches it again after the delay of a failed start.
   @Test func aQueuedRetryWhoseStartFailsStaysDue() throws {
     try withService { service, home in
       _ = try Self.resumedWithRunHere(service, cwd: "\(home.path)/gone")
       let launch = try Self.lastLaunch(service)
       service.queue.sync {
-        service.record(
-          "s1", "code_mode_refused",
-          ["cause": "off", "retry": true, "launch": .number(Double(launch)), "prompt": .string(Self.prompt)])
+        service.recordCodeModeRefusal("s1", .off, launchedAt: launch)
         service.entries["s1"]?.queuedSince = launch
         service.entries["s1"]?.queuedTrigger = .send
       }
@@ -500,7 +498,10 @@ import Testing
 
       let e = try #require(service.queue.sync { service.entries["s1"] })
       #expect(e.queuedSince == nil)
-      #expect(Service.relaunchTrigger(e, now: launch + 5_000) == .send)
+      #expect(e.pending.map(\.text) == [Self.prompt])
+      let failure = try #require(e.relaunchFailure)
+      #expect(Service.relaunchTrigger(e, now: failure.at + failure.delayMs - 1) == nil)
+      #expect(Service.relaunchTrigger(e, now: failure.at + failure.delayMs) == .send)
     }
   }
 }

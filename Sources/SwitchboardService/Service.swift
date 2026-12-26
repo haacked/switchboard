@@ -237,15 +237,39 @@ public final class Service {
   /// Makes the tick start claude again for the waiting messages when the last launch's claude exited before its
   /// SessionStart. The caller checks that claude is stopped. `resumeLaunch` stays set until the next launch, so later
   /// ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act on, or
-  /// for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until sbd has read the dead pane for
-  /// such a refusal. sbd does not send a launch's own prompt again, because claude may have read it.
+  /// for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the dead pane
+  /// for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it reads that
+  /// pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have read it.
+  /// For the same reason, it adds nothing when the paste of a waiting message failed during the launch (#1150). That
+  /// message then waits for the next start.
   func noteEarlyExit(_ id: String, now: Int64) {
     guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, !e.facts.startedSinceLaunch,
-      Self.tickMayLaunch(e, now: now), !e.facts.exitedAtTrust, !e.facts.exitedAtServers,
-      e.facts.codeModeRefusedLaunch != e.facts.lastLaunch, codeModeReadDue(id, now: now) == nil
+      Self.tickMayLaunch(e, now: now), !e.facts.exitedAtTrust, !e.facts.exitedAtServers, e.pastesOpen == 0,
+      codeModeReadDue(id, now: now) == nil
+    else { return }
+    noteCodeModeRefusalBeforeLaunch(id)
+    // The read is still due when the session's host didn't answer it.
+    guard let read = entries[id],
+      !CodeModeRefusal.shouldRead(
+        read.facts, session: read.session, checked: read.codeModeChecked, now: now, window: false),
+      read.facts.codeModeRefusedLaunch != read.facts.lastLaunch, !waitingMessageMayHaveArrived(id)
     else { return }
     entries[id]?.resumeLaunch = .pending
     noteFailedRelaunch(id, APIError("claude exited before its SessionStart"), now: now)
+  }
+
+  /// Whether sbd started to paste a waiting message during the last launch. An error from tmux does not show that the
+  /// agent missed the message. It checks `pasting` too, because the store can refuse the `requeued` event. It returns
+  /// true when the store can't tell.
+  private func waitingMessageMayHaveArrived(_ id: String) -> Bool {
+    guard let e = entries[id], let launch = e.facts.lastLaunch,
+      let last = try? store.events(
+        session: id, kinds: ["pasting", "delivered", "requeued"], limit: 1, newest: true)
+    else { return true }
+    return last.contains { event in
+      event.kind != "delivered" && event.t >= launch
+        && e.pending.contains { $0.text == event.data["text"]?.string }
+    }
   }
 
   /// Records a failed start for a waiting message, and logs it when its error differs from the last one.
@@ -2647,6 +2671,12 @@ public final class Service {
       // queued. Its messages arrive in order after SessionStart.
       if claudeState(id) == .stopped { try launch(id, prompt: nil, trigger: trigger) }
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
+      // `launch` runs an urgent start at once. When that start failed, no message waited yet, so it kept no trigger
+      // and no delay for the tick.
+      if claudeState(id) == .stopped, entries[id]?.queuedSince == nil, entries[id]?.resumeLaunch == nil {
+        entries[id]?.resumeLaunch = trigger
+        noteFailedRelaunch(id, APIError("the start that the live cap queued failed"), now: nowMs())
+      }
       return SentMessage(delivery: .queued, sent: sent)
     }
   }
