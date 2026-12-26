@@ -1235,6 +1235,41 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(!pane.terminal.hasMarkedText())
   }
 
+  /// The list can still show a claude that has just stopped. Its pane would lose the key.
+  @Test func aKeyAfterADismissReachesThePaneOnlyAfterANewList() async throws {
+    let model = stoppedModel()
+    let pane = makePane(on: model)
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
+    try await pane.program.start()
+    try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude is not running"))
+    stub.hold("type-held")
+    try pane.press(.letter)
+    await settle { !stub.requests("type-held").isEmpty }
+    let running = [needsItem("a", state: .waiting)]
+    let earlier = model.beginRefresh()
+    model.apply(.success(running), followups: nil)
+    stub.release("type-held")
+    await settle { model.held.kept["a"] != nil }
+    let b = Press("b", "b", code: 11, held: .text("b"))
+
+    model.dismissKeptText("a")
+    model.apply(.success(running), followups: nil, began: earlier)
+    let lost = try await pane.program.bytes { try pane.press(b) }
+
+    #expect(lost == "")
+    #expect(model.held.kept["a"]?.text == "b")
+
+    model.dismissKeptText("a")
+    model.apply(.success(running), followups: nil)
+    let sent = try await pane.program.bytes { try pane.press(b) }
+
+    #expect(sent == "b")
+    #expect(model.held.kept["a"] == nil)
+  }
+
   /// The commit of text that the user still composes has nowhere to go but the card, because a dialog could get it.
   @Test func dismissDuringACompositionForgetsTheOldTextAndKeepsTheComposedText() async throws {
     let model = stoppedModel()
@@ -1481,6 +1516,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(button.press())
 
     #expect(model.held.kept["a"] == nil)
+    model.apply(.success([session, stoppedSession("b")]), followups: nil)
     #expect(model.held.inputs["a"] == nil)
     #expect(model.held.kept["b"]?.text == "b")
   }

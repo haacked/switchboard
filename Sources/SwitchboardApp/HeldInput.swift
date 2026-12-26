@@ -31,6 +31,8 @@ struct HeldInput: Equatable {
     /// A list of sessions that the app asked sbd for after sbd's last reply. `dialog` says that the list shows a
     /// dialog in claude's terminal. `queued` is when claude's start queued, if it waits behind the live cap.
     case listed(live: Bool, dialog: Bool, queued: Int64?)
+    /// The user dismissed the card or the notice of a hold.
+    case dismissed
     case tick
   }
 
@@ -82,8 +84,18 @@ struct HeldInput: Equatable {
     /// the end of that composition, so the hold asks again.
     case settled(until: Int64, composed: Bool = false)
     /// The hold gave up the text, and the user can still be typing the rest of it.
-    case quiet(until: Int64, rest: Rest = .discarded)
+    case quiet(Quiet)
     case ended
+  }
+
+  private struct Quiet: Equatable {
+    var until: Int64
+    var rest = Rest.discarded
+    /// Whether a list that the app asked for since the hold went quiet has arrived.
+    var listed = false
+    /// Whether the user dismissed what the hold showed. The hold then ends once `listed` is true, and not
+    /// before. An older list can show a claude that has stopped since, and the pane would lose the next key.
+    var dismissed = false
   }
 
   /// What happens to the text that the user types while the hold is quiet.
@@ -185,14 +197,15 @@ struct HeldInput: Equatable {
         isOpening ? untyped("claude didn't start: \(Wait.sentence(reason))", now: now) : []
       case .reply(let reply): replied(reply, now: now)
       case .replyFailed(let reason): replyFailed(reason, now: now)
-      case .listed(let live, let dialog, _): composing ? [] : listed(live: live, dialog: dialog, now: now)
+      case .listed(let live, let dialog, _): listed(live: live, dialog: dialog, now: now, composing: composing)
+      case .dismissed: dismissed()
       case .tick: []
       }
     // The pane drops the text that an input method composes with every notice. That text was in no request. A hold
     // that keeps the rest gives a hint instead, because the user can cancel the composition and never commit.
     return (effects + advance(now: now, composing: composing)).map { effect in
       guard composing, case .notice(let text) = effect else { return effect }
-      if case .quiet(_, .kept) = phase { return .hint(text) }
+      if case .quiet(let quiet) = phase, quiet.rest != .discarded { return .hint(text) }
       return .notice("\(text) \(Self.composedDiscarded)")
     }
   }
@@ -200,8 +213,9 @@ struct HeldInput: Equatable {
   private mutating func take(_ key: Key, now: Int64, composing: Bool) -> [Effect] {
     switch phase {
     // Text that the user still composes is kept too, so only its end lets a click end the hold.
-    case .quiet(_, let rest) where key != .click || (composing && rest != .discarded):
-      phase = .quiet(until: now + Self.quietMs, rest: rest)
+    case .quiet(var quiet) where key != .click || (composing && quiet.rest != .discarded):
+      quiet.until = now + Self.quietMs
+      phase = .quiet(quiet)
       return keepRest(key)
     case .quiet: phase = .ended
     case .cancelling, .ended: break
@@ -295,7 +309,12 @@ struct HeldInput: Equatable {
   /// Ends a hold that has nothing more to type once a list says who reads the keys. A dialog would get the keys that
   /// the user still types, so the hold goes quiet for it. A hold that never typed anything keeps waiting for a claude
   /// that does not run yet.
-  private mutating func listed(live: Bool, dialog: Bool, now: Int64) -> [Effect] {
+  private mutating func listed(live: Bool, dialog: Bool, now: Int64, composing: Bool) -> [Effect] {
+    if case .quiet(var quiet) = phase {
+      quiet.listed = true
+      phase = .quiet(quiet)
+    }
+    guard !composing else { return [] }
     // `change` reads the whole text, and a queued hold gets a list each second for as long as the start waits.
     guard !isQueued, change == nil else { return [] }
     let settled: Bool
@@ -325,6 +344,15 @@ struct HeldInput: Equatable {
     return []
   }
 
+  /// Keeps what the user types before the hold ends, also after a discard, because that text is new.
+  private mutating func dismissed() -> [Effect] {
+    guard case .quiet(var quiet) = phase else { return [] }
+    quiet.dismissed = true
+    if quiet.rest == .discarded { quiet.rest = .kept(reason: Self.notListed, continues: false) }
+    phase = .quiet(quiet)
+    return []
+  }
+
   private mutating func advance(now: Int64, composing: Bool) -> [Effect] {
     switch phase {
     case .waiting where change == nil && typed.isEmpty:
@@ -350,9 +378,10 @@ struct HeldInput: Equatable {
     case .asking, .cancelling:
       guard now >= expires + Self.lostReplyMs else { break }
       return lostReply(now: now)
-    case .quiet(_, let rest) where composing && rest != .discarded:
-      phase = .quiet(until: now + Self.quietMs, rest: rest)
-    case .quiet(let until, _) where now >= until: clear(.ended)
+    case .quiet(var quiet) where composing && quiet.rest != .discarded:
+      quiet.until = now + Self.quietMs
+      phase = .quiet(quiet)
+    case .quiet(let quiet) where quiet.dismissed ? quiet.listed : now >= quiet.until: clear(.ended)
     case .opening, .queued, .waiting, .settled, .quiet, .ended: break
     }
     return []
@@ -385,12 +414,12 @@ struct HeldInput: Equatable {
 
   /// Ends the hold's own text, and keeps the rest of what the user types until they pause.
   private mutating func goQuiet(keeping reason: String, now: Int64) {
-    clear(.quiet(until: now + Self.quietMs, rest: .kept(reason: reason, continues: false)))
+    clear(.quiet(Quiet(until: now + Self.quietMs, rest: .kept(reason: reason, continues: false))))
   }
 
   /// Hands back the text that the key types in a quiet hold that keeps it.
   private mutating func keepRest(_ key: Key) -> [Effect] {
-    guard case .quiet(let until, .kept(let reason, let continues)) = phase else { return [] }
+    guard case .quiet(var quiet) = phase, case .kept(let reason, let continues) = quiet.rest else { return [] }
     let more: String
     switch key {
     case .text(let text), .paste(let text): more = HeldText.cleaned(text)
@@ -398,7 +427,8 @@ struct HeldInput: Equatable {
     case .delete, .cancel, .other, .click: return []
     }
     guard !more.isEmpty else { return [] }
-    phase = .quiet(until: until, rest: .kept(reason: reason, continues: true))
+    quiet.rest = .kept(reason: reason, continues: true)
+    phase = .quiet(quiet)
     return [.keep(text: more, reason: reason, continues: continues)]
   }
 
@@ -411,7 +441,7 @@ struct HeldInput: Equatable {
   }
 
   private mutating func end(_ notice: String, now: Int64) -> [Effect] {
-    clear(.quiet(until: now + Self.quietMs))
+    clear(.quiet(Quiet(until: now + Self.quietMs)))
     return [.notice(notice)]
   }
 
@@ -426,6 +456,7 @@ struct HeldInput: Equatable {
     "That key did nothing, because the app has not seen yet that claude runs. Press it again in a moment."
   private static let discarded = "Your text was discarded."
   static let composedDiscarded = "The text that you were still composing was discarded."
+  private static let notListed = "The app had not seen yet whether claude runs, so it kept this text."
   private static let untyped = "sbd didn't type your text:"
   private static let noPrompt = "claude's prompt didn't show within \(deadlineMs / 1000) seconds."
 }

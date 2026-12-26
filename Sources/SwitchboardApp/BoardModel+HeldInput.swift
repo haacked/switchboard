@@ -120,26 +120,28 @@ extension BoardModel {
       held.inputs[id] = input
     }
     updateHeldTimer(id)
+    // Whether the pane may take the user's next keys depends on whether claude runs now.
+    if input.isQuiet, !old.isQuiet { askForList(id) }
     // The hint would hide the text that the hold shows while it has some to type.
     if !input.isSettled, held.notices[id] == HeldInput.keyDidNothing { held.notices[id] = nil }
     for effect in effects {
       switch effect {
       case .send(let request): sendHeld(request, id)
-      case .refresh:
-        // A list that the app asked for earlier says nothing about what the hold asks now.
-        held.repliedAt[id] = held.refreshes
-        refresh()
+      case .refresh: askForList(id)
       case .hint(let text): held.notices[id] = text
       case .notice(let text):
         held.notices[id] = text
         // Text that the user still composes belongs to the discarded text.
         held.panes[id]?.view?.terminal.dropMarkedText()
-      case .keep(let text, let reason, let continues):
-        keep(text, reason, continues: continues, id)
-        // claude can show a dialog that no list has shown yet, and the user's next key would then start a hold.
-        if !continues { refresh() }
+      case .keep(let text, let reason, let continues): keep(text, reason, continues: continues, id)
       }
     }
+  }
+
+  /// A list that the app asked for earlier says nothing about what the hold asks now.
+  private func askForList(_ id: String) {
+    held.repliedAt[id] = held.refreshes
+    refresh()
   }
 
   private func keep(_ text: String, _ reason: String, continues: Bool, _ id: String) {
@@ -158,17 +160,13 @@ extension BoardModel {
 
   func dismissKeptText(_ id: String) {
     held.kept[id] = nil
-    releaseQuietKeys(id)
+    handleHeld(.dismissed, id)
   }
 
   func dismissHeldNotice(_ id: String) {
     held.notices[id] = nil
-    releaseQuietKeys(id)
+    handleHeld(.dismissed, id)
   }
-
-  /// A quiet hold would take the user's next key and could bring the card back. A click in the terminal ends it under
-  /// the same rules, and does nothing to a hold that still has text to type.
-  private func releaseQuietKeys(_ id: String) { handleHeld(.key(.click), id) }
 
   private func endHold(_ id: String) {
     held.inputs[id] = nil

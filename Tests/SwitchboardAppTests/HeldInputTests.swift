@@ -1040,6 +1040,77 @@ private struct Held {
     #expect(held.input.isQuiet)
   }
 
+  // MARK: Dismissed
+
+  /// How a hold went quiet.
+  enum QuietStart: CaseIterable {
+    case refused, discarded
+
+    fileprivate var held: Held {
+      var held = (self == .refused ? Phase.asking : .waiting).held
+      if self == .refused { held.reply(.refused, reason: HeldInputTests.reason) } else { held.key(.cancel) }
+      return held
+    }
+  }
+
+  @Test(arguments: QuietStart.allCases, [true, false])
+  func aDismissedHoldEndsOnceANewListAndTheDismissCame(_ start: QuietStart, listFirst: Bool) {
+    var held = start.held
+
+    if listFirst { held.list(live: false) } else { held.handle(.dismissed) }
+    #expect(held.input.isQuiet)
+    if listFirst { held.handle(.dismissed) } else { held.list(live: false) }
+
+    #expect(!held.input.captures)
+  }
+
+  /// The app's last list can show a claude that has stopped since, and its pane would lose the key.
+  @Test(arguments: QuietStart.allCases, [0, quiet, hour])
+  func textTypedAfterADismissAndBeforeTheNextListIsKept(_ start: QuietStart, later: Int64) {
+    var held = start.held
+    let before = held.keeps.count
+    held.handle(.dismissed)
+    held.advance(later)
+
+    held.key(.text("n"))
+    held.key(.text("ew"))
+
+    #expect(held.keeps.dropFirst(before).map(\.text) == ["n", "ew"])
+    #expect(held.input.isQuiet)
+    held.list(live: true)
+    #expect(!held.input.captures)
+  }
+
+  /// Whatever ends the composition, the key after it goes to the terminal.
+  @Test(arguments: [HeldInput.Key.text("に"), .text("")], [true, false])
+  func aDismissedHoldLastsUntilTheCompositionEnds(_ end: HeldInput.Key, listFirst: Bool) {
+    var held = QuietStart.refused.held
+    let before = held.keeps.count
+    held.composing = true
+    if listFirst { held.list(live: true) }
+    held.handle(.dismissed)
+    if !listFirst { held.list(live: true) }
+    held.advance(Self.hour)
+    #expect(held.input.isQuiet)
+
+    held.composing = false
+    held.key(end)
+
+    #expect(held.keeps.dropFirst(before).map(\.text) == (end == .text("") ? [] : ["に"]))
+    #expect(!held.input.captures)
+  }
+
+  @Test(arguments: [Phase.opening, .waiting, .asking])
+  func aDismissChangesNothingWhileTheHoldHasTextToType(_ phase: Phase) {
+    var held = phase.held
+    let before = held.input
+
+    held.handle(.dismissed)
+    held.list(live: false)
+
+    #expect(held.input == before)
+  }
+
   // MARK: A queued start
 
   static let hour: Int64 = 60 * 60_000

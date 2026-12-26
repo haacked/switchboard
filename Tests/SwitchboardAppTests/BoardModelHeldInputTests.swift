@@ -798,6 +798,7 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     try #require(model.held.notices["a"] != nil && model.held.inputs["a"]?.isQuiet == true)
 
     model.dismissHeldNotice("a")
+    model.apply(.success([stoppedSession()]), followups: nil)
 
     #expect(model.held.notices["a"] == nil)
     #expect(!model.terminalCapture(for: "a").captures())
