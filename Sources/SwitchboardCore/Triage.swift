@@ -483,7 +483,8 @@ public struct TriageItem: Codable, Equatable, Sendable {
   }
 }
 
-/// A message to the session that answered one of its own summary cards, or that sbd still has to deliver.
+/// A message to the session that answered one of its own summary cards, that sbd still has to deliver, or that sbd
+/// last launched claude with.
 struct TrackedMessage: Codable, Equatable, Sendable {
   /// The ref of the card that the message answered, or nil for a message that answered none. A `delivered` event names
   /// only a text, so a message that answers no card is tracked too, in case an answer has the same text.
@@ -541,7 +542,11 @@ extension SessionFacts {
       let message = TrackedMessage(
         ref: event.data[Triage.answersKey]?.string, text: event.data["text"]?.string ?? "",
         held: Delivery.awaitsDelivered(event))
-      guard message.held || message.ref != nil else { return }
+      // A failed launch puts back the last launch's prompt. So that prompt is kept even when it answers no card, and
+      // `holdAgain` finds it ahead of an earlier equal answer.
+      let launched = Delivery(of: event) == .resumed
+      guard message.held || message.ref != nil || launched else { return }
+      if launched { tracked.removeAll { !$0.held && $0.ref == nil } }
       tracked.insert(message, at: event.data["first"]?.bool == true ? 0 : tracked.endIndex)
     case "delivered", "delivery_unknown":
       endHold(of: event.data["text"]?.string ?? "")
@@ -573,10 +578,12 @@ extension SessionFacts {
     if tracked[i].ref == nil { tracked.remove(at: i) } else { tracked[i].held = false }
   }
 
-  /// Holds a launch's prompt that claude never read, at the front, where `SessionReplay` puts it.
+  /// Holds a launch's prompt that claude never read, at the front, where `SessionReplay` puts it. It answers the card
+  /// that the last unheld message with its text answered. That message is the launch's own when the log has its `sent`
+  /// event.
   private mutating func holdAgain(_ prompt: String) {
     var message = TrackedMessage(ref: nil, text: prompt, held: true)
-    if let i = tracked.firstIndex(where: { !$0.held && $0.text == prompt }) {
+    if let i = tracked.lastIndex(where: { !$0.held && $0.text == prompt }) {
       message.ref = tracked.remove(at: i).ref
     }
     tracked.insert(message, at: 0)

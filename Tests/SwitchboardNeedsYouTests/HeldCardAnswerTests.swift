@@ -144,6 +144,53 @@ import Testing
     #expect(try !Self.held(try Self.replayed(events + [Self.after("delivered")]).facts))
   }
 
+  /// A failed launch puts back the prompt of the last launch. The card is held only when that launch's message
+  /// answered it, whatever equal messages came before.
+  @Test(
+    arguments: [
+      (Named("the answer's own launch", [sent(text, .resumed)]), true),
+      (
+        Named("the answer's launch after a plain launch", [sent(text, .resumed, answers: nil), sent(text, .resumed)]),
+        true
+      ),
+      (
+        Named(
+          "the answer's launch after an equal delivered message",
+          [sent(answers: nil), after("pasting"), after("delivered"), sent(text, .resumed)]), true
+      ),
+      (
+        Named(
+          "a plain launch after an equal delivered answer",
+          [sent(), after("pasting"), after("delivered"), sent(text, .resumed, answers: nil)]), false
+      ),
+      (
+        Named("a plain launch after the answer's launch", [sent(text, .resumed), sent(text, .resumed, answers: nil)]),
+        false
+      ),
+      // The log names the prompt by its text alone, so the equal answer is the only message that it can mean.
+      (
+        Named(
+          "a launch without a sent event after an equal delivered answer",
+          [sent(), after("pasting"), after("delivered")]), true
+      ),
+    ] as [(Named<[Event]>, Bool)], FailedLaunch.allCases)
+  func aFailedLaunchHoldsTheCardOnlyForItsOwnAnswer(_ shape: (Named<[Event]>, Bool), _ launch: FailedLaunch) throws {
+    let back = shape.0.value + launch.events(Self.text)
+
+    let queued = try Self.replayed(back)
+    try #require(queued.pending == [Self.text])
+    #expect(try Self.held(queued.facts) == shape.1)
+
+    let delivered = try Self.replayed(back + [Self.after("pasting"), Self.after("delivered")])
+    #expect(try !Self.held(delivered.facts))
+  }
+
+  @Test func onlyTheLastLaunchThatAnswersNoCardIsKept() throws {
+    let launches = (0..<3).map { _ in Self.sent(Self.text, .resumed, answers: nil) }
+
+    #expect(try Self.replayed(launches).facts.trackedMessages?.value.count == 1)
+  }
+
   /// The answer in the terminal let claude read the launch's prompt.
   @Test func anAccountDialogThatLeftTheScreenPutsNoAnswerBack() throws {
     let events =

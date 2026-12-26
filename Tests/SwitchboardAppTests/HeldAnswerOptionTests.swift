@@ -70,7 +70,8 @@ import Testing
     let on = Self.hosted(appliedModel([Self.card(options, held: false)]))
     let off = Self.hosted(appliedModel([Self.card(options, held: true)]))
 
-    #expect(!Self.texts(off).subtracting(Self.texts(on)).isEmpty)
+    let why = "Your answer is waiting for Claude to take it. To add to it, send a message."
+    #expect(Self.texts(off).subtracting(Self.texts(on)) == [why])
   }
 
   /// Submit is off without a tick, so the user ticks a box before sbd holds the answer.

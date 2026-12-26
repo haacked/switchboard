@@ -238,8 +238,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var sessionSummaryId: Int64 = 0
   /// Whether the turn of `sessionSummary` has ended at a main Stop. The next main Stop drops the card.
   public var sessionSummaryStopped = false
-  /// The messages that sbd still has to deliver and the ones that answered `sessionSummary`, or nil for none. A submit
-  /// of a decision list answers no card here. `submittedDecisionsRef` names the last card whose list was submitted.
+  /// The messages that sbd still has to deliver, the ones that answered `sessionSummary`, and the prompt of the last
+  /// launch, or nil for none. A submit of a decision list answers no card here. `submittedDecisionsRef` names the last
+  /// card whose list was submitted.
   /// The box keeps `SessionFacts` small enough for the server threads' stacks.
   var trackedMessages: Box<[TrackedMessage]>?
   /// What the session is for, which a model wrote from the session's first prompt. It is nil when the prompt didn't

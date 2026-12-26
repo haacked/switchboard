@@ -277,4 +277,123 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
       #expect(try Self.choose(service, try service.shownItem("s1")).ok)
     }
   }
+
+  // MARK: Every way to send after a first answer (#1103)
+
+  /// Where the first answer to the card is when the second one comes.
+  enum FirstAnswer: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    /// The session pauses when its turn ends, so the answer waits in the queue.
+    case queued
+    /// The answer launched claude, which refused the resume for Code Mode. The tick has not read the dead pane.
+    case inARefusedLaunch
+    /// The answer launched claude, and the dead pane shows no refusal.
+    case passedToALaunch
+    case none
+
+    var held: Bool { self == .queued || self == .inARefusedLaunch }
+    var testDescription: String { rawValue }
+  }
+
+  enum SecondAnswer: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case ownOption, listSubmit, listResend, typedInTheInbox
+
+    var testDescription: String { rawValue }
+  }
+
+  static let refusedScreen =
+    "This session was started in Code Mode (experimental), which is off, so it can't be resumed.\n\n"
+    + Service.stoppedPaneMessage
+
+  /// A stand-in for tmux that prints `screen` as the text of every pane and nothing else, so no pane runs claude.
+  static func tmux(showing screen: String, in folder: String) throws -> String {
+    let path = "\(folder)/tmux"
+    try "#!/bin/sh\ncase \"$*\" in *capture-pane*) cat <<'END'\n\(screen)\nEND\n;; esac\n"
+      .write(toFile: path, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+    return path
+  }
+
+  static func decide(_ service: Service, _ op: String, _ extra: [String: JSON] = [:]) -> Response {
+    let args: [String: JSON] = ["session": "s1", "by": "you"]
+    return service.handleOnLargeStack(Request(op: op, args: .object(args.merging(extra) { $1 })))
+  }
+
+  /// The card has a decision list and an option of its own, so each way to answer it is open. The live cap of 0 queues
+  /// each start, so the test launches no claude. The user completes a list on purpose, so its submit still goes.
+  @Test(arguments: FirstAnswer.allCases, SecondAnswer.allCases)
+  func onlyTheCardsOwnOptionIsRefusedWhileSbdHoldsAnAnswer(_ first: FirstAnswer, _ second: SecondAnswer) throws {
+    let folder = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let screen = first == .inARefusedLaunch ? Self.refusedScreen : ""
+    try withService(config: ["tmux": .string(try Self.tmux(showing: screen, in: folder))]) { service, _ in
+      try service.addLive("s1", name: "s1")
+      service.queue.sync {
+        for e in [event("UserPromptSubmit", 1, ["prompt": "go"]), stop(2, 2, "Pushed.")] {
+          service.entries["s1"]?.facts.apply(e)
+        }
+        service.liveCap = 0
+      }
+      let decisions = [1, 2].map {
+        PendingDecision(
+          number: $0, header: "D\($0)", question: "Which?", options: [.init(label: "A"), .init(label: "B")])
+      }
+      let card: JSON = [
+        "summary": "It asks which way to go.", "decisions": try JSON(encoding: decisions),
+        "options": [["label": "Ship it", "action": "send", "message": "ship it"]],
+      ]
+      let set = service.handleOnLargeStack(Request(op: "summary-set", args: ["session": "s1", "card": card]))
+      try #require(set.ok, "\(set.error ?? "")")
+      let item = try service.shownItem("s1")
+      let ref = JSON.string(item.ref)
+
+      switch second {
+      case .listSubmit:
+        for number in [1, 2] {
+          let answered = Self.decide(
+            service, "decision-answer", ["ref": ref, "number": .number(Double(number)), "options": ["A"]])
+          try #require(answered.ok, "\(answered.error ?? "")")
+        }
+      case .listResend:
+        service.queue.sync {
+          service.record("s1", "decisions_submitted", ["message": "My decisions", "ref": ref, "delivery": "queued"])
+          service.record("s1", "delivery_unknown", ["text": "My decisions"])
+        }
+      case .ownOption, .typedInTheInbox: break
+      }
+      switch first {
+      case .queued, .none:
+        service.queue.sync { service.entries["s1"]?.session.atTurnEnd = Box(.pause(pauseOf(), requested: 1_000)) }
+        if first == .queued {
+          let chosen = try Self.choose(service, item)
+          try #require(chosen.ok, "\(chosen.error ?? "")")
+        }
+      case .inARefusedLaunch, .passedToALaunch:
+        // What `deliver` and `startClaude` record for a choice that launches claude with its message.
+        try service.queue.sync {
+          let sent = try service.recordSent(
+            "s1", "ship it", .resumed, by: .you, from: nil, extra: [Triage.answersKey: ref])
+          service.record("s1", "resumed", ["prompt": "ship it", "trigger": .string(LaunchTrigger.send.rawValue)])
+          service.entries["s1"]?.launchSent = sent.id
+        }
+      }
+      try #require(try service.shownItem("s1").ref == item.ref)
+      let before = try Self.sent(service).count
+
+      let response =
+        switch second {
+        case .ownOption: try Self.choose(service, item)
+        case .listSubmit: Self.decide(service, "decision-submit")
+        case .listResend: Self.decide(service, "decision-resend")
+        case .typedInTheInbox: Self.send(service, "ship it tomorrow", ["ref": ref, "via": "inbox"])
+        }
+
+      let refused = first.held && second == .ownOption
+      #expect(response.ok == !refused, "\(response.error ?? "sent")")
+      #expect(try Self.sent(service).count == before + (refused ? 0 : 1))
+      if refused {
+        #expect(response.error?.contains("already holds your answer") == true)
+        #expect(service.queue.sync { service.entries["s1"]?.pending.map(\.text) } == ["ship it"])
+      }
+    }
+  }
 }

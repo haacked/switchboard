@@ -2520,6 +2520,9 @@ public final class Service {
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
     let chosen = args["answersCard"]?.bool
     if let chosen {
+      // `deliver` puts a dead launch's unread prompt back in the queue. That prompt can be an answer to this card, so
+      // it goes back before the check.
+      if chosen { settleExitedLaunch(id) }
       let item = summary(id).triage
       let name = entries[id]!.session.name
       guard let item, item.ref == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
