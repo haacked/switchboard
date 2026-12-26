@@ -40,7 +40,13 @@ final class MessageDrafts {
     var text: String
     var images: [Image]
     /// Nil in a file that an older app saved.
-    var reply: MessageField.DraftSource?
+    var source: MessageField.DraftSource?
+
+    /// `reply` is the key in the files that users already have.
+    private enum CodingKeys: String, CodingKey {
+      case text, images
+      case source = "reply"
+    }
   }
 
   let folder: String?
@@ -224,13 +230,18 @@ final class MessageDrafts {
     if !draft.isEmpty { scheduleSave() }
   }
 
-  /// The edited replies that no item of `sessions` offers for posting, and the text typed on decisions that no session
-  /// shows, in a fixed order. The session's next prompt, a newer card, or a prompt card can take the item away, so this
-  /// looks at the draft and never at the cause. It leaves out a draft whose session is not listed, and a reply that the
-  /// item shows as posted with the same text.
+  /// Whether the session's step view shows, or comes back once the running turn ends or the user answers the prompt.
+  private static func keepsStepView(_ session: SessionSummary) -> Bool {
+    session.stepList != nil || session.state == .working || session.triage?.source == .card
+  }
+
+  /// The edited replies that no item of `sessions` offers for posting, and the text typed on decisions that no step
+  /// view shows or brings back, in a fixed order. The session's next prompt, a newer card, or a prompt card can take
+  /// the item away, so this looks at the draft and never at the cause. It leaves out a draft whose session is not
+  /// listed, and a reply that the item shows as posted with the same text.
   func keptDrafts(_ sessions: [SessionSummary]) -> [KeptDraft] {
     let listed = Set(sessions.map(\.id))
-    let shown = Self.replyKeys(sessions).union(Self.decisionKeys(sessions))
+    let shown = Self.replyKeys(sessions).union(Self.decisionKeys(sessions.filter(Self.keepsStepView)))
     let posted = Self.postedTexts(sessions)
     return drafts.compactMap { key, draft in
       guard let (kind, session) = Self.keptTarget(key), listed.contains(session), !shown.contains(key), draft.isEdited,
@@ -313,7 +324,7 @@ final class MessageDrafts {
     guard let folder else { return }
     let kept = drafts.filter { !$0.value.isEmpty }
     let saved = kept.mapValues { draft in
-      Saved(text: draft.text, images: draft.images.map { Saved.Image(id: $0.id, name: $0.name) }, reply: draft.source)
+      Saved(text: draft.text, images: draft.images.map { Saved.Image(id: $0.id, name: $0.name) }, source: draft.source)
     }
     let images = Dictionary(
       kept.values.flatMap(\.images).map { ($0.id.uuidString, $0.data) }, uniquingKeysWith: { first, _ in first })
@@ -367,7 +378,7 @@ final class MessageDrafts {
     for (key, entry) in saved {
       let draft = MessageField.Draft()
       draft.text = entry.text
-      draft.source = entry.reply
+      draft.source = entry.source
       for image in entry.images {
         guard let bytes = FileManager.default.contents(atPath: Self.url(image.id.uuidString, in: folder).path)
         else { continue }

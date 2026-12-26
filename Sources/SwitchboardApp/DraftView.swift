@@ -348,24 +348,31 @@ struct DraftQuote: View {
   let text: String
   /// Copies the text as written, without rich text.
   let plainOnly: Bool
+  /// Draws the text as written, without parsing Markdown.
+  var verbatim = false
+  var copyLabel = DraftCopyButton.draftLabel
 
   var body: some View {
     HStack(spacing: 0) {
       QuoteBar()
       ScrollView {
         // The trailing padding leaves room for the copy button.
-        MarkdownView(text: text)
-          .padding(.leading, 10)
-          .padding(.trailing, 36)
-          .padding(.vertical, 8)
-          .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+          if verbatim { InlineText(plain: text).textSelection(.enabled) } else { MarkdownView(text: text) }
+        }
+        .padding(.leading, 10)
+        .padding(.trailing, 36)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
       .frame(maxHeight: Self.maxHeight)
       .fixedSize(horizontal: false, vertical: true)
     }
     .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.5)))
     .clipShape(RoundedRectangle(cornerRadius: 6))
-    .overlay(alignment: .topTrailing) { DraftCopyButton(text: text, plainOnly: plainOnly).padding(6) }
+    .overlay(alignment: .topTrailing) {
+      DraftCopyButton(text: text, plainOnly: plainOnly, accessibilityLabel: copyLabel).padding(6)
+    }
   }
 }
 
@@ -401,6 +408,7 @@ struct DraftEditor: View {
 
 struct DraftCopyButton: View {
   static let copiedSeconds = 1.5
+  static let draftLabel = "Copy draft"
   /// The label of the button on a quote, in the terminal and in Markdown.
   static let quoteLabel = "Copy quote"
 
@@ -412,15 +420,16 @@ struct DraftCopyButton: View {
 
   let content: Content
   var help = "Copy the draft's text"
-  var accessibilityLabel = "Copy draft"
+  var accessibilityLabel = Self.draftLabel
   @Environment(\.copyPasteboard) private var pasteboardName
   @State private var copied = false
   /// Counts the clicks, so that only the latest click's timer ends the "Copied" label.
   @State private var clicks = 0
 
   /// The button on a draft's Markdown. `plainOnly` copies the text as written.
-  init(text: String, plainOnly: Bool = false) {
+  init(text: String, plainOnly: Bool = false, accessibilityLabel: String = Self.draftLabel) {
     content = plainOnly ? .exact(text) : .rich(.markdown(text))
+    self.accessibilityLabel = accessibilityLabel
   }
 
   private init(_ content: Content, help: String, accessibilityLabel: String) {

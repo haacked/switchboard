@@ -109,7 +109,9 @@ struct KeptDraftView: View {
       // These come before the quote, which alone can fill the opened strip, so the user sees them before Copy.
       if let error = model.draftErrors[draft.key] { DraftErrorLabel(text: error) }
       if !posting { DraftCaption(text: draft.caption) }
-      DraftQuote(text: draft.text, plainOnly: true)
+      // The decision fields are plain text fields, so only a reply is Markdown.
+      DraftQuote(
+        text: draft.text, plainOnly: true, verbatim: draft.kind != .reply, copyLabel: labeled("Copy \(draft.noun)"))
       WrappingRow(spacing: 8) {
         if let url = MergeReviewPanel.link(draft.url) { Link("Open the thread", destination: url) }
         if posting {

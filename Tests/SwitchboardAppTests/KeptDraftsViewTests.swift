@@ -216,7 +216,7 @@ import Testing
     let model = try Self.model(Self.working, text: markdown)
     let hosted = HostedView(
       KeptDraftsSection(session: Self.working).environmentObject(model).environment(\.copyPasteboard, board.name))
-    let button = try #require(Self.buttons("Copy draft", in: hosted.elements).first)
+    let button = try #require(Self.buttons("Copy edited reply: Reply to ann", in: hosted.elements).first)
 
     #expect(button.press())
 

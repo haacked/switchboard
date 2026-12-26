@@ -115,6 +115,34 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     #expect(answer(model).text == "Call it task")
   }
 
+  /// The step view comes back once the user answers the card.
+  @Test func aPromptCardOverAnOpenListKeepsItsTextWithoutAKeptDraft() throws {
+    let model = typedModel(opened())
+
+    apply(try carded(opened(), kind: .permission), to: model)
+
+    #expect(model.keptDrafts.isEmpty)
+    #expect(answer(model).text == "Call it task")
+  }
+
+  /// sbd still sends the open list for a session outside the Inbox, but no step view draws it.
+  @Test(arguments: [AttentionState.waiting, .readyForReview, .done, .stale])
+  func anOpenListWhoseSessionLeavesTheInboxShowsItsText(_ state: AttentionState) {
+    let model = typedModel(opened())
+    let field = answer(model)
+    var s = opened()
+    s.state = state
+    s.triage = nil
+
+    apply(s, to: model)
+    #expect(model.keptDrafts.map(\.text) == ["why not B?", "Call it task"])
+
+    apply(opened(), to: model)
+    #expect(model.keptDrafts.isEmpty)
+    #expect(answer(model) === field)
+    #expect(field.text == "Call it task")
+  }
+
   @Test func blankTextIsNotKept() {
     let model = appliedModel([listed("a")])
     answer(model).text = " \n"
@@ -202,6 +230,20 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
       ])
   }
 
+  /// The drafts that users already have on disk hold their source under this key.
+  @Test func theSavedSourceIsReadFromTheReplyKey() throws {
+    let folder = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let source = #"{"label":"Decision 2: Header 2","question":"Question 2?"}"#
+    try #"{"\#(answerKey)":{"text":"Call it task","images":[],"reply":\#(source)}}"#
+      .write(toFile: "\(folder)/drafts.json", atomically: true, encoding: .utf8)
+
+    let model = launched(folder, prompted(listed("a")))
+
+    #expect(model.keptDrafts.map(\.label) == ["Decision 2: Header 2"])
+    #expect(model.keptDrafts.map(\.question) == ["Question 2?"])
+  }
+
   @Test func theDecisionsHeaderAndQuestionSurviveARelaunch() async throws {
     let folder = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: folder) }
@@ -220,22 +262,40 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
 
   // MARK: What the user sees
 
-  private func labels(_ model: BoardModel, collapses: Bool = false) -> [String] {
+  private func section(_ model: BoardModel) -> HostedView {
     HostedView(
-      KeptDraftsSection(session: prompted(listed("a")), collapses: collapses).environmentObject(model)
-        .frame(width: 700)
-    ).elements.map(\.label)
+      KeptDraftsSection(session: prompted(listed("a"))).environmentObject(model).frame(width: 700))
   }
 
-  @Test func theInboxOffersDiscardForEachText() {
+  @Test func theInboxShowsEachTextWithItsQuestionAndButtons() {
     let model = typedModel()
     apply(prompted(listed("a")), to: model)
 
-    let labels = labels(model)
+    let hosted = section(model)
+    let labels = hosted.elements.map(\.label)
 
+    #expect(hosted.staticTexts("Question 2?").count == 2)
+    #expect(
+      hosted.staticTexts("Your typed answer, not sent. The Inbox item doesn't show this decision now.").count == 1)
+    #expect(
+      hosted.staticTexts("Your question to the session, not sent. The Inbox item doesn't show this decision now.").count
+        == 1)
+    #expect(labels.contains("Copy unsent answer: Decision 2: Header 2"))
+    #expect(labels.contains("Copy unsent question: Decision 2: Header 2"))
     #expect(labels.contains("Discard unsent answer: Decision 2: Header 2"))
     #expect(labels.contains("Discard unsent question: Decision 2: Header 2"))
     #expect(!labels.contains { $0.contains("edited repl") })
+  }
+
+  /// The decision fields are plain text fields, so Markdown would change what the user typed.
+  @Test func typedTextShowsAsWritten() {
+    let model = appliedModel([listed("a")])
+    answer(model).text = "Put it in __init__.py"
+    apply(prompted(listed("a")), to: model)
+
+    let hosted = section(model)
+
+    #expect(hosted.staticTexts("Put it in __init__.py").count == 1)
   }
 
   /// The step view, and not a test, tells the draft which decision it is about.
