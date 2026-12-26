@@ -907,6 +907,18 @@ enum TaskLinkTarget: CaseIterable {
     #expect(sent.op == "open")
   }
 
+  /// The click asks for the chat, unlike a stray key in its terminal.
+  @Test func anExampleMovesAQueuedChatsStartToTheFront() async {
+    var chat = operatorChatItem(live: false)
+    chat.queued = true
+    let model = appliedModel([chat])
+
+    let sent = await firstSent(model) { model.insertOperatorExample(Self.text) }
+
+    #expect(sent.op == "open")
+    #expect(sent.args == ["session": "oc", "keepsQueue": false])
+  }
+
   /// The click reads the board's list, which can be newer than the view that shows the example.
   @Test(arguments: [true, false])
   func theClickReadsTheChatAsTheLastRefreshListedIt(liveNow: Bool) async {

@@ -13,31 +13,44 @@ extension Service {
     case ready
     /// claude may take the text later in this launch.
     case wait
+    /// claude's start waits behind the live cap since `since`, and the request ties the text to no launch and to no
+    /// other queued start.
+    case queued(since: Int64)
     case refused(String)
   }
 
   /// Whether `type-held` may type into the session's Claude pane now. A nil `launch` accepts any launch. A refusal
   /// comes before a wait. `continues` says that the prompt already holds text of the same hold. A message that
-  /// arrived since then waits for that prompt to empty, so the rest of the text does not wait for the message. It
-  /// runs on the state queue.
-  func heldVerdict(_ id: String, launch: Int64?, continues: Bool = false, now: Int64) -> HeldVerdict {
+  /// arrived since then waits for that prompt to empty, so the rest of the text does not wait for the message.
+  /// `fromQueue` is the `queuedSince` of the start that the text was held for, so only the launch that ran that start
+  /// may get it. It runs on the state queue.
+  func heldVerdict(_ id: String, launch: Int64?, continues: Bool = false, fromQueue: Int64? = nil, now: Int64)
+    -> HeldVerdict
+  {
     guard let e = entries[id] else { return .refused("the session is gone") }
     let f = e.facts
     guard supports(.promptBox, e.session) else {
       return .refused(agentRefusal(e.session, "whose prompt sbd can't read"))
     }
     if let refusal = beingDeletedRefusal(id) { return .refused(refusal.description) }
-    if let launch, launch != f.lastLaunch { return .refused("claude started again after you typed") }
+    if let launch, launch != f.lastLaunch { return .refused(Self.startedAgain) }
     if let hold = e.session.messageHold ?? e.session.startHold { return .refused(hold) }
-    if e.queuedSince != nil { return .refused("the session waits for another session to stop") }
+    if let since = e.queuedSince {
+      guard launch == nil, !continues else { return .refused("the session waits for another session to stop") }
+      if let fromQueue, fromQueue != since { return .refused(Self.otherStart) }
+      return .queued(since: since)
+    }
     let state = claudeState(id)
     if state == .stopped { return .refused("claude is not running") }
+    if let fromQueue, fromQueue != e.startedFromQueue { return .refused(Self.otherStart) }
     if f.turnRunning { return .refused("claude is working") }
     if !f.terminalDialogs.all.isEmpty { return .refused(Self.heldAtDialog) }
     guard case .running = state, continues || e.pending.isEmpty, readyForPaste(id, now: now) else { return .wait }
     return .ready
   }
 
+  private static let startedAgain = "claude started again after you typed"
+  private static let otherStart = "claude's start is not the one that your text waited for"
   private static let heldAtDialog = "claude shows a dialog that you must answer first"
 
   /// The pane that a `type-held` request types into, and the launch and the verdict of its first check.
@@ -47,6 +60,7 @@ extension Service {
     var site: any SessionSite
     var launch: Int64?
     var running: Bool
+    var fromQueue: Int64?
     var verdict: HeldVerdict
   }
 
@@ -72,24 +86,30 @@ extension Service {
     default: throw APIError("type-held needs either text or deletes")
     }
     guard let expires = args["expires"]?.int else { throw APIError("type-held needs expires in milliseconds") }
-    let asked = try args["launch"].map { value -> Int64 in
-      guard let launch = value.int else { throw APIError("type-held needs launch in milliseconds") }
-      return Int64(launch)
+    func milliseconds(_ name: String) throws -> Int64? {
+      try args[name].map { value -> Int64 in
+        guard let time = value.int else { throw APIError("type-held needs \(name) in milliseconds") }
+        return Int64(time)
+      }
     }
+    let asked = try milliseconds("launch")
     let earlier = try args["pane"].map { value -> String in
       guard let pane = value.string, asked != nil else { throw APIError("type-held needs pane with its launch") }
       return pane
     }
     if case .delete = action, earlier == nil { throw APIError("type-held needs the pane that deletes apply to") }
+    let fromQueue = try milliseconds("fromQueue")
     let target = try prepared(request, origin: origin) {
       let id = try lookup(args)
       var running = false
       if case .running = claudeState(id) { running = true }
       return HeldTarget(
         id: id, pane: paneName(id, .claude), site: try site(of: id), launch: entries[id]?.facts.lastLaunch,
-        running: running, verdict: heldVerdict(id, launch: asked, continues: earlier != nil, now: nowMs()))
+        running: running, fromQueue: fromQueue,
+        verdict: heldVerdict(id, launch: asked, continues: earlier != nil, fromQueue: fromQueue, now: nowMs()))
     }
     if case .refused(let reason) = target.verdict { return HeldText.Reply(outcome: .refused, reason: reason) }
+    if case .queued(let since) = target.verdict { return HeldText.Reply(outcome: .wait, queued: since) }
     guard target.running else { return HeldText.Reply(outcome: .wait, launch: target.launch) }
     return try withSiteUse(target.site) {
       try pasteQueue.sync {
@@ -124,7 +144,8 @@ extension Service {
     }
     let capture = try? target.site.screenAndCursor(target.pane)
     let verdict = queue.sync {
-      heldVerdict(target.id, launch: target.launch, continues: earlier != nil, now: nowMs())
+      heldVerdict(
+        target.id, launch: target.launch, continues: earlier != nil, fromQueue: target.fromQueue, now: nowMs())
     }
     if case .refused(let reason) = verdict { return refused(reason) }
     guard let capture, capture.ownPane else { return waits }

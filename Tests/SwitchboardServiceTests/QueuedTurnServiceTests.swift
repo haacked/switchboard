@@ -15,7 +15,7 @@ import Testing
       session: Session(id: "s1", name: "t", cwd: "/tmp", branch: nil, claudeSessionId: "c", model: nil, created: 0))
     e.pending = texts.map { Service.QueuedMessage(text: $0, sent: nil) }
     e.queuedSince = queued ? 1 : nil
-    e.startedFromQueue = startedFromQueue
+    e.startedFromQueue = startedFromQueue ? now - 5_000 : nil
     e.facts.lastLaunch = launch
     return e
   }
