@@ -94,10 +94,27 @@ import Testing
   }
 }
 
-/// Records each command instead of running it. A command with the argument `failing` exits 1.
+/// Records each command instead of running it. A command with an argument in `failing` exits 1. `if-shell` prints
+/// `typing`.
 private final class RecordingMachine: InertMachine, @unchecked Sendable {
   private let lock = NSLock()
+  private let failing: Set<String>
+  private let inCopyMode: Bool
+  private let screen: String?
+  private let display: String?
+  private let typing: String
   private var recorded: [(executable: String, args: [String], env: [String: String]?, input: Data?)] = []
+
+  init(
+    failing: Set<String> = ["failing"], inCopyMode: Bool = false, screen: String? = nil, display: String? = nil,
+    typing: String = "typed\n"
+  ) {
+    self.typing = typing
+    self.failing = failing
+    self.inCopyMode = inCopyMode
+    self.screen = screen
+    self.display = display
+  }
 
   var commands: [(executable: String, args: [String], env: [String: String]?, input: Data?)] {
     lock.withLock { recorded }
@@ -107,9 +124,15 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> CommandResult {
     lock.withLock { recorded.append((executable, args, env, input)) }
-    return args.contains("failing")
-      ? CommandResult(status: 1, stdout: "", stderr: "no such command\n")
-      : CommandResult(status: 0, stdout: "out", stderr: "")
+    if !failing.isDisjoint(with: args) {
+      return CommandResult(status: 1, stdout: "", stderr: "no such command\n")
+    }
+    if args.contains("if-shell") { return CommandResult(status: 0, stdout: typing, stderr: "") }
+    if let screen, args.contains("capture-pane") { return CommandResult(status: 0, stdout: screen, stderr: "") }
+    if args.contains("display-message") || args.contains("list-panes") {
+      return CommandResult(status: 0, stdout: display ?? (inCopyMode ? "1\n" : "0\n"), stderr: "")
+    }
+    return CommandResult(status: 0, stdout: "out", stderr: "")
   }
 }
 
@@ -159,5 +182,526 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     #expect(started.status == 0, "\(started.stderr)")
     let features = try runCommand(tmux, ["-S", socket, "show-options", "-s", "terminal-features"])
     #expect(features.stdout.contains("xterm-256color:hyperlinks"))
+  }
+}
+
+@Suite struct TerminalHostPasteTests {
+  private struct TmuxCommand: Equatable {
+    var args: [String]
+    var input: String?
+
+    init(_ args: [String], input: String? = nil) {
+      self.args = args
+      self.input = input
+    }
+  }
+
+  private static let readMode = TmuxCommand(["display-message", "-p", "-t", "=a:", "#{pane_in_mode}"])
+  private static let cancelMode = TmuxCommand(["send-keys", "-t", "=a:", "-X", "cancel"])
+  private static let pasteBuffer = TmuxCommand(["paste-buffer", "-p", "-d", "-b", "sb-a", "-t", "=a:"])
+  private static let deleteHeld = TmuxCommand(["delete-buffer", "-b", "sb-held-a"])
+  private static let enter = TmuxCommand(["send-keys", "-t", "=a:", "Enter"])
+
+  private static func loadBuffer(_ text: String) -> TmuxCommand {
+    TmuxCommand(["load-buffer", "-b", "sb-a", "-"], input: text)
+  }
+
+  private static func loadHeld(_ text: String) -> TmuxCommand {
+    TmuxCommand(["load-buffer", "-b", "sb-held-a", "-"], input: text)
+  }
+
+  private func host(_ machine: RecordingMachine) -> TerminalHost {
+    TerminalHost(
+      tmux: "/bin/sh", socket: "/tmp/s", conf: "/tmp/c", shell: "/bin/sh", baseEnv: [:], timeout: nil,
+      machine: machine)
+  }
+
+  /// The recorded commands without the `-S` and `-f` options that start each one.
+  private func commands(_ machine: RecordingMachine) -> [TmuxCommand] {
+    machine.commands.map { command in
+      TmuxCommand(Array(command.args.dropFirst(4)), input: command.input.map { String(decoding: $0, as: UTF8.self) })
+    }
+  }
+
+  // MARK: screenAndCursor
+
+  private static let format =
+    "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag} #{pane_id} "
+    + "pid#{pane_pid} dead#{pane_dead} mode#{pane_in_mode} off#{pane_input_off} x#{cursor_x} "
+    + "own#{==:#{@sb-pane},#{session_name} #{pane_pid}}"
+  private static let rest = "pid77 dead0 mode0 off0 x2 own1"
+  private static let modes = "cursor 1 2 1 1 paste1 %3 \(rest)"
+
+  private func capture(_ modes: String = modes) throws -> TerminalHost.PromptCapture {
+    try host(RecordingMachine(screen: "\(modes)\none\n\(modes)\n")).screenAndCursor("a")
+  }
+
+  @Test func readsTheScreenAndTheCursorInOneCall() throws {
+    let machine = RecordingMachine(screen: "\(Self.modes)\none\n\n❯\n\n\(Self.modes)\n")
+
+    let capture = try host(machine).screenAndCursor("a")
+
+    #expect(capture.text == "one\n\n❯\n")
+    #expect(capture.cursorRow == 2)
+    #expect(capture.paneId == "%3")
+    #expect(capture.pid == 77)
+    #expect(capture.process == "%3 77")
+    #expect(capture.modes == Self.modes)
+    #expect(!capture.dead)
+    #expect(capture.takesKeys)
+    #expect(capture.ownPane)
+    let cursor = ["display-message", "-p", "-t", "=a:", Self.format]
+    #expect(
+      commands(machine) == [TmuxCommand(cursor + [";", "capture-pane", "-p", "-e", "-t", "=a:", ";"] + cursor)])
+  }
+
+  @Test func aHiddenCursorHasNoRow() throws {
+    #expect(try capture("cursor 0 2 1 1 paste1 %3 \(Self.rest)").cursorRow == nil)
+  }
+
+  /// The windows of the tmux session, the panes of its window, and what tmux prints for the pane's bracketed paste.
+  /// A tmux before 3.7 prints nothing for it. `type-held` types only into a sole pane, and types a text of several
+  /// lines only with bracketed paste.
+  @Test(arguments: [
+    ("1 1 paste1", true, true), ("2 1 paste1", false, true), ("1 2 paste1", false, true), ("2 2 paste1", false, true),
+    ("1 1 paste0", true, false), ("1 1 paste", true, false), ("2 1 paste0", false, false),
+  ])
+  func readsWhetherThePaneIsAloneAndHasBracketedPaste(_ modes: String, solePane: Bool, bracketedPaste: Bool) throws {
+    let capture = try capture("cursor 1 2 \(modes) %3 \(Self.rest)")
+
+    #expect(capture.solePane == solePane)
+    #expect(capture.bracketedPaste == bracketedPaste)
+  }
+
+  /// tmux 3.8 prints no pid for a pane whose program exited, and -1 for a pane that got no terminal. A tmux that
+  /// lacks a variable prints nothing for it.
+  @Test(
+    arguments: [
+      ("pid77 dead0 mode0 off0", 77, false, true), ("pid77 dead1 mode0 off0", 77, true, true),
+      ("pid dead1 mode0 off0", nil, true, true), ("pid dead0 mode0 off0", nil, true, true),
+      ("pid-1 dead0 mode0 off0", nil, true, true), ("pid77 dead mode0 off0", 77, true, true),
+      ("pid77 dead0 mode1 off0", 77, false, false), ("pid77 dead0 mode0 off1", 77, false, false),
+      ("pid77 dead0 mode off0", 77, false, false), ("pid77 dead0 mode0 off", 77, false, false),
+    ] as [(String, Int?, Bool, Bool)])
+  func readsWhetherThePanesProgramRunsAndGetsKeys(_ modes: String, pid: Int?, dead: Bool, takesKeys: Bool) throws {
+    let capture = try capture("cursor 1 2 1 1 paste1 %3 \(modes) x2 own1")
+
+    #expect(capture.pid == pid)
+    #expect(capture.process == pid.map { "%3 \($0)" })
+    #expect(capture.dead == dead)
+    #expect(capture.takesKeys == takesKeys)
+  }
+
+  /// A cut screen can lack the dialog below the prompt box. `typeHeld` puts the line of modes in a tmux format and in
+  /// a quoted command, so a line with a character that could end either is an error too.
+  @Test(
+    arguments: [
+      "", "\n", "one\ntwo\n", "\(modes)\n", "\(modes)\none\n", "\(modes)\none\ncursor 1",
+      "\(modes)\n\(modes)\n",
+      "\(modes)\none\n\(modes)", "\(modes)\none\ncursor 1 3 1 1 paste1 %3 \(rest)\n", "cursor  \none\ncursor  \n",
+      "cursor 1 2\none\ncursor 1 2\n", "cursor 1 2 1 1\none\ncursor 1 2 1 1\n",
+      "cursor 1 2 1 1 paste1\none\ncursor 1 2 1 1 paste1\n", "cursor 1 2 1 1 paste1 3\none\ncursor 1 2 1 1 paste1 3\n",
+      "cursor 1 2 1 1 paste1 %3\none\ncursor 1 2 1 1 paste1 %3\n",
+      "cursor 1 2 1 1 paste1 %3 pid77 dead0 mode0 off0\none\ncursor 1 2 1 1 paste1 %3 pid77 dead0 mode0 off0\n",
+      "cursor 1 2 1 1 paste1 %3 pid77 dead0 mode0 off0 x2\none\ncursor 1 2 1 1 paste1 %3 pid77 dead0 mode0 off0 x2\n",
+    ]
+      + ["%3' pid77", "%3 pid7,7", "%3 pid7}7", "%3 pid7#7", "%3 pid7;7", "%3 pid7\"7", "%3x pid77", "%3 77"].map {
+        let line = "cursor 1 2 1 1 paste1 \($0) dead0 mode0 off0 x2 own1"
+        return "\(line)\none\n\(line)\n"
+      })
+  func aCutOrUnsafeScreenReadIsAnError(_ output: String) {
+    #expect(throws: APIError.self) { try host(RecordingMachine(screen: output)).screenAndCursor("a") }
+  }
+
+  /// What tmux prints for a pane that names this tmux session, one that names another or none, and a tmux that
+  /// can't compare.
+  @Test(arguments: [("own1", true), ("own0", false), ("own", false)])
+  func readsWhetherThePaneNamesItsTmuxSession(_ own: String, ownPane: Bool) throws {
+    #expect(try capture("cursor 1 2 1 1 paste1 %3 pid77 dead0 mode0 off0 x2 \(own)").ownPane == ownPane)
+  }
+
+  // MARK: paste
+
+  @Test(
+    arguments: [
+      ("hello", nil, ["hello"]),
+      ("hello", "", ["hello"]),
+      ("hello", "/tmp/a.png", ["hello", "/tmp/a.png"]),
+      ("", "/tmp/a.png", ["/tmp/a.png"]),
+      ("", nil, []),
+    ] as [(String, String?, [String])])
+  func pastesEachPartThatIsNotEmptyThenPressesEnter(text: String, attachments: String?, parts: [String]) throws {
+    let machine = RecordingMachine()
+
+    try host(machine).paste("a", text, attachments: attachments)
+
+    let pasted = parts.flatMap { [Self.loadBuffer($0), Self.pasteBuffer] }
+    #expect(commands(machine) == [Self.readMode] + pasted + [Self.enter])
+  }
+
+  @Test func pasteLeavesCopyModeOnceBeforeAllParts() throws {
+    let machine = RecordingMachine(inCopyMode: true)
+
+    try host(machine).paste("a", "hello", attachments: "/tmp/a.png")
+
+    #expect(
+      commands(machine) == [
+        Self.readMode, Self.cancelMode, Self.loadBuffer("hello"), Self.pasteBuffer, Self.loadBuffer("/tmp/a.png"),
+        Self.pasteBuffer, Self.enter,
+      ])
+  }
+
+  @Test(arguments: ["load-buffer", "paste-buffer"])
+  func pastePressesNoEnterWhenACommandFails(failing: String) {
+    let machine = RecordingMachine(failing: [failing])
+
+    let error = #expect(throws: APIError.self) {
+      try host(machine).paste("a", "hello", attachments: "/tmp/a.png")
+    }
+
+    #expect(error?.description == "tmux \(failing): no such command")
+    #expect(!commands(machine).contains(Self.enter))
+  }
+
+  // MARK: Held text
+
+  /// The pane is looked up among the session's panes, in any order, so the active pane does not matter.
+  @Test(
+    arguments: [
+      ("%3:0\n", false), ("%3:1\n", true), ("%4:1\n%3:0\n", false), ("%3:1\n%4:0\n", true), ("%4:0\n", nil),
+      ("%33:0\n", nil), ("", nil),
+    ] as [(String, Bool?)])
+  func onlyThePaneThatWasReadCanBeAlive(_ panes: String, _ dead: Bool?) throws {
+    let machine = RecordingMachine(display: panes)
+
+    #expect(host(machine).isDead("a", paneId: "%3") == dead)
+
+    #expect(commands(machine).map { Array($0.args.prefix(4)) } == [["list-panes", "-s", "-t", "=a:"]])
+  }
+
+  @Test(arguments: [false, true])
+  func preparingAPasteLeavesCopyModeAndLoadsTheText(inCopyMode: Bool) throws {
+    let machine = RecordingMachine(inCopyMode: inCopyMode)
+
+    try host(machine).prepareHeld("a", .paste("hello"))
+
+    #expect(commands(machine) == [Self.readMode] + (inCopyMode ? [Self.cancelMode] : []) + [Self.loadHeld("hello")])
+  }
+
+  /// A load over ssh can report a failure after tmux took the text.
+  @Test func aLoadThatFailsDeletesTheBuffer() {
+    let machine = RecordingMachine(failing: ["load-buffer"])
+
+    #expect(throws: APIError.self) { try host(machine).prepareHeld("a", .paste("hello")) }
+
+    #expect(commands(machine) == [Self.readMode, Self.loadHeld("hello"), Self.deleteHeld])
+  }
+
+  @Test(arguments: [false, true])
+  func preparingDeletesOnlyLeavesCopyMode(inCopyMode: Bool) throws {
+    let machine = RecordingMachine(inCopyMode: inCopyMode)
+
+    try host(machine).prepareHeld("a", .delete(3))
+
+    #expect(commands(machine) == [Self.readMode] + (inCopyMode ? [Self.cancelMode] : []))
+  }
+
+  /// tmux strips a trailing semicolon from an argument, and other programs can read a process's arguments.
+  @Test(arguments: ["secret;", "secret\nsecond line\n", "-secret", "secret café"])
+  func heldTextGoesToTmuxOnlyOnStdin(text: String) throws {
+    let machine = RecordingMachine()
+    let host = host(machine)
+
+    try host.prepareHeld("a", .paste(text))
+    _ = try host.typeHeld("a", .paste(text), ifStill: try capture())
+    host.forgetHeld("a", .paste(text))
+
+    #expect(machine.commands.compactMap { $0.input } == [Data(text.utf8)])
+    #expect(!machine.commands.contains { $0.args.contains { $0.contains("cret") } })
+  }
+
+  /// One tmux command compares the pane with the read and types. The target names the pane that was read, and the
+  /// compared line holds its id and its process.
+  @Test(arguments: [
+    (TerminalHost.HeldAction.paste("hello"), "paste-buffer -p -d -b 'sb-held-a' -t '=a:.%3'"),
+    (.delete(3), "send-keys -N 3 -t '=a:.%3' BSpace"),
+  ])
+  func typesInTheSameCommandThatComparesThePane(_ action: TerminalHost.HeldAction, _ types: String) throws {
+    let machine = RecordingMachine()
+
+    #expect(try host(machine).typeHeld("a", action, ifStill: try capture()) == .typed)
+
+    #expect(
+      commands(machine) == [
+        TmuxCommand([
+          "if-shell", "-F", "-t", "=a:.%3", "#{==:\(Self.format),\(Self.modes)}",
+          "\(types) ; display-message -p typed", "display-message -p 'changed #{==:1,1}'",
+        ])
+      ])
+  }
+
+  /// What tmux prints, and what `typeHeld` returns for it, or nil when it throws. A tmux that can't compare prints no
+  /// 1 after `changed`.
+  @Test(
+    arguments: [
+      ("typed\n", .typed), ("changed 1\n", .changed), ("changed \n", .cantCompare), ("changed\n", .cantCompare),
+      ("changed 0\n", .cantCompare), ("changed #{==:1,1}\n", .cantCompare), ("", nil), ("\n", nil), ("out", nil),
+      ("typed changed 1\n", nil), ("typed\ntyped\n", nil), ("1\n", nil),
+    ] as [(String, TerminalHost.HeldResult?)])
+  func readsWhatTmuxDidFromItsOutput(_ output: String, _ result: TerminalHost.HeldResult?) throws {
+    let host = host(RecordingMachine(typing: output))
+    let capture = try capture()
+
+    guard let result else {
+      #expect(throws: APIError.self) { try host.typeHeld("a", .paste("zq"), ifStill: capture) }
+      return
+    }
+    #expect(try host.typeHeld("a", .paste("zq"), ifStill: capture) == result)
+  }
+
+  @Test func aTmuxThatFailsToTypeThrowsWithoutTheText() throws {
+    let host = host(RecordingMachine(failing: ["if-shell"]))
+    let capture = try capture()
+
+    let error = #expect(throws: APIError.self) { try host.typeHeld("a", .paste("zqsecret"), ifStill: capture) }
+
+    #expect(error?.description.contains("zqsecret") == false)
+  }
+
+  @Test func typingWaitsForClaudeToReadThePaste() throws {
+    let host = host(RecordingMachine())
+    let capture = try capture()
+
+    let elapsed = try ContinuousClock().measure { _ = try host.typeHeld("a", .paste("hello"), ifStill: capture) }
+
+    #expect(elapsed >= .milliseconds(300))
+  }
+
+  @Test func forgettingAPasteDeletesItsBufferAndForgettingDeletesRunsNothing() {
+    let machine = RecordingMachine(failing: ["delete-buffer"])
+
+    host(machine).forgetHeld("a", .delete(2))
+    #expect(commands(machine).isEmpty)
+
+    host(machine).forgetHeld("a", .paste("hello"))
+    #expect(commands(machine) == [Self.deleteHeld])
+  }
+}
+
+/// `typeHeld` against a real tmux. Each row changes the pane between the read and the typing.
+@Suite(.enabled(if: findExecutable("tmux") != nil), .timeLimit(.minutes(1))) struct TerminalHostTypeHeldTests {
+  enum Change: String, CaseIterable, CustomTestStringConvertible {
+    case nothing
+    /// The pane's program starts again, as claude does on a new launch.
+    case restart
+    case exit
+    /// Another pane becomes the active one.
+    case split
+    /// The pane that was read is gone, and tmux answers for the active pane.
+    case splitAndClose
+    case secondWindow
+    case copyMode
+    case inputOff
+    /// The program moved the cursor, as claude does when it draws a dialog.
+    case cursorMoved
+    case cursorHidden
+
+    var testDescription: String { rawValue }
+  }
+
+  private static let token = "zqheld"
+
+  private func host() throws -> TerminalHost {
+    try TerminalHost(home: Home(path: try TestHome.make()), config: Config())
+  }
+
+  private func stop(_ host: TerminalHost) {
+    _ = try? TestHome.reap((host.socket as NSString).deletingLastPathComponent)
+  }
+
+  private func waitUntil(_ what: String, _ ok: () -> Bool) throws {
+    for _ in 0..<100 {
+      if ok() { return }
+      usleep(100_000)
+    }
+    throw APIError("timed out waiting for \(what)")
+  }
+
+  /// The pane's terminal echoes what it gets, and `cat` keeps the pane alive.
+  private static let reader = "printf ready; exec cat"
+
+  private func apply(_ change: Change, to host: TerminalHost, pane: String) throws {
+    switch change {
+    case .nothing: break
+    case .restart: try host.run(["respawn-pane", "-k", "-t", "=a:", Self.reader])
+    case .exit: try host.run(["respawn-pane", "-k", "-t", "=a:", "true"])
+    case .split: try host.run(["split-window", "-t", "=a:", Self.reader])
+    case .splitAndClose:
+      try host.run(["split-window", "-t", "=a:", Self.reader])
+      try host.run(["kill-pane", "-t", "=a:.\(pane)"])
+    case .secondWindow: try host.run(["new-window", "-d", "-t", "=a:", Self.reader])
+    case .copyMode: try host.run(["copy-mode", "-t", "=a:"])
+    case .inputOff: try host.run(["select-pane", "-d", "-t", "=a:"])
+    case .cursorMoved: try host.run(["send-keys", "-t", "=a:", "x"])
+    case .cursorHidden:
+      // What a program writes to the pane's terminal reaches tmux as the program's output.
+      let tty = try host.run(["display-message", "-p", "-t", "=a:", "#{pane_tty}"])
+      try Data("\u{1B}[?25l".utf8).write(to: URL(fileURLWithPath: tty.trimmingCharacters(in: .whitespacesAndNewlines)))
+      try waitUntil("the hidden cursor") {
+        (try? host.run(["display-message", "-p", "-t", "=a:", "#{cursor_flag}"])) == "0\n"
+      }
+    }
+    if change == .exit { try waitUntil("the pane to exit") { host.isDead("a") == true } }
+    if [.restart, .split, .splitAndClose, .secondWindow, .cursorMoved].contains(change) {
+      try waitUntil("the change to show") { (try? self.everyScreen(host).contains("ready")) == true }
+      usleep(300_000)
+    }
+  }
+
+  private func everyScreen(_ host: TerminalHost) throws -> String {
+    try host.run(["list-panes", "-s", "-t", "=a:", "-F", "#{pane_id}"]).split(separator: "\n").map {
+      try host.run(["capture-pane", "-p", "-t", "=a:.\($0)"])
+    }.joined(separator: "\n")
+  }
+
+  @Test(arguments: Change.allCases, [TerminalHost.HeldAction.paste(token), .delete(2)])
+  func typesOnlyWhileThePaneIsAsItWasRead(_ change: Change, _ action: TerminalHost.HeldAction) throws {
+    let host = try host()
+    defer { stop(host) }
+    try host.create("a", cwd: "/tmp", env: [:], command: Self.reader)
+    try waitUntil("the pane's program") { (try? host.screen("a").contains("ready")) == true }
+    // The Deletes need typed characters to erase.
+    try host.run(["send-keys", "-t", "=a:", "ab"])
+    try waitUntil("the typed characters") { (try? host.screen("a").contains("readyab")) == true }
+    try host.prepareHeld("a", action)
+    let capture = try host.screenAndCursor("a")
+    try #require(!capture.dead && capture.takesKeys && capture.solePane)
+
+    try apply(change, to: host, pane: capture.paneId)
+    let result = try host.typeHeld("a", action, ifStill: capture)
+
+    #expect(result == (change == .nothing ? .typed : .changed))
+    usleep(300_000)
+    let screens = try everyScreen(host)
+    switch action {
+    case .paste: #expect(screens.contains(Self.token) == (change == .nothing), "\(screens)")
+    case .delete:
+      // The terminal erases a character for each Delete that the program's line takes.
+      if change == .nothing { #expect(!screens.contains("readyab"), "\(screens)") }
+    }
+  }
+
+  /// Each way that sbd starts a pane's program names the pane's tmux session in the pane. The name moves with the
+  /// pane, and a pane that another client made has none.
+  @Test func onlyAPaneThatSbdStartedInItsTmuxSessionReadsAsItsOwn() throws {
+    let host = try host()
+    defer { stop(host) }
+    for name in ["a", "b"] { try host.create(name, cwd: "/tmp", env: [:], command: Self.reader) }
+    try #require(try host.screenAndCursor("a").ownPane && host.screenAndCursor("b").ownPane)
+
+    try host.run(["swap-pane", "-d", "-s", "=a:", "-t", "=b:"])
+    #expect(try !host.screenAndCursor("a").ownPane)
+    #expect(try !host.screenAndCursor("b").ownPane)
+
+    try host.run(["kill-pane", "-t", "=a:"])
+    try host.create("a", cwd: "/tmp", env: [:], command: "true")
+    try waitUntil("the pane to exit") { host.isDead("a") == true }
+    try host.run(["set-option", "-pu", "-t", "=a:", TerminalHost.ownerOption])
+    try #require(try !host.screenAndCursor("a").ownPane)
+    try host.respawn("a", cwd: "/tmp", env: [:], command: Self.reader)
+    #expect(try host.screenAndCursor("a").ownPane)
+
+    try host.run(["new-window", "-t", "=a:", Self.reader])
+    #expect(try !host.screenAndCursor("a").ownPane)
+  }
+
+  /// What can happen to a pane that sbd started, and whether the pane then still reads as its own. Only sbd's own
+  /// start names the pane's program, so a program that another tmux client starts in the pane is not the pane's own.
+  @Test(arguments: [
+    ("nothing", true), ("sbd starts it again", true), ("another client starts a program in it", false),
+    ("another client starts a program in it, and sbd starts it again", true),
+    ("the option names only the session", false), ("the option names another pid", false),
+    ("the option has no pid", false), ("the option is gone", false),
+  ])
+  func aPaneIsItsOwnOnlyWhileItRunsTheProgramThatSbdStarted(_ change: String, own: Bool) throws {
+    let host = try host()
+    defer { stop(host) }
+    try host.create("a", cwd: "/tmp", env: [:], command: Self.reader)
+    try #require(try host.screenAndCursor("a").ownPane)
+    let pid = try #require(host.panePid("a"))
+    let set = ["set-option", "-p", "-t", "=a:", TerminalHost.ownerOption]
+    let restart = { _ = try host.run(["respawn-pane", "-k", "-t", "=a:", Self.reader]) }
+    // The program exits in place, so the pane keeps the option of its last start.
+    let sbdRestarts = {
+      kill(pid_t(try #require(host.panePid("a"))), SIGKILL)
+      try waitUntil("the pane to exit") { host.isDead("a") == true }
+      try #require(try host.run(["show-options", "-pv", "-t", "=a:", TerminalHost.ownerOption]) == "a \(pid)\n")
+      try host.respawn("a", cwd: "/tmp", env: [:], command: Self.reader)
+    }
+
+    switch change {
+    case "sbd starts it again": try sbdRestarts()
+    case "another client starts a program in it": try restart()
+    case "another client starts a program in it, and sbd starts it again":
+      try restart()
+      try sbdRestarts()
+    case "the option names only the session": try host.run(set + ["a"])
+    case "the option names another pid": try host.run(set + ["a \(pid + 1)"])
+    case "the option has no pid": try host.run(set + ["a "])
+    case "the option is gone": try host.run(["set-option", "-pu", "-t", "=a:", TerminalHost.ownerOption])
+    default: break
+    }
+
+    let capture = try host.screenAndCursor("a")
+    #expect(capture.ownPane == own)
+    #expect(!capture.dead)
+    if change.hasPrefix("another client"), !own { #expect(capture.pid != pid) }
+  }
+
+  /// A pane whose program exited never reads as a pane that takes text. tmux 3.8 prints no pid for it, so the
+  /// option that a start set after the exit holds none.
+  @Test func aPaneWhoseProgramExitedBeforeTheOptionWasSetTakesNoText() throws {
+    let host = try host()
+    defer { stop(host) }
+    try host.create("a", cwd: "/tmp", env: [:], command: "true")
+    try waitUntil("the pane to exit") { host.isDead("a") == true }
+    try host.run(TerminalHost.ownerArgs("=a:"))
+
+    let capture = try host.screenAndCursor("a")
+
+    #expect(capture.dead)
+  }
+
+  /// The read for held text drops the spaces that a program wrote after a rule, and the read for a message keeps them.
+  /// Both must see the draft in the lower box, because the held text's read ends the message's wait.
+  @Test(arguments: ["", " ", "     "])
+  func bothReadsOfThePaneSeeABashDraftUnderAnOlderEmptyBox(_ afterRule: String) throws {
+    let host = try host()
+    defer { stop(host) }
+    let rule = String(repeating: "─", count: 40)
+    let screen = [rule, "❯\u{A0}", rule, "", rule, "!\u{A0}echo draft", rule + afterRule, "  ! for shell mode"]
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("sb-box-\(UUID().uuidString)")
+    try screen.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: file) }
+    try host.create("a", cwd: "/tmp", env: [:], command: "cat '\(file.path)'; exec sleep 600")
+    try waitUntil("the boxes") { (try? host.screen("a").contains("shell mode")) == true }
+
+    #expect(ClaudeScreen.promptReading(try host.screenAndCursor("a").text, cursorRow: 5) == .holdsText)
+    #expect(!ClaudeScreen.takesPaste(try host.screen("a", colors: true), launchFollowsMove: false))
+  }
+
+  /// A pane that is unchanged takes several requests, each compared with its own read.
+  @Test func aSecondRequestAddsToTheFirst() throws {
+    let host = try host()
+    defer { stop(host) }
+    try host.create("a", cwd: "/tmp", env: [:], command: "exec cat")
+    usleep(500_000)
+    for action in [TerminalHost.HeldAction.paste("abcdef;"), .delete(3), .paste("xyz")] {
+      try host.prepareHeld("a", action)
+      #expect(try host.typeHeld("a", action, ifStill: try host.screenAndCursor("a")) == .typed)
+    }
+
+    #expect(try host.screen("a").contains("abcdxyz"))
+    #expect(try !host.run(["list-buffers"]).contains("sb-held"))
   }
 }

@@ -213,6 +213,9 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     }
   }
 
+  /// Whether the card's dialog is open in the terminal. A deferred card's dialog closed when sbd deferred it.
+  public var showsTerminalDialog: Bool { kind.hasTerminalDialog && !deferred }
+
   /// Whether the card stays when its turn ends or its hook goes away: a
   /// deferred question, a group message, an MCP server request, or a script proposal, which only
   /// a decision closes. A trust card or a new MCP servers card stays until

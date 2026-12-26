@@ -64,6 +64,74 @@ final class ThemedTerminalView: LocalProcessTerminalView {
   /// Shift+Return sends `TerminalReturnKey.newline` instead of CR.
   var newlineOnShiftReturn = false
 
+  /// Returns the capture while typed and pasted text belongs to a hold, or nil while it goes to the program.
+  var activeCapture: () -> TerminalCapture? = { nil }
+  /// The text that a captured paste takes. Tests replace it.
+  var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
+
+  /// Input methods, dictation, and the character viewer call this without a key event.
+  override func insertText(_ string: Any, replacementRange: NSRange) {
+    guard let capture = activeCapture() else {
+      super.insertText(string, replacementRange: replacementRange)
+      return
+    }
+    // SwiftTerm ends the marked text in the call that this replaces.
+    unmarkText()
+    let text = string as? String ?? (string as? NSAttributedString)?.string ?? ""
+    if !text.isEmpty { capture.take(.text(text)) }
+  }
+
+  override func paste(_ sender: Any) {
+    guard let capture = activeCapture() else {
+      super.paste(sender)
+      return
+    }
+    guard let text = clipboardText(), !text.isEmpty else { return }
+    dropMarkedText()
+    capture.take(.paste(text))
+  }
+
+  /// Ends the marked text without a commit.
+  func dropMarkedText() {
+    guard hasMarkedText() else { return }
+    inputContext?.discardMarkedText()
+    unmarkText()
+  }
+
+  /// Ends the marked text and returns it.
+  func takeMarkedText() -> String {
+    let text = attributedSubstring(forProposedRange: markedRange(), actualRange: nil)?.string ?? ""
+    dropMarkedText()
+    return text
+  }
+
+  /// Lets the input method turn the key into text for the hold. Pass only a key that types text. For any other key
+  /// AppKit calls SwiftTerm's `doCommand`, which sends bytes. The user's key bindings can also give a command to a key
+  /// that types text, so no command runs during the call. The key is dropped when that can't be ensured.
+  func interpretHeldKey(_ event: NSEvent) {
+    guard Self.guardsCommands else { return }
+    interpretsHeldKey = true
+    defer { interpretsHeldKey = false }
+    super.interpretKeyEvents([event])
+  }
+
+  private var interpretsHeldKey = false
+
+  /// SwiftTerm's `doCommand(by:)` is not open, so Swift can't override it. AppKit calls it by its Objective-C
+  /// selector, and this gives the class its own method for that selector. The method runs SwiftTerm's, except while
+  /// `interpretHeldKey` runs. It is false when the method could not be added.
+  private static let guardsCommands: Bool = {
+    let selector = #selector(NSResponder.doCommand(by:))
+    guard let method = class_getInstanceMethod(ThemedTerminalView.self, selector) else { return false }
+    typealias Command = @convention(c) (ThemedTerminalView, Selector, Selector) -> Void
+    let original = unsafeBitCast(method_getImplementation(method), to: Command.self)
+    let block: @convention(block) (ThemedTerminalView, Selector) -> Void = { view, command in
+      if !MainActor.assumeIsolated({ view.interpretsHeldKey }) { original(view, selector, command) }
+    }
+    return class_addMethod(
+      ThemedTerminalView.self, selector, imp_implementationWithBlock(block), method_getTypeEncoding(method))
+  }()
+
   /// Receives a clicked `switchboard:` link. The app focuses the session itself, so the click does not depend on
   /// Launch Services delivering the URL back to this process.
   @MainActor var openSessionLink: (URL) -> Void = { LinkInbox.shared.receive($0) }
@@ -88,6 +156,9 @@ final class ThemedTerminalView: LocalProcessTerminalView {
   // SwiftTerm's keyDown is not open. Without the kitty keyboard protocol, it passes Return to
   // interpretKeyEvents, which it does not override. Its doCommand then sends CR.
   override func interpretKeyEvents(_ eventArray: [NSEvent]) {
+    // The monitor of `PaddedTerminalView` takes every key of a hold except ⌘ keys. AppKit turns ⌘. into a
+    // `cancelOperation`, for which SwiftTerm sends ESC.
+    if activeCapture()?.captures() == true { return }
     if newlineOnShiftReturn, let event = eventArray.first, eventArray.count == 1, event.type == .keyDown,
       TerminalReturnKey.sendsNewline(
         keyCode: event.keyCode, modifiers: event.modifierFlags, composing: hasMarkedText(),

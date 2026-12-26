@@ -482,7 +482,7 @@ extension Service {
   /// state queue.
   func recreatingRefusal(folder: String) -> APIError? {
     let holder = recreating.first { id in
-      entries[id].map { Self.folder(folder, isAtOrInside: $0.session.cwd) } == true
+      entries[id].map { isFolderPath(folder, atOrInside: $0.session.cwd) } == true
     }
     return holder.map { APIError("sbd is recreating the worktree of \(mention($0))") }
   }

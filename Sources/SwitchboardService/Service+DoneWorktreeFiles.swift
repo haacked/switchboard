@@ -79,7 +79,7 @@ extension Service {
         e.session.worktreeResuming == true && canRecreateWorktree(e)
         || existing && (savedFilesWait(e.session) || resumeIsUnfinished(e.session))
       // The look at the paths resolves both on the disk, so it comes last.
-      return waits && Self.folder(folder, isAtOrInside: e.session.cwd)
+      return waits && isFolderPath(folder, atOrInside: e.session.cwd)
     }?.session
     return owner.map {
       APIError(

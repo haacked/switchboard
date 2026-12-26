@@ -278,8 +278,7 @@ extension SessionFacts {
     let permission = openPermission.map { "permission:\($0.since)" }
     let question = openQuestion.map { "question:\($0.since)" }
     var byCard: [String: String] = [:]
-    // A deferred card's dialog closed when sbd deferred it.
-    for card in cards where card.kind.hasTerminalDialog && !card.deferred {
+    for card in cards where card.showsTerminalDialog {
       let asksOpenPermission = openPermission.map { card.isCall($0.tool, $0.input) } == true
       byCard[card.ref] = (card.kind == .question ? question : asksOpenPermission ? permission : nil) ?? card.ref
     }
