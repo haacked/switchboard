@@ -62,7 +62,8 @@ import Testing
     service.queue.sync { service.entries["s1"]?.pending.map(\.text) }
   }
 
-  /// Runs `rm` and calls `body` while the removal waits just before it forgets the session.
+  /// Runs `rm` and calls `body` once `forgetting` holds the session. The removal doesn't forget the session until
+  /// `body` returns.
   private func duringRemoval(
     _ service: Service, _ home: Home, whileIdle: Bool, _ body: () throws -> Void
   ) throws {

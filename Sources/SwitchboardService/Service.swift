@@ -358,7 +358,7 @@ public final class Service {
   var removing: Set<String> = []
   /// The sessions that a running `rm` deletes unless one of its checks fails, so they take no message. The user's `rm`
   /// adds the session before its checks. An `rm` with a `stopRefusal` adds it as its stop begins, because a message
-  /// that arrives earlier keeps the session.
+  /// that sbd takes earlier keeps the session.
   var forgetting: Set<String> = []
   /// The sessions whose worktree sbd removes because they were marked Done. None of them is in `removing`, and
   /// the same requests refuse or skip them.
@@ -3033,10 +3033,10 @@ public final class Service {
   /// A removal of the worktree refuses a caller inside a session on this Mac before anything stops, as
   /// `beginPaneStop` describes. It refuses a session that the removal job holds, or that another `rm` or
   /// `cleanup` is removing. With `whileIdle`, it throws `NotIdleError` instead of stopping a turn that runs, a
-  /// message on its way, or a paused session when the stop would begin. A message that arrives before that keeps the
-  /// session. From then on, and from the start without `whileIdle`, sbd refuses each message for the session. A
-  /// removal that keeps the worktree stops the session's own processes, as `sweepLeftovers` describes, before it
-  /// returns.
+  /// message on its way, or a paused session when the stop would begin. A message that sbd takes before that keeps the
+  /// session. sbd refuses one that would start claude or resume a paused session, because `removing` holds the session.
+  /// From then on, and from the start without `whileIdle`, sbd refuses each message for the session. A removal that
+  /// keeps the worktree stops the session's own processes, as `sweepLeftovers` describes, before it returns.
   /// With `only_saved_files`, the user saw that the worktree is gone, so it refuses once something is at its path.
   /// With `handsOff`, a work session that asks to remove itself and its worktree goes through `handOffRemoval`.
   func remove(_ args: JSON, caller: Caller, whileIdle: Bool = false, handsOff: Bool = false) throws -> JSON {

@@ -292,8 +292,13 @@ enum FolderStep: String, CaseIterable, Sendable {
   }
 
   /// git waits inside the request's checks while a whole turn starts and ends, so only the prompt count shows it.
-  @Test(arguments: ["keep this session", #"<cross-session-message from="sxyz12">wait</cross-session-message>"#])
-  func aPromptDuringTheRequestsChecksRefusesTheRequest(_ prompt: String) throws {
+  /// A prompt with `sent` goes through `sb send`, which sbd takes because the request itself deletes nothing.
+  @Test(arguments: [
+    ("keep this session", false),
+    (#"<cross-session-message from="sxyz12">wait</cross-session-message>"#, false),
+    ("keep this session", true),
+  ])
+  func aPromptDuringTheRequestsChecksRefusesTheRequest(_ prompt: String, sent: Bool) throws {
     let sbd = try Instance()
     let (_, s) = try cleanSession(sbd)
     let gate = try sbd.holdRemovalChecks()
@@ -305,7 +310,12 @@ enum FolderStep: String, CaseIterable, Sendable {
     try sbd.waitFor("the request's git check to start", timeout: 30) {
       FileManager.default.fileExists(atPath: gate.started)
     }
-    try typedTurn(sbd, terminals, s.id, prompt)
+    if sent {
+      try sbd.sb("send", s.id, prompt)
+      try sbd.waitFor(s.id, "the reply to the message", timeout: 30) { $0.lastReply == "Done: \(prompt)" }
+    } else {
+      try typedTurn(sbd, terminals, s.id, prompt)
+    }
     gate.release()
     let r = try sbd.scriptResult("self-rm")
 

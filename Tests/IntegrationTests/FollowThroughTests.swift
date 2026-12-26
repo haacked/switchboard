@@ -1336,6 +1336,28 @@ extension FollowThroughTests {
     #expect(FileManager.default.fileExists(atPath: s.cwd))
   }
 
+  /// The user's own `rm` goes on whatever arrives, so sbd refuses a message from its first check.
+  @Test func aMessageDuringTheChecksOfTheUsersRemovalIsRefused() throws {
+    let github = try FakeGitHub()
+    let sbd = try instance(github)
+    let gate = try sbd.holdRemovalChecks()
+    let s = try chartsWorktreeSession(sbd)
+    try sbd.sb("pause", s.id)
+    try sbd.waitForPausedExit(s.id)
+    let removal = Outcome.detached { try sbd.run(["rm", s.id, "--worktree"]) }
+    try sbd.waitFor("the removal checks", timeout: 60) { FileManager.default.fileExists(atPath: gate.started) }
+
+    let sent = try sbd.run("send", s.id, "one more thing")
+    gate.release()
+
+    #expect(sent.status != 0, Comment(rawValue: sent.stdout))
+    #expect(sent.stderr.contains("is being deleted"), Comment(rawValue: sent.stderr))
+    try #require(removal.done.wait(timeout: .now() + 60) == .success)
+    let removed = try #require(removal.result).get()
+    #expect(removed.status == 0, Comment(rawValue: removed.stderr))
+    #expect(try !sessionIds(sbd).contains(s.id))
+  }
+
   /// `remove` refuses a worktree with an uncommitted file. sbd raises the refusal as judgment and keeps the files.
   @Test func rmWorktreeWithAnUncommittedFileAsksForJudgmentAndKeepsTheWorktree() throws {
     let github = try FakeGitHub()
