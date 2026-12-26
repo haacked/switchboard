@@ -1,7 +1,7 @@
 import SwiftUI
 import SwitchboardCore
 
-/// What the user typed on the session's items and that its item no longer shows. An empty list draws
+/// What the user typed on the session's items and cards and that no field shows now. An empty list draws
 /// nothing.
 struct KeptDraftsSection: View {
   @EnvironmentObject var model: BoardModel
@@ -29,7 +29,8 @@ extension KeptDraft {
   var noun: String {
     switch kind {
     case .reply: "edited reply"
-    case .answer: "typed answer"
+    case .answer, .cardAnswer: "typed answer"
+    case .cardMessage: "typed message"
     case .question: "typed question"
     }
   }
@@ -50,11 +51,15 @@ extension KeptDraft {
       "sbd can't tell whether GitHub got this reply. Check the thread before you post it."
     case .reply:
       "Your edited reply, not posted. The Inbox item no longer offers it, so copy it to post it yourself."
-    // The app can miss sbd's reply to an answer or a question, so these don't say whether the text was sent.
+    // The app can miss sbd's reply to a request, so these don't say whether the text was sent.
     case .answer:
       "Your typed answer. The Inbox item doesn't show this decision now."
     case .question:
       "Your question to the session. The Inbox item doesn't show this decision now."
+    case .cardMessage:
+      "Your typed message for Claude. This permission prompt is closed."
+    case .cardAnswer:
+      "Your typed answer. This question is closed."
     }
   }
 }
@@ -110,7 +115,7 @@ struct KeptDraftView: View {
       // These come before the quote, which alone can fill the opened strip, so the user sees them before Copy.
       if let error = model.draftErrors[draft.key] { DraftErrorLabel(text: error) }
       if !posting { DraftCaption(text: draft.caption) }
-      // The decision fields are plain text fields, so only a reply is Markdown.
+      // The decision and card fields are plain text fields, so only a reply is Markdown.
       DraftQuote(
         text: draft.text, plainOnly: true, verbatim: draft.kind != .reply, copyLabel: labeled("Copy \(draft.noun)"))
       WrappingRow(spacing: 8) {

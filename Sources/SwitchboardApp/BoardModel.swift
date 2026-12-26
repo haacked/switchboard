@@ -545,11 +545,12 @@ final class BoardModel: ObservableObject {
   /// account menu opens.
   @Published var movable: AccountMove?
   /// What the user picked or typed on each open card, by card id. The Inbox
-  /// and the session view show the same draft.
+  /// and the session view show the same draft. `messageDrafts` holds the text.
   private var drafts: [Int64: CardView.Draft] = [:]
   /// What the user typed in each message field and has not sent.
   private let messageDrafts: MessageDrafts
-  /// What the user typed and did not send, in the fields of a draft reply or a decision that no Inbox item shows now.
+  /// What the user typed and did not send, in the fields of a draft reply, a decision, or a card that nothing shows
+  /// now.
   @Published private(set) var keptDrafts: [KeptDraft] = []
 
   private let client: Client
@@ -1167,6 +1168,7 @@ final class BoardModel: ObservableObject {
       messageDrafts.prune(
         keeping: Set(list.map(MessageDrafts.key)).union(MessageDrafts.decisionKeys(list))
           .union(MessageDrafts.replyKeys(list)).union(MessageDrafts.operatorAnswerKeys(list))
+          .union(MessageDrafts.cardKeys(list))
           .union(keptDrafts.map(\.key)))
       let ids = Set(list.map(\.id))
       if decisionSteps.keys.contains(where: { !ids.contains($0) }) {
@@ -1887,11 +1889,14 @@ final class BoardModel: ObservableObject {
     if let extra { args[extra.argument] = true }
     if !message.isEmpty { args["message"] = .string(message) }
     if let answers { args["answers"] = .array(answers.map(JSON.string)) }
+    // Read at the click, because a refresh can drop the card before sbd answers.
+    let draft = draft(for: card)
     // A sent group message succeeds even when some targets fail, so the
     // failures come back in its deliveries.
     perform(
       "answer", args,
       then: { result in
+        draft.clear(sentMessage: message, sentAnswers: answers ?? [])
         // sbd lists an answered card until the next refresh. A listed card counts as open, so the answer to the
         // session's last card would not move the Inbox to the next item.
         self.update(card.session) { $0.cards.removeAll { $0.id == card.id } }
@@ -2471,7 +2476,7 @@ final class BoardModel: ObservableObject {
 
   func draft(for card: Card) -> CardView.Draft {
     if let draft = drafts[card.id] { return draft }
-    let draft = CardView.Draft()
+    let draft = messageDrafts.cardDraft(for: card)
     drafts[card.id] = draft
     return draft
   }

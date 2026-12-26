@@ -4,13 +4,13 @@ import ImageIO
 import SwitchboardCore
 
 extension MessageField {
-  /// What the app still needs to know about a draft reply, or text typed on a decision, once the item that held it is
-  /// gone.
+  /// What the app still needs to know about a draft reply, or text typed on a decision or a card, once the item or the
+  /// card that held it is gone.
   struct DraftSource: Codable, Equatable {
     /// The session's text, which the field starts with. Nil for a draft that an older app saved.
     var original: String?
     var label: String?
-    /// The question of the decision that the text was typed on.
+    /// The question that the text was typed on, or a permission card's tool call.
     var question: String?
     /// The GitHub comment that the draft answers.
     var url: String?
@@ -29,7 +29,8 @@ extension MessageField {
 
     @Published var text = ""
     @Published var images: [Image] = []
-    /// What the app knows about the draft reply that this text edits, or about the decision that it was typed on.
+    /// What the app knows about the draft reply that this text edits, or about the decision or the card that it was
+    /// typed on.
     var source: DraftSource?
     /// Why the last drop or paste left files out.
     @Published var error: String?
