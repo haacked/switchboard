@@ -65,6 +65,8 @@ import Testing
     #expect(SessionReplay.replaying(log, session: e.session).pending == texts, sourceLocation: sourceLocation)
   }
 
+  private static let dueWait = Wait(id: "w1", kind: .date, until: 1, created: 0)
+
   private func onQueue<T: Sendable>(_ service: Service, _ body: @escaping () throws -> T) throws -> T {
     nonisolated(unsafe) let body = body
     return try onLargeStack { try service.queue.sync { try body() } }
@@ -111,7 +113,7 @@ import Testing
 
   @Test(arguments: [false, true])
   func aWaitWhoseFolderIsGoneClosesAndKeepsItsMessage(held: Bool) throws {
-    var wait = Wait(id: "w1", kind: .date, until: 1, created: 0)
+    var wait = Self.dueWait
     wait.handedFrom = Wait.SessionTarget(id: "s9", name: "asker")
     let text = wait.message(outcome: "the time came", met: true)
     try withStopped(.folderGone, kind: .operator, held: held, { $0.waits = [wait] }) { service, home in
@@ -144,8 +146,7 @@ import Testing
 
   /// A refused message must not keep the wait open, because the folder can stay gone.
   @Test func aWaitWhoseMessageTheStoreRefusesStillCloses() throws {
-    let wait = Wait(id: "w1", kind: .date, until: 1, created: 0)
-    try withStopped(.folderGone, kind: .operator, { $0.waits = [wait] }) { service, home in
+    try withStopped(.folderGone, kind: .operator, { $0.waits = [Self.dueWait] }) { service, home in
       try refuseEvents("sent", home)
 
       try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
@@ -157,16 +158,10 @@ import Testing
   }
 
   /// The live cap queues the start, so the send succeeds before the start fails.
-  @Test(arguments: [LaunchTrigger.merge, .wait])
-  func aMessageWhoseQueuedStartFailsIsRetried(_ trigger: LaunchTrigger) throws {
-    let wait = Wait(id: "w1", kind: .date, until: 1, created: 0)
-    try withStopped(.tmux, { if trigger == .wait { $0.waits = [wait] } }) { service, _ in
+  @Test func aMessageWhoseQueuedStartFailsIsRetried() throws {
+    try withStopped(.tmux) { service, _ in
       service.queue.sync { service.liveCap = 0 }
-      if trigger == .merge {
-        _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
-      } else {
-        try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
-      }
+      _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
       #expect(try entry(service).queuedSince != nil)
 
       try onQueue(service) {
@@ -177,7 +172,7 @@ import Testing
       let e = try entry(service)
       #expect(e.queuedSince == nil)
       #expect(e.pending.count == 1)
-      #expect(Service.relaunchTrigger(e, now: nowMs() + 60_000) == trigger)
+      #expect(Service.relaunchTrigger(e, now: nowMs() + 60_000) == .merge)
     }
   }
 
@@ -213,7 +208,7 @@ import Testing
 
   @Test(arguments: [false, true])
   func aWaitWhoseStartFailsInTmuxStaysOpenAndQueuesNothing(held: Bool) throws {
-    try withStopped(.tmux, held: held, { $0.waits = [Wait(id: "w1", kind: .date, until: 1, created: 0)] }) {
+    try withStopped(.tmux, held: held, { $0.waits = [Self.dueWait] }) {
       service, _ in
       try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
 

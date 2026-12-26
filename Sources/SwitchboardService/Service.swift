@@ -2608,8 +2608,7 @@ public final class Service {
       // queued. Its messages arrive in order after SessionStart.
       if claudeState(id) == .stopped { try launch(id, prompt: nil, trigger: trigger) }
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
-      // The live cap can queue the start, which can still fail.
-      if claudeState(id) == .stopped { entries[id]?.resumeLaunch = trigger }
+      keepTriggerWhileStopped(id, trigger)
       return SentMessage(delivery: .queued, sent: sent)
     }
   }
@@ -2647,6 +2646,12 @@ public final class Service {
     entries[id]?.pending.append(QueuedMessage(text: text, sent: sent))
     deliverPending(id, after: 0.2)
     return sent
+  }
+
+  /// Makes the tick start a stopped claude for its queued message. The live cap can queue the start, which can still
+  /// fail.
+  func keepTriggerWhileStopped(_ id: String, _ trigger: LaunchTrigger) {
+    if claudeState(id) == .stopped { entries[id]?.resumeLaunch = trigger }
   }
 
   /// Queues a message of sbd's own that `deliver` threw `error` for and that nothing sends again. The tick starts
