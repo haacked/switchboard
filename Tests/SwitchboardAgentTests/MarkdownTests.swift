@@ -372,6 +372,80 @@ private enum MermaidDiagrams {
       ])
   }
 
+  /// cmark-gfm measures a `[^…]` that cites no footnote with column numbers, which start again on each line.
+  @Test(arguments: [
+    ("[^a\nsecret smb://h/s]", "[^a\nsecret smb://h/s]"), ("[^a\rsecret]", "[^a\nsecret]"),
+    ("[^a\r\nsecret]", "[^a\nsecret]"), ("x [^\nsecret] y", "x [^\nsecret] y"),
+    ("x[^a\nb\nsecret]", "x[^a\nb\nsecret]"),
+    ("[\\^a\nsecret]", "[^a\nsecret]"), ("[&#94;a\nsecret]", "[^a\nsecret]"), ("[&Hat;a\nsecret]", "[^a\nsecret]"),
+    ("![^a\nsecret]", "![^a\nsecret]"), ("![^a]", "![^a]"), ("[^a [b]\nsecret]", "[^a [b]\nsecret]"),
+    ("[^a`]`\nsecret]", "[^a]\nsecret]"), ("[^a\\]\nsecret]", "[^a]\nsecret]"), ("> [^a\n> secret]", "[^a\nsecret]"),
+    ("\\\\[^a[b]: c\nsecret]", "\\[^a[b]: c\nsecret]"), ("x[^a[b]: c\nsecret]", "x[^a[b]: c\nsecret]"),
+    ("x [^a[^b]: c\nsecret]", "x [^a[^b]: c\nsecret]"),
+    ("see [^a[b]: c\nsecret]", "see [^a[b]: c\nsecret]"), ("1.[^a[b]: c\nsecret]", "1.[^a[b]: c\nsecret]"),
+    ("[^\(String(repeating: "a", count: 2000))\nsecret]", "[^\(String(repeating: "a", count: 2000))\nsecret]"),
+  ])
+  func aBracketThatCitesNoFootnoteKeepsItsText(_ markdown: String, _ drawn: String) {
+    #expect(MarkdownBlock.parse(markdown).map(\.plainText) == [drawn])
+  }
+
+  /// The label that cmark-gfm cut to `a` cited the footnote, and the rest of the text was lost.
+  @Test func aBracketOverTwoLinesCitesNoFootnoteThatItsFirstLineNames() {
+    #expect(
+      MarkdownBlock.parse("See [^a] and [^a\n  bcd]\n\n[^a]: Note") == [
+        .paragraph(text(Run("See "), Run("1", .footnote), Run(" and [^a\nbcd]"))),
+        .footnotes([.init(number: 1, blocks: [.paragraph("Note")])]),
+      ])
+  }
+
+  /// Footnotes whose labels hold punctuation, differ in case, or are defined in another container.
+  @Test(arguments: [
+    ("[^a`b]", "[^a`b]: Note"), ("[^a<b]", "[^A<B]: Note"), ("[^a\\[b]", "[^a\\[b]: Note"),
+    ("[^stra\u{DF}e]", "[^STRASSE]: Note"),
+    ("[^b]", "- [^b]: Note"), ("[^ b\t]", "[^b]: Note"), ("[^b]", "> [^b]: Note"),
+    ("[^b]", "> 1) [^b]: Note"), ("[^b]", "- a\n\n[^b]:Note"), ("[^b]", "[^a]:[^b]: Note"),
+    ("[^b]", "[^a]: [^b]: Note"),
+  ])
+  func aDefinedFootnoteIsCitedBesideABracketOverTwoLines(_ citation: String, _ definition: String) {
+    let blocks = MarkdownBlock.parse("See \(citation) and [^x\ny]\n\n\(definition)")
+
+    #expect(blocks.first == .paragraph(text(Run("See "), Run("1", .footnote), Run(" and [^x\ny]"))))
+    #expect(blocks.contains(.footnotes([.init(number: 1, blocks: [.paragraph("Note")])])), "\(blocks)")
+  }
+
+  /// Code, HTML, and addresses keep a `[^` as it is written.
+  @Test func aBracketAndCaretStayAsWrittenOutsideFootnotes() {
+    let address = "https://ci.example/?q=[^a&r=[&b"
+    let noncharacter = Unicode.Scalar(0xFDD0 as UInt32).map(String.init) ?? ""
+    let md =
+      "`[^a b]` \(address) <\(address)> [x](/u[^a) <img src=\"/i[^a\" alt=\"[^b\">\n\n```[^c\n[^a\nb] \(noncharacter)\n```"
+
+    #expect(
+      MarkdownBlock.parse(md) == [
+        .paragraph(
+          text(
+            Run("[^a b]", .code), Run(" "), Run(address, link: address), Run(" "), Run(address, link: address),
+            Run(" "),
+            Run("x", link: "/u[^a"), Run(" "), Run("[^b", image: "/i[^a"))),
+        .code(language: "[^c", text: "[^a\nb] \(noncharacter)"),
+      ])
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: ["[^", "[^a]", "[^a", "[&", "[^a]: ", "[^a[", "- [^"])
+  func aLongTextOfBracketsKeepsItsText(_ piece: String) {
+    let markdown = "x" + String(repeating: piece, count: 20_000)
+
+    #expect(MarkdownBlock.parse(markdown).map(\.plainText) == [markdown.trimmingCharacters(in: .whitespaces)])
+  }
+
+  /// A reference's label can start with `^` when it holds white space.
+  @Test func aCaretLabelWithWhiteSpaceDefinesALink() {
+    #expect(
+      MarkdownBlock.parse("[x][^a\nb] and [^A b]\n\n[^a b]: /u") == [
+        .paragraph(text(Run("x", link: "/u"), Run(" and "), Run("^A b", link: "/u")))
+      ])
+  }
+
   @Test func detailsAndSummary() {
     let md = """
       <details>
