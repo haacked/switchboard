@@ -26,10 +26,13 @@ import Testing
   }
 
   /// A finished turn that wrote `card`, then `events`.
+  static func log(_ events: [Event], card: TriageSummary = card()) throws -> [Event] {
+    [event("UserPromptSubmit", 0, ["prompt": "go"]), try summaryEvent(22, 1, card), stop(23, 2, "Opened #42.")]
+      + events
+  }
+
   static func turn(_ events: [Event], card: TriageSummary = card()) throws -> SessionFacts {
-    facts(
-      [event("UserPromptSubmit", 0, ["prompt": "go"]), try summaryEvent(22, 1, card), stop(23, 2, "Opened #42.")]
-        + events)
+    facts(try log(events, card: card))
   }
 
   static let missing = promptBoxEvent(100, shown: false)
@@ -108,9 +111,12 @@ import Testing
 
   @Test func theSameCardIsBackWithTheBox() throws {
     let before = try Self.turn([])
+    var expected = try #require(Triage.item(before, verdict(before), kind: .work))
+    expected.answerHeld = true
+
     let after = try Self.turn([Self.answer(), Self.missing, promptBoxEvent(200, shown: true)])
 
-    #expect(Triage.item(after, verdict(after), kind: .work) == Triage.item(before, verdict(before), kind: .work))
+    #expect(Triage.item(after, verdict(after), kind: .work) == expected)
   }
 
   // MARK: Drafts

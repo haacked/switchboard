@@ -159,7 +159,7 @@ extension Service {
     let insideClaude = args["insideClaude"] ?? false
     // Only `choose` knows whose option the user picked. The text can be the same as a PR rule's message.
     // `send` checks the item's ref again for each request that carries `answersCard`, whether it is true or false.
-    let answersCard = item.source == .session && option.byRule != true && !option.action.isReviewThreads
+    let answersCard = item.answersCard(option)
     func send(_ text: String, via: String) -> Request {
       Request(
         op: "send",
