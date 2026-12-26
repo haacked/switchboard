@@ -31,7 +31,7 @@ extension BoardModel {
   func toggleShortcuts() { if shortcutsOverlay == nil { openShortcuts() } else { closeShortcuts() } }
 
   /// The Help item can open the overlay when no other sheet shows, and can always close it.
-  var canToggleShortcuts: Bool { !presentingSheet || shortcutsOverlay != nil }
+  var canToggleShortcuts: Bool { !anySheetOpen || shortcutsOverlay != nil }
 
   func showAllShortcuts() { shortcutsOverlay = ShortcutsOverlayRequest(areas: ShortcutArea.allCases) }
 }

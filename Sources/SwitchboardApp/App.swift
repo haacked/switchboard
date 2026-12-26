@@ -5,7 +5,7 @@ import UserNotifications
 
 extension NSApplication {
   /// The app's main window, found by the title that `SwitchboardApp` gives it.
-  var switchboardWindow: NSWindow? { windows.first { $0.isVisible && $0.title == "Switchboard" } }
+  var switchboardWindow: NSWindow? { windows.first { $0.isVisible && $0.title == NSWindow.switchboardTitle } }
 }
 
 @main
@@ -17,12 +17,13 @@ struct SwitchboardApp: App {
     groupFilter: Snapshot.groupFilter)
 
   var body: some Scene {
-    Window("Switchboard", id: "main") {
+    Window(NSWindow.switchboardTitle, id: "main") {
       ContentView()
         .environmentObject(model)
         .onAppear {
           model.start()
           NavMouse.install(model)
+          MainWindowSheet.install(model)
           ShortcutsKey.install(model)
           Snapshot.start(model)
         }
@@ -31,37 +32,37 @@ struct SwitchboardApp: App {
     .defaultSize(width: 1400, height: 900)
     .commands {
       CommandGroup(after: .newItem) {
+        Group {
+          Button("New Session…") { model.track(.newSession) { model.openNewSession() } }
+            .shortcut(.newSession)
+          let newSessionGroup = model.newSessionGroup
+          Button(newSessionGroup.map { "New Session in \($0.name)…" } ?? "New Session in Project…") {
+            model.track(.newSessionInGroup) { model.openNewSession(group: newSessionGroup?.id) }
+          }
+          .shortcut(.newSessionInGroup)
+          .disabled(newSessionGroup == nil)
+          Button("New Conversation") { model.track(.newConversation) { model.openManager(new: true) } }
+            .shortcut(.newConversation)
+          Button("Import Sessions…") { model.track(.importSessions) { model.showingImport = true } }
+            .shortcut(.importSessions)
+          Button("New Project") { model.track(.newGroup) { model.startNewGroup() } }
+            .shortcut(.newGroup)
+          Button("New Loop…") { model.track(.newLoop) { model.loopEditor = .new } }
+        }
         // A sheet blocks the window's buttons but not the menu bar. Without
         // the check, a menu command opens a second sheet over the first.
-        Button("New Session…") { model.track(.newSession) { model.openNewSession() } }
-          .shortcut(.newSession)
-          .disabled(model.presentingSheet)
-        let newSessionGroup = model.newSessionGroup
-        Button(newSessionGroup.map { "New Session in \($0.name)…" } ?? "New Session in Project…") {
-          model.track(.newSessionInGroup) { model.openNewSession(group: newSessionGroup?.id) }
-        }
-        .shortcut(.newSessionInGroup)
-        .disabled(model.presentingSheet || newSessionGroup == nil)
-        Button("New Conversation") { model.track(.newConversation) { model.openManager(new: true) } }
-          .shortcut(.newConversation)
-          .disabled(model.presentingSheet)
-        Button("Import Sessions…") { model.track(.importSessions) { model.showingImport = true } }
-          .shortcut(.importSessions)
-          .disabled(model.presentingSheet)
-        Button("New Project") { model.track(.newGroup) { model.startNewGroup() } }
-          .shortcut(.newGroup)
-          .disabled(model.presentingSheet)
-        Button("New Loop…") { model.track(.newLoop) { model.loopEditor = .new } }
-          .disabled(model.presentingSheet)
+        .disabled(model.anySheetOpen)
       }
       CommandGroup(after: .sidebar) {
-        ForEach(model.tabs) { tab in
-          Button(tab.menuTitle) { model.track(tab.view.activityCommand) { model.show(tab.view) } }
-            .shortcut(tab.shortcut)
+        Group {
+          ForEach(model.tabs) { tab in
+            Button(tab.menuTitle) { model.track(tab.view.activityCommand) { model.show(tab.view) } }
+              .shortcut(tab.shortcut)
+          }
+          Button("Filter Sessions…") { model.track(.filterSessions) { model.showingFilter.toggle() } }
+            .shortcut(.filterSessions)
         }
-        Button("Filter Sessions…") { model.track(.filterSessions) { model.showingFilter.toggle() } }
-          .shortcut(.filterSessions)
-          .disabled(model.presentingSheet)
+        .disabled(model.anySheetOpen)
       }
       CommandMenu("Go") {
         Group {
@@ -74,12 +75,9 @@ struct SwitchboardApp: App {
           Button("Show Recent Places") { model.track(.recentPlaces) { model.showingRecentPlaces.toggle() } }
             .shortcut(.showRecentPlaces)
             .disabled(!model.hasRecentPlaces)
-        }
-        .disabled(model.presentingSheet)
-        Divider()
-        Button("Next Needing You") { model.track(.nextNeedingYou) { model.selectNextNeedingYou() } }
-          .shortcut(.nextNeedingYou)
-        Group {
+          Divider()
+          Button("Next Needing You") { model.track(.nextNeedingYou) { model.selectNextNeedingYou() } }
+            .shortcut(.nextNeedingYou)
           Button("Next Session") { model.track(.nextSession) { model.selectAdjacentSession(by: 1) } }
             .shortcut(.nextSession)
           Button("Previous Session") { model.track(.previousSession) { model.selectAdjacentSession(by: -1) } }
@@ -88,15 +86,12 @@ struct SwitchboardApp: App {
             .shortcut(.nextInboxItem)
           Button("Previous Inbox Item") { model.track(.previousInboxItem) { model.selectAdjacentInboxItem(by: -1) } }
             .shortcut(.previousInboxItem)
-        }
-        .disabled(model.presentingSheet)
-        Divider()
-        Button("Open Operator") { model.track(.openOperator) { model.openOperatorChat(focus: true) } }
-          .shortcut(.openOperator)
-        Button("Open Manager") { model.track(.openManager) { model.openManager() } }
-          .shortcut(.openManager)
-          .followThroughTranscriptAlternate { model.openFollowThrough() }
-        Group {
+          Divider()
+          Button("Open Operator") { model.track(.openOperator) { model.openOperatorChat(focus: true) } }
+            .shortcut(.openOperator)
+          Button("Open Manager") { model.track(.openManager) { model.openManager() } }
+            .shortcut(.openManager)
+            .followThroughTranscriptAlternate { model.openFollowThrough() }
           Button("Search Sessions…") { model.track(.searchSessions) { model.showingSearch = true } }
             .shortcut(.searchSessions)
           Button("Ask Switchboard…") { model.track(.askSwitchboard) { model.openQuickAsk() } }
@@ -108,7 +103,7 @@ struct SwitchboardApp: App {
             .shortcut(.focusTerminal)
             .disabled(!model.canFocusTerminal)
         }
-        .disabled(model.presentingSheet)
+        .disabled(model.anySheetOpen)
       }
       CommandGroup(replacing: .help) {
         Button("Keyboard Shortcuts", action: model.toggleShortcuts)
@@ -140,10 +135,10 @@ struct SwitchboardApp: App {
             }
           }
           .shortcut(.acknowledge)
-          .disabled(acknowledgeTarget?.canAcknowledge != true)
+          .disabled(!model.canAcknowledgeFromMenu)
           Button("Explain Last Reply…") { model.track(.explainReply) { model.openExplain() } }
             .shortcut(.explainReply)
-            .disabled(model.presentingSheet || model.explainTarget == nil)
+            .disabled(model.anySheetOpen || model.explainTarget == nil)
           CopyLinkMenuItem(session: model.selected)
         }
         .disabled(model.showsMultiSelection)

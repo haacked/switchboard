@@ -1845,9 +1845,10 @@ let sendCardShapes: [SendCardShape] = [
     heldAsk: true, lead: .heldAsk),
 ]
 
-/// Whether the facts hold one of the three causes that `Verdict.claudeBlocked` names.
+/// Whether the facts hold one of the causes that `Verdict.claudeBlocked` names.
 private func hasBlockedCause(_ f: SessionFacts) -> Bool {
-  f.exitedAtTrust || f.codeModeRefusal != nil || (f.turnFailure?.value.isLogin == true && !f.turnRunning)
+  f.exitedAtTrust || f.codeModeRefusal != nil || f.promptBoxMissing
+    || (f.turnFailure?.value.isLogin == true && !f.turnRunning)
 }
 
 @Suite struct ClaudeBlockedAttentionTests {
@@ -1886,7 +1887,7 @@ private func hasBlockedCause(_ f: SessionFacts) -> Bool {
     #expect(Attention.launchRefusalVerdict(session(), facts(events)) == nil)
   }
 
-  /// No rule but the three sets the flag.
+  /// No other rule sets the flag.
   @Test(
     arguments: inboxShapes.filter { shape in (try? facts(shape.events())).map(hasBlockedCause) == false },
     [SessionKind.work, .manager, .chat, .operatorChat])

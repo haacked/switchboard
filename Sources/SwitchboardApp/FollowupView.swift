@@ -31,6 +31,7 @@ struct FollowupView: View {
           Image(systemName: "trash")
         }
         .help("Remove the follow-up")
+        .clickAnchor("followup-remove")
       }
       Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
         DetailRow(label: "Repository", value: followup.repository ?? "none")

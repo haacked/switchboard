@@ -799,9 +799,10 @@ public enum Triage {
       && !promptLeads(facts, verdict) && facts.sessionSummary == nil && replyAsk(facts.askReply ?? "") != nil
   }
 
-  /// Whether the verdict says why claude can't go on with a prompt that came after the last reply.
+  /// Whether the verdict says why claude can't go on with a prompt that came after the last reply. A message that
+  /// waits for the prompt box is such a prompt, though claude has not taken it.
   private static func stoppedPrompt(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
-    facts.promptSinceReply && (verdict.claudeBlocked || verdict.usageLimited)
+    (facts.promptSinceReply || facts.promptBoxMissing) && (verdict.claudeBlocked || verdict.usageLimited)
   }
 
   /// The rules that the turn's item shows beside the reply's ask, or none when a rule's own item leads.
@@ -1353,8 +1354,8 @@ public enum Triage {
     case .blockingPrompts: source != nil && blocking
     case .operatorItems:
       // The summary doesn't say which rule gave a `.rule` item. sbd gives the operator one only for a dialog
-      // without a card, an exit at the trust dialog, a resume that claude refused for Code Mode, or a `notify`
-      // outcome, and each reaches the Inbox.
+      // without a card, an exit at the trust dialog, a resume that claude refused for Code Mode, a held message that
+      // finds no prompt box, or a `notify` outcome, and each reaches the Inbox.
       switch source {
       case .report, .rule: true
       case .card: blocking

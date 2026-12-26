@@ -61,6 +61,8 @@ final class ItemLinks: @unchecked Sendable {
     var wait: Int64?
     /// Why the link waits.
     var failure: String
+    /// Whether the failed call was for the link's end.
+    var isOfEnd: Bool
   }
 
   static let firstWaitMs: Int64 = 30_000
@@ -267,14 +269,14 @@ final class ItemLinks: @unchecked Sendable {
     case waits(String)
   }
 
-  /// Settles the item's record at once, whatever its backoff says.
+  /// Settles the item's record, which the caller just marked as ending, whatever wait it had before that.
   private func settleNow(_ item: String) -> Settled {
     func stays() -> Bool {
       (try? service.queue.sync { try service.store.link(source: setup.source, item: item) != nil }) ?? true
     }
     let (existed, why, failure) = queue.sync { () -> (Bool, String?, String?) in
       let existed = stays()
-      clearBackoff(item)
+      clearWaitFromBeforeEnd(item)
       let why = settle(item, LinkPass())
       return (existed, why, backoffs.withLock { $0[item]?.failure })
     }
@@ -297,7 +299,7 @@ final class ItemLinks: @unchecked Sendable {
   /// failure doesn't hold up the end.
   func releaseRemoved(_ link: ItemLink) {
     queue.async { [self] in
-      if setup.waitsAfterFailedPR { clearBackoff(link.itemId) }
+      if setup.waitsAfterFailedPR { clearWaitFromBeforeEnd(link.itemId) }
       settle(link.itemId, LinkPass())
     }
   }
@@ -499,13 +501,20 @@ final class ItemLinks: @unchecked Sendable {
       let isBlocked = error is LinkBlocked
       let next = backoffs[link.itemId]?.wait.map { min($0 * 2, Self.longestWaitMs) } ?? Self.firstWaitMs
       let wait = isBlocked ? Self.blockedWaitMs : next
-      backoffs[link.itemId] = Backoff(at: nowMs() + wait, wait: isBlocked ? nil : wait, failure: "\(error)")
+      backoffs[link.itemId] = Backoff(
+        at: nowMs() + wait, wait: isBlocked ? nil : wait, failure: "\(error)", isOfEnd: link.state == .ending)
       return wait
     }
     logLine("\(words.log): \(claim(of: link)) waits \(wait / 1000) s to be settled: \(error)")
   }
 
   private func clearBackoff(_ item: String) { backoffs.withLock { $0[item] = nil } }
+
+  /// Forgets a wait that a call before the link's end set. A tick's settle can make the end's calls before the settle
+  /// that the end queued runs. That wait stays, or the second settle would repeat a call that just failed.
+  private func clearWaitFromBeforeEnd(_ item: String) {
+    backoffs.withLock { if $0[item]?.isOfEnd == false { $0[item] = nil } }
+  }
 
   // MARK: Steps
 

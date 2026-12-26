@@ -444,18 +444,33 @@ public enum ClaudeScreen {
   /// so dim text does not count as typed. A draft can start on a later line
   /// of the box. Without a box, as while a dialog or a menu shows, the
   /// answer is false.
-  public static func promptIsEmpty(_ coloredScreen: String) -> Bool {
-    let lines = styledLines(coloredScreen)
-    guard let box = promptBox(lines.map { String($0.map(\.char)) }) else { return false }
-    return lines[box].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace }
+  public static func promptIsEmpty(_ coloredScreen: String) -> Bool { promptBoxState(coloredScreen) == .empty }
+
+  /// What a screen shows of Claude Code's prompt box.
+  public enum PromptBoxState: Equatable, Sendable {
+    /// The box holds no typed text.
+    case empty
+    /// The box holds typed text, or it is in bash mode.
+    case typed
+    /// The screen shows no box, as while a dialog or a menu shows.
+    case missing
   }
 
-  /// The lines of the prompt box on a screen without colors, from the line that starts with ❯ and a no-break
+  /// Reads the prompt box as `promptIsEmpty` describes. Bash mode puts ! in place of the box's ❯, and only the
+  /// user's typing starts it, so that box counts as typed text.
+  public static func promptBoxState(_ coloredScreen: String) -> PromptBoxState {
+    let lines = styledLines(coloredScreen)
+    let plain = lines.map { String($0.map(\.char)) }
+    guard let box = promptBox(plain) else { return promptBox(plain, marker: "!") == nil ? .missing : .typed }
+    return lines[box].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace } ? .empty : .typed
+  }
+
+  /// The lines of the prompt box on a screen without colors, from the line that starts with `marker` and a no-break
   /// space up to the box's bottom rule.
-  private static func promptBox(_ plain: [String]) -> Range<Int>? {
+  private static func promptBox(_ plain: [String], marker: String = "❯") -> Range<Int>? {
     guard
       let top = plain.indices.dropLast().last(where: {
-        plain[$0 + 1].hasPrefix("❯\u{A0}") && isLabeledRule(plain[$0])
+        plain[$0 + 1].hasPrefix("\(marker)\u{A0}") && isLabeledRule(plain[$0])
       }),
       let bottom = plain[(top + 1)...].firstIndex(where: isRule)
     else { return nil }
