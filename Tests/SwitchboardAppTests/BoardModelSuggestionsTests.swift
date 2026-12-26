@@ -102,6 +102,12 @@ import Testing
     #expect(sent.args == ["session": "a", "options": ["1", "3"], "ref": "summary:1"])
   }
 
+  @Test func chooseSendsTheLabelsOfTheTickedOptions() async {
+    let sent = await firstRequest { $0.choose("a", ref: "summary:1", picks: ["1", "3"], labels: ["Yes", "No"]) }
+
+    #expect(sent.args == ["session": "a", "options": ["1", "3"], "labels": ["Yes", "No"], "ref": "summary:1"])
+  }
+
   @Test func ignoresASecondSubmitWhileTheFirstRuns() async {
     let sent = await firstRequest { model in
       model.choose("a", ref: "summary:1", picks: ["1"])

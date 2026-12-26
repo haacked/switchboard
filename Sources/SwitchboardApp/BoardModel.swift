@@ -1623,11 +1623,14 @@ final class BoardModel: ObservableObject {
   /// Makes a follow-up from a plan row that reads Not started. The row's
   /// button stays off until sbd answers. `then` removes the row when sbd
   /// makes the follow-up, so its button does not turn back on before the
-  /// refresh lists the plan again.
-  func followUp(plan: String, row: String) {
+  /// refresh lists the plan again. sbd doesn't read `label`. It keeps two rows that had the same number apart for the
+  /// error banner.
+  func followUp(plan: String, row: String, label: String? = nil) {
     let key = followUpKey(plan: plan, row: row)
+    var args: [String: JSON] = ["plan": .string(plan), "row": .string(row)]
+    if let label { args["label"] = .string(label) }
     performOnce(
-      key, in: \.followingUp, "plan-followup", ["plan": .string(plan), "row": .string(row)],
+      key, in: \.followingUp, "plan-followup", args,
       then: { _ in self.changePlan(plan) { $0.canFollowUp.removeAll { ($0.ref ?? $0.text) == row } } })
   }
 
@@ -1984,13 +1987,16 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// Submits a multi-select card's ticked options, by number, as one reply.
-  func choose(_ session: String, ref: String, picks: [String]) {
+  /// Submits a multi-select card's ticked options, by number, as one reply. `labels` are the labels of those
+  /// options, in the same order. sbd doesn't read them. They make a submit of another option under the same number
+  /// a different action for the error banner.
+  func choose(_ session: String, ref: String, picks: [String], labels: [String]? = nil) {
     let key = "\(session)/picks"
     guard !picks.isEmpty else { return }
-    let args: [String: JSON] = [
+    var args: [String: JSON] = [
       "session": .string(session), "options": .array(picks.map(JSON.string)), "ref": .string(ref),
     ]
+    if let labels { args["labels"] = .array(labels.map(JSON.string)) }
     performOnce(key, in: \.choosing, "choose", args, advance: inboxAdvance(for: session))
   }
 

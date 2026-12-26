@@ -953,7 +953,7 @@ struct PlanFollowupList: View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
           Text(row.label).font(.caption).lineLimit(2).help(row.text)
           Spacer(minLength: 0)
-          Button("Follow up") { model.followUp(plan: plan.id, row: ref) }
+          Button("Follow up") { model.followUp(plan: plan.id, row: ref, label: row.label) }
             .controlSize(.small)
             .disabled(model.isFollowingUp(plan: plan.id, row: ref))
             .accessibilityLabel("Follow up: \(row.item ?? ref)")

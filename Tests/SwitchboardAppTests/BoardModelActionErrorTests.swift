@@ -334,6 +334,17 @@ private let undoable = "s23456"
     #expect(model.actionError == nil)
   }
 
+  @Test func aReviewRequestForTheSameReviewersInAnotherOrderClearsItsRefusal() async throws {
+    let (model, sbd) = board()
+    _ = try await refuse("choose", model, sbd) { Click.reviewers.run(on: model) }
+
+    model.choose(first, ref: "r", option: 1, action: .requestReview, text: "bob,alice")
+    await settle { !model.isChoosing(first, option: 1) }
+
+    #expect(sbd.count("choose") == 2)
+    #expect(model.actionError == nil)
+  }
+
   @Test func aDeleteOfTheSameSessionsWithoutTheRepeatedOneClearsTheRefusedDelete() async throws {
     let (model, sbd) = board()
     _ = try await refuse("rm-queue", model, sbd) { model.queueRemovals([first, first, second], scope: .work) }
@@ -347,13 +358,14 @@ private let undoable = "s23456"
 
   /// A request that makes or submits one thing, and another one of the same op for the same session or group.
   enum Made: String, CaseIterable {
-    case note, link, picks
+    case note, link, picks, pickLabel, planRow
 
     var op: String {
       switch self {
       case .note: "note"
       case .link: "group-link-add"
-      case .picks: "choose"
+      case .picks, .pickLabel: "choose"
+      case .planRow: "plan-followup"
       }
     }
 
@@ -372,6 +384,10 @@ private let undoable = "s23456"
           model.addGroupLink("g1", url: "https://example.com/rfc", title: "RFC")
         }
       case .picks: model.choose(first, ref: "r", picks: [other ? "5" : "3"])
+      case .pickLabel:
+        model.choose(first, ref: "r", picks: ["2"], labels: [other ? "Fix the checks" : "Merge main"])
+      case .planRow:
+        model.followUp(plan: "p", row: "2", label: other ? "#2 Add index" : "#2 Operator")
       }
     }
   }
@@ -400,12 +416,14 @@ private let undoable = "s23456"
     #expect(model.actionError == nil)
   }
 
-  @Test func aLinkThatPassesTheAppsCheckKeepsTheBannerOfALinkThatSbdRefused() async throws {
+  /// The banner is read while sbd's reply to the second add is pending.
+  @Test(arguments: [true, false])
+  func aLinkThatPassesTheAppsCheckKeepsTheBannerOfALinkThatSbdRefused(_ other: Bool) async throws {
     let (model, sbd) = board()
     let banner = try await refuse("group-link-add", model, sbd) { Made.link.run(on: model) }
     sbd.refuse("group-link-add", "refused again")
 
-    Made.link.run(on: model, other: true)
+    Made.link.run(on: model, other: other)
     #expect(model.actionError == banner)
     await settle { model.actionError != banner }
 
@@ -540,6 +558,22 @@ private let undoable = "s23456"
 
     #expect(sbd.sent.ops == ["group-describe"])
     #expect(model.actionError == banner)
+  }
+
+  /// The banner is read while sbd's reply to the second save is pending.
+  @Test(arguments: ["Flag evaluation", "Flags"])
+  func aDescriptionThatPassesTheAppsCheckKeepsTheBannerOfARefusedSave(_ retry: String) async throws {
+    let (model, sbd) = board()
+    let banner = try await refuse("group-describe", model, sbd) {
+      model.describeGroup("g1", "Flag evaluation", opened: nil)
+    }
+    sbd.refuse("group-describe", "refused again")
+
+    model.describeGroup("g1", retry, opened: nil)
+    #expect(model.actionError == banner)
+    await settle { model.actionError != banner }
+
+    #expect(model.actionError?.contains("refused again") == true)
   }
 
   @Test func aDraftThatMatchesTheOpenedTextKeepsTheBannerOfARefusedSave() async throws {
@@ -910,6 +944,17 @@ private let undoable = "s23456"
       click(.requestReview, ["text": "bob"])),
     Pair("reply text of choose", "choose", click(.reply, ["text": "x"]), click(.reply, ["text": "y"])),
     Pair(
+      "reply text of choose with its words in another order", "choose", click(.reply, ["text": "a,b"]),
+      click(.reply, ["text": "b,a"])),
+    Pair(
+      "label of a pick of choose", "choose",
+      ["session": "a", "ref": "r", "options": ["2"], "labels": ["Merge main"]],
+      ["session": "a", "ref": "r", "options": ["2"], "labels": ["Fix the checks"]]),
+    Pair(
+      "choose of picks with labels and without", "choose",
+      ["session": "a", "ref": "r", "options": ["2"], "labels": ["Merge main"]],
+      ["session": "a", "ref": "r", "options": ["2"]]),
+    Pair(
       "Slack thread of a chosen pause", "choose", click(.pause, ["text": "https://x.slack.com/archives/C1/p1"]),
       click(.pause, ["text": "https://x.slack.com/archives/C1/p2"])),
     Pair(
@@ -1055,6 +1100,16 @@ private let undoable = "s23456"
       "choose of the same button from another place", "choose",
       click(.requestReview, ["label": "Request review", "text": "alice,bob"]),
       click(.requestReview, ["label": "Request review", "text": "alice,bob", "place": "inbox"])),
+    Pair(
+      "choose of the same labeled picks", "choose",
+      ["session": "a", "ref": "r", "options": ["1", "3"], "labels": ["Merge main", "Fix the checks"]],
+      ["session": "a", "ref": "r", "options": ["1", "3"], "labels": ["Merge main", "Fix the checks"]]),
+    Pair(
+      "reviewers of choose in another order", "choose", click(.requestReview, ["text": "alice,bob"]),
+      click(.requestReview, ["text": "bob,alice"])),
+    Pair(
+      "reviewers of choose with a repeated one", "choose", click(.requestReview, ["text": "alice,bob"]),
+      click(.requestReview, ["text": "bob, alice,bob"])),
     Pair(
       "choose of the same threads", "choose", click(.addressThreads, ["threads": ["1", "2"], "seen": ["1", "2"]]),
       click(.addressThreads, ["threads": ["1", "2"], "seen": ["1", "2"]])),

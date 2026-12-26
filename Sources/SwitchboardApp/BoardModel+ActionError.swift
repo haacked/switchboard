@@ -10,6 +10,12 @@ struct UserAction: Equatable {
     self.op = op
     let targets = Self.targets[op]
     var target = args.filter { targets?.contains($0.key) ?? !Self.retryChanges.contains($0.key) }
+    // sbd reads the text of a review request as a set of reviewers.
+    if op == "choose", target["action"]?.string == TriageAction.requestReview.rawValue,
+      let text = target["text"]?.string
+    {
+      target["text"] = .array(Set(ReviewRequests.reviewers(in: text)).sorted().map(JSON.string))
+    }
     for key in Self.sets {
       if let ids = target[key]?.strings { target[key] = .array(Set(ids).sorted().map(JSON.string)) }
     }
@@ -35,12 +41,13 @@ struct UserAction: Equatable {
   /// `manager` request carries the task that the new conversation continues. A retried `send` can lack the `ref` of
   /// the Inbox item that the first one answered. A `choose` clicks one button of an Inbox item. Its `label` names the
   /// button, its `text` can name the reviewers, `threads` and `seen` name the review threads, and `options` are the
-  /// picks of a multi-select reply. A `note` with another text or kind is another note. A `group-link-add` with
-  /// another URL adds another link.
+  /// picks of a multi-select reply. `labels` name the option at each pick, because a poll can put another option
+  /// under the same number. A `note` with another text or kind is another note. A `group-link-add` with another URL
+  /// adds another link.
   private static let targets: [String: Set<String>] = [
     "new": ["path", "host", "issue", "parent"], "followup-add": ["repository", "branch"], "send": ["session"],
     "manager": ["new", "text"],
-    "choose": ["session", "ref", "option", "options", "action", "label", "text", "threads", "seen"],
+    "choose": ["session", "ref", "option", "options", "labels", "action", "label", "text", "threads", "seen"],
     "note": ["session", "text", "kind"], "group-link-add": ["group", "url"],
   ]
 
