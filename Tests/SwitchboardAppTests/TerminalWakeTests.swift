@@ -152,5 +152,16 @@ struct TerminalWakeTests {
     func aSessionThatIsLiveQueuedOrHasNoClaudeTerminalDoesNotWake(_ kind: Sleeping) {
       #expect(!kind.session.wakesOnTerminalInput)
     }
+
+    @Test(arguments: Waking.allCases)
+    func aStoppedSessionWithAClaudeTerminalShowsAStoppedClaude(_ kind: Waking) {
+      #expect(kind.session.showsStoppedClaude)
+    }
+
+    /// A queued session's pane takes text, although no key in it starts claude.
+    @Test(arguments: Sleeping.allCases)
+    func onlyAQueuedSessionShowsAStoppedClaudeThatDoesNotWake(_ kind: Sleeping) {
+      #expect(kind.session.showsStoppedClaude == (kind == .queued))
+    }
   }
 }

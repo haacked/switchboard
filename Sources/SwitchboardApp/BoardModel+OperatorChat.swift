@@ -87,7 +87,8 @@ extension BoardModel {
     guard let s = operatorChatSession, OperatorHelp.promptShows(s), !holdsInput(s.id) else { return }
     terminalInserts[s.id] = TerminalInsert(text: text, conversation: s.conversationKey, afterStart: !s.live)
     terminalFocus = s.id
-    if !s.live { wake(s.id) }
+    // The user asked for the chat, so its start goes ahead of the queue, as it does for a message to the chat.
+    if !s.live { wake(s.id, keepsQueue: false) }
   }
 
   /// The text that the Claude pane of the session `id` pastes now, or nil. It reads the session as the last refresh

@@ -579,6 +579,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var claudeBlocked: Bool?
   /// True while the session's start of claude waits behind the live cap.
   public var queued: Bool?
+  /// When that start queued. It names the start, so that text held for it reaches no other one.
+  public var queuedSince: Int64?
   /// Claude Code's permission mode, such as `default` or `auto`, or nil when
   /// no hook has reported it since claude started.
   public var permissionMode: String?

@@ -65,6 +65,15 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
   return s
 }
 
+/// A stopped session whose next start waits behind the live cap.
+func queuedSession(_ id: String = "a") -> SessionSummary {
+  var s = stoppedSession(id)
+  s.queued = true
+  s.queuedSince = 900
+  s.reason = "queued: 1 of 1 live, 2nd in line"
+  return s
+}
+
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct BoardModelHeldInputTests {
   let stub = TypeHeldStub()
@@ -102,13 +111,14 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     await settle { stub.ops == ["open"] }
     await pause()
     #expect(stub.ops == ["open"])
-    #expect(stub.requests("open").first == ["session": "a"])
+    #expect(stub.requests("open").first == ["session": "a", "keepsQueue": true])
     stub.release("open")
     await settle { stub.ops.count == 2 }
 
     #expect(stub.ops == ["open", "type-held"])
     #expect(stub.requests("type-held").first?["session"] == "a")
     #expect(stub.requests("type-held").first?["text"]?.string == start.value.text)
+    #expect(stub.requests("type-held").first?["fromQueue"] == nil)
   }
 
   /// A dead key starts a hold with no text. sbd proves nothing for an empty request, so the app sends none.
@@ -188,9 +198,9 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     model.wake("a")
     take(.text("x"), model)
     stub.release("open")
-    await settle { model.held.notices["a"] != nil }
+    await settle { model.held.kept["a"] != nil }
 
-    #expect(model.held.notices["a"]?.contains("the host is asleep") == true)
+    #expect(model.held.kept["a"]?.reason.contains("the host is asleep") == true)
     #expect(model.actionError == nil)
     #expect(stub.requests("type-held").isEmpty)
   }
@@ -226,18 +236,463 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     #expect(Set(sent) == ["a x", "b y"])
   }
 
+  // MARK: A queued start
+
+  @Test func aKeyInAQueuedSessionIsHeldAndLeavesTheQueueAlone() async {
+    defer { stub.finish() }
+    let model = makeModel([queuedSession()])
+
+    take(.text("x"), model)
+    await pastTheRetry()
+
+    #expect(model.held.inputs["a"]?.text == "x")
+    #expect(model.held.inputs["a"]?.isQueued == true)
+    #expect(model.held.timers["a"] == nil)
+    #expect(model.held.notices["a"] == nil)
+    #expect(stub.ops == [])
+  }
+
+  @Test func aQueuedHoldSendsItsTextOnceAListShowsThatTheStartRan() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.typed)
+    let model = makeModel([queuedSession()])
+    take(.text("x"), model)
+    model.apply(.success([queuedSession()]), followups: nil)
+    await pause()
+    #expect(stub.ops == [])
+
+    model.apply(.success([live]), followups: nil)
+    await settle { model.held.inputs["a"]?.isSettled == true }
+
+    #expect(stub.ops == ["type-held"])
+    let request = try #require(stub.requests("type-held").first)
+    #expect(request["text"] == "x")
+    #expect(request["fromQueue"] == 900)
+    #expect(request["launch"] == nil)
+    #expect(model.held.kept["a"] == nil)
+  }
+
+  /// The app's list can be older than the queue. sbd's reply then says that the start waits.
+  @Test func aQueuedReplyHoldsTheTextUntilAListShowsThatTheStartRan() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(HeldText.Reply(outcome: .wait, queued: 900), Self.typed)
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { model.held.inputs["a"]?.isQueued == true }
+    try #require(model.held.inputs["a"]?.isQueued == true)
+    #expect(model.held.timers["a"] == nil)
+
+    model.apply(.success([queuedSession()]), followups: nil)
+    await pastTheRetry()
+    #expect(stub.ops == ["open", "type-held"])
+    #expect(model.held.inputs["a"]?.isQueued == true)
+    stub.hold("type-held")
+    model.apply(.success([live]), followups: nil)
+    #expect(model.held.timers["a"] != nil)
+    stub.release("type-held")
+    await settle { model.held.inputs["a"]?.isSettled == true }
+
+    #expect(stub.ops == ["open", "type-held", "type-held"])
+    #expect(stub.requests("type-held").last?["fromQueue"] == 900)
+    #expect(stub.requests("type-held").last?["launch"] == nil)
+  }
+
+  /// sbd answers `open` with the session's summary, which names the start that the live cap queued.
+  @Test func anOpenThatQueuesTheStartHoldsTheTextForThatStart() async throws {
+    defer { stub.finish() }
+    stub.answer("open", .success(try JSON(encoding: queuedSession())))
+    try stub.answerHeld(Self.typed)
+    let model = makeModel()
+
+    take(.text("x"), model)
+    await settle { model.held.inputs["a"]?.isQueued == true }
+    await pastTheRetry()
+    #expect(model.held.inputs["a"]?.isQueued == true)
+    #expect(model.held.timers["a"] == nil)
+    #expect(stub.ops == ["open"])
+    model.apply(.success([live]), followups: nil)
+    await settle { model.held.inputs["a"]?.isSettled == true }
+
+    #expect(stub.ops == ["open", "type-held"])
+    #expect(stub.requests("type-held").first?["fromQueue"] == 900)
+    #expect(stub.requests("type-held").first?["launch"] == nil)
+  }
+
+  /// A pause can drop the queued start before the app asks sbd to type.
+  @Test func aRefusalAfterAnOpenThatQueuedTheStartKeepsTheText() async throws {
+    defer { stub.finish() }
+    stub.answer("open", .success(try JSON(encoding: queuedSession())))
+    try stub.answerHeld(Self.refused)
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { model.held.inputs["a"]?.isQueued == true }
+
+    model.apply(.success([stoppedSession()]), followups: nil)
+    await settle { model.held.kept["a"] != nil }
+
+    #expect(model.held.kept["a"]?.text == "x")
+    #expect(model.held.notices["a"] == nil)
+    #expect(stub.requests("type-held").first?["fromQueue"] == 900)
+  }
+
+  /// What the next list shows of the queue to a hold that waits for the start of `queuedSession`.
+  enum NextList: CaseIterable {
+    case theSameStart, anotherStart
+
+    var since: Int64 { self == .theSameStart ? 900 : 905 }
+  }
+
+  /// sbd refuses the text of a start that another one replaced, so the app asks it at once and names the old start.
+  @Test(arguments: NextList.allCases)
+  func aListWithAnotherQueuedStartAsksSbdAndKeepsTheRefusedText(_ next: NextList) async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(
+      HeldText.Reply(outcome: .refused, reason: "claude's start is not the one that your text waited for"))
+    let model = makeModel([queuedSession()])
+    take(.text("x"), model)
+    var listed = queuedSession()
+    listed.queuedSince = next.since
+
+    model.apply(.success([listed]), followups: nil)
+    if next == .theSameStart { await pause() } else { await settle { model.held.kept["a"] != nil } }
+
+    guard next == .anotherStart else {
+      #expect(stub.ops == [])
+      #expect(model.held.inputs["a"]?.isQueued == true)
+      return
+    }
+    #expect(stub.ops == ["type-held"])
+    #expect(stub.requests("type-held").first?["fromQueue"] == 900)
+    #expect(model.held.kept["a"]?.text == "x")
+    #expect(model.held.kept["a"]?.reason.contains("not the one that your text waited for") == true)
+  }
+
+  /// Such a list can show the session before its start queued.
+  @Test func aListRequestedBeforeAQueuedReplyDoesNotTakeTheHoldOutOfTheQueue() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(HeldText.Reply(outcome: .wait, queued: 900))
+    stub.hold("type-held")
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { !stub.requests("type-held").isEmpty }
+    let before = model.beginRefresh()
+    stub.release("type-held")
+    await settle { model.held.inputs["a"]?.isQueued == true }
+
+    model.apply(.success([stoppedSession()]), followups: nil, began: before)
+
+    #expect(model.held.inputs["a"]?.isQueued == true)
+    #expect(stub.requests("type-held").count == 1)
+  }
+
+  @Test func aListRequestedBeforeAnOpenThatQueuedTheStartDoesNotTakeTheHoldOutOfTheQueue() async throws {
+    defer { stub.finish() }
+    stub.answer("open", .success(try JSON(encoding: queuedSession())))
+    stub.hold("open")
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { stub.ops == ["open"] }
+    let before = model.beginRefresh()
+    stub.release("open")
+    await settle { model.held.inputs["a"]?.isQueued == true }
+
+    model.apply(.success([stoppedSession()]), followups: nil, began: before)
+
+    #expect(model.held.inputs["a"]?.isQueued == true)
+    #expect(stub.ops == ["open"])
+  }
+
+  // MARK: An open that answered before the first key
+
+  /// A model whose `open` of the session answered before any key. A pane click sends one that keeps the queue, and an
+  /// example of the Operator chat sends one that goes ahead.
+  private func openedModel(keepsQueue: Bool) async throws -> BoardModel {
+    stub.answer("open", .success(try JSON(encoding: queuedSession())))
+    let model = makeModel()
+    model.wake("a", keepsQueue: keepsQueue)
+    await settle { stub.ops == ["open"] && model.waking.isEmpty && model.wakingAhead.isEmpty }
+    try #require(stub.ops == ["open"] && model.waking.isEmpty && model.wakingAhead.isEmpty)
+    return model
+  }
+
+  /// The list still shows the session as it was before that `open`, so the first key sends another one.
+  @Test(arguments: [true, false], [OpenEnd.queues, .starts, .fails("the session is paused")])
+  func textTypedAfterAnOpenAnsweredWaitsOrIsKept(keepsQueue: Bool, _ next: OpenEnd) async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.refused)
+    let model = try await openedModel(keepsQueue: keepsQueue)
+    stub.answer("open", try next.answer)
+
+    take(.text("x"), model)
+    await settle { model.held.kept["a"] != nil || model.held.inputs["a"]?.isQueued == true }
+
+    if case .queues = next {
+      #expect(model.held.inputs["a"]?.isQueued == true)
+      #expect(model.held.inputs["a"]?.text == "x")
+      model.apply(.success([live]), followups: nil)
+      await settle { model.held.kept["a"] != nil }
+      #expect(stub.requests("type-held").first?["fromQueue"] == 900)
+    }
+    #expect(model.held.kept["a"]?.text == "x")
+    #expect(model.held.notices["a"] == nil)
+  }
+
+  /// An `open` that goes ahead can answer that no start waits while the list still names one. The hold waits for
+  /// that start, and the next list makes it ask sbd at once.
+  @Test func aHoldAfterAnOpenThatNamedNoStartIsHeldForTheStartThatTheListNames() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.refused)
+    let model = makeModel([queuedSession()])
+    model.wake("a", keepsQueue: false)
+    await settle { stub.ops == ["open"] && model.wakingAhead.isEmpty }
+
+    take(.text("x"), model)
+    #expect(model.held.inputs["a"]?.isQueued == true)
+    model.apply(.success([live]), followups: nil)
+    await settle { model.held.kept["a"] != nil }
+
+    #expect(stub.ops == ["open", "type-held"])
+    #expect(stub.requests("type-held").first?["fromQueue"] == 900)
+    #expect(model.held.kept["a"]?.text == "x")
+  }
+
+  // MARK: Two opens in flight
+
+  /// How an `open` ends.
+  enum OpenEnd: Sendable {
+    case fails(String)
+    case queues, starts
+
+    var answer: Result<JSON, any Error> {
+      get throws {
+        switch self {
+        case .fails(let reason): .failure(APIError(reason))
+        case .queues: .success(try JSON(encoding: queuedSession()))
+        case .starts: .success(.null)
+        }
+      }
+    }
+  }
+
+  /// What becomes of a hold that waits for `open`.
+  enum Opening: Equatable {
+    case kept(String)
+    case queued, goesOn
+  }
+
+  /// A pane click's `open` and an example's `open` can both be in flight. The hold waits for the last answer.
+  @Test(arguments: [
+    Named("the first fails, the second queues", ([OpenEnd.fails("asleep"), .queues], Opening.queued, String?.none)),
+    Named("the first fails, the second starts claude", ([.fails("asleep"), .starts], .goesOn, nil)),
+    Named("both fail", ([.fails("asleep"), .fails("offline")], .kept("offline"), nil)),
+    Named("the first queues, the second fails", ([.queues, .fails("offline")], .queued, "open: offline")),
+    Named("only one, which fails", ([.fails("asleep")], .kept("asleep"), nil)),
+  ])
+  func aFailedOpenEndsTheHoldOnlyWhenNoOtherOpenIsInFlight(_ row: Named<([OpenEnd], Opening, String?)>) async throws {
+    defer { stub.finish() }
+    let (ends, expected, banner) = row.value
+    let answers = try ends.map { try $0.answer }
+    stub.answer("open", answers[0], answers.last!)
+    stub.hold("open")
+    stub.hold("type-held")
+    let model = makeModel()
+    model.wake("a")
+    if ends.count == 2 { model.wake("a", keepsQueue: false) }
+    take(.text("x"), model)
+    try #require(model.held.inputs["a"]?.isOpening == true)
+
+    stub.release("open")
+    await settle { model.waking.isEmpty && model.wakingAhead.isEmpty }
+    await pause()
+
+    #expect(stub.requests("open").count == ends.count)
+    #expect(model.actionError == banner)
+    switch expected {
+    case .kept(let reason):
+      #expect(model.held.kept["a"]?.text == "x")
+      #expect(model.held.kept["a"]?.reason.contains(reason) == true)
+      #expect(model.held.inputs["a"]?.isQuiet != false)
+    case .queued:
+      #expect(model.held.inputs["a"]?.isQueued == true)
+      #expect(model.held.inputs["a"]?.text == "x")
+      #expect(model.held.notices["a"] == nil)
+    case .goesOn:
+      #expect(model.held.inputs["a"]?.text == "x")
+      #expect(model.held.notices["a"] == nil)
+      #expect(stub.requests("type-held").count == 1)
+    }
+  }
+
+  /// A quiet hold without a timer would swallow the pane's keys for good.
+  @Test func escInAQueuedHoldDiscardsAndThenFreesThePane() async throws {
+    defer { stub.finish() }
+    let model = makeModel([queuedSession()])
+    take(.text("x"), model)
+
+    take(.cancel, model)
+
+    #expect(model.held.notices["a"] == "Your text was discarded.")
+    #expect(model.held.kept["a"] == nil)
+    #expect(model.held.timers["a"] != nil)
+    try await quietEnds(model)
+    #expect(!model.terminalCapture(for: "a").captures())
+    #expect(model.held.timers["a"] == nil)
+    #expect(stub.ops == [])
+  }
+
+  // MARK: Kept text
+
+  nonisolated static let refused = HeldText.Reply(outcome: .refused, reason: "claude shows a dialog")
+
+  /// A model that kept `text` of a queued session, because sbd refused to type it. The hold is still quiet.
+  private func keptModel(_ text: String = "x") async throws -> BoardModel {
+    let model = makeModel([queuedSession()])
+    take(.text(text), model)
+    model.apply(.success([live]), followups: nil)
+    await settle { model.held.kept["a"] != nil }
+    try #require(model.held.kept["a"] != nil)
+    return model
+  }
+
+  /// The app asks for a new list when a hold goes quiet, and the hold lasts until it arrives.
+  private func quietEnds(_ model: BoardModel) async throws {
+    model.apply(.success(model.allSessions), followups: nil)
+    await settle { !model.terminalCapture(for: "a").captures() }
+    try #require(!model.terminalCapture(for: "a").captures())
+  }
+
+  @Test func aRefusalKeepsTheTextOfAQueuedStartWithItsReason() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.refused)
+
+    let model = try await keptModel()
+    await pastTheRetry()
+
+    let kept = try #require(model.held.kept["a"])
+    #expect(kept.text == "x")
+    #expect(kept.reason.hasPrefix("sbd didn't type your text:"))
+    #expect(kept.reason.contains("claude shows a dialog"))
+    #expect(model.held.notices["a"] == nil)
+    #expect(model.actionError == nil)
+    #expect(stub.ops == ["type-held"])
+  }
+
+  @Test func keptTextSurvivesTheNextKeyANewHoldAndItsNotice() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.refused)
+    let model = try await keptModel()
+    take(.delete, model)
+    take(.other, model)
+    try await quietEnds(model)
+    model.apply(.success([queuedSession()]), followups: nil)
+    let kept = model.held.kept["a"]
+
+    take(.text("z"), model)
+    #expect(model.held.inputs["a"]?.text == "z")
+    #expect(model.held.kept["a"] == kept)
+    take(.cancel, model)
+    #expect(model.held.notices["a"] != nil)
+    #expect(model.held.kept["a"] == kept)
+    model.held.notices["a"] = nil
+
+    #expect(kept?.text == "x")
+    #expect(model.held.kept["a"] == kept)
+  }
+
+  @Test func textTypedInQuietGoesOnFromTheKeptTextWithoutASeparator() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.refused)
+    let model = try await keptModel()
+
+    take(.text("y"), model)
+    take(.paste("z"), model)
+
+    #expect(model.held.kept["a"]?.text == "xyz")
+    #expect(model.held.kept["a"]?.failures == 1)
+    #expect(model.held.notices["a"] == nil)
+    #expect(stub.requests("type-held").count == 1)
+  }
+
+  @Test func aSecondFailureGoesOnANewLineAndItsReasonShows() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.refused, HeldText.Reply(outcome: .refused, reason: "claude is working"))
+    let model = try await keptModel()
+    try await quietEnds(model)
+    model.apply(.success([queuedSession()]), followups: nil)
+    take(.text("z"), model)
+
+    model.apply(.success([live]), followups: nil)
+    await settle { stub.requests("type-held").count == 2 && model.held.inputs["a"]?.isQuiet == true }
+
+    #expect(model.held.kept["a"]?.text == "x\nz")
+    #expect(model.held.kept["a"]?.failures == 2)
+    #expect(model.held.kept["a"]?.reason.contains("claude is working") == true)
+    #expect(model.held.kept["a"]?.reason.contains("claude shows a dialog") == false)
+  }
+
+  /// Text typed at a dialog is new text, so it starts a line after what an earlier hold kept.
+  @Test func textTypedAtADialogStartsANewLineAfterEarlierKeptText() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.typed)
+    let model = makeModel([queuedSession()])
+    model.held.kept["a"] = KeptText(text: "old", reason: "claude is working")
+    take(.text("x"), model)
+    model.apply(.success([live]), followups: nil)
+    await settle { model.held.inputs["a"]?.isSettled == true }
+    model.apply(.success([Self.atADialog()]), followups: nil)
+    try #require(model.held.inputs["a"]?.isQuiet == true)
+
+    take(.text("y"), model)
+    take(.text("z"), model)
+
+    #expect(model.held.kept["a"]?.text == "old\nyz")
+  }
+
+  /// The app forgets the text only with the session or by Dismiss. Here nothing but kept text is left.
+  @Test func theKeptTextOfARemovedSessionGoesAwayAndAnothersStays() {
+    defer { stub.finish() }
+    let model = makeModel([stoppedSession("a"), stoppedSession("b")])
+    let kept = KeptText(text: "x", reason: "claude is working")
+    model.held.kept = ["a": kept, "b": kept]
+    model.apply(.success([stoppedSession("a"), stoppedSession("b")]), followups: nil)
+    #expect(model.held.kept == ["a": kept, "b": kept])
+
+    model.apply(.success([stoppedSession("b")]), followups: nil)
+
+    #expect(model.held.kept == ["b": kept])
+  }
+
+  /// Kept text can be a password, as held text can.
+  @Test func theActivityLogHoldsNoKeptText() async throws {
+    defer { stub.finish() }
+    stub.answer("type-held", .failure(APIError("tmux went away")))
+    let model = makeModel([queuedSession()])
+    model.activity.enabled = true
+    // A refresh sends the buffer to sbd when the last time is long ago.
+    model.activity.lastFlush = Date()
+    take(.text("hunter2"), model)
+
+    model.apply(.success([live]), followups: nil)
+    await settle { model.held.kept["a"] != nil }
+
+    #expect(model.held.kept["a"]?.text == "hunter2")
+    #expect(model.held.kept["a"]?.reason.contains("hunter2") == false)
+    let logged = String(decoding: try JSONEncoder().encode(model.activity.buffer), as: UTF8.self)
+    #expect(!logged.contains("hunter2"))
+  }
+
   // MARK: Failures
 
-  @Test func aFailedOpenSetsTheNoticeAndNotTheErrorBanner() async {
+  @Test func aFailedOpenKeepsTheTextAndSetsNoErrorBanner() async {
     defer { stub.finish() }
     stub.answer("open", .failure(APIError("the host is asleep")))
     let model = makeModel()
 
     take(.text("x"), model)
-    await settle { model.held.notices["a"] != nil }
+    await settle { model.held.kept["a"] != nil }
     await pastTheRetry()
 
-    #expect(model.held.notices["a"]?.contains("the host is asleep") == true)
+    #expect(model.held.kept["a"]?.reason.contains("the host is asleep") == true)
     #expect(model.actionError == nil)
     #expect(stub.ops == ["open"])
   }
@@ -259,16 +714,16 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.ops == ["open", "open"])
   }
 
-  @Test func aRefusalSetsTheNoticeAndIsNotSentAgain() async throws {
+  @Test func aRefusalKeepsTheTextAndIsNotSentAgain() async throws {
     defer { stub.finish() }
     try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude shows a dialog"))
     let model = makeModel()
 
     take(.text("x"), model)
-    await settle { model.held.notices["a"] != nil }
+    await settle { model.held.kept["a"] != nil }
     await pastTheRetry()
 
-    #expect(model.held.notices["a"]?.contains("claude shows a dialog") == true)
+    #expect(model.held.kept["a"]?.reason.contains("claude shows a dialog") == true)
     #expect(model.actionError == nil)
     #expect(stub.ops == ["open", "type-held"])
   }
@@ -287,37 +742,95 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     let model = makeModel()
 
     take(.text("x"), model)
-    await settle { model.held.notices["a"] != nil }
+    await settle { model.held.kept["a"] != nil }
     await pastTheRetry()
 
-    #expect(model.held.notices["a"]?.contains(failure.value.notice) == true)
+    #expect(model.held.kept["a"]?.reason.contains(failure.value.notice) == true)
     #expect(model.actionError == nil)
     #expect(stub.ops == ["open", "type-held"])
   }
 
-  @Test func keysAreSwallowedAfterADiscardUntilTheUserPauses() async throws {
+  @Test func keysAfterARefusalGoToTheKeptTextUntilTheUserPauses() async throws {
     defer { stub.finish() }
     try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude shows a dialog"))
     let model = makeModel()
     take(.text("x"), model)
-    await settle { model.held.notices["a"] != nil }
+    await settle { model.held.kept["a"] != nil }
 
     take(.text("y"), model)
     #expect(model.terminalCapture(for: "a").captures())
-    await settle { !model.terminalCapture(for: "a").captures() }
+    try await quietEnds(model)
 
     #expect(!model.terminalCapture(for: "a").captures())
+    #expect(model.held.kept["a"]?.text == "xy")
     #expect(stub.ops == ["open", "type-held"])
   }
 
-  @Test func aNewHoldRemovesTheNotice() async {
+  /// The card can lie over the dialog that made sbd refuse the text, and the user's next key answers that dialog.
+  @Test func theKeyAfterADismissGoesToTheDialog() async throws {
     defer { stub.finish() }
-    stub.answer("open", .failure(APIError("the host is asleep")), .success(.null))
+    try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude shows a dialog"))
     stub.hold("type-held")
     let model = makeModel()
     take(.text("x"), model)
-    await settle { model.held.notices["a"] != nil }
-    await settle { !model.terminalCapture(for: "a").captures() }
+    await settle { stub.ops.count == 2 }
+    let before = model.held.refreshes
+    stub.release("type-held")
+    await settle { model.held.kept["a"] != nil }
+    #expect(model.held.refreshes > before, "the app must learn of the dialog before the next key")
+    try #require(model.held.inputs["a"]?.isQuiet == true)
+    var dialog = stoppedSession()
+    dialog.live = true
+    model.apply(.success([dialog]), followups: nil)
+    #expect(model.terminalCapture(for: "a").captures())
+
+    model.dismissKeptText("a")
+
+    #expect(model.held.kept["a"] == nil)
+    #expect(!model.terminalCapture(for: "a").captures())
+    #expect(model.terminalCapture(for: "a").keysReachClaude())
+  }
+
+  @Test func dismissingTheNoticeOfADiscardFreesTheKeys() throws {
+    defer { stub.finish() }
+    stub.hold("open")
+    let model = makeModel()
+    take(.text("x"), model)
+    take(.cancel, model)
+    try #require(model.held.notices["a"] != nil && model.held.inputs["a"]?.isQuiet == true)
+
+    model.dismissHeldNotice("a")
+    #expect(model.terminalCapture(for: "a").captures())
+    model.apply(.success([stoppedSession()]), followups: nil)
+
+    #expect(model.held.notices["a"] == nil)
+    #expect(!model.terminalCapture(for: "a").captures())
+  }
+
+  /// The card can show the text of an earlier hold while a new one still has text to type.
+  @Test(arguments: [true, false])
+  func aDismissLeavesTheTextOfANewHoldAlone(queued: Bool) {
+    defer { stub.finish() }
+    stub.hold("open")
+    let model = makeModel([queued ? queuedSession() : stoppedSession()])
+    model.held.kept["a"] = KeptText(text: "old", reason: "claude is working")
+    take(.text("new"), model)
+
+    model.dismissKeptText("a")
+    model.dismissHeldNotice("a")
+
+    #expect(model.held.kept["a"] == nil)
+    #expect(model.held.inputs["a"]?.text == "new")
+  }
+
+  @Test func aNewHoldRemovesTheNotice() async throws {
+    defer { stub.finish() }
+    stub.hold("open")
+    let model = makeModel()
+    take(.text("x"), model)
+    take(.cancel, model)
+    try #require(model.held.notices["a"] != nil)
+    try await quietEnds(model)
 
     take(.text("y"), model)
 
@@ -390,10 +903,10 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     let model = makeModel()
 
     take(.text("x"), model)
-    await settle { model.held.notices["a"] != nil }
+    await settle { model.held.kept["a"] != nil }
     await pastTheRetry()
 
-    #expect(model.held.notices["a"]?.contains("may be in the prompt") == true)
+    #expect(model.held.kept["a"]?.reason.contains("may be in the prompt") == true)
     #expect(stub.requests("type-held").count == 1)
   }
 
@@ -454,12 +967,13 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.requests("type-held").count == 1)
   }
 
-  @Test func theNoticeOfARemovedSessionGoesAway() async {
+  @Test func theNoticeOfARemovedSessionGoesAway() throws {
     defer { stub.finish() }
-    stub.answer("open", .failure(APIError("the host is asleep")))
+    stub.hold("open")
     let model = makeModel()
     take(.text("x"), model)
-    await settle { model.held.notices["a"] != nil }
+    take(.cancel, model)
+    try #require(model.held.notices["a"] != nil)
 
     model.apply(.success([]), followups: nil)
 
@@ -636,13 +1150,13 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
   }
 
   /// claude can stop again right after sbd typed. The next key must then start a new hold.
-  @Test func aListRequestedAfterTheReplyThatShowsClaudeStoppedEndsTheHoldWithANotice() async throws {
+  @Test func aListRequestedAfterTheReplyThatShowsClaudeStoppedKeepsTheText() async throws {
     defer { stub.finish() }
     let model = try await typedModel()
 
     model.apply(.success([stoppedSession()]), followups: nil)
     #expect(!model.terminalCapture(for: "a").captures())
-    #expect(model.held.notices["a"]?.contains("may be lost") == true)
+    #expect(model.held.kept["a"]?.reason.contains("may be lost") == true)
     stub.hold("open")
     take(.text("y"), model)
     await settle { stub.requests("open").count == 2 }
@@ -663,7 +1177,7 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     #expect(model.terminalCapture(for: "a").captures())
     #expect(model.held.inputs["a"]?.isQuiet == true)
     #expect(model.held.notices["a"] == nil)
-    await settle { !model.terminalCapture(for: "a").captures() }
+    try await quietEnds(model)
     #expect(!model.terminalCapture(for: "a").captures())
     #expect(model.terminalCapture(for: "a").keysReachClaude())
     #expect(stub.ops == ["open", "type-held"])
@@ -717,8 +1231,7 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.requests("type-held").isEmpty)
   }
 
-  /// Text that waits for a reply is never typed by the app, and its
-  /// discard leaves the hold quiet, so a Return right after it reaches nothing.
+  /// A refusal leaves the hold quiet, so a Return right after it reaches nothing.
   @Test func aRefusedRequestForTheRestLeavesTheHoldQuiet() async throws {
     defer { stub.finish() }
     try stub.answerHeld(Self.typed, HeldText.Reply(outcome: .refused, reason: "claude shows a dialog"))
@@ -727,12 +1240,12 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     await settle { model.held.inputs["a"]?.isSettled == true }
 
     take(.text("b"), model)
-    await settle { model.held.notices["a"] != nil }
+    await settle { model.held.kept["a"] != nil }
     take(.other, model)
 
     #expect(model.held.inputs["a"]?.isQuiet == true)
-    #expect(model.held.notices["a"]?.contains("claude shows a dialog") == true)
-    #expect(model.held.notices["a"]?.contains("may be in the prompt or lost") == true)
+    #expect(model.held.kept["a"]?.reason.contains("claude shows a dialog") == true)
+    #expect(model.held.kept["a"]?.reason.contains("may already hold some of it") == true)
     #expect(stub.requests("type-held").count == 2)
   }
 

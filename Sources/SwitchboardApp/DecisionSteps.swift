@@ -40,11 +40,17 @@ extension SessionSummary {
     return triage.map(InboxContent.item) ?? .noItem
   }
 
+  /// The item that the Inbox draws. Nil while it draws something else in the item's place.
+  var shownItem: TriageItem? {
+    guard case .item(let item) = inboxContent else { return nil }
+    return item
+  }
+
   /// The list that the step view shows. Nil while the item doesn't carry the
   /// list, as a held prompt's item doesn't, even when a list is open.
   /// Nil too while the Inbox draws something else in place of the item.
   var stepList: DecisionList? {
-    guard case .item(let item) = inboxContent, item.hasDecisionList else { return nil }
+    guard let item = shownItem, item.hasDecisionList else { return nil }
     return shownDecisions
   }
 }
