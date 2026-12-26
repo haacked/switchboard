@@ -142,7 +142,7 @@ public final class Service {
     /// answers the hook that ended it.
     var lastCallEnd: Int64?
     /// The trigger of a resume that came while the paused claude still ran, or whose start failed or waits for a slot
-    /// of the live cap, or of a message that `keepMessage` queued. The tick launches claude for the queued message once
+    /// of the live cap, or of a message that `queueForStart` queued. The tick launches claude for the queued message once
     /// claude is stopped, even when it exited before its SessionStart. It stays set until a launch starts claude or the
     /// running claude reports SessionStart.
     var resumeLaunch: LaunchTrigger?
@@ -247,7 +247,7 @@ public final class Service {
 
   /// Foundation prints the address of an underlying error, which differs each time.
   private func sameError(_ a: String, _ b: String) -> Bool {
-    func plain(_ text: String) -> String { text.replacing(#/0x[0-9a-fA-F]+/#, with: "") }
+    func plain(_ text: String) -> String { text.replacing(#/NSUnderlyingError=0x[0-9a-fA-F]+/#, with: "") }
     return plain(a) == plain(b)
   }
 
@@ -1532,6 +1532,7 @@ public final class Service {
       entries[id]?.inFlight?.since = event.t
       // This claude takes the queued resume message, so the tick launches no other claude for the resume.
       entries[id]?.resumeLaunch = nil
+      entries[id]?.relaunchFailure = nil
       refreshSoon()
       // A message that arrived while claude was starting waits until claude has drawn its prompt.
       deliverPending(id, after: config.pasteSettleSeconds)
@@ -2581,7 +2582,7 @@ public final class Service {
   /// `extra` adds fields to the `sent` event. `onLaunchSent` gets the stored event of a message that starts claude,
   /// before the start, which can still fail.
   /// When the start fails, this throws its error and doesn't queue the message, so the caller can send it again. A
-  /// caller that doesn't send it again passes it to `keepMessage`.
+  /// caller that doesn't send it again uses `deliverKept`, or passes the message to `keepMessage`.
   func deliver(
     _ id: String, _ text: String, by: MessageAuthor, launchesWithPrompt: Bool = true, trigger: LaunchTrigger,
     from: String? = nil, runHere: Bool = false, extra: [String: JSON] = [:], onLaunchSent: (Event) -> Void = { _ in }
@@ -2672,16 +2673,40 @@ public final class Service {
   /// The failed start must not have had the message as its prompt. tmux can start the pane and still report a failure,
   /// and claude would then get the message twice.
   func keepMessage(
-    _ id: String, _ text: String, trigger: LaunchTrigger, extra: [String: JSON] = [:], after error: any Error
+    _ id: String, _ text: String, trigger: LaunchTrigger, extra: [String: JSON], after error: any Error
   ) throws {
     do {
-      try queueMessage(id, text, by: .sbd, extra: extra)
+      try queueForStart(id, text, trigger: trigger, extra: extra)
     } catch let refused {
       logLine("can't keep the message of \(id) whose start failed: \(refused)")
       throw error
     }
-    if entries[id]?.resumeLaunch?.userCaused != true { entries[id]?.resumeLaunch = trigger }
     noteFailedRelaunch(id, error, now: nowMs())
+  }
+
+  /// Sends a message of sbd's own that nothing sends again. It stores the message before it starts a stopped claude,
+  /// so a failed start or an exit of sbd doesn't lose it. The start has no prompt, because tmux can start the pane and
+  /// still report a failure, and claude would then get the message twice. The tick tries a failed start again. It
+  /// throws, and starts nothing, when the store can't keep the message.
+  func deliverKept(_ id: String, _ text: String, trigger: LaunchTrigger) throws {
+    guard let e = entries[id], e.session.startHold == nil, e.session.pendingPause == nil, claudeState(id) == .stopped
+    else {
+      _ = try deliver(id, text, by: .sbd, trigger: trigger)
+      return
+    }
+    try requireReachable(id, because: "a new message arrived")
+    // A prompt that the last claude never read goes first.
+    settleExitedLaunch(id)
+    try queueForStart(id, text, trigger: trigger)
+    do { try launch(id, prompt: nil, trigger: trigger) } catch { noteFailedRelaunch(id, error, now: nowMs()) }
+  }
+
+  /// Queues a message of sbd's own and makes the tick start a stopped claude for it. As in `queueStart`, the first
+  /// trigger stays, unless the user caused the new one and not the first.
+  private func queueForStart(_ id: String, _ text: String, trigger: LaunchTrigger, extra: [String: JSON] = [:]) throws {
+    try queueMessage(id, text, by: .sbd, extra: extra)
+    if let kept = entries[id]?.resumeLaunch, kept.userCaused || !trigger.userCaused { return }
+    entries[id]?.resumeLaunch = trigger
   }
 
   /// `extra` adds fields to the event, such as `held`.

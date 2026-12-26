@@ -109,12 +109,7 @@ extension Service {
         if method.enqueues {
           try waitForQueue(id, pr)
         } else {
-          let text = "PR #\(pr.number) merged; finish the post-merge steps"
-          do {
-            _ = try deliver(id, text, by: .sbd, launchesWithPrompt: false, trigger: .merge)
-          } catch {
-            try keepMessage(id, text, trigger: .merge, after: error)
-          }
+          try deliverKept(id, "PR #\(pr.number) merged; finish the post-merge steps", trigger: .merge)
         }
       }
       return attempt

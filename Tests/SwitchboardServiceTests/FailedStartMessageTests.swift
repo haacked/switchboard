@@ -128,17 +128,33 @@ import Testing
     }
   }
 
-  /// The caller reports the start's error, and the log holds no message that could arrive later.
-  @Test func aMessageThatTheStoreRefusesReportsTheStartError() throws {
-    try withStopped(.folderGone) { service, home in
+  /// The merge reports the refusal, and claude doesn't start without its message.
+  @Test func aMergeWhoseMessageTheStoreRefusesStartsNothing() throws {
+    try withStopped(.tmux) { service, home in
+      try FileManager.default.removeItem(atPath: "\(home.path)/down")
       try refuseEvents("sent", home)
 
-      #expect(throws: FolderGone.self) {
+      #expect(throws: (any Error).self) {
         try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
       }
 
       try expectWaiting(service, [])
       #expect(try entry(service).resumeLaunch == nil)
+      #expect(try events(service, ["started", "resumed"]).isEmpty)
+    }
+  }
+
+  /// sbd can exit after the start, and only a stored message comes back then.
+  @Test func aMergeStoresItsMessageBeforeTheStart() throws {
+    try withStopped(.tmux) { service, home in
+      try FileManager.default.removeItem(atPath: "\(home.path)/down")
+
+      _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
+
+      let log = try events(service, ["sent", "started", "resumed"])
+      #expect(log.map(\.kind).first == "sent")
+      #expect(log.count == 2)
+      try expectWaiting(service, [Self.mergeText])
     }
   }
 
@@ -167,14 +183,53 @@ import Testing
     }
   }
 
-  @Test(arguments: [(LaunchTrigger.send, LaunchTrigger.send), (.schedule, .merge)])
-  func aKeptMessageKeepsTheTriggerOfTheUsersFailedResume(_ earlier: LaunchTrigger, _ retry: LaunchTrigger) throws {
+  /// The first trigger stays, unless the user caused only the new one.
+  @Test(
+    arguments: [
+      (nil, LaunchTrigger.wait, LaunchTrigger.wait), (LaunchTrigger.send, .wait, .send), (.session, .wait, .session),
+      (.schedule, .merge, .merge), (.send, .merge, .send),
+    ] as [(LaunchTrigger?, LaunchTrigger, LaunchTrigger)])
+  func aKeptMessageFollowsTheTriggerRule(_ row: (LaunchTrigger?, LaunchTrigger, LaunchTrigger)) throws {
+    let (earlier, new, retry) = row
     try withStopped(.folderGone) { service, _ in
-      service.queue.sync { service.entries["s1"]?.resumeLaunch = earlier }
-
-      _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
-
+      try onQueue(service) {
+        service.entries["s1"]?.resumeLaunch = earlier
+        try service.keepMessage("s1", "go", trigger: new, extra: [:], after: FolderGone(description: "gone"))
+      }
       #expect(try entry(service).resumeLaunch == retry)
+    }
+  }
+
+  /// tmux can report a failure for a start that ran. Its SessionStart ends the wait after that failure.
+  @Test func aSessionStartEndsTheWaitAfterAFailure() throws {
+    try withStopped(.tmux) { service, _ in
+      _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
+      #expect(try entry(service).relaunchFailure != nil)
+
+      let start: JSON = ["hook_event_name": "SessionStart", "session_id": "c-s1", "source": "resume"]
+      _ = try onQueue(service) { try service.hook(["session": "s1", "payload": start])?.answer }
+
+      #expect(try entry(service).relaunchFailure == nil)
+    }
+  }
+
+  /// The two tmux errors differ only in a code, so the second one is new.
+  @Test func anErrorWithAnotherCodeStartsTheWaitOver() throws {
+    try withStopped(.tmux) { service, home in
+      func fail(_ code: String) throws {
+        try writeStub("\(home.path)/tmux", "echo 'backend error \(code)' >&2; exit 1")
+      }
+      try fail("0x10")
+      _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
+      let first = try #require(try entry(service).relaunchFailure)
+      try onQueue(service) { service.relaunchIfDue("s1", now: first.at + first.delayMs) }
+      let second = try #require(try entry(service).relaunchFailure)
+      #expect(second.delayMs == 2 * Service.relaunchRetryMs)
+
+      try fail("0x20")
+      try onQueue(service) { service.relaunchIfDue("s1", now: second.at + second.delayMs) }
+
+      #expect(try entry(service).relaunchFailure?.delayMs == Service.relaunchRetryMs)
     }
   }
 
