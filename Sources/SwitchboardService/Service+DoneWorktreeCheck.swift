@@ -147,7 +147,7 @@ extension Service {
       throw APIError("sbd can't list the mounted volumes, so it can't tell whether one is inside \(cwd).")
     }
     // After a rename of the folder, macOS still lists a volume at its old path.
-    let inside = { (path: String) in Self.folder(path, isAtOrInside: folder) || Self.folder(path, isAtOrInside: cwd) }
+    let inside = { (path: String) in isFolderPath(path, atOrInside: folder) || isFolderPath(path, atOrInside: cwd) }
     if let volume = volumes.first(where: inside) {
       throw APIError("a volume is mounted at \(volume), inside \(cwd).")
     }
@@ -181,7 +181,7 @@ extension Service {
     }
     let others = entries.values.map(\.session).filter { $0.id != session.id && $0.host == nil }
     // Many sessions share a repository, and each answer resolves its path on the disk.
-    let inside = Set(others.compactMap(\.repo)).first { Self.folder($0, isAtOrInside: session.cwd) }
+    let inside = Set(others.compactMap(\.repo)).first { isFolderPath($0, atOrInside: session.cwd) }
     if let made = others.first(where: { $0.repo != nil && $0.repo == inside }) {
       throw APIError("the worktree of \(mention(made.id)) was made from \(session.cwd).")
     }
@@ -200,7 +200,7 @@ extension Service {
     let entry = try linkedWorktreeEntry(repo, of: session, among: worktrees, at: mac)
     if entry.locked { throw APIError("git keeps the worktree \(entry.path) locked.") }
     let inner = worktrees.first {
-      $0.path != entry.path && Self.folder($0.path, isAtOrInside: session.cwd)
+      $0.path != entry.path && isFolderPath($0.path, atOrInside: session.cwd)
     }
     if let inner { throw APIError("another worktree of the repository is inside the folder, at \(inner.path).") }
   }

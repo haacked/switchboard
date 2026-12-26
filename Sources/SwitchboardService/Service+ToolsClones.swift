@@ -263,7 +263,7 @@ extension Service {
   /// The path in `folder` of what was at `path` below `cwd` before sbd moved `cwd` there, or nil when `path` is not
   /// below `cwd`.
   private func copy(of path: String, movedFrom cwd: String, to folder: String) -> String? {
-    let old = Self.resolved(cwd)
+    let old = resolvedFolder(cwd)
     // git writes the path with its symlinks resolved, and the user can write it as sbd has it.
     let places = [cwd, old.gone.reduce(old.real) { ($0 as NSString).appendingPathComponent($1) }]
     guard let place = places.first(where: { path.hasPrefix($0 + "/") }), !path.contains("/../") else { return nil }
