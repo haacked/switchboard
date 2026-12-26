@@ -3,14 +3,15 @@ import SwitchboardCore
 
 /// The order of the user's actions. Each one takes its turn on `worker`. A Resume that can recreate a worktree can wait
 /// minutes for `git worktree add`, so at its turn it leaves `worker`. A later action doesn't wait for it when
-/// `Reach` shows that the action has nothing to do with the resumed session. An action on that session waits for the
-/// Resume apart from `worker` too. Any other action waits on `worker`, so the actions after it also wait.
+/// `Reach` shows that the action has nothing to do with the resumed session. An action that `meet` pairs with one
+/// that left `worker` waits for that one apart from `worker` too. Any other action waits on `worker`, so the actions
+/// after it also wait.
 final class ActionOrder: @unchecked Sendable {
   /// What a request acts on.
   enum Reach: Equatable, Sendable {
     /// No session that a Resume can recreate a worktree for.
     case noSession
-    /// One session and nothing else.
+    /// One session and nothing else, or the operator in its place when the target says so.
     case only(Target)
     /// Other sessions than the request names, or not known.
     case any
@@ -20,8 +21,10 @@ final class ActionOrder: @unchecked Sendable {
     var session: String
     /// The session's folder, or nil when it is on a host.
     var folder: String?
-    /// Whether the request is a Resume that can recreate the folder.
-    var recreates = false
+    /// The repository whose worktree the request can recreate, when it is such a Resume.
+    var recreates: String?
+    /// Whether sbd can run the request on the operator in place of the session.
+    var orOperator = false
   }
 
   /// An action that left `worker`. The reference is weak, because an operation that ended still holds its request,
@@ -56,62 +59,44 @@ final class ActionOrder: @unchecked Sendable {
   private func run(_ target: Target, _ body: @escaping @Sendable () -> Void) {
     left.removeAll { $0.action?.isFinished ?? true }
     let earlier = left.filter { Self.meet(target, $0.target) }.compactMap(\.action)
-    guard target.recreates || !earlier.isEmpty else { return body() }
+    guard target.recreates != nil || !earlier.isEmpty else { return body() }
     let action = BlockOperation(block: body)
     for operation in earlier { action.addDependency(operation) }
     left.append(Left(action: action, target: target))
     apart.addOperation(action)
   }
 
-  /// Whether two actions are on one session, or one recreates the folder that the other's session is in. sbd refuses
-  /// to start a session in a folder that it is recreating.
+  /// Whether sbd must get two actions in the user's order. Two actions on one session meet. A Resume that recreates a
+  /// folder meets an action on a session in that folder, because sbd refuses to start a session there. It meets a
+  /// Resume that recreates a worktree of the same repository, because both can ask for one branch. An action that sbd
+  /// can run on the operator meets every action except such a Resume.
   private static func meet(_ a: Target, _ b: Target) -> Bool {
-    a.session == b.session || (a.recreates && isInside(b.folder, a.folder))
-      || (b.recreates && isInside(a.folder, b.folder))
+    if a.session == b.session { return true }
+    if let repo = a.recreates, let other = b.recreates, isInside(repo, other) || isInside(other, repo) { return true }
+    if a.recreates != nil, isInside(b.folder, a.folder) { return true }
+    if b.recreates != nil, isInside(a.folder, b.folder) { return true }
+    return (a.orOperator || b.orOperator) && a.recreates == nil && b.recreates == nil
   }
 
-  /// Whether the folder is `root` or below it, as text or with the symlinks resolved, which is how sbd compares them.
-  /// A folder that this can't place counts as inside.
+  /// Whether the folder is `root` or below it, as sbd compares them. A folder that the app can't read counts as
+  /// inside.
   static func isInside(_ folder: String?, _ root: String?) -> Bool {
     guard let folder, let root else { return false }
-    if isPath(folder, atOrBelow: root) { return true }
-    guard let folder = place(folder), let root = place(root) else { return true }
-    return isPath(folder, atOrBelow: root)
-  }
-
-  /// The path with its symlinks resolved, in lower case, because the volume can't say how it spells a name that is
-  /// gone. It is nil when the path isn't absolute or goes through a symlink whose target is gone.
-  private static func place(_ path: String) -> String? {
-    guard path.hasPrefix("/") else { return nil }
-    var rest = path
-    var gone: [String] = []
-    while true {
-      if let real = realPath(rest) {
-        return gone.reduce(real) { ($0 as NSString).appendingPathComponent($1) }.lowercased()
-      }
-      let link = try? FileManager.default.destinationOfSymbolicLink(atPath: rest)
-      guard rest != "/", link == nil else { return nil }
-      gone.insert((rest as NSString).lastPathComponent, at: 0)
-      rest = (rest as NSString).deletingLastPathComponent
-    }
+    return folder.isEmpty || root.isEmpty || isFolderPath(folder, atOrInside: root, unreadIsInside: true)
   }
 }
 
 extension ActionOrder.Reach {
   /// The requests whose handler in sbd acts only on the session in `args`, except in the cases that `staysInSession`
-  /// excludes. A request in neither list waits for every Resume.
+  /// excludes. Any other request except `repos` waits for every Resume.
   private static let onOneSession: Set<String> = [
     "send", "stop", "resume", "open", "pause", "pause-reminder", "pause-keep-waiting", "ack", "highlight", "shell",
     "brief", ChatActivity.readEvent, "note", "resolve-note", "link-open", "decision-answer", "choose", "answer",
   ]
 
-  /// The requests that read or change no session with a worktree. A chat or a Manager conversation has none.
-  private static let onNoSession: Set<String> = [
-    "repos", "chat", "manager", "operator", "group-describe", "group-describe-approve",
-  ]
-
   init(_ op: String, _ args: [String: JSON], sessions: [SessionSummary]) {
-    if Self.onNoSession.contains(op) {
+    // It reads the list of repositories and no session.
+    if op == "repos" {
       self = .noSession
       return
     }
@@ -126,7 +111,9 @@ extension ActionOrder.Reach {
       ActionOrder.Target(
         session: session.id, folder: local ? session.cwd : nil,
         // sbd recreates only a worktree that it made on this Mac, and only such a session has a `repo`.
-        recreates: op == "resume" && local && session.repo != nil && session.kind == .work))
+        recreates: op == "resume" && local && session.kind == .work ? session.repo : nil,
+        // sbd closes the operator's question when the session's item is one by then, and the request names no item.
+        orOperator: op == "ack"))
   }
 
   /// The choices on an Inbox item that act only on the item's session. Done can remove the session's worktree. Allow and

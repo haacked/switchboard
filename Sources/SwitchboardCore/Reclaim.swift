@@ -60,6 +60,66 @@ public func isPath(_ path: String, atOrBelow root: String) -> Bool {
   return path.count == root.count || root.last == slash || path[root.count] == slash
 }
 
+/// Whether `folder` is `root` or a folder inside it. A reclaim deletes ignored paths anywhere below its session's
+/// folder. The paths match as text, or with their symlinks resolved on this Mac. Names that are gone match in any
+/// letter case, because nothing can read how the volume spells them. With `unreadIsInside`, a path that has a part
+/// that the process can't read is inside. Tests pass `resolve` to change a folder between two lookups.
+public func isFolderPath(
+  _ folder: String, atOrInside root: String, unreadIsInside: Bool = false,
+  resolve: (String) -> ResolvedFolder = { resolvedFolder($0) }
+) -> Bool {
+  guard !folder.isEmpty, !root.isEmpty else { return false }
+  if isPath(folder, atOrBelow: root) { return true }
+  var inner = resolve(folder)
+  var outer = resolve(root)
+  // git can make the folder between the two lookups. The answers then describe two states of the disk.
+  for _ in 0..<5 {
+    let again = resolve(folder)
+    if again == inner { break }
+    inner = again
+    outer = resolve(root)
+  }
+  if unreadIsInside, inner.unread || outer.unread { return true }
+  // The whole paths still match when the folder appeared and went away again between the lookups.
+  let whole = { (split: ResolvedFolder) in
+    split.gone.reduce(split.real) { ($0 as NSString).appendingPathComponent($1) }
+  }
+  if isPath(whole(inner), atOrBelow: whole(outer)) { return true }
+  guard !outer.gone.isEmpty else { return false }
+  // A folder inside one that is gone has the same deepest folder that exists.
+  return inner.real == outer.real && inner.gone.count >= outer.gone.count
+    && zip(inner.gone, outer.gone).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
+}
+
+/// `unread` says that a lookup failed for another reason than a missing file, or that the path isn't absolute, so
+/// `gone` can hold a name that exists.
+public typealias ResolvedFolder = (real: String, gone: [String], unread: Bool)
+
+/// The deepest folder of the path that exists on this Mac, with every symlink resolved, and the names below it that
+/// are gone. A symlink whose target is gone counts as the target's path.
+public func resolvedFolder(_ path: String) -> ResolvedFolder {
+  guard path.hasPrefix("/") else { return (path, [], true) }
+  var rest = path
+  var gone: [String] = []
+  var unread = false
+  var links = 0
+  while true {
+    if let real = realPath(rest) { return (real, gone, unread) }
+    if errno != ENOENT { unread = true }
+    guard rest != "/" else { return (path, [], true) }
+    let parent = (rest as NSString).deletingLastPathComponent
+    // The kernel follows at most 32 symlinks in one path.
+    if links < 32, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: rest) {
+      links += 1
+      rest = target.hasPrefix("/") ? target : (parent as NSString).appendingPathComponent(target)
+    } else {
+      let name = (rest as NSString).lastPathComponent
+      if name != "." { gone.insert(name, at: 0) }
+      rest = parent
+    }
+  }
+}
+
 /// A slim reclaim of a session's worktree: sbd deleted the ignored paths that a tool makes again, and the session's
 /// next start of claude first runs the repo's restore command.
 public struct Reclaim: Codable, Equatable, Sendable {
