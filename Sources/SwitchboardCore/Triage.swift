@@ -611,9 +611,12 @@ extension SessionFacts {
   var replyItemRef: String { Triage.stopRef(openAsk?.stop ?? lastStop) }
 
   /// Whether `ref` names an item that a message can answer: the session's own summary card, the item of its last reply,
-  /// or either one that a question about one of its decisions keeps on screen after that question's prompt.
+  /// or either one that a question about one of its decisions keeps on screen after that question's prompt. It also
+  /// accepts the ref of the last ask's Stop while a later prompt hides the ask's item. The end of a job report's turn
+  /// shows that item again under the same ref.
   public func namesAnswerableItem(_ ref: String) -> Bool {
     if ref == ownSummaryRef || ref == replyItemRef { return true }
+    if let ask = lastAsk?.value, ref == Triage.stopRef(ask.stop) { return true }
     guard let ask = heldAsk?.value else { return false }
     return ask.ref == ref && ask.item.source.takesAnswer
   }

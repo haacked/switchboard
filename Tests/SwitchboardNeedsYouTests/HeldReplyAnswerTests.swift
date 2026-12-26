@@ -34,10 +34,8 @@ import Testing
     }
   }
 
-  static let jobReportTurn = [
-    opPrompt(30, "<task-notification>\n<status>completed</status>\n</task-notification>"),
-    stop(31, 31, "The job finished."),
-  ]
+  static let reportText = "<task-notification>\n<status>completed</status>\n</task-notification>"
+  static let jobReportTurn = [opPrompt(30, reportText), stop(31, 31, "The job finished.")]
 
   /// A question about one of the item's decisions. Its prompt sets `lastStop` to 0, and the ask keeps the item.
   static func askedAbout(source: TriageSource) throws -> [Event] {
@@ -78,6 +76,58 @@ import Testing
   @Test(arguments: [TriageSource.card, .rule, .report])
   func aMessageDoesNotAnswerAnotherItemThatAQuestionKeeps(_ source: TriageSource) throws {
     #expect(!facts(try Self.askedAbout(source: source)).namesAnswerableItem("stop:2"))
+  }
+
+  static let reportPrompt = jobReportTurn[0]
+  static let peerPrompt = opPrompt(30, "<cross-session-message from=\"s2\">Go on.</cross-session-message>")
+  static let sbdSent = event("sent", 29, ["text": "Check the wait.", "by": "sbd", "delivery": "queued"])
+  static let noAsk = [opPrompt(1, "go"), stop(2, 2, "Done.")]
+
+  /// The events after the reply at Stop 2, a ref that a message names, and whether a message can answer that ref.
+  static let namedRefs: [(String, [Event], String, Bool)] = [
+    ("asked", fallback, "stop:2", true),
+    ("asked", fallback, "stop:0", false),
+    ("asked", fallback, "stop:9", false),
+    ("a report's turn runs", fallback + [reportPrompt], "stop:2", true),
+    ("a report's turn runs", fallback + [reportPrompt], "stop:0", true),
+    ("a report's turn runs", fallback + [reportPrompt], "stop:9", false),
+    ("a report's turn ended without a Stop", fallback + [reportPrompt, event("idle", 40)], "stop:2", true),
+    ("kept", fallback + jobReportTurn, "stop:2", true),
+    ("kept", fallback + jobReportTurn, "stop:31", false),
+    ("kept", fallback + jobReportTurn, "stop:0", false),
+    ("a later report's turn runs", fallback + jobReportTurn + [opPrompt(40, reportText)], "stop:2", true),
+    ("a later report's turn runs", fallback + jobReportTurn + [opPrompt(40, reportText)], "stop:0", false),
+    ("another session's message runs", fallback + [peerPrompt], "stop:2", true),
+    ("another session's message runs", fallback + [peerPrompt], "stop:0", true),
+    ("another session's message ended without a Stop", fallback + [peerPrompt, event("idle", 40)], "stop:2", true),
+    ("another session's message got a plain reply", fallback + [peerPrompt, stop(31, 31, "Done.")], "stop:2", false),
+    ("a Stop without text followed", fallback + [stop(3, 3, "")], "stop:2", true),
+    (
+      "another session's message ended at a Stop without text", fallback + [peerPrompt, stop(31, 31, "")], "stop:2",
+      true
+    ),
+    ("sbd's own message runs", fallback + [sbdSent, opPrompt(30, "Check the wait.")], "stop:2", true),
+    ("the user's prompt runs", fallback + [opPrompt(30, "hm")], "stop:2", false),
+    ("the user's prompt runs", fallback + [opPrompt(30, "hm")], "stop:0", true),
+    ("a report's turn asked anew", fallback + [reportPrompt, stop(31, 31, proseQuestion)], "stop:2", false),
+    ("a report's turn asked anew", fallback + [reportPrompt, stop(31, 31, proseQuestion)], "stop:31", true),
+    ("a report after a reply that asks nothing", noAsk + [reportPrompt], "stop:2", false),
+    ("a report after a reply that asks nothing", noAsk + [reportPrompt], "stop:0", true),
+  ]
+
+  @Test(arguments: namedRefs.indices)
+  func aMessageAnswersTheRefOfTheLastAsk(_ row: Int) {
+    let (name, events, ref, answers) = Self.namedRefs[row]
+
+    #expect(facts(events).namesAnswerableItem(ref) == answers, "\(name), \(ref)")
+  }
+
+  @Test(arguments: [[reportPrompt, jobReportTurn[1]], [reportPrompt, event("idle", 40)]])
+  func anAnswerSentDuringAReportsTurnHoldsTheItemThatComesBack(_ turn: [Event]) throws {
+    let item = try Self.item(Self.fallback, [turn[0], Self.sent(), turn[1]])
+
+    try #require(item.ref == "stop:2")
+    #expect(item.answerHeld)
   }
 
   @Test func theModelsSummaryKeepsTheHoldOfTheFallback() throws {

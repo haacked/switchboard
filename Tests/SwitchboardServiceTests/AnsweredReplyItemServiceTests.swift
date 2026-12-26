@@ -65,6 +65,27 @@ import Testing
     }
   }
 
+  /// A job report's prompt takes the offer's item away, and the end of its turn puts the item back under the same ref.
+  @Test(arguments: [("Tag it v2.", true), ("/compact", false)])
+  func aTypedAnswerDuringAJobReportsTurnHoldsTheItemThatComesBack(_ text: String, _ refused: Bool) throws {
+    try Self.withOffer { service, item in
+      let report = "<task-notification>\n<status>completed</status>\n</task-notification>"
+      service.queue.sync {
+        service.entries["s1"]?.facts.apply(event("UserPromptSubmit", 10, ["prompt": .string(report)]))
+      }
+      try #require(Cards.send(service, text, ["ref": .string(item.ref), "via": "inbox"]).ok)
+      service.queue.sync { service.entries["s1"]?.facts.apply(stop(11, 11, "The job finished.")) }
+      let back = try service.shownItem("s1")
+      try #require(back.ref == item.ref && back.answerHeld == refused, "\(back.ref) \(back.answerHeld)")
+
+      let response = try Cards.choose(service, back, option: "No")
+
+      #expect(response.ok == !refused, "\(response.error ?? "sent")")
+      #expect((response.error?.contains("already holds your answer") == true) == refused)
+      #expect(try Cards.sent(service).first?.data["answers"]?.string == (refused ? item.ref : nil))
+    }
+  }
+
   @Test func aSecondSetOfPicksOnAModelsSummaryIsRefused() throws {
     try Self.withOffer { service, item in
       let summary: JSON = [
