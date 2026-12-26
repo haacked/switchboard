@@ -145,7 +145,7 @@ struct SessionView: View {
           )
           // The card lies over whatever stands in for the terminals too, because the text is nowhere else.
           .overlay(alignment: .top) {
-            KeptTextCard(store: model.held, id: session.id)
+            KeptTextCard(store: model.held, id: session.id) { model.dismissKeptText(session.id) }
           }
           if showsPanel {
             Divider()
@@ -268,7 +268,8 @@ struct SessionView: View {
         )
         .overlay(alignment: .bottom) {
           HeldInputOverlay(
-            store: model.held, id: session.id, waitReason: session.queued == true ? session.reason : nil)
+            store: model.held, id: session.id, waitReason: session.queued == true ? session.reason : nil,
+            dismiss: { model.dismissHeldNotice(session.id) })
         }
       }
       .id(ui.terminalRetry)

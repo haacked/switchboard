@@ -10,8 +10,7 @@ struct HeldInputOverlay: View {
   let id: String
   /// sbd's reason why claude's start waits, from the last list of sessions.
   var waitReason: String? = nil
-
-  private func dismiss() { store.notices[id] = nil }
+  let dismiss: () -> Void
 
   var body: some View {
     if let notice = store.notices[id] {
@@ -23,7 +22,7 @@ struct HeldInputOverlay: View {
       }
       .task(id: notice) {
         AccessibilityNotification.Announcement(notice).post()
-        if (try? await Task.sleep(for: .seconds(Self.noticeSeconds))) != nil { dismiss() }
+        if (try? await Task.sleep(for: .seconds(Self.noticeSeconds))) != nil { store.notices[id] = nil }
       }
     } else if let held = store.inputs[id], Self.shows(held) {
       let status = Self.status(held, waitReason: waitReason)
@@ -67,6 +66,7 @@ struct HeldInputOverlay: View {
 struct KeptTextCard: View {
   @ObservedObject var store: HeldInputStore
   let id: String
+  let dismiss: () -> Void
 
   var body: some View {
     if let kept = store.kept[id] {
@@ -79,7 +79,7 @@ struct KeptTextCard: View {
           .allowsHitTesting(false)
           HStack {
             DraftCopyButton.typed(kept.text)
-            Button("Dismiss") { store.kept[id] = nil }.help("Discard this text")
+            Button("Dismiss", action: dismiss).help("Discard this text")
           }
           .controlSize(.small)
         }

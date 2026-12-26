@@ -134,7 +134,10 @@ extension BoardModel {
         held.notices[id] = text
         // Text that the user still composes belongs to the discarded text.
         held.panes[id]?.view?.terminal.dropMarkedText()
-      case .keep(let text, let reason, let continues): keep(text, reason, continues: continues, id)
+      case .keep(let text, let reason, let continues):
+        keep(text, reason, continues: continues, id)
+        // claude can show a dialog that no list has shown yet, and the user's next key would then start a hold.
+        if !continues { refresh() }
       }
     }
   }
@@ -152,6 +155,20 @@ extension BoardModel {
     kept.reason = reason
     held.kept[id] = kept
   }
+
+  func dismissKeptText(_ id: String) {
+    held.kept[id] = nil
+    releaseQuietKeys(id)
+  }
+
+  func dismissHeldNotice(_ id: String) {
+    held.notices[id] = nil
+    releaseQuietKeys(id)
+  }
+
+  /// A quiet hold would take the user's next key and could bring the card back. A click in the terminal ends it under
+  /// the same rules, and does nothing to a hold that still has text to type.
+  private func releaseQuietKeys(_ id: String) { handleHeld(.key(.click), id) }
 
   private func endHold(_ id: String) {
     held.inputs[id] = nil

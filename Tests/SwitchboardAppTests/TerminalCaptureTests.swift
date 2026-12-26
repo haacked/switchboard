@@ -1235,6 +1235,27 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(!pane.terminal.hasMarkedText())
   }
 
+  /// The commit of text that the user still composes has nowhere to go but the card, because a dialog could get it.
+  @Test func dismissDuringACompositionForgetsTheOldTextAndKeepsTheComposedText() async throws {
+    let model = stoppedModel()
+    let pane = makePane(on: model)
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
+    try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude is working"))
+    try pane.press(.letter)
+    await settle { model.held.kept["a"] != nil }
+    pane.compose("に")
+
+    model.dismissKeptText("a")
+    #expect(model.held.kept["a"] == nil)
+    #expect(pane.terminal.hasMarkedText())
+    pane.terminal.insertText("に", replacementRange: noRange)
+
+    #expect(model.held.kept["a"]?.text == "に")
+  }
+
   /// The app keeps text that sbd refuses, so the text that the user composes at its end is kept too, whether the
   /// composition began before the refusal or in the quiet second after it.
   @Test(arguments: [true, false])
@@ -1328,8 +1349,8 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
       store.notices["a"] = notice
       store.kept["a"] = kept.map { KeptText(text: $0, reason: "claude is working") }
       let pane = TerminalPane(command: ["/bin/cat"])
-        .overlay(alignment: .bottom) { HeldInputOverlay(store: store, id: "a") }
-        .overlay(alignment: .top) { KeptTextCard(store: store, id: "a") }
+        .overlay(alignment: .bottom) { HeldInputOverlay(store: store, id: "a") {} }
+        .overlay(alignment: .top) { KeptTextCard(store: store, id: "a") {} }
       let size = try withHostedPane(pane) { $0.terminal.terminalStateSnapshot().dimensions }
       return [size.cols, size.rows]
     }
@@ -1423,7 +1444,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     let board = NSPasteboard.withUniqueName()
     defer { board.releaseGlobally() }
     let hosted = HostedView(
-      KeptTextCard(store: store, id: "a").environment(\.copyPasteboard, board.name))
+      KeptTextCard(store: store, id: "a") {}.environment(\.copyPasteboard, board.name))
     let button = try #require(hosted.elements.button("Copy text"))
 
     #expect(button.press())
@@ -1444,37 +1465,57 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(hosted.elements.button("Copy text") != nil)
   }
 
-  @Test func dismissForgetsOnlyThatSessionsKeptText() throws {
-    let store = keptStore("x")
-    let hosted = HostedView(KeptTextCard(store: store, id: "a"))
+  /// The hold that handed back the text takes the keys for one more second.
+  @Test func dismissForgetsOnlyThatSessionsKeptTextAndFreesTheKeys() throws {
+    var session = stoppedSession()
+    session.cleanup = CleanupStatus(state: .removed)
+    let model = appliedModel([session, stoppedSession("b")])
+    var held = held("x")
+    _ = held.handle(.openFailed("no"), now: nowMs())
+    try #require(held.isQuiet)
+    model.held.inputs["a"] = held
+    for id in ["a", "b"] { model.held.kept[id] = KeptText(text: id, reason: "claude is working") }
+    let hosted = HostedView(SessionView(session: session).environmentObject(model).inlineLinks(model))
     let button = try #require(hosted.elements.button("Dismiss"))
 
     #expect(button.press())
 
-    #expect(store.kept["a"] == nil)
-    #expect(store.kept["b"]?.text == "another session's")
+    #expect(model.held.kept["a"] == nil)
+    #expect(model.held.inputs["a"] == nil)
+    #expect(model.held.kept["b"]?.text == "b")
   }
 
   /// The card can lie over a dialog that the user must answer in the terminal. A click on its text reaches the
   /// terminal, one press of Dismiss removes it, and the terminal keeps the keys.
   @Test func onePressDismissesTheKeptCardAndLeavesTheTerminalUsable() throws {
     HostedView.accessibilityOn
-    let store = keptStore("x\ny\nz")
-    let pane = TerminalPane(command: ["/bin/cat"]).overlay(alignment: .top) { KeptTextCard(store: store, id: "a") }
+    let store = keptStore("a line of the kept text")
+    let pane = TerminalPane(command: ["/bin/cat"]).overlay(alignment: .top) {
+      KeptTextCard(store: store, id: "a") { store.kept["a"] = nil }
+    }
     try withHostedPane(pane) { view in
       let window = try #require(view.window)
       let host = try #require(window.contentView)
       window.makeFirstResponder(view.terminal)
-      let dismiss = try #require(HostedView.elements(under: host).button("Dismiss"))
-      let area = try #require(dismiss.object as? any NSAccessibilityElementProtocol).accessibilityFrame()
-      let button = window.convertPoint(fromScreen: NSPoint(x: area.midX, y: area.midY))
-      // The card starts 26 points from the left edge, and its last line of text lies above the buttons.
-      let text = NSPoint(x: 30, y: button.y + 24)
+      let elements = HostedView.elements(under: host)
+      @MainActor func center(_ element: HostedElement) throws -> NSPoint {
+        let area = try #require(element.object as? any NSAccessibilityElementProtocol).accessibilityFrame()
+        return window.convertPoint(fromScreen: NSPoint(x: area.midX, y: area.midY))
+      }
+      let dismiss = try #require(elements.button("Dismiss"))
+      let button = try center(dismiss)
+      let texts = try ["claude is working", "a line of the kept text"].map { text in
+        try center(
+          try #require(
+            elements.first {
+              $0.role == "AXStaticText" && ($0.object.value(forKey: "accessibilityValue") as? String) == text
+            }))
+      }
       @MainActor func reachesTerminal(_ point: NSPoint) -> Bool {
         host.superview?.hitTest(point)?.isDescendant(of: view) == true
       }
       #expect(!reachesTerminal(button))
-      #expect(reachesTerminal(text))
+      for text in texts { #expect(reachesTerminal(text)) }
 
       #expect(dismiss.press())
       RunLoop.current.run(until: Date().addingTimeInterval(0.2))

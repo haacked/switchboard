@@ -764,6 +764,61 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.ops == ["open", "type-held"])
   }
 
+  /// The card can lie over the dialog that made sbd refuse the text, and the user's next key answers that dialog.
+  @Test func theKeyAfterADismissGoesToTheDialog() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude shows a dialog"))
+    stub.hold("type-held")
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { stub.ops.count == 2 }
+    let before = model.held.refreshes
+    stub.release("type-held")
+    await settle { model.held.kept["a"] != nil }
+    #expect(model.held.refreshes > before, "the app must learn of the dialog before the next key")
+    try #require(model.held.inputs["a"]?.isQuiet == true)
+    var dialog = stoppedSession()
+    dialog.live = true
+    model.apply(.success([dialog]), followups: nil)
+    #expect(model.terminalCapture(for: "a").captures())
+
+    model.dismissKeptText("a")
+
+    #expect(model.held.kept["a"] == nil)
+    #expect(!model.terminalCapture(for: "a").captures())
+    #expect(model.terminalCapture(for: "a").keysReachClaude())
+  }
+
+  @Test func dismissingTheNoticeOfADiscardFreesTheKeys() throws {
+    defer { stub.finish() }
+    stub.hold("open")
+    let model = makeModel()
+    take(.text("x"), model)
+    take(.cancel, model)
+    try #require(model.held.notices["a"] != nil && model.held.inputs["a"]?.isQuiet == true)
+
+    model.dismissHeldNotice("a")
+
+    #expect(model.held.notices["a"] == nil)
+    #expect(!model.terminalCapture(for: "a").captures())
+  }
+
+  /// The card can show the text of an earlier hold while a new one still has text to type.
+  @Test(arguments: [true, false])
+  func aDismissLeavesTheTextOfANewHoldAlone(queued: Bool) {
+    defer { stub.finish() }
+    stub.hold("open")
+    let model = makeModel([queued ? queuedSession() : stoppedSession()])
+    model.held.kept["a"] = KeptText(text: "old", reason: "claude is working")
+    take(.text("new"), model)
+
+    model.dismissKeptText("a")
+    model.dismissHeldNotice("a")
+
+    #expect(model.held.kept["a"] == nil)
+    #expect(model.held.inputs["a"]?.text == "new")
+  }
+
   @Test func aNewHoldRemovesTheNotice() async throws {
     defer { stub.finish() }
     stub.hold("open")

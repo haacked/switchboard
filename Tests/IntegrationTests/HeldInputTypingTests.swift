@@ -47,6 +47,7 @@ extension Instance {
       let reply = try typeHeld(
         id, text, launch: launch, after: earlier, fromQueue: launch == nil ? fromQueue : nil)
       last = reply
+      #expect(reply.queued == nil, "only a start that still waits may set it: \(reply)")
       launch = launch ?? reply.launch
       return reply.outcome != .wait
     }
@@ -104,6 +105,7 @@ extension Instance {
   fileprivate func expectRefused(_ reply: HeldText.Reply) throws {
     #expect(reply.outcome == .refused, "\(reply)")
     #expect(reply.reason?.isEmpty == false)
+    #expect(reply.queued == nil, "\(reply)")
     expectNoToken(reply.reason ?? "", "the reason")
     try expectUnlogged()
   }
