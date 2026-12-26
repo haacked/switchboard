@@ -127,7 +127,7 @@ private func permission(card id: Int64 = 1) throws -> SessionSummary {
 
   @Test(arguments: [false, true])
   func aTextThatAnAnswerSentIsNotKept(_ closesFirst: Bool) async throws {
-    for s in [try permission(), try asking()] {
+    for s in [try permission(), try asking(3)] {
       let (model, release, requests) = heldModel([s])
       let card = s.cards[0]
       let draft = model.draft(for: card)
@@ -135,8 +135,9 @@ private func permission(card id: Int64 = 1) throws -> SessionSummary {
         draft.message = " Use the staging key\n"
         model.answer(card, behavior: "deny", message: "Use the staging key")
       } else {
-        draft.typed[0].text = " Neither\n"
-        model.answer(card, answers: ["Neither"])
+        draft.typed[0].text = " First\n"
+        draft.typed[2].text = " Third\n"
+        model.answer(card, answers: ["First", "Yes", "Third"])
       }
       await settle { requests.value == 1 }
       if closesFirst { apply(gone, to: model) }
@@ -234,6 +235,23 @@ private func permission(card id: Int64 = 1) throws -> SessionSummary {
     #expect(sends() == true)
   }
 
+  /// Typed text wins over a pick, so text that stayed would be sent instead of the option.
+  @Test func aPickClearsOnlyItsOwnQuestionsText() async throws {
+    let s = try asking(2)
+    let model = appliedModel([s])
+    let draft = model.draft(for: s.cards[0])
+    draft.typed[0].text = "First"
+    draft.typed[1].text = "Second"
+    let hosted = HostedView(CardList(cards: s.cards).environmentObject(model).frame(width: 700))
+
+    // Each question has a "No", and the first question's comes first.
+    #expect(try #require(hosted.elements.button("No")).press())
+    await settle { draft.picks[0] == ["No"] }
+
+    #expect(draft.picks == [0: ["No"]])
+    #expect(draft.typed.map(\.text) == ["", "Second"])
+  }
+
   @Test func theInboxShowsEachTextWithCopyAndDiscard() async throws {
     let model = appliedModel([try permission()])
     model.draft(for: try permission().cards[0]).message = "Put it in __init__.py"
@@ -247,11 +265,34 @@ private func permission(card id: Int64 = 1) throws -> SessionSummary {
     #expect(hosted.staticTexts("Put it in __init__.py").count == 1)
     #expect(hosted.staticTexts("Your typed message for Claude. This permission prompt is closed.").count == 1)
     #expect(hosted.staticTexts("Your typed answer. This question is closed.").count == 1)
-    #expect(labels.contains("Copy typed message: Claude wanted to use Bash"))
+    #expect(labels.contains("Copy typed message: Claude wanted to use Bash, `touch x`"))
     #expect(labels.contains("Copy typed answer: Header 1"))
 
-    let discard = hosted.elements.button("Discard typed message: Claude wanted to use Bash")
+    let discard = hosted.elements.button("Discard typed message: Claude wanted to use Bash, `touch x`")
     #expect(try #require(discard).press())
     #expect(model.keptDrafts.map(\.text) == ["Neither"])
+  }
+
+  @Test func eachButtonNamesTheTextThatItActsOn() throws {
+    var s = try asking(2)
+    s.cards[0].questions[0].header = nil
+    s.cards[0].questions[1].header = nil
+    s.cards += try [2, 3].map { try cardFixture($0, session: "a", kind: .permission) }
+    s.cards[1].summary = "`make a`"
+    s.cards[2].summary = "`make b`"
+    let model = appliedModel([s])
+    for field in model.draft(for: s.cards[0]).typed { field.text = "Neither" }
+    for card in s.cards.dropFirst() { model.draft(for: card).message = "Use the staging key" }
+    apply(gone, to: model)
+
+    let hosted = HostedView(KeptDraftsSection(session: gone).environmentObject(model).frame(width: 700))
+    let discards = hosted.elements.map(\.label).filter { $0.hasPrefix("Discard") }
+
+    #expect(
+      Set(discards) == [
+        "Discard typed answer: Question 1?", "Discard typed answer: Question 2?",
+        "Discard typed message: Claude wanted to use Bash, `make a`",
+        "Discard typed message: Claude wanted to use Bash, `make b`",
+      ])
   }
 }

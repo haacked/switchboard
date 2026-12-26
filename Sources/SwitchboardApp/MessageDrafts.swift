@@ -202,13 +202,11 @@ final class MessageDrafts {
 
   /// The draft with `key` of a field on `decision`. A nil `decision` leaves what the draft knows about it.
   func decisionDraft(for key: String, about decision: PendingDecision?) -> MessageField.Draft {
-    let draft = draft(for: key)
-    if let decision {
-      note(
-        MessageField.DraftSource(
-          label: "Decision \(decision.number): \(decision.header)", question: decision.question), on: draft)
-    }
-    return draft
+    guard let decision else { return draft(for: key) }
+    return draft(
+      for: key,
+      noting: MessageField.DraftSource(
+        label: "Decision \(decision.number): \(decision.header)", question: decision.question))
   }
 
   /// The fields of `card`, backed by this store's drafts. The card names what each text is about once it closes.
