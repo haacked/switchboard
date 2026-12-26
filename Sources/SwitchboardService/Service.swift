@@ -40,8 +40,9 @@ public final class Service {
   /// The sweep of `removeDoneAfterDays` runs `rm`'s checks here, off the state queue.
   let autoRemovalQueue = DispatchQueue(label: "sbd.auto-remove")
   let gitStalls = GitStalls()
-  /// Deletes the trash folders, one at a time.
-  let trashQueue = DispatchQueue(label: "sbd.trash", qos: .background)
+  /// Deletes the trash folders, one at a time. A reclaim on another volume than the trash ends only after its deletes
+  /// here, and macOS can keep `.background` work from running for minutes on a busy Mac.
+  let trashQueue = DispatchQueue(label: "sbd.trash", qos: .utility)
 
   struct Entry {
     var session: Session
@@ -78,9 +79,10 @@ public final class Service {
       ConversationMark(
         conversation: session.claudeSessionId, started: facts.conversationStarted, turns: facts.turnsSinceReset)
     }
-    /// The text of the last message that a draft in claude's prompt box
-    /// held. The log names each held message once.
+    /// The text of the last message that waited for claude's empty prompt box. The log names each held message once.
     var heldText: String?
+    /// When a check for a held message first found no prompt box on the screen, until a check finds one.
+    var noPromptBoxSince: Int64?
     /// Counts the calls to `deliverPending`. Only the newest call's timer
     /// pastes, so a held message keeps one retry timer however many messages
     /// queue behind it.
@@ -2697,8 +2699,8 @@ public final class Service {
   /// follows only a paste that succeeded. A failed paste records `requeued`
   /// and puts the message back at the front of the session's queue. A paste
   /// also submits text that the user left in claude's prompt box, so a
-  /// message waits at the front of the queue, with no event, until the box
-  /// shows empty.
+  /// message waits at the front of the queue until the box shows empty.
+  /// `notePromptBox` tells the user when no box shows for long.
   func paste(_ id: String, _ message: QueuedMessage) {
     let text = message.text
     let name = paneName(id, .claude)
@@ -2710,22 +2712,23 @@ public final class Service {
     let terminals = try? site?.terminals()
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
     let followsMove = entries[id]?.facts.launchFollowsMove == true
+    let launch = entries[id]?.facts.lastLaunch
     pasteQueue.async { [self] in
       // Each exit below queues its own block first, so a message that goes back is in `pending` before this runs.
       defer { queue.async { self.entries[id]?.pastesOpen -= 1 } }
       waitAtGate("hold-paste")
-      guard let site, let terminals,
-        !readsPromptBox
-          || (try? site.screen(name, colors: true)).map({
-            ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove)
-          }) == true
+      let screen = readsPromptBox ? try? site?.screen(name, colors: true) : nil
+      guard let terminals,
+        !readsPromptBox || screen.map({ ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove) }) == true
       else {
+        let box = screen.map(ClaudeScreen.promptBoxState)
         queue.async { [self] in
           if entries[id]?.heldText != text {
             logLine("holds a message for \(id) until claude's prompt box shows empty")
             entries[id]?.heldText = text
           }
           requeue(id, message, after: 2)
+          notePromptBox(id, box, launch: launch, now: nowMs())
         }
         return
       }
@@ -2772,6 +2775,7 @@ public final class Service {
   /// did not answer the read of the transcript's size.
   func startPaste(_ id: String, _ message: QueuedMessage) -> Bool {
     entries[id]?.heldText = nil
+    notePromptBoxShown(id)
     // The removal job can take the session after `deliverPending` let the paste start.
     // A pause that came after the paste was queued keeps the message for the resume.
     // The tick can open the account card after `deliverPending` let the paste start, and Enter would answer its

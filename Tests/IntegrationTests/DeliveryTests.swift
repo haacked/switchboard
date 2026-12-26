@@ -452,7 +452,7 @@ enum ResendRefusal: String, CaseIterable, CustomStringConvertible {
 
   func expectHeld(_ sbd: Instance, _ s: SessionSummary, _ text: String) throws {
     usleep(3_000_000)
-    #expect(sbd.stubInputCount(text) == 0, "sbd pasted over the draft")
+    #expect(sbd.stubInputCount(text) == 0, "sbd pasted without an empty prompt box")
     #expect(try sbd.events(s.id, "pasting", text: text).isEmpty)
   }
 
@@ -492,6 +492,51 @@ enum ResendRefusal: String, CaseIterable, CustomStringConvertible {
 
     try expectHeld(sbd, s, text)
 
+    try clearDraftAndExpectOneDelivery(sbd, s, text)
+  }
+
+  /// Waits for the check that starts the count of a missing prompt box, then moves the clock past the 60 s after which
+  /// sbd tells the user. The count of a check that ran after the move would start too late.
+  func passPromptBoxLimit(_ sbd: Instance, _ s: SessionSummary) throws {
+    try sbd.waitFor("sbd to hold the message") {
+      try String(contentsOfFile: sbd.home.log, encoding: .utf8).contains("holds a message for \(s.id)")
+    }
+    #expect(try sbd.events(s.id, kind: "prompt_box").isEmpty)
+    try sbd.advanceClock(61_000)
+  }
+
+  @Test func aMessageHeldWithNoPromptBoxNeedsTheUserUntilTheBoxIsBack() throws {
+    let sbd = try Instance(config: Path.direct.config)
+    let text = "sent with no prompt box"
+    sbd.hold("no-box")
+    let s = try Path.direct.session(sbd)
+    try #require(try sbd.sb("send", s.id, text) == "pasted\n")
+
+    try passPromptBoxLimit(sbd, s)
+    let held = try sbd.waitFor(s.id, "the missing prompt box to need the user") { $0.claudeBlocked == true }
+    #expect(held.state == .needsYou)
+    #expect(held.reason.contains("prompt box"))
+    #expect(held.triage?.source == .rule)
+    try expectHeld(sbd, s, text)
+
+    try sbd.release("no-box")
+    try sbd.waitFor("delivered", timeout: 20) { try sbd.events(s.id, "delivered", text: text).count == 1 }
+    try sbd.waitFor(s.id, "the missing prompt box to clear") { $0.claudeBlocked != true }
+    #expect(sbd.settledStubInputCount(text) == 1)
+    #expect(try sbd.events(s.id, "pasting", text: text).count == 1)
+    #expect(try sbd.events(s.id, kind: "prompt_box").map { $0.data["shown"]?.bool } == [false, true])
+  }
+
+  @Test func aMessageHeldByADraftForAsLongRecordsNoMissingPromptBox() throws {
+    let sbd = try Instance(config: Path.direct.config)
+    let text = "sent behind a long draft"
+    let s = try sendBehindADraft(sbd, text)
+
+    try passPromptBoxLimit(sbd, s)
+    try expectHeld(sbd, s, text)
+
+    #expect(try sbd.events(s.id, kind: "prompt_box").isEmpty)
+    #expect(try sbd.get(s.id).claudeBlocked != true)
     try clearDraftAndExpectOneDelivery(sbd, s, text)
   }
 }

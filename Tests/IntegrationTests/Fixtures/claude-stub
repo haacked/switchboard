@@ -284,6 +284,9 @@
 # servers dialog. See servers_dialog.
 # While $SB_HOME/ask-account exists, a resume shows Claude Code's account
 # dialog after its SessionStart. See account_dialog.
+# While $SB_HOME/no-box exists, it draws no prompt box and reads no input, as
+# claude does while a panel or a menu covers the box. It draws the box once the
+# file is gone. A box that already shows stays on the screen.
 # When $SB_HOME/fsmonitor exists, it starts Claude Code's fsmonitor helper
 # before SessionStart and writes the helper's pid to $SB_HOME/fsmonitor.pid.
 # See start_fsmonitor.
@@ -1708,7 +1711,11 @@ echo "claude-stub $session ($source)"
 # Each line that read returns moves the cursor down one line, so unbox moves
 # up one more than the lines read since box drew it, and clears the box
 # before the turn prints.
-box() { printf '%s\n❯\xc2\xa0\033[2mTry "fix lint errors"\033[0m\n%s\033[1A\033[3G' "$rule" "$rule"; boxed=0; }
+box() {
+  while [ -e "$SB_HOME/no-box" ]; do sleep 0.1; done
+  printf '%s\n❯\xc2\xa0\033[2mTry "fix lint errors"\033[0m\n%s\033[1A\033[3G' "$rule" "$rule"
+  boxed=0
+}
 unbox() { printf '\033[%dA\r\033[J' $((boxed + 1)); }
 box
 # tmux turns each LF of a paste into CR. The tty in cooked mode turns CR back
