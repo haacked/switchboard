@@ -50,6 +50,10 @@ extension BoardModel {
   /// because the user set that item aside.
   func stepInboxPast(_ id: String) {
     guard currentInboxItem == id else { return }
+    setInboxItemAside(id)
+  }
+
+  func setInboxItemAside(_ id: String) {
     advanceInbox(InboxAdvance(item: id, order: inboxOrder, focus: inboxFocus), record: .replace)
   }
 

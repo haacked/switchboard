@@ -2419,12 +2419,14 @@ final class BoardModel: ObservableObject {
   /// Leaves a draft whose text is no longer the text that `kept` shows, because its field can be back in the item.
   /// The Inbox moves on when the discard takes its current session's row away.
   func discardKeptDraft(_ kept: KeptDraft) {
+    // Without a focus, the current item is already another session once the row goes.
+    let wasShown = currentInboxItem == kept.session
     if messageDrafts.draft(for: kept.key).text == kept.text {
       messageDrafts.remove(kept.key)
       draftErrors[kept.key] = nil
     }
     updateKeptDrafts(allSessions)
-    if leftInboxItem?.id == kept.session { stepInboxPast(kept.session) }
+    if wasShown, !inboxRows.contains(kept.session) { setInboxItemAside(kept.session) }
   }
 
   /// The user's edit of a draft reply, as it is. A view reads it here and fills an empty one on appearance, so

@@ -219,6 +219,37 @@ private func inbox(_ model: BoardModel) -> HostedView {
     #expect(inbox(model).staticTexts("Nothing needs you").count == 1)
   }
 
+  /// Without a focus, the next row shows as soon as the discarded one goes, before any refresh.
+  @Test(arguments: [nil, "k1"] as [String?], [["k1"], ["k1", "k2"]])
+  func backAfterADiscardReturnsToWhatTheInboxShowed(_ focus: String?, _ kept: [String]) throws {
+    let model = try model(kept: kept)
+    model.inboxFocus = focus
+
+    model.discardKeptDraft(try #require(model.keptDrafts.first { $0.session == "k1" }))
+    let shown = model.currentInboxItem
+    model.show(.board)
+    model.goBack()
+
+    #expect(shown == kept.dropFirst().first)
+    #expect(model.visibleView == .inbox)
+    #expect(model.currentInboxItem == shown)
+  }
+
+  @Test func discardingOneOfTwoTextsStaysOnTheSession() throws {
+    var s = try KeptSource.card.session("a")
+    s.cards.append(try cardFixture(2, session: "a", kind: .permission))
+    let model = appliedModel([s, needsItem("b")])
+    for card in s.cards { model.draft(for: card).message = "Use the staging key" }
+    model.apply(.success([closed(s), needsItem("b")]), followups: nil)
+    model.show(.inbox)
+    model.inboxFocus = "a"
+
+    model.discardKeptDraft(try #require(model.keptDrafts.first))
+
+    try #require(model.keptDrafts.count == 1)
+    #expect(model.inboxFocus == "a")
+  }
+
   @Test func discardingTheFocusedTextMovesToAnItemBeforeKeptText() throws {
     let model = try model(kept: ["k1", "k2"], items: [needsItem("a")])
     model.inboxFocus = "k1"
