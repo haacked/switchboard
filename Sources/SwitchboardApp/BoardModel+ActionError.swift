@@ -11,9 +11,7 @@ struct UserAction: Equatable {
     let targets = Self.targets[op]
     var target = args.filter { targets?.contains($0.key) ?? !Self.retryChanges.contains($0.key) }
     for key in Self.sets {
-      if case .array(let members) = target[key] {
-        target[key] = .array(members.sorted { ($0.string ?? "") < ($1.string ?? "") })
-      }
+      if let ids = target[key]?.strings { target[key] = .array(Set(ids).sorted().map(JSON.string)) }
     }
     self.target = target
   }
@@ -26,7 +24,7 @@ struct UserAction: Equatable {
   /// so the old error stays until the user dismisses it. An argument belongs here only when two requests that differ
   /// in it alone are the same action, for every request that sends it and has no entry in `targets`.
   private static let retryChanges: Set<String> = [
-    "text", "name", "title", "url", "kind", "label", "options", "threads", "seen",
+    "text", "name", "title", "url",
     "at", "until", "by", "place", "account", "parent", "from", "path",
     "clear", "undo", "done", "open", "pinned", "paused", "highlighted", "all", "none",
     "drop", "resolve", "scope", "stop", "worktree", "branch", "only_saved_files", "skipCommand",
@@ -35,14 +33,19 @@ struct UserAction: Equatable {
   /// The only arguments that count for these requests. `new` and `followup-add` make something, so the user can change
   /// any other field before a retry. The New Session form sets `issue` and `parent` when it opens. The `text` of a
   /// `manager` request carries the task that the new conversation continues. A retried `send` can lack the `ref` of
-  /// the Inbox item that the first one answered.
+  /// the Inbox item that the first one answered. A `choose` clicks one button of an Inbox item. Its `label` names the
+  /// button, its `text` can name the reviewers, `threads` and `seen` name the review threads, and `options` are the
+  /// picks of a multi-select reply. A `note` with another text or kind is another note. A `group-link-add` with
+  /// another URL adds another link.
   private static let targets: [String: Set<String>] = [
     "new": ["path", "host", "issue", "parent"], "followup-add": ["repository", "branch"], "send": ["session"],
     "manager": ["new", "text"],
+    "choose": ["session", "ref", "option", "options", "action", "label", "text", "threads", "seen"],
+    "note": ["session", "text", "kind"], "group-link-add": ["group", "url"],
   ]
 
-  /// The arguments whose arrays name the same things in any order.
-  private static let sets: Set<String> = ["sessions", "targets"]
+  /// The arguments whose lists of ids or picks name the same things in any order, however often one repeats.
+  private static let sets: Set<String> = ["sessions", "targets", "options"]
 }
 
 extension BoardModel {

@@ -283,6 +283,135 @@ private let undoable = "s23456"
     #expect(model.actionError == nil)
   }
 
+  /// A click on option 1 of one Inbox item. Each case names the argument in which the other click differs.
+  enum Click: String, CaseIterable {
+    case label, reviewers, threads, seen
+
+    @MainActor func run(on model: BoardModel, other: Bool = false) {
+      switch self {
+      case .label:
+        model.choose(first, ref: "r", option: 1, action: .send, label: other ? "Fix the checks" : "Merge main")
+      case .reviewers:
+        model.choose(first, ref: "r", option: 1, action: .requestReview, text: other ? "bob" : "alice,bob")
+      case .threads:
+        model.choose(
+          first, ref: "r", option: 1, action: .addressThreads, label: "Address", threads: other ? [1, 3] : [1, 2],
+          seen: [1, 2, 3])
+      case .seen:
+        model.choose(
+          first, ref: "r", option: 1, action: .addressThreads, label: "Address", threads: [1],
+          seen: other ? [1, 3] : [1, 2])
+      }
+    }
+  }
+
+  /// Runs the click again, as itself or as the other click, and waits for sbd's answer.
+  private func clickAgain(_ click: Click, other: Bool, _ model: BoardModel, _ sbd: FakeSelfDrivingSbd) async throws {
+    click.run(on: model, other: other)
+    try #require(model.isChoosing(first, option: 1))
+    await settle { !model.isChoosing(first, option: 1) }
+    try #require(!model.isChoosing(first, option: 1))
+    #expect(sbd.count("choose") == 2)
+  }
+
+  @Test(arguments: Click.allCases)
+  func aRefusedChoicesBannerStaysAfterAnotherChoiceUnderTheSameOption(_ click: Click) async throws {
+    let (model, sbd) = board()
+    let banner = try await refuse("choose", model, sbd) { click.run(on: model) }
+
+    try await clickAgain(click, other: true, model, sbd)
+
+    #expect(model.actionError == banner)
+  }
+
+  @Test(arguments: Click.allCases)
+  func theSameChoiceClearsItsRefusal(_ click: Click) async throws {
+    let (model, sbd) = board()
+    _ = try await refuse("choose", model, sbd) { click.run(on: model) }
+
+    try await clickAgain(click, other: false, model, sbd)
+
+    #expect(model.actionError == nil)
+  }
+
+  @Test func aDeleteOfTheSameSessionsWithoutTheRepeatedOneClearsTheRefusedDelete() async throws {
+    let (model, sbd) = board()
+    _ = try await refuse("rm-queue", model, sbd) { model.queueRemovals([first, first, second], scope: .work) }
+
+    model.queueRemovals([second, first], scope: .work)
+    await drain(model)
+
+    #expect(sbd.count("rm-queue") == 2)
+    #expect(model.actionError == nil)
+  }
+
+  /// A request that makes or submits one thing, and another one of the same op for the same session or group.
+  enum Made: String, CaseIterable {
+    case note, link, picks
+
+    var op: String {
+      switch self {
+      case .note: "note"
+      case .link: "group-link-add"
+      case .picks: "choose"
+      }
+    }
+
+    @MainActor func run(on model: BoardModel, other: Bool = false) {
+      switch self {
+      case .note:
+        if other {
+          model.addNote(first, text: "flag is on in EU", todo: false)
+        } else {
+          model.addNote(first, text: "tell Alex", todo: true)
+        }
+      case .link:
+        if other {
+          model.addGroupLink("g1", url: "https://example.com/design", title: "Design")
+        } else {
+          model.addGroupLink("g1", url: "https://example.com/rfc", title: "RFC")
+        }
+      case .picks: model.choose(first, ref: "r", picks: [other ? "5" : "3"])
+      }
+    }
+  }
+
+  @Test(arguments: Made.allCases)
+  func aRefusedRequestsBannerStaysAfterAnotherThingIsMade(_ made: Made) async throws {
+    let (model, sbd) = board()
+    let banner = try await refuse(made.op, model, sbd) { made.run(on: model) }
+
+    made.run(on: model, other: true)
+    await drain(model)
+
+    #expect(sbd.count(made.op) == 2)
+    #expect(model.actionError == banner)
+  }
+
+  @Test(arguments: Made.allCases)
+  func theSameRequestClearsItsRefusal(_ made: Made) async throws {
+    let (model, sbd) = board()
+    _ = try await refuse(made.op, model, sbd) { made.run(on: model) }
+
+    made.run(on: model)
+    await drain(model)
+
+    #expect(sbd.count(made.op) == 2)
+    #expect(model.actionError == nil)
+  }
+
+  @Test func aLinkThatPassesTheAppsCheckKeepsTheBannerOfALinkThatSbdRefused() async throws {
+    let (model, sbd) = board()
+    let banner = try await refuse("group-link-add", model, sbd) { Made.link.run(on: model) }
+    sbd.refuse("group-link-add", "refused again")
+
+    Made.link.run(on: model, other: true)
+    #expect(model.actionError == banner)
+    await settle { model.actionError != banner }
+
+    #expect(model.actionError?.contains("refused again") == true)
+  }
+
   // MARK: An error in an accepted request's answer
 
   /// sbd accepts an `rm-queue` that skips a session, and the answer names the session.
@@ -771,7 +900,61 @@ private let undoable = "s23456"
     Pair("a new Manager conversation and the latest one", "manager", ["new": true, "text": "x"], [:]),
     Pair("a new group chat and the latest one", "chat", ["group": "g", "new": true], ["group": "g"]),
     Pair("two ops without a target", "operator-chat", [:], [:], otherOp: "operator-clear"),
+    Pair("session of choose", "choose", click(.send), click(.send, ["session": "b"])),
+    Pair("action of choose", "choose", click(.send), click(.merge)),
+    Pair(
+      "label of choose", "choose", click(.send, ["label": "Merge main"]), click(.send, ["label": "Fix the checks"])),
+    Pair("choose with a label and without", "choose", click(.send, ["label": "Merge main"]), click(.send)),
+    Pair(
+      "reviewers of choose", "choose", click(.requestReview, ["text": "alice,bob"]),
+      click(.requestReview, ["text": "bob"])),
+    Pair("reply text of choose", "choose", click(.reply, ["text": "x"]), click(.reply, ["text": "y"])),
+    Pair(
+      "Slack thread of a chosen pause", "choose", click(.pause, ["text": "https://x.slack.com/archives/C1/p1"]),
+      click(.pause, ["text": "https://x.slack.com/archives/C1/p2"])),
+    Pair(
+      "threads of choose", "choose", click(.addressThreads, ["threads": ["1", "2"], "seen": ["1", "2", "3"]]),
+      click(.addressThreads, ["threads": ["1", "3"], "seen": ["1", "2", "3"]])),
+    Pair(
+      "seen threads of choose", "choose", click(.addressThreads, ["threads": ["1"], "seen": ["1", "2"]]),
+      click(.addressThreads, ["threads": ["1"], "seen": ["1", "3"]])),
+    Pair(
+      "choose with threads and without", "choose", click(.addressThreads, ["threads": ["1"], "seen": ["1"]]),
+      click(.addressThreads)),
+    Pair("one option and picks of choose", "choose", click(.send), ["session": "a", "ref": "r", "options": ["1"]]),
+    Pair(
+      "a repeated target and two targets", "rm-queue", BoardModel.queueRequest(["a", "a"], scope: .work),
+      BoardModel.queueRequest(["a", "b"], scope: .work)),
+    Pair(
+      "a repeated session and two sessions", "group-move", ["sessions": ["a", "a"], "group": "g"],
+      ["sessions": ["a", "b"], "group": "g"]),
+    Pair("sessions that are not ids", "rm-cancel", ["sessions": [1, 1]], ["sessions": [1, 2]]),
+    Pair(
+      "choose with other picks", "choose", ["session": "a", "ref": "r", "options": ["1"]],
+      ["session": "a", "ref": "r", "options": ["1", "2"]]),
+    Pair(
+      "choose with one other pick", "choose", ["session": "a", "ref": "r", "options": ["3"]],
+      ["session": "a", "ref": "r", "options": ["5"]]),
+    Pair(
+      "text of note", "note", ["session": "a", "text": "x", "kind": "note"],
+      ["session": "a", "text": "y", "kind": "note"]),
+    Pair(
+      "kind of note", "note", ["session": "a", "text": "x", "kind": "todo"],
+      ["session": "a", "text": "x", "kind": "note"]),
+    Pair("session of note", "note", ["session": "a", "text": "x"], ["session": "b", "text": "x"]),
+    Pair(
+      "url of group-link-add", "group-link-add", ["group": "g", "url": "https://example.com/a"],
+      ["group": "g", "url": "https://example.com/b"]),
+    Pair(
+      "group of group-link-add", "group-link-add", ["group": "g", "url": "https://example.com/a"],
+      ["group": "h", "url": "https://example.com/a"]),
   ]
+
+  /// A click on option 1 of the item `r` of session `a`, with `more` on top.
+  private nonisolated static func click(_ action: TriageAction, _ more: [String: JSON] = [:]) -> [String: JSON] {
+    let args: [String: JSON] = ["session": "a", "ref": "r", "option": "1", "action": .string(action.rawValue)]
+    return args.merging(more) { $1 }
+  }
 
   private nonisolated static func mcp(_ change: BoardModel.MCPChange, session: String = "a") -> [String: JSON] {
     change.args.merging(["session": .string(session)]) { $1 }
@@ -810,8 +993,22 @@ private let undoable = "s23456"
       "rm-queue of the same targets in another order", "rm-queue", BoardModel.queueRequest(["a", "b"], scope: .work),
       BoardModel.queueRequest(["b", "a"], scope: .work)),
     Pair(
-      "choose with other picks", "choose", ["session": "a", "ref": "r", "options": ["1"]],
+      "choose with the same picks in another order", "choose", ["session": "a", "ref": "r", "options": ["1", "2"]],
+      ["session": "a", "ref": "r", "options": ["2", "1"]]),
+    Pair(
+      "choose with a repeated pick", "choose", ["session": "a", "ref": "r", "options": ["1", "2", "1"]],
       ["session": "a", "ref": "r", "options": ["1", "2"]]),
+    Pair(
+      "note by another author from another place", "note", ["session": "a", "text": "x", "kind": "todo", "by": "you"],
+      ["session": "a", "text": "x", "kind": "todo", "by": "manager", "place": "inbox"]),
+    Pair(
+      "group-link-add with another title", "group-link-add",
+      ["group": "g", "url": "https://example.com/a", "title": "x", "by": "you"],
+      ["group": "g", "url": "https://example.com/a", "by": "you"]),
+    Pair(
+      "group-link-approve of a link whose title changed", "group-link-approve",
+      ["group": "g", "link": "l", "url": "https://example.com/a", "title": "x"],
+      ["group": "g", "link": "l", "url": "https://example.com/a", "title": "y"]),
     Pair(
       "schedule paused and not", "pause-schedule", ["schedule": "a", "paused": true],
       ["schedule": "a", "paused": false]),
@@ -854,6 +1051,23 @@ private let undoable = "s23456"
       "followup-add with another prompt", "followup-add",
       ["repository": "o/r", "branch": "x", "prompt": "a", "title": "a"],
       ["repository": "o/r", "branch": "x", "prompt": "b", "title": "b", "manualMode": true]),
+    Pair(
+      "choose of the same button from another place", "choose",
+      click(.requestReview, ["label": "Request review", "text": "alice,bob"]),
+      click(.requestReview, ["label": "Request review", "text": "alice,bob", "place": "inbox"])),
+    Pair(
+      "choose of the same threads", "choose", click(.addressThreads, ["threads": ["1", "2"], "seen": ["1", "2"]]),
+      click(.addressThreads, ["threads": ["1", "2"], "seen": ["1", "2"]])),
+    Pair(
+      "rm-queue with a repeated target", "rm-queue", BoardModel.queueRequest(["a", "a", "b"], scope: .work),
+      BoardModel.queueRequest(["b", "a"], scope: .work)),
+    Pair(
+      "rm-queue with a repeated target in the retry", "rm-queue", BoardModel.queueRequest(["a", "b"], scope: .work),
+      BoardModel.queueRequest(["b", "a", "b"], scope: .work)),
+    Pair(
+      "group-move with a repeated session", "group-move", ["sessions": ["a", "a", "b"], "group": "g"],
+      ["sessions": ["b", "a"], "group": "g"]),
+    Pair("rm-cancel with a repeated session", "rm-cancel", ["sessions": ["a", "a"]], ["sessions": ["a"]]),
   ]
 
   @Test(arguments: different)

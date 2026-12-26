@@ -66,8 +66,10 @@ extension BoardModel {
   }
 
   /// Adds a link to the group. A blank title leaves sbd to use the URL. `added` runs once sbd stores the link. It
-  /// sends nothing and reports why when sbd would refuse the URL or the title.
+  /// sends nothing and reports why when sbd would refuse the URL or the title. That error belongs to the group's own
+  /// check, which any link that passes clears, so a link with another URL never clears sbd's refusal of an add.
   func addGroupLink(_ id: String, url: String, title: String, added: (() -> Void)? = nil) {
+    let check = UserAction("group-link-check", ["group": .string(id)])
     var args: [String: JSON] = ["group": .string(id), "by": .string(Author.you.rawValue)]
     do {
       let clean = try ExternalLink.cleanURL(url)
@@ -75,9 +77,10 @@ extension BoardModel {
       let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
       if !title.isEmpty { args["title"] = .string(try ExternalLink.cleanTitle(title, url: clean)) }
     } catch {
-      showError("\(error)", from: UserAction("group-link-add", args))
+      showError("\(error)", from: check)
       return
     }
+    clearError(from: check)
     perform("group-link-add", args, then: { _ in added?() })
   }
 }
