@@ -290,6 +290,57 @@ import Testing
     }
   }
 
+  // MARK: A removal that the user didn't ask for
+
+  enum Waiting: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case nothing = "no message"
+    case retried = "a kept message that the tick retries"
+    case unretried = "a kept message that the tick no longer retries"
+  }
+
+  private func landWithFailedStart(_ service: Service) throws {
+    _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
+  }
+
+  /// A wait's `rm` and the removal of a Done session would delete the kept message with the session.
+  @Test(arguments: Failure.allCases, Waiting.allCases)
+  func aRemovalThatNobodyAskedForWaitsForAKeptMessage(_ failure: Failure, _ waiting: Waiting) throws {
+    try withStopped(failure) { service, _ in
+      if waiting != .nothing { try landWithFailedStart(service) }
+      let (verdict, refusal) = try onQueue(service) {
+        // A launch whose pane exits before SessionStart clears the trigger and leaves the queue.
+        if waiting == .unretried { service.entries["s1"]?.resumeLaunch = nil }
+        let e = service.entries["s1"]!
+        let input = service.removalGuardInput("s1", name: e.session.name, worktree: false)
+        return (RemovalGuard.check(input), service.notIdle(e)?.description)
+      }
+
+      #expect((verdict == .remove) == (waiting == .nothing), "\(verdict)")
+      #expect((refusal == nil) == (waiting == .nothing), "\(refusal ?? "no refusal")")
+    }
+  }
+
+  /// The folder can stay gone, so the kept message must not hold a removal that the user asked for.
+  @Test(arguments: [true, false])
+  func onlyARemovalThatNobodyAskedForRefusesAKeptMessage(whileIdle: Bool) throws {
+    try withStopped(.folderGone) { service, _ in
+      try landWithFailedStart(service)
+
+      let refused = try onLargeStack { () throws -> Bool in
+        do {
+          _ = try service.remove(["session": "s1"], caller: .inProcess, whileIdle: whileIdle)
+          return false
+        } catch is Service.NotIdleError {
+          return true
+        }
+      }
+
+      #expect(refused == whileIdle)
+      #expect(service.queue.sync { service.entries["s1"] != nil } == whileIdle)
+      if whileIdle { try expectWaiting(service, [Self.mergeText]) }
+    }
+  }
+
   // MARK: Somebody sends it again
 
   @Test(arguments: [false, true])

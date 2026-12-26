@@ -635,8 +635,8 @@ extension Service {
 
   // MARK: Removal and report
 
-  /// `remove`'s refusal, with `whileIdle`, of a session whose turn runs, whose message is on its way, or that was
-  /// paused after `RemovalGuard` passed.
+  /// `remove`'s refusal, with `whileIdle`, of a session whose turn runs, whose message is on its way or in its queue,
+  /// or that was paused after `RemovalGuard` passed.
   struct NotIdleError: Error, CustomStringConvertible {
     var description: String
   }
@@ -645,21 +645,26 @@ extension Service {
   /// on the state queue.
   func turnRuns(_ e: Entry) -> Bool { e.facts.turnRunning || messageWaiting(e, now: nowMs()) }
 
+  /// Whether a message waits that a removal would delete with the session. The queue of a stopped claude counts here,
+  /// and `messageWaiting` leaves it out. It runs on the state queue.
+  func removalDropsMessage(_ e: Entry) -> Bool { !e.pending.isEmpty || messageWaiting(e, now: nowMs()) }
+
   /// Why a removal that the user didn't ask for must not stop the session now, or nil. A paused session would lose its
-  /// held messages. It runs on the state queue.
+  /// held messages, and a stopped one the messages in its queue. It runs on the state queue.
   func notIdle(_ e: Entry) -> NotIdleError? {
     if e.session.isPausedNotDone { return NotIdleError(description: "\(e.session.name) is paused") }
-    return turnRuns(e) ? NotIdleError(description: "the turn of \(e.session.name) runs") : nil
+    let holds = e.facts.turnRunning || removalDropsMessage(e)
+    return holds ? NotIdleError(description: "the turn of \(e.session.name) runs") : nil
   }
 
-  /// What `RemovalGuard` reads about the session. `name` is the session's name when the session no longer exists. It
-  /// runs on the state queue.
+  /// What `RemovalGuard` reads about the session. `name` is the session's name when the session no longer exists.
+  /// `messageWaiting` is what `removalDropsMessage` says. It runs on the state queue.
   func removalGuardInput(_ id: String, name: String, worktree: Bool) -> RemovalGuard.Input {
     let e = entries[id]
     return RemovalGuard.Input(
       name: e?.session.name ?? name, exists: e != nil, busy: beingDeletedRefusal(id) != nil || busyRefusal(id) != nil,
       host: e?.session.host, worktree: worktree, pr: e?.facts.pr, turnRunning: e?.facts.turnRunning ?? false,
-      messageWaiting: e.map { messageWaiting($0, now: nowMs()) } ?? false,
+      messageWaiting: e.map(removalDropsMessage) ?? false,
       paused: e?.session.isPausedNotDone ?? false)
   }
 
