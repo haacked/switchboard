@@ -160,9 +160,12 @@ public enum MarkdownBlock: Equatable, Sendable {
     _ = registered
     // A single tilde means "about" in replies, such as "~5 min", so only a
     // double tilde strikes text through.
-    guard let parser = cmark_parser_new(options | CMARK_OPT_FOOTNOTES | CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE) else {
-      return nil
-    }
+    var options = options | CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE
+    // With this option, cmark-gfm reads each `[^…]` as a footnote reference. When no footnote has the label, it turns
+    // the reference back into text and measures it with column numbers, which start again on each line. So it loses
+    // text when the `[` and its `]` are on different lines.
+    if canDefineAFootnote(markdown) { options |= CMARK_OPT_FOOTNOTES }
+    guard let parser = cmark_parser_new(options) else { return nil }
     defer { cmark_parser_free(parser) }
     for name in ["table", "strikethrough", "tasklist", "autolink"] {
       if let syntax = cmark_find_syntax_extension(name) { cmark_parser_attach_syntax_extension(parser, syntax) }
@@ -171,6 +174,37 @@ public enum MarkdownBlock: Equatable, Sendable {
     guard let document = cmark_parser_finish(parser) else { return nil }
     defer { cmark_node_free(document) }
     return body(document)
+  }
+
+  /// Whether a line holds a `[^label]:` that cmark-gfm could read as a footnote's definition. The label holds no space,
+  /// tab, or line break. Only white space and the marks of quotes and lists come before the line's first definition.
+  private static func canDefineAFootnote(_ markdown: String) -> Bool {
+    guard markdown.utf8.contains(UInt8(ascii: "^")) else { return false }
+    let scalars = Array(markdown.unicodeScalars)
+    // cmark-gfm skips a byte order mark at the start of the text.
+    var lineStart: Int? = scalars.first == "\u{FEFF}" ? 1 : 0
+    var labelStart: Int?
+    for (i, c) in scalars.enumerated() {
+      let next = i + 1 < scalars.count ? scalars[i + 1] : nil
+      switch c {
+      case " ", "\t": labelStart = nil
+      case "\n", "\r":
+        labelStart = nil
+        lineStart = i + 1
+      case "]":
+        if let labelStart, i > labelStart, next == ":" { return true }
+        labelStart = nil
+      default: break
+      }
+      if let start = lineStart, i >= start, !" \t>-+*.)0123456789".unicodeScalars.contains(c) {
+        let marks = String(String.UnicodeScalarView(scalars[start..<i]))
+        if c == "[", next == "^", marks.wholeMatch(of: #/(?:[ \t>]|[-+*][ \t]|[0-9]{1,9}[.)][ \t])*/#) != nil {
+          labelStart = i + 2
+        }
+        lineStart = nil
+      }
+    }
+    return false
   }
 
   /// cmark-gfm registers its extensions in a global list without a lock, so
