@@ -5,7 +5,7 @@ import Testing
 
 @testable import SwitchboardApp
 
-/// Where the user reads, copies, and discards an edited reply that its Inbox item no longer offers.
+/// Where the user reads, copies, and discards an edited reply that no shown Inbox item offers.
 @MainActor
 @Suite struct KeptDraftsViewTests {
   private nonisolated static let edited = "Edited after lunch."
@@ -68,8 +68,8 @@ import Testing
   // MARK: Where the reply shows
 
   @Test(arguments: [
-    Named("failed removal", removalSession("a", .failed)),
-    Named("due pause", pausedItem("a", state: .needsYou, due: .reminder)),
+    Named("failed removal", HiddenItem.failedRemoval.session()),
+    Named("due pause", HiddenItem.duePause.session()),
     Named("another item", needsItem("a")),
     Named("no item", prompted(needsItem("a"))),
   ])

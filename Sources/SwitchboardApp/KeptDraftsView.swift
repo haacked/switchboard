@@ -50,7 +50,7 @@ extension KeptDraft {
     case .reply where mayBePosted:
       "sbd can't tell whether GitHub got this reply. Check the thread before you post it."
     case .reply:
-      "Your edited reply, not posted. The Inbox item no longer offers it, so copy it to post it yourself."
+      "Your edited reply, not posted. The Inbox item doesn't offer it now, so copy it to post it yourself."
     // The app can miss sbd's reply to a request, so these don't say whether the text was sent.
     case .answer:
       "Your typed answer. The Inbox item doesn't show this decision now."

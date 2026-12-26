@@ -99,6 +99,22 @@ enum LostDraft: String, CaseIterable, CustomTestStringConvertible, Sendable {
   }
 }
 
+/// What the Inbox draws in place of session `a`'s item. sbd still lists the item and its draft of `summary:1`.
+enum HiddenItem: String, CaseIterable, CustomTestStringConvertible, Sendable {
+  case failedRemoval, duePause
+
+  func session(_ post: DraftPost = .ready(replyTarget)) -> SessionSummary {
+    var s = withDrafts("a", [post])
+    switch self {
+    case .failedRemoval: s.removal = removalSession("a", .failed).removal
+    case .duePause: s.pauseDue = .reminder
+    }
+    return s
+  }
+
+  var testDescription: String { rawValue }
+}
+
 private let sessionText = "Good catch, fixed in the next commit."
 
 @MainActor
@@ -460,6 +476,65 @@ private let sessionText = "Good catch, fixed in the next commit."
     #expect(model.keptDrafts.map(\.key) == [MessageDrafts.replyKey(session: "a", ref: "summary:1", number: 2)])
     #expect(model.keptDrafts.map(\.text) == ["Edited."])
     #expect(model.replyField(session: "a", ref: "summary:1", number: 2) === field)
+  }
+
+  @Test(arguments: HiddenItem.allCases)
+  func anEditedReplyWhoseItemIsHiddenIsKeptUntilTheItemComesBack(_ hidden: HiddenItem) {
+    let (model, field) = editedModel()
+
+    apply(hidden.session(), to: model)
+    #expect(model.keptDrafts.map(\.key) == [key])
+    #expect(model.keptDrafts.map(\.text) == ["Edited."])
+
+    apply(withDrafts("a", [.ready(replyTarget)]), to: model)
+    #expect(model.keptDrafts.isEmpty)
+    #expect(model.replyDraft(session: "a", ref: "summary:1", number: 1, initial: "Draft 1") === field)
+    #expect(field.text == "Edited.")
+  }
+
+  /// Keep brings the reply's field back before the next refresh.
+  @Test func keepOfAFailedRemovalTakesTheKeptReplyAwayAtOnce() async throws {
+    let (model, field) = editedModel()
+    apply(HiddenItem.failedRemoval.session(), to: model)
+    try #require(model.keptDrafts.count == 1)
+    model.send = { _, _ in .null }
+
+    model.keepRemoval("a")
+    await settle { model.allSessions.first?.removal == nil }
+
+    #expect(model.keptDrafts.isEmpty)
+    #expect(model.replyField(session: "a", ref: "summary:1", number: 1) === field)
+    #expect(field.text == "Edited.")
+  }
+
+  @Test(arguments: HiddenItem.allCases)
+  func aReplyDiscardedWhileItsItemIsHiddenStartsAgainWithTheSessionsText(_ hidden: HiddenItem) throws {
+    let (model, _) = editedModel()
+    apply(hidden.session(), to: model)
+
+    model.discardKeptDraft(try #require(model.keptDrafts.first))
+    apply(withDrafts("a", [.ready(replyTarget)]), to: model)
+
+    #expect(model.replyDraft(session: "a", ref: "summary:1", number: 1, initial: "Draft 1").text == "Draft 1")
+  }
+
+  @Test(arguments: HiddenItem.allCases)
+  func aHiddenItemKeepsNothingForAReplyThatIsPostedAsEdited(_ hidden: HiddenItem) {
+    let (model, _) = editedModel()
+
+    apply(hidden.session(.posted(replyTarget, url: replyTarget.url, text: "Edited.")), to: model)
+
+    #expect(model.keptDrafts.isEmpty)
+  }
+
+  @Test(arguments: HiddenItem.allCases)
+  func aHiddenItemWhosePostIsUnknownKeepsTheReplyWithItsWarning(_ hidden: HiddenItem) {
+    let (model, _) = editedModel()
+
+    apply(hidden.session(.unknown(replyTarget, error: "HTTP 502")), to: model)
+
+    #expect(model.keptDrafts.map(\.text) == ["Edited."])
+    #expect(model.keptDrafts.map(\.mayBePosted) == [true])
   }
 
   /// A refresh fills in the label and the link of a draft that has none. sbd's own resolved link comes first, and an

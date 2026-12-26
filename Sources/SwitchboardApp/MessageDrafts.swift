@@ -5,7 +5,7 @@ import SwitchboardCore
 /// Text that the user typed and did not send, in a field that the session's item no longer shows.
 struct KeptDraft: Equatable, Identifiable {
   enum Kind: Equatable {
-    /// An edited draft reply, which the item no longer offers for posting.
+    /// An edited draft reply that no shown item offers for posting.
     case reply
     /// The Other answer to a decision.
     case answer
@@ -281,13 +281,15 @@ final class MessageDrafts {
     if !draft.isEmpty { scheduleSave() }
   }
 
-  /// The edited replies that no item of `sessions` offers for posting, the text typed on decisions that no step
+  /// The edited replies that no shown item of `sessions` offers for posting, the text typed on decisions that no step
   /// view shows, and the text typed on cards that closed, in a fixed order. The session's next prompt, a newer card,
-  /// or a prompt card can take the item away, so this looks at the draft and never at the cause. It leaves out a
-  /// draft whose session is not listed, and a reply that the item shows as posted with the same text.
+  /// or a prompt card can take the item away. A failed removal or a due pause can hide it. So this looks at the draft
+  /// and never at the cause. It leaves out a draft whose session is not listed, and a reply that the item lists as
+  /// posted with the same text.
   func keptDrafts(_ sessions: [SessionSummary]) -> [KeptDraft] {
     let listed = Set(sessions.map(\.id))
-    let shown = Self.replyKeys(sessions).union(Self.decisionKeys(sessions.filter { $0.stepList != nil }))
+    let shown = Self.replyKeys(sessions.filter { $0.shownItem != nil })
+      .union(Self.decisionKeys(sessions.filter { $0.stepList != nil }))
       .union(Self.cardKeys(sessions))
     let posted = Self.postedTexts(sessions)
     return drafts.compactMap { key, draft in
