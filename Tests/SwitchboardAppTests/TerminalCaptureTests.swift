@@ -92,7 +92,7 @@ private final class Pane {
   var clipboard: String?
   var clipboardReads = 0
 
-  init(stopped: Bool = false, holding: Bool = false) {
+  init(stopped: Bool = false, holding: Bool = false, queued: Bool = false) {
     program = Program(view.terminal, in: view)
     self.holding = holding
     terminal.newlineOnShiftReturn = true
@@ -100,15 +100,15 @@ private final class Pane {
       clipboardReads += 1
       return clipboard
     }
-    update(stopped: stopped)
+    update(stopped: stopped, queued: queued)
   }
 
   /// The view update that SwiftUI runs after the session's state changes. The view can outlive the pane, because
-  /// AppKit keeps a closed window for a moment.
-  func update(stopped: Bool) {
+  /// AppKit keeps a closed window for a moment. A `queued` session's pane is stopped and has no `wake`.
+  func update(stopped: Bool, queued: Bool = false) {
     view.capture = TerminalCapture(
       hold: { [weak self] in self?.holding == true ? 1 : nil },
-      keysReachClaude: { [weak self] in self?.keysReachClaude ?? false },
+      keysReachClaude: { [weak self] in self?.keysReachClaude ?? false }, showsStopped: { false },
       take: { [weak self] key in
         guard let self else { return }
         taken.append(key)
@@ -118,7 +118,8 @@ private final class Pane {
         case .newline, .delete, .cancel, .other, .click: break
         }
       })
-    view.wake = stopped ? { [weak self] in self?.wakes += 1 } : nil
+    view.wake = stopped && !queued ? { [weak self] in self?.wakes += 1 } : nil
+    view.stopped = stopped
   }
 
   /// The keys that the hold got. A hold can start with an empty text before the text of the first key arrives.
@@ -251,6 +252,23 @@ enum CaptureKeyMode: CaseIterable {
   }
 }
 
+/// Runs `body` with the terminal view of the pane that `root` draws in a window.
+@MainActor
+private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) throws -> T) throws -> T {
+  let host = NSHostingView(rootView: root)
+  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.contentView = host
+  defer { window.close() }
+  host.layoutSubtreeIfNeeded()
+  let view = try #require(host.firstDescendant(PaddedTerminalView.self))
+  defer {
+    view.stopMonitor()
+    view.terminal.terminate()
+  }
+  return try body(view)
+}
+
 /// While sbd has not yet typed the held text, a byte that reaches the pane can answer a dialog.
 @MainActor
 @Suite(.timeLimit(.minutes(2))) struct TerminalCaptureTests {
@@ -368,6 +386,13 @@ enum CaptureKeyMode: CaseIterable {
     pane.update(stopped: false)
 
     #expect(!pane.view.monitorsInput)
+  }
+
+  /// A queued session's pane has no wake action. Without the monitor, its keys would vanish.
+  @Test func aHostedStoppedPaneWithoutAWakeActionMonitorsInput() throws {
+    let monitors = try withHostedPane(TerminalPane(command: ["/bin/cat"], stopped: true)) { $0.monitorsInput }
+
+    #expect(monitors)
   }
 
   /// The list shows that claude runs before sbd has typed the text.
@@ -495,6 +520,82 @@ enum CaptureKeyMode: CaseIterable {
     let sent = try await pane.program.bytes { pane.terminal.paste(self) }
 
     #expect(sent == "")
+    #expect(pane.taken.isEmpty)
+    #expect(pane.wakes == 0)
+  }
+
+  // MARK: A pane whose start is queued
+
+  @Test func aQueuedPaneInstallsTheMonitor() {
+    let pane = Pane(stopped: true, queued: true)
+    defer { pane.program.close() }
+
+    #expect(pane.view.wake == nil)
+    #expect(pane.view.monitorsInput)
+  }
+
+  @Test(arguments: Press.text)
+  func aTextKeyInAQueuedPaneIsTakenAndSendsNothing(_ key: Press) async throws {
+    let pane = Pane(stopped: true, queued: true)
+    defer { pane.program.close() }
+    try await pane.program.start()
+    let held = try #require(key.held)
+
+    let sent = try await pane.program.bytes { try pane.press(key) }
+
+    #expect(sent == "")
+    #expect(pane.takenKeys == [held])
+  }
+
+  @Test func aPasteInAQueuedPaneIsTakenAndSendsNothing() async throws {
+    let pane = Pane(stopped: true, queued: true)
+    defer { pane.program.close() }
+    try await pane.program.start()
+    pane.clipboard = "one\ntwo"
+
+    let sent = try await pane.program.bytes { pane.terminal.paste(self) }
+
+    #expect(sent == "")
+    #expect(pane.takenKeys == [.paste("one\ntwo")])
+  }
+
+  /// tmux drops a key that reaches a stopped pane.
+  @Test(arguments: [Press.returnKey, .keypadEnter, .shiftReturn, .escape, .delete, .tab, .up, .controlC])
+  func anotherKeyInAQueuedPanePassesAndStartsNoHold(_ key: Press) throws {
+    let pane = Pane(stopped: true, queued: true)
+    defer { pane.program.close() }
+    let event = try key.event(in: pane.window)
+
+    #expect(pane.view.handleMonitored(event) === event)
+    #expect(pane.taken.isEmpty)
+    #expect(!pane.holding)
+    #expect(pane.wakes == 0)
+  }
+
+  @Test func aClickInAQueuedPanePassesAndStartsNoHold() throws {
+    let pane = Pane(stopped: true, queued: true)
+    defer { pane.program.close() }
+    let point = pane.terminal.convert(
+      NSPoint(x: pane.terminal.bounds.midX, y: pane.terminal.bounds.midY), to: nil)
+
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+      let event = try #require(NSEvent.mouse(type, at: point, in: pane.window))
+      #expect(pane.view.handleMonitored(event) === event)
+    }
+
+    #expect(pane.taken.isEmpty)
+    #expect(pane.wakes == 0)
+  }
+
+  /// A Codex pane has no capture, because sbd refuses held text for Codex.
+  @Test(arguments: [Press.letter, .returnKey])
+  func aKeyInAQueuedPaneWithoutACapturePasses(_ key: Press) throws {
+    let pane = Pane(stopped: true, queued: true)
+    defer { pane.program.close() }
+    pane.view.capture = nil
+    let event = try key.event(in: pane.window)
+
+    #expect(pane.view.handleMonitored(event) === event)
     #expect(pane.taken.isEmpty)
     #expect(pane.wakes == 0)
   }
@@ -780,7 +881,7 @@ enum CaptureKeyMode: CaseIterable {
 
   // MARK: Right after sbd typed
 
-  /// The view keeps its `wake` until the next list, and a second hold would find text in the prompt.
+  /// The view stays `stopped` until the next list, and a second hold would find text in the prompt.
   @Test func keysGoStraightToAPaneThatIsProvenLive() async throws {
     let pane = Pane(stopped: true)
     defer { pane.program.close() }
@@ -825,10 +926,11 @@ enum CaptureKeyMode: CaseIterable {
     return model
   }
 
-  private func makePane(on model: BoardModel) -> Pane {
+  private func makePane(on model: BoardModel, queued: Bool = false) -> Pane {
     let pane = Pane()
     pane.view.capture = model.terminalCapture(for: "a")
-    pane.view.wake = { [weak model] in model?.wake("a") }
+    pane.view.wake = queued ? nil : { [weak model] in model?.wake("a") }
+    pane.view.stopped = true
     model.setClaudePane(pane.view, for: "a")
     return pane
   }
@@ -880,7 +982,7 @@ enum CaptureKeyMode: CaseIterable {
     #expect(stub.requests("open").count == 1)
   }
 
-  /// The view keeps its `wake` until a list shows claude running, so the paste belongs to the hold.
+  /// The view stays `stopped` until a list shows claude running, so the paste belongs to the hold.
   @Test func aPasteRightAfterTypedGoesThroughSbd() async throws {
     let model = stoppedModel()
     let pane = makePane(on: model)
@@ -1014,7 +1116,7 @@ enum CaptureKeyMode: CaseIterable {
       model.apply(.success([replacement]), followups: nil)
       #expect(model.terminalCapture(for: "a").captures())
       pane.terminal.insertText("に", replacementRange: noRange)
-      await settle { model.held.notices["a"] != nil }
+      await settle { model.held.kept["a"] != nil }
       try pane.press(.returnKey)
     }
 
@@ -1022,7 +1124,7 @@ enum CaptureKeyMode: CaseIterable {
     #expect(typedBySbd == ["a", "に"])
     #expect(stub.requests("type-held").last?["pane"] == "%1 42")
     #expect(stub.requests("type-held").last?["launch"] == 7)
-    #expect(model.held.notices["a"]?.contains("claude started again") == true)
+    #expect(model.held.kept["a"]?.reason.contains("claude started again") == true)
   }
 
   /// A menu takes ⌘V, so the pane sees no key for the paste.
@@ -1059,12 +1161,12 @@ enum CaptureKeyMode: CaseIterable {
       await settle { !stub.requests("type-held").isEmpty }
       for key in [Press.letter, .returnKey] { try pane.press(key) }
       stub.release("type-held")
-      await settle { model.held.notices["a"] != nil }
+      await settle { model.held.kept["a"] != nil }
       for key in [Press.letter, .returnKey, .escape] { try pane.press(key) }
     }
 
     #expect(sent == "")
-    #expect(model.held.notices["a"] != nil)
+    #expect(model.held.kept["a"] != nil)
     #expect(stub.ops == ["open", "type-held"])
   }
 
@@ -1096,12 +1198,14 @@ enum CaptureKeyMode: CaseIterable {
       stub.finish()
       pane.program.close()
     }
-    stub.answer("open", .failure(APIError("the host is asleep")))
-    stub.hold("open")
+    try stub.answerHeld(Self.typed)
+    stub.hold("type-held")
     try pane.press(.letter)
+    await settle { !stub.requests("type-held").isEmpty }
+    try pane.press(.escape)
     pane.compose("´")
 
-    stub.release("open")
+    stub.release("type-held")
     await settle { model.held.notices["a"] != nil }
 
     #expect(!pane.terminal.hasMarkedText())
@@ -1117,16 +1221,135 @@ enum CaptureKeyMode: CaseIterable {
       stub.finish()
       pane.program.close()
     }
-    stub.answer("open", .failure(APIError("the host is asleep")))
+    stub.hold("open")
     try pane.press(.letter)
+    try pane.press(.escape)
     await settle { model.held.inputs["a"]?.isQuiet == true }
     try #require(model.held.inputs["a"]?.isQuiet == true)
     pane.compose("に")
 
+    model.apply(.success(model.allSessions), followups: nil)
     if byClick { model.handleHeld(.key(.click), "a") }
     await settle { model.held.inputs["a"] == nil }
 
     try #require(model.held.inputs["a"] == nil)
+    #expect(!pane.terminal.hasMarkedText())
+  }
+
+  /// The list can still show a claude that has just stopped. Its pane would lose the key.
+  @Test func aKeyAfterADismissReachesThePaneOnlyAfterANewList() async throws {
+    let model = stoppedModel()
+    let pane = makePane(on: model)
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
+    try await pane.program.start()
+    try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude is not running"))
+    stub.hold("type-held")
+    try pane.press(.letter)
+    await settle { !stub.requests("type-held").isEmpty }
+    let running = [needsItem("a", state: .waiting)]
+    let earlier = model.beginRefresh()
+    model.apply(.success(running), followups: nil)
+    stub.release("type-held")
+    await settle { model.held.kept["a"] != nil }
+    let b = Press("b", "b", code: 11, held: .text("b"))
+
+    model.dismissKeptText("a")
+    model.apply(.success(running), followups: nil, began: earlier)
+    let lost = try await pane.program.bytes { try pane.press(b) }
+
+    #expect(lost == "")
+    #expect(model.held.kept["a"]?.text == "b")
+
+    model.dismissKeptText("a")
+    model.apply(.success(running), followups: nil)
+    let sent = try await pane.program.bytes { try pane.press(b) }
+
+    #expect(sent == "b")
+    #expect(model.held.kept["a"] == nil)
+  }
+
+  /// The view last redrew while claude ran, and the list has shown since that claude stopped.
+  @Test func aPasteBeforeThePaneRedrawsAsStoppedStartsAHold() async throws {
+    let model = appliedModel([needsItem("a", state: .waiting)])
+    model.send = stub.send
+    let pane = makePane(on: model)
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
+    stub.hold("open")
+    try await pane.program.start()
+    pane.view.stopped = false
+    pane.clipboard = "new draft"
+    model.apply(.success([stoppedSession()]), followups: nil)
+
+    let sent = try await pane.program.bytes { pane.terminal.paste(self) }
+
+    #expect(sent == "")
+    #expect(model.held.inputs["a"]?.text == "new draft")
+  }
+
+  /// The commit of text that the user still composes has nowhere to go but the card, because a dialog could get it.
+  @Test func dismissDuringACompositionForgetsTheOldTextAndKeepsTheComposedText() async throws {
+    let model = stoppedModel()
+    let pane = makePane(on: model)
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
+    try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude is working"))
+    try pane.press(.letter)
+    await settle { model.held.kept["a"] != nil }
+    pane.compose("に")
+
+    model.dismissKeptText("a")
+    #expect(model.held.kept["a"] == nil)
+    #expect(pane.terminal.hasMarkedText())
+    pane.terminal.insertText("に", replacementRange: noRange)
+
+    #expect(model.held.kept["a"]?.text == "に")
+  }
+
+  /// The app keeps text that sbd refuses, so the text that the user composes at its end is kept too, whether the
+  /// composition began before the refusal or in the quiet second after it.
+  @Test(arguments: [true, false])
+  func markedTextGoesOnAfterTheTextIsKeptAndItsCommitIsKeptToo(composingBefore: Bool) async throws {
+    let model = appliedModel([queuedSession()])
+    model.send = stub.send
+    let pane = makePane(on: model, queued: true)
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
+    try await pane.program.start()
+    try stub.answerHeld(HeldText.Reply(outcome: .refused, reason: "claude is working"))
+    stub.hold("type-held")
+
+    let sent = try await pane.program.bytes {
+      try pane.press(.letter)
+      #expect(stub.ops == [])
+      model.apply(.success([needsItem("a", state: .waiting)]), followups: nil)
+      await settle { !stub.requests("type-held").isEmpty }
+      if composingBefore { pane.compose("に") }
+      stub.release("type-held")
+      await settle { model.held.kept["a"] != nil }
+      if !composingBefore { pane.compose("に") }
+      #expect(model.held.kept["a"]?.text == "a")
+      try await Task.sleep(for: .milliseconds(1_500))
+      #expect(pane.terminal.hasMarkedText())
+      #expect(model.terminalCapture(for: "a").captures())
+      pane.terminal.insertText("に", replacementRange: noRange)
+      model.apply(.success(model.allSessions), followups: nil)
+      await settle { model.held.inputs["a"] == nil }
+    }
+
+    #expect(sent == "")
+    #expect(model.held.kept["a"]?.text == "aに")
+    #expect(model.held.inputs["a"] == nil)
+    #expect(model.held.notices["a"] == nil)
     #expect(!pane.terminal.hasMarkedText())
   }
 
@@ -1178,23 +1401,15 @@ enum CaptureKeyMode: CaseIterable {
 
   /// tmux draws claude's screen again when the size changes.
   @Test func theTerminalKeepsItsColumnsAndRowsUnderTheOverlay() throws {
-    func size(_ held: HeldInput?, _ notice: String?) throws -> [Int] {
+    func size(_ held: HeldInput?, _ notice: String?, kept: String? = nil) throws -> [Int] {
       let store = HeldInputStore()
       store.inputs["a"] = held
       store.notices["a"] = notice
+      store.kept["a"] = kept.map { KeptText(text: $0, reason: "claude is working") }
       let pane = TerminalPane(command: ["/bin/cat"])
-        .overlay(alignment: .bottom) { HeldInputOverlay(store: store, id: "a") }
-      let host = NSHostingView(rootView: pane)
-      let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-      window.isReleasedWhenClosed = false
-      window.contentView = host
-      host.layoutSubtreeIfNeeded()
-      let view = try #require(host.firstDescendant(PaddedTerminalView.self))
-      defer {
-        view.terminal.terminate()
-        window.close()
-      }
-      let size = view.terminal.terminalStateSnapshot().dimensions
+        .overlay(alignment: .bottom) { HeldInputOverlay(store: store, id: "a") {} }
+        .overlay(alignment: .top) { KeptTextCard(store: store, id: "a") {} }
+      let size = try withHostedPane(pane) { $0.terminal.terminalStateSnapshot().dimensions }
       return [size.cols, size.rows]
     }
     let plain = try size(nil, nil)
@@ -1202,6 +1417,7 @@ enum CaptureKeyMode: CaseIterable {
     #expect(plain.allSatisfy { $0 > 10 })
     #expect(try size(held(String(repeating: "line\n", count: 40)), nil) == plain)
     #expect(try size(nil, String(repeating: "Your text was discarded. ", count: 20)) == plain)
+    #expect(try size(held("x"), nil, kept: String(repeating: "line\n", count: 40)) == plain)
   }
 
   @Test func theOverlayShowsTheEndOfALongText() {
@@ -1210,8 +1426,9 @@ enum CaptureKeyMode: CaseIterable {
   }
 
   /// sbd refuses held text for Codex, so a hold would lose all of it.
-  @Test func onlyAClaudeSessionsPaneHoldsInput() {
-    var session = stoppedSession()
+  @Test(arguments: [true, false])
+  func onlyAClaudeSessionsPaneHoldsInput(queued: Bool) {
+    var session = queued ? queuedSession() : stoppedSession()
     #expect(SessionView.canHoldInput(session))
 
     session.agent = .codex
@@ -1222,7 +1439,7 @@ enum CaptureKeyMode: CaseIterable {
   /// The terminal shows what the prompt holds, so the overlay shows only the rest.
   @Test func theOverlayShowsOnlyWhatThePromptDoesNotHoldYet() {
     var held = held("ab")
-    _ = held.handle(.opened, now: 0)
+    _ = held.handle(.opened(), now: 0)
     _ = held.handle(.tick, now: 0)
     #expect(HeldInputOverlay.shows(held))
     #expect(held.unsent == "ab")
@@ -1244,12 +1461,128 @@ enum CaptureKeyMode: CaseIterable {
   @Test func theOverlayNamesEscOnlyWhileItCanStillDiscard() {
     var held = held("x")
     #expect(
-      HeldInputOverlay.status(held)
+      HeldInputOverlay.status(held, waitReason: nil)
         == "Waiting for claude's prompt. Return won't send this text. Esc discards it.")
-    _ = held.handle(.opened, now: 0)
+    _ = held.handle(.opened(), now: 0)
 
     _ = held.handle(.key(.cancel), now: 0)
 
-    #expect(HeldInputOverlay.status(held) == "Discarding this text…")
+    #expect(HeldInputOverlay.status(held, waitReason: nil) == "Discarding this text…")
+  }
+
+  /// The reason comes from the last list, so the hold holds no copy that can be old.
+  @Test(
+    arguments: [
+      ("queued: 1 of 1 live, 2nd in line", "claude hasn't started yet (queued: 1 of 1 live, 2nd in line)."),
+      (nil, "claude hasn't started yet."),
+    ] as [(String?, String)])
+  func theOverlayShowsWhyAQueuedStartWaits(_ reason: String?, _ start: String) {
+    var held = HeldInput(queued: 1)
+    _ = held.handle(.key(.text("x")), now: 0)
+
+    #expect(HeldInputOverlay.shows(held))
+    #expect(
+      HeldInputOverlay.status(held, waitReason: reason)
+        == "\(start) sbd types this text into its prompt once it starts. Return won't send it. Esc discards it.")
+  }
+
+  // MARK: The kept card
+
+  private func keptStore(_ text: String) -> HeldInputStore {
+    let store = HeldInputStore()
+    store.kept["a"] = KeptText(text: text, reason: "claude is working")
+    store.kept["b"] = KeptText(text: "another session's", reason: "claude is working")
+    return store
+  }
+
+  /// The card shows only the last lines, and Copy must give the user all of them.
+  @Test func theKeptCardCopiesAllOfTheTextAndKeepsIt() throws {
+    let text = (1...20).map { "line \($0)" }.joined(separator: "\n")
+    let store = keptStore(text)
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let hosted = HostedView(
+      KeptTextCard(store: store, id: "a") {}.environment(\.copyPasteboard, board.name))
+    let button = try #require(hosted.elements.button("Copy text"))
+
+    #expect(button.press())
+
+    #expect(board.string(forType: .string) == text)
+    #expect(store.kept["a"]?.text == text)
+  }
+
+  @Test func aSessionWithoutTerminalsShowsItsKeptText() throws {
+    var session = stoppedSession()
+    session.cleanup = CleanupStatus(state: .removed)
+    try #require(!session.hasTerminals)
+    let model = appliedModel([session])
+    model.held.kept["a"] = KeptText(text: "x", reason: "claude is working")
+
+    let hosted = HostedView(SessionView(session: session).environmentObject(model).inlineLinks(model))
+
+    #expect(hosted.elements.button("Copy text") != nil)
+  }
+
+  /// The hold that handed back the text takes the keys for one more second.
+  @Test func dismissForgetsOnlyThatSessionsKeptTextAndFreesTheKeys() throws {
+    var session = stoppedSession()
+    session.cleanup = CleanupStatus(state: .removed)
+    let model = appliedModel([session, stoppedSession("b")])
+    var held = held("x")
+    _ = held.handle(.openFailed("no"), now: nowMs())
+    try #require(held.isQuiet)
+    model.held.inputs["a"] = held
+    for id in ["a", "b"] { model.held.kept[id] = KeptText(text: id, reason: "claude is working") }
+    let hosted = HostedView(SessionView(session: session).environmentObject(model).inlineLinks(model))
+    let button = try #require(hosted.elements.button("Dismiss"))
+
+    #expect(button.press())
+
+    #expect(model.held.kept["a"] == nil)
+    model.apply(.success([session, stoppedSession("b")]), followups: nil)
+    #expect(model.held.inputs["a"] == nil)
+    #expect(model.held.kept["b"]?.text == "b")
+  }
+
+  /// The card can lie over a dialog that the user must answer in the terminal. A click on its text reaches the
+  /// terminal, one press of Dismiss removes it, and the terminal keeps the keys.
+  @Test func onePressDismissesTheKeptCardAndLeavesTheTerminalUsable() throws {
+    HostedView.accessibilityOn
+    let store = keptStore("a line of the kept text")
+    let pane = TerminalPane(command: ["/bin/cat"]).overlay(alignment: .top) {
+      KeptTextCard(store: store, id: "a") { store.kept["a"] = nil }
+    }
+    try withHostedPane(pane) { view in
+      let window = try #require(view.window)
+      let host = try #require(window.contentView)
+      window.makeFirstResponder(view.terminal)
+      let elements = HostedView.elements(under: host)
+      @MainActor func center(_ element: HostedElement) throws -> NSPoint {
+        let area = try #require(element.object as? any NSAccessibilityElementProtocol).accessibilityFrame()
+        return window.convertPoint(fromScreen: NSPoint(x: area.midX, y: area.midY))
+      }
+      let dismiss = try #require(elements.button("Dismiss"))
+      let button = try center(dismiss)
+      let texts = try ["claude is working", "a line of the kept text"].map { text in
+        try center(
+          try #require(
+            elements.first {
+              $0.role == "AXStaticText" && ($0.object.value(forKey: "accessibilityValue") as? String) == text
+            }))
+      }
+      @MainActor func reachesTerminal(_ point: NSPoint) -> Bool {
+        host.superview?.hitTest(point)?.isDescendant(of: view) == true
+      }
+      #expect(!reachesTerminal(button))
+      for text in texts { #expect(reachesTerminal(text)) }
+
+      #expect(dismiss.press())
+      RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+      host.layoutSubtreeIfNeeded()
+
+      #expect(store.kept["a"] == nil)
+      #expect(reachesTerminal(button))
+      #expect(window.firstResponder === view.terminal)
+    }
   }
 }

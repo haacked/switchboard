@@ -197,6 +197,8 @@ extension Service {
   /// that its record holds, and a start that gave up stays given up. Each session on a hogli site whose box was
   /// starting or waited to retry gets back the start that it queued. `load` calls it.
   func resumeBoxSessions() {
+    let now = nowMs()
+    var firstStarts: [Session] = []
     for e in entries.values {
       if e.session.box != nil { registerBoxSite(e.session, listening: false) }
       requeueHeldStart(e)
@@ -216,11 +218,16 @@ extension Service {
       guard !e.session.started else { continue }
       let ended = fact?.state == .failed
       boxCreations[e.session.id] = BoxCreation(ended: ended)
-      // The queued start lives in memory, so it is queued again here.
-      if !ended {
-        entries[e.session.id]?.queuedSince = e.session.created
-        entries[e.session.id]?.queuedTrigger = .create
-      }
+      // The queued start lives in memory, so it is queued again below. A pause or a reclaim dropped it before the
+      // restart.
+      if !ended, e.session.startHold == nil, e.session.pendingPause == nil { firstStarts.append(e.session) }
+    }
+    // The starts keep their order. Each gets a time that no earlier start of its session had, because that time names
+    // the start that text held in the app waits for.
+    firstStarts.sort { ($0.created, $0.id) < ($1.created, $1.id) }
+    for (i, session) in firstStarts.enumerated() {
+      entries[session.id]?.queuedSince = now - Int64(firstStarts.count - i)
+      entries[session.id]?.queuedTrigger = .create
     }
   }
 

@@ -452,7 +452,8 @@ enum TerminalDropTests {
       var taken: [HeldInput.Key] = []
       hold = atDrop
       view.capture = TerminalCapture(
-        hold: { [unowned self] in hold }, keysReachClaude: { true }, take: { taken.append($0) })
+        hold: { [unowned self] in hold }, keysReachClaude: { true }, showsStopped: { false }, take: { taken.append($0) }
+      )
       #expect(drop(boards.board([boards.promise("shot.png")])))
       try #require(source.calls.count == 1)
 
