@@ -1180,7 +1180,7 @@ final class BoardModel: ObservableObject {
         keeping: Set(list.map(MessageDrafts.key)).union(MessageDrafts.decisionKeys(list))
           .union(MessageDrafts.replyKeys(list)).union(MessageDrafts.operatorAnswerKeys(list))
           .union(MessageDrafts.cardKeys(list))
-          .union(keptDrafts.map(\.key)).union(messageDrafts.sentKeys))
+          .union(keptDrafts.map(\.key)))
       let ids = Set(list.map(\.id))
       if decisionSteps.keys.contains(where: { !ids.contains($0) }) {
         decisionSteps = decisionSteps.filter { ids.contains($0.key) }
@@ -1715,10 +1715,9 @@ final class BoardModel: ObservableObject {
   /// `sent` runs only when sbd accepted the message. A second send to the
   /// same session does nothing until sbd answers the first. Each image is a
   /// file name and the image's bytes. `ref` names the Inbox item that the
-  /// message answers. With `typed`, the user wrote the message, so the app stores a copy of it that outlives the
-  /// session, until sbd accepts this message or a later typed one.
+  /// message answers.
   func send(
-    _ id: String, _ text: String, images: [(name: String, data: Data)] = [], ref: String? = nil, typed: Bool = false,
+    _ id: String, _ text: String, images: [(name: String, data: Data)] = [], ref: String? = nil,
     sent: (() -> Void)? = nil
   ) {
     // The images' base64 text is large. A repeat press returns before the send builds it.
@@ -1730,27 +1729,10 @@ final class BoardModel: ObservableObject {
     if !images.isEmpty { args["images"] = .array(images.map { Attachments.json(name: $0.name, data: $0.data) }) }
     // A slash command runs a Claude Code command, such as /compact, and doesn't answer the item.
     let answers = ref != nil && text.drop(while: \.isWhitespace).first != "/"
-    let accepted = typed ? noteSent(text, images: images, to: id, route: "message") : nil
     performOnce(
-      id, in: \.sending, "send", args,
-      then: { _ in
-        accepted?()
-        sent?()
-      },
+      id, in: \.sending, "send", args, then: { _ in sent?() },
       advance: inboxAdvance(for: id, finishes: answers && inboxItemFinishes(id, message: true)))
   }
-
-  /// Stores a copy of a message before sbd answers, because the session can go first. The caller runs the closure
-  /// once sbd accepts the message.
-  private func noteSent(
-    _ text: String, images: [(name: String, data: Data)] = [], to session: String, route: String
-  ) -> () -> Void {
-    let key = messageDrafts.noteSent(
-      text, images: images, to: session, name: sessionNames.name(session), route: route)
-    return { [messageDrafts] in messageDrafts.removeSent(key) }
-  }
-
-  func keptImages(_ kept: KeptDraft) -> [MessageField.Draft.Image] { messageDrafts.images(for: kept.key) }
 
   /// Opens the window when the user has closed it. The always-present menu bar item sets this.
   var showWindow: (() -> Void)?
@@ -1993,12 +1975,11 @@ final class BoardModel: ObservableObject {
   /// `threads` are the root ids of the review threads to fix. sbd fixes the
   /// legit threads when it is nil. `seen` are the root ids of the covered
   /// threads that the card showed. sbd refuses Address when another thread is
-  /// covered now. `sent` runs once sbd accepts the choice. With `typed`, the user wrote `text` in the message field, so
-  /// the app stores a copy of it, as `send` does.
+  /// covered now. `sent` runs once sbd accepts the choice.
   func choose(
     _ session: String, ref: String, option number: Int, action: TriageAction, label: String? = nil,
     message: String? = nil, text: String? = nil, threads: Set<Int64>? = nil, seen: Set<Int64>? = nil,
-    typed: Bool = false, sent: (() -> Void)? = nil
+    sent: (() -> Void)? = nil
   ) {
     let key = "\(session)/\(number)"
     // The Board's merge buttons read `merging`, so a merge from the card shows there too.
@@ -2016,13 +1997,8 @@ final class BoardModel: ObservableObject {
     if let threads { args["threads"] = Self.threadIDs(threads) }
     if let seen { args["seen"] = Self.threadIDs(seen) }
     if merge { merging.insert(session) }
-    let accepted = typed ? text.map { noteSent($0, to: session, route: "\(ref)/\(number)") } : nil
     perform(
-      "choose", args, on: action.isSlow ? slowWork : nil,
-      then: { _ in
-        accepted?()
-        sent?()
-      },
+      "choose", args, on: action.isSlow ? slowWork : nil, then: { _ in sent?() },
       finally: {
         self.choosing.remove(key)
         self.choosingRefs[key] = nil

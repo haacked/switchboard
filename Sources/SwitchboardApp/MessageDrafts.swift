@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import SwitchboardCore
 
-/// Text that the user typed in a field that the app no longer shows, and that sbd hasn't accepted.
+/// Text that the user typed and did not send, in a field that the session's item no longer shows.
 struct KeptDraft: Equatable, Identifiable {
   enum Kind: Equatable {
     /// An edited draft reply, which the item no longer offers for posting.
@@ -15,8 +15,6 @@ struct KeptDraft: Equatable, Identifiable {
     case cardMessage
     /// The typed answer to a question on a question card.
     case cardAnswer
-    /// A message that the user sent and sbd hasn't accepted, which is kept once its session is gone.
-    case message
   }
 
   let key: String
@@ -28,10 +26,6 @@ struct KeptDraft: Equatable, Identifiable {
   var question: String?
   var url: String?
   var mayBePosted = false
-  /// The name of the session that the user sent the text to, when that session is gone.
-  var goneSession: String?
-  /// How many images the draft holds.
-  var images = 0
 
   var id: String { key }
 }
@@ -156,9 +150,6 @@ final class MessageDrafts {
 
   private static let replyKeyPrefix = "reply:"
 
-  /// The prefix of the key of a sent message's copy, with the session, the route, and an id of the send after it.
-  private static let sentKeyPrefix = "sent:"
-
   /// The kind and the session of a key whose draft `keptDrafts` can return, or nil for any other key. A session id
   /// holds no "/".
   private static func keptTarget(_ key: String) -> (kind: KeptDraft.Kind, session: String)? {
@@ -170,8 +161,6 @@ final class MessageDrafts {
       (kind, prefix) = (key.hasSuffix("/ask") ? .question : .answer, decisionKeyPrefix)
     } else if key.hasPrefix(cardKeyPrefix) {
       (kind, prefix) = (key.hasSuffix("/message") ? .cardMessage : .cardAnswer, cardKeyPrefix)
-    } else if key.hasPrefix(sentKeyPrefix) {
-      (kind, prefix) = (.message, sentKeyPrefix)
     } else {
       return nil
     }
@@ -271,38 +260,6 @@ final class MessageDrafts {
     draft.post.target?.url ?? draft.replyTo.flatMap { (try? ReplyTarget.parse($0)) == nil ? nil : $0 }
   }
 
-  /// Stores a copy of a message that the user sends to the session named `name`. The field can't keep the message,
-  /// because the user can change it before sbd answers, and it goes with its session. `route` names the request that
-  /// carries the message. A route has one request at a time. Returns the copy's key.
-  func noteSent(
-    _ text: String, images: [(name: String, data: Data)] = [], to session: String, name: String, route: String
-  ) -> String {
-    let copy = MessageField.Draft()
-    copy.text = text
-    for image in images { copy.append(id: UUID(), name: image.name, data: image.data) }
-    copy.source = MessageField.DraftSource(sentTo: name)
-    // The time puts the copies in the order of their sends.
-    let sent = Int64(Date().timeIntervalSince1970 * 1000)
-    let key = "\(Self.sentKeyPrefix)\(session)/\(route)/\(sent)-\(UUID().uuidString)"
-    add(copy, for: key)
-    scheduleSave()
-    return key
-  }
-
-  /// Drops the copy with the key, which sbd accepted, and the earlier copies of its session and route. Another
-  /// route's request can still be on its way.
-  func removeSent(_ key: String) {
-    guard let end = key.lastIndex(of: "/") else { return }
-    for other in sentKeys where other.hasPrefix(key[...end]) { remove(other) }
-  }
-
-  /// The images of the draft with the key. Unlike `draft(for:)`, it makes no draft, so a view that still shows a
-  /// removed draft doesn't bring it back.
-  func images(for key: String) -> [MessageField.Draft.Image] { drafts[key]?.images ?? [] }
-
-  /// The keys of the copies of sent messages. No field shows them, so a prune keeps them.
-  var sentKeys: Set<String> { Set(drafts.keys.filter { $0.hasPrefix(Self.sentKeyPrefix) }) }
-
   /// Records that a post of the reply is on its way. The item can go before a refresh lists the draft as posting.
   func notePosting(_ key: String) {
     guard let draft = drafts[key] else { return }
@@ -327,29 +284,21 @@ final class MessageDrafts {
   /// The edited replies that no item of `sessions` offers for posting, the text typed on decisions that no step
   /// view shows, and the text typed on cards that closed, in a fixed order. The session's next prompt, a newer card,
   /// or a prompt card can take the item away, so this looks at the draft and never at the cause. It leaves out a
-  /// reply that the item shows as posted with the same text. For a session that is not listed, it returns only the
-  /// copies of the messages that the user sent and sbd hasn't accepted.
+  /// draft whose session is not listed, and a reply that the item shows as posted with the same text.
   func keptDrafts(_ sessions: [SessionSummary]) -> [KeptDraft] {
     let listed = Set(sessions.map(\.id))
     let shown = Self.replyKeys(sessions).union(Self.decisionKeys(sessions.filter { $0.stepList != nil }))
       .union(Self.cardKeys(sessions))
     let posted = Self.postedTexts(sessions)
     return drafts.compactMap { key, draft in
-      guard let (kind, session) = Self.keptTarget(key) else { return nil }
-      let gone = !listed.contains(session)
-      if kind == .message {
-        guard gone else { return nil }
-      } else {
-        guard !gone, !shown.contains(key), draft.isEdited,
-          posted[key] != TriageDrafts.trimBlankLines(draft.text)
-        else { return nil }
-      }
+      guard let (kind, session) = Self.keptTarget(key), listed.contains(session), !shown.contains(key), draft.isEdited,
+        posted[key] != TriageDrafts.trimBlankLines(draft.text)
+      else { return nil }
       return KeptDraft(
         key: key, kind: kind, session: session, text: draft.text,
         label: draft.source?.label ?? (kind == .answer || kind == .question ? Self.decisionLabel(key) : nil),
         question: draft.source?.question, url: draft.source?.url,
-        mayBePosted: draft.source?.mayBePosted == true, goneSession: gone ? draft.source?.sentTo ?? session : nil,
-        images: draft.images.count)
+        mayBePosted: draft.source?.mayBePosted == true)
     }.sorted { $0.key.compare($1.key, options: .numeric) == .orderedAscending }
   }
 

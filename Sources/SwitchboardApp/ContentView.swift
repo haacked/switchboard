@@ -111,9 +111,6 @@ struct ContentView: View {
         if let error = model.actionError {
           WarningBanner(error) { Button("Dismiss") { model.actionError = nil } }
         }
-        // No session's view or Inbox row can show these.
-        let gone = model.goneSessionDrafts
-        if !gone.isEmpty { KeptDraftsStrip(drafts: gone) }
         // A stall's elapsed time grows with the clock alone, while `pollHealth` stays the same.
         TimelineView(.everyMinute) { _ in
           VStack(spacing: 0) { ForEach(model.pollHealth.lines(), id: \.self) { WarningBanner($0) } }
