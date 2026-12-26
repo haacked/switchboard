@@ -150,8 +150,8 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
   }
 
   /// The app can miss sbd's reply to a request that sbd recorded, so no label says that the text wasn't sent.
-  @Test(arguments: [KeptDraft.Kind.answer, .question])
-  func keptDecisionTextDoesNotSayWhetherItWasSent(_ kind: KeptDraft.Kind) {
+  @Test(arguments: [KeptDraft.Kind.answer, .question, .cardMessage, .cardAnswer])
+  func keptTextDoesNotSayWhetherItWasSent(_ kind: KeptDraft.Kind) {
     let kept = Self.kept([kind])
     for text in [kept[0].caption, kept[0].noun, KeptDraft.summary(kept), KeptDraft.title(kept)] {
       #expect(!text.localizedCaseInsensitiveContains("sent"), "\(text)")
@@ -271,14 +271,6 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
   }
 
   // MARK: A relaunch
-
-  /// A model on the drafts of `folder` that has applied `s`, as the app after a launch.
-  private func launched(_ folder: String, _ s: SessionSummary) -> BoardModel {
-    _ = NSApplication.shared
-    let model = BoardModel(client: offlineClient(), draftsFolder: folder)
-    apply(s, to: model)
-    return model
-  }
 
   /// An older app saved no header and no question.
   @Test func textThatAnOlderAppSavedNamesItsDecisionByNumber() throws {
