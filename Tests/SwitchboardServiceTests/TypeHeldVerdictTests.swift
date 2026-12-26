@@ -12,35 +12,42 @@ import Testing
   static let now = launch + 60_000
   static let pid = 4242
 
-  enum Outcome { case ready, wait, refused }
+  enum Outcome { case ready, wait, queued, refused }
 
   /// One condition, and the change that makes it hold for the session `s1`. The change runs on the state queue.
   typealias Condition = Named<@Sendable (Service) -> Void>
 
   /// Runs `change` on a ready session, and returns the verdict and the reason of a refusal.
   static func verdict(
-    launch asked: Int64? = nil, continues: Bool = false, at time: Int64 = now,
+    launch asked: Int64? = nil, continues: Bool = false, fromQueue: Int64? = nil, at time: Int64 = now,
     _ change: (Service) -> Void = { _ in }
   ) throws -> (outcome: Outcome, reason: String?) {
     var result: (Outcome, String?) = (.ready, nil)
     try withService { service, _ in
       result = service.queue.sync {
-        var entry = Service.Entry(session: makeSession("s1", name: "t"))
-        entry.facts.apply(Event(id: 1, session: "s1", t: launch, kind: "resumed", data: ["trigger": "open"]))
-        entry.facts.apply(Event(id: 2, session: "s1", t: start, kind: "SessionStart", data: ["source": "resume"]))
-        service.entries["s1"] = entry
-        showClaude(service)
+        addReadySession(service)
         change(service)
-        return read(service.heldVerdict("s1", launch: asked, continues: continues, now: time))
+        return read(
+          service.heldVerdict("s1", launch: asked, continues: continues, fromQueue: fromQueue, now: time))
       }
     }
     return result
+  }
+
+  /// Adds the session `s1`, whose idle claude shows an empty prompt box. It runs on the state queue.
+  static func addReadySession(_ service: Service) {
+    var entry = Service.Entry(session: makeSession("s1", name: "t"))
+    entry.facts.apply(Event(id: 1, session: "s1", t: launch, kind: "resumed", data: ["trigger": "open"]))
+    entry.facts.apply(Event(id: 2, session: "s1", t: start, kind: "SessionStart", data: ["source": "resume"]))
+    service.entries["s1"] = entry
+    showClaude(service)
   }
 
   static func read(_ verdict: Service.HeldVerdict) -> (Outcome, String?) {
     switch verdict {
     case .ready: (.ready, nil)
     case .wait: (.wait, nil)
+    case .queued: (.queued, nil)
     case .refused(let reason): (.refused, reason)
     }
   }
@@ -98,6 +105,12 @@ import Testing
     $0.entries["s1"]?.session.removal = Removal(
       requested: start, notBefore: start, worktree: false, branch: false, remoteBranch: false, resolve: [])
   }
+  /// Only `startHold` covers a reclaim.
+  private static let reclaimed = Condition("a reclaim") {
+    $0.entries["s1"]?.session.reclaim = Box(
+      Reclaim(state: .reclaimed, at: start, repository: "acme/widgets", paths: []))
+  }
+  private static let capped = Condition("a start that waits for the live cap") { $0.entries["s1"]?.queuedSince = start }
   private static let turn = Condition("a turn that runs") { $0.entries["s1"]?.facts.turnRunning = true }
   private static let permission = Condition("an open permission") { $0.entries["s1"]?.facts.openPermission = call }
 
@@ -112,13 +125,7 @@ import Testing
       let pause = Pause(by: .claude, reason: "wait for Alex", since: start)
       $0.entries["s1"]?.session.atTurnEnd = Box(.pause(pause, requested: start))
     },
-    // Only `startHold` covers a reclaim.
-    Condition("a reclaim") {
-      $0.entries["s1"]?.session.reclaim = Box(
-        Reclaim(state: .reclaimed, at: start, repository: "acme/widgets", paths: []))
-    },
-    Condition("a start that waits for the live cap") { $0.entries["s1"]?.queuedSince = start },
-    stopped,
+    reclaimed, stopped,
     Condition("a dead Claude pane") {
       $0.mac.snapshot.panes[$0.paneName("s1", .claude)] = PaneRow(pid: pid, dead: true, clients: 0)
     },
@@ -181,7 +188,7 @@ import Testing
 
   /// A message that arrived after the first part of the held text waits for the prompt box to empty, so the rest of
   /// the text must not wait for the message. Every other reason still holds for the rest.
-  @Test(arguments: waits + refusals)
+  @Test(arguments: waits + refusals + [capped])
   func theRestOfHeldTextWaitsOnlyForNoQueuedMessage(_ condition: Condition) throws {
     let first = try Self.verdict(launch: Self.launch, condition.value)
     let rest = try Self.verdict(launch: Self.launch, continues: true, condition.value)
@@ -216,6 +223,117 @@ import Testing
       }
 
       #expect(outcome == .wait)
+    }
+  }
+
+  // MARK: A queued start
+
+  /// A start that waits for the live cap has no claude yet.
+  private static func queueStart(_ service: Service) {
+    stopped.value(service)
+    capped.value(service)
+  }
+
+  @Test(arguments: [nil, start])
+  func aQueuedStartIsNoRefusalForTextThatNamesNoLaunch(fromQueue: Int64?) throws {
+    #expect(try Self.verdict(fromQueue: fromQueue, Self.queueStart).outcome == .queued)
+  }
+
+  /// A launch or a pane ties the text to a claude that is gone.
+  @Test(arguments: [(launch, false), (launch, true), (nil, true)] as [(Int64?, Bool)])
+  func aQueuedStartRefusesTextThatIsTiedToAnEarlierClaude(_ asked: Int64?, continues: Bool) throws {
+    let verdict = try Self.verdict(launch: asked, continues: continues, Self.queueStart)
+
+    #expect(verdict.outcome == .refused)
+    #expect(verdict.reason?.isEmpty == false)
+  }
+
+  @Test(arguments: [paused, deleted, reclaimed])
+  func aRefusalComesBeforeAQueuedStart(_ refusal: Condition) throws {
+    let expected = try #require(try Self.verdict(refusal.value).reason)
+
+    let both = try Self.verdict {
+      Self.queueStart($0)
+      refusal.value($0)
+    }
+
+    #expect(both.outcome == .refused)
+    #expect(both.reason == expected)
+  }
+
+  /// The start that the text waited for can run, stop, and queue again before the app asks.
+  @Test func anotherQueuedStartRefusesTheText() throws {
+    let verdict = try Self.verdict(fromQueue: Self.start - 1, Self.queueStart)
+
+    #expect(verdict.outcome == .refused)
+    #expect(verdict.reason == Self.otherStart)
+  }
+
+  private static let otherStart = "claude's start is not the one that your text waited for"
+
+  /// The user typed for the claude that the queued start runs. Another start since then can be anyone's, also one that
+  /// an earlier queued start ran.
+  @Test(arguments: [nil, start - 1, start + 1])
+  func onlyTheLaunchFromTheQueueTakesTextThatWaitedInIt(other: Int64?) throws {
+    let queued = try Self.verdict(fromQueue: Self.start) { $0.entries["s1"]?.startedFromQueue = Self.start }
+    let refused = try Self.verdict(fromQueue: Self.start) { $0.entries["s1"]?.startedFromQueue = other }
+
+    #expect(queued.outcome == .ready)
+    #expect(refused.outcome == .refused)
+    #expect(refused.reason == Self.otherStart)
+  }
+
+  @Test(arguments: [start, nil])
+  func textThatWaitedInTheQueueWaitsOnlyForTheClaudeFromIt(startedFromQueue: Int64?) throws {
+    let verdict = try Self.verdict(fromQueue: Self.start) {
+      Self.starting.value($0)
+      $0.entries["s1"]?.startedFromQueue = startedFromQueue
+    }
+
+    #expect(verdict.outcome == (startedFromQueue == nil ? .refused : .wait))
+  }
+
+  /// A stop also clears `startedFromQueue`, so the user must read about the stop.
+  @Test func aStoppedClaudeGivesItsOwnReasonToTextThatWaitedInTheQueue() throws {
+    let expected = try #require(try Self.verdict(Self.stopped.value).reason)
+
+    #expect(try Self.verdict(fromQueue: Self.start, Self.stopped.value).reason == expected)
+  }
+
+  // MARK: An open that keeps the queue
+
+  @Test func anOpenThatKeepsTheQueueChangesNothingOfAQueuedStart() throws {
+    try withService { service, _ in
+      let entry = try service.queue.sync { () -> Service.Entry in
+        Self.addReadySession(service)
+        Self.queueStart(service)
+        service.entries["s1"]?.queuedTrigger = .pending
+        service.entries["s1"]?.lastOpened = 11
+        service.entries["s1"]?.lastViewed = 12
+        try service.openSession("s1", keepsQueue: true)
+        return try #require(service.entries["s1"])
+      }
+
+      #expect(entry.queuedSince == Self.start)
+      #expect(entry.queuedTrigger == .pending)
+      #expect(entry.jumpedAt == nil)
+      #expect(entry.lastOpened == 11)
+      #expect(entry.lastViewed == 12)
+    }
+  }
+
+  @Test(arguments: [true, false])
+  func anOpenOfASessionThatIsNotQueuedRecordsTheView(keepsQueue: Bool) throws {
+    try withService { service, _ in
+      let entry = try service.queue.sync { () -> Service.Entry in
+        Self.addReadySession(service)
+        try service.openSession("s1", keepsQueue: keepsQueue)
+        return try #require(service.entries["s1"])
+      }
+
+      #expect(entry.lastOpened > 0)
+      #expect(entry.lastViewed == entry.lastOpened)
+      #expect(entry.jumpedAt == nil)
     }
   }
 

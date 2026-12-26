@@ -49,7 +49,7 @@ extension Service {
   func messageStartsTurn(_ e: Entry, now: Int64) -> Bool {
     func turnMessage() -> Bool { e.pending.contains { !SlashCommand.isBuiltIn(prompt: $0.text) } }
     if e.queuedSince != nil { return turnMessage() }
-    guard e.startedFromQueue, let launch = e.facts.lastLaunch, now - launch < SessionFacts.launchPromptWindowMs,
+    guard e.startedFromQueue != nil, let launch = e.facts.lastLaunch, now - launch < SessionFacts.launchPromptWindowMs,
       (e.facts.lastExit ?? 0) < launch
     else { return false }
     return e.inFlight?.startsTurn == true || turnMessage()
@@ -166,7 +166,7 @@ extension Service {
         entries[id]?.queuedTrigger = nil
         do {
           try startClaude(id, prompt: nil, trigger: trigger)
-          entries[id]?.startedFromQueue = true
+          entries[id]?.startedFromQueue = since
         } catch let error as HostUnread {
           // The host may answer later, so the start keeps its place.
           entries[id]?.queuedSince = since
@@ -261,7 +261,10 @@ extension Service {
   /// On a hogli site whose link is not connected, sbd can't read claude's state, so the start queues until the box
   /// runs and the reconcile reads the site. On a per-session box, the open starts a stopped box whatever the host's
   /// `autoStart` says, and starts a box creation that stopped again.
-  func openSession(_ id: String) throws {
+  /// With `keepsQueue`, an open of a session whose start is already queued changes nothing, so the start keeps its
+  /// place and the live plan stops no other session for it.
+  func openSession(_ id: String, keepsQueue: Bool = false) throws {
+    if keepsQueue, entries[id]?.queuedSince != nil { return }
     // A reclaimed session restores only when something asks for claude, because a restore can take minutes.
     let startHeld = entries[id].map { $0.session.startHold != nil || $0.session.pendingPause != nil } == true
     let stopped = claudeState(id) == .stopped && !startHeld

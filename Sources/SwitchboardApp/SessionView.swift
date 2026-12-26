@@ -141,7 +141,12 @@ struct SessionView: View {
           // the panel or the column, the frame sets no limit, so the terminals keep their own sizes.
           terminalArea.frame(
             minWidth: limited ? 0 : nil,
-            maxWidth: limited ? geometry.size.width - column - (showsPanel ? SidePanel.width : 0) : nil)
+            maxWidth: limited ? geometry.size.width - column - (showsPanel ? SidePanel.width : 0) : nil
+          )
+          // The card lies over whatever stands in for the terminals too, because the text is nowhere else.
+          .overlay(alignment: .top) {
+            KeptTextCard(store: model.held, id: session.id)
+          }
           if showsPanel {
             Divider()
             SidePanelView(session: session)
@@ -253,6 +258,7 @@ struct SessionView: View {
           takesFocus: model.terminalFocus == session.id,
           onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
           loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
+          stopped: session.showsStoppedClaude,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,
           onView: { [model, id = session.id] in model.setClaudePane($0, for: id) },
@@ -261,7 +267,8 @@ struct SessionView: View {
           onInserted: { [model, id = session.id] in model.terminalInserts[id] = nil }
         )
         .overlay(alignment: .bottom) {
-          HeldInputOverlay(store: model.held, id: session.id)
+          HeldInputOverlay(
+            store: model.held, id: session.id, waitReason: session.queued == true ? session.reason : nil)
         }
       }
       .id(ui.terminalRetry)

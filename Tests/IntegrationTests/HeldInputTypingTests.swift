@@ -14,33 +14,38 @@ extension Instance {
   /// `after` is the `typed` reply of an earlier request for the same prompt.
   fileprivate func typeHeldArgs(
     _ id: String, _ text: String?, deletes: Int? = nil, launch: Int64? = nil, after earlier: HeldText.Reply? = nil,
-    expires: Int64 = nowMs() + 10 * 60_000
+    fromQueue: Int64? = nil, expires: Int64 = nowMs() + 10 * 60_000
   ) -> [String: JSON] {
     var args: [String: JSON] = ["session": .string(id), "expires": .number(Double(expires))]
     if let text { args["text"] = .string(text) }
     if let deletes { args["deletes"] = .number(Double(deletes)) }
     if let launch = launch ?? earlier?.launch { args["launch"] = .number(Double(launch)) }
     if let pane = earlier?.pane { args["pane"] = .string(pane) }
+    if let fromQueue { args["fromQueue"] = .number(Double(fromQueue)) }
     return args
   }
 
   /// Sends `type-held` as the app does. The text expires in 10 minutes, so that an expiry never hides another reason.
   fileprivate func typeHeld(
     _ id: String, _ text: String = heldText, launch: Int64? = nil, after earlier: HeldText.Reply? = nil,
-    expires: Int64 = nowMs() + 10 * 60_000
+    fromQueue: Int64? = nil, expires: Int64 = nowMs() + 10 * 60_000
   ) throws -> HeldText.Reply {
     try client.call(
-      "type-held", typeHeldArgs(id, text, launch: launch, after: earlier, expires: expires), as: HeldText.Reply.self)
+      "type-held",
+      typeHeldArgs(id, text, launch: launch, after: earlier, fromQueue: fromQueue, expires: expires),
+      as: HeldText.Reply.self)
   }
 
   /// Sends `type-held` until it answers anything but `wait`, with the launch of the first `wait`, as the app does.
-  fileprivate func typeHeldWhenReady(_ id: String, _ text: String, after earlier: HeldText.Reply? = nil) throws
-    -> HeldText.Reply
-  {
+  /// `fromQueue` goes on each request that names no launch.
+  fileprivate func typeHeldWhenReady(
+    _ id: String, _ text: String, after earlier: HeldText.Reply? = nil, fromQueue: Int64? = nil
+  ) throws -> HeldText.Reply {
     var launch: Int64?
     var last: HeldText.Reply?
     try waitFor("type-held to stop waiting", timeout: 30) {
-      let reply = try typeHeld(id, text, launch: launch, after: earlier)
+      let reply = try typeHeld(
+        id, text, launch: launch, after: earlier, fromQueue: launch == nil ? fromQueue : nil)
       last = reply
       launch = launch ?? reply.launch
       return reply.outcome != .wait
@@ -1205,5 +1210,58 @@ extension Instance {
     #expect(failure(sbd, sbd.typeHeldArgs(s.id, "")).contains("needs text that is not empty"))
 
     try sbd.expectNoHeldByte(s.id)
+  }
+
+  // MARK: A start that waits behind the live cap
+
+  /// The app opens a session when the user types into its stopped pane, and its list can be older than the queue.
+  /// The user's own `sb open` still jumps the queue.
+  @Test func aKeyLeavesTheQueueAsItIs() throws {
+    let sbd = try Instance(config: ["liveCap": 1])
+    let cap = LiveCapTests()
+    _ = try cap.busySession(sbd, name: "busy", seconds: 60)
+    let b = try sbd.new(prompt: "hello", name: "b")
+    let c = try sbd.new(prompt: "hello", name: "c")
+    let (first, second) = (cap.queuedReason(cap: 1), cap.queuedReason(cap: 1, place: "2nd"))
+    _ = try sbd.waitFor(b.id, "b first in line") { $0.reason == first }
+    _ = try sbd.waitFor(c.id, "c second in line") { $0.reason == second }
+
+    _ = try sbd.client.call("open", ["session": .string(c.id), "keepsQueue": true])
+
+    #expect(try sbd.get(b.id).reason == first)
+    #expect(try sbd.get(c.id).reason == second)
+    #expect(try sbd.liveIds("queued") == [b.id, c.id])
+    try sbd.sb("open", c.id)
+    _ = try sbd.waitFor(c.id, "c first in line after sb open") { $0.reason == first }
+  }
+
+  /// The session has no message, because the turn of a message would make sbd refuse the text.
+  @Test func textHeldForAQueuedStartLandsUnsentOnceItRuns() throws {
+    let sbd = try Instance(config: ["liveCap": 1])
+    let cap = LiveCapTests()
+    let s = try cap.stoppedSession(sbd, name: "held")
+    let busy = try cap.busySession(sbd, name: "busy")
+    try sbd.sb("open", s.id)
+    try cap.waitForQueued(sbd, s.id, cap: 1)
+    let mark = try sbd.lastEventId(s.id)
+
+    let since = try #require(try sbd.get(s.id).queuedSince)
+    #expect(try sbd.typeHeld(s.id) == HeldText.Reply(outcome: .wait, queued: since))
+    try sbd.expectRefused(try sbd.typeHeld(s.id, fromQueue: since - 1))
+    #expect(try sbd.get(s.id).claudePid == nil)
+    try sbd.expectUnlogged()
+    try sbd.sb("stop", busy.id)
+    _ = try sbd.waitFor(s.id, "the queued start to run", timeout: 45) { $0.queued != true && $0.claudePid != nil }
+    try sbd.expectRefused(try sbd.typeHeld(s.id, fromQueue: since - 1))
+    let reply = try sbd.typeHeldWhenReady(s.id, heldText, fromQueue: since)
+
+    try sbd.expectTyped(reply, s.id)
+    let screen = try sbd.screen(s.id)
+    for line in heldText.components(separatedBy: "\n") { #expect(screen.contains(line), "\(screen)") }
+    usleep(1_000_000)
+    #expect(try sbd.promptsSince(s.id, after: mark).isEmpty, "type-held pressed Enter")
+    try sbd.expectUnlogged()
+    try sbd.press(s.id, "Enter")
+    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 1) == [heldText])
   }
 }

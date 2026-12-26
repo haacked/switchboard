@@ -18,8 +18,10 @@ struct TerminalPane: NSViewRepresentable {
   /// Reads the blocks of the session's recent assistant messages for the copy button over quotes and code blocks. A pane
   /// without one shows no copy button.
   var loadBlockSources: BlockSourcesLoader? = nil
-  /// Runs on a click aimed at this terminal, or on a key that types no text, as `TerminalWake` decides. Pass it only
-  /// while claude is stopped. Text goes to `capture` instead, which wakes the session itself.
+  /// Whether claude is stopped, so that no program reads the pane's input. Text then goes to `capture`.
+  var stopped = false
+  /// Runs on a click aimed at this terminal, or on a key that types no text, as `TerminalWake` decides, while the pane
+  /// is `stopped`. Text goes to `capture` instead, which wakes the session itself.
   var wake: (() -> Void)? = nil
   /// Takes the text typed or pasted while claude is stopped or a hold lasts. A pane without one sends all its input
   /// to the terminal.
@@ -60,6 +62,7 @@ struct TerminalPane: NSViewRepresentable {
     view.onFocus = onFocus
     view.capture = capture
     view.wake = wake
+    view.stopped = stopped
     onView?(view)
     view.acceptsDrops = acceptsDrops
     view.focusWhenInWindow = takesFocus
@@ -103,7 +106,7 @@ struct TerminalCapture {
   /// The number of the hold that takes the pane's input now, or nil without one. No two holds share a number.
   var hold: () -> Int?
   /// Whether claude reads the keys, because the last list of sessions shows that it runs or shows a dialog. The pane
-  /// can still have a `wake` then.
+  /// can still be `stopped` then.
   var keysReachClaude: () -> Bool
   /// Takes one key or paste. Text starts a hold and wakes the session when none lasts.
   var take: (HeldInput.Key) -> Void
@@ -247,9 +250,10 @@ final class PaddedTerminalView: NSView {
     didSet { focusIfAsked() }
   }
 
-  /// The monitor reads this when an event arrives, because `updateNSView` replaces it on every refresh. The monitor
-  /// runs only while this is set or a hold lasts, and the view is in a window.
-  var wake: (() -> Void)? {
+  /// The monitor reads this when an event arrives, because `updateNSView` replaces it on every refresh.
+  var wake: (() -> Void)?
+  /// The monitor runs only while this is true or a hold lasts, and the view is in a window.
+  var stopped = false {
     didSet { updateMonitor() }
   }
   var capture: TerminalCapture? {
@@ -262,7 +266,7 @@ final class PaddedTerminalView: NSView {
 
   private var holds: Bool { capture?.captures() == true }
   /// Whether claude is stopped, as far as anyone knows.
-  private var isStopped: Bool { wake != nil && capture?.keysReachClaude() != true }
+  private var isStopped: Bool { stopped && capture?.keysReachClaude() != true }
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
@@ -272,7 +276,7 @@ final class PaddedTerminalView: NSView {
 
   /// SwiftTerm's key and mouse handlers are not open to subclasses, so a local monitor sees the events first.
   private func updateMonitor() {
-    guard wake != nil || holds, window != nil else { return stopMonitor() }
+    guard stopped || holds, window != nil else { return stopMonitor() }
     guard monitor == nil else { return }
     monitor = NSEvent.addLocalMonitorForEvents(
       matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp]
