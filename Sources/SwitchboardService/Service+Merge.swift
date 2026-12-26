@@ -110,12 +110,10 @@ extension Service {
           try waitForQueue(id, pr)
         } else {
           let text = "PR #\(pr.number) merged; finish the post-merge steps"
-          var extra: [String: JSON] = [:]
           do {
-            _ = try deliver(
-              id, text, by: .sbd, trigger: .merge, onLaunchSent: { extra["resends"] = .number(Double($0.id)) })
+            _ = try deliver(id, text, by: .sbd, launchesWithPrompt: false, trigger: .merge)
           } catch {
-            try keepMessage(id, text, trigger: .merge, extra: extra, after: error)
+            try keepMessage(id, text, trigger: .merge, after: error)
           }
         }
       }

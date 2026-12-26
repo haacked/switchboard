@@ -346,11 +346,9 @@ extension Service {
     var extra: [String: JSON] = ["outcome": .string(outcome)]
     if wait.then == .resume {
       let text = wait.message(outcome: outcome, met: met)
-      var sentData = handedFromData(id, wait)
+      let sentData = handedFromData(id, wait)
       do {
-        _ = try deliver(
-          id, text, by: .sbd, trigger: .wait, extra: sentData,
-          onLaunchSent: { sentData["resends"] = .number(Double($0.id)) })
+        _ = try deliver(id, text, by: .sbd, trigger: .wait, extra: sentData)
       } catch let gone as FolderGone {
         // A message that the store refuses must not keep the wait open, because the folder can stay gone.
         try? keepMessage(id, text, trigger: .wait, extra: sentData, after: gone)

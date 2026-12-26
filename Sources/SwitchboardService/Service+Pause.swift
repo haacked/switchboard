@@ -671,6 +671,10 @@ extension Service {
         throw failure
       }
     }
+    // The live cap can queue the start, which can still fail.
+    func keepTriggerWhileStopped() {
+      if claudeState(id) == .stopped { entries[id]?.resumeLaunch = trigger }
+    }
     // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
     settleExitedLaunch(id)
     // A claude that the pause never stopped needs no launch. It ends its turn after a denied call, so it needs the
@@ -691,7 +695,7 @@ extension Service {
         _ = try deliver(
           id, text, by: author, trigger: trigger, from: from,
           onLaunchSent: { extra["resends"] = .number(Double($0.id)) })
-        keepTriggerWhileStopped(id, trigger)
+        keepTriggerWhileStopped()
         return
       } catch { failure = error }
     }
@@ -699,7 +703,7 @@ extension Service {
     if failure == nil, claudeState(id) == .stopped {
       do {
         try launch(id, prompt: nil, trigger: trigger)
-        keepTriggerWhileStopped(id, trigger)
+        keepTriggerWhileStopped()
         return
       } catch { failure = error }
     }

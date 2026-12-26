@@ -16,30 +16,8 @@ import Testing
     var error: String { self == .folderGone ? "is gone" : "tmux new-session" }
   }
 
-  /// What a read of the panes shows after a start failed.
-  enum PaneRead: String, CaseIterable, Sendable, CustomTestStringConvertible {
-    case missing = "no pane"
-    case dead = "a dead pane"
-    case running = "a pane that runs a program"
-    case unreadable = "no answer"
-
-    var showsNoStart: Bool { self == .missing || self == .dead }
-  }
-
-  /// Sets what the stub answers to `list-panes`.
-  private func setPanes(_ read: PaneRead, _ home: Home) throws {
-    switch read {
-    case .missing: break
-    case .dead, .running:
-      try "s1-claude\t7\t\(read == .dead ? 1 : 0)\t0\t1\t\n"
-        .write(toFile: "\(home.path)/panes", atomically: true, encoding: .utf8)
-    case .unreadable: try "".write(toFile: "\(home.path)/unread", atomically: true, encoding: .utf8)
-    }
-  }
-
   /// Runs `body` with a service whose session s1 is stopped. The last claude never reported its SessionStart. While
-  /// `<home>/down` exists, each tmux call but `list-panes` fails. `list-panes` prints `<home>/panes`, and fails while
-  /// `<home>/unread` exists.
+  /// `<home>/down` exists, each tmux call fails.
   private func withStopped(
     _ failure: Failure, kind: SessionKind = .work, held: Bool = false, _ change: (inout Session) -> Void = { _ in },
     _ body: (Service, Home) throws -> Void
@@ -55,16 +33,7 @@ import Testing
       try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
     }
     try "{}".write(toFile: "\(account)/.claude.json", atomically: true, encoding: .utf8)
-    try writeStub(
-      "\(home.path)/tmux",
-      """
-      case "$*" in *list-panes*)
-        [ ! -e '\(home.path)/unread' ] || { echo unread >&2; exit 1; }
-        [ ! -e '\(home.path)/panes' ] || cat '\(home.path)/panes'
-        exit 0 ;;
-      esac
-      [ ! -e '\(home.path)/down' ] || { echo down >&2; exit 1; }
-      """)
+    try writeStub("\(home.path)/tmux", "[ ! -e '\(home.path)/down' ] || { echo down >&2; exit 1; }")
     if failure == .tmux { try "".write(toFile: "\(home.path)/down", atomically: true, encoding: .utf8) }
     change(&s)
     let service = try makeService(
@@ -132,11 +101,9 @@ import Testing
       #expect(attempt.result == .merged)
       let texts = (held ? ["held"] : []) + [Self.mergeText]
       try expectWaiting(service, texts)
-      let sent = try events(service, ["sent"])
-      let launch = sent.first { $0.data["delivery"]?.string == "resumed" }
+      let sent = try events(service, ["sent"]).filter { $0.data["text"]?.string == Self.mergeText }
+      #expect(sent.count == 1)
       let kept = try #require(try entry(service).pending.last?.sent)
-      #expect((launch != nil) == (failure == .tmux && !held))
-      #expect(kept.data["resends"]?.int == launch.map { Int($0.id) })
       #expect(kept.data["by"]?.string == MessageAuthor.sbd.rawValue)
       try expectRetried(service, home, failure, .merge, texts)
     }
@@ -188,162 +155,55 @@ import Testing
     }
   }
 
-  /// The live cap queues the start, so the send succeeds before the start fails.
-  @Test func aMessageWhoseQueuedStartFailsIsRetried() throws {
-    try withStopped(.tmux) { service, _ in
-      service.queue.sync { service.liveCap = 0 }
+  /// tmux can start the pane and still report a failure. Claude must not have the message then, because sbd queues it.
+  @Test func aMergeStartsClaudeWithoutItsMessage() throws {
+    try withStopped(.tmux) { service, home in
       _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
-      #expect(try entry(service).queuedSince != nil)
 
-      try onQueue(service) {
-        service.liveCap = nil
-        service.runQueuedStarts(now: nowMs())
-      }
+      let launcher = try String(contentsOfFile: "\(home.path)/sessions/s1/claude.sh", encoding: .utf8)
+      #expect(launcher.contains("claude"))
+      #expect(!launcher.contains("post-merge"))
+      try expectWaiting(service, [Self.mergeText])
+    }
+  }
+
+  @Test(arguments: [(LaunchTrigger.send, LaunchTrigger.send), (.schedule, .merge)])
+  func aKeptMessageKeepsTheTriggerOfTheUsersFailedResume(_ earlier: LaunchTrigger, _ retry: LaunchTrigger) throws {
+    try withStopped(.folderGone) { service, _ in
+      service.queue.sync { service.entries["s1"]?.resumeLaunch = earlier }
+
+      _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
+
+      #expect(try entry(service).resumeLaunch == retry)
+    }
+  }
+
+  /// Both waits fail in one pass, before the tick tries again.
+  @Test func twoWaitsThatFailTogetherDoNotWaitLonger() throws {
+    var other = Self.dueWait
+    other.id = "w2"
+    try withStopped(.folderGone, kind: .operator, { $0.waits = [Self.dueWait, other] }) { service, _ in
+      try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
 
       let e = try entry(service)
-      #expect(e.queuedSince == nil)
-      #expect(e.pending.count == 1)
-      #expect(Service.relaunchTrigger(e, now: nowMs() + 60_000) == .merge)
+      #expect(e.pending.count == 2)
+      #expect(e.relaunchFailure?.delayMs == Service.relaunchRetryMs)
     }
   }
 
-  /// A start can fail after tmux started the pane, and claude then has the message as its prompt. A start without a
-  /// prompt gave claude nothing, so its message is always kept.
-  @Test(arguments: PaneRead.allCases, [false, true])
-  func aMessageThatStartedClaudeIsKeptOnlyWhenThePanesShowNoStart(_ read: PaneRead, held: Bool) throws {
-    try withStopped(.tmux, held: held) { service, home in
-      try setPanes(read, home)
-      let kept = held || read.showsNoStart
-
-      let error = try onLargeStack { () -> String? in
-        do {
-          _ = try service.landPR("s1", pr: cachePR(), method: .merge)
-          return nil
-        } catch { return "\(error)" }
-      }
-
-      #expect((error == nil) == kept, "\(error ?? "no error")")
-      #expect(error?.contains(Failure.tmux.error) != false)
-      try expectWaiting(service, (held ? ["held"] : []) + (kept ? [Self.mergeText] : []))
-      #expect((try entry(service).resumeLaunch == .merge) == kept)
-    }
-  }
-
-  /// A start that fails before its tmux command gave claude nothing, so its message is kept without a read of the
-  /// panes.
-  @Test func aMessageWhoseStartFailsBeforeTmuxIsKeptWhenThePanesGiveNoAnswer() throws {
+  /// On macOS, Foundation's error for the failed write names an address that differs at each try.
+  @Test func anErrorThatNamesAnAddressStillWaitsLonger() throws {
     try withStopped(.tmux) { service, home in
-      try FileManager.default.removeItem(atPath: "\(home.path)/down")
-      try setPanes(.unreadable, home)
       try FileManager.default.createDirectory(
         atPath: "\(home.path)/sessions/s1/claude.sh", withIntermediateDirectories: true)
-
-      let attempt = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
-
-      #expect(attempt.result == .merged)
-      try expectWaiting(service, [Self.mergeText])
-      #expect(try entry(service).pending.last?.sent?.data["resends"] != nil)
-      #expect(try entry(service).relaunchFailure?.error.contains("claude.sh") == true)
-    }
-  }
-
-  /// Nothing starts such a session again, so each failure is logged and no later message waits longer for it.
-  @Test func aQueuedStartWithNoMessageRecordsNoRetryWait() throws {
-    try withStopped(.tmux) { service, _ in
-      try onQueue(service) {
-        service.liveCap = 0
-        try service.launch("s1", prompt: nil, trigger: .open)
-        #expect(service.entries["s1"]?.queuedSince != nil)
-        service.liveCap = nil
-        service.runQueuedStarts(now: nowMs())
-      }
-
-      let e = try entry(service)
-      #expect(e.queuedSince == nil)
-      #expect(e.relaunchFailure == nil)
-    }
-  }
-
-  enum RetryRoom: String, CaseIterable, Sendable, CustomTestStringConvertible {
-    case free = "the site has room"
-    case full = "the site is full"
-  }
-
-  /// The tick would otherwise queue the start again at once, and it would fail again on every tick.
-  @Test(arguments: RetryRoom.allCases)
-  func aQueuedStartThatFailsWaitsLongerBeforeEachRetry(_ room: RetryRoom) throws {
-    try withStopped(.tmux) { service, _ in
-      service.queue.sync { service.liveCap = 0 }
       _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
-      let now = nowMs()
-      try onQueue(service) {
-        service.liveCap = nil
-        service.runQueuedStarts(now: now)
+
+      for delay: Int64 in [10_000, 20_000, 40_000] {
+        let failure = try #require(try entry(service).relaunchFailure)
+        #expect(failure.error.contains("claude.sh"))
+        #expect(failure.delayMs == delay)
+        try onQueue(service) { service.relaunchIfDue("s1", now: failure.at + failure.delayMs) }
       }
-
-      let first = try #require(try entry(service).relaunchFailure)
-      #expect(first.at == now && first.delayMs == Service.relaunchRetryMs)
-      #expect(Service.relaunchTrigger(try entry(service), now: now + first.delayMs - 1) == nil)
-      #expect(Service.relaunchTrigger(try entry(service), now: now + first.delayMs) == .merge)
-
-      let retry = now + first.delayMs
-      try onQueue(service) {
-        if room == .full { service.liveCap = 0 }
-        service.relaunchIfDue("s1", now: retry)
-        if room == .full {
-          #expect(service.entries["s1"]?.queuedSince != nil)
-          service.liveCap = nil
-          service.runQueuedStarts(now: retry)
-        }
-      }
-
-      let second = try #require(try entry(service).relaunchFailure)
-      #expect(second.at == retry && second.delayMs == 2 * Service.relaunchRetryMs)
-      #expect(try entry(service).queuedSince == nil)
-      try expectWaiting(service, [Self.mergeText])
-    }
-  }
-
-  struct TriggerRow: Sendable, CustomTestStringConvertible {
-    var kept: LaunchTrigger?
-    var new: LaunchTrigger
-    var retry: LaunchTrigger
-
-    var testDescription: String { "\(kept?.rawValue ?? "none") then \(new.rawValue)" }
-
-    static let all = [
-      TriggerRow(kept: nil, new: .wait, retry: .wait),
-      TriggerRow(kept: nil, new: .send, retry: .send),
-      TriggerRow(kept: .send, new: .wait, retry: .send),
-      TriggerRow(kept: .wait, new: .send, retry: .send),
-      TriggerRow(kept: .wait, new: .schedule, retry: .wait),
-      TriggerRow(kept: .send, new: .merge, retry: .send),
-    ]
-  }
-
-  enum TriggerSetter: String, CaseIterable, Sendable, CustomTestStringConvertible {
-    case queuedSend = "a send behind the live cap"
-    case keptMessage = "a kept message"
-  }
-
-  /// The tick's retry records the trigger that `queueStart` would keep for the queued start.
-  @Test(arguments: TriggerRow.all, TriggerSetter.allCases)
-  func theRetryKeepsTheTriggerThatTheQueuedStartKeeps(_ row: TriggerRow, _ setter: TriggerSetter) throws {
-    try withStopped(.tmux) { service, _ in
-      try onQueue(service) {
-        service.liveCap = 0
-        if let kept = row.kept { _ = try service.deliver("s1", "first", by: .you, trigger: kept) }
-        switch setter {
-        case .queuedSend: _ = try service.deliver("s1", "second", by: .sbd, trigger: row.new)
-        case .keptMessage:
-          try service.keepMessage(
-            "s1", "second", trigger: row.new, extra: [:], after: FolderGone(description: "the folder is gone"))
-        }
-      }
-
-      let e = try entry(service)
-      #expect(e.resumeLaunch == row.retry)
-      if setter == .queuedSend { #expect(e.queuedTrigger == row.retry) }
     }
   }
 

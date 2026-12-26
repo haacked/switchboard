@@ -173,12 +173,7 @@ extension Service {
           entries[id]?.queuedTrigger = trigger
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
-          // The tick starts claude again for a waiting message, and that try waits as after any failed start.
-          if entries[id]?.pending.isEmpty == false {
-            noteFailedRelaunch(id, error, now: now)
-          } else {
-            logLine("can't start queued \(id): \(error)")
-          }
+          logLine("can't start queued \(id): \(error)")
         }
       }
     }
