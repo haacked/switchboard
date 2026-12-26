@@ -128,22 +128,29 @@ private func permission(card id: Int64 = 1) throws -> SessionSummary {
   @Test(
     arguments: [
       ("Bash", ["command": "make a\nmake b"], "make a make b"),
-      ("Bash", ["command": " \n"], "a summary"),
+      ("Bash", ["command": " \n"], "``"),
       (
         "Edit", ["file_path": "/r/a.swift", "new_string": "b"],
-        #"{ "file_path" : "/r/a.swift", "new_string" : "b" }"#
+        #"Edit a.swift: { "file_path" : "/r/a.swift", "new_string" : "b" }"#
       ),
-      ("Write", ["file_path": "/r/plan.md", "content": "# Move the cache"], "# Move the cache"),
-      ("ExitPlanMode", ["plan": "# Move the cache\n\nFirst, copy it."], "# Move the cache First, copy it."),
-      ("ExitPlanMode", ["plan": "\n\n"], "a summary"),
-      ("mcp__github__create_issue", ["title": "Bug"], #"{ "title" : "Bug" }"#),
+      (
+        "Write", ["file_path": "/r/a.swift", "content": .string(String(repeating: "x", count: 5_000))],
+        #"Write a.swift: { "content" : "\#(String(repeating: "x", count: 184))…"#
+      ),
+      ("Write", ["file_path": "/r/plan.md", "content": "# Move the cache"], "Write plan.md: # Move the cache"),
+      (
+        "ExitPlanMode", ["plan": "# Move the cache\n\nFirst, copy it."],
+        "ExitPlanMode: # Move the cache First, copy it."
+      ),
+      ("ExitPlanMode", ["plan": "\n\n"], "ExitPlanMode"),
+      ("mcp__github__create_issue", ["title": "Bug"], #"github create issue: { "title" : "Bug" }"#),
     ] as [(String, JSON, String)])
   func aKeptMessageNamesWhatItsCardAsked(_ tool: String, _ input: JSON, _ asked: String) throws {
     var s = try permission()
     s.cards[0].tool = tool
     s.cards[0].input = input
     s.cards[0].permissionMode = "plan"
-    s.cards[0].summary = "a summary"
+    s.cards[0].summary = Attention.toolSummary(tool, input)
     let model = appliedModel([s])
     model.draft(for: s.cards[0]).message = "Wait"
 

@@ -222,11 +222,13 @@ final class MessageDrafts {
       })
   }
 
-  /// The start of what a permission card showed of its call, on one line. The card's summary can name only the tool, as
-  /// ExitPlanMode's does, so it is used only for a blank plan or command.
+  /// What a permission card asked, on one line: the start of its command, or its summary and the start of its plan or
+  /// input. The summary alone can name only the tool, as ExitPlanMode's does. The input alone can miss the file,
+  /// because a Write's `content` comes before its `file_path`.
   private static func asked(_ card: Card) -> String {
     let shown = oneLine(card.markdown ?? card.details, max: 200)
-    return shown.isEmpty ? card.summary : shown
+    if shown.isEmpty { return card.summary }
+    return card.input["command"]?.string == nil ? "\(card.summary): \(shown)" : shown
   }
 
   /// The draft with `key`, with `source` merged into what it knows.
