@@ -58,7 +58,7 @@ struct TriageDetail: View {
               working
               reply
             }
-            KeptRepliesSection(session: session)
+            KeptDraftsSection(session: session)
           }
           .padding(16)
           .frame(maxWidth: .infinity, alignment: .leading)

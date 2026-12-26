@@ -3,7 +3,7 @@ import Combine
 import SwitchboardCore
 
 /// A reply that the user edited and did not post, and that the session's item no longer offers for posting.
-struct KeptReply: Equatable, Identifiable {
+struct KeptDraft: Equatable, Identifiable {
   let key: String
   let session: String
   let text: String
@@ -28,7 +28,7 @@ final class MessageDrafts {
     var text: String
     var images: [Image]
     /// Nil in a file that an older app saved.
-    var reply: MessageField.ReplySource?
+    var reply: MessageField.DraftSource?
   }
 
   let folder: String?
@@ -100,7 +100,7 @@ final class MessageDrafts {
   }
 
   /// The key of the user's edit of a draft reply. A new card is a new ref, so its draft of the same number starts
-  /// from the session's text. `keptReplies` still finds the edit of the earlier card by its key.
+  /// from the session's text. `keptDrafts` still finds the edit of the earlier card by its key.
   static func replyKey(session: String, ref: String, number: Int) -> String {
     "\(replyKeyPrefix)\(session)/\(ref)/\(number)"
   }
@@ -135,7 +135,7 @@ final class MessageDrafts {
 
   /// The draft of a reply, with `source` merged into what it knows. An empty field starts with the original. The
   /// source is set first, so a save never holds that text without its original.
-  func startReply(for key: String, from source: MessageField.ReplySource) -> MessageField.Draft {
+  func startReply(for key: String, from source: MessageField.DraftSource) -> MessageField.Draft {
     let draft = draft(for: key)
     note(source, on: draft)
     if draft.text.isEmpty, let original = source.original { draft.text = original }
@@ -153,7 +153,7 @@ final class MessageDrafts {
         default: posting.contains(key)
         }
       note(
-        MessageField.ReplySource(
+        MessageField.DraftSource(
           original: draft.text, label: draft.label, url: Self.link(of: draft), mayBePosted: mayBePosted), on: held)
     }
   }
@@ -167,36 +167,36 @@ final class MessageDrafts {
   /// Records that a post of the reply is on its way. The item can go before a refresh lists the draft as posting.
   func notePosting(_ key: String) {
     guard let draft = drafts[key] else { return }
-    note(MessageField.ReplySource(mayBePosted: true), on: draft)
+    note(MessageField.DraftSource(mayBePosted: true), on: draft)
   }
 
   /// Merges `new` into the draft's source. The first `original` stays. Any other value in `new` replaces the stored
   /// one, and a nil leaves it.
-  private func note(_ new: MessageField.ReplySource, on draft: MessageField.Draft) {
+  private func note(_ new: MessageField.DraftSource, on draft: MessageField.Draft) {
     var source = new
-    source.original = draft.reply?.original ?? new.original
-    source.label = new.label ?? draft.reply?.label
-    source.url = new.url ?? draft.reply?.url
-    source.mayBePosted = new.mayBePosted ?? draft.reply?.mayBePosted
-    guard source != draft.reply else { return }
-    draft.reply = source
+    source.original = draft.source?.original ?? new.original
+    source.label = new.label ?? draft.source?.label
+    source.url = new.url ?? draft.source?.url
+    source.mayBePosted = new.mayBePosted ?? draft.source?.mayBePosted
+    guard source != draft.source else { return }
+    draft.source = source
     scheduleSave()
   }
 
   /// The edited replies that no item of `sessions` offers for posting, in a fixed order. The session's next prompt,
   /// a newer card, or a prompt card can take the item away, so this looks at the draft and never at the cause. It
   /// leaves out a reply whose session is not listed, and one that the item shows as posted with the same text.
-  func keptReplies(_ sessions: [SessionSummary]) -> [KeptReply] {
+  func keptDrafts(_ sessions: [SessionSummary]) -> [KeptDraft] {
     let listed = Set(sessions.map(\.id))
     let shown = Self.replyKeys(sessions)
     let posted = Self.postedTexts(sessions)
     return drafts.compactMap { key, draft in
-      guard let session = Self.replySession(key), listed.contains(session), !shown.contains(key), draft.isEditedReply,
+      guard let session = Self.replySession(key), listed.contains(session), !shown.contains(key), draft.isEdited,
         posted[key] != TriageDrafts.trimBlankLines(draft.text)
       else { return nil }
-      return KeptReply(
-        key: key, session: session, text: draft.text, label: draft.reply?.label, url: draft.reply?.url,
-        mayBePosted: draft.reply?.mayBePosted == true)
+      return KeptDraft(
+        key: key, session: session, text: draft.text, label: draft.source?.label, url: draft.source?.url,
+        mayBePosted: draft.source?.mayBePosted == true)
     }.sorted { $0.key.compare($1.key, options: .numeric) == .orderedAscending }
   }
 
@@ -269,7 +269,7 @@ final class MessageDrafts {
     guard let folder else { return }
     let kept = drafts.filter { !$0.value.isEmpty }
     let saved = kept.mapValues { draft in
-      Saved(text: draft.text, images: draft.images.map { Saved.Image(id: $0.id, name: $0.name) }, reply: draft.reply)
+      Saved(text: draft.text, images: draft.images.map { Saved.Image(id: $0.id, name: $0.name) }, reply: draft.source)
     }
     let images = Dictionary(
       kept.values.flatMap(\.images).map { ($0.id.uuidString, $0.data) }, uniquingKeysWith: { first, _ in first })
@@ -323,7 +323,7 @@ final class MessageDrafts {
     for (key, entry) in saved {
       let draft = MessageField.Draft()
       draft.text = entry.text
-      draft.reply = entry.reply
+      draft.source = entry.reply
       for image in entry.images {
         guard let bytes = FileManager.default.contents(atPath: Self.url(image.id.uuidString, in: folder).path)
         else { continue }

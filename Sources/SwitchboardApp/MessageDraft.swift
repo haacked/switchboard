@@ -5,7 +5,7 @@ import SwitchboardCore
 
 extension MessageField {
   /// What the app still needs to know about a draft reply once the item that held it is gone.
-  struct ReplySource: Codable, Equatable {
+  struct DraftSource: Codable, Equatable {
     /// The session's text, which the field starts with. Nil for a draft that an older app saved.
     var original: String?
     var label: String?
@@ -27,7 +27,7 @@ extension MessageField {
     @Published var text = ""
     @Published var images: [Image] = []
     /// What the app knows about the draft reply that this text edits, or nil for any other draft.
-    var reply: ReplySource?
+    var source: DraftSource?
     /// Why the last drop or paste left files out.
     @Published var error: String?
     /// The time of the first Esc. A second Esc within `escapeWindow` of it clears the draft.
@@ -36,8 +36,8 @@ extension MessageField {
 
     /// Whether a draft reply holds text that the user typed. A text with no known original counts, because the app
     /// can't show that the user left it as it was. Outer blank lines don't count, because sbd posts without them.
-    var isEditedReply: Bool {
-      !trimmed.isEmpty && TriageDrafts.trimBlankLines(text) != reply?.original.map(TriageDrafts.trimBlankLines)
+    var isEdited: Bool {
+      !trimmed.isEmpty && TriageDrafts.trimBlankLines(text) != source?.original.map(TriageDrafts.trimBlankLines)
     }
 
     var isEmpty: Bool { trimmed.isEmpty && images.isEmpty }

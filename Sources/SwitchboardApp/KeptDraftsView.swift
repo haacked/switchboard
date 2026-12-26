@@ -2,21 +2,21 @@ import SwiftUI
 import SwitchboardCore
 
 /// The session's edited replies that its item no longer offers for posting. An empty list draws nothing.
-struct KeptRepliesSection: View {
+struct KeptDraftsSection: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
   /// True above a session's terminals, where the replies start as one line so that the terminals keep their height.
   var collapses = false
 
   var body: some View {
-    let replies = model.keptReplies.filter { $0.session == session.id }
+    let replies = model.keptDrafts.filter { $0.session == session.id }
     if !replies.isEmpty {
       if collapses {
-        KeptRepliesStrip(replies: replies)
+        KeptDraftsStrip(replies: replies)
       } else {
         VStack(alignment: .leading, spacing: 8) {
           SectionTitle(text: "Edited replies")
-          KeptReplyList(replies: replies)
+          KeptDraftList(replies: replies)
         }
       }
     }
@@ -25,8 +25,8 @@ struct KeptRepliesSection: View {
 
 /// One line that opens to the replies. It holds `open` itself, so a strip that goes with its last reply starts
 /// closed when the next reply is kept.
-private struct KeptRepliesStrip: View {
-  let replies: [KeptReply]
+private struct KeptDraftsStrip: View {
+  let replies: [KeptDraft]
   @State private var open = false
 
   private var summary: String {
@@ -42,7 +42,7 @@ private struct KeptRepliesStrip: View {
           .accessibilityLabel(open ? "Hide edited replies" : "Show edited replies")
       }
       if open {
-        ScrollView { KeptReplyList(replies: replies) }
+        ScrollView { KeptDraftList(replies: replies) }
           .frame(maxHeight: 200)
           .fixedSize(horizontal: false, vertical: true)
       }
@@ -51,20 +51,20 @@ private struct KeptRepliesStrip: View {
   }
 }
 
-private struct KeptReplyList: View {
-  let replies: [KeptReply]
+private struct KeptDraftList: View {
+  let replies: [KeptDraft]
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 8) { ForEach(replies) { KeptReplyView(reply: $0) } }
+    VStack(alignment: .leading, spacing: 8) { ForEach(replies) { KeptDraftView(reply: $0) } }
   }
 }
 
 /// One edited reply, which copies but never posts, because sbd refuses a draft that the item no longer offers.
-struct KeptReplyView: View {
+struct KeptDraftView: View {
   @EnvironmentObject var model: BoardModel
-  let reply: KeptReply
+  let reply: KeptDraft
 
-  static func caption(_ reply: KeptReply) -> String {
+  static func caption(_ reply: KeptDraft) -> String {
     reply.mayBePosted
       ? "sbd can't tell whether GitHub got this reply. Check the thread before you post it."
       : "Your edited reply, not posted. The Inbox item no longer offers it, so copy it to post it yourself."
@@ -83,7 +83,7 @@ struct KeptReplyView: View {
         if posting {
           Text("Posting…").foregroundStyle(.secondary)
         } else {
-          Button("Discard") { model.discardKeptReply(reply.key) }
+          Button("Discard") { model.discardKeptDraft(reply.key) }
             .accessibilityLabel(reply.label.map { "Discard edited reply: \($0)" } ?? "Discard edited reply")
         }
       }

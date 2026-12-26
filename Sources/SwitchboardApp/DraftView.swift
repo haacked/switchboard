@@ -243,8 +243,8 @@ struct DraftReplyView: View {
     }
     // A refused post leaves the field as it was, so VoiceOver would say nothing.
     .onChange(of: shownError) {
-      // KeptReplyView shows and announces the error of a reply that is kept while its item still lists the draft.
-      if model.keptReplies.contains(where: { $0.key == key }) { return }
+      // KeptDraftView shows and announces the error of a reply that is kept while its item still lists the draft.
+      if model.keptDrafts.contains(where: { $0.key == key }) { return }
       if let error = shownError { AccessibilityNotification.Announcement(error).post() }
     }
   }
