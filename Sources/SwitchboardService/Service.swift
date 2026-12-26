@@ -156,7 +156,7 @@ public final class Service {
     var codeModeChecked: Int64?
     /// The id of the `sent` event of the message that the last launch passed to claude as its prompt. A prompt that
     /// claude never read goes back to the queue with that event's send details. After a restart of sbd,
-    /// `unreadLaunchSent` finds it.
+    /// `lastLaunchSent` finds it.
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
@@ -657,7 +657,7 @@ public final class Service {
       e.facts = replay.facts
       e.pending = replay.pending.map { QueuedMessage(text: $0) }
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
-      e.launchSent = try unreadLaunchSent(session.id, replay.facts)
+      e.launchSent = try lastLaunchSent(session.id, replay.facts)
       e.events = replay.events
       entries[session.id] = e
       holdUnfinishedDoneWorktree(session)
@@ -2385,11 +2385,13 @@ public final class Service {
     return (local, resume, start.mode)
   }
 
-  /// The id of the `sent` event of the last launch's prompt, or nil when claude may have read the prompt, when the
-  /// prompt has no `sent` event, or in a log from before the launch events named it.
-  private func unreadLaunchSent(_ id: String, _ f: SessionFacts) throws -> Int64? {
+  /// The id of the `sent` event of the last launch's prompt, which a running sbd keeps until the next launch. It is
+  /// nil when the prompt has no `sent` event, or in a log from before the launch events named it. Claude reports
+  /// SessionStart before it shows the account dialog, so a hook since the launch doesn't show that claude read the
+  /// prompt.
+  private func lastLaunchSent(_ id: String, _ f: SessionFacts) throws -> Int64? {
     if let sent = f.startupDialogCard?.input["sent"]?.int { return Int64(sent) }
-    guard !f.hookSinceLaunch, f.lastLaunchPrompt != nil else { return nil }
+    guard f.lastLaunchPrompt != nil else { return nil }
     let launch = try store.events(session: id, kinds: ["started", "resumed"], limit: 1, newest: true).last
     return launch?.data["sent"]?.int.map(Int64.init)
   }

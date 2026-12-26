@@ -385,8 +385,13 @@ extension SessionFacts {
     }
     guard event.data["text"]?.string == message else { return }
     switch (event.kind, decisionsDelivery) {
-    case ("delivered", .sending): decisionsDelivery = .delivered
-    case ("delivery_unknown", .sending): decisionsDelivery = .unknown
+    // After a restart of sbd, the paste of a rebuilt message names no `sent` event. It can be the submit's own, so
+    // the text decides.
+    case ("pasting", .sending) where event.data["sent"]?.int == nil: unmarkSubmit()
+    // `applyTriage` ran first and ended the hold of the message that was pasted. A submit that sbd still holds
+    // means that the paste was of another message with the same text.
+    case ("delivered", .sending) where !holdsSubmit: decisionsDelivery = .delivered
+    case ("delivery_unknown", .sending) where !holdsSubmit: decisionsDelivery = .unknown
     case ("sent", .unknown): noteSubmitDelivery(event)
     // A pause queues a launch's prompt again when claude never read it.
     case ("sent", .delivered) where event.data["resends"] != nil && submitAwaitsLaunch:
@@ -395,11 +400,14 @@ extension SessionFacts {
     }
   }
 
-  /// Notes how the event says that sbd sent the submit's message.
+  /// Notes how the event says that sbd sent the submit's message, and which tracked message that is. A
+  /// `decisions_submitted` event follows the `sent` event of its message, which it does not name.
   private mutating func noteSubmitDelivery(_ event: Event) {
     let delivery = Delivery(of: event)
     decisionsDelivery = DecisionsDelivery(delivery)
     submitAwaitsLaunch = delivery == .resumed
+    guard let message = submittedDecisionsMessage else { return }
+    markSubmit(message, sent: event.kind == "sent" && event.id > 0 ? event.id : nil)
   }
 }
 

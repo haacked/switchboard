@@ -505,6 +505,10 @@ struct TrackedMessage: Codable, Equatable, Sendable {
   var sent: Int64?
   /// Whether a paste of the held message started and has not ended.
   var pasting = false
+  /// Whether the `started` or `resumed` event of the last launch names the message as its prompt.
+  var launched = false
+  /// Whether the message is the last accepted submit of a decision list, or its resend.
+  var submit = false
 }
 
 extension Attention {
@@ -563,9 +567,7 @@ extension SessionFacts {
         tracked.insert(message, at: event.data["first"]?.bool == true ? 0 : tracked.endIndex)
       }
     case "started", "resumed":
-      // A log from before this field leaves it out. Then the prompt can still have a `sent` event.
-      guard event.data["sent"] == .null, let prompt = event.data["prompt"]?.string, !prompt.isEmpty else { return }
-      trackLaunch(TrackedMessage(ref: nil, text: prompt, held: false))
+      markLaunched(event)
     case "pasting":
       startPaste(of: event)
     case "requeued":
@@ -602,8 +604,25 @@ extension SessionFacts {
   /// in the queue. So the prompt is kept even when it answers no item, and `holdAgain` finds it ahead of an earlier
   /// equal answer.
   private mutating func trackLaunch(_ message: TrackedMessage) {
-    tracked.removeAll { !$0.held && $0.ref == nil }
+    tracked.removeAll { !$0.held && $0.ref == nil && !$0.launched }
     tracked.append(message)
+  }
+
+  /// Marks the message that the launch event names as the launch's prompt. `deliver` records a message's `sent` event
+  /// before the start, which can fail, so a later message with delivery `resumed` is not always a launch's prompt.
+  /// A prompt without a `sent` event is tracked as its own message that answers no item. A log from before the
+  /// event's `sent` field marks no message.
+  private mutating func markLaunched(_ event: Event) {
+    var messages = tracked
+    defer { tracked = messages }
+    for i in messages.indices { messages[i].launched = false }
+    guard let named = event.data["sent"], let prompt = event.data["prompt"]?.string, !prompt.isEmpty else { return }
+    if let i = named.int.flatMap({ id in messages.firstIndex { $0.sent == Int64(id) } }) {
+      messages[i].launched = true
+    } else {
+      messages.append(TrackedMessage(ref: nil, text: prompt, held: false, launched: true))
+    }
+    messages.removeAll { !$0.held && $0.ref == nil && !$0.launched }
   }
 
   /// The ref of the item that the message of the event's `resends` answered. sbd recorded a launch's prompt that a
@@ -637,8 +656,7 @@ extension SessionFacts {
   }
 
   /// Holds a launch's prompt that claude never read, at the front, where `SessionReplay` puts it. It answers the item
-  /// that the last unheld message with its text answered. That message is the launch's own when the log has its `sent`
-  /// event.
+  /// that the launch's own message answered, which `launchedIndex` finds.
   private mutating func holdAgain(_ prompt: String) {
     var message = TrackedMessage(ref: nil, text: prompt, held: true)
     if let i = launchedIndex(prompt) {
@@ -648,14 +666,39 @@ extension SessionFacts {
     tracked.insert(message, at: 0)
   }
 
-  /// The index of the message that the last launch had as its prompt.
-  private func launchedIndex(_ prompt: String) -> Int? { tracked.lastIndex { !$0.held && $0.text == prompt } }
+  /// The index of the message that the last launch had as its prompt. Without a message that the launch's event
+  /// named, it is the last message with the prompt's text that sbd no longer holds.
+  private func launchedIndex(_ prompt: String) -> Int? {
+    tracked.firstIndex(where: \.launched) ?? tracked.lastIndex { !$0.held && $0.text == prompt }
+  }
 
   /// Whether the last launch's prompt answered the item that `ref` names.
   public func launchAnswered(_ ref: String) -> Bool {
     guard let i = lastLaunchPrompt.flatMap(launchedIndex) else { return false }
     return tracked[i].ref == ref
   }
+
+  /// Marks the message of the last accepted submit of a decision list: the one whose `sent` event has the id `sent`,
+  /// or the last held one with `text` when the caller has no id.
+  mutating func markSubmit(_ text: String, sent: Int64?) {
+    var messages = tracked
+    for i in messages.indices { messages[i].submit = false }
+    let named = sent.flatMap { id in messages.firstIndex { $0.sent == id } }
+    if let i = named ?? messages.lastIndex(where: { $0.held && $0.text == text }) { messages[i].submit = true }
+    tracked = messages
+  }
+
+  mutating func unmarkSubmit() {
+    tracked = tracked.map { message in
+      var message = message
+      message.submit = false
+      return message
+    }
+  }
+
+  /// Whether sbd still has the submit's message to deliver. It is false in a log that tracks no message for the
+  /// submit.
+  var holdsSubmit: Bool { tracked.contains { $0.submit && $0.held } }
 
   /// `trackedMessages` without its box.
   private var tracked: [TrackedMessage] {

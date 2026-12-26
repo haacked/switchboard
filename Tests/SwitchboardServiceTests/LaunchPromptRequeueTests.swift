@@ -235,6 +235,21 @@ import Testing
     }
   }
 
+  /// Claude reports SessionStart before it shows the account dialog, so its prompt can be unread after a hook.
+  @Test(arguments: [false, true])
+  func aRestartKeepsTheSendOfTheLastLaunchsPrompt(afterSessionStart: Bool) throws {
+    try withService { service, _ in
+      let sent = try Self.resumedWithRunHere(service)
+      service.queue.sync {
+        if afterSessionStart { service.record("s1", "SessionStart", ["source": "resume"]) }
+        service.entries = [:]
+      }
+      try service.load()
+
+      #expect(service.queue.sync { service.entries["s1"]?.launchSent } == sent.id)
+    }
+  }
+
   /// A refusal that sbd reads after a pause held the launch's prompt queues the prompt once.
   @Test func aRefusalAfterAPauseHeldThePromptQueuesItOnce() throws {
     try withService { service, _ in

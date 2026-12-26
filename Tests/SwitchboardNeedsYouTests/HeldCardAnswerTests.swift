@@ -191,6 +191,12 @@ import Testing
     #expect(try Self.replayed(launches).facts.trackedMessages?.value.count == 1)
   }
 
+  @Test func onlyTheLastLaunchPromptWithoutASentEventIsKept() throws {
+    let launches = (0..<3).flatMap { _ in Self.launch(.codeMode, sent: nil).prefix(1) }
+
+    #expect(try Self.replayed(launches).facts.trackedMessages?.value.count == 1)
+  }
+
   /// The answer in the terminal let claude read the launch's prompt.
   @Test func anAccountDialogThatLeftTheScreenPutsNoAnswerBack() throws {
     let events =
@@ -259,17 +265,6 @@ import Testing
       [AnsweredSummaryCardTests.submitted(), Self.after("delivered", "My decisions"), again], card: Self.list)
 
     #expect(f.decisionsDelivery == .delivered)
-  }
-
-  /// A resend after an unknown delivery can launch claude too.
-  @Test(arguments: FailedLaunch.allCases)
-  func aResendThatAFailedLaunchPutsBackIsSending(_ launch: FailedLaunch) throws {
-    let resend = Self.sent("My decisions", .resumed, answers: nil)
-    let events =
-      [AnsweredSummaryCardTests.submitted(), Self.after("delivery_unknown", "My decisions"), resend]
-      + launch.events("My decisions")
-
-    #expect(try AnsweredSummaryCardTests.turn(events, card: Self.list).decisionsDelivery == .sending)
   }
 
   // MARK: Equal messages (#1149)
@@ -391,6 +386,144 @@ import Testing
     replay.apply(Self.after("delivered"), session: session())
 
     #expect(try !Self.held(replay.facts))
+  }
+
+  /// A message that sbd launched claude with, or tried to.
+  enum Prompt: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case answer, plain, none
+
+    /// The message's `sent` event with the id `id`. A prompt of `sb resume --prompt`, and no attempt, have none.
+    func sent(_ id: Int64) -> [Event] {
+      self == .none ? [] : [logged(id, HeldCardAnswerTests.sent(text, .resumed, answers: self == .answer ? ref : nil))]
+    }
+
+    var ref: String { AnsweredSummaryCardTests.ref }
+    var testDescription: String { rawValue }
+  }
+
+  /// `deliver` records a message's `sent` event before it starts claude with the message, and that start can fail.
+  /// The failed attempt comes while the pane of the last launch is still unread.
+  @Test(
+    arguments: Prompt.allCases.flatMap { launched in
+      Prompt.allCases.map { Named("\(launched), then \($0)", [launched, $0]) }
+    },
+    FailedLaunch.allCases)
+  func anUnreadLaunchPutsBackTheMessageThatItsEventNames(_ prompts: Named<[Prompt]>, _ launch: FailedLaunch) throws {
+    let (launched, failed) = (prompts.value[0], prompts.value[1])
+    var events = launched.sent(40) + Self.launch(launch, sent: launched == .none ? nil : 40)
+    let closed = events.removeLast()
+    events += failed.sent(42)
+    let answered = launched == .answer
+
+    #expect(try Self.replayed(events).facts.launchAnswered(AnsweredSummaryCardTests.ref) == answered)
+    let queued = try Self.replayed(events + [closed])
+    try #require(queued.pending == [Self.text])
+    #expect(try Self.held(queued.facts) == answered)
+    let delivered = try Self.replayed(events + [closed, Self.after("pasting"), Self.after("delivered")])
+    #expect(try !Self.held(delivered.facts))
+  }
+
+  /// The second launch's event names its own message, so the first launch's message is no longer the launch's prompt.
+  @Test(arguments: [true, false], FailedLaunch.allCases)
+  func anUnreadLaunchAfterAnotherPutsBackItsOwnMessage(answers: Bool, _ launch: FailedLaunch) throws {
+    let ref = AnsweredSummaryCardTests.ref
+    let first = try #require(Self.launch(launch, sent: 30).first { ["started", "resumed"].contains($0.kind) })
+    let events =
+      [Self.logged(30, Self.sent(Self.text, .resumed, answers: answers ? nil : ref)), first]
+      + [Self.logged(40, Self.sent(Self.text, .resumed, answers: answers ? ref : nil))] + Self.launch(launch, sent: 40)
+
+    #expect(try Self.held(try Self.replayed(events).facts) == answers)
+  }
+
+  // MARK: An equal message beside a submit (#1149)
+
+  static let decisions = "My decisions"
+
+  static func queued(_ id: Int64, first: Bool = false) -> Event {
+    logged(id, sent(decisions, .queued, answers: nil), first ? ["first": true] : [:])
+  }
+
+  static func pasting(_ id: Int64) -> Event { logged(0, after("pasting", decisions), ["sent": .number(Double(id))]) }
+
+  /// The submit's message has the `sent` id 40, and an equal message has 42.
+  static let submit = [queued(40), AnsweredSummaryCardTests.submitted()]
+  static let lost = submit + [pasting(40), after("delivery_unknown", decisions)]
+  static let resent = lost + [queued(44)]
+
+  /// The submit's delivery follows the paste of the submit's own message.
+  @Test(
+    arguments: [
+      (
+        Named(
+          "an equal message in front lands",
+          submit + [queued(42, first: true), pasting(42), after("delivered", decisions)]), .sending
+      ),
+      (
+        Named(
+          "an equal message in front is lost",
+          submit + [queued(42, first: true), pasting(42), after("delivery_unknown", decisions)]), .sending
+      ),
+      (
+        Named(
+          "both land",
+          submit + [
+            queued(42, first: true), pasting(42), after("delivered", decisions), pasting(40),
+            after("delivered", decisions),
+          ]), .delivered
+      ),
+      (
+        Named(
+          "the submit lands ahead of an equal message",
+          submit + [queued(42), pasting(40), after("delivered", decisions)]), .delivered
+      ),
+      (
+        Named(
+          "the submit is lost ahead of an equal message",
+          submit + [queued(42), pasting(40), after("delivery_unknown", decisions)]), .unknown
+      ),
+      (
+        Named(
+          "a failed paste of an equal message",
+          submit + [queued(42, first: true), pasting(42), after("requeued", decisions)]), .sending
+      ),
+      // sbd rebuilt the submit's message from its text after a restart, so `pasting` names no `sent` event.
+      (
+        Named(
+          "a rebuilt submit lands after an equal message went in front",
+          submit + [queued(42, first: true), after("pasting", decisions), after("delivered", decisions)]), .delivered
+      ),
+      (
+        Named(
+          "a rebuilt submit is lost after an equal message went in front",
+          submit + [queued(42, first: true), after("pasting", decisions), after("delivery_unknown", decisions)]),
+        .unknown
+      ),
+      (Named("a resend", resent), .sending),
+      (
+        Named(
+          "an equal message lands in front of a resend",
+          resent + [queued(46, first: true), pasting(46), after("delivered", decisions)]), .sending
+      ),
+      (Named("a resend lands", resent + [pasting(44), after("delivered", decisions)]), .delivered),
+      // A log from before a submit started claude without a prompt.
+      (
+        Named(
+          "a submit that a pause put back in front of an equal message lands",
+          [
+            logged(40, sent(decisions, .resumed, answers: nil)),
+            AnsweredSummaryCardTests.submitted(delivery: "resumed"),
+            queued(42), logged(50, queued(0, first: true), ["held": true, "resends": 40]), pasting(50),
+            after("delivered", decisions),
+          ]), .delivered
+      ),
+      // The log names no message, so the oldest one with the text is the one that landed.
+      (Named("an older log without `pasting`", submit + [queued(42), after("delivered", decisions)]), .delivered),
+    ] as [(Named<[Event]>, DecisionsDelivery)])
+  func aPasteOfAnEqualMessageLeavesTheSubmitsDelivery(_ shape: (Named<[Event]>, DecisionsDelivery)) throws {
+    let f = try AnsweredSummaryCardTests.turn(shape.0.value, card: Self.list)
+
+    #expect(f.decisionsDelivery == shape.1)
+    #expect(try Self.held(f) == (shape.1 == .sending))
   }
 
   // MARK: The item

@@ -8,10 +8,11 @@ import Testing
 /// exited (#1149).
 @Suite struct UnreadLaunchAnswerTests {
   /// A session on the host whose card's option launched claude with "ship it", as `deliver` and `startClaude` record
-  /// it. Its Claude pane is dead. The live cap of 0 queues each start.
-  static func answerWithALaunch(_ service: Service, prompt: String = "ship it", answers: Bool = true) throws
-    -> TriageItem
-  {
+  /// it. Its Claude pane is dead. The live cap of 0 queues each start. sbd uses a host's read only after a reconcile
+  /// finished on its connection, so the session reads `.unknown` without `reconciled`.
+  static func answerWithALaunch(
+    _ service: Service, prompt: String = "ship it", answers: Bool = true, reconciled: Bool = true
+  ) throws -> TriageItem {
     var session = Session(id: "s1", name: "s1", cwd: "/srv/repo", claudeSessionId: "u-s1", created: 5)
     session.host = "mini"
     session.started = true
@@ -23,6 +24,7 @@ import Testing
       read.taken = nowMs()
       read.connection = try #require(service.sites.site(.host("mini"))).prepare().epoch
       service.install(read, onSite: .host("mini"))
+      if reconciled { service.siteStates[.host("mini")]?.reconciledOn = read.connection }
       service.entries["s1"]?.facts.apply(event("UserPromptSubmit", 1, ["prompt": "go"]))
       service.entries["s1"]?.facts.apply(stop(2, 2, "Pushed."))
     }
@@ -51,12 +53,23 @@ import Testing
     #expect(pending(service) == [])
   }
 
+  static func claudeState(_ service: Service) -> Service.ClaudeState {
+    service.queue.sync { service.claudeState("s1") }
+  }
+
+  /// The host answers the choice's read of its panes, and only the capture of the dead pane runs until its timeout.
+  /// That timeout keeps its real length, because a short one can end the read of the panes too.
   @Test(.timeLimit(.minutes(1)))
   func aChoiceIsRefusedUntilTheHostShowsTheDeadPane() throws {
-    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { b, service, folder in
+    try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { _, service, folder in
       let item = try Self.answerWithALaunch(service)
-      try makeUnanswered("a read that its timeout ends", b, service, folder: folder)
+      try Data().write(to: URL(fileURLWithPath: "\(folder)/hang"))
+      try #require(Self.claudeState(service) == .stopped)
+
       try Self.expectRefusedAsUnread(service, item)
+
+      #expect(Self.claudeState(service) == .stopped)
+      #expect(try String(contentsOfFile: "\(folder)/args", encoding: .utf8).contains("capture-pane"))
       try FileManager.default.removeItem(atPath: "\(folder)/hang")
 
       let read = try AnsweredSummaryCardServiceTests.choose(service, item)
@@ -71,7 +84,7 @@ import Testing
   @Test(.timeLimit(.minutes(1)))
   func aChoiceIsRefusedWhileTheHostsPanesAreUnread() throws {
     try withDeadPaneTmux(AnsweredSummaryCardServiceTests.refusedScreen) { b, service, folder in
-      let item = try Self.answerWithALaunch(service)
+      let item = try Self.answerWithALaunch(service, reconciled: false)
       try makeUnanswered("a read that its timeout ends", b, service, folder: folder)
       service.queue.sync { service.install(nil, onSite: .host("mini")) }
 
@@ -99,9 +112,6 @@ import Testing
       let item = try Self.answerWithALaunch(service)
 
       service.queue.sync {
-        // sbd uses a host's read only after a reconcile finished on its connection.
-        let connection = service.siteStates[.host("mini")]?.snapshot?.connection
-        service.siteStates[.host("mini")]?.reconciledOn = connection
         #expect(throws: APIError.self) { try service.refuseUnreadAnswer("s1", ref: item.ref) }
         service.markStarting(service.paneName("s1", .claude))
         #expect(throws: Never.self) { try service.refuseUnreadAnswer("s1", ref: item.ref) }
