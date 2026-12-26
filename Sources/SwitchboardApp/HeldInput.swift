@@ -221,7 +221,8 @@ struct HeldInput: Equatable {
       case .dismissed: release()
       case .tick: []
       }
-    return effects + advance(now: now, composing: composing)
+    // The pane drops the composition only after this returns.
+    return effects + advance(now: now, composing: composing && !effects.contains(.dropComposed))
   }
 
   private mutating func take(_ key: Key, now: Int64, composing: Bool) -> [Effect] {

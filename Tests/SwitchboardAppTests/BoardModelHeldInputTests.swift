@@ -561,26 +561,49 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.requests("type-held").map { $0["text"] } == ["x"])
   }
 
-  /// A dropped file that arrives after the discard finds another number and is not pasted.
+  /// A dropped file that arrives after the discard finds another count and is not pasted, also once the hold ended.
   @Test(arguments: [true, false])
-  func onlyTheCancelThatDiscardsGivesTheHoldANewNumber(inFlight: Bool) async throws {
+  func onlyTheCancelThatDiscardsCountsADiscard(inFlight: Bool) async throws {
     defer { stub.finish() }
     try stub.answerHeld(Self.typed)
     stub.hold("type-held")
     let model = inFlight ? makeModel() : makeModel([queuedSession()])
+    let capture = model.terminalCapture(for: "a")
+    let atDrop = capture.discards()
     take(.text("x"), model)
     if inFlight { await settle { !stub.requests("type-held").isEmpty } }
-    let capture = model.terminalCapture(for: "a")
-    let atDrop = try #require(capture.hold())
+    let hold = try #require(capture.hold())
+    #expect(capture.discards() == atDrop)
 
     take(.cancel, model)
-    let afterDiscard = try #require(capture.hold())
-    #expect(afterDiscard != atDrop)
+    #expect(capture.discards() == atDrop + 1)
+    #expect(capture.hold() == hold)
     #expect(model.held.inputs["a"]?.isCancelling == inFlight)
 
     take(.text("y"), model)
     take(.cancel, model)
-    #expect(capture.hold() == afterDiscard)
+    #expect(capture.discards() == atDrop + 1)
+
+    stub.release("type-held")
+    await settle { model.held.inputs["a"]?.isQuiet == true }
+    model.handleHeld(.key(.click), "a")
+    model.apply(.success(model.allSessions), followups: nil)
+    await settle { model.held.inputs["a"] == nil }
+    #expect(capture.hold() == nil)
+    #expect(capture.discards() == atDrop + 1)
+  }
+
+  /// A hold that gives its text up discards nothing, so a file dropped before it still pastes.
+  @Test func aRefusedHoldCountsNoDiscard() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.refused)
+    let model = makeModel()
+    let capture = model.terminalCapture(for: "a")
+
+    take(.text("x"), model)
+    await settle { model.held.kept["a"] != nil }
+
+    #expect(capture.discards() == 0)
   }
 
   // MARK: Kept text

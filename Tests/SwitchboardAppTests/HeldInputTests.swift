@@ -1213,6 +1213,7 @@ private struct Held {
   nonisolated static let compositionEnds: [Named<(key: HeldInput.Key, listFirst: Bool)>] = [true, false].flatMap {
     [
       Named("a commit, list first: \($0)", (.text("に"), $0)), Named("a cancel, list first: \($0)", (.text(""), $0)),
+      Named("a Ctrl-C, list first: \($0)", (.cancel, $0)),
     ]
   }
 
@@ -1231,11 +1232,47 @@ private struct Held {
     held.advance(Self.hour)
     #expect(held.input.isQuiet)
 
-    held.composing = false
+    // The pane ends the composition before it gives the hold a commit or an Esc. Ctrl-C leaves that to the hold.
+    if key != .cancel { held.composing = false }
     held.key(key)
 
-    #expect(held.keeps.dropFirst(before).map(\.text) == (key == .text("") ? [] : ["に"]))
+    #expect(held.keeps.dropFirst(before).map(\.text) == (key == .text("に") ? ["に"] : []))
+    #expect(!held.composing)
     #expect(!held.input.captures)
+  }
+
+  /// How the user released a hold if at all, whether a new list came, whether the hold lasts after a Ctrl-C over the
+  /// composition, and the reason for the text that comes next.
+  nonisolated static let cancelledCompositions: [Named<(end: QuietEnd?, listed: Bool, lasts: Bool, reason: String)>] = [
+    Named("dismissed, listed", (.dismiss, true, false, "")), Named("clicked, listed", (.click, true, false, "")),
+    Named("dismissed, no list", (.dismiss, false, true, notListed)),
+    Named("clicked, no list", (.click, false, true, notListed)),
+    Named("not released, listed", (nil, true, true, afterDiscard)),
+    Named("not released, no list", (nil, false, true, afterDiscard)),
+  ]
+
+  /// The hold is where a tick right after the Ctrl-C would leave it, so the next key meets no hold that only waits
+  /// for that tick.
+  @Test(arguments: cancelledCompositions)
+  func aCtrlCOverTheCompositionLeavesAQuietHoldAsATickWould(
+    _ row: Named<(end: QuietEnd?, listed: Bool, lasts: Bool, reason: String)>
+  ) {
+    let (end, listed, lasts, reason) = row.value
+    var held = QuietStart.discarded.held
+    held.composing = true
+    if listed { held.list(live: true) }
+    end?.apply(to: &held)
+    held.advance(Self.hour)
+
+    held.key(.cancel)
+    var ticked = held
+    ticked.advance(0)
+
+    #expect(!held.composing)
+    #expect(held.input.captures == lasts)
+    #expect(held.input == ticked.input)
+    held.key(.text("new"))
+    #expect(held.keeps == (lasts ? [Held.Kept(text: "new", reason: reason, continues: false)] : []))
   }
 
   @Test(arguments: [Phase.opening, .waiting, .asking])

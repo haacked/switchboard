@@ -107,7 +107,7 @@ private final class Pane {
   /// AppKit keeps a closed window for a moment. A `queued` session's pane is stopped and has no `wake`.
   func update(stopped: Bool, queued: Bool = false) {
     view.capture = TerminalCapture(
-      hold: { [weak self] in self?.holding == true ? 1 : nil },
+      hold: { [weak self] in self?.holding == true ? 1 : nil }, discards: { 0 },
       keysReachClaude: { [weak self] in self?.keysReachClaude ?? false }, showsStopped: { false },
       take: { [weak self] key in
         guard let self else { return }
@@ -1279,6 +1279,37 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(model.held.kept["a"]?.text == "に")
     #expect(model.held.inputs["a"] == nil)
     #expect(stub.requests("type-held").isEmpty)
+  }
+
+  /// No tick of the hold's timer comes between the key that ends the composition and the Return.
+  @Test(arguments: [HeldInputTests.QuietEnd.dismiss, .click], [Press.controlC, .escape, .delete])
+  func theKeyAfterTheEndOfACompositionInAReleasedHoldReachesClaude(
+    _ end: HeldInputTests.QuietEnd, _ key: Press
+  ) async throws {
+    let model = stoppedModel()
+    let pane = makePane(on: model)
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
+    try await pane.program.start()
+    stub.hold("open")
+    try pane.press(.letter)
+    try pane.press(.controlC)
+    pane.compose("に")
+    model.apply(.success([needsItem("a", state: .waiting)]), followups: nil)
+    if end == .click { model.handleHeld(.key(.click), "a") } else { model.dismissHeldNotice("a") }
+    try #require(model.held.inputs["a"]?.isQuiet == true)
+
+    let sent = try await pane.program.bytes {
+      try pane.press(key)
+      try pane.press(.returnKey)
+    }
+
+    #expect(sent == "\r")
+    #expect(!pane.terminal.hasMarkedText())
+    #expect(model.held.inputs["a"] == nil)
+    #expect(model.held.kept["a"] == nil)
   }
 
   /// The list can still show a claude that has just stopped. Its pane would lose the key.

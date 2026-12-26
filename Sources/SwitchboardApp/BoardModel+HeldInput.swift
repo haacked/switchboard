@@ -24,9 +24,12 @@ final class HeldInputStore: ObservableObject {
   /// removal clears it.
   @Published var kept: [String: KeptText] = [:]
 
-  /// The number of each hold, which changes when the user discards its text.
+  /// The number of each hold.
   var holds: [String: Int] = [:]
   var lastHold = 0
+  /// How many times the user pressed Esc or Ctrl-C to discard held text in each session, also when sbd had typed the
+  /// text by then. A file that the user dropped before such a key is not pasted after it.
+  var discards: [String: Int] = [:]
   /// The number of the last request of each hold.
   var requests: [String: Int] = [:]
   /// It only grows, so a late reply never matches the request of a newer hold.
@@ -50,6 +53,7 @@ extension BoardModel {
   func terminalCapture(for id: String) -> TerminalCapture {
     TerminalCapture(
       hold: { [weak self] in self?.held.holds[id] },
+      discards: { [weak self] in self?.held.discards[id] ?? 0 },
       keysReachClaude: { [weak self] in
         self?.allSessions.first { $0.id == id }.map { $0.live || Self.showsDialog($0) } ?? false
       },
@@ -86,7 +90,8 @@ extension BoardModel {
     // A start that already waits needs no `open`, and the pane shows at once why it waits.
     let queued = allSessions.first { $0.id == id }?.queuedSince
     held.inputs[id] = HeldInput(queued: queued)
-    numberHold(id)
+    held.lastHold += 1
+    held.holds[id] = held.lastHold
     handleHeld(.key(key), id)
     if queued == nil { wake(id) }
   }
@@ -128,7 +133,7 @@ extension BoardModel {
       case .refresh: askForList(id)
       case .notice(let text): held.notices[id] = text
       // A file that the user dropped before the discard belongs to the discarded text.
-      case .discarded: numberHold(id)
+      case .discarded: held.discards[id, default: 0] += 1
       case .dropComposed: held.panes[id]?.view?.terminal.dropMarkedText()
       case .keep(let text, let reason, let continues): keep(text, reason, continues: continues, id)
       }
@@ -163,13 +168,6 @@ extension BoardModel {
   func dismissHeldNotice(_ id: String) {
     held.notices[id] = nil
     handleHeld(.dismissed, id)
-  }
-
-  /// Gives the hold a new number. A dropped file that arrives later is pasted only into the hold whose number it had
-  /// at the drop.
-  private func numberHold(_ id: String) {
-    held.lastHold += 1
-    held.holds[id] = held.lastHold
   }
 
   private func endHold(_ id: String) {
