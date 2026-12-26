@@ -139,11 +139,11 @@ private let sessionText = "Good catch, fixed in the next commit."
     #expect(sent.args == expected)
   }
 
-  @Test func checkAgainSendsDraftCheckWithTheSessionAndNumberOnly() async {
+  @Test func checkAgainSendsDraftCheckWithTheSessionRefAndNumber() async {
     let sent = await firstRequest { $0.checkDraft("s1", ref: "summary:3", number: 2) }
 
     #expect(sent.op == "draft-check")
-    #expect(sent.args == ["session": "s1", "draft": 2])
+    #expect(sent.args == ["session": "s1", "ref": "summary:3", "draft": 2])
   }
 
   // MARK: A refusal

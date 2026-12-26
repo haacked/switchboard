@@ -11,6 +11,10 @@ struct KeptDraft: Equatable, Identifiable {
     case answer
     /// A question to the session about a decision.
     case question
+    /// The message for Claude on a permission card.
+    case cardMessage
+    /// The typed answer to a question on a question card.
+    case cardAnswer
   }
 
   let key: String
@@ -18,7 +22,7 @@ struct KeptDraft: Equatable, Identifiable {
   let session: String
   let text: String
   var label: String?
-  /// The question of the decision that an answer or a question is about.
+  /// What the text is about: a decision's question, a question card's question, or a permission card's tool call.
   var question: String?
   var url: String?
   var mayBePosted = false
@@ -106,6 +110,25 @@ final class MessageDrafts {
       })
   }
 
+  /// The key of the unsent message for Claude on a card. The card's id is part of the key, so a later card starts
+  /// empty.
+  static func cardMessageKey(_ card: Card) -> String { "\(cardKeyPrefix)\(card.session)/\(card.id)/message" }
+
+  /// The key of the unsent typed answer to the card's question at `index`.
+  static func cardAnswerKey(_ card: Card, question index: Int) -> String {
+    "\(cardKeyPrefix)\(card.session)/\(card.id)/answer/\(index)"
+  }
+
+  private static let cardKeyPrefix = "card:"
+
+  /// The keys of every text field on the sessions' open cards.
+  static func cardKeys(_ sessions: [SessionSummary]) -> Set<String> {
+    Set(
+      sessions.flatMap(\.cards).flatMap { card in
+        [cardMessageKey(card)] + card.questions.indices.map { cardAnswerKey(card, question: $0) }
+      })
+  }
+
   /// The key of the unsent answer to the Operator's question on a session. It is apart from the session's own draft,
   /// so text typed for the Operator never sends to the session's claude, and the reverse. The key names no report,
   /// so a newer question on the same session keeps the text.
@@ -136,6 +159,8 @@ final class MessageDrafts {
       (kind, prefix) = (.reply, replyKeyPrefix)
     } else if key.hasPrefix(decisionKeyPrefix) {
       (kind, prefix) = (key.hasSuffix("/ask") ? .question : .answer, decisionKeyPrefix)
+    } else if key.hasPrefix(cardKeyPrefix) {
+      (kind, prefix) = (key.hasSuffix("/message") ? .cardMessage : .cardAnswer, cardKeyPrefix)
     } else {
       return nil
     }
@@ -170,20 +195,46 @@ final class MessageDrafts {
   /// The draft of a reply, with `source` merged into what it knows. An empty field starts with the original. The
   /// source is set first, so a save never holds that text without its original.
   func startReply(for key: String, from source: MessageField.DraftSource) -> MessageField.Draft {
-    let draft = draft(for: key)
-    note(source, on: draft)
+    let draft = draft(for: key, noting: source)
     if draft.text.isEmpty, let original = source.original { draft.text = original }
     return draft
   }
 
   /// The draft with `key` of a field on `decision`. A nil `decision` leaves what the draft knows about it.
   func decisionDraft(for key: String, about decision: PendingDecision?) -> MessageField.Draft {
+    guard let decision else { return draft(for: key) }
+    return draft(
+      for: key,
+      noting: MessageField.DraftSource(
+        label: "Decision \(decision.number): \(decision.header)", question: decision.question))
+  }
+
+  /// The fields of `card`, backed by this store's drafts. The card names what each text is about once it closes.
+  func cardDraft(for card: Card) -> CardView.Draft {
+    CardView.Draft(
+      message: draft(
+        for: Self.cardMessageKey(card),
+        noting: MessageField.DraftSource(label: "Claude wanted to use \(card.tool)", question: Self.asked(card))),
+      typed: card.questions.enumerated().map { i, question in
+        draft(
+          for: Self.cardAnswerKey(card, question: i),
+          noting: MessageField.DraftSource(label: question.header, question: question.question))
+      })
+  }
+
+  /// What a permission card asked, on one line: the start of its command, or its summary and the start of its plan or
+  /// input. The summary alone can name only the tool, as ExitPlanMode's does. The input alone can miss the file,
+  /// because a Write's `content` comes before its `file_path`.
+  private static func asked(_ card: Card) -> String {
+    let shown = oneLine(card.markdown ?? card.details, max: 200)
+    if shown.isEmpty { return card.summary }
+    return card.input["command"]?.string == nil ? "\(card.summary): \(shown)" : shown
+  }
+
+  /// The draft with `key`, with `source` merged into what it knows.
+  private func draft(for key: String, noting source: MessageField.DraftSource) -> MessageField.Draft {
     let draft = draft(for: key)
-    if let decision {
-      note(
-        MessageField.DraftSource(
-          label: "Decision \(decision.number): \(decision.header)", question: decision.question), on: draft)
-    }
+    note(source, on: draft)
     return draft
   }
 
@@ -230,13 +281,14 @@ final class MessageDrafts {
     if !draft.isEmpty { scheduleSave() }
   }
 
-  /// The edited replies that no item of `sessions` offers for posting, and the text typed on decisions that no step
-  /// view shows, in a fixed order. The session's next prompt, a newer card, or a prompt card can take
-  /// the item away, so this looks at the draft and never at the cause. It leaves out a draft whose session is not
-  /// listed, and a reply that the item shows as posted with the same text.
+  /// The edited replies that no item of `sessions` offers for posting, the text typed on decisions that no step
+  /// view shows, and the text typed on cards that closed, in a fixed order. The session's next prompt, a newer card,
+  /// or a prompt card can take the item away, so this looks at the draft and never at the cause. It leaves out a
+  /// draft whose session is not listed, and a reply that the item shows as posted with the same text.
   func keptDrafts(_ sessions: [SessionSummary]) -> [KeptDraft] {
     let listed = Set(sessions.map(\.id))
     let shown = Self.replyKeys(sessions).union(Self.decisionKeys(sessions.filter { $0.stepList != nil }))
+      .union(Self.cardKeys(sessions))
     let posted = Self.postedTexts(sessions)
     return drafts.compactMap { key, draft in
       guard let (kind, session) = Self.keptTarget(key), listed.contains(session), !shown.contains(key), draft.isEdited,
@@ -244,7 +296,7 @@ final class MessageDrafts {
       else { return nil }
       return KeptDraft(
         key: key, kind: kind, session: session, text: draft.text,
-        label: draft.source?.label ?? (kind == .reply ? nil : Self.decisionLabel(key)),
+        label: draft.source?.label ?? (kind == .answer || kind == .question ? Self.decisionLabel(key) : nil),
         question: draft.source?.question, url: draft.source?.url,
         mayBePosted: draft.source?.mayBePosted == true)
     }.sorted { $0.key.compare($1.key, options: .numeric) == .orderedAscending }

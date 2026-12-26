@@ -129,6 +129,15 @@ func appliedModel(_ list: [SessionSummary], followups: [SessionSummary]? = nil) 
   return model
 }
 
+/// A model on the drafts of `folder` that has applied `s`, as the app after a launch.
+@MainActor
+func launched(_ folder: String, _ s: SessionSummary) -> BoardModel {
+  _ = NSApplication.shared
+  let model = BoardModel(client: offlineClient(), draftsFolder: folder)
+  model.apply(.success([s]), followups: nil)
+  return model
+}
+
 /// Runs `action` on a model whose `send` counts requests, waits until sbd gets
 /// the first one, and returns that request and the count at that moment.
 @MainActor

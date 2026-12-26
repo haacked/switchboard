@@ -76,6 +76,25 @@ extension Service {
     return .object(out)
   }
 
+  /// The card's ref and the draft's number in the caller's request.
+  private func namedDraft(_ args: JSON) throws -> (ref: String, number: Int) {
+    guard let number = args["draft"]?.int else { throw APIError("name a draft by its number") }
+    guard let ref = args["ref"]?.string else { throw APIError("name the item that you looked at by its ref") }
+    return (ref, number)
+  }
+
+  /// The draft `number` that the session's item shows, or a refusal when its card is not the one that `ref` names.
+  /// Call it in the `queue.sync` that acts on the draft, because the session can write a new card between two of them.
+  private func shownDraft(_ id: String, ref: String, number: Int) throws -> InboxDraft {
+    let name = entries[id]!.session.name
+    guard let item = summary(id).triage else { throw APIError("\(name) needs nothing from you") }
+    guard item.draftRef == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
+    guard let draft = item.drafts.first(where: { $0.number == number }) else {
+      throw APIError("\(name)'s item has no draft \(number)")
+    }
+    return draft
+  }
+
   /// What `draft-check` reads with gh.
   private enum DraftCheck {
     case target(ReplyTarget)
@@ -94,31 +113,29 @@ extension Service {
     case job(CheckJob)
   }
 
-  /// `draft-check` {session, draft} reads the target of an `unresolved`
+  /// `draft-check` {session, ref, draft} reads the target of an `unresolved`
   /// draft again, or looks on GitHub for the reply of an `unknown` post. A
   /// draft whose post waits on another draft's unknown post of the same text
-  /// to the same thread checks that post. It returns the session's item. Any
-  /// other draft's item comes back unchanged. A failed look for a reply
-  /// throws, and the post stays unknown.
+  /// to the same thread checks that post. `ref` names the draft's card, as in
+  /// `draft-post`, and sbd refuses a draft of a card that the caller didn't
+  /// see. It returns the session's item, unchanged when the draft has nothing to
+  /// check. A failed look for a reply throws, and the post stays unknown.
   func checkDraft(_ args: JSON) throws -> JSON {
-    guard let number = args["draft"]?.int else { throw APIError("name a draft by its number") }
+    let (ref, number) = try namedDraft(args)
     let start: CheckStart = try queue.sync {
       let id = try lookup(args)
       let e = entries[id]!
-      guard let item = summary(id).triage else { throw APIError("\(e.session.name) needs nothing from you") }
-      guard let draft = item.drafts.first(where: { $0.number == number }) else {
-        throw APIError("\(e.session.name)'s item has no draft \(number)")
-      }
-      let own = DraftReplies.key(ref: item.draftRef, number: number)
+      let draft = try shownDraft(id, ref: ref, number: number)
+      let own = DraftReplies.key(ref: ref, number: number)
       var work: (ref: String, number: Int, check: DraftCheck)?
       switch draft.post {
       case .unresolved:
         if let replyTo = draft.replyTo, let target = try? ReplyTarget.parse(replyTo) {
-          work = (item.draftRef, number, .target(target))
+          work = (ref, number, .target(target))
         }
       case .unknown(let target, _):
         if let attempt = e.facts.draftReplies.attempts[own] {
-          work = (item.draftRef, number, .outcome(attempt))
+          work = (ref, number, .outcome(attempt))
         } else if let other = e.facts.draftReplies.sameReply(draft.text, to: target, except: own)?.attempt {
           work = (other.ref, other.number, .outcome(other))
         }
@@ -221,19 +238,14 @@ extension Service {
   /// the POST leaves a record that the restart turns into `unknown`.
   func postDraft(_ args: JSON) throws -> JSON {
     try requireUser(args, "only you can post a reply, from the Switchboard app")
-    guard let number = args["draft"]?.int else { throw APIError("name a draft by its number") }
-    guard let ref = args["ref"]?.string else { throw APIError("name the item that you looked at by its ref") }
+    let (ref, number) = try namedDraft(args)
     guard let raw = args["text"]?.string else { throw APIError("give the reply's text") }
     let text = TriageDrafts.trimBlankLines(raw)
     let (id, flight, attempt) = try queue.sync { () -> (String, String, PostAttempt) in
       let id = try lookup(args)
       let e = entries[id]!
       let name = e.session.name
-      guard let item = summary(id).triage else { throw APIError("\(name) needs nothing from you") }
-      guard item.draftRef == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
-      guard let draft = item.drafts.first(where: { $0.number == number }) else {
-        throw APIError("\(name)'s item has no draft \(number)")
-      }
+      let draft = try shownDraft(id, ref: ref, number: number)
       let target = try postableTarget(draft, session: id)
       guard let pr = e.facts.pr, target.target.matches(pr) else {
         throw APIError(
