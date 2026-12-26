@@ -424,6 +424,16 @@ private final class TypingView: NSView, NSTextInputClient {
     #expect(model.canToggleShortcuts)
   }
 
+  /// The overlay is itself a sheet on the main window, so an attached sheet must not stop the item from closing it.
+  @Test func anAttachedSheetStopsTheHelpItemUnlessItIsTheOverlay() {
+    let model = offlineModel()
+    model.mainWindowHasSheet = true
+    #expect(!model.canToggleShortcuts)
+
+    model.openShortcuts()
+    #expect(model.canToggleShortcuts)
+  }
+
   @Test func closingClearsTheRequest() {
     let model = offlineModel()
     model.openShortcuts()

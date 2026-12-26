@@ -426,6 +426,7 @@ struct SessionView: View {
         Spacer()
         Button("Cancel", role: .cancel) { ui.removal = nil }
           .keyboardShortcut(.cancelAction)
+          .clickAnchor("session-remove-cancel")
         Button(todos.button("Remove Session"), role: .destructive) {
           ui.removal = nil
           if ui.deleteWorktree {

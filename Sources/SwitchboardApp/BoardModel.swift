@@ -183,6 +183,7 @@ final class BoardModel: ObservableObject {
   @Published var loopOutput: LoopOutput?
   /// The open shortcuts overlay.
   @Published var shortcutsOverlay: ShortcutsOverlayRequest?
+  @Published var mainWindowHasSheet = false
   var presentingSheet: Bool {
     newSession != nil || showingImport || showingSearch || showingDoneRemoval || quickAsk != nil
       || explain != nil
