@@ -235,10 +235,10 @@ public final class Service {
   }
 
   /// Makes the tick start claude again for the waiting messages when the last launch's claude exited before its
-  /// SessionStart. The caller checks that claude is stopped. Each launch counts once, because only a launch clears
-  /// `resumeLaunch`. It adds nothing for an exit at a dialog or a refusal that the user has to act on. It waits until
-  /// sbd has read the dead pane for a Code Mode refusal. sbd does not send a launch's own prompt again, because claude
-  /// may have read it.
+  /// SessionStart. The caller checks that claude is stopped. `resumeLaunch` stays set until the next launch, so later
+  /// ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act on, or
+  /// for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until sbd has read the dead pane for
+  /// such a refusal. sbd does not send a launch's own prompt again, because claude may have read it.
   func noteEarlyExit(_ id: String, now: Int64) {
     guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, !e.facts.startedSinceLaunch,
       Self.tickMayLaunch(e, now: now), !e.facts.exitedAtTrust, !e.facts.exitedAtServers,

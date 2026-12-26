@@ -10,8 +10,10 @@ import Testing
   private static let message = "go on"
 
   /// A stopped session s1 with a waiting message. Its last claude launched at `launch` and never reported a
-  /// SessionStart.
-  private func strand(launch: Int64 = nowMs() - 60_000, resumed: Bool = false) throws -> SaveBench {
+  /// SessionStart. `prompt` is that launch's own prompt.
+  private func strand(
+    launch: Int64 = nowMs() - 60_000, resumed: Bool = false, prompt: String? = nil
+  ) throws -> SaveBench {
     let b = try SaveBench()
     try b.add(b.work())
     try b.service.queue.sync {
@@ -19,6 +21,7 @@ import Testing
       if resumed { b.service.record("s1", "resumed", ["trigger": .string(LaunchTrigger.send.rawValue)]) }
       try b.service.queueMessage("s1", Self.message, by: .you)
       b.service.entries["s1"]?.facts.lastLaunch = launch
+      b.service.entries["s1"]?.facts.lastLaunchPrompt = prompt
     }
     exit(b.service)
     return b
@@ -47,6 +50,7 @@ import Testing
 
   // MARK: The tick
 
+  /// sbd records `running` for a claude that sends no hook, and the delay grows after its exit too.
   @Test func theTickStartsClaudeAgainAfterEachEarlyExit() throws {
     let b = try strand()
 
@@ -61,9 +65,26 @@ import Testing
         try count(b.service, "started") == launches + 1, "sbd launched nothing after the delay of \(delay) ms")
       #expect(try entry(b.service).pending.map(\.text) == [Self.message])
 
+      b.service.queue.sync {
+        b.service.record("s1", "running")
+        b.service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000
+      }
       exit(b.service)
-      b.service.queue.sync { b.service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000 }
     }
+  }
+
+  /// claude may have read the prompt of the launch that exited early.
+  @Test func aRetryLeavesOutTheLaunchsOwnPrompt() throws {
+    let b = try strand(prompt: "the launch's prompt")
+
+    try b.tick()
+    endDelay(b.service)
+    try b.tick()
+
+    let launches = try b.events("s1", ["started"])
+    try #require(launches.count == 1)
+    #expect(launches[0].data["prompt"]?.string == nil)
+    #expect(try entry(b.service).pending.map(\.text) == [Self.message])
   }
 
   /// Loads a new service on a log that holds a launch, a message that waits, and then `later`.
