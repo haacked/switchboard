@@ -110,7 +110,15 @@ extension Service {
     }
     let option: TriageOption
     if let keys = args["options"]?.array {
-      option = Triage.combined(try item.picks(keys.map { $0.string ?? "" }))
+      let keys = keys.map { $0.string ?? "" }
+      if let labels = args["labels"] {
+        guard let shownLabels = labels.strings, shownLabels.count == keys.count else {
+          throw APIError("labels must list one label for each of the options")
+        }
+        // `picks` merges two identical options, so its result can hold fewer options than there are labels.
+        guard zip(keys, shownLabels).allSatisfy({ (try? item.option($0))?.label == $1 }) else { throw stale }
+      }
+      option = Triage.combined(try item.picks(keys))
     } else {
       guard let key = args["option"]?.string else { throw APIError("name an option, by number or label") }
       option = try item.option(key)
