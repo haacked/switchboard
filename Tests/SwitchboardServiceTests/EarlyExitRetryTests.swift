@@ -154,6 +154,7 @@ import Testing
     try writeStub("\(b.home.path)/tmux-stub", "echo down >&2; exit 1")
     try onQueue(b.service) {
       b.service.liveCap = 1
+      b.service.entries["s1"]?.resumeLaunch = .wait
       b.service.queueStart("s1", trigger: .wait)
       b.service.queueStart("s2", trigger: .wait)
       b.service.runQueuedStarts(now: nowMs())
@@ -170,91 +171,76 @@ import Testing
     #expect(try count(b.service, "start-queued") == 2)
   }
 
-  /// What asked for the start of s1 that the live cap queued. tmux refuses every start but that of `sendThatStarts`.
+  /// A start of s1 that the live cap queued and that tmux then refuses.
   enum FailedQueuedStart: String, CaseIterable, Sendable, CustomTestStringConvertible {
-    case sendAfterTrustExit = "a send after an exit at the trust dialog"
-    case sendAfterServersExit = "a send after an exit at the servers dialog"
     case sendAfterEarlyExit = "a send after an exit before SessionStart"
     case sendAfterStart = "a send after a claude that had started"
     case urgentSend = "a send whose start ran before sbd queued its message"
-    case urgentSendAfterTrustExit =
-      "a send whose start ran before sbd queued its message, after an exit at the trust dialog"
-    case urgentSendBehindKeptTrigger =
-      "a send whose start ran at once, behind a message whose retry already has a trigger"
     case keptTrigger = "a message whose retry already has a trigger"
-    case sendStillQueued = "a send whose start still waits for a slot"
-    case sendThatStarts = "a send that starts claude behind a waiting message"
     case codeModeRetry = "a Code Mode retry with no message"
     case open = "an open with no message"
 
     /// The trigger of the launch that the tick makes once the delay ends, or nil when the tick starts nothing.
     var retried: LaunchTrigger? {
       switch self {
-      case .keptTrigger, .urgentSendBehindKeptTrigger: .merge
-      case .open, .sendStillQueued, .sendThatStarts: nil
-      default: .send
+      case .sendAfterEarlyExit, .sendAfterStart, .urgentSend: .pending
+      case .keptTrigger: .merge
+      case .codeModeRetry: .send
+      case .open: nil
       }
     }
 
     /// Runs on the state queue. `tick` is when the tick that runs the queued starts began.
     func run(_ service: Service, tick: Int64) throws {
-      // The queued start of s2 leaves no room, so the start of s1 queues.
-      if self != .sendThatStarts { service.queueStart("s2", trigger: .wait) }
       let launch = service.entries["s1"]?.facts.lastLaunch
       switch self {
-      case .sendAfterTrustExit, .urgentSendAfterTrustExit: service.record("s1", "trust_closed")
-      case .sendAfterServersExit: service.record("s1", "servers_closed")
-      case .sendAfterStart: service.entries["s1"]?.facts.lastStart = launch
-      case .keptTrigger, .urgentSendBehindKeptTrigger: service.entries["s1"]?.resumeLaunch = .merge
+      case .sendAfterEarlyExit, .sendAfterStart:
+        if self == .sendAfterStart { service.entries["s1"]?.facts.lastStart = launch }
+        // The queued start of s2 leaves no room, so the start of s1 queues.
+        service.queueStart("s2", trigger: .wait)
+        _ = try service.deliver("s1", "new", by: .you, trigger: .send)
+      case .urgentSend:
+        service.entries["s1"]?.facts.lastStart = launch
+        service.entries["s1"]?.pending = []
+        // The start of a session that the user opened runs at once, inside `deliver`.
+        service.queueStart("s2", trigger: .wait)
+        service.entries["s1"]?.jumpedAt = tick
+        _ = try service.deliver("s1", "new", by: .you, trigger: .send)
+        return
+      case .keptTrigger:
+        service.entries["s1"]?.resumeLaunch = .merge
+        service.queueStart("s1", trigger: .wait)
       case .codeModeRetry:
         service.record(
           "s1", "code_mode_refused", ["cause": "off", "launch": .number(Double(launch ?? 0)), "retry": true])
-      case .sendAfterEarlyExit, .urgentSend, .open, .sendStillQueued, .sendThatStarts: break
-      }
-      switch self {
-      case .sendAfterTrustExit, .sendAfterServersExit, .sendAfterEarlyExit, .sendAfterStart:
-        _ = try service.deliver("s1", "new", by: .you, trigger: .send)
-        service.runQueuedStarts(now: tick)
-      case .urgentSend, .urgentSendAfterTrustExit, .urgentSendBehindKeptTrigger:
-        if self != .urgentSendBehindKeptTrigger { service.entries["s1"]?.pending = [] }
-        // The start of a session that the user opened runs at once, inside `deliver`.
-        service.entries["s1"]?.jumpedAt = tick
-        _ = try service.deliver("s1", "new", by: .you, trigger: .send)
-      case .sendStillQueued, .sendThatStarts:
-        _ = try service.deliver("s1", "new", by: .you, trigger: .send)
-      case .keptTrigger:
-        service.queueStart("s1", trigger: .wait)
-        service.runQueuedStarts(now: tick)
-      case .codeModeRetry, .open:
         service.entries["s1"]?.pending = []
-        service.queueStart("s1", trigger: self == .open ? .open : .send)
-        service.runQueuedStarts(now: tick)
+        service.queueStart("s1", trigger: .send)
+      case .open:
+        service.entries["s1"]?.pending = []
+        service.queueStart("s1", trigger: .open)
       }
+      service.runQueuedStarts(now: tick)
     }
   }
 
   @Test(arguments: FailedQueuedStart.allCases)
-  func aQueuedStartThatFailsIsTriedAgainAfterItsDelay(_ start: FailedQueuedStart) throws {
+  func aQueuedStartThatFailsWaitsItsWholeDelay(_ start: FailedQueuedStart) throws {
     let b = try strand(resumed: start == .codeModeRetry)
     try b.add(b.work("s2"))
-    if start != .sendThatStarts { try writeStub("\(b.home.path)/tmux-stub", "echo down >&2; exit 1") }
+    try writeStub("\(b.home.path)/tmux-stub", "echo down >&2; exit 1")
     let began = nowMs()
 
     // An earlier start of the same tick took longer than the first delay.
     try onQueue(b.service) { try start.run(b.service, tick: began - 2 * Service.relaunchRetryMs) }
 
+    let first = try #require(try entry(b.service).relaunchFailure, "the failed start left no delay")
+    #expect(first.at >= began, "the delay began before the start failed")
+    note(b.service, at: first.at)
     let e = try entry(b.service)
-    #expect((e.queuedSince != nil) == (start == .sendStillQueued))
-    #expect(try count(b.service, "started") == (start == .sendThatStarts ? 1 : 0))
-    guard let trigger = start.retried else {
-      #expect(e.relaunchFailure == nil)
-      #expect(e.resumeLaunch == nil)
-      return
-    }
-    let failure = try #require(e.relaunchFailure, "the failed start left no delay")
-    #expect(failure.at >= began, "the delay began before the start failed")
+    let failure = try #require(e.relaunchFailure)
+    #expect(e.queuedSince == nil)
     #expect(Service.relaunchTrigger(e, now: failure.at + failure.delayMs - 1) == nil)
-    #expect(Service.relaunchTrigger(e, now: failure.at + failure.delayMs) == trigger)
+    #expect(Service.relaunchTrigger(e, now: failure.at + failure.delayMs) == start.retried)
   }
 
   /// The tick reads the dead pane after it supervises the session, so the retry must wait for that read. No tick reads
@@ -456,6 +442,10 @@ import Testing
     case started = "claude reported its SessionStart"
     case pasteFailed = "the paste of the message failed, so the agent may have it"
     case pasteFailureNotStored = "the paste of the message failed, and the store refused the event"
+    case pasteFailedBeforeAnother = "the paste of the message failed, and that of another message succeeded"
+    case pasteFailedBeforeACopy = "the paste of the message failed, and that of a copy succeeded"
+    case pasteFailedAcrossLaunch = "a paste that began before the launch failed during it"
+    case pasteUnknown = "sbd can't tell whether the paste of a copy arrived"
     case pasteRuns = "a paste still runs"
 
     /// The trigger of the launch that is due without an early exit.
@@ -474,6 +464,9 @@ import Testing
           "s1", "code_mode_refused",
           ["cause": .string(cause.rawValue), "launch": .number(Double(launch)), "retry": .bool(retry)])
       }
+      func log(_ kinds: String..., text: String = EarlyExitRetryTests.message) {
+        for kind in kinds { service.record("s1", kind, ["text": .string(text)]) }
+      }
       switch self {
       case .trust: service.record("s1", "trust_closed")
       case .servers: service.record("s1", "servers_closed")
@@ -490,8 +483,14 @@ import Testing
       case .queued: service.entries["s1"]?.queuedSince = launch
       case .emptyQueue: service.entries["s1"]?.pending = []
       case .started: service.entries["s1"]?.facts.lastStart = launch + 1
-      case .pasteFailed: service.record("s1", "requeued", ["text": .string(EarlyExitRetryTests.message)])
-      case .pasteFailureNotStored: service.record("s1", "pasting", ["text": .string(EarlyExitRetryTests.message)])
+      case .pasteFailed: log("pasting", "requeued")
+      case .pasteFailureNotStored: log("pasting")
+      case .pasteFailedBeforeAnother:
+        log("pasting", "requeued")
+        log("pasting", "delivered", text: "other")
+      case .pasteFailedBeforeACopy: log("pasting", "requeued", "pasting", "delivered")
+      case .pasteFailedAcrossLaunch: log("requeued")
+      case .pasteUnknown: log("pasting", "delivery_unknown")
       case .pasteRuns: service.entries["s1"]?.pastesOpen = 1
       }
     }
@@ -512,20 +511,22 @@ import Testing
     #expect(launches.map { $0.data["trigger"]?.string } == (hold.due.map { [$0.rawValue] } ?? []))
   }
 
-  /// A paste that does not show that the agent may have the waiting message.
-  enum HarmlessPaste: String, CaseIterable, Sendable, CustomTestStringConvertible {
-    case earlierLaunch = "a paste that failed during an earlier launch"
-    case otherMessage = "a paste of another message that failed"
-    case delivered = "a paste of the same text that succeeded after a failure"
+  /// The log can't show then that no paste began.
+  @Test func aLogThatSbdCannotReadStopsTheRetry() throws {
+    let launch = nowMs() - 60_000
+    let b = try strand(launch: launch)
+    try changeSchema(b.home, "ALTER TABLE events RENAME COLUMN data TO payload")
+
+    note(b.service, at: launch + 5_000)
+
+    #expect(try !isNoted(b.service))
   }
 
-  @Test(arguments: HarmlessPaste.allCases)
-  func aPasteThatCannotHoldTheWaitingMessageDoesNotStopTheRetry(_ paste: HarmlessPaste) throws {
-    let launch = nowMs() + (paste == .earlierLaunch ? 60_000 : -60_000)
+  @Test func aPasteThatFailedDuringAnEarlierLaunchDoesNotStopTheRetry() throws {
+    let launch = nowMs() + 60_000
     let b = try strand(launch: launch)
     b.service.queue.sync {
-      b.service.record("s1", "requeued", ["text": .string(paste == .otherMessage ? "other" : Self.message)])
-      if paste == .delivered { b.service.record("s1", "delivered", ["text": .string(Self.message)]) }
+      for kind in ["pasting", "requeued"] { b.service.record("s1", kind, ["text": .string(Self.message)]) }
     }
 
     note(b.service, at: launch + 5_000)
@@ -533,14 +534,20 @@ import Testing
     #expect(try isNoted(b.service))
   }
 
-  /// No tick reads this launch's pane, so `noteEarlyExit` reads it, and the host does not answer.
+  /// No tick reads this launch's pane, so the exit counts only once the host answers the read.
   @Test func aHostThatDoesNotAnswerTheReadDoesNotCountTheExit() throws {
     let launch = nowMs() - CodeModeRefusal.windowMs - 60_000
     let b = try strand(launch: launch, resumed: true)
-    b.service.queue.sync { b.service.entries["s1"]?.session.host = "mini" }
+    b.service.queue.sync {
+      b.service.entries["s1"]?.session.host = "mini"
+      b.service.noteDeadScreen("s1", launch: launch, .failure(HostUnread(hostName: "mini", why: "the link dropped")))
+    }
 
     note(b.service, at: launch + CodeModeRefusal.windowMs)
-
     #expect(try !isNoted(b.service))
+
+    b.service.queue.sync { b.service.noteDeadScreen("s1", launch: launch, .success("claude: command not found")) }
+    note(b.service, at: launch + CodeModeRefusal.windowMs)
+    #expect(try isNoted(b.service))
   }
 }

@@ -174,19 +174,11 @@ extension Service {
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
           logLine("can't start queued \(id): \(error)")
-          noteFailedQueuedStart(id, error, trigger: trigger)
+          // The delay begins now, because `now` is from before the starts that this call ran.
+          noteFailedRelaunch(id, error, now: nowMs())
         }
       }
     }
-  }
-
-  /// Makes the tick start claude again after a queued start failed, when a message waits or a Code Mode retry is due.
-  /// The start lost its place in the queue, so `resumeLaunch` keeps its trigger. The delay begins now, because the
-  /// tick's own time is from before the starts that it ran.
-  private func noteFailedQueuedStart(_ id: String, _ error: any Error, trigger: LaunchTrigger) {
-    guard let e = entries[id], !e.pending.isEmpty || e.facts.codeModeRetry != nil else { return }
-    if e.resumeLaunch == nil { entries[id]?.resumeLaunch = trigger }
-    noteFailedRelaunch(id, error, now: nowMs())
   }
 
   /// What the live cap of the site does with its queued starts now. A start on
