@@ -815,6 +815,9 @@ extension MarkdownText {
           || rest.first == ":" && label != .none
         // A backslash can keep the `]` inside the label.
         if previous != "\\" { label = .none }
+      case " ", "\t", "\n", "\r":
+        label = label.afterWhiteSpace
+        hides = false
       case "<":
         let start = String(String.UnicodeScalarView(rest.prefix(8))).lowercased()
         hides = !start.hasPrefix("http://") && !start.hasPrefix("https://")
@@ -834,16 +837,24 @@ extension MarkdownText {
     /// footnote's `]:`. `withoutHiddenLinks` breaks each such `]:`, so a `:` can be here.
     /// A `^` can't, because cmark-gfm drops a line that starts with `^[label]:`. A backslash can't, because the label
     /// around a `\[` stays open.
+    /// A character outside ASCII shows the same. cmark-gfm reads none of them as white space or as part of a block's
+    /// start, except a byte order mark, which it skips at the start of the text.
     private static let addressCharacters = Set(
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#]@!$&'()*+,;=%".unicodeScalars)
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#]@!$&'()*+,;=%{}|\"`".unicodeScalars)
 
     /// The label that is open after a `[` between `previous` and `next`.
     func opening(after previous: Unicode.Scalar?, before next: Unicode.Scalar?) -> OpenLabel {
       // A footnote's label can hold a `[`. In a reference's label, a `[` without a backslash ends it.
       if self == .footnote { return .footnote }
-      if let previous, Self.addressCharacters.contains(previous) { return .none }
+      if let previous, Self.addressCharacters.contains(previous) || !previous.isASCII && previous != "\u{FEFF}" {
+        return .none
+      }
       return next == "^" ? .footnote : .reference
     }
+
+    /// The label that is open after a space, a tab, or a line break. cmark-gfm ends a footnote's label there. A
+    /// reference's label can hold white space and can start with `^`, so that label can still be open.
+    var afterWhiteSpace: OpenLabel { self == .footnote ? .reference : self }
   }
 
   static let alwaysEscaped = Set("\\`*_[]<>!#|~&".unicodeScalars)

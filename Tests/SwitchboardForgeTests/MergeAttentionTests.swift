@@ -1080,12 +1080,13 @@ extension MergeAttentionTests {
   }
 }
 
-/// Every run that draws text, at any depth of `blocks`.
+/// Every run that draws text, at any depth of `blocks`. A code block's text is one run.
 private func runs(_ blocks: [MarkdownBlock]) -> [MarkdownText.Run] {
   blocks.flatMap { block -> [MarkdownText.Run] in
     switch block {
     case .heading(_, let text), .paragraph(let text): text.runs
-    case .images, .code, .rule: []
+    case .code(_, let text): MarkdownText(stringLiteral: text).runs
+    case .images, .rule: []
     case .list(_, let items): items.flatMap { runs($0.blocks) }
     case .quote(let blocks, _, _): runs(blocks)
     case .table(let header, _, let rows): (header + rows.flatMap { $0 }).flatMap(\.runs)
@@ -1151,6 +1152,33 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
     String(String.UnicodeScalarView(text.unicodeScalars.filter { $0 != "\u{2060}" }))
   }
 
+  /// How the card draws a text that holds the line `[label]: smb://h/s`.
+  private struct Reading {
+    let hidesALink: Bool
+    let hasFootnotes: Bool
+    /// cmark-gfm read the line as a definition, so the card draws none of its text. cmark-gfm drops a footnote that
+    /// nothing cites, so such a text has no hidden link and no footnotes.
+    let dropsTheLine: Bool
+
+    var keepsTheLine: Bool { !hidesALink && !hasFootnotes && !dropsTheLine }
+    var dropsTheLineOnly: Bool { !hidesALink && !hasFootnotes && dropsTheLine }
+
+    init(_ markdown: String) {
+      let blocks = MarkdownBlock.parse(markdown)
+      hidesALink = hidesALinkOrImage(markdown)
+      hasFootnotes = blocks.contains { if case .footnotes = $0 { true } else { false } }
+      dropsTheLine = !runs(blocks).map(\.text).joined().contains("smb://h/s")
+    }
+  }
+
+  /// Records an issue unless the card draws the guarded `reason` with its definition line as text. Returns how the
+  /// card would draw `reason` without the guard.
+  private func expectTheGuardKeepsTheLine(of reason: String) -> Reading {
+    let guarded = MarkdownText.withoutHiddenLinks(reason)
+    if !Reading(guarded).keepsTheLine { Issue.record("\(guarded.debugDescription)") }
+    return Reading(reason)
+  }
+
   @Test(arguments: hostileText + names + ["Fix user_id lookup in `Auth` (#12)", "[Flags] Fix #12"])
   func aPRTitleHidesNoLinkAndShowsAsWritten(_ title: String) throws {
     var pr = samplePR(reviewDecision: .reviewRequired, reviewRequests: [])
@@ -1195,6 +1223,9 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
   @Test(arguments: [
     "https://ci.example/jobs?filter[state]:failed", "https://ci.example/jobs?f[a][b]:1", "https://ci.example/a:[b]:c",
     "https://ci.example/f[a]:[b]:c", "https://ci.example/a]:b",
+    "https://ci.example/jobs?f={x}[state]:1", "https://ci.example/jobs?a|[state]:1",
+    "https://ci.example/jobs?a\"[state]:1",
+    "https://ci.example/jobs?a`[state]:1", "https://ci.example/jobs?a{[state]:1",
   ])
   func everyCardTextLinksABareWebAddressToItself(_ address: String) throws {
     var titled = samplePR(reviewDecision: .reviewRequired, reviewRequests: [])
@@ -1234,17 +1265,19 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
       "https://x/f[a]:1\n\n",
     ]
     var hiding = 0
+    var droppingOnly = 0
     for container in containers {
       for character in characters {
         for label in ["r", "r\\[", "r\\]", "r\ns"] {
-          let reason = "\(container)\(character)[\(label)]: smb://h/s\n\n[click][\(label)] [^a] [^a[b]"
-          if hidesALinkOrImage(reason) { hiding += 1 }
-          let guarded = MarkdownText.withoutHiddenLinks(reason)
-          #expect(!hidesALinkOrImage(guarded), "\(guarded.debugDescription)")
+          let unguarded = expectTheGuardKeepsTheLine(
+            of: "\(container)\(character)[\(label)]: smb://h/s\n\n[click][\(label)] [^a] [^a[b]")
+          if unguarded.hidesALink { hiding += 1 }
+          if unguarded.dropsTheLineOnly { droppingOnly += 1 }
         }
       }
     }
     #expect(hiding > 100)
+    #expect(droppingOnly > 0)
   }
 
   /// Every short sequence of the pieces that make labels, definitions, footnotes, and addresses.
@@ -1252,18 +1285,76 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
     let pieces = ["[", "]:", "]", "\\", "^", "r", " ", "\n", ">", "- ", "https://x/", ":"]
     var texts = [""]
     var hiding = 0
+    var droppingOnly = 0
     for _ in 0..<4 {
       texts = texts.flatMap { text in pieces.map { text + $0 } }
       for text in texts {
-        let reason = "\(text)[r]: smb://h/s\n\n[click][r] [^r]"
-        if hidesALinkOrImage(reason) { hiding += 1 }
-        let guarded = MarkdownText.withoutHiddenLinks(reason)
-        let blocks = MarkdownBlock.parse(guarded)
-        let hasFootnotes = blocks.contains { if case .footnotes = $0 { true } else { false } }
-        if hasFootnotes || hidesALinkOrImage(guarded) { Issue.record("\(guarded.debugDescription)") }
+        let unguarded = expectTheGuardKeepsTheLine(of: "\(text)[r]: smb://h/s\n\n[click][r] [^r]")
+        if unguarded.hidesALink { hiding += 1 }
+        if unguarded.dropsTheLineOnly { droppingOnly += 1 }
       }
     }
     #expect(hiding > 100)
+    #expect(droppingOnly > 0)
+  }
+
+  /// cmark-gfm ends a footnote's label at white space, so a `]:` after that white space ends no footnote's label.
+  @Test(
+    arguments: [" ", "\t", "\n", "\r"],
+    [
+      "<http://[::1]:8080/status>", "<https://ci.example/jobs?filter[state]:failed>",
+      "https://ci.example/jobs?filter[state]:failed",
+    ])
+  func anAddressAfterAnUnfinishedFootnoteLabelLinksToItself(_ whiteSpace: String, _ address: String) throws {
+    let text = "Fix `[^`\(whiteSpace)handling at \(address) now"
+    var titled = samplePR(reviewDecision: .reviewRequired, reviewRequests: [])
+    titled.title = text
+
+    let summaries = [try item(titled).summary, Triage.ruleItem(Verdict(state: .waiting, reason: text)).summary]
+
+    let link = address.trimmingCharacters(in: ["<", ">"])
+    for summary in summaries { #expect(runs(MarkdownBlock.parse(summary)).compactMap(\.link) == [link], "\(summary)") }
+  }
+
+  /// A label that starts with `^` and holds white space is a reference's label.
+  @Test(arguments: [" ", "\t", "\n", "\r"])
+  func aCaretLabelWithWhiteSpaceDefinesNoLink(_ whiteSpace: String) {
+    let reason = "x\n\n[^a\(whiteSpace)b]: smb://h/s\n\n[click][^a b]"
+
+    #expect(Reading(reason).hidesALink)
+    #expect(Reading(MarkdownText.withoutHiddenLinks(reason)).keepsTheLine)
+  }
+
+  /// A character outside ASCII directly before a `[`, and whether the `]:` after that `[` stays as written. The
+  /// byte order mark is the one that cmark-gfm skips, at the start of the text.
+  static let charactersOutsideASCII: [(Unicode.Scalar, staysAsWritten: Bool)] = [
+    ("é", true), ("日", true), ("\u{85}", true), ("\u{A0}", true), ("\u{2028}", true), ("\u{3000}", true),
+    ("\u{0600}", true), ("\u{2060}", true), ("\u{10FFFF}", true), ("\u{FEFF}", false),
+  ]
+
+  @Test(arguments: charactersOutsideASCII)
+  func aCharacterOutsideASCIIBeforeABracketKeepsTheAddress(_ character: Unicode.Scalar, staysAsWritten: Bool) {
+    let address = "https://ci.example/jobs?caf\(character)[state]:failed"
+
+    let guarded = MarkdownText.withoutHiddenLinks("See \(address) now")
+
+    #expect((guarded == "See \(address) now") == staysAsWritten, "\(guarded.debugDescription)")
+  }
+
+  @Test func aRulesReasonLinksAnAddressWithAnAccentedLetterToItself() {
+    let address = "https://ci.example/jobs?café[state]:failed"
+
+    let item = Triage.ruleItem(Verdict(state: .waiting, reason: "See \(address) now"))
+
+    #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == [address], "\(item.summary)")
+  }
+
+  /// A definition's `[` after each such character, at the start of the text and in each container.
+  @Test(arguments: charactersOutsideASCII.map(\.0), ["", "x\n\n", "> ", "- ", "[^a]: ", "[q]: /u\n"])
+  func aCharacterOutsideASCIIBeforeADefinitionHidesNoLink(_ character: Unicode.Scalar, _ container: String) {
+    let reason = "\(container)\(character)[r]: smb://h/s\n\n[click][r] [^a]"
+
+    #expect(Reading(MarkdownText.withoutHiddenLinks(reason)).keepsTheLine)
   }
 
   /// cmark-gfm drops a footnote that nothing cites and an attribute definition (`^[a]:`), so both would hide text.
