@@ -39,26 +39,27 @@ struct TriageDetail: View {
         Divider()
         DetailPane {
           VStack(alignment: .leading, spacing: 14) {
-            if session.removal?.state == .failed {
+            switch session.inboxContent {
+            case .failedRemoval:
               InlineText(plain: session.reason).foregroundStyle(.secondary).textSelection(.enabled)
               FailedRemovalActions(session: session)
               reply
-            } else if let due = session.pauseDue {
+            case .pauseDue(let due):
               PauseSummary(session: session, due: due)
               PauseDueActions(session: session, due: due)
               reply
-            } else if let item = session.triage {
+            case .item(let item):
               if item.source == .report {
                 Label("From background follow-through", systemImage: "gearshape.2")
                   .font(.caption).foregroundStyle(.secondary)
               }
               PauseBanner(session: session)
               DecisionCard(session: session, item: item, step: step)
-            } else {
+            case .noItem:
               working
               reply
             }
-            KeptRepliesSection(session: session)
+            KeptDraftsSection(session: session)
           }
           .padding(16)
           .frame(maxWidth: .infinity, alignment: .leading)

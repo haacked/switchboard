@@ -25,10 +25,28 @@ enum DecisionKeyAction: Equatable, Sendable {
   case focusOther, focusAsk, skip, review, submit
 }
 
+/// What the Inbox's summary of a session draws above the kept drafts.
+enum InboxContent {
+  case failedRemoval
+  case pauseDue(PauseDue)
+  case item(TriageItem)
+  case noItem
+}
+
 extension SessionSummary {
+  var inboxContent: InboxContent {
+    if removal?.state == .failed { return .failedRemoval }
+    if let pauseDue { return .pauseDue(pauseDue) }
+    return triage.map(InboxContent.item) ?? .noItem
+  }
+
   /// The list that the step view shows. Nil while the item doesn't carry the
   /// list, as a held prompt's item doesn't, even when a list is open.
-  var stepList: DecisionList? { triage?.hasDecisionList == true ? shownDecisions : nil }
+  /// Nil too while the Inbox draws something else in place of the item.
+  var stepList: DecisionList? {
+    guard case .item(let item) = inboxContent, item.hasDecisionList else { return nil }
+    return shownDecisions
+  }
 }
 
 /// Which step Next, Back, an answer, and a key go to. The reply numbers its

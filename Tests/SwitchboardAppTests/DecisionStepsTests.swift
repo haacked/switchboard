@@ -230,14 +230,14 @@ private func list(_ numbers: [Int], answered: [Int] = []) -> DecisionList {
   }
 
   /// A later list's decision 2 asks a different question, so it must not open with the old list's text.
-  @Test func aRefreshDropsTheOtherAnswerDraftOfAListThatNoLongerShows() {
+  @Test func aLaterListsOtherAnswerDraftStartsEmptyAndTheEarlierOneStays() {
     let model = appliedModel([listed("a", ref: "summary:1")])
     model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 2).text = "maybe SQLite"
 
     model.apply(.success([listed("a", ref: "summary:2")]), followups: nil)
 
     #expect(model.otherAnswerDraft(session: "a", ref: "summary:2", decision: 2).text.isEmpty)
-    #expect(model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 2).text.isEmpty)
+    #expect(model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 2).text == "maybe SQLite")
   }
 
   /// Decision 12: a session in a group keeps its message draft under its own id, beside its decision drafts.
