@@ -1,6 +1,6 @@
 # How it works
 
-Each session is a folder, or a new git worktree, with the real Claude Code terminal and a shell. A background service, `sbd`, stops the `claude` process of a session that sits idle, and resumes it when you open the session, click or type in its Claude terminal, or send it a message. A stopped session costs a few MB instead of 300 to 500.
+Each session is a folder, or a new git worktree, with the real Claude Code terminal and a shell. A background service, `sbd`, stops the `claude` process of a session that sits idle, and resumes it when you open the session, click or type in its Claude terminal, or send it a message. Text that you type into a stopped Claude session's terminal waits for claude's prompt, and the app tells you if it has to discard it. A stopped session costs a few MB instead of 300 to 500.
 
 
 - `sbd` keeps sessions and their event log in SQLite in `~/.sb`. It answers `sb` and the app on `~/.sb/sbd.sock`.

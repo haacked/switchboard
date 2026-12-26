@@ -82,9 +82,9 @@ extension BoardModel {
   /// Puts an example request in the Operator chat's Claude pane without sending it, and focuses the pane. A stopped
   /// claude starts first, because tmux drops input to a stopped pane. It does nothing while the pane does not show
   /// its prompt. It reads the chat as the last refresh listed it, which can be newer than the view that the user
-  /// clicked.
+  /// clicked. It does nothing while the pane holds typed text, which the example would mix with.
   func insertOperatorExample(_ text: String) {
-    guard let s = operatorChatSession, OperatorHelp.promptShows(s) else { return }
+    guard let s = operatorChatSession, OperatorHelp.promptShows(s), !holdsInput(s.id) else { return }
     terminalInserts[s.id] = TerminalInsert(text: text, conversation: s.conversationKey, afterStart: !s.live)
     terminalFocus = s.id
     if !s.live { wake(s.id) }
@@ -99,7 +99,7 @@ extension BoardModel {
 
   /// The pending insert of the session, when its Claude pane as `s` shows it can paste the insert.
   func terminalInsert(in s: SessionSummary) -> TerminalInsert? {
-    guard s.live, OperatorHelp.promptShows(s), let insert = terminalInserts[s.id],
+    guard s.live, !holdsInput(s.id), OperatorHelp.promptShows(s), let insert = terminalInserts[s.id],
       insert.conversation == s.conversationKey
     else { return nil }
     return insert

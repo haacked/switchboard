@@ -218,7 +218,12 @@ public enum ClaudeScreen {
   /// lowercase, so a line that offers Esc to cancel is no part.
   private static func accountDialogParts(_ screen: String) -> Int {
     let lines = plainLines(screen)
-    let texts = lines[(promptBox(lines)?.lowerBound ?? 0)...].map(trimmed)
+    return accountDialogParts(lines, from: promptBox(lines)?.lowerBound ?? 0)
+  }
+
+  /// The parts that the lines show from the line `start` down.
+  private static func accountDialogParts(_ lines: [String], from start: Int) -> Int {
+    let texts = lines[start...].map(trimmed)
     let parts: [(String) -> Bool] = [
       { $0 == accountTitle }, isUpperRule,
       { $0.range(of: "^Started as {2,}\\S", options: .regularExpression) != nil },
@@ -457,12 +462,76 @@ public enum ClaudeScreen {
   }
 
   /// Reads the prompt box as `promptIsEmpty` describes. Bash mode puts ! in place of the box's ❯, and only the
-  /// user's typing starts it, so that box counts as typed text.
+  /// user's typing starts it, so that box counts as typed text. An earlier frame can leave a box of either kind
+  /// above the one that takes the keys, so this reads the lowest box on the screen, as `promptReading` does. When a
+  /// box opens below that one and can't be read, the lower box can hold a draft, so the answer is `typed`.
   public static func promptBoxState(_ coloredScreen: String) -> PromptBoxState {
     let lines = styledLines(coloredScreen)
     let plain = lines.map { String($0.map(\.char)) }
-    guard let box = promptBox(plain) else { return promptBox(plain, marker: "!") == nil ? .missing : .typed }
-    return lines[box].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace } ? .empty : .typed
+    guard let box = lowestPromptBox(plain) else { return .missing }
+    if box.bash || plain[(box.rows.lowerBound + 1)...].contains(where: opensPromptBox) { return .typed }
+    return lines[box.rows].joined().dropFirst().allSatisfy { $0.dim || $0.char.isWhitespace } ? .empty : .typed
+  }
+
+  /// What a screen shows about claude's prompt.
+  public enum PromptReading: Equatable, Sendable {
+    /// The prompt box is empty and has keyboard focus.
+    case empty
+    /// The prompt box holds typed text and has keyboard focus.
+    case holdsText
+    /// The screen shows a dialog that sbd knows.
+    case dialog
+    /// The screen doesn't show which program or dialog reads the keys.
+    case unknown
+  }
+
+  /// Whether typed text would land in claude's empty prompt box. The screen is one row per line with its colors, as
+  /// `TerminalHost.screenAndCursor` captures it, and `cursorRow` is the row of the visible cursor, or nil when the
+  /// program hides it. Claude Code 2.1.358 shows the cursor in the prompt box while the box has the focus. It hides
+  /// the cursor in its trust dialog and in the menus of `/help`, `/status`, `/mcp`, and `/resume`. A dialog can show
+  /// under an old empty box, so a mark of any dialog below the box also makes the screen unknown. The
+  /// conversation above the box can quote a dialog.
+  /// A typed `!` turns the box into the bash mode's, which counts as a box that holds text. The menus that `/` and
+  /// `@` open draw above the box and leave the cursor in it. The conversation can also quote a box of either kind,
+  /// so the lowest box on the screen is the one that this reads, and only the lines from it down count as parts of
+  /// the account dialog.
+  public static func promptReading(_ coloredScreen: String, cursorRow: Int?) -> PromptReading {
+    let lines = plainLines(coloredScreen)
+    let plain = lines.joined(separator: "\n")
+    let box = lowestPromptBox(lines)?.rows
+    let accountParts = accountDialogParts(lines, from: box?.lowerBound ?? 0)
+    if dialog(plain) != nil || serversDialog(plain) != nil || accountDialog(coloredScreen).flatMap(accountChoice) != nil
+      || accountParts > 1
+    {
+      return .dialog
+    }
+    guard let box, let cursorRow, box.contains(cursorRow), accountParts == 0,
+      !lines[(box.upperBound + 1)...].contains(where: isDialogMark)
+    else { return .unknown }
+    return promptIsEmpty(coloredScreen) ? .empty : .holdsText
+  }
+
+  /// Whether the line is a menu's highlighted item, a full-width rule, or a footer that offers Enter or Esc.
+  private static func isDialogMark(_ line: String) -> Bool {
+    let text = trimmed(line)
+    return text.hasPrefix("❯") || isRule(text) || isUpperRule(text) || isDashedRule(text)
+      || text.lowercased().range(
+        of: "\\b(enter|esc) to (confirm|cancel|select|exit|close)\\b", options: .regularExpression) != nil
+  }
+
+  /// The lowest prompt box on a screen without colors, and whether it is the bash mode's. The read that ends the
+  /// wait for held text and the read that lets a message paste both use it, so they agree.
+  private static func lowestPromptBox(_ plain: [String]) -> (rows: Range<Int>, bash: Bool)? {
+    let ordinary = promptBox(plain).map { (rows: $0, bash: false) }
+    let bash = promptBox(plain, marker: "!").map { (rows: $0, bash: true) }
+    return [ordinary, bash].compactMap(\.self).max { $0.rows.lowerBound < $1.rows.lowerBound }
+  }
+
+  /// Whether a prompt box of either kind starts on the line, also when `promptBox` can't read its rules.
+  /// `capture-pane -J` keeps the spaces after a rule and can join the top rule to the box's first line. A marker
+  /// after other text doesn't count, because the user's own status line can show one below the box.
+  private static func opensPromptBox(_ line: String) -> Bool {
+    line.range(of: "^(.*───.*)?[❯!]\u{A0}", options: .regularExpression) != nil
   }
 
   /// The lines of the prompt box on a screen without colors, from the line that starts with `marker` and a no-break

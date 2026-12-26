@@ -391,9 +391,9 @@ public struct Wait: Codable, Equatable, Sendable {
   /// The longest reply that a judgment message quotes, in characters.
   public static let maxQuotedReply = 4000
 
-  /// `text` ended with a period, unless it already ends with `.`, `!` or `?`.
+  /// `text` ended with a period, unless it already ends with `.`, `!`, `?` or `…`.
   public static func sentence(_ text: String) -> String {
-    text.last.map { ".!?".contains($0) } == true ? text : text + "."
+    text.last.map { ".!?…".contains($0) } == true ? text : text + "."
   }
 
   /// What happened, when sbd itself resolves this wait at `now`, or nil while

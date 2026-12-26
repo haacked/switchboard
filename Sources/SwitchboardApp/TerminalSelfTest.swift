@@ -208,6 +208,9 @@ import SwiftTerm
       log("launch \(policy) active=\(NSApp.isActive) alpha=\(pane.window?.alphaValue ?? -1)")
       png(pane, to: "\(folder)/pane-start.png")
 
+      // The stand-in reports no start, so sbd lists it as stopped at first, and the pane holds what is typed then.
+      for _ in 0..<150 where PaddedTerminalView.containing(pane)?.wake != nil { await pause(0.2) }
+      if PaddedTerminalView.containing(pane)?.wake != nil { return log("gave up waiting for claude to run") }
       key(pane, "a", code: code(for: "a"))
       key(pane, "b", code: code(for: "b"))
       key(pane, "c", code: code(for: "c"))

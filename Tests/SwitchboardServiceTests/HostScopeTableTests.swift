@@ -94,7 +94,7 @@ enum PlannedScope {
     "pause-keep-waiting",
     "highlight", "parent", "schedule", "wait-approve",
     "schedules", "remove-schedule", "pause-schedule", "edit-schedule", "run-schedule", "schedule-log",
-    "schedule-pending", "rm-plan",
+    "schedule-pending", "type-held", "rm-plan",
     "rm-queue",
     "rm-cancel", "rm-keep", "rm-retry",
     "removal-notices", "removal-notice-dismiss", "import", "importable", "accounts",
