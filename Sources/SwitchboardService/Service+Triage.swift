@@ -86,9 +86,9 @@ extension Service {
 
   /// The request that does what a click on the option does. Each action is a
   /// request that sbd already has, which makes its own checks. A choice from the phone page must name one option
-  /// with its `ref`, `label`, and `action`, so every stale-item check runs. It may pick only `webActions`. It may not
-  /// reply to the operator's report.
-  private func chooseRequest(_ args: JSON, caller: Caller) throws -> Request {
+  /// with its `ref`, `label`, and `action`, and with its `message` when it sends one, so every stale-item check runs.
+  /// It may pick only `webActions`. It may not reply to the operator's report.
+  func chooseRequest(_ args: JSON, caller: Caller) throws -> Request {
     let id = try lookup(args)
     let name = entries[id]!.session.name
     let shown = summary(id)
@@ -111,12 +111,16 @@ extension Service {
     let option: TriageOption
     if let keys = args["options"]?.array {
       let keys = keys.map { $0.string ?? "" }
-      if let labels = args["labels"] {
-        guard let shownLabels = labels.strings, shownLabels.count == keys.count else {
-          throw APIError("labels must list one label for each of the options")
+      let checks: [(field: String, now: (TriageOption) -> String?)] = [
+        ("labels", { $0.label }), ("messages", { $0.sentText }),
+      ]
+      for (field, now) in checks {
+        guard let value = args[field] else { continue }
+        guard let seen = value.strings, seen.count == keys.count else {
+          throw APIError("\(field) must list one text for each of the options")
         }
-        // `picks` merges two identical options, so its result can hold fewer options than there are labels.
-        guard zip(keys, shownLabels).allSatisfy({ (try? item.option($0))?.label == $1 }) else { throw stale }
+        // `picks` merges two identical options, so its result can hold fewer options than there are texts.
+        guard zip(keys, seen).allSatisfy({ (try? item.option($0)).flatMap(now) == $1 }) else { throw stale }
       }
       option = Triage.combined(try item.picks(keys))
     } else {
@@ -128,6 +132,13 @@ extension Service {
       }
       if let label = args["label"]?.string, label != option.label {
         throw stale
+      }
+      // Two PR rules can write the same label with different messages.
+      if let message = args["message"] {
+        guard let message = message.string else { throw APIError("message must be the text that the option sends") }
+        guard message == option.sentText else { throw stale }
+      } else if web, option.sentText != nil {
+        throw APIError("a choice from the phone page names the message that the option sends")
       }
     }
     if web, !Self.webActions.contains(option.action) || item.source == .report {
@@ -147,6 +158,7 @@ extension Service {
     // made inside Claude Code, as by the Manager.
     let insideClaude = args["insideClaude"] ?? false
     // Only `choose` knows whose option the user picked. The text can be the same as a PR rule's message.
+    // `send` checks the item's ref again for each request that carries `answersCard`, whether it is true or false.
     let answersCard = item.source == .session && option.byRule != true && !option.action.isReviewThreads
     func send(_ text: String, via: String) -> Request {
       Request(
@@ -162,7 +174,7 @@ extension Service {
     }
     switch option.action {
     case .send:
-      return send(option.message ?? option.label, via: "option")
+      return send(option.messageOrLabel, via: "option")
     case .reply:
       let text = args["text"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       guard !text.isEmpty else { throw APIError("\(option.label) needs the text to send") }
@@ -215,7 +227,7 @@ extension Service {
       }
       var answer: [String: JSON] = ["session": session, "card": .number(Double(card.id))]
       switch option.action {
-      case .answer: answer["answers"] = [.string(option.message ?? option.label)]
+      case .answer: answer["answers"] = [.string(option.messageOrLabel)]
       case .allowAutoMode:
         answer["behavior"] = "allow"
         answer[AllowExtra.autoMode.argument] = true
