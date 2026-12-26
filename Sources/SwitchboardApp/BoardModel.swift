@@ -709,6 +709,7 @@ final class BoardModel: ObservableObject {
   func update(_ id: String, _ change: (inout SessionSummary) -> Void) {
     for i in allSessions.indices where allSessions[i].id == id { change(&allSessions[i]) }
     for i in allFollowups.indices where allFollowups[i].id == id { change(&allFollowups[i]) }
+    updateKeptDrafts(allSessions)
   }
 
   /// The sessions and the follow-ups that wait to start, whatever the org
@@ -1155,7 +1156,6 @@ final class BoardModel: ObservableObject {
       // Before the prune, which drops the group keys.
       messageDrafts.moveGroupDrafts { BoardModel.chat(of: $0, in: list)?.id }
       messageDrafts.noteReplies(list, posting: postingDrafts)
-      messageDrafts.noteDecisions(list)
       updateKeptDrafts(list)
       messageDrafts.prune(
         keeping: Set(list.map(MessageDrafts.key)).union(MessageDrafts.decisionKeys(list))
@@ -2350,9 +2350,12 @@ final class BoardModel: ObservableObject {
     if keptDrafts != kept { keptDrafts = kept }
   }
 
-  func discardKeptDraft(_ key: String) {
-    messageDrafts.remove(key)
-    draftErrors[key] = nil
+  /// Leaves a draft whose text is no longer the text that `kept` shows, because its field can be back in the item.
+  func discardKeptDraft(_ kept: KeptDraft) {
+    if messageDrafts.draft(for: kept.key).text == kept.text {
+      messageDrafts.remove(kept.key)
+      draftErrors[kept.key] = nil
+    }
     updateKeptDrafts(allSessions)
   }
 

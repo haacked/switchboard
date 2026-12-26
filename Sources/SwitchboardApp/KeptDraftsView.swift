@@ -1,7 +1,7 @@
 import SwiftUI
 import SwitchboardCore
 
-/// What the user typed on the session's items and did not send, and that its item no longer shows. An empty list draws
+/// What the user typed on the session's items and that its item no longer shows. An empty list draws
 /// nothing.
 struct KeptDraftsSection: View {
   @EnvironmentObject var model: BoardModel
@@ -29,19 +29,19 @@ extension KeptDraft {
   var noun: String {
     switch kind {
     case .reply: "edited reply"
-    case .answer: "unsent answer"
-    case .question: "unsent question"
+    case .answer: "typed answer"
+    case .question: "typed question"
     }
   }
 
   private static func areReplies(_ drafts: [KeptDraft]) -> Bool { drafts.allSatisfy { $0.kind == .reply } }
 
-  static func title(_ drafts: [KeptDraft]) -> String { areReplies(drafts) ? "Edited replies" : "Unsent text" }
+  static func title(_ drafts: [KeptDraft]) -> String { areReplies(drafts) ? "Edited replies" : "Kept text" }
 
-  /// The strip's one line, such as "1 unsent answer kept".
+  /// The strip's one line, such as "1 typed answer kept".
   static func summary(_ drafts: [KeptDraft]) -> String {
     if drafts.count == 1 { return "1 \(drafts[0].noun) kept" }
-    return "\(drafts.count) \(areReplies(drafts) ? "edited replies" : "unsent texts") kept"
+    return "\(drafts.count) \(areReplies(drafts) ? "edited replies" : "typed texts") kept"
   }
 
   var caption: String {
@@ -50,14 +50,11 @@ extension KeptDraft {
       "sbd can't tell whether GitHub got this reply. Check the thread before you post it."
     case .reply:
       "Your edited reply, not posted. The Inbox item no longer offers it, so copy it to post it yourself."
-    case .answer where mayBePosted:
-      "Your typed answer, which sbd may already have. The Inbox item doesn't show this decision now."
-    case .question where mayBePosted:
-      "Your question, which may already have reached the session. The Inbox item doesn't show this decision now."
+    // The app can miss sbd's reply to an answer or a question, so these don't say whether the text was sent.
     case .answer:
-      "Your typed answer, not sent. The Inbox item doesn't show this decision now."
+      "Your typed answer. The Inbox item doesn't show this decision now."
     case .question:
-      "Your question to the session, not sent. The Inbox item doesn't show this decision now."
+      "Your question to the session. The Inbox item doesn't show this decision now."
     }
   }
 }
@@ -121,7 +118,7 @@ struct KeptDraftView: View {
         if posting {
           Text("Posting…").foregroundStyle(.secondary)
         } else {
-          Button("Discard") { model.discardKeptDraft(draft.key) }
+          Button("Discard") { model.discardKeptDraft(draft) }
             .accessibilityLabel(labeled("Discard \(draft.noun)"))
         }
       }

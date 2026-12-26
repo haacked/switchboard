@@ -91,25 +91,19 @@ final class MessageDrafts {
 
   private static let decisionKeyPrefix = "decision:"
 
-  /// The keys of the two fields on every decision that the sessions show.
-  private static func decisionFields(
-    _ sessions: [SessionSummary]
-  ) -> [(list: DecisionList, decision: Int, answerKey: String, askKey: String)] {
-    sessions.flatMap { s in
-      s.shownDecisions.map { list in
-        list.decisions.map { d in
-          (
-            list, d.number, otherAnswerKey(session: s.id, ref: list.ref, decision: d.number),
-            askKey(session: s.id, ref: list.ref, decision: d.number)
-          )
-        }
-      } ?? []
-    }
-  }
-
   /// The draft keys of every decision that the sessions show.
   static func decisionKeys(_ sessions: [SessionSummary]) -> Set<String> {
-    Set(decisionFields(sessions).flatMap { [$0.answerKey, $0.askKey] })
+    Set(
+      sessions.flatMap { s in
+        s.shownDecisions.map { list in
+          list.decisions.flatMap { d in
+            [
+              otherAnswerKey(session: s.id, ref: list.ref, decision: d.number),
+              askKey(session: s.id, ref: list.ref, decision: d.number),
+            ]
+          }
+        } ?? []
+      })
   }
 
   /// The key of the unsent answer to the Operator's question on a session. It is apart from the session's own draft,
@@ -191,20 +185,6 @@ final class MessageDrafts {
           label: "Decision \(decision.number): \(decision.header)", question: decision.question), on: draft)
     }
     return draft
-  }
-
-  /// Records which of the held decision drafts sbd has as an answer or a question. The app can miss sbd's reply to the
-  /// request and then leave the text in its field.
-  func noteDecisions(_ sessions: [SessionSummary]) {
-    for (list, decision, answerKey, askKey) in Self.decisionFields(sessions) {
-      note(sent: [list.answer(decision)?.text], for: answerKey)
-      note(sent: list.exchanges(about: decision).map(\.text), for: askKey)
-    }
-  }
-
-  private func note(sent texts: [String?], for key: String) {
-    guard let draft = drafts[key], !draft.isEmpty else { return }
-    note(MessageField.DraftSource(mayBePosted: texts.contains(draft.trimmed)), on: draft)
   }
 
   /// Records what the sessions' items say about each draft reply that the store already holds, while the items

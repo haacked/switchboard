@@ -133,7 +133,7 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     var testDescription: String { rawValue }
   }
 
-  /// The text shows in its field while the Inbox draws the steps, and under Unsent text otherwise.
+  /// The text shows in its field while the Inbox draws the steps, and under Kept text otherwise.
   @Test(arguments: HiddenSteps.allCases)
   func anOpenListWhoseStepsAreHiddenShowsItsTextUntilTheyComeBack(_ hidden: HiddenSteps) throws {
     let model = typedModel(opened())
@@ -149,80 +149,54 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     #expect(field.text == "Call it task")
   }
 
-  // MARK: Text that sbd already has
-
-  struct Recorded: CustomTestStringConvertible, Sendable {
-    var name: String
-    var answers: [DecisionAnswer] = []
-    var exchanges: [DecisionExchange] = []
-    var marked: [KeptDraft.Kind]
-    var testDescription: String { name }
+  /// The app can miss sbd's reply to a request that sbd recorded, so no label says that the text wasn't sent.
+  @Test(arguments: [KeptDraft.Kind.answer, .question])
+  func keptDecisionTextDoesNotSayWhetherItWasSent(_ kind: KeptDraft.Kind) {
+    let kept = Self.kept([kind])
+    for text in [kept[0].caption, kept[0].noun, KeptDraft.summary(kept), KeptDraft.title(kept)] {
+      #expect(!text.localizedCaseInsensitiveContains("sent"), "\(text)")
+    }
   }
 
-  /// The app can miss sbd's reply to a request that sbd recorded, and the field then keeps the text.
-  @Test(arguments: [
-    Recorded(name: "nothing", marked: []),
-    Recorded(name: "the answer", answers: [DecisionAnswer(number: 2, text: "Call it task")], marked: [.answer]),
-    Recorded(
-      name: "another text", answers: [DecisionAnswer(number: 2, text: "Call it")], marked: []),
-    Recorded(
-      name: "an option", answers: [DecisionAnswer(number: 2, labels: ["Yes"])], marked: []),
-    Recorded(
-      name: "another decision's answer", answers: [DecisionAnswer(number: 1, text: "Call it task")],
-      marked: []),
-    Recorded(
-      name: "a pending question", exchanges: [decisionExchange("q-1", about: 2, pending: true)], marked: [.question]),
-    Recorded(
-      name: "another decision's question", exchanges: [decisionExchange("q-1", about: 1, pending: true)], marked: []),
-    Recorded(
-      name: "an answered question",
-      exchanges: [
-        decisionExchange("q-1", about: 2, reply: "Because.", pending: false),
-        decisionExchange("q-2", about: 2, text: "and C?", reply: "No.", pending: false),
-      ], marked: [.question]),
-    Recorded(
-      name: "a question whose turn failed",
-      exchanges: [decisionExchange("q-1", about: 2, error: "The turn ended without an answer.", pending: false)],
-      marked: [.question]),
-  ])
-  func theTextStaysAndSaysWhetherSbdMayHaveIt(_ recorded: Recorded) {
-    var s = opened()
-    s.decisions?.answers = recorded.answers
-    s.decisions?.exchanges = recorded.exchanges
-    let model = typedModel(s)
-    apply(s, to: model)
-
-    apply(prompted(listed("a")), to: model)
-
-    #expect(model.keptDrafts.map(\.text) == ["why not B?", "Call it task"])
-    #expect(model.keptDrafts.filter(\.mayBePosted).map(\.kind) == recorded.marked)
-    #expect(model.keptDrafts.allSatisfy { $0.caption.contains("not sent") != $0.mayBePosted })
-  }
-
-  /// Discard answers drops sbd's copy too, so the field holds the only one.
-  @Test func aTextWhoseRecordedAnswerWasDiscardedStaysAndLosesItsMark() {
+  /// sbd's copy of an answer goes with Discard answers, so the field holds the only one.
+  @Test func aTextThatSbdRecordedStaysOnceItsListGoes() {
     var s = opened()
     s.decisions?.answers = [DecisionAnswer(number: 2, text: "Call it task")]
-    let model = typedModel(s)
-    apply(s, to: model)
-    apply(listed("a"), to: model)
-
-    apply(prompted(listed("a")), to: model)
-
-    #expect(model.keptDrafts.map(\.text) == ["why not B?", "Call it task"])
-    #expect(model.keptDrafts.map(\.mayBePosted) == [false, false])
-  }
-
-  /// "Answer the new ones…" discards the open list, and the newer item takes its place at once.
-  @Test func aTextWhoseListANewerOneReplacedStays() {
-    var s = opened()
-    s.decisions?.answers = [DecisionAnswer(number: 2, text: "Call it task")]
+    s.decisions?.exchanges = [decisionExchange("q-1", about: 2, pending: true)]
     let model = typedModel(s)
     apply(s, to: model)
 
     apply(listed("a", ref: "summary:2"), to: model)
 
     #expect(model.keptDrafts.map(\.text) == ["why not B?", "Call it task"])
+  }
+
+  // MARK: A row whose field is back
+
+  /// Keep brings the decision's fields back before the next refresh.
+  @Test func keepOfAFailedRemovalTakesTheRowsAwayAtOnce() async throws {
+    let model = typedModel(opened())
+    apply(try HiddenSteps.failedRemoval.session(), to: model)
+    try #require(model.keptDrafts.count == 2)
+    model.send = { _, _ in .null }
+
+    model.keepRemoval("a")
+    await settle { model.allSessions.first?.removal == nil }
+
+    #expect(model.keptDrafts.isEmpty)
+    #expect(answer(model).text == "Call it task")
+  }
+
+  @Test func discardOfAnOldRowLeavesNewerText() throws {
+    let model = typedModel(listed("a"))
+    apply(prompted(listed("a")), to: model)
+    let row = try #require(model.keptDrafts.first { $0.kind == .answer })
+    answer(model).text = "Call it chore"
+
+    model.discardKeptDraft(row)
+
+    #expect(answer(model).text == "Call it chore")
+    #expect(model.keptDrafts.map(\.text) == ["why not B?", "Call it chore"])
   }
 
   @Test func blankTextIsNotKept() {
@@ -245,11 +219,11 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     #expect(answer(model).text.isEmpty)
   }
 
-  @Test func aDiscardDropsOnlyItsOwnText() {
+  @Test func aDiscardDropsOnlyItsOwnText() throws {
     let model = typedModel()
     apply(prompted(listed("a")), to: model)
 
-    model.discardKeptDraft(answerKey)
+    model.discardKeptDraft(try #require(model.keptDrafts.first { $0.key == answerKey }))
 
     #expect(model.keptDrafts.map(\.key) == [askKey])
     #expect(answer(model).text.isEmpty)
@@ -362,14 +336,14 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
 
     #expect(hosted.staticTexts("Question 2?").count == 2)
     #expect(
-      hosted.staticTexts("Your typed answer, not sent. The Inbox item doesn't show this decision now.").count == 1)
+      hosted.staticTexts("Your typed answer. The Inbox item doesn't show this decision now.").count == 1)
     #expect(
-      hosted.staticTexts("Your question to the session, not sent. The Inbox item doesn't show this decision now.").count
+      hosted.staticTexts("Your question to the session. The Inbox item doesn't show this decision now.").count
         == 1)
-    #expect(labels.contains("Copy unsent answer: Decision 2: Header 2"))
-    #expect(labels.contains("Copy unsent question: Decision 2: Header 2"))
-    #expect(labels.contains("Discard unsent answer: Decision 2: Header 2"))
-    #expect(labels.contains("Discard unsent question: Decision 2: Header 2"))
+    #expect(labels.contains("Copy typed answer: Decision 2: Header 2"))
+    #expect(labels.contains("Copy typed question: Decision 2: Header 2"))
+    #expect(labels.contains("Discard typed answer: Decision 2: Header 2"))
+    #expect(labels.contains("Discard typed question: Decision 2: Header 2"))
     #expect(!labels.contains { $0.contains("edited repl") })
   }
 
@@ -408,9 +382,9 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     arguments: [
       ([.reply], "1 edited reply kept", "Edited replies"),
       ([.reply, .reply], "2 edited replies kept", "Edited replies"),
-      ([.answer], "1 unsent answer kept", "Unsent text"),
-      ([.question], "1 unsent question kept", "Unsent text"),
-      ([.answer, .reply], "2 unsent texts kept", "Unsent text"),
+      ([.answer], "1 typed answer kept", "Kept text"),
+      ([.question], "1 typed question kept", "Kept text"),
+      ([.answer, .reply], "2 typed texts kept", "Kept text"),
     ] as [([KeptDraft.Kind], String, String)])
   func theStripAndTheTitleNameWhatTheyHold(_ kinds: [KeptDraft.Kind], _ summary: String, _ title: String) {
     #expect(KeptDraft.summary(Self.kept(kinds)) == summary)

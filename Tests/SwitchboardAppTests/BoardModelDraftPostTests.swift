@@ -614,7 +614,7 @@ private let sessionText = "Good catch, fixed in the next commit."
     try #require(model.keptDrafts.count == 2)
     model.draftErrors[key] = "HTTP 502"
 
-    model.discardKeptDraft(key)
+    model.discardKeptDraft(try #require(model.keptDrafts.first { $0.key == key }))
     let discarded = model.keptDrafts.map(\.text)
     apply(prompted(s), to: model)
 
@@ -824,7 +824,7 @@ extension BoardModelDraftPostTests {
       model.apply(.success([prompted(item)]), followups: nil)
       try await requireSaved("Edited.")
 
-      model.discardKeptDraft(key)
+      model.discardKeptDraft(try #require(model.keptDrafts.first { $0.key == key }))
       try await requireSaved("Edited.", holds: false)
       let relaunched = launched(prompted(item))
 
