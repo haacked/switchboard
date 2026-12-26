@@ -199,7 +199,7 @@ extension Service {
       let id = e.session.id
       let aside = doneWorktreeAside(id)
       let removing = e.session.doneWorktree?.holdsFolder == true
-      guard removing || aside != nil, Self.folder(folder, isAtOrInside: e.session.cwd) else { continue }
+      guard removing || aside != nil, isFolderPath(folder, atOrInside: e.session.cwd) else { continue }
       if let aside, !removing {
         return APIError(
           "sbd set the worktree of \(mention(id)) aside at \(aside), and its place is \(e.session.cwd). Move that folder to another place, because it can hold the only copy of your work, and then resume the session"

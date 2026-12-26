@@ -1298,6 +1298,47 @@ private func hidesALinkOrImage(_ markdown: String) -> Bool {
     #expect(droppingOnly > 0)
   }
 
+  /// cmark-gfm measures a `[^…]` that cites no footnote with column numbers, which start again on each line.
+  @Test func aRulesReasonKeepsABracketOverTwoLines() {
+    let item = Triage.ruleItem(Verdict(state: .waiting, reason: "[^a\nsecret smb://h/s]"))
+
+    #expect(MarkdownBlock.parse(item.summary).first?.plainText.hasPrefix("[^a\nsecret smb://h/s]") == true)
+  }
+
+  @Test func aSessionLinkOverTwoLinesKeepsItsAddress() {
+    let item = Triage.ruleItem(Verdict(state: .waiting, reason: "[^a\nb](switchboard://session/s1)"))
+
+    #expect(runs(MarkdownBlock.parse(item.summary)).compactMap(\.link) == ["switchboard://session/s1"])
+  }
+
+  /// Every short sequence of the pieces that make a bracket over two lines and the links it could hide, between marks
+  /// that the card must draw.
+  @Test func noBracketOverTwoLinesHidesALinkOrText() {
+    let pieces = [
+      "[^", "[\\^", "![^", "[&#94;", "[", "]", "\n", "\r\n> ", "`", "**", "\\", "](smb://h/s)", "]: smb://h/s\n",
+      "][^a b]", "<a href=\"smb://h/s\">", "<smb://h/s>", "https://x.example/", "<https://x.example/>",
+    ]
+    func marks(_ text: String) -> String { text.filter { "①②③④⑤⑥".contains($0) } }
+    var texts = ["[^a b①", "①[^a b②", "①[\\^a b②"]
+    var hiding = 0
+    for _ in 0..<3 {
+      texts = texts.flatMap { text in pieces.map { "\(text)\($0)③" } }
+      for text in texts {
+        let reason = "\(text)\n④] ⑤ [^a b][x]\n\n[^a b]: smb://h/s⑥"
+        if hidesALinkOrImage(reason) { hiding += 1 }
+        let guarded = MarkdownText.withoutHiddenLinks(reason)
+        let reading = Reading(guarded)
+        let drawn = runs(MarkdownBlock.parse(guarded)).map(\.text).joined()
+        if reading.hidesALink || reading.hasFootnotes || marks(drawn) != marks(reason)
+          || drawn.unicodeScalars.contains(where: { $0 == "\u{2064}" })
+        {
+          Issue.record("\(guarded.debugDescription) draws \(drawn.debugDescription)")
+        }
+      }
+    }
+    #expect(hiding > 100)
+  }
+
   /// cmark-gfm ends a footnote's label at white space, so a `]:` after that white space ends no footnote's label.
   /// The `[^` after white space or at the start of the text opens a label. The one after a backtick opens none.
   @Test(

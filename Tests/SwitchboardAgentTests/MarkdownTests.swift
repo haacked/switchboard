@@ -372,6 +372,57 @@ private enum MermaidDiagrams {
       ])
   }
 
+  /// cmark-gfm measures a `[^…]` that cites no footnote with column numbers, which start again on each line.
+  @Test(arguments: [
+    ("[^a\nsecret smb://h/s]", "[^a\nsecret smb://h/s]"), ("[^a\rsecret]", "[^a\nsecret]"),
+    ("[^a\r\nsecret]", "[^a\nsecret]"), ("x [^\nsecret] y", "x [^\nsecret] y"),
+    ("x[^a\nb\nsecret]", "x[^a\nb\nsecret]"),
+    ("[\\^a\nsecret]", "[^a\nsecret]"), ("[&#94;a\nsecret]", "[^a\nsecret]"), ("[&Hat;a\nsecret]", "[^a\nsecret]"),
+    ("![^a\nsecret]", "![^a\nsecret]"), ("![^a]", "![^a]"), ("[^a [b]\nsecret]", "[^a [b]\nsecret]"),
+    ("[^a`]`\nsecret]", "[^a]\nsecret]"), ("[^a\\]\nsecret]", "[^a]\nsecret]"), ("> [^a\n> secret]", "[^a\nsecret]"),
+    ("x[^a[b]: c\nsecret]", "x[^a[b]: c\nsecret]"), ("\\\\[^a[b]: c\nsecret]", "\\[^a[b]: c\nsecret]"),
+    ("[^]: c [^a\nsecret]", "[^]: c [^a\nsecret]"), ("[^a b]: c [^a\nsecret]", "[^a b]: c [^a\nsecret]"),
+    ("see [^a[b]: c\nsecret]", "see [^a[b]: c\nsecret]"), ("x [^a[^b]: c\nsecret]", "x [^a[^b]: c\nsecret]"),
+    ("1 + 2 [^a[b]: c\nsecret]", "1 + 2 [^a[b]: c\nsecret]"), ("1.[^a[b]: c\nsecret]", "1.[^a[b]: c\nsecret]"),
+    ("a>[^a[b]: c\nsecret]", "a>[^a[b]: c\nsecret]"),
+    ("[^\u{301}a\nsecret]", "[^\u{301}a\nsecret]"), ("\u{600}[^a\nsecret]", "\u{600}[^a\nsecret]"),
+  ])
+  func aBracketThatCitesNoFootnoteKeepsItsText(_ markdown: String, _ drawn: String) {
+    #expect(MarkdownBlock.parse(markdown).map(\.plainText) == [drawn])
+  }
+
+  /// Each place and label with which cmark-gfm reads a footnote's definition.
+  @Test(arguments: [
+    ("[^b]", "[^b]: Note"), ("[^b]", "\r\r[^b]: Note"), ("[^b]", "\t- a\n\n[^b]:Note"), ("[^b]", "- [^b]: Note"),
+    ("[^b]", "*\t[^b]: Note"), ("[^b]", "+ [^b]: Note"), ("[^b]", "1) [^b]: Note"), ("[^b]", ">[^b]: Note"),
+    ("[^b]", "> 1. [^b]: Note"), ("[^b]", ">- 123456789. [^b]: Note"), ("[^b]", "[^a]:[^b]: Note"),
+    ("[^b]", "[^a]: [^b]: Note"),
+    ("[^ b\t]", "[^b]: Note"), ("[^a`[`b]", "[^a`[`b]: Note"), ("[^a\\[b]", "[^a\\[b]: Note"),
+    ("[^stra\u{DF}e]", "[^STRASSE]: Note"), ("[^a\0b]", "[^a\u{FFFD}b]: Note"), ("[^a\u{FFFD}b]", "[^a\0b]: Note"),
+    ("[^\u{301}b]", "[^\u{301}b]: Note"),
+  ])
+  func aDefinedFootnoteIsCited(_ citation: String, _ definition: String) {
+    let blocks = MarkdownBlock.parse("See \(citation)\n\n\(definition)")
+
+    #expect(blocks.first == .paragraph(text(Run("See "), Run("1", .footnote))), "\(blocks)")
+    #expect(blocks.contains(.footnotes([.init(number: 1, blocks: [.paragraph("Note")])])), "\(blocks)")
+  }
+
+  @Test func aFootnoteDefinedAfterAByteOrderMarkIsCited() {
+    #expect(
+      MarkdownBlock.parse("\u{FEFF}[^b]: Note\n\nSee [^b]") == [
+        .paragraph(text(Run("See "), Run("1", .footnote))),
+        .footnotes([.init(number: 1, blocks: [.paragraph("Note")])]),
+      ])
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: ["[^", "[^a]", ">[^", " [^a", " [^a]:", " 1. "])
+  func aLongTextOfBracketsKeepsItsText(_ piece: String) {
+    let markdown = "x" + String(repeating: piece, count: 20_000)
+
+    #expect(MarkdownBlock.parse(markdown).map(\.plainText) == [markdown.trimmingCharacters(in: .whitespaces)])
+  }
+
   @Test func detailsAndSummary() {
     let md = """
       <details>

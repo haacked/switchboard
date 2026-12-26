@@ -530,65 +530,12 @@ extension Service {
     restoreIfAsked(id)
   }
 
-  /// Whether `folder` is `root` or a folder inside it. A reclaim deletes ignored paths anywhere below its session's
-  /// folder. The paths match as text, or with their symlinks resolved on this Mac. Names that are gone match in any
-  /// letter case, because sbd can't read how the volume spells them. Tests pass `resolve` to change a folder between
-  /// two lookups.
-  static func folder(
-    _ folder: String, isAtOrInside root: String,
-    resolve: (String) -> (real: String, gone: [String]) = { resolved($0) }
-  ) -> Bool {
-    guard !folder.isEmpty, !root.isEmpty else { return false }
-    if isPath(folder, atOrBelow: root) { return true }
-    var inner = resolve(folder)
-    var outer = resolve(root)
-    // git can make the folder between the two lookups. The answers then describe two states of the disk.
-    for _ in 0..<5 {
-      let again = resolve(folder)
-      if again == inner { break }
-      inner = again
-      outer = resolve(root)
-    }
-    // The whole paths still match when the folder appeared and went away again between the lookups.
-    let whole = { (split: (real: String, gone: [String])) in
-      split.gone.reduce(split.real) { ($0 as NSString).appendingPathComponent($1) }
-    }
-    if isPath(whole(inner), atOrBelow: whole(outer)) { return true }
-    guard !outer.gone.isEmpty else { return false }
-    // A folder inside one that is gone has the same deepest folder that exists.
-    return inner.real == outer.real && inner.gone.count >= outer.gone.count
-      && zip(inner.gone, outer.gone).allSatisfy { $0.caseInsensitiveCompare($1) == .orderedSame }
-  }
-
-  /// The deepest folder of the path that exists on this Mac, with every symlink resolved, and the names below it that
-  /// are gone. A symlink whose target is gone counts as the target's path.
-  static func resolved(_ path: String) -> (real: String, gone: [String]) {
-    guard path.hasPrefix("/") else { return (path, []) }
-    var rest = path
-    var gone: [String] = []
-    var links = 0
-    while true {
-      if let real = realPath(rest) { return (real, gone) }
-      guard rest != "/" else { return (path, []) }
-      let parent = (rest as NSString).deletingLastPathComponent
-      // The kernel follows at most 32 symlinks in one path.
-      if links < 32, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: rest) {
-        links += 1
-        rest = target.hasPrefix("/") ? target : (parent as NSString).appendingPathComponent(target)
-      } else {
-        let name = (rest as NSString).lastPathComponent
-        if name != "." { gone.insert(name, at: 0) }
-        rest = parent
-      }
-    }
-  }
-
   /// Another session whose folder is the session's folder or a folder inside it, at the session's site. It runs on
   /// the state queue.
   func sessionInFolder(of session: Session) -> Session? {
     entries.values.first {
       $0.session.id != session.id && $0.session.siteKey == session.siteKey
-        && Self.folder($0.session.cwd, isAtOrInside: session.cwd)
+        && isFolderPath($0.session.cwd, atOrInside: session.cwd)
     }?.session
   }
 
@@ -603,7 +550,7 @@ extension Service {
     guard
       let holder = entries.values.first(where: {
         $0.session.id != id && $0.session.reclaim != nil && $0.session.siteKey == site
-          && Self.folder(folder, isAtOrInside: $0.session.cwd)
+          && isFolderPath(folder, atOrInside: $0.session.cwd)
       })?.session
     else { return nil }
     return APIError(
