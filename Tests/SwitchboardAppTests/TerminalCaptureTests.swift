@@ -107,7 +107,7 @@ private final class Pane {
   /// AppKit keeps a closed window for a moment.
   func update(stopped: Bool) {
     view.capture = TerminalCapture(
-      captures: { [weak self] in self?.holding ?? false },
+      hold: { [weak self] in self?.holding == true ? 1 : nil },
       keysReachClaude: { [weak self] in self?.keysReachClaude ?? false },
       take: { [weak self] key in
         guard let self else { return }

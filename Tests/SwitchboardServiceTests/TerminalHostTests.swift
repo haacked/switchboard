@@ -227,8 +227,9 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
 
   private static let format =
     "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag} #{pane_id} "
-    + "pid#{pane_pid} dead#{pane_dead} mode#{pane_in_mode} off#{pane_input_off} x#{cursor_x}"
-  private static let rest = "pid77 dead0 mode0 off0 x2"
+    + "pid#{pane_pid} dead#{pane_dead} mode#{pane_in_mode} off#{pane_input_off} x#{cursor_x} "
+    + "own#{==:#{@sb-pane},#{session_name}}"
+  private static let rest = "pid77 dead0 mode0 off0 x2 own1"
   private static let modes = "cursor 1 2 1 1 paste1 %3 \(rest)"
 
   private func capture(_ modes: String = modes) throws -> TerminalHost.PromptCapture {
@@ -248,6 +249,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     #expect(capture.modes == Self.modes)
     #expect(!capture.dead)
     #expect(capture.takesKeys)
+    #expect(capture.ownPane)
     let cursor = ["display-message", "-p", "-t", "=a:", Self.format]
     #expect(
       commands(machine) == [TmuxCommand(cursor + [";", "capture-pane", "-p", "-e", "-t", "=a:", ";"] + cursor)])
@@ -282,7 +284,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
       ("pid77 dead0 mode off0", 77, false, false), ("pid77 dead0 mode0 off", 77, false, false),
     ] as [(String, Int?, Bool, Bool)])
   func readsWhetherThePanesProgramRunsAndGetsKeys(_ modes: String, pid: Int?, dead: Bool, takesKeys: Bool) throws {
-    let capture = try capture("cursor 1 2 1 1 paste1 %3 \(modes) x2")
+    let capture = try capture("cursor 1 2 1 1 paste1 %3 \(modes) x2 own1")
 
     #expect(capture.pid == pid)
     #expect(capture.process == pid.map { "%3 \($0)" })
@@ -301,12 +303,21 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
       "cursor 1 2 1 1 paste1\none\ncursor 1 2 1 1 paste1\n", "cursor 1 2 1 1 paste1 3\none\ncursor 1 2 1 1 paste1 3\n",
       "cursor 1 2 1 1 paste1 %3\none\ncursor 1 2 1 1 paste1 %3\n",
       "cursor 1 2 1 1 paste1 %3 pid77 dead0 mode0 off0\none\ncursor 1 2 1 1 paste1 %3 pid77 dead0 mode0 off0\n",
+      "cursor 1 2 1 1 paste1 %3 pid77 dead0 mode0 off0 x2\none\ncursor 1 2 1 1 paste1 %3 pid77 dead0 mode0 off0 x2\n",
     ]
       + ["%3' pid77", "%3 pid7,7", "%3 pid7}7", "%3 pid7#7", "%3 pid7;7", "%3 pid7\"7", "%3x pid77", "%3 77"].map {
-        "cursor 1 2 1 1 paste1 \($0) dead0 mode0 off0 x2\none\ncursor 1 2 1 1 paste1 \($0) dead0 mode0 off0 x2\n"
+        let line = "cursor 1 2 1 1 paste1 \($0) dead0 mode0 off0 x2 own1"
+        return "\(line)\none\n\(line)\n"
       })
   func aCutOrUnsafeScreenReadIsAnError(_ output: String) {
     #expect(throws: APIError.self) { try host(RecordingMachine(screen: output)).screenAndCursor("a") }
+  }
+
+  /// What tmux prints for a pane that names this tmux session, one that names another or none, and a tmux that
+  /// can't compare.
+  @Test(arguments: [("own1", true), ("own0", false), ("own", false)])
+  func readsWhetherThePaneNamesItsTmuxSession(_ own: String, ownPane: Bool) throws {
+    #expect(try capture("cursor 1 2 1 1 paste1 %3 pid77 dead0 mode0 off0 x2 \(own)").ownPane == ownPane)
   }
 
   // MARK: paste
@@ -578,6 +589,30 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
       // The terminal erases a character for each Delete that the program's line takes.
       if change == .nothing { #expect(!screens.contains("readyab"), "\(screens)") }
     }
+  }
+
+  /// Each way that sbd starts a pane's program names the pane's tmux session in the pane. The name moves with the
+  /// pane, and a pane that another client made has none.
+  @Test func onlyAPaneThatSbdStartedInItsTmuxSessionReadsAsItsOwn() throws {
+    let host = try host()
+    defer { stop(host) }
+    for name in ["a", "b"] { try host.create(name, cwd: "/tmp", env: [:], command: Self.reader) }
+    try #require(try host.screenAndCursor("a").ownPane && host.screenAndCursor("b").ownPane)
+
+    try host.run(["swap-pane", "-d", "-s", "=a:", "-t", "=b:"])
+    #expect(try !host.screenAndCursor("a").ownPane)
+    #expect(try !host.screenAndCursor("b").ownPane)
+
+    try host.run(["kill-pane", "-t", "=a:"])
+    try host.create("a", cwd: "/tmp", env: [:], command: "true")
+    try waitUntil("the pane to exit") { host.isDead("a") == true }
+    try host.run(["set-option", "-pu", "-t", "=a:", TerminalHost.ownerOption])
+    try #require(try !host.screenAndCursor("a").ownPane)
+    try host.respawn("a", cwd: "/tmp", env: [:], command: Self.reader)
+    #expect(try host.screenAndCursor("a").ownPane)
+
+    try host.run(["new-window", "-t", "=a:", Self.reader])
+    #expect(try !host.screenAndCursor("a").ownPane)
   }
 
   /// A pane that is unchanged takes several requests, each compared with its own read.

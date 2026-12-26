@@ -554,6 +554,75 @@ func stoppedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.requests("type-held").last?["pane"] == "%1 42")
   }
 
+  /// The model's own refresh must give each list the number of its request. A list that the app asked for before
+  /// the reply arrives after it here, and only the list that the hold asked for ends the hold.
+  @Test func aRefreshThatBeganBeforeTheReplyDoesNotEndTheHold() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.typed)
+    stub.hold("type-held")
+    let model = makeModel()
+    let reads = DispatchSemaphore(value: 0)
+    let list = [live]
+    model.readSessions = {
+      reads.wait()
+      return list
+    }
+    defer { for _ in 0..<8 { reads.signal() } }
+    let before = model.held.refreshes
+    take(.text("x"), model)
+    await settle { !stub.requests("type-held").isEmpty }
+    model.refresh()
+    stub.release("type-held")
+    await settle { model.held.inputs["a"]?.isSettled == true }
+    let asked = model.held.refreshes - before
+    try #require(asked >= 2)
+
+    for _ in 1..<asked { reads.signal() }
+    await settle { model.allSessions.first?.live == true }
+    try #require(model.allSessions.first?.live == true, "no list arrived")
+    await TerminalDropTests.drainMainQueue()
+
+    #expect(model.held.inputs["a"]?.isSettled == true)
+    reads.signal()
+    await settle { model.held.inputs["a"] == nil }
+    #expect(!model.terminalCapture(for: "a").captures())
+  }
+
+  // MARK: The hint for a key that did nothing
+
+  /// The hint lies over the text that the hold shows, so it goes away once the hold has something to type again or
+  /// ends. `stays` says whether the key leaves the hint.
+  @Test(arguments: [
+    Named("text", (HeldInput.Key.text("y"), false)), Named("a paste", (.paste("y"), false)),
+    Named("Delete", (.delete, false)), Named("Return again", (.other, true)), Named("a dead key", (.text(""), true)),
+  ])
+  func theHintGoesAwayOnceTheHoldHasTextToType(_ row: Named<(HeldInput.Key, Bool)>) async throws {
+    defer { stub.finish() }
+    let model = try await typedModel()
+    take(.other, model)
+    try #require(model.held.notices["a"] == HeldInput.keyDidNothing)
+    stub.hold("type-held")
+
+    let (key, stays) = row.value
+    take(key, model)
+
+    #expect(model.held.notices["a"] == (stays ? HeldInput.keyDidNothing : nil))
+    let input = try #require(model.held.inputs["a"])
+    #expect(HeldInputOverlay.shows(input) == !stays)
+  }
+
+  @Test func theHintGoesAwayWhenTheHoldEnds() async throws {
+    defer { stub.finish() }
+    let model = try await typedModel()
+    take(.other, model)
+    try #require(model.held.notices["a"] == HeldInput.keyDidNothing)
+
+    model.apply(.success([live]), followups: nil)
+
+    #expect(model.held.inputs["a"] == nil)
+    #expect(model.held.notices["a"] == nil)
+  }
+
   @Test func aListRequestedAfterTheReplyThatShowsClaudeRunningEndsTheHold() async throws {
     defer { stub.finish() }
     let model = try await typedModel()

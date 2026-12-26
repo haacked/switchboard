@@ -239,6 +239,66 @@ import Testing
     #expect(Self.reading(try Self.underAnEmptyBox(["  ❯ Yes", "  Esc to cancel"], box: box)) == .dialog)
   }
 
+  // MARK: A quote above a bash box
+
+  /// The conversation can quote a dialog above the bash mode's box, as above the ordinary one.
+  @Test(
+    arguments: ["bash-empty", "bash-typed"],
+    [
+      "account-open", "account-open-color", "perm-open", "q-open", "trust-open", "355-question", "servers-358-three",
+      "servers-358-one",
+    ])
+  func aDialogQuotedAboveABashBoxLeavesItsText(_ box: String, _ quoted: String) throws {
+    let screen = try screenFixture(quoted) + "\n" + (try screenFixture(box))
+
+    #expect(Self.reading(screen) == .holdsText)
+  }
+
+  @Test(arguments: ["bash-empty", "bash-typed"])
+  func accountRowsQuotedAboveABashBoxLeaveItsText(_ box: String) throws {
+    let screen = [accountStartedLine, accountLoggedInLine].joined(separator: "\n") + "\n" + (try screenFixture(box))
+
+    #expect(Self.reading(screen) == .holdsText)
+  }
+
+  /// The quoted box is empty, and the box with the cursor is the bash mode's.
+  @Test(arguments: ["bash-empty", "bash-typed"])
+  func anEmptyBoxQuotedAboveABashBoxLeavesItsText(_ box: String) throws {
+    let screen = try screenFixture("prompt-empty") + "\n" + (try screenFixture(box))
+
+    #expect(Self.reading(screen) == .holdsText)
+  }
+
+  @Test(arguments: ["bash-empty", "bash-typed"])
+  func aBashBoxQuotedAboveAnEmptyBoxLeavesItEmpty(_ quoted: String) throws {
+    let screen = try screenFixture(quoted) + "\n" + (try screenFixture("prompt-empty"))
+
+    #expect(Self.reading(screen) == .empty)
+  }
+
+  /// A quote must not hide a real dialog under the bash mode's box.
+  @Test(arguments: ["bash-empty", "bash-typed"], ["", "account-open", "prompt-empty"])
+  func theAccountDialogUnderABashBoxIsADialogWhateverTheConversationQuotes(_ box: String, _ quoted: String) throws {
+    let under = try Self.underAnEmptyBox([accountStartedLine, accountLoggedInLine], box: box)
+    let screen = quoted.isEmpty ? under : try screenFixture(quoted) + "\n" + under
+
+    #expect(Self.reading(screen) == .dialog)
+  }
+
+  @Test(arguments: ["bash-empty", "bash-typed"], [accountTitleLine, accountStartedLine, accountLoggedInLine])
+  func onePartOfTheAccountDialogUnderABashBoxIsUnknown(_ box: String, _ line: String) throws {
+    #expect(Self.reading(try Self.underAnEmptyBox([line], box: box)) == .unknown)
+  }
+
+  /// The cursor is in an ordinary box that an earlier frame left above the bash mode's box.
+  @Test func aCursorInABoxAboveTheBashBoxIsUnknown() throws {
+    let above = try screenFixture("prompt-empty")
+    let screen = above + "\n" + (try screenFixture("bash-typed"))
+    let row = try #require(Self.boxRow(above))
+
+    #expect(ClaudeScreen.promptReading(screen, cursorRow: row) == .unknown)
+  }
+
   // MARK: No box
 
   static let noBox: [Named<String>] = {

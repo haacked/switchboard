@@ -257,6 +257,18 @@ final class TerminalHost {
     return panes.split(separator: "\n").first { $0.hasPrefix("\(id):") }.map { $0.hasSuffix(":1") }
   }
 
+  /// A pane option that holds the name of the tmux session in which sbd started the pane's program. It moves with
+  /// the pane, so a pane that another tmux client moved into another session, as `swap-pane` does, names the
+  /// session that it came from. A pane that sbd did not start, or that it started before it set the option, has
+  /// none.
+  static let ownerOption = "@sb-pane"
+
+  /// Sets `ownerOption` of the target's pane. In one tmux call it comes after the command that starts the program,
+  /// because tmux skips it when that command fails, and a pane whose program still runs keeps its name.
+  static func ownerArgs(_ target: String) -> [String] {
+    ["set-option", "-Fp", "-t", target, ownerOption, "#{session_name}"]
+  }
+
   /// A pane option that sbd sets to `startingFormat` just before `respawn-pane` and removes after it. tmux skips the
   /// call's later commands when one fails, so a pane whose `respawn-pane` failed keeps it.
   static let startingOption = "@sb-starting"
@@ -334,7 +346,8 @@ final class TerminalHost {
       try retryingRefusedTerminal {
         try run(
           ["new-session", "-d", "-E", "-s", name, "-x", "200", "-y", "50", "-c", cwd] + envArgs(env)
-            + (command.map { [$0] } ?? []) + (deadMessage.map { [";"] + deadMessageArgs(name, $0) } ?? []))
+            + (command.map { [$0] } ?? []) + (deadMessage.map { [";"] + deadMessageArgs(name, $0) } ?? []) + [";"]
+            + Self.ownerArgs("=\(name):"))
       }
     } catch {
       guard TerminalHost.isDuplicateSession(error) else { throw error }
@@ -399,7 +412,7 @@ final class TerminalHost {
   static func respawnArgs(_ target: String, _ launch: [String]) -> [String] {
     let pane = ["-t", target]
     return ["set-option", "-Fp"] + pane + [startingOption, startingFormat, ";", "respawn-pane"] + pane + launch
-      + [";", "set-option", "-pu"] + pane + [startingOption]
+      + [";"] + ownerArgs(target) + [";", "set-option", "-pu"] + pane + [startingOption]
   }
 
   /// Starts a new window in the broken pane's tmux session, which keeps the attached terminals, and closes the
@@ -413,7 +426,9 @@ final class TerminalHost {
         format.isEmpty
         ? [] : [";"] + deadMessageFormatArgs(name, String(decoding: format.utf8.dropLast(), as: UTF8.self))
       try retryingRefusedTerminal(attempts: attempts) {
-        try run(["new-window", "-t", "=\(name):"] + launch + keepFormat + [";"] + closeBrokenArgs(broken))
+        try run(
+          ["new-window", "-t", "=\(name):"] + launch + [";"] + Self.ownerArgs("=\(name):") + keepFormat + [";"]
+            + closeBrokenArgs(broken))
       }
     } catch {
       closeBrokenPane(broken)
@@ -614,6 +629,8 @@ final class TerminalHost {
     var dead: Bool
     /// Whether a key that tmux sends reaches the pane's program: the pane is in no tmux mode and its input is on.
     var takesKeys: Bool
+    /// Whether sbd started the pane's program in this tmux session, as `ownerOption` says.
+    var ownPane: Bool
     /// The line of `cursorFormat` as tmux printed it.
     var modes: String
 
@@ -635,7 +652,7 @@ final class TerminalHost {
     }
     let fields = first.split(separator: " ")
     // `typeHeld` puts the line in a tmux format and in a quoted command, where another character could end either.
-    guard fields.count == 12, fields[0] == "cursor", let row = Int(fields[2]), fields[6].hasPrefix("%"),
+    guard fields.count == 13, fields[0] == "cursor", let row = Int(fields[2]), fields[6].hasPrefix("%"),
       fields[6].dropFirst().allSatisfy(\.isNumber), fields[7].hasPrefix("pid"),
       first.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || " %-".contains($0)) })
     else {
@@ -647,14 +664,15 @@ final class TerminalHost {
       cursorRow: fields[1] == "1" ? row : nil,
       solePane: fields[3] == "1" && fields[4] == "1", bracketedPaste: fields[5] == "paste1",
       dead: fields[8] != "dead0" || pid == nil, takesKeys: fields[9] == "mode0" && fields[10] == "off0",
-      modes: String(first))
+      ownPane: fields[12] == "own1", modes: String(first))
   }
 
   /// A tmux that lacks a variable prints nothing for it, and tmux 3.8 prints no pid for a pane whose program exited.
   /// The word before each such variable keeps the field in place.
   static let cursorFormat =
     "cursor #{cursor_flag} #{cursor_y} #{session_windows} #{window_panes} paste#{bracket_paste_flag} #{pane_id} "
-    + "pid#{pane_pid} dead#{pane_dead} mode#{pane_in_mode} off#{pane_input_off} x#{cursor_x}"
+    + "pid#{pane_pid} dead#{pane_dead} mode#{pane_in_mode} off#{pane_input_off} x#{cursor_x} "
+    + "own#{==:#{\(ownerOption)},#{session_name}}"
 
   /// The pane's whole scrollback and its visible screen as text, without colors. After `clearHistory` and a
   /// respawn, a dead pane's text is only the new program's output.

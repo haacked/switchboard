@@ -1039,6 +1039,55 @@ extension Instance {
     try sbd.expectNoHeldByte(s.id)
   }
 
+  /// Another tmux client can swap the panes of two sessions. sbd's list of processes then names each pane's process
+  /// for the other session, and both panes show an empty prompt box. Each pane still names the tmux session that
+  /// sbd started it in, so neither session's text is typed, during the swap or after a new list of processes.
+  @Test(arguments: [true, false])
+  func aPaneSwappedInFromAnotherSessionGetsNoText(duringARequest: Bool) throws {
+    let sbd = try Instance()
+    let s = try sbd.readySession()
+    let other = try sbd.readySession()
+    let swap = ["swap-pane", "-d", "-s", try sbd.claudeTarget(s.id), "-t", try sbd.claudeTarget(other.id)]
+    if duringARequest {
+      let request = try sbd.typeHeldAtTheGate(s.id)
+      try sbd.tmux(s.id, swap)
+      try sbd.release("hold-paste")
+      try sbd.expectWait(try sbd.heldReply(request))
+    } else {
+      try sbd.tmux(s.id, swap)
+    }
+    let pids = [s.id, other.id].map { id in { try sbd.get(id).claudePid } }
+    let before = try pids.map { try $0() }
+    try sbd.waitFor("sbd to list each pane's process for the other session", timeout: 20) {
+      try pids.map { try $0() } == before.reversed()
+    }
+
+    for _ in 0..<3 {
+      for id in [s.id, other.id] { try sbd.expectWait(try sbd.typeHeld(id)) }
+    }
+
+    #expect(sbd.stubInputCount(token) == 0, "\(sbd.stubInput())")
+    try sbd.tmux(s.id, swap)
+    try sbd.waitFor("sbd to list each session's own process", timeout: 20) { try pids.map { try $0() } == before }
+    for id in [s.id, other.id] { try sbd.expectNoHeldByte(id) }
+    #expect(try sbd.tmux(s.id, ["list-buffers"]).isEmpty, "tmux kept the text")
+  }
+
+  /// The pane keeps the name of its tmux session while sbd restarts, and a start by the new sbd sets it again.
+  @Test(arguments: [true, false])
+  func textIsTypedAfterSbdRestarts(claudeKeepsRunning: Bool) throws {
+    let sbd = try Instance()
+    let s = try sbd.readySession()
+    if !claudeKeepsRunning { try sbd.stop(s.id) }
+    sbd.stopSbd()
+    try sbd.startSbd()
+    if !claudeKeepsRunning { try sbd.sb("open", s.id) }
+
+    let reply = try sbd.typeHeldWhenReady(s.id, "\(token) one")
+
+    try sbd.expectTyped(reply, s.id)
+  }
+
   // MARK: The request
 
   /// What sbd answers to a request that it must refuse with an error, or "no error".

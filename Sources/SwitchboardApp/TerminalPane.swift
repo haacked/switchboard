@@ -100,13 +100,16 @@ struct TerminalPane: NSViewRepresentable {
 /// How a Claude pane gives its input to a hold. The closures read the owner's state when they are called, because
 /// the pane's own values can be as old as its last update.
 struct TerminalCapture {
-  /// Whether a hold takes the pane's input now.
-  var captures: () -> Bool
+  /// The number of the hold that takes the pane's input now, or nil without one. No two holds share a number.
+  var hold: () -> Int?
   /// Whether claude reads the keys, because the last list of sessions shows that it runs or shows a dialog. The pane
   /// can still have a `wake` then.
   var keysReachClaude: () -> Bool
   /// Takes one key or paste. Text starts a hold and wakes the session when none lasts.
   var take: (HeldInput.Key) -> Void
+
+  /// Whether a hold takes the pane's input now.
+  func captures() -> Bool { hold() != nil }
 }
 
 /// Holds a terminal view inset from its left and right edges, and fills the inset with the terminal's
@@ -162,12 +165,16 @@ final class PaddedTerminalView: NSView {
     if !files.isEmpty { return pasteFiles(files) }
     let promises = FilePromises.imagePromises(pasteboard)
     if !promises.isEmpty {
+      let hold = capture?.hold()
       // The folder stays after the paste. A promise can move its file there. Claude reads the file later.
       return FilePromises.receive(
         promises, intoNewFolderIn: URL(fileURLWithPath: dropsFolder), attributes: [.posixPermissions: 0o700],
         receiveFiles: receiveFiles
       ) { [weak self] _, urls, failed in
         guard let self else { return }
+        // The files belong to the hold that lasted at the drop. When that hold has ended, its text was typed or
+        // discarded, and a paste now could reach a dialog.
+        guard hold == nil || capture?.hold() == hold else { return beep() }
         if pasteFiles(urls) && !failed.isEmpty { beep() }
       }
     }

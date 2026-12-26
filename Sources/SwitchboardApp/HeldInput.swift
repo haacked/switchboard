@@ -160,7 +160,10 @@ struct HeldInput: Equatable {
       case .listed(let live, let dialog): composing ? [] : listed(live: live, dialog: dialog, now: now)
       case .tick: []
       }
-    return effects + advance(now: now, composing: composing)
+    // The pane drops the text that an input method composes with every notice. That text was in no request.
+    return (effects + advance(now: now, composing: composing)).map { effect in
+      if composing, case .notice(let text) = effect { .notice("\(text) \(Self.composedDiscarded)") } else { effect }
+    }
   }
 
   private mutating func take(_ key: Key, now: Int64) -> [Effect] {
@@ -332,6 +335,7 @@ struct HeldInput: Equatable {
   static let keyDidNothing =
     "That key did nothing, because the app has not seen yet that claude runs. Press it again in a moment."
   private static let discarded = "Your text was discarded."
+  static let composedDiscarded = "The text that you were still composing was discarded."
   private static let tooLate =
     "Your text was discarded: claude's prompt didn't show within \(deadlineMs / 1000) seconds."
 }

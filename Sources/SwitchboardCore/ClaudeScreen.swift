@@ -218,7 +218,12 @@ public enum ClaudeScreen {
   /// lowercase, so a line that offers Esc to cancel is no part.
   private static func accountDialogParts(_ screen: String) -> Int {
     let lines = plainLines(screen)
-    let texts = lines[(promptBox(lines)?.lowerBound ?? 0)...].map(trimmed)
+    return accountDialogParts(lines, from: promptBox(lines)?.lowerBound ?? 0)
+  }
+
+  /// The parts that the lines show from the line `start` down.
+  private static func accountDialogParts(_ lines: [String], from start: Int) -> Int {
+    let texts = lines[start...].map(trimmed)
     let parts: [(String) -> Bool] = [
       { $0 == accountTitle }, isUpperRule,
       { $0.range(of: "^Started as {2,}\\S", options: .regularExpression) != nil },
@@ -484,20 +489,25 @@ public enum ClaudeScreen {
   /// under an old empty box, so a mark of any dialog below the box also makes the screen unknown. The
   /// conversation above the box can quote a dialog.
   /// A typed `!` turns the box into the bash mode's, which counts as a box that holds text. The menus that `/` and
-  /// `@` open draw above the box and leave the cursor in it.
+  /// `@` open draw above the box and leave the cursor in it. The conversation can also quote a box of either kind,
+  /// so the lowest box on the screen is the one that this reads, and only the lines from it down count as parts of
+  /// the account dialog.
   public static func promptReading(_ coloredScreen: String, cursorRow: Int?) -> PromptReading {
     let lines = plainLines(coloredScreen)
     let plain = lines.joined(separator: "\n")
+    let ordinary = promptBox(lines)
+    let bash = promptBox(lines, marker: "!")
+    let box = [ordinary, bash].compactMap(\.self).max { $0.lowerBound < $1.lowerBound }
+    let accountParts = accountDialogParts(lines, from: box?.lowerBound ?? 0)
     if dialog(plain) != nil || serversDialog(plain) != nil || accountDialog(coloredScreen).flatMap(accountChoice) != nil
-      || accountDialogParts(coloredScreen) > 1
+      || accountParts > 1
     {
       return .dialog
     }
-    guard let box = promptBox(lines) ?? promptBox(lines, marker: "!"), let cursorRow, box.contains(cursorRow),
-      !showsAccountDialog(coloredScreen),
+    guard let box, let cursorRow, box.contains(cursorRow), accountParts == 0,
       !lines[(box.upperBound + 1)...].contains(where: isDialogMark)
     else { return .unknown }
-    return promptIsEmpty(coloredScreen) ? .empty : .holdsText
+    return box == bash || !promptIsEmpty(coloredScreen) ? .holdsText : .empty
   }
 
   /// Whether the line is a menu's highlighted item, a full-width rule, or a footer that offers Enter or Esc.

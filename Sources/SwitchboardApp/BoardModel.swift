@@ -550,6 +550,8 @@ final class BoardModel: ObservableObject {
   lazy var send: @Sendable (String, [String: JSON]) throws -> JSON = { [client = self.client] op, args in
     try client.call(op, args, timeout: 300)
   }
+  /// Reads the list of sessions from sbd. Tests replace it.
+  lazy var readSessions: @Sendable () throws -> [SessionSummary] = { [client = self.client] in try client.sessions() }
   /// Sends one request to sbd that a cancel can end. Tests replace it.
   lazy var sendCancellable: @Sendable (String, [String: JSON], CallCancel) throws -> JSON = {
     [client = self.client] op, args, cancel in
@@ -1042,9 +1044,10 @@ final class BoardModel: ObservableObject {
     let readRemoved = takeRemovedRead()
     let page = readFollowups ? shownItems : nil
     let began = beginRefresh()
+    let readSessions = readSessions
     poller.async {
       let (result, more) = Self.read(
-        sessions: client.sessions,
+        sessions: readSessions,
         followups: readFollowups ? { try client.call("followup-ls", as: [SessionSummary].self) } : nil)
       let accounts = readFollowups ? try? client.accounts() : nil
       let groups = try? client.call("group-ls", as: GroupList.self).groups

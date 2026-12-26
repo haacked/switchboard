@@ -13,6 +13,9 @@ final class HeldInputStore: ObservableObject {
   /// What happened to a session's last held text when sbd did not simply type it.
   @Published var notices: [String: String] = [:]
 
+  /// The number of each hold.
+  var holds: [String: Int] = [:]
+  var lastHold = 0
   /// The number of the last request of each hold.
   var requests: [String: Int] = [:]
   /// It only grows, so a late reply never matches the request of a newer hold.
@@ -34,7 +37,7 @@ extension BoardModel {
 
   func terminalCapture(for id: String) -> TerminalCapture {
     TerminalCapture(
-      captures: { [weak self] in self?.holdsInput(id) ?? false },
+      hold: { [weak self] in self?.held.holds[id] },
       keysReachClaude: { [weak self] in
         self?.allSessions.first { $0.id == id }.map { $0.live || Self.showsDialog($0) } ?? false
       },
@@ -68,6 +71,8 @@ extension BoardModel {
     // The pane's monitor and a pending insert read the hold only when the model redraws the views.
     objectWillChange.send()
     held.inputs[id] = HeldInput()
+    held.lastHold += 1
+    held.holds[id] = held.lastHold
     handleHeld(.key(key), id)
     startHeldTimer(id)
     wake(id)
@@ -90,13 +95,14 @@ extension BoardModel {
     if !input.captures {
       objectWillChange.send()
       endHold(id)
-      if held.notices[id] == HeldInput.keyDidNothing { held.notices[id] = nil }
       // Text that the user began to compose while the hold swallowed the keys belongs to the discarded text.
       if old.isQuiet { held.panes[id]?.view?.terminal.dropMarkedText() }
     } else if input != old {
       // Assigning a `@Published` property redraws the overlay, even for an equal value.
       held.inputs[id] = input
     }
+    // The hint would hide the text that the hold shows while it has some to type.
+    if !input.isSettled, held.notices[id] == HeldInput.keyDidNothing { held.notices[id] = nil }
     for effect in effects {
       switch effect {
       case .send(let request): sendHeld(request, id)
@@ -115,6 +121,7 @@ extension BoardModel {
 
   private func endHold(_ id: String) {
     held.inputs[id] = nil
+    held.holds[id] = nil
     held.requests[id] = nil
     held.repliedAt[id] = nil
     held.timers.removeValue(forKey: id)?.cancel()

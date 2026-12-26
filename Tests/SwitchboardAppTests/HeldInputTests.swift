@@ -870,7 +870,9 @@ private struct Held {
 
     held.key(.cancel)
 
-    #expect(held.notices == ["Your text was discarded. The part that sbd \(Self.earlierStays)"])
+    #expect(
+      held.notices == ["Your text was discarded. The part that sbd \(Self.earlierStays) \(HeldInput.composedDiscarded)"]
+    )
     #expect(held.input.isQuiet)
   }
 
@@ -1007,6 +1009,57 @@ private struct Held {
 
     #expect(held.sends.count == 1)
     #expect(held.notices == ["The text is already in the prompt."])
+  }
+
+  /// How a hold ends with a notice.
+  enum End: CaseIterable {
+    case typedAfterEsc, typedAfterTheDeadline, typedAfterEscWithTextLeft, refused, sbdError, lostReply
+    case lostReplyAfterTheDeadline, deadlineWhileWaiting, openFailed
+
+    /// A hold at its end, and the notice without a composition.
+    fileprivate func ended(composing: Bool) -> Held {
+      var held = (self == .openFailed ? Phase.opening : self == .deadlineWhileWaiting ? .waiting : .asking).held
+      held.composing = composing
+      switch self {
+      case .typedAfterEsc:
+        held.key(.cancel)
+        held.typed()
+      case .typedAfterTheDeadline:
+        held.now += HeldInputTests.deadline
+        held.typed()
+      case .typedAfterEscWithTextLeft:
+        held.key(.text("c"))
+        held.key(.cancel)
+        held.typed()
+      case .refused: held.reply(.refused, reason: HeldInputTests.reason)
+      case .sbdError: held.handle(.replyFailed("tmux failed"))
+      case .lostReply: held.handle(.replyFailed(nil))
+      case .lostReplyAfterTheDeadline: held.advance(HeldInputTests.deadline + HeldInputTests.lostReply)
+      case .deadlineWhileWaiting: held.advance(HeldInputTests.deadline)
+      case .openFailed: held.handle(.openFailed("the session is paused"))
+      }
+      return held
+    }
+  }
+
+  /// The pane drops the text that an input method still composes whenever a hold ends with a notice. That text was
+  /// in no request, so each notice says that it was discarded, whatever else the notice says about the prompt.
+  @Test(arguments: End.allCases)
+  func aHoldThatEndsWhileTheUserComposesSaysThatTheComposedTextWasDiscarded(_ end: End) throws {
+    let plain = end.ended(composing: false)
+    let composed = end.ended(composing: true)
+
+    let notice = try #require(plain.notices.first)
+    #expect(plain.notices.count == 1 && plain.input.isQuiet)
+    #expect(!notice.contains(HeldInput.composedDiscarded))
+    #expect(composed.notices == ["\(notice) \(HeldInput.composedDiscarded)"])
+    #expect(composed.input.isQuiet)
+  }
+
+  @Test func aTypedReplyAfterEscOrTheDeadlineSaysThatTheTextIsInThePrompt() {
+    for end in [End.typedAfterEsc, .typedAfterTheDeadline] {
+      #expect(end.ended(composing: false).notices == ["The text is already in the prompt."])
+    }
   }
 
   // MARK: Quiet

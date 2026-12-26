@@ -283,6 +283,8 @@ struct RefusedTerminalTests {
     #expect(waitUntil(seconds: 10) { env() != nil })
     #expect(env() == "[] [new] [copied]\n")
     try bench.expectStartingOptionCleared()
+    // `type-held` types only into a pane that names its tmux session, and a replaced pane is a new one.
+    #expect(try host.run(["show-options", "-pqv", "-t", "=a:", TerminalHost.ownerOption]) == "a\n")
     #expect(try host.run(readMessage) == before)
     #expect(try host.run(readSession) == session)
     #expect(try host.run(["list-panes", "-s", "-t", "=a", "-F", "x"]).split(separator: "\n").count == 1)
