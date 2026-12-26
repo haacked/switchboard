@@ -161,6 +161,98 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
   }
 }
 
+/// An earlier frame can leave a box above the one that takes the keys. Every reader reads the lowest box, so a
+/// message's paste, which ends with Enter, never goes to a screen whose lowest box `promptReading` reads as text.
+@Suite struct PromptBoxUnderAnOlderBox {
+  static let boxes = ["prompt-empty", "prompt-typed", "bash-empty", "bash-typed"]
+
+  /// The box above, the box below, and what the screen reads as.
+  static let rows: [(String, String, ClaudeScreen.PromptBoxState)] = [
+    ("prompt-empty", "prompt-empty", .empty), ("prompt-typed", "prompt-empty", .empty),
+    ("bash-empty", "prompt-empty", .empty), ("bash-typed", "prompt-empty", .empty),
+    ("prompt-empty", "prompt-typed", .typed), ("prompt-typed", "prompt-typed", .typed),
+    ("bash-empty", "prompt-typed", .typed), ("bash-typed", "prompt-typed", .typed),
+    ("prompt-empty", "bash-empty", .typed), ("prompt-typed", "bash-empty", .typed),
+    ("bash-empty", "bash-empty", .typed), ("bash-typed", "bash-empty", .typed),
+    ("prompt-empty", "bash-typed", .typed), ("prompt-typed", "bash-typed", .typed),
+    ("bash-empty", "bash-typed", .typed), ("bash-typed", "bash-typed", .typed),
+  ]
+
+  @Test(arguments: rows)
+  func theLowestBoxDecides(_ above: String, _ below: String, _ state: ClaudeScreen.PromptBoxState) throws {
+    let screen = try screenFixture(above) + "\n" + (try screenFixture(below))
+
+    #expect(ClaudeScreen.promptBoxState(screen) == state)
+    #expect(ClaudeScreen.promptIsEmpty(screen) == (state == .empty))
+    for followsMove in [true, false] {
+      #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: followsMove) == (state == .empty))
+    }
+  }
+
+  /// The read that ends the wait for held text and the read that lets a message paste are of the same box.
+  @Test(arguments: boxes, boxes)
+  func aMessageIsPastedOnlyWhereHeldTextWouldFindAnEmptyBox(_ above: String, _ below: String) throws {
+    let screen = try screenFixture(above) + "\n" + (try screenFixture(below))
+    let reading = PromptReadingTests.reading(screen)
+
+    try #require(reading == .empty || reading == .holdsText)
+    #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: false) == (reading == .empty))
+  }
+
+  /// What a joined capture can do to the rows of a box: it keeps the spaces that a program wrote after a rule, and it
+  /// joins a row to the next one while tmux counts the row as wrapped.
+  enum Damage: CaseIterable {
+    case spaceAfterBottomRule, spacesAfterBottomRule, bottomRuleJoined, topRuleJoined, noBottomRule
+    case bothRulesJoined, topRuleJoinedAfterASpace, labeledTopRuleJoined, spaceAfterLabeledTopRule
+
+    func apply(to box: String) throws -> String {
+      var lines = box.components(separatedBy: "\n")
+      let row = try #require(
+        lines.lastIndex { line in ["❯\(nbsp)", "!\(nbsp)"].contains { PromptBoxStyledText.plain(line).hasPrefix($0) } })
+      let bottom = try #require(lines[(row + 1)...].firstIndex { ClaudeScreen.isRule(PromptBoxStyledText.plain($0)) })
+      switch self {
+      case .spaceAfterBottomRule: lines[bottom] += " "
+      case .spacesAfterBottomRule: lines[bottom] += String(repeating: " ", count: 20)
+      case .bottomRuleJoined: lines.replaceSubrange((bottom - 1)...bottom, with: [lines[bottom - 1] + lines[bottom]])
+      case .topRuleJoined: lines.replaceSubrange((row - 1)...row, with: [lines[row - 1] + lines[row]])
+      case .noBottomRule: lines.removeSubrange(bottom...)
+      case .bothRulesJoined: lines.replaceSubrange((row - 1)...bottom, with: [lines[(row - 1)...bottom].joined()])
+      case .topRuleJoinedAfterASpace:
+        lines.replaceSubrange((row - 1)...row, with: [lines[row - 1] + " " + lines[row]])
+      case .labeledTopRuleJoined:
+        lines.replaceSubrange((row - 1)...row, with: [String(repeating: "─", count: 50) + " fix-cache" + lines[row]])
+      case .spaceAfterLabeledTopRule: lines[row - 1] = "fix-cache " + String(repeating: "─", count: 50) + " "
+      }
+      return lines.joined(separator: "\n")
+    }
+  }
+
+  /// The older empty box above says nothing about a lower box that holds a draft, also when that box can't be read.
+  @Test(arguments: ["bash-empty", "bash-typed", "prompt-typed"], Damage.allCases)
+  func aLowerBoxThatCannotBeReadHoldsAPaste(_ below: String, _ damage: Damage) throws {
+    let screen = try screenFixture("prompt-empty") + "\n" + damage.apply(to: try screenFixture(below))
+
+    for followsMove in [true, false] {
+      #expect(!ClaudeScreen.takesPaste(screen, launchFollowsMove: followsMove))
+    }
+  }
+
+  /// A status line is the user's own text under the box, so its markers don't hold a message.
+  @Test(arguments: ["  main !\(nbsp)2", "  ❯\(nbsp)main", "  ~/dev ─ !\(nbsp)2 ─ ❯\(nbsp)opus"])
+  func aMarkerInAStatusLineHoldsNoPaste(_ status: String) throws {
+    let screen = try screenFixture("prompt-empty") + "\n" + status
+
+    #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: false))
+  }
+
+  @Test(arguments: boxes)
+  func aLoneBoxReadsAsBefore(_ box: String) throws {
+    let state = ClaudeScreen.promptBoxState(try screenFixture(box))
+
+    #expect(state == (box == "prompt-empty" ? .empty : .typed))
+  }
+}
+
 /// Only a screen without a box makes a session with a held message need the user.
 @Suite struct PromptBoxMissing {
   @Test(arguments: [

@@ -1352,7 +1352,7 @@ check_wake() {
   app_pid=$!
   wait_for 240 app_gone || fail "the app did not finish the wake check"
   end_app
-  for line in "after keys: claude runs true" "after click: claude runs true" "after drag: claude runs false" done; do
+  for line in "after keys: the pane holds them true" "after keys: claude runs true" "after click: claude runs true" "after drag: claude runs false" done; do
     grep -qxF "waketest: $line" "$shots/app.log" || fail "the app did not log: $line"
   done
   # The stand-in writes no transcript, so sbd records each start as "started". The first one creates the session.

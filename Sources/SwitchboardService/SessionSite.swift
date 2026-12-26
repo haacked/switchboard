@@ -16,6 +16,13 @@ extension SessionSite {
     return try confirmed("the screen read of \(pane)") { try terminals.answeredScreen(pane, colors: colors, on: $0) }
   }
 
+  /// The pane's screen, cursor, and modes, as `TerminalHost.screenAndCursor` gives them. A site that names a host
+  /// throws `HostUnread` when the host did not answer.
+  func screenAndCursor(_ pane: String) throws -> TerminalHost.PromptCapture {
+    let terminals = try terminals()
+    return try confirmed("the prompt read of \(pane)") { try terminals.screenAndCursor(pane, on: $0) }
+  }
+
   /// The dead pane's scrollback and visible screen, without colors, as `TerminalHost.deadScreen` gives it. A site
   /// that names a host returns only text that the host's tmux answered with, as `screen` does.
   func deadScreen(_ pane: String) throws -> String {

@@ -254,10 +254,15 @@ struct SessionView: View {
           onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
           loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
+          capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,
+          onView: { [model, id = session.id] in model.setClaudePane($0, for: id) },
           acceptsDrops: Self.acceptsDrops(session, .claude),
           insert: { [model, id = session.id] in model.terminalInsert(for: id) },
           onInserted: { [model, id = session.id] in model.terminalInserts[id] = nil }
         )
+        .overlay(alignment: .bottom) {
+          HeldInputOverlay(store: model.held, id: session.id)
+        }
       }
       .id(ui.terminalRetry)
       .frame(minWidth: SessionView.claudeMinWidth, idealWidth: 760)
@@ -332,6 +337,10 @@ struct SessionView: View {
   static func acceptsDrops(_ session: SessionSummary, _ pane: Pane) -> Bool {
     session.host == nil && (pane == .shell || session.live)
   }
+
+  /// Whether the Claude pane holds what the user types while the session is stopped. sbd can't read codex's prompt, so
+  /// it would refuse the held text.
+  static func canHoldInput(_ session: SessionSummary) -> Bool { session.runningAgent == .claude }
 
   /// Whether a pane attaches again after its process exited: the link is up, and sbd's terminals are still the ones
   /// that the pane attached to. Terminals from a new connection of the link made new panes already.
