@@ -293,9 +293,9 @@ extension BoardModel {
         guard self.work.signIns[source]?.id == request.id else { return }
         self.work.signIns[source]?.isSending = false
         if reply["question"] != nil { return self.ask(reply, about: source) }
-        if let i = self.work.sources.firstIndex(where: { $0.id == source }), self.work.sources[i].signIn != nil {
-          self.work.sources[i].signIn?.waiting = true
-          self.work.sources[i].signIn?.error = nil
+        self.changeSignIn(of: source) {
+          $0.waiting = true
+          $0.error = nil
         }
         let start = try? JSONCoding.convert(reply, to: SignInStart.self)
         if let error = start?.openError {
@@ -312,16 +312,26 @@ extension BoardModel {
   /// Keeps the reply's question for the user. sbd has ended any earlier sign-in that waited.
   private func ask(_ reply: JSON, about source: String) {
     work.signIns[source]?.askedAboutHostsAt = nowMs()
-    if let i = work.sources.firstIndex(where: { $0.id == source }) { work.sources[i].signIn?.waiting = false }
-    if let i = extensions.listed.firstIndex(where: { $0.id == source }) {
-      extensions.listed[i].signIn?.waiting = false
-    }
+    changeSignIn(of: source) { $0.waiting = false }
     guard case .question(let asked)? = try? JSONCoding.convert(reply, to: SignInAnswer.self) else {
       work.signIns[source]?.problem = .init(
         "sbd asked about the sign-in in a way that this app can't read", isWaiting: false)
       return
     }
     work.signIns[source]?.question = asked
+  }
+
+  /// Changes the source's sign-in in the tab's list and in the Settings list, because each of them can be the one that
+  /// the app shows.
+  private func changeSignIn(of source: String, _ change: (inout SignInProgress) -> Void) {
+    if let i = work.sources.firstIndex(where: { $0.id == source }), var signIn = work.sources[i].signIn {
+      change(&signIn)
+      work.sources[i].signIn = signIn
+    }
+    if let i = extensions.listed.firstIndex(where: { $0.id == source }), var signIn = extensions.listed[i].signIn {
+      change(&signIn)
+      extensions.listed[i].signIn = signIn
+    }
   }
 
   /// `signIn` as a read of sbd that began at `askedAt` gave it. A read that isn't newer than the source's last question
@@ -346,18 +356,19 @@ extension BoardModel {
       })
   }
 
-  /// Forgets the request of each source that left the list, the question of each source that lost its sign-in in the
-  /// browser, and each problem that sbd's newer answer replaces. sbd keeps the error of a sign-in that it began, so the
-  /// app keeps only the ones that sbd doesn't list, until the source changes. A poll that began at `askedAt`, before
-  /// the request, says nothing about it. One from before the answer that gave the problem says nothing about the
-  /// problem. No poll ends a question for a sign-in from outside the app, because sbd checks each yes.
+  /// Forgets the request of each source that left the list or lost its sign-in in the browser, and each problem that
+  /// sbd's newer answer replaces. The app then drops the reply to a forgotten request that is still on its way. sbd
+  /// keeps the error of a sign-in that it began, so the app keeps only the ones that sbd doesn't list, until the source
+  /// changes. A poll that began at `askedAt` says something about a request only when that is a later millisecond than
+  /// the request's, because the times don't order two events of one millisecond. One from before the answer that gave
+  /// the problem says nothing about the problem. No poll ends a question for a sign-in from outside the app, because
+  /// sbd checks each yes.
   private func forgetOldSignIns(_ sources: [SourceDescriptor], askedAt: Int64) {
-    for (id, request) in work.signIns where askedAt >= request.askedAt {
-      guard let source = sources.first(where: { $0.id == id }) else {
+    for (id, request) in work.signIns where askedAt > request.askedAt {
+      guard let source = sources.first(where: { $0.id == id }), source.signIn != nil else {
         work.signIns[id] = nil
         continue
       }
-      if source.signIn == nil { work.signIns[id]?.question = nil }
       // `sb ext signin` began another sign-in after the cancel.
       if source.signIn?.waiting == true, itemSource(id)?.signIn?.waiting != true {
         work.signIns[id]?.isCancel = false

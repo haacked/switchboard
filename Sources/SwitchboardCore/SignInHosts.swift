@@ -39,6 +39,7 @@ public struct SignInHosts: Codable, Equatable, Sendable {
 
   // MARK: The question
 
+  /// A line of the question: a host, or the server's URL, and what it is for.
   public struct Use: Equatable, Sendable {
     public let host: String
     public let purpose: String
@@ -56,12 +57,6 @@ public struct SignInHosts: Codable, Equatable, Sendable {
 
   public static let advice =
     "The host that gets the code can use your account at the page where you sign in. Continue only if you know that these hosts belong together."
-
-  /// The whole question for a terminal or VoiceOver.
-  public func text(for name: String) -> String {
-    ([Self.title(for: name) + ":"] + uses.map { "  \($0.host): \($0.purpose)" } + [Self.advice])
-      .joined(separator: "\n")
-  }
 }
 
 extension MCPOAuth.ServerMetadata {
@@ -87,6 +82,19 @@ public struct ApprovedSignIn: Codable, Equatable, Sendable {
   public init(server: String, hosts: SignInHosts) {
     self.server = server
     self.hosts = hosts
+  }
+
+  // MARK: The question
+
+  /// Every part of the value that a yes approves: the server's URL as the manifest gives it, then each host.
+  public var uses: [SignInHosts.Use] {
+    [SignInHosts.Use(host: server, purpose: "the extension's server, which the sign-in is for")] + hosts.uses
+  }
+
+  /// The whole question for a terminal or VoiceOver.
+  public func text(for name: String) -> String {
+    ([SignInHosts.title(for: name) + ":"] + uses.map { "  \($0.host): \($0.purpose)" } + [SignInHosts.advice])
+      .joined(separator: "\n")
   }
 }
 

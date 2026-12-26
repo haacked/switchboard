@@ -100,6 +100,8 @@ private final class FakeSbd: Sendable {
     var hasBrowsed = false
     /// The hosts that a sign-in has to name before sbd begins it.
     var question: ApprovedSignIn?
+    /// What sbd answers to a sign-in that it begins.
+    var start: SignInStart?
   }
 
   let sent = SentRequests()
@@ -174,9 +176,10 @@ private final class FakeSbd: Sendable {
       state.installed.sort { (order.firstIndex(of: $0.id) ?? .max) < (order.firstIndex(of: $1.id) ?? .max) }
       return ["order": .array(order.map(JSON.string))]
     case "extension-signin":
-      guard let asked = state.question else { return .null }
+      let started = try state.start.map { try JSON(encoding: $0) } ?? .null
+      guard let asked = state.question else { return started }
       let yes = try JSON(encoding: asked)
-      return args["answer"] == yes ? .null : try JSON(encoding: SignInAnswer.question(asked))
+      return args["answer"] == yes ? started : try JSON(encoding: SignInAnswer.question(asked))
     case "extension-rm":
       guard state.installed.contains(where: { $0.id == id }) else { throw APIError("no \(id)") }
       state.installed.removeAll { $0.id == id }
@@ -1440,16 +1443,47 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     #expect(bench.model.signIn(Self.waiting, of: "another", readAt: asked + offset) == Self.waiting)
   }
 
-  /// The model takes the question's time from the clock, so the test moves it past the read.
-  @Test func aReadOfTheExtensionsFromBeforeTheQuestionShowsNoWait() async throws {
-    let bench = try await askedBench()
-    bench.model.work.signIns[SampleExtension.id]?.askedAboutHostsAt = nowMs() + 60_000
-    bench.sbd.change { $0.installed[0].signIn = SignInProgress(signedIn: true, waiting: true) }
-
+  /// The read begins before the question and its reply arrives after it, so it counts as a read from before.
+  @Test func aReadOfTheExtensionsThatTheQuestionOvertakesShowsNoWait() async throws {
+    let bench = await benchWithSignIn(Self.signedOut)
+    bench.sbd.change {
+      $0.question = .sample
+      $0.installed[0].signIn = SignInProgress(signedIn: true, waiting: true)
+    }
+    let reads = bench.sbd.requests("extensions").count
+    let held = bench.sbd.holdNext("extensions")
     bench.load()
+    await settle { bench.sbd.requests("extensions").count > reads }
+    bench.signIn()
+    await settle { bench.question != nil }
+    try #require(bench.question != nil)
+    // The reply to the read arrives in a later millisecond than the question.
+    try await Task.sleep(for: .milliseconds(5))
+
+    held.signal()
     await settle { bench.installed.first?.signIn?.signedIn == true }
 
     #expect(bench.installed.first?.signIn == Self.signedIn)
+  }
+
+  /// The tab's list doesn't hold the extension here, so the pane shows the sign-in of the Settings list.
+  @Test(arguments: [nil, "no browser"] as [String?])
+  func continueInThePaneShowsTheWaitThatItStarts(_ openError: String?) async throws {
+    let bench = try await askedBench(Self.waiting)
+    try #require(bench.model.itemSource(SampleExtension.id) == nil)
+    let start = SignInStart(
+      attempt: "a1", url: "https://auth.example.com/authorize", timeoutSeconds: 300, opened: openError == nil,
+      openError: openError)
+    bench.sbd.change { $0.start = start }
+
+    bench.model.signIn(to: SampleExtension.id, answer: .sample)
+    await settle { bench.model.work.signIns[SampleExtension.id]?.isSending == false }
+
+    var shown = try #require(bench.installed.first)
+    shown.signIn = bench.model.signInProgress(of: shown)
+    #expect(shown.signIn?.waiting == true)
+    #expect(ExtensionRow(shown).signInButtons.map(\.title) == ["Open Again", "Cancel"])
+    #expect((bench.paneError?.contains("no browser") == true) == (openError != nil), "\(bench.paneError ?? "")")
   }
 
   // MARK: Remove

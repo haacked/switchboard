@@ -193,10 +193,11 @@ import Testing
   /// The text with one space for each run of white space, because `sb` breaks lines at the width of a terminal.
   private func unwrapped(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
-  /// Whether the text names each host with what it is for.
-  private func names(_ hosts: SignInHosts, in text: String) -> Bool {
+  /// Whether the text names the server and each host with what it is for.
+  private func names(_ asked: ApprovedSignIn, in text: String) -> Bool {
     let text = unwrapped(text)
-    return hosts.uses.allSatisfy { text.contains(unwrapped("\($0.host): \($0.purpose)")) }
+    return text.contains(asked.server)
+      && asked.uses.allSatisfy { text.contains(unwrapped("\($0.host): \($0.purpose)")) }
   }
 
   private func questions(in r: CommandResult) -> Int { r.stdout.components(separatedBy: "[y/N]").count - 1 }
@@ -224,18 +225,18 @@ import Testing
     ]
     for (when, r) in withoutTerminal {
       try expectUnanswered(r, when)
-      #expect(names(b.oauth.hosts, in: r.stderr), "\(when): \(text(r))")
+      #expect(names(b.asked, in: r.stderr), "\(when): \(text(r))")
       #expect(unwrapped(r.stderr).contains("Run \(Self.command) in a terminal"), "\(when): \(text(r))")
       #expect(!r.stderr.contains("--yes") && questions(in: r) == 0, "\(when): \(text(r))")
     }
     let json = try signInOnTerminal(b, "--json", answer: "y")
     try expectUnanswered(json, "a terminal and --json")
-    #expect(names(b.oauth.hosts, in: json.stdout) && questions(in: json) == 0, "\(text(json))")
+    #expect(names(b.asked, in: json.stdout) && questions(in: json) == 0, "\(text(json))")
 
     for answer in ["n", ""] {
       let r = try signInOnTerminal(b, answer: answer)
       try expectUnanswered(r, "the answer '\(answer)'")
-      #expect(names(b.oauth.hosts, in: r.stdout) && questions(in: r) == 1, "\(text(r))")
+      #expect(names(b.asked, in: r.stdout) && questions(in: r) == 1, "\(text(r))")
     }
 
     let flag = try b.runSignIn("--yes")
@@ -346,6 +347,8 @@ import Testing
       YesRow(server: .second, answer: .second, remembered: .first, starts: true),
       YesRow(server: .firstAgain, answer: .first, remembered: .none, starts: true),
       YesRow(server: .firstAgain, answer: .second, remembered: .none, starts: false),
+      YesRow(server: .firstAgain, answer: .second, remembered: .first, starts: true),
+      YesRow(server: .first, answer: .otherHosts, remembered: .first, starts: true),
     ])
   func aYesCountsOnlyForTheServerThatSbdAsksAbout(_ row: YesRow) throws {
     let b = try benchThatAsks()
@@ -422,8 +425,22 @@ import Testing
       env: b.sbd.environment(["SHOWN": shown]), timeout: 60)
 
     let piped = (try? String(contentsOfFile: shown, encoding: .utf8)) ?? ""
-    #expect(names(b.oauth.hosts, in: piped), "\(piped)\n\(text(r))")
+    #expect(names(b.asked, in: piped), "\(piped)\n\(text(r))")
     #expect(try b.approvedSignIn() == b.asked, "\(piped)\n\(text(r))")
+  }
+
+  /// The output is open only for reading, so it takes no question.
+  @Test(arguments: ["y", "n"]) func anOutputThatTakesNoQuestionGetsNoAnswer(_ answer: String) throws {
+    let b = try benchThatAsks()
+
+    let r = try GroupTests().onTerminal(
+      b.sbd, ["ext", "signin", Self.id], answer: answer, shell: #""$@" 1</dev/null"#)
+
+    #expect(r.status != 0, "\(text(r))")
+    #expect(unwrapped(r.stdout).contains("so sb asked nothing"), "\(text(r))")
+    expectNothingSent(b, "the answer \(answer)")
+    #expect(try b.approvedSignIn() == nil)
+    #expect(try b.progress() == SignInProgress(signedIn: false, waiting: false))
   }
 
   /// The metadata changes right after the answer that the first question comes from.
@@ -431,16 +448,16 @@ import Testing
     let b = try benchThatAsks()
 
     for (answers, status) in [("y\nn", Int32(1)), ("y\ny", 0)] {
-      let first = b.oauth.hosts
+      let first = b.asked
       try b.oauth.movePageAfterNextMetadata()
       let r = try signInOnTerminal(b, answer: answers)
-      let second = b.oauth.hosts
+      let second = b.asked
       try #require(first != second)
 
       #expect(r.status == status && questions(in: r) == 2, "\(text(r))")
       #expect(names(first, in: r.stdout) && names(second, in: r.stdout), "\(text(r))")
       if status == 0 {
-        #expect(b.browser.calls.map { $0.hasPrefix("\(second.page)/authorize?") } == [true])
+        #expect(b.browser.calls.map { $0.hasPrefix("\(second.hosts.page)/authorize?") } == [true])
         #expect(b.oauth.registrations.count == 1 && b.oauth.codeGrants.count == 1)
         #expect(try b.approvedSignIn() == b.asked)
         #expect(try b.state() == .ready)

@@ -55,7 +55,7 @@ struct AnnouncedSignIn: Equatable {
   func announcement(after old: Self, source: String, cancelled: Bool) -> String? {
     guard question == nil || question != old.question else { return nil }
     return SignInProgress.announcement(
-      from: old.progress, to: progress, source: source, cancelled: cancelled, question: question?.hosts)
+      from: old.progress, to: progress, source: source, cancelled: cancelled, question: question?.asked)
   }
 }
 
@@ -238,7 +238,7 @@ extension SignInProgress {
   /// as a cancel. `cancelled` tells a cancelled Sign In Again from one that worked, because both end signed in.
   /// `question` is a new question about the hosts, which comes before everything else.
   static func announcement(
-    from old: Self?, to new: Self?, source: String, cancelled: Bool = false, question: SignInHosts? = nil
+    from old: Self?, to new: Self?, source: String, cancelled: Bool = false, question: ApprovedSignIn? = nil
   ) -> String? {
     if let question { return question.text(for: source) }
     guard let new else { return nil }

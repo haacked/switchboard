@@ -136,7 +136,7 @@ private func signIn(_ id: String, _ a: Args) -> JSON {
         // The exchange of the code and the Keychain come after the browser's time limit.
         timeout: TimeInterval(start.timeoutSeconds) + 120)
     case .question(let asked):
-      let question = asked.hosts.text(for: id).printableLines
+      let question = asked.text(for: id).printableLines
       if a.json || isatty(STDIN_FILENO) == 0 {
         die("\(question)\nRun sb ext signin \(id) in a terminal to answer")
       }

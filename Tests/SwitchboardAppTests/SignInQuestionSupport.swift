@@ -42,10 +42,11 @@ extension [HostedElement] {
     .filter { !$0.isEmpty }.joined(separator: "\n")
   }
 
-  /// The parts of the question about `hosts` that the elements don't show.
-  func missingParts(of hosts: SignInHosts, name: String) -> [String] {
+  /// The parts of the question about `asked` that the elements don't show.
+  func missingParts(of asked: ApprovedSignIn, name: String) -> [String] {
     let shown = text
-    let parts = [SignInHosts.title(for: name), SignInHosts.advice] + hosts.uses.flatMap { [$0.host, $0.purpose] }
+    let parts =
+      [SignInHosts.title(for: name), SignInHosts.advice, asked.server] + asked.uses.flatMap { [$0.host, $0.purpose] }
     return parts.filter { !shown.contains($0) }
   }
 }

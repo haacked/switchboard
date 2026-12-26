@@ -197,7 +197,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
   func voiceOverReadsTheQuestion(_ old: SignInProgress, _ new: SignInProgress) {
     let text = SignInProgress.announcement(from: old, to: new, source: "Tickets", question: .sample)
 
-    #expect(text == SignInHosts.sample.text(for: "Tickets"))
+    #expect(text == ApprovedSignIn.sample.text(for: "Tickets"))
   }
 
   @Test func voiceOverReadsEachQuestionOnce() {
@@ -207,7 +207,7 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
       AnnouncedSignIn(progress: new.0, question: new.1)
         .announcement(after: .init(progress: old.0, question: old.1), source: "Tickets", cancelled: false)
     }
-    let question = SignInHosts.sample.text(for: "Tickets")
+    let question = ApprovedSignIn.sample.text(for: "Tickets")
 
     #expect(text((Self.idle, nil), (Self.idle, first)) == question)
     #expect(text((Self.idle, first), (Self.idle, second)) == question)
@@ -333,13 +333,17 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
     model.cancelSignIn(of: "fixture")
     await sent.wait(for: "extension-signin-cancel")
     #expect(isCancel() == true)
-    poll(waiting: false, askedAt: nowMs())
+    let cancelled = try #require(model.work.signIns["fixture"]).askedAt
+    poll(waiting: false, askedAt: cancelled + 1)
     #expect(isCancel() == true)
     poll(waiting: true, askedAt: 0)
     #expect(isCancel() == true, "the poll began before the cancel")
+    poll(waiting: false, askedAt: cancelled + 1)
+    poll(waiting: true, askedAt: cancelled)
+    #expect(isCancel() == true, "the poll began in the cancel's millisecond")
 
-    poll(waiting: false, askedAt: nowMs())
-    poll(waiting: true, askedAt: nowMs())
+    poll(waiting: false, askedAt: cancelled + 1)
+    poll(waiting: true, askedAt: cancelled + 1)
     #expect(isCancel() == false)
   }
 
@@ -582,6 +586,8 @@ extension BoardModelSignInTests {
     model.send = { op, args in
       sent.append(op, args)
       guard op == "extension-signin" else { return .null }
+      // sbd's reply comes in a later millisecond than the request, and the tests of the read times depend on it.
+      Thread.sleep(forTimeInterval: 0.002)
       return args["answer"] == yes ? start : asks
     }
     model.signIn(to: "fixture")
@@ -683,8 +689,11 @@ extension BoardModelSignInTests {
     let read: Read
     var testDescription: String { "\(read.rawValue) \(time.rawValue)" }
 
-    /// Only a read that isn't older than the request can say that the source has no sign-in in the browser.
-    var endsTheQuestion: Bool { time != .beforeTheRequest && (read == .notListed || read == .noSignIn) }
+    /// Only a read from a later millisecond than the request can say that the source has no sign-in in the browser.
+    /// The question came in a later millisecond than the request.
+    var endsTheRequest: Bool {
+      (time == .atTheQuestion || time == .afterTheQuestion) && (read == .notListed || read == .noSignIn)
+    }
     /// sbd ended the sign-in before it asked, so only a newer read can show one that began outside the app.
     var showsAWait: Bool { read == .waiting && time == .afterTheQuestion }
 
@@ -705,9 +714,8 @@ extension BoardModelSignInTests {
 
     model.apply(itemSources: row.read.sources, askedAt: askedAt)
 
-    #expect((question(model) == nil) == row.endsTheQuestion)
-    let dropsTheRequest = row.read == .notListed && row.time != .beforeTheRequest
-    #expect((model.work.signIns["fixture"] == nil) == dropsTheRequest)
+    #expect((question(model) == nil) == row.endsTheRequest)
+    #expect((model.work.signIns["fixture"] == nil) == row.endsTheRequest)
     model.dropSignInQuestion(of: "fixture")
     #expect((progress(model)?.waiting == true) == row.showsAWait)
   }
@@ -735,6 +743,52 @@ extension BoardModelSignInTests {
     for _ in 0..<2 { model.apply(itemSources: [ready]) }
 
     #expect(question(model)?.hosts == .sample)
+  }
+
+  /// What sbd answers to a request after a read of the sources that began later.
+  enum LateReply: String, Sendable, CaseIterable { case question, start }
+
+  /// A read that began in the request's millisecond, or in a later one, with the reply that follows it.
+  struct LateReplyRow: Sendable, CustomTestStringConvertible {
+    let read: Read
+    let isLater: Bool
+    let reply: LateReply
+    var testDescription: String {
+      "\(read.rawValue) \(isLater ? "after" : "in the millisecond of") the request, then a \(reply.rawValue)"
+    }
+
+    static let all = [Read.notListed, .noSignIn, .signedOut].flatMap { read in
+      [false, true].flatMap { isLater in
+        LateReply.allCases.map { LateReplyRow(read: read, isLater: isLater, reply: $0) }
+      }
+    }
+  }
+
+  /// A read that ends the request also ends the reply that is still on its way.
+  @Test(arguments: LateReplyRow.all) func aReadWithoutASignInEndsTheReplyOnItsWay(_ row: LateReplyRow) async throws {
+    let (read, isLater, reply) = (row.read, row.isLater, row.reply)
+    let (model, sent) = try signInModel()
+    let release = DispatchSemaphore(value: 0)
+    let answer = try reply == .question ? JSON(encoding: SignInAnswer.question(.sample)) : startReply()
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "extension-signin" else { return .null }
+      release.wait()
+      return answer
+    }
+    model.signIn(to: "fixture")
+    await sent.wait(for: "extension-signin")
+    let request = try #require(model.work.signIns["fixture"])
+
+    model.apply(itemSources: read.sources, askedAt: request.askedAt + (isLater ? 1 : 0))
+    release.signal()
+    await pause()
+
+    let ends = isLater && read != .signedOut
+    #expect((model.work.signIns["fixture"] == nil) == ends)
+    #expect((question(model) != nil) == (!ends && reply == .question))
+    #expect((progress(model)?.waiting == true) == (read == .signedOut && reply == .start))
+    #expect(model.work.signIns["fixture"]?.isSending != true)
   }
 
   @Test(arguments: [true, false]) func theLateQuestionOfAnEndedSignInShowsNothing(_ cancels: Bool) async throws {

@@ -88,19 +88,52 @@ import Testing
 
   // MARK: The question
 
-  @Test func theQuestionNamesEachHostOnALineOfItsOwn() {
+  @Test func theQuestionNamesTheServerAndEachHostOnALineOfItsOwn() {
     let hosts = SignInHosts(issuer: "a.test", page: "b.test", token: "c.test:8443", registration: "d.test")
-    let lines = hosts.text(for: "Tickets").split(separator: "\n").map(String.init)
+    let asked = ApprovedSignIn(server: "https://tickets.test/mcp", hosts: hosts)
+    let lines = asked.text(for: "Tickets").split(separator: "\n").map(String.init)
 
     #expect(lines.first?.contains("Tickets") == true)
-    #expect(lines.count == 6)
+    #expect(lines.count == 7)
     for (line, words) in zip(
       lines.dropFirst(),
-      [("a.test", "sign-in server"), ("b.test", "you sign in"), ("c.test:8443", "code"), ("d.test", "registers")])
+      [
+        ("https://tickets.test/mcp", "extension's server"), ("a.test", "sign-in server"), ("b.test", "you sign in"),
+        ("c.test:8443", "code"), ("d.test", "registers"),
+      ])
     {
       #expect(line.hasPrefix("  \(words.0): ") && line.contains(words.1), "\(line)")
     }
     #expect(lines.last == SignInHosts.advice)
+  }
+
+  /// The servers that a second question can name in place of `https://tickets.test/staging/mcp`.
+  static let otherServers = [
+    "https://tickets.test/production/mcp", "https://tickets.test/staging/mcp?team=b",
+    "https://tickets.test:8443/staging/mcp", "https://tickets.test/" + String(repeating: "long/", count: 80) + "mcp",
+  ]
+
+  /// A yes approves the server and the hosts, so the question shows both whole.
+  @Test(arguments: otherServers, [false, true])
+  func questionsThatApproveDifferentValuesReadDifferently(_ server: String, _ changesHosts: Bool) {
+    let hosts = SignInHosts(issuer: "a.test", page: "b.test", token: "c.test")
+    let first = ApprovedSignIn(server: "https://tickets.test/staging/mcp", hosts: hosts)
+    let moved = SignInHosts(issuer: "a.test", page: "b.test", token: "c.test:8443")
+    let second = ApprovedSignIn(server: server, hosts: changesHosts ? moved : hosts)
+
+    #expect(first.text(for: "Tickets") != second.text(for: "Tickets"))
+    #expect(second.text(for: "Tickets").contains("  \(server): "))
+    #expect(second.uses.map(\.host) == [server] + second.hosts.uses.map(\.host))
+  }
+
+  @Test func theSameServerWithOtherHostsReadsDifferently() {
+    let hosts = SignInHosts(issuer: "a.test", page: "b.test", token: "c.test")
+    let moved = SignInHosts(issuer: "a.test", page: "b.test", token: "c.test:8443")
+    let server = "https://tickets.test/mcp"
+
+    #expect(
+      ApprovedSignIn(server: server, hosts: hosts).text(for: "Tickets")
+        != ApprovedSignIn(server: server, hosts: moved).text(for: "Tickets"))
   }
 
   @Test func bothAnswersRoundTripAndADamagedQuestionThrows() throws {
