@@ -331,7 +331,7 @@ extension SessionFacts {
     case "decisions_submitted":
       submittedDecisionsRef = event.data["ref"]?.string
       submittedDecisionsMessage = event.data["message"]?.string
-      decisionsDelivery = DecisionsDelivery(Delivery(of: event))
+      noteSubmitDelivery(event)
       decisionList = nil
       clarifying = nil
     case "decisions_discarded":
@@ -354,6 +354,7 @@ extension SessionFacts {
       ask.otherPromptDuringPaste = false
       clarifying = ask
     case "UserPromptSubmit":
+      submitAwaitsLaunch = false
       applyPromptToList(event.data["prompt"]?.string ?? "")
     case "SessionEnd", "stopped", "exited":
       // A claude that ends before the question's prompt arrived lost the question, and no prompt can start the
@@ -378,17 +379,37 @@ extension SessionFacts {
       if !open && !sent { heldAsk = nil }
     }
     guard let message = submittedDecisionsMessage else { return }
-    if event.unreadPrompt == message, decisionsDelivery == .delivered { decisionsDelivery = .sending }
+    if event.unreadPrompt == message, submitAwaitsLaunch {
+      decisionsDelivery = .sending
+      submitAwaitsLaunch = false
+    }
     guard event.data["text"]?.string == message else { return }
     switch (event.kind, decisionsDelivery) {
-    case ("delivered", .sending): decisionsDelivery = .delivered
-    case ("delivery_unknown", .sending): decisionsDelivery = .unknown
-    case ("sent", .unknown): decisionsDelivery = DecisionsDelivery(Delivery(of: event))
+    // `applyTriage` ran first and marked the first waiting message with the text for a paste that names no `sent`
+    // event. A marked message that has a `sent` event means that a restart of sbd rebuilt the pasted message. That
+    // message can be the submit's own, so the text decides. A marked message without one is a launch's prompt.
+    case ("pasting", .sending) where event.data["sent"]?.int == nil && pastesMessageWithSentEvent(message):
+      unmarkSubmit()
+    // `applyTriage` ran first and ended the hold of the message that was pasted. A submit that sbd still holds
+    // means that the paste was of another message with the same text.
+    case ("delivered", .sending) where !holdsSubmit: decisionsDelivery = .delivered
+    case ("delivery_unknown", .sending) where !holdsSubmit: decisionsDelivery = .unknown
+    case ("sent", .unknown): noteSubmitDelivery(event)
     // A pause queues a launch's prompt again when claude never read it.
-    case ("sent", .delivered) where event.data["resends"] != nil:
-      decisionsDelivery = DecisionsDelivery(Delivery(of: event))
+    case ("sent", .delivered) where event.data["resends"] != nil && submitAwaitsLaunch:
+      noteSubmitDelivery(event)
     default: break
     }
+  }
+
+  /// Notes how the event says that sbd sent the submit's message, and which tracked message that is. A
+  /// `decisions_submitted` event follows the `sent` event of its message, which it does not name.
+  private mutating func noteSubmitDelivery(_ event: Event) {
+    let delivery = Delivery(of: event)
+    decisionsDelivery = DecisionsDelivery(delivery)
+    submitAwaitsLaunch = delivery == .resumed
+    guard let message = submittedDecisionsMessage else { return }
+    markSubmit(message, sent: event.kind == "sent" && event.id > 0 ? event.id : nil)
   }
 }
 

@@ -7,7 +7,7 @@ import Testing
 /// A host's tmux that prints `screen` for `capture-pane` and `exit` for the dead pane's `display-message`. It appends
 /// the arguments of each call to `args` in the folder that `body` gets. While that folder holds a file named `hang`,
 /// a capture, a display, and a `clear-history` run until their timeout ends them.
-private func withDeadPaneTmux(
+func withDeadPaneTmux(
   _ screen: String, exit: String = "status 1", _ body: (SiteBench, Service, String) throws -> Void
 ) throws {
   let folder = try makeShortTempFolder()
@@ -39,7 +39,7 @@ private func withDeadPaneTmux(
 }
 
 /// Makes the next read of the host get no answer: a command that its timeout ends, or a link that dropped.
-private func makeUnanswered(_ shape: String, _ b: SiteBench, _ service: Service, folder: String) throws {
+func makeUnanswered(_ shape: String, _ b: SiteBench, _ service: Service, folder: String) throws {
   if shape == "a dropped link" {
     service.sites.link(.host("mini"))?.disconnect()
   } else {

@@ -155,8 +155,8 @@ public final class Service {
     /// The last launch whose dead Claude pane `noteCodeModeRefusals` read.
     var codeModeChecked: Int64?
     /// The id of the `sent` event of the message that the last launch passed to claude as its prompt. A prompt that
-    /// claude never read goes back to the queue with that event's send details. A restart of sbd restores it only from
-    /// an open startup dialog's card.
+    /// claude never read goes back to the queue with that event's send details. After a restart of sbd,
+    /// `lastLaunchSent` finds it.
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
@@ -661,7 +661,7 @@ public final class Service {
       e.facts = replay.facts
       e.pending = replay.pending.map { QueuedMessage(text: $0) }
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
-      e.launchSent = replay.facts.startupDialogCard?.input["sent"]?.int.map(Int64.init)
+      e.launchSent = try lastLaunchSent(session.id, replay.facts)
       e.events = replay.events
       entries[session.id] = e
       holdUnfinishedDoneWorktree(session)
@@ -2293,6 +2293,7 @@ public final class Service {
       "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
       "permission_mode": mode.map(JSON.string) ?? .null,
       "trigger": .string(trigger.rawValue),
+      "sent": sent.map { .number(Double($0.id)) } ?? .null,
     ]
     // A pause before claude reads the prompt queues it again with this author.
     if prompt != nil, author == .claude {
@@ -2386,6 +2387,17 @@ public final class Service {
       }
     }
     return (local, resume, start.mode)
+  }
+
+  /// The id of the `sent` event of the last launch's prompt, which a running sbd keeps until the next launch. It is
+  /// nil when the prompt has no `sent` event, or in a log from before the launch events named it. Claude reports
+  /// SessionStart before it shows the account dialog, so a hook since the launch doesn't show that claude read the
+  /// prompt.
+  private func lastLaunchSent(_ id: String, _ f: SessionFacts) throws -> Int64? {
+    if let sent = f.startupDialogCard?.input["sent"]?.int { return Int64(sent) }
+    guard f.lastLaunchPrompt != nil else { return nil }
+    let launch = try store.events(session: id, kinds: ["started", "resumed"], limit: 1, newest: true).last
+    return launch?.data["sent"]?.int.map(Int64.init)
   }
 
   /// Resets what sbd kept about the session's last claude, and notes the prompt that the new one launched with.
@@ -2548,7 +2560,8 @@ public final class Service {
   /// false, once `ref` no longer names the item. The item can change after `choose` checks it, because the send can
   /// first wait for a starting claude or a host. A reply to the operator's report carries no `answersCard`, because it
   /// goes to the operator and its `ref` can name an item of another session. It also throws for a choice while sbd
-  /// holds an earlier answer to the item. The user can still add to that answer from the Inbox field.
+  /// holds an earlier answer to the item, or can't tell yet whether claude read one. The user can still add to that
+  /// answer from the Inbox field.
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
     let chosen = args["answersCard"]?.bool
     if let chosen {
@@ -2558,9 +2571,12 @@ public final class Service {
       let item = summary(id).triage
       let name = entries[id]!.session.name
       guard let item, item.ref == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
-      if chosen, item.answerHeld {
-        throw APIError(
-          "sbd already holds your answer to \(name) until Claude can take it. To add to it, send a message")
+      if chosen {
+        if item.answerHeld {
+          throw APIError(
+            "sbd already holds your answer to \(name) until Claude can take it. To add to it, send a message")
+        }
+        try refuseUnreadAnswer(id, ref: ref)
       }
     }
     guard entries[id]?.facts.namesAnswerableItem(ref) == true else { return false }
