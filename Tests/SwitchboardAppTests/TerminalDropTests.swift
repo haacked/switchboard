@@ -196,6 +196,8 @@ enum TerminalDropTests {
     var beeps = 0
     /// The number of the hold that the view's capture reports.
     var hold: Int?
+    /// How many discards the view's capture reports.
+    var discards = 3
     let source = MessageAttachmentTests.Source()
 
     init() throws {
@@ -442,22 +444,28 @@ enum TerminalDropTests {
       #expect(pasted == ["\(received.path)/Screenshot\\ 2026-12-02\\ at\\ 9.41.00\\\u{202F}PM.png "])
     }
 
-    /// The number of the hold at the drop and when the file arrives, and where the file's path goes. A hold that
-    /// ended took its text along or discarded it, and claude can show a dialog by then.
+    /// The number of the hold at the drop and when the file arrives, whether the user discarded held text between the
+    /// two, and where the file's path goes. A hold that ended took its text along or discarded it, and claude can show
+    /// a dialog by then. A file from before a discard belongs to the discarded text, also when the hold lasts as a
+    /// quiet one, when it ended since, and when another hold began since.
     @Test(arguments: [
-      (Int?.none, Int?.none, "the terminal"), (nil, 1, "the hold"), (1, 1, "the hold"), (1, nil, "nowhere"),
-      (1, 2, "nowhere"),
+      (Int?.none, Int?.none, false, "the terminal"), (nil, 1, false, "the hold"), (1, 1, false, "the hold"),
+      (1, nil, false, "nowhere"), (1, 2, false, "nowhere"), (nil, 1, true, "nowhere"), (nil, nil, true, "nowhere"),
+      (1, 1, true, "nowhere"), (1, nil, true, "nowhere"), (1, 2, true, "nowhere"),
     ])
-    func aPromisedImageGoesOnlyToTheHoldThatLastedAtItsDrop(atDrop: Int?, atArrival: Int?, goes: String) async throws {
+    func aPromisedImageGoesOnlyToTheHoldThatLastedAtItsDropAndNeverPastADiscard(
+      atDrop: Int?, atArrival: Int?, discarded: Bool, goes: String
+    ) async throws {
       var taken: [HeldInput.Key] = []
       hold = atDrop
       view.capture = TerminalCapture(
-        hold: { [unowned self] in hold }, keysReachClaude: { true }, showsStopped: { false }, take: { taken.append($0) }
-      )
+        hold: { [unowned self] in hold }, discards: { [unowned self] in discards }, keysReachClaude: { true },
+        showsStopped: { false }, take: { taken.append($0) })
       #expect(drop(boards.board([boards.promise("shot.png")])))
       try #require(source.calls.count == 1)
 
       hold = atArrival
+      if discarded { discards += 1 }
       source.fulfill(0, "shot.png", MessageAttachmentTests.png)
       await TerminalDropTests.drainMainQueue()
 
