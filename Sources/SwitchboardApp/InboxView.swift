@@ -10,6 +10,11 @@ struct InboxView: View {
         PlanProposalList(proposals: model.planProposals)
         Divider()
       }
+      let gone = model.goneSessionDrafts
+      if !gone.isEmpty {
+        KeptDraftsStrip(drafts: gone)
+        Divider()
+      }
       sessions
     }
   }

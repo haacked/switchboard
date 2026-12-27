@@ -20,7 +20,6 @@ private struct Held {
   var now: Int64 = 1_000_000
   var sends: [HeldInput.Request] = []
   var notices: [String] = []
-  var hints: [String] = []
   var keeps: [Kept] = []
   var refreshes = 0
   var prompt = ""
@@ -41,7 +40,8 @@ private struct Held {
       switch effect {
       case .send(let request): sends.append(request)
       case .notice(let text): notices.append(text)
-      case .hint(let text): hints.append(text)
+      case .discarded: break
+      case .dropComposed: composing = false
       case .keep(let text, let reason, let continues):
         keeps.append(Kept(text: text, reason: reason, continues: continues))
       case .refresh: refreshes += 1
@@ -357,7 +357,7 @@ private struct Held {
     #expect(held.prompt.unicodeScalars.elementsEqual(held.input.text.unicodeScalars))
     #expect(held.input.isSettled)
     #expect(held.input.captures)
-    #expect(held.notices.isEmpty)
+    #expect(held.notices.allSatisfy { $0 == HeldInput.keyDidNothing })
   }
 
   /// A message that arrived during the hold waits for it, so text for a prompt that sbd emptied again still names
@@ -368,7 +368,7 @@ private struct Held {
     held.typeEverything()
     #expect(held.prompt.isEmpty)
     held.key(.cancel)
-    #expect(held.notices.isEmpty)
+    #expect(held.notices == [HeldInput.keyDidNothing])
 
     held.key(.text("z"))
 
@@ -759,8 +759,7 @@ private struct Held {
     held.key(key)
 
     #expect(held.input.isSettled)
-    #expect(held.notices.isEmpty)
-    #expect(held.hints == [HeldInput.keyDidNothing])
+    #expect(held.notices == [HeldInput.keyDidNothing])
     #expect(held.sends.count == 1)
   }
 
@@ -771,7 +770,6 @@ private struct Held {
     held.key(key)
 
     #expect(held.input.captures)
-    #expect(held.hints.isEmpty)
     #expect(held.notices.isEmpty)
   }
 
@@ -782,7 +780,7 @@ private struct Held {
 
     held.key(.other)
 
-    #expect(held.hints.isEmpty)
+    #expect(held.notices.isEmpty)
   }
 
   // MARK: Open
@@ -853,7 +851,26 @@ private struct Held {
     #expect(held.keeps.isEmpty)
   }
 
-  enum Answer: CaseIterable { case typed, refused, wait, sbdError, lost, none }
+  /// What becomes of the request in flight.
+  enum Answer: CaseIterable {
+    case typed, refused, wait, sbdError, lost, none
+
+    fileprivate func apply(to held: inout Held) {
+      switch self {
+      case .typed: held.typed()
+      case .refused: held.reply(.refused, reason: HeldInputTests.reason)
+      case .wait: held.reply(.wait, launch: 7)
+      case .sbdError: held.handle(.replyFailed("tmux went away"))
+      case .lost: held.handle(.replyFailed(nil))
+      case .none:
+        guard let expires = held.sends.last?.expires else {
+          Issue.record("no request to wait for")
+          return
+        }
+        held.advance(to: expires + HeldInputTests.lostReply)
+      }
+    }
+  }
 
   /// sbd can already be typing, so the app reports only once it knows. `more` says whether the user typed text after
   /// the request, which is discarded either way.
@@ -866,18 +883,12 @@ private struct Held {
     #expect(held.notices.isEmpty)
     #expect(held.input.captures)
 
-    switch answer {
-    case .typed: held.typed()
-    case .refused: held.reply(.refused, reason: Self.reason)
-    case .wait: held.reply(.wait, launch: 7)
-    case .sbdError: held.handle(.replyFailed("tmux went away"))
-    case .lost: held.handle(.replyFailed(nil))
-    case .none:
+    if answer == .none {
       held.advance(to: expires + Self.lostReply - 1)
       #expect(held.notices.isEmpty)
       #expect(held.input.captures)
-      held.advance(to: expires + Self.lostReply)
     }
+    answer.apply(to: &held)
 
     #expect(held.notices.count == 1)
     let notice = held.notices.first ?? ""
@@ -929,17 +940,39 @@ private struct Held {
     #expect(held.notices.isEmpty)
   }
 
-  static let everyKey: [HeldInput.Key] = [.text("z"), .paste("z"), .newline, .delete, .cancel, .other, .click]
+  static let afterDiscard = "You typed this right after you discarded your text, so the app kept it."
+  static let notListed = "The app had not seen yet whether claude runs, so it kept this text."
 
-  @Test(arguments: everyKey)
-  func aKeyAfterEscWithARequestInFlightIsDropped(_ key: HeldInput.Key) {
+  /// Keys that a hold without text of its own hands back, and the text that each one types.
+  static let textKeys: [Named<(key: HeldInput.Key, text: String)>] = [
+    Named("text", (.text("c\r\u{1B}"), "c\n")), Named("a paste", (.paste("c\r\nd"), "c\nd")),
+    Named("Shift+Return", (.newline, "\n")),
+  ]
+
+  static let keysWithoutText: [HeldInput.Key] = [.delete, .cancel, .other, .text("")]
+
+  /// Each key after a discard, and what the hold hands back for it.
+  static let laterKeys: [Named<(key: HeldInput.Key, kept: [String])>] =
+    textKeys.map { Named($0.testDescription, ($0.value.key, [$0.value.text])) }
+    + keysWithoutText.map { Named("\($0)", ($0, [])) }
+
+  private func expectKeptAfterDiscard(
+    _ held: Held, _ texts: [String], sourceLocation: SourceLocation = #_sourceLocation
+  ) {
+    let expected = texts.enumerated().map { Held.Kept(text: $1, reason: Self.afterDiscard, continues: $0 > 0) }
+    #expect(held.keeps == expected, sourceLocation: sourceLocation)
+  }
+
+  @Test(arguments: laterKeys + [Named("a click", (.click, []))])
+  func aKeyAfterEscWithARequestInFlightIsKeptAndNeverSent(_ row: Named<(key: HeldInput.Key, kept: [String])>) {
     var held = Phase.asking.held
     held.key(.cancel)
 
-    held.key(key)
-    #expect(held.input.captures)
+    held.key(row.value.key)
+    #expect(held.input.isCancelling)
     held.typed()
 
+    expectKeptAfterDiscard(held, row.value.kept)
     #expect(held.sends.count == 1)
     #expect(held.notices == ["The text is already in the prompt."])
   }
@@ -948,25 +981,35 @@ private struct Held {
   enum EscEnd: CaseIterable {
     case typed, typedWithTextLeft, refused, sbdError, lostReply, noAnswer, beforeOpen, whileWaiting
 
-    fileprivate func ended(composing: Bool) -> Held {
+    /// The hold right after the key. The pane drops the text that the user composed until then.
+    fileprivate func cancelled(composing: Bool) -> Held {
       var held = (self == .beforeOpen ? Phase.opening : self == .whileWaiting ? .waiting : .asking).held
       held.composing = composing
       if self == .typedWithTextLeft { held.key(.text("c")) }
       held.key(.cancel)
+      return held
+    }
+
+    fileprivate func answer(_ held: inout Held) {
       switch self {
-      case .typed, .typedWithTextLeft: held.typed()
-      case .refused: held.reply(.refused, reason: HeldInputTests.reason)
-      case .sbdError: held.handle(.replyFailed("tmux failed"))
-      case .lostReply: held.handle(.replyFailed(nil))
-      case .noAnswer: held.advance(HeldInputTests.deadline + HeldInputTests.lostReply)
+      case .typed, .typedWithTextLeft: Answer.typed.apply(to: &held)
+      case .refused: Answer.refused.apply(to: &held)
+      case .sbdError: Answer.sbdError.apply(to: &held)
+      case .lostReply: Answer.lost.apply(to: &held)
+      case .noAnswer: Answer.none.apply(to: &held)
       case .beforeOpen, .whileWaiting: break
       }
+    }
+
+    fileprivate func ended(composing: Bool) -> Held {
+      var held = cancelled(composing: composing)
+      answer(&held)
       return held
     }
   }
 
-  /// The pane drops the text that an input method still composes whenever a hold ends with a notice. That text was
-  /// in no request, so each notice says that it was discarded, whatever else the notice says about the prompt.
+  /// The composed text was in no request, so each notice says that it was discarded, also one that waits for sbd's
+  /// answer, whatever else the notice says about the prompt.
   @Test(arguments: EscEnd.allCases)
   func escWhileTheUserComposesSaysThatTheComposedTextWasDiscarded(_ end: EscEnd) throws {
     let plain = end.ended(composing: false)
@@ -980,6 +1023,46 @@ private struct Held {
     #expect(plain.keeps.isEmpty && composed.keeps.isEmpty)
   }
 
+  /// A composition that begins after the key is new text, whether sbd has answered or not. `composedBefore` says that
+  /// another one was under way at the key.
+  @Test(arguments: EscEnd.allCases, [true, false])
+  func aCompositionThatBeginsAfterEscLastsUntilItsCommitIsKept(_ end: EscEnd, composedBefore: Bool) {
+    let reference = end.ended(composing: false)
+    var held = end.cancelled(composing: composedBefore)
+    held.composing = true
+
+    end.answer(&held)
+    held.list(live: false)
+    held.advance(5 * Self.quiet)
+    #expect(held.input.isQuiet)
+    held.composing = false
+    held.key(.text("に"))
+
+    expectKeptAfterDiscard(held, ["に"])
+    #expect(
+      held.notices
+        == reference.notices.map { composedBefore ? "\($0) \(HeldInput.composedDiscarded)" : $0 })
+    #expect(held.sends == reference.sends)
+    held.advance(Self.quiet)
+    #expect(!held.input.captures)
+  }
+
+  @Test(arguments: EscEnd.allCases, [true, false])
+  func aSecondCancelDropsTheCompositionThatBeganAfterTheFirst(_ end: EscEnd, answered: Bool) {
+    var held = end.cancelled(composing: false)
+    if answered { end.answer(&held) }
+    held.composing = true
+    let before = held
+
+    held.key(.cancel)
+
+    #expect(!held.composing)
+    #expect(held.input.captures)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices == before.notices)
+    #expect(held.sends == before.sends)
+  }
+
   // MARK: Quiet
 
   private func discarded() -> Held {
@@ -989,7 +1072,7 @@ private struct Held {
     return held
   }
 
-  /// The user is still typing the text that was discarded. Its rest must not reach the pane.
+  /// What the user still types must not reach the pane, where a dialog could read it.
   @Test func quietEndsOneSecondAfterTheDiscard() {
     var held = discarded()
 
@@ -1000,29 +1083,42 @@ private struct Held {
     #expect(!held.input.captures)
   }
 
-  @Test(arguments: everyKey.filter { $0 != .click })
-  func eachKeyInQuietIsDroppedAndStartsTheSecondAgain(_ key: HeldInput.Key) {
+  @Test(arguments: laterKeys)
+  func eachKeyInQuietKeepsItsTextAndStartsTheSecondAgain(_ row: Named<(key: HeldInput.Key, kept: [String])>) {
     var held = discarded()
     let before = held
 
     held.advance(900)
-    held.key(key)
+    held.key(row.value.key)
     held.advance(Self.quiet - 1)
     #expect(held.input.captures)
     held.advance(1)
 
     #expect(!held.input.captures)
+    expectKeptAfterDiscard(held, row.value.kept)
     #expect(held.sends == before.sends)
     #expect(held.notices == before.notices)
   }
 
+  @Test(arguments: keysWithoutText)
+  func aKeyWithoutTextLeavesTheTextKeptAfterADiscardAlone(_ key: HeldInput.Key) {
+    var held = discarded()
+
+    held.keys([.text("d"), key, .text("e")])
+
+    expectKeptAfterDiscard(held, ["d", "e"])
+    #expect(held.notices.count == 1)
+  }
+
   /// The quiet second ends at the model's next tick, which can come 100 ms after it.
-  @Test func aKeyAfterTheQuietSecondAndBeforeItsTickIsDropped() {
+  @Test(arguments: laterKeys)
+  func aKeyAfterTheQuietSecondAndBeforeItsTickIsKept(_ row: Named<(key: HeldInput.Key, kept: [String])>) {
     var held = discarded()
     held.now += Self.quiet + 10
 
-    held.key(.text("z"))
+    held.key(row.value.key)
 
+    expectKeptAfterDiscard(held, row.value.kept)
     #expect(held.input.captures)
     #expect(held.sends.count == 1)
   }
@@ -1101,32 +1197,82 @@ private struct Held {
     #expect(!held.input.captures)
   }
 
-  @Test func theReasonForTextTypedAfterADiscardNamesTheMissingList() {
+  /// The later text goes on from what the user typed right after the discard, if anything.
+  @Test(arguments: QuietEnd.allCases, [true, false])
+  func theReasonForTextTypedLaterAfterADiscardNamesTheMissingList(_ end: QuietEnd, typedBefore: Bool) {
     var held = QuietStart.discarded.held
-    held.handle(.dismissed)
+    if typedBefore { held.key(.text("old")) }
+    end.apply(to: &held)
 
     held.key(.text("new"))
 
-    #expect(held.keeps.map(\.reason) == ["The app had not seen yet whether claude runs, so it kept this text."])
+    #expect(held.keeps.count == (typedBefore ? 2 : 1))
+    #expect(held.keeps.last == Held.Kept(text: "new", reason: Self.notListed, continues: typedBefore))
+  }
+
+  nonisolated static let compositionEnds: [Named<(key: HeldInput.Key, listFirst: Bool)>] = [true, false].flatMap {
+    [
+      Named("a commit, list first: \($0)", (.text("に"), $0)), Named("a cancel, list first: \($0)", (.text(""), $0)),
+      Named("a Ctrl-C, list first: \($0)", (.cancel, $0)),
+    ]
   }
 
   /// Whatever ends the composition, the key after it goes to the terminal.
-  @Test(arguments: [HeldInput.Key.text("に"), .text("")], [true, false])
-  func aDismissedHoldLastsUntilTheCompositionEnds(_ end: HeldInput.Key, listFirst: Bool) {
-    var held = QuietStart.refused.held
+  @Test(arguments: quietEnds.filter { $0.value.end != .pause }, compositionEnds)
+  func aReleasedHoldLastsUntilTheCompositionEnds(
+    _ row: Named<(start: QuietStart, end: QuietEnd)>, _ composition: Named<(key: HeldInput.Key, listFirst: Bool)>
+  ) {
+    let (key, listFirst) = composition.value
+    var held = row.value.start.held
     let before = held.keeps.count
     held.composing = true
     if listFirst { held.list(live: true) }
-    held.handle(.dismissed)
+    row.value.end.apply(to: &held)
     if !listFirst { held.list(live: true) }
     held.advance(Self.hour)
     #expect(held.input.isQuiet)
 
-    held.composing = false
-    held.key(end)
+    // The pane ends the composition before it gives the hold a commit or an Esc. Ctrl-C leaves that to the hold.
+    if key != .cancel { held.composing = false }
+    held.key(key)
 
-    #expect(held.keeps.dropFirst(before).map(\.text) == (end == .text("") ? [] : ["に"]))
+    #expect(held.keeps.dropFirst(before).map(\.text) == (key == .text("に") ? ["に"] : []))
+    #expect(!held.composing)
     #expect(!held.input.captures)
+  }
+
+  /// How the user released a hold if at all, whether a new list came, whether the hold lasts after a Ctrl-C over the
+  /// composition, and the reason for the text that comes next.
+  nonisolated static let cancelledCompositions: [Named<(end: QuietEnd?, listed: Bool, lasts: Bool, reason: String)>] = [
+    Named("dismissed, listed", (.dismiss, true, false, "")), Named("clicked, listed", (.click, true, false, "")),
+    Named("dismissed, no list", (.dismiss, false, true, notListed)),
+    Named("clicked, no list", (.click, false, true, notListed)),
+    Named("not released, listed", (nil, true, true, afterDiscard)),
+    Named("not released, no list", (nil, false, true, afterDiscard)),
+  ]
+
+  /// The hold is where a tick right after the Ctrl-C would leave it, so the next key meets no hold that only waits
+  /// for that tick.
+  @Test(arguments: cancelledCompositions)
+  func aCtrlCOverTheCompositionLeavesAQuietHoldAsATickWould(
+    _ row: Named<(end: QuietEnd?, listed: Bool, lasts: Bool, reason: String)>
+  ) {
+    let (end, listed, lasts, reason) = row.value
+    var held = QuietStart.discarded.held
+    held.composing = true
+    if listed { held.list(live: true) }
+    end?.apply(to: &held)
+    held.advance(Self.hour)
+
+    held.key(.cancel)
+    var ticked = held
+    ticked.advance(0)
+
+    #expect(!held.composing)
+    #expect(held.input.captures == lasts)
+    #expect(held.input == ticked.input)
+    held.key(.text("new"))
+    #expect(held.keeps == (lasts ? [Held.Kept(text: "new", reason: reason, continues: false)] : []))
   }
 
   @Test(arguments: [Phase.opening, .waiting, .asking])
@@ -1215,7 +1361,7 @@ private struct Held {
     held.key(.text("c"))
 
     #expect(held.notices == ["Your text was discarded."])
-    #expect(held.keeps.isEmpty)
+    expectKeptAfterDiscard(held, ["c"])
     #expect(held.input.isQuiet)
     held.list(live: false)
     held.advance(Self.quiet)
@@ -1734,7 +1880,8 @@ private struct Held {
     held.composing = true
 
     held.reply(.refused, reason: Self.reason)
-    #expect(held.notices.isEmpty)
+    #expect(held.notices.count == 1)
+    #expect(held.composing)
     held.composing = false
     held.key(.text("に"))
 
@@ -1762,7 +1909,6 @@ private struct Held {
   }
 
   /// The hold has no text to hand back, so only the reason tells the user that the prompt can still hold the text.
-  /// A notice would drop the composed text, which the hold keeps once the user commits it.
   @Test(arguments: [Loss.refused, .sbdError, .lost], Composition.allCases)
   func aFailedDeleteOfAllTheTextSaysWhyAtOnceWhileTheUserComposes(_ loss: Loss, _ composition: Composition) throws {
     var held = Entrance.startedQueued.settled
@@ -1772,17 +1918,16 @@ private struct Held {
 
     try loss.apply(to: &held)
 
-    #expect(held.notices.isEmpty)
-    try #require(held.hints.count == 1)
-    #expect(held.hints[0].contains("may already hold some of it"))
-    if loss == .refused { #expect(held.hints[0].contains(Self.reason)) }
-    #expect(!held.hints[0].contains(HeldInput.composedDiscarded))
+    try #require(held.notices.count == 1)
+    #expect(held.notices[0].contains("may already hold some of it"))
+    if loss == .refused { #expect(held.notices[0].contains(Self.reason)) }
+    #expect(!held.notices[0].contains(HeldInput.composedDiscarded))
     switch composition {
     case .commits:
       held.composing = false
       held.key(.text("に"))
       #expect(held.keeps.map(\.text) == ["に"])
-      #expect(held.keeps.first?.reason == held.hints[0])
+      #expect(held.keeps.first?.reason == held.notices[0])
     case .isCancelled:
       held.composing = false
       held.key(.cancel)
@@ -1801,8 +1946,7 @@ private struct Held {
       #expect(!held.input.captures)
       #expect(held.keeps.isEmpty)
     }
-    #expect(held.hints.count == 1)
-    #expect(held.notices.isEmpty)
+    #expect(held.notices.count == 1)
   }
 
   /// The model's timer ticks every 100 ms, so a reply can arrive after the deadline and before its tick.
@@ -1831,29 +1975,32 @@ private struct Held {
 
   // MARK: Esc after the deadline and in a hold that waited
 
-  /// Esc is the user's own discard, before and after the deadline, whatever sbd then answers.
+  /// Esc is the user's own discard, before and after the deadline, whatever sbd then answers. Only text typed after it
+  /// is kept, and that text changes neither the requests nor the notice.
   @Test(arguments: [true, false], Answer.allCases)
-  func escNeverKeepsText(late: Bool, _ answer: Answer) throws {
-    for entrance in Entrance.allCases { try expectEscDiscards(late ? Self.late(entrance) : entrance.asking, answer) }
+  func escKeepsOnlyTheTextTypedAfterIt(late: Bool, _ answer: Answer) {
+    for entrance in Entrance.allCases {
+      expectEscKeepsOnlyLaterText(late ? Self.late(entrance) : entrance.asking, answer)
+    }
   }
 
-  private func expectEscDiscards(_ asking: Held, _ answer: Answer) throws {
-    var held = asking
-    let expires = try #require(held.sends.last?.expires)
-    held.keys([.text("c"), .cancel])
-
-    switch answer {
-    case .typed: held.typed()
-    case .refused: held.reply(.refused, reason: Self.reason)
-    case .wait: held.reply(.wait, launch: 7)
-    case .sbdError: held.handle(.replyFailed("tmux went away"))
-    case .lost: held.handle(.replyFailed(nil))
-    case .none: held.advance(to: expires + Self.lostReply)
+  private func expectEscKeepsOnlyLaterText(_ asking: Held, _ answer: Answer) {
+    func run(typingAfterEsc: Bool) -> Held {
+      var held = asking
+      held.keys([.text("c"), .cancel])
+      if typingAfterEsc { held.key(.text("d")) }
+      answer.apply(to: &held)
+      if typingAfterEsc { held.key(.text("e")) }
+      return held
     }
-    held.key(.text("d"))
 
-    #expect(held.keeps.isEmpty)
-    #expect(held.notices.count == 1)
+    let (silent, held) = (run(typingAfterEsc: false), run(typingAfterEsc: true))
+
+    #expect(silent.keeps.isEmpty)
+    #expect(silent.notices.count == 1)
+    expectKeptAfterDiscard(held, ["d", "e"])
+    #expect(held.notices == silent.notices)
+    #expect(held.sends == silent.sends)
     #expect(held.input.isQuiet)
   }
 
@@ -1950,17 +2097,14 @@ private struct Held {
     return held
   }
 
-  @Test(arguments: [
-    Named("text", (HeldInput.Key.text("c\r\u{1B}"), "c\n")), Named("a paste", (.paste("c\r\nd"), "c\nd")),
-    Named("Shift+Return", (.newline, "\n")),
-  ])
-  func textInQuietGoesOnFromTheKeptText(_ row: Named<(HeldInput.Key, String)>) {
+  @Test(arguments: textKeys)
+  func textInQuietGoesOnFromTheKeptText(_ row: Named<(key: HeldInput.Key, text: String)>) {
     var held = Self.kept()
     held.advance(900)
 
-    held.key(row.value.0)
+    held.key(row.value.key)
 
-    #expect(held.keeps.map(\.text) == ["ab", row.value.1])
+    #expect(held.keeps.map(\.text) == ["ab", row.value.text])
     #expect(held.keeps.map(\.continues) == [false, true])
     held.advance(Self.quiet - 1)
     #expect(held.input.captures)
@@ -1969,7 +2113,7 @@ private struct Held {
     #expect(held.notices.isEmpty)
   }
 
-  @Test(arguments: [HeldInput.Key.delete, .cancel, .other, .text("")])
+  @Test(arguments: keysWithoutText)
   func aKeyWithoutTextInQuietLeavesTheKeptTextAlone(_ key: HeldInput.Key) {
     var held = Self.kept()
 
@@ -2012,27 +2156,30 @@ private struct Held {
     #expect(!held.input.captures)
   }
 
-  @Test func aClickWhileTheUserComposesDoesNotEndQuietAfterKeptText() {
+  @Test func aCancelAfterKeptTextDropsOnlyTheComposition() {
     var held = Self.kept()
     held.composing = true
 
-    held.key(.click)
-    #expect(held.input.captures)
-    held.composing = false
-    held.key(.text("に"))
+    held.key(.cancel)
 
-    #expect(held.keeps.map(\.text) == ["ab", "に"])
+    #expect(!held.composing)
+    #expect(held.keeps.map(\.text) == ["ab"])
+    #expect(held.notices.isEmpty)
   }
 
-  @Test func quietAfterKeptTextEndsWhenTheUserCancelsTheComposition() {
-    var held = Self.kept()
+  @Test(arguments: QuietStart.allCases)
+  func quietEndsASecondAfterTheUserCancelsTheComposition(_ start: QuietStart) {
+    var held = start.held
+    held.list(live: false)
+    let before = held.keeps
     held.composing = true
     held.advance(5 * Self.quiet)
+    #expect(held.input.captures)
     held.composing = false
 
     held.advance(Self.quiet)
 
     #expect(!held.input.captures)
-    #expect(held.keeps.map(\.text) == ["ab"])
+    #expect(held.keeps == before)
   }
 }

@@ -34,6 +34,20 @@ extension Service {
     noteDeadScreen(id, launch: launch, Result { try site.deadScreen(paneName(id, .claude)) })
   }
 
+  /// Throws while the last launch's prompt answered the item that `ref` names and the session's host hasn't shown why
+  /// that claude exited. A later read can put that answer back in the queue. The caller first calls
+  /// `settleExitedLaunch`, which reads the pane.
+  func refuseUnreadAnswer(_ id: String, ref: String) throws {
+    guard let e = entries[id], e.facts.launchAnswered(ref),
+      CodeModeRefusal.shouldRead(
+        e.facts, session: e.session, checked: e.codeModeChecked, now: nowMs(), window: false),
+      [.stopped, .unknown].contains(claudeState(id))
+    else { return }
+    throw APIError(
+      "sbd can't tell yet whether \(e.session.name) got your first answer, because its host didn't answer. "
+        + "Try again, or send a message")
+  }
+
   /// The last launch of the session when sbd reads its dead Claude pane for a Code Mode refusal, or nil.
   func codeModeReadDue(_ id: String, now: Int64, window: Bool = true) -> Int64? {
     guard let e = entries[id],

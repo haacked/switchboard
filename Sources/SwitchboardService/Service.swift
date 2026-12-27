@@ -158,8 +158,8 @@ public final class Service {
     /// The last launch whose dead Claude pane `noteCodeModeRefusals` read.
     var codeModeChecked: Int64?
     /// The id of the `sent` event of the message that the last launch passed to claude as its prompt. A prompt that
-    /// claude never read goes back to the queue with that event's send details. A restart of sbd restores it only from
-    /// an open startup dialog's card.
+    /// claude never read goes back to the queue with that event's send details. After a restart of sbd,
+    /// `lastLaunchSent` finds it.
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
@@ -401,6 +401,10 @@ public final class Service {
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
   /// nothing launches one while its files go. `rm-queue` skips them.
   var removing: Set<String> = []
+  /// The sessions that a running `rm` deletes unless one of its checks fails, so they take no message. The user's `rm`
+  /// adds the session before its checks. An `rm` with a `stopRefusal` adds it as its stop begins, because a message
+  /// that sbd takes earlier keeps the session.
+  var forgetting: Set<String> = []
   /// The sessions whose worktree sbd removes because they were marked Done. None of them is in `removing`, and
   /// the same requests refuse or skip them.
   var doneWorktreeHeld: Set<String> = []
@@ -702,7 +706,7 @@ public final class Service {
       e.facts = replay.facts
       e.pending = replay.pending.map { QueuedMessage(text: $0) }
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
-      e.launchSent = replay.facts.startupDialogCard?.input["sent"]?.int.map(Int64.init)
+      e.launchSent = try lastLaunchSent(session.id, replay.facts)
       e.events = replay.events
       entries[session.id] = e
       holdUnfinishedDoneWorktree(session)
@@ -2334,6 +2338,7 @@ public final class Service {
       "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
       "permission_mode": mode.map(JSON.string) ?? .null,
       "trigger": .string(trigger.rawValue),
+      "sent": sent.map { .number(Double($0.id)) } ?? .null,
     ]
     // A pause before claude reads the prompt queues it again with this author.
     if prompt != nil, author == .claude {
@@ -2427,6 +2432,17 @@ public final class Service {
       }
     }
     return (local, resume, start.mode)
+  }
+
+  /// The id of the `sent` event of the last launch's prompt, which a running sbd keeps until the next launch. It is
+  /// nil when the prompt has no `sent` event, or in a log from before the launch events named it. Claude reports
+  /// SessionStart before it shows the account dialog, so a hook since the launch doesn't show that claude read the
+  /// prompt.
+  private func lastLaunchSent(_ id: String, _ f: SessionFacts) throws -> Int64? {
+    if let sent = f.startupDialogCard?.input["sent"]?.int { return Int64(sent) }
+    guard f.lastLaunchPrompt != nil else { return nil }
+    let launch = try store.events(session: id, kinds: ["started", "resumed"], limit: 1, newest: true).last
+    return launch?.data["sent"]?.int.map(Int64.init)
   }
 
   /// Resets what sbd kept about the session's last claude, and notes the prompt that the new one launched with.
@@ -2590,7 +2606,8 @@ public final class Service {
   /// false, once `ref` no longer names the item. The item can change after `choose` checks it, because the send can
   /// first wait for a starting claude or a host. A reply to the operator's report carries no `answersCard`, because it
   /// goes to the operator and its `ref` can name an item of another session. It also throws for a choice while sbd
-  /// holds an earlier answer to the item. The user can still add to that answer from the Inbox field.
+  /// holds an earlier answer to the item, or can't tell yet whether claude read one. The user can still add to that
+  /// answer from the Inbox field.
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
     let chosen = args["answersCard"]?.bool
     if let chosen {
@@ -2600,13 +2617,24 @@ public final class Service {
       let item = summary(id).triage
       let name = entries[id]!.session.name
       guard let item, item.ref == ref else { throw APIError("\(name) has a new item since you looked. Look again") }
-      if chosen, item.answerHeld {
-        throw APIError(
-          "sbd already holds your answer to \(name) until Claude can take it. To add to it, send a message")
+      if chosen {
+        if item.answerHeld {
+          throw APIError(
+            "sbd already holds your answer to \(name) until Claude can take it. To add to it, send a message")
+        }
+        try refuseUnreadAnswer(id, ref: ref)
       }
     }
     guard entries[id]?.facts.namesAnswerableItem(ref) == true else { return false }
     return chosen ?? (args["via"]?.string == "inbox" && SkillCommand.name(inPrompt: typed) == nil)
+  }
+
+  /// Records that a message for the session arrived, as `requireReachable` does. It throws when sbd would delete the
+  /// message with the session: while the removal job holds the session, and while `forgetting` holds it. It runs on
+  /// the state queue.
+  func requireTakesMessage(_ id: String) throws {
+    try requireReachable(id, because: "a new message arrived")
+    if forgetting.contains(id) { throw APIError("\(id) is being deleted") }
   }
 
   /// How `deliver` handled a message, and the `sent` event it stored.
@@ -2635,7 +2663,7 @@ public final class Service {
   ) throws -> SentMessage {
     guard let e = entries[id] else { throw APIError("no session \(id)") }
     if by == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
-    try requireReachable(id, because: "a new message arrived")
+    try requireTakesMessage(id)
     var extra = extra
     if runHere { extra["runHere"] = true }
     if e.session.startHold != nil || e.session.pendingPause != nil {
@@ -2740,7 +2768,7 @@ public final class Service {
       _ = try deliver(id, text, by: .sbd, trigger: trigger)
       return
     }
-    try requireReachable(id, because: "a new message arrived")
+    try requireTakesMessage(id)
     // A prompt that the last claude never read goes first.
     settleExitedLaunch(id)
     try queueForStart(id, text, trigger: trigger)
@@ -3075,8 +3103,10 @@ public final class Service {
   /// A removal of the worktree refuses a caller inside a session on this Mac before anything stops, as
   /// `beginPaneStop` describes. It refuses a session that the removal job holds, or that another `rm` or
   /// `cleanup` is removing. With `whileIdle`, it throws `NotIdleError` instead of stopping a turn that runs, a
-  /// message on its way, or a paused session when the stop would begin. A removal that keeps the worktree stops the
-  /// session's own processes, as `sweepLeftovers` describes, before it returns.
+  /// message on its way, or a paused session when the stop would begin. A message that sbd takes before that keeps the
+  /// session. sbd refuses one that would start claude or resume a paused session, because `removing` holds the session.
+  /// From then on, and from the start without `whileIdle`, sbd refuses each message for the session. A removal that
+  /// keeps the worktree stops the session's own processes, as `sweepLeftovers` describes, before it returns.
   /// With `only_saved_files`, the user saw that the worktree is gone, so it refuses once something is at its path.
   /// With `handsOff`, a work session that asks to remove itself and its worktree goes through `handOffRemoval`.
   func remove(_ args: JSON, caller: Caller, whileIdle: Bool = false, handsOff: Bool = false) throws -> JSON {
@@ -3104,10 +3134,18 @@ public final class Service {
             "The worktree of \(session.mention) is back at \(session.cwd), so sbd deleted nothing. Remove the session again to see what goes with it"
           )
         }
+        // A session that `rm` can't delete now still takes messages, such as the one that a finished merge sends.
+        if let refusal = busyRefusal(id) { throw refusal }
         removing.insert(id)
+        if !whileIdle { forgetting.insert(id) }
         return (id, beginRemovalRequest(id))
       }
-      defer { queue.sync { _ = removing.remove(id) } }
+      defer {
+        queue.sync {
+          removing.remove(id)
+          forgetting.remove(id)
+        }
+      }
       if handsOff, removesWorktree, let ancestry,
         let answer = try handOffRemoval(
           id, .init(branch: removesBranch, remoteBranch: removesRemoteBranch, prompts: prompts), resolving: resolving,
@@ -3373,6 +3411,8 @@ public final class Service {
     }
     func requireStoppable() throws {
       if let e = entries[session.id], let refusal = stopRefusal?(e) { throw refusal }
+      // The removal job refuses messages itself, as `removalRefusal` says.
+      if runner == .rm { forgetting.insert(session.id) }
     }
     var kept: PaneStop?
     if worktree {

@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import SwitchboardCore
 
-/// Text that the user typed and did not send, in a field that the session's item no longer shows.
+/// Text that the user typed and sbd hasn't accepted, in a field that the app no longer shows.
 struct KeptDraft: Equatable, Identifiable {
   enum Kind: Equatable {
     /// An edited draft reply that no shown item offers for posting.
@@ -15,6 +15,10 @@ struct KeptDraft: Equatable, Identifiable {
     case cardMessage
     /// The typed answer to a question on a question card.
     case cardAnswer
+    /// The answer to the Operator's question on a session.
+    case operatorAnswer
+    /// What the message field of a session that is gone held.
+    case message
   }
 
   let key: String
@@ -28,6 +32,9 @@ struct KeptDraft: Equatable, Identifiable {
   var mayBePosted = false
   /// True while the session's item lists a post of the reply as running.
   var posting = false
+  /// Whether the session is no longer listed, so that no view of its own can show the draft.
+  var sessionGone = false
+  var images: [MessageField.Draft.Image] = []
 
   var id: String { key }
 }
@@ -132,15 +139,20 @@ final class MessageDrafts {
   }
 
   /// The key of the unsent answer to the Operator's question on a session. It is apart from the session's own draft,
-  /// so text typed for the Operator never sends to the session's claude, and the reverse. The key names no report,
-  /// so a newer question on the same session keeps the text.
-  static func operatorAnswerKey(session: String) -> String { "operator-answer:\(session)" }
+  /// so text typed for the Operator never sends to the session's claude, and the reverse. The question's ref is part
+  /// of the key, so a later question starts empty.
+  static func operatorAnswerKey(session: String, ref: String) -> String {
+    "\(operatorAnswerKeyPrefix)\(session)/\(ref)"
+  }
+
+  private static let operatorAnswerKeyPrefix = "operator-answer:"
 
   /// The Operator answer keys of every session whose item is an Operator question.
   static func operatorAnswerKeys(_ sessions: [SessionSummary]) -> Set<String> {
     Set(
-      sessions.filter { MessageField.Draft.answersOperator(ref: $0.triage?.ref) }.map {
-        operatorAnswerKey(session: $0.id)
+      sessions.compactMap { s in
+        guard let ref = s.triage?.ref, MessageField.Draft.answersOperator(ref: ref) else { return nil }
+        return operatorAnswerKey(session: s.id, ref: ref)
       })
   }
 
@@ -152,7 +164,7 @@ final class MessageDrafts {
 
   private static let replyKeyPrefix = "reply:"
 
-  /// The kind and the session of a key whose draft `keptDrafts` can return, or nil for any other key. A session id
+  /// The kind and the session of a key whose draft `keptDrafts` can return, or nil for a group's key. A session id
   /// holds no "/".
   private static func keptTarget(_ key: String) -> (kind: KeptDraft.Kind, session: String)? {
     let kind: KeptDraft.Kind
@@ -163,8 +175,12 @@ final class MessageDrafts {
       (kind, prefix) = (key.hasSuffix("/ask") ? .question : .answer, decisionKeyPrefix)
     } else if key.hasPrefix(cardKeyPrefix) {
       (kind, prefix) = (key.hasSuffix("/message") ? .cardMessage : .cardAnswer, cardKeyPrefix)
-    } else {
+    } else if key.hasPrefix(operatorAnswerKeyPrefix) {
+      (kind, prefix) = (.operatorAnswer, operatorAnswerKeyPrefix)
+    } else if key.hasPrefix(groupKeyPrefix) {
       return nil
+    } else {
+      (kind, prefix) = (.message, "")
     }
     return (kind, String(key.dropFirst(prefix.count).prefix { $0 != "/" }))
   }
@@ -209,6 +225,13 @@ final class MessageDrafts {
       for: key,
       noting: MessageField.DraftSource(
         label: "Decision \(decision.number): \(decision.header)", question: decision.question))
+  }
+
+  /// The draft of the answer to `question`, the Operator's question on the session.
+  func operatorAnswerDraft(session: String, to question: TriageItem) -> MessageField.Draft {
+    draft(
+      for: Self.operatorAnswerKey(session: session, ref: question.ref),
+      noting: MessageField.DraftSource(question: question.title))
   }
 
   /// The fields of `card`, backed by this store's drafts. The card names what each text is about once it closes.
@@ -284,26 +307,29 @@ final class MessageDrafts {
   }
 
   /// The edited replies that no shown item of `sessions` offers for posting, the text typed on decisions that no step
-  /// view shows, and the text typed on cards that closed, in a fixed order. The session's next prompt, a newer card,
-  /// or a prompt card can take the item away. A failed removal or a due pause can hide it. So this looks at the draft
-  /// and never at the cause. It leaves out a draft whose session is not listed, and a reply that the item lists as
-  /// posted with the same text.
+  /// view shows, the text typed on cards that closed, and the answers to Operator questions that closed, in a fixed
+  /// order. The session's next prompt, a newer card, or a prompt card can take the item away. A failed removal or a
+  /// due pause can hide it. So this looks at the draft and never at the cause. It leaves out a reply that the item
+  /// lists as posted with the same text. For a session that is not listed, it also returns what the message field
+  /// holds.
   func keptDrafts(_ sessions: [SessionSummary]) -> [KeptDraft] {
     let listed = Set(sessions.map(\.id))
     let shown = Self.replyKeys(sessions.filter { $0.shownItem != nil })
       .union(Self.decisionKeys(sessions.filter { $0.stepList != nil }))
-      .union(Self.cardKeys(sessions))
+      .union(Self.cardKeys(sessions)).union(Self.operatorAnswerKeys(sessions))
+      .union(sessions.map(Self.key))
     let posted = Self.postedTexts(sessions)
     let posting = Self.postingKeys(sessions)
     return drafts.compactMap { key, draft in
-      guard let (kind, session) = Self.keptTarget(key), listed.contains(session), !shown.contains(key), draft.isEdited,
+      guard let (kind, session) = Self.keptTarget(key), !shown.contains(key), draft.isEdited,
         posted[key] != TriageDrafts.trimBlankLines(draft.text)
       else { return nil }
       return KeptDraft(
         key: key, kind: kind, session: session, text: draft.text,
         label: draft.source?.label ?? (kind == .answer || kind == .question ? Self.decisionLabel(key) : nil),
         question: draft.source?.question, url: draft.source?.url,
-        mayBePosted: draft.source?.mayBePosted == true, posting: posting.contains(key))
+        mayBePosted: draft.source?.mayBePosted == true, posting: posting.contains(key),
+        sessionGone: !listed.contains(session), images: draft.images)
     }.sorted { $0.key.compare($1.key, options: .numeric) == .orderedAscending }
   }
 
@@ -362,9 +388,12 @@ final class MessageDrafts {
     scheduleSave()
   }
 
-  func remove(_ key: String) {
-    forget(key)
+  /// Removes the draft that `kept` shows, unless the user changed it since. Returns whether it did.
+  func discard(_ kept: KeptDraft) -> Bool {
+    guard let draft = drafts[kept.key], draft.text == kept.text, draft.images == kept.images else { return false }
+    forget(kept.key)
     scheduleSave()
+    return true
   }
 
   private func forget(_ key: String) {

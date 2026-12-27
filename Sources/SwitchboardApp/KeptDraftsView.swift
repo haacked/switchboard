@@ -29,8 +29,8 @@ extension KeptDraft {
   var noun: String {
     switch kind {
     case .reply: "edited reply"
-    case .answer, .cardAnswer: "typed answer"
-    case .cardMessage: "typed message"
+    case .answer, .cardAnswer, .operatorAnswer: "typed answer"
+    case .cardMessage, .message: "typed message"
     case .question: "typed question"
     }
   }
@@ -41,8 +41,12 @@ extension KeptDraft {
 
   /// The strip's one line, such as "1 typed answer kept".
   static func summary(_ drafts: [KeptDraft]) -> String {
-    if drafts.count == 1 { return "1 \(drafts[0].noun) kept" }
-    return "\(drafts.count) \(areReplies(drafts) ? "edited replies" : "typed texts") kept"
+    let kept =
+      drafts.count == 1
+      ? "1 \(drafts[0].noun) kept" : "\(drafts.count) \(areReplies(drafts) ? "edited replies" : "typed texts") kept"
+    guard drafts.contains(where: \.sessionGone) else { return kept }
+    return kept
+      + (Set(drafts.map(\.session)).count == 1 ? " for a session that is gone" : " for sessions that are gone")
   }
 
   var caption: String {
@@ -60,13 +64,18 @@ extension KeptDraft {
       "Your typed message for Claude. This permission prompt is closed."
     case .cardAnswer:
       "Your typed answer. This question is closed."
+    // A prompt or a second question can take the answer out of the field while its question is still open.
+    case .operatorAnswer:
+      "Your typed answer to background follow-through. The message field doesn't hold it now."
+    case .message:
+      "Your typed message. Copy it to send it to another session."
     }
   }
 }
 
 /// One line that opens to the drafts. It holds `open` itself, so a strip that goes with its last draft starts closed
 /// when the next draft is kept.
-private struct KeptDraftsStrip: View {
+struct KeptDraftsStrip: View {
   let drafts: [KeptDraft]
   @State private var open = false
 
@@ -102,17 +111,21 @@ struct KeptDraftView: View {
   @EnvironmentObject var model: BoardModel
   let draft: KeptDraft
 
+  /// The name of the draft's session when that session is gone.
+  private var goneSession: String? { draft.sessionGone ? model.sessionNames.name(draft.session) : nil }
+
   /// `name` with what tells the draft from the others. Two cards can share a tool or a question's header, so a card's
   /// question follows its label. A draft without a label uses its question.
   private func labeled(_ name: String) -> String {
     let question = draft.label == nil || draft.kind == .cardMessage || draft.kind == .cardAnswer ? draft.question : nil
-    let about = [draft.label, question].compactMap { $0 }
+    let about = [goneSession, draft.label, question].compactMap { $0 }
     return about.isEmpty ? name : "\(name): \(about.joined(separator: ", "))"
   }
 
   var body: some View {
     let posting = draft.posting || model.postingDrafts.contains(draft.key)
     VStack(alignment: .leading, spacing: 4) {
+      if let goneSession { Text("For \(goneSession), which is gone").font(.caption).foregroundStyle(.secondary) }
       if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
       if let question = draft.question {
         InlineText(plain: question).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -121,8 +134,20 @@ struct KeptDraftView: View {
       if let error = model.draftErrors[draft.key] { DraftErrorLabel(text: error) }
       if !posting { DraftCaption(text: draft.caption) }
       // The decision and card fields are plain text fields, so only a reply is Markdown.
-      DraftQuote(
-        text: draft.text, plainOnly: true, verbatim: draft.kind != .reply, copyLabel: labeled("Copy \(draft.noun)"))
+      if !draft.text.isBlank {
+        DraftQuote(
+          text: draft.text, plainOnly: true, verbatim: draft.kind != .reply, copyLabel: labeled("Copy \(draft.noun)"))
+      }
+      ForEach(draft.images) { image in
+        HStack(spacing: 8) {
+          if let thumbnail = image.thumbnail {
+            Image(nsImage: thumbnail).resizable().scaledToFit().frame(maxWidth: 80, maxHeight: 48)
+              .accessibilityHidden(true)
+          }
+          Text(verbatim: image.name)
+          DraftCopyButton.image(image)
+        }
+      }
       WrappingRow(spacing: 8) {
         if let url = MergeReviewPanel.link(draft.url) { Link("Open the thread", destination: url) }
         if posting {

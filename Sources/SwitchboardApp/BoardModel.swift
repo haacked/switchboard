@@ -552,8 +552,7 @@ final class BoardModel: ObservableObject {
   private var drafts: [Int64: CardView.Draft] = [:]
   /// What the user typed in each message field and has not sent.
   private let messageDrafts: MessageDrafts
-  /// What the user typed and did not send, in the fields of a draft reply, a decision, or a card that nothing shows
-  /// now.
+  /// What the user typed and sbd hasn't accepted, in the fields that nothing shows now.
   @Published private(set) var keptDrafts: [KeptDraft] = []
 
   private let client: Client
@@ -727,7 +726,6 @@ final class BoardModel: ObservableObject {
   func update(_ id: String, _ change: (inout SessionSummary) -> Void) {
     for i in allSessions.indices where allSessions[i].id == id { change(&allSessions[i]) }
     for i in allFollowups.indices where allFollowups[i].id == id { change(&allFollowups[i]) }
-    updateKeptDrafts(allSessions)
   }
 
   /// The sessions and the follow-ups that wait to start, whatever the org
@@ -1299,6 +1297,8 @@ final class BoardModel: ObservableObject {
           self.clearError(from: action)
           let advance = advance.flatMap { self.inboxAdvanceHolds($0) ? $0 : nil }
           then?(value)
+          // `then` can empty the field that a kept draft shows, or change the item that shows a field.
+          self.updateKeptDrafts()
           if let advance { self.advanceInbox(advance, record: .push) }
         case .failure(let error):
           self.recordError(op, error, session: args["session"]?.string)
@@ -2123,7 +2123,6 @@ final class BoardModel: ObservableObject {
           self.update(session) { $0.decisions = list }
         }
         then?()
-        self.updateKeptDrafts(self.allSessions)
       },
       failed: { self.decisionErrors[session] = "\($0)" }, advance: advance)
   }
@@ -2388,10 +2387,13 @@ final class BoardModel: ObservableObject {
   }
 
   /// The draft of the Inbox field on `session`. On an Operator question it is the answer's own draft, which the
-  /// session view and the chat pane never show. The answer is dropped, not sent to claude, once the question closes.
+  /// session view and the chat pane never show. Once the question closes, the answer is kept text and never sent to
+  /// claude.
   func inboxDraft(for session: SessionSummary) -> MessageField.Draft {
-    guard MessageField.Draft.answersOperator(ref: session.triage?.ref) else { return messageDraft(for: session) }
-    return messageDrafts.draft(for: MessageDrafts.operatorAnswerKey(session: session.id))
+    guard let item = session.triage, MessageField.Draft.answersOperator(ref: item.ref) else {
+      return messageDraft(for: session)
+    }
+    return messageDrafts.operatorAnswerDraft(session: session.id, to: item)
   }
 
   /// What the user typed as the Other answer to one decision and has not sent. `about` names the decision once its
@@ -2419,20 +2421,22 @@ final class BoardModel: ObservableObject {
       from: MessageField.DraftSource(original: initial, label: label, url: url))
   }
 
+  /// Does nothing before the first list of sessions, when every session would count as gone.
+  private func updateKeptDrafts() {
+    if loaded { updateKeptDrafts(allSessions) }
+  }
+
   /// Assigns only a change, because each assignment draws every view that observes the model again.
   private func updateKeptDrafts(_ sessions: [SessionSummary]) {
     let kept = messageDrafts.keptDrafts(sessions)
     if keptDrafts != kept { keptDrafts = kept }
   }
 
-  /// Leaves a draft whose text is no longer the text that `kept` shows, because its field can be back in the item.
+  /// Leaves a draft that no longer holds what `kept` shows, because its field can be back in the item.
   /// The Inbox moves on when the discard takes its current session's row away.
   func discardKeptDraft(_ kept: KeptDraft) {
-    if messageDrafts.draft(for: kept.key).text == kept.text {
-      messageDrafts.remove(kept.key)
-      draftErrors[kept.key] = nil
-    }
-    updateKeptDrafts(allSessions)
+    if messageDrafts.discard(kept) { draftErrors[kept.key] = nil }
+    updateKeptDrafts()
     if leftInboxItem?.id == kept.session {
       stepInboxPast(kept.session)
     } else {
@@ -2472,7 +2476,6 @@ final class BoardModel: ObservableObject {
           else { return }
           s.triage?.drafts[i].post = .posting(target)
         }
-        self.updateKeptDrafts(self.allSessions)
       },
       failed: { self.draftErrors[key] = "\($0)" },
       advance: advance)
@@ -2515,7 +2518,6 @@ final class BoardModel: ObservableObject {
       }
       s.triage?.drafts[i].post = settled.post
     }
-    updateKeptDrafts(allSessions)
   }
 
   func draft(for card: Card) -> CardView.Draft {

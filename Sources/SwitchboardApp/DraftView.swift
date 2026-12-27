@@ -34,6 +34,37 @@ enum DraftCopy {
     return pasteboard.setString(text, forType: .string)
   }
 
+  /// Writes the image as a file with its name and as its own bytes under their type. A paste into a message field then
+  /// attaches the same file, where a picture of it would lose its name, its format, and every frame but the first.
+  /// Returns false, and leaves the pasteboard as it was, when it can't write the file.
+  @discardableResult
+  static func copy(_ image: MessageField.Draft.Image, to pasteboard: NSPasteboard = .general) -> Bool {
+    guard let file = copiedFile(image) else { return false }
+    let item = NSPasteboardItem()
+    item.setString(file.absoluteString, forType: .fileURL)
+    if let type = Attachments.kind(of: image.data)?.pasteboardType { item.setData(image.data, forType: type) }
+    pasteboard.clearContents()
+    return pasteboard.writeObjects([item])
+  }
+
+  /// Writes the image to a file with its name, in a folder of its own that only the user can read. Returns nil when it
+  /// can't write the file. An app that took an earlier copy can read that copy's file later, so only the system removes
+  /// the files.
+  private static func copiedFile(_ image: MessageField.Draft.Image) -> URL? {
+    let files = FileManager.default
+    let folder = files.temporaryDirectory.appendingPathComponent("switchboard-copied-image-\(UUID().uuidString)")
+    // A name from the saved drafts can hold a path.
+    let file = folder.appendingPathComponent((image.name as NSString).lastPathComponent)
+    do {
+      try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      try image.data.write(to: file)
+    } catch {
+      try? files.removeItem(at: folder)
+      return nil
+    }
+    return file
+  }
+
   /// The HTML import otherwise sets Times Roman and Courier, which an app such as TextEdit pastes from the RTF.
   /// Only the RTF gets the fonts, so a paste of the HTML takes the destination's fonts. Named families keep a private
   /// system font name out of the RTF's font table.
@@ -415,6 +446,7 @@ struct DraftCopyButton: View {
     /// Text that copies as written, without rich text, as a code block's copy does.
     case exact(String)
     case rich(MarkdownCopy.Source)
+    case image(MessageField.Draft.Image)
   }
 
   let content: Content
@@ -452,6 +484,11 @@ struct DraftCopyButton: View {
     Self(.exact(source), help: "Copy the diagram's Mermaid source", accessibilityLabel: "Copy diagram source")
   }
 
+  /// The button on an image that a message field held.
+  static func image(_ image: MessageField.Draft.Image) -> Self {
+    Self(.image(image), help: "Copy the image", accessibilityLabel: "Copy image \(image.name)")
+  }
+
   var body: some View {
     Button {
       let pasteboard = NSPasteboard(name: pasteboardName)
@@ -459,6 +496,7 @@ struct DraftCopyButton: View {
         switch content {
         case .exact(let text): DraftCopy.copyPlain(text, to: pasteboard)
         case .rich(let source): DraftCopy.copy(source, to: pasteboard)
+        case .image(let image): DraftCopy.copy(image, to: pasteboard)
         }
       guard copied else { return }
       clicks += 1

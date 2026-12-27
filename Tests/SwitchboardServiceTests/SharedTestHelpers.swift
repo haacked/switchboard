@@ -316,3 +316,18 @@ func addOfflineOrigin(_ repository: String) -> String {
 func setPromptBox(_ service: Service, shown: Bool) {
   service.queue.sync { _ = service.record("s1", SessionFacts.promptBoxEvent, ["shown": .bool(shown)]) }
 }
+
+/// Records what `deliver` and `startClaude` record for a message that resumes the claude of session `s1` with it, and
+/// returns its `sent` event. The caller runs it on the state queue.
+func recordResume(
+  _ service: Service, with prompt: String, by: MessageAuthor = .you, from: String? = nil, extra: [String: JSON] = [:]
+) throws -> Event {
+  let sent = try service.recordSent("s1", prompt, .resumed, by: by, from: from, extra: extra)
+  service.record(
+    "s1", "resumed",
+    [
+      "prompt": .string(prompt), "trigger": .string(LaunchTrigger.send.rawValue), "sent": .number(Double(sent.id)),
+    ])
+  service.entries["s1"]?.launchSent = sent.id
+  return sent
+}

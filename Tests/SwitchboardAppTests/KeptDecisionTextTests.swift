@@ -150,7 +150,7 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
   }
 
   /// The app can miss sbd's reply to a request that sbd recorded, so no label says that the text wasn't sent.
-  @Test(arguments: [KeptDraft.Kind.answer, .question, .cardMessage, .cardAnswer])
+  @Test(arguments: [KeptDraft.Kind.answer, .question, .cardMessage, .cardAnswer, .operatorAnswer, .message])
   func keptTextDoesNotSayWhetherItWasSent(_ kind: KeptDraft.Kind) {
     let kept = Self.kept([kind])
     for text in [kept[0].caption, kept[0].noun, KeptDraft.summary(kept), KeptDraft.title(kept)] {
@@ -209,16 +209,6 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     answer(model).text = " \n"
 
     apply(prompted(listed("a")), to: model)
-
-    #expect(model.keptDrafts.isEmpty)
-    #expect(answer(model).text.isEmpty)
-  }
-
-  @Test func aSessionThatLeavesDropsItsText() {
-    let model = typedModel()
-    apply(prompted(listed("a")), to: model)
-
-    model.apply(.success([listed("b")]), followups: nil)
 
     #expect(model.keptDrafts.isEmpty)
     #expect(answer(model).text.isEmpty)

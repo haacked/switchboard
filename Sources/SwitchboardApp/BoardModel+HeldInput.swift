@@ -27,6 +27,9 @@ final class HeldInputStore: ObservableObject {
   /// The number of each hold.
   var holds: [String: Int] = [:]
   var lastHold = 0
+  /// How many times the user pressed Esc or Ctrl-C to discard held text in each session, also when sbd had typed the
+  /// text by then. A file that the user dropped before such a key is not pasted after it.
+  var discards: [String: Int] = [:]
   /// The number of the last request of each hold.
   var requests: [String: Int] = [:]
   /// It only grows, so a late reply never matches the request of a newer hold.
@@ -50,6 +53,7 @@ extension BoardModel {
   func terminalCapture(for id: String) -> TerminalCapture {
     TerminalCapture(
       hold: { [weak self] in self?.held.holds[id] },
+      discards: { [weak self] in self?.held.discards[id] ?? 0 },
       keysReachClaude: { [weak self] in
         self?.allSessions.first { $0.id == id }.map { $0.live || Self.showsDialog($0) } ?? false
       },
@@ -81,7 +85,7 @@ extension BoardModel {
     case .newline, .delete, .cancel, .other, .click: return
     }
     if held.notices[id] != nil { held.notices[id] = nil }
-    // The pane's monitor and a pending insert read the hold only when the model redraws the views.
+    // A pending insert reads the hold only when the model redraws the views.
     objectWillChange.send()
     // A start that already waits needs no `open`, and the pane shows at once why it waits.
     let queued = allSessions.first { $0.id == id }?.queuedSince
@@ -114,8 +118,6 @@ extension BoardModel {
     if !input.captures {
       objectWillChange.send()
       endHold(id)
-      // Text that the user began to compose while the hold swallowed the keys belongs to the discarded text.
-      if old.isQuiet { held.panes[id]?.view?.terminal.dropMarkedText() }
     } else if input != old {
       // Assigning a `@Published` property redraws the overlay, even for an equal value.
       held.inputs[id] = input
@@ -123,17 +125,16 @@ extension BoardModel {
     updateHeldTimer(id)
     // Whether the pane may take the user's next keys depends on whether claude runs now.
     if input.isQuiet, !old.isQuiet { askForList(id) }
-    // The hint would hide the text that the hold shows while it has some to type.
+    // That notice would hide the text that the hold shows while it has some to type.
     if !input.isSettled, held.notices[id] == HeldInput.keyDidNothing { held.notices[id] = nil }
     for effect in effects {
       switch effect {
       case .send(let request): sendHeld(request, id)
       case .refresh: askForList(id)
-      case .hint(let text): held.notices[id] = text
-      case .notice(let text):
-        held.notices[id] = text
-        // Text that the user still composes belongs to the discarded text.
-        held.panes[id]?.view?.terminal.dropMarkedText()
+      case .notice(let text): held.notices[id] = text
+      // A file that the user dropped before the discard belongs to the discarded text.
+      case .discarded: held.discards[id, default: 0] += 1
+      case .dropComposed: held.panes[id]?.view?.terminal.dropMarkedText()
       case .keep(let text, let reason, let continues): keep(text, reason, continues: continues, id)
       }
     }

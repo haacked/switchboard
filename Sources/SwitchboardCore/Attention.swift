@@ -328,6 +328,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var submittedDecisionsMessage: String?
   /// Whether the last accepted submit's message reached claude, or nil before any submit.
   public var decisionsDelivery: DecisionsDelivery?
+  /// Whether the last accepted submit's message is the prompt of a launch, and no prompt has reached claude since. Only
+  /// then can a failed launch put that message back in the queue.
+  var submitAwaitsLaunch = false
   /// When the PR entered its board column, or when the session's PR last
   /// changed. `noteBoard` sets it.
   public var boardSince: Int64?
