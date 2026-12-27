@@ -280,7 +280,7 @@ extension Service {
       let press = Result { try site(of: id).terminals().press(pane, ["Escape"]) }
       // A host can type the key and lose its reply, so the screen decides, not the error. The message stays queued when
       // the screen doesn't show the card's dialog, because its paste waits for an empty prompt box.
-      if !dialogClosed(card), mayShowDialog(card) {
+      if case .dialog(let dialog) = screenAfterEscape(card), ClaudeScreen.mayShow(card, dialog) {
         try press.get()
         throw APIError(
           "card \(card.id)'s dialog still shows after Escape, so sbd didn't send the message. Answer it in the terminal"

@@ -126,23 +126,27 @@ extension Service {
     return (pane, try typingDialog(card, pane))
   }
 
-  /// Whether the session's screen shows a dialog that may be the card's, also one that the pane's width wraps so that
-  /// `shownDialog` rejects it.
-  func mayShowDialog(_ card: Card) -> Bool {
-    guard let screen = try? site(of: card.session).screen(paneName(card.session, .claude)) else { return false }
-    return ClaudeScreen.dialog(screen).map { ClaudeScreen.mayShow(card, $0) } == true
+  /// What the terminal shows once sbd pressed Escape in a card's dialog.
+  enum ScreenAfterEscape: Equatable {
+    case noDialog
+    case dialog([String])
+    case unreadable
   }
 
-  /// Waits up to 3 s for the card's session to show no dialog, and returns
-  /// whether it got there. A paste ends with Enter, and Enter answers any
-  /// dialog that still shows. This runs on the state queue.
-  func dialogClosed(_ card: Card) -> Bool {
+  /// Waits up to 3 s for the card's session to show no dialog in two captures in a row, and returns what the last
+  /// capture showed. A redraw can hide a dialog for one capture, as `DialogWatch` describes, so a single capture
+  /// without a dialog never ends the wait. This runs on the state queue.
+  func screenAfterEscape(_ card: Card) -> ScreenAfterEscape {
     let pane = paneName(card.session, .claude)
-    guard let site = try? site(of: card.session) else { return false }
+    guard let site = try? site(of: card.session) else { return .unreadable }
     let deadline = Date() + 3
+    var misses = 0
     while true {
-      if let screen = try? site.screen(pane), ClaudeScreen.dialog(screen) == nil { return true }
-      if Date() >= deadline { return false }
+      let screen = try? site.screen(pane)
+      let dialog = screen.flatMap(ClaudeScreen.dialog)
+      misses = screen != nil && dialog == nil ? misses + 1 : 0
+      if misses == 2 { return .noDialog }
+      if misses == 0, Date() >= deadline { return dialog.map(ScreenAfterEscape.dialog) ?? .unreadable }
       usleep(100_000)
     }
   }

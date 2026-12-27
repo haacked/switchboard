@@ -46,7 +46,22 @@ import Testing
   }
 
   /// What the terminal shows once sbd pressed Escape.
-  enum Screen: Sendable { case prompt, cardsDialog, wrappedDialog, anotherDialog, unreadable }
+  enum Screen: Sendable {
+    case prompt, cardsDialog, wrappedDialog, anotherDialog, unreadable
+    /// The card's dialog, except that the first capture is blank, as when a redraw is under way.
+    case blankFrameThenCardsDialog
+    /// The card's dialog, except that the first and the third capture are blank.
+    case blankFramesApartThenCardsDialog
+
+    /// The captures after the Escape that are blank, counted from 1.
+    var blankCaptures: String {
+      switch self {
+      case .blankFrameThenCardsDialog: "1"
+      case .blankFramesApartThenCardsDialog: "1 3"
+      default: ""
+      }
+    }
+  }
 
   /// A session whose claude runs and shows a card, and the log of the script that stands in for tmux.
   private struct Bench {
@@ -102,7 +117,7 @@ import Testing
     let shown: String? =
       switch after {
       case .prompt: try screenFixture("prompt-empty")
-      case .cardsDialog: card
+      case .cardsDialog, .blankFrameThenCardsDialog, .blankFramesApartThenCardsDialog: card
       // Claude Code breaks a word that is wider than the pane.
       case .wrappedDialog:
         card.replacingOccurrences(of: "\n touch SB800284.txt", with: "\n touch SB8002\n 84.txt")
@@ -116,7 +131,14 @@ import Testing
       """
       printf '%s\\n' "$*" >> '\(tmuxLog)'
       case "$*" in
-        *capture-pane*) if [ -e '\(folder)/escaped' ]; then cat '\(folder)/after'; else cat '\(folder)/before'; fi ;;
+        *capture-pane*)
+          if [ -e '\(folder)/escaped' ]; then
+            n=$(($(cat '\(folder)/captures' 2>/dev/null || echo 0) + 1))
+            echo $n > '\(folder)/captures'
+            case ' \(after.blankCaptures) ' in *" $n "*) printf '\n\n' ;; *) cat '\(folder)/after' ;; esac
+          else
+            cat '\(folder)/before'
+          fi ;;
         *load-buffer*) cat > /dev/null ;;
         *send-keys*Escape) touch '\(folder)/escaped'; \(result) ;;
       esac
@@ -217,11 +239,20 @@ import Testing
       writer.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
       writer.arguments = [
         b.home.database, "BEGIN IMMEDIATE;",
-        ".shell touch '\(b.folder)/locked'; sleep 0.5; cp '\(b.folder)/other' '\(b.folder)/before'", "COMMIT;",
+        ".shell touch '\(b.folder)/locked'; until [ -e '\(b.folder)/answering' ]; do sleep 0.05; done; sleep 0.5; "
+          + "cp '\(b.folder)/other' '\(b.folder)/before'",
+        "COMMIT;",
       ]
       try writer.run()
-      defer { writer.waitUntilExit() }
+      // The writer holds the lock until this file exists, so the screen changes only once the answer has started.
+      // The store waits 2 s for a lock, which is longer than the writer's sleep.
+      let answering = "\(b.folder)/answering"
+      defer {
+        FileManager.default.createFile(atPath: answering, contents: nil)
+        writer.waitUntilExit()
+      }
       try #require(waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: "\(b.folder)/locked") })
+      try #require(FileManager.default.createFile(atPath: answering, contents: nil))
 
       let error = b.answer(answer)
 
@@ -259,10 +290,13 @@ import Testing
     }
   }
 
-  /// The card's dialog still shows, so the Escape did nothing, whether tmux reported an error or not.
+  /// The card's dialog still shows, so the Escape did nothing, whether tmux reported an error or not. One capture
+  /// without a dialog doesn't show that the dialog closed.
   @Test(
     arguments: [
       (Answer.denyWithAMessage, Screen.cardsDialog), (.answers, .cardsDialog), (.denyWithAMessage, .wrappedDialog),
+      (.denyWithAMessage, .blankFrameThenCardsDialog), (.answers, .blankFrameThenCardsDialog),
+      (.denyWithAMessage, .blankFramesApartThenCardsDialog), (.answers, .blankFramesApartThenCardsDialog),
     ], [true, false])
   func anEscapeThatLeavesTheCardsDialogKeepsTheCard(_ shown: (Answer, Screen), pressFails: Bool) throws {
     try withCard(shown.0, after: shown.1, pressFails: pressFails) { b in
