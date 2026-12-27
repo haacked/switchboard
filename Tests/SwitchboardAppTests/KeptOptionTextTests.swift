@@ -127,6 +127,28 @@ import Testing
     #expect(Set(model.keptDrafts.map { "\($0.kind) \($0.session)" }) == ["optionReply a", "pauseLink a"])
   }
 
+  /// Without the "/" and the "%" of a ref and a label, the two options of each row would have one key.
+  @Test(arguments: [
+    ("rule:Fix", "now/0/Reply", "rule:Fix/0/now", "Reply"),
+    ("rule:Fix%2F0%2Fnow", "Reply", "rule:Fix/0/now", "Reply"),
+    ("rule:Fix", "a%2Fb", "rule:Fix", "a/b"),
+  ])
+  func optionsWhoseRefsAndLabelsJoinAlikeKeepSeparateText(
+    _ ref: String, _ label: String, _ laterRef: String, _ laterLabel: String
+  ) throws {
+    let first = Self.offering([TriageOption(label: label, action: .reply)], ref: ref)
+    let later = Self.offering([TriageOption(label: laterLabel, action: .reply)], ref: laterRef)
+    let model = appliedModel([first])
+    Self.draft(0, of: first, in: model).text = "Use rg."
+
+    Self.apply([later], to: model)
+
+    #expect(Self.draft(0, of: later, in: model).text.isEmpty)
+    #expect(model.keptDrafts.map(\.text) == ["Use rg."])
+    #expect(model.keptDrafts.map(\.kind) == [.optionReply])
+    #expect(model.keptDrafts.map(\.session) == ["a"])
+  }
+
   /// The Inbox hides the item while the list still holds it.
   @Test(arguments: [HiddenItem.failedRemoval, .duePause])
   func textOfAHiddenItemIsKeptUntilTheItemShows(_ hidden: HiddenItem) throws {
@@ -218,6 +240,26 @@ import Testing
     Self.apply([], to: model)
 
     #expect(model.goneSessionDrafts.map(\.text) == [text])
+  }
+
+  /// sbd can replace an option before the app's next refresh. It checks the label only of a choice that names one.
+  @Test(arguments: [(0, "Use rg.", "Send: Something else"), (1, link, "Pause: Ask the team")])
+  func aTextForAnOptionThatSbdReplacedStaysInItsField(_ index: Int, _ text: String, _ button: String) async throws {
+    let (model, sent) = recordingModel([Self.offering()]) { op, args in
+      guard op == "choose", let label = args["label"]?.string, label != "Name a flag" else { return nil }
+      return "a has a new item since you looked. Look again"
+    }
+    let hosted = Self.hosted(model)
+    try Self.type(text, in: index, of: hosted)
+
+    try await Self.press(button, of: hosted)
+    await sent.wait(for: "choose")
+    await settle { model.actionError != nil && model.choosing.isEmpty }
+
+    let args = try #require(sent.value.first { $0.op == "choose" }?.args)
+    #expect(args["label"] == .string(Self.options[index].label))
+    #expect(model.actionError?.contains("new item") == true)
+    #expect(Self.draft(index, in: model).text == text)
   }
 
   // MARK: A relaunch

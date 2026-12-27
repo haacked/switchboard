@@ -162,10 +162,14 @@ final class MessageDrafts {
   }
 
   /// The key of the unsent text of the item's option at `index`. A refresh can change an item's options and keep its
-  /// ref. The action and the label are part of the key, so another option at `index` starts empty.
+  /// ref. The action and the label are part of the key, so another option at `index` starts empty. A ref and a label
+  /// can hold a "/". The key holds each without one, so two options have the same key only when every part is equal.
   static func optionKey(session: String, item: TriageItem, index: Int) -> String {
     let option = item.options[index]
-    return "\(optionKeyPrefix)\(session)/\(item.ref)/\(index)/\(option.label)/\(option.action.rawValue)"
+    func part(_ text: String) -> String {
+      text.replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "/", with: "%2F")
+    }
+    return "\(optionKeyPrefix)\(session)/\(part(item.ref))/\(index)/\(part(option.label))/\(option.action.rawValue)"
   }
 
   private static let optionKeyPrefix = "option:"

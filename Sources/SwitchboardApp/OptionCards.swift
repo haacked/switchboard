@@ -390,6 +390,6 @@ struct TextOption: View {
   }
 
   private func send() {
-    refusal = Self.submit($draft.text, session: session.id, ref: ref, option: number, action: option.action, to: model)
+    refusal = Self.submit($draft.text, session: session.id, ref: ref, option: number, option, to: model)
   }
 }
