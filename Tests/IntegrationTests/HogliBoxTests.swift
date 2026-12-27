@@ -176,7 +176,7 @@ private let notRunning = [
     for round in 1...4 {
       let seen = lists()
       for _ in 0..<6 { try sbd.advanceClock(5_000) }
-      // sbd runs coder off the tick, so the clock can move on before the stub logs its run.
+      // sbd runs coder in the background, so the clock can move on before the stub logs its run.
       try sbd.waitFor("a read of coder list in round \(round)", timeout: 30) { lists() > seen }
     }
     let read = lists() - before
