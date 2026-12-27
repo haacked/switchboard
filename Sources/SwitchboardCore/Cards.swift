@@ -649,15 +649,13 @@ extension SessionFacts {
   /// result, a message from another session, or a message that sbd sent on
   /// its own. A wait's outcome and the answer to a deferred card are sbd's
   /// own messages. This remembers each one from its `sent` event and forgets
-  /// it when claude reports it or sbd withdraws it. A `sent` event that resends an earlier one, as
+  /// it when claude reports it. A `sent` event that resends an earlier one, as
   /// a pause's hold of an unread launch prompt does, adds nothing.
   mutating func isUserPrompt(_ event: Event) -> Bool {
     let text = event.data[event.kind == "sent" ? "text" : "prompt"]?.string ?? ""
     switch event.kind {
     case "sent" where event.data["by"]?.string == "sbd" && event.data["resends"] == nil:
       sbdMessages.append(text)
-    case "withdrawn":
-      if let i = sbdMessages.lastIndex(of: event.data["text"]?.string ?? "") { sbdMessages.remove(at: i) }
     case "UserPromptSubmit" where !Attention.isSubagentResult(text) && !Attention.isPeerMessage(text):
       guard
         let i = sbdMessages.firstIndex(of: text)

@@ -45,13 +45,8 @@ import Testing
     var other: Answer { self == .answers ? .denyWithAMessage : .answers }
   }
 
-  enum Escape: Sendable {
-    case closesTheDialog, leavesTheDialog, fails
-    /// The card's dialog closes, and another card's dialog shows.
-    case showsAnotherDialog
-    /// The key arrives, and tmux then fails each capture of the screen.
-    case losesTheScreen
-  }
+  /// What the terminal shows once sbd pressed Escape.
+  enum Screen: Sendable { case prompt, cardsDialog, wrappedDialog, anotherDialog, unreadable }
 
   /// A session whose claude runs and shows a card, and the log of the script that stands in for tmux.
   private struct Bench {
@@ -59,6 +54,7 @@ import Testing
     let home: Home
     let card: Int64
     let tmuxLog: String
+    let folder: String
 
     /// Answers the card, and returns the error, or nil when the request succeeded.
     func answer(_ answer: Answer) -> String? {
@@ -94,7 +90,7 @@ import Testing
   }
 
   private func withCard(
-    _ answer: Answer, escape: Escape = .closesTheDialog, showing screen: String? = nil,
+    _ answer: Answer, after: Screen = .prompt, pressFails: Bool = false, showing screen: String? = nil,
     _ body: (Bench) throws -> Void
   ) throws {
     let folder = try makeShortTempFolder()
@@ -102,15 +98,19 @@ import Testing
     let tmuxLog = "\(folder)/log"
     try "".write(toFile: tmuxLog, atomically: true, encoding: .utf8)
     try screenFixture(screen ?? answer.dialog).write(toFile: "\(folder)/before", atomically: true, encoding: .utf8)
-    let after = escape == .showsAnotherDialog ? answer.other.dialog : "prompt-empty"
-    try screenFixture(after).write(toFile: "\(folder)/after", atomically: true, encoding: .utf8)
-    let onEscape =
-      switch escape {
-      case .closesTheDialog, .showsAnotherDialog: "touch '\(folder)/escaped'"
-      case .losesTheScreen: "touch '\(folder)/escaped'; rm '\(folder)/after'"
-      case .leavesTheDialog: ":"
-      case .fails: "echo 'the test refuses the key' >&2; exit 1"
+    let card = try screenFixture(answer.dialog)
+    let shown: String? =
+      switch after {
+      case .prompt: try screenFixture("prompt-empty")
+      case .cardsDialog: card
+      // Claude Code breaks a word that is wider than the pane.
+      case .wrappedDialog:
+        card.replacingOccurrences(of: "\n touch SB800284.txt", with: "\n touch SB8002\n 84.txt")
+      case .anotherDialog: try screenFixture(answer.other.dialog)
+      case .unreadable: nil
       }
+    try shown?.write(toFile: "\(folder)/after", atomically: true, encoding: .utf8)
+    let result = pressFails ? "echo 'the test fails the key' >&2; exit 1" : ":"
     try writeStub(
       "\(folder)/tmux",
       """
@@ -118,7 +118,7 @@ import Testing
       case "$*" in
         *capture-pane*) if [ -e '\(folder)/escaped' ]; then cat '\(folder)/after'; else cat '\(folder)/before'; fi ;;
         *load-buffer*) cat > /dev/null ;;
-        *send-keys*Escape) \(onEscape) ;;
+        *send-keys*Escape) touch '\(folder)/escaped'; \(result) ;;
       esac
       """)
     try withSleepingChild { child in
@@ -142,7 +142,7 @@ import Testing
         }
         let open = try #require(card)
         try #require(open.hookClosed && !open.deferred)
-        try body(Bench(service: service, home: home, card: open.id, tmuxLog: tmuxLog))
+        try body(Bench(service: service, home: home, card: open.id, tmuxLog: tmuxLog, folder: folder))
       }
     }
   }
@@ -161,7 +161,7 @@ import Testing
   @Test(arguments: Answer.allCases)
   func aMessageThatTheStoreRefusesLeavesTheDialogAndTheCard(_ answer: Answer) throws {
     try withCard(answer) { b in
-      try refuseEvents("sent", b.home)
+      try refuseEvents("card_message", b.home)
 
       let error = b.answer(answer)
 
@@ -175,7 +175,7 @@ import Testing
   @Test(arguments: Answer.allCases)
   func theSameAnswerSucceedsOnceTheStoreTakesTheMessage(_ answer: Answer) throws {
     try withCard(answer) { b in
-      try refuseEvents("sent", b.home)
+      try refuseEvents("card_message", b.home)
       let refusal = b.answer(answer)
       try #require(refusal != nil)
       try allowEvents(b.home)
@@ -192,7 +192,7 @@ import Testing
   // MARK: The dialog
 
   @Test(arguments: Answer.allCases, [true, false])
-  func anAnswerWhoseDialogDoesNotShowStoresNothing(_ answer: Answer, showsAnotherDialog: Bool) throws {
+  func anAnswerWhoseDialogDoesNotShowSendsNothing(_ answer: Answer, showsAnotherDialog: Bool) throws {
     try withCard(answer, showing: showsAnotherDialog ? answer.other.dialog : "prompt-empty") { b in
       let error = b.answer(answer)
 
@@ -206,37 +206,52 @@ import Testing
     }
   }
 
-  @Test(arguments: Answer.allCases)
-  func anEscapeThatTmuxRefusesLeavesTheCardAndNoMessage(_ answer: Answer) throws {
-    try withCard(answer, escape: .fails) { b in
+  /// The screen changes only once the store took the message, because another connection holds the store's lock
+  /// until then.
+  @Test(arguments: [true, false]) func aDialogThatChangesDuringTheStoreWriteGetsNoKey(toAnother: Bool) throws {
+    let answer = Answer.denyWithAMessage
+    try withCard(answer) { b in
+      let other = try screenFixture(toAnother ? answer.other.dialog : "prompt-empty")
+      try other.write(toFile: "\(b.folder)/other", atomically: true, encoding: .utf8)
+      let writer = Process()
+      writer.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+      writer.arguments = [
+        b.home.database, "BEGIN IMMEDIATE;",
+        ".shell touch '\(b.folder)/locked'; sleep 0.5; cp '\(b.folder)/other' '\(b.folder)/before'", "COMMIT;",
+      ]
+      try writer.run()
+      defer { writer.waitUntilExit() }
+      try #require(waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: "\(b.folder)/locked") })
+
       let error = b.answer(answer)
 
-      #expect(error?.contains("the test refuses the key") == true, "\(String(describing: error))")
+      let refusal = toAnother ? "a dialog that sbd can't match" : "doesn't show card"
+      #expect(error?.contains(refusal) == true, "\(String(describing: error))")
+      let typed = try b.tmuxCommands().filter { $0.contains("send-keys") }
+      #expect(typed.isEmpty, "\(typed)")
       try expectNothingChanged(b)
     }
   }
 
-  @Test(arguments: Answer.allCases, [true, false])
-  func aRefusedEscapeLeavesAnOlderMessageQueued(_ answer: Answer, withTheSameText: Bool) throws {
-    try withCard(answer, escape: .fails) { b in
+  @Test(arguments: [true, false]) func aFailedEscapeLeavesAnOlderMessageQueued(withTheSameText: Bool) throws {
+    let answer = Answer.denyWithAMessage
+    try withCard(answer, after: .cardsDialog, pressFails: true) { b in
       let older = withTheSameText ? answer.message : "an older message"
       _ = try b.service.queue.sync { try b.service.queueMessage("s1", older, by: .you) }
 
-      let error = b.answer(answer)
+      #expect(b.answer(answer) != nil)
 
-      #expect(error?.contains("the test refuses the key") == true, "\(String(describing: error))")
       try expectNothingChanged(b, queued: [older])
     }
   }
 
   /// Only the log still holds the message, so a restart sends it.
-  @Test func aRefusedEscapeEmptiesTheQueueWhenTheStoreRefusesTheWithdrawal() throws {
-    try withCard(.denyWithAMessage, escape: .fails) { b in
+  @Test func aFailedEscapeEmptiesTheQueueWhenTheStoreRefusesTheWithdrawal() throws {
+    try withCard(.denyWithAMessage, after: .cardsDialog) { b in
       try refuseEvents("withdrawn", b.home)
 
-      let error = b.answer(.denyWithAMessage)
+      #expect(b.answer(.denyWithAMessage) != nil)
 
-      #expect(error?.contains("the test refuses the key") == true, "\(String(describing: error))")
       #expect(b.openCards() == [b.card])
       #expect(b.pending() == [])
       let afterARestart = try b.pendingAfterARestart()
@@ -244,58 +259,69 @@ import Testing
     }
   }
 
-  @Test(arguments: Answer.allCases, [Escape.showsAnotherDialog, .losesTheScreen])
-  func anEscapeThatClosesTheDialogKeepsTheMessageWhenNoPromptShows(_ answer: Answer, escape: Escape) throws {
-    try withCard(answer, escape: escape) { b in
+  /// The card's dialog still shows, so the Escape did nothing, whether tmux reported an error or not.
+  @Test(
+    arguments: [
+      (Answer.denyWithAMessage, Screen.cardsDialog), (.answers, .cardsDialog), (.denyWithAMessage, .wrappedDialog),
+    ], [true, false])
+  func anEscapeThatLeavesTheCardsDialogKeepsTheCard(_ shown: (Answer, Screen), pressFails: Bool) throws {
+    try withCard(shown.0, after: shown.1, pressFails: pressFails) { b in
+      let error = b.answer(shown.0)
+
+      let refusal = pressFails ? "the test fails the key" : "still shows"
+      #expect(error?.contains(refusal) == true, "\(String(describing: error))")
+      // A queued message tries its paste at once.
+      usleep(300_000)
+      let commands = try b.tmuxCommands()
+      #expect(commands.contains { $0.hasSuffix(" Escape") })
+      let typed = commands.filter { $0.contains("-buffer") || $0.hasSuffix(" Enter") }
+      #expect(typed.isEmpty, "\(typed)")
+      let sent = try b.sentTexts()
+      #expect(sent == [])
+      try expectNothingChanged(b)
+    }
+  }
+
+  /// The Escape may have closed the dialog, so sbd keeps the message until an empty prompt box shows.
+  @Test(
+    arguments: Answer.allCases,
+    [
+      (Screen.anotherDialog, false), (.anotherDialog, true), (.unreadable, false), (.unreadable, true),
+    ])
+  func anEscapeWithNoCardsDialogAfterItKeepsTheMessage(_ answer: Answer, _ after: (Screen, pressFails: Bool)) throws {
+    try withCard(answer, after: after.0, pressFails: after.pressFails) { b in
       let error = b.answer(answer)
 
       #expect(error == nil)
       #expect(b.openCards() == [])
-      let stored = try b.events(["sent", "withdrawn", "answered"]).map(\.kind)
-      #expect(stored == ["sent", "answered"])
-      // A queued message tries its paste 0.2 s later.
-      usleep(500_000)
-      let typed = try b.tmuxCommands().filter { $0.contains("paste-buffer") || $0.hasSuffix(" Enter") }
+      let stored = try b.events(["card_message", "withdrawn", "answered", "sent"]).map(\.kind)
+      #expect(stored == ["card_message", "answered", "sent"])
+      usleep(300_000)
+      let typed = try b.tmuxCommands().filter { $0.contains("-buffer") || $0.hasSuffix(" Enter") }
       #expect(typed.isEmpty, "\(typed)")
       let afterARestart = try b.pendingAfterARestart()
       #expect(afterARestart == [answer.message])
     }
   }
 
-  @Test(arguments: Answer.allCases)
-  func aDialogThatStaysAfterTheEscapeKeepsTheCardAndGetsNoPaste(_ answer: Answer) throws {
-    try withCard(answer, escape: .leavesTheDialog) { b in
-      let error = b.answer(answer)
-
-      #expect(error?.contains("still shows") == true, "\(String(describing: error))")
-      // A queued message pastes 0.2 s later.
-      usleep(500_000)
-      #expect(b.waitForPastes())
-      let commands = try b.tmuxCommands()
-      #expect(commands.contains { $0.hasSuffix(" Escape") })
-      let typed = commands.filter {
-        $0.contains("paste-buffer") || $0.contains("load-buffer") || $0.hasSuffix(" Enter")
-      }
-      #expect(typed.isEmpty, "\(typed)")
-      try expectNothingChanged(b)
-    }
-  }
-
   // MARK: Success
 
-  @Test(arguments: Answer.allCases)
-  func anAnswerClosesTheCardAndReachesTheTerminalOnce(_ answer: Answer) throws {
-    try withCard(answer) { b in
+  /// A host can type the key and lose its reply. The store can fill up between the two events.
+  @Test(arguments: Answer.allCases, [(false, false), (true, false), (false, true)])
+  func anAnswerClosesTheCardAndReachesTheTerminalOnce(
+    _ answer: Answer, _ failures: (press: Bool, storesNoSent: Bool)
+  ) throws {
+    try withCard(answer, pressFails: failures.press) { b in
+      if failures.storesNoSent { try refuseEvents("sent", b.home) }
+
       let error = b.answer(answer)
 
       try #require(error == nil)
       #expect(b.openCards() == [])
       let interrupted = try b.events(["answered"]).map { $0.data["interrupted"]?.bool }
       #expect(interrupted == [true])
-      let stored = try b.events(["sent", "answered"]).map(\.kind)
-      #expect(stored == ["sent", "answered"])
-      let sent = try b.sentTexts()
-      #expect(sent == [answer.message])
+      let stored = try b.events(["card_message", "answered", "sent"]).map(\.kind)
+      #expect(stored == ["card_message", "answered"] + (failures.storesNoSent ? [] : ["sent"]))
       #expect(b.waitForPastes())
       let delivered = try b.events(["delivered"]).map { $0.data["text"]?.string }
       #expect(delivered == [answer.message])
@@ -303,6 +329,8 @@ import Testing
         ["Escape", "paste-buffer", "Enter"].first { command.contains($0) }
       }
       #expect(typed == ["Escape", "paste-buffer", "Enter"])
+      let afterARestart = try b.pendingAfterARestart()
+      #expect(afterARestart == [])
     }
   }
 }

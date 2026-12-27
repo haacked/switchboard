@@ -41,11 +41,6 @@ import Testing
       kinds(prompt("Build it"), sent("CI passed", by: by), prompt("CI passed"), prompt("CI passed")) == [.prompt])
   }
 
-  @Test func aPromptWithTheTextOfAWithdrawnMessageIsTheUsers() {
-    let withdrawn = Step(kind: "withdrawn", data: ["text": "use  rg"])
-    #expect(kinds(prompt("Build it"), sent("use  rg", by: "sbd"), withdrawn, prompt("use rg")) == [.prompt])
-  }
-
   @Test func aLongMessageCountsForItsAuthorInsideThePasteBlock() {
     let wrapped = "<pasted_content id=\"e6a8\">\nThe spec\nchanged > see\n</pasted_content>"
     #expect(kinds(prompt("Build it"), sent("The spec\nchanged > see", by: "claude"), prompt(wrapped)).isEmpty)

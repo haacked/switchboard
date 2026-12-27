@@ -126,6 +126,13 @@ extension Service {
     return (pane, try typingDialog(card, pane))
   }
 
+  /// Whether the session's screen shows a dialog that may be the card's, also one that the pane's width wraps so that
+  /// `shownDialog` rejects it.
+  func mayShowDialog(_ card: Card) -> Bool {
+    guard let screen = try? site(of: card.session).screen(paneName(card.session, .claude)) else { return false }
+    return ClaudeScreen.dialog(screen).map { ClaudeScreen.mayShow(card, $0) } == true
+  }
+
   /// Waits up to 3 s for the card's session to show no dialog, and returns
   /// whether it got there. A paste ends with Enter, and Enter answers any
   /// dialog that still shows. This runs on the state queue.

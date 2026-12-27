@@ -249,44 +249,61 @@ extension Service {
       throw APIError("card \(card.id) was deferred, so answer its questions or send \(mention(id)) a message")
     }
     switch reply.typed {
-    case .yes: try type(.yes, card)
+    case .yes:
+      try type(.yes, card)
+      return answered("terminal")
     case .escape(let message):
-      if let message { try escape(card, sending: message) } else { try type(.escape(then: nil), card) }
       data["interrupted"] = true
+      guard let message else {
+        try type(.escape(then: nil), card)
+        return answered("terminal")
+      }
+      let stored = try escape(card, storing: message)
+      let result = answered("terminal")
+      queueCardMessage(id, message, stored: stored)
+      return result
     }
-    return answered("terminal")
   }
 
-  /// Cancels the card's dialog and sends `message` to its session. The log holds the message before the Escape, because
-  /// a store that refuses it later would lose it. When this throws, the message is not in the queue, so the user can
-  /// answer again. The caller holds the state queue, so the paste that `queueMessage` schedules runs after the caller
-  /// records the answer.
-  private func escape(_ card: Card, sending message: String) throws {
+  /// Cancels the card's dialog and returns the `card_message` event that holds `message`. The log holds the message
+  /// before the Escape, because a store that refuses it later would lose it. Only the queue that a restart rebuilds
+  /// reads that event. When this throws, a `withdrawn` event follows, so the user can answer again without a second
+  /// copy. When the store refuses `withdrawn`, a restart does send the message.
+  private func escape(_ card: Card, storing message: String) throws -> Event {
     let id = card.session
     try requireTakesMessage(id)
-    // A stored message has effects of its own, such as keeping a done session's worktree, so a refused dialog stores none.
-    let (pane, _) = try shownDialog(card)
-    let sent = try queueMessage(id, message, by: .sbd)
+    let stored = try recordStored(
+      id, "card_message", ["card": .number(Double(card.id)), "text": .string(message)])
     do {
-      try site(of: id).terminals().press(pane, ["Escape"])
-      // Another dialog or an unreadable screen doesn't show that the Escape failed. The message can stay queued,
-      // because its paste waits for an empty prompt box.
-      if !dialogClosed(card), (try? shownDialog(card)) != nil {
+      // The store can wait on a lock while the user answers the dialog in the terminal, so this check comes after it.
+      let (pane, _) = try shownDialog(card)
+      let press = Result { try site(of: id).terminals().press(pane, ["Escape"]) }
+      // A host can type the key and lose its reply, so the screen decides, not the error. The message stays queued when
+      // the screen doesn't show the card's dialog, because its paste waits for an empty prompt box.
+      if !dialogClosed(card), mayShowDialog(card) {
+        try press.get()
         throw APIError(
           "card \(card.id)'s dialog still shows after Escape, so sbd didn't send the message. Answer it in the terminal"
         )
       }
+      return stored
     } catch {
-      withdraw(id, sent)
+      record(id, "withdrawn", ["text": .string(message)])
       throw error
     }
   }
 
-  /// Takes a message that no paste started for out of the session's queue. The `withdrawn` event keeps a restart of
-  /// sbd from sending it. When the store refuses that event, a restart does send the message.
-  private func withdraw(_ id: String, _ sent: Event) {
-    entries[id]?.pending.removeAll { $0.sent?.id == sent.id }
-    record(id, "withdrawn", ["text": sent.data["text"] ?? "", "sent": .number(Double(sent.id))])
+  /// Queues the message that the `card_message` event `stored` holds. The message goes out even when the store refuses
+  /// its `sent` event.
+  private func queueCardMessage(_ id: String, _ message: String, stored: Event) {
+    let sent = record(
+      id, "sent",
+      [
+        "text": .string(message), "delivery": .string(Delivery.queued.rawValue),
+        "by": .string(MessageAuthor.sbd.rawValue), "cardMessage": .number(Double(stored.id)),
+      ])
+    entries[id]?.pending.append(QueuedMessage(text: message, sent: sent.id > 0 ? sent : nil))
+    deliverPending(id, after: 0)
   }
 
   /// What the session's held PermissionRequest hook prints for the decision, in its agent's form.

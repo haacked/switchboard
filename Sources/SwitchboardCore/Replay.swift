@@ -33,7 +33,12 @@ public struct SessionReplay: Codable, Equatable, Sendable {
     Attention.track(session, &facts, now: event.t)
     let text = event.data["text"]?.string ?? ""
     switch event.kind {
-    case "sent" where Delivery.awaitsDelivered(event):
+    case "card_message":
+      pending.append(text)
+    case "withdrawn":
+      if let i = pending.lastIndex(of: text) { pending.remove(at: i) }
+    // A `card_message` already queued the message of a `sent` that names one.
+    case "sent" where Delivery.awaitsDelivered(event) && event.data["cardMessage"] == nil:
       // A resume message goes ahead of the held messages, as `Service.unpause` puts it.
       if event.data["first"]?.bool == true { pending.insert(text, at: 0) } else { pending.append(text) }
     case "pasting":
@@ -44,9 +49,6 @@ public struct SessionReplay: Codable, Equatable, Sendable {
       } else if let i = pending.firstIndex(of: text) {
         pending.remove(at: i)
       }
-    case "withdrawn":
-      // The message was the newest in the queue.
-      if let i = pending.lastIndex(of: text) { pending.remove(at: i) }
     case "delivery_unknown":
       if let i = uncertain.firstIndex(of: text) { uncertain.remove(at: i) }
     case "requeued":
