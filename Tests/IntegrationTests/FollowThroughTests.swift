@@ -1291,6 +1291,73 @@ extension FollowThroughTests {
     try sbd.waitFor("the removal", timeout: 60) { try !sessionIds(sbd).contains(s.id) }
   }
 
+  /// A paused session whose PR merged. Once it is marked done, the wait's `rm-worktree` can take it.
+  private func pausedMergedTarget(_ github: FakeGitHub, _ sbd: Instance) throws -> (SessionSummary, wait: String) {
+    let s = try chartsWorktreeSession(sbd)
+    let wait = try arm(sbd, rmWorktreeArgs(s))
+    try sbd.sb("pause", s.id)
+    try sbd.waitForPausedExit(s.id)
+    try mergeAndWaitForDone(github, sbd, s)
+    return (s, wait)
+  }
+
+  /// The worktree is gone and sbd is about to forget the session, so a message that sbd took now would go with it.
+  @Test func aMessageToAPausedDoneSessionThatAWaitRemovesIsRefused() throws {
+    let github = try FakeGitHub()
+    let sbd = try instance(github)
+    let (s, _) = try pausedMergedTarget(github, sbd)
+    sbd.hold("hold-removal-forget")
+    try sbd.sb("done", s.id)
+    try sbd.waitFor("the removal of the worktree", timeout: 60) { !FileManager.default.fileExists(atPath: s.cwd) }
+
+    let sent = try sbd.run("send", s.id, "one more thing")
+    try sbd.release("hold-removal-forget")
+
+    #expect(sent.status != 0, Comment(rawValue: sent.stdout))
+    #expect(sent.stderr.contains("is being deleted"), Comment(rawValue: sent.stderr))
+    try sbd.waitFor("the removal", timeout: 60) { try !sessionIds(sbd).contains(s.id) }
+  }
+
+  /// Nothing stopped yet, so sbd takes the message, and the message keeps the session.
+  @Test func aMessageDuringTheRemovalChecksKeepsAPausedDoneSession() throws {
+    let github = try FakeGitHub()
+    let sbd = try instance(github)
+    let gate = try sbd.holdRemovalChecks()
+    let (s, wait) = try pausedMergedTarget(github, sbd)
+    try sbd.sb("done", s.id)
+    try sbd.waitFor("the removal checks", timeout: 60) { FileManager.default.fileExists(atPath: gate.started) }
+
+    try sbd.sb("send", s.id, "one more thing")
+    gate.release()
+
+    try sbd.waitFor("the run's end", timeout: 60) { try operatorsWait(sbd, wait)?.actionStatus?.kind != .running }
+    #expect(try operatorsWait(sbd, wait)?.actionStatus?.kind == .held)
+    #expect(try sbd.get(s.id).heldMessages == 1)
+    #expect(FileManager.default.fileExists(atPath: s.cwd))
+  }
+
+  /// The user's own `rm` goes on whatever arrives, so sbd refuses a message from its first check.
+  @Test func aMessageDuringTheChecksOfTheUsersRemovalIsRefused() throws {
+    let github = try FakeGitHub()
+    let sbd = try instance(github)
+    let gate = try sbd.holdRemovalChecks()
+    let s = try chartsWorktreeSession(sbd)
+    try sbd.sb("pause", s.id)
+    try sbd.waitForPausedExit(s.id)
+    let removal = Outcome.detached { try sbd.run(["rm", s.id, "--worktree"]) }
+    try sbd.waitFor("the removal checks", timeout: 60) { FileManager.default.fileExists(atPath: gate.started) }
+
+    let sent = try sbd.run("send", s.id, "one more thing")
+    gate.release()
+
+    #expect(sent.status != 0, Comment(rawValue: sent.stdout))
+    #expect(sent.stderr.contains("is being deleted"), Comment(rawValue: sent.stderr))
+    try #require(removal.done.wait(timeout: .now() + 60) == .success)
+    let removed = try #require(removal.result).get()
+    #expect(removed.status == 0, Comment(rawValue: removed.stderr))
+    #expect(try !sessionIds(sbd).contains(s.id))
+  }
+
   /// `remove` refuses a worktree with an uncommitted file. sbd raises the refusal as judgment and keeps the files.
   @Test func rmWorktreeWithAnUncommittedFileAsksForJudgmentAndKeepsTheWorktree() throws {
     let github = try FakeGitHub()

@@ -248,6 +248,8 @@ extension Service {
     guard !card.deferred else {
       throw APIError("card \(card.id) was deferred, so answer its questions or send \(mention(id)) a message")
     }
+    // The Escape ends the turn and closes the dialog, so a session that takes no message must refuse before it.
+    if case .escape(.some) = reply.typed { try requireTakesMessage(id) }
     try type(reply.typed, card)
     switch reply.typed {
     case .yes:
