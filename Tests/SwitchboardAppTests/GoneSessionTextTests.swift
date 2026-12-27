@@ -242,6 +242,17 @@ private enum TypedField: CaseIterable {
     #expect(model.goneSessionDrafts.map(\.text) == ["Use fd."])
   }
 
+  @Test func aDiscardOfAnOldRowLeavesNewerImages() throws {
+    let (model, draft, _) = Self.model()
+    Self.aGoes(model)
+    let row = try #require(model.goneSessionDrafts.first)
+    draft.append(name: "shot.png", data: MessageAttachmentTests.png)
+
+    model.discardKeptDraft(row)
+
+    #expect(model.goneSessionDrafts.map { $0.images.map(\.name) } == [["shot.png"]])
+  }
+
   @Test func theTextSurvivesARelaunch() {
     let folder = "\(NSTemporaryDirectory())gone-session-\(UUID().uuidString)"
     defer { try? FileManager.default.removeItem(atPath: folder) }
@@ -252,11 +263,30 @@ private enum TypedField: CaseIterable {
     #expect(launched(folder, needsItem("b")).goneSessionDrafts.map(\.text) == ["Use rg."])
   }
 
+  /// An older app saved the answer under a key without the question's ref.
+  @Test func anOperatorAnswerThatAnOlderAppSavedIsKept() throws {
+    let folder = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    try #"{"operator-answer:a":{"text":"Wait for CI.","images":[]}}"#
+      .write(toFile: "\(folder)/drafts.json", atomically: true, encoding: .utf8)
+    let s = try TypedField.operatorAnswer.session()
+
+    let model = launched(folder, s)
+    // Each refresh prunes the drafts.
+    model.apply(.success([s]), followups: nil)
+
+    #expect(model.keptDrafts.map(\.text) == ["Wait for CI."])
+    #expect(model.inboxDraft(for: s).text.isEmpty)
+  }
+
   // MARK: Views
 
   /// With no item and no listed session, the Inbox draws its empty state and no list.
   @Test func anEmptyInboxShowsTheTextWithCopyAndDiscard() async throws {
-    let (model, _, _) = Self.model()
+    var session = needsItem("a")
+    session.name = "Fix the build"
+    let model = appliedModel([session])
+    model.messageDraft(for: session).text = "Use rg."
     model.apply(.success([]), followups: nil)
     model.show(.inbox)
     let hosted = HostedView(InboxView().environmentObject(model).frame(width: 1000, height: 700))
@@ -265,10 +295,9 @@ private enum TypedField: CaseIterable {
     #expect(try #require(hosted.elements.first { $0.label == "Show kept text" }).press())
     await settle { hosted.currentElements().contains { $0.label.hasPrefix("Discard typed message") } }
 
-    let name = model.sessionNames.name("a")
     let labels = hosted.currentElements().map(\.label)
-    #expect(labels.contains("Copy typed message: \(name)"))
-    #expect(labels.contains("Discard typed message: \(name)"))
+    #expect(labels.contains("Copy typed message: Fix the build"))
+    #expect(labels.contains("Discard typed message: Fix the build"))
   }
 
   @Test func theSummarySaysThatTheSessionIsGone() {
@@ -276,6 +305,7 @@ private enum TypedField: CaseIterable {
       KeptDraft(key: session, kind: .message, session: session, text: "text", sessionGone: true)
     }
     #expect(KeptDraft.summary([kept("a")]) == "1 typed message kept for a session that is gone")
+    #expect(KeptDraft.summary([kept("a"), kept("a")]) == "2 typed texts kept for a session that is gone")
     #expect(KeptDraft.summary([kept("a"), kept("b")]) == "2 typed texts kept for sessions that are gone")
   }
 

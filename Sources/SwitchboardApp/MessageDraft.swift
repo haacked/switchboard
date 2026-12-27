@@ -244,7 +244,7 @@ extension MessageField {
     private static func thumbnail(_ data: Data) -> NSImage? {
       let options =
         [
-          kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 56,
+          kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 160,
           kCGImageSourceCreateThumbnailWithTransform: true,
         ] as CFDictionary
       guard let source = CGImageSourceCreateWithData(data as CFData, nil),

@@ -34,6 +34,14 @@ enum DraftCopy {
     return pasteboard.setString(text, forType: .string)
   }
 
+  /// Returns whether the pasteboard took the image.
+  @discardableResult
+  static func copy(_ image: MessageField.Draft.Image, to pasteboard: NSPasteboard = .general) -> Bool {
+    guard let picture = NSImage(data: image.data) else { return false }
+    pasteboard.clearContents()
+    return pasteboard.writeObjects([picture])
+  }
+
   /// The HTML import otherwise sets Times Roman and Courier, which an app such as TextEdit pastes from the RTF.
   /// Only the RTF gets the fonts, so a paste of the HTML takes the destination's fonts. Named families keep a private
   /// system font name out of the RTF's font table.
@@ -415,6 +423,7 @@ struct DraftCopyButton: View {
     /// Text that copies as written, without rich text, as a code block's copy does.
     case exact(String)
     case rich(MarkdownCopy.Source)
+    case image(MessageField.Draft.Image)
   }
 
   let content: Content
@@ -452,6 +461,11 @@ struct DraftCopyButton: View {
     Self(.exact(source), help: "Copy the diagram's Mermaid source", accessibilityLabel: "Copy diagram source")
   }
 
+  /// The button on an image that a message field held.
+  static func image(_ image: MessageField.Draft.Image) -> Self {
+    Self(.image(image), help: "Copy the image", accessibilityLabel: "Copy image \(image.name)")
+  }
+
   var body: some View {
     Button {
       let pasteboard = NSPasteboard(name: pasteboardName)
@@ -459,6 +473,7 @@ struct DraftCopyButton: View {
         switch content {
         case .exact(let text): DraftCopy.copyPlain(text, to: pasteboard)
         case .rich(let source): DraftCopy.copy(source, to: pasteboard)
+        case .image(let image): DraftCopy.copy(image, to: pasteboard)
         }
       guard copied else { return }
       clicks += 1

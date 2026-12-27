@@ -726,7 +726,6 @@ final class BoardModel: ObservableObject {
   func update(_ id: String, _ change: (inout SessionSummary) -> Void) {
     for i in allSessions.indices where allSessions[i].id == id { change(&allSessions[i]) }
     for i in allFollowups.indices where allFollowups[i].id == id { change(&allFollowups[i]) }
-    updateKeptDrafts()
   }
 
   /// The sessions and the follow-ups that wait to start, whatever the org
@@ -1298,7 +1297,7 @@ final class BoardModel: ObservableObject {
           self.clearError(from: action)
           let advance = advance.flatMap { self.inboxAdvanceHolds($0) ? $0 : nil }
           then?(value)
-          // `then` can empty the field that a kept draft shows.
+          // `then` can empty the field that a kept draft shows, or change the item that shows a field.
           self.updateKeptDrafts()
           if let advance { self.advanceInbox(advance, record: .push) }
         case .failure(let error):
