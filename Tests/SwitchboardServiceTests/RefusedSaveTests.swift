@@ -11,7 +11,7 @@ private let importable = "0f0e0d0c-1111-4222-8333-444455556666"
 
 /// A `Service` in a temporary home that never loads. Scripts in the home stand in for tmux, claude, and docket, and the
 /// config names one Claude account, inside the home.
-private final class SaveBench {
+final class SaveBench {
   let home: Home
   let service: Service
   let account: String
@@ -82,12 +82,7 @@ private final class SaveBench {
     try service.queue.sync { try service.store.events(session: id, kinds: kinds) }
   }
 
-  /// Runs the service's tick. It keeps the panes that the service's snapshot holds, because the stub tmux lists none.
-  func tick() throws {
-    let service = self.service
-    service.queue.sync { service.mac.snapshot.taken = .max }
-    try onLargeStack { service.tick() }
-  }
+  func tick() throws { try service.tickKeepingPanes() }
 
   /// How many times sbd started the session's Claude pane.
   func launches() throws -> Int {

@@ -142,11 +142,14 @@ public final class Service {
     /// answers the hook that ended it.
     var lastCallEnd: Int64?
     /// The trigger of a resume that came while the paused claude still ran, or whose start failed or waits for a slot
-    /// of the live cap, or of a message that `queueForStart` queued. The tick launches claude for the queued message once
-    /// claude is stopped, even when it exited before its SessionStart. It stays set until a launch starts claude or the
-    /// running claude reports SessionStart.
+    /// of the live cap, or of a message that `queueForStart` queued. `noteEarlyExit` sets it too. The tick launches
+    /// claude for the queued message once claude is stopped, even when it exited before its SessionStart. It stays set
+    /// until a launch starts claude, or the running claude reports SessionStart. A paste drops
+    /// `.pending`.
     var resumeLaunch: LaunchTrigger?
-    /// The last failed start for a waiting message, or nil once claude started.
+    /// Whether a paste failed since the last launch. The store can refuse the `requeued` event that says so.
+    var pasteFailed = false
+    /// The last failed start for a waiting message, or nil once claude reported SessionStart.
     var relaunchFailure: RelaunchFailure?
     /// The judge of the session's Slack pause condition.
     var slackJudge: SlackJudgeState?
@@ -165,7 +168,7 @@ public final class Service {
     var accountDialogPassed = AccountDialogPassed()
   }
 
-  /// A failed start of claude for a waiting message.
+  /// A failed start of claude for a waiting message. A claude that exited before its SessionStart counts as one.
   struct RelaunchFailure {
     var at: Int64
     var error: String
@@ -188,8 +191,8 @@ public final class Service {
   /// for `inFlightMs`, even after claude exits, because the paste queue may not have run it yet. The queue of
   /// a stopped claude in a session that is neither paused nor reclaimed does not count. A send launches that
   /// claude, and the launch takes the queued messages in order before the new one. A claude that exits before its
-  /// SessionStart leaves its queue for that next launch. A start that waits behind the live cap does count,
-  /// because a send then only adds to the queue that the start delivers.
+  /// SessionStart leaves its queue for that next launch or for the tick's. A start that waits behind the live cap does
+  /// count, because a send then only adds to the queue that the start delivers.
   func messageWaiting(_ e: Entry, now: Int64) -> Bool {
     if promptInFlight(e, now: now) { return true }
     guard !e.pending.isEmpty else { return false }
@@ -205,20 +208,23 @@ public final class Service {
 
   /// The trigger of the launch that the tick starts for the session's stopped claude, or nil for none. A message
   /// sent while claude exited waits in `pending` for a launch. A claude that died before its SessionStart isn't
-  /// launched again for it, unless `resumeLaunch` is set. A Code Mode retry that hasn't started claude launches
-  /// with or without a message. These launches come at most every 5 s. After
+  /// launched again for it until `noteEarlyExit` or another caller sets `resumeLaunch`. A Code Mode retry that hasn't
+  /// started claude launches with or without a message. These launches come at most every 5 s. After
   /// a launch that failed, the next one waits for the failure's `delayMs`. A paused session's messages wait for the
   /// resume, and so do those of a session that pauses when its turn ends. A reclaimed session's wait for the restore,
   /// and a start that the live cap queued waits for its slot. A claude that exited at the account dialog waits for a
   /// new message.
   static func relaunchTrigger(_ e: Entry, now: Int64) -> LaunchTrigger? {
-    guard e.session.startHold == nil, e.session.pendingPause == nil, e.queuedSince == nil,
-      now - (e.facts.lastLaunch ?? 0) >= 5_000, e.relaunchFailure.map({ now - $0.at >= $0.delayMs }) ?? true,
-      !e.facts.exitedAtAccountDialog
-    else { return nil }
+    guard tickMayLaunch(e, now: now), e.relaunchFailure.map({ now - $0.at >= $0.delayMs }) ?? true else { return nil }
     if let retry = e.facts.codeModeRetry { return retry }
     guard !e.pending.isEmpty, e.facts.startedSinceLaunch || e.resumeLaunch != nil else { return nil }
     return e.resumeLaunch ?? .pending
+  }
+
+  /// Whether nothing holds the stopped session back from a launch by the tick, apart from the delay after a failure.
+  private static func tickMayLaunch(_ e: Entry, now: Int64) -> Bool {
+    e.session.startHold == nil && e.session.pendingPause == nil && e.queuedSince == nil
+      && now - (e.facts.lastLaunch ?? 0) >= relaunchGapMs && !e.facts.exitedAtAccountDialog
   }
 
   /// Launches the stopped claude of the session `id` when `relaunchTrigger` names a trigger. The tick calls it and
@@ -231,8 +237,44 @@ public final class Service {
     do { try launch(id, prompt: nil, trigger: trigger) } catch { noteFailedRelaunch(id, error, now: now) }
   }
 
+  /// Makes the tick start claude again for the waiting messages when the last launch's claude exited before its
+  /// SessionStart. The caller checks that claude is stopped. `resumeLaunch` stays set until the next launch, so later
+  /// ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act on, or
+  /// for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the dead pane
+  /// for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it reads that
+  /// pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have read it.
+  /// For the same reason, it adds nothing once sbd began a paste during the launch (#1150). The messages then wait for
+  /// the next start.
+  func noteEarlyExit(_ id: String, now: Int64) {
+    guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, !e.facts.startedSinceLaunch,
+      Self.tickMayLaunch(e, now: now), !e.facts.exitedAtTrust, !e.facts.exitedAtServers, e.pastesOpen == 0,
+      codeModeReadDue(id, now: now) == nil
+    else { return }
+    noteCodeModeRefusalBeforeLaunch(id)
+    // The read is still due when the session's host didn't answer it.
+    guard let read = entries[id],
+      !CodeModeRefusal.shouldRead(
+        read.facts, session: read.session, checked: read.codeModeChecked, now: now, window: false),
+      read.facts.codeModeRefusedLaunch != read.facts.lastLaunch, !pastedSinceLaunch(id)
+    else { return }
+    entries[id]?.resumeLaunch = .pending
+    noteFailedRelaunch(id, APIError("claude exited before its SessionStart"), now: now)
+  }
+
+  /// Whether a paste began or failed since the session's last launch. A paste can begin before a launch and reach the
+  /// agent that the launch started. An error from tmux does not show that the agent missed the message, and the log
+  /// does not say which of two waiting copies was pasted. It compares the order of the events, because the clock can go
+  /// back. It returns true when the store can't tell.
+  private func pastedSinceLaunch(_ id: String) -> Bool {
+    guard entries[id]?.pasteFailed == false,
+      let last = try? store.events(
+        session: id, kinds: ["started", "resumed", "pasting", "requeued"], limit: 1, newest: true)
+    else { return true }
+    return last.contains { $0.kind == "pasting" || $0.kind == "requeued" }
+  }
+
   /// Records a failed start for a waiting message, and logs it when its error differs from the last one.
-  private func noteFailedRelaunch(_ id: String, _ error: any Error, now: Int64) {
+  func noteFailedRelaunch(_ id: String, _ error: any Error, now: Int64) {
     let text = "\(error)"
     var delay = Self.relaunchRetryMs
     if let last = entries[id]?.relaunchFailure, sameError(last.error, text) {
@@ -292,6 +334,9 @@ public final class Service {
   /// starting. The tick counts it as live after `unreportedMs`, but a slow
   /// start has not read its launch's prompt yet.
   static let startingMs: Int64 = 60_000
+  /// How long after a launch the tick waits before it launches again or counts the claude as exited early. A process
+  /// snapshot from before the launch can still show the old dead pane.
+  static let relaunchGapMs: Int64 = 5_000
   /// How long after a failed launch the tick tries it again. The wait doubles while the error stays the same. A folder
   /// that is gone can stay gone, and each try on a host reads the host on the state queue.
   static let relaunchRetryMs: Int64 = 10_000
@@ -2405,8 +2450,9 @@ public final class Service {
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
+    // `relaunchFailure` stays until SessionStart, so the delay grows when this claude exits early too.
     entries[id]?.resumeLaunch = nil
-    entries[id]?.relaunchFailure = nil
+    entries[id]?.pasteFailed = false
     entries[id]?.unreportedSince = nil
     // A claude that exits before SessionStart records no exit event. So only the next start can clear its armed bypass.
     entries[id]?.skillBypass = nil
@@ -2884,12 +2930,16 @@ public final class Service {
         }
       } catch {
         logLine("can't paste into \(id): \(error)")
-        queue.async {
-          self.requeue(id, message)
-          self.record(id, "requeued", ["text": .string(text)])
-        }
+        queue.async { self.noteFailedPaste(id, message) }
       }
     }
+  }
+
+  /// Puts the message of a paste that tmux failed back in the queue and records `requeued`.
+  func noteFailedPaste(_ id: String, _ message: QueuedMessage) {
+    requeue(id, message)
+    entries[id]?.pasteFailed = true
+    record(id, "requeued", ["text": .string(message.text)])
   }
 
   /// Puts the message back at the front of the session's queue and tries again after `delay` seconds.
@@ -2942,6 +2992,10 @@ public final class Service {
         }
       }
       try recordStored(id, "pasting", .object(data))
+      // The agent runs, so the tick's own trigger is stale. It outlives a start that ran and reported an error, and it
+      // would send this message to a second agent. A resume's trigger stays, because the resume can come before the
+      // old agent stops.
+      if entries[id]?.resumeLaunch == .pending { entries[id]?.resumeLaunch = nil }
       if message.runHere { armSkillBypass(id, message.text) }
       return true
     } catch {
@@ -4373,6 +4427,7 @@ public final class Service {
       entries[id]?.startedFromQueue = nil
       // A relaunch for a held message would start the turn that the pause holds back.
       applyAtTurnEnd(id, now: now)
+      noteEarlyExit(id, now: now)
       relaunchIfDue(id, now: now)
     case .starting:
       entries[id]?.unreportedSince = nil

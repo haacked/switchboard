@@ -241,7 +241,8 @@ import Testing
 
   /// As `StoppedQueueTests.aDueScheduleRunsOnAStoppedSessionWithAQueuedMessage`, on a conversation, with the
   /// queued message holding the loop's own prompt. `StoppedQueueTests.stranded` starts from a work session under
-  /// account A, so this copies its steps for a conversation stopped with `sb stop`.
+  /// account A, so this copies its steps for a conversation stopped with `sb stop`. Claude exits at a startup dialog,
+  /// so the tick does not start it before the schedule runs.
   @Test func aQueuedRunBehindTheSameTextMarksTheSecondCopy() throws {
     let sbd = try Instance()
     let stopped = StoppedQueueTests()
@@ -250,13 +251,13 @@ import Testing
     try sbd.sb("stop", c.id)
     try sbd.waitFor(c.id, "the stop") { $0.claudePid == nil }
     let launchMark = try sbd.lastEventId(c.id)
-    let pid = try stopped.launchUnreported(sbd, c, .killed, after: launchMark)
+    let pid = try stopped.launchUnreported(sbd, c, .exitAtServersDialog, after: launchMark)
     try #require(try stopped.delivery(sbd.sb("send", "--json", c.id, prompt)) == "queued")
     let queuedSent = try #require(try sbd.events(c.id, "sent", text: prompt).last?.id)
     kill(pid_t(pid), SIGTERM)
     try sbd.waitFor(c.id, "claude to exit before SessionStart") { $0.claudePid == nil && !$0.live }
     try #require(try !sbd.events(c.id, after: launchMark).contains { $0.kind == "SessionStart" })
-    try sbd.release(EarlyExit.killed.gate)
+    try sbd.release(EarlyExit.exitAtServersDialog.gate)
     let made = try fire.schedule(sbd, c.id, prompt)
     let mark = try sbd.lastEventId(c.id)
 
