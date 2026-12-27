@@ -158,7 +158,7 @@ import Testing
 
   /// A Return in the wrong field would send the text as another answer.
   @Test(arguments: Replacement.allCases)
-  func anotherOptionStartsEmpty(_ replacement: Replacement) throws {
+  func anotherOptionStartsEmpty(_ replacement: Replacement) async throws {
     let model = appliedModel([Self.offering()])
     let hosted = Self.hosted(model)
     try Self.type("Use rg.", in: 0, of: hosted)
@@ -166,7 +166,13 @@ import Testing
     Self.apply([replacement.session], to: model)
 
     #expect(Self.draft(0, of: replacement.session, in: model).text.isEmpty)
-    #expect(Self.fields(Self.hosted(model)).map(\.stringValue).joined().isEmpty)
+    let empty = replacement.session.triage!.options.map { _ in "" }
+    func shown() -> [String] {
+      hosted.window.contentView?.layoutSubtreeIfNeeded()
+      return Self.fields(hosted).map(\.stringValue)
+    }
+    await settle { shown() == empty }
+    #expect(shown() == empty)
     #expect(model.keptDrafts.map(\.text) == ["Use rg."])
   }
 
