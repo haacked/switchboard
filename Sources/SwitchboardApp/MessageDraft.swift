@@ -240,7 +240,8 @@ extension MessageField {
       images.append(Image(id: id, name: name, data: data, thumbnail: Self.thumbnail(data)))
     }
 
-    /// A small decoded copy, so that a chip does not keep the full image's bitmap.
+    /// A small decoded copy, so that a chip or a kept draft does not keep the full image's bitmap. A kept draft draws
+    /// it up to 80 points wide.
     private static func thumbnail(_ data: Data) -> NSImage? {
       let options =
         [
