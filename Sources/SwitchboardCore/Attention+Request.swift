@@ -33,7 +33,7 @@ public struct InboxRequest: Codable, Equatable, Sendable, SeenVerdict {
   /// Whether claude's prompt is the request's message. claude shows each
   /// attached image as `[Image #n]` after the text, so only those may follow
   /// the message. Any other text after it makes another prompt.
-  static func isPrompt(_ prompt: String, of message: String) -> Bool {
+  public static func isPrompt(_ prompt: String, of message: String) -> Bool {
     matches(prompt, message) || matches(PermissionMode.withoutPlanCommand(prompt), message)
   }
 

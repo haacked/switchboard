@@ -74,6 +74,9 @@ public final class Service {
     /// The messages that left `pending` for a paste that has not ended. `inFlight` can't count them, because any
     /// UserPromptSubmit clears it.
     var pastesOpen = 0
+    /// The pastes whose UserPromptSubmit sbd has not seen, oldest first. Another prompt clears `inFlight`, but it takes
+    /// none of these from the list.
+    var unconfirmedPastes: [UnconfirmedPaste] = []
     /// The session's conversation now.
     var conversationMark: ConversationMark {
       ConversationMark(
@@ -188,11 +191,11 @@ public final class Service {
 
   /// Whether a message is queued for the session or on its way, so a prompt sent now could land in its turn.
   /// A launch's prompt stays on its way until SessionStart, for up to `startingMs`. A paste stays on its way
-  /// for `inFlightMs`, even after claude exits, because the paste queue may not have run it yet. The queue of
-  /// a stopped claude in a session that is neither paused nor reclaimed does not count. A send launches that
-  /// claude, and the launch takes the queued messages in order before the new one. A claude that exits before its
-  /// SessionStart leaves its queue for that next launch or for the tick's. A start that waits behind the live cap does
-  /// count, because a send then only adds to the queue that the start delivers.
+  /// for `inFlightMs`, even after claude exits, because the paste queue may not have run it yet. Its time starts again
+  /// as `UnconfirmedPaste` says. The queue of a stopped claude in a session that is neither paused nor reclaimed does
+  /// not count. A send launches that claude, and the launch takes the queued messages in order before the new one. A
+  /// claude that exits before its SessionStart leaves its queue for that next launch or for the tick's. A start that
+  /// waits behind the live cap does count, because a send then only adds to the queue that the start delivers.
   func messageWaiting(_ e: Entry, now: Int64) -> Bool {
     if promptInFlight(e, now: now) { return true }
     guard !e.pending.isEmpty else { return false }
@@ -201,6 +204,7 @@ public final class Service {
 
   /// Whether a launch's prompt or a paste is on its way to claude, for as long as `messageWaiting` says.
   func promptInFlight(_ e: Entry, now: Int64) -> Bool {
+    if e.pasteUnconfirmed(now: now) { return true }
     guard let sent = e.inFlight?.since else { return false }
     let starting = !e.facts.startedSinceLaunch && now - (e.facts.lastLaunch ?? 0) < Service.startingMs
     return starting || now - sent < Service.inFlightMs
@@ -325,6 +329,18 @@ public final class Service {
       since = t
       self.startsTurn = startsTurn
     }
+  }
+
+  /// A paste of a message that starts a turn, which claude has not confirmed. claude keeps a message that reaches it
+  /// during a turn, and submits it after that turn ends. A UserPromptSubmit that sbd missed leaves the record in the
+  /// list, so it counts only for `inFlightMs` from `since`.
+  struct UnconfirmedPaste: Equatable {
+    /// The `InFlight.sent` of the same paste.
+    let sent: Int64
+    /// The text that the paste typed, without the image paths.
+    let text: String
+    /// When sbd started to type, when the paste ended, or when a turn last ended, whichever came last.
+    var since: Int64
   }
 
   /// How long a running claude with no SessionStart may run before the tick
@@ -1592,7 +1608,10 @@ public final class Service {
       }
     case "UserPromptSubmit":
       entries[id]?.inFlight = nil
-      if !event.fromSubagent { entries[id]?.promptUnstored = event.id == 0 }
+      if !event.fromSubagent {
+        entries[id]?.promptUnstored = event.id == 0
+        entries[id]?.confirmPaste(prompt: payload["prompt"]?.string ?? "")
+      }
       if let block = managerSkillPromptGate(id, payload, stamp: stamp) {
         answer = block
         break
@@ -1670,7 +1689,9 @@ public final class Service {
     let id = event.session
     if var e = entries[id] {
       let calls = e.facts.openCalls.count
+      let turnRan = e.facts.turnRunning
       e.facts.apply(event)
+      if turnRan, !e.facts.turnRunning { e.restartUnconfirmedPastes(now: nowMs()) }
       if e.facts.openCalls.count < calls { e.lastCallEnd = nowMs() }
       // The bypass lets through the Skill calls of a run-here message until its turn ends.
       if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }
@@ -2458,6 +2479,7 @@ public final class Service {
     entries[id]?.skillBypass = nil
     entries[id]?.inFlight =
       prompt.flatMap { $0.isEmpty ? nil : InFlight(nowMs(), startsTurn: !SlashCommand.isBuiltIn(prompt: $0)) }
+    entries[id]?.unconfirmedPastes = []
     entries[id]?.launchSent = prompt == nil ? nil : sent?.id
   }
 
@@ -2887,7 +2909,9 @@ public final class Service {
     let name = paneName(id, .claude)
     let parts = Attachments.split(text, folder: home.attachmentsFolder(id))
     let pastedAt = nowMs()
-    entries[id]?.inFlight = InFlight(pastedAt, startsTurn: !SlashCommand.isBuiltIn(prompt: text))
+    let typed = parts?.text ?? text
+    let startsTurn = !SlashCommand.isBuiltIn(prompt: text)
+    entries[id]?.inFlight = InFlight(pastedAt, startsTurn: startsTurn)
     entries[id]?.pastesOpen += 1
     let site = try? site(of: id)
     let terminals = try? site?.terminals()
@@ -2916,21 +2940,31 @@ public final class Service {
       // claude can finish the turn before the paste returns. A test can make the gate after that turn. The paste reads
       // the gate before it records `pasting`, which keeps that gate from holding it.
       let holdsDelivered = gateIsClosed("hold-delivered")
-      guard queue.sync(execute: { startPaste(id, message) }) else { return }
+      // claude can confirm the message before the paste returns, so the record comes first.
+      let started = queue.sync {
+        guard startPaste(id, message) else { return false }
+        if startsTurn { entries[id]?.addUnconfirmedPaste(typed, sent: pastedAt, now: nowMs()) }
+        return true
+      }
+      guard started else { return }
       do {
-        try terminals.paste(name, parts?.text ?? text, attachments: parts?.paths)
+        try terminals.paste(name, typed, attachments: parts?.paths)
         if holdsDelivered { waitAtGate("hold-delivered") }
         queue.async {
           self.record(id, "delivered", ["text": .string(text)])
+          self.entries[id]?.restartUnconfirmedPaste(sent: pastedAt, now: nowMs())
           // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
           // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
-          if SlashCommand.isBuiltIn(prompt: text), self.entries[id]?.inFlight?.sent == pastedAt {
+          if !startsTurn, self.entries[id]?.inFlight?.sent == pastedAt {
             self.entries[id]?.inFlight = nil
           }
         }
       } catch {
         logLine("can't paste into \(id): \(error)")
-        queue.async { self.noteFailedPaste(id, message) }
+        queue.async {
+          self.entries[id]?.unconfirmedPastes.removeAll { $0.sent == pastedAt }
+          self.noteFailedPaste(id, message)
+        }
       }
     }
   }

@@ -153,6 +153,7 @@ extension Service {
       else { return }
     }
     entries[id]?.inFlight = nil
+    entries[id]?.unconfirmedPastes = []
     record(id, "rollout-turn-ended", ["start": .number(Double(end.start))])
     deliverPending(id, after: 0.5)
   }
