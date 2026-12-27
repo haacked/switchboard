@@ -253,14 +253,26 @@ private enum TypedField: CaseIterable {
     #expect(model.goneSessionDrafts.map { $0.images.map(\.name) } == [["shot.png"]])
   }
 
-  @Test func theTextSurvivesARelaunch() {
+  /// The files are the ones that the running app saved after the session left.
+  @Test func theTextAndImagesSurviveARelaunch() async throws {
     let folder = "\(NSTemporaryDirectory())gone-session-\(UUID().uuidString)"
     defer { try? FileManager.default.removeItem(atPath: folder) }
-    let drafts = MessageDrafts(folder: folder)
-    drafts.draft(for: "a").text = "Use rg."
-    drafts.saveNow()
+    _ = NSApplication.shared
+    let running = BoardModel(client: offlineClient(), draftsFolder: folder)
+    running.apply(.success([needsItem("a"), needsItem("b")]), followups: nil)
+    let draft = running.messageDraft(for: needsItem("a"))
+    draft.text = "Use rg."
+    draft.append(name: "shot.png", data: MessageAttachmentTests.png)
 
-    #expect(launched(folder, needsItem("b")).goneSessionDrafts.map(\.text) == ["Use rg."])
+    Self.aGoes(running)
+    Self.aGoes(running)
+    // The first save comes half a second after the last change.
+    await settle { FileManager.default.fileExists(atPath: "\(folder)/drafts.json") }
+
+    let kept = try #require(launched(folder, needsItem("b")).goneSessionDrafts.first)
+    #expect(kept.text == "Use rg.")
+    #expect(kept.images.map(\.name) == ["shot.png"])
+    #expect(kept.images.map(\.data) == [MessageAttachmentTests.png])
   }
 
   /// An older app saved the answer under a key without the question's ref.
@@ -321,6 +333,7 @@ private enum TypedField: CaseIterable {
 
     #expect(try #require(hosted.elements.first { $0.label == "Copy image shot.png" }).press())
 
+    defer { DraftCopyTests.removeCopiedFile(board) }
     #expect(board.canReadObject(forClasses: [NSImage.self]))
   }
 }

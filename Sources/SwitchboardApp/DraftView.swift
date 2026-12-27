@@ -34,12 +34,39 @@ enum DraftCopy {
     return pasteboard.setString(text, forType: .string)
   }
 
-  /// Returns whether the pasteboard took the image.
+  /// Writes the image as a file with its name and as its own bytes under their type. A paste into a message field then
+  /// attaches the same file, where a picture of it would lose its name, its format, and every frame but the first.
+  /// Returns false, and leaves the pasteboard as it was, when it can't write the file.
   @discardableResult
   static func copy(_ image: MessageField.Draft.Image, to pasteboard: NSPasteboard = .general) -> Bool {
-    guard let picture = NSImage(data: image.data) else { return false }
+    guard let file = copiedFile(image) else { return false }
+    let item = NSPasteboardItem()
+    item.setString(file.absoluteString, forType: .fileURL)
+    if let type = Attachments.kind(of: image.data)?.pasteboardType { item.setData(image.data, forType: type) }
     pasteboard.clearContents()
-    return pasteboard.writeObjects([picture])
+    return pasteboard.writeObjects([item])
+  }
+
+  /// The folder of the last copied image's file.
+  private static var copiedFolder: URL?
+
+  /// Writes the image to a file with its name, in a folder of its own that only the user can read, and removes the
+  /// file of the copy before it. Returns nil when it can't write the file.
+  private static func copiedFile(_ image: MessageField.Draft.Image) -> URL? {
+    let files = FileManager.default
+    if let copiedFolder { try? files.removeItem(at: copiedFolder) }
+    let folder = files.temporaryDirectory.appendingPathComponent("switchboard-copied-image-\(UUID().uuidString)")
+    // A name from the saved drafts can hold a path.
+    let file = folder.appendingPathComponent((image.name as NSString).lastPathComponent)
+    do {
+      try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+      copiedFolder = folder
+      try image.data.write(to: file)
+    } catch {
+      try? files.removeItem(at: folder)
+      return nil
+    }
+    return file
   }
 
   /// The HTML import otherwise sets Times Roman and Courier, which an app such as TextEdit pastes from the RTF.

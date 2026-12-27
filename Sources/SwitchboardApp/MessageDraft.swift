@@ -2,6 +2,14 @@ import AppKit
 import Combine
 import ImageIO
 import SwitchboardCore
+import UniformTypeIdentifiers
+
+extension Attachments.Kind {
+  /// The pasteboard type of an image of this kind.
+  var pasteboardType: NSPasteboard.PasteboardType? {
+    UTType(filenameExtension: fileExtension).map { NSPasteboard.PasteboardType($0.identifier) }
+  }
+}
 
 extension MessageField {
   /// What the app still needs to know about a draft reply, or text typed on a decision or a card, once the item or the
@@ -180,7 +188,23 @@ extension MessageField {
         guard urls.allSatisfy({ Attachments.extensions.contains($0.pathExtension.lowercased()) }) else {
           return false
         }
-        add(paths: urls.map(\.path))
+        attach(
+          urls.map { url in
+            let name = url.lastPathComponent
+            return (
+              name,
+              { remaining in
+                do {
+                  return try Attachments.read(path: url.path, remaining: remaining)
+                } catch {
+                  // The copy of a kept image holds its bytes beside its file, which a later copy or the system removes.
+                  guard let data = Self.imageData(besideFile: url, on: pasteboard) else { throw error }
+                  _ = try Attachments.validate(name: name, data: data)
+                  return data
+                }
+              }
+            )
+          })
         return true
       }
       let items = pasteboard.pasteboardItems ?? []
@@ -189,6 +213,15 @@ extension MessageField {
       guard !images.isEmpty else { return false }
       attach(images.map { item in (Self.pastedName, { _ in try Self.png(item) }) })
       return true
+    }
+
+    /// The image bytes of the item whose file URL is `file`, or nil.
+    private static func imageData(besideFile file: URL, on pasteboard: NSPasteboard) -> Data? {
+      let item = pasteboard.pasteboardItems?.first {
+        $0.string(forType: .fileURL).flatMap(URL.init(string:))?.path == file.path
+      }
+      guard let item else { return nil }
+      return Attachments.Kind.allCases.lazy.compactMap { $0.pasteboardType.flatMap(item.data(forType:)) }.first
     }
 
     /// The item's PNG data, or its TIFF data converted to PNG.
