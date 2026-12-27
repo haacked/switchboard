@@ -44,6 +44,9 @@ public struct SessionReplay: Codable, Equatable, Sendable {
       } else if let i = pending.firstIndex(of: text) {
         pending.remove(at: i)
       }
+    case "withdrawn":
+      // The message was the newest in the queue.
+      if let i = pending.lastIndex(of: text) { pending.remove(at: i) }
     case "delivery_unknown":
       if let i = uncertain.firstIndex(of: text) { uncertain.remove(at: i) }
     case "requeued":

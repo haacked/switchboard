@@ -115,6 +115,29 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
     #expect(r.uncertain.isEmpty)
   }
 
+  @Test func aWithdrawnMessageLeavesTheOlderOnesPendingInOrder() {
+    let r = replay([
+      sent("one", .queued, 1), sent("two", .queued, 2), sent("one", .queued, 3), after("withdrawn", "one", 4),
+    ])
+
+    #expect(r.pending == ["one", "two"])
+    #expect(r.uncertain.isEmpty)
+  }
+
+  /// The first prompt with the text is then the user's own, and nothing waits for a paste.
+  @Test func theFactsForgetAWithdrawnMessage() throws {
+    let message: [String: JSON] = [
+      "text": "use rg", "delivery": .string(Delivery.queued.rawValue), "by": "sbd", Triage.answersKey: "stop:1",
+    ]
+    let sent = Event(id: 7, session: "s1", t: 1, kind: "sent", data: .object(message))
+    try #require(replay([sent]).facts.trackedMessages?.value.count == 1)
+
+    let r = replay([sent, event("withdrawn", 2, ["text": "use rg", "sent": 7])])
+
+    #expect(r.facts.trackedMessages?.value.isEmpty != false)
+    #expect(r.facts.sbdMessages.isEmpty)
+  }
+
   @Test func anUncertainMessageLeavesTheOthersPendingInOrder() {
     let r = replay([
       sent("one", .queued, 1), sent("two", .queued, 2), sent("three", .queued, 3), after("pasting", "one", 4),

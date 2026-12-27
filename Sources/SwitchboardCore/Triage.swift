@@ -576,6 +576,8 @@ extension SessionFacts {
       var message = tracked.remove(at: i)
       message.pasting = false
       tracked.insert(message, at: 0)
+    case "withdrawn":
+      tracked.removeAll { $0.sent != nil && $0.sent == event.data["sent"]?.int.map(Int64.init) }
     case "delivered", "delivery_unknown":
       endHold(of: event.data["text"]?.string ?? "")
     case "triage":

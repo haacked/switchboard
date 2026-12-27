@@ -69,6 +69,8 @@ public struct InterventionLog: Codable, Equatable, Sendable {
       // A pause puts an unread launch prompt back at the front of the queue. The launch event already named it.
       let requeued = d["held"]?.bool == true && d["first"]?.bool == true
       if !requeued || !isRemembered(d["text"]?.string) { Self.remember(d["text"]?.string, in: &messages) }
+    case "withdrawn":
+      if let i = messages.lastIndex(of: collapsingWhitespace(d["text"]?.string ?? "")) { messages.remove(at: i) }
     case "started" where d["promptBy"]?.string == MessageAuthor.claude.rawValue,
       "resumed" where d["promptBy"]?.string == MessageAuthor.claude.rawValue:
       // A launch prompt can have its own `sent` event, which comes first.

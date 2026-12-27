@@ -248,26 +248,43 @@ extension Service {
     guard !card.deferred else {
       throw APIError("card \(card.id) was deferred, so answer its questions or send \(mention(id)) a message")
     }
-    // The Escape ends the turn and closes the dialog, so a session that takes no message must refuse before it.
-    if case .escape(.some) = reply.typed { try requireTakesMessage(id) }
-    try type(reply.typed, card)
     switch reply.typed {
-    case .yes:
-      return answered("terminal")
+    case .yes: try type(.yes, card)
     case .escape(let message):
+      if let message { try escape(card, sending: message) } else { try type(.escape(then: nil), card) }
       data["interrupted"] = true
-      let result = answered("terminal")
-      // The Escape ended the turn, so the message pastes once the dialog closes.
-      if let message {
-        guard dialogClosed(card) else {
-          throw APIError(
-            "card \(card.id)'s dialog still shows after Escape, so sbd didn't send the message. Answer it in the terminal"
-          )
-        }
-        _ = try deliver(id, message, by: .sbd, trigger: .card)
-      }
-      return result
     }
+    return answered("terminal")
+  }
+
+  /// Cancels the card's dialog and sends `message` to its session. The log holds the message before the Escape, because
+  /// a store that refuses it later would lose it. When this throws, the message is not in the queue, so the user can
+  /// answer again. The caller holds the state queue, so the paste that `queueMessage` schedules runs after the caller
+  /// records the answer.
+  private func escape(_ card: Card, sending message: String) throws {
+    let id = card.session
+    try requireTakesMessage(id)
+    // A stored message has effects of its own, such as keeping a done session's worktree, so a refused dialog stores none.
+    let (pane, _) = try shownDialog(card)
+    let sent = try queueMessage(id, message, by: .sbd)
+    do {
+      try site(of: id).terminals().press(pane, ["Escape"])
+      guard dialogClosed(card) else {
+        throw APIError(
+          "card \(card.id)'s dialog still shows after Escape, so sbd didn't send the message. Answer it in the terminal"
+        )
+      }
+    } catch {
+      withdraw(id, sent)
+      throw error
+    }
+  }
+
+  /// Takes a message that no paste started for out of the session's queue. The `withdrawn` event keeps a restart of
+  /// sbd from sending it. When the store refuses that event, a restart does send the message.
+  private func withdraw(_ id: String, _ sent: Event) {
+    entries[id]?.pending.removeAll { $0.sent?.id == sent.id }
+    record(id, "withdrawn", ["text": sent.data["text"] ?? "", "sent": .number(Double(sent.id))])
   }
 
   /// What the session's held PermissionRequest hook prints for the decision, in its agent's form.

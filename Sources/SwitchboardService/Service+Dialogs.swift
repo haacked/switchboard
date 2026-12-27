@@ -115,7 +115,7 @@ extension Service {
 
   /// The card's pane and the lines of its dialog. It throws why when the
   /// screen doesn't show the card's dialog, because keys would answer another.
-  private func shownDialog(_ card: Card) throws -> (pane: String, dialog: [String]) {
+  func shownDialog(_ card: Card) throws -> (pane: String, dialog: [String]) {
     if let session = entries[card.session]?.session, !supports(.dialogTyping, session) {
       throw APIError("sbd can't type into the dialog of card \(card.id). Answer it in the terminal")
     }

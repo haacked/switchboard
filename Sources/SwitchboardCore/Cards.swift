@@ -656,6 +656,8 @@ extension SessionFacts {
     switch event.kind {
     case "sent" where event.data["by"]?.string == "sbd" && event.data["resends"] == nil:
       sbdMessages.append(text)
+    case "withdrawn":
+      if let i = sbdMessages.lastIndex(of: event.data["text"]?.string ?? "") { sbdMessages.remove(at: i) }
     case "UserPromptSubmit" where !Attention.isSubagentResult(text) && !Attention.isPeerMessage(text):
       guard
         let i = sbdMessages.firstIndex(of: text)
