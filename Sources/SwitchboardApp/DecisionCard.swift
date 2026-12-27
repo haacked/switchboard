@@ -133,10 +133,11 @@ struct DecisionCard: View {
     item.review != nil && !listOpen
   }
 
-  /// The indices of the options that the Action draws. It never draws a review thread option. Only the threads of
-  /// Before you merge offer those, because only their buttons send the checked and the shown threads.
+  /// The indices of the options that the Action draws. A card item draws its cards in their place. The Action never
+  /// draws a review thread option. Only the threads of Before you merge offer those, because only their buttons send
+  /// the checked and the shown threads.
   static func actionOptionIndices(_ item: TriageItem) -> [Int] {
-    item.options.indices.filter { !item.options[$0].action.isReviewThreads }
+    item.source == .card ? [] : item.options.indices.filter { !item.options[$0].action.isReviewThreads }
   }
 
   /// The numbers of the drafts that the threads of Before you merge show.

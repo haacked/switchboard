@@ -6,7 +6,7 @@ import Testing
 
 /// Where a session's kept text comes from.
 private enum KeptSource: String, CaseIterable, CustomTestStringConvertible, Sendable {
-  case reply, decision, card
+  case reply, decision, card, option
 
   var testDescription: String { rawValue }
 
@@ -16,6 +16,10 @@ private enum KeptSource: String, CaseIterable, CustomTestStringConvertible, Send
     case .reply: return withDrafts(id, [.ready(replyTarget)])
     case .decision: return listed(id)
     case .card: return try carded(needsItem(id), kind: .permission, card: card)
+    case .option:
+      var s = needsItem(id)
+      s.triage?.options = [TriageOption(label: "Something else", action: .reply)]
+      return s
     }
   }
 
@@ -25,6 +29,7 @@ private enum KeptSource: String, CaseIterable, CustomTestStringConvertible, Send
       model.replyDraft(session: s.id, ref: "summary:1", number: 1, initial: "Draft 1").text = text
     case .decision: model.otherAnswerDraft(session: s.id, ref: "summary:1", decision: 1).text = text
     case .card: model.draft(for: s.cards[0]).message = text
+    case .option: model.optionDraft(session: s.id, item: s.triage!, index: 0).text = text
     }
   }
 }

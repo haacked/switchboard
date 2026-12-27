@@ -1125,9 +1125,12 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     stub.release("type-held")
     await settle { model.held.inputs["a"]?.isSettled == true }
 
-    model.apply(.success([listed.session]), followups: nil, began: before)
+    var older = listed.session
+    older.launch = 6
+    model.apply(.success([older]), followups: nil, began: before)
 
     #expect(model.held.inputs["a"]?.isSettled == true)
+    #expect(model.held.kept["a"] == nil)
     #expect(model.held.notices["a"] == nil)
     take(.text("y"), model)
     await settle { stub.requests("type-held").count == 2 }
@@ -1206,11 +1209,14 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
   @Test func aListRequestedAfterTheReplyThatShowsClaudeRunningEndsTheHold() async throws {
     defer { stub.finish() }
     let model = try await typedModel()
+    var same = live
+    same.launch = 7
 
-    model.apply(.success([live]), followups: nil)
+    model.apply(.success([same]), followups: nil)
 
     #expect(!model.terminalCapture(for: "a").captures())
     #expect(model.terminalCapture(for: "a").keysReachClaude())
+    #expect(model.held.kept["a"] == nil)
     #expect(model.held.notices["a"] == nil)
     #expect(stub.ops == ["open", "type-held"])
   }
@@ -1230,6 +1236,39 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     #expect(model.terminalCapture(for: "a").captures())
     #expect(model.held.inputs["a"]?.isOpening == true)
     #expect(stub.requests("open").count == 2)
+  }
+
+  /// claude can start again right after sbd typed into launch 7, and the new prompt is then empty.
+  @Test(arguments: Listed.allCases)
+  func aListRequestedAfterTheReplyThatNamesAnotherLaunchKeepsTheText(_ listed: Listed) async throws {
+    defer { stub.finish() }
+    let model = try await typedModel()
+    var restarted = listed.session
+    restarted.launch = 8
+
+    model.apply(.success([restarted]), followups: nil)
+
+    let kept = try #require(model.held.kept["a"])
+    #expect(kept.text == "x")
+    #expect(kept.reason.contains("started again"))
+    #expect(model.terminalCapture(for: "a").captures() == (listed == .dialog))
+    #expect(model.held.notices["a"] == nil)
+    #expect(stub.requests("type-held").count == 1)
+  }
+
+  /// The card is one text, so what the user types at the new claude's dialog starts no new line.
+  @Test func textTypedAtTheDialogOfAnotherLaunchJoinsTheKeptText() async throws {
+    defer { stub.finish() }
+    let model = try await typedModel()
+    var restarted = Self.atADialog()
+    restarted.launch = 8
+    model.apply(.success([restarted]), followups: nil)
+
+    take(.text("y"), model)
+
+    #expect(model.held.kept["a"]?.text == "xy")
+    #expect(model.held.kept["a"]?.failures == 1)
+    #expect(stub.requests("type-held").count == 1)
   }
 
   /// The keys that the user still types must not answer the dialog, through sbd or the terminal.

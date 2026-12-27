@@ -9,7 +9,27 @@ import Testing
 @Suite struct ReplySubmit {
 
   private func submit(_ field: Field, to model: BoardModel) {
-    TextOption.submit(field.binding, session: "a", ref: "summary:1", option: 2, action: .reply, to: model)
+    TextOption.submit(
+      field.binding, session: "a", ref: "summary:1", option: 2, TriageOption(label: "Which tool?", action: .reply),
+      to: model)
+  }
+
+  /// sbd checks the label only of a choice that names one.
+  @Test(arguments: [
+    (TriageAction.reply, "Use SQLite."), (.pause, "https://example.slack.com/archives/C0EXAMPLE01/p1794965000000100"),
+  ])
+  func theChoiceNamesTheLabelOfItsOption(_ action: TriageAction, _ text: String) async throws {
+    let (model, sent) = recordingModel()
+
+    TextOption.submit(
+      Field(text).binding, session: "a", ref: "summary:1", option: 2,
+      TriageOption(label: "Which tool?", action: action),
+      to: model)
+    await sent.wait(for: "choose")
+
+    let args = try #require(sent.value.first { $0.op == "choose" }?.args)
+    #expect(args["label"] == "Which tool?")
+    #expect(args["action"] == .string(action.rawValue))
   }
 
   @Test func failedChooseKeepsTheTypedText() async {
@@ -110,7 +130,9 @@ import Testing
 
   /// Submits the field and returns the refusal that shows under it.
   private func submit(_ field: Field, to model: BoardModel) -> String? {
-    TextOption.submit(field.binding, session: "a", ref: "summary:1", option: 2, action: .pause, to: model)
+    TextOption.submit(
+      field.binding, session: "a", ref: "summary:1", option: 2, TriageOption(label: "Ask the team", action: .pause),
+      to: model)
   }
 
   @Test func theFieldSendsChooseWithTheCleanedLink() async throws {

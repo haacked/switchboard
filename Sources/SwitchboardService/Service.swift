@@ -4612,6 +4612,7 @@ public final class Service {
     if verdict.requested { out.requested = true }
     if verdict.busyHold == .ended { out.busyHoldEnded = true }
     out.permissionMode = facts.permissionMode
+    out.launch = facts.lastLaunch
     if facts.userPromptSinceReply == true { out.replyAnswered = true }
     if facts.jobs > 0 { out.backgroundJobs = facts.jobs }
     if facts.subagentsRunning(now: now) { out.subagents = facts.subagents.count }
