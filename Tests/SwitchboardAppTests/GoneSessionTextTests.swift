@@ -8,7 +8,7 @@ import Testing
 
 /// A field that can hold text for session `a`.
 private enum TypedField: CaseIterable {
-  case message, operatorAnswer, cardMessage, cardAnswer, decisionAnswer, decisionQuestion, reply
+  case message, operatorAnswer, cardMessage, cardAnswer, decisionAnswer, decisionQuestion, reply, optionReply, pauseLink
 
   /// Session `a` with what shows the field.
   func session() throws -> SessionSummary {
@@ -26,6 +26,10 @@ private enum TypedField: CaseIterable {
       return s
     case .decisionAnswer, .decisionQuestion: return listed("a")
     case .reply: return withDrafts("a", [.ready(replyTarget)])
+    case .optionReply, .pauseLink:
+      var s = needsItem("a")
+      s.triage?.options = [TriageOption(label: "Other", action: self == .pauseLink ? .pause : .reply)]
+      return s
     }
   }
 
@@ -38,6 +42,7 @@ private enum TypedField: CaseIterable {
     case .decisionAnswer: model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 1)
     case .decisionQuestion: model.askDraft(session: "a", ref: "summary:1", decision: 1)
     case .reply: model.replyDraft(session: "a", ref: "summary:1", number: 1, initial: "Draft 1")
+    case .optionReply, .pauseLink: model.optionDraft(session: "a", item: s.triage!, index: 0)
     }
   }
 }

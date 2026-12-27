@@ -1179,7 +1179,7 @@ final class BoardModel: ObservableObject {
       messageDrafts.prune(
         keeping: Set(list.map(MessageDrafts.key)).union(MessageDrafts.decisionKeys(list))
           .union(MessageDrafts.replyKeys(list)).union(MessageDrafts.operatorAnswerKeys(list))
-          .union(MessageDrafts.cardKeys(list))
+          .union(MessageDrafts.cardKeys(list)).union(MessageDrafts.optionKeys(list))
           .union(keptDrafts.map(\.key)))
       let ids = Set(list.map(\.id))
       if decisionSteps.keys.contains(where: { !ids.contains($0) }) {
@@ -2394,6 +2394,11 @@ final class BoardModel: ObservableObject {
       return messageDraft(for: session)
     }
     return messageDrafts.operatorAnswerDraft(session: session.id, to: item)
+  }
+
+  /// What the user typed in the text field of the item's option at `index` and has not sent.
+  func optionDraft(session: String, item: TriageItem, index: Int) -> MessageField.Draft {
+    messageDrafts.optionDraft(session: session, item: item, index: index)
   }
 
   /// What the user typed as the Other answer to one decision and has not sent. `about` names the decision once its

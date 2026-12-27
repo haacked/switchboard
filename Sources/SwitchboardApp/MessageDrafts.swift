@@ -17,6 +17,10 @@ struct KeptDraft: Equatable, Identifiable {
     case cardAnswer
     /// The answer to the Operator's question on a session.
     case operatorAnswer
+    /// The text of a Reply option.
+    case optionReply
+    /// The Slack link of a Pause option.
+    case pauseLink
     /// What the message field of a session that is gone held.
     case message
   }
@@ -26,7 +30,8 @@ struct KeptDraft: Equatable, Identifiable {
   let session: String
   let text: String
   var label: String?
-  /// What the text is about: a decision's question, a question card's question, or a permission card's tool call.
+  /// What the text is about: a decision's question, a question card's question, a permission card's tool call, or the
+  /// title of an option's item.
   var question: String?
   var url: String?
   var mayBePosted = false
@@ -156,6 +161,25 @@ final class MessageDrafts {
       })
   }
 
+  /// The key of the unsent text of the item's option at `index`. A refresh can change an item's options and keep its
+  /// ref. The action and the label are part of the key, so another option at `index` starts empty.
+  static func optionKey(session: String, item: TriageItem, index: Int) -> String {
+    let option = item.options[index]
+    return "\(optionKeyPrefix)\(session)/\(item.ref)/\(index)/\(option.label)/\(option.action.rawValue)"
+  }
+
+  private static let optionKeyPrefix = "option:"
+
+  /// The keys of every option of the sessions' items that shows a text field.
+  static func optionKeys(_ sessions: [SessionSummary]) -> Set<String> {
+    Set(
+      sessions.flatMap { s in
+        guard let item = s.triage else { return [String]() }
+        return DecisionCard.actionOptionIndices(item).filter { item.options[$0].takesText }
+          .map { optionKey(session: s.id, item: item, index: $0) }
+      })
+  }
+
   /// The key of the user's edit of a draft reply. A new card is a new ref, so its draft of the same number starts
   /// from the session's text. `keptDrafts` still finds the edit of the earlier card by its key.
   static func replyKey(session: String, ref: String, number: Int) -> String {
@@ -177,6 +201,10 @@ final class MessageDrafts {
       (kind, prefix) = (key.hasSuffix("/message") ? .cardMessage : .cardAnswer, cardKeyPrefix)
     } else if key.hasPrefix(operatorAnswerKeyPrefix) {
       (kind, prefix) = (.operatorAnswer, operatorAnswerKeyPrefix)
+    } else if key.hasPrefix(optionKeyPrefix) {
+      (kind, prefix) = (
+        key.hasSuffix("/\(TriageAction.pause.rawValue)") ? .pauseLink : .optionReply, optionKeyPrefix
+      )
     } else if key.hasPrefix(groupKeyPrefix) {
       return nil
     } else {
@@ -232,6 +260,14 @@ final class MessageDrafts {
     draft(
       for: Self.operatorAnswerKey(session: session, ref: question.ref),
       noting: MessageField.DraftSource(question: question.title))
+  }
+
+  /// The draft of the text field of the item's option at `index`. The option's label and the item's title name the text
+  /// once the item is gone.
+  func optionDraft(session: String, item: TriageItem, index: Int) -> MessageField.Draft {
+    draft(
+      for: Self.optionKey(session: session, item: item, index: index),
+      noting: MessageField.DraftSource(label: item.options[index].label, question: item.title))
   }
 
   /// The fields of `card`, backed by this store's drafts. The card names what each text is about once it closes.
@@ -307,14 +343,15 @@ final class MessageDrafts {
   }
 
   /// The edited replies that no shown item of `sessions` offers for posting, the text typed on decisions that no step
-  /// view shows, the text typed on cards that closed, and the answers to Operator questions that closed, in a fixed
-  /// order. The session's next prompt, a newer card, or a prompt card can take the item away. A failed removal or a
-  /// due pause can hide it. So this looks at the draft and never at the cause. It leaves out a reply that the item
-  /// lists as posted with the same text. For a session that is not listed, it also returns what the message field
-  /// holds.
+  /// view shows, the text typed on cards that closed, the answers to Operator questions that closed, and the text of
+  /// options that no item shows, in a fixed order. The session's next prompt, a newer card, or a prompt card can take
+  /// the item away. A failed removal or a due pause can hide it. So this looks at the draft and never at the cause. It
+  /// leaves out a reply that the item lists as posted with the same text. For a session that is not listed, it also
+  /// returns what the message field holds.
   func keptDrafts(_ sessions: [SessionSummary]) -> [KeptDraft] {
     let listed = Set(sessions.map(\.id))
-    let shown = Self.replyKeys(sessions.filter { $0.shownItem != nil })
+    let showingItem = sessions.filter { $0.shownItem != nil }
+    let shown = Self.replyKeys(showingItem).union(Self.optionKeys(showingItem))
       .union(Self.decisionKeys(sessions.filter { $0.stepList != nil }))
       .union(Self.cardKeys(sessions)).union(Self.operatorAnswerKeys(sessions))
       .union(sessions.map(Self.key))

@@ -184,9 +184,6 @@ struct OptionList: View {
   let indices: [Int]
   /// False when another control on the card answers ⌘⇧Return.
   var takesShortcut = true
-  /// Typed replies by item ref and option index. The view outlives its item,
-  /// so a reply that sbd refused as stale would otherwise fill the next item's field.
-  @State private var replies: [String: String] = [:]
   @State private var picks = OptionPicks()
 
   /// The picks for the item on screen. A pick made on another item, such as
@@ -232,13 +229,12 @@ struct OptionList: View {
   @ViewBuilder
   private func optionView(_ i: Int, _ option: TriageOption, primary: Bool) -> some View {
     if option.takesText {
-      let key = "\(item.ref)/\(i)"
       TextOption(
         session: session, ref: item.ref, number: i + 1, option: option,
-        text: Binding(get: { replies[key, default: ""] }, set: { replies[key] = $0 }),
+        draft: model.optionDraft(session: session.id, item: item, index: i),
         shortcut: Self.claimsShortcut(.option(i), item: item, takesShortcut: takesShortcut)
       )
-      .id(key)
+      .id(MessageDrafts.optionKey(session: session.id, item: item, index: i))
     } else if item.isTickable(option) {
       tickBox(i, option)
     } else if option.action == .requestReview {
@@ -353,7 +349,7 @@ struct TextOption: View {
   let ref: String
   let number: Int
   let option: TriageOption
-  @Binding var text: String
+  @ObservedObject var draft: MessageField.Draft
   var shortcut = false
   /// Why the app refused the text.
   @State private var refusal: String?
@@ -374,14 +370,14 @@ struct TextOption: View {
         .accessibilityHidden(true)
         HStack {
           TextField(
-            pauses ? "Slack message link" : option.placeholder ?? option.label, text: $text, axis: .vertical
+            pauses ? "Slack message link" : option.placeholder ?? option.label, text: $draft.text, axis: .vertical
           )
           .textFieldStyle(.roundedBorder)
           .sendsOnReturn(send)
           .accessibilityLabel(pauses ? "\(option.label), Slack message link" : option.label)
           .accessibilityHint(pauses ? option.accessibilityHint(mergeMethod: nil) : option.detail ?? "")
           Button(verb, action: send)
-            .disabled(text.isBlank || running)
+            .disabled(draft.text.isBlank || running)
             .primaryShortcut(shortcut)
             .accessibilityLabel("\(verb): \(option.label)")
         }
@@ -390,10 +386,10 @@ struct TextOption: View {
       }
     }
     .announcesRefusal(refusal)
-    .onChange(of: text) { refusal = nil }
+    .onChange(of: draft.text) { refusal = nil }
   }
 
   private func send() {
-    refusal = Self.submit($text, session: session.id, ref: ref, option: number, action: option.action, to: model)
+    refusal = Self.submit($draft.text, session: session.id, ref: ref, option: number, action: option.action, to: model)
   }
 }
