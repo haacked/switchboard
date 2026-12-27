@@ -144,8 +144,11 @@ public final class Service {
     /// The trigger of a resume that came while the paused claude still ran, or whose start failed or waits for a slot
     /// of the live cap, or of a message that `queueForStart` queued. `noteEarlyExit` sets it too. The tick launches
     /// claude for the queued message once claude is stopped, even when it exited before its SessionStart. It stays set
-    /// until a launch starts claude or the running claude reports SessionStart.
+    /// until a launch starts claude, or the running claude reports SessionStart. A paste drops
+    /// `.pending`.
     var resumeLaunch: LaunchTrigger?
+    /// Whether a paste failed since the last launch. The store can refuse the `requeued` event that says so.
+    var pasteFailed = false
     /// The last failed start for a waiting message, or nil once claude reported SessionStart.
     var relaunchFailure: RelaunchFailure?
     /// The judge of the session's Slack pause condition.
@@ -260,12 +263,14 @@ public final class Service {
 
   /// Whether a paste began or failed since the session's last launch. A paste can begin before a launch and reach the
   /// agent that the launch started. An error from tmux does not show that the agent missed the message, and the log
-  /// does not say which of two waiting copies was pasted. It returns true when the store can't tell.
+  /// does not say which of two waiting copies was pasted. It compares the order of the events, because the clock can go
+  /// back. It returns true when the store can't tell.
   private func pastedSinceLaunch(_ id: String) -> Bool {
-    guard let launch = entries[id]?.facts.lastLaunch,
-      let last = try? store.events(session: id, kinds: ["pasting", "requeued"], limit: 1, newest: true)
+    guard entries[id]?.pasteFailed == false,
+      let last = try? store.events(
+        session: id, kinds: ["started", "resumed", "pasting", "requeued"], limit: 1, newest: true)
     else { return true }
-    return last.contains { $0.t >= launch }
+    return last.contains { $0.kind == "pasting" || $0.kind == "requeued" }
   }
 
   /// Records a failed start for a waiting message, and logs it when its error differs from the last one.
@@ -2431,6 +2436,7 @@ public final class Service {
     entries[id]?.mcpRelaunch = nil
     // `relaunchFailure` stays until SessionStart, so the delay grows when this claude exits early too.
     entries[id]?.resumeLaunch = nil
+    entries[id]?.pasteFailed = false
     entries[id]?.unreportedSince = nil
     // A claude that exits before SessionStart records no exit event. So only the next start can clear its armed bypass.
     entries[id]?.skillBypass = nil
@@ -2896,12 +2902,16 @@ public final class Service {
         }
       } catch {
         logLine("can't paste into \(id): \(error)")
-        queue.async {
-          self.requeue(id, message)
-          self.record(id, "requeued", ["text": .string(text)])
-        }
+        queue.async { self.noteFailedPaste(id, message) }
       }
     }
+  }
+
+  /// Puts the message of a paste that tmux failed back in the queue and records `requeued`.
+  func noteFailedPaste(_ id: String, _ message: QueuedMessage) {
+    requeue(id, message)
+    entries[id]?.pasteFailed = true
+    record(id, "requeued", ["text": .string(message.text)])
   }
 
   /// Puts the message back at the front of the session's queue and tries again after `delay` seconds.
@@ -2954,6 +2964,10 @@ public final class Service {
         }
       }
       try recordStored(id, "pasting", .object(data))
+      // The agent runs, so the tick's own trigger is stale. It outlives a start that ran and reported an error, and it
+      // would send this message to a second agent. A resume's trigger stays, because the resume can come before the
+      // old agent stops.
+      if entries[id]?.resumeLaunch == .pending { entries[id]?.resumeLaunch = nil }
       if message.runHere { armSkillBypass(id, message.text) }
       return true
     } catch {

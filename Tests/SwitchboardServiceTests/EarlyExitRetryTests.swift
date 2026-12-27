@@ -174,6 +174,7 @@ import Testing
   /// A start of s1 that the live cap queued and that tmux then refuses.
   enum FailedQueuedStart: String, CaseIterable, Sendable, CustomTestStringConvertible {
     case sendAfterEarlyExit = "a send after an exit before SessionStart"
+    case sendAfterTrustExit = "a send after an exit at the trust dialog"
     case sendAfterStart = "a send after a claude that had started"
     case urgentSend = "a send whose start ran before sbd queued its message"
     case keptTrigger = "a message whose retry already has a trigger"
@@ -186,7 +187,7 @@ import Testing
       case .sendAfterEarlyExit, .sendAfterStart, .urgentSend: .pending
       case .keptTrigger: .merge
       case .codeModeRetry: .send
-      case .open: nil
+      case .open, .sendAfterTrustExit: nil
       }
     }
 
@@ -194,8 +195,9 @@ import Testing
     func run(_ service: Service, tick: Int64) throws {
       let launch = service.entries["s1"]?.facts.lastLaunch
       switch self {
-      case .sendAfterEarlyExit, .sendAfterStart:
+      case .sendAfterEarlyExit, .sendAfterTrustExit, .sendAfterStart:
         if self == .sendAfterStart { service.entries["s1"]?.facts.lastStart = launch }
+        if self == .sendAfterTrustExit { service.record("s1", "trust_closed") }
         // The queued start of s2 leaves no room, so the start of s1 queues.
         service.queueStart("s2", trigger: .wait)
         _ = try service.deliver("s1", "new", by: .you, trigger: .send)
@@ -522,16 +524,63 @@ import Testing
     #expect(try !isNoted(b.service))
   }
 
-  @Test func aPasteThatFailedDuringAnEarlierLaunchDoesNotStopTheRetry() throws {
-    let launch = nowMs() + 60_000
-    let b = try strand(launch: launch)
+  /// `back` is how far the clock went back between the paste and the launch.
+  @Test(arguments: [Int64(0), 3_600_000])
+  func aPasteDuringAnEarlierLaunchDoesNotStopTheRetry(back: Int64) throws {
+    let b = try strand()
+    let launch = nowMs() - back
     b.service.queue.sync {
       for kind in ["pasting", "requeued"] { b.service.record("s1", kind, ["text": .string(Self.message)]) }
+      b.service.record("s1", "started")
+      b.service.entries["s1"]?.facts.lastLaunch = launch
     }
 
     note(b.service, at: launch + 5_000)
 
     #expect(try isNoted(b.service))
+  }
+
+  /// A start can run claude and still report an error, which keeps the trigger. A resume of a paused session sets its
+  /// trigger while the old agent still runs, so a paste into that agent must keep it.
+  @Test(arguments: [LaunchTrigger.pending, .resume])
+  func aPasteDropsOnlyTheTriggerOfTheTick(_ trigger: LaunchTrigger) throws {
+    let b = try strand()
+    try onQueue(b.service) {
+      b.service.entries["s1"]?.resumeLaunch = trigger
+      let message = try #require(b.service.entries["s1"]?.pending.first)
+      b.service.entries["s1"]?.pending = []
+      try #require(b.service.startPaste("s1", message))
+      b.service.noteFailedPaste("s1", message)
+    }
+
+    note(b.service, at: nowMs())
+
+    let e = try entry(b.service)
+    #expect(e.resumeLaunch == (trigger == .pending ? nil : trigger))
+    #expect(e.relaunchFailure == nil)
+    #expect(e.pending.map(\.text) == [Self.message])
+  }
+
+  /// The paste began before the launch, and the store refuses the event of its failure.
+  @Test func aFailedPasteThatTheStoreRefusesStopsTheRetry() throws {
+    let b = try strand()
+    try onQueue(b.service) {
+      let message = try #require(b.service.entries["s1"]?.pending.first)
+      b.service.entries["s1"]?.pending = []
+      b.service.record("s1", "pasting", ["text": .string(Self.message)])
+      b.service.record("s1", "started")
+      b.service.entries["s1"]?.facts.lastLaunch = nowMs() - 60_000
+      try changeSchema(
+        b.home,
+        "CREATE TRIGGER refuse_requeued BEFORE INSERT ON events WHEN NEW.kind = 'requeued' "
+          + "BEGIN SELECT RAISE(ABORT, 'refused by the test'); END")
+      b.service.noteFailedPaste("s1", message)
+    }
+    try #require(try count(b.service, "requeued") == 0)
+
+    note(b.service, at: nowMs())
+
+    #expect(try !isNoted(b.service))
   }
 
   /// No tick reads this launch's pane, so the exit counts only once the host answers the read.
