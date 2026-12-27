@@ -67,11 +67,6 @@ import Testing
 
   private static let dueWait = Wait(id: "w1", kind: .date, until: 1, created: 0)
 
-  private func onQueue<T: Sendable>(_ service: Service, _ body: @escaping () throws -> T) throws -> T {
-    nonisolated(unsafe) let body = body
-    return try onLargeStack { try service.queue.sync { try body() } }
-  }
-
   /// Checks that the tick waits after the failure, then starts claude once for the messages that wait.
   private func expectRetried(
     _ service: Service, _ home: Home, _ failure: Failure, _ trigger: LaunchTrigger, _ texts: [String]
@@ -295,7 +290,7 @@ import Testing
   enum Waiting: String, CaseIterable, Sendable, CustomTestStringConvertible {
     case nothing = "no message"
     case retried = "a kept message that the tick retries"
-    case unretried = "a kept message that the tick no longer retries"
+    case unretried = "a kept message that the tick does not retry"
     case pasting = "a message whose paste has not ended after the in-flight window"
     case unconfirmed = "a pasted message that claude has not confirmed after the in-flight window"
     case builtIn = "a built-in command inside the in-flight window"
@@ -319,7 +314,7 @@ import Testing
       let old = now - 2 * Service.inFlightMs
       switch self {
       case .nothing, .retried: break
-      // A launch whose pane exits before SessionStart clears the trigger and leaves the queue.
+      // A launch clears the trigger. When claude exits before SessionStart, it stays clear until the tick notes the exit.
       case .unretried: e.resumeLaunch = nil
       case .pasting:
         e.inFlight = Service.InFlight(old)

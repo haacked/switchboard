@@ -10,11 +10,18 @@ enum EarlyExit: String, CaseIterable, Sendable, CustomTestStringConvertible {
   case killed
   /// The stub shows the workspace trust dialog while `ask-trust` exists, and Escape there ends it with no hook.
   case exitAtTrustDialog
+  /// The stub shows the new MCP servers dialog while `ask-servers` names servers, and SIGTERM there ends it with no
+  /// hook. Unlike the trust dialog, it also shows in a folder that sbd trusts, such as a conversation's.
+  case exitAtServersDialog
+
+  /// The exits after which the tick does not start claude again, because it would show the dialog again.
+  static let atADialog: [EarlyExit] = [.exitAtTrustDialog, .exitAtServersDialog]
 
   var gate: String {
     switch self {
     case .killed: "hold-start"
     case .exitAtTrustDialog: "ask-trust"
+    case .exitAtServersDialog: "ask-servers"
     }
   }
 }
@@ -32,9 +39,9 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
 }
 
 /// A message queued for a claude that then stopped before it took the message. The queue waits for claude's next
-/// launch, which delivers it. It does not count as a message on its way, so `account move`, schedules, and the
-/// other prompts that sbd sends do not wait on it. A running claude that has a queued or in-flight message still
-/// refuses the move.
+/// launch, which delivers it. The tick makes that launch, unless claude exited at a startup dialog. The queue does not
+/// count as a message on its way, so `account move`, schedules, and the other prompts that sbd sends do not wait on it.
+/// A running claude that has a queued or in-flight message still refuses the move.
 @Suite(.blocking(timeLimit: .seconds(180))) struct StoppedQueueTests {
   static let queuedText = "the stranded note"
 
@@ -59,11 +66,21 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
   /// `running` for that claude, which has sent no SessionStart, and returns that claude's pid.
   @discardableResult
   func launchUnreported(_ sbd: Instance, _ s: SessionSummary, _ exit: EarlyExit, after mark: Int64) throws -> Int {
-    sbd.hold(exit.gate)
+    if exit == .exitAtServersDialog {
+      try ProjectServersTests().show(sbd, ["db"])
+    } else {
+      sbd.hold(exit.gate)
+    }
     try sbd.sb("open", s.id)
     let pid = try sbd.waitForClaudePid(s.id)
-    if exit == .exitAtTrustDialog {
+    switch exit {
+    case .killed: break
+    case .exitAtTrustDialog:
       try sbd.waitFor("the trust dialog") { try sbd.screen(s.id).contains("Accessing workspace:") }
+    case .exitAtServersDialog:
+      try sbd.waitFor("the servers dialog") {
+        try sbd.events(s.id, after: mark).contains { $0.kind == "servers_dialog" }
+      }
     }
     try sbd.passUnreportedFallback(s.id, after: mark)
     return pid
@@ -79,7 +96,7 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
     try #require(try delivery(sbd.sb("send", "--json", s.id, Self.queuedText)) == "queued")
 
     switch exit {
-    case .killed: kill(pid_t(pid), SIGTERM)
+    case .killed, .exitAtServersDialog: kill(pid_t(pid), SIGTERM)
     case .exitAtTrustDialog: try sbd.press(s.id, "Escape")
     }
 
@@ -120,9 +137,33 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
 
   // MARK: The queue waits for the next launch
 
-  /// The tick does not launch the claude again, and a restart of sbd keeps the queue. The next start of claude
-  /// delivers the message once.
-  @Test(arguments: EarlyExit.allCases) func aQueuedMessageWaitsThroughARestartForClaudesNextStart(
+  /// The tick starts claude again on its own, also after a restart of sbd, and claude gets the message once.
+  @Test(arguments: [false, true]) func theTickDeliversAQueuedMessageAfterAnEarlyExit(restart: Bool) throws {
+    let sbd = try instance()
+    let s = try stranded(sbd, .killed)
+    let mark = try sbd.lastEventId(s.id)
+    if restart {
+      sbd.stopSbd()
+      try sbd.startSbd()
+    }
+    try sbd.tickThrice()
+
+    try sbd.waitFor("the delivery of the queued message", timeout: 60) {
+      try !sbd.events(s.id, "delivered", text: Self.queuedText).isEmpty
+    }
+
+    #expect(try sbd.waitForPrompts(s.id, after: mark, count: 1) == [Self.queuedText])
+    try sbd.waitFor(s.id, "the reply to the queued message") { $0.lastReply == "Done: \(Self.queuedText)" }
+    try sbd.tickThrice()
+    #expect(try sbd.events(s.id, "delivered", text: Self.queuedText).count == 1)
+    #expect(try sbd.promptsSince(s.id, after: mark) == [Self.queuedText])
+    #expect(try sbd.launchEvents(s.id, after: mark).count == 1)
+    #expect(try sbd.heldCount(s.id) == nil)
+  }
+
+  /// The tick does not launch a claude that exited at a startup dialog again, and a restart of sbd keeps the queue.
+  /// The next start of claude delivers the message once.
+  @Test(arguments: EarlyExit.atADialog) func aQueuedMessageWaitsThroughARestartForClaudesNextStart(
     _ exit: EarlyExit
   ) throws {
     let sbd = try instance()
@@ -175,10 +216,10 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
   // MARK: sb account move
 
   /// The move takes the stopped session with its queue, its dry run first, and the next launch under B delivers
-  /// the message. How claude exited does not matter to the move, which sees only a stopped claude with a queue.
+  /// the message. Claude exited at the trust dialog, so the tick does not start it during the move.
   @Test func aMoveTakesAStoppedSessionWithItsQueue() throws {
     let sbd = try instance()
-    let s = try stranded(sbd, .killed)
+    let s = try stranded(sbd, .exitAtTrustDialog)
     let plan = try move(sbd, ["--dry-run", "--session", s.id])
     #expect(plan.result.moved == [s.id], "\(plan.result)")
     #expect(try sbd.get(s.id).account == sbd.account("A"))
@@ -232,7 +273,7 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
   @Test(arguments: [[], ["--stop", "--session"]])
   func everyFormOfTheMoveTakesAStoppedSessionWithAQueue(_ form: [String]) throws {
     let sbd = try instance()
-    let s = try stranded(sbd, .killed)
+    let s = try stranded(sbd, .exitAtTrustDialog)
     let args = form.last == "--session" ? form + [s.id] : form
 
     let plan = try move(sbd, ["--dry-run"] + args)
@@ -317,7 +358,7 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
   /// takes the queued message before the schedule's prompt.
   @Test func aDueScheduleRunsOnAStoppedSessionWithAQueuedMessage() throws {
     let sbd = try instance()
-    let s = try stranded(sbd, .killed)
+    let s = try stranded(sbd, .exitAtTrustDialog)
     let schedules = ScheduleFireTests()
     let made = try schedules.schedule(sbd, s.id, "tick one")
     let mark = try sbd.lastEventId(s.id)

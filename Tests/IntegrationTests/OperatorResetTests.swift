@@ -362,8 +362,8 @@ extension OperatorResetTests {
     case needsYouReport
     /// A paste whose UserPromptSubmit the stub holds until `$SB_HOME/report` exists.
     case messageInFlight
-    /// A message in sbd's queue for a stopped claude, which waits for claude's next launch. Only a stopped claude's
-    /// id can change, so this is the condition that guards the swap itself.
+    /// A message in sbd's queue for a claude that exited at a startup dialog, which waits for claude's next
+    /// launch. Only a stopped claude's id can change, so this is the condition that guards the swap itself.
     case queuedForStoppedClaude
     /// A Bash call that lasts until `$SB_HOME/report` exists.
     case turnRunning
@@ -399,12 +399,12 @@ extension OperatorResetTests {
       let queue = StoppedQueueTests()
       try sbd.stopClaude(op.id)
       let mark = try sbd.lastEventId(op.id)
-      let pid = try queue.launchUnreported(sbd, op, .killed, after: mark)
+      let pid = try queue.launchUnreported(sbd, op, .exitAtServersDialog, after: mark)
       let sent = try #require(JSON.parse(try sbd.sb("send", "--json", op.id, "the stranded note")))
       try #require(sent["delivery"]?.string == "queued", "\(sent.text)")
       kill(pid_t(pid), SIGTERM)
       try sbd.waitFor(op.id, "claude to exit before SessionStart") { $0.claudePid == nil && !$0.live }
-      try sbd.release(EarlyExit.killed.gate)
+      try sbd.release(EarlyExit.exitAtServersDialog.gate)
       return { try sbd.sb("open", op.id) }
     case .turnRunning:
       try sbd.sb("send", op.id, "slow held")
