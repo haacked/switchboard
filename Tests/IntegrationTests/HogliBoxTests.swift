@@ -173,11 +173,16 @@ private let notRunning = [
 
     let before = lists()
     let start = try sbd.now()
-    for _ in 0..<24 { try sbd.advanceClock(5_000) }
-    let end = try sbd.now()
+    for round in 1...4 {
+      let seen = lists()
+      for _ in 0..<6 { try sbd.advanceClock(5_000) }
+      // sbd runs coder off the tick, so the clock can move on before the stub logs its run.
+      try sbd.waitFor("a read of coder list in round \(round)", timeout: 30) { lists() > seen }
+    }
     let read = lists() - before
+    let end = try sbd.now()
 
-    #expect(read >= 1, "sbd never read coder list while the site wanted its link")
+    #expect(read >= 4, "\(read) reads in 4 rounds of 30 s")
     #expect(read <= Int((end - start) / 30_000) + 1, "\(read) reads in \(end - start) ms")
   }
 
