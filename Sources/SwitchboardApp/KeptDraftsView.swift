@@ -32,6 +32,8 @@ extension KeptDraft {
     case .answer, .cardAnswer, .operatorAnswer: "typed answer"
     case .cardMessage, .message: "typed message"
     case .question: "typed question"
+    case .optionReply: "typed reply"
+    case .pauseLink: "typed link"
     }
   }
 
@@ -67,6 +69,10 @@ extension KeptDraft {
     // A prompt or a second question can take the answer out of the field while its question is still open.
     case .operatorAnswer:
       "Your typed answer to background follow-through. The message field doesn't hold it now."
+    case .optionReply:
+      "Your typed reply. The Inbox item doesn't show this option now."
+    case .pauseLink:
+      "Your typed Slack link. The Inbox item doesn't show this option now."
     case .message:
       "Your typed message. Copy it to send it to another session."
     }
@@ -114,10 +120,11 @@ struct KeptDraftView: View {
   /// The name of the draft's session when that session is gone.
   private var goneSession: String? { draft.sessionGone ? model.sessionNames.name(draft.session) : nil }
 
-  /// `name` with what tells the draft from the others. Two cards can share a tool or a question's header, so a card's
-  /// question follows its label. A draft without a label uses its question.
+  /// `name` with what tells the draft from the others. Two cards can share a tool or a question's header, and two items
+  /// can offer options with the same label, so the question follows the label. A decision's label names it alone.
   private func labeled(_ name: String) -> String {
-    let question = draft.label == nil || draft.kind == .cardMessage || draft.kind == .cardAnswer ? draft.question : nil
+    let labelIsEnough = draft.label != nil && (draft.kind == .answer || draft.kind == .question)
+    let question = labelIsEnough ? nil : draft.question
     let about = [goneSession, draft.label, question].compactMap { $0 }
     return about.isEmpty ? name : "\(name): \(about.joined(separator: ", "))"
   }

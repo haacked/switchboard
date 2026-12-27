@@ -150,7 +150,9 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
   }
 
   /// The app can miss sbd's reply to a request that sbd recorded, so no label says that the text wasn't sent.
-  @Test(arguments: [KeptDraft.Kind.answer, .question, .cardMessage, .cardAnswer, .operatorAnswer, .message])
+  @Test(arguments: [
+    KeptDraft.Kind.answer, .question, .cardMessage, .cardAnswer, .operatorAnswer, .optionReply, .pauseLink, .message,
+  ])
   func keptTextDoesNotSayWhetherItWasSent(_ kind: KeptDraft.Kind) {
     let kept = Self.kept([kind])
     for text in [kept[0].caption, kept[0].noun, KeptDraft.summary(kept), KeptDraft.title(kept)] {
@@ -371,6 +373,8 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
       ([.reply, .reply], "2 edited replies kept", "Edited replies"),
       ([.answer], "1 typed answer kept", "Kept text"),
       ([.question], "1 typed question kept", "Kept text"),
+      ([.optionReply], "1 typed reply kept", "Kept text"),
+      ([.pauseLink], "1 typed link kept", "Kept text"),
       ([.answer, .reply], "2 typed texts kept", "Kept text"),
     ] as [([KeptDraft.Kind], String, String)])
   func theStripAndTheTitleNameWhatTheyHold(_ kinds: [KeptDraft.Kind], _ summary: String, _ title: String) {

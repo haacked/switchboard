@@ -2,18 +2,22 @@ import SwiftUI
 import SwitchboardCore
 
 extension TextOption {
-  /// Runs the option's action with the trimmed text. A pause takes only a link to a Slack thread. For any other text
-  /// it sends nothing and returns the refusal.
+  /// Runs the action of `option`, which the user saw under the number, with the trimmed text. sbd refuses the text
+  /// when the option's label or action changed since then. A pause takes only a link to a Slack thread. For any other
+  /// text it sends nothing and returns the refusal.
   @discardableResult
   static func submit(
-    _ text: Binding<String>, session: String, ref: String, option number: Int, action: TriageAction,
+    _ text: Binding<String>, session: String, ref: String, option number: Int, _ option: TriageOption,
     to model: BoardModel
   ) -> String? {
     var link: String?
-    if action == .pause, !text.wrappedValue.isBlank {
+    if option.action == .pause, !text.wrappedValue.isBlank {
       do { link = try SlackThreadRef.requireLink(text.wrappedValue) } catch { return "\(error)" }
     }
-    submit(text) { model.choose(session, ref: ref, option: number, action: action, text: link ?? $0, sent: $1) }
+    submit(text) {
+      model.choose(
+        session, ref: ref, option: number, action: option.action, label: option.label, text: link ?? $0, sent: $1)
+    }
     return nil
   }
 
