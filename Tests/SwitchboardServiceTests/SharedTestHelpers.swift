@@ -189,6 +189,12 @@ extension Service {
     return LargeStackThread.run { service.handle(request, origin: origin, caller: caller) }
   }
 
+  /// Runs the tick. It keeps the panes that the service's snapshot holds, because a stub tmux lists none.
+  func tickKeepingPanes() throws {
+    queue.sync { mac.snapshot.taken = .max }
+    try onLargeStack { self.tick() }
+  }
+
   /// Drops what sbd keeps in memory of the session, then builds it from the store as a start does.
   func reload(_ id: String) throws {
     try queue.sync {
@@ -219,6 +225,12 @@ extension Service {
 func onLargeStack<T: Sendable>(_ body: @escaping () throws -> T) throws -> T {
   nonisolated(unsafe) let body = body
   return try LargeStackThread.run { Result(catching: body) }.get()
+}
+
+/// Runs `body` on the service's state queue, with the stack that `onLargeStack` gives it.
+func onQueue<T: Sendable>(_ service: Service, _ body: @escaping () throws -> T) throws -> T {
+  nonisolated(unsafe) let body = body
+  return try onLargeStack { try service.queue.sync { try body() } }
 }
 
 /// Runs `sql` on the database of the home.
