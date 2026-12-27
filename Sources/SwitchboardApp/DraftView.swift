@@ -47,20 +47,16 @@ enum DraftCopy {
     return pasteboard.writeObjects([item])
   }
 
-  /// The folder of the last copied image's file.
-  private static var copiedFolder: URL?
-
-  /// Writes the image to a file with its name, in a folder of its own that only the user can read, and removes the
-  /// file of the copy before it. Returns nil when it can't write the file.
+  /// Writes the image to a file with its name, in a folder of its own that only the user can read. Returns nil when it
+  /// can't write the file. An app that took an earlier copy can read that copy's file later, so only the system removes
+  /// the files.
   private static func copiedFile(_ image: MessageField.Draft.Image) -> URL? {
     let files = FileManager.default
-    if let copiedFolder { try? files.removeItem(at: copiedFolder) }
     let folder = files.temporaryDirectory.appendingPathComponent("switchboard-copied-image-\(UUID().uuidString)")
     // A name from the saved drafts can hold a path.
     let file = folder.appendingPathComponent((image.name as NSString).lastPathComponent)
     do {
       try files.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      copiedFolder = folder
       try image.data.write(to: file)
     } catch {
       try? files.removeItem(at: folder)

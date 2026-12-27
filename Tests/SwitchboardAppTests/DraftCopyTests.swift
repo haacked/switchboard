@@ -94,10 +94,9 @@ enum CopiedImage: CaseIterable {
     }
   }
 
-  /// A paste into a message field attaches the file that the user attached, and not a picture of it. A later copy or
-  /// the system can remove the copy's file before the paste.
-  @Test(arguments: CopiedImage.allCases, [false, true])
-  func aCopiedImageKeepsItsBytesAndItsName(_ image: CopiedImage, fileGone: Bool) throws {
+  /// A paste into a message field attaches the file that the user attached, and not a picture of it.
+  @Test(arguments: CopiedImage.allCases)
+  func aCopiedImageKeepsItsBytesAndItsName(_ image: CopiedImage) throws {
     let data = image.data
     try #require((NSImage(data: data) != nil) == image.decodes)
     if image == .twoFrameGIF {
@@ -110,7 +109,6 @@ enum CopiedImage: CaseIterable {
       defer { Self.removeCopiedFile(board) }
 
       #expect(DraftCopy.copy(attached, to: board))
-      if fileGone { Self.removeCopiedFile(board) }
 
       let pasted = MessageField.Draft()
       #expect(pasted.paste(from: board))
@@ -125,20 +123,30 @@ enum CopiedImage: CaseIterable {
     }
   }
 
-  /// Another app can put any bytes under an image's type.
-  @Test func bytesThatAreNoImageDoNotStandInForAMissingFile() {
+  /// Another app can put a preview beside its file, and the preview must not attach under the file's name.
+  @Test(arguments: [1, 2], [false, true])
+  func aPasteNeverSwapsAFileForTheImageBesideIt(items: Int, tooLarge: Bool) throws {
+    let folder = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let file = URL(fileURLWithPath: "\(folder)/demo.gif")
+    if tooLarge {
+      try (CopiedImage.twoFrameGIF.data + Data(count: Attachments.totalLimit)).write(to: file)
+    }
     withPasteboard { board in
-      let item = NSPasteboardItem()
-      let missing = URL(fileURLWithPath: "\(NSTemporaryDirectory())gone-\(UUID().uuidString)/shot.png")
-      item.setString(missing.absoluteString, forType: .fileURL)
-      item.setData(Data([1, 2, 3]), forType: .png)
-      board.writeObjects([item])
+      board.writeObjects(
+        (0..<items).map { _ in
+          let item = NSPasteboardItem()
+          item.setString(file.absoluteString, forType: .fileURL)
+          item.setData(MessageAttachmentTests.png, forType: .png)
+          item.setData(CopiedImage.twoFrameGIF.data, forType: NSPasteboard.PasteboardType(UTType.gif.identifier))
+          return item
+        })
       let pasted = MessageField.Draft()
 
       #expect(pasted.paste(from: board))
 
       #expect(pasted.images.isEmpty)
-      #expect(pasted.error == "shot.png isn't an image.")
+      #expect(pasted.error?.contains("demo.gif") == true)
     }
   }
 
@@ -176,20 +184,25 @@ enum CopiedImage: CaseIterable {
     }
   }
 
-  @Test func aSecondCopyRemovesTheFirstCopysFile() throws {
+  /// An app that took the first copy can read its file later, and a clipboard manager can put the copy back. The second
+  /// copy fails when its image has no name.
+  @Test(arguments: ["shot.png", ""])
+  func aSecondCopyKeepsTheFirstCopysFile(secondName: String) throws {
     let field = MessageField.Draft()
     field.append(name: "shot.png", data: MessageAttachmentTests.png)
-    let image = try #require(field.images.first)
+    field.append(name: secondName, data: CopiedImage.twoFrameGIF.data)
     try withPasteboard { board in
-      defer { Self.removeCopiedFile(board) }
-      DraftCopy.copy(image, to: board)
+      DraftCopy.copy(field.images[0], to: board)
       let first = try #require(board.fileURLs.first)
+      defer {
+        Self.removeCopiedFile(board)
+        try? FileManager.default.removeItem(at: first.deletingLastPathComponent())
+      }
 
-      DraftCopy.copy(image, to: board)
+      #expect(DraftCopy.copy(field.images[1], to: board) == !secondName.isEmpty)
 
-      let second = try #require(board.fileURLs.first)
-      #expect(!FileManager.default.fileExists(atPath: first.deletingLastPathComponent().path))
-      #expect(FileManager.default.fileExists(atPath: second.path))
+      #expect(try Data(contentsOf: first) == MessageAttachmentTests.png)
+      #expect((board.fileURLs == [first]) == secondName.isEmpty)
     }
   }
 
