@@ -206,7 +206,7 @@ public enum ClaudeScreen {
   static let accountFooter = "enter to confirm · esc to exit"
 
   /// The screen's lines without their SGR and OSC sequences.
-  private static func plainLines(_ screen: String) -> [String] { styledLines(screen).map { String($0.map(\.char)) } }
+  static func plainLines(_ screen: String) -> [String] { styledLines(screen).map { String($0.map(\.char)) } }
 
   private static func trimmed(_ line: String) -> String { line.trimmingCharacters(in: .whitespaces) }
 

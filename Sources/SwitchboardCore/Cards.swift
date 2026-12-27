@@ -477,6 +477,10 @@ extension SessionFacts {
   /// The open card for a dialog that Claude Code shows as it starts, as `Card.Kind.isStartupDialog` decides.
   public var startupDialogCard: Card? { cards.first { $0.kind.isStartupDialog } }
 
+  /// Whether claude runs at a dialog that it shows as it starts, or at a startup screen that sbd can't read. A stop
+  /// there would lose what the user has yet to answer.
+  public var atStartupDialog: Bool { startupDialogCard != nil || startupScreen == .unread }
+
   /// Whether the session waits on a prompt that only the user can answer, as `Triage.hasBlockingPrompt` decides.
   public var hasBlockingPrompt: Bool {
     Triage.hasBlockingPrompt(cards: cards, openPrompt: openPermission != nil || openQuestion != nil)

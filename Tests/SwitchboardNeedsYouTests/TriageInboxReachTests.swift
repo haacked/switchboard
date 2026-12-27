@@ -86,8 +86,10 @@ let blockedWorkShapes: [BlockedWorkShape] = BlockedClaude.allCases.flatMap { blo
   [
     BlockedWorkShape(blocked: blocked, left: .nothing, source: .rule),
     BlockedWorkShape(blocked: blocked, left: .summaryCard, source: .session),
-    // Claude never got the held message, so the missing prompt box leads the question that came before it.
-    BlockedWorkShape(blocked: blocked, left: .replyThatAsks, source: blocked == .promptBoxMissing ? .rule : .fallback),
+    // Claude never got the held message or the launch's prompt, so the block leads the question that came before it.
+    BlockedWorkShape(
+      blocked: blocked, left: .replyThatAsks,
+      source: [.promptBoxMissing, .startupScreen, .startupExit].contains(blocked) ? .rule : .fallback),
     BlockedWorkShape(blocked: blocked, left: .plainReply, source: .rule),
   ]
 }
@@ -95,9 +97,20 @@ let blockedWorkShapes: [BlockedWorkShape] = BlockedClaude.allCases.flatMap { blo
 /// What sbd records when the screen of a session with a held message shows no prompt box, and when the box is back.
 func promptBoxEvent(_ t: Int64, shown: Bool) -> Event { event("prompt_box", t, ["shown": .bool(shown)]) }
 
+/// What sbd records when a launch's screen shows something that it can't read, and when it can read the screen again.
+func startupScreenEvent(_ t: Int64, known: Bool) -> Event { event("startup_screen", t, ["known": .bool(known)]) }
+
+/// A launch whose claude shows a screen that sbd can't read.
+func unreadLaunch(_ kind: String = "started", prompt: String? = "hello") -> [Event] {
+  [
+    event(kind, 1, ["prompt": prompt.map(JSON.string) ?? .null]), event("running", 2),
+    startupScreenEvent(5, known: false),
+  ]
+}
+
 /// A claude that can't go on until the user fixes something (#647), and the event after which it runs again.
 enum BlockedClaude: String, CaseIterable, Sendable, CustomTestStringConvertible {
-  case trustExit, codeModeRefusal, loginFailure, promptBoxMissing
+  case trustExit, codeModeRefusal, loginFailure, promptBoxMissing, startupScreen, startupExit
 
   var events: [Event] {
     switch self {
@@ -105,17 +118,22 @@ enum BlockedClaude: String, CaseIterable, Sendable, CustomTestStringConvertible 
     case .codeModeRefusal: codeModeRefusedResume()
     case .loginFailure: stoppedTurn()
     case .promptBoxMissing: [promptBoxEvent(5, shown: false)]
+    case .startupScreen: unreadLaunch()
+    case .startupExit: unreadLaunch() + [event("exited", 6)]
     }
   }
 
-  /// A launch, a resume, the user's next prompt, or a prompt box that is back. `SessionFacts.apply` clears the trust
-  /// exit and the refusal on `started` and `resumed`, and the failed login on a prompt.
+  /// A launch, a resume, the user's next prompt, a prompt box that is back, or a startup screen that sbd can read.
+  /// `SessionFacts.apply` clears the trust exit and the refusal on `started` and `resumed`, and the failed login on a
+  /// prompt.
   var clearing: Event {
     switch self {
     case .trustExit: event("started", 10, ["prompt": "hello"])
     case .codeModeRefusal: event("resumed", 10, ["trigger": "send"])
     case .loginFailure: event("UserPromptSubmit", 10, ["prompt": "try again"])
     case .promptBoxMissing: promptBoxEvent(10, shown: true)
+    case .startupScreen: startupScreenEvent(10, known: true)
+    case .startupExit: event("started", 10, ["prompt": "hello"])
     }
   }
 
@@ -207,6 +225,26 @@ let inboxShapes: [InboxShape] = [
   InboxShape(
     name: "a held message with no prompt box on a done session",
     events: { BlockedClaude.promptBoxMissing.events }, done: true, work: false, conversation: false),
+  InboxShape(
+    name: "a startup screen that sbd can't read", events: { BlockedClaude.startupScreen.events }, work: true,
+    conversation: true),
+  InboxShape(
+    name: "a send card and a startup screen that sbd can't read",
+    events: { [TriageConversations.earlySend] + BlockedClaude.startupScreen.events }, work: true, conversation: true),
+  InboxShape(
+    name: "a startup screen that sbd can read again",
+    events: { BlockedClaude.startupScreen.events + [BlockedClaude.startupScreen.clearing] }, work: false,
+    conversation: false),
+  InboxShape(
+    name: "a startup screen that sbd can't read on a done session", events: { BlockedClaude.startupScreen.events },
+    done: true, work: false, conversation: false),
+  InboxShape(
+    name: "an exit at a startup screen that sbd can't read", events: { BlockedClaude.startupExit.events }, work: true,
+    conversation: true),
+  InboxShape(
+    name: "an exit at a startup screen that sbd can't read, then a launch",
+    events: { BlockedClaude.startupExit.events + [BlockedClaude.startupExit.clearing] }, work: false,
+    conversation: false),
   InboxShape(
     name: "a rate-limit StopFailure", events: { stoppedTurn(error: "rate_limit") }, work: true, conversation: false),
   InboxShape(
@@ -403,8 +441,8 @@ extension TriageInboxReach {
     #expect(!ChatMark.needsMe(s))
   }
 
-  /// An acknowledgment moves a trust exit, a Code Mode refusal, and a missing prompt box to Waiting. A failed login
-  /// stays Needs you (`Verdict.loginFailed`), so it keeps its item and its mark.
+  /// An acknowledgment moves every blocked claude but a failed login to Waiting. A failed login stays Needs you
+  /// (`Verdict.loginFailed`), so it keeps its item and its mark.
   @Test(arguments: BlockedClaude.allCases, conversationKinds)
   func anAcknowledgmentKeepsOnlyAFailedLoginsItemAndMark(_ blocked: BlockedClaude, _ kind: SessionKind) throws {
     let session = self.session(kind, done: false)
@@ -427,7 +465,8 @@ extension TriageInboxReach {
 
 /// What a session held before its pause, which must not give the due pause's item.
 enum HeldBeforePause: CaseIterable, Sendable {
-  case nothing, summaryCard, sendCard, trustExit, codeModeRefusal, loginFailure, promptBoxMissing
+  case nothing, summaryCard, sendCard, trustExit, codeModeRefusal, loginFailure, promptBoxMissing, startupScreen
+  case startupExit
 
   func events() throws -> [Event] {
     switch self {
@@ -438,6 +477,8 @@ enum HeldBeforePause: CaseIterable, Sendable {
     case .codeModeRefusal: BlockedClaude.codeModeRefusal.events
     case .loginFailure: BlockedClaude.loginFailure.events
     case .promptBoxMissing: BlockedClaude.promptBoxMissing.events
+    case .startupScreen: BlockedClaude.startupScreen.events
+    case .startupExit: BlockedClaude.startupExit.events
     }
   }
 }
@@ -520,7 +561,11 @@ enum HeldBeforePause: CaseIterable, Sendable {
   }
 
   /// The pause's verdict leads, so a claude that was blocked before the pause gives the pause's item and no flag.
-  @Test(arguments: conversationKinds, [HeldBeforePause.trustExit, .codeModeRefusal, .loginFailure, .promptBoxMissing])
+  @Test(
+    arguments: conversationKinds,
+    [
+      HeldBeforePause.trustExit, .codeModeRefusal, .loginFailure, .promptBoxMissing, .startupScreen, .startupExit,
+    ])
   func aDuePauseOverABlockedClaudeIsNotClaudeBlocked(_ kind: SessionKind, _ held: HeldBeforePause) throws {
     var session = TriageInboxReach().session(kind, done: false)
     session.pause = pause(.reminder)

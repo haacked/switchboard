@@ -1,0 +1,309 @@
+import Foundation
+import SwitchboardCore
+import Testing
+
+@testable import SwitchboardService
+
+/// What sbd does with each check of a launch's screen before claude's first hook (#954). The facts and the checks use
+/// times that the test sets, so no test waits.
+@Suite(.timeLimit(.minutes(1))) struct StartupScreenServiceTests {
+  static let launch: Int64 = 1_000
+  /// The first check, after the tick marked claude as running.
+  static let first: Int64 = 20_000
+  static let limit = Service.startupScreenMs
+
+  /// One thing that happens on the state queue, at a time after `first`.
+  enum Step: Sendable {
+    case check(Int64, ClaudeScreen.StartupReading, launch: Int64 = StartupScreenServiceTests.launch)
+    /// An event that claude or sbd recorded.
+    case event(Int64, String, [String: JSON] = [:])
+  }
+
+  /// Adds a session whose claude started at `launch` and sent no hook, and folds the events into its facts.
+  static func addSession(_ service: Service, _ events: [Event] = []) throws {
+    try service.addLive("s1", name: "t")
+    service.queue.sync {
+      for e in [event("started", launch, ["prompt": "hello"]), event("running", launch + 10_000)] + events {
+        service.entries["s1"]?.facts.apply(e)
+      }
+    }
+  }
+
+  static func run(_ service: Service, _ steps: [Step]) {
+    service.queue.sync {
+      for step in steps {
+        switch step {
+        case .check(let t, let reading, let launch):
+          service.noteStartupScreen("s1", reading, launch: launch, now: first + t)
+        case .event(let t, let kind, let data):
+          service.entries["s1"]?.facts.apply(event(kind, first + t, data))
+        }
+      }
+    }
+  }
+
+  static func screenEvents(_ service: Service) throws -> [Event] {
+    try service.queue.sync { try service.store.events(session: "s1", kinds: ["startup_screen"]) }
+  }
+
+  /// The `known` of each `startup_screen` event that the steps recorded on a new session.
+  static func known(after steps: [Step]) throws -> [Bool?] {
+    var known: [Bool?] = []
+    try withService { service, _ in
+      try addSession(service)
+      run(service, steps)
+      known = try screenEvents(service).map { $0.data["known"]?.bool }
+    }
+    return known
+  }
+
+  // MARK: The threshold
+
+  @Test func anUnknownScreenForLessThanTheLimitRecordsNothing() throws {
+    #expect(try Self.known(after: [.check(0, .unknown), .check(Self.limit - 1, .unknown)]) == [])
+  }
+
+  @Test func anUnknownScreenForTheLimitIsRecordedOnce() throws {
+    let steps: [Step] = [
+      .check(0, .unknown), .check(Self.limit, .unknown), .check(Self.limit + 2_000, .unknown),
+      .check(3 * Self.limit, .unknown),
+    ]
+
+    #expect(try Self.known(after: steps) == [false])
+  }
+
+  // MARK: A blank screen
+
+  @Test func aBlankScreenNeverRecords() throws {
+    let steps: [Step] = [.check(0, .blank), .check(Self.limit, .blank), .check(3 * Self.limit, .blank)]
+
+    #expect(try Self.known(after: steps) == [])
+  }
+
+  @Test func aBlankScreenDoesNotStartTheCount() throws {
+    let steps: [Step] = [.check(0, .blank), .check(Self.limit, .unknown), .check(2 * Self.limit - 1, .unknown)]
+
+    #expect(try Self.known(after: steps) == [])
+    #expect(try Self.known(after: steps + [.check(2 * Self.limit, .unknown)]) == [false])
+  }
+
+  @Test func aBlankScreenDoesNotEndTheCount() throws {
+    let steps: [Step] = [.check(0, .unknown), .check(10_000, .blank), .check(Self.limit, .unknown)]
+
+    #expect(try Self.known(after: steps) == [false])
+  }
+
+  @Test func aBlankScreenAtTheLimitRecordsNothing() throws {
+    #expect(try Self.known(after: [.check(0, .unknown), .check(Self.limit, .blank)]) == [])
+  }
+
+  @Test func aBlankScreenAfterTheRecordDoesNotSayThatSbdCanReadIt() throws {
+    let steps: [Step] = [.check(0, .unknown), .check(Self.limit, .unknown), .check(Self.limit + 2_000, .blank)]
+
+    #expect(try Self.known(after: steps) == [false])
+  }
+
+  // MARK: A known screen
+
+  @Test func aKnownScreenNeverRecords() throws {
+    let steps: [Step] = [.check(0, .known), .check(Self.limit, .known), .check(3 * Self.limit, .known)]
+
+    #expect(try Self.known(after: steps) == [])
+  }
+
+  @Test func aKnownScreenStartsTheCountAgain() throws {
+    let steps: [Step] = [
+      .check(0, .unknown), .check(10_000, .known), .check(12_000, .unknown), .check(11_999 + Self.limit, .unknown),
+    ]
+
+    #expect(try Self.known(after: steps) == [])
+    #expect(try Self.known(after: steps + [.check(12_000 + Self.limit, .unknown)]) == [false])
+  }
+
+  @Test func aKnownScreenAfterTheRecordIsRecordedOnce() throws {
+    let steps: [Step] = [
+      .check(0, .unknown), .check(Self.limit, .unknown), .check(Self.limit + 2_000, .known),
+      .check(Self.limit + 4_000, .known),
+    ]
+
+    #expect(try Self.known(after: steps) == [false, true])
+  }
+
+  // MARK: Hooks, launches, and cards
+
+  @Test(arguments: ["SessionStart", "UserPromptSubmit", "SessionEnd"])
+  func checksAfterAHookAreIgnored(_ hook: String) throws {
+    let steps: [Step] = [
+      .check(0, .unknown), .event(1_000, hook), .check(Self.limit, .unknown), .check(3 * Self.limit, .unknown),
+    ]
+
+    #expect(try Self.known(after: steps) == [])
+  }
+
+  /// Claude can end between the capture of its screen and the check.
+  @Test(arguments: ["exited", "stopped"])
+  func aCheckAfterClaudeEndedRecordsNothing(_ ending: String) throws {
+    let steps: [Step] = [.check(0, .unknown), .event(10_000, ending), .check(Self.limit, .unknown)]
+
+    #expect(try Self.known(after: steps) == [])
+  }
+
+  @Test func aNewLaunchStartsTheCountAgain() throws {
+    let relaunch = Self.first + 10_000
+    let steps: [Step] = [
+      .check(0, .unknown), .event(10_000, "resumed", ["prompt": "again"]), .event(11_000, "running"),
+      .check(12_000, .unknown, launch: relaunch), .check(11_999 + Self.limit, .unknown, launch: relaunch),
+    ]
+
+    #expect(try Self.known(after: steps) == [])
+    #expect(try Self.known(after: steps + [.check(12_000 + Self.limit, .unknown, launch: relaunch)]) == [false])
+  }
+
+  @Test func checksOfAnEarlierLaunchsScreenAreIgnored() throws {
+    let steps: [Step] = [
+      .event(0, "resumed"), .event(1_000, "running"), .check(2_000, .unknown), .check(2_000 + 2 * Self.limit, .unknown),
+    ]
+
+    #expect(try Self.known(after: steps) == [])
+  }
+
+  @Test func aKnownScreenOfAnEarlierLaunchDoesNotSayThatSbdCanReadThisOne() throws {
+    let steps: [Step] = [
+      .check(0, .unknown), .check(Self.limit, .unknown), .check(Self.limit + 2_000, .known, launch: Self.launch - 1),
+    ]
+
+    #expect(try Self.known(after: steps) == [false])
+  }
+
+  @Test(arguments: ["trust_dialog", "servers_dialog"])
+  func anOpenStartupCardStopsTheRecord(_ dialog: String) throws {
+    let data: [String: JSON] = ["launch": .number(Double(Self.launch)), "prompt": "hello", "folder": "/w/repo"]
+    let steps: [Step] = [
+      .event(0, dialog, data), .check(1_000, .unknown), .check(1_000 + Self.limit, .unknown),
+      .check(3 * Self.limit, .unknown),
+    ]
+
+    #expect(try Self.known(after: steps) == [])
+  }
+
+  // MARK: A restart of sbd
+
+  /// A restarted sbd reads the facts from the log and has no count.
+  @Test(arguments: [ClaudeScreen.StartupReading.unknown, .blank, .known])
+  func afterARestartOnlyAKnownScreenAddsAnEvent(_ reading: ClaudeScreen.StartupReading) throws {
+    let expected: [Bool?] = reading == .known ? [false, true] : [false]
+    try withService { service, _ in
+      try Self.addSession(service)
+      Self.run(service, [.check(0, .unknown), .check(Self.limit, .unknown)])
+      try Self.addSession(service, try Self.screenEvents(service))
+
+      Self.run(service, [.check(2 * Self.limit, reading), .check(4 * Self.limit, reading)])
+
+      #expect(try Self.screenEvents(service).map { $0.data["known"]?.bool } == expected)
+    }
+  }
+
+  // MARK: Reading the pane
+
+  /// A tmux whose panes all show a dialog that sbd has no reader for.
+  static let tmux = """
+    case "$*" in *capture-pane*) cat <<'END'
+    ────────────────────────────────────────
+     Try the new renderer?
+
+     ❯ Try it
+       Not now
+     ? for details
+    END
+    esac
+    """
+
+  /// Runs the check of the startup screens on a claude whose pane shows that dialog, at the start and at the end of the
+  /// limit. `prepare` runs on the state queue before the first check. With `failing`, tmux can't capture the pane at
+  /// the end of the limit, and one more check follows once it can. The result holds what each later check left.
+  private func checks(
+    failing: Bool = false, _ prepare: @escaping @Sendable (Service) throws -> Void = { _ in }
+  ) throws -> [[Bool?]] {
+    let b = try SaveBench()
+    try b.add(b.work())
+    let stub = "\(b.home.path)/tmux-stub"
+    try writeStub(stub, Self.tmux)
+    let service = b.service
+    var known: [[Bool?]] = []
+    try withSleepingChild { child in
+      let pid = Int(child.processIdentifier)
+      try onQueue(service) {
+        service.record("s1", "started", ["prompt": "hello"])
+        service.record("s1", "running")
+        service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(pid)
+        service.mac.snapshot.claudePids["s1"] = pid
+        try prepare(service)
+      }
+      service.noteStartupDialogs()
+      service.queue.sync { service.entries["s1"]?.unreadStartup?.since -= Self.limit }
+      for tmux in failing ? ["echo down >&2; exit 1", Self.tmux] : [Self.tmux] {
+        try writeStub(stub, tmux)
+        service.noteStartupDialogs()
+        known.append(try Self.screenEvents(service).map { $0.data["known"]?.bool })
+      }
+    }
+    return known
+  }
+
+  @Test func sbdReadsThePaneOfAClaudeThatSentNoHook() throws {
+    #expect(try checks() == [[false]])
+  }
+
+  @Test func aFailedCaptureNeitherRecordsNorEndsTheCount() throws {
+    #expect(try checks(failing: true) == [[], [false]])
+  }
+
+  /// An unknown dialog can follow a known one.
+  @Test(arguments: ["trust_dialog", "servers_dialog"])
+  func sbdReadsThePaneAfterAStartupCardWasAnswered(_ dialog: String) throws {
+    let known = try checks { service in
+      let launch = try #require(service.entries["s1"]?.facts.lastLaunch)
+      service.record("s1", dialog, ["launch": .number(Double(launch)), "prompt": "hello", "folder": "/w/repo"])
+      let card = try #require(service.entries["s1"]?.facts.startupDialogCard)
+      service.record("s1", "answered", ["card": .number(Double(card.id)), "behavior": "allow"])
+      try #require(service.entries["s1"]?.facts.startupDialogCard == nil)
+    }
+
+    #expect(known == [[false]])
+  }
+
+  /// The relaunch carries no prompt, so a stop at the screen would lose the launch's prompt.
+  @Test func aChangeOfMCPServersDoesNotStopClaudeAtTheScreen() throws {
+    let b = try SaveBench()
+    try b.add(b.work())
+    let service = b.service
+    try withSleepingChild { child in
+      let pid = Int(child.processIdentifier)
+      func relaunchPhase(known: Bool) -> Service.MCPRelaunch? {
+        service.queue.sync {
+          service.record("s1", "startup_screen", ["known": .bool(known)])
+          service.entries["s1"]?.mcpRelaunch = .pending
+          service.applyMCPChanges(now: nowMs())
+          return service.entries["s1"]?.mcpRelaunch
+        }
+      }
+      service.queue.sync {
+        service.record("s1", "started", ["prompt": "hello"])
+        service.record("s1", "running")
+        service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(pid)
+        service.mac.snapshot.claudePids["s1"] = pid
+      }
+
+      #expect(relaunchPhase(known: false) == .pending)
+      #expect(relaunchPhase(known: true) == .stopping)
+    }
+  }
+
+  @Test func sbdDoesNotReadThePaneAfterAHook() throws {
+    #expect(try checks { $0.record("s1", "SessionStart", ["source": "startup"]) } == [[]])
+  }
+
+  @Test func sbdDoesNotReadThePaneOfACodexSession() throws {
+    #expect(try checks { $0.entries["s1"]?.session.agent = .codex } == [[]])
+  }
+}

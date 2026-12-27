@@ -448,7 +448,7 @@ extension Service {
       case (.running(let pid), .pending):
         // A stop would lose a background job's result or an open startup dialog.
         guard canTakeNotice(e, now: now), !e.facts.exiting,
-          backgroundJobs(pid, in: processes(of: id)) == 0, e.facts.startupDialogCard == nil
+          backgroundJobs(pid, in: processes(of: id)) == 0, !e.facts.atStartupDialog
         else { continue }
         entries[id]?.mcpRelaunch = .stopping
         try? stop(id, reason: "its MCP servers changed")

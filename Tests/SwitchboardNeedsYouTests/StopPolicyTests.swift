@@ -48,6 +48,20 @@ import Testing
     #expect(!policy.idleStopDue(c, now: 10_000_000))
   }
 
+  /// A stop there would end claude at a dialog that waits for the user.
+  @Test func aClaudeAtAStartupScreenThatSbdCannotReadIsNeverStoppedForBeingIdle() throws {
+    let c = idle(events: [startupScreenEvent(1, known: false)])
+    try #require(c.facts.live)
+
+    #expect(!policy.isQuiet(c))
+    #expect(!policy.idleStopDue(c, now: 10_000_000))
+    #expect(policy.capOrder([c], now: 10_000_000).isEmpty)
+  }
+
+  @Test func aClaudeWhoseStartupScreenSbdCanReadAgainIsQuiet() {
+    #expect(policy.isQuiet(idle(events: [startupScreenEvent(1, known: false), startupScreenEvent(2, known: true)])))
+  }
+
   @Test func theIdleStopIsDueAfterIdleStopSeconds() {
     #expect(!policy.idleStopDue(idle(start: 1000), now: 1000 + 600_000 - 1))
     #expect(policy.idleStopDue(idle(start: 1000), now: 1000 + 600_000))

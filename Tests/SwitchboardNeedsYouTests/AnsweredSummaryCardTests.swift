@@ -74,7 +74,7 @@ import Testing
   }
 
   /// The message goes back to the queue when claude exits at a dialog. No prompt dropped the card.
-  @Test(arguments: [BlockedClaude.trustExit, .codeModeRefusal, .loginFailure])
+  @Test(arguments: [BlockedClaude.trustExit, .codeModeRefusal, .loginFailure, .startupScreen, .startupExit])
   func anAnsweredCardGivesWayToAnotherBlock(_ blocked: BlockedClaude) throws {
     // A failed login's own prompt would drop the card.
     let block = blocked == .loginFailure ? Array(blocked.events.dropFirst()) : blocked.events

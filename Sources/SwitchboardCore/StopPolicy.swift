@@ -56,12 +56,12 @@ public struct StopPolicy: Sendable {
   var idleStopMs: Int64 { Int64(idleStopSeconds) * 1000 }
 
   /// Whether claude sits idle with nothing that a stop would lose: no turn,
-  /// prompt, startup dialog, queued or in-flight message, or background job,
+  /// prompt, startup dialog, startup screen that sbd can't read, queued or in-flight message, or background job,
   /// and no terminal on screen. The idle stop and the live cap both need it.
   public func isQuiet(_ c: Claude) -> Bool {
     let f = c.facts
     return f.live && !f.turnRunning && f.openPermission == nil && f.openQuestion == nil
-      && f.startupDialogCard == nil
+      && !f.atStartupDialog
       && !c.messageWaiting && !c.attached && c.jobs == 0
   }
 

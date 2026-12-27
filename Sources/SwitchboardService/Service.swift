@@ -85,6 +85,9 @@ public final class Service {
     var unseenHeldText: UnseenHeldText?
     /// When a check for a held message first found no prompt box on the screen, until a check finds one.
     var noPromptBoxSince: Int64?
+    /// The launch whose startup screen sbd couldn't read, and when a check first found that. A check that reads the
+    /// screen clears it.
+    var unreadStartup: (launch: Int64?, since: Int64)?
     /// Counts the calls to `deliverPending`. Only the newest call's timer
     /// pastes, so a held message keeps one retry timer however many messages
     /// queue behind it.
@@ -239,16 +242,16 @@ public final class Service {
 
   /// Makes the tick start claude again for the waiting messages when the last launch's claude exited before its
   /// SessionStart. The caller checks that claude is stopped. `resumeLaunch` stays set until the next launch, so later
-  /// ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act on, or
-  /// for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the dead pane
-  /// for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it reads that
-  /// pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have read it.
-  /// For the same reason, it adds nothing once sbd began a paste during the launch (#1150). The messages then wait for
-  /// the next start.
+  /// ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act on. That
+  /// includes a dialog that sbd couldn't read. It also adds nothing for a Code Mode refusal, which `codeModeRetry` or
+  /// the user handles. It waits until the tick has read the dead pane for such a refusal. No tick reads the pane of a
+  /// launch older than `CodeModeRefusal.windowMs`, so it reads that pane itself, on the state queue. sbd does not send
+  /// a launch's own prompt again, because claude may have read it. For the same reason, it adds nothing once sbd began
+  /// a paste during the launch (#1150). The messages then wait for the next start.
   func noteEarlyExit(_ id: String, now: Int64) {
     guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, !e.facts.startedSinceLaunch,
-      Self.tickMayLaunch(e, now: now), !e.facts.exitedAtTrust, !e.facts.exitedAtServers, e.pastesOpen == 0,
-      codeModeReadDue(id, now: now) == nil
+      Self.tickMayLaunch(e, now: now), !e.facts.exitedAtTrust, !e.facts.exitedAtServers,
+      e.facts.startupScreen == nil, e.pastesOpen == 0, codeModeReadDue(id, now: now) == nil
     else { return }
     noteCodeModeRefusalBeforeLaunch(id)
     // The read is still due when the session's host didn't answer it.

@@ -282,6 +282,9 @@
 # folder. See trust_dialog.
 # While $SB_HOME/ask-servers exists, it then shows Claude Code's new MCP
 # servers dialog. See servers_dialog.
+# While $SB_HOME/ask-startup-unknown exists, it then shows a made-up dialog
+# that sbd has no reader for, before SessionStart. Enter answers it. A lone
+# Escape exits with no hook. See unknown_dialog.
 # While $SB_HOME/ask-account exists, a resume shows Claude Code's account
 # dialog after its SessionStart. See account_dialog.
 # While $SB_HOME/ask-unknown exists, it shows a made-up dialog that sbd has no
@@ -1132,13 +1135,15 @@ account_dialog() {
   session=$fork
 }
 
-# unknown_dialog: a dialog that no Claude Code version draws. Its footer has
-# none of the words that sbd's dialog readers look for. It highlights "Try it"
-# first. Enter on either item closes it. A lone Escape, or any other escape
-# sequence such as the start of a bracketed paste, exits claude.
+# unknown_dialog <form>: a dialog that no Claude Code version draws. Its
+# footer has none of the words that sbd's dialog readers look for. It
+# highlights "Try it" first. Enter on either item closes it. A lone Escape, or
+# any other escape sequence such as the start of a bracketed paste, exits
+# claude. The form is alone, under-box, or startup, whose exit sends no hook.
+# A closed terminal also ends the startup form.
 unknown_dialog() {
-  local c rest under='' cursor=0 head items footer="? for details"
-  [ "$(cat "$SB_HOME/ask-unknown")" = under-box ] && under=1
+  local c rest under='' answered='' cursor=0 head items footer="? for details"
+  [ "$1" = under-box ] && under=1
   head=(" Try the new renderer?" "")
   items=("Try it" "Not now")
   stty -icanon -echo
@@ -1154,16 +1159,17 @@ unknown_dialog() {
       '[A' | OA) cursor=0 ;;
       '[B' | OB) cursor=1 ;;
       *)
-        hook SessionEnd '{"reason":"prompt_input_exit"}'
+        [ "$1" = startup ] || hook SessionEnd '{"reason":"prompt_input_exit"}'
         exit 0
         ;;
       esac
       erase
       draw "$cursor"
       ;;
-    '') break ;;
+    '') answered=1 && break ;;
     esac
   done
+  [ "$1" = startup ] && [ -z "$answered" ] && exit 0
   erase
   [ -n "$under" ] && printf '\033[3A\033[J'
   stty icanon echo
@@ -1711,6 +1717,7 @@ if [ -e "$SB_HOME/ask-trust" ] &&
   trust_dialog
 fi
 [ -e "$SB_HOME/ask-servers" ] && servers_dialog
+[ -e "$SB_HOME/ask-startup-unknown" ] && unknown_dialog startup
 # bash runs the trap only after a foreground command ends. The slow tool call
 # sleeps in the background and waits for the sleep. So SIGTERM ends it at
 # once, as SIGTERM ends a tool call of claude.
@@ -1763,7 +1770,7 @@ box() {
   boxed=0
 }
 unbox() { printf '\033[%dA\r\033[J' $((boxed + 1)); }
-[ -e "$SB_HOME/ask-unknown" ] && unknown_dialog
+[ -e "$SB_HOME/ask-unknown" ] && unknown_dialog "$(cat "$SB_HOME/ask-unknown")"
 box
 # tmux turns each LF of a paste into CR. The tty in cooked mode turns CR back
 # into LF. A pasted message therefore reaches read as several lines. A line

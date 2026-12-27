@@ -25,15 +25,20 @@ extension Service {
   }
 
   /// Reads the Claude pane of each claude that runs with no hook since its launch, and records the startup dialog that
-  /// it shows, which opens a card. It captures the screens off the state queue.
+  /// it shows, which opens a card, or that sbd can't read the screen. It captures the screens off the state queue.
   func noteStartupDialogs() {
-    let screens = claudeScreens { e in !e.facts.hookSinceLaunch && (trustDialogDue(e) || serversDialogDue(e)) }
+    let screens = claudeScreens { e in
+      !e.facts.hookSinceLaunch && supports(.promptBox, e.session)
+        && (e.facts.startupDialogCard == nil || trustDialogDue(e) || serversDialogDue(e))
+    }
     guard !screens.isEmpty else { return }
+    let readings = screens.map { ClaudeScreen.startupReading($0.screen) }
     queue.sync {
-      for s in screens {
+      for (s, reading) in zip(screens, readings) {
         guard let e = entries[s.id], e.facts.lastLaunch == s.launch, !e.facts.hookSinceLaunch else { continue }
         noteTrustDialog(s.id, e, screen: s.screen)
         noteServersDialog(s.id, e, screen: s.screen)
+        noteStartupScreen(s.id, reading, launch: s.launch, now: nowMs())
       }
     }
   }
