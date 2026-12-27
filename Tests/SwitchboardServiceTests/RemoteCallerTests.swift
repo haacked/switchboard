@@ -1088,8 +1088,7 @@ private struct CannedMachine: InertMachine {
     }
   }
 
-  /// `dialogClosed` lets a paste follow an Escape. A screen that got no answer shows no dialog, and must not
-  /// count as a closed one.
+  /// A screen that got no answer shows no dialog, and must not count as a closed one.
   @Test(.timeLimit(.minutes(1)))
   func aDialogDoesNotCountAsClosedFromAScreenThatGotNoAnswer() throws {
     try withScreenTmux("no dialog here\n") { b, service, folder in
@@ -1099,13 +1098,13 @@ private struct CannedMachine: InertMachine {
           id: 1, session: "s1", t: 0, kind: "PermissionRequest",
           data: ["tool_name": "Bash", "tool_input": ["command": "touch x"]]))
 
-      let answered = service.queue.sync { service.dialogClosed(card) }
+      let answered = service.queue.sync { service.screenAfterEscape(card) }
       try Data().write(to: URL(fileURLWithPath: "\(folder)/hang"))
       try b.set("short-timeouts", "")
-      let unanswered = service.queue.sync { service.dialogClosed(card) }
+      let unanswered = service.queue.sync { service.screenAfterEscape(card) }
 
-      #expect(answered)
-      #expect(!unanswered)
+      #expect(answered == .noDialog)
+      #expect(unanswered == .unreadable)
     }
   }
 }
