@@ -48,19 +48,9 @@ import Testing
   /// What the terminal shows once sbd pressed Escape.
   enum Screen: Sendable {
     case prompt, cardsDialog, wrappedDialog, anotherDialog, unreadable
-    /// The card's dialog, except that the first capture is blank, as when a redraw is under way.
-    case blankFrameThenCardsDialog
-    /// The card's dialog, except that the first and the third capture are blank.
-    case blankFramesApartThenCardsDialog
-
-    /// The captures after the Escape that are blank, counted from 1.
-    var blankCaptures: String {
-      switch self {
-      case .blankFrameThenCardsDialog: "1"
-      case .blankFramesApartThenCardsDialog: "1 3"
-      default: ""
-      }
-    }
+    /// The card's dialog, except that every capture after one of the dialog is blank, as when a redraw is under way.
+    /// The first capture is blank too.
+    case redrawnCardsDialog
   }
 
   /// A session whose claude runs and shows a card, and the log of the script that stands in for tmux.
@@ -117,7 +107,7 @@ import Testing
     let shown: String? =
       switch after {
       case .prompt: try screenFixture("prompt-empty")
-      case .cardsDialog, .blankFrameThenCardsDialog, .blankFramesApartThenCardsDialog: card
+      case .cardsDialog, .redrawnCardsDialog: card
       // Claude Code breaks a word that is wider than the pane.
       case .wrappedDialog:
         card.replacingOccurrences(of: "\n touch SB800284.txt", with: "\n touch SB8002\n 84.txt")
@@ -125,6 +115,7 @@ import Testing
       case .unreadable: nil
       }
     try shown?.write(toFile: "\(folder)/after", atomically: true, encoding: .utf8)
+    if after == .redrawnCardsDialog { try Data().write(to: URL(fileURLWithPath: "\(folder)/redraws")) }
     let result = pressFails ? "echo 'the test fails the key' >&2; exit 1" : ":"
     try writeStub(
       "\(folder)/tmux",
@@ -133,9 +124,14 @@ import Testing
       case "$*" in
         *capture-pane*)
           if [ -e '\(folder)/escaped' ]; then
-            n=$(($(cat '\(folder)/captures' 2>/dev/null || echo 0) + 1))
-            echo $n > '\(folder)/captures'
-            case ' \(after.blankCaptures) ' in *" $n "*) printf '\n\n' ;; *) cat '\(folder)/after' ;; esac
+            if [ -e '\(folder)/redraws' ] && [ ! -e '\(folder)/blank' ]; then
+              touch '\(folder)/blank'; printf '\n\n'
+            else
+              rm -f '\(folder)/blank'; cat '\(folder)/after'
+            fi
+          elif [ -e '\(folder)/database' ] && [ "$(/usr/bin/sqlite3 "$(cat '\(folder)/database')" \
+              "SELECT count(*) FROM events WHERE kind = 'card_message'")" -gt 0 ]; then
+            cat '\(folder)/other'
           else
             cat '\(folder)/before'
           fi ;;
@@ -228,31 +224,13 @@ import Testing
     }
   }
 
-  /// The screen changes only once the store took the message, because another connection holds the store's lock
-  /// until then.
+  /// The script that stands in for tmux shows the other screen once the log holds the message.
   @Test(arguments: [true, false]) func aDialogThatChangesDuringTheStoreWriteGetsNoKey(toAnother: Bool) throws {
     let answer = Answer.denyWithAMessage
     try withCard(answer) { b in
       let other = try screenFixture(toAnother ? answer.other.dialog : "prompt-empty")
       try other.write(toFile: "\(b.folder)/other", atomically: true, encoding: .utf8)
-      let writer = Process()
-      writer.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
-      writer.arguments = [
-        b.home.database, "BEGIN IMMEDIATE;",
-        ".shell touch '\(b.folder)/locked'; until [ -e '\(b.folder)/answering' ]; do sleep 0.05; done; sleep 0.5; "
-          + "cp '\(b.folder)/other' '\(b.folder)/before'",
-        "COMMIT;",
-      ]
-      try writer.run()
-      // The writer holds the lock until this file exists, so the screen changes only once the answer has started.
-      // The store waits 2 s for a lock, which is longer than the writer's sleep.
-      let answering = "\(b.folder)/answering"
-      defer {
-        FileManager.default.createFile(atPath: answering, contents: nil)
-        writer.waitUntilExit()
-      }
-      try #require(waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: "\(b.folder)/locked") })
-      try #require(FileManager.default.createFile(atPath: answering, contents: nil))
+      try b.home.database.write(toFile: "\(b.folder)/database", atomically: true, encoding: .utf8)
 
       let error = b.answer(answer)
 
@@ -295,8 +273,7 @@ import Testing
   @Test(
     arguments: [
       (Answer.denyWithAMessage, Screen.cardsDialog), (.answers, .cardsDialog), (.denyWithAMessage, .wrappedDialog),
-      (.denyWithAMessage, .blankFrameThenCardsDialog), (.answers, .blankFrameThenCardsDialog),
-      (.denyWithAMessage, .blankFramesApartThenCardsDialog), (.answers, .blankFramesApartThenCardsDialog),
+      (.denyWithAMessage, .redrawnCardsDialog), (.answers, .redrawnCardsDialog),
     ], [true, false])
   func anEscapeThatLeavesTheCardsDialogKeepsTheCard(_ shown: (Answer, Screen), pressFails: Bool) throws {
     try withCard(shown.0, after: shown.1, pressFails: pressFails) { b in
