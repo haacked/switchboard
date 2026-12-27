@@ -177,6 +177,8 @@ extension Service {
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
           logLine("can't start queued \(id): \(error)")
+          // The delay begins now, because `now` is from before the starts that this call ran.
+          noteFailedRelaunch(id, error, now: nowMs())
         }
       }
     }
