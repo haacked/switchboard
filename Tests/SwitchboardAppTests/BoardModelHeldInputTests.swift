@@ -540,6 +540,72 @@ func queuedSession(_ id: String = "a") -> SessionSummary {
     #expect(stub.ops == [])
   }
 
+  @Test func textTypedAfterEscGoesToTheKeptTextAndNeverToSbd() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.typed)
+    stub.hold("type-held")
+    let model = makeModel()
+    take(.text("x"), model)
+    await settle { !stub.requests("type-held").isEmpty }
+
+    take(.cancel, model)
+    take(.text("y"), model)
+    stub.release("type-held")
+    await settle { model.held.inputs["a"]?.isQuiet == true }
+    take(.text("z"), model)
+    await pastTheRetry()
+
+    #expect(model.held.kept["a"]?.text == "yz")
+    #expect(model.held.kept["a"]?.failures == 1)
+    #expect(model.held.notices["a"] == "The text is already in the prompt.")
+    #expect(stub.requests("type-held").map { $0["text"] } == ["x"])
+  }
+
+  /// A dropped file that arrives after the discard finds another count and is not pasted, also once the hold ended.
+  @Test(arguments: [true, false])
+  func onlyTheCancelThatDiscardsCountsADiscard(inFlight: Bool) async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.typed)
+    stub.hold("type-held")
+    let model = inFlight ? makeModel() : makeModel([queuedSession()])
+    let capture = model.terminalCapture(for: "a")
+    let atDrop = capture.discards()
+    take(.text("x"), model)
+    if inFlight { await settle { !stub.requests("type-held").isEmpty } }
+    let hold = try #require(capture.hold())
+    #expect(capture.discards() == atDrop)
+
+    take(.cancel, model)
+    #expect(capture.discards() == atDrop + 1)
+    #expect(capture.hold() == hold)
+    #expect(model.held.inputs["a"]?.isCancelling == inFlight)
+
+    take(.text("y"), model)
+    take(.cancel, model)
+    #expect(capture.discards() == atDrop + 1)
+
+    stub.release("type-held")
+    await settle { model.held.inputs["a"]?.isQuiet == true }
+    model.handleHeld(.key(.click), "a")
+    model.apply(.success(model.allSessions), followups: nil)
+    await settle { model.held.inputs["a"] == nil }
+    #expect(capture.hold() == nil)
+    #expect(capture.discards() == atDrop + 1)
+  }
+
+  /// A hold that gives its text up discards nothing, so a file dropped before it still pastes.
+  @Test func aRefusedHoldCountsNoDiscard() async throws {
+    defer { stub.finish() }
+    try stub.answerHeld(Self.refused)
+    let model = makeModel()
+    let capture = model.terminalCapture(for: "a")
+
+    take(.text("x"), model)
+    await settle { model.held.kept["a"] != nil }
+
+    #expect(capture.discards() == 0)
+  }
+
   // MARK: Kept text
 
   nonisolated static let refused = HeldText.Reply(outcome: .refused, reason: "claude shows a dialog")

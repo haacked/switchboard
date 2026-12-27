@@ -105,6 +105,8 @@ struct TerminalPane: NSViewRepresentable {
 struct TerminalCapture {
   /// The number of the hold that takes the pane's input now, or nil without one. No two holds share a number.
   var hold: () -> Int?
+  /// How many times the user pressed Esc or Ctrl-C to discard held text in the pane's session. It only grows.
+  var discards: () -> Int
   /// Whether claude reads the keys, because the last list of sessions shows that it runs or shows a dialog. The pane
   /// can still be `stopped` then.
   var keysReachClaude: () -> Bool
@@ -170,7 +172,7 @@ final class PaddedTerminalView: NSView {
     if !files.isEmpty { return pasteFiles(files) }
     let promises = FilePromises.imagePromises(pasteboard)
     if !promises.isEmpty {
-      let hold = capture?.hold()
+      let (hold, discards) = (capture?.hold(), capture?.discards())
       // The folder stays after the paste. A promise can move its file there. Claude reads the file later.
       return FilePromises.receive(
         promises, intoNewFolderIn: URL(fileURLWithPath: dropsFolder), attributes: [.posixPermissions: 0o700],
@@ -178,8 +180,9 @@ final class PaddedTerminalView: NSView {
       ) { [weak self] _, urls, failed in
         guard let self else { return }
         // The files belong to the hold that lasted at the drop. When that hold has ended, its text was typed or
-        // discarded, and a paste now could reach a dialog.
-        guard hold == nil || capture?.hold() == hold else { return beep() }
+        // discarded, and a paste now could reach a dialog. Files from before a discard belong to the discarded text,
+        // whether or not a hold lasted at the drop.
+        guard capture?.discards() == discards, hold == nil || capture?.hold() == hold else { return beep() }
         if pasteFiles(urls) && !failed.isEmpty { beep() }
       }
     }
@@ -254,7 +257,7 @@ final class PaddedTerminalView: NSView {
 
   /// The monitor reads this when an event arrives, because `updateNSView` replaces it on every refresh.
   var wake: (() -> Void)?
-  /// The monitor runs only while this is true or a hold lasts, and the view is in a window.
+  /// The monitor also runs without this in a pane with a `capture`, because the pane learns late that claude stopped.
   var stopped = false {
     didSet { updateMonitor() }
   }
@@ -278,7 +281,7 @@ final class PaddedTerminalView: NSView {
 
   /// SwiftTerm's key and mouse handlers are not open to subclasses, so a local monitor sees the events first.
   private func updateMonitor() {
-    guard stopped || holds, window != nil else { return stopMonitor() }
+    guard stopped || capture != nil, window != nil else { return stopMonitor() }
     guard monitor == nil else { return }
     monitor = NSEvent.addLocalMonitorForEvents(
       matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp]
@@ -298,7 +301,11 @@ final class PaddedTerminalView: NSView {
   /// at the terminal, and text aimed at a stopped pane starts one. Any other event passes unchanged. tmux drops a key
   /// that reaches a stopped pane.
   func handleMonitored(_ event: NSEvent) -> NSEvent? {
-    guard let window, event.window === window, holds || isStopped else { return event }
+    guard let window, event.window === window else { return event }
+    guard holds || isStopped else {
+      clickStart = nil
+      return event
+    }
     switch event.type {
     case .keyDown where window.firstResponder === terminal: return holds ? takeHeldKey(event) : takeFirstKey(event)
     case .keyUp, .flagsChanged:
