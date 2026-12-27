@@ -368,13 +368,7 @@ enum CardMessage: String, CaseIterable, Sendable, CustomTestStringConvertible {
           try #require(chosen.ok, "\(chosen.error ?? "")")
         }
       case .inARefusedLaunch, .passedToALaunch:
-        // What `deliver` and `startClaude` record for a choice that launches claude with its message.
-        try service.queue.sync {
-          let sent = try service.recordSent(
-            "s1", "ship it", .resumed, by: .you, from: nil, extra: [Triage.answersKey: ref])
-          service.record("s1", "resumed", ["prompt": "ship it", "trigger": .string(LaunchTrigger.send.rawValue)])
-          service.entries["s1"]?.launchSent = sent.id
-        }
+        _ = try service.queue.sync { try recordResume(service, with: "ship it", extra: [Triage.answersKey: ref]) }
       }
       try #require(try service.shownItem("s1").ref == item.ref)
       let before = try Self.sent(service).count
