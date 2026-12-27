@@ -269,7 +269,9 @@ extension Service {
     let sent = try queueMessage(id, message, by: .sbd)
     do {
       try site(of: id).terminals().press(pane, ["Escape"])
-      guard dialogClosed(card) else {
+      // Another dialog or an unreadable screen doesn't show that the Escape failed. The message can stay queued,
+      // because its paste waits for an empty prompt box.
+      if !dialogClosed(card), (try? shownDialog(card)) != nil {
         throw APIError(
           "card \(card.id)'s dialog still shows after Escape, so sbd didn't send the message. Answer it in the terminal"
         )

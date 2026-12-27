@@ -45,7 +45,13 @@ import Testing
     var other: Answer { self == .answers ? .denyWithAMessage : .answers }
   }
 
-  enum Escape { case closesTheDialog, leavesTheDialog, fails }
+  enum Escape: Sendable {
+    case closesTheDialog, leavesTheDialog, fails
+    /// The card's dialog closes, and another card's dialog shows.
+    case showsAnotherDialog
+    /// The key arrives, and tmux then fails each capture of the screen.
+    case losesTheScreen
+  }
 
   /// A session whose claude runs and shows a card, and the log of the script that stands in for tmux.
   private struct Bench {
@@ -96,10 +102,12 @@ import Testing
     let tmuxLog = "\(folder)/log"
     try "".write(toFile: tmuxLog, atomically: true, encoding: .utf8)
     try screenFixture(screen ?? answer.dialog).write(toFile: "\(folder)/before", atomically: true, encoding: .utf8)
-    try screenFixture("prompt-empty").write(toFile: "\(folder)/after", atomically: true, encoding: .utf8)
+    let after = escape == .showsAnotherDialog ? answer.other.dialog : "prompt-empty"
+    try screenFixture(after).write(toFile: "\(folder)/after", atomically: true, encoding: .utf8)
     let onEscape =
       switch escape {
-      case .closesTheDialog: "touch '\(folder)/escaped'"
+      case .closesTheDialog, .showsAnotherDialog: "touch '\(folder)/escaped'"
+      case .losesTheScreen: "touch '\(folder)/escaped'; rm '\(folder)/after'"
       case .leavesTheDialog: ":"
       case .fails: "echo 'the test refuses the key' >&2; exit 1"
       }
@@ -139,13 +147,13 @@ import Testing
     }
   }
 
-  private func expectNothingChanged(_ b: Bench) throws {
+  private func expectNothingChanged(_ b: Bench, queued: [String] = []) throws {
     #expect(b.openCards() == [b.card])
     let answered = try b.events(["answered"]).map(\.data)
     #expect(answered.isEmpty, "\(answered)")
-    #expect(b.pending() == [])
+    #expect(b.pending() == queued)
     let afterARestart = try b.pendingAfterARestart()
-    #expect(afterARestart == [])
+    #expect(afterARestart == queued)
   }
 
   // MARK: The store refuses the message
@@ -205,6 +213,52 @@ import Testing
 
       #expect(error?.contains("the test refuses the key") == true, "\(String(describing: error))")
       try expectNothingChanged(b)
+    }
+  }
+
+  @Test(arguments: Answer.allCases, [true, false])
+  func aRefusedEscapeLeavesAnOlderMessageQueued(_ answer: Answer, withTheSameText: Bool) throws {
+    try withCard(answer, escape: .fails) { b in
+      let older = withTheSameText ? answer.message : "an older message"
+      _ = try b.service.queue.sync { try b.service.queueMessage("s1", older, by: .you) }
+
+      let error = b.answer(answer)
+
+      #expect(error?.contains("the test refuses the key") == true, "\(String(describing: error))")
+      try expectNothingChanged(b, queued: [older])
+    }
+  }
+
+  /// Only the log still holds the message, so a restart sends it.
+  @Test func aRefusedEscapeEmptiesTheQueueWhenTheStoreRefusesTheWithdrawal() throws {
+    try withCard(.denyWithAMessage, escape: .fails) { b in
+      try refuseEvents("withdrawn", b.home)
+
+      let error = b.answer(.denyWithAMessage)
+
+      #expect(error?.contains("the test refuses the key") == true, "\(String(describing: error))")
+      #expect(b.openCards() == [b.card])
+      #expect(b.pending() == [])
+      let afterARestart = try b.pendingAfterARestart()
+      #expect(afterARestart == ["use rg"])
+    }
+  }
+
+  @Test(arguments: Answer.allCases, [Escape.showsAnotherDialog, .losesTheScreen])
+  func anEscapeThatClosesTheDialogKeepsTheMessageWhenNoPromptShows(_ answer: Answer, escape: Escape) throws {
+    try withCard(answer, escape: escape) { b in
+      let error = b.answer(answer)
+
+      #expect(error == nil)
+      #expect(b.openCards() == [])
+      let stored = try b.events(["sent", "withdrawn", "answered"]).map(\.kind)
+      #expect(stored == ["sent", "answered"])
+      // A queued message tries its paste 0.2 s later.
+      usleep(500_000)
+      let typed = try b.tmuxCommands().filter { $0.contains("paste-buffer") || $0.hasSuffix(" Enter") }
+      #expect(typed.isEmpty, "\(typed)")
+      let afterARestart = try b.pendingAfterARestart()
+      #expect(afterARestart == [answer.message])
     }
   }
 
