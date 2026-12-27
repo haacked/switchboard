@@ -481,6 +481,9 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// True from claude's SessionStart until claude ends or exits.
   public var live: Bool
   public var claudePid: Int?
+  /// When sbd last started or resumed the agent. It names that launch, as `HeldText.Reply.launch` does. It is nil
+  /// before the first launch, and an sbd that predates it sends nil.
+  public var launch: Int64?
   /// True while a terminal shows the session's Claude pane.
   public var attached: Bool
   public var lastReply: String?
