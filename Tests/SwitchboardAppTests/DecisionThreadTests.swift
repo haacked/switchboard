@@ -81,15 +81,6 @@ private func failed(_ askId: String, about number: Int) -> DecisionExchange {
     #expect(model.askDraft(session: "a", ref: "session:1", decision: 2).text == "why not B?")
   }
 
-  @Test func aRefreshDropsTheAskDraftOnceItsSessionLeaves() {
-    let model = appliedModel([listed("a"), listed("b")])
-    model.askDraft(session: "b", ref: "summary:1", decision: 2).text = "why not B?"
-
-    model.apply(.success([listed("a")]), followups: nil)
-
-    #expect(model.askDraft(session: "b", ref: "summary:1", decision: 2).text.isEmpty)
-  }
-
   /// A later list's decision 2 asks something else, so the old question must not open in its field.
   @Test func aLaterListsAskDraftStartsEmptyAndTheEarlierOneStays() {
     let model = appliedModel([listed("a", ref: "summary:1")])

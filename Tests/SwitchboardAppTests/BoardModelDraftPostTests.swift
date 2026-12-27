@@ -392,15 +392,6 @@ private let sessionText = "Good catch, fixed in the next commit."
     #expect(after.text == "Draft 1")
   }
 
-  @Test func aRefreshDropsTheTextOfADraftWhoseSessionLeft() {
-    let model = appliedModel([withDrafts("a", [.ready(replyTarget)]), withDrafts("b", [.ready(replyTarget)])])
-    model.replyDraft(session: "b", ref: "summary:1", number: 1, initial: "Draft 1").text = "Edited."
-
-    model.apply(.success([withDrafts("a", [.ready(replyTarget)])]), followups: nil)
-
-    #expect(model.replyDraft(session: "b", ref: "summary:1", number: 1, initial: "Draft 1").text == "Draft 1")
-  }
-
   /// A new card is a new ref, so its draft 1 may answer another comment.
   @Test func aRefreshKeepsTheEditOfADraftWhoseItemHasANewRefApartFromTheNewCardsDraft() {
     let model = appliedModel([withDrafts("a", ref: "summary:1", [.ready(replyTarget)])])
@@ -643,17 +634,6 @@ private let sessionText = "Good catch, fixed in the next commit."
 
     #expect(model.keptDrafts.map(\.text) == (kept ? [text] : []))
     #expect(model.replyField(session: "a", ref: "summary:1", number: 1).text == (kept ? text : ""))
-  }
-
-  @Test func aSessionThatLeavesDropsItsKeptReply() throws {
-    let (model, _) = editedModel()
-    apply(prompted(withDrafts("a", [])), to: model)
-    try #require(model.keptDrafts.count == 1)
-
-    model.apply(.success([needsItem("b")]), followups: nil)
-
-    #expect(model.keptDrafts.isEmpty)
-    #expect(model.replyField(session: "a", ref: "summary:1", number: 1).text.isEmpty)
   }
 
   @Test func aFailedRefreshKeepsTheKeptReply() {

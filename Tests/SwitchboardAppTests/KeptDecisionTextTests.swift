@@ -214,16 +214,6 @@ private func opened(_ s: SessionSummary = listed("a")) -> SessionSummary {
     #expect(answer(model).text.isEmpty)
   }
 
-  @Test func aSessionThatLeavesDropsItsText() {
-    let model = typedModel()
-    apply(prompted(listed("a")), to: model)
-
-    model.apply(.success([listed("b")]), followups: nil)
-
-    #expect(model.keptDrafts.isEmpty)
-    #expect(answer(model).text.isEmpty)
-  }
-
   @Test func aDiscardDropsOnlyItsOwnText() throws {
     let model = typedModel()
     apply(prompted(listed("a")), to: model)

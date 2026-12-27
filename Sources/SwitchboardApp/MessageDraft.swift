@@ -20,11 +20,14 @@ extension MessageField {
 
   /// What the field holds. MessageDrafts keeps one per target, so it outlives the view.
   final class Draft: ObservableObject {
-    struct Image: Identifiable {
+    struct Image: Identifiable, Equatable {
       var id = UUID()
       let name: String
       let data: Data
       let thumbnail: NSImage?
+
+      /// An image never changes under its id, and its data can be 20 MB.
+      static func == (a: Image, b: Image) -> Bool { a.id == b.id }
     }
 
     @Published var text = ""
@@ -38,10 +41,11 @@ extension MessageField {
     @Published private var armedAt: Date?
     var escapeHint: Bool { armedAt != nil }
 
-    /// Whether the field holds text that the user typed. A text with no known original counts, because the app can't
-    /// show that the user left it as it was. Outer blank lines don't count, because sbd posts without them.
+    /// Whether the field holds images or text that the user typed. A text with no known original counts, because the
+    /// app can't show that the user left it as it was. Outer blank lines don't count, because sbd posts without them.
     var isEdited: Bool {
-      !trimmed.isEmpty && TriageDrafts.trimBlankLines(text) != source?.original.map(TriageDrafts.trimBlankLines)
+      !images.isEmpty
+        || !trimmed.isEmpty && TriageDrafts.trimBlankLines(text) != source?.original.map(TriageDrafts.trimBlankLines)
     }
 
     var isEmpty: Bool { trimmed.isEmpty && images.isEmpty }

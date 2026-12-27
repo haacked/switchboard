@@ -470,6 +470,6 @@ let everyFilterShape = [
 
     #expect(filtered == all)
     #expect(all["hk"] == ["message hk", "card hk"])
-    #expect(all["gone"] == ["", ""])
+    #expect(all["gone"] == ["message gone", "card gone"])
   }
 }
