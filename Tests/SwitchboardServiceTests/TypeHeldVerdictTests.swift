@@ -166,6 +166,32 @@ import Testing
     #expect(verdict.outcome == .refused)
   }
 
+  // MARK: The launch in the list of sessions
+
+  /// The app compares this launch with the one in the reply of `type-held`, so both must name the last start. The
+  /// summary goes through JSON, as it does on its way to the app.
+  @Test func theSummaryNamesTheLastLaunch() throws {
+    try withService { service, _ in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: makeSession("s1", name: "t")) }
+      func launch(after event: Event? = nil) throws -> Int64? {
+        let summary = service.queue.sync {
+          if let event { service.entries["s1"]?.facts.apply(event) }
+          return service.summary("s1")
+        }
+        return try JSONCoding.convert(summary, to: SessionSummary.self).launch
+      }
+      let launches = [
+        try launch(),
+        try launch(after: event("started", Self.launch)),
+        try launch(after: event("SessionStart", Self.start)),
+        try launch(after: event("SessionEnd", Self.start + 1)),
+        try launch(after: event("resumed", Self.now)),
+      ]
+
+      #expect(launches == [nil, Self.launch, Self.launch, Self.launch, Self.now])
+    }
+  }
+
   // MARK: Wait
 
   private static let starting = Condition("a login shell that loads") { $0.mac.snapshot.claudePids = [:] }

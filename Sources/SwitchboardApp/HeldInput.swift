@@ -30,8 +30,9 @@ struct HeldInput: Equatable {
     /// sbd's error, or nil when the reply was lost, so sbd may have typed the text.
     case replyFailed(String?)
     /// A list of sessions that the app asked sbd for after sbd's last reply. `dialog` says that the list shows a
-    /// dialog in claude's terminal. `queued` is when claude's start queued, if it waits behind the live cap.
-    case listed(live: Bool, dialog: Bool, queued: Int64?)
+    /// dialog in claude's terminal. `queued` is when claude's start queued, if it waits behind the live cap. `launch`
+    /// is the session's last launch, or nil from an sbd that doesn't send it.
+    case listed(live: Bool, dialog: Bool, queued: Int64?, launch: Int64?)
     /// The user dismissed the card or the notice of a hold.
     case dismissed
     case tick
@@ -208,7 +209,7 @@ struct HeldInput: Equatable {
   /// because the commit belongs to the same text, and the hold does not end.
   mutating func handle(_ event: Event, now: Int64, composing: Bool = false) -> [Effect] {
     // sbd refuses the text of a start that another one replaced, so the request that follows hands the text back.
-    if case .listed(_, _, let queued) = event, isQueued, queued != queuedStart { wait(now: now) }
+    if case .listed(_, _, let queued, _) = event, isQueued, queued != queuedStart { wait(now: now) }
     let effects: [Effect] =
       switch event {
       case .key(let key): take(key, now: now, composing: composing)
@@ -217,7 +218,8 @@ struct HeldInput: Equatable {
         isOpening ? untyped("claude didn't start: \(Wait.sentence(reason))", now: now) : []
       case .reply(let reply): replied(reply, now: now)
       case .replyFailed(let reason): replyFailed(reason, now: now)
-      case .listed(let live, let dialog, _): listed(live: live, dialog: dialog, now: now, composing: composing)
+      case .listed(let live, let dialog, _, let launch):
+        listed(live: live, dialog: dialog, launch: launch, now: now, composing: composing)
       case .dismissed: release()
       case .tick: []
       }
@@ -331,7 +333,9 @@ struct HeldInput: Equatable {
   /// Ends a hold that has nothing more to type once a list says who reads the keys. A dialog would get the keys that
   /// the user still types, so the hold goes quiet for it. A hold that never typed anything keeps waiting for a claude
   /// that does not run yet.
-  private mutating func listed(live: Bool, dialog: Bool, now: Int64, composing: Bool) -> [Effect] {
+  private mutating func listed(
+    live: Bool, dialog: Bool, launch listedLaunch: Int64?, now: Int64, composing: Bool
+  ) -> [Effect] {
     if case .quiet(var quiet) = phase {
       quiet.listed = true
       phase = .quiet(quiet)
@@ -349,6 +353,10 @@ struct HeldInput: Equatable {
       settled = false
     case .queued, .asking, .cancelling, .quiet, .ended: return []
     }
+    // sbd typed into the prompt of `launch`, so the prompt or the dialog of another launch never got the text.
+    if !typed.isEmpty, let launch, let listedLaunch, listedLaunch != launch {
+      return keepTyped("claude started again", dialog: dialog, now: now)
+    }
     if dialog {
       goQuiet(keeping: "\(Self.untyped) claude shows a dialog that you must answer first.", now: now)
     } else if live {
@@ -359,11 +367,18 @@ struct HeldInput: Equatable {
         clear(.ended)
         return []
       }
-      let (text, reason) = (text, "claude stopped after your text reached its prompt, so the text may be lost.")
-      clear(.ended)
-      return [.keep(text: text, reason: reason, continues: false)]
+      return keepTyped("claude stopped", dialog: false, now: now)
     }
     return []
+  }
+
+  /// Hands back the text of a prompt that is gone. The hold goes quiet for a dialog, and otherwise ends.
+  private mutating func keepTyped(_ cause: String, dialog: Bool, now: Int64) -> [Effect] {
+    let text = text
+    goQuiet(keeping: "\(cause) after your text reached its prompt, so the text may be lost.", now: now)
+    let kept = keepRest(.text(text))
+    if !dialog { clear(.ended) }
+    return kept
   }
 
   private mutating func release() -> [Effect] {
