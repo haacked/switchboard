@@ -27,6 +27,9 @@ extension BoardModel {
 
   func keptDrafts(of session: String) -> [KeptDraft] { keptDrafts.filter { $0.session == session } }
 
+  /// The kept text of sessions that are no longer listed. No Inbox row or session view can show it.
+  var goneSessionDrafts: [KeptDraft] { keptDrafts.filter(\.sessionGone) }
+
   private var sessionsWithKeptText: Set<String> { Set(keptDrafts.map(\.session)) }
 
   /// The shown sessions that hold kept text and have no Inbox item, longest in their state first. They don't count

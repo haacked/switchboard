@@ -113,18 +113,6 @@ private func permission(card id: Int64 = 1) throws -> SessionSummary {
     #expect(model.draft(for: s.cards[0]).message == "Use the staging key")
   }
 
-  @Test func aSessionThatLeavesDropsItsText() throws {
-    let s = try permission()
-    let model = appliedModel([s])
-    model.draft(for: s.cards[0]).message = "Use the staging key"
-    apply(gone, to: model)
-
-    model.apply(.success([listed("b")]), followups: nil)
-    apply(gone, to: model)
-
-    #expect(model.keptDrafts.isEmpty)
-  }
-
   @Test(
     arguments: [
       ("Bash", ["command": "make a\nmake b"], "make a make b"),

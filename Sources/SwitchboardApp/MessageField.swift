@@ -50,10 +50,12 @@ struct MessageField: View {
       if draft.escapeHint { AccessibilityNotification.Announcement("Press Escape again to clear").post() }
     }
     .onAppear { pasteMonitor = Self.monitorPaste(into: draft, when: focus) }
-    .onDisappear {
-      pasteMonitor.map(NSEvent.removeMonitor)
-      pasteMonitor = nil
+    // The session's next item can give this field another draft without a new appearance.
+    .onChange(of: ObjectIdentifier(draft)) {
+      stopMonitoringPaste()
+      pasteMonitor = Self.monitorPaste(into: draft, when: focus)
     }
+    .onDisappear { stopMonitoringPaste() }
   }
 
   private var field: some View {
@@ -193,6 +195,11 @@ struct MessageField: View {
 
   /// The chip's VoiceOver label. Activating the chip removes the image.
   static func chipLabel(_ name: String) -> String { "Image: \(name), remove" }
+
+  private func stopMonitoringPaste() {
+    pasteMonitor.map(NSEvent.removeMonitor)
+    pasteMonitor = nil
+  }
 
   /// Watches for Command+V while the field has focus. The menu's Paste item takes the key before the
   /// field sees it, and the field editor ignores image data. A local monitor sees the key first.

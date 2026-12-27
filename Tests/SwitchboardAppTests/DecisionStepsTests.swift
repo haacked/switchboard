@@ -220,15 +220,6 @@ private func list(_ numbers: [Int], answered: [Int] = []) -> DecisionList {
     #expect(model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 2).text == "Call it task")
   }
 
-  @Test func aRefreshDropsTheOtherAnswerDraftOnceItsSessionLeaves() {
-    let model = appliedModel([listed("a"), listed("b")])
-    model.otherAnswerDraft(session: "b", ref: "summary:1", decision: 2).text = "Call it task"
-
-    model.apply(.success([listed("a")]), followups: nil)
-
-    #expect(model.otherAnswerDraft(session: "b", ref: "summary:1", decision: 2).text.isEmpty)
-  }
-
   /// A later list's decision 2 asks a different question, so it must not open with the old list's text.
   @Test func aLaterListsOtherAnswerDraftStartsEmptyAndTheEarlierOneStays() {
     let model = appliedModel([listed("a", ref: "summary:1")])
@@ -241,20 +232,18 @@ private func list(_ numbers: [Int], answered: [Int] = []) -> DecisionList {
   }
 
   /// Decision 12: a session in a group keeps its message draft under its own id, beside its decision drafts.
-  @Test func aRefreshKeepsTheDraftsOfASessionInAGroupAndDropsTheDraftOfASessionThatLeft() {
+  @Test func aRefreshKeepsTheDraftsOfASessionInAGroup() {
     var chat = listed("a")
     chat.chat = "g1"
     let model = appliedModel([chat, listed("b")])
     model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 2).text = "Call it task"
     model.messageDraft(for: chat).text = "to the group"
-    model.messageDraft(for: needsItem("b")).text = "stale"
 
     model.apply(.success([chat]), followups: nil)
 
     #expect(model.messageDraft(for: chat).text == "to the group")
     #expect(model.messageDraft(for: needsItem("a")) === model.messageDraft(for: chat))
     #expect(model.otherAnswerDraft(session: "a", ref: "summary:1", decision: 2).text == "Call it task")
-    #expect(model.messageDraft(for: needsItem("b")).text.isEmpty)
   }
 
   @Test func anUnsentOtherAnswerSurvivesARelaunch() async throws {

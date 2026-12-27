@@ -2,6 +2,14 @@ import AppKit
 import Combine
 import ImageIO
 import SwitchboardCore
+import UniformTypeIdentifiers
+
+extension Attachments.Kind {
+  /// The pasteboard type of an image of this kind.
+  var pasteboardType: NSPasteboard.PasteboardType? {
+    UTType(filenameExtension: fileExtension).map { NSPasteboard.PasteboardType($0.identifier) }
+  }
+}
 
 extension MessageField {
   /// What the app still needs to know about a draft reply, or text typed on a decision or a card, once the item or the
@@ -20,11 +28,14 @@ extension MessageField {
 
   /// What the field holds. MessageDrafts keeps one per target, so it outlives the view.
   final class Draft: ObservableObject {
-    struct Image: Identifiable {
+    struct Image: Identifiable, Equatable {
       var id = UUID()
       let name: String
       let data: Data
       let thumbnail: NSImage?
+
+      /// An image never changes under its id, and its data can be 20 MB.
+      static func == (a: Image, b: Image) -> Bool { a.id == b.id }
     }
 
     @Published var text = ""
@@ -38,10 +49,11 @@ extension MessageField {
     @Published private var armedAt: Date?
     var escapeHint: Bool { armedAt != nil }
 
-    /// Whether the field holds text that the user typed. A text with no known original counts, because the app can't
-    /// show that the user left it as it was. Outer blank lines don't count, because sbd posts without them.
+    /// Whether the field holds images or text that the user typed. A text with no known original counts, because the
+    /// app can't show that the user left it as it was. Outer blank lines don't count, because sbd posts without them.
     var isEdited: Bool {
-      !trimmed.isEmpty && TriageDrafts.trimBlankLines(text) != source?.original.map(TriageDrafts.trimBlankLines)
+      !images.isEmpty
+        || !trimmed.isEmpty && TriageDrafts.trimBlankLines(text) != source?.original.map(TriageDrafts.trimBlankLines)
     }
 
     var isEmpty: Bool { trimmed.isEmpty && images.isEmpty }
@@ -236,11 +248,12 @@ extension MessageField {
       images.append(Image(id: id, name: name, data: data, thumbnail: Self.thumbnail(data)))
     }
 
-    /// A small decoded copy, so that a chip does not keep the full image's bitmap.
+    /// A small decoded copy, so that a chip or a kept draft does not keep the full image's bitmap. A kept draft draws
+    /// it up to 80 points wide.
     private static func thumbnail(_ data: Data) -> NSImage? {
       let options =
         [
-          kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 56,
+          kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 160,
           kCGImageSourceCreateThumbnailWithTransform: true,
         ] as CFDictionary
       guard let source = CGImageSourceCreateWithData(data as CFData, nil),

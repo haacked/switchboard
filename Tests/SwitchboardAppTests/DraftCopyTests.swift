@@ -1,6 +1,8 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import Testing
+import UniformTypeIdentifiers
 
 @testable import SwitchboardApp
 @testable import SwitchboardCore
@@ -29,6 +31,49 @@ private let drafts = [
 
 private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.other")
 
+/// An image that a message field accepts.
+enum CopiedImage: CaseIterable {
+  case png, jpeg, twoFrameGIF, heic, signatureOnlyPNG
+
+  var name: String {
+    switch self {
+    case .png: "shot.png"
+    case .jpeg: "photo.jpg"
+    case .twoFrameGIF: "demo.gif"
+    case .heic: "photo.heic"
+    case .signatureOnlyPNG: "broken.png"
+    }
+  }
+
+  var type: UTType {
+    switch self {
+    case .png, .signatureOnlyPNG: .png
+    case .jpeg: .jpeg
+    case .twoFrameGIF: .gif
+    case .heic: .heic
+    }
+  }
+
+  /// Whether AppKit can draw the data.
+  var decodes: Bool { self != .signatureOnlyPNG }
+
+  @MainActor var data: Data {
+    switch self {
+    case .png: return MessageAttachmentTests.png
+    case .signatureOnlyPNG: return MessageAttachmentTests.png.prefix(8)
+    case .jpeg, .twoFrameGIF, .heic:
+      let data = NSMutableData()
+      let frames = self == .twoFrameGIF ? 2 : 1
+      // Empty data fails the test's first check when this Mac can't write the format.
+      guard let pixel = NSBitmapImageRep(data: MessageAttachmentTests.png)?.cgImage,
+        let file = CGImageDestinationCreateWithData(data, type.identifier as CFString, frames, nil)
+      else { return Data() }
+      for _ in 0..<frames { CGImageDestinationAddImage(file, pixel, nil) }
+      return CGImageDestinationFinalize(file) ? data as Data : Data()
+    }
+  }
+}
+
 @MainActor
 @Suite struct DraftCopyTests {
   /// Runs the body with a pasteboard of its own, so a test never reads or
@@ -37,6 +82,128 @@ private let otherType = NSPasteboard.PasteboardType("com.switchboard.draft-test.
     let board = NSPasteboard(name: NSPasteboard.Name("draft-test-\(UUID().uuidString)"))
     defer { board.releaseGlobally() }
     try body(board)
+  }
+
+  /// Removes the file that a copy of an image wrote, with its folder.
+  static func removeCopiedFile(_ board: NSPasteboard) {
+    for url in board.fileURLs {
+      let folder = url.standardizedFileURL.deletingLastPathComponent()
+      // A file that left its folder has another folder's files beside it.
+      guard folder.lastPathComponent.hasPrefix("switchboard-copied-image-") else { continue }
+      try? FileManager.default.removeItem(at: folder)
+    }
+  }
+
+  /// A paste into a message field attaches the file that the user attached, and not a picture of it.
+  @Test(arguments: CopiedImage.allCases)
+  func aCopiedImageKeepsItsBytesAndItsName(_ image: CopiedImage) throws {
+    let data = image.data
+    try #require((NSImage(data: data) != nil) == image.decodes)
+    if image == .twoFrameGIF {
+      try #require(CGImageSourceCreateWithData(data as CFData, nil).map(CGImageSourceGetCount) == 2)
+    }
+    let field = MessageField.Draft()
+    field.append(name: image.name, data: data)
+    let attached = try #require(field.images.first)
+    withPasteboard { board in
+      defer { Self.removeCopiedFile(board) }
+
+      #expect(DraftCopy.copy(attached, to: board))
+
+      let pasted = MessageField.Draft()
+      #expect(pasted.paste(from: board))
+      #expect(pasted.images.map(\.name) == [image.name])
+      #expect(pasted.images.map(\.data) == [data])
+      #expect(pasted.error == nil)
+      // An app that takes no file reads the image's own type.
+      #expect(board.data(forType: NSPasteboard.PasteboardType(image.type.identifier)) == data)
+      // Some apps read only PNG or TIFF.
+      let picture = (board.data(forType: .png) ?? board.data(forType: .tiff)).flatMap { NSImage(data: $0) }
+      #expect((picture != nil) == image.decodes)
+    }
+  }
+
+  /// Another app can put a preview beside its file, and the preview must not attach under the file's name.
+  @Test(arguments: [1, 2], [false, true])
+  func aPasteNeverSwapsAFileForTheImageBesideIt(items: Int, tooLarge: Bool) throws {
+    let folder = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let file = URL(fileURLWithPath: "\(folder)/demo.gif")
+    if tooLarge {
+      try (CopiedImage.twoFrameGIF.data + Data(count: Attachments.totalLimit)).write(to: file)
+    }
+    withPasteboard { board in
+      board.writeObjects(
+        (0..<items).map { _ in
+          let item = NSPasteboardItem()
+          item.setString(file.absoluteString, forType: .fileURL)
+          item.setData(MessageAttachmentTests.png, forType: .png)
+          item.setData(CopiedImage.twoFrameGIF.data, forType: NSPasteboard.PasteboardType(UTType.gif.identifier))
+          return item
+        })
+      let pasted = MessageField.Draft()
+
+      #expect(pasted.paste(from: board))
+
+      #expect(pasted.images.isEmpty)
+      #expect(pasted.error?.contains("demo.gif") == true)
+    }
+  }
+
+  /// A name from the saved drafts can hold a path.
+  @Test func aCopiedImageStaysInItsOwnFolder() throws {
+    let field = MessageField.Draft()
+    field.append(name: "../shot.png", data: MessageAttachmentTests.png)
+    let attached = try #require(field.images.first)
+    try withPasteboard { board in
+      defer { Self.removeCopiedFile(board) }
+
+      #expect(DraftCopy.copy(attached, to: board))
+
+      let file = try #require(board.fileURLs.first).standardizedFileURL
+      #expect(file.lastPathComponent == "shot.png")
+      let folder = file.deletingLastPathComponent()
+      #expect(folder.lastPathComponent.hasPrefix("switchboard-copied-image-"))
+      // The image is one that the user has not sent.
+      let mode = try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int
+      #expect(mode == 0o700)
+    }
+  }
+
+  /// Without a name the copy has no file.
+  @Test func aCopyWithNothingToWriteLeavesThePasteboardAsItWas() throws {
+    let field = MessageField.Draft()
+    field.append(name: "", data: MessageAttachmentTests.png)
+    let image = try #require(field.images.first)
+    withPasteboard { board in
+      board.setString("earlier", forType: .string)
+
+      #expect(!DraftCopy.copy(image, to: board))
+
+      #expect(board.string(forType: .string) == "earlier")
+    }
+  }
+
+  /// An app that took the first copy can read its file later, and a clipboard manager can put the copy back. The second
+  /// copy fails when its image has no name.
+  @Test(arguments: ["shot.png", ""])
+  func aSecondCopyKeepsTheFirstCopysFile(secondName: String) throws {
+    let field = MessageField.Draft()
+    field.append(name: "shot.png", data: MessageAttachmentTests.png)
+    field.append(name: secondName, data: CopiedImage.twoFrameGIF.data)
+    try withPasteboard { board in
+      DraftCopy.copy(field.images[0], to: board)
+      let first = try #require(board.fileURLs.first)
+      defer {
+        Self.removeCopiedFile(board)
+        try? FileManager.default.removeItem(at: first.deletingLastPathComponent())
+      }
+
+      #expect(DraftCopy.copy(field.images[1], to: board) == !secondName.isEmpty)
+
+      #expect(try Data(contentsOf: first) == MessageAttachmentTests.png)
+      #expect((board.fileURLs == [first]) == secondName.isEmpty)
+    }
   }
 
   /// The pasteboard's RTF read back as attributed text.

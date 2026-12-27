@@ -970,14 +970,14 @@ import Testing
 
 @MainActor
 @Suite struct BoardModelMessageDrafts {
-  @Test func aRefreshDropsTheDraftOfARemovedSession() {
+  @Test func aRefreshKeepsTheDraftOfARemovedSession() {
     let model = appliedModel([needsItem("a"), needsItem("b"), chatItem("c", group: "g")])
     model.messageDraft(for: needsItem("a")).text = "kept"
     model.messageDraft(for: needsItem("b")).text = "removed"
     model.messageDraft(for: chatItem("c", group: "g")).text = "chat"
     model.apply(.success([needsItem("a"), chatItem("c", group: "g")]), followups: nil)
     #expect(model.messageDraft(for: needsItem("a")).text == "kept")
-    #expect(model.messageDraft(for: needsItem("b")).text.isEmpty)
+    #expect(model.messageDraft(for: needsItem("b")).text == "removed")
     #expect(model.messageDraft(for: chatItem("c", group: "g")).text == "chat")
   }
 
