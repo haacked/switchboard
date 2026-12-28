@@ -38,6 +38,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// True from claude's SessionStart until claude ends or exits.
   public var live = false
   public var turnRunning = false
+  /// True from the SessionEnd of a `/clear` or a `/resume` in a running claude until the SessionStart that follows, or
+  /// until claude ends.
+  public var switchingConversation = false
   public var turnStarted: Int64?
   /// When the last turn that ran ended. Each Stop moves it, and so does a StopFailure, an Escape, or claude's exit
   /// that ends a running turn. The idle prompt after a Stop does not move it.
@@ -414,6 +417,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
 
   public init() {}
 
+  /// Whether claude reported its start and has not ended. Unlike `live`, it stays true through `/clear` and `/resume`.
+  public var claudeRuns: Bool { live || switchingConversation }
+
   /// Whether the claude that the last launch started has reported its SessionStart.
   public var startedSinceLaunch: Bool { (lastStart ?? 0) >= (lastLaunch ?? 0) }
 
@@ -454,6 +460,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     switch event.kind {
     case "SessionStart":
       live = true
+      switchingConversation = false
       lastStart = event.t
       hooksMissing = false
       threadAmbiguous = false
@@ -512,6 +519,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       if count == 0, jobs > 0 { jobsEndedAt = event.t }
       jobs = count
     case "SessionEnd", "stopped", "exited":
+      switchingConversation = event.keepsClaude && claudeRuns
       live = false
       lastExit = event.t
       promptBoxMissing = false

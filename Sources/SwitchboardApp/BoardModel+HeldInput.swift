@@ -160,22 +160,20 @@ extension BoardModel {
   /// that a claude ended, and `live` can't, because a claude that started again since then makes it true.
   func keepLostInput(_ list: [SessionSummary]) {
     guard !held.tails.isEmpty else { return }
-    let now = nowMs()
     var tails: [String: TypedTail] = [:]
     for s in list {
-      guard var tail = held.tails[s.id] else { continue }
-      tail.prune(now: now)
+      guard let tail = held.tails[s.id] else { continue }
       if let since = s.keysLostSince, allSessions.first(where: { $0.id == s.id })?.keysLostSince != since {
         if let text = tail.text(since: since) { keep(text, Self.lostInput, continues: false, s.id) }
-      } else if !tail.isEmpty {
+      } else {
         tails[s.id] = tail
       }
     }
     held.tails = tails
   }
 
-  /// Forgets the typed text that is older than a tail keeps. A refresh that failed calls it, because no list arrives
-  /// to do it and the text can be a secret.
+  /// Forgets the typed text that is older than a tail keeps. Each refresh calls it, also one that failed, because the
+  /// text can be a secret and no later key may come to prune it.
   func pruneTypedTails() {
     let now = nowMs()
     held.tails = held.tails.compactMapValues { tail in

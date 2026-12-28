@@ -1149,6 +1149,7 @@ final class BoardModel: ObservableObject {
     removed: [RemovedSession]? = nil, readRemoved: Bool = false, began: Int? = nil
   ) {
     if readRemoved, removed == nil || (try? result.get()) == nil { readRemovedNext = true }
+    pruneTypedTails()
     switch result {
     case .success(let list):
       // Assigning a @Published property republishes even an equal value. A
@@ -1211,7 +1212,6 @@ final class BoardModel: ObservableObject {
     case .failure(let error):
       let problem = "\(error)"
       if unreachable != problem { unreachable = problem }
-      pruneTypedTails()
     }
   }
 

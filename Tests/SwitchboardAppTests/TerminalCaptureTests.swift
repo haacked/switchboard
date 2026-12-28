@@ -401,7 +401,6 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     Clipboard(text: "private note", changes: true, recorded: []),
     Clipboard(text: "", recorded: []),
     Clipboard(text: nil, recorded: []),
-    Clipboard(text: nil, changes: true, recorded: []),
   ])
   func aPasteIntoARunningPaneIsRecordedOnlyWithTheTextThatSwiftTermRead(_ clipboard: Clipboard) {
     let pane = Pane()

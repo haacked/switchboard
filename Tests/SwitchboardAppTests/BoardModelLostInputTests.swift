@@ -204,18 +204,6 @@ import Testing
     #expect(model.held.kept["a"]?.text == "hello")
   }
 
-  /// The text can be a secret, and no later key comes to prune it.
-  @Test func aListForgetsTextOlderThanTheTailKeeps() {
-    let model = makeModel([running()])
-    var old = TypedTail()
-    old.append(.text("secret"), now: nowMs() - TypedTail.keepsMs - 1_000)
-    model.held.tails["a"] = old
-
-    list(running(), in: model)
-
-    #expect(model.held.tails["a"] == nil)
-  }
-
   /// A refresh, and whether its entry is older than a tail keeps.
   struct Refresh: Sendable, CustomTestStringConvertible {
     var fails: Bool
@@ -225,7 +213,8 @@ import Testing
     var testDescription: String { "\(fails ? "a failed" : "a") refresh, \(old ? "old" : "new") text" }
   }
 
-  /// While sbd doesn't answer, no list arrives, and no key comes for a session that the user left.
+  /// The text can be a secret. While sbd doesn't answer, no list arrives, and no key comes for a session that the user
+  /// left.
   @Test(arguments: [
     Refresh(fails: false, old: false, kept: true), Refresh(fails: false, old: true, kept: false),
     Refresh(fails: true, old: false, kept: true), Refresh(fails: true, old: true, kept: false),

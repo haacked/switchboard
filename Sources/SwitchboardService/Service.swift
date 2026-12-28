@@ -148,9 +148,6 @@ public final class Service {
     var seenRunning: Int64?
     /// See `SessionSummary.keysLostSince`.
     var keysLostSince: Int64?
-    /// True from the SessionEnd of a `/clear` or a `/resume` in a live claude until that claude ends. That SessionEnd
-    /// ends `facts.live` until the SessionStart that follows it, although claude keeps running.
-    var switchedConversation = false
     /// When a tool call last left `facts.openCalls`, by sbd's clock. Claude saves the call's result only after sbd
     /// answers the hook that ended it.
     var lastCallEnd: Int64?
@@ -1710,13 +1707,7 @@ public final class Service {
       // The first end of a claude counts. A host's SessionEnd can arrive after a stop and a relaunch, and a bound from
       // then would hide the keys that the pane dropped since the stop. The app remembers keys only while the session
       // is live.
-      let ran = e.facts.live || e.switchedConversation
-      if event.endsClaude {
-        if ran { e.keysLostSince = Self.keysLostSince(event, ranAt: ranAt, e) }
-        e.switchedConversation = false
-      } else if event.keepsClaude {
-        e.switchedConversation = ran
-      }
+      if event.endsClaude, e.facts.claudeRuns { e.keysLostSince = Self.keysLostSince(event, ranAt: ranAt, e) }
       e.facts.apply(event)
       // sbd can miss the start of a turn, so an event that ends one counts when the facts show no turn too. A claude
       // that exited submits nothing, and a new time would refuse the end of a conversation after its claude stopped.
@@ -2400,9 +2391,7 @@ public final class Service {
     // A claude that dies before its SessionStart while its launch prompt is pending needs the event too. Without it,
     // the session reads Working until `launchPromptWindowMs` passes. So does a claude that dies between the two hooks
     // of `/clear` or `/resume`, because only an end of claude sets `keysLostSince`.
-    guard let e = entries[id], e.facts.live || e.switchedConversation || e.facts.launchPromptPending(now: now) else {
-      return
-    }
+    guard let facts = entries[id]?.facts, facts.claudeRuns || facts.launchPromptPending(now: now) else { return }
     record(id, "exited")
   }
 
