@@ -59,7 +59,7 @@ extension Service {
   }
 
   /// One tick's reads of a hookless Codex session's rollouts.
-  private struct CodexRead {
+  struct CodexRead {
     var id: String
     var session: Session
     /// The rollout that the session's last SessionStart or `thread-adopted` named.
@@ -76,7 +76,7 @@ extension Service {
     var now: Int64
     /// The session's unconfirmed pastes.
     var pastes: [UnconfirmedPastes.Paste]
-    /// The newest of them whose message the rollout holds before the newest turn end that this read reached.
+    /// The newest of them that the rollout's user messages confirm, up to the newest turn end that this read reached.
     var taken: UnconfirmedPastes.Paste?
     var threads: [CodexRollout.Meta]?
     /// Whether a read failed, so a read after codex exited must run again.
@@ -89,7 +89,13 @@ extension Service {
   /// twice in one launch. A tail read reads only what the rollout gained. Once codex has exited, the session gets
   /// reads until a scan adopts nothing or a tail read ran, and none of them failed.
   func followCodexRollouts() {
-    let due: [CodexRead] = queue.sync {
+    let due = codexReads()
+    if !due.isEmpty { applyCodexReads(due.map(readRollouts)) }
+  }
+
+  /// The reads that are due, with no file read yet.
+  func codexReads() -> [CodexRead] {
+    queue.sync {
       let now = nowMs()
       return entries.keys.sorted().compactMap { id in
         guard let e = entries[id], Self.isLocalCodex(e.session), let launch = e.facts.lastLaunch else { return nil }
@@ -112,13 +118,17 @@ extension Service {
           pastes: e.unconfirmedPastes.pastes)
       }
     }
-    guard !due.isEmpty else { return }
-    let done = due.map(readRollouts)
+  }
+
+  /// Applies the reads that `readRollouts` did. It drops the read of a session whose unconfirmed pastes changed since
+  /// `codexReads`, because the read did not look for a paste that started since. The next tick then reads again.
+  func applyCodexReads(_ done: [CodexRead]) {
     queue.sync {
       let now = nowMs()
       for r in done {
         guard let e = entries[r.id], e.facts.lastLaunch == r.follow.launch,
-          e.facts.hooksMissing || Self.exitedBeforeHookWait(e)
+          e.facts.hooksMissing || Self.exitedBeforeHookWait(e),
+          e.unconfirmedPastes.pastes.map(\.at) == r.pastes.map(\.at)
         else { continue }
         var follow = r.follow
         if r.scan {
@@ -185,7 +195,7 @@ extension Service {
 
   /// Does one session's reads. It reads no state of the queue. A read fails when the account's folder can't be
   /// listed, as on a volume that is gone, or when the thread's rollout can't be read.
-  private func readRollouts(_ read: CodexRead) -> CodexRead {
+  func readRollouts(_ read: CodexRead) -> CodexRead {
     var r = read
     if let home = r.session.claudeConfigDir, !mac.machine.isFolder(home) { r.failed = true }
     if r.scan, let home = r.session.claudeConfigDir {
@@ -202,28 +212,27 @@ extension Service {
     {
       if rollout.path != r.follow.rollout { r.follow.tail = nil }
       r.follow.rollout = rollout.path
-      let earlier = r.follow.tail?.turnEnd
-      if let followed = rollout.follow(r.follow.tail) { r.follow.tail = followed } else { r.failed = true }
-      if let end = r.follow.tail?.turnEnd, end != earlier {
-        r.taken = takenPaste(of: r, in: rollout, before: end.start)
-      }
+      let read = Self.readTail(of: rollout, after: r.follow.tail, pastes: r.pastes) { pastedText($0, r.id) }
+      r.follow.tail = read.tail
+      r.taken = read.taken
+      if read.failed { r.failed = true }
     }
     return r
   }
 
-  /// The newest paste whose message the rollout holds between its size when the paste started and `end`, where the
-  /// newest turn end starts. A removal before that end would stop codex while it works on the message. It skips a paste
-  /// with the text of an older one, because the older one's message can come after both offsets. It skips a paste of
-  /// only images, whose message has no text to find.
-  private func takenPaste(of read: CodexRead, in rollout: CodexRollout, before end: UInt64)
-    -> UnconfirmedPastes.Paste?
-  {
-    let texts = read.pastes.map { pastedText($0.text, read.id) }
-    let taken = texts.indices.last { i in
-      !texts[i].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !texts[..<i].contains(texts[i])
-        && rollout.hasUserMessage(holding: texts[i], from: read.pastes[i].offset, before: end)
-    }
-    return taken.map { read.pastes[$0] }
+  /// Reads what the rollout gained since `earlier`. When that shows a new turn end, it also finds the newest of the
+  /// pastes that the user messages before that end confirm. A removal before that end would stop codex while it works
+  /// on a message. When a read fails, the tail stays `earlier`, so the next read finds the same turn end as new and
+  /// looks for the messages again.
+  static func readTail(
+    of rollout: CodexRollout, after earlier: CodexRollout.Followed?, pastes: [UnconfirmedPastes.Paste],
+    typed: (String) -> String
+  ) -> (tail: CodexRollout.Followed?, taken: UnconfirmedPastes.Paste?, failed: Bool) {
+    guard let followed = rollout.follow(earlier) else { return (earlier, nil, true) }
+    guard let end = followed.turnEnd, end != earlier?.turnEnd, !pastes.isEmpty else { return (followed, nil, false) }
+    let from = pastes.map { $0.offset ?? 0 }.min() ?? 0
+    guard let messages = rollout.userMessages(from: from, before: end.start) else { return (earlier, nil, true) }
+    return (followed, UnconfirmedPastes(pastes).newestTaken(by: messages, typed: typed), false)
   }
 
   /// Records `action-required` when the pane's title starts or stops showing Codex's own approval dialog. While

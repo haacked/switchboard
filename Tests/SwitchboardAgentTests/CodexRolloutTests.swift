@@ -92,8 +92,22 @@ private let newForm = [
 
     #expect(r.hasUserMessage(holding: "fix the bug", from: 0))
     #expect(!r.hasUserMessage(holding: "Fixed it", from: 0))
-    #expect(r.hasUserMessage(holding: "fix the bug", from: 0, before: UInt64(lines.joined(separator: "\n").utf8.count)))
-    #expect(!r.hasUserMessage(holding: "fix the bug", from: 0, before: 0))
+  }
+
+  @Test(arguments: [oldForm, newForm]) func theUserMessagesComeWithTheByteWhereEachLineStarts(_ lines: [String]) throws
+  {
+    let turn = lines.joined(separator: "\n") + "\n"
+    let r = try rollout(lines + lines)
+    let second = UInt64(turn.utf8.count)
+    let t = Transcript.milliseconds("2026-12-02T10:00:00.000Z")
+
+    let all = try #require(r.userMessages(from: 0, before: second * 2))
+
+    #expect(all == [0, second].map { CodexRollout.UserMessage(text: "fix the bug", start: $0, t: t) })
+    #expect(r.userMessages(from: 1, before: second * 2)?.map(\.start) == [second])
+    #expect(r.userMessages(from: 0, before: second)?.map(\.start) == [0])
+    #expect(r.userMessages(from: second, before: second) == [])
+    #expect(CodexRollout(path: r.path + ".missing", machine: LocalMachine()).userMessages(from: 0, before: 9) == nil)
   }
 
   /// A prompt in another terminal can hold the text that sbd sent, so only the whole message matches.

@@ -355,15 +355,14 @@ public enum Transcript {
   }
 
   /// Whether a user message of the main conversation that holds `text` starts
-  /// at byte `offset` or later, and before byte `end` when there is one. With `whole`, the message must equal `text` after both lose their surrounding
+  /// at byte `offset` or later. With `whole`, the message must equal `text` after both lose their surrounding
   /// whitespace. It is false when the file is shorter than `offset`, because then it is not the file that `offset`
   /// measured.
   public static func hasUserMessage(
-    _ path: String, holding text: String, from offset: UInt64, before end: UInt64? = nil, on machine: any Machine,
-    whole: Bool = false, parse: (Data) -> ChatMessage? = Transcript.message
+    _ path: String, holding text: String, from offset: UInt64, on machine: any Machine, whole: Bool = false,
+    parse: (Data) -> ChatMessage? = Transcript.message
   ) -> Bool {
-    if let end, end <= offset { return false }
-    guard let data = machine.read(path, from: offset, count: end.map { Int($0 - offset) }) else { return false }
+    guard let data = machine.read(path, from: offset, count: nil) else { return false }
     let wanted = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return data.split(separator: UInt8(ascii: "\n")).contains {
       guard let m = parse(Data($0)), m.role == .user else { return false }

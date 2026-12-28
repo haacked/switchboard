@@ -48,6 +48,73 @@ private func fold(_ steps: [PasteLogStep], late: Int64 = 0) -> UnconfirmedPastes
 
 private func times(_ pastes: UnconfirmedPastes) -> [Int64] { pastes.pastes.map(\.since) }
 
+/// The event of a read of the rollout that confirmed the paste of `text` from `at`, and that reached a
+/// turn end at byte `readTo`.
+private func taken(_ t: Int64, _ text: String = message, at: Int64, readTo: Int) -> PasteLogStep {
+  PasteLogStep(
+    t, UnconfirmedPastes.takenEvent,
+    [
+      "text": .string(text), "at": .number(Double(at)), "read_to": .number(Double(readTo)),
+    ])
+}
+
+/// Pastes in the list, the rollout's user messages in order, and the index of the newest paste that they confirm.
+struct RolloutMessagesRow: Sendable, CustomTestStringConvertible {
+  var testDescription: String
+  var pastes: [UnconfirmedPastes.Paste]
+  var messages: [CodexRollout.UserMessage]
+  var taken: Int?
+
+  init(_ name: String, _ pastes: [UnconfirmedPastes.Paste], _ messages: [CodexRollout.UserMessage], taken: Int?) {
+    testDescription = name
+    self.pastes = pastes
+    self.messages = messages
+    self.taken = taken
+  }
+}
+
+private func paste(_ text: String, at: Int64 = 1_000, offset: UInt64? = 500) -> UnconfirmedPastes.Paste {
+  UnconfirmedPastes.Paste(text: text, at: at, since: at, offset: offset)
+}
+
+private func userMessage(_ text: String, start: UInt64 = 600, t: Int64? = 2_000) -> CodexRollout.UserMessage {
+  CodexRollout.UserMessage(text: text, start: start, t: t)
+}
+
+private let rolloutMessages = [
+  RolloutMessagesRow("a message before the measured size", [paste("ok")], [userMessage("ok", start: 499)], taken: nil),
+  RolloutMessagesRow("a message at the measured size", [paste("ok")], [userMessage("ok", start: 500)], taken: 0),
+  RolloutMessagesRow(
+    "a message older than the paste, past the measured size", [paste("ok")], [userMessage("ok", t: 999)], taken: nil),
+  RolloutMessagesRow("a message as old as the paste", [paste("ok")], [userMessage("ok", t: 1_000)], taken: 0),
+  RolloutMessagesRow(
+    "a message without a time, past the measured size", [paste("ok")], [userMessage("ok", t: nil)], taken: 0),
+  RolloutMessagesRow(
+    "a message without a time, and no measured size", [paste("ok", offset: nil)], [userMessage("ok", t: nil)],
+    taken: nil),
+  RolloutMessagesRow(
+    "an older message, and no measured size", [paste("ok", offset: nil)], [userMessage("ok", start: 0, t: 999)],
+    taken: nil),
+  RolloutMessagesRow(
+    "a newer message, and no measured size", [paste("ok", offset: nil)], [userMessage("ok", start: 0)], taken: 0),
+  RolloutMessagesRow("a paste without text", [paste(" ")], [userMessage(" ")], taken: nil),
+  RolloutMessagesRow("another text", [paste("ok")], [userMessage("ok, and rebase too")], taken: nil),
+  RolloutMessagesRow("white space around the message", [paste("ok")], [userMessage(" ok\n")], taken: 0),
+  RolloutMessagesRow("white space around the paste", [paste(" ok\n")], [userMessage("ok")], taken: 0),
+  RolloutMessagesRow(
+    "two pastes that differ in white space, and one message", [paste("ok"), paste(" ok ")], [userMessage("ok")],
+    taken: 0),
+  RolloutMessagesRow(
+    "two pastes with the same text, and two messages", [paste("ok"), paste("ok")],
+    [userMessage("ok"), userMessage("ok", start: 700)], taken: 1),
+  RolloutMessagesRow(
+    "the message of the second paste, then the text of the first", [paste("A"), paste("B")],
+    [userMessage("B"), userMessage("A", start: 700)], taken: 1),
+  RolloutMessagesRow(
+    "A, B, A, and the messages of the first two", [paste("A"), paste("B"), paste("A")],
+    [userMessage("A"), userMessage("B", start: 700)], taken: 1),
+]
+
 /// The payload of a UserPromptSubmit that does not submit the pasted message "ok".
 private let promptsThatAreNotTheMessage: [Named<JSON>] = [
   Named("a subagent's prompt", ["prompt": "ok", "agent_id": "agent-1"]),
@@ -228,15 +295,57 @@ private func cardHistory(_ answer: JSON, turnRan: Bool) -> [PasteLogStep] {
 
   // MARK: Confirmation by the rollout
 
-  /// The end of that read is the least offset of a later message with the same text.
+  /// The read gave every message before its turn end to a paste or to none. So each paste that is left needs a message
+  /// past that end.
   @Test func theRolloutRemovesThePasteAndTheOlderOnes() {
-    let taken = PasteLogStep(
-      4_000, UnconfirmedPastes.takenEvent, ["text": .string(message), "offset": 0, "read_to": 900])
+    let read = taken(4_000, at: 2_000, readTo: 900)
 
-    let pastes = fold([.pasting(1_000, "first"), .pasting(2_000), .pasting(3_000), taken])
+    let pastes = fold([.pasting(1_000, "first"), .pasting(2_000), .pasting(3_000, "third"), read])
 
+    #expect(pastes.texts == ["third"])
     #expect(pastes.pastes.map(\.offset) == [900])
-    #expect(fold([.pasting(1_000, "first"), taken]).texts == ["first"])
+    #expect(fold([.pasting(1_000, "first"), read]).texts == ["first"])
+    #expect(fold([.pasting(1_000), .pasting(2_000), read]).texts.isEmpty, "the event names the newer of the two")
+  }
+
+  @Test(arguments: rolloutMessages) func eachMessageOfTheRolloutConfirmsAtMostOnePaste(_ row: RolloutMessagesRow) {
+    let taken = UnconfirmedPastes(row.pastes).newestTaken(by: row.messages) { $0 }
+
+    #expect(taken == row.taken.map { row.pastes[$0] })
+  }
+
+  /// A prompt with the paste's text and the paths of its images is that paste, as when claude attached no image.
+  @Test func aPromptWithThePathsOfThePastesImagesConfirmsIt() {
+    let text = "inspect\n/tmp/sb/attachments/s1/shot0.png"
+
+    #expect(fold([.pasting(1_000, text), .prompt(2_000, text)]).texts.isEmpty)
+  }
+
+  // MARK: A restart of sbd
+
+  /// An agent that does not run submits nothing, so an outcome that the restart records gives the paste no time.
+  @Test(arguments: [true, false]) func aRestartEndsTheTimeOfAPasteWhoseAgentDoesNotRun(agentMayRun: Bool) {
+    var pastes = fold([.pasting(1_000), PasteLogStep(50_000, "delivery_unknown", ["text": .string(message)])])
+
+    pastes.sbdRestarted(now: 50_001, agentMayRun: agentMayRun)
+
+    #expect(pastes.waits(now: 50_002) == agentMayRun)
+    #expect(pastes.texts == [message])
+  }
+
+  /// The restart is not in the log. The newer paste holds the session for the older one, so only the count differs.
+  @Test func aPasteAfterARestartKeepsAnOlderOneThatAReplayDrops() {
+    let steps: [PasteLogStep] = [.stop(500), .pasting(1_000, "A"), .delivered(1_100, "A"), .pasting(32_000, "B")]
+    var facts = SessionFacts()
+    var live = UnconfirmedPastes()
+
+    for event in eventLog(steps) {
+      if event.t == 32_000 { live.sbdRestarted(now: 31_000, agentMayRun: true) }
+      live.apply(event, with: &facts, now: event.t)
+    }
+
+    #expect(live.texts == ["A", "B"])
+    #expect(fold(steps).texts == ["B"])
   }
 
   // MARK: Launches
@@ -368,8 +477,7 @@ private func cardHistory(_ answer: JSON, turnRan: Bool) -> [PasteLogStep] {
         "a paste that the rollout confirms",
         [
           PasteLogStep(500, "started"), PasteLogStep(16_000, "hooks-missing"), .pasting(20_000), .pasting(31_000),
-          PasteLogStep(
-            40_000, UnconfirmedPastes.takenEvent, ["text": .string(message), "offset": 0, "read_to": 900]),
+          taken(40_000, at: 20_000, readTo: 900),
         ]),
     ]
 
