@@ -255,10 +255,13 @@ import Testing
 
   /// A tmux whose joined capture of any pane prints `screen`. Its capture of the pane's rows prints `rows` between the
   /// cursor lines that `screenAndCursor` parses, or fails without `rows`. It logs each capture to a file beside itself
-  /// as its last act, 20 ms after its start.
-  static func tmux(_ screen: String, rows: String?, dead: Bool = false) -> String {
+  /// as its last act, 20 ms after its start. With `ending`, the capture of the rows first ends that process and waits
+  /// until its parent reaps it.
+  static func tmux(_ screen: String, rows: String?, dead: Bool = false, ending pid: Int? = nil) -> String {
     let cursor = "echo 'cursor 1 0 1 1 paste1 %1 pid7 dead\(dead ? 1 : 0) mode0 off0 x0 own1'"
-    let rows = rows.map { "sleep 0.02; \(cursor); cat <<'END'\n\($0)\nEND\n\(cursor)" } ?? "exit 1"
+    let end =
+      pid.map { "kill -9 \($0); for _ in $(seq 500); do kill -0 \($0) 2>/dev/null || break; sleep 0.01; done; " } ?? ""
+    let rows = rows.map { "\(end)sleep 0.02; \(cursor); cat <<'END'\n\($0)\nEND\n\(cursor)" } ?? "exit 1"
     return """
       case "$*" in
       *display-message*capture-pane*) \(rows) ;;
@@ -405,22 +408,22 @@ import Testing
 
   /// The pane runs a login shell, which can print after claude exits. tmux then still shows a live pane.
   @Test func theRowsOfAShellWhoseClaudeEndedNeitherRecordNorEndTheCount() throws {
-    let ended = Process()
-    ended.executableURL = URL(fileURLWithPath: "/bin/sh")
-    ended.arguments = ["-c", "exit 0"]
-    try ended.run()
-    ended.waitUntilExit()
-
-    try withClaudeAtTheDialog { service, _ in
+    try withClaudeAtTheDialog { service, stub in
       Self.check(service)
       let running = service.queue.sync { service.mac.snapshot.claudePids["s1"] }
-      service.queue.sync {
-        service.entries["s1"]?.unreadStartup?.since -= Self.limit
-        service.mac.snapshot.claudePids["s1"] = Int(ended.processIdentifier)
+      try withSleepingChild { ending in
+        let pid = Int(ending.processIdentifier)
+        service.queue.sync {
+          service.entries["s1"]?.unreadStartup?.since -= Self.limit
+          service.mac.snapshot.claudePids["s1"] = pid
+        }
+        try writeStub(stub, Self.tmux(Self.dialog, rows: Self.dialog, ending: pid))
+        Self.check(service)
+        #expect(!Processes.exists(pid))
       }
-      Self.check(service)
       let whileEnded = try Self.screenEvents(service).map { $0.data["known"]?.bool }
       service.queue.sync { service.mac.snapshot.claudePids["s1"] = running }
+      try writeStub(stub, Self.tmux)
       Self.check(service)
       let whileRunning = try Self.screenEvents(service).map { $0.data["known"]?.bool }
 
