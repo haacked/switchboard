@@ -154,8 +154,15 @@ final class TerminalHost {
   /// `machine` runs tmux in place of the server's own machine, so a host's `confirmed` call checks the answer.
   @discardableResult
   func run(_ args: [String], input: Data? = nil, on machine: (any Machine)? = nil) throws -> String {
-    let r = try (machine ?? self.machine).run(
+    try output(of: args, try result(of: args, input: input, on: machine))
+  }
+
+  private func result(of args: [String], input: Data? = nil, on machine: (any Machine)? = nil) throws -> CommandResult {
+    try (machine ?? self.machine).run(
       tmux, ["-S", socket, "-f", conf] + args, env: baseEnv, input: input, timeout: timeout)
+  }
+
+  private func output(of args: [String], _ r: CommandResult) throws -> String {
     guard r.status == 0 else {
       throw APIError("tmux \(args.first ?? ""): \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
     }
@@ -531,7 +538,10 @@ final class TerminalHost {
   /// own, then presses Enter. Claude Code attaches the images of a paste that
   /// holds only image paths, and leaves paths inside other text as text. It
   /// leaves copy mode first, where Enter would not reach the program.
-  func paste(_ name: String, _ text: String, attachments: String? = nil) throws {
+  ///
+  /// With `mark`, the tmux command that presses Enter also saves the mark, and only when Enter succeeds, so `entered`
+  /// can tell later whether Enter ran. It then throws `NoAnswer` when a command that types got no answer.
+  func paste(_ name: String, _ text: String, attachments: String? = nil, mark: String? = nil) throws {
     let target = "=\(name):"
     try leaveCopyMode(target)
     // The text goes in on stdin, because tmux strips a trailing semicolon
@@ -539,12 +549,51 @@ final class TerminalHost {
     let buffer = "sb-\(name)"
     for part in [text, attachments ?? ""] where !part.isEmpty {
       try run(["load-buffer", "-b", buffer, "-"], input: Data(part.utf8))
-      try run(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target])
+      try type(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target], reportsNoAnswer: mark != nil)
       // Claude Code treats an Enter or a paste that arrives in the same read
       // as the paste as part of the pasted text.
       usleep(300_000)
     }
-    try run(["send-keys", "-t", target, "Enter"])
+    // The option is the session's. A pane's option is lost when `replaceBrokenPane` replaces the pane.
+    let save = mark.map { [";", "set-option", "-t", target, Self.enteredOption, $0] } ?? []
+    try type(["send-keys", "-t", target, "Enter"] + save, reportsNoAnswer: mark != nil)
+  }
+
+  /// A command of `paste` that types into the pane got no answer, so it may have run.
+  struct NoAnswer: Error, CustomStringConvertible {
+    var description: String
+  }
+
+  private static let enteredOption = "@sb-entered"
+
+  private func type(_ args: [String], reportsNoAnswer: Bool) throws {
+    guard reportsNoAnswer else {
+      try run(args)
+      return
+    }
+    let r: CommandResult
+    do { r = try result(of: args) } catch { throw NoAnswer(description: "\(error)") }
+    if r.timedOut { throw NoAnswer(description: "tmux \(args[0]) did not end in time") }
+    _ = try output(of: args, r)
+  }
+
+  /// Whether the last Enter that `paste` pressed with a mark had this one. It is false when the tmux session or the
+  /// server is gone. It throws when tmux gave any other answer.
+  func entered(_ name: String, mark: String, on machine: any Machine) throws -> Bool {
+    // `show-options -q` prints the same nothing for a missing session and for an option that is not set.
+    let args = [
+      "display-message", "-p", "-t", "=\(name):", "session#{session_name} entered#{\(Self.enteredOption)}",
+    ]
+    let r = try result(of: args, on: machine)
+    if r.timedOut { throw APIError("tmux display-message did not end in time") }
+    if r.status != 0, Self.saysNoServer(r.stderr) || r.stderr.contains("can't find") { return false }
+    switch try output(of: args, r) {
+    case "session\(name) entered\(mark)\n": return true
+    case let other where other.hasSuffix("\n") && other.hasPrefix("session\(name) entered"): return false
+    // tmux prints an empty name for a session that is gone.
+    case "session entered\n": return false
+    case let other: throw APIError("tmux did not say what \(name) entered last: \(other)")
+    }
   }
 
   /// What `type-held` types into a pane, without Enter.

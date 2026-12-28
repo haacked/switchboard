@@ -49,7 +49,8 @@ public final class Service {
     var facts = SessionFacts()
     /// Messages that wait for a paste: for a turn to end, for claude to start, or for a paused session's resume.
     /// Each end of a turn, each SessionStart, and sbd's start pastes the oldest one. A stopped claude's
-    /// messages wait for its next launch.
+    /// messages wait for its next launch. A message whose last paste has no known outcome waits for the check of
+    /// that paste first.
     var pending: [QueuedMessage] = []
     /// When the tick first saw a running claude that no SessionStart reported.
     var unreportedSince: Int64?
@@ -67,7 +68,8 @@ public final class Service {
       let now = nowMs()
       // `pastesOpen` already counts a paste that started and has not ended, so the list adds only the ended ones.
       // `inFlight` can mark one of these same messages, so it counts only when nothing else does.
-      let onItsWay = inFlight != nil || unconfirmedPastes.waits(now: now)
+      // `pending` already holds a message whose paste has no known outcome.
+      let onItsWay = !awaitsPasteOutcome && (inFlight != nil || unconfirmedPastes.waits(now: now))
       return max(pastesOpen + unconfirmedPastes.endedCount(now: now), onItsWay ? 1 : 0)
     }
     /// The conversation that the user asked to clear, while the clear waits for claude to exit. A restart of sbd
@@ -218,6 +220,9 @@ public final class Service {
     static func sentField(_ id: Int64?) -> JSON { id.map { .number(Double($0)) } ?? .null }
     /// Whether the user sent it with `sb send --run-here`.
     var runHere: Bool { sent?.data["runHere"]?.bool == true }
+    /// The message's last paste, when the session's host did not say whether it ran. sbd pastes the message again only
+    /// after the checks in `Service+UnansweredPaste.swift`.
+    var unanswered: UnansweredPaste?
   }
 
   /// Whether a message is queued for the session or on its way, so a prompt sent now could land in its turn.
@@ -288,7 +293,7 @@ public final class Service {
   /// nothing for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the
   /// dead pane for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it
   /// reads that pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have
-  /// read it. For the same reason, it adds nothing once sbd began a paste during the launch (#1150). The messages then
+  /// read it. For the same reason, it adds nothing once sbd began a paste during the launch. The messages then
   /// wait for the next start.
   func noteEarlyExit(_ id: String, now: Int64) {
     guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, Self.tickMayLaunch(e, now: now) else {
@@ -768,7 +773,7 @@ public final class Service {
       let replay = try replayed(session)
       var e = Entry(session: session)
       e.facts = replay.facts
-      e.pending = replay.pending.map { restored($0, session.id) }
+      e.pending = replay.pending.map { restored($0, session) }
       e.unconfirmedPastes = replay.unconfirmedPastes
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
       e.launchSent = try lastLaunchSent(session.id, replay.facts)
@@ -1621,8 +1626,10 @@ public final class Service {
     }
     let event: Event
     if let stamp {
+      var data = payload.object ?? [:]
+      if let raisedFrom = stamp.raisedFrom { data[Event.raisedFromKey] = .number(Double(raisedFrom)) }
       let stored = try store.append(
-        Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.site.folder)
+        Event(session: id, t: stamp.t, kind: kind, data: .object(data)), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
       lowerSpoolFloors(stamp.id, site: stamp.site)
       event = fold(stored)
@@ -2962,8 +2969,13 @@ public final class Service {
       // A session that the removal job holds keeps its messages. `failRemoval` delivers them.
       guard let e = entries[id], !e.pending.isEmpty, e.deliveryGeneration == generation, removalRefusal(id) == nil
       else { return }
-      // The facts of a session whose host sbd can't read may be old. The reconcile delivers after it.
+      // The facts of a session whose host sbd can't read may be old. The next read that the host answers delivers.
       guard claudeState(id) != .unknown else { return }
+      // The check types nothing, so it doesn't wait until claude is ready.
+      if let message = e.pending.first(where: \.awaitsPasteOutcome) {
+        checkPasteOutcome(id, message)
+        return
+      }
       let now = nowMs()
       guard readyForPaste(id, now: now) else {
         if e.facts.live, !e.facts.turnRunning, let start = Self.settleStart(e), start >= (e.facts.lastLaunch ?? 0) {
@@ -3000,8 +3012,12 @@ public final class Service {
   }
 
   /// The queued message that the replay of the log rebuilt, with its `sent` event.
-  private func restored(_ message: WaitingMessage, _ id: String) -> QueuedMessage {
-    QueuedMessage(text: message.text, sent: sentEvent(id, eventId: message.sent, text: message.text))
+  /// On a host, an earlier paste of it may have run after sbd recorded `requeued`.
+  private func restored(_ message: WaitingMessage, _ session: Session) -> QueuedMessage {
+    let pasting = session.host == nil ? nil : message.pasting.flatMap { try? store.event(id: $0) }
+    return QueuedMessage(
+      text: message.text, sent: sentEvent(session.id, eventId: message.sent, text: message.text),
+      unanswered: pasting.map { UnansweredPaste(pasting: $0, pastedAt: $0.t, requeued: true) })
   }
 
   /// A message whose paste started before sbd stopped, with what its `pasting` event recorded.
@@ -3011,6 +3027,8 @@ public final class Service {
     var pasted: String
     /// Whether the log holds the message's `pasting` event.
     var started: Bool
+    /// What the paste saved in tmux when Enter ran, or nil when the log lacks its `pasting` event.
+    var mark: String?
     /// The transcript and its size when the paste started.
     var transcript: String?
     var offset: UInt64
@@ -3035,7 +3053,8 @@ public final class Service {
       let pasting = try message.pasting.flatMap { try store.event(id: $0) }
       return UncertainPaste(
         message: message, pasted: pastedText(message.text, id),
-        started: pasting != nil, transcript: pasting?.data["transcript"]?.string,
+        started: pasting != nil, mark: pasting.map(UnansweredPaste.mark),
+        transcript: pasting?.data["transcript"]?.string,
         offset: UInt64(pasting?.data["transcript_bytes"]?.int ?? 0),
         conversation: adapter(of: id).conversation)
     }
@@ -3045,7 +3064,9 @@ public final class Service {
   /// UserPromptSubmit. `pasting` reaches the log before the paste starts, so
   /// a restart never pastes a message that may have arrived. `delivered`
   /// follows only a paste that succeeded. A failed paste records `requeued`
-  /// and puts the message back at the front of the session's queue. A paste
+  /// and puts the message back at the front of the session's queue. When a
+  /// host did not say whether the paste ran, the message goes back too, and
+  /// `checkPasteOutcome` records the outcome. A paste
   /// also submits text that the user left in claude's prompt box, so a
   /// message waits at the front of the queue until the box shows empty. It also waits while `awaitsHeldText`.
   /// `notePromptBox` tells the user when no box shows for long.
@@ -3059,6 +3080,7 @@ public final class Service {
     entries[id]?.pastesOpen += 1
     let site = try? site(of: id)
     let terminals = try? site?.terminals()
+    let onHost = site?.hostName != nil
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
     let followsMove = entries[id]?.facts.launchFollowsMove == true
     let launch = entries[id]?.facts.lastLaunch
@@ -3084,11 +3106,18 @@ public final class Service {
       // claude can finish the turn before the paste returns. A test can make the gate after that turn. The paste reads
       // the gate before it records `pasting`, which keeps that gate from holding it.
       let holdsDelivered = gateIsClosed("hold-delivered")
-      guard queue.sync(execute: { startPaste(id, message) }) else { return }
+      guard let message = settledForPaste(id, message, pastedAt: pastedAt),
+        let pasting = queue.sync(execute: { startPaste(id, message) })
+      else { return }
       do {
-        try terminals.paste(name, parts?.text ?? text, attachments: parts?.paths)
+        try terminals.paste(
+          name, parts?.text ?? text, attachments: parts?.paths,
+          mark: onHost ? UnansweredPaste.mark(pasting) : nil)
         if holdsDelivered { waitAtGate("hold-delivered") }
         queue.async { self.notePasted(id, message, pastedAt: pastedAt) }
+      } catch let error as TerminalHost.NoAnswer {
+        logLine("can't tell whether \(id) got a message: \(error)")
+        queue.async { self.noteUnansweredPaste(id, message, pasting: pasting, pastedAt: pastedAt) }
       } catch {
         logLine("can't paste into \(id): \(error)")
         queue.async { self.noteFailedPaste(id, message) }
@@ -3100,16 +3129,14 @@ public final class Service {
   func notePasted(_ id: String, _ message: QueuedMessage, pastedAt: Int64) {
     record(id, "delivered", .object(message.eventData))
     // A paste that began before the last launch can have gone to an earlier claude, so it doesn't end the delay of
-    // another message that waits. `pastesOpen` still counts this paste.
+    // another message that waits. When `paste` calls this, `pastesOpen` still counts its paste.
     if let e = entries[id], e.pasteBeganSinceLaunch || (e.pending.isEmpty && e.pastesOpen <= 1) {
       entries[id]?.relaunchFailure = nil
       entries[id]?.launchedForMessage = false
     }
     // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
     // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
-    if SlashCommand.isBuiltIn(prompt: message.text), entries[id]?.inFlight?.sent == pastedAt {
-      entries[id]?.inFlight = nil
-    }
+    if SlashCommand.isBuiltIn(prompt: message.text) { endFlight(id, of: pastedAt) }
   }
 
   /// Puts the message of a paste that tmux failed back in the queue and records `requeued`.
@@ -3123,7 +3150,7 @@ public final class Service {
   /// message whose `sent` event the log lacks and returns false, because the tick starts a stopped agent for a queued
   /// message. A store that can't answer keeps the message.
   @discardableResult
-  private func requeue(_ id: String, _ message: QueuedMessage, after delay: Double = 1) -> Bool {
+  func requeue(_ id: String, _ message: QueuedMessage, after delay: Double = 1) -> Bool {
     entries[id]?.inFlight = nil
     guard (try? logHoldsSent(id, message)) ?? true else {
       logLine("drops a message for \(id), because the log lacks its sent event")
@@ -3145,11 +3172,12 @@ public final class Service {
 
   /// Checks that the log holds the message's `sent` event, then records
   /// `pasting` with the transcript's path and size, so that a restart looks
-  /// for the message only in what claude wrote after it. It returns false and drops
-  /// the message when the log lacks the `sent` event. It returns false and
-  /// requeues the message when the store fails, or when the session's host
-  /// did not answer the read of the transcript's size.
-  func startPaste(_ id: String, _ message: QueuedMessage) -> Bool {
+  /// for the message only in what claude wrote after it. It returns the
+  /// `pasting` event. It returns nil and drops the message when the log lacks
+  /// the `sent` event. It returns nil and requeues the message when the store
+  /// fails, or when the session's host did not answer the read of the
+  /// transcript's size.
+  func startPaste(_ id: String, _ message: QueuedMessage) -> Event? {
     entries[id]?.heldText = nil
     notePromptBoxShown(id)
     // The removal job can take the session after `deliverPending` let the paste start.
@@ -3162,7 +3190,7 @@ public final class Service {
       || entries[id].map(accountDialogHoldsPaste) == true || claudeState(id) == .stopped
     {
       requeue(id, message)
-      return false
+      return nil
     }
     var data = message.eventData
     do {
@@ -3177,20 +3205,20 @@ public final class Service {
       guard try logHoldsSent(id, message) else {
         logLine("drops a message for \(id), because the log lacks its sent event")
         entries[id]?.inFlight = nil
-        return false
+        return nil
       }
-      try recordStored(id, "pasting", .object(data))
+      let pasting = try recordStored(id, "pasting", .object(data))
       entries[id]?.pasteBeganSinceLaunch = true
       // The agent runs, so the tick's own trigger is stale. It outlives a start that ran and reported an error, and it
       // would send this message to a second agent. A resume's trigger stays, because the resume can come before the
       // old agent stops.
       if entries[id]?.resumeLaunch == .pending { entries[id]?.resumeLaunch = nil }
       if message.runHere { armSkillBypass(id, message.text) }
-      return true
+      return pasting
     } catch {
       logLine("can't start a paste into \(id): \(error)")
       requeue(id, message)
-      return false
+      return nil
     }
   }
 
