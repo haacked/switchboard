@@ -2356,6 +2356,18 @@ public final class Service {
     session.manualMode == true ? [] : settings.args(current: config.claudeArgs)
   }
 
+  /// Records what a stopped claude left open. It ends an open startup dialog's card, and records `exited` for a claude
+  /// that ended without a hook. It does nothing while claude runs or starts, or while sbd can't read its host.
+  func noteExit(_ id: String, now: Int64) {
+    guard claudeState(id) == .stopped else { return }
+    // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
+    if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
+    // A claude that dies before its SessionStart while its launch prompt is pending needs the event too. Without it,
+    // the session reads Working until `launchPromptWindowMs` passes.
+    guard let facts = entries[id]?.facts, facts.live || facts.launchPromptPending(now: now) else { return }
+    record(id, "exited")
+  }
+
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
   /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the tick does.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued.
@@ -4479,11 +4491,7 @@ public final class Service {
       }
     case .stopped:
       entries[id]?.unreportedSince = nil
-      // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
-      if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
-      // sbd records `exited` for a claude that dies before its SessionStart while its launch prompt is pending.
-      // Without the event, the session reads Working until `launchPromptWindowMs` passes.
-      if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
+      noteExit(id, now: now)
       // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
       entries[id]?.startedFromQueue = nil
       // A relaunch for a held message would start the turn that the pause holds back.
