@@ -185,6 +185,7 @@ final class MacSite: SessionSite {
     // A snapshot is as old as its first read. `install` uses this to drop
     // one that began before a launch.
     s.taken = nowMs()
+    s.readAt = s.taken
     s.panes = try tmuxServer.checkedPanes()
     s.processes = processes()
     s.findClaudes(programs: programs)

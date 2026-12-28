@@ -554,6 +554,12 @@ let operatorShapes: [OperatorShape] = [
     name: "a resume that claude refused for Code Mode", events: { BlockedClaude.codeModeRefusal.events },
     item: .rule, routed: .rule),
   OperatorShape(
+    name: "a startup screen that sbd can't read", events: { BlockedClaude.startupScreen.events }, item: .rule,
+    routed: .rule),
+  OperatorShape(
+    name: "an exit at a startup screen that sbd can't read", events: { BlockedClaude.startupExit.events },
+    item: .rule, routed: .rule),
+  OperatorShape(
     name: "an exit at the trust dialog after a Code Mode refusal",
     events: { BlockedClaude.codeModeRefusal.events + [trustDialog(t: 3, launch: 1), trustClosed(5)] }, item: .rule,
     routed: .rule),

@@ -38,11 +38,51 @@ import Testing
     #expect(Attention.evaluate(session(), f, now: 11).state == .working)
   }
 
-  @Test func aLaunchPromptThatNeverArrivesStopsHidingTheSession() {
-    let f = facts([event("started", 1, ["prompt": "fix it"])])
+  static let unstartedPrompt = Verdict(
+    state: .needsYou, reason: "hasn't started on its first prompt. Check its terminal")
+
+  @Test(arguments: ["started", "resumed"]) func aLaunchPromptThatNeverArrivesStopsHidingTheSession(_ kind: String) {
+    let f = facts([event(kind, 1, ["prompt": "fix it"])])
     let late = 1 + SessionFacts.launchPromptWindowMs
     #expect(Attention.evaluate(session(), f, now: late - 1).state == .working)
-    #expect(Attention.evaluate(session(), f, now: late) == Verdict(state: .needsYou, reason: "give it a first prompt"))
+    #expect(Attention.evaluate(session(), f, now: late) == Self.unstartedPrompt)
+  }
+
+  /// A built-in command is never on its way, because Claude Code sends no UserPromptSubmit for one.
+  @Test func aBuiltInLaunchPromptReadsWorkingUntilTheWindowPasses() {
+    let f = facts([event("started", 1, ["prompt": "/compact"])])
+    let late = 1 + SessionFacts.launchPromptWindowMs
+    #expect(Attention.evaluate(session(), f, now: 2).state == .working)
+    #expect(Attention.evaluate(session(), f, now: late) == Self.unstartedPrompt)
+  }
+
+  @Test func aClaudeThatRunsForDaysWithoutAHookNeverAsksForAFirstPrompt() {
+    let f = facts([event("started", 1, ["prompt": "fix it"]), event("running", 10_000)])
+    #expect(Attention.evaluate(session(), f, now: 2 * Attention.dayMs) == Self.unstartedPrompt)
+  }
+
+  @Test func anExitBeforeTheLastLaunchDoesNotAskForAFirstPrompt() {
+    let f = facts([event("started", 1, ["prompt": "a"]), event("exited", 4), event("resumed", 10, ["prompt": "b"])])
+    let late = 10 + SessionFacts.launchPromptWindowMs
+    #expect(Attention.evaluate(session(), f, now: late) == Self.unstartedPrompt)
+  }
+
+  /// Each case breaks one condition of the reason that sends the user to the terminal.
+  @Test(arguments: [
+    Named("a launch without a prompt", [event("started", 1)]),
+    Named("a launch with an empty prompt", [event("started", 1, ["prompt": ""])]),
+    Named("a claude that reported SessionStart", [event("started", 1, ["prompt": "a"]), event("SessionStart", 2)]),
+    Named("a claude that exited", [event("started", 1, ["prompt": "a"]), event("exited", 2)]),
+    Named("a claude that was stopped", [event("started", 1, ["prompt": "a"]), event("stopped", 2)]),
+    Named(
+      "a later launch without a prompt",
+      [event("started", 1, ["prompt": "a"]), event("exited", 2), event("resumed", 3)]),
+  ])
+  func otherSessionsWithoutAPromptStillNeedAFirstPrompt(_ events: Named<[Event]>) {
+    let late = 3 + SessionFacts.launchPromptWindowMs
+    #expect(
+      Attention.evaluate(session(), facts(events.value), now: late)
+        == Verdict(state: .needsYou, reason: "give it a first prompt"))
   }
 
   @Test func theLaunchPromptIsTakenWhenClaudeSubmitsIt() {
@@ -1829,6 +1869,9 @@ let sendCardShapes: [SendCardShape] = [
     name: "a send card and a resume that claude refused for Code Mode",
     events: { BlockedClaude.codeModeRefusal.events }, lead: .blockedClaude),
   SendCardShape(
+    name: "a send card and a startup screen that sbd can't read", events: { BlockedClaude.startupScreen.events },
+    lead: .blockedClaude),
+  SendCardShape(
     name: "a send card and a turn that a failed login stopped", events: { BlockedClaude.loginFailure.events },
     lead: .blockedClaude),
   SendCardShape(
@@ -1847,7 +1890,7 @@ let sendCardShapes: [SendCardShape] = [
 
 /// Whether the facts hold one of the causes that `Verdict.claudeBlocked` names.
 private func hasBlockedCause(_ f: SessionFacts) -> Bool {
-  f.exitedAtTrust || f.codeModeRefusal != nil || f.promptBoxMissing
+  f.exitedAtTrust || f.codeModeRefusal != nil || f.promptBoxMissing || f.startupScreen != nil
     || (f.turnFailure?.value.isLogin == true && !f.turnRunning)
 }
 
@@ -1922,7 +1965,7 @@ private func hasBlockedCause(_ f: SessionFacts) -> Bool {
 
     switch shape.lead {
     case .blockedClaude:
-      #expect(v == (Attention.launchRefusalVerdict(session(), f) ?? Attention.loginFailureVerdict(f)))
+      #expect(v == (Attention.stuckClaudeVerdict(session(), f) ?? Attention.loginFailureVerdict(f)))
     case .sendCard:
       #expect(v.reason == oneLine(try #require(f.cards.first).reason))
     case .ask:

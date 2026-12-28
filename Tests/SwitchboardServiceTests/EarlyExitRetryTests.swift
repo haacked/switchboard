@@ -433,6 +433,7 @@ import Testing
     case trust = "claude exited at the trust dialog"
     case servers = "claude exited at the servers dialog"
     case account = "claude exited at the account dialog"
+    case unreadScreen = "claude exited at a startup screen that sbd can't read"
     case refused = "claude refused the resume, and Code Mode can't fix that"
     case refusedOnce = "claude refused the resume, and Code Mode can fix that"
     case unread = "sbd has not read the dead pane of a resume"
@@ -473,6 +474,9 @@ import Testing
       case .trust: service.record("s1", "trust_closed")
       case .servers: service.record("s1", "servers_closed")
       case .account: service.record("s1", "account_closed")
+      case .unreadScreen:
+        service.record("s1", "startup_screen", ["known": false])
+        service.record("s1", "exited")
       case .refused: refuse(.managed, retry: false)
       case .refusedOnce: refuse(.off, retry: true)
       case .unread: break

@@ -206,7 +206,7 @@ public enum ClaudeScreen {
   static let accountFooter = "enter to confirm · esc to exit"
 
   /// The screen's lines without their SGR and OSC sequences.
-  private static func plainLines(_ screen: String) -> [String] { styledLines(screen).map { String($0.map(\.char)) } }
+  static func plainLines(_ screen: String) -> [String] { styledLines(screen).map { String($0.map(\.char)) } }
 
   private static func trimmed(_ line: String) -> String { line.trimmingCharacters(in: .whitespaces) }
 
@@ -505,8 +505,7 @@ public enum ClaudeScreen {
     {
       return .dialog
     }
-    guard let box, let cursorRow, box.contains(cursorRow), accountParts == 0,
-      !lines[(box.upperBound + 1)...].contains(where: isDialogMark)
+    guard let box, let cursorRow, box.contains(cursorRow), accountParts == 0, promptBoxIsLowest(lines)
     else { return .unknown }
     return promptIsEmpty(coloredScreen) ? .empty : .holdsText
   }
@@ -525,6 +524,13 @@ public enum ClaudeScreen {
     let ordinary = promptBox(plain).map { (rows: $0, bash: false) }
     let bash = promptBox(plain, marker: "!").map { (rows: $0, bash: true) }
     return [ordinary, bash].compactMap(\.self).max { $0.rows.lowerBound < $1.rows.lowerBound }
+  }
+
+  /// Whether the lowest prompt box on a screen without colors takes the keys: no dialog shows under its bottom rule.
+  /// A redraw can leave a box above a dialog. The screen has one row of the pane per line.
+  static func promptBoxIsLowest(_ plain: [String]) -> Bool {
+    guard let box = lowestPromptBox(plain)?.rows else { return false }
+    return !plain[(box.upperBound + 1)...].contains(where: isDialogMark)
   }
 
   /// Whether a prompt box of either kind starts on the line, also when `promptBox` can't read its rules.

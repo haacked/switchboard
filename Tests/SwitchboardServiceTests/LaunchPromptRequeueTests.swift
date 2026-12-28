@@ -219,6 +219,22 @@ import Testing
     }
   }
 
+  /// sbd can't tell whether a claude at a startup screen that it can't read took the launch's prompt (#954). Each
+  /// row holds the `known` of the `startup_screen` events before the pause.
+  @Test(arguments: [([Bool](), true), ([false], false), ([false, true], true)])
+  func aPauseHoldsTheLaunchPromptUnlessSbdCannotReadTheStartupScreen(_ screens: [Bool], held: Bool) throws {
+    try withService { service, _ in
+      _ = try Self.resumedWithRunHere(service)
+
+      service.queue.sync {
+        for known in screens { service.record("s1", SessionFacts.startupScreenEvent, ["known": .bool(known)]) }
+        service.holdUnreadLaunchPrompt("s1", service.entries["s1"]!)
+      }
+
+      #expect(Self.pending(service).map(\.text) == (held ? [Self.prompt] : []))
+    }
+  }
+
   /// The launch event names the prompt's `sent` event, so a restarted sbd still finds it.
   @Test func aPauseAfterARestartHoldsTheLaunchPromptWithTheSendsDetails() throws {
     try withService { service, _ in

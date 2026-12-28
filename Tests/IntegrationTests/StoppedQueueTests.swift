@@ -13,15 +13,19 @@ enum EarlyExit: String, CaseIterable, Sendable, CustomTestStringConvertible {
   /// The stub shows the new MCP servers dialog while `ask-servers` names servers, and SIGTERM there ends it with no
   /// hook. Unlike the trust dialog, it also shows in a folder that sbd trusts, such as a conversation's.
   case exitAtServersDialog
+  /// The stub shows a dialog that sbd has no reader for while `ask-startup-unknown` exists, and Escape there ends it
+  /// with no hook. sbd has recorded that it can't read the screen by then.
+  case exitAtUnknownScreen
 
   /// The exits after which the tick does not start claude again, because it would show the dialog again.
-  static let atADialog: [EarlyExit] = [.exitAtTrustDialog, .exitAtServersDialog]
+  static let atADialog: [EarlyExit] = [.exitAtTrustDialog, .exitAtServersDialog, .exitAtUnknownScreen]
 
   var gate: String {
     switch self {
     case .killed: "hold-start"
     case .exitAtTrustDialog: "ask-trust"
     case .exitAtServersDialog: "ask-servers"
+    case .exitAtUnknownScreen: "ask-startup-unknown"
     }
   }
 }
@@ -81,8 +85,16 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
       try sbd.waitFor("the servers dialog") {
         try sbd.events(s.id, after: mark).contains { $0.kind == "servers_dialog" }
       }
+    case .exitAtUnknownScreen:
+      try sbd.waitFor("the unknown dialog") { try sbd.screen(s.id).contains("Try the new renderer?") }
     }
     try sbd.passUnreportedFallback(s.id, after: mark)
+    if exit == .exitAtUnknownScreen {
+      try sbd.advanceClock(31_000)
+      try sbd.waitFor("sbd to record the unknown dialog") {
+        try sbd.events(s.id, after: mark).contains { $0.kind == "startup_screen" }
+      }
+    }
     return pid
   }
 
@@ -97,7 +109,7 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
 
     switch exit {
     case .killed, .exitAtServersDialog: kill(pid_t(pid), SIGTERM)
-    case .exitAtTrustDialog: try sbd.press(s.id, "Escape")
+    case .exitAtTrustDialog, .exitAtUnknownScreen: try sbd.press(s.id, "Escape")
     }
 
     try sbd.waitFor(s.id, "claude to exit before SessionStart") { $0.claudePid == nil && !$0.live }
