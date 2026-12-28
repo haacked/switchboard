@@ -50,13 +50,13 @@ extension MergeAttentionTests {
     @Test func mergeEventSetsTheMergeAttempt() {
       let f = facts([mergeEvent(1, head: "abc", "failed", error: "not mergeable")])
 
-      #expect(f.merge == MergeAttempt(head: "abc", result: .failed, error: "not mergeable"))
+      #expect(f.merge?.value == MergeAttempt(head: "abc", result: .failed, error: "not mergeable"))
     }
 
     @Test func laterMergeEventReplacesTheEarlierOne() {
       let f = facts([mergeEvent(1, head: "abc", "failed", error: "boom"), mergeEvent(2, head: "abc", "merged")])
 
-      #expect(f.merge == MergeAttempt(head: "abc", result: .merged))
+      #expect(f.merge?.value == MergeAttempt(head: "abc", result: .merged))
     }
 
     /// An event that sbd recorded before Acknowledge can hold `dismissed`, which MergeAttempt does not decode.

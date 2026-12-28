@@ -32,15 +32,18 @@ import Testing
     #expect(decoded == facts)
   }
 
-  @Test func theBoxedReviewRequestAndMergeBriefEncodeAsThemselves() throws {
+  @Test func theBoxedAttemptsAndMergeBriefEncodeAsThemselves() throws {
     let attempt = ReviewRequestAttempt(head: "abc", result: .requested, reviewers: ["alice"])
+    let merge = MergeAttempt(head: "abc", result: .failed, error: "not mergeable")
     let brief = PRBrief(pr: 42, head: "abc", text: "Ships the fix.")
     var facts = SessionFacts()
     facts.reviewRequest = Box(attempt)
+    facts.merge = Box(merge)
     facts.mergeBrief = Box(brief)
 
     let json = try JSON(encoding: facts)
     #expect(json["reviewRequest"] == (try JSON(encoding: attempt)))
+    #expect(json["merge"] == (try JSON(encoding: merge)))
     #expect(json["mergeBrief"] == (try JSON(encoding: brief)))
     #expect(try JSONCoding.convert(facts, to: SessionFacts.self) == facts)
   }

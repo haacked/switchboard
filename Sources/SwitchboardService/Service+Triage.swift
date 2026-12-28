@@ -427,7 +427,7 @@ extension Service {
   }
 
   /// Starts the summary of the turn that just ended, when `Triage.needsSummary` says that its item shows one. The
-  /// result is a `triage` event keyed by the Stop event.
+  /// result is a `triage` event keyed by `lastStop`.
   /// sbd calls it after each event and tick, and once at startup. A turn gets
   /// one attempt per run of sbd.
   /// The turn of a paused session gets its summary too, from the unpaused verdict, so the item has it when it shows.

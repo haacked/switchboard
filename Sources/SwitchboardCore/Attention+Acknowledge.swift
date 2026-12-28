@@ -51,7 +51,7 @@ public struct Acknowledgment: Codable, Equatable, Sendable, SeenVerdict {
   public init(_ verdict: Verdict, _ facts: SessionFacts, item: TriageItem? = nil) {
     self.init(
       state: verdict.state, reason: verdict.reason, head: facts.pr?.headSha, kinds: Self.shownKinds(verdict, facts))
-    ask = item?.ref == Triage.stopRef(facts.lastStop) ? facts.summaryAsk : facts.acknowledgedAsk
+    ask = item?.ref == Triage.stopRef(facts.lastReplyEvent) ? facts.summaryAsk : facts.acknowledgedAsk
     self.item = item?.ref
   }
 

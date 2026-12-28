@@ -241,9 +241,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     guard pr?.state == .merged, dirty == 0 else { return nil }
     return cleanupChecked
   }
-  /// The id of the last Stop event, which keys the turn's triage summary.
+  /// The id of the event that last wrote `lastReply`: a main Stop, or a `reconciled` or `imported` event that carried
+  /// the reply. It names the reply's Inbox item. A prompt leaves it, so the item keeps its ref when the prompt's turn
+  /// ends without a Stop.
+  var lastReplyEvent: Int64 = 0
+  /// The id that a `triage` event must name to be the summary of the last reply: the last Stop's, or that of the
+  /// `reconciled` event that carried the text of a Stop without text. It is 0 after a prompt, and after sbd reads any
+  /// other new reply from the transcript, because neither gets a summary.
   public var lastStop: Int64 = 0
-  /// The summary of the turn that ended at `lastStop`, once a `triage` event
+  /// The summary of the last reply, once a `triage` event that names `lastStop`
   /// recorded it. The box keeps `SessionFacts` small enough for the server threads' stacks.
   public var triage: Box<TriageSummary>?
   /// The card that the session wrote with `sb summary set` during its
@@ -294,8 +300,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var dependencies: [Dependency] = []
   /// What a docket row's `docket` events say.
   public var docket = DocketStatus()
-  /// The last merge that sbd ran.
-  public var merge: MergeAttempt?
+  /// The last merge that sbd ran. The box keeps `SessionFacts` small enough for the server threads' stacks.
+  public var merge: Box<MergeAttempt>?
   /// The last review request that sbd ran. The box keeps `SessionFacts` small enough for the server threads' stacks.
   public var reviewRequest: Box<ReviewRequestAttempt>?
   /// The Inbox item that the user acknowledged during this turn. The box keeps `SessionFacts` small enough for the
@@ -525,9 +531,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         lastActivity = Int64(t)
         lastActivityBesidesAck = lastActivity
       }
-      lastReply = d["lastReply"]?.string
-      promptSinceReply = false
-      userPromptSinceReply = nil
+      setLastReply(d["lastReply"]?.string, from: event)
       // A reply means that the user sent a prompt before it.
       if d["hasReplies"]?.bool == true { prompts = max(prompts, 1) }
     case "code_mode_refused":
@@ -616,9 +620,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "Stop" where !fromSubagent:
       endTurn()
       jobsEndedAt = nil
-      lastReply = d["last_assistant_message"]?.string
-      promptSinceReply = false
-      userPromptSinceReply = nil
+      setLastReply(d["last_assistant_message"]?.string, from: event)
     case SessionFacts.promptBoxEvent:
       promptBoxMissing = d["shown"]?.bool == false
     case SessionFacts.startupScreenEvent:
@@ -665,9 +667,12 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "reconciled":
       // Reconciliation also runs when only activity advanced, and then carries the reply the user already answered.
       if let reply = d["lastReply"]?.string, !hasRead(reply) {
-        lastReply = reply
-        promptSinceReply = false
-        userPromptSinceReply = nil
+        // A Stop without text left its own summary undone, so the text that follows it can get that one. After any
+        // other reply the text can come from the middle of a turn whose hooks sbd missed. The key becomes 0, so the
+        // text gets no summary, and a late summary of the earlier reply matches nothing.
+        if lastStop != 0 { lastStop = (lastReply ?? "").isEmpty ? event.id : 0 }
+        triage = nil
+        setLastReply(reply, from: event)
       }
       if let activity = d["lastActivity"]?.int {
         // `lastActivity` is the later of the transcript's time and the fact, which can be an `ack`. An event that an
@@ -717,7 +722,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "dependencies":
       dependencies = d["dependencies"].flatMap { try? JSONCoding.convert($0, to: [Dependency].self) } ?? []
     case "merge":
-      merge = try? JSONCoding.convert(event.data, to: MergeAttempt.self)
+      merge = (try? JSONCoding.convert(event.data, to: MergeAttempt.self)).map(Box.init)
     case ReviewRequestAttempt.event:
       reviewRequest = (try? JSONCoding.convert(event.data, to: ReviewRequestAttempt.self)).map(Box.init)
     case GroupContext.heardEvent:
@@ -762,6 +767,13 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     default:
       break
     }
+  }
+
+  private mutating func setLastReply(_ reply: String?, from event: Event) {
+    lastReply = reply
+    lastReplyEvent = event.id
+    promptSinceReply = false
+    userPromptSinceReply = nil
   }
 
   private mutating func startTurn(_ t: Int64) {
