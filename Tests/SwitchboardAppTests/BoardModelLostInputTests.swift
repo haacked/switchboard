@@ -204,6 +204,18 @@ import Testing
     #expect(model.held.kept["a"]?.text == "hello")
   }
 
+  /// The text can be a secret, and no later key comes to prune it.
+  @Test func aListForgetsTextOlderThanTheTailKeeps() {
+    let model = makeModel([running()])
+    var old = TypedTail()
+    old.append(.text("secret"), now: nowMs() - TypedTail.keepsMs - 1_000)
+    model.held.tails["a"] = old
+
+    list(running(), in: model)
+
+    #expect(model.held.tails["a"] == nil)
+  }
+
   /// A restart of sbd forgets the bound of an earlier exit.
   @Test func aBoundThatGoesAwayGivesNoCard() {
     let model = makeModel([running(lostSince: 5)])

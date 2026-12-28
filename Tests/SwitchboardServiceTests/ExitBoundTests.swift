@@ -127,11 +127,13 @@ private let id = "s1"
     #expect(bound(b.service) == launch)
   }
 
-  /// claude can die before its SessionStart, while its launch prompt is pending.
-  @Test func anExitBeforeTheSessionStartIsBoundByTheLaunch() throws {
-    let b = try SaveBench()
-    try b.add(b.work())
-    let launch = record(b.service, "started", ["prompt": "go"]).t
+  /// The app sends no keys to the pane before the SessionStart. A crash, a relaunch, and the death of the new claude
+  /// can fit between two lists, and the app must still learn when the first claude ended.
+  @Test func anExitBeforeTheSessionStartKeepsTheBoundOfTheClaudeBefore() throws {
+    let (b, launch) = try liveSession()
+    record(b.service, "exited")
+    usleep(5_000)
+    record(b.service, "resumed", ["prompt": "go"])
 
     record(b.service, "exited")
 
@@ -194,6 +196,18 @@ private let id = "s1"
     let end = record(b.service, "SessionEnd", ["reason": "other"])
 
     try #require(end.t > stop.t)
+    #expect(bound(b.service) == stop.t)
+  }
+
+  /// The hook of a host can arrive once sbd has already started the next claude.
+  @Test func aSessionEndAfterTheRelaunchKeepsTheTimeOfTheStop() throws {
+    let (b, _) = try liveSession()
+    let stop = record(b.service, "stopped")
+    usleep(5_000)
+    record(b.service, "resumed")
+
+    record(b.service, "SessionEnd", ["reason": "other"])
+
     #expect(bound(b.service) == stop.t)
   }
 

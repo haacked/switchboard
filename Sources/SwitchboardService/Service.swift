@@ -1700,7 +1700,9 @@ public final class Service {
       let calls = e.facts.openCalls.count
       let turnRan = e.facts.turnRunning
       let answerEndsTurn = e.facts.answerEndsTurn(event)
-      if event.endsClaude, mayRunClaude(e) { e.keysLostSince = Self.keysLostSince(event, e) }
+      // The first end of a claude counts. A host's SessionEnd can arrive after a stop and a relaunch, and its time would
+      // hide the keys that the pane dropped since the stop. The app remembers keys only while the session is live.
+      if event.endsClaude, e.facts.live { e.keysLostSince = Self.keysLostSince(event, e) }
       e.facts.apply(event)
       // sbd can miss the start of a turn, so an event that ends one counts when the facts show no turn too. A claude
       // that exited submits nothing, and a new time would refuse the end of a conversation after its claude stopped.
@@ -2367,8 +2369,8 @@ public final class Service {
     session.manualMode == true ? [] : settings.args(current: config.claudeArgs)
   }
 
-  /// Records what a stopped claude left open. It ends an open startup dialog's card, and records `exited` for a claude
-  /// that ended without a hook. It does nothing while claude runs or starts, or while sbd can't read its host.
+  /// Ends an open startup dialog's card, and records `exited` for a claude that ended without a hook. It does nothing
+  /// while claude runs or starts, or while sbd can't read its host.
   func noteExit(_ id: String, now: Int64) {
     guard claudeState(id) == .stopped else { return }
     // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.

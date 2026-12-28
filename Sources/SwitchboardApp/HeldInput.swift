@@ -12,7 +12,7 @@ struct HeldInput: Equatable {
     /// Typed characters. A dead key is an empty text.
     case text(String)
     case paste(String)
-    /// Shift+Return.
+    /// Shift+Return in a hold. In a running pane, Return or keypad Enter with any modifier but ⌘.
     case newline
     case delete
     /// Esc or Ctrl-C.

@@ -68,7 +68,7 @@ final class ThemedTerminalView: LocalProcessTerminalView {
   var activeCapture: () -> TerminalCapture? = { nil }
   /// Gets the text that `insertText` and `paste` give to the program.
   var passed: (HeldInput.Key) -> Void = { _ in }
-  /// The text that a captured paste takes. Tests replace it.
+  /// The clipboard's text, which `paste` gives to a hold or to `passed`. Tests replace it.
   var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
 
   /// Input methods, dictation, and the character viewer call this without a key event.

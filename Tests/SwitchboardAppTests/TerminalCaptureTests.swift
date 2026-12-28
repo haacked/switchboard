@@ -196,6 +196,8 @@ struct Press: Sendable, CustomTestStringConvertible {
   static let letter = Press("a", "a", code: 0, held: .text("a"))
   static let returnKey = Press("Return", "\r", code: 36, held: .other)
   static let keypadEnter = Press("keypad Enter", "\u{3}", code: 76, .numericPad, held: .other)
+  static let shiftKeypadEnter = Press(
+    "Shift+keypad Enter", "\u{3}", code: 76, [.shift, .numericPad], held: .other)
   static let shiftReturn = Press("Shift+Return", "\r", code: 36, .shift, held: .newline)
   static let escape = Press("Esc", "\u{1B}", code: 53, held: .cancel)
   static let delete = Press("Delete", "\u{7F}", code: 51, held: .delete)
@@ -218,7 +220,7 @@ struct Press: Sendable, CustomTestStringConvertible {
 
   static let other: [Press] = [
     returnKey, keypadEnter, shiftReturn, escape, delete, tab, up, controlC,
-    Press("Shift+keypad Enter", "\u{3}", code: 76, [.shift, .numericPad], held: .other),
+    shiftKeypadEnter,
     Press("Shift+Tab", "\u{19}", code: 48, .shift, held: .other),
     Press("down", "\u{F701}", code: 125, arrow, held: .other),
     Press("left", "\u{F702}", code: 123, arrow, held: .other),
@@ -426,9 +428,10 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
 
     // Claude Code reads Option+Return as a new line.
     let optionReturn = Press("Option+Return", "\r", code: 36, .option, held: nil)
-    for key in [Press.returnKey, .shiftReturn, .keypadEnter, optionReturn, .delete] { try pane.press(key) }
+    let returns = [Press.returnKey, .shiftReturn, .keypadEnter, .shiftKeypadEnter, optionReturn]
+    for key in returns + [.delete] { try pane.press(key) }
 
-    #expect(pane.recorded == [.newline, .newline, .newline, .newline, .delete])
+    #expect(pane.recorded == returns.map { _ in HeldInput.Key.newline } + [.delete])
   }
 
   /// Esc and Ctrl-C can interrupt a turn or wake a frozen pane, so they don't discard what the user typed.
@@ -439,9 +442,8 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     try await pane.program.start()
     mode.set(on: pane.terminal)
     let edits =
-      [Press.returnKey, .shiftReturn, .keypadEnter, .delete].map(\.testDescription) + [
-        "Shift+keypad Enter", "Option+Return",
-      ]
+      [Press.returnKey, .shiftReturn, .keypadEnter, .shiftKeypadEnter, .delete].map(\.testDescription)
+      + ["Option+Return"]
 
     for key in Press.other + Press.command where !edits.contains(key.testDescription) {
       try pane.press(key)
