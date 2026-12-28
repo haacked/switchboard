@@ -34,4 +34,24 @@ import Testing
     let e = try #require(service.queue.sync { service.entries["s1"] })
     #expect(e.summaryAttempt != 0 && e.summaryAttempt == e.facts.lastStop)
   }
+
+  /// sbd missed the second turn's hooks. `summarizeTurn` tries each `lastStop` once, so the new reply needs a new one.
+  @Test func aReplyReadFromTheTranscriptGetsItsOwnSummaryAttempt() throws {
+    try withService { service, _ in
+      try service.addLive("s1", name: "s1")
+      try service.queue.sync {
+        _ = service.record("s1", "UserPromptSubmit", ["hook_event_name": "UserPromptSubmit", "prompt": "Open it."])
+        _ = service.record("s1", "Stop", ["hook_event_name": "Stop", "last_assistant_message": "Opened #42."])
+        let first = try #require(service.entries["s1"])
+        try #require(first.summaryAttempt != 0 && first.summaryAttempt == first.facts.lastStop)
+
+        service.applyTail(
+          TranscriptTail(lastReply: "Want me to run the tests?", lastActivity: nowMs()), to: "s1", offset: 0)
+
+        let second = try #require(service.entries["s1"])
+        #expect(second.facts.lastStop != first.facts.lastStop)
+        #expect(second.summaryAttempt == second.facts.lastStop)
+      }
+    }
+  }
 }

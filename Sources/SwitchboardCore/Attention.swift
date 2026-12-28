@@ -248,7 +248,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The id that a `triage` event must name to be the summary of the last reply: the last Stop's, or that of the
   /// `reconciled` event that carried a newer reply. A prompt resets it to 0, so a late summary matches nothing.
   public var lastStop: Int64 = 0
-  /// The summary of the turn that ended at `lastStop`, once a `triage` event
+  /// The summary of the last reply, once a `triage` event that names `lastStop`
   /// recorded it. The box keeps `SessionFacts` small enough for the server threads' stacks.
   public var triage: Box<TriageSummary>?
   /// The card that the session wrote with `sb summary set` during its
@@ -664,9 +664,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       if let reply = d["lastReply"]?.string, !hasRead(reply) {
         setLastReply(reply, from: event)
         // The summary is of an earlier reply. The new key makes a late summary of that reply match no turn. After a
-        // prompt the key stays 0, so the new reply gets no summary.
+        // prompt the key stays 0, so the new reply gets no summary. Without hooks nothing tells whether Codex still
+        // works, and each message that it writes would get a model call, so the key becomes 0.
         triage = nil
-        if lastStop != 0 { lastStop = event.id }
+        if lastStop != 0 { lastStop = hooksMissing ? 0 : event.id }
       }
       if let activity = d["lastActivity"]?.int {
         // `lastActivity` is the later of the transcript's time and the fact, which can be an `ack`. An event that an

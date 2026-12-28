@@ -271,6 +271,7 @@ import Testing
     ("a new reply that has its summary", fallback + [read(20, offer), triageEvent(20)], false),
     ("a new reply after an Escape", fallback + escaped + [read(20, offer)], false),
     ("an imported reply", [read(20, offer, by: "imported")], false),
+    ("a new reply of a Codex without hooks", summarized + [event("hooks-missing", 10), read(20, offer)], false),
   ]
 
   @Test(arguments: summaryNeeds.indices)

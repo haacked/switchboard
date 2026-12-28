@@ -1201,8 +1201,8 @@ public enum Triage {
   /// The question or the offer that the reply ends with, as `Attention.classify` finds it, or nil.
   public static func replyAsk(_ reply: String) -> String? { Attention.classify(reply).ask }
 
-  /// The summary that a `triage` event gives for the turn that ended at Stop `stop`, or nil when the event names
-  /// another turn, failed, or was skipped.
+  /// The summary that a `triage` event gives for the reply that `stop` keys, as `SessionFacts.lastStop` describes, or
+  /// nil when the event names another reply, failed, or was skipped.
   static func summary(_ event: Event, forStop stop: Int64) -> TriageSummary? {
     guard stop != 0, event.data["stop"]?.int.map(Int64.init) == stop, event.data["error"] == nil,
       event.data["skipped"] == nil

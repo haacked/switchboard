@@ -117,8 +117,8 @@ public final class Service {
     /// When the user last opened the session, with `open` or `live-next`. The
     /// live cap never stops the session that the user opened last.
     var lastOpened: Int64 = 0
-    /// The Stop event of the last turn whose summary this sbd started or
-    /// skipped. A turn gets one attempt per run of sbd, so a restart retries
+    /// The `lastStop` of the last reply whose summary this sbd started or
+    /// skipped. A reply gets one attempt per run of sbd, so a restart retries
     /// a summary that failed.
     var summaryAttempt: Int64 = 0
     var prBrief: PRBriefAttempt?
