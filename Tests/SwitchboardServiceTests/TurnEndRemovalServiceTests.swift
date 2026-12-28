@@ -647,6 +647,7 @@ enum RemovalBlocker: String, CaseIterable, Sendable, CustomTestStringConvertible
     if exit != .heldForThePromptBox { s.agent = .codex }
     try h.add(s)
     let service = h.service
+    service.showLivePane(id)
 
     try service.queue.sync {
       let before = service.entries[id]

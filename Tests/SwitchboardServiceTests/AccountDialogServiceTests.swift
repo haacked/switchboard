@@ -105,6 +105,7 @@ import Testing
   @Test func aCardThatOpenedAfterThePasteWasScheduledHoldsThePaste() throws {
     try withService { service, _ in
       let launch = try Self.movedAndResumed(service)
+      service.showLivePane("s1")
       let result = service.queue.sync { () -> (started: Bool, pending: [String], pasting: Bool) in
         service.noteAccountDialog("s1", launch: launch, screen: Self.dialogScreen())
         let started = service.startPaste("s1", Service.QueuedMessage(text: "next", sent: nil))
@@ -276,6 +277,7 @@ import Testing
   @Test func aPasteThatStartsBeforeTheLaunchSettledGoesBackToTheQueue() throws {
     try withService { service, _ in
       _ = try Self.movedAndResumed(service)
+      service.showLivePane("s1")
       let result = service.queue.sync { () -> (started: Bool, pending: [String]) in
         let started = service.startPaste("s1", Service.QueuedMessage(text: "next", sent: nil))
         let pending = service.entries["s1"]?.pending.map(\.text) ?? []

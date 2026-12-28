@@ -2432,8 +2432,8 @@ public final class Service {
   ///
   /// The end is `exited` for a claude that reported its start. A launch doesn't end `facts.live`, so without that event
   /// the session would read live until the new claude starts, or for as long as its start is queued, and the app would
-  /// send the user's keys to the dead pane. `exited` also ends a turn, cards, and a decision question that still waits.
-  /// So any other claude gets `launch_ended`, and the tick records its `exited`.
+  /// send the user's keys to the dead pane. `exited` also ends a turn, cards, and a decision question that sbd already
+  /// pasted. So any other claude gets `launch_ended`, and the tick records its `exited`.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued, unless sbd couldn't read
   /// the host then.
   func settleExitedLaunch(_ id: String) {
@@ -3044,11 +3044,11 @@ public final class Service {
       else {
         let box = screen.map(ClaudeScreen.promptBoxState)
         queue.async { [self] in
+          guard requeue(id, message, after: 2) else { return }
           if entries[id]?.heldText != text {
             logLine("holds a message for \(id) until claude's prompt box shows empty")
             entries[id]?.heldText = text
           }
-          requeue(id, message, after: 2)
           notePromptBox(id, box, launch: launch, now: nowMs())
         }
         return
@@ -3082,19 +3082,33 @@ public final class Service {
     record(id, "requeued", .object(message.eventData))
   }
 
-  /// Puts the message back at the front of the session's queue and tries again after `delay` seconds.
-  private func requeue(_ id: String, _ message: QueuedMessage, after delay: Double = 1) {
+  /// Puts the message back at the front of the session's queue and tries again after `delay` seconds. It drops a
+  /// message whose `sent` event the log lacks and returns false, because the tick starts a stopped agent for a queued
+  /// message. A store that can't answer keeps the message.
+  @discardableResult
+  private func requeue(_ id: String, _ message: QueuedMessage, after delay: Double = 1) -> Bool {
     entries[id]?.inFlight = nil
+    guard (try? logHoldsSent(id, message)) ?? true else {
+      logLine("drops a message for \(id), because the log lacks its sent event")
+      return false
+    }
     entries[id]?.pending.insert(message, at: 0)
     deliverPending(id, after: delay)
+    return true
+  }
+
+  /// Whether the log holds the message's `sent` event, or the message names none. A rolled-back transaction can leave
+  /// a message without its `sent` event, and SQLite can give the event's id to a later row, so the check also compares
+  /// the session, the time, the kind, and the text.
+  private func logHoldsSent(_ id: String, _ message: QueuedMessage) throws -> Bool {
+    guard let sent = message.sent else { return true }
+    guard let row = try store.event(id: sent.id) else { return false }
+    return row.session == id && row.t == sent.t && row.kind == "sent" && row.data["text"] == sent.data["text"]
   }
 
   /// Checks that the log holds the message's `sent` event, then records
   /// `pasting` with the transcript's path and size, so that a restart looks
-  /// for the message only in what claude wrote after it. A rolled-back
-  /// transaction can leave a message without its `sent` event, and SQLite
-  /// can give the event's id to a later row, so the check also compares the
-  /// session, the time, the kind, and the text. It returns false and drops
+  /// for the message only in what claude wrote after it. It returns false and drops
   /// the message when the log lacks the `sent` event. It returns false and
   /// requeues the message when the store fails, or when the session's host
   /// did not answer the read of the transcript's size.
@@ -3105,8 +3119,10 @@ public final class Service {
     // A pause that came after the paste was queued keeps the message for the resume.
     // The tick can open the account card after `deliverPending` let the paste start, and Enter would answer its
     // dialog.
+    // Claude can stop after `deliverPending` let the paste start. tmux refuses a paste into a dead pane, and a failed
+    // paste keeps `noteEarlyExit` from starting claude again.
     if removalRefusal(id) != nil || entries[id]?.session.messageHold != nil
-      || entries[id].map(accountDialogHoldsPaste) == true
+      || entries[id].map(accountDialogHoldsPaste) == true || claudeState(id) == .stopped
     {
       requeue(id, message)
       return false
@@ -3121,14 +3137,10 @@ public final class Service {
       }
       // `chat-log` finds a run's prompt from the last `pasting` that names its `sent` event.
       if let conversation = entries[id]?.session.claudeSessionId { data["conversation"] = .string(conversation) }
-      if let sent = message.sent {
-        guard let row = try store.event(id: sent.id), row.session == id, row.t == sent.t, row.kind == "sent",
-          row.data["text"] == sent.data["text"]
-        else {
-          logLine("drops a message for \(id), because the log lacks its sent event")
-          entries[id]?.inFlight = nil
-          return false
-        }
+      guard try logHoldsSent(id, message) else {
+        logLine("drops a message for \(id), because the log lacks its sent event")
+        entries[id]?.inFlight = nil
+        return false
       }
       try recordStored(id, "pasting", .object(data))
       // The agent runs, so the tick's own trigger is stale. It outlives a start that ran and reported an error, and it

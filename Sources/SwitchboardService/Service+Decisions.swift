@@ -159,8 +159,6 @@ extension Service {
       let id = try lookup(args)
       return (id, try askable(id, args).message)
     } body: { id, _, send in
-      // `deliver` records the exit of a crashed claude, which would end the question that `decision_asked` opens.
-      settleExitedLaunch(id)
       // The session can take a turn while `prepared` reads the processes, so the checks run again here.
       let (list, decision, text, message) = try askable(id, args)
       let e = entries[id]!
@@ -270,6 +268,9 @@ extension Service {
     do {
       return .success(
         try prepared(request, origin: .mac) {
+          // This can put a dead launch's unread prompt back in the queue, and `body` then refuses a question that
+          // would go behind it. A rollback of the transaction must not lose that prompt again.
+          settleExitedLaunch(id)
           let before = entries[id]
           do {
             let result = try store.transaction {
