@@ -158,6 +158,21 @@ extension OpenAskTests {
       try expectTheDecision(f, s, at: 40, title: "Pick a cache size")
     }
 
+    /// sbd missed the turn's hooks and read its reply from the transcript, so no Stop recorded the reply.
+    @Test(arguments: LeadingRule.allCases)
+    func theDecisionOfAReplyReadFromTheTranscriptTakesItsOwnAck(_ rule: LeadingRule) throws {
+      let s = rule.session()
+      var f = try rule.endedTurn("Pushed.")
+      f.apply(event("reconciled", 20, ["lastReply": .string(quietAsk), "lastActivity": 20], id: 20))
+      f.apply(try modelSummary(forStop: 20, at: 21))
+      try acknowledge(&f, s, at: 30)
+      try expectTheDecision(f, s, at: 31)
+
+      try acknowledge(&f, s, at: 40)
+
+      #expect(shownVerdict(f, s, at: 41).acknowledged)
+    }
+
     @Test func theDecisionOfANewTurnNeedsItsOwnAck() throws {
       let s = LeadingRule.conflict.session()
       var f = try decisionBehind(.conflict)
@@ -631,7 +646,7 @@ extension OpenAskTests {
     @Test func aReconciledQuestionAfterAnAcknowledgedReplyStaysInTheInbox() throws {
       var f = facts(launched + [event("UserPromptSubmit", 1, ["prompt": "go"]), stop(1, 3, "Done.")])
       try acknowledge(&f, at: 4)
-      f.apply(event("reconciled", 5, ["lastReply": .string(proseQuestion), "lastActivity": 5]))
+      f.apply(event("reconciled", 5, ["lastReply": .string(proseQuestion), "lastActivity": 5], id: 5))
 
       #expect(Attention.evaluate(session(), f, now: afterStale).state == .needsYou)
     }
@@ -739,7 +754,7 @@ extension OpenAskTests {
           [
             "lastReply": .string(offerAsk), "lastActivity": .number(Double(Self.old)),
             "transcriptActivity": .number(Double(written)),
-          ]))
+          ], id: Self.old + 1))
 
       let now = Self.old + hourMs
       var input = AutoContinueInput(

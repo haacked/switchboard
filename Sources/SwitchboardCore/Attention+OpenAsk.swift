@@ -8,7 +8,7 @@ extension TriageSummary {
 }
 
 extension SessionFacts {
-  /// The id of the last turn's Stop while the model's summary of that turn asks something that no prompt answered and
+  /// `lastStop` while the model's summary of the last reply asks something that no prompt answered and
   /// that `Attention.classify` doesn't find in the reply. The summary arrives after the turn ended, so it changes no
   /// verdict by itself. It only keeps an acknowledgment, the Stale rule, or `finishedWithoutPR` from hiding the ask.
   var summaryAsk: Int64? {

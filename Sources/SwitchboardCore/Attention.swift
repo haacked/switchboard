@@ -241,7 +241,12 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     guard pr?.state == .merged, dirty == 0 else { return nil }
     return cleanupChecked
   }
-  /// The id of the last Stop event, which keys the turn's triage summary.
+  /// The id of the event that last wrote `lastReply`: a main Stop, or a `reconciled` or `imported` event that carried
+  /// the reply. It names the reply's Inbox item. A prompt leaves it, so the item keeps its ref when the prompt's turn
+  /// ends without a Stop.
+  var lastReplyEvent: Int64 = 0
+  /// The id that a `triage` event must name to be the summary of the last reply: the last Stop's, or that of the
+  /// `reconciled` event that carried a newer reply. A prompt resets it to 0, so a late summary matches nothing.
   public var lastStop: Int64 = 0
   /// The summary of the turn that ended at `lastStop`, once a `triage` event
   /// recorded it. The box keeps `SessionFacts` small enough for the server threads' stacks.
@@ -521,9 +526,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         lastActivity = Int64(t)
         lastActivityBesidesAck = lastActivity
       }
-      lastReply = d["lastReply"]?.string
-      promptSinceReply = false
-      userPromptSinceReply = nil
+      setLastReply(d["lastReply"]?.string, from: event)
       // A reply means that the user sent a prompt before it.
       if d["hasReplies"]?.bool == true { prompts = max(prompts, 1) }
     case "code_mode_refused":
@@ -612,9 +615,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "Stop" where !fromSubagent:
       endTurn()
       jobsEndedAt = nil
-      lastReply = d["last_assistant_message"]?.string
-      promptSinceReply = false
-      userPromptSinceReply = nil
+      setLastReply(d["last_assistant_message"]?.string, from: event)
     case SessionFacts.promptBoxEvent:
       promptBoxMissing = d["shown"]?.bool == false
     case SessionFacts.startupScreenEvent:
@@ -661,9 +662,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "reconciled":
       // Reconciliation also runs when only activity advanced, and then carries the reply the user already answered.
       if let reply = d["lastReply"]?.string, !hasRead(reply) {
-        lastReply = reply
-        promptSinceReply = false
-        userPromptSinceReply = nil
+        setLastReply(reply, from: event)
+        // The summary is of an earlier reply. The new key makes a late summary of that reply match no turn. After a
+        // prompt the key stays 0, so the new reply gets no summary.
+        triage = nil
+        if lastStop != 0 { lastStop = event.id }
       }
       if let activity = d["lastActivity"]?.int {
         // `lastActivity` is the later of the transcript's time and the fact, which can be an `ack`. An event that an
@@ -758,6 +761,13 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     default:
       break
     }
+  }
+
+  private mutating func setLastReply(_ reply: String?, from event: Event) {
+    lastReply = reply
+    lastReplyEvent = event.id
+    promptSinceReply = false
+    userPromptSinceReply = nil
   }
 
   private mutating func startTurn(_ t: Int64) {

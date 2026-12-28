@@ -526,7 +526,7 @@ extension Attention {
 }
 
 extension SessionFacts {
-  /// Keeps the summary of the turn that ended at the last Stop, and the card
+  /// Keeps the summary that `lastStop` keys, and the card
   /// that the session wrote during its current turn. A failed or skipped
   /// summary, and a summary for any other turn, leave none. A new prompt
   /// starts a newer turn, which drops both. A turn can also start without a
@@ -715,12 +715,12 @@ extension SessionFacts {
   /// The ref of the session's own summary card, whether or not it gives the item, or nil without a card.
   public var ownSummaryRef: String? { sessionSummary.map { _ in Triage.summaryRef(sessionSummaryId) } }
 
-  /// The ref of the item that the last reply gives, whether or not it shows. A kept ask keeps the ref of its own Stop.
-  var replyItemRef: String { Triage.stopRef(openAsk?.stop ?? lastStop) }
+  /// The ref of the item that the last reply gives, whether or not it shows. A kept ask keeps its own ref.
+  var replyItemRef: String { Triage.stopRef(openAsk?.stop ?? lastReplyEvent) }
 
   /// Whether `ref` names an item that a message can answer: the session's own summary card, the item of its last reply,
   /// or either one that a question about one of its decisions keeps on screen after that question's prompt. It also
-  /// accepts the ref of the last ask's Stop while a later prompt hides the ask's item. The end of a job report's turn
+  /// accepts the ref of the last ask while a later prompt hides the ask's item. The end of a job report's turn
   /// shows that item again under the same ref.
   public func namesAnswerableItem(_ ref: String) -> Bool {
     if ref == ownSummaryRef || ref == replyItemRef { return true }
@@ -1028,8 +1028,8 @@ public enum Triage {
     return item
   }
 
-  /// The item of the turn that ended at the last Stop: the model's summary, or the fallback from the reply. A kept
-  /// ask's item leads instead, with the last turn's summary as its summary. It keeps the ref of the ask's Stop, so an
+  /// The item of the last reply: the model's summary, or the fallback from the reply. A kept
+  /// ask's item leads instead, with the last turn's summary as its summary. It keeps the ask's ref, so an
   /// answer, a draft, or an open decision list that the user started on the ask still matches the item.
   private static func turnItem(_ facts: SessionFacts, _ verdict: @autoclosure () -> Verdict) -> TriageItem {
     var item: TriageItem
@@ -1117,7 +1117,7 @@ public enum Triage {
     if let pr = facts.pr, let callout = prChangedCallout(item, pr: PRSummary(pr)) { item.callouts.append(callout) }
   }
 
-  /// The model's summary of the turn that ended at the last Stop, else the reply's closing section, or nil when it is
+  /// The model's summary of the last reply, else the reply's closing section, or nil when it is
   /// blank.
   private static func lastTurnSummary(_ facts: SessionFacts) -> String? {
     let turn = facts.triage?.value.summary ?? closingSection(facts.lastReply ?? "")
@@ -1484,7 +1484,7 @@ public enum Triage {
   /// The ref of the rule item that `verdict` gives.
   public static func ruleRef(_ verdict: Verdict) -> String { ruleItem(verdict).ref }
 
-  /// The ref of the item of the turn that ended at the Stop with this id.
+  /// The ref of the item of the reply that the event with this id carried, as `SessionFacts.lastReplyEvent` describes.
   static func stopRef(_ stop: Int64) -> String { "stop:\(stop)" }
 
   /// The ref of the item of the session's card that the `summary` event with this id recorded.
