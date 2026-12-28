@@ -1,6 +1,21 @@
 import SwiftUI
 import SwitchboardCore
 
+/// The content of a popover that draws the Mermaid diagrams `sources`.
+struct DiagramList: View {
+  let sources: [String]
+
+  var body: some View {
+    ScrollView([.vertical, .horizontal]) {
+      LazyVStack(alignment: .leading, spacing: 16) {
+        ForEach(sources, id: \.self) { MermaidDiagramView(source: $0) }
+      }
+      .padding()
+    }
+    .frame(minWidth: 320, idealWidth: 720, maxWidth: 1000, minHeight: 200, idealHeight: 560, maxHeight: 800)
+  }
+}
+
 /// Opens the Mermaid diagrams of `texts` in a popover. The button hides when the texts have none. `kind` is the kind
 /// of the session whose texts `BoardModel.diagramTexts(for:)` picks. It sets the button's help.
 struct ReplyDiagramsButton: View {
@@ -13,15 +28,7 @@ struct ReplyDiagramsButton: View {
     if !sources.isEmpty {
       Button(sources.count == 1 ? "Diagram" : "Diagrams (\(sources.count))") { showing = true }
         .help(Self.help(for: kind))
-        .popover(isPresented: $showing, arrowEdge: .bottom) {
-          ScrollView([.vertical, .horizontal]) {
-            LazyVStack(alignment: .leading, spacing: 16) {
-              ForEach(sources, id: \.self) { MermaidDiagramView(source: $0) }
-            }
-            .padding()
-          }
-          .frame(minWidth: 320, idealWidth: 720, maxWidth: 1000, minHeight: 200, idealHeight: 560, maxHeight: 800)
-        }
+        .popover(isPresented: $showing, arrowEdge: .bottom) { DiagramList(sources: sources) }
     }
   }
 
