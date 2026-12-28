@@ -403,6 +403,32 @@ import Testing
     #expect(try checks(then: [dead, Self.tmux]).known == [[], [false]])
   }
 
+  /// The pane runs a login shell, which can print after claude exits. tmux then still shows a live pane.
+  @Test func theRowsOfAShellWhoseClaudeEndedNeitherRecordNorEndTheCount() throws {
+    let ended = Process()
+    ended.executableURL = URL(fileURLWithPath: "/bin/sh")
+    ended.arguments = ["-c", "exit 0"]
+    try ended.run()
+    ended.waitUntilExit()
+
+    try withClaudeAtTheDialog { service, _ in
+      Self.check(service)
+      let running = service.queue.sync { service.mac.snapshot.claudePids["s1"] }
+      service.queue.sync {
+        service.entries["s1"]?.unreadStartup?.since -= Self.limit
+        service.mac.snapshot.claudePids["s1"] = Int(ended.processIdentifier)
+      }
+      Self.check(service)
+      let whileEnded = try Self.screenEvents(service).map { $0.data["known"]?.bool }
+      service.queue.sync { service.mac.snapshot.claudePids["s1"] = running }
+      Self.check(service)
+      let whileRunning = try Self.screenEvents(service).map { $0.data["known"]?.bool }
+
+      #expect(whileEnded == [])
+      #expect(whileRunning == [false])
+    }
+  }
+
   /// The card ends the count, so an unknown screen that follows the dialog starts its own.
   @Test(arguments: ["trust-355-plain", "servers-358-three"])
   func aFailedCaptureOfTheRowsStillOpensTheCardOfADialogAndEndsTheCount(_ fixture: String) throws {
