@@ -27,7 +27,8 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     /// answers it by typing into the terminal, and a stop or an exit at the dialog ends the card.
     public var isStartupDialog: Bool { closedEvent != nil }
 
-    /// The event that ends a startup dialog's card when claude exits at the dialog, or nil for another kind.
+    /// The event that ends a startup dialog's card when claude exits at the dialog, or nil for another kind. With
+    /// `left`, claude runs and the dialog left the screen after an answer in the terminal.
     public var closedEvent: String? {
       switch self {
       case .trust: "trust_closed"
@@ -219,7 +220,7 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// Whether the card stays when its turn ends or its hook goes away: a
   /// deferred question, a group message, an MCP server request, or a script proposal, which only
   /// a decision closes. A trust card or a new MCP servers card stays until
-  /// claude starts or the user answers the card. An account card stays until
+  /// claude starts, its dialog leaves, or the user answers the card. An account card stays until
   /// its dialog leaves.
   public var outlivesTurn: Bool {
     switch kind {
@@ -545,9 +546,14 @@ extension SessionFacts {
     case "script_proposed":
       if let card = Card(scriptProposal: event) { cards.append(card) }
     case "trust_closed":
-      exitedAtTrust = true
-      noteLaunchEnd()
-      promptOnItsWaySince = nil
+      if d["left"]?.bool == true {
+        // The dialog opens a card again when it shows again, as after a misread screen.
+        trustLaunch = nil
+      } else {
+        exitedAtTrust = true
+        noteLaunchEnd()
+        promptOnItsWaySince = nil
+      }
       if let card { cards.remove(at: card) }
     case "trust_dialog":
       trustLaunch = d["launch"]?.int.map(Int64.init)
@@ -559,9 +565,13 @@ extension SessionFacts {
       cards.removeAll { $0.kind == .trust || ($0.kind == .projectServers && $0.needsTerminal) }
       if serversCard == nil { cards.append(Card(serversDialog: event)) }
     case "servers_closed":
-      serversRecord = Box(ServersLaunch(launch: serversLaunch, exited: true))
-      noteLaunchEnd()
-      promptOnItsWaySince = nil
+      if d["left"]?.bool == true {
+        serversRecord = nil
+      } else {
+        serversRecord = Box(ServersLaunch(launch: serversLaunch, exited: true))
+        noteLaunchEnd()
+        promptOnItsWaySince = nil
+      }
       if let card { cards.remove(at: card) }
     case "account_dialog":
       // sbd records the open card's dialog again when a resized pane draws another menu.
