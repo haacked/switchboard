@@ -85,20 +85,27 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
     /// Replaces counts on the first of two pages only.
     var firstPageRunCounts: [String: Int] = [:]
     var statusCounts: [String: Int] = [:]
+    /// Replaces the rollup state on the first of two pages only.
+    var firstPageRollup: String?
+    /// Replaces counts on the first of two pages only.
+    var firstPageStatusCounts: [String: Int] = [:]
+    /// Whether the first of two pages lists its counts in the opposite order.
+    var firstPageCountsReversed = false
     var gap: ApprovalGap?
 
     /// The PR node of each page's response.
     var pages: [JSON] {
-      guard let secondPage else { return [page(suites, runCounts, isCut: isCut)] }
-      return [
-        page(suites, runCounts.merging(firstPageRunCounts) { $1 }, isCut: true),
-        page(secondPage, runCounts, isCut: isCut),
-      ]
+      guard let secondPage else { return [page(suites, isCut: isCut)] }
+      return [page(suites, isCut: true, isFirstOfTwo: true), page(secondPage, isCut: isCut)]
     }
 
-    private func page(_ listed: [CheckSuite], _ runCounts: [String: Int], isCut: Bool) -> JSON {
+    private func page(_ listed: [CheckSuite], isCut: Bool, isFirstOfTwo: Bool = false) -> JSON {
+      let rollup = isFirstOfTwo ? firstPageRollup ?? rollup : rollup
+      let runCounts = isFirstOfTwo ? runCounts.merging(firstPageRunCounts) { $1 } : runCounts
+      let statusCounts = isFirstOfTwo ? statusCounts.merging(firstPageStatusCounts) { $1 } : statusCounts
+      let isReversed = isFirstOfTwo && firstPageCountsReversed
       let counted = (suites + (secondPage ?? [])).flatMap { $0.runs + $0.unread }
-      let runs = counts(counted.map { $0.conclusion ?? "IN_PROGRESS" }, runCounts)
+      let runs = counts(counted.map { $0.conclusion ?? "IN_PROGRESS" }, runCounts, isReversed: isReversed)
       let contexts = statuses.map { status -> JSON in
         ["context": .string(status.context), "state": .string(status.state)]
       }
@@ -109,7 +116,7 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
           "state": .string(rollup),
           "contexts": [
             "checkRunCountsByState": runs,
-            "statusContextCountsByState": counts(statuses.map(\.state), statusCounts),
+            "statusContextCountsByState": counts(statuses.map(\.state), statusCounts, isReversed: isReversed),
           ],
         ],
         "checkSuites": [
@@ -119,12 +126,10 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       return ["id": "PR_42", "commits": ["nodes": [["commit": commit]]]]
     }
 
-    private func counts(_ states: [String], _ replaced: [String: Int]) -> JSON {
+    private func counts(_ states: [String], _ replaced: [String: Int], isReversed: Bool) -> JSON {
       let listed = Dictionary(states.map { ($0, 1) }, uniquingKeysWith: +)
-      return .array(
-        listed.merging(replaced) { $1 }.sorted { $0.key < $1.key }.map {
-          ["state": .string($0.key), "count": number($0.value)]
-        })
+      let sorted = listed.merging(replaced) { $1 }.sorted { ($0.key < $1.key) != isReversed }
+      return .array(sorted.map { ["state": .string($0.key), "count": number($0.value)] })
     }
   }
 
@@ -309,6 +314,35 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
         CheckSuite(1, [Run(securitySignOff, "FAILURE")]),
       ],
       gap: ApprovalGap(checks: [securitySignOff], others: "SUCCESS")),
+    // A pass among the runs left out could not clear the failure in suite 3.
+    Commit(
+      testDescription: "in a suite between two failures of the approval check",
+      suites: [
+        CheckSuite(1, [Run(signOff, "FAILURE")]), CheckSuite(2, [Run("Build", "SUCCESS")], isCut: true),
+        CheckSuite(3, [Run(signOff, "FAILURE")]),
+      ],
+      gap: ApprovalGap(checks: [signOff], others: "SUCCESS")),
+    Commit(
+      testDescription: "in a suite between two failures of the approval check, of which the first has no id",
+      suites: [
+        CheckSuite(nil, [Run(signOff, "FAILURE")]), CheckSuite(2, [Run("Build", "SUCCESS")], isCut: true),
+        CheckSuite(3, [Run(signOff, "FAILURE")]),
+      ],
+      gap: ApprovalGap(checks: [signOff], others: "SUCCESS")),
+    Commit(
+      testDescription: "in a later suite of the approval check, whose status failed too",
+      suites: [
+        CheckSuite(1, [Run(signOff, "FAILURE")]), CheckSuite(2, [Run("Build", "SUCCESS")], isCut: true),
+      ],
+      statuses: [(signOff, "FAILURE")], gap: ApprovalGap(checks: [signOff], others: "SUCCESS")),
+    Commit(
+      testDescription: "in a suite between two failures of each approval check",
+      suites: [
+        CheckSuite(1, [Run(signOff, "FAILURE"), Run(securitySignOff, "FAILURE")]),
+        CheckSuite(2, [Run("Build", "SUCCESS")], isCut: true),
+        CheckSuite(3, [Run(signOff, "FAILURE"), Run(securitySignOff, "FAILURE")]),
+      ],
+      gap: ApprovalGap(checks: [securitySignOff, signOff], others: "SUCCESS")),
   ]
 
   @Test(arguments: ApprovalGapTests.cutRuns)
@@ -370,6 +404,25 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       testDescription: "another app's suite, with a failed run that only the count shows",
       suites: [signOffSuite, CheckSuite(91, workflow: nil, app: 101, [Run("Build", "SUCCESS")], isCut: true)],
       runCounts: ["FAILURE": 2]),
+    // The other approval check failed only in suite 1, so the runs left out could hold its pass.
+    Commit(
+      testDescription: "a suite between two failures of one approval check, after the only failure of the other",
+      suites: [
+        CheckSuite(1, [Run(signOff, "FAILURE"), Run(securitySignOff, "FAILURE")]),
+        CheckSuite(2, [Run("Build", "SUCCESS")], isCut: true), CheckSuite(3, [Run(signOff, "FAILURE")]),
+      ]),
+    Commit(
+      testDescription: "a suite after two failures of the approval check",
+      suites: [
+        CheckSuite(1, [Run(signOff, "FAILURE")]), CheckSuite(2, [Run(signOff, "FAILURE")]),
+        CheckSuite(3, [Run("Build", "SUCCESS")], isCut: true),
+      ]),
+    Commit(
+      testDescription: "a suite between two failures, of which the later one has no id",
+      suites: [
+        CheckSuite(1, [Run(signOff, "FAILURE")]), CheckSuite(2, [Run("Build", "SUCCESS")], isCut: true),
+        CheckSuite(nil, [Run(signOff, "FAILURE")]),
+      ]),
   ]
 
   @Test(arguments: ApprovalGapTests.unsafeCutRuns)
@@ -397,8 +450,13 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       secondPage: [CheckSuite(2, conclusion: "SUCCESS", [Run("Test (core)", "SUCCESS")])],
       gap: ApprovalGap(checks: [signOff], others: "SUCCESS")),
     Commit(
-      testDescription: "with newer counts", suites: [signOffSuite], secondPage: [passingSuite],
-      firstPageRunCounts: ["IN_PROGRESS": 1], gap: ApprovalGap(checks: [signOff], others: "SUCCESS")),
+      testDescription: "with the same counts in another order", suites: [signOffSuite], secondPage: [passingSuite],
+      statuses: [("coverage", "SUCCESS"), (signOff, "FAILURE")], firstPageCountsReversed: true,
+      gap: ApprovalGap(checks: [signOff], others: "SUCCESS")),
+    Commit(
+      testDescription: "with a count of 0 that only the first page lists", suites: [signOffSuite],
+      secondPage: [passingSuite], firstPageRunCounts: ["QUEUED": 0], firstPageStatusCounts: ["PENDING": 0],
+      gap: ApprovalGap(checks: [signOff], others: "SUCCESS")),
   ]
 
   @Test(arguments: ApprovalGapTests.secondPages)
@@ -420,9 +478,6 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       testDescription: "a later suite of the approval check's workflow whose run list is cut", suites: [signOffSuite],
       secondPage: [CheckSuite(91, workflow: 90, [Run("Build", "SUCCESS")], isCut: true)]),
     Commit(
-      testDescription: "a failure that only the newer counts show", suites: [signOffSuite], secondPage: [passingSuite],
-      runCounts: ["FAILURE": 2], firstPageRunCounts: ["FAILURE": 1]),
-    Commit(
       testDescription: "passed suites, and more suites after them", suites: [signOffSuite],
       secondPage: [passingSuite], isCut: true),
   ]
@@ -430,6 +485,123 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
   @Test(arguments: ApprovalGapTests.refusedSecondPages)
   func aSecondPageThatBreaksTheProofGivesNoGap(_ commit: Commit) throws {
     #expect(try Self.read(commit, configured).approval == nil)
+  }
+
+  // MARK: Pages that show different checks
+
+  /// A check changed between the two requests, so the runs of the first page can be out of date.
+  static let changedBetweenPages: [Commit] = [
+    Commit(
+      testDescription: "the approval check's later run passed",
+      suites: [signOffSuite, CheckSuite(91, workflow: 90, [Run(signOff, nil)])], secondPage: [passingSuite],
+      runCounts: ["IN_PROGRESS": 0, "SUCCESS": 3], firstPageRunCounts: ["IN_PROGRESS": 1, "SUCCESS": 2]),
+    Commit(
+      testDescription: "a run ended", suites: [signOffSuite], secondPage: [passingSuite],
+      firstPageRunCounts: ["IN_PROGRESS": 1]),
+    Commit(
+      testDescription: "another run failed", suites: [signOffSuite], secondPage: [passingSuite],
+      runCounts: ["FAILURE": 2], firstPageRunCounts: ["FAILURE": 1]),
+    Commit(
+      testDescription: "a status passed", suites: [signOffSuite], secondPage: [passingSuite],
+      statuses: [("coverage", "SUCCESS")], firstPageStatusCounts: ["SUCCESS": 0, "PENDING": 1]),
+    Commit(
+      testDescription: "the rollup state", suites: [signOffSuite], secondPage: [passingSuite],
+      firstPageRollup: "PENDING"),
+  ]
+
+  @Test(arguments: ApprovalGapTests.changedBetweenPages)
+  func pagesThatShowDifferentChecksGiveNoRead(_ commit: Commit) {
+    #expect(GitHub.parseFailedChecks(commit.pages, approvalChecks: configured) == nil)
+  }
+
+  /// The check that changed can't make the other failure pass.
+  @Test func pagesThatShowDifferentChecksAndAnotherFailureGiveARead() throws {
+    let commit = Commit(
+      testDescription: "a run ended", suites: [Self.signOffSuite],
+      secondPage: [CheckSuite(1, [Run("Lint", "FAILURE")])], firstPageRunCounts: ["IN_PROGRESS": 1])
+
+    let read = try Self.read(commit, configured)
+
+    #expect(read.failed.map(\.name).sorted() == ["Lint", signOff])
+    #expect(read.approval == nil)
+  }
+
+  // MARK: Pages that lack part of their suites
+
+  /// A field of the commit that GitHub left out of a page, or answered as null, after a field error.
+  struct Lost: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    let path: [String]
+    /// Whether the page has no such field. Otherwise the field is null.
+    var isAbsent = false
+
+    /// `json` without the field at `path`, whose items are keys and list indexes.
+    func losing(_ json: JSON, _ path: ArraySlice<String>) -> JSON {
+      guard let key = path.first else { return .null }
+      if var list = json.array, let index = Int(key) {
+        list[index] = losing(list[index], path.dropFirst())
+        return .array(list)
+      }
+      var object = json.object ?? [:]
+      if path.count == 1, isAbsent {
+        object[key] = nil
+      } else {
+        object[key] = losing(object[key] ?? .null, path.dropFirst())
+      }
+      return .object(object)
+    }
+
+    func page(_ page: JSON) -> JSON { losing(page, (["commits", "nodes", "0", "commit"] + path)[...]) }
+  }
+
+  static let firstSuite = ["checkSuites", "nodes", "0"]
+  static let lost: [Lost] = [
+    Lost(testDescription: "the suites", path: ["checkSuites"]),
+    Lost(testDescription: "the list of suites", path: ["checkSuites", "nodes"], isAbsent: true),
+    Lost(testDescription: "a suite", path: firstSuite),
+    Lost(testDescription: "whether more suites follow", path: ["checkSuites", "pageInfo"], isAbsent: true),
+    Lost(testDescription: "whether more suites follow, as null", path: ["checkSuites", "pageInfo", "hasNextPage"]),
+    Lost(testDescription: "a suite's runs", path: firstSuite + ["all"]),
+    Lost(testDescription: "a suite's list of runs", path: firstSuite + ["all", "nodes"], isAbsent: true),
+    Lost(testDescription: "one of a suite's runs", path: firstSuite + ["all", "nodes", "0"]),
+    Lost(testDescription: "whether more runs follow", path: firstSuite + ["all", "pageInfo"], isAbsent: true),
+    Lost(testDescription: "whether more runs follow, as null", path: firstSuite + ["all", "pageInfo", "hasNextPage"]),
+  ]
+
+  /// The approval check failed on the first page and passed on the second.
+  static let passedOnSecondPage = Commit(
+    testDescription: "passed again", suites: [signOffSuite],
+    secondPage: [CheckSuite(91, workflow: 90, [Run(signOff, "SUCCESS")])])
+
+  @Test(arguments: ApprovalGapTests.lost, [0, 1])
+  func aPageThatLacksPartOfItsSuitesGivesNoRead(_ lost: Lost, _ index: Int) {
+    var pages = Self.passedOnSecondPage.pages
+    pages[index] = lost.page(pages[index])
+
+    #expect(GitHub.parseFailedChecks(pages, approvalChecks: configured) == nil)
+  }
+
+  @Test(arguments: ApprovalGapTests.lost)
+  func noPageIsReadAfterOneThatLacksPartOfItsSuites(_ lost: Lost) throws {
+    let first = Self.passedOnSecondPage.pages[0]
+    try #require(GitHub.nextSuites([first], approvalChecks: configured) == "cursor")
+
+    #expect(GitHub.nextSuites([lost.page(first)], approvalChecks: configured) == nil)
+  }
+
+  @Test(arguments: ApprovalGapTests.lost)
+  func anOnlyPageThatLacksPartOfItsSuitesGivesNoRead(_ lost: Lost) {
+    let page = lost.page(Self.classified[0].pages[0])
+
+    #expect(GitHub.parseFailedChecks([page], approvalChecks: configured) == nil)
+  }
+
+  /// The query asks for those fields only in a repo with approval checks.
+  @Test(arguments: ApprovalGapTests.lost)
+  func aRepoWithoutApprovalChecksReadsAPageWithoutThoseFields(_ lost: Lost) {
+    let page = lost.page(Self.classified[0].pages[0])
+
+    #expect(GitHub.parseFailedChecks([page], approvalChecks: []) != nil)
   }
 
   // MARK: Cancelled runs
@@ -468,6 +640,13 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       testDescription: "the approval check's own run, by one that failed",
       suites: [CheckSuite(1, [Run(signOff, "CANCELLED")]), CheckSuite(2, [Run(signOff, "FAILURE")])],
       gap: ApprovalGap(checks: [signOff], others: nil)),
+    Commit(
+      testDescription: "the approval check's own run, by a failed one that only the list of failed runs names",
+      suites: [
+        CheckSuite(1, [Run(signOff, "CANCELLED")]),
+        CheckSuite(2, [Run("Build", "SUCCESS")], unread: [Run(signOff, "FAILURE")]),
+      ],
+      gap: ApprovalGap(checks: [signOff], others: "SUCCESS")),
   ]
 
   @Test(arguments: ApprovalGapTests.replaced)
@@ -525,6 +704,18 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
     Commit(
       testDescription: "the approval check's newer run cancelled",
       suites: [CheckSuite(1, [Run(signOff, "FAILURE")]), CheckSuite(2, [Run(signOff, "CANCELLED")])]),
+    Commit(
+      testDescription: "another workflow's failed run that only the list of failed runs names",
+      suites: [
+        CheckSuite(1, [Run(signOff, "CANCELLED")]),
+        CheckSuite(2, workflow: 11, [Run("Build", "SUCCESS")], unread: [Run(signOff, "FAILURE")]),
+      ]),
+    Commit(
+      testDescription: "an earlier failed run that only the list of failed runs names",
+      suites: [
+        CheckSuite(1, [Run("Build", "SUCCESS")], unread: [Run(signOff, "FAILURE")]),
+        CheckSuite(2, [Run(signOff, "CANCELLED")]),
+      ]),
     Commit(
       testDescription: "a cancelled run counted and not listed",
       suites: [CheckSuite(1, [Run("Lint", "CANCELLED")]), CheckSuite(2, [Run("Lint", "SUCCESS")]), signOffSuite],
@@ -604,6 +795,51 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       ])
 
     #expect(try Self.read(commit, configured).approval == ApprovalGap(checks: [signOff], others: "PENDING"))
+  }
+
+  /// No count shows a running check. Suite 3 is a run of a workflow that has not completed, except in the last row.
+  static let afterAReplacement: [Commit] = [
+    Commit(
+      testDescription: "a third run of the workflow, after a suite that passed replaced the cancelled run",
+      suites: [
+        CheckSuite(1, conclusion: "CANCELLED", [Run(templateJob, "CANCELLED")]),
+        CheckSuite(2, conclusion: "SUCCESS", [Run("Test (core)", "SUCCESS")]), CheckSuite(3, status: "IN_PROGRESS", []),
+        signOffSuite,
+      ],
+      gap: ApprovalGap(checks: [signOff], others: "PENDING")),
+    Commit(
+      testDescription: "a third run of the workflow, after a run of the same name replaced the cancelled run",
+      suites: [
+        CheckSuite(1, [Run("Lint", "CANCELLED")]), CheckSuite(2, [Run("Lint", "SUCCESS")]),
+        CheckSuite(3, status: "QUEUED", []), signOffSuite,
+      ],
+      gap: ApprovalGap(checks: [signOff], others: "PENDING")),
+    Commit(
+      testDescription: "a run that another event started, after a suite that passed replaced the cancelled run",
+      suites: [
+        CheckSuite(1, conclusion: "CANCELLED", [Run(templateJob, "CANCELLED")]),
+        CheckSuite(2, conclusion: "SUCCESS", [Run("Test (core)", "SUCCESS")]),
+        CheckSuite(3, event: "workflow_dispatch", status: "IN_PROGRESS", []), signOffSuite,
+      ],
+      gap: ApprovalGap(checks: [signOff], others: "PENDING")),
+    Commit(
+      testDescription: "a run of another workflow, with no cancelled run",
+      suites: [passingSuite, CheckSuite(3, workflow: 11, status: "IN_PROGRESS", []), signOffSuite],
+      gap: ApprovalGap(checks: [signOff], others: "PENDING")),
+    Commit(
+      testDescription: "a run of a workflow, with no other check",
+      suites: [CheckSuite(3, status: "WAITING", []), signOffSuite],
+      gap: ApprovalGap(checks: [signOff], others: "PENDING")),
+    // An app's suite without a workflow run can stay queued with no check run.
+    Commit(
+      testDescription: "an app's suite without a workflow, which is not a run of one",
+      suites: [passingSuite, CheckSuite(3, workflow: nil, app: 101, status: "QUEUED", []), signOffSuite],
+      gap: ApprovalGap(checks: [signOff], others: "SUCCESS")),
+  ]
+
+  @Test(arguments: ApprovalGapTests.afterAReplacement)
+  func aWorkflowRunThatHasNotCompletedLeavesTheOthersPending(_ commit: Commit) throws {
+    #expect(try Self.read(commit, configured).approval == commit.gap)
   }
 
   /// A cancelled run in suite 5, and `later`.
@@ -765,8 +1001,7 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
 
   static let all: [Commit] = [
     classified, refused, cutRuns, unsafeCutRuns, secondPages, refusedSecondPages, replaced, notReplaced,
-    replacedBySuite,
-    notReplacedBySuite, stillFailed, passedAgain,
+    replacedBySuite, afterAReplacement, notReplacedBySuite, stillFailed, passedAgain,
   ].flatMap { $0 }
 
   /// The Trunk rule reads `failed`, so a failed status in it would change repos without the setting.

@@ -79,7 +79,8 @@ private final class FailedChecksReads {
     }
     return [
       "databaseId": .number(Double(id)), "app": ["databaseId": 1], "status": "COMPLETED", "conclusion": .null,
-      "workflowRun": ["event": "pull_request", "workflow": ["databaseId": 1]], "all": ["nodes": nodes(runs)],
+      "workflowRun": ["event": "pull_request", "workflow": ["databaseId": 1]],
+      "all": ["pageInfo": ["hasNextPage": false], "nodes": nodes(runs)],
       "checkRuns": ["nodes": nodes(runs.filter { ["FAILURE", "TIMED_OUT"].contains($0.conclusion) })],
     ]
   }
@@ -88,9 +89,10 @@ private final class FailedChecksReads {
   static let passingSuite = suite(2, [("Unit tests", "SUCCESS")])
 
   /// A page of a response, by default the only one, in which the approval check is the only failure and one other check
-  /// passed. `next` is the cursor of the page after it.
+  /// passed. `next` is the cursor of the page after it. Without `suites`, the page's suites are null, as after a field
+  /// error.
   static func answer(
-    head: String = "head1", rollup: String = "FAILURE", suites: [JSON] = [signOffSuite],
+    head: String = "head1", rollup: String = "FAILURE", suites: [JSON]? = [signOffSuite],
     counts: [String: Int] = ["FAILURE": 1, "SUCCESS": 1], failedStatus: String? = nil, next: String? = nil,
     suiteCount: Int = 1
   ) -> JSON {
@@ -108,11 +110,13 @@ private final class FailedChecksReads {
           "statusContextCountsByState": failedStatus == nil ? [] : [["state": "FAILURE", "count": 1]],
         ],
       ],
-      "checkSuites": [
-        "totalCount": .number(Double(suiteCount)),
-        "pageInfo": ["hasNextPage": .bool(next != nil), "endCursor": next.map(JSON.string) ?? .null],
-        "nodes": .array(suites),
-      ],
+      "checkSuites": suites.map { suites -> JSON in
+        [
+          "totalCount": .number(Double(suiteCount)),
+          "pageInfo": ["hasNextPage": .bool(next != nil), "endCursor": next.map(JSON.string) ?? .null],
+          "nodes": .array(suites),
+        ]
+      } ?? .null,
     ]
     return ["id": "PR_7", "commits": ["nodes": [["commit": commit]]]]
   }
@@ -323,26 +327,17 @@ private final class FailedChecksReads {
   }
 
   @Test func anotherFailureOnTheNextPageStopsTheReadAndIsShown() throws {
+    let counts = ["FAILURE": 2, "SUCCESS": 1]
     let lint = FailedChecksReads.answer(
-      suites: [FailedChecksReads.suite(2, [("Lint", "FAILURE")])], counts: ["FAILURE": 2], next: "page3")
+      suites: [FailedChecksReads.suite(2, [("Lint", "FAILURE")])], counts: counts, next: "page3")
     let r = try FailedChecksReads(
-      polled: 5, answer: FailedChecksReads.answer(next: "page2"), laterPages: ["page2": lint])
+      polled: 5, answer: FailedChecksReads.answer(counts: counts, next: "page2"), laterPages: ["page2": lint])
 
     r.poll(now: 5)
 
     #expect(r.cursors == [nil, "page2"])
     #expect(r.shown?.failed.map(\.name).sorted() == ["Lint", signOff])
     #expect(r.shown?.approval == nil)
-  }
-
-  @Test func theReadHasTheRollupOfItsLastPage() throws {
-    let r = try FailedChecksReads(
-      polled: 5, answer: FailedChecksReads.answer(next: "page2"),
-      laterPages: ["page2": FailedChecksReads.answer(rollup: "PENDING", suites: [FailedChecksReads.passingSuite])])
-
-    r.poll(now: 5)
-
-    #expect(r.poller.failedChecks["PR_7"]?.checks == "PENDING")
   }
 
   @Test(
@@ -352,6 +347,18 @@ private final class FailedChecksReads {
         "another head",
         ["page2": FailedChecksReads.answer(head: "head2", suites: [FailedChecksReads.passingSuite])]
       ),
+      (
+        "another rollup state",
+        ["page2": FailedChecksReads.answer(rollup: "PENDING", suites: [FailedChecksReads.passingSuite])]
+      ),
+      (
+        "other counts",
+        [
+          "page2": FailedChecksReads.answer(
+            suites: [FailedChecksReads.passingSuite], counts: ["FAILURE": 1, "SUCCESS": 2])
+        ]
+      ),
+      ("no suites, after a field error", ["page2": FailedChecksReads.answer(suites: nil)]),
     ] as [(String, [String: JSON])])
   func aNextPageThatCannotBeUsedKeepsTheLastRead(_ label: String, _ laterPages: [String: JSON]) throws {
     let r = try FailedChecksReads(

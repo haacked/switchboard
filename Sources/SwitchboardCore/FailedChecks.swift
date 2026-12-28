@@ -118,7 +118,8 @@ extension GitHub {
   /// The cursor of the page of suites after `pages`, the failed checks responses so far. nil when the pages hold every
   /// suite or already rule an approval gap out, and when `maxSuitePages` pages can't hold every suite.
   public static func nextSuites(_ pages: [JSON], approvalChecks: [String]) -> String? {
-    guard !approvalChecks.isEmpty, pages.count < maxSuitePages, let (commit, suites) = headCommit(pages),
+    guard !approvalChecks.isEmpty, pages.count < maxSuitePages,
+      let (commit, suites, isOneView) = headCommit(pages, whole: true), isOneView,
       let connection = commit["checkSuites"], connection["pageInfo"]?["hasNextPage"]?.bool == true,
       (connection["totalCount"]?.int ?? 0) <= maxSuitePages * 100, failureCount(commit) > 0,
       ApprovalGap.listedFailures(commit, suites.map(ApprovalGap.Suite.init), approvalChecks) != nil
@@ -128,14 +129,17 @@ extension GitHub {
 
   /// The PR of a failed checks read: the head commit and rollup state that the read saw, and the checks. `pages` holds
   /// one response's node for each page of suites. The counts and statuses come from the last page. nil when the node
-  /// isn't a PR or lacks the counts, and when the pages have different head commits. `approvalChecks` names the repo's
-  /// approval checks.
+  /// isn't a PR or lacks the counts, and when the pages have different head commits. Also nil when a check changed
+  /// between two pages, unless they list another failed check, which rules an approval gap out.
+  /// `approvalChecks` names the repo's approval checks. With them, a page that lacks part of its suites also gives nil.
   public static func parseFailedChecks(
     _ pages: [JSON], approvalChecks: [String] = []
   ) -> (head: String, checks: String?, read: FailedChecks)? {
-    guard pages.last?["id"]?.string != nil, let (commit, suites) = headCommit(pages),
+    guard pages.last?["id"]?.string != nil,
+      let (commit, suites, isOneView) = headCommit(pages, whole: !approvalChecks.isEmpty),
       let head = commit["oid"]?.string, let contexts = commit["statusCheckRollup"]?["contexts"],
-      contexts["checkRunCountsByState"]?.array != nil, contexts["statusContextCountsByState"]?.array != nil
+      contexts["checkRunCountsByState"]?.array != nil, contexts["statusContextCountsByState"]?.array != nil,
+      isOneView || ApprovalGap.listsAnotherFailure(commit, suites, approvalChecks)
     else { return nil }
     let failed = suites.flatMap { nodes($0["checkRuns"]) }.compactMap { run -> FailedCheck? in
       guard let name = run["name"]?.string, let conclusion = run["conclusion"]?.string else { return nil }
@@ -149,12 +153,44 @@ extension GitHub {
     )
   }
 
-  /// The head commit of the last page, and the suites of every page. nil when the pages have different head commits.
-  private static func headCommit(_ pages: [JSON]) -> (commit: JSON, suites: [JSON])? {
+  /// The head commit of the last page, and the suites of every page. `isOneView` is false when the pages have different
+  /// rollup states or counts. A check that changes between two requests changes the counts, and the runs of the earlier
+  /// page are then out of date. nil when the pages have different head commits. With `whole`, also nil when a page
+  /// lacks part of its suites.
+  private static func headCommit(
+    _ pages: [JSON], whole: Bool
+  ) -> (commit: JSON, suites: [JSON], isOneView: Bool)? {
     let commits = pages.compactMap { nodes($0["commits"]).first?["commit"] }
-    guard let last = commits.last, commits.count == pages.count, commits.allSatisfy({ $0["oid"] == last["oid"] })
+    guard let last = commits.last, commits.count == pages.count,
+      commits.allSatisfy({ $0["oid"] == last["oid"] }),
+      !whole || commits.allSatisfy(hasEverySuite)
     else { return nil }
-    return (last, commits.flatMap { nodes($0["checkSuites"]) })
+    let tally = Tally(last)
+    return (last, commits.flatMap { nodes($0["checkSuites"]) }, commits.allSatisfy { Tally($0) == tally })
+  }
+
+  /// What a commit's rollup shows: its state, and how many check runs and statuses are in each state.
+  private struct Tally: Equatable {
+    var state: String?
+    var runs: [String: Int]?
+    var statuses: [String: Int]?
+
+    init(_ commit: JSON) {
+      let rollup = commit["statusCheckRollup"]
+      state = rollup?["state"]?.string
+      runs = ApprovalGap.counts(rollup?["contexts"]?["checkRunCountsByState"])
+      statuses = ApprovalGap.counts(rollup?["contexts"]?["statusContextCountsByState"])
+    }
+  }
+
+  /// Whether `commit` has what `$approval` asks of a page of suites: each suite, whether more suites follow, and for
+  /// each suite its runs and whether more runs follow. GitHub answers 200 with null in place of a field that failed.
+  private static func hasEverySuite(_ commit: JSON) -> Bool {
+    func isWhole(_ connection: JSON?) -> Bool {
+      connection?["nodes"]?.array?.contains(.null) == false && connection?["pageInfo"]?["hasNextPage"]?.bool != nil
+    }
+    let suites = commit["checkSuites"]
+    return isWhole(suites) && (suites?["nodes"]?.array ?? []).allSatisfy { isWhole($0["all"]) }
   }
 
   /// How many check runs and statuses GitHub counts as failed, without the cancelled runs.
@@ -191,16 +227,17 @@ extension ApprovalGap {
     guard listed.runCount == total(runs, GitHub.failingConclusions),
       listed.statusNames.count == total(statuses, GitHub.failingStatuses),
       commit["checkSuites"]?["pageInfo"]?["hasNextPage"]?.bool != true,
-      let cancelled = Self.replacedCancelledRuns(suites), cancelled.count == total(runs, ["CANCELLED"]),
-      let failures = Self.unreplacedFailures(suites)
+      Self.replacedCancelledRuns(suites) == total(runs, ["CANCELLED"]),
+      let missing = Self.missingApprovals(suites, statusNames: listed.statusNames), !missing.isEmpty
     else { return nil }
-    let missing = failures + listed.statusNames
-    guard !missing.isEmpty else { return nil }
     let settled = GitHub.failingConclusions + GitHub.failingStatuses + ["CANCELLED"]
     let others = Set(runs.keys).union(statuses.keys).subtracting(settled)
     guard others.allSatisfy({ (GitHub.passingConclusions + Self.runningStates).contains($0) }) else { return nil }
-    let isPending = cancelled.isPending || others.contains(where: Self.runningStates.contains)
-    self.init(checks: Set(missing).sorted(), others: isPending ? "PENDING" : others.isEmpty ? nil : "SUCCESS")
+    // GitHub's counts show no running check between two jobs of a workflow run. An app's suite without a workflow run
+    // can stay QUEUED with no check run.
+    let isRunning = suites.contains { $0.workflow != nil && $0.isRunning }
+    let isPending = isRunning || others.contains(where: Self.runningStates.contains)
+    self.init(checks: missing.sorted(), others: isPending ? "PENDING" : others.isEmpty ? nil : "SUCCESS")
   }
 
   /// The number of failed runs in `suites`, and the names of the failed statuses of `commit`. nil when the rollup did
@@ -223,8 +260,14 @@ extension ApprovalGap {
     return (runs.count, names)
   }
 
+  /// Whether the rollup failed and a listed failure is anything but a missing approval.
+  fileprivate static func listsAnotherFailure(_ commit: JSON, _ suites: [JSON], _ approvalChecks: [String]) -> Bool {
+    ChecksRollup(commit["statusCheckRollup"]?["state"]?.string) == .failed
+      && listedFailures(commit, suites.map(Suite.init), approvalChecks) == nil
+  }
+
   /// The states with a count above 0, or nil when `json` is not a list of counts.
-  private static func counts(_ json: JSON?) -> [String: Int]? {
+  fileprivate static func counts(_ json: JSON?) -> [String: Int]? {
     guard let list = json?.array else { return nil }
     var out: [String: Int] = [:]
     for item in list {
@@ -303,39 +346,40 @@ extension ApprovalGap {
   /// cancelled run when it has a run of the same check that is not cancelled. It also does when the same event started
   /// it and it succeeded or is still running, because the check's later run can have another name. A job that was
   /// cancelled before its matrix expanded keeps the name `Test (${{ matrix.package }})`. A skipped call of a reusable
-  /// workflow lists only the calling job. `isPending` is true when a cancelled run waits on a suite that is still
-  /// running. GitHub's counts show no running check between two jobs.
-  private static func replacedCancelledRuns(_ suites: [Suite]) -> (count: Int, isPending: Bool)? {
+  /// workflow lists only the calling job.
+  private static func replacedCancelledRuns(_ suites: [Suite]) -> Int? {
     var count = 0
-    var isPending = false
     for suite in suites {
       let cancelled = suite.runs.filter { $0.conclusion == "CANCELLED" }
       if cancelled.isEmpty { continue }
       count += cancelled.count
       let later = suites.filter { $0.isLater(than: suite) }
-      let ranAgain = Set(later.flatMap(\.runs).filter { $0.conclusion != "CANCELLED" }.compactMap(\.name))
-      let repeats = later.filter { $0.repeats(suite) }
-      for run in cancelled {
-        if run.name.map(ranAgain.contains) == true || repeats.contains(where: \.succeeded) { continue }
-        guard repeats.contains(where: \.isRunning) else { return nil }
-        isPending = true
-      }
+      if later.contains(where: { $0.repeats(suite) && ($0.succeeded || $0.isRunning) }) { continue }
+      // The list of failed runs can name a run that the first 100 runs leave out.
+      let ranAgain = Set(
+        later.flatMap { $0.runs + $0.failures }.filter { $0.conclusion != "CANCELLED" }.compactMap(\.name))
+      guard cancelled.allSatisfy({ $0.name.map(ranAgain.contains) == true }) else { return nil }
     }
-    return (count, isPending)
+    return count
   }
 
-  /// The names of the failed runs whose check did not succeed in a later suite, or nil when a run that the response
-  /// leaves out could be the one that succeeded.
+  /// The names of the approval checks that still fail: those of the failed statuses, and those with a failed run that
+  /// no later suite passed. nil when a run that the response leaves out could be the one that passed a check. Such a run
+  /// leaves the check failed when its status failed, or when it also failed in a suite that no cut suite can follow.
   /// The rollup keeps counting a failed run after a later suite passes the check. A skipped or neutral run doesn't
   /// replace a failure, because it doesn't show that anyone approved.
-  private static func unreplacedFailures(_ suites: [Suite]) -> [String]? {
-    var names: [String] = []
+  private static func missingApprovals(_ suites: [Suite], statusNames: [String]) -> Set<String>? {
+    var standing = Set(statusNames)
+    var unsure: Set<String> = []
     for suite in suites where !suite.failures.isEmpty {
       let passed = suites.filter { $0.isLater(than: suite) }.flatMap(\.runs).filter { $0.conclusion == "SUCCESS" }
       let failures = suite.failures.compactMap(\.name).filter { name in !passed.contains { $0.name == name } }
-      if !failures.isEmpty, suites.contains(where: { $0.isCut && $0.canBeLater(than: suite) }) { return nil }
-      names += failures
+      if suites.contains(where: { $0.isCut && $0.canBeLater(than: suite) }) {
+        unsure.formUnion(failures)
+      } else {
+        standing.formUnion(failures)
+      }
     }
-    return names
+    return unsure.isSubset(of: standing) ? standing : nil
   }
 }
