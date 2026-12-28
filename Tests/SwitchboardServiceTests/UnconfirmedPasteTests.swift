@@ -68,9 +68,7 @@ private final class PasteBench {
 
   func endWindows() {
     service.queue.sync {
-      for i in service.entries[id]!.unconfirmedPastes.indices {
-        service.entries[id]!.unconfirmedPastes[i].since = nowMs() - Service.inFlightMs - 1
-      }
+      service.entries[id]!.unconfirmedPastes.restart(now: nowMs() - Service.inFlightMs - 1)
     }
   }
 
@@ -90,7 +88,7 @@ private final class PasteBench {
   func paste(_ text: String, images: Int) throws {
     let paths = (0..<images).map { "\(h.home.attachmentsFolder(id))/shot\($0).png" }.joined(separator: " ")
     try paste(images == 0 ? text : text.isEmpty ? paths : "\(text)\n\(paths)")
-    try #require(service.queue.sync { service.entries[id]?.unconfirmedPastes.map(\.hasImages) } == [images > 0])
+    try #require(unconfirmed?.count == 1)
   }
 
   /// Opens a permission card for a call whose PreToolUse sbd missed, and returns the card's id.
@@ -101,7 +99,7 @@ private final class PasteBench {
 
   var turnRunning: Bool { service.queue.sync { service.entries[id]?.facts.turnRunning == true } }
 
-  var unconfirmed: [String]? { service.queue.sync { service.entries[id]?.unconfirmedPastes.map(\.text) } }
+  var unconfirmed: [String]? { service.queue.sync { service.entries[id]?.unconfirmedPastes.pastes.map(\.text) } }
 
   var notIdle: String? { service.queue.sync { service.notIdle(service.entries[id]!)?.description } }
 
@@ -385,7 +383,7 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
     try b.takeTurn("another prompt", "p2")
     b.expectAMessageWaits("before the launch")
 
-    b.service.queue.sync { b.service.noteLaunch(id, prompt: nil, sent: nil) }
+    b.service.queue.sync { _ = b.service.record(id, "started") }
 
     b.expectNoMessageWaits("after the launch")
   }
@@ -457,7 +455,7 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
       waitUntil(seconds: 30) {
         b.service.queue.sync {
           (try? b.service.store.events(session: id, kinds: ["requeued"]))?.isEmpty == false
-            && b.service.entries[id]?.unconfirmedPastes.isEmpty == true
+            && b.service.entries[id]?.unconfirmedPastes.pastes.isEmpty == true
         }
       })
   }
@@ -511,7 +509,7 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
 
     try b.takeTurn("[Image #1]", "p2")
 
-    #expect(b.unconfirmed == ["", "[Image #1]"])
+    #expect(b.unconfirmed == ["\(b.h.home.attachmentsFolder(id))/shot0.png", "[Image #1]"])
     b.expectAMessageWaits()
   }
 

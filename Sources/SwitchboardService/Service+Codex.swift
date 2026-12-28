@@ -143,7 +143,7 @@ extension Service {
   /// reached. Codex submits a message that it held once a turn ends, so a turn end that no earlier read reached starts
   /// the time of each unconfirmed paste again, while codex runs. A codex that exited submits nothing.
   func noteRolloutTurnEnd(_ id: String, _ end: CodexRollout.TurnEnd?, earlier: CodexRollout.TurnEnd?, running: Bool) {
-    if running, let end, end != earlier { entries[id]?.restartUnconfirmedPastes(now: nowMs()) }
+    if running, let end, end != earlier { entries[id]?.unconfirmedPastes.restart(now: nowMs()) }
     notePromptTaken(id, end)
   }
 
