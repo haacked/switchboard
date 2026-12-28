@@ -725,7 +725,7 @@ import Testing
       b.service.entries["s1"]?.resumeLaunch = trigger
       let message = try #require(b.service.entries["s1"]?.pending.first)
       b.service.entries["s1"]?.pending = []
-      try #require(b.service.startPaste("s1", message))
+      _ = try #require(b.service.startPaste("s1", message))
       b.service.noteFailedPaste("s1", message)
     }
 

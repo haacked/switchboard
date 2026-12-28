@@ -2991,22 +2991,25 @@ public final class Service {
       // claude can finish the turn before the paste returns. A test can make the gate after that turn. The paste reads
       // the gate before it records `pasting`, which keeps that gate from holding it.
       let holdsDelivered = gateIsClosed("hold-delivered")
-      guard queue.sync(execute: { startPaste(id, message) }) else { return }
+      guard queue.sync(execute: { startPaste(id, message) }) != nil else { return }
       do {
         try terminals.paste(name, parts?.text ?? text, attachments: parts?.paths)
         if holdsDelivered { waitAtGate("hold-delivered") }
-        queue.async {
-          self.record(id, "delivered", .object(message.eventData))
-          // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
-          // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
-          if !startsTurn, self.entries[id]?.inFlight?.sent == pastedAt {
-            self.entries[id]?.inFlight = nil
-          }
-        }
+        queue.async { self.notePasted(id, message, pastedAt: pastedAt) }
       } catch {
         logLine("can't paste into \(id): \(error)")
         queue.async { self.noteFailedPaste(id, message) }
       }
+    }
+  }
+
+  /// Records `delivered` for the message of the paste that started at `pastedAt`.
+  private func notePasted(_ id: String, _ message: QueuedMessage, pastedAt: Int64) {
+    record(id, "delivered", .object(message.eventData))
+    // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
+    // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
+    if SlashCommand.isBuiltIn(prompt: message.text), entries[id]?.inFlight?.sent == pastedAt {
+      entries[id]?.inFlight = nil
     }
   }
 
@@ -3026,14 +3029,15 @@ public final class Service {
 
   /// Checks that the log holds the message's `sent` event, then records
   /// `pasting` with the transcript's path and size, so that a restart looks
-  /// for the message only in what claude wrote after it. A rolled-back
+  /// for the message only in what claude wrote after it. It returns that
+  /// event. A rolled-back
   /// transaction can leave a message without its `sent` event, and SQLite
   /// can give the event's id to a later row, so the check also compares the
-  /// session, the time, the kind, and the text. It returns false and drops
-  /// the message when the log lacks the `sent` event. It returns false and
+  /// session, the time, the kind, and the text. It returns nil and drops
+  /// the message when the log lacks the `sent` event. It returns nil and
   /// requeues the message when the store fails, or when the session's host
   /// did not answer the read of the transcript's size.
-  func startPaste(_ id: String, _ message: QueuedMessage) -> Bool {
+  func startPaste(_ id: String, _ message: QueuedMessage) -> Event? {
     entries[id]?.heldText = nil
     notePromptBoxShown(id)
     // The removal job can take the session after `deliverPending` let the paste start.
@@ -3044,7 +3048,7 @@ public final class Service {
       || entries[id].map(accountDialogHoldsPaste) == true
     {
       requeue(id, message)
-      return false
+      return nil
     }
     var data = message.eventData
     do {
@@ -3062,20 +3066,20 @@ public final class Service {
         else {
           logLine("drops a message for \(id), because the log lacks its sent event")
           entries[id]?.inFlight = nil
-          return false
+          return nil
         }
       }
-      try recordStored(id, "pasting", .object(data))
+      let pasting = try recordStored(id, "pasting", .object(data))
       // The agent runs, so the tick's own trigger is stale. It outlives a start that ran and reported an error, and it
       // would send this message to a second agent. A resume's trigger stays, because the resume can come before the
       // old agent stops.
       if entries[id]?.resumeLaunch == .pending { entries[id]?.resumeLaunch = nil }
       if message.runHere { armSkillBypass(id, message.text) }
-      return true
+      return pasting
     } catch {
       logLine("can't start a paste into \(id): \(error)")
       requeue(id, message)
-      return false
+      return nil
     }
   }
 

@@ -1129,7 +1129,7 @@ private struct CannedMachine: InertMachine {
     try withReadyService { _, service, facts in
       try addSession(service, facts)
 
-      let started = service.queue.sync { service.startPaste("s1", Service.QueuedMessage(text: "hello")) }
+      let started = service.queue.sync { service.startPaste("s1", Service.QueuedMessage(text: "hello")) != nil }
 
       #expect(started)
       let pasting = try #require(try pastings(service).first)
@@ -1146,7 +1146,7 @@ private struct CannedMachine: InertMachine {
       try addSession(service, facts)
       try makeUnanswered(shape, b, service)
 
-      let started = service.queue.sync { service.startPaste("s1", Service.QueuedMessage(text: "hello")) }
+      let started = service.queue.sync { service.startPaste("s1", Service.QueuedMessage(text: "hello")) != nil }
 
       #expect(!started)
       #expect(try pastings(service).isEmpty, "a paste started with a transcript size that the host did not answer")

@@ -40,7 +40,7 @@ import Testing
   private func startNext(_ service: Service) throws -> Event {
     let started = service.queue.sync { () -> Bool in
       guard let message = service.entries["s1"]?.pending.removeFirst() else { return false }
-      return service.startPaste("s1", message)
+      return service.startPaste("s1", message) != nil
     }
     try #require(started)
     return try #require(try events(service, "pasting").last)
@@ -90,7 +90,9 @@ import Testing
     let (service, ids) = try restart(b, [Self.sent(), Self.sent()])
 
     service.queue.sync {
-      guard let message = service.entries["s1"]?.pending.removeLast(), service.startPaste("s1", message) else { return }
+      guard let message = service.entries["s1"]?.pending.removeLast(), service.startPaste("s1", message) != nil else {
+        return
+      }
       service.noteFailedPaste("s1", message)
     }
 
