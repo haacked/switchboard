@@ -546,7 +546,7 @@ extension SessionFacts {
       if let card = Card(scriptProposal: event) { cards.append(card) }
     case "trust_closed":
       exitedAtTrust = true
-      startupExitHoldsLaunch = true
+      noteLaunchEnd()
       promptOnItsWaySince = nil
       if let card { cards.remove(at: card) }
     case "trust_dialog":
@@ -560,7 +560,7 @@ extension SessionFacts {
       if serversCard == nil { cards.append(Card(serversDialog: event)) }
     case "servers_closed":
       serversRecord = Box(ServersLaunch(launch: serversLaunch, exited: true))
-      startupExitHoldsLaunch = true
+      noteLaunchEnd()
       promptOnItsWaySince = nil
       if let card { cards.remove(at: card) }
     case "account_dialog":
@@ -575,7 +575,7 @@ extension SessionFacts {
     case "sent" where d["resends"] == nil:
       // The exit holds back a launch for the messages that waited at the dialog, not for a later one.
       exitedAtAccountDialog = false
-      startupExitHoldsLaunch = false
+      if launchEnd == .ended { launchEnd = .sentSince }
       // Exit in the terminal ends claude's session before the tick closes the card. A message that arrives
       // between the two did not wait at the dialog.
       if !live, let open = cards.firstIndex(where: { $0.kind == .account }) {

@@ -215,6 +215,26 @@ extension Service {
     }
   }
 
+  /// The send records the exit of a stopped claude whose end the log lacks. That exit came before the question, so
+  /// the question is still on its way.
+  @Test func anAskAfterAnExitThatSbdHadNotRecordedStaysPending() throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(.review)
+      try service.send(service.ack)
+      service.queue.sync { service.entries["s1"]!.facts.lastLaunch = nowMs() - 30_000 }
+
+      let ref = try #require(service.queue.sync { service.summary("s1") }.shownDecisions).ref
+
+      try service.send(
+        Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+
+      #expect(try service.count(of: "exited") == 1)
+      let exchange = try #require(service.queue.sync { service.entries["s1"]?.facts.decisionList?.exchanges.last })
+      #expect(exchange.pending)
+      #expect(exchange.error == nil)
+    }
+  }
+
   /// Records what `decision-ask` and the start of its clarifying turn record.
   private func startClarifying(_ service: Service) throws {
     let list = try #require(service.queue.sync { service.summary("s1") }.shownDecisions)

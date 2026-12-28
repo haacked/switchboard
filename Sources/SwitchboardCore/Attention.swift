@@ -127,10 +127,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Whether the last launch's claude stopped at a startup screen that sbd can't read, as `startup_screen` records.
   /// A launch and any hook of the main session clear it.
   public var startupScreen: StartupScreen?
-  /// Whether claude exited at the trust dialog, the new MCP servers dialog, or a startup screen that sbd can't read,
-  /// and nobody has sent a message since. sbd then doesn't start it again on its own for the messages that waited.
-  /// A launch clears it.
-  public var startupExitHoldsLaunch = false
+  /// Whether sbd recorded that the last launch's claude ended, and whether a message was sent since. `trust_closed`
+  /// and `servers_closed` record an end too, when no earlier event did. A launch and `running` clear it.
+  public var launchEnd: LaunchEnd?
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
   /// window. A built-in command's paste does not set it, because Claude Code sends no UserPromptSubmit for one.
@@ -491,6 +490,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       }
     case "running":
       live = true
+      launchEnd = nil
     case "account-moved":
       transcriptPath = nil
     case ConversationReset.event:
@@ -516,7 +516,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       codeModeRefusal = nil
       hookSinceLaunch = false
       startupScreen = nil
-      startupExitHoldsLaunch = false
+      launchEnd = nil
       promptOnItsWaySince =
         lastLaunchPrompt.map { !$0.isEmpty && !SlashCommand.isBuiltIn(prompt: $0) } == true ? event.t : nil
       permissionMode = d["permission_mode"]?.string
@@ -542,10 +542,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       live = false
       lastExit = event.t
       promptBoxMissing = false
-      if startupScreen == .unread {
-        startupScreen = .exited
-        startupExitHoldsLaunch = true
-      }
+      if startupScreen == .unread { startupScreen = .exited }
+      noteLaunchEnd()
       jobs = 0
       endTurn()
       subagents = []

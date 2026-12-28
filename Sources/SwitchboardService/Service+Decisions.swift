@@ -161,6 +161,8 @@ extension Service {
     } body: { id, _, send in
       // The session can take a turn while `prepared` reads the processes, so the checks run again here.
       let (list, decision, text, message) = try askable(id, args)
+      // The send would record the exit of a stopped claude after `decision_asked`, and that order ends the ask.
+      settleExitedLaunch(id)
       let e = entries[id]!
       let askId = shortId("q", taken: list.exchanges.map(\.askId))
       let now = nowMs()

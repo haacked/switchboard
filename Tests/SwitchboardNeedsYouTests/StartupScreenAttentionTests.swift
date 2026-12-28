@@ -82,6 +82,62 @@ import Testing
       case .unread: Attention.startupExitVerdict
       }
     }
+
+    /// What sbd records when it finds the claude at the screen stopped.
+    var close: Event {
+      switch self {
+      case .trust: trustClosed(t: 9)
+      case .servers: serversClosed(t: 9)
+      case .unread: event("exited", 9)
+      }
+    }
+  }
+
+  /// The events between a launch that shows a startup screen and the record that claude exited there. `stopped` and
+  /// `exited` end claude before that record.
+  enum CloseOrder: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case sentBeforeTheClose = "a message, then the close"
+    case stoppedThenSent = "stopped, a message, then the close"
+    case exitedThenSent = "exited, a message, then the close"
+    case exitedThenSentBeforeTheScreen = "exited, a message, then the screen's record and the close"
+    case exitedThenResent = "exited, a resend, then the close"
+    case exitedThenRunningThenSent = "exited, running, a message, then the close"
+    case sentThenExited = "a message, exited, then the close"
+
+    static let new = event("sent", 7, ["text": "new"])
+
+    func events(_ at: ScreenExit) -> [Event] {
+      let launch = at.launch
+      switch self {
+      case .sentBeforeTheClose: return launch + [Self.new, at.close]
+      case .stoppedThenSent: return launch + [event("stopped", 6), Self.new, at.close]
+      case .exitedThenSent: return launch + [event("exited", 6), Self.new, at.close]
+      case .exitedThenSentBeforeTheScreen:
+        return launch.dropLast() + [event("exited", 3), event("sent", 4, ["text": "new"])] + launch.suffix(1)
+          + [at.close]
+      case .exitedThenResent:
+        return launch + [event("exited", 6), event("sent", 7, ["text": "hello", "resends": 2]), at.close]
+      case .exitedThenRunningThenSent:
+        return launch + [event("exited", 6), event("running", 6), Self.new, at.close]
+      case .sentThenExited: return launch + [Self.new, event("exited", 8), at.close]
+      }
+    }
+
+    /// Only a message sent before claude's recorded end waits for the user.
+    var holds: Bool {
+      switch self {
+      case .stoppedThenSent, .exitedThenSent, .exitedThenSentBeforeTheScreen: false
+      case .sentBeforeTheClose, .exitedThenResent, .exitedThenRunningThenSent, .sentThenExited: true
+      }
+    }
+  }
+
+  @Test(arguments: ScreenExit.allCases, CloseOrder.allCases)
+  func theHoldCoversOnlyMessagesSentBeforeClaudesEnd(_ at: ScreenExit, _ order: CloseOrder) {
+    let f = facts(order.events(at))
+
+    #expect(f.startupExitHoldsLaunch == order.holds)
+    #expect(Attention.evaluate(session(), f, now: 100_000) == at.verdict)
   }
 
   @Test(arguments: ScreenExit.allCases)
@@ -106,6 +162,17 @@ import Testing
   @Test(arguments: ScreenExit.allCases, ["started", "resumed"])
   func aLaunchLiftsTheHold(_ at: ScreenExit, _ launch: String) {
     #expect(!facts(at.launch + at.exit + [event(launch, 9)]).startupExitHoldsLaunch)
+  }
+
+  /// The message went in with the second launch, so only the messages that waited at its screen are left. sbd records
+  /// no `running` in the first seconds of a launch.
+  @Test(arguments: ScreenExit.allCases, ["started", "resumed"])
+  func aMessageSentBeforeALaunchDoesNotLiftTheHoldOfItsExit(_ at: ScreenExit, _ launch: String) {
+    let first = at.launch + at.exit + [CloseOrder.new]
+    let second = [event(launch, 10)] + at.launch.dropFirst().filter { $0.kind != "running" } + at.exit
+
+    #expect(!facts(first).startupExitHoldsLaunch)
+    #expect(facts(first + second).startupExitHoldsLaunch)
   }
 
   @Test(arguments: [true, false])

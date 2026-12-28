@@ -269,6 +269,8 @@ public final class Service {
       read.facts.codeModeRefusedLaunch != read.facts.lastLaunch, !pastedSinceLaunch(id)
     else { return }
     entries[id]?.resumeLaunch = .pending
+    // A start that failed since the launch already set the delay. A later failure with the same error doubles it.
+    if let failed = read.relaunchFailure, failed.at >= read.facts.lastLaunch ?? 0 { return }
     noteFailedRelaunch(id, APIError("claude exited before its SessionStart"), now: now)
   }
 
@@ -2364,13 +2366,14 @@ public final class Service {
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
   /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the
-  /// tick does. It also records an exit at a startup screen that sbd can't read. The exit then comes before the `sent`
-  /// event of a new message in the log, so it does not hold back that message's launch.
+  /// tick does. It also records the exit of a launch's claude whose end the log lacks. The exit then comes before the
+  /// `sent` event of a new message in the log. An exit at a startup screen that sbd records later, as for a dialog
+  /// that the tick captured before claude exited, then does not hold back that message's launch.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued.
   func settleExitedLaunch(_ id: String) {
     guard claudeState(id) == .stopped else { return }
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
-    if entries[id]?.facts.startupScreen == .unread { record(id, "exited") }
+    if let f = entries[id]?.facts, f.lastLaunch != nil, f.launchEnd == nil { record(id, "exited") }
     noteCodeModeRefusalBeforeLaunch(id)
   }
 
