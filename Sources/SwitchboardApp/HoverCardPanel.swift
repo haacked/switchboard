@@ -26,7 +26,7 @@ private struct HoverCardHint: ViewModifier {
 /// Watches the pointer over a tile with its own tracking area. A model update
 /// redraws the tile but keeps this view and its tracking area. An open card
 /// therefore stays open.
-struct HoverCardAnchor: NSViewRepresentable {
+private struct HoverCardAnchor: NSViewRepresentable {
   let id: String
   let card: HoverCard<String>?
   let pinned: Bool
@@ -59,7 +59,7 @@ class PointerTrackingView: NSView {
 final class HoverCardAnchorView: PointerTrackingView {
   var id = ""
   weak var card: HoverCard<String>?
-  /// SB_HOVER or SB_HOVER_BRIEF names this tile, so its card opens without a pointer.
+  /// SB_HOVER names this tile, so its card opens without a pointer.
   var pinned = false
 
   /// The tile's button gets every click.
@@ -259,14 +259,10 @@ extension HoverCard {
 }
 
 extension BoardModel {
-  /// The session card, the brief card of a header's PR link, and the reference card, whose links take clicks. Each
-  /// reads the model.
+  /// The session card, and the reference card, whose links take clicks. Each reads the model.
   func makeHoverCards() {
     hoverCard = HoverCard<String>.panel(clickable: false) { [weak self] id in
       self.map { AnyView(HoverCardView(model: $0, id: id)) } ?? AnyView(EmptyView())
-    }
-    briefCard = HoverCard<String>.panel(clickable: false) { [weak self] id in
-      self.map { AnyView(PRBriefCardView(model: $0, id: id)) } ?? AnyView(EmptyView())
     }
     referenceCard = HoverCard<ReferenceCardID>.panel(clickable: true) { [weak self] id in
       guard let self else { return AnyView(EmptyView()) }
@@ -359,9 +355,9 @@ struct HoverCardBody: View {
 
 extension View {
   /// The padding, width, background, and border of a hover card.
-  func hoverCardFrame(width: CGFloat = HoverCardBody.width) -> some View {
+  func hoverCardFrame() -> some View {
     padding(12)
-      .frame(width: width, alignment: .leading)
+      .frame(width: HoverCardBody.width, alignment: .leading)
       .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .windowBackgroundColor)))
       .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor)))
   }

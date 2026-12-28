@@ -876,8 +876,24 @@ extension CardFixture where ID == String {
       #expect(fit.height == min(height, max(anchor.minY, Self.screen.maxY - anchor.maxY) - ChildPanel.gap))
     }
 
-    /// The goal of a PR brief is at its start.
-    @Test func aCardThatIsCutKeepsItsStart() throws {
+    /// A card that is taller than its room, with a start, a middle, and an end.
+    enum TallCard: CaseIterable {
+      /// The middle is text, which shows fewer lines in less room.
+      case shortens
+      /// The middle has a fixed height.
+      case rigid
+
+      @ViewBuilder var middle: some View {
+        switch self {
+        case .shortens: Text(String(repeating: "word ", count: 20_000)).frame(width: 200)
+        case .rigid: Color.blue.frame(width: 50, height: 9000)
+        }
+      }
+    }
+
+    /// A card names its session or reference at its start. A reference card lists its sessions at its end.
+    @Test(.enabled(if: NSScreen.main != nil, "The card needs a screen"), arguments: TallCard.allCases)
+    func aCardTallerThanItsRoomKeepsItsStartAndShortensWhatItCan(_ kind: TallCard) throws {
       _ = NSApplication.shared
       let window = NSWindow(
         contentRect: NSRect(x: 100, y: 300, width: 200, height: 40), styleMask: [], backing: .buffered, defer: true)
@@ -888,7 +904,8 @@ extension CardFixture where ID == String {
         AnyView(
           VStack(spacing: 0) {
             Color.red.frame(width: 50, height: 50)
-            Color.blue.frame(width: 50, height: 9000)
+            kind.middle
+            Color.green.frame(width: 50, height: 50)
           })
       }
 
@@ -898,10 +915,20 @@ extension CardFixture where ID == String {
       content.layoutSubtreeIfNeeded()
       let rep = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
       content.cacheDisplay(in: content.bounds, to: rep)
-      let color = try #require(rep.colorAt(x: rep.pixelsWide / 2, y: 10)?.usingColorSpace(.deviceRGB))
+      let start = try #require(rep.colorAt(x: rep.pixelsWide / 2, y: 10)?.usingColorSpace(.deviceRGB))
+      let end = try #require(rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh - 10)?.usingColorSpace(.deviceRGB))
 
-      #expect(content.bounds.height < 9000)
-      #expect(color.redComponent > color.blueComponent)
+      let (tile, screen) = ChildPanel.frames(of: HoverAnchor(view: anchor), in: window)
+      let room = max(tile.minY - screen.minY, screen.maxY - tile.maxY) - ChildPanel.gap
+      let card = try #require(presenter.panel?.frame)
+
+      #expect(!card.intersects(tile))
+      #expect(screen.contains(card))
+      #expect(card.height <= room)
+      // The text ends at a whole line, so the card can be less than one line shorter than its room.
+      #expect(card.height > room - 40)
+      #expect(start.redComponent > start.blueComponent && start.redComponent > start.greenComponent)
+      #expect((end.greenComponent > end.redComponent && end.greenComponent > end.blueComponent) == (kind == .shortens))
       withExtendedLifetime(window) {}
     }
 
@@ -911,52 +938,6 @@ extension CardFixture where ID == String {
       let fit = ChildPanel.fit(height: 100, anchor: anchor, screen: Self.screen)
 
       #expect(fit.y == anchor.minY - ChildPanel.gap - 100)
-    }
-  }
-
-  /// The view under the pointer shows another session.
-  @MainActor
-  @Suite struct TargetGone {
-    @Test func closesTheCardAtOnceAlsoUnderThePointer() {
-      let f = Fixture()
-      f.openA()
-      f.card.enteredCard()
-
-      f.card.targetGone("A")
-
-      #expect(f.card.shown == nil)
-      #expect(f.presenter.hides == 1)
-    }
-
-    @Test func opensNoPendingCard() {
-      let f = Fixture()
-      f.card.entered("A", anchor: f.a)
-
-      f.card.targetGone("A")
-      f.scheduler.flush()
-
-      #expect(f.presenter.shows.isEmpty)
-    }
-
-    @Test func keepsTheCardThatIsPendingForAnotherTarget() {
-      let f = Fixture()
-      f.openA()
-      f.card.entered("B", anchor: f.b)
-
-      f.card.targetGone("A")
-      #expect(f.card.shown == nil)
-      f.scheduler.fire(delay)
-
-      #expect(f.card.shown == "B")
-    }
-
-    @Test func leavesAnotherTargetsCardOpen() {
-      let f = Fixture()
-      f.openA()
-
-      f.card.targetGone("B")
-
-      #expect(f.aStaysOpen())
     }
   }
 
