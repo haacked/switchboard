@@ -1321,3 +1321,89 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
     #expect(b.h.removal()?.selfRequest != nil)
   }
 }
+
+// MARK: Replies that sbd reads from the rollout
+
+/// The reply of a Codex without hooks, which only its rollout shows (#1202).
+@Suite struct RolloutReplyTests {
+  private static let question = "Which database should I use?"
+
+  private static func said(_ text: String) -> String {
+    rolloutLine(["type": "agent_message", "message": .string(text)])
+  }
+
+  private static func facts(_ b: PasteBench) throws -> SessionFacts {
+    try #require(b.service.queue.sync { b.service.entries[id]?.facts })
+  }
+
+  private static func writeCard(_ b: PasteBench) throws {
+    try b.send(
+      .event(Triage.sessionEvent, ["title": "Pick", "kind": "question", "summary": "It asks.", "options": []]))
+    try #require(try facts(b).sessionSummary != nil)
+    // The prompt of the next turn gets a later time than the card.
+    usleep(5_000)
+  }
+
+  /// The Stop arrives after the tick chose what to read. The rollout then grows without a reply, and at last with one.
+  @Test func aStopDuringTheReadKeepsItsReply() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.addToRollout([Self.said("Older text.")])
+
+      try b.readRollout { try b.send(.event("Stop", ["last_assistant_message": .string(Self.question)])) }
+      let kept = try Self.facts(b)
+      #expect(kept.lastReply == Self.question)
+
+      try b.readRollout(adding: [])
+      #expect(try Self.facts(b).lastReplyEvent == kept.lastReplyEvent, "the next tick")
+      try b.readRollout(adding: [rolloutLine(["type": "token_count"])])
+      #expect(try Self.facts(b).lastReplyEvent == kept.lastReplyEvent, "the rollout grew without a reply")
+
+      try b.readRollout(adding: [Self.said("Newer text.")])
+      #expect(try Self.facts(b).lastReply == "Newer text.")
+    }
+  }
+
+  /// A Stop without text leaves its turn's text to the read.
+  @Test func aBlankStopDuringTheReadGetsTheText() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.addToRollout([Self.said("The text.")])
+
+      try b.readRollout { try b.send(.event("Stop", ["last_assistant_message": "\n"])) }
+
+      #expect(try Self.facts(b).lastReply == "The text.")
+    }
+  }
+
+  @Test func theCardsOwnTurnKeepsItAndTheNextTurnsReplyDropsIt() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start.", at: .minuteAgo))
+      try Self.writeCard(b)
+
+      for text in ["One more check.", "Done. See the card."] {
+        try b.readRollout(adding: [Self.said(text)])
+        #expect(try Self.facts(b).lastReply == text)
+        #expect(try Self.facts(b).sessionSummary != nil, "\(text)")
+      }
+
+      try b.readRollout(adding: [rolloutLine(["type": "user_message", "message": "go on"]), Self.said(Self.question)])
+      #expect(try Self.facts(b).lastReply == Self.question)
+      #expect(try Self.facts(b).sessionSummary == nil)
+    }
+  }
+
+  /// The read found a prompt after the first card, and the session wrote another card before sbd applied the read.
+  @Test func aCardWrittenDuringTheReadStays() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start.", at: .minuteAgo))
+      try Self.writeCard(b)
+      try b.addToRollout([rolloutLine(["type": "user_message", "message": "go on"]), Self.said(Self.question)])
+
+      try b.readRollout { try Self.writeCard(b) }
+
+      #expect(try Self.facts(b).lastReply == Self.question)
+      #expect(try Self.facts(b).sessionSummary != nil)
+    }
+  }
+}

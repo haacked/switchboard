@@ -62,6 +62,30 @@ extension SessionFacts {
     return trimmed(text) == (last.isEmpty ? readReply.map(trimmed) : last)
   }
 
+  /// Whether sbd recorded a reply with text since the event `earlier` was `lastReplyEvent`. A Stop without text doesn't
+  /// count, because the transcript holds its turn's text.
+  public func hasReply(after earlier: Int64) -> Bool { lastReplyEvent != earlier && lastReply?.nonBlank != nil }
+
+  /// Whether `event`, which the store rejected, carried the last reply. Its id is 0, so the reply's item has a ref that
+  /// the log can't give again.
+  public func hasUnstoredReply(from event: Event) -> Bool {
+    event.id == 0 && lastReplyEvent == 0 && !event.fromSubagent
+      && ["Stop", "reconciled", "imported"].contains(event.kind)
+  }
+
+  /// Gives the last reply the id that its event got once the store took it. The other facts that the event changed
+  /// stay, because `apply` already ran for it.
+  public mutating func nameUnstoredReply(_ event: Event) {
+    guard lastReplyEvent == 0 else { return }
+    lastReplyEvent = event.id
+    if event.kind == "Stop", !promptSinceReply { lastStop = event.id }
+    if decisionList?.ref == Triage.stopRef(0) { decisionList?.ref = Triage.stopRef(event.id) }
+    if lastAsk?.stop == 0, var ask = lastAsk?.value {
+      ask.stop = event.id
+      lastAsk = Box(ask)
+    }
+  }
+
   /// Tracks `lastAsk` and `readReply`. `reply` is `mainReply(event)`, `turnEnded` says whether `event` ended a running
   /// main turn, and `userPrompt` is `isUserPrompt(event)`.
   ///
