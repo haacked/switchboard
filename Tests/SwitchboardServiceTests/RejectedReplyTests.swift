@@ -50,7 +50,7 @@ import Testing
       service.queue.sync { _ = service.record("s1", "reconciled", ["lastReply": .string(read)]) }
       try restore()
 
-      try Self.storeReply(service)
+      Self.storeReply(service)
 
       #expect(try service.store.events(session: "s1").suffix(2).map(\.kind) == ["Stop", "reconciled"])
       let ref = try service.shownItem("s1").ref
@@ -76,17 +76,34 @@ import Testing
     }
   }
 
-  private static func storeReply(_ service: Service) throws {
-    try service.queue.sync { try service.storeUnstoredReply("s1") }
+  private static func storeReply(_ service: Service) {
+    service.queue.sync { service.storeUnstoredReply("s1") }
+  }
+
+  /// A store that takes the next event and still rejects the reply must not hold up the session's later events.
+  @Test func aReplyThatTheStoreRejectsBesideAStoredEventIsDropped() throws {
+    try withService(config: ["triage": ["enabled": false]]) { service, home in
+      try service.addLive("s1", name: "s1")
+      try refuseEvents("Stop", home)
+      try service.queue.sync {
+        _ = service.record("s1", "Stop", ["last_assistant_message": .string(Self.reply)])
+        try service.recordStored("s1", "note")
+      }
+      try allowEvents(home)
+
+      service.queue.sync { _ = service.record("s1", "note", [:]) }
+
+      #expect(try service.store.events(session: "s1", kinds: ["Stop", "note"]).map(\.kind) == ["note", "note"])
+    }
   }
 
   @Test func aStoreThatStillRejectsChangesNothing() throws {
     try Self.withRejectedStop { service, restore in
-      #expect(throws: (any Error).self) { try Self.storeReply(service) }
+      Self.storeReply(service)
       #expect(try service.shownItem("s1").ref == "stop:0")
 
       try restore()
-      for _ in 1...2 { try Self.storeReply(service) }
+      for _ in 1...2 { Self.storeReply(service) }
 
       #expect(try service.store.events(session: "s1", kinds: ["Stop"]).count == 1)
       #expect(try service.shownItem("s1").ref != "stop:0")

@@ -1600,10 +1600,11 @@ public final class Service {
     }
     let event: Event
     if let stamp {
-      try storeUnstoredReply(id)
+      storeUnstoredReply(id)
       let stored = try store.append(
         Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
+      dropUnstoredReplies(id)
       lowerSpoolFloors(stamp.id, site: stamp.site)
       event = fold(stored)
     } else {
@@ -1714,11 +1715,12 @@ public final class Service {
   }
 
   /// Stores the events of the session's replies that the store rejected before, and gives the last reply's item its
-  /// event's ref. The item had the ref `stop:0`, which no restart gives again. It throws when
-  /// the store still rejects an event, and that event and the ones after it wait.
-  func storeUnstoredReply(_ id: String) throws {
+  /// event's ref. The item had the ref `stop:0`, which no restart gives again. An event that the store still rejects
+  /// waits, and so do the ones after it.
+  func storeUnstoredReply(_ id: String) {
     while let lost = entries[id]?.unstoredReplies.first {
-      let stored = try store.append(lost)
+      // The log already names the write that failed.
+      guard let stored = try? store.append(lost) else { return }
       entries[id]?.unstoredReplies.removeFirst()
       if entries[id]?.unstoredReplies.isEmpty == true { entries[id]?.facts.nameUnstoredReply(stored) }
     }
@@ -1728,10 +1730,15 @@ public final class Service {
   /// throws, and changes nothing, when the store can't keep the event.
   @discardableResult
   func recordStored(_ id: String, _ kind: String, _ data: JSON = [:]) throws -> Event {
-    // A replay reads the events in the order of their ids.
-    try storeUnstoredReply(id)
-    return fold(try store.append(Event(session: id, t: nowMs(), kind: kind, data: data)))
+    storeUnstoredReply(id)
+    let stored = try store.append(Event(session: id, t: nowMs(), kind: kind, data: data))
+    dropUnstoredReplies(id)
+    return fold(stored)
   }
+
+  /// Gives up on the replies that the store rejected again just before it took a later event. A replay reads the events
+  /// in the order of their ids, so a reply stored after that event would end the wrong turn.
+  private func dropUnstoredReplies(_ id: String) { entries[id]?.unstoredReplies = [] }
 
   private func fold(_ event: Event) -> Event {
     let id = event.session
@@ -2755,7 +2762,7 @@ public final class Service {
   /// answer from the Inbox field.
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
     // The `sent` event stores the reply first and so changes the item's ref, which `ref` must name.
-    try storeUnstoredReply(id)
+    storeUnstoredReply(id)
     let chosen = args["answersCard"]?.bool
     if let chosen {
       // `deliver` puts a dead launch's unread prompt back in the queue. That prompt can be an answer to this item, so
@@ -4554,8 +4561,7 @@ public final class Service {
   /// It is separate from `tick` because its copies of the entry take over 100 KB of a debug frame. In `tick`, that
   /// frame would stay on the state queue's 512 KB stack while a due schedule launches claude.
   private func superviseSession(_ id: String, now: Int64) {
-    // The log already names the write that failed, and each tick tries again.
-    try? storeUnstoredReply(id)
+    storeUnstoredReply(id)
     let live = entries[id]?.facts.live ?? false
     switch claudeState(id) {
     case .running(let pid):

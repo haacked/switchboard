@@ -35,7 +35,7 @@ extension Service {
   /// again.
   private func decisionList(_ id: String) throws -> DecisionList {
     // The list's events store the reply first and so change the item's ref, which the list keeps.
-    try storeUnstoredReply(id)
+    storeUnstoredReply(id)
     let s = summary(id)
     if let list = s.shownDecisions { return list }
     if s.decisionsSent == true { throw noOpenList(s) }
