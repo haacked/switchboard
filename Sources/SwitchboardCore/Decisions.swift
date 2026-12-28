@@ -314,7 +314,7 @@ extension SessionFacts {
   /// verdict, through `heldAsk`. A new prompt makes the open list stale,
   /// unless it starts the clarifying turn. `turnEnded` is true when the event
   /// ended the running turn.
-  mutating func applyDecisions(_ event: Event, turnEnded: Bool) {
+  mutating func applyDecisions(_ event: Event, turnEnded: Bool, missedPrompt: Bool) {
     if let ask = clarifying, ask.started, !event.fromSubagent, turnEnded || Self.endsTurn(event) {
       // A subagent's event leaves the ask open. The main session's own end of the turn closes it, and a main Stop
       // files its reply.
@@ -365,6 +365,9 @@ extension SessionFacts {
     case "UserPromptSubmit":
       submitAwaitsLaunch = false
       applyPromptToList(event.data["prompt"]?.string ?? "")
+    case "reconciled" where missedPrompt:
+      // The prompt can be the pending question or come before it, so the question stays as it is.
+      decisionList?.stale = true
     case "SessionEnd", "stopped", "exited":
       // A claude that ends between the paste and the question's prompt lost the question. A started ask is still open
       // here only when a subagent ended the turn. Either pending ask would refuse every change to the list for good.
@@ -389,7 +392,7 @@ extension SessionFacts {
       let open = decisionList.map { !$0.stale && $0.ref == held.ref } ?? false
       let sent =
         decisionList == nil && submittedDecisionsRef == held.ref && event.kind != "UserPromptSubmit"
-        && event.kind != "decisions_discarded"
+        && event.kind != "decisions_discarded" && !missedPrompt
       if !open && !sent { heldAsk = nil }
     }
     guard let message = submittedDecisionsMessage else { return }

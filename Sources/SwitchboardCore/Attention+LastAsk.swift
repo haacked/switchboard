@@ -62,6 +62,22 @@ extension SessionFacts {
     return trimmed(text) == (last.isEmpty ? readReply.map(trimmed) : last)
   }
 
+  public var lastReplyHasText: Bool { lastReply?.nonBlank != nil }
+
+  /// The kinds of the events that can carry the session's reply.
+  public static let replyKinds: Set<String> = ["Stop", "reconciled", "imported"]
+
+  /// Replaces the id `old` of a reply's event with `id` in each fact that names the reply.
+  public mutating func renameReply(_ old: Int64, to id: Int64) {
+    if lastReplyEvent == old { lastReplyEvent = id }
+    if lastStop == old { lastStop = id }
+    if decisionList?.ref == Triage.stopRef(old) { decisionList?.ref = Triage.stopRef(id) }
+    if var ask = lastAsk?.value, ask.stop == old {
+      ask.stop = id
+      lastAsk = Box(ask)
+    }
+  }
+
   /// Tracks `lastAsk` and `readReply`. `reply` is `mainReply(event)`, `turnEnded` says whether `event` ended a running
   /// main turn, and `userPrompt` is `isUserPrompt(event)`.
   ///

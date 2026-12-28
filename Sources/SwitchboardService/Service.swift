@@ -119,6 +119,16 @@ public final class Service {
     var branch: String? { facts.branch ?? session.branch }
     /// How many events `facts` includes.
     var events = 0
+    /// The events of replies that the store rejected, oldest first. See `storeUnstoredReplies`.
+    var unstoredReplies: [Event] = []
+    /// The stored ids of the replies that the store rejected at first, by the negative ids that they had. A caller can
+    /// hold an item's old ref while sbd stores the reply, and then record several events that name the ref.
+    var renamedReplies: [Int64: Int64] = [:]
+    /// How many replies with text sbd recorded since it started. A Stop without text doesn't count, because the
+    /// transcript holds its turn's text.
+    var replies = 0
+    /// When the newest reply that `replies` counts happened. A late host hook's event has a later time than its turn.
+    var lastReplyAt: Int64?
     var turnProbe = TurnProbe()
     /// When the tick last saw a terminal on the Claude pane, or the user last opened the session.
     var lastViewed: Int64 = 0
@@ -1626,11 +1636,13 @@ public final class Service {
     }
     let event: Event
     if let stamp {
+      storeUnstoredReplies(id)
       var data = payload.object ?? [:]
       if let raisedFrom = stamp.raisedFrom { data[Event.raisedFromKey] = .number(Double(raisedFrom)) }
       let stored = try store.append(
         Event(session: id, t: stamp.t, kind: kind, data: .object(data)), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
+      dropUnstoredReplies(id)
       lowerSpoolFloors(stamp.id, site: stamp.site)
       event = fold(stored)
     } else {
@@ -1743,17 +1755,50 @@ public final class Service {
       return try recordStored(id, kind, data)
     } catch {
       logLine("can't store \(kind) for \(id): \(error)")
-      return fold(Event(session: id, t: nowMs(), kind: kind, data: data))
+      var lost = Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, kind, in: data))
+      // The facts tell two rejected replies apart by their ids. The store gives no negative id.
+      if let e = entries[id], SessionFacts.replyKinds.contains(kind) { lost.id = -Int64(e.events + 1) }
+      return fold(lost)
     }
   }
 
-  /// Appends an event to the log and folds it into the session's facts. It
-  /// throws, and changes nothing, when the store can't keep the event.
-  @discardableResult
-  func recordStored(_ id: String, _ kind: String, _ data: JSON = [:]) throws -> Event {
-    fold(try store.append(Event(session: id, t: nowMs(), kind: kind, data: data)))
+  /// Stores the events of the session's replies that the store rejected before, oldest first, and gives the facts of
+  /// each reply its event's id. An item then gets a ref that a restart gives again. An event that the store still
+  /// rejects waits. Once the store takes a later one, sbd drops it, because a replay reads the events in the order of
+  /// their ids.
+  func storeUnstoredReplies(_ id: String) {
+    for lost in entries[id]?.unstoredReplies ?? [] {
+      // The log already names the write that failed.
+      guard let stored = try? store.append(lost) else { continue }
+      entries[id]?.unstoredReplies.removeAll { $0.id >= lost.id }
+      entries[id]?.facts.renameReply(lost.id, to: stored.id)
+      entries[id]?.renamedReplies[lost.id] = stored.id
+    }
   }
 
+  /// `data` with the current ref of each reply that it names by the ref from before the store took the reply.
+  /// A hook's payload stays as the agent sent it.
+  private func renamingReplies(_ id: String, _ kind: String, in data: JSON) -> JSON {
+    HostHook.agentKinds.contains(kind)
+      ? data : Triage.renamingReplies(entries[id]?.renamedReplies ?? [:], in: data)
+  }
+
+  /// Appends an event to the log and folds it into the session's facts. It throws, and doesn't fold the event, when
+  /// the store can't keep it. It first stores the replies that the store rejected before, which can change the ref of
+  /// the session's item. A caller that compares a ref calls `storeUnstoredReplies` before it reads the item.
+  @discardableResult
+  func recordStored(_ id: String, _ kind: String, _ data: JSON = [:]) throws -> Event {
+    storeUnstoredReplies(id)
+    let stored = try store.append(Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, kind, in: data)))
+    dropUnstoredReplies(id)
+    return fold(stored)
+  }
+
+  /// Gives up on the replies that the store rejected again just before it took a later event. A replay reads the events
+  /// in the order of their ids, so a reply stored after that event would end the wrong turn.
+  private func dropUnstoredReplies(_ id: String) { entries[id]?.unstoredReplies = [] }
+
+  @discardableResult
   private func fold(_ event: Event) -> Event {
     let id = event.session
     if var e = entries[id] {
@@ -1777,6 +1822,14 @@ public final class Service {
       if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }
       let verdict = track(e.session, &e.facts, now: event.t)
       e.events += 1
+      if event.id != 0, e.facts.lastReplyEvent == event.id {
+        if e.facts.lastReplyHasText {
+          e.replies += 1
+          e.lastReplyAt = event.ranAt
+        }
+        // `afterTrack` can record an event, which must come after this reply in the log.
+        if event.id < 0 { e.unstoredReplies.append(event) }
+      }
       entries[id] = e
       // A reply can decide the state after its turn ended, as when a
       // background job outlasts the turn or a PR rule stops applying.
@@ -2778,6 +2831,8 @@ public final class Service {
   /// holds an earlier answer to the item, or can't tell yet whether claude read one. The user can still add to that
   /// answer from the Inbox field.
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
+    // The `sent` event stores the reply first and so changes the item's ref, which `ref` must name.
+    storeUnstoredReplies(id)
     let chosen = args["answersCard"]?.bool
     if let chosen {
       // `deliver` puts a dead launch's unread prompt back in the queue. That prompt can be an answer to this item, so
@@ -4613,6 +4668,7 @@ public final class Service {
   /// It is separate from `tick` because its copies of the entry take over 100 KB of a debug frame. In `tick`, that
   /// frame would stay on the state queue's 512 KB stack while a due schedule launches claude.
   private func superviseSession(_ id: String, now: Int64) {
+    storeUnstoredReplies(id)
     let live = entries[id]?.facts.live ?? false
     switch claudeState(id) {
     case .running(let pid):
