@@ -21,8 +21,8 @@ final class ActionOrder: @unchecked Sendable {
     var session: String
     /// The session's folder, or nil when it is on a host.
     var folder: String?
-    /// Whether the request is a Resume that can recreate the session's worktree.
-    var recreates = false
+    /// Whether sbd can take minutes to answer the request.
+    var isSlow = false
     /// Whether sbd can run the request on the operator in place of the session.
     var orOperator = false
   }
@@ -58,10 +58,10 @@ final class ActionOrder: @unchecked Sendable {
 
   private func run(_ target: Target, _ body: @escaping @Sendable () -> Void) {
     left.removeAll { $0.action?.isFinished ?? true }
-    guard target.recreates || left.contains(where: { Self.waits(target, for: $0.target) }) else { return body() }
+    guard target.isSlow || left.contains(where: { Self.waits(target, for: $0.target) }) else { return body() }
     let action = BlockOperation(block: body)
     // The action also waits for each earlier one that waits, so sbd gets the two in the user's order.
-    for earlier in left where !earlier.target.recreates || Self.waits(target, for: earlier.target) {
+    for earlier in left where !earlier.target.isSlow || Self.waits(target, for: earlier.target) {
       if let operation = earlier.action { action.addDependency(operation) }
     }
     left.append(Left(action: action, target: target))
@@ -74,8 +74,8 @@ final class ActionOrder: @unchecked Sendable {
   /// the Resume, because sbd refuses to start a session there. An action that sbd can run on the operator waits for
   /// every action that isn't such a Resume, and every later action waits for it.
   private static func waits(_ action: Target, for earlier: Target) -> Bool {
-    if action.recreates || action.session == earlier.session { return true }
-    if earlier.recreates { return isInside(action.folder, earlier.folder) }
+    if action.isSlow || action.session == earlier.session { return true }
+    if earlier.isSlow { return isInside(action.folder, earlier.folder) }
     return action.orOperator || earlier.orOperator
   }
 
@@ -112,7 +112,7 @@ extension ActionOrder.Reach {
       ActionOrder.Target(
         session: session.id, folder: local ? session.cwd : nil,
         // sbd recreates only a worktree that it made on this Mac, and only such a session has a `repo`.
-        recreates: op == "resume" && local && session.kind == .work && session.repo != nil,
+        isSlow: op == "resume" && local && session.kind == .work && session.repo != nil,
         // sbd closes the operator's question when the session's item is one by then, and the request names no item.
         orOperator: op == "ack"))
   }

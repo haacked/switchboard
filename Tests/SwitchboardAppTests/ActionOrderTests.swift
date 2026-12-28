@@ -374,7 +374,7 @@ private final class HoldingSbd: Sendable {
 
   @Test func onlyAResumeOfAWorktreeOnThisMacRecreatesIt() {
     let local = work("a")
-    #expect(reach("resume", [:], local) == .only(ActionOrder.Target(session: "a", folder: local.cwd, recreates: true)))
+    #expect(reach("resume", [:], local) == .only(ActionOrder.Target(session: "a", folder: local.cwd, isSlow: true)))
     #expect(reach("send", [:], local) == .only(ActionOrder.Target(session: "a", folder: local.cwd)))
     #expect(reach("resume", [:], work("a", host: "box")) == .only(ActionOrder.Target(session: "a", folder: nil)))
     let plain = work("a", repo: nil)
