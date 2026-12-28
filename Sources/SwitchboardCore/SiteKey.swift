@@ -30,3 +30,10 @@ extension Session {
     host.map { box == nil ? .host($0) : .box(host: $0, session: id) }
   }
 }
+
+extension SessionSummary {
+  /// The key of the site that the session runs at, as `Session.siteKey` gives it.
+  public var siteKey: SiteKey? {
+    host.map { box == nil ? .host($0) : .box(host: $0, session: id) }
+  }
+}
