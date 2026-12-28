@@ -88,6 +88,8 @@ private final class Pane {
   var holding = false
   var keysReachClaude = false
   var taken: [HeldInput.Key] = []
+  /// What the pane reported as sent to the terminal.
+  var recorded: [HeldInput.Key] = []
   var wakes = 0
   var clipboard: String?
   var clipboardReads = 0
@@ -117,7 +119,8 @@ private final class Pane {
         case .text, .paste: holding = true
         case .newline, .delete, .cancel, .other, .click: break
         }
-      })
+      },
+      passed: { [weak self] in self?.recorded.append($0) })
     view.wake = stopped && !queued ? { [weak self] in self?.wakes += 1 } : nil
     view.stopped = stopped
   }
@@ -193,6 +196,8 @@ struct Press: Sendable, CustomTestStringConvertible {
   static let letter = Press("a", "a", code: 0, held: .text("a"))
   static let returnKey = Press("Return", "\r", code: 36, held: .other)
   static let keypadEnter = Press("keypad Enter", "\u{3}", code: 76, .numericPad, held: .other)
+  static let shiftKeypadEnter = Press(
+    "Shift+keypad Enter", "\u{3}", code: 76, [.shift, .numericPad], held: .other)
   static let shiftReturn = Press("Shift+Return", "\r", code: 36, .shift, held: .newline)
   static let escape = Press("Esc", "\u{1B}", code: 53, held: .cancel)
   static let delete = Press("Delete", "\u{7F}", code: 51, held: .delete)
@@ -215,7 +220,7 @@ struct Press: Sendable, CustomTestStringConvertible {
 
   static let other: [Press] = [
     returnKey, keypadEnter, shiftReturn, escape, delete, tab, up, controlC,
-    Press("Shift+keypad Enter", "\u{3}", code: 76, [.shift, .numericPad], held: .other),
+    shiftKeypadEnter,
     Press("Shift+Tab", "\u{19}", code: 48, .shift, held: .other),
     Press("down", "\u{F701}", code: 125, arrow, held: .other),
     Press("left", "\u{F702}", code: 123, arrow, held: .other),
@@ -353,8 +358,9 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(pane.taken.isEmpty)
   }
 
-  /// SwiftTerm pastes from the user's clipboard. This pane has no program, so that text goes nowhere.
-  @Test func aRunningPaneLeavesAPasteToSwiftTerm() {
+  /// SwiftTerm pastes from the user's clipboard. This pane has no program, so that text goes nowhere. The one read is
+  /// for the record of what went to the terminal.
+  @Test func aPasteIntoARunningPaneEndsTheMarkedTextAndReadsTheClipboardOnce() {
     let pane = Pane()
     defer { pane.program.close() }
     pane.clipboard = "from the test"
@@ -365,8 +371,98 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     // SwiftTerm's paste ends the marked text.
     #expect(!pane.terminal.hasMarkedText())
     #expect(pane.taken.isEmpty)
-    #expect(pane.clipboardReads == 0)
+    #expect(pane.clipboardReads == 1)
+    #expect(pane.recorded == [.paste("from the test")])
     #expect(pane.wakes == 0)
+  }
+
+  /// What the clipboard holds when the user pastes into a running pane.
+  struct Clipboard: Sendable, CustomTestStringConvertible {
+    var text: String?
+    /// Whether the program asked for bracketed pastes, as claude does.
+    var bracketed = false
+    /// Whether an input method composes text when the paste arrives.
+    var composing = false
+
+    var recorded: [HeldInput.Key] { text.flatMap { $0.isEmpty ? nil : [.paste($0)] } ?? [] }
+
+    var testDescription: String {
+      "\(text.map { "\"\($0)\"" } ?? "no text")\(bracketed ? ", bracketed" : "")\(composing ? ", composing" : "")"
+    }
+  }
+
+  /// SwiftTerm's own `paste` reads the clipboard of this Mac, which a test must not change. So the reference is its
+  /// `pasteText` on a view without the overrides. The program gets the stub's text only when the pane read the
+  /// clipboard once, for the program and for the record.
+  @Test(arguments: [
+    Clipboard(text: "fix the build"),
+    Clipboard(text: "fix the build", bracketed: true),
+    Clipboard(text: "one\ntwo"),
+    Clipboard(text: "one\ntwo", bracketed: true),
+    Clipboard(text: "private note", bracketed: true, composing: true),
+    Clipboard(text: ""),
+    Clipboard(text: "", bracketed: true),
+    Clipboard(text: nil),
+    Clipboard(text: nil, bracketed: true),
+  ])
+  func aPasteIntoARunningPaneSendsAndRecordsTheOneTextThatItRead(_ clipboard: Clipboard) async throws {
+    let pane = Pane()
+    let plain = LocalProcessTerminalView(frame: frame)
+    let reference = Program(plain, in: plain)
+    defer {
+      pane.program.close()
+      reference.close()
+    }
+    try await pane.program.start()
+    try await reference.start()
+    if clipboard.bracketed {
+      pane.terminal.feed(text: "\u{1B}[?2004h")
+      plain.feed(text: "\u{1B}[?2004h")
+    }
+    pane.clipboard = clipboard.text
+    if clipboard.composing { pane.compose("´") }
+
+    let expected = try await reference.bytes { plain.pasteText(clipboard.text ?? "") }
+    let sent = try await pane.program.bytes { pane.terminal.paste(self) }
+
+    #expect(sent == expected)
+    if let text = clipboard.text, !text.isEmpty { #expect(!sent.isEmpty) }
+    #expect(pane.recorded == clipboard.recorded)
+    #expect(pane.taken.isEmpty)
+    #expect(pane.clipboardReads == 1)
+    #expect(!pane.terminal.hasMarkedText())
+  }
+
+  /// A hold takes the app's own read, and the program gets nothing.
+  @Test func aPasteIntoAHoldTakesTheClipboard() {
+    let pane = Pane(stopped: true, holding: true)
+    defer { pane.program.close() }
+    pane.clipboard = "fix the build"
+
+    pane.terminal.paste(self)
+
+    #expect(pane.taken == [.paste("fix the build")])
+    #expect(pane.recorded.isEmpty)
+    #expect(pane.clipboardReads == 1)
+  }
+
+  /// SwiftTerm keeps a key whose text it expects, and encodes the next single character as that key. A key that
+  /// arrives during a hold stays so, because the hold takes its text. SwiftTerm's own paste forgets the key.
+  @Test func aPasteIntoARunningPaneForgetsTheKeyThatWaitsForItsText() async throws {
+    let pane = Pane(holding: true)
+    defer { pane.program.close() }
+    try await pane.program.start()
+    // Kitty `reportAllKeys` without `reportText`.
+    pane.terminal.feed(text: "\u{1B}[>8u")
+    pane.clipboard = "fix the build"
+    pane.terminal.keyDown(with: try Press.letter.event(in: pane.window))
+    pane.holding = false
+
+    let pasted = try await pane.program.bytes { pane.terminal.paste(self) }
+    let sent = try await pane.program.bytes { pane.terminal.insertText("é", replacementRange: noRange) }
+
+    #expect(pasted == "fix the build")
+    #expect(sent == "é")
   }
 
   @Test func composingInARunningPaneSendsTheCommittedText() async throws {
@@ -381,6 +477,221 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
 
     #expect(sent == "日")
     #expect(!pane.terminal.hasMarkedText())
+    #expect(pane.taken.isEmpty)
+  }
+
+  // MARK: What went to the terminal
+
+  /// The reference is a legacy pane, whose program gets the text of each key as it is. Under the kitty keyboard
+  /// protocol a keypad key can arrive as an escape sequence.
+  @Test(arguments: CaptureKeyMode.allCases)
+  func eachTextKeyInARunningPaneIsRecordedOnceAsTheTextOfTheKey(_ mode: CaptureKeyMode) async throws {
+    let legacy = Pane()
+    let pane = Pane()
+    defer {
+      legacy.program.close()
+      pane.program.close()
+    }
+    try await legacy.program.start()
+    try await pane.program.start()
+    mode.set(on: pane.terminal)
+
+    for key in Press.text {
+      let text = try await legacy.program.bytes { try legacy.press(key) }
+      pane.recorded = []
+      let sent = try await pane.program.bytes { try pane.press(key) }
+
+      #expect(!text.isEmpty, "\(key.testDescription)")
+      #expect(!sent.isEmpty, "\(key.testDescription)")
+      #expect(pane.recorded == [.text(text)], "\(key.testDescription)")
+    }
+    #expect(pane.taken.isEmpty)
+  }
+
+  @Test(arguments: CaptureKeyMode.allCases)
+  func returnsAndDeleteInARunningPaneAreRecordedAsEdits(_ mode: CaptureKeyMode) async throws {
+    let pane = Pane()
+    defer { pane.program.close() }
+    try await pane.program.start()
+    mode.set(on: pane.terminal)
+
+    // Claude Code reads Option+Return as a new line.
+    let optionReturn = Press("Option+Return", "\r", code: 36, .option, held: nil)
+    let returns = [Press.returnKey, .shiftReturn, .keypadEnter, .shiftKeypadEnter, optionReturn]
+    for key in returns + [.delete] { try pane.press(key) }
+
+    #expect(pane.recorded == returns.map { _ in HeldInput.Key.newline } + [.delete])
+  }
+
+  /// Esc and Ctrl-C can interrupt a turn or wake a frozen pane, so they don't discard what the user typed.
+  @Test(arguments: CaptureKeyMode.allCases)
+  func noOtherKeyInARunningPaneIsRecorded(_ mode: CaptureKeyMode) async throws {
+    let pane = Pane()
+    defer { pane.program.close() }
+    try await pane.program.start()
+    mode.set(on: pane.terminal)
+    let edits =
+      [Press.returnKey, .shiftReturn, .keypadEnter, .shiftKeypadEnter, .delete].map(\.testDescription)
+      + ["Option+Return"]
+
+    for key in Press.other + Press.command where !edits.contains(key.testDescription) {
+      try pane.press(key)
+      #expect(pane.recorded.isEmpty, "\(key.testDescription)")
+      pane.recorded = []
+    }
+  }
+
+  @Test(arguments: ["hello", "日本", "two\nlines"])
+  func dictationInARunningPaneIsRecordedOnce(_ text: String) async throws {
+    let pane = Pane()
+    defer { pane.program.close() }
+    try await pane.program.start()
+
+    let sent = try await pane.program.bytes { pane.terminal.insertText(text, replacementRange: noRange) }
+
+    #expect(sent == text)
+    #expect(pane.recorded == [.text(text)])
+  }
+
+  @Test(arguments: CaptureKeyMode.allCases)
+  func aCommitInARunningPaneIsRecordedOnce(_ mode: CaptureKeyMode) async throws {
+    let pane = Pane()
+    defer { pane.program.close() }
+    try await pane.program.start()
+    mode.set(on: pane.terminal)
+
+    let sent = try await pane.program.bytes {
+      pane.compose("に")
+      pane.terminal.insertText("日", replacementRange: noRange)
+    }
+
+    #expect(sent == "日")
+    #expect(pane.recorded == [.text("日")])
+  }
+
+  /// While an input method composes, the key's text comes through `insertText`.
+  @Test(arguments: CaptureKeyMode.allCases)
+  func aKeypadKeyDuringMarkedTextIsRecordedOnce(_ mode: CaptureKeyMode) async throws {
+    let pane = Pane()
+    defer { pane.program.close() }
+    try await pane.program.start()
+    mode.set(on: pane.terminal)
+    let keypad5 = try #require(Press.text.first { $0.testDescription == "keypad 5" })
+    pane.compose("´")
+
+    let sent = try await pane.program.bytes { try pane.press(keypad5) }
+
+    #expect(!sent.isEmpty)
+    #expect(pane.recorded == [.text(sent)])
+  }
+
+  /// The input method takes these keys, and they edit the text that it composes.
+  @Test(arguments: [Press.returnKey, .keypadEnter, .shiftReturn, .delete])
+  func anEditDuringMarkedTextIsNotRecorded(_ key: Press) throws {
+    let pane = Pane()
+    defer { pane.program.close() }
+    pane.compose("´")
+
+    #expect(pane.view.handleMonitored(try key.event(in: pane.window)) != nil)
+
+    #expect(pane.recorded.isEmpty)
+  }
+
+  @Test(arguments: [nil, ""] as [String?])
+  func aPasteOfNoTextInARunningPaneIsNotRecorded(_ clipboard: String?) {
+    let pane = Pane()
+    defer { pane.program.close() }
+    pane.clipboard = clipboard
+
+    pane.terminal.paste(self)
+
+    #expect(pane.recorded.isEmpty)
+  }
+
+  @Test func anInsertIntoARunningPaneIsRecordedOnce() async throws {
+    let pane = Pane()
+    defer { pane.program.close() }
+    try await pane.program.start()
+    let insert = TerminalInsert(text: "What needs me?", conversation: "a", afterStart: false)
+    var done = false
+
+    let sent = try await pane.program.bytes {
+      pane.view.setInsert({ insert }, then: { done = true })
+      await settle { done }
+    }
+
+    #expect(sent == insert.text)
+    #expect(pane.recorded == [.paste(insert.text)])
+  }
+
+  @Test func nothingIsRecordedDuringAHold() async throws {
+    let pane = Pane(holding: true)
+    defer { pane.program.close() }
+    try await pane.program.start()
+    pane.clipboard = "one\ntwo"
+
+    for key in Press.all { try pane.press(key) }
+    pane.terminal.insertText("日本", replacementRange: noRange)
+    pane.terminal.paste(self)
+    #expect(drop("dropped text", on: pane))
+
+    #expect(!pane.taken.isEmpty)
+    #expect(pane.recorded.isEmpty)
+  }
+
+  /// tmux drops the keys that pass, and the text starts a hold.
+  @Test(arguments: Press.text + [Press.returnKey, .keypadEnter, .shiftReturn, .escape, .delete, .tab, .up, .controlC])
+  func noKeyInAStoppedPaneIsRecorded(_ key: Press) throws {
+    let pane = Pane(stopped: true)
+    defer { pane.program.close() }
+
+    try pane.press(key)
+
+    #expect(pane.recorded.isEmpty)
+  }
+
+  @Test func aPasteAndDictationInAStoppedPaneAreNotRecorded() {
+    for dictates in [false, true] {
+      let pane = Pane(stopped: true)
+      defer { pane.program.close() }
+      pane.clipboard = "one\ntwo"
+
+      if dictates { pane.terminal.insertText("hello", replacementRange: noRange) } else { pane.terminal.paste(self) }
+
+      #expect(pane.holding)
+      #expect(pane.recorded.isEmpty)
+    }
+  }
+
+  @Test func keysForAnotherViewAreNotRecorded() throws {
+    let pane = Pane()
+    defer { pane.program.close() }
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 24))
+    pane.window.contentView?.addSubview(field)
+    try #require(pane.window.makeFirstResponder(field))
+
+    for key in Press.text + [.returnKey, .delete] {
+      _ = pane.view.handleMonitored(try key.event(in: pane.window))
+    }
+
+    #expect(pane.recorded.isEmpty)
+  }
+
+  /// The shell and Codex panes have no capture.
+  @Test func aPaneWithoutACaptureRecordsNothingAndSendsItsInput() async throws {
+    let pane = Pane()
+    defer { pane.program.close() }
+    try await pane.program.start()
+    pane.view.capture = nil
+
+    let sent = try await pane.program.bytes {
+      for key in [Press.letter, .returnKey] { try pane.press(key) }
+      pane.terminal.insertText("日本", replacementRange: noRange)
+      #expect(drop("dropped text", on: pane))
+    }
+
+    #expect(sent == "a\r日本dropped text")
+    #expect(pane.recorded.isEmpty)
     #expect(pane.taken.isEmpty)
   }
 
@@ -892,6 +1203,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
 
     #expect(sent == "dropped text")
     #expect(pane.taken.isEmpty)
+    #expect(pane.recorded == [.paste("dropped text")])
   }
 
   // MARK: Right after sbd typed
@@ -925,7 +1237,8 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     // SwiftTerm's paste ends the marked text.
     #expect(!pane.terminal.hasMarkedText())
     #expect(pane.taken.isEmpty)
-    #expect(pane.clipboardReads == 0)
+    #expect(pane.clipboardReads == 1)
+    #expect(pane.recorded == [.paste("from the test")])
     #expect(pane.wakes == 0)
   }
 }
@@ -995,6 +1308,34 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(stub.requests("type-held").map { $0["launch"] } == [nil, 7, 7, 7])
     #expect(stub.ops.first == "open")
     #expect(stub.requests("open").count == 1)
+  }
+
+  /// claude crashed, and the user types before a list shows the exit. The key after that list starts a hold.
+  @Test func keysTypedBetweenACrashAndTheListReachTheCardAndLaterKeysAHold() async throws {
+    var running = needsItem("a", state: .waiting)
+    running.launch = 1
+    let model = appliedModel([running])
+    model.send = stub.send
+    stub.hold("open")
+    let pane = Pane()
+    pane.view.capture = model.terminalCapture(for: "a")
+    model.setClaudePane(pane.view, for: "a")
+    defer {
+      stub.finish()
+      pane.program.close()
+    }
+    let crash = nowMs()
+
+    for key in [Press.letter, Press("b", "b", code: 11, held: .text("b"))] { try pane.press(key) }
+    var stopped = stoppedSession()
+    stopped.launch = 1
+    stopped.keysLostSince = crash
+    stopped.keysLostEnd = UUID()
+    model.apply(.success([stopped]), followups: nil)
+    try pane.press(Press("c", "c", code: 8, held: .text("c")))
+
+    #expect(model.held.kept["a"]?.text == "ab")
+    #expect(model.held.inputs["a"]?.text == "c")
   }
 
   /// The view stays `stopped` until a list shows claude running, so the paste belongs to the hold.

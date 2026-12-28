@@ -427,6 +427,39 @@ enum TerminalDropTests {
       #expect(pasted == ["https://example.com/a"])
     }
 
+    /// The record says what claude may have lost, so it holds what the terminal got.
+    @Test(arguments: Drag.allCases)
+    func aDropRecordsWhatItPastesOnce(_ drag: Drag) async throws {
+      var recorded: [HeldInput.Key] = []
+      view.capture = TerminalCapture(
+        hold: { nil }, discards: { 0 }, keysReachClaude: { true }, showsStopped: { false }, take: { _ in },
+        passed: { recorded.append($0) })
+
+      _ = view.performDragOperation(dragging(boards.board(for: drag)))
+      // A promised image pastes once its file arrived.
+      if drag == .imagePromise {
+        try #require(source.calls.count == 1)
+        source.fulfill(0, "shot.png", MessageAttachmentTests.png)
+        await waitForPaste()
+      }
+      await TerminalDropTests.drainMainQueue()
+
+      #expect(pasted.count == (drag.accepted ? 1 : 0))
+      #expect(recorded == pasted.map(HeldInput.Key.paste))
+    }
+
+    @Test func aDropThatTheViewRefusesIsNotRecorded() throws {
+      var recorded: [HeldInput.Key] = []
+      view.capture = TerminalCapture(
+        hold: { nil }, discards: { 0 }, keysReachClaude: { true }, showsStopped: { false }, take: { _ in },
+        passed: { recorded.append($0) })
+      view.acceptsDrops = false
+
+      #expect(!view.performDragOperation(dragging(boards.board([try file("shot.png")]))))
+
+      #expect(recorded.isEmpty)
+    }
+
     // MARK: Promises
 
     @Test func aPromisedImageLandsInItsOwnFolderUnderTheDropsFolderAndPastesItsPath() async throws {
@@ -457,10 +490,11 @@ enum TerminalDropTests {
       atDrop: Int?, atArrival: Int?, discarded: Bool, goes: String
     ) async throws {
       var taken: [HeldInput.Key] = []
+      var recorded: [HeldInput.Key] = []
       hold = atDrop
       view.capture = TerminalCapture(
         hold: { [unowned self] in hold }, discards: { [unowned self] in discards }, keysReachClaude: { true },
-        showsStopped: { false }, take: { taken.append($0) })
+        showsStopped: { false }, take: { taken.append($0) }, passed: { recorded.append($0) })
       #expect(drop(boards.board([boards.promise("shot.png")])))
       try #require(source.calls.count == 1)
 
@@ -472,6 +506,7 @@ enum TerminalDropTests {
       let path = "\(source.calls[0].folder.path)/shot.png "
       #expect(pasted == (goes == "the terminal" ? [path] : []))
       #expect(taken == (goes == "the hold" ? [.paste(path)] : []))
+      #expect(recorded == (goes == "the terminal" ? [.paste(path)] : []))
       #expect(beeps == (goes == "nowhere" ? 1 : 0))
       #expect(FileManager.default.fileExists(atPath: source.calls[0].folder.appendingPathComponent("shot.png").path))
     }

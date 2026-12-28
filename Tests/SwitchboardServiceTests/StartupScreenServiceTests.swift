@@ -473,6 +473,115 @@ import Testing
     #expect(result.known == [[false]])
   }
 
+  // MARK: A dialog that the terminal answered (#1192)
+
+  static let cardDialogs = ["trust-355-plain", "servers-358-three"]
+
+  static func fixture(_ name: String) throws -> String {
+    let screen = try screenFixture(name)
+    return tmux(screen, rows: screen)
+  }
+
+  /// Opens the card of the dialog in `fixture`, checks each screen in turn, and passes the service, its tmux stub, and
+  /// whether the card was open after each check.
+  private func withCard(
+    _ fixture: String, then screens: [String], _ body: (Service, String, [Bool]) throws -> Void
+  ) throws {
+    try withClaudeAtTheDialog { service, stub in
+      try writeStub(stub, try Self.fixture(fixture))
+      Self.check(service)
+      let card = try #require(service.queue.sync { service.entries["s1"]?.facts.startupDialogCard })
+      let open = try screens.map { tmux in
+        try writeStub(stub, tmux)
+        Self.check(service)
+        return service.queue.sync { service.entries["s1"]?.facts.startupDialogCard?.id == card.id }
+      }
+      try body(service, stub, open)
+    }
+  }
+
+  static func pending(_ service: Service) -> [String] {
+    service.queue.sync { service.entries["s1"]?.pending.map(\.text) ?? [] }
+  }
+
+  /// Ends claude and closes the launch as the tick does.
+  static func exitClaude(_ service: Service) {
+    service.queue.sync {
+      service.mac.snapshot.panes[service.paneName("s1", .claude)] = nil
+      service.mac.snapshot.claudePids["s1"] = nil
+      service.settleExitedLaunch("s1")
+    }
+  }
+
+  @Test(arguments: cardDialogs)
+  func theSecondCheckWithoutTheDialogClosesItsCardAndCountsTheNextScreen(_ fixture: String) throws {
+    try withCard(fixture, then: [Self.tmux, Self.tmux]) { service, _, open in
+      #expect(open == [true, false])
+      service.queue.sync {
+        let e = service.entries["s1"]!
+        #expect(e.unreadStartup != nil)
+        #expect(service.startupScreenPending(e, now: nowMs()))
+        #expect(!e.facts.startupExitHoldsLaunch)
+        #expect(e.facts.launchEnd == nil)
+      }
+      service.queue.sync { service.entries["s1"]?.unreadStartup?.since -= Self.limit }
+      Self.check(service)
+      let known = try Self.screenEvents(service).map { $0.data["known"]?.bool }
+      #expect(known == [false])
+    }
+  }
+
+  @Test(arguments: cardDialogs)
+  func anExitAtTheNextScreenDoesNotQueueThePromptAgain(_ fixture: String) throws {
+    try withCard(fixture, then: [Self.tmux, Self.tmux]) { service, _, _ in
+      Self.exitClaude(service)
+      #expect(Self.pending(service) == [])
+    }
+  }
+
+  @Test(arguments: cardDialogs)
+  func anExitAtTheDialogQueuesThePrompt(_ fixture: String) throws {
+    try withCard(fixture, then: [Self.tmux]) { service, _, _ in
+      Self.exitClaude(service)
+      #expect(Self.pending(service) == ["hello"])
+    }
+  }
+
+  /// A terminal that attaches can redraw the dialog.
+  @Test(arguments: cardDialogs)
+  func aCheckThatShowsTheDialogStartsTheCountAgain(_ fixture: String) throws {
+    let dialog = try Self.fixture(fixture)
+    try withCard(fixture, then: [Self.tmux, dialog, Self.tmux, Self.tmux]) { service, _, open in
+      #expect(open == [true, true, true, false])
+      let opened = try service.queue.sync {
+        try service.store.events(session: "s1", kinds: ["trust_dialog", "servers_dialog"])
+      }
+      #expect(opened.count == 1)
+    }
+  }
+
+  /// None of these shows that a running claude got past the dialog.
+  @Test(arguments: cardDialogs)
+  func aCheckWithoutAScreenOfARunningClaudeIsNoCheck(_ fixture: String) throws {
+    let none = [
+      Self.tmux("", rows: ""), Self.tmux(Self.dialog, rows: nil),
+      Self.tmux(Self.dialog, rows: Self.dialog, dead: true), "echo down >&2; exit 1",
+    ]
+    try withCard(fixture, then: none + none + [Self.tmux] + none + [Self.tmux]) { _, _, open in
+      #expect(open == Array(repeating: true, count: 13) + [false])
+    }
+  }
+
+  @Test(arguments: cardDialogs)
+  func aDialogThatShowsAgainOpensACardAgain(_ fixture: String) throws {
+    try withCard(fixture, then: [Self.tmux, Self.tmux]) { service, stub, _ in
+      try writeStub(stub, try Self.fixture(fixture))
+      Self.check(service)
+      let card = service.queue.sync { service.entries["s1"]?.facts.startupDialogCard }
+      #expect(card?.input["prompt"] == "hello")
+    }
+  }
+
   /// The relaunch carries no prompt, so a stop at the screen would lose the launch's prompt.
   @Test func aChangeOfMCPServersDoesNotStopClaudeAtTheScreen() throws {
     let b = try SaveBench()

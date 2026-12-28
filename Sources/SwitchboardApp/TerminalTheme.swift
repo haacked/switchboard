@@ -66,24 +66,36 @@ final class ThemedTerminalView: LocalProcessTerminalView {
 
   /// Returns the capture while typed and pasted text belongs to a hold, or nil while it goes to the program.
   var activeCapture: () -> TerminalCapture? = { nil }
-  /// The text that a captured paste takes. Tests replace it.
+  /// Gets the text that `insertText` and `paste` give to the program.
+  var passed: (HeldInput.Key) -> Void = { _ in }
+  /// The clipboard's text, which `paste` gives to a hold, or to the program and to `passed`. Tests replace it.
   var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
 
   /// Input methods, dictation, and the character viewer call this without a key event.
   override func insertText(_ string: Any, replacementRange: NSRange) {
+    let text = string as? String ?? (string as? NSAttributedString)?.string ?? ""
     guard let capture = activeCapture() else {
       super.insertText(string, replacementRange: replacementRange)
+      if !text.isEmpty { passed(.text(text)) }
       return
     }
     // SwiftTerm ends the marked text in the call that this replaces.
     unmarkText()
-    let text = string as? String ?? (string as? NSAttributedString)?.string ?? ""
     if !text.isEmpty { capture.take(.text(text)) }
   }
 
   override func paste(_ sender: Any) {
     guard let capture = activeCapture() else {
-      super.paste(sender)
+      // `super.paste` reads the clipboard itself, and another app can change the text between two reads without a new
+      // change count. So one read serves the program and the record. `pasteText` sends what `super.paste` sends for
+      // the same text, because the app's terminals grant no Kitty clipboard service.
+      let text = clipboardText() ?? ""
+      // `super.paste` ends the marked text and forgets the key whose text SwiftTerm still expects under the Kitty
+      // keyboard protocol. An empty marked text does both, and `unmarkText` keeps the key.
+      let none = NSRange(location: NSNotFound, length: 0)
+      setMarkedText("", selectedRange: none, replacementRange: none)
+      pasteText(text)
+      if !text.isEmpty { passed(.paste(text)) }
       return
     }
     guard let text = clipboardText(), !text.isEmpty else { return }

@@ -268,6 +268,9 @@ extension Service {
     do {
       return .success(
         try prepared(request, origin: .mac) {
+          // This can put a dead launch's unread prompt back in the queue, and `body` then refuses a question that
+          // would go behind it. A rollback of the transaction must not lose that prompt again.
+          settleExitedLaunch(id)
           let before = entries[id]
           do {
             let result = try store.transaction {

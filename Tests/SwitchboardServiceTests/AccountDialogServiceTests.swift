@@ -105,6 +105,7 @@ import Testing
   @Test func aCardThatOpenedAfterThePasteWasScheduledHoldsThePaste() throws {
     try withService { service, _ in
       let launch = try Self.movedAndResumed(service)
+      service.showLivePane("s1")
       let result = service.queue.sync { () -> (started: Bool, pending: [String], pasting: Bool) in
         service.noteAccountDialog("s1", launch: launch, screen: Self.dialogScreen())
         let started = service.startPaste("s1", Service.QueuedMessage(text: "next", sent: nil)) != nil
@@ -276,6 +277,7 @@ import Testing
   @Test func aPasteThatStartsBeforeTheLaunchSettledGoesBackToTheQueue() throws {
     try withService { service, _ in
       _ = try Self.movedAndResumed(service)
+      service.showLivePane("s1")
       let result = service.queue.sync { () -> (started: Bool, pending: [String]) in
         let started = service.startPaste("s1", Service.QueuedMessage(text: "next", sent: nil)) != nil
         let pending = service.entries["s1"]?.pending.map(\.text) ?? []
@@ -336,7 +338,7 @@ import Testing
         let before = service.entries["s1"]?.deliveryGeneration
         service.entries["s1"]?.pending = [Service.QueuedMessage(text: "next", sent: nil)]
         var ready: [Bool] = []
-        for _ in 0..<AccountDialogWatch.lonePartChecks {
+        for _ in 0..<StartupDialogWatch.lonePartChecks {
           service.noteAccountDialog("s1", launch: launch, screen: Self.statusLineScreen)
           ready.append(Self.ready(service))
         }
@@ -353,7 +355,7 @@ import Testing
   }
 
   @Test func aStatusLineLikeTheFooterClosesTheCardOnlyAtTheLimit() throws {
-    let limit = AccountDialogWatch.lonePartChecks
+    let limit = StartupDialogWatch.lonePartChecks
     for (checks, open) in [(limit - 1, true), (limit, false)] {
       try withService { service, _ in
         let stays = try Self.cardStaysOpen(service, after: Array(repeating: Self.statusLineScreen, count: checks))
@@ -369,7 +371,7 @@ import Testing
     for screen in screens {
       try withService { service, _ in
         let stays = try Self.cardStaysOpen(
-          service, after: Array(repeating: screen, count: AccountDialogWatch.lonePartChecks + 1))
+          service, after: Array(repeating: screen, count: StartupDialogWatch.lonePartChecks + 1))
 
         #expect(stays)
       }
@@ -378,7 +380,7 @@ import Testing
 
   @Test func aSightOfTheDialogStartsTheLonePartCountAgain() throws {
     try withService { service, _ in
-      let almost = Array(repeating: Self.statusLineScreen, count: AccountDialogWatch.lonePartChecks - 1)
+      let almost = Array(repeating: Self.statusLineScreen, count: StartupDialogWatch.lonePartChecks - 1)
 
       let stays = try Self.cardStaysOpen(service, after: almost + [Self.dialogScreen()] + almost)
 

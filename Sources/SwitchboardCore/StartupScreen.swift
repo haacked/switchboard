@@ -50,4 +50,42 @@ extension ClaudeScreen {
     let known = promptBoxIsLowest(lines) || dialog(plain).flatMap(trustDialog) != nil || serversDialog(plain) != nil
     return known ? .known : .unknown
   }
+
+  /// Whether the screen shows that claude got past the trust or the new MCP servers dialog, as `kind` says. The
+  /// caller leaves out a blank screen, which tells nothing. `screen` and `rows` are the captures that `startupReading`
+  /// takes.
+  public static func isPastStartupDialog(_ kind: Card.Kind, _ screen: String, rows: String) -> Bool {
+    // tmux takes the captures one after the other, so a redraw can hide the dialog from one of them.
+    ![screen, rows].contains { endsWithStartupDialog(kind, $0) }
+  }
+
+  /// Whether the screen can end with the dialog. It does when the reader that opens the dialog's card reads it. It also
+  /// does when its last rows are the dialog's last menu item and footer, or when a short pane shows only an end of
+  /// those. After one Ctrl-C or Ctrl-D, Claude Code can show a hint in place of the footer.
+  /// Another screen can show the same few words as such an end, such as "exit". The card then stays, because closing it
+  /// too early can lose the launch's prompt.
+  private static func endsWithStartupDialog(_ kind: Card.Kind, _ screen: String) -> Bool {
+    let lines = plainLines(screen)
+    let plain = lines.joined(separator: "\n")
+    if kind == .trust ? dialog(plain).flatMap(trustDialog) != nil : serversDialog(plain) != nil { return true }
+    let filled = lines.filter { !$0.allSatisfy(\.isWhitespace) }
+    guard !filled.isEmpty else { return false }
+    let text = { (rows: ArraySlice<String>) in squeezed(rows.joined()).lowercased() }
+    // Only the first row of an item carries the highlight and the number, so an end that starts later has neither.
+    let fromItem = filled.indices.map { index in
+      let mark = "^ *(❯ )?(\\d+\\. )?"
+      let first = filled[index].replacingOccurrences(of: mark, with: "", options: .regularExpression)
+      return text([first] + filled[(index + 1)...])
+    }
+    let ends = (kind == .trust ? trustDialogEnds : serversDialogEnds)
+      .flatMap { end in
+        [end.footer, "Press Ctrl-C again to exit", "Press Ctrl-D again to exit"].map {
+          squeezed(end.item + $0).lowercased()
+        }
+      }
+    // A longer menu item can end with the same words, so the item must start its row.
+    return ends.contains { end in
+      end.hasSuffix(text(filled[...])) || fromItem.contains(end)
+    }
+  }
 }

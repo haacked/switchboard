@@ -1119,6 +1119,7 @@ private func withScreenTmux(
   func aPasteRecordsTheTranscriptsPathAndSizeThatTheHostAnswered() throws {
     try withReadyService { _, service, facts in
       try addSession(service, facts)
+      service.showLivePane("s1")
 
       let started = service.queue.sync { service.startPaste("s1", Service.QueuedMessage(text: "hello")) != nil }
 
@@ -1135,6 +1136,7 @@ private func withScreenTmux(
   func aPasteWhoseTranscriptSizeGotNoAnswerDoesNotStartAndRequeuesItsMessage(shape: String) throws {
     try withReadyService { b, service, facts in
       try addSession(service, facts)
+      service.showLivePane("s1")
       try makeUnanswered(shape, b, service)
 
       let started = service.queue.sync { service.startPaste("s1", Service.QueuedMessage(text: "hello")) != nil }

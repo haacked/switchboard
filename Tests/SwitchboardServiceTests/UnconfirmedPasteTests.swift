@@ -36,6 +36,9 @@ private final class PasteBench {
       try FileManager.default.createDirectory(atPath: "\(h.home.path)/codex", withIntermediateDirectories: true)
     }
     try h.add(s)
+    // sbd starts no paste into a stopped pane, and a read of the processes would show no pane.
+    close("hold-snapshot")
+    service.showLivePane(id)
   }
 
   /// A session whose agent runs as `child`, after the events. A SessionStart hook would make sbd read the processes

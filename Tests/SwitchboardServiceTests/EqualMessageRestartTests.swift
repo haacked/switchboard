@@ -29,6 +29,7 @@ import Testing
     let service = try Service(home: b.home, sbPath: "/usr/bin/true")
     try onLargeStack { try service.load() }
     service.queue.sync {}
+    service.showLivePane("s1")
     return (service, Array(ids.dropFirst()))
   }
 
