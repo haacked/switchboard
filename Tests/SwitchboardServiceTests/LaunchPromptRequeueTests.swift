@@ -281,16 +281,18 @@ import Testing
     }
   }
 
-  /// A requeue whose `sent` event the log no longer holds queues the text alone.
+  /// A requeue whose `sent` event the log no longer holds queues the text alone, and a repeated one adds nothing.
   @Test func aPromptWhoseSentEventIsGoneQueuesTheTextAlone() throws {
     try withService { service, _ in
       _ = try Self.resumedWithRunHere(service)
 
-      service.queue.sync { _ = service.requeueLaunchPrompt("s1", Self.prompt, sent: 9_999) }
+      service.queue.sync {
+        for _ in 1...2 { _ = service.requeueLaunchPrompt("s1", Self.prompt, sent: 9_999) }
+      }
 
-      let first = try #require(Self.pending(service).first)
-      #expect(first.text == Self.prompt)
-      #expect(first.sent == nil)
+      let pending = Self.pending(service)
+      #expect(pending.map(\.text) == [Self.prompt])
+      #expect(pending.first?.sent == nil)
     }
   }
 

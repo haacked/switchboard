@@ -118,19 +118,22 @@ extension Service {
   /// The caller records its text and its `sent` id in an event, from which `SessionReplay` queues it at the front.
   func requeueLaunchPrompt(_ id: String, _ prompt: String?, sent: Int64?) -> QueuedMessage? {
     guard let prompt, !prompt.isEmpty, let e = entries[id] else { return nil }
-    let launched = sentEvent(id, eventId: sent, text: prompt)
-    guard !Self.queueHasLaunchPrompt(e, prompt, launchSent: sent, launched: launched) else { return nil }
-    let message = QueuedMessage(text: prompt, sent: launched)
+    let promptSent = sentEvent(id, eventId: sent, text: prompt)
+    guard !Self.queueHasLaunchPrompt(e, prompt, launchSent: sent, promptSent: promptSent) else { return nil }
+    let message = QueuedMessage(text: prompt, sent: promptSent)
     entries[id]?.pending.insert(message, at: 0)
     return message
   }
 
   /// Whether the session's queue already holds the last launch's own prompt, and not only another message with the
-  /// same text. `launchSent` is the id of the prompt's `sent` event, and `launched` is that event when the log holds it.
-  static func queueHasLaunchPrompt(_ e: Entry, _ prompt: String, launchSent: Int64?, launched: Event?) -> Bool {
+  /// same text. `launchSent` is the id of the prompt's `sent` event, and `promptSent` is that event when the log holds
+  /// it.
+  static func queueHasLaunchPrompt(_ e: Entry, _ prompt: String, launchSent: Int64?, promptSent: Event?) -> Bool {
     e.pending.contains { message in
       guard message.text == prompt else { return false }
-      guard let sent = message.sent else { return launched == nil }
+      // Nothing distinguishes the prompt from an equal message when the message has no `sent` event and sbd can't find
+      // the prompt's own. Treating the message as the prompt stops a repeated requeue from queueing the prompt twice.
+      guard let sent = message.sent else { return promptSent == nil }
       let resends = sent.data["resends"]?.int.map(Int64.init)
       if let launchSent, sent.id == launchSent || resends == launchSent { return true }
       // A pause's hold has no `resends` when it found no `sent` event for the prompt. An earlier launch's hold is
