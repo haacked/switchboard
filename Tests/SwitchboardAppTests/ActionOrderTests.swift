@@ -391,7 +391,8 @@ private final class HoldingSbd: Sendable {
 
     Self.startU.value(model)
     Self.newOnMini.value(model)
-    await settle { sbd.started("followup-start u") }
+    // The start on the host has to take its turn before the first start ends.
+    await letOthersThrough(model, sbd, probe: Self.stop("b"))
     try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
     sbd.release("followup-start u")
     await settle { sbd.started("new") }
