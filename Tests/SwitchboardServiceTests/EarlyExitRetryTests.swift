@@ -753,13 +753,69 @@ import Testing
     #expect(try isNoted(b.service))
   }
 
-  /// The agent dies in the middle of a turn, or at its prompt before a first turn. A send before the tick ends the
-  /// turn, so that the next agent gets the message, and nothing goes to the stopped pane until then (#1205).
+  /// What holds a paste that `deliverPending` let start.
+  enum PasteHold: String, CaseIterable, Sendable {
+    case stoppedPane, pause, removal
+  }
+
+  /// A send that the store rolled back leaves a message without its `sent` event. A hold of the paste must not put that
+  /// message in the queue, where the tick would start the agent for it.
+  @Test(arguments: PasteHold.allCases, [true, false])
+  func aHeldPasteKeepsOnlyAMessageWhoseSentEventTheLogHolds(_ hold: PasteHold, stored: Bool) throws {
+    let b = try strand()
+    let started = try onQueue(b.service) { () -> Bool in
+      b.service.entries["s1"]?.pending = []
+      switch hold {
+      case .stoppedPane: break
+      case .pause: b.service.entries["s1"]?.session.pause = Pause(by: .you, since: 1)
+      case .removal:
+        b.service.entries["s1"]?.session.removal = Removal(
+          requested: 1, notBefore: 1, worktree: false, branch: false, remoteBranch: false, resolve: [], prompts: nil)
+      }
+      if hold != .stoppedPane { b.service.mac.snapshot.panes[b.service.paneName("s1", .claude)] = live(4242) }
+      let sent =
+        stored
+        ? try b.service.recordSent("s1", "next", .pasted, by: .you, from: nil)
+        : Event(session: "s1", t: 1, kind: "sent", data: ["text": "next"])
+      return b.service.startPaste("s1", Service.QueuedMessage(text: "next", sent: sent))
+    }
+
+    #expect(!started)
+    #expect(try count(b.service, "pasting", "requeued") == 0)
+    #expect(try entry(b.service).pending.map(\.text) == (stored ? ["next"] : []))
+  }
+
+  /// The paste worker finds no prompt box in the dead pane and holds the message before `startPaste` runs.
+  @Test(arguments: [true, false])
+  func aPasteWithNoPromptBoxKeepsOnlyAMessageWhoseSentEventTheLogHolds(stored: Bool) throws {
+    let b = try strand()
+    try onQueue(b.service) {
+      b.service.entries["s1"]?.pending = []
+      let sent =
+        stored
+        ? try b.service.recordSent("s1", "next", .pasted, by: .you, from: nil)
+        : Event(session: "s1", t: 1, kind: "sent", data: ["text": "next"])
+      b.service.paste("s1", Service.QueuedMessage(text: "next", sent: sent))
+    }
+
+    b.service.pasteQueue.sync {}
+    #expect(try entry(b.service).pending.map(\.text) == (stored ? ["next"] : []))
+    #expect(try entry(b.service).heldText == (stored ? "next" : nil))
+    #expect(try count(b.service, "pasting", "requeued") == 0)
+  }
+
+  /// The agent dies in the middle of a turn, or at its prompt before a first turn. A send before the tick records the
+  /// exit ahead of the message and of the next agent's start, so that agent takes over no turn (#1205).
   @Test(arguments: [Agent.claude, .codex], [true, false])
-  func aStartRightAfterACrashEndsTheOldTurn(_ agent: Agent, _ inTurn: Bool) throws {
+  func aSendRightAfterACrashEndsTheOldTurn(_ agent: Agent, _ inTurn: Bool) throws {
     let b = try SaveBench()
     var session = b.work()
     session.agent = agent
+    if agent == .codex {
+      // A folder with this name counts as a Codex account without an entry in `codexHomes`.
+      session.claudeConfigDir = "\(b.home.path)/.codex"
+      try FileManager.default.createDirectory(atPath: "\(b.home.path)/.codex", withIntermediateDirectories: true)
+    }
     try b.add(session)
     b.service.queue.sync {
       b.service.record("s1", "started")
@@ -769,16 +825,17 @@ import Testing
     }
     try #require(try entry(b.service).facts.turnRunning == inTurn)
 
-    let ready = b.service.queue.sync { () -> Bool in
-      b.service.settleExitedLaunch("s1")
-      return b.service.readyForPaste("s1", now: nowMs())
-    }
+    let launches = try b.launches()
 
-    #expect(!ready)
+    let response = b.service.handleOnLargeStack(Request(op: "send", args: ["session": "s1", "text": "next"]))
+
+    try #require(response.ok, "\(response.error ?? "")")
+    #expect(try b.launches() == launches + 1)
+    #expect(try b.events("s1", ["exited", "sent", "started"]).map(\.kind) == ["started", "exited", "sent", "started"])
     let facts = try entry(b.service).facts
     #expect(!facts.turnRunning)
     #expect(!facts.live)
-    #expect(try count(b.service, "exited") == 1)
+    #expect(try entry(b.service).pending.isEmpty)
   }
 
   /// The paste began before the launch, and the store refuses the event of its failure.

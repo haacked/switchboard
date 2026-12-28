@@ -121,6 +121,14 @@ private func requeuedQuestion(_ id: Int64, t: Int64) -> Event {
   Event(id: id, session: "s1", t: t, kind: "requeued", data: ["text": .string(askMessage)])
 }
 
+/// The launch of another claude and its SessionStart.
+private func nextClaude(_ id: Int64, t: Int64) -> [Event] {
+  [
+    Event(id: id, session: "s1", t: t, kind: "resumed"),
+    Event(id: id + 1, session: "s1", t: t + 1, kind: "SessionStart", data: ["source": "resume"]),
+  ]
+}
+
 private func promptEvent(_ id: Int64, t: Int64, _ text: String) -> Event {
   Event(id: id, session: "s1", t: t, kind: "UserPromptSubmit", data: ["prompt": .string(text)])
 }
@@ -782,12 +790,13 @@ extension DecisionClarifyListTests {
   }
 
   /// tmux refuses the paste when claude ends before the text goes in, and the question goes back to the queue.
-  @Test(arguments: [TurnEnd.sessionEnd, .stopped, .exited])
-  func anExitDuringAPasteThatFailsLeavesTheAskPending(_ end: TurnEnd) throws {
+  /// With `restarted`, another claude reports its start before the paste fails.
+  @Test(arguments: [TurnEnd.sessionEnd, .stopped, .exited], [false, true])
+  func anExitDuringAPasteThatFailsLeavesTheAskPending(_ end: TurnEnd, restarted: Bool) throws {
     var a = try Asked(.needsYou)
     a.send()
 
-    track(&a.facts, [end.event(8, t: 305), requeuedQuestion(9, t: 306)])
+    track(&a.facts, [end.event(8, t: 305)] + (restarted ? nextClaude(9, t: 306) : []) + [requeuedQuestion(11, t: 308)])
 
     #expect(a.facts.clarifying?.started == false)
     #expect(a.facts.decisionList?.exchanges.first?.pending == true)
@@ -798,9 +807,7 @@ extension DecisionClarifyListTests {
   private func expectTheNextClaudeAnswers(_ a: inout Asked) throws {
     track(
       &a.facts,
-      [
-        Event(id: 20, session: "s1", t: 400, kind: "resumed"),
-        Event(id: 21, session: "s1", t: 401, kind: "SessionStart", data: ["source": "resume"]),
+      nextClaude(20, t: 400) + [
         pasting(22, t: 402), delivered(23, t: 403), promptEvent(24, t: 404, askMessage),
         stop(25, 410, ClarifyStart.needsYou.clarifyingReply),
       ])
@@ -815,11 +822,21 @@ extension DecisionClarifyListTests {
   /// Whether claude ended before the question's paste began, while it ran, or after it landed.
   enum LostPaste: CaseIterable, Sendable {
     case endFirst, endDuring, endAfter
+    /// Another claude reported its start before sbd recorded that the paste into the ended one landed.
+    case endDuringThenStart, endFirstThenStart
 
     func events(_ end: TurnEnd) -> [Event] {
       switch self {
       case .endFirst: [sentQuestion(6, t: 301), end.event(7, t: 302), pasting(8, t: 303), delivered(9, t: 304)]
       case .endDuring: [sentQuestion(6, t: 301), pasting(7, t: 302), end.event(8, t: 303), delivered(9, t: 304)]
+      case .endDuringThenStart:
+        [sentQuestion(6, t: 301), pasting(7, t: 302), end.event(8, t: 303)] + nextClaude(9, t: 304) + [
+          delivered(11, t: 306)
+        ]
+      case .endFirstThenStart:
+        [sentQuestion(6, t: 301), end.event(7, t: 302), pasting(8, t: 303)] + nextClaude(9, t: 304) + [
+          delivered(11, t: 306)
+        ]
       case .endAfter: [sentQuestion(6, t: 301), pasting(7, t: 302), delivered(8, t: 303), end.event(9, t: 304)]
       }
     }
@@ -841,18 +858,18 @@ extension DecisionClarifyListTests {
   }
 
   /// claude keeps running across `/clear` and `/resume`, so it can still take a question whose paste lands between the
-  /// SessionEnd and the next SessionStart.
-  @Test(arguments: ["clear", "resume"])
-  func aPasteThatLandsDuringAConversationSwitchLeavesTheAskPending(_ reason: String) throws {
+  /// SessionEnd and the next SessionStart, or after that SessionStart.
+  @Test(arguments: ["clear", "resume"], [false, true])
+  func aPasteThatLandsDuringAConversationSwitchLeavesTheAskPending(_ reason: String, started: Bool) throws {
     var a = try Asked(.needsYou)
+    let start = Event(id: 9, session: "s1", t: 304, kind: "SessionStart", data: ["source": .string(reason)])
 
     track(
       &a.facts,
       [
         sentQuestion(6, t: 301), pasting(7, t: 302),
         Event(id: 8, session: "s1", t: 303, kind: "SessionEnd", data: ["reason": .string(reason)]),
-        delivered(9, t: 304),
-      ])
+      ] + (started ? [start] : []) + [delivered(10, t: 305)])
 
     #expect(a.facts.clarifying?.started == false)
     let exchange = try #require(a.facts.decisionList?.exchanges.first)
