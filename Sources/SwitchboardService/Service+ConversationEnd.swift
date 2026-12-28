@@ -105,7 +105,7 @@ extension Service {
     let id = e.session.id
     let lines =
       e.pending.map { "  \(oneLine($0.text))" }
-      + (e.inFlight == nil ? [] : ["  a message that claude has not confirmed yet"])
+      + (e.hasUnconfirmedMessage ? ["  a message that claude has not confirmed yet"] : [])
     let count = lines.count
     let remedy =
       if e.session.pause != nil {

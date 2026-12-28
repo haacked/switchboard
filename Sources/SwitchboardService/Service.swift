@@ -60,7 +60,10 @@ public final class Service {
     /// `load` sets it from `SessionFacts.promptOnItsWaySince`, which the log keeps for a launch prompt and a paste.
     var inFlight: InFlight?
     /// Whether a message is queued for the session, or sbd pasted or launched one that claude has not confirmed.
-    var hasMessageOnItsWay: Bool { !pending.isEmpty || inFlight != nil }
+    var hasMessageOnItsWay: Bool { !pending.isEmpty || hasUnconfirmedMessage }
+    /// Whether sbd pasted or launched a message that claude has not confirmed. Another prompt clears `inFlight`, so this
+    /// also reads the pastes. A paste that claude never confirms counts as `pasteUnconfirmed` says.
+    var hasUnconfirmedMessage: Bool { inFlight != nil || pastesOpen > 0 || pasteUnconfirmed(now: nowMs()) }
     /// The conversation that the user asked to clear, while the clear waits for claude to exit. A restart of sbd
     /// drops it.
     var clearRequest: ConversationMark?
@@ -2467,7 +2470,7 @@ public final class Service {
   }
 
   /// Resets what sbd kept about the session's last claude, and notes the prompt that the new one launched with.
-  private func noteLaunch(_ id: String, prompt: String?, sent: Event?) {
+  func noteLaunch(_ id: String, prompt: String?, sent: Event?) {
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil

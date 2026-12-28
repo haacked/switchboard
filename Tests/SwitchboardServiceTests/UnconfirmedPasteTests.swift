@@ -16,8 +16,8 @@ private final class PasteBench {
   let h: FailedRemovalHarness
   var service: Service { h.service }
 
-  init() throws {
-    h = try FailedRemovalHarness(config: ["testClock": true])
+  init(config: [String: JSON] = [:]) throws {
+    h = try FailedRemovalHarness(config: config.merging(["testClock": true]) { $1 })
     // The removal job never gets to its checks and its stop.
     close("hold-removal")
     var s = Session(id: id, name: "self", cwd: try h.folder(), claudeSessionId: "c-\(id)", created: 5)
@@ -73,6 +73,8 @@ private final class PasteBench {
       }
     }
   }
+
+  var unconfirmed: [String]? { service.queue.sync { service.entries[id]?.unconfirmedPastes.map(\.text) } }
 
   var notIdle: String? { service.queue.sync { service.notIdle(service.entries[id]!)?.description } }
 
@@ -162,6 +164,51 @@ private let turnEnds: [Named<SelfRemovalStep>] = [
     b.endWindows()
 
     b.expectNoMessageWaits()
+  }
+
+  @Test func aNewPasteToAnIdleSessionDropsTheOnesWhoseWindowEnded() throws {
+    let b = try PasteBench()
+    try b.paste("first")
+    try b.takeTurn("another prompt", "p2")
+    b.endWindows()
+
+    try b.paste("second")
+
+    #expect(b.unconfirmed == ["second"])
+  }
+
+  // MARK: Pastes that no prompt can confirm
+
+  @Test func aLaunchForgetsThePastesOfTheLastClaude() throws {
+    let b = try PasteBench()
+    try b.paste("keep this session")
+    try b.takeTurn("another prompt", "p2")
+    b.expectAMessageWaits("before the launch")
+
+    b.service.queue.sync { b.service.noteLaunch(id, prompt: nil, sent: nil) }
+
+    b.expectNoMessageWaits("after the launch")
+  }
+
+  /// The message goes back to the queue, and its retry adds a record of its own.
+  @Test func aPasteThatTmuxFailsLeavesNoRecord() throws {
+    let folder = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let tmux = "\(folder)/tmux"
+    try "#!/bin/sh\ncase \" $* \" in *\" load-buffer \"*) exit 1 ;; esac\n".write(
+      toFile: tmux, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmux)
+    let b = try PasteBench(config: ["tmux": .string(tmux)])
+
+    b.queuePaste("keep this session")
+
+    #expect(
+      waitUntil(seconds: 30) {
+        b.service.queue.sync {
+          (try? b.service.store.events(session: id, kinds: ["requeued"]))?.isEmpty == false
+            && b.service.entries[id]?.unconfirmedPastes.isEmpty == true
+        }
+      })
   }
 
   // MARK: Confirmation
