@@ -5,6 +5,8 @@
 # shows what the app's terminal sent:
 #   sizes <columns>x<rows> ...   the size at the start, and after each SIGWINCH
 #   rx <hex> ...                 the bytes received, 12 to a line, oldest first
+# An empty prompt box follows, as an idle claude shows. Without it sbd reads the
+# screen as an unknown startup dialog, and the live cap never stops the session.
 # Like the claude stub in the integration tests, it answers `claude agents`
 # with an empty list and fails the summary call.
 use strict;
@@ -15,9 +17,11 @@ if (($ARGV[0] // '') eq '-p') { exit 1 }
 
 system('stty', 'raw', '-echo');
 my (@bytes, @sizes);
+my $width = 0;
 
 sub size {
   my ($rows, $columns) = split ' ', `stty size`;
+  $width = $columns;
   return "${columns}x${rows}";
 }
 
@@ -27,6 +31,8 @@ sub draw {
     my $last = $i + 11 < $#bytes ? $i + 11 : $#bytes;
     print 'rx ', join(' ', map { sprintf '%02x', $_ } @bytes[$i .. $last]), "\r\n";
   }
+  my $rule = "\xe2\x94\x80" x $width;
+  print "$rule\r\n\xe2\x9d\xaf\xc2\xa0\r\n$rule\r\n";
 }
 
 $SIG{WINCH} = sub { push @sizes, size(); draw() };
