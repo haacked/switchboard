@@ -349,7 +349,7 @@ extension SessionFacts {
         break
       }
       // Claude ended before the paste landed, and no later event ends the ask. Another claude can run by now.
-      if event.kind == "delivered" && ask.endedBeforeLanding {
+      if event.kind == "delivered" && (ask.endedBeforeLanding || !claudeRuns) {
         endClarifying(error: Self.undeliveredAsk)
         break
       }
@@ -471,6 +471,8 @@ extension SessionFacts {
       }
       switch ask.paste {
       case .waiting: break
+      // Another claude's prompt can't hold the text that went to the one that ended.
+      case .running where ask.endedBeforeLanding: break
       case .running:
         ask.otherPromptDuringPaste = true
         clarifying = ask

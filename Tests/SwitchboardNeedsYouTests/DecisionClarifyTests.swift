@@ -824,6 +824,10 @@ extension DecisionClarifyListTests {
     case endFirst, endDuring, endAfter
     /// Another claude reported its start before sbd recorded that the paste into the ended one landed.
     case endDuringThenStart, endFirstThenStart
+    /// The other claude got a prompt of its own by then.
+    case endDuringThenPrompt
+    /// The log has no `pasting` event.
+    case endThenOnlyDelivered
 
     func events(_ end: TurnEnd) -> [Event] {
       switch self {
@@ -833,6 +837,11 @@ extension DecisionClarifyListTests {
         [sentQuestion(6, t: 301), pasting(7, t: 302), end.event(8, t: 303)] + nextClaude(9, t: 304) + [
           delivered(11, t: 306)
         ]
+      case .endDuringThenPrompt:
+        [sentQuestion(6, t: 301), pasting(7, t: 302), end.event(8, t: 303)] + nextClaude(9, t: 304) + [
+          promptEvent(11, t: 306, "Go on."), delivered(12, t: 307),
+        ]
+      case .endThenOnlyDelivered: [sentQuestion(6, t: 301), end.event(7, t: 302), delivered(8, t: 303)]
       case .endFirstThenStart:
         [sentQuestion(6, t: 301), end.event(7, t: 302), pasting(8, t: 303)] + nextClaude(9, t: 304) + [
           delivered(11, t: 306)
@@ -854,7 +863,7 @@ extension DecisionClarifyListTests {
     let exchange = try #require(a.facts.decisionList?.exchanges.first)
     #expect(exchange.error == "The question never reached the session. Ask again.")
     #expect(exchange.pending == false)
-    #expect(a.facts.decisionList?.stale == false)
+    #expect(a.facts.decisionList?.stale == (order == .endDuringThenPrompt))
   }
 
   /// claude keeps running across `/clear` and `/resume`, so it can still take a question whose paste lands between the
