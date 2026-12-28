@@ -159,8 +159,6 @@ extension Service {
       let id = try lookup(args)
       return (id, try askable(id, args).message)
     } body: { id, _, send in
-      // `deliver` records the exit of a crashed claude, which would end the question that `decision_asked` opens.
-      settleExitedLaunch(id)
       // The session can take a turn while `prepared` reads the processes, so the checks run again here.
       let (list, decision, text, message) = try askable(id, args)
       let e = entries[id]!

@@ -68,6 +68,7 @@ private func openList(_ start: ClarifyStart, card: JSON = decisionSummaryJSON) t
   let v = track(
     &f,
     [
+      Event(session: "s1", t: 0, kind: "SessionStart", data: ["source": "startup"]),
       Event(id: 1, session: "s1", t: 0, kind: "UserPromptSubmit", data: ["prompt": "plan it"]),
       stop(2, 10, start.reply),
       Event(id: 3, session: "s1", t: 20, kind: Triage.sessionEvent, data: card),
@@ -110,6 +111,14 @@ private func sentQuestion(_ id: Int64, t: Int64, message: String = askMessage) -
 
 private func pasting(_ id: Int64, t: Int64, message: String = askMessage) -> Event {
   Event(id: id, session: "s1", t: t, kind: "pasting", data: ["text": .string(message)])
+}
+
+private func delivered(_ id: Int64, t: Int64) -> Event {
+  Event(id: id, session: "s1", t: t, kind: "delivered", data: ["text": .string(askMessage)])
+}
+
+private func requeued(_ id: Int64, t: Int64) -> Event {
+  Event(id: id, session: "s1", t: t, kind: "requeued", data: ["text": .string(askMessage)])
 }
 
 private func promptEvent(_ id: Int64, t: Int64, _ text: String) -> Event {
@@ -402,7 +411,7 @@ extension DecisionClarifyVerdictTests {
       &a.facts,
       [
         promptEvent(8, t: 310, c.prompt),
-        Event(id: 9, session: "s1", t: 311, kind: "delivered", data: ["text": .string(askMessage)]),
+        delivered(9, t: 311),
       ])
 
     #expect(a.facts.decisionList?.stale == !c.clarifying)
@@ -467,7 +476,7 @@ extension DecisionClarifyVerdictTests {
       &a.facts,
       [
         promptEvent(8, t: 305, "go on"),
-        Event(id: 9, session: "s1", t: 306, kind: "requeued", data: ["text": .string(askMessage)]),
+        requeued(9, t: 306),
       ])
 
     #expect(a.facts.clarifying?.started == false)
@@ -484,10 +493,10 @@ extension DecisionClarifyVerdictTests {
       &a.facts,
       [
         promptEvent(8, t: 305, "go on"),
-        Event(id: 9, session: "s1", t: 306, kind: "requeued", data: ["text": .string(askMessage)]),
+        requeued(9, t: 306),
         stop(10, 308, "Going on."),
         pasting(11, t: 310),
-        Event(id: 12, session: "s1", t: 311, kind: "delivered", data: ["text": .string(askMessage)]),
+        delivered(12, t: 311),
         promptEvent(13, t: 312, askMessage),
         stop(14, 320, ClarifyStart.needsYou.clarifyingReply),
       ])
@@ -759,14 +768,70 @@ extension DecisionClarifyListTests {
     #expect(a.facts.decisionList?.exchanges.first?.pending == true)
   }
 
-  /// A claude that ends before the question's prompt arrived lost the question. The ask closes, so it doesn't
-  /// refuse every change to the list for good.
+  /// The next claude gets a question that is still queued when claude ends, and its turn files the reply (#1205).
+  @Test(arguments: [TurnEnd.sessionEnd, .stopped, .exited], [BeforePaste.sentToPaste, .queued, .requeued])
+  func anExitWhileTheQuestionIsQueuedLeavesTheAskPending(_ end: TurnEnd, _ before: BeforePaste) throws {
+    var a = try Asked(.needsYou)
+    track(&a.facts, before.events)
+
+    track(&a.facts, [end.event(9, t: 305)])
+
+    #expect(a.facts.clarifying?.started == false)
+    #expect(a.facts.decisionList?.exchanges.first?.pending == true)
+    try expectTheNextClaudeAnswers(&a)
+  }
+
+  /// tmux refuses the paste when claude ends before the text goes in, and the question goes back to the queue.
   @Test(arguments: [TurnEnd.sessionEnd, .stopped, .exited])
-  func anExitBeforeTheClarifyingPromptClosesTheAsk(_ end: TurnEnd) throws {
+  func anExitDuringAPasteThatFailsLeavesTheAskPending(_ end: TurnEnd) throws {
     var a = try Asked(.needsYou)
     a.send()
 
-    track(&a.facts, [end.event(8, t: 310)])
+    track(&a.facts, [end.event(8, t: 305), requeued(9, t: 306)])
+
+    #expect(a.facts.clarifying?.started == false)
+    #expect(a.facts.decisionList?.exchanges.first?.pending == true)
+    try expectTheNextClaudeAnswers(&a)
+  }
+
+  /// Starts another claude, which gets the question and answers it.
+  private func expectTheNextClaudeAnswers(_ a: inout Asked) throws {
+    track(
+      &a.facts,
+      [
+        Event(id: 20, session: "s1", t: 400, kind: "resumed"),
+        Event(id: 21, session: "s1", t: 401, kind: "SessionStart", data: ["source": "resume"]),
+        pasting(22, t: 402), delivered(23, t: 403), promptEvent(24, t: 404, askMessage),
+        stop(25, 410, ClarifyStart.needsYou.clarifyingReply),
+      ])
+
+    #expect(a.facts.clarifying == nil)
+    let exchange = try #require(a.facts.decisionList?.exchanges.first)
+    #expect(exchange.reply == ClarifyStart.needsYou.clarifyingReply)
+    #expect(exchange.error == nil)
+    #expect(a.facts.decisionList?.stale == false)
+  }
+
+  /// Whether claude ended before the question's paste began, while it ran, or after it landed.
+  enum LostPaste: CaseIterable, Sendable {
+    case endFirst, endDuring, endAfter
+
+    func events(_ end: TurnEnd) -> [Event] {
+      switch self {
+      case .endFirst: [sentQuestion(6, t: 301), end.event(7, t: 302), pasting(8, t: 303), delivered(9, t: 304)]
+      case .endDuring: [sentQuestion(6, t: 301), pasting(7, t: 302), end.event(8, t: 303), delivered(9, t: 304)]
+      case .endAfter: [sentQuestion(6, t: 301), pasting(7, t: 302), delivered(8, t: 303), end.event(9, t: 304)]
+      }
+    }
+  }
+
+  /// A claude that ends before the prompt of a pasted question lost the question. The ask closes, so it doesn't
+  /// refuse every change to the list for good.
+  @Test(arguments: [TurnEnd.sessionEnd, .stopped, .exited], LostPaste.allCases)
+  func anExitAroundAPasteThatLandsClosesTheAsk(_ end: TurnEnd, _ order: LostPaste) throws {
+    var a = try Asked(.needsYou)
+
+    track(&a.facts, order.events(end))
 
     #expect(a.facts.clarifying == nil)
     let exchange = try #require(a.facts.decisionList?.exchanges.first)

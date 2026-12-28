@@ -115,6 +115,22 @@ func isUnread(_ error: any Error) -> Bool { (error as? HostUnread)?.hostName == 
 
 func live(_ pid: Int) -> PaneRow { PaneRow(pid: pid, dead: false, clients: 0) }
 
+extension Service {
+  /// Makes sbd's last read of the session's site show a live Claude pane.
+  func showLivePane(_ id: String) {
+    queue.sync {
+      let name = paneName(id, .claude)
+      guard let site = entries[id]?.session.siteKey else {
+        mac.snapshot.panes[name] = live(4242)
+        return
+      }
+      var snapshot = siteStates[site]?.snapshot ?? Snapshot()
+      snapshot.panes[name] = live(4242)
+      siteStates[site, default: SiteState()].snapshot = snapshot
+    }
+  }
+}
+
 /// config.json's `hosts` with one ssh host, mini, which may read only the GitHub repo `repo`.
 func miniHosts(listing repo: String) -> [String: JSON] {
   ["mini": ["kind": "ssh", "destination": .string(LinkBench.destination), "repos": .object([repo: "~/repo"])]]

@@ -2432,7 +2432,7 @@ public final class Service {
   ///
   /// The end is `exited` for a claude that reported its start. A launch doesn't end `facts.live`, so without that event
   /// the session would read live until the new claude starts, or for as long as its start is queued, and the app would
-  /// send the user's keys to the dead pane. `exited` also ends a turn, cards, and a decision question that still waits.
+  /// send the user's keys to the dead pane. `exited` also ends a turn, cards, and a decision question that claude got.
   /// So any other claude gets `launch_ended`, and the tick records its `exited`.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued, unless sbd couldn't read
   /// the host then.
@@ -3105,8 +3105,10 @@ public final class Service {
     // A pause that came after the paste was queued keeps the message for the resume.
     // The tick can open the account card after `deliverPending` let the paste start, and Enter would answer its
     // dialog.
+    // Claude can stop after `deliverPending` let the paste start. tmux refuses a paste into a dead pane, and a failed
+    // paste keeps `noteEarlyExit` from starting claude again.
     if removalRefusal(id) != nil || entries[id]?.session.messageHold != nil
-      || entries[id].map(accountDialogHoldsPaste) == true
+      || entries[id].map(accountDialogHoldsPaste) == true || claudeState(id) == .stopped
     {
       requeue(id, message)
       return false

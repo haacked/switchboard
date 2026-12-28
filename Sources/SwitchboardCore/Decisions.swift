@@ -345,6 +345,11 @@ extension SessionFacts {
         endClarifying(error: Self.changedAsk)
         break
       }
+      // Claude ended before the paste landed, and no later event ends the ask.
+      if event.kind == "delivered" && !claudeRuns {
+        endClarifying(error: Self.undeliveredAsk)
+        break
+      }
       // A failed paste puts the message back in the queue, so a prompt during it did not hold the message.
       switch event.kind {
       case "pasting": ask.paste = .running
@@ -357,10 +362,10 @@ extension SessionFacts {
       submitAwaitsLaunch = false
       applyPromptToList(event.data["prompt"]?.string ?? "")
     case "SessionEnd", "stopped", "exited":
-      // A claude that ends before the question's prompt arrived lost the question, and no prompt can start the
-      // clarifying turn. A started ask is still open here only when a subagent ended the turn. Either pending ask
-      // would refuse every change to the list for good.
-      guard let ask = clarifying else { break }
+      // A claude that ends between the paste and the question's prompt lost the question. A started ask is still open
+      // here only when a subagent ended the turn. Either pending ask would refuse every change to the list for good.
+      // The next claude gets a question whose paste has not landed, because tmux refuses a paste into the dead pane.
+      guard let ask = clarifying, ask.started || ask.paste == .landed else { break }
       endClarifying(error: ask.started ? Self.unansweredAsk : Self.undeliveredAsk)
     case "delivery_unknown":
       // sbd restarted during the question's paste and found no sign of it in the transcript.

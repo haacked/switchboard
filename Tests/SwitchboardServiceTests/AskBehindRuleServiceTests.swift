@@ -101,6 +101,12 @@ extension Service {
     try #require(response.ok, "\(response.error ?? "")")
   }
 
+  /// Asks the session a question about decision 1 of the list that it shows.
+  fileprivate func askWhy() throws {
+    let ref = try #require(queue.sync { summary("s1") }.shownDecisions).ref
+    try send(Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+  }
+
   /// Sends a request that must fail because the session shows another item than the request's.
   fileprivate func expectAnotherItem(_ request: Request, sourceLocation: SourceLocation = #_sourceLocation) {
     let response = handleOnLargeStack(request)
@@ -223,10 +229,7 @@ extension Service {
       try service.send(service.ack)
       service.queue.sync { service.entries["s1"]!.facts.lastLaunch = nowMs() - 30_000 }
 
-      let ref = try #require(service.queue.sync { service.summary("s1") }.shownDecisions).ref
-
-      try service.send(
-        Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+      try service.askWhy()
 
       #expect(try service.count(of: SessionFacts.launchEndedEvent) == 1)
       let exchange = try #require(service.queue.sync { service.entries["s1"]?.facts.decisionList?.exchanges.last })
@@ -235,7 +238,7 @@ extension Service {
     }
   }
 
-  /// `exited` ends a question that waits, so the send must record the exit of a crashed claude before the question.
+  /// The send records the exit of a crashed claude once, and the question waits for the next claude.
   @Test func anAskRightAfterACrashStaysPending() throws {
     try withService { service, _ in
       try service.addDecisionsBehind(.review)
@@ -244,10 +247,8 @@ extension Service {
         service.entries["s1"]!.facts.lastLaunch = nowMs() - 30_000
         service.entries["s1"]!.facts.live = true
       }
-      let ref = try #require(service.queue.sync { service.summary("s1") }.shownDecisions).ref
 
-      try service.send(
-        Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+      try service.askWhy()
 
       #expect(try service.count(of: "exited") == 1)
       #expect(try service.count(of: SessionFacts.launchEndedEvent) == 0)
@@ -263,9 +264,7 @@ extension Service {
     try withService { service, _ in
       try service.addDecisionsBehind(.review)
       try service.send(service.ack)
-      let ref = try #require(service.queue.sync { service.summary("s1") }.shownDecisions).ref
-      try service.send(
-        Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+      try service.askWhy()
       try #require(try service.count(of: "started") + service.count(of: "resumed") == 1)
 
       let now = nowMs()
@@ -277,6 +276,29 @@ extension Service {
       }
 
       try #require(try service.count(of: "started") + service.count(of: "resumed") == 2)
+      let e = try #require(service.queue.sync { service.entries["s1"] })
+      let exchange = try #require(e.facts.decisionList?.exchanges.last)
+      #expect(e.pending.count == 1)
+      #expect(exchange.pending)
+      #expect(exchange.error == nil)
+    }
+  }
+
+  /// The claude that the ask started reports its SessionStart and crashes before the paste. The tick records the exit,
+  /// and the question still waits in the queue for the next claude (#1205).
+  @Test func aQuestionThatWaitsThroughACrashStaysPending() throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(.review)
+      try service.send(service.ack)
+      try service.askWhy()
+
+      service.queue.sync {
+        service.record("s1", "SessionStart", ["source": "resume"])
+        service.mac.snapshot.panes[service.paneName("s1", .claude)] = nil
+        service.noteExit("s1", now: nowMs())
+      }
+
+      #expect(try service.count(of: "exited") == 1)
       let e = try #require(service.queue.sync { service.entries["s1"] })
       let exchange = try #require(e.facts.decisionList?.exchanges.last)
       #expect(e.pending.count == 1)

@@ -721,6 +721,7 @@ import Testing
   @Test(arguments: [LaunchTrigger.pending, .resume])
   func aPasteDropsOnlyTheTriggerOfTheTick(_ trigger: LaunchTrigger) throws {
     let b = try strand()
+    b.service.showLivePane("s1")
     try onQueue(b.service) {
       b.service.entries["s1"]?.resumeLaunch = trigger
       let message = try #require(b.service.entries["s1"]?.pending.first)
@@ -735,6 +736,49 @@ import Testing
     #expect(e.resumeLaunch == (trigger == .pending ? nil : trigger))
     #expect(e.relaunchFailure == nil)
     #expect(e.pending.map(\.text) == [Self.message])
+  }
+
+  /// A paste that was due while claude ran can start after sbd read that claude stopped. tmux would refuse it.
+  @Test func aPasteIntoAStoppedPaneDoesNotStopTheRetry() throws {
+    let b = try strand()
+    let started = b.service.queue.sync { () -> Bool? in
+      guard let message = b.service.entries["s1"]?.pending.removeFirst() else { return nil }
+      return b.service.startPaste("s1", message)
+    }
+
+    #expect(started == false)
+    #expect(try count(b.service, "pasting", "requeued") == 0)
+    #expect(try entry(b.service).pending.map(\.text) == [Self.message])
+    note(b.service, at: nowMs())
+    #expect(try isNoted(b.service))
+  }
+
+  /// The agent dies in the middle of a turn, or at its prompt before a first turn. A send before the tick ends the
+  /// turn, so that the next agent gets the message, and nothing goes to the stopped pane until then (#1205).
+  @Test(arguments: [Agent.claude, .codex], [true, false])
+  func aStartRightAfterACrashEndsTheOldTurn(_ agent: Agent, _ inTurn: Bool) throws {
+    let b = try SaveBench()
+    var session = b.work()
+    session.agent = agent
+    try b.add(session)
+    b.service.queue.sync {
+      b.service.record("s1", "started")
+      b.service.record("s1", inTurn ? "SessionStart" : "running")
+      if inTurn { b.service.record("s1", "UserPromptSubmit", ["prompt": "go"]) }
+      b.service.entries["s1"]?.facts.lastLaunch = nowMs() - 60_000
+    }
+    try #require(try entry(b.service).facts.turnRunning == inTurn)
+
+    let ready = b.service.queue.sync { () -> Bool in
+      b.service.settleExitedLaunch("s1")
+      return b.service.readyForPaste("s1", now: nowMs())
+    }
+
+    #expect(!ready)
+    let facts = try entry(b.service).facts
+    #expect(!facts.turnRunning)
+    #expect(!facts.live)
+    #expect(try count(b.service, "exited") == 1)
   }
 
   /// The paste began before the launch, and the store refuses the event of its failure.
