@@ -178,7 +178,7 @@ public final class Service {
     var launchSent: Int64?
 
     var dialogs = DialogWatch()
-    var accountDialogs = AccountDialogWatch()
+    var startupDialogs = StartupDialogWatch()
     /// sbd keeps it in memory only, so a restart reads each moved session's pane again.
     var accountDialogPassed = AccountDialogPassed()
   }

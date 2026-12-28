@@ -335,7 +335,7 @@ public enum ClaudeScreen {
 
   /// Each trust title, and the words that start the text below the folder. A
   /// short pane drops the blank rows, so only those words end the folder.
-  private static let trustTitles = [
+  static let trustTitles = [
     "Accessing workspace:": "Quick safety check:",
     "Trust this folder?": "Files here can run code",
     "Trust this repository?": "Files here can run code",

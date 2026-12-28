@@ -19,9 +19,11 @@ func serversDialogEvent(
   return Event(id: id, session: "s1", t: t, kind: "servers_dialog", data: .object(data))
 }
 
-/// The `servers_closed` event that keeps the launch's prompt after claude ended at the dialog.
-func serversClosed(_ card: Int64 = 5, prompt: String? = "hello", t: Int64 = 6) -> Event {
+/// The `servers_closed` event that keeps the launch's prompt after claude ended at the dialog. With `left`, the
+/// dialog left the screen and claude still runs.
+func serversClosed(_ card: Int64 = 5, prompt: String? = "hello", left: Bool = false, t: Int64 = 6) -> Event {
   var data: [String: JSON] = ["card": .number(Double(card))]
+  if left { data["left"] = true }
   if let prompt { data["prompt"] = .string(prompt) }
   return Event(id: card + 1, session: "s1", t: t, kind: "servers_closed", data: .object(data))
 }

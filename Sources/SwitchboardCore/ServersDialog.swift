@@ -31,6 +31,9 @@ extension ClaudeScreen {
   /// The item that enables the server in the dialog for one server.
   public static let enableOneItem = "Use this MCP server"
 
+  /// The last item in the dialog for one server.
+  static let rejectOneItem = "Continue without using this MCP server"
+
   /// The new MCP servers dialog at the bottom of the screen, or nil when the screen doesn't end with its footer. A
   /// pane that cuts the dialog or wraps a server's name still gives one, which isn't complete, so that the session gets
   /// a card. The dialog is complete only when all of its text is what Claude Code draws, every box is ticked, and every
@@ -118,7 +121,7 @@ extension ClaudeScreen {
         let text = ClaudeScreen.squeezed(rows.map { $0.hasPrefix("  ❯ ") ? String($0.dropFirst(4)) : $0 }.joined())
         let items = [
           enableOneItem, "Use this and all future MCP servers in this project",
-          "Continue without using this MCP server",
+          rejectOneItem,
         ]
         return (named.map { [$0] } ?? [], highlights == 1 && text == ClaudeScreen.squeezed(items.joined()))
       }

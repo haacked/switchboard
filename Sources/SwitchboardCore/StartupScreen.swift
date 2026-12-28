@@ -50,4 +50,25 @@ extension ClaudeScreen {
     let known = promptBoxIsLowest(lines) || dialog(plain).flatMap(trustDialog) != nil || serversDialog(plain) != nil
     return known ? .known : .unknown
   }
+
+  /// Whether the screen shows that claude got past the trust or the new MCP servers dialog, as `kind` says. The
+  /// caller leaves out a blank screen, which tells nothing. `screen` and `rows` are the captures that `startupReading`
+  /// takes.
+  public static func isPastStartupDialog(_ kind: Card.Kind, _ screen: String, rows: String) -> Bool {
+    promptBoxIsLowest(plainLines(rows)) || !showsStartupDialogPart(kind, screen)
+  }
+
+  /// Whether the screen shows any part of the dialog, also when a short pane cuts its top or a narrow one wraps it.
+  /// The parts include the last row of each menu, which only the footer follows. Other dialogs of Claude Code share
+  /// "No, exit" and the trust dialog's footer, so those are no parts.
+  private static func showsStartupDialogPart(_ kind: Card.Kind, _ screen: String) -> Bool {
+    let plain = plainLines(screen).joined(separator: "\n")
+    if kind == .projectServers, serversDialog(plain) != nil { return true }
+    let parts =
+      kind == .trust
+      ? trustTitles.keys + ["Yes, I trust this"]
+      : ["new MCP server", "MCP servers may execute code", enableSelectedItem, enableOneItem, rejectOneItem]
+    let text = squeezed(plain)
+    return parts.contains { text.contains(squeezed($0)) }
+  }
 }

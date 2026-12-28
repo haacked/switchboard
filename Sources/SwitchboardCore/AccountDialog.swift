@@ -123,13 +123,13 @@ extension SessionFacts {
   }
 }
 
-/// Decides when an account card's dialog has left the screen: at the second check in a row that shows claude past
-/// it, as `ClaudeScreen.isPastAccountDialog` reads. The second check keeps the card through a redraw, such as
-/// when a terminal attaches and resizes the pane. A check that shows any part of the dialog starts the count
-/// again. The dialog has also left after `lonePartChecks` checks that show a lone part, with no check that shows
-/// more of the dialog between them. The counts belong to one card, so a count from an earlier card never closes a
-/// later one.
-public struct AccountDialogWatch: Equatable, Sendable {
+/// Decides when a startup card's dialog has left the screen: at the second check in a row that shows claude past
+/// it, as `ClaudeScreen.isPastAccountDialog` or `isPastStartupDialog` reads. The second check keeps the card through
+/// a redraw, such as when a terminal attaches and resizes the pane. A check that shows any part of the dialog starts
+/// the count again. The account dialog has also left after `lonePartChecks` checks that show a lone part, with no
+/// check that shows more of the dialog between them. The counts belong to one card, so a count from an earlier card
+/// never closes a later one.
+public struct StartupDialogWatch: Equatable, Sendable {
   /// How many checks that show one part of the dialog under claude's prompt box, as
   /// `ClaudeScreen.showsLoneAccountDialogPart` reads, show that the part is not the dialog's. sbd checks about
   /// once a second.
@@ -156,7 +156,7 @@ public struct AccountDialogWatch: Equatable, Sendable {
 }
 
 /// Decides when sbd stops reading a launch's pane for the account dialog: at the second check in a row that shows
-/// claude's prompt box and no part of the dialog, or after `AccountDialogWatch.lonePartChecks` checks that show the
+/// claude's prompt box and no part of the dialog, or after `StartupDialogWatch.lonePartChecks` checks that show the
 /// box and a lone part. One sighting is not enough, because claude can draw its prompt box before it draws the
 /// dialog over it.
 public struct AccountDialogPassed: Equatable, Sendable {
@@ -168,7 +168,7 @@ public struct AccountDialogPassed: Equatable, Sendable {
 
   /// The launch whose pane showed claude past the dialog.
   public var passed: Int64? {
-    sightings >= 2 || loneParts >= AccountDialogWatch.lonePartChecks ? launch : nil
+    sightings >= 2 || loneParts >= StartupDialogWatch.lonePartChecks ? launch : nil
   }
 
   /// Takes one check of the launch's pane. `promptBox` is what `ClaudeScreen.isPastAccountDialog` read, and
