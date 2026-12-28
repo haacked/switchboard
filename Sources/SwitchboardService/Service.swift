@@ -120,7 +120,12 @@ public final class Service {
     /// How many events `facts` includes.
     var events = 0
     /// The events of replies that the store rejected, oldest first. See `storeUnstoredReplies`.
-    var unstoredReplies: [SessionFacts.UnstoredReply] = []
+    var unstoredReplies: [Event] = []
+    /// The stored ids of the replies that the store rejected at first, by the negative ids that they had. A caller can
+    /// hold an item's old ref while sbd stores the reply, and then record several events that name the ref.
+    var renamedReplies: [Int64: Int64] = [:]
+    /// The time of the event that `facts.lastReplyEvent` names, or nil when sbd folded no such event since it started.
+    var lastReplyAt: Int64?
     var turnProbe = TurnProbe()
     /// When the tick last saw a terminal on the Claude pane, or the user last opened the session.
     var lastViewed: Int64 = 0
@@ -1715,27 +1720,30 @@ public final class Service {
       return try recordStored(id, kind, data)
     } catch {
       logLine("can't store \(kind) for \(id): \(error)")
-      let lost = Event(session: id, t: nowMs(), kind: kind, data: data)
-      let earlier = entries[id]?.unstoredReplies.last
-      if let reply = entries[id]?.facts.unstoredReply(lost, after: earlier) {
-        entries[id]?.unstoredReplies.append(reply)
-      }
+      var lost = Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, in: data))
+      // The facts tell two rejected replies apart by their ids. The store gives no negative id.
+      if let e = entries[id], SessionFacts.replyKinds.contains(kind) { lost.id = -Int64(e.events + 1) }
       return fold(lost)
     }
   }
 
-  /// Stores the events of the session's replies that the store rejected before, and gives the last reply's item its
-  /// event's ref. The item had the ref `stop:0`, which no restart gives again. An event that the store still rejects
-  /// waits, and so do the ones after it.
+  /// Stores the events of the session's replies that the store rejected before, oldest first, and gives the facts of
+  /// each reply its event's id. An item then gets a ref that a restart gives again. An event that the store still
+  /// rejects waits. Once the store takes a later one, sbd drops it, because a replay reads the events in the order of
+  /// their ids.
   func storeUnstoredReplies(_ id: String) {
-    while let lost = entries[id]?.unstoredReplies.first {
+    for lost in entries[id]?.unstoredReplies ?? [] {
       // The log already names the write that failed.
-      guard let stored = try? store.append(lost.event) else { return }
-      entries[id]?.unstoredReplies.removeFirst()
-      if entries[id]?.unstoredReplies.isEmpty == true {
-        entries[id]?.facts.nameUnstoredReply(stored.id, keysSummary: lost.keysSummary)
-      }
+      guard let stored = try? store.append(lost) else { continue }
+      entries[id]?.unstoredReplies.removeAll { $0.id >= lost.id }
+      entries[id]?.facts.renameReply(lost.id, to: stored.id)
+      entries[id]?.renamedReplies[lost.id] = stored.id
     }
+  }
+
+  /// `data` with the current ref of each reply that it names by the ref from before the store took the reply.
+  private func renamingReplies(_ id: String, in data: JSON) -> JSON {
+    Triage.renamingReplies(entries[id]?.renamedReplies ?? [:], in: data)
   }
 
   /// Appends an event to the log and folds it into the session's facts. It throws, and doesn't fold the event, when
@@ -1744,7 +1752,7 @@ public final class Service {
   @discardableResult
   func recordStored(_ id: String, _ kind: String, _ data: JSON = [:]) throws -> Event {
     storeUnstoredReplies(id)
-    let stored = try store.append(Event(session: id, t: nowMs(), kind: kind, data: data))
+    let stored = try store.append(Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, in: data)))
     dropUnstoredReplies(id)
     return fold(stored)
   }
@@ -1753,6 +1761,7 @@ public final class Service {
   /// in the order of their ids, so a reply stored after that event would end the wrong turn.
   private func dropUnstoredReplies(_ id: String) { entries[id]?.unstoredReplies = [] }
 
+  @discardableResult
   private func fold(_ event: Event) -> Event {
     let id = event.session
     if var e = entries[id] {
@@ -1776,6 +1785,11 @@ public final class Service {
       if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }
       let verdict = track(e.session, &e.facts, now: event.t)
       e.events += 1
+      if event.id != 0, e.facts.lastReplyEvent == event.id {
+        e.lastReplyAt = event.t
+        // `afterTrack` can record an event, which must come after this reply in the log.
+        if event.id < 0 { e.unstoredReplies.append(event) }
+      }
       entries[id] = e
       // A reply can decide the state after its turn ended, as when a
       // background job outlasts the turn or a PR rule stops applying.

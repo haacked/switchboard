@@ -108,29 +108,71 @@ import Testing
     #expect(Triage.mayNeedSummary(f))
   }
 
-  // MARK: A rejected reply
+  // MARK: A turn whose prompt sbd missed
 
-  @Test func aStoredReplyNamesTheItemAsAReplayOfTheLogDoes() throws {
-    let lost = event("Stop", 2, ["last_assistant_message": .string(proseQuestion)], id: 0)
-    var f = facts([opPrompt(1, "go"), lost])
-    let unstored = try #require(facts([opPrompt(1, "go")]).unstoredReply(lost, after: nil))
-    try #require(f.replyItemRef == "stop:0")
+  /// The user acknowledged the card and answered a decision of it. A prompt ends both, and so does the reply of a turn
+  /// whose prompt sbd missed.
+  @Test(arguments: [
+    (opPrompt(20, "next"), true), (Replies.read(20, Replies.offer, endedCard: 3), true),
+    (Replies.read(20, Replies.offer, endedCard: 2), false), (Replies.read(20, Replies.offer), false),
+  ])
+  func aLaterTurnEndsTheAcknowledgmentAndTheOpenList(_ next: Event, _ ends: Bool) throws {
+    let before = Self.withCard + [decisionsOpened(4, t: 4, ref: "summary:3")]
+    let f = facts(before)
+    let ack = Acknowledgment(
+      Attention.evaluate(session(), f, now: 5), f, item: try Self.item(before))
+    let acknowledged = before + [event("ack", 5, try JSON(encoding: ack).object ?? [:])]
+    try #require(facts(acknowledged).acknowledgment != nil)
 
-    f.nameUnstoredReply(7, keysSummary: unstored.keysSummary)
+    let after = facts(acknowledged + [next])
 
-    let replayed = facts([opPrompt(1, "go"), stop(7, 2, proseQuestion)])
-    #expect(f.replyItemRef == "stop:7")
-    #expect(f.lastStop == replayed.lastStop)
-    #expect(f.lastAsk == replayed.lastAsk)
+    #expect((after.acknowledgment == nil) == ends)
+    #expect(after.decisionList?.stale == ends)
   }
 
-  @Test func aReplyThatAPromptFollowedGetsNoSummaryKey() {
-    let lost = event("Stop", 2, ["last_assistant_message": .string(proseQuestion)], id: 0)
-    var f = facts([opPrompt(1, "go"), lost, opPrompt(3, "next")])
+  /// The missed prompt can be the user's question about the list, whose answer the read brings. A question that sbd has
+  /// not pasted is not that prompt.
+  @Test(arguments: [
+    ([], true), ([event("pasting", 6, ["text": .string(question)])], false),
+    ([event("pasting", 6, ["text": .string(question)]), event("delivered", 7, ["text": .string(question)])], false),
+    ([event("pasting", 6, ["text": .string(question)]), event("requeued", 7, ["text": .string(question)])], true),
+    ([opPrompt(6, question)], false),
+  ])
+  func aPastedQuestionAboutTheListLeavesTheListOpen(_ paste: [Event], _ stale: Bool) throws {
+    let before = [event("SessionStart", 0)] + Self.withCard + [decisionsOpened(4, t: 4, ref: "summary:3")]
+    let ask = DecisionAsk(
+      ref: "summary:3", number: 2, askId: "ask-1", text: "Why?", message: Self.question,
+      verdict: .init(state: .needsYou, reason: "asked"), item: try Self.item(before))
+    let asked = before + [event("decision_asked", 5, try JSON(encoding: ask).object ?? [:])] + paste
+    try #require(facts(asked).clarifying != nil)
 
-    f.nameUnstoredReply(7, keysSummary: true)
+    let after = facts(asked + [Replies.read(20, Replies.offer, endedCard: 3)])
 
-    #expect(f.replyItemRef == "stop:7")
-    #expect(f.lastStop == 0)
+    #expect(after.decisionList?.stale == stale)
+  }
+
+  // MARK: A rejected reply
+
+  @Test func aRenamedReplyKeepsTheRestOfTheFacts() throws {
+    var f = facts([opPrompt(1, "go"), stop(-2, 2, proseQuestion), decisionsOpened(4, t: 4, ref: "stop:-2")])
+    #expect(!Triage.mayNeedSummary(f), "a summary would name an id that the store never gives")
+
+    f.renameReply(-9, to: 9)
+    f.renameReply(-2, to: 7)
+
+    let stored = facts([opPrompt(1, "go"), stop(7, 2, proseQuestion), decisionsOpened(4, t: 4, ref: "stop:7")])
+    #expect(try JSON(encoding: f) == JSON(encoding: stored))
+    #expect(Triage.mayNeedSummary(f))
+  }
+
+  @Test func anEventNamesARenamedReplyByItsNewRef() {
+    let data: JSON = [
+      "answers": "stop:-2", "ref": "stop:-3", "text": "stop:-2", "item": ["ref": "stop:-2"], "other": ["stop:-2"],
+    ]
+
+    #expect(
+      Triage.renamingReplies([-2: 7], in: data) == [
+        "answers": "stop:7", "ref": "stop:-3", "text": "stop:-2", "item": ["ref": "stop:7"], "other": ["stop:-2"],
+      ])
   }
 }

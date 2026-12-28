@@ -216,13 +216,18 @@ public struct ClaudeSession: Codable, Equatable, Sendable, Identifiable {
 public struct TranscriptTail: Equatable, Sendable {
   /// The text of the main conversation's last assistant message that has text.
   public var lastReply: String?
+  /// The timestamp of the line that holds `lastReply`, in ms since the epoch.
+  public var lastReplyAt: Int64?
   /// The timestamp of the last line that has one, in ms since the epoch.
   public var lastActivity: Int64?
   /// True when the main conversation has an assistant message.
   public var hasReplies: Bool
 
-  public init(lastReply: String? = nil, lastActivity: Int64? = nil, hasReplies: Bool = false) {
+  public init(
+    lastReply: String? = nil, lastReplyAt: Int64? = nil, lastActivity: Int64? = nil, hasReplies: Bool = false
+  ) {
     self.lastReply = lastReply
+    self.lastReplyAt = lastReplyAt
     self.lastActivity = lastActivity
     self.hasReplies = hasReplies
   }
@@ -445,13 +450,13 @@ public enum Transcript {
 
   /// `Conversation.hasPrompt` for Claude's transcript. Claude writes a prompt that arrives during a turn as an
   /// attachment.
-  static func hasPrompt(_ path: String, since: Int64, on machine: any Machine) throws -> Bool {
+  static func hasPrompt(_ path: String, since: Int64, until: Int64?, on machine: any Machine) throws -> Bool {
     try anyLine(path, on: machine) { data in
       guard promptMarkers.contains(where: { data.range(of: $0) != nil }) else { return false }
       guard let object = try? JSONCoding.decoder.decode(JSON.self, from: data), let line = TranscriptLine(data) else {
         throw APIError("can't read a line of the transcript \(path)")
       }
-      guard !line.isSidechain, (line.timestamp ?? .max) >= since else { return false }
+      guard !line.isSidechain, isPromptTime(line.timestamp, since: since, until: until) else { return false }
       if line.type == "attachment" {
         let attachment = object["attachment"]
         return attachment?["type"]?.string == "queued_command" && attachment?["commandMode"]?.string == "prompt"
@@ -461,6 +466,12 @@ public enum Transcript {
       let onlyResults = content?.array.map { $0.allSatisfy { $0["type"]?.string == "tool_result" } } ?? false
       return !onlyResults && !isNoPrompt(line.text)
     }
+  }
+
+  /// Whether a prompt with the time `t` is one that `Conversation.hasPrompt` looks for.
+  static func isPromptTime(_ t: Int64?, since: Int64, until: Int64?) -> Bool {
+    guard let until else { return (t ?? .max) >= since }
+    return t.map { $0 >= since && $0 < until } ?? false
   }
 
   /// Whether Claude wrote the user line for `/exit`, for the output of a built-in command, or for an interrupt.
@@ -484,6 +495,7 @@ public enum Transcript {
     let text = line.text
     guard !text.isEmpty else { return false }
     tail.lastReply = text
+    tail.lastReplyAt = line.timestamp
     return true
   }
 
@@ -555,7 +567,9 @@ public struct ClaudeTranscript: Conversation {
     Transcript.messages(path, limit: limit, mark: mark, on: machine)
   }
 
-  public func hasPrompt(since: Int64) throws -> Bool { try Transcript.hasPrompt(path, since: since, on: machine) }
+  public func hasPrompt(since: Int64, until: Int64?) throws -> Bool {
+    try Transcript.hasPrompt(path, since: since, until: until, on: machine)
+  }
 
   public func hasUserMessage(holding text: String, from offset: UInt64) -> Bool {
     Transcript.hasUserMessage(path, holding: text, from: offset, on: machine)

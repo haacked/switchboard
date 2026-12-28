@@ -242,6 +242,8 @@ private final class PasteBench {
 private enum RolloutTime: Sendable {
   /// A millisecond after sbd's clock, so that a line is never older than a paste that came before it.
   case now
+  /// A millisecond after `now`, for the reply to a prompt that the test writes with it.
+  case next
   case minuteAgo
   /// The line has no time.
   case none
@@ -251,6 +253,7 @@ private enum RolloutTime: Sendable {
     format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     switch self {
     case .now: return format.string(from: Date(timeIntervalSince1970: Double(nowMs() + 1) / 1000))
+    case .next: return format.string(from: Date(timeIntervalSince1970: Double(nowMs() + 2) / 1000))
     case .minuteAgo: return format.string(from: Date(timeIntervalSince1970: Double(nowMs() - 60_000) / 1000))
     case .none: return nil
     }
@@ -1328,8 +1331,12 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
 @Suite struct RolloutReplyTests {
   private static let question = "Which database should I use?"
 
-  private static func said(_ text: String) -> String {
-    rolloutLine(["type": "agent_message", "message": .string(text)])
+  private static func said(_ text: String, at time: RolloutTime = .next) -> String {
+    rolloutLine(["type": "agent_message", "message": .string(text)], at: time)
+  }
+
+  private static func asked(at time: RolloutTime = .now) -> String {
+    rolloutLine(["type": "user_message", "message": "go on"], at: time)
   }
 
   private static func facts(_ b: PasteBench) throws -> SessionFacts {
@@ -1348,7 +1355,7 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
   @Test func aStopDuringTheReadKeepsItsReply() throws {
     try withSleepingChild { child in
       let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
-      try b.addToRollout([Self.said("Older text.")])
+      try b.addToRollout([Self.said("Older text.", at: .minuteAgo)])
 
       try b.readRollout { try b.send(.event("Stop", ["last_assistant_message": .string(Self.question)])) }
       let kept = try Self.facts(b)
@@ -1382,25 +1389,25 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
       let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
       try b.h.home.blockWrites(to: "events")
       try b.readRollout(adding: [Self.said("Older text.")])
-      try #require(try Self.facts(b).lastReplyEvent == 0)
+      try #require(try Self.facts(b).lastReplyEvent <= 0)
       try b.addToRollout([Self.said(Self.question)])
 
       try b.readRollout {
         try b.h.home.unblockWrites(to: "events")
         b.service.queue.sync { b.service.storeUnstoredReplies(id) }
-        try #require(try Self.facts(b).lastReplyEvent != 0)
+        try #require(try Self.facts(b).lastReplyEvent > 0)
       }
 
       #expect(try Self.facts(b).lastReply == Self.question)
     }
   }
 
-  /// The session has no reply when the read starts, so the id is 0 before and after the Stop.
+  /// The session has no reply when the read starts, and the store gives the Stop no id.
   @Test func aRejectedStopDuringTheReadKeepsItsReply() throws {
     try withSleepingChild { child in
       let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
-      try #require(try Self.facts(b).lastReplyEvent == 0)
-      try b.addToRollout([Self.said("Older text.")])
+      try #require(try Self.facts(b).lastReplyEvent <= 0)
+      try b.addToRollout([Self.said("Older text.", at: .minuteAgo)])
 
       try b.readRollout {
         try b.h.home.blockWrites(to: "events")
@@ -1420,6 +1427,7 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
       try Self.writeCard(b)
       let known = b.service.queue.sync { b.service.knownReply(b.service.entries[id]!) }
       let card = try #require(known.card)
+      try b.addToRollout([Self.said("Pushed.", at: .minuteAgo)])
       let rollout = CodexRollout(path: b.rolloutPath, machine: b.service.mac.machine)
       let tail = rollout.tail()
 
@@ -1435,10 +1443,71 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
       try Self.writeCard(b)
 
       try b.readRollout(adding: [
-        "{\"cut\n", rolloutLine(["type": "user_message", "message": "go on"]), Self.said(Self.question),
+        "{\"cut\n", Self.asked(), Self.said(Self.question),
       ])
 
       #expect(try Self.facts(b).lastReply == Self.question)
+      #expect(try Self.facts(b).sessionSummary != nil)
+    }
+  }
+
+  /// The next turn's question reaches the rollout after the Stop and before the read of the same tick.
+  @Test(arguments: ["stored", "waits for the store", "dropped"])
+  func aQuestionWrittenAfterTheStopOfTheSameReadShows(_ stop: String) throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+
+      try b.readRollout {
+        if stop != "stored" { try b.h.home.blockWrites(to: "events") }
+        b.service.queue.sync { _ = b.service.record(id, "Stop", ["last_assistant_message": "Pushed."]) }
+        if stop == "dropped" { b.service.queue.sync { b.service.entries[id]?.unstoredReplies = [] } }
+        usleep(5_000)
+        try b.addToRollout([Self.asked(), Self.said(Self.question)])
+      }
+
+      #expect(try Self.facts(b).lastReply == Self.question)
+    }
+  }
+
+  /// A host's clock is two minutes behind, and a Stop arrived during the read of its transcript.
+  @Test(arguments: [(-1_000, false), (0, false), (1_000, true)] as [(Int64, Bool)])
+  func aHostsReplyCountsOnlyWhenItIsNewerThanTheStop(_ later: Int64, _ counts: Bool) throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      b.service.queue.sync {
+        let known = b.service.knownReply(b.service.entries[id]!)
+        let stop = b.service.record(id, "Stop", ["last_assistant_message": "Pushed."])
+        let written = stop.t - 120_000 + later
+        let tail = TranscriptTail(
+          lastReply: Self.question, lastReplyAt: written, lastActivity: written, hasReplies: true)
+
+        b.service.applyTail(tail, to: id, offset: 120_000, known: known)
+
+        #expect(b.service.entries[id]?.facts.lastReply == (counts ? Self.question : "Pushed."))
+      }
+    }
+  }
+
+  /// Only a dated prompt between the card and the reply shows that another turn wrote the reply.
+  @Test(
+    arguments: [
+      ("a prompt after the reply", nil, .now, .now), ("a prompt without a time", RolloutTime.none, .next, nil),
+      ("a prompt from before the card", .minuteAgo, .next, nil), ("a reply without a time", .now, .none, nil),
+    ] as [(String, RolloutTime?, RolloutTime, RolloutTime?)])
+  private func aReplyWithoutAPromptSinceTheCardKeepsTheCard(
+    _ name: String, _ before: RolloutTime?, _ reply: RolloutTime, _ after: RolloutTime?
+  ) throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start.", at: .minuteAgo))
+      try Self.writeCard(b)
+
+      if let before { try b.addToRollout([Self.asked(at: before)]) }
+      try b.addToRollout([Self.said("See the plan.", at: reply)])
+      usleep(3_000)
+      if let after { try b.addToRollout([Self.asked(at: after)]) }
+      b.service.followCodexRollouts()
+
+      #expect(try Self.facts(b).lastReply == "See the plan.")
       #expect(try Self.facts(b).sessionSummary != nil)
     }
   }
@@ -1454,7 +1523,7 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
         #expect(try Self.facts(b).sessionSummary != nil, "\(text)")
       }
 
-      try b.readRollout(adding: [rolloutLine(["type": "user_message", "message": "go on"]), Self.said(Self.question)])
+      try b.readRollout(adding: [Self.asked(), Self.said(Self.question)])
       #expect(try Self.facts(b).lastReply == Self.question)
       #expect(try Self.facts(b).sessionSummary == nil)
     }
@@ -1465,7 +1534,7 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
     try withSleepingChild { child in
       let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start.", at: .minuteAgo))
       try Self.writeCard(b)
-      try b.addToRollout([rolloutLine(["type": "user_message", "message": "go on"]), Self.said(Self.question)])
+      try b.addToRollout([Self.asked(), Self.said(Self.question)])
 
       try b.readRollout { try Self.writeCard(b) }
 

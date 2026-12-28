@@ -287,16 +287,24 @@ extension Service {
     /// The id and the time of the `summary` event of the session's card.
     var card: (id: Int64, t: Int64)?
 
-    /// The id of the card when the tail holds a new reply and a prompt came after the card, so the reply is not of the
-    /// card's turn. A hookless Codex can write the card, other text, and its reply in one turn, so a new reply alone
-    /// shows nothing. It is nil too when sbd can't read the whole conversation. `offset` is what the tail's caller adds
-    /// to the machine's clock. It can read the whole file, so it runs off the state queue.
+    /// The id of the card when the tail holds a new reply and a prompt came between the card and that reply, so the
+    /// reply is not of the card's turn. A hookless Codex can write the card, other text, and its reply in one turn, so a
+    /// new reply alone shows nothing. It is nil too when sbd can't tell, as when the reply or the prompt has no time.
+    /// `offset` is what the tail's caller adds to a time of the conversation's machine to get sbd's time.
     func endedCard(_ tail: TranscriptTail?, in conversation: (any Conversation)?, offset: Int64) -> Int64? {
-      guard let card, let conversation, let reply = tail?.lastReply, !facts.value.hasRead(reply),
-        (try? conversation.hasPrompt(since: card.t - offset)) == true
+      guard let card, let conversation, let reply = tail?.lastReply, let at = tail?.lastReplyAt,
+        !facts.value.hasRead(reply), (try? conversation.hasPrompt(since: card.t - offset, until: at)) == true
       else { return nil }
       return card.id
     }
+  }
+
+  /// Whether sbd recorded a reply after it started the read that gave `tail`, and the tail's reply is no newer than
+  /// that one. `offset` is what turns the machine's time into sbd's. It runs on the state queue.
+  func isOvertaken(_ tail: TranscriptTail, _ known: KnownReply, _ e: Entry, offset: Int64) -> Bool {
+    guard e.facts.hasReply(after: known.facts.value) else { return false }
+    guard let at = tail.lastReplyAt, let recorded = e.lastReplyAt else { return true }
+    return at + offset <= recorded
   }
 
   /// It runs on the state queue.
@@ -340,16 +348,12 @@ extension Service {
         )
       }
       queue.sync {
-        guard let e = entries[id] else { return }
-        let overtaken = e.facts.hasReply(after: check.known.facts.value)
+        guard entries[id] != nil else { return }
         for (paste, landed) in zip(check.pastes, landed) {
           settle(id, paste, landed: landed)
         }
         unsettled[id] = nil
-        if var tail {
-          if overtaken { tail.lastReply = nil }
-          applyTail(tail, to: id, offset: offset, endedCard: endedCard)
-        }
+        if let tail { applyTail(tail, to: id, offset: offset, endedCard: endedCard, known: check.known) }
       }
     }
   }
@@ -361,11 +365,15 @@ extension Service {
   /// sbd. The tail's time is the host's clock, moved to this Mac's clock and held at now. Newer activity alone
   /// counts only when it is more than `quietMs` newer. An `ack` and an `unack` write nothing to the transcript, so
   /// the tail's time is compared with the session's last activity besides them. `endedCard` is the id that
-  /// `KnownReply.endedCard` gave. The event names it, and the facts then drop that card. It runs on the state queue.
+  /// `KnownReply.endedCard` gave. The event names it, and the facts then drop that card. `known` is what sbd held when
+  /// the read began, and the tail's reply is ignored when `isOvertaken` says so. It runs on the state queue.
   func applyTail(
-    _ tail: TranscriptTail, to id: String, offset: Int64, quietMs: Int64 = 0, endedCard: Int64? = nil
+    _ tail: TranscriptTail, to id: String, offset: Int64, quietMs: Int64 = 0, endedCard: Int64? = nil,
+    known: KnownReply? = nil
   ) {
     guard let e = entries[id] else { return }
+    var tail = tail
+    if let known, isOvertaken(tail, known, e, offset: offset) { tail.lastReply = nil }
     let before = e.facts.lastActivity
     let activity = tail.lastActivity.map { min($0 &+ offset, nowMs()) } ?? 0
     let newer = activity - e.facts.lastActivityBesidesAck > quietMs

@@ -558,7 +558,12 @@ extension SessionFacts {
       dropDeliveredMessages()
     case "reconciled":
       if let ended = event.data[Triage.endedCardKey]?.int, sessionSummary != nil, Int64(ended) == sessionSummaryId {
+        // A turn began whose prompt sbd missed, so the facts that its prompt ends go too.
         dropSessionSummary()
+        acknowledgment = nil
+        // The prompt can be the pending question about the list, which the reply answers. A question that still waits
+        // in the queue is not that prompt.
+        if clarifying.map({ !$0.started && $0.paste == .waiting }) ?? true { decisionList?.stale = true }
       }
     case "sent":
       let message = TrackedMessage(
@@ -1227,9 +1232,9 @@ public enum Triage {
   }
 
   /// The part of `needsSummary` that reads no verdict. A caller that must evaluate the session first can check it
-  /// before that cost.
+  /// before that cost. A summary names the reply's event, so a reply that the store rejected waits for its stored id.
   public static func mayNeedSummary(_ facts: SessionFacts) -> Bool {
-    facts.lastStop != 0 && facts.triage == nil && facts.lastReply?.nonBlank != nil && !facts.promptSinceReply
+    facts.lastStop > 0 && facts.triage == nil && facts.lastReply?.nonBlank != nil && !facts.promptSinceReply
   }
 
   /// `brief` is the model's TL;DR of the card's plan, from `SessionFacts.planBrief(for:)`.
@@ -1491,6 +1496,23 @@ public enum Triage {
 
   /// The ref of the rule item that `verdict` gives.
   public static func ruleRef(_ verdict: Verdict) -> String { ruleItem(verdict).ref }
+
+  /// `data` with the refs of renamed replies replaced, wherever an event names an item. `renamed` maps the old event ids
+  /// to the new ones.
+  public static func renamingReplies(_ renamed: [Int64: Int64], in data: JSON) -> JSON {
+    guard !renamed.isEmpty else { return data }
+    let refs = Dictionary(uniqueKeysWithValues: renamed.map { (stopRef($0), stopRef($1)) })
+    func rename(_ value: JSON, key: String?) -> JSON {
+      switch value {
+      case .string(let ref) where key == "ref" || key == "item" || key == answersKey: .string(refs[ref] ?? ref)
+      case .object(let fields):
+        .object(Dictionary(uniqueKeysWithValues: fields.map { ($0, rename($1, key: $0)) }))
+      case .array(let values): .array(values.map { rename($0, key: nil) })
+      default: value
+      }
+    }
+    return rename(data, key: nil)
+  }
 
   /// The ref of the item of the reply that the event with this id carried, as `SessionFacts.lastReplyEvent` describes.
   static func stopRef(_ stop: Int64) -> String { "stop:\(stop)" }

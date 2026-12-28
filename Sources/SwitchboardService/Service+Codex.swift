@@ -147,7 +147,10 @@ extension Service {
         let adopted = e.session.claudeSessionId.isEmpty && entries[r.id]?.session.claudeSessionId.isEmpty == false
         if r.until != nil, !adopted, !r.failed { follow.settled = true }
         // Until the rollout holds a newer reply, each later read starts from this tail, so it can't bring the old one back.
-        if e.facts.hasReply(after: r.known.facts.value) { follow.tail?.tail.lastReply = nil }
+        if let tail = follow.tail?.tail, isOvertaken(tail, r.known, e, offset: 0) {
+          follow.tail?.tail.lastReply = nil
+          follow.tail?.tail.lastReplyAt = nil
+        }
         entries[r.id]?.codexFollow = follow
         if !r.session.claudeSessionId.isEmpty, e.session.claudeSessionId == r.session.claudeSessionId,
           let followed = follow.tail

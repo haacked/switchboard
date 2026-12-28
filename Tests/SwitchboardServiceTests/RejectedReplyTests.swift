@@ -20,7 +20,7 @@ import Testing
       }
       try home.blockWrites(to: "events")
       service.queue.sync { _ = service.record("s1", "Stop", ["last_assistant_message": .string(reply)]) }
-      try #require(try service.shownItem("s1").ref == "stop:0")
+      try #require(try service.shownItem("s1").ref.hasPrefix("stop:-"))
       try body(service) { try home.unblockWrites(to: "events") }
     }
   }
@@ -38,7 +38,7 @@ import Testing
       let stored = try service.store.events(session: "s1").map(\.kind)
       #expect(Array(stored.suffix(2)) == ["Stop", "note"])
       let ref = try service.shownItem("s1").ref
-      #expect(ref != "stop:0")
+      #expect(!ref.hasPrefix("stop:-"))
       #expect(try Self.replayed(service).namesAnswerableItem(ref))
       #expect(try Self.replayed(service).lastReply == Self.reply)
     }
@@ -54,7 +54,7 @@ import Testing
 
       #expect(try service.store.events(session: "s1").suffix(2).map(\.kind) == ["Stop", "reconciled"])
       let ref = try service.shownItem("s1").ref
-      #expect(ref != "stop:0")
+      #expect(!ref.hasPrefix("stop:-"))
       #expect(try Self.replayed(service).namesAnswerableItem(ref))
     }
   }
@@ -75,9 +75,10 @@ import Testing
 
       let live = try #require(service.queue.sync { service.entries["s1"]?.facts })
       let logged = try replayed(service)
-      #expect(live.lastReplyEvent != 0)
+      #expect(live.lastReplyEvent > 0)
       #expect(live.lastReplyEvent == logged.lastReplyEvent)
       #expect(live.lastStop == logged.lastStop)
+      #expect(live.lastAsk == logged.lastAsk)
       result = live
     }
     return try #require(result)
@@ -120,6 +121,77 @@ import Testing
     }
 
     #expect(facts.lastStop == 0)
+  }
+
+  /// Each fact names the reply that set it, whatever replies came after it.
+  @Test(arguments: ["\n", "Which tag?", "Done."])
+  func theKeptAskNamesTheReplyThatAsked(_ next: String) throws {
+    let facts = try Self.factsAfterRejecting { service in
+      for text in [Self.reply, next] { _ = service.record("s1", "Stop", ["last_assistant_message": .string(text)]) }
+    }
+
+    #expect(facts.lastAsk?.stop == ["\n": facts.lastReplyEvent - 1, "Which tag?": facts.lastReplyEvent][next])
+  }
+
+  /// The store rejects the replies of one kind, and takes the rest once it recovers. A replay reads events by their ids,
+  /// so a reply that is older than a stored event is lost.
+  @Test(arguments: [
+    ("Stop", ["reconciled", "note"]), ("reconciled", ["Stop", "note"]), ("none", ["Stop", "reconciled", "note"]),
+  ])
+  func theStoreKeepsEachReplyThatItTakes(_ rejected: String, _ stored: [String]) throws {
+    try withService(config: ["triage": ["enabled": false]]) { service, home in
+      try service.addLive("s1", name: "s1")
+      try home.blockWrites(to: "events")
+      service.queue.sync {
+        _ = service.record("s1", "Stop", ["last_assistant_message": .string(Self.reply)])
+        Self.read(service, "Which tag?")
+      }
+      try home.unblockWrites(to: "events")
+      try refuseEvents(rejected, home)
+
+      service.queue.sync { _ = service.record("s1", "note", [:]) }
+
+      #expect(try service.store.events(session: "s1").map(\.kind) == stored)
+    }
+  }
+
+  /// The tick stores the later reply. The earlier one can't follow it into the log.
+  @Test func aReplyOlderThanTheOneThatTheTickStoredIsDropped() throws {
+    try withService(config: ["triage": ["enabled": false]]) { service, home in
+      try service.addLive("s1", name: "s1")
+      try home.blockWrites(to: "events")
+      service.queue.sync {
+        _ = service.record("s1", "Stop", ["last_assistant_message": .string(Self.reply)])
+        Self.read(service, "Which tag?")
+      }
+      try home.unblockWrites(to: "events")
+      try refuseEvents("Stop", home)
+      Self.storeReply(service)
+      try allowEvents(home)
+
+      Self.storeReply(service)
+
+      #expect(try service.store.events(session: "s1").map(\.kind) == ["reconciled"])
+    }
+  }
+
+  /// The store recovers after sbd checked the user's answer and before it records the message.
+  @Test(arguments: [true, false])
+  func anAnswerCheckedBeforeTheReplyWasStoredHoldsItsItem(anotherEventComesFirst: Bool) throws {
+    try Self.withRejectedStop { service, restore in
+      let old = try service.shownItem("s1").ref
+      try restore()
+
+      let sent = try service.queue.sync {
+        if anotherEventComesFirst { try service.recordStored("s1", "note") }
+        return try service.recordStored("s1", "sent", ["text": "Yes", "delivery": "queued", "answers": .string(old)])
+      }
+
+      let ref = try service.shownItem("s1").ref
+      #expect(ref != old)
+      #expect(sent.data["answers"]?.string == ref)
+      #expect(try service.shownItem("s1").answerHeld)
+    }
   }
 
   /// The session records no other event, so only the tick can store its reply.
@@ -192,16 +264,37 @@ import Testing
     }
   }
 
+  /// Folding the Stop records `unhighlighted`. The store takes that event, so the Stop can't follow it.
+  @Test func anEventThatTheRejectedReplyCausesComesAfterIt() throws {
+    try withService(config: ["triage": ["enabled": false]]) { service, home in
+      try service.addLive("s1", name: "s1")
+      try refuseEvents("Stop", home)
+      service.queue.sync {
+        service.entries["s1"]?.session.done = true
+        service.entries["s1"]?.session.highlighted = true
+        _ = service.record("s1", "Stop", ["last_assistant_message": .string(Self.reply)])
+      }
+      try allowEvents(home)
+
+      Self.storeReply(service)
+
+      let kinds = try service.store.events(session: "s1").map(\.kind)
+      #expect(kinds.contains("unhighlighted"))
+      #expect(!kinds.contains("Stop"))
+    }
+  }
+
   @Test func aStoreThatStillRejectsChangesNothing() throws {
     try Self.withRejectedStop { service, restore in
+      let lost = try service.shownItem("s1").ref
       Self.storeReply(service)
-      #expect(try service.shownItem("s1").ref == "stop:0")
+      #expect(try service.shownItem("s1").ref == lost)
 
       try restore()
       for _ in 1...2 { Self.storeReply(service) }
 
       #expect(try service.store.events(session: "s1", kinds: ["Stop"]).count == 1)
-      #expect(try service.shownItem("s1").ref != "stop:0")
+      #expect(!(try service.shownItem("s1").ref.hasPrefix("stop:-")))
     }
   }
 }
