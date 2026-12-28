@@ -64,7 +64,8 @@ import Testing
   private static func factsAfterRejecting(
     before: (Service) -> Void = { _ in }, _ rejected: (Service) -> Void
   ) throws -> SessionFacts {
-    try withResult { service, home in
+    var result: SessionFacts?
+    try withService(config: ["triage": ["enabled": false]]) { service, home in
       try service.addLive("s1", name: "s1")
       service.queue.sync { before(service) }
       try home.blockWrites(to: "events")
@@ -77,13 +78,8 @@ import Testing
       #expect(live.lastReplyEvent != 0)
       #expect(live.lastReplyEvent == logged.lastReplyEvent)
       #expect(live.lastStop == logged.lastStop)
-      return live
+      result = live
     }
-  }
-
-  private static func withResult<T>(_ body: (Service, Home) throws -> T) throws -> T {
-    var result: T?
-    try withService(config: ["triage": ["enabled": false]]) { service, home in result = try body(service, home) }
     return try #require(result)
   }
 
@@ -147,11 +143,10 @@ import Testing
       service.queue.sync { Self.read(service, Self.reply) }
       try allowEvents(home)
 
-      let id = try #require(HostEventID("01700000000000000000-4242-abcd"))
       let recorded = try service.queue.sync {
         try service.hook(
           ["session": "s1", "payload": ["hook_event_name": "Notification", "message": "hi"]],
-          stamp: HostEventStamp(id: id, site: .host("mini"), t: 1_000))
+          stamp: PauseHookGateTests.stamp)
       }
       try #require(recorded != nil)
 

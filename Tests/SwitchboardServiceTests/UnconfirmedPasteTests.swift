@@ -1419,12 +1419,12 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
       let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start.", at: .minuteAgo))
       try Self.writeCard(b)
       let known = b.service.queue.sync { b.service.knownReply(b.service.entries[id]!) }
+      let card = try #require(known.card)
       let rollout = CodexRollout(path: b.rolloutPath, machine: b.service.mac.machine)
       let tail = rollout.tail()
 
       #expect(known.endedCard(tail, in: rollout, offset: 0) == nil)
-      #expect(known.endedCard(tail, in: rollout, offset: 120_000) == known.card?.id)
-      #expect(known.card != nil)
+      #expect(known.endedCard(tail, in: rollout, offset: 120_000) == card.id)
     }
   }
 
