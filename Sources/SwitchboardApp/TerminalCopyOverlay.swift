@@ -195,22 +195,18 @@ final class TerminalCopyOverlay: NSResponder {
   /// Shows the buttons on the block under the pointer, or hides them.
   private func place() {
     let terminal = host.terminal
-    let rowCount = terminal.terminalDimensions.rows
-    guard let pointer, !dragging, rowCount > 0, !terminal.selectionActive else { return hide() }
-    let cellHeight = terminal.getOptimalFrameSize().height / CGFloat(rowCount)
-    guard cellHeight > 0 else { return hide() }
-    let size = terminal.bounds.size
-    let row = Self.row(at: pointer.y, cellHeight: cellHeight, height: size.height)
-    guard let block = blocks.first(where: { $0.rows.contains(row) }) else { return hide() }
+    guard let pointer, !dragging, let cellHeight, !terminal.selectionActive else { return hide() }
+    let row = Self.row(at: pointer.y, cellHeight: cellHeight, height: terminal.bounds.height)
+    guard let block = blocks.first(where: { $0.rows.contains(row) }), let area = area(of: block) else { return hide() }
     let changed = block != shown
     shown = block
     if changed, copiedUntil == nil { showCopyLabel() }
-    let topRight = host.convert(
-      Self.topRight(row: block.rows.lowerBound, cellHeight: cellHeight, size: size), from: terminal)
-    button.setFrameOrigin(NSPoint(x: topRight.x - button.frame.width, y: topRight.y - button.frame.height))
+    button.setFrameOrigin(
+      NSPoint(x: area.maxX - Self.inset - button.frame.width, y: area.maxY - button.frame.height))
     button.isHidden = false
     diagramButton.setFrameOrigin(
-      NSPoint(x: button.frame.minX - 4 - diagramButton.frame.width, y: topRight.y - diagramButton.frame.height))
+      NSPoint(
+        x: button.frame.minX - Self.inset - diagramButton.frame.width, y: area.maxY - diagramButton.frame.height))
     diagramButton.isHidden = !block.isMermaid
   }
 
@@ -220,9 +216,30 @@ final class TerminalCopyOverlay: NSResponder {
     Int((height - y) / cellHeight)
   }
 
-  /// The button's top right corner in the terminal's coordinates, inset from the pane's right edge.
-  static func topRight(row: Int, cellHeight: CGFloat, size: NSSize) -> NSPoint {
-    NSPoint(x: size.width - 4, y: size.height - CGFloat(row) * cellHeight)
+  /// The rectangle of `rows` across the terminal, in its coordinates.
+  static func rect(rows: ClosedRange<Int>, cellHeight: CGFloat, size: NSSize) -> NSRect {
+    NSRect(
+      x: 0, y: size.height - CGFloat(rows.upperBound + 1) * cellHeight, width: size.width,
+      height: CGFloat(rows.count) * cellHeight)
+  }
+
+  /// The space between the copy button and the pane's right edge, and between the two buttons.
+  private static let inset: CGFloat = 4
+
+  /// The height of a row, or nil before the terminal has a size.
+  private var cellHeight: CGFloat? {
+    let rows = host.terminal.terminalDimensions.rows
+    guard rows > 0 else { return nil }
+    let height = host.terminal.getOptimalFrameSize().height / CGFloat(rows)
+    return height > 0 ? height : nil
+  }
+
+  /// The rectangle of the block's rows in the host's coordinates.
+  private func area(of block: TerminalBlock) -> NSRect? {
+    cellHeight.map {
+      host.convert(
+        Self.rect(rows: block.rows, cellHeight: $0, size: host.terminal.bounds.size), from: host.terminal)
+    }
   }
 
   private func hide() {
@@ -264,22 +281,8 @@ final class TerminalCopyOverlay: NSResponder {
   }
 
   @objc private func openDiagram() {
-    guard let shown, shown.isMermaid, case .text(let source) = shown.copy else { return }
-    let terminal = host.terminal
-    let rowCount = terminal.terminalDimensions.rows
-    guard rowCount > 0 else { return }
-    let cellHeight = terminal.getOptimalFrameSize().height / CGFloat(rowCount)
-    showDiagram(
-      source,
-      host.convert(Self.rect(rows: shown.rows, cellHeight: cellHeight, size: terminal.bounds.size), from: terminal)
-    )
-  }
-
-  /// The rectangle of `rows` across the pane in the terminal's coordinates.
-  static func rect(rows: ClosedRange<Int>, cellHeight: CGFloat, size: NSSize) -> NSRect {
-    NSRect(
-      x: 0, y: size.height - CGFloat(rows.upperBound + 1) * cellHeight, width: size.width,
-      height: CGFloat(rows.count) * cellHeight)
+    guard let shown, shown.isMermaid, case .text(let source) = shown.copy, let area = area(of: shown) else { return }
+    showDiagram(source, area)
   }
 
   /// The popover belongs to the host and not to the button, which hides once the pointer moves into the popover.
@@ -287,9 +290,12 @@ final class TerminalCopyOverlay: NSResponder {
     // AppKit raises an exception for a popover on a view that has no window.
     guard host.window != nil else { return }
     popover?.close()
+    let content = NSHostingController(rootView: DiagramList(sources: [source]))
+    // By default the popover opens at the content's minimum size.
+    content.sizingOptions = .preferredContentSize
     let popover = NSPopover()
     popover.behavior = .transient
-    popover.contentViewController = NSHostingController(rootView: DiagramList(sources: [source]))
+    popover.contentViewController = content
     popover.show(relativeTo: rect, of: host, preferredEdge: .minY)
     self.popover = popover
   }

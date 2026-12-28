@@ -2,9 +2,6 @@ import Testing
 
 @testable import SwitchboardCore
 
-/// The row where the block starts in `screen` and `screenCutByBottom`.
-private let firstRow = 2
-
 /// Pads each row with trailing spaces, as the terminal reports it.
 private func padded(_ rows: [String]) -> [String] {
   rows.map { $0 + String(repeating: " ", count: max(0, 80 - $0.count)) }
@@ -117,9 +114,8 @@ private let longRows = [
         "",
         "    B --> C[End]",
       ])
-    let lastRow = firstRow + label.count + 4
     #expect(
-      TerminalBlocks.find(rows: rows, messages: [message(longDiagram)]) == [code(firstRow...lastRow, longDiagram)])
+      TerminalBlocks.find(rows: rows, messages: [message(longDiagram)]) == [code(2...(6 + label.count), longDiagram)])
   }
 
   @Test func aDiagramInAnEarlierMessageMatches() {

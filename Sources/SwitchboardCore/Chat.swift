@@ -76,6 +76,9 @@ public struct ChatMessage: Codable, Equatable, Sendable {
     public var label: String { self == .user ? "You" : "Claude" }
   }
 
+  /// How many of a transcript's last messages `chat-log` reads for a request without a limit.
+  public static let defaultLogLimit = 50
+
   public var role: Role
   public var text: String
   /// When the message was written, in ms since the epoch.

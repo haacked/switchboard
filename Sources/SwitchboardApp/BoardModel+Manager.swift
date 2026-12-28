@@ -45,9 +45,17 @@ extension BoardModel {
     return logged.contains(reply) ? logged : [reply] + logged
   }
 
-  /// Reads a project chat's log for `diagramTexts(for:)`. A Manager conversation's status strip reads its own log.
-  func loadDiagramLog(for session: SessionSummary) {
-    if session.kind == .chat { loadChatLog(session.id) }
+  /// Reads the log of a Manager conversation or a project chat, which `managerStatus(for:)` and `diagramTexts(for:)`
+  /// use.
+  func loadConversationLog(_ session: SessionSummary) {
+    if session.kind.isUserConversation { loadChatLog(session.id) }
+  }
+
+  /// When the session view reads the conversation's log again. The key leaves out lastActivity, which every tool call
+  /// changes. The log reloads only when the reply or the state changes, and when a `/clear` or a `/resume` gives the
+  /// session another conversation, whose transcript is another file.
+  static func conversationLogKey(_ session: SessionSummary) -> String {
+    "\(session.claudeSessionId)/\(session.lastReply?.count ?? 0)/\(session.state)/\(session.since)"
   }
 
   /// Ends the conversation. With `new`, it opens a new one in its place and selects it. Without it, the

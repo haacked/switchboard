@@ -177,6 +177,7 @@ struct SessionView: View {
         model.shownSession = nil
       }
     }
+    .task(id: BoardModel.conversationLogKey(session)) { model.loadConversationLog(session) }
     .task(id: TerminalOpen(session, retry: ui.terminalRetry)) {
       // `open` refuses a session whose worktree is gone, set aside, or waits for a resume.
       guard session.hasTerminals else { return connection.dropTerminals() }
@@ -252,7 +253,6 @@ struct SessionView: View {
           ReplyDiagramsButton(texts: model.diagramTexts(for: session), kind: session.kind)
         }
         .task(id: TriageDetail.replyKey(session)) { model.loadReply(session) }
-        .task(id: ManagerStatusStrip.logKey(session)) { model.loadDiagramLog(for: session) }
         TerminalPane(
           command: terminals.attachCommand(.claude),
           onExit: session.host == nil ? nil : { [started = Date()] in reattachRemote(terminals, started: started) },

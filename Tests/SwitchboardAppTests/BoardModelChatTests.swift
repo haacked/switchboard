@@ -98,12 +98,12 @@ import Testing
   }
 
   @Test(arguments: SessionKind.allCases)
-  func onlyAProjectChatReadsItsLogForTheDiagramButton(kind: SessionKind) async {
+  func onlyAConversationOfTheUserReadsItsLog(kind: SessionKind) async {
     let session = ofKind(kind)
     let model = offlineModel()
-    let sent = await firstSent(model) { model.loadDiagramLog(for: session) }
+    let sent = await firstSent(model) { model.loadConversationLog(session) }
 
-    #expect(sent.op == (kind == .chat ? "chat-log" : "stop"))
+    #expect(sent.op == (kind == .chat || kind == .manager ? "chat-log" : "stop"))
   }
 
   @Test func openChatSelectsAChatThatExistsWithoutAskingSbd() {

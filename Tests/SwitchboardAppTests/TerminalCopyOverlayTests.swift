@@ -238,10 +238,7 @@ private let diagramMarkdown = """
   Flow:
 
   ```mermaid
-  graph TD
-    A[Start here] --> B{Is it a long label that wraps past the edge of the pane when drawn?}
-
-    B --> C[End]
+  \(longDiagram)
   ```
 
   Listed:
@@ -281,9 +278,7 @@ private final class HoveredPane {
     view.showCopyButtons(loadBlockSources)
     let rowCount = view.terminal.terminalDimensions.rows
     view.terminal.feed(text: rows.joined(separator: "\r\n"))
-    for _ in 0..<200 where !view.terminal.visibleRowsText(0..<rowCount).contains(where: { $0.contains(last) }) {
-      try? await Task.sleep(for: .milliseconds(10))
-    }
+    await settle { view.terminal.visibleRowsText(0..<rowCount).contains { $0.contains(last) } }
   }
 
   var cellHeight: CGFloat {
@@ -522,10 +517,10 @@ private final class HoveredPane {
     #expect(button.superview == nil)
   }
 
-  @Test func theButtonSitsOnTheBlocksFirstRowAtTheRightEdge() {
+  @Test func aBlocksRectangleCoversItsRowsAcrossTheTerminal() {
     #expect(
-      TerminalCopyOverlay.topRight(row: 3, cellHeight: 15, size: NSSize(width: 600, height: 310))
-        == NSPoint(x: 596, y: 265))
+      TerminalCopyOverlay.rect(rows: 3...5, cellHeight: 15, size: NSSize(width: 600, height: 310))
+        == NSRect(x: 0, y: 220, width: 600, height: 45))
   }
 
   @Test func rowsCountDownFromTheTopOfTheTerminal() {

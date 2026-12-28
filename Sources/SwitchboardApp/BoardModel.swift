@@ -2386,7 +2386,9 @@ final class BoardModel: ObservableObject {
   /// The transcript messages that the buttons over blocks match against. The count includes user messages, so fewer
   /// assistant messages come back. A conversation reaches as far back as its chat log. In other sessions 50 messages
   /// can span 20 MB of transcript, and a hover can read them every `TerminalCopyOverlay.fetchInterval`.
-  nonisolated static func blockSourceMessageCount(_ kind: SessionKind) -> Int { kind.isUserConversation ? 50 : 20 }
+  nonisolated static func blockSourceMessageCount(_ kind: SessionKind) -> Int {
+    kind.isUserConversation ? ChatMessage.defaultLogLimit : 20
+  }
 
   func messageDraft(for session: SessionSummary) -> MessageField.Draft {
     messageDrafts.draft(for: MessageDrafts.key(for: session))

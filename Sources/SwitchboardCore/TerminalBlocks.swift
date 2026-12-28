@@ -30,7 +30,7 @@ public struct TerminalBlock: Equatable, Sendable {
   public var rows: ClosedRange<Int>
   public var copy: Copy
   /// Whether `copy` holds the source of the one Mermaid diagram that the rows can show.
-  public var isMermaid = false
+  public var isMermaid: Bool
 
   public init(kind: SourceBlock.Kind, rows: ClosedRange<Int>, copy: Copy, isMermaid: Bool = false) {
     self.kind = kind
@@ -55,11 +55,14 @@ public struct BlockSources: Equatable, Sendable {
     var lineStarts: [Int]
     /// The row that Claude Code draws above the code when its highlighter doesn't know the language. Empty when the
     /// fence names no language.
-    var label: String
+    var label: [Character]
+
+    /// The other properties come from `block`.
+    static func == (a: Self, b: Self) -> Bool { a.block == b.block }
 
     init?(_ block: SourceBlock) {
       self.block = block
-      label = ClaudeScreen.squeezed(block.language ?? "")
+      label = Array(ClaudeScreen.squeezed(block.language ?? ""))
       key = []
       lineStarts = []
       for line in block.text.split(whereSeparator: \.isNewline) {
@@ -123,12 +126,11 @@ public enum TerminalBlocks {
       for row in run { taken[row] = true }
     }
 
-    let keys = rows.map(ClaudeScreen.squeezed)
+    let keys = rows.map { Array(ClaudeScreen.squeezed($0)) }
     var start = 0
     while start < rows.count {
       if let match = matchCode(at: start, keys: keys, taken: taken, codes: sources.codes) {
-        found.append(
-          TerminalBlock(kind: .code, rows: match.rows, copy: .text(match.text), isMermaid: match.isMermaid))
+        found.append(match)
         start = match.rows.upperBound + 1
       } else {
         start += 1
@@ -270,42 +272,32 @@ public enum TerminalBlocks {
   /// shows the block's start.
   ///
   /// Different blocks can match the same rows. A `…` can hide the part that differs, and then nothing matches. When
-  /// the screen's edge hides it, the newest block is the copy, and `isMermaid` is false because the drawn diagram
-  /// could be another one than the screen shows.
+  /// the screen's edge hides it, the copy is a block that shows whole, or else the newest one, and `isMermaid` is false
+  /// because the drawn diagram could be another one than the screen shows.
   private static func matchCode(
-    at start: Int, keys: [String], taken: [Bool], codes: [BlockSources.Code]
-  ) -> (rows: ClosedRange<Int>, text: String, isMermaid: Bool)? {
+    at start: Int, keys: [[Character]], taken: [Bool], codes: [BlockSources.Code]
+  ) -> TerminalBlock? {
     guard !taken[start], !keys[start].isEmpty, start == 0 || keys[start - 1].isEmpty else { return nil }
-    var candidates: [CodeMatch] = []
-    for code in codes {
-      candidates += codeMatches(code, at: start, keys: keys, taken: taken)
-      if start + 1 < keys.count, !code.label.isEmpty, keys[start] == code.label,
-        var match = walk(code, from: 0, at: start + 1, keys: keys, taken: taken)
-      {
-        match.rows = start...match.rows.upperBound
-        candidates.append(match)
-      }
-    }
+    let candidates = codes.flatMap { codeMatches($0, at: start, keys: keys, taken: taken) }
     // A longer block that starts with a shorter block's text is the one the rows show.
     let wholes = candidates.filter(\.whole)
     let pool = wholes.isEmpty ? candidates : wholes
-    guard let longest = pool.map(\.rows.count).max() else { return nil }
-    guard let best = pool.first(where: { $0.rows.count == longest }) else { return nil }
+    guard let best = pool.max(by: { $0.rows.count < $1.rows.count }) else { return nil }
     // The screen's edge can cut a longer block just where a whole shorter one ends, so every candidate that covers the
     // rows counts here.
-    let fits = candidates.filter { $0.rows.count >= longest }
+    let fits = candidates.filter { $0.rows.count >= best.rows.count }
     // String equality calls two spellings of a letter equal, and Mermaid can draw them differently.
     let agree = fits.allSatisfy { $0.code.text.unicodeScalars.elementsEqual(best.code.text.unicodeScalars) }
     guard agree || !fits.contains(where: \.cut) else { return nil }
-    return (
-      best.rows, best.code.text, agree && fits.contains { MarkdownBlock.isMermaid($0.code.language) }
-    )
+    return TerminalBlock(
+      kind: .code, rows: best.rows, copy: .text(best.code.text),
+      isMermaid: agree && fits.contains { MarkdownBlock.isMermaid($0.code.language) })
   }
 
-  /// The matches of `code` whose first line of code is the row `start`. Only rows from the top of the screen can show
-  /// a block's end without its start.
+  /// The matches of `code` whose first row is `start`, which shows its label or its code. Only rows from the top of the
+  /// screen can show a block's end without its start.
   private static func codeMatches(
-    _ code: BlockSources.Code, at start: Int, keys: [String], taken: [Bool]
+    _ code: BlockSources.Code, at start: Int, keys: [[Character]], taken: [Bool]
   ) -> [CodeMatch] {
     var origins: Set<Int> = [0]
     if start == 0 {
@@ -318,12 +310,19 @@ public enum TerminalBlocks {
         if !keys[row].isEmpty { origins.insert(code.key.count - shown) }
       }
     }
-    return origins.compactMap { walk(code, from: $0, at: start, keys: keys, taken: taken) }
+    var matches = origins.compactMap { walk(code, from: $0, at: start, keys: keys, taken: taken) }
+    if start + 1 < keys.count, keys[start] == code.label,
+      var match = walk(code, from: 0, at: start + 1, keys: keys, taken: taken)
+    {
+      match.rows = start...match.rows.upperBound
+      matches.append(match)
+    }
+    return matches
   }
 
   /// The match of `code` whose text from `origin` on starts at the row `start`, or nil when the rows show other text.
   private static func walk(
-    _ code: BlockSources.Code, from origin: Int, at start: Int, keys: [String], taken: [Bool]
+    _ code: BlockSources.Code, from origin: Int, at start: Int, keys: [[Character]], taken: [Bool]
   ) -> CodeMatch? {
     let last = keys.count - 1
     var position = origin
@@ -332,7 +331,7 @@ public enum TerminalBlocks {
     for row in start...last {
       if taken[row] { return nil }
       if !keys[row].isEmpty {
-        guard let step = advance(code, from: position, over: Array(keys[row])) else { return nil }
+        guard let step = advance(code, from: position, over: keys[row]) else { return nil }
         position = step.position
         compared += step.compared
         cut = cut || step.cut
@@ -341,7 +340,7 @@ public enum TerminalBlocks {
       guard atEnd || row == last else { continue }
       let whole = atEnd && origin == 0
       // The block's end needs a blank row below it, and rows that miss the start can't also miss the end.
-      guard atEnd ? row == last || keys[row + 1].isEmpty : origin == 0 else { return nil }
+      guard row == last || keys[row + 1].isEmpty, atEnd || origin == 0 else { return nil }
       guard whole && !cut || compared >= minimumPartial else { return nil }
       return CodeMatch(code: code.block, rows: start...row, whole: whole, cut: cut)
     }
@@ -355,11 +354,11 @@ public enum TerminalBlocks {
   ) -> (position: Int, compared: Int, cut: Bool)? {
     let rest = code.key[position...]
     if rest.starts(with: row) { return (position + row.count, row.count, false) }
-    guard let line = code.lineStarts.firstIndex(of: position) else { return nil }
-    let end = line + 1 < code.lineStarts.count ? code.lineStarts[line + 1] : code.key.count
+    guard row.last == "…", code.lineStarts.contains(position) else { return nil }
+    let end = code.lineStarts.first { $0 > position } ?? code.key.count
     // Claude Code can end a row with two `…` when a wide character meets the pane's edge.
     let shown = row.reversed().drop { $0 == "…" }.reversed()
-    guard shown.count < row.count, !shown.isEmpty, position + shown.count < end, rest.starts(with: shown) else {
+    guard !shown.isEmpty, position + shown.count < end, rest.starts(with: shown) else {
       return nil
     }
     return (end, shown.count, true)
