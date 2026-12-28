@@ -395,12 +395,15 @@ extension Instance {
     try waitForQueued(sbd, b.id, cap: 1)
 
     let terminals = try launch ? sbd.client.open(b.id) : sbd.client.terminals(b.id, launch: false)
+    // `attach` asks for the terminals again, which would make a missing pane.
+    try sbd.waitFor("the queued line") { try sbd.screen(b.id).contains(Service.queuedPaneMessage) }
     let detach = try sbd.attach(b.id)
     defer { detach() }
     let attached = try sbd.waitFor(
       "a client on b's pane", fetch: { try clients(sbd, terminals) }, until: { !$0.isEmpty })
 
-    // Until sbd's snapshot has the pane, the start takes another path, which sets the pane's line itself.
+    // The start calls `refreshClaudeDeadMessage` only when sbd's snapshot has the pane. Before that,
+    // `TerminalHost.create` sets the stopped line.
     try sbd.waitFor(b.id, "sbd to see the client") { $0.attached }
 
     #expect(try sbd.screen(b.id).contains(Service.queuedPaneMessage))
@@ -418,6 +421,24 @@ extension Instance {
     try sbd.stop(b.id)
     try sbd.waitFor("the stopped line") { try sbd.screen(b.id).contains(Service.stoppedPaneMessage) }
     #expect(try !sbd.screen(b.id).contains(Service.queuedPaneMessage))
+  }
+
+  /// tmux writes a pane's line only when its command exits, and the queued pane's command exited before the pause.
+  @Test func aPauseReplacesTheLineOfTheQueuedStartThatItDrops() throws {
+    let sbd = try instance(cap: 1)
+    _ = try busySession(sbd, name: "a", seconds: 60)
+    let b = try sbd.new(name: "b")
+    try waitForQueued(sbd, b.id, cap: 1)
+    _ = try sbd.client.open(b.id)
+    try sbd.waitFor("the queued line") { try sbd.screen(b.id).contains(Service.queuedPaneMessage) }
+
+    try sbd.pauseJSON(b.id)
+
+    try sbd.waitFor("the paused line") {
+      try sbd.screen(b.id).contains("Resume the session to start claude again.")
+    }
+    #expect(try !sbd.screen(b.id).contains(Service.queuedPaneMessage))
+    #expect(try sbd.launchEvents(b.id, after: 0).isEmpty)
   }
 
   /// sbd starts claude from a snapshot that lacks the pane, so tmux reports that the pane's session exists.

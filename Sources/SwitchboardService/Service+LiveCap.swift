@@ -137,11 +137,13 @@ extension Service {
     }
   }
 
-  /// Drops the start that the live cap queued for the session.
+  /// Drops the start that the live cap queued for the session. A caller that pauses the session stores the pause
+  /// first, because the pane then shows it.
   func dropQueuedStart(_ id: String) {
     entries[id]?.queuedSince = nil
     entries[id]?.queuedTrigger = nil
     entries[id]?.jumpedAt = nil
+    redrawQueuedPane(id)
   }
 
   /// Runs each site's live plan: it starts the queued starts that have a slot
@@ -179,6 +181,7 @@ extension Service {
           logLine("can't start queued \(id): \(error)")
           // The delay begins now, because `now` is from before the starts that this call ran.
           noteFailedRelaunch(id, error, now: nowMs())
+          redrawQueuedPane(id)
         }
       }
     }

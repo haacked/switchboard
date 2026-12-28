@@ -118,6 +118,8 @@ public final class Service {
     var queuedSince: Int64?
     /// What caused the queued start. It is set and cleared with `queuedSince`.
     var queuedTrigger: LaunchTrigger?
+    /// Whether the Claude pane shows the line of a queued start. A start of claude in the pane clears it.
+    var showsQueuedLine = false
     /// The `queuedSince` of the start that ran the current claude from the live cap's queue, or nil when claude
     /// started another way. While that start's message waits for its paste, the session stays in Waiting.
     var startedFromQueue: Int64?
@@ -2274,6 +2276,7 @@ public final class Service {
     if paneRow(id, .shell)?.dead == true { try closeShell(id) }
     if claudeState(id) == .stopped { try requireResumedFolder(session) }
     if entries[id]?.session.shellClosed != true { try startShell(id) }
+    // Showing a paused or reclaimed session starts nothing. The restore of a reclaimed session can take minutes.
     if launches, Service.heldPaneMessage(session) == nil, paneRow(id, .claude) == nil {
       try launch(id, prompt: nil, trigger: .open)
     }
@@ -2290,17 +2293,25 @@ public final class Service {
   }
 
   /// Creates a Claude pane without claude, so that a terminal can attach to it. A later launch starts claude in the
-  /// same pane, and the terminal stays attached. The pane shows why claude does not run. A keystroke in the pane of a
-  /// paused or reclaimed session starts nothing. Showing a reclaimed session starts no restore, which can take minutes.
+  /// same pane, and the terminal stays attached. The pane shows why claude does not run.
   private func createIdlePane(_ id: String, _ session: Session) throws {
     let queued = entries[id]?.queuedSince != nil
-    let message = Service.heldPaneMessage(session) ?? (queued ? Service.queuedPaneMessage : Service.stoppedPaneMessage)
+    let held = Service.heldPaneMessage(session)
+    let message = held ?? (queued ? Service.queuedPaneMessage : Service.stoppedPaneMessage)
     let terminals = try site(for: session).terminals()
     let name = paneName(id, .claude)
     try terminals.create(name, cwd: session.cwd, env: try newPaneEnv(id), command: "true", deadMessage: message)
-    // The next tick can run the queued start, and tmux starts no claude in a pane whose command still runs. A host
-    // gets no wait. Each check there takes an ssh command, and the start runs ssh commands before it uses the pane.
-    if queued, session.host == nil { poll(seconds: 2) { terminals.isDead(name) != false } }
+    entries[id]?.showsQueuedLine = queued && held == nil
+    // A start can follow at once, and tmux starts no claude in a pane whose command still runs. A host gets no wait.
+    // Each check there takes an ssh command, and the start runs ssh commands before it uses the pane.
+    if session.host == nil { poll(seconds: 2) { terminals.isDead(name) != false } }
+  }
+
+  /// Replaces the line of a queued start that will not run. tmux writes a pane's line only when the pane's command
+  /// exits, so this runs the idle pane's command again.
+  func redrawQueuedPane(_ id: String) {
+    guard let e = entries[id], e.showsQueuedLine, e.queuedSince == nil else { return }
+    logFailure("can't redraw the Claude pane of \(id)") { try createIdlePane(id, e.session) }
   }
 
   /// The text of a launch's `--append-system-prompt`, or nil to pass none. The triage prompt is written for work
@@ -2430,6 +2441,7 @@ public final class Service {
       try terminals.create(
         name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
     }
+    entries[id]?.showsQueuedLine = false
     markStarting(name)
     if !session.started {
       // Claude has the prompt now, so a throw would make the caller send it again.
