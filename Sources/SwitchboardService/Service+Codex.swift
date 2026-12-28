@@ -78,6 +78,8 @@ extension Service {
     var pastes: [UnconfirmedPastes.Paste]
     /// The newest of them that the rollout's user messages confirm, up to the newest turn end that this read reached.
     var taken: UnconfirmedPastes.Paste?
+    /// The turn end before which this read looked for the messages of `pastes`, or the one of an earlier read.
+    var searched: CodexRollout.TurnEnd?
     var threads: [CodexRollout.Meta]?
     /// Whether a read failed, so a read after codex exited must run again.
     var failed = false
@@ -120,17 +122,18 @@ extension Service {
     }
   }
 
-  /// Applies the reads that `readRollouts` did. It drops the read of a session whose unconfirmed pastes changed since
-  /// `codexReads`, because the read did not look for a paste that started since. The next tick then reads again.
+  /// Applies the reads that `readRollouts` did. A read did not look for a paste that started since `codexReads`. So
+  /// for a session whose unconfirmed pastes changed since, it confirms none, and the next read looks again.
   func applyCodexReads(_ done: [CodexRead]) {
     queue.sync {
       let now = nowMs()
       for r in done {
         guard let e = entries[r.id], e.facts.lastLaunch == r.follow.launch,
-          e.facts.hooksMissing || Self.exitedBeforeHookWait(e),
-          e.unconfirmedPastes.pastes.map(\.at) == r.pastes.map(\.at)
+          e.facts.hooksMissing || Self.exitedBeforeHookWait(e)
         else { continue }
         var follow = r.follow
+        let searched = e.unconfirmedPastes.pastes.map(\.at) == r.pastes.map(\.at)
+        if searched { follow.searched = r.searched }
         if r.scan {
           follow.nextScan = now + follow.scanGap
           follow.scanGap = min(follow.scanGap * 2, Self.codexScanMaxGapMs)
@@ -145,7 +148,7 @@ extension Service {
           let followed = follow.tail
         {
           applyTail(followed.tail, to: r.id, offset: 0, quietMs: codexActivityGapMs)
-          if let taken = r.taken, let end = followed.turnEnd {
+          if searched, let taken = r.taken, let end = r.searched {
             record(r.id, UnconfirmedPastes.takenEvent, UnconfirmedPastes.taken(taken, readTo: end.start))
           }
           let earlier = e.codexFollow.flatMap { $0.launch == follow.launch ? $0.tail?.turnEnd : nil }
@@ -210,29 +213,40 @@ extension Service {
     if !r.session.claudeSessionId.isEmpty,
       let rollout = (try? transcriptFile(r.session, named: r.named, on: mac.machine)) as? CodexRollout
     {
-      if rollout.path != r.follow.rollout { r.follow.tail = nil }
+      if rollout.path != r.follow.rollout {
+        r.follow.tail = nil
+        r.follow.searched = nil
+      }
       r.follow.rollout = rollout.path
-      let read = Self.readTail(of: rollout, after: r.follow.tail, pastes: r.pastes) { pastedText($0, r.id) }
+      let read = Self.readTail(of: rollout, after: r.follow.tail, searched: r.follow.searched, pastes: r.pastes) {
+        pastedText($0, r.id)
+      }
       r.follow.tail = read.tail
       r.taken = read.taken
+      r.searched = read.searched
       if read.failed { r.failed = true }
     }
     return r
   }
 
-  /// Reads what the rollout gained since `earlier`. When that shows a new turn end, it also finds the newest of the
-  /// pastes that the user messages before that end confirm. A removal before that end would stop codex while it works
-  /// on a message. When a read fails, the tail stays `earlier`, so the next read finds the same turn end as new and
-  /// looks for the messages again.
+  /// Reads what the rollout gained since `earlier`. `searched` is the turn end before which an earlier read looked for
+  /// the pastes' messages. When the newest turn end is another one, it finds the newest of the pastes that the user
+  /// messages before that end confirm, and returns that end as `searched`. A removal before that end would stop codex
+  /// while it works on a message. When only the read of the messages fails, the tail is the new one and `searched`
+  /// stays, so sbd applies what the tail shows and the next read looks for the messages again.
   static func readTail(
-    of rollout: CodexRollout, after earlier: CodexRollout.Followed?, pastes: [UnconfirmedPastes.Paste],
-    typed: (String) -> String
-  ) -> (tail: CodexRollout.Followed?, taken: UnconfirmedPastes.Paste?, failed: Bool) {
-    guard let followed = rollout.follow(earlier) else { return (earlier, nil, true) }
-    guard let end = followed.turnEnd, end != earlier?.turnEnd, !pastes.isEmpty else { return (followed, nil, false) }
-    let from = pastes.map { $0.offset ?? 0 }.min() ?? 0
-    guard let messages = rollout.userMessages(from: from, before: end.start) else { return (earlier, nil, true) }
-    return (followed, UnconfirmedPastes(pastes).newestTaken(by: messages, typed: typed), false)
+    of rollout: CodexRollout, after earlier: CodexRollout.Followed?, searched: CodexRollout.TurnEnd?,
+    pastes: [UnconfirmedPastes.Paste], typed: (String) -> String
+  ) -> (
+    tail: CodexRollout.Followed?, taken: UnconfirmedPastes.Paste?, searched: CodexRollout.TurnEnd?, failed: Bool
+  ) {
+    guard let followed = rollout.follow(earlier) else { return (earlier, nil, searched, true) }
+    guard let end = followed.turnEnd, end != searched else { return (followed, nil, searched, false) }
+    guard let from = pastes.map(\.offset).min() else { return (followed, nil, end, false) }
+    guard let messages = rollout.userMessages(from: from, before: end.start) else {
+      return (followed, nil, searched, true)
+    }
+    return (followed, UnconfirmedPastes(pastes).newestTaken(by: messages, typed: typed), end, false)
   }
 
   /// Records `action-required` when the pane's title starts or stops showing Codex's own approval dialog. While
@@ -301,6 +315,8 @@ struct CodexFollow {
   /// The thread's rollout, once a read found it.
   var rollout: String?
   var tail: CodexRollout.Followed?
+  /// The turn end before which a read looked for the messages of every unconfirmed paste.
+  var searched: CodexRollout.TurnEnd?
   /// Whether the reads after codex exited are done.
   var settled = false
 }

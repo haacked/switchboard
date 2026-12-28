@@ -299,7 +299,7 @@ private let rolloutWalks = [
     pastes: ["continue"], turns: ["another message"], left: ["continue"]),
   RolloutWalkRow(
     testDescription: "a turn without a time, with a measured size", pastes: ["continue"], turns: ["continue"],
-    timed: false, left: []),
+    timed: false, left: ["continue"]),
   RolloutWalkRow(
     testDescription: "a turn without a time, without a measured size", adopted: false, pastes: ["continue"],
     turns: ["continue"], timed: false, left: ["continue"]),
@@ -856,7 +856,8 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
   }
 
   /// The windows of the log ended long ago. claude can still submit the message, unless it stopped.
-  /// Without `delivered` in the log, the restart itself records the paste's outcome, which gives no time either.
+  /// Without `delivered` in the log, the restart itself records the paste's outcome. That gives more time unless the log
+  /// shows that claude ended.
   @Test(arguments: LoadedClaude.allCases, [true, false])
   func aRestartGivesTheMessageOfAClaudeThatMayRunMoreTime(_ claude: LoadedClaude, delivered: Bool) throws {
     try withSleepingChild { child in
@@ -888,7 +889,8 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
         let settled = try restarted.store.events(session: id, kinds: ["delivery_unknown"])
         #expect(settled.count == (delivered ? 0 : 1))
         #expect(entry.unconfirmedPastes.texts == ["keep this session"])
-        #expect(entry.unconfirmedPastes.waits(now: nowMs()) == claude.restarts)
+        let waits = claude.restarts || (claude == .clearedWithoutAPane && !delivered)
+        #expect(entry.unconfirmedPastes.waits(now: nowMs()) == waits)
       }
     }
   }
@@ -1033,29 +1035,35 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
     }
   }
 
-  /// The next read then finds the same turn end as new, and looks for the messages again.
-  @Test func aReadOfTheMessagesThatFailsKeepsTheEarlierTail() throws {
+  /// The tail is the new one, so sbd applies what it shows. The next read looks for the messages again.
+  @Test func aReadOfTheMessagesThatFailsIsDoneAgain() throws {
     let path = "\(try tempFolder())/rollout.jsonl"
     try rolloutTurn("ok").joined().write(toFile: path, atomically: true, encoding: .utf8)
     let machine = FailingRead()
     let rollout = CodexRollout(path: path, machine: machine)
     let paste = UnconfirmedPastes.Paste(text: "ok", at: 0, since: 0, offset: 0)
-    let read = { (earlier: CodexRollout.Followed?) in
-      Service.readTail(of: rollout, after: earlier, pastes: [paste]) { $0 }
+    let read = { (earlier: CodexRollout.Followed?, searched: CodexRollout.TurnEnd?) in
+      Service.readTail(of: rollout, after: earlier, searched: searched, pastes: [paste]) { $0 }
     }
-    let whole = read(nil)
+    let whole = read(nil, nil)
     try #require(whole.taken == paste && !whole.failed)
+    try #require(whole.searched != nil && whole.searched == whole.tail?.turnEnd)
 
     // The read of the messages is the last read of a call.
     machine.failing = machine.reads * 2
-    let failed = read(nil)
+    let failed = read(nil, nil)
 
     #expect(failed.failed)
-    #expect(failed.tail == nil)
+    #expect(failed.tail == whole.tail)
     #expect(failed.taken == nil)
-    let again = read(failed.tail)
+    #expect(failed.searched == nil)
+    let again = read(failed.tail, failed.searched)
     #expect(again.taken == paste)
-    #expect(again.tail == whole.tail)
+    #expect(again.searched == whole.searched)
+    let reads = machine.reads
+    let done = read(again.tail, again.searched)
+    #expect(done.taken == nil && !done.failed)
+    #expect(machine.reads == reads, "it looked for the messages before the same turn end twice")
   }
 
   /// The first one's message lies past the size that the second one measured.
@@ -1073,6 +1081,39 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
       b.expectOnlyARemovalWaits("while codex holds the second")
 
       try b.readRollout(adding: rolloutTurn("ok"))
+      #expect(b.unconfirmed == [])
+    }
+  }
+
+  /// The idle stop reads that time on the next tick, before the next read of the rollout.
+  @Test func aTurnEndStartsThePastesTimeAgainWhenAPasteStartedDuringTheRead() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.paste("keep this session")
+      try b.readRollout {
+        try b.paste("a second message")
+        b.endEveryWindow()
+        try b.addToRollout(rolloutTurn("another message"))
+      }
+
+      #expect(b.service.queue.sync { b.service.entries[id]!.unconfirmedPastes.waits(now: nowMs()) })
+      #expect(b.unconfirmed == ["keep this session", "a second message"])
+    }
+  }
+
+  /// The read looked only for the first paste. Confirming it would move the second one's offset past its own message.
+  @Test func aReadConfirmsNoPasteWhenAnotherOnesTurnEndedDuringIt() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.paste("first")
+      try b.readRollout {
+        try b.paste("ok")
+        try b.addToRollout(rolloutTurn("first") + rolloutTurn("ok"))
+      }
+      #expect(b.unconfirmed == ["first", "ok"])
+
+      b.service.followCodexRollouts()
+
       #expect(b.unconfirmed == [])
     }
   }

@@ -251,10 +251,11 @@ extension CodexRollout {
   }
 
   /// The user messages whose lines start at `offset` or later and before `end`, oldest first. It is nil when the
-  /// rollout can't be read.
+  /// rollout can't be read, or when the read gave fewer bytes than that range holds.
   public func userMessages(from offset: UInt64, before end: UInt64) -> [UserMessage]? {
     guard end > offset else { return [] }
-    guard let data = machine.read(path, from: offset, count: Int(end - offset)) else { return nil }
+    let count = Int(end - offset)
+    guard let data = machine.read(path, from: offset, count: count), data.count == count else { return nil }
     var messages: [UserMessage] = []
     var start = data.startIndex
     while start < data.endIndex {

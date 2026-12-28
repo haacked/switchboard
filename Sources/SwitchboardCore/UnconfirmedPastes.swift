@@ -15,24 +15,26 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
     /// The time of the `pasting` event, which no restart moves.
     public let at: Int64
     /// When sbd started to type, when the paste ended, when a turn last ended, or when sbd last restarted, whichever
-    /// came last. It is 0 after a restart of sbd that found no agent.
+    /// came last.
     public var since: Int64
-    /// The size of the agent's transcript when sbd started to type, or nil when sbd could not measure it. A read of
+    /// The size of the agent's transcript when sbd started to type, or 0 when sbd could not measure it. A read of
     /// the transcript that confirms an older paste raises it to the turn end that the read reached.
-    public var offset: UInt64?
+    public var offset: UInt64
     /// Whether the paste ended.
     public var ended = false
+    /// Whether the agent ended after the paste started.
+    public var agentEnded = false
 
     func counts(now: Int64) -> Bool { now - since < UnconfirmedPastes.windowMs }
 
     /// Whether the message of the rollout can be the one that this paste typed. `text` is what the paste typed,
-    /// without surrounding white space. A paste types before codex writes its message. A message without a time
-    /// shows that only to a paste with a measured size.
+    /// without surrounding white space. A paste types before codex writes its message. Only the message's time shows
+    /// that for a paste whose size sbd could not measure, so a message without a time is no paste's.
     func typed(_ message: CodexRollout.UserMessage, as text: String) -> Bool {
       guard !text.isEmpty, message.text.trimmingCharacters(in: .whitespacesAndNewlines) == text,
-        message.start >= offset ?? 0
+        message.start >= offset, let t = message.t
       else { return false }
-      return message.t.map { $0 >= at } ?? (offset != nil)
+      return t >= at
     }
   }
 
@@ -47,9 +49,7 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
     ["text": .string(paste.text), "at": .number(Double(paste.at)), "read_to": .number(Double(end))]
   }
 
-  private static func bytes(_ event: Event, _ key: String) -> UInt64? {
-    event.data[key]?.int.map { UInt64(max(0, $0)) }
-  }
+  private static func bytes(_ event: Event, _ key: String) -> UInt64 { UInt64(max(0, event.data[key]?.int ?? 0)) }
 
   public init(_ pastes: [Paste] = []) { self.pastes = pastes }
 
@@ -65,11 +65,11 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
   }
 
   /// Marks each paste as ended, because a paste does not outlast the sbd that ran it. sbd misses the hooks of the time
-  /// when it did not run, so with `agentMayRun`, the time of each paste starts again. An agent that does not run
-  /// submits nothing, so the time of each paste ends, also the time that an event of the restart gave it.
+  /// when it did not run, so with `agentMayRun`, the time of each paste starts again. Otherwise the time stays as it
+  /// is, because sbd can fail to see an agent that runs.
   public mutating func sbdRestarted(now: Int64, agentMayRun: Bool) {
     for index in pastes.indices { pastes[index].ended = true }
-    restart(now: agentMayRun ? now : 0)
+    if agentMayRun { restart(now: now) }
   }
 
   /// Folds the event into `facts` and then into the list. `now` is the time from which a paste counts.
@@ -80,6 +80,9 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
     // sbd can miss the start of a turn, so an event that ends one counts when the facts show no turn too. A claude
     // that exited submits nothing, and a new time would refuse the end of a conversation after its claude stopped.
     if turnRan || event.endsTurn || answerEndsTurn, !facts.turnRunning, !event.endsClaude { restart(now: now) }
+    if event.endsClaude {
+      for index in pastes.indices { pastes[index].agentEnded = true }
+    }
     let text = event.data["text"]?.string ?? ""
     switch event.kind {
     case "started", "resumed":
@@ -90,7 +93,9 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
       pastes.append(Paste(text: text, at: event.t, since: now, offset: Self.bytes(event, "transcript_bytes")))
     case "delivered", "delivery_unknown":
       if let index = pastes.lastIndex(where: { $0.text == text }) {
-        pastes[index].since = now
+        // An agent that ended submits nothing. sbd records the outcome of such a paste when it starts, or when the
+        // session's host connects again.
+        if facts.live || !pastes[index].agentEnded { pastes[index].since = now }
         pastes[index].ended = true
       }
     case "requeued":
@@ -99,7 +104,7 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
       // A payload without a prompt shows no text that claude submitted, so it confirms no paste.
       if let prompt = event.data["prompt"]?.string { confirm(prompt) }
     case Self.takenEvent:
-      confirm(text, at: Int64(event.data["at"]?.int ?? 0), readTo: Self.bytes(event, "read_to") ?? 0)
+      confirm(text, at: Int64(event.data["at"]?.int ?? 0), readTo: Self.bytes(event, "read_to"))
     default:
       break
     }
@@ -117,9 +122,7 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
   /// before `end` to a paste or to none, so each paste that is left needs a message past `end`.
   private mutating func confirm(_ text: String, at: Int64, readTo end: UInt64) {
     guard removeThrough({ $0.text == text && $0.at == at }) else { return }
-    for index in pastes.indices {
-      pastes[index].offset = max(pastes[index].offset ?? 0, end)
-    }
+    for index in pastes.indices { pastes[index].offset = max(pastes[index].offset, end) }
   }
 
   /// The newest paste that the rollout's user messages confirm, or nil. `messages` are in the rollout's order, and

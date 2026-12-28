@@ -73,7 +73,7 @@ struct RolloutMessagesRow: Sendable, CustomTestStringConvertible {
   }
 }
 
-private func paste(_ text: String, at: Int64 = 1_000, offset: UInt64? = 500) -> UnconfirmedPastes.Paste {
+private func paste(_ text: String, at: Int64 = 1_000, offset: UInt64 = 500) -> UnconfirmedPastes.Paste {
   UnconfirmedPastes.Paste(text: text, at: at, since: at, offset: offset)
 }
 
@@ -88,15 +88,18 @@ private let rolloutMessages = [
     "a message older than the paste, past the measured size", [paste("ok")], [userMessage("ok", t: 999)], taken: nil),
   RolloutMessagesRow("a message as old as the paste", [paste("ok")], [userMessage("ok", t: 1_000)], taken: 0),
   RolloutMessagesRow(
-    "a message without a time, past the measured size", [paste("ok")], [userMessage("ok", t: nil)], taken: 0),
+    "a message without a time, past the measured size", [paste("ok")], [userMessage("ok", t: nil)], taken: nil),
   RolloutMessagesRow(
-    "a message without a time, and no measured size", [paste("ok", offset: nil)], [userMessage("ok", t: nil)],
+    "a message without a time, for the newer of two pastes, which alone has a measured size",
+    [paste("ok", offset: 0), paste("ok", at: 1_500)], [userMessage("ok", t: nil)], taken: nil),
+  RolloutMessagesRow(
+    "a message without a time, and no measured size", [paste("ok", offset: 0)], [userMessage("ok", t: nil)],
     taken: nil),
   RolloutMessagesRow(
-    "an older message, and no measured size", [paste("ok", offset: nil)], [userMessage("ok", start: 0, t: 999)],
+    "an older message, and no measured size", [paste("ok", offset: 0)], [userMessage("ok", start: 0, t: 999)],
     taken: nil),
   RolloutMessagesRow(
-    "a newer message, and no measured size", [paste("ok", offset: nil)], [userMessage("ok", start: 0)], taken: 0),
+    "a newer message, and no measured size", [paste("ok", offset: 0)], [userMessage("ok", start: 0)], taken: 0),
   RolloutMessagesRow("a paste without text", [paste(" ")], [userMessage(" ")], taken: nil),
   RolloutMessagesRow("another text", [paste("ok")], [userMessage("ok, and rebase too")], taken: nil),
   RolloutMessagesRow("white space around the message", [paste("ok")], [userMessage(" ok\n")], taken: 0),
@@ -113,6 +116,50 @@ private let rolloutMessages = [
   RolloutMessagesRow(
     "A, B, A, and the messages of the first two", [paste("A"), paste("B"), paste("A")],
     [userMessage("A"), userMessage("B", start: 700)], taken: 1),
+]
+
+/// A paste, what the log holds after it, and what a restart of sbd at 40 s finds.
+struct RestartRow: Sendable, CustomTestStringConvertible {
+  var testDescription: String
+  var pasted: Int64 = 1_000
+  /// The event with which the agent ended, if the log holds one.
+  var exit: PasteLogStep?
+  /// When the log holds a SessionStart after that event, if it does.
+  var started: Int64?
+  /// When sbd records `delivery_unknown` for the paste, if it does.
+  var outcome: Int64?
+  var agentMayRun = false
+  var waits: Bool
+}
+
+private let exited = PasteLogStep(2_000, "exited")
+
+private let restarts = [
+  RestartRow(testDescription: "an exit, and the outcome at the restart", exit: exited, outcome: 39_999, waits: false),
+  RestartRow(
+    testDescription: "an exit, and a host's outcome after the restart", exit: exited, outcome: 70_000, waits: false),
+  RestartRow(
+    testDescription: "an exit in the log, and an agent that may run", exit: exited, outcome: 39_999, agentMayRun: true,
+    waits: true),
+  RestartRow(testDescription: "no exit in the log, and the outcome at the restart", outcome: 39_999, waits: true),
+  RestartRow(
+    testDescription: "no exit in the log, and a host's outcome after the restart", outcome: 70_000, waits: true),
+  RestartRow(testDescription: "no exit and no outcome, long after the paste", waits: false),
+  RestartRow(
+    testDescription: "a /clear whose SessionStart sbd missed, inside the paste's time", pasted: 38_000,
+    exit: PasteLogStep(38_500, "SessionEnd", ["reason": "clear"]), waits: true),
+  RestartRow(
+    testDescription: "a /clear whose SessionStart sbd missed, and the outcome at the restart",
+    exit: PasteLogStep(2_000, "SessionEnd", ["reason": "clear"]), outcome: 39_999, waits: true),
+  RestartRow(
+    testDescription: "an exit and a new SessionStart, and a host's outcome after the restart", exit: exited,
+    started: 2_500, outcome: 70_000, waits: true),
+  RestartRow(
+    testDescription: "a /clear and its SessionStart, and the outcome at the restart",
+    exit: PasteLogStep(2_000, "SessionEnd", ["reason": "clear"]), started: 2_500, outcome: 39_999, waits: true),
+  RestartRow(
+    testDescription: "an exit before the paste started", pasted: 3_000, exit: PasteLogStep(2_000, "exited"),
+    outcome: 39_999, waits: true),
 ]
 
 /// The payload of a UserPromptSubmit that does not submit the pasted message "ok".
@@ -321,15 +368,35 @@ private func cardHistory(_ answer: JSON, turnRan: Bool) -> [PasteLogStep] {
     #expect(fold([.pasting(1_000, text), .prompt(2_000, text)]).texts.isEmpty)
   }
 
-  // MARK: A restart of sbd
+  /// A read that confirms an older paste moves the offset of one whose size sbd could not measure. That shows nothing
+  /// about a message without a time.
+  @Test func aMessageWithoutATimeConfirmsNoPasteAfterAReadMovedItsOffset() {
+    let pastes = fold([.pasting(1_000, "A"), .pasting(2_000, "B"), taken(3_000, "A", at: 1_000, readTo: 300)])
 
-  /// An agent that does not run submits nothing, so an outcome that the restart records gives the paste no time.
-  @Test(arguments: [true, false]) func aRestartEndsTheTimeOfAPasteWhoseAgentDoesNotRun(agentMayRun: Bool) {
-    var pastes = fold([.pasting(1_000), PasteLogStep(50_000, "delivery_unknown", ["text": .string(message)])])
+    #expect(pastes.pastes.map(\.offset) == [300])
+    #expect(pastes.newestTaken(by: [userMessage("B", start: 400, t: nil)]) { $0 } == nil)
+  }
 
-    pastes.sbdRestarted(now: 50_001, agentMayRun: agentMayRun)
+  // MARK: The agent's exit
 
-    #expect(pastes.waits(now: 50_002) == agentMayRun)
+  /// An agent that exited after the paste started submits nothing, so the paste's outcome gives it no time. sbd
+  /// records that outcome when it starts, or later for a host. A restart shortens no time.
+  @Test(arguments: restarts) func aRestartGivesNoTimeToAPasteWhoseAgentExited(_ row: RestartRow) {
+    var facts = SessionFacts()
+    var pastes = UnconfirmedPastes()
+    let restart = 40_000 as Int64
+    var steps: [PasteLogStep] = [.pasting(row.pasted)]
+    if let exit = row.exit { steps.append(exit) }
+    if let started = row.started { steps.append(PasteLogStep(started, "SessionStart", ["source": "clear"])) }
+    steps.sort { $0.t < $1.t }
+    for event in eventLog(steps) { pastes.apply(event, with: &facts, now: event.t) }
+    let outcome = row.outcome.map { eventLog([PasteLogStep($0, "delivery_unknown", ["text": .string(message)])])[0] }
+
+    if let outcome, outcome.t < restart { pastes.apply(outcome, with: &facts, now: outcome.t) }
+    pastes.sbdRestarted(now: restart, agentMayRun: row.agentMayRun)
+    if let outcome, outcome.t > restart { pastes.apply(outcome, with: &facts, now: outcome.t) }
+
+    #expect(pastes.waits(now: max(restart, row.outcome ?? 0) + 1) == row.waits)
     #expect(pastes.texts == [message])
   }
 

@@ -200,9 +200,10 @@ public final class Service {
 
   /// Whether a message is queued for the session or on its way, so a prompt sent now could land in its turn.
   /// A launch's prompt stays on its way until SessionStart, for up to `startingMs`. A paste stays on its way until it
-  /// ends, however long it waits in the paste queue, and then for `inFlightMs`, even after claude exits. That time
-  /// starts again as `UnconfirmedPastes` says. The queue of a stopped claude in a session that is neither paused nor
-  /// reclaimed does not count. A send launches that claude, and the launch takes the queued messages in order before
+  /// ends, however long it waits in the paste queue, and then for `inFlightMs`, even after claude exits. When claude
+  /// exited after the paste started, that time counts from the paste's start. That time starts again as
+  /// `UnconfirmedPastes` says. The queue of a stopped claude in a session that is neither paused nor reclaimed does
+  /// not count. A send launches that claude, and the launch takes the queued messages in order before
   /// the new one. A claude that exits before its SessionStart leaves its queue for that next launch or for the tick's.
   /// A start that waits behind the live cap does count, because a send then only adds to the queue that the start
   /// delivers.
