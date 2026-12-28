@@ -115,11 +115,10 @@ extension Service {
   /// Puts a launch's prompt that claude never read at the front of the queue, so the next start delivers it before
   /// later messages. `sent` is the id of the prompt's `sent` event. The queued message keeps that event, so its
   /// paste keeps the send's details, such as `runHere`. It returns the message, or nil when there is none to queue or
-  /// `launchPromptPutBack` says that the last launch's prompt went back already. The caller records its text and its
-  /// `sent` id in an event. `SessionReplay` queues it at the front from that event, and the event sets
-  /// `launchPromptPutBack`.
+  /// `putBackPrompts` says that the prompt went back already. The caller records its text and its `sent` id in an event.
+  /// `SessionReplay` queues it at the front from that event, and the event adds it to `putBackPrompts`.
   func requeueLaunchPrompt(_ id: String, _ prompt: String?, sent: Int64?) -> QueuedMessage? {
-    guard let prompt, !prompt.isEmpty, entries[id]?.facts.launchPromptPutBack == false else { return nil }
+    guard let prompt, !prompt.isEmpty, entries[id]?.facts.putBackPrompts.contains(prompt) == false else { return nil }
     let message = QueuedMessage(text: prompt, sent: sentEvent(id, eventId: sent, text: prompt))
     entries[id]?.pending.insert(message, at: 0)
     return message

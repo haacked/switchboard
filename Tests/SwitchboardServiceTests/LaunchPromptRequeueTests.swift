@@ -557,6 +557,88 @@ import Testing
     }
   }
 
+  /// What sbd does after it loads a log that lacks an event that the store refused.
+  enum Then: Sendable {
+    case closeCard, refuse, hold
+  }
+
+  struct RefusedWrite: Sendable, CustomTestStringConvertible {
+    var testDescription: String
+    var log: [(kind: String, t: Int64, data: JSON)]
+    var then: [Then]
+    var queue: [String]
+  }
+
+  static let refusedWrites: [RefusedWrite] = {
+    func launch(_ prompt: String) -> (kind: String, t: Int64, data: JSON) {
+      ("resumed", 10_000, ["prompt": .string(prompt), "sent": .null])
+    }
+    func hold(_ prompt: String) -> (kind: String, t: Int64, data: JSON) {
+      ("sent", 11_000, ["text": .string(prompt), "delivery": "queued", "by": "you", "held": true, "first": true])
+    }
+    func delivered(_ prompt: String) -> [(kind: String, t: Int64, data: JSON)] {
+      ["pasting", "delivered"].map { ($0, 12_000, ["text": .string(prompt)]) }
+    }
+    func dialog(_ prompt: JSON, launchedAt launch: Int64) -> (kind: String, t: Int64, data: JSON) {
+      ("trust_dialog", 21_000, ["folder": "/tmp", "launch": .number(Double(launch)), "prompt": prompt])
+    }
+    return [
+      RefusedWrite(
+        testDescription: "a second launch",
+        log: [launch("old"), hold("old")] + delivered("old") + [dialog("new", launchedAt: 20_000)],
+        then: [.closeCard], queue: ["new"]),
+      RefusedWrite(
+        testDescription: "a second launch at the first one's time",
+        log: [launch("old"), hold("old")] + delivered("old") + [dialog("new", launchedAt: 10_000)],
+        then: [.closeCard], queue: ["new"]),
+      RefusedWrite(
+        testDescription: "a second launch whose prompt a pause held",
+        log: [launch("old"), hold("new"), dialog("new", launchedAt: 20_000)],
+        then: [.closeCard], queue: ["new"]),
+      RefusedWrite(
+        testDescription: "a second launch without a prompt",
+        log: [launch("old"), hold("old"), dialog(.null, launchedAt: 20_000)],
+        then: [.closeCard, .hold], queue: ["old"]),
+      RefusedWrite(
+        testDescription: "the answer to an earlier launch's dialog",
+        log: [launch("old"), dialog("old", launchedAt: 10_000), launch("new")],
+        then: [.closeCard, .refuse], queue: ["new", "old"]),
+      RefusedWrite(
+        testDescription: "the answer to an earlier launch's dialog, before a pause",
+        log: [launch("old"), dialog("old", launchedAt: 10_000), launch("new")],
+        then: [.closeCard, .hold], queue: ["new", "old"]),
+      RefusedWrite(
+        testDescription: "the answer to an earlier launch's dialog, between two pauses",
+        log: [launch("old"), dialog("old", launchedAt: 10_000), launch("new"), hold("new")],
+        then: [.closeCard, .hold], queue: ["old", "new"]),
+    ]
+  }()
+
+  /// `record` keeps the effect of an event that the store refused only until a restart.
+  @Test(arguments: refusedWrites)
+  func aRestartAfterARefusedWriteQueuesEachPromptOnce(_ row: RefusedWrite) throws {
+    try withService { service, _ in
+      try Self.addSession(service)
+      for event in row.log {
+        _ = try service.store.append(Event(session: "s1", t: event.t, kind: event.kind, data: event.data))
+      }
+      try service.load()
+
+      for step in row.then {
+        switch step {
+        case .closeCard:
+          let card = try #require(service.queue.sync { service.entries["s1"]?.facts.startupDialogCard })
+          service.queue.sync { service.closeStartupDialog(card) }
+        case .refuse: try Self.run([.requeue], service)
+        case .hold: try Self.run([.hold], service)
+        }
+      }
+
+      #expect(Self.pending(service).map(\.text) == row.queue)
+      try Self.expectTheReplayAgrees(service)
+    }
+  }
+
   // MARK: A send or a start before the tick reads the dead pane
 
   /// claude exited at the trust dialog, and a send comes before the tick closes the card. The launch's prompt goes

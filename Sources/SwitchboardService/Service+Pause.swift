@@ -469,12 +469,12 @@ extension Service {
   }
 
   func holdUnreadLaunchPrompt(_ id: String, _ e: Entry) {
-    guard !e.facts.hookSinceLaunch, !e.facts.launchPromptPutBack,
+    guard !e.facts.hookSinceLaunch,
       // `closeStartupDialog` puts the prompt back when a startup dialog's card is open.
       e.facts.startupDialogCard == nil,
       // sbd can't tell whether a claude at a startup screen that it can't read took the prompt.
       e.facts.startupScreen == nil,
-      let prompt = e.facts.lastLaunchPrompt, !prompt.isEmpty
+      let prompt = e.facts.lastLaunchPrompt, !prompt.isEmpty, !e.facts.putBackPrompts.contains(prompt)
     else { return }
     // The held message keeps the author, `from`, `runHere`, and the answered card of the prompt's own `sent` event. A
     // new session's first prompt has no `sent` event, so its launch event records the author and `from`.
