@@ -1532,7 +1532,8 @@ public final class Service {
   /// `stamp` is set for an event that a host's shim made. Such an event is recorded with its id and its own
   /// time. The result is nil, and nothing is recorded, when the id is already recorded. It throws, and
   /// records nothing, when the store can't keep the event.
-  /// `ranAt` is when claude ran the hook, on sbd's clock. The event's own time can be later.
+  /// `ranAt` is a time on sbd's clock that is not after the moment claude ran the hook. The event's own time can be
+  /// later.
   /// `ancestry` holds the `sb hook` process that sent the event and its parents, nearest first. The result is nil,
   /// and nothing is recorded, for an event of another conversation that a claude other than the Claude pane's own
   /// sent, as `isOtherClaude` decides. Such a claude inherited `SB_SESSION_ID`, so its events would move the session to its conversation.
@@ -1735,15 +1736,20 @@ public final class Service {
   }
 
   /// The `keysLostSince` of the claude that `event` ends. claude reads no keys once its SessionEnd hook runs, so the
-  /// hook's time serves. That event's own time can be later than the end of claude, because sbd takes it after a wait
-  /// for the state queue, and `applyHostEvent` moves it to the time of the session's last event. sbd records `exited`
-  /// when it notices the exit and `stopped` after the signal's command returns, so the last time at which sbd knows
-  /// that claude ran stands in for those.
+  /// time at which the hook's process started serves. That event's own time can be later than the end of claude,
+  /// because sbd takes it after the hook reached sbd and waited for the state queue, and `applyHostEvent` moves it to
+  /// the time of the session's last event. sbd records `exited` when it notices the exit and `stopped` after the
+  /// signal's command returns, so the last time at which sbd knows that claude ran stands in for those.
   private static func keysLostSince(_ event: Event, ranAt: Int64?, _ e: Entry) -> Int64? {
     let ran = [e.seenRunning, e.facts.lastLaunch].compactMap(\.self).max()
     switch event.kind {
     case "exited": return ran
-    case "SessionEnd": return ranAt ?? event.t
+    case "SessionEnd":
+      let at = ranAt ?? event.t
+      // A hook that seems older than the last launch is the hook of an earlier claude, or its time is too early. Its
+      // time would put text of the claude before on a card. The event ends `claudeRuns` either way, so no later
+      // `exited` can set the value for the launched claude.
+      return at < (e.facts.lastLaunch ?? at) ? ran : at
     default: return ran.map { min($0, event.t) } ?? event.t
     }
   }
@@ -2382,10 +2388,12 @@ public final class Service {
     session.manualMode == true ? [] : settings.args(current: config.claudeArgs)
   }
 
-  /// Ends an open startup dialog's card, and records `exited` for a claude that ended without a hook. It does nothing
-  /// while claude runs or starts, or while sbd can't read its host.
+  /// Ends an open startup dialog's card, and records `exited` for a claude that ended without a hook. A SessionEnd of
+  /// a host that waits for its turn is applied first, so it is not taken for a missing hook. It does nothing while
+  /// claude runs or starts, or while sbd can't read its host.
   func noteExit(_ id: String, now: Int64) {
     guard claudeState(id) == .stopped else { return }
+    applyWaitingHostEvents(id)
     // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     // A claude that dies before its SessionStart while its launch prompt is pending needs the event too. Without it,

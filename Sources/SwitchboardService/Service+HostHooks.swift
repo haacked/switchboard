@@ -123,6 +123,15 @@ extension Service {
     for (id, payload) in due { applyWaitingHostEvent(session, id, payload) }
   }
 
+  /// Applies every waiting event of the session now, lowest id first. `noteExit` calls it for a dead pane. A
+  /// SessionEnd that waits for its turn then ends claude with its own time, before sbd records the exit itself.
+  func applyWaitingHostEvents(_ session: String) {
+    guard var buffer = hostEvents[session] else { return }
+    let due = buffer.flush()
+    hostEvents[session] = buffer
+    for (id, payload) in due { applyWaitingHostEvent(session, id, payload) }
+  }
+
   /// Applies an event that no hook waits on. A failure is logged. The event stays in the host's spool.
   private func applyWaitingHostEvent(_ session: String, _ id: HostEventID, _ payload: JSON) {
     logFailure("can't record the hook event \(id) of \(session)") { _ = try applyHostEvent(session, id, payload) }
@@ -141,11 +150,14 @@ extension Service {
   )? {
     guard let key = entries[session]?.session.siteKey else { return nil }
     guard HostHook.kind(payload) != nil else { throw Service.notAClaudeHook(key.host) }
-    let offset = sites.site(key)?.clockOffsetMs ?? 0
+    let site = sites.site(key)
+    let offset = site?.clockOffsetMs ?? 0
     let last = try store.lastEventTime(session: session) ?? 0
     let now = nowMs()
-    let ranAt = min(id.ms &+ offset, now)
-    let t = min(max(ranAt, last), now)
+    // `offset` holds the time that the setup took after the host read its clock, so it can move the hook past the
+    // keys that the user typed after it.
+    let ranAt = min(id.ms &+ (site?.earliestClockOffsetMs ?? offset), now)
+    let t = min(max(id.ms &+ offset, last), now)
     return try hook(
       ["session": .string(session), "payload": payload], stamp: HostEventStamp(id: id, site: key, t: t), ranAt: ranAt)
   }

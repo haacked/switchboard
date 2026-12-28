@@ -93,9 +93,6 @@ private final class Pane {
   var wakes = 0
   var clipboard: String?
   var clipboardReads = 0
-  /// Whether the clipboard gets other contents each time the pane asks whether it changed.
-  var clipboardKeepsChanging = false
-  private var clipboardChanges = 0
 
   init(stopped: Bool = false, holding: Bool = false, queued: Bool = false) {
     program = Program(view.terminal, in: view)
@@ -104,10 +101,6 @@ private final class Pane {
     terminal.clipboardText = { [unowned self] in
       clipboardReads += 1
       return clipboard
-    }
-    terminal.clipboardChanges = { [unowned self] in
-      if clipboardKeepsChanging { clipboardChanges += 1 }
-      return clipboardChanges
     }
     update(stopped: stopped, queued: queued)
   }
@@ -367,7 +360,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
 
   /// SwiftTerm pastes from the user's clipboard. This pane has no program, so that text goes nowhere. The one read is
   /// for the record of what went to the terminal.
-  @Test func aRunningPaneLeavesAPasteToSwiftTerm() {
+  @Test func aPasteIntoARunningPaneEndsTheMarkedTextAndReadsTheClipboardOnce() {
     let pane = Pane()
     defer { pane.program.close() }
     pane.clipboard = "from the test"
@@ -386,46 +379,71 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
   /// What the clipboard holds when the user pastes into a running pane.
   struct Clipboard: Sendable, CustomTestStringConvertible {
     var text: String?
-    /// Whether another app changes the clipboard while SwiftTerm pastes from it.
-    var changes = false
-    var recorded: [HeldInput.Key]
+    /// Whether the program asked for bracketed pastes, as claude does.
+    var bracketed = false
+    /// Whether an input method composes text when the paste arrives.
+    var composing = false
+
+    var recorded: [HeldInput.Key] { text.flatMap { $0.isEmpty ? nil : [.paste($0)] } ?? [] }
 
     var testDescription: String {
-      "\(text.map { "\"\($0)\"" } ?? "no text")\(changes ? ", changed during the paste" : "")"
+      "\(text.map { "\"\($0)\"" } ?? "no text")\(bracketed ? ", bracketed" : "")\(composing ? ", composing" : "")"
     }
   }
 
-  /// SwiftTerm reads the clipboard itself, so the record holds the app's own read only when both read the same.
+  /// SwiftTerm's own `paste` reads the clipboard of this Mac, which a test must not change. So the reference is its
+  /// `pasteText` on a view without the overrides. The program gets the stub's text only when the pane read the
+  /// clipboard once, for the program and for the record.
   @Test(arguments: [
-    Clipboard(text: "fix the build", recorded: [.paste("fix the build")]),
-    Clipboard(text: "private note", changes: true, recorded: []),
-    Clipboard(text: "", recorded: []),
-    Clipboard(text: nil, recorded: []),
+    Clipboard(text: "fix the build"),
+    Clipboard(text: "fix the build", bracketed: true),
+    Clipboard(text: "one\ntwo"),
+    Clipboard(text: "one\ntwo", bracketed: true),
+    Clipboard(text: "private note", bracketed: true, composing: true),
+    Clipboard(text: ""),
+    Clipboard(text: "", bracketed: true),
+    Clipboard(text: nil),
+    Clipboard(text: nil, bracketed: true),
   ])
-  func aPasteIntoARunningPaneIsRecordedOnlyWithTheTextThatSwiftTermRead(_ clipboard: Clipboard) {
+  func aPasteIntoARunningPaneSendsAndRecordsTheOneTextThatItRead(_ clipboard: Clipboard) async throws {
     let pane = Pane()
-    defer { pane.program.close() }
+    let plain = LocalProcessTerminalView(frame: frame)
+    let reference = Program(plain, in: plain)
+    defer {
+      pane.program.close()
+      reference.close()
+    }
+    try await pane.program.start()
+    try await reference.start()
+    if clipboard.bracketed {
+      pane.terminal.feed(text: "\u{1B}[?2004h")
+      plain.feed(text: "\u{1B}[?2004h")
+    }
     pane.clipboard = clipboard.text
-    pane.clipboardKeepsChanging = clipboard.changes
+    if clipboard.composing { pane.compose("´") }
 
-    pane.terminal.paste(self)
+    let expected = try await reference.bytes { plain.pasteText(clipboard.text ?? "") }
+    let sent = try await pane.program.bytes { pane.terminal.paste(self) }
 
+    #expect(sent == expected)
+    if let text = clipboard.text, !text.isEmpty { #expect(!sent.isEmpty) }
     #expect(pane.recorded == clipboard.recorded)
     #expect(pane.taken.isEmpty)
     #expect(pane.clipboardReads == 1)
+    #expect(!pane.terminal.hasMarkedText())
   }
 
-  /// A hold takes the app's own read, and SwiftTerm reads nothing.
-  @Test func aPasteIntoAHoldTakesTheClipboardAlsoWhileItChanges() {
+  /// A hold takes the app's own read, and the program gets nothing.
+  @Test func aPasteIntoAHoldTakesTheClipboard() {
     let pane = Pane(stopped: true, holding: true)
     defer { pane.program.close() }
     pane.clipboard = "fix the build"
-    pane.clipboardKeepsChanging = true
 
     pane.terminal.paste(self)
 
     #expect(pane.taken == [.paste("fix the build")])
     #expect(pane.recorded.isEmpty)
+    #expect(pane.clipboardReads == 1)
   }
 
   @Test func composingInARunningPaneSendsTheCommittedText() async throws {

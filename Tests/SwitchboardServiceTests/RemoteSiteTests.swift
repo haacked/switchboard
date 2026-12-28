@@ -589,6 +589,10 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       #expect((facts.python as NSString).lastPathComponent == "python3")
       #expect(facts.shell.hasPrefix("/"))
       #expect(abs(facts.clockOffsetMs) < 5_000)
+      // The setup's command left before the host read its clock.
+      let earliest = try #require(b.site.earliestClockOffsetMs)
+      #expect(earliest < facts.clockOffsetMs)
+      #expect(facts.clockOffsetMs - earliest < 5_000)
       #expect(b.site.facts == facts)
       #expect(b.site.setupError == nil)
     }

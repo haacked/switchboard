@@ -269,10 +269,11 @@ extension Service {
   }
 
   /// Whether the session may have a running claude on record: claude reported a SessionStart with no end after
-  /// it, or sbd launched claude and has seen neither its SessionStart nor its exit.
+  /// it, or sbd launched claude and has seen neither its SessionStart nor its exit. The SessionEnd of `/clear` or
+  /// `/resume` is no end.
   func mayRunClaude(_ e: Entry) -> Bool {
     let launched = e.facts.lastLaunch.map { $0 > (e.facts.lastStart ?? 0) && $0 > (e.facts.lastExit ?? 0) } ?? false
-    return e.facts.live || launched
+    return e.facts.claudeRuns || launched
   }
 
   /// Connects each host that a session needs and whose link is disconnected. It records `link_down` for the
