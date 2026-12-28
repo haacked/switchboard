@@ -416,6 +416,11 @@ public enum ClaudeScreen {
     ["folder", "folder and its repository", "repository"].contains { isItem(item, "Yes, I trust this \($0)") }
   }
 
+  /// Each last menu item of the trust dialog, and the footer below it.
+  static let trustDialogEnds = [
+    "folder", "folder and its repository", "repository", "repository and my home folder",
+  ].map { (item: "Yes, I trust this \($0)", footer: "enter to confirm · esc to cancel") }
+
   /// Whether a menu item is the trust dialog's No, which exits claude.
   public static func isTrustNo(_ item: String) -> Bool { isItem(item, "No, exit") }
 

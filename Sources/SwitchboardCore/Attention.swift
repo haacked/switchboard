@@ -101,8 +101,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var lastLaunchPrompt: String?
   /// What caused the last launch, when it resumed a conversation.
   public var lastResumeTrigger: LaunchTrigger?
-  /// The launch whose trust dialog opened a trust card. sbd opens one card
-  /// per launch.
+  /// The launch whose trust dialog opened a trust card. sbd opens no second card for it, unless `trust_closed` with
+  /// `left` cleared this and the dialog shows again.
   public var trustLaunch: Int64?
   /// Whether claude exited at the workspace trust dialog since its last launch.
   public var exitedAtTrust = false
@@ -131,13 +131,14 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// A launch and any hook of the main session clear it. A SessionEnd leaves `.exited` as it is.
   public var startupScreen: StartupScreen?
   /// Whether sbd recorded that the last launch's claude ended, and whether a message was sent since. `launch_ended`,
-  /// `trust_closed`, and `servers_closed` record an end too, when no earlier event did. A launch and `running` clear
-  /// it.
+  /// `trust_closed`, and `servers_closed` record an end too, when no earlier event did and they have no `left`. A
+  /// launch and `running` clear it.
   public var launchEnd: LaunchEnd?
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
   /// window. A built-in command's paste does not set it, because Claude Code sends no UserPromptSubmit for one.
-  /// `requeued` clears it, and so do `trust_closed` and `servers_closed`, because each moves the message to the queue.
+  /// `requeued` clears it, and so do `trust_closed` and `servers_closed` without `left`, because each moves the
+  /// message to the queue.
   /// For a Codex session that runs none of sbd's hooks, `rollout-turn-ended` clears it once the rollout shows the
   /// prompt's turn ended.
   public var promptOnItsWaySince: Int64?

@@ -25,14 +25,14 @@ extension Service {
   }
 
   /// Reads the Claude pane of each claude that runs with no hook since its launch, and records the startup dialog that
-  /// it shows, which opens a card, or that sbd can't read the screen. It captures the screens off the state queue.
+  /// it shows, which opens a card, that the dialog of an open card left, or that sbd can't read the screen. It captures
+  /// the screens off the state queue.
   /// A session whose rows it can't capture counts as blank, and its dialogs still open their cards.
   /// Claude can end after the read of the snapshot that shows it running, and tmux keeps the pane of an ended claude.
   /// So a count ends when that read began. The time that the tick's other checks and the captures take adds nothing.
   func noteStartupDialogs() {
     let screens = claudeScreens(rows: true) { e in
       !e.facts.hookSinceLaunch && supports(.promptBox, e.session)
-        && (e.facts.startupDialogCard == nil || trustDialogDue(e) || serversDialogDue(e))
     }
     guard !screens.isEmpty else { return }
     let readings = screens.map { s in s.rows.map { ClaudeScreen.startupReading(s.screen, rows: $0) } ?? .blank }
@@ -41,34 +41,24 @@ extension Service {
         guard let e = entries[s.id], e.facts.lastLaunch == s.launch, !e.facts.hookSinceLaunch else { continue }
         noteTrustDialog(s.id, e, screen: s.screen)
         noteServersDialog(s.id, e, screen: s.screen)
+        // It comes before `noteStartupScreen`, so the check that closes the card can start the count that holds off a
+        // stop.
+        if reading != .blank, let rows = s.rows { noteStartupDialogLeft(s.id, screen: s.screen, rows: rows) }
         noteStartupScreen(s.id, reading, launch: s.launch, now: s.seen, captured: nowMs())
       }
     }
   }
 
-  private func trustDialogDue(_ e: Entry) -> Bool {
-    // The servers dialog follows the trust dialog, so a launch that showed it is past the trust dialog.
-    supports(.trustDialog, e.session) && e.facts.serversLaunch != e.facts.lastLaunch
-      && startupDialogDue(e.facts, shown: e.facts.trustLaunch, card: e.facts.trustCard)
-  }
-
-  private func serversDialogDue(_ e: Entry) -> Bool {
-    supports(.dialogTyping, e.session)
-      && startupDialogDue(e.facts, shown: e.facts.serversLaunch, card: e.facts.serversCard)
-  }
-
-  /// Whether sbd reads the pane for a dialog that the launch `shown` last opened a card for. The dialog opens one card
-  /// per launch. While its open card can only be answered in the terminal, sbd checks again, because a larger pane can
-  /// show text that a small one wrapped or cut.
-  private func startupDialogDue(_ f: SessionFacts, shown: Int64?, card: Card?) -> Bool {
-    shown != f.lastLaunch || card?.needsTerminal == true
-  }
-
-  /// Records `trust_dialog` when the screen of the session's last launch shows the trust dialog.
+  /// Records `trust_dialog` when the screen of the session's last launch shows the trust dialog. The dialog opens one
+  /// card per launch, and another when it shows again after `noteStartupDialogLeft` closed the first. A card that only
+  /// the terminal can answer gives way once sbd reads all of the dialog, because a larger pane can show text that a
+  /// small one wrapped or cut.
   private func noteTrustDialog(_ id: String, _ e: Entry, screen: String) {
     let f = e.facts
-    guard trustDialogDue(e), let trust = ClaudeScreen.dialog(screen).flatMap(ClaudeScreen.trustDialog),
-      f.trustLaunch != f.lastLaunch || trust.repository != .unnamed
+    // The servers dialog follows the trust dialog, so a launch that showed it is past the trust dialog.
+    guard supports(.trustDialog, e.session), f.serversLaunch != f.lastLaunch,
+      let trust = ClaudeScreen.dialog(screen).flatMap(ClaudeScreen.trustDialog),
+      f.trustLaunch != f.lastLaunch || (f.trustCard?.needsTerminal == true && trust.repository != .unnamed)
     else { return }
     var data = launchPromptData(id, f)
     // A dialog whose folder sbd can't read still opens a card, which names the session's folder.
@@ -77,16 +67,29 @@ extension Service {
     record(id, "trust_dialog", .object(data))
   }
 
-  /// Records `servers_dialog` when the screen of the session's last launch shows the new MCP servers dialog.
+  /// Records `servers_dialog` when the screen of the session's last launch shows the new MCP servers dialog, by the
+  /// rules of `noteTrustDialog`.
   private func noteServersDialog(_ id: String, _ e: Entry, screen: String) {
     let f = e.facts
-    guard serversDialogDue(e), let dialog = ClaudeScreen.serversDialog(screen),
-      f.serversLaunch != f.lastLaunch || dialog.isComplete
+    guard supports(.dialogTyping, e.session), let dialog = ClaudeScreen.serversDialog(screen),
+      f.serversLaunch != f.lastLaunch || (f.serversCard?.needsTerminal == true && dialog.isComplete)
     else { return }
     var data = launchPromptData(id, f)
     data["count"] = dialog.count.map { .number(Double($0)) }
     data["servers"] = .array(dialog.servers.map(JSON.string))
     record(id, "servers_dialog", .object(data))
+  }
+
+  /// Closes the open trust or new MCP servers card, with `left` in its kind's `closedEvent`, at the second check in a
+  /// row that shows claude past the dialog, as after an answer in the terminal. The caller passes only a screen
+  /// that isn't blank, of a claude that still ran after the capture, because an exit at the dialog must put the launch's
+  /// prompt back.
+  private func noteStartupDialogLeft(_ id: String, screen: String, rows: String) {
+    guard let f = entries[id]?.facts, let card = f.trustCard ?? f.serversCard, let event = card.kind.closedEvent
+    else { return }
+    let past = ClaudeScreen.isPastStartupDialog(card.kind, screen, rows: rows)
+    guard entries[id]?.startupDialogs.check(card: card.id, shown: !past) == true else { return }
+    record(id, event, ["card": .number(Double(card.id)), "left": true])
   }
 
   /// The launch fields of a startup dialog's event: the launch, its prompt, and the id of the prompt's `sent` event.
