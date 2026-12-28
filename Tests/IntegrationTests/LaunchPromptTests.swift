@@ -25,10 +25,12 @@ import Testing
     #expect(try sbd.triage().map(\.id).contains(s.id))
   }
 
-  @Test func aClaudeThatEndsBeforeTakingTheLaunchPromptNeedsYou() throws {
+  /// Claude Code sends no UserPromptSubmit for a built-in command such as `/compact`.
+  @Test(arguments: ["hello", "/compact"])
+  func aClaudeThatEndsBeforeTakingTheLaunchPromptNeedsYou(_ prompt: String) throws {
     let sbd = try Instance()
     sbd.hold("hold-start")
-    let s = try sbd.new(prompt: "hello", name: "killed")
+    let s = try sbd.new(prompt: prompt, name: "killed")
     let pid = try #require(try sbd.waitFor(s.id, "claude to run") { $0.claudePid != nil }.claudePid)
     try #require(try sbd.get(s.id).state == .working)
 

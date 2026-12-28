@@ -4424,8 +4424,13 @@ public final class Service {
       // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
       if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
       // sbd records `exited` for a claude that dies before its SessionStart while its launch prompt is pending.
-      // Without the event, the session reads Working until `launchPromptWindowMs` passes.
-      if live || entries[id]?.facts.launchPromptPending(now: now) == true { record(id, "exited") }
+      // Without the event, the session reads Working until `launchPromptWindowMs` passes. A built-in command is never
+      // pending, but `launchPromptUnread` counts it.
+      if live || entries[id]?.facts.launchPromptPending(now: now) == true
+        || entries[id]?.facts.launchPromptUnread == true
+      {
+        record(id, "exited")
+      }
       // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
       entries[id]?.startedFromQueue = nil
       // A relaunch for a held message would start the turn that the pause holds back.

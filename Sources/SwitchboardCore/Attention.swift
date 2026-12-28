@@ -156,7 +156,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   }
 
   /// Whether the last launch passed a prompt to an agent that has sent no hook and has not ended since.
-  var launchPromptUnread: Bool {
+  public var launchPromptUnread: Bool {
     guard lastLaunchPrompt?.isEmpty == false, !hookSinceLaunch else { return false }
     return lastExit.map { $0 < (lastLaunch ?? 0) } ?? true
   }
@@ -1137,8 +1137,9 @@ public enum Attention {
       ?? replyVerdict(facts.askReply ?? "")
   }
 
-  /// Needs you for a claude that refused to start or that can't take a message. An open permission prompt or question
-  /// also hides the prompt box, and its own verdict says what to do.
+  /// Needs you for a claude that refused to start, that stopped at a startup screen that sbd can't read, or that can't
+  /// take a message. An open permission prompt or question also hides the prompt box, and its own verdict says what to
+  /// do.
   static func stuckClaudeVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
     if let refusal = launchRefusalVerdict(session, facts) { return refusal }
     if let screen = facts.startupScreen { return screen == .exited ? startupExitVerdict : startupScreenVerdict }

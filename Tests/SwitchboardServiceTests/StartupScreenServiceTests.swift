@@ -205,9 +205,9 @@ import Testing
 
   // MARK: Reading the pane
 
-  /// A tmux whose panes all show a dialog that sbd has no reader for.
+  /// A tmux whose panes all show a dialog that sbd has no reader for. It logs each capture to a file beside itself.
   static let tmux = """
-    case "$*" in *capture-pane*) cat <<'END'
+    case "$*" in *capture-pane*) echo capture >>"$0.captures"; cat <<'END'
     ────────────────────────────────────────
      Try the new renderer?
 
@@ -220,10 +220,11 @@ import Testing
 
   /// Runs the check of the startup screens on a claude whose pane shows that dialog, at the start and at the end of the
   /// limit. `prepare` runs on the state queue before the first check. With `failing`, tmux can't capture the pane at
-  /// the end of the limit, and one more check follows once it can. The result holds what each later check left.
+  /// the end of the limit, and one more check follows once it can. `known` holds what each later check left, and
+  /// `captured` tells whether tmux captured a pane.
   private func checks(
     failing: Bool = false, _ prepare: @escaping @Sendable (Service) throws -> Void = { _ in }
-  ) throws -> [[Bool?]] {
+  ) throws -> (known: [[Bool?]], captured: Bool) {
     let b = try SaveBench()
     try b.add(b.work())
     let stub = "\(b.home.path)/tmux-stub"
@@ -247,21 +248,26 @@ import Testing
         known.append(try Self.screenEvents(service).map { $0.data["known"]?.bool })
       }
     }
-    return known
+    // The bench deletes its folder when it goes away.
+    let captured = withExtendedLifetime(b) { FileManager.default.fileExists(atPath: "\(stub).captures") }
+    return (known, captured)
   }
 
   @Test func sbdReadsThePaneOfAClaudeThatSentNoHook() throws {
-    #expect(try checks() == [[false]])
+    let result = try checks()
+
+    #expect(result.known == [[false]])
+    #expect(result.captured)
   }
 
   @Test func aFailedCaptureNeitherRecordsNorEndsTheCount() throws {
-    #expect(try checks(failing: true) == [[], [false]])
+    #expect(try checks(failing: true).known == [[], [false]])
   }
 
   /// An unknown dialog can follow a known one.
   @Test(arguments: ["trust_dialog", "servers_dialog"])
   func sbdReadsThePaneAfterAStartupCardWasAnswered(_ dialog: String) throws {
-    let known = try checks { service in
+    let result = try checks { service in
       let launch = try #require(service.entries["s1"]?.facts.lastLaunch)
       service.record("s1", dialog, ["launch": .number(Double(launch)), "prompt": "hello", "folder": "/w/repo"])
       let card = try #require(service.entries["s1"]?.facts.startupDialogCard)
@@ -269,7 +275,7 @@ import Testing
       try #require(service.entries["s1"]?.facts.startupDialogCard == nil)
     }
 
-    #expect(known == [[false]])
+    #expect(result.known == [[false]])
   }
 
   /// The relaunch carries no prompt, so a stop at the screen would lose the launch's prompt.
@@ -300,10 +306,16 @@ import Testing
   }
 
   @Test func sbdDoesNotReadThePaneAfterAHook() throws {
-    #expect(try checks { $0.record("s1", "SessionStart", ["source": "startup"]) } == [[]])
+    let result = try checks { $0.record("s1", "SessionStart", ["source": "startup"]) }
+
+    #expect(result.known == [[]])
+    #expect(!result.captured)
   }
 
   @Test func sbdDoesNotReadThePaneOfACodexSession() throws {
-    #expect(try checks { $0.entries["s1"]?.session.agent = .codex } == [[]])
+    let result = try checks { $0.entries["s1"]?.session.agent = .codex }
+
+    #expect(result.known == [[]])
+    #expect(!result.captured)
   }
 }
