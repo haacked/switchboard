@@ -1413,6 +1413,24 @@ extension FollowThroughTests {
 
 // MARK: rm and report
 
+/// What happens while a message waits for its paste, so that no in-flight window from the start of the wait is left.
+enum PasteDelay: String, CaseIterable, Sendable, CustomTestStringConvertible {
+  case outlastsTheWindow
+  case anotherTurnEnds
+
+  var testDescription: String { rawValue }
+
+  func pass(_ sbd: Instance, _ s: SessionSummary) throws {
+    switch self {
+    case .outlastsTheWindow: try sbd.advanceClock(11_000)
+    case .anotherTurnEnds:
+      try sbd.postHook(
+        s.id, "UserPromptSubmit", ["prompt": "<task-notification>done</task-notification>", "prompt_id": "report"])
+      try sbd.postHook(s.id, "Stop", ["prompt_id": "report", "last_assistant_message": "The job is done."])
+    }
+  }
+}
+
 extension FollowThroughTests {
   @Test func rmOnDoneRemovesTheSession() throws {
     let sbd = try Instance()
@@ -1425,6 +1443,33 @@ extension FollowThroughTests {
     try sbd.waitFor("the wait to go", timeout: 30) { try operatorsWait(sbd, wait) == nil }
     #expect(try resolvedEvent(sbd, wait)?.data["action"]?["kind"]?.string == "rm")
     try expectNoSentToOperator(sbd)
+  }
+
+  /// The stub's `hold` keeps claude from confirming the message after its paste landed. sbd holds the removal through
+  /// that gap and removes the session after the message's turn.
+  @Test(arguments: PasteDelay.allCases)
+  func rmHoldsForAMessageThatLandedAndThatClaudeHasNotConfirmed(_ delay: PasteDelay) throws {
+    let sbd = try Instance()
+    let kid = try sbd.idleSession(name: "kid")
+    let wait = try arm(sbd, ["--kind", "session", "--target", kid.id, "--state", "done", "--then", "rm"])
+    let message = "keep this session"
+    sbd.hold("hold")
+    sbd.hold("hold-paste")
+    try sbd.sb("send", kid.id, message)
+    try sbd.waitFor(kid.id, "the message to leave the queue") { ($0.heldMessages ?? 0) == 0 }
+    try delay.pass(sbd, kid)
+    try sbd.release("hold-paste")
+    try sbd.waitFor("the paste to land") { try !sbd.events(kid.id, "delivered", text: message).isEmpty }
+
+    try sbd.sb("done", kid.id)
+
+    try waitForStatus(sbd, wait, .held)
+    #expect(try operatorsWait(sbd, wait)?.actionStatus?.reason == "a message waits for kid")
+    #expect(try sbd.get(kid.id).live)
+    sbd.hold("report")
+    try sbd.waitFor(kid.id, "the reply to the message", timeout: 30) { $0.lastReply == "Done: \(message)" }
+    try sbd.advanceClock(Self.pastHoldRetry)
+    try sbd.waitFor("the removal", timeout: 30) { try !sessionIds(sbd).contains(kid.id) }
   }
 
   /// Only the user ends a conversation, so an rm action on a Manager conversation asks for judgment and removes

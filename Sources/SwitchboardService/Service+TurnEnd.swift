@@ -152,6 +152,8 @@ extension Service {
   /// Whether sbd holds a message for the session: one in its queue, one whose paste has not ended, or one that
   /// starts a turn and that claude has not confirmed. The job would drop it with the session. A built-in command such
   /// as `/compact` starts no turn, and a launch with one is never confirmed, so it counts only while its paste runs.
+  /// `Entry.pasteUnconfirmed` is left out. claude can submit a message with other text in the prompt, and that prompt
+  /// does not confirm the paste. If the message asked the session to remove itself, sbd would then refuse the request.
   func messageWaits(_ e: Entry) -> Bool {
     !e.pending.isEmpty || e.pastesOpen > 0 || e.inFlight?.startsTurn == true
   }

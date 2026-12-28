@@ -30,19 +30,48 @@ public struct InboxRequest: Codable, Equatable, Sendable, SeenVerdict {
   /// subagent, or a Monitor.
   public var launchedInTurn: Bool?
 
-  /// Whether claude's prompt is the request's message. claude shows each
-  /// attached image as `[Image #n]` after the text, so only those may follow
-  /// the message. Any other text after it makes another prompt.
+  /// Whether claude's prompt is the request's message. A launch can put `/plan ` before the message, so the prompt
+  /// may start with it.
   static func isPrompt(_ prompt: String, of message: String) -> Bool {
-    matches(prompt, message) || matches(PermissionMode.withoutPlanCommand(prompt), message)
+    [prompt, PermissionMode.withoutPlanCommand(prompt)].contains {
+      $0 == message || (imageMarks(in: $0, after: message) ?? 0) > 0
+    }
   }
 
-  private static func matches(_ prompt: String, _ message: String) -> Bool {
-    guard prompt != message else { return true }
-    guard prompt.hasPrefix(message) else { return false }
-    let rest = prompt.dropFirst(message.count).trimmingCharacters(in: .whitespacesAndNewlines)
-    return rest.hasPrefix("[Image #")
-      && rest.split(whereSeparator: \.isWhitespace).allSatisfy { $0.hasPrefix("[Image") || $0.hasPrefix("#") }
+  /// Whether claude's prompt is what a paste without images typed: `text`, or the `<pasted_content>` block that Claude
+  /// Code puts around a long paste, with `text` and nothing else in it. It compares bytes, and ignores only ASCII white
+  /// space at the end. It is false for a blank text, and for a text with `[Image #`, because the prompt of a paste with
+  /// images can have the same bytes.
+  public static func isPrompt(_ prompt: String, ofPaste text: String) -> Bool {
+    let typed = withoutSpaceAtEnd(text.utf8)
+    let prompt = withoutSpaceAtEnd(prompt.utf8)
+    guard !typed.isEmpty, !text.contains("[Image #") else { return false }
+    if prompt == typed { return true }
+    let head = Array("\n\n<pasted_content id=\"".utf8)
+    guard prompt.starts(with: head) else { return false }
+    let id = prompt.dropFirst(head.count).prefix { $0 != UInt8(ascii: "\"") && $0 != UInt8(ascii: "\n") }
+    let open = head + id + Array("\">\n".utf8)
+    let close = Array("</pasted_content id=\"".utf8) + id + Array("\">".utf8)
+    guard !id.isEmpty, prompt.count >= open.count + close.count, prompt.starts(with: open),
+      prompt.suffix(close.count).elementsEqual(close)
+    else { return false }
+    return withoutSpaceAtEnd(prompt.dropFirst(open.count).dropLast(close.count)) == typed
+  }
+
+  private static func withoutSpaceAtEnd(_ bytes: some Sequence<UInt8>) -> ArraySlice<UInt8> {
+    var bytes = ArraySlice(bytes)
+    while let last = bytes.last, [0x20, 0x09, 0x0A, 0x0D].contains(last) { bytes.removeLast() }
+    return bytes
+  }
+
+  /// How many `[Image #n]` marks follow `text` in the prompt. It is nil when the prompt does not start with `text`,
+  /// or when anything but those marks and white space follows it. claude shows each attached image as such a mark
+  /// after the text.
+  private static func imageMarks(in prompt: String, after text: String) -> Int? {
+    guard prompt.hasPrefix(text) else { return nil }
+    let rest = prompt.dropFirst(text.count)
+    guard rest.wholeMatch(of: #/(?:\s*\[Image #[0-9]+\])*\s*/#) != nil else { return nil }
+    return rest.matches(of: #/\[Image #[0-9]+\]/#).count
   }
 
   public init(_ verdict: Verdict, _ facts: SessionFacts, message: String, until: Int64, readMs: Int64) {

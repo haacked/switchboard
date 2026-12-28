@@ -430,6 +430,12 @@ public struct Event: Codable, Equatable, Sendable {
     default: false
     }
   }
+
+  /// Whether the main session's claude ended.
+  public var endsClaude: Bool { ["SessionEnd", "stopped", "exited"].contains(kind) && !fromSubagent && !keepsClaude }
+
+  /// Whether the event is the SessionEnd of `/clear` or `/resume`. claude keeps running across both.
+  public var keepsClaude: Bool { kind == "SessionEnd" && ["clear", "resume"].contains(data["reason"]?.string) }
 }
 
 /// What `sb ls` and the GUI show for a session.
