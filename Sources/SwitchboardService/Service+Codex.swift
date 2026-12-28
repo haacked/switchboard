@@ -122,7 +122,8 @@ extension Service {
           let followed = follow.tail
         {
           applyTail(followed.tail, to: r.id, offset: 0, quietMs: codexActivityGapMs)
-          notePromptTaken(r.id, followed.turnEnd)
+          let earlier = e.codexFollow.flatMap { $0.launch == follow.launch ? $0.tail?.turnEnd : nil }
+          noteRolloutTurnEnd(r.id, followed.turnEnd, earlier: earlier, running: r.until == nil)
         }
       }
     }
@@ -138,13 +139,21 @@ extension Service {
     return ([prompt].compactMap { $0 } + pastes).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
   }
 
+  /// Handles the newest turn end that a read of the rollout reached. `earlier` is the one that the read before it
+  /// reached. Codex submits a message that it held once a turn ends, so a turn end that no earlier read reached starts
+  /// the time of each unconfirmed paste again, while codex runs. A codex that exited submits nothing.
+  func noteRolloutTurnEnd(_ id: String, _ end: CodexRollout.TurnEnd?, earlier: CodexRollout.TurnEnd?, running: Bool) {
+    if running, let end, end != earlier { entries[id]?.restartUnconfirmedPastes(now: nowMs()) }
+    notePromptTaken(id, end)
+  }
+
   /// Records `rollout-turn-ended`, which ends the wait for the prompt on its way, once the rollout shows a turn that
   /// ended after sbd sent that prompt. A codex that runs none of sbd's hooks sends no UserPromptSubmit to end it. A
   /// paste's turn ends past the rollout's size that its `pasting` event recorded. The launch's prompt's turn ends at
   /// or after the launch. A queued message's first paste gave up while the prompt was on its way, so this tries the
   /// queue again. The turn that ran before a paste can end past that size too, and Codex then starts the paste's turn. So
-  /// this confirms no paste, and starts the time of each one again.
-  func notePromptTaken(_ id: String, _ end: CodexRollout.TurnEnd?) {
+  /// this confirms no paste.
+  private func notePromptTaken(_ id: String, _ end: CodexRollout.TurnEnd?) {
     guard let end, let e = entries[id], let since = e.facts.promptOnItsWaySince else { return }
     if since == e.facts.lastLaunch {
       guard let t = end.t, t >= since else { return }
@@ -154,7 +163,6 @@ extension Service {
       else { return }
     }
     entries[id]?.inFlight = nil
-    entries[id]?.restartUnconfirmedPastes(now: nowMs())
     record(id, "rollout-turn-ended", ["start": .number(Double(end.start))])
     deliverPending(id, after: 0.5)
   }

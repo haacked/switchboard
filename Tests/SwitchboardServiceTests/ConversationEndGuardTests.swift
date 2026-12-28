@@ -321,7 +321,8 @@ private func refusal(_ body: () throws -> Void) -> String? {
   @Test func aPasteBehindAnotherPromptIsRefusedAtBothCheckPoints() throws {
     try withSessions { service in
       service.queue.sync {
-        service.entries[conversation]?.addUnconfirmedPaste("the deploy finished", sent: nowMs(), now: nowMs())
+        service.entries[conversation]?.addUnconfirmedPaste(
+          "the deploy finished", images: 0, sent: nowMs(), now: nowMs())
       }
 
       let atEntry = refusal { _ = try service.removalEntry(conversation, resolving: [], for: .rm) }

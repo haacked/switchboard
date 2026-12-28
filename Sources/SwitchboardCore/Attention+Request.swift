@@ -33,17 +33,34 @@ public struct InboxRequest: Codable, Equatable, Sendable, SeenVerdict {
   /// Whether claude's prompt is the request's message. A launch can put `/plan ` before the message, so the prompt
   /// may start with it.
   static func isPrompt(_ prompt: String, of message: String) -> Bool {
-    isPrompt(prompt, ofPaste: message) || isPrompt(PermissionMode.withoutPlanCommand(prompt), ofPaste: message)
+    [prompt, PermissionMode.withoutPlanCommand(prompt)].contains {
+      $0 == message || (imageMarks(in: $0, after: message) ?? 0) > 0
+    }
   }
 
-  /// Whether claude's prompt is the text that a paste typed. claude shows each attached image as `[Image #n]` after
-  /// the text, so only those may follow it. Any other text before or after it makes another prompt.
-  public static func isPrompt(_ prompt: String, ofPaste message: String) -> Bool {
-    guard prompt != message else { return true }
-    guard prompt.hasPrefix(message) else { return false }
-    let rest = prompt.dropFirst(message.count).trimmingCharacters(in: .whitespacesAndNewlines)
-    return rest.hasPrefix("[Image #")
-      && rest.split(whereSeparator: \.isWhitespace).allSatisfy { $0.hasPrefix("[Image") || $0.hasPrefix("#") }
+  /// Whether claude's prompt is what a paste typed: `text`, then one `[Image #n]` for each of its `images`, and
+  /// nothing else. White space at the end of the text or of the prompt does not count. White space at the start
+  /// does, so a prompt that differs there is another prompt. Claude Code puts a long paste in a `<pasted_content>`
+  /// block, which must hold all of the text and nothing else.
+  public static func isPrompt(_ prompt: String, ofPaste text: String, images: Int) -> Bool {
+    let text = text.replacing(#/\s+$/#, with: "")
+    if imageMarks(in: prompt, after: text) == images { return true }
+    guard let open = prompt.prefixMatch(of: #/\s*<pasted_content[^>]*>\n?/#) else { return false }
+    let block = prompt[open.range.upperBound...]
+    guard block.hasPrefix(text),
+      let close = block.dropFirst(text.count).prefixMatch(of: #/\s*</pasted_content[^>]*>/#)
+    else { return false }
+    return imageMarks(in: String(prompt[close.range.upperBound...]), after: "") == images
+  }
+
+  /// How many `[Image #n]` marks follow `text` in the prompt. It is nil when the prompt does not start with `text`,
+  /// or when anything but those marks and white space follows it. claude shows each attached image as such a mark
+  /// after the text.
+  private static func imageMarks(in prompt: String, after text: String) -> Int? {
+    guard prompt.hasPrefix(text) else { return nil }
+    let rest = prompt.dropFirst(text.count)
+    guard rest.wholeMatch(of: #/(?:\s*\[Image #\d+\])*\s*/#) != nil else { return nil }
+    return rest.matches(of: #/\[Image #\d+\]/#).count
   }
 
   public init(_ verdict: Verdict, _ facts: SessionFacts, message: String, until: Int64, readMs: Int64) {

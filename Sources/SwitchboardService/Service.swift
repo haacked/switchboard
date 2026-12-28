@@ -342,6 +342,8 @@ public final class Service {
     let sent: Int64
     /// The text that the paste typed, without the image paths.
     let text: String
+    /// How many images the paste attached.
+    let images: Int
     /// When sbd started to type, when the paste ended, or when a turn last ended, whichever came last.
     var since: Int64
   }
@@ -1613,7 +1615,8 @@ public final class Service {
       entries[id]?.inFlight = nil
       if !event.fromSubagent {
         entries[id]?.promptUnstored = event.id == 0
-        entries[id]?.confirmPaste(prompt: payload["prompt"]?.string ?? "")
+        // A payload without a prompt shows no text that claude submitted, so it confirms no paste.
+        if let prompt = payload["prompt"]?.string { entries[id]?.confirmPaste(prompt: prompt) }
       }
       if let block = managerSkillPromptGate(id, payload, stamp: stamp) {
         answer = block
@@ -1693,10 +1696,11 @@ public final class Service {
     if var e = entries[id] {
       let calls = e.facts.openCalls.count
       let turnRan = e.facts.turnRunning
+      let answerEndsTurn = e.facts.answerEndsTurn(event)
       e.facts.apply(event)
       // sbd can miss the start of a turn, so an event that ends one counts when the facts show no turn too. A claude
       // that exited submits nothing, and a new time would refuse the end of a conversation after its claude stopped.
-      if turnRan || event.endsTurn, !e.facts.turnRunning, !event.endsClaude {
+      if turnRan || event.endsTurn || answerEndsTurn, !e.facts.turnRunning, !event.endsClaude {
         e.restartUnconfirmedPastes(now: nowMs())
       }
       if e.facts.openCalls.count < calls { e.lastCallEnd = nowMs() }
@@ -2917,6 +2921,7 @@ public final class Service {
     let parts = Attachments.split(text, folder: home.attachmentsFolder(id))
     let pastedAt = nowMs()
     let typed = parts?.text ?? text
+    let images = parts.map { Attachments.unescapedPaths($0.paths).count } ?? 0
     let startsTurn = !SlashCommand.isBuiltIn(prompt: text)
     entries[id]?.inFlight = InFlight(pastedAt, startsTurn: startsTurn)
     entries[id]?.pastesOpen += 1
@@ -2950,7 +2955,7 @@ public final class Service {
       // claude can confirm the message before the paste returns, so the record comes first.
       let started = queue.sync {
         guard startPaste(id, message) else { return false }
-        if startsTurn { entries[id]?.addUnconfirmedPaste(typed, sent: pastedAt, now: nowMs()) }
+        if startsTurn { entries[id]?.addUnconfirmedPaste(typed, images: images, sent: pastedAt, now: nowMs()) }
         return true
       }
       guard started else { return }
