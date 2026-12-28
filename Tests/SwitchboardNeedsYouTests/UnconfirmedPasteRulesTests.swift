@@ -228,9 +228,10 @@ private func cardHistory(_ answer: JSON, turnRan: Bool) -> [PasteLogStep] {
 
   // MARK: Confirmation by the rollout
 
-  /// The rollout's size at that read is the least offset of a later message with the same text.
+  /// The end of that read is the least offset of a later message with the same text.
   @Test func theRolloutRemovesThePasteAndTheOlderOnes() {
-    let taken = PasteLogStep(4_000, UnconfirmedPastes.takenEvent, ["text": .string(message), "offset": 0, "size": 900])
+    let taken = PasteLogStep(
+      4_000, UnconfirmedPastes.takenEvent, ["text": .string(message), "offset": 0, "read_to": 900])
 
     let pastes = fold([.pasting(1_000, "first"), .pasting(2_000), .pasting(3_000), taken])
 
@@ -368,7 +369,7 @@ private func cardHistory(_ answer: JSON, turnRan: Bool) -> [PasteLogStep] {
         [
           PasteLogStep(500, "started"), PasteLogStep(16_000, "hooks-missing"), .pasting(20_000), .pasting(31_000),
           PasteLogStep(
-            40_000, UnconfirmedPastes.takenEvent, ["text": .string(message), "offset": 0, "size": 900]),
+            40_000, UnconfirmedPastes.takenEvent, ["text": .string(message), "offset": 0, "read_to": 900]),
         ]),
     ]
 

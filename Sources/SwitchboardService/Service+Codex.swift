@@ -52,7 +52,7 @@ extension Service {
 
   /// Whether a running codex may hold a prompt that sbd sent it, in a session whose turns sbd can't see. Codex keeps a
   /// message that reaches it during a turn, and no hook tells sbd that the turn runs. A paste leaves the list once the
-  /// rollout shows its message.
+  /// rollout shows its message and the end of that message's turn.
   static func codexMayHoldPrompt(_ e: Entry) -> Bool {
     isLocalCodex(e.session) && e.facts.live && e.facts.hidesTurns
       && (e.facts.promptOnItsWaySince != nil || !e.unconfirmedPastes.pastes.isEmpty)
@@ -76,8 +76,8 @@ extension Service {
     var now: Int64
     /// The session's unconfirmed pastes.
     var pastes: [UnconfirmedPastes.Paste]
-    /// The newest of them whose message the rollout holds, and the rollout's size after that read.
-    var taken: (paste: UnconfirmedPastes.Paste, size: UInt64)?
+    /// The newest of them whose turn ended, and where the line of that turn end starts in the rollout.
+    var taken: (paste: UnconfirmedPastes.Paste, end: UInt64)?
     var threads: [CodexRollout.Meta]?
     /// Whether a read failed, so a read after codex exited must run again.
     var failed = false
@@ -136,7 +136,7 @@ extension Service {
         {
           applyTail(followed.tail, to: r.id, offset: 0, quietMs: codexActivityGapMs)
           if let taken = r.taken {
-            record(r.id, UnconfirmedPastes.takenEvent, UnconfirmedPastes.taken(taken.paste, size: taken.size))
+            record(r.id, UnconfirmedPastes.takenEvent, UnconfirmedPastes.taken(taken.paste, readTo: taken.end))
           }
           let earlier = e.codexFollow.flatMap { $0.launch == follow.launch ? $0.tail?.turnEnd : nil }
           noteRolloutTurnEnd(r.id, followed.turnEnd, earlier: earlier, running: r.until == nil)
@@ -202,26 +202,28 @@ extension Service {
     {
       if rollout.path != r.follow.rollout { r.follow.tail = nil }
       r.follow.rollout = rollout.path
-      let sizeRead = r.follow.tail?.size
+      let earlier = r.follow.tail?.turnEnd
       if let followed = rollout.follow(r.follow.tail) { r.follow.tail = followed } else { r.failed = true }
-      if r.follow.tail?.size != sizeRead { r.taken = takenPaste(of: r, in: rollout) }
+      if let end = r.follow.tail?.turnEnd, end != earlier {
+        r.taken = takenPaste(of: r, in: rollout, before: end.start)
+      }
     }
     return r
   }
 
-  /// The newest paste whose message the rollout holds past the size that the rollout had when the paste started, and
-  /// the rollout's size after that search. It skips a paste with the text of an older one, because the older one's
-  /// message can come after both offsets. It skips a paste of only images, whose message has no text to find.
-  private func takenPaste(of read: CodexRead, in rollout: CodexRollout) -> (
-    paste: UnconfirmedPastes.Paste, size: UInt64
+  /// The newest paste whose message the rollout holds between its size when the paste started and `end`, where the
+  /// newest turn end starts. A removal before that end would stop codex while it works on the message. It skips a paste
+  /// with the text of an older one, because the older one's message can come after both offsets. It skips a paste of
+  /// only images, whose message has no text to find.
+  private func takenPaste(of read: CodexRead, in rollout: CodexRollout, before end: UInt64) -> (
+    paste: UnconfirmedPastes.Paste, end: UInt64
   )? {
     let texts = read.pastes.map { pastedText($0.text, read.id) }
     let taken = texts.indices.last { i in
       !texts[i].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !texts[..<i].contains(texts[i])
-        && rollout.hasUserMessage(holding: texts[i], from: read.pastes[i].offset)
+        && rollout.hasUserMessage(holding: texts[i], from: read.pastes[i].offset, before: end)
     }
-    guard let taken, let size = mac.machine.size(rollout.path) else { return nil }
-    return (read.pastes[taken], size)
+    return taken.map { (read.pastes[$0], end) }
   }
 
   /// Records `action-required` when the pane's title starts or stops showing Codex's own approval dialog. While

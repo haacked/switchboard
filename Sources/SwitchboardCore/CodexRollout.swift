@@ -234,7 +234,12 @@ extension CodexRollout {
   }
 
   public func hasUserMessage(holding text: String, from offset: UInt64) -> Bool {
-    Transcript.hasUserMessage(path, holding: text, from: offset, on: machine, whole: true, parse: Self.message)
+    hasUserMessage(holding: text, from: offset, before: nil)
+  }
+
+  public func hasUserMessage(holding text: String, from offset: UInt64, before end: UInt64?) -> Bool {
+    Transcript.hasUserMessage(
+      path, holding: text, from: offset, before: end, on: machine, whole: true, parse: Self.message)
   }
 
   /// The steps are the agent's messages. Codex's tool calls carry no Claude tool name, so a tool call anchor

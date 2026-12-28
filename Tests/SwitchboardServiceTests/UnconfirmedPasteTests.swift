@@ -831,6 +831,14 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
       try #require(b.promptOnItsWaySince == nil, "the read noted no turn end")
       #expect(b.unconfirmed == ["keep this session"])
       b.expectOnlyARemovalWaits()
+
+      let turn = rolloutTurn("keep this session")
+      try b.readRollout(adding: Array(turn.prefix(1)))
+      b.expectOnlyARemovalWaits("while codex works on it")
+
+      try b.readRollout(adding: Array(turn.dropFirst()))
+      #expect(b.unconfirmed == [])
+      b.expectNoMessageWaits("after its turn")
     }
   }
 
@@ -853,15 +861,15 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
     }
   }
 
-  /// codex took the message when its turn started. The turn still holds the removal until it ends.
-  @Test func theUserMessageConfirmsTheMessageBeforeItsTurnEnds() throws {
+  /// A removal would stop codex while it works on the message.
+  @Test func theUserMessageDoesNotConfirmTheMessageBeforeItsTurnEnds() throws {
     try withSleepingChild { child in
       let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
       try b.paste("keep this session")
 
       try b.readRollout(adding: Array(rolloutTurn("keep this session").prefix(1)))
 
-      #expect(b.unconfirmed == [])
+      #expect(b.unconfirmed == ["keep this session"])
       b.expectOnlyARemovalWaits("while the turn runs")
     }
   }

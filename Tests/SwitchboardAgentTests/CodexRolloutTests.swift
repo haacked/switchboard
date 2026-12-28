@@ -92,6 +92,8 @@ private let newForm = [
 
     #expect(r.hasUserMessage(holding: "fix the bug", from: 0))
     #expect(!r.hasUserMessage(holding: "Fixed it", from: 0))
+    #expect(r.hasUserMessage(holding: "fix the bug", from: 0, before: UInt64(lines.joined(separator: "\n").utf8.count)))
+    #expect(!r.hasUserMessage(holding: "fix the bug", from: 0, before: 0))
   }
 
   /// A prompt in another terminal can hold the text that sbd sent, so only the whole message matches.

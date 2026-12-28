@@ -11,9 +11,11 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
   public struct Paste: Codable, Equatable, Sendable {
     /// The message, with the paths of its images.
     public let text: String
-    /// When sbd started to type, when the paste ended, or when a turn last ended, whichever came last.
+    /// When sbd started to type, when the paste ended, when a turn last ended, or when sbd last restarted, whichever
+    /// came last.
     public var since: Int64
-    /// The size of the agent's transcript when sbd started to type, or 0 when there was none.
+    /// The size of the agent's transcript when sbd started to type, or 0 when there was none. A read that finds an
+    /// older paste with the same text raises it to the end of that read.
     public var offset: UInt64
     /// Whether the paste ended.
     public var ended = false
@@ -26,9 +28,9 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
   /// The event that confirms a paste of a Codex without hooks. Its data is what `taken` returns.
   public static let takenEvent = "paste-taken"
 
-  /// The data of the event for `paste`, whose message a read of the rollout up to `size` found.
-  public static func taken(_ paste: Paste, size: UInt64) -> JSON {
-    ["text": .string(paste.text), "offset": .number(Double(paste.offset)), "size": .number(Double(size))]
+  /// The data of the event for `paste`, whose message a read of the rollout up to `end` found.
+  public static func taken(_ paste: Paste, readTo end: UInt64) -> JSON {
+    ["text": .string(paste.text), "offset": .number(Double(paste.offset)), "read_to": .number(Double(end))]
   }
 
   private static func bytes(_ event: Event, _ key: String) -> UInt64 { UInt64(max(0, event.data[key]?.int ?? 0)) }
@@ -80,7 +82,7 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
       // A payload without a prompt shows no text that claude submitted, so it confirms no paste.
       if let prompt = event.data["prompt"]?.string { confirm(prompt) }
     case Self.takenEvent:
-      confirm(text, offset: Self.bytes(event, "offset"), readTo: Self.bytes(event, "size"))
+      confirm(text, offset: Self.bytes(event, "offset"), readTo: Self.bytes(event, "read_to"))
     default:
       break
     }
@@ -94,12 +96,12 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
     removeThrough { InboxRequest.isPrompt(prompt, ofPaste: $0.text) }
   }
 
-  /// Removes the paste whose message a read of the transcript up to `size` found, and the ones before it. A later paste
-  /// with the same text then needs a message of its own, past `size`.
-  private mutating func confirm(_ text: String, offset: UInt64, readTo size: UInt64) {
+  /// Removes the paste whose message a read of the transcript up to `end` found, and the ones before it. A later paste
+  /// with the same text then needs a message of its own, past `end`.
+  private mutating func confirm(_ text: String, offset: UInt64, readTo end: UInt64) {
     guard removeThrough({ $0.text == text && $0.offset == offset }) else { return }
     for index in pastes.indices where pastes[index].text == text {
-      pastes[index].offset = max(pastes[index].offset, size)
+      pastes[index].offset = max(pastes[index].offset, end)
     }
   }
 

@@ -65,6 +65,8 @@ public final class Service {
     /// also reads the pastes. A paste that claude never confirms counts as `UnconfirmedPastes` says.
     var unconfirmedMessages: Int {
       let now = nowMs()
+      // `pastesOpen` already counts a paste that started and has not ended, so the list adds only the ended ones.
+      // `inFlight` can mark one of these same messages, so it counts only when nothing else does.
       let onItsWay = inFlight != nil || unconfirmedPastes.waits(now: now)
       return max(pastesOpen + unconfirmedPastes.endedCount(now: now), onItsWay ? 1 : 0)
     }
@@ -197,19 +199,21 @@ public final class Service {
   }
 
   /// Whether a message is queued for the session or on its way, so a prompt sent now could land in its turn.
-  /// A launch's prompt stays on its way until SessionStart, for up to `startingMs`. A paste stays on its way
-  /// for `inFlightMs`, even after claude exits, because the paste queue may not have run it yet. Its time starts again
-  /// as `UnconfirmedPastes` says. The queue of a stopped claude in a session that is neither paused nor reclaimed does
-  /// not count. A send launches that claude, and the launch takes the queued messages in order before the new one. A
-  /// claude that exits before its SessionStart leaves its queue for that next launch or for the tick's. A start that
-  /// waits behind the live cap does count, because a send then only adds to the queue that the start delivers.
+  /// A launch's prompt stays on its way until SessionStart, for up to `startingMs`. A paste stays on its way until it
+  /// ends, however long it waits in the paste queue, and then for `inFlightMs`, even after claude exits. That time
+  /// starts again as `UnconfirmedPastes` says. The queue of a stopped claude in a session that is neither paused nor
+  /// reclaimed does not count. A send launches that claude, and the launch takes the queued messages in order before
+  /// the new one. A claude that exits before its SessionStart leaves its queue for that next launch or for the tick's.
+  /// A start that waits behind the live cap does count, because a send then only adds to the queue that the start
+  /// delivers.
   func messageWaiting(_ e: Entry, now: Int64) -> Bool {
     if e.pastesOpen > 0 || promptInFlight(e, now: now) { return true }
     guard !e.pending.isEmpty else { return false }
     return e.queuedSince != nil || e.session.startHold != nil || claudeState(e.session.id) != .stopped
   }
 
-  /// Whether a launch's prompt or a paste is on its way to claude, for as long as `messageWaiting` says.
+  /// Whether a launch's prompt or a paste is inside its in-flight window. Unlike `messageWaiting`, it leaves out a
+  /// paste that waits in the paste queue past that window.
   func promptInFlight(_ e: Entry, now: Int64) -> Bool {
     if e.unconfirmedPastes.waits(now: now) { return true }
     guard let sent = e.inFlight?.since else { return false }
