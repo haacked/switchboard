@@ -182,12 +182,13 @@ private final class HoldingSbd: Sendable {
     await expectToPass(slow, action)
   }
 
-  /// An ack uses no folder. One that waited would hold every action after it.
+  /// An ack uses no folder and no host. One that waited would hold every action after it.
   @Test(arguments: [
     (resumeA, "d"), (removeA, "d"), (cleanup("a"), "d"), (startU, "c"), (new, "c"),
+    (removeM, "n"), (cleanup("m"), "n"), (newOnMini, "n"),
   ])
-  func anAckPassesASlowActionThatChangesItsSessionsFolder(_ slow: Action, _ id: String) async {
-    await expectToPass(slow, Named("ack \(id)") { $0.acknowledge(id) })
+  func anAckOnAnotherSessionPassesASlowAction(_ slow: Action, _ id: String) async {
+    await expectToPass(slow, Named("ack \(id)") { $0.acknowledge(id) }, adding: Self.onHosts)
   }
 
   nonisolated static let otherSlow: [Action] = [
@@ -393,8 +394,8 @@ private final class HoldingSbd: Sendable {
     await expectInOrder(action, Self.resumeA)
   }
 
-  /// The actions on a or in its worktree, each Resume that recreates a worktree, and the actions that can reach
-  /// another session than they name. The app can't tell whether c's repository shares its branches with a's.
+  /// The actions on a or in its worktree, each slow action, and the actions that can reach another session than they
+  /// name. The app can't tell whether c's repository shares its branches with a's.
   nonisolated static let later: [Action] = [
     stop("a"),
     Named("pause a") { $0.pause("a") },
@@ -432,7 +433,7 @@ private final class HoldingSbd: Sendable {
   }
 
   /// Each row follows a held Resume of a. Every action in it waits apart from the queue: d is inside a's worktree,
-  /// an ack can act on the operator, and a Resume that recreates a worktree waits for every earlier one.
+  /// an ack can act on the operator, and a slow action waits for every earlier one.
   nonisolated static let waiting: [[Action]] = [
     [stop("a"), Named("send a") { $0.send("a", "hello") }],
     [Named("send d") { $0.send("d", "hello") }, Named("send a") { $0.send("a", "hello") }],

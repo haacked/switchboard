@@ -141,16 +141,16 @@ A worktree that `sb cleanup` removed after its PR merged stays removed, and so d
 
 ## Actions during a slow one
 
-Some actions in the app can take minutes, because git makes or removes a worktree: a new session, starting a follow-up, a **Resume** that recreates a worktree, removing a session with its worktree, and cleaning up after a merge. The app sends slow actions one at a time, in the order that you took them, because two of them can need the same branch.
+Some actions in the app can take minutes, because git makes or removes a worktree: a new session, starting a follow-up, a **Resume** that recreates a worktree, the trash button in the session header when it also deletes the worktree, and **Clean Up** after a merge. The app sends slow actions one at a time, in the order that you took them, because two of them can need the same branch. A **Resume** of any session whose worktree sbd made on this Mac takes its turn among them, also when the folder is still there, because the app doesn't check.
 
-While one runs, a message, a stop, a pause, an acknowledgment, an answer to a prompt, or a restore in another session still goes out at once. These wait for the slow action:
+While one runs, a message, a stop, a pause, an acknowledgment, an answer to a prompt, a restore, a note, a highlight, or opening the session still goes out at once in another session. These wait for the slow action:
 
 - what you do in its session, or in a session in a folder that it makes or removes. While a new session or a follow-up starts, that includes a session whose own folder is gone, because the new worktree can take that path.
-- what you do in another session on the same host, when the slow action runs on a host. An acknowledgment doesn't wait, and neither does a session with a devbox of its own.
+- what you do in another session on the same host, when the slow action runs on a host. A session with a devbox of its own doesn't wait.
 - the New Session sheet's list of repositories, while a new session or a follow-up starts.
-- any other action, such as opening a project's chat or the Manager, a change to a project's description, a rename, a delete, or a switch of accounts. What you do after one of those waits with it.
+- any other action, such as opening a project's chat or the Manager, a change to a project's description, a rename, **Delete…** in the session menu, a card's trash icon, the header's trash button when the folder stays, or a switch of accounts. What you do after one of those waits with it.
 
-An acknowledgment that waits also holds what you do after it. The actions that wait go out in the order that you took them.
+An acknowledgment waits for a slow action only in that action's own session, so the folder and host rules above don't apply to it. It also waits while something that you did earlier in any session, other than a slow action, still waits. An acknowledgment that waits also holds what you do after it. The actions that wait go out in the order that you took them.
 
 ## Freeing disk space
 

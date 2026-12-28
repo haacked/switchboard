@@ -39,7 +39,7 @@ final class ActionOrder: @unchecked Sendable {
     /// It makes or removes the session's folder.
     case changesFolder
     /// It starts a session in a folder that sbd picks. sbd can pick one of `folders`, the folders of the other
-    /// sessions on this Mac, when that folder is gone.
+    /// sessions on this Mac, when that folder is gone. A start on a host has no `folders`.
     case startsSession(folders: [String])
   }
 
@@ -138,7 +138,8 @@ final class ActionOrder: @unchecked Sendable {
 
 extension ActionOrder.Reach {
   /// The requests whose handler in sbd acts only on the session in `args`, except in the cases that `staysInSession`
-  /// excludes. `init` also reads `repos` and `new`. Any other request waits for every slow one.
+  /// excludes. `init` also reads `repos` and `new`, and it excludes an `rm` that isn't slow. Any other request waits for
+  /// every slow one.
   private static let onOneSession: Set<String> = [
     "send", "stop", "resume", "open", "pause", "pause-reminder", "pause-keep-waiting", "ack", "highlight", "shell",
     "brief", ChatActivity.readEvent, "note", "resolve-note", "link-open", "decision-answer", "choose", "answer",
@@ -146,8 +147,9 @@ extension ActionOrder.Reach {
   ]
 
   init(_ op: String, _ args: [String: JSON], sessions: [SessionSummary]) {
-    var starts: ActionOrder.Slow {
-      .startsSession(folders: Array(Set(sessions.filter { $0.host == nil && !$0.cwd.isEmpty }.map(\.cwd))))
+    func starts(on site: SiteKey?) -> ActionOrder.Slow {
+      let local = site == nil ? sessions.filter { $0.host == nil && !$0.cwd.isEmpty } : []
+      return .startsSession(folders: Array(Set(local.map(\.cwd))))
     }
     switch op {
     case "repos":
@@ -156,7 +158,8 @@ extension ActionOrder.Reach {
     case "new":
       // The parent's project and account decide the new session's. Every request that changes them is `any`.
       let host = args["host"]?.string.flatMap { SessionHost.namesRemote($0) ? $0 : nil }
-      self = .only(ActionOrder.Target(site: host.map { .host($0) }, slow: starts))
+      let site: SiteKey? = host.map { .host($0) }
+      self = .only(ActionOrder.Target(site: site, slow: starts(on: site)))
       return
     default: break
     }
@@ -166,25 +169,33 @@ extension ActionOrder.Reach {
       self = .any
       return
     }
+    switch op {
+    case "ack":
+      // sbd only records an event for an ack, so the ack uses no folder. sbd closes the operator's question when the
+      // session's item is one by then, and the request names no item.
+      self = .only(ActionOrder.Target(session: session.id, orOperator: true))
+      return
+    // A removal that keeps the worktree takes seconds and keeps its turn. A conversation has no worktree.
+    case "rm" where session.kind != .work || args["worktree"]?.bool != true:
+      self = .any
+      return
+    default: break
+    }
     let local = session.host == nil
     let slow: ActionOrder.Slow? =
       switch op {
       // sbd recreates only a worktree that it made on this Mac, and only such a session has a `repo`.
       case "resume": local && session.kind == .work && session.repo != nil ? .changesFolder : nil
       case "rm", "cleanup": .changesFolder
-      case "followup-start": starts
+      case "followup-start": starts(on: session.siteKey)
       default: nil
       }
-    // sbd only records an event for an ack.
-    let usesFolder = op != "ack"
     self = .only(
       ActionOrder.Target(
-        session: session.id, site: usesFolder ? session.siteKey : nil,
+        session: session.id, site: session.siteKey,
         // A follow-up that hasn't started and a docket row have no folder.
-        folder: usesFolder && local && !session.cwd.isEmpty ? session.cwd : nil,
-        slow: slow,
-        // sbd closes the operator's question when the session's item is one by then, and the request names no item.
-        orOperator: op == "ack"))
+        folder: local && !session.cwd.isEmpty ? session.cwd : nil,
+        slow: slow))
   }
 
   /// The choices on an Inbox item that act only on the item's session. Done can remove the session's worktree. Allow and
@@ -199,8 +210,6 @@ extension ActionOrder.Reach {
     let onReport = session.triage?.source == .report || args["ref"]?.string.map(Triage.isReportRef) == true
     switch op {
     case "ack": return !onReport
-    // A removal that keeps the worktree takes seconds and keeps its turn. A conversation has no worktree.
-    case "rm": return session.kind == .work && args["worktree"]?.bool == true
     case "choose":
       if onReport { return false }
       // A reply with several picks names no action.
