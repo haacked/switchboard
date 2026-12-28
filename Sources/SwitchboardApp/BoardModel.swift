@@ -103,8 +103,6 @@ final class BoardModel: ObservableObject {
   @Published var showingFilter = false
   /// Decides when a session tile's hover card shows. Tests replace it.
   var hoverCard: HoverCard<String>?
-  /// Decides when the brief of a session's PR shows below the PR link in the session's header.
-  var briefCard: HoverCard<String>?
   /// Decides when a reference's hover card shows. Tests replace it.
   var referenceCard: HoverCard<ReferenceCardID>?
   let references: ReferenceStore
@@ -718,7 +716,6 @@ final class BoardModel: ObservableObject {
       }
     }
     hoverCard?.sessionsChanged(shown: listed)
-    briefCard?.sessionsChanged(shown: listed)
     if NSApp != nil { NSApp.dockTile.badgeLabel = needsUser.isEmpty ? nil : "\(needsUser.count)" }
   }
 
@@ -1034,7 +1031,6 @@ final class BoardModel: ObservableObject {
   func start() {
     guard timer == nil else { return }
     hoverCard?.closeOnEvents()
-    briefCard?.closeOnEvents()
     referenceCard?.closeOnEvents()
     if Bundle.main.bundleIdentifier != nil {
       UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }

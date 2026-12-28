@@ -876,7 +876,7 @@ extension CardFixture where ID == String {
       #expect(fit.height == min(height, max(anchor.minY, Self.screen.maxY - anchor.maxY) - ChildPanel.gap))
     }
 
-    /// The goal of a PR brief is at its start.
+    /// A card names its session or reference at its start.
     @Test func aCardThatIsCutKeepsItsStart() throws {
       _ = NSApplication.shared
       let window = NSWindow(
@@ -911,52 +911,6 @@ extension CardFixture where ID == String {
       let fit = ChildPanel.fit(height: 100, anchor: anchor, screen: Self.screen)
 
       #expect(fit.y == anchor.minY - ChildPanel.gap - 100)
-    }
-  }
-
-  /// The view under the pointer shows another session.
-  @MainActor
-  @Suite struct TargetGone {
-    @Test func closesTheCardAtOnceAlsoUnderThePointer() {
-      let f = Fixture()
-      f.openA()
-      f.card.enteredCard()
-
-      f.card.targetGone("A")
-
-      #expect(f.card.shown == nil)
-      #expect(f.presenter.hides == 1)
-    }
-
-    @Test func opensNoPendingCard() {
-      let f = Fixture()
-      f.card.entered("A", anchor: f.a)
-
-      f.card.targetGone("A")
-      f.scheduler.flush()
-
-      #expect(f.presenter.shows.isEmpty)
-    }
-
-    @Test func keepsTheCardThatIsPendingForAnotherTarget() {
-      let f = Fixture()
-      f.openA()
-      f.card.entered("B", anchor: f.b)
-
-      f.card.targetGone("A")
-      #expect(f.card.shown == nil)
-      f.scheduler.fire(delay)
-
-      #expect(f.card.shown == "B")
-    }
-
-    @Test func leavesAnotherTargetsCardOpen() {
-      let f = Fixture()
-      f.openA()
-
-      f.card.targetGone("B")
-
-      #expect(f.aStaysOpen())
     }
   }
 

@@ -1,7 +1,7 @@
 import SwiftUI
 import SwitchboardCore
 
-/// What the side panel and the PR link's popover show of a session's PR brief.
+/// What the side panel shows of a session's PR brief.
 struct PRBriefSection: Equatable {
   struct Row: Equatable {
     struct Item: Equatable {
@@ -13,8 +13,6 @@ struct PRBriefSection: Equatable {
     var items: [Item]
   }
 
-  static let goalHeading = "Goal"
-  static let risksHeading = "Could break"
   static let noBrief = "There is no brief of this PR yet."
   static let noPR = "The risk is not assessed because there is no PR yet."
 
@@ -38,11 +36,11 @@ extension PRBriefSection {
     }
     func row(_ heading: String, _ text: String?) -> Row? { row(heading, text.map { [Row.Item(text: $0)] } ?? []) }
 
-    goal = row(Self.goalHeading, brief?.goal ?? s.goal)
+    goal = row("Goal", brief?.goal ?? s.goal)
     if let brief {
       details = [
         row("Touches", brief.touches),
-        row(Self.risksHeading, brief.breaks.map { Row.Item(text: $0.what, source: $0.source) }),
+        row("Could break", brief.breaks.map { Row.Item(text: $0.what, source: $0.source) }),
         row("Undo", brief.undo),
         row("Not checked", brief.unchecked.map { Row.Item(text: $0) }),
       ].compactMap { $0 }
@@ -54,16 +52,6 @@ extension PRBriefSection {
     }
   }
 
-  /// The section in the order that it shows, for VoiceOver.
-  var spoken: String {
-    let lines = { (row: Row) in
-      row.items.map { item in
-        "\(row.heading): \(item.text)" + (item.source.map { " \(Self.spoken(source: $0))." } ?? "")
-      }
-    }
-    return ((goal.map(lines) ?? []) + notes + details.flatMap(lines)).joined(separator: "\n")
-  }
-
   static func shown(source: String) -> String { source == PRBrief.descriptionSource ? "PR description" : source }
   static func spoken(source: String) -> String { "Source: \(shown(source: source))" }
 }
@@ -71,16 +59,7 @@ extension PRBriefSection {
 /// The goal, then the notes, then the rest of the brief. A model wrote the text from a PR that anyone can have
 /// written, so it draws as plain text without links.
 struct PRBriefSectionView: View {
-  /// The most lines of each text, or nil for all of them.
-  struct Lines: Hashable {
-    /// The goal, the notes and the risks.
-    var main: Int?
-    /// What the PR touches, how to undo it and what nobody checked.
-    var rest: Int?
-  }
-
   let brief: PRBriefSection
-  var lines = Lines()
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
@@ -92,16 +71,14 @@ struct PRBriefSectionView: View {
   }
 
   private func row(_ row: PRBriefSection.Row) -> some View {
-    let isMain = [PRBriefSection.goalHeading, PRBriefSection.risksHeading].contains(row.heading)
-    let limit = isMain ? lines.main : lines.rest
-    return VStack(alignment: .leading, spacing: 2) {
+    VStack(alignment: .leading, spacing: 2) {
       Text(row.heading).secondaryCaption().accessibilityAddTraits(.isHeader)
       VStack(alignment: .leading, spacing: 6) {
         ForEach(Array(row.items.enumerated()), id: \.offset) { _, item in
           VStack(alignment: .leading, spacing: 2) {
-            text(item.text, limit)
+            text(item.text)
             if let source = item.source {
-              text(PRBriefSection.shown(source: source), limit).secondaryCaption()
+              text(PRBriefSection.shown(source: source)).secondaryCaption()
                 .accessibilityLabel(PRBriefSection.spoken(source: source))
             }
           }
@@ -110,101 +87,19 @@ struct PRBriefSectionView: View {
     }
   }
 
-  private func text(_ text: String, _ limit: Int?) -> some View {
-    Text(verbatim: text).lineLimit(limit).fixedSize(horizontal: false, vertical: true)
+  private func text(_ text: String) -> some View {
+    Text(verbatim: text).fixedSize(horizontal: false, vertical: true)
   }
 
   private func note(_ note: String) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
-      text(note, lines.main)
+      text(note)
     }
     .font(.callout)
     .padding(.horizontal, 8)
     .padding(.vertical, 6)
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(RoundedRectangle(cornerRadius: Radius.small).fill(.quaternary))
-  }
-}
-
-/// The brief that opens while the pointer rests on the PR link of a session's header and no side panel shows the same
-/// brief. It is a hover card rather than a SwiftUI popover, because the first click after a popover opens only closes
-/// it and would not open the PR.
-struct PRBriefPopover: View {
-  /// Wider than other hover cards, so that a whole brief fits below the link.
-  static let width: CGFloat = 520
-  /// The line limits to try, from the whole brief down. The card uses the first that fits its room. The goal and the
-  /// risks lose lines last.
-  private static let lineLimits: [PRBriefSectionView.Lines] =
-    [.init(), .init(rest: 2), .init(rest: 1)] + (1...8).reversed().map { .init(main: $0, rest: 1) }
-
-  let brief: PRBriefSection
-  /// The tooltip of the link. The card takes the tooltip's place, so it shows the same text.
-  private let help: String?
-
-  /// nil when there is nothing to show. A docket row links to the PR that docket reviews, and the brief is about
-  /// another PR.
-  init?(_ session: SessionSummary) {
-    brief = PRBriefSection(session)
-    if session.docket != nil || session.pr == nil || brief.isEmpty { return nil }
-    help = SessionInfo(session: session).facts.first { $0.kind == .pr }?.help
-  }
-
-  /// A scroll closes a hover card, so a brief that is too tall for the screen is cut instead of scrolled.
-  var body: some View {
-    ViewThatFits(in: .vertical) {
-      ForEach(Self.lineLimits, id: \.self, content: card)
-    }
-  }
-
-  private func card(lines: PRBriefSectionView.Lines) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      PRBriefSectionView(brief: brief, lines: lines)
-      if let help {
-        Divider()
-        Text(verbatim: help).secondaryCaption().lineLimit(lines.rest)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-    }
-    .hoverCardFrame(width: Self.width)
-  }
-}
-
-/// The popover of a session as the model lists it now, or nothing once it has none.
-struct PRBriefCardView: View {
-  @ObservedObject var model: BoardModel
-  let id: String
-
-  var body: some View { model.summary(id).flatMap(PRBriefPopover.init) }
-}
-
-extension View {
-  /// Opens the brief of the session's PR while the pointer rests on this link. Without a brief to show, or while the
-  /// side panel shows it, the link has the tooltip `help`.
-  func prBriefPopover(_ session: SessionSummary, help: String, sidePanelShown: Bool) -> some View {
-    modifier(PRBriefHover(session: session, help: help, sidePanelShown: sidePanelShown))
-  }
-}
-
-private struct PRBriefHover: ViewModifier {
-  @EnvironmentObject private var model: BoardModel
-  let session: SessionSummary
-  let help: String
-  let sidePanelShown: Bool
-
-  func body(content: Content) -> some View {
-    let popover = sidePanelShown ? nil : PRBriefPopover(session)
-    let card = model.briefCard
-    content
-      .help(popover == nil ? help : "")
-      .accessibilityHint(popover.map { "\(help)\n\($0.brief.spoken)" } ?? help)
-      .background(
-        HoverCardAnchor(
-          id: session.id, card: popover == nil ? nil : card, pinned: Snapshot.hoverBrief == session.id)
-      )
-      .onChange(of: popover == nil ? nil : session.id) { old, _ in
-        if let old { card?.targetGone(old) }
-      }
-      .onDisappear { card?.targetGone(session.id) }
   }
 }
