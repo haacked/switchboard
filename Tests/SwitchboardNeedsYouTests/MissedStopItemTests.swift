@@ -130,23 +130,25 @@ import Testing
     #expect(after.decisionList?.stale == ends)
   }
 
-  /// The missed prompt can be the user's question about the list or any other text, so the list becomes stale and the
-  /// question ends. A question that sbd has not pasted still waits.
+  /// The missed prompt can be the user's question about the list, or come before it. So the list becomes stale, and the
+  /// question still takes its own prompt and answer.
   @Test(arguments: [
-    ([], true), ([event("pasting", 6, ["text": .string(question)])], true),
-    ([event("pasting", 6, ["text": .string(question)]), event("requeued", 7, ["text": .string(question)])], true),
-    ([event("pasting", 6, ["text": .string(question)]), event("delivered", 7, ["text": .string(question)])], false),
+    [], ["pasting"], ["pasting", "requeued"], ["pasting", "delivered"],
   ])
-  func aMissedPromptEndsThePastedQuestionAndTheList(_ paste: [Event], _ waits: Bool) throws {
-    let asked = try Self.askedAboutTheCard() + paste
-    try #require(facts(asked).clarifying != nil)
+  func aMissedPromptMakesTheListStaleAndLeavesTheQuestion(_ paste: [String]) throws {
+    let asked =
+      try Self.askedAboutTheCard()
+      + paste.enumerated().map { event($1, Int64(6 + $0), ["text": .string(Self.question)]) }
+    let before = facts(asked)
+    try #require(before.clarifying != nil)
 
-    let after = facts(asked + [Replies.read(20, Replies.offer, endedCard: 3)])
+    let missed = asked + [Replies.read(20, Replies.offer, endedCard: 3)]
 
-    #expect(after.decisionList?.stale == true)
-    #expect((after.clarifying != nil) == waits)
-    #expect(after.decisionList?.exchanges.last?.pending == waits)
-    #expect(after.decisionList?.exchanges.last?.error == (waits ? nil : SessionFacts.unconfirmedAsk))
+    #expect(facts(missed).decisionList?.stale == true)
+    #expect(facts(missed).clarifying == before.clarifying)
+    let exchange = facts(missed + [opPrompt(21, Self.question), stop(22, 22, "Because.")]).decisionList?.exchanges.last
+    #expect(exchange?.pending == false)
+    #expect(exchange?.reply == "Because.")
   }
 
   static func askedAboutTheCard() throws -> [Event] {
