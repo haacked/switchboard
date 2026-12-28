@@ -112,6 +112,9 @@ extension Service {
     return read
   }
 
+  /// When the read of the session's snapshot began, or nil when the session's site has no snapshot.
+  func snapshotReadAt(_ id: String) -> Int64? { snapshot(of: id)?.readAt }
+
   /// Whether the session runs on a host that has no answered snapshot on the link's current connection.
   func isUnread(_ id: String) -> Bool { snapshot(of: id) == nil }
 

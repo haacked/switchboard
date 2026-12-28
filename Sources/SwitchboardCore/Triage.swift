@@ -1055,9 +1055,12 @@ public enum Triage {
   }
 
   /// Whether the verdict says why claude can't go on with a prompt that came after the last reply. A message that
-  /// waits for the prompt box is such a prompt, though claude has not taken it.
+  /// waits for the prompt box is such a prompt, though claude has not taken it. So is the prompt of a launch that
+  /// stopped at a startup screen that sbd can't read.
   private static func stoppedPrompt(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
-    (facts.promptSinceReply || facts.promptBoxMissing) && (verdict.claudeBlocked || verdict.usageLimited)
+    let unreadLaunch = facts.startupScreen != nil && facts.lastLaunchPrompt?.isEmpty == false
+    return (facts.promptSinceReply || facts.promptBoxMissing || unreadLaunch)
+      && (verdict.claudeBlocked || verdict.usageLimited)
   }
 
   /// The rules that the turn's item shows beside the reply's ask, or none when a rule's own item leads.

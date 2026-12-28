@@ -451,6 +451,19 @@ import Testing
     }
   }
 
+  /// A claude that the snapshot shows ran after `readAt`. `taken` is set before the read lists the panes.
+  @Test func readSnapshotHoldsWhenTheReadBegan() throws {
+    try withSite { site, home in
+      try write(panes: "s9azgg-claude\t5601\t0\t2\n", in: home)
+      let before = nowMs()
+
+      let snapshot = try site.readSnapshot(programs: ["claude"])
+
+      #expect(snapshot.readAt >= before)
+      #expect(snapshot.readAt <= snapshot.taken)
+    }
+  }
+
   @Test func readSnapshotHoldsThePanesThatTmuxLists() throws {
     try withSite { site, home in
       let text = "s9azgg-claude\t5601\t0\t2\ns9azgg-shell\t5574\t0\t0\nold-claude\t\t1\t0\n"

@@ -1845,6 +1845,22 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
 // MARK: The snapshot
 
 @Suite struct RemoteSiteSnapshotTests {
+  /// A claude that the snapshot shows ran after `readAt`. `taken` is set before the read runs on the host.
+  @Test(.timeLimit(.minutes(1)))
+  func readSnapshotHoldsWhenTheReadBegan() throws {
+    try withSite { b in
+      try b.ready()
+      let claude = try b.tree()
+      try b.setPanes([("s1-claude", claude.pane, false)])
+      let before = nowMs()
+
+      let s = try b.site.readSnapshot(programs: ["sleep"])
+
+      #expect(s.readAt >= before)
+      #expect(s.readAt <= s.taken)
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func readSnapshotFindsTheClaudeBelowASessionsLivePane() throws {
     try withSite { b in

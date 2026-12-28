@@ -437,7 +437,7 @@ extension Service {
   /// outlasts that stop without another check. A stop that failed doesn't count as issued. It tries a stop at most
   /// once every `pauseStopMs`. A claude that reported SessionEnd is already exiting, so it gets no second stop. A claude
   /// that has sent no hook since its launch never read its launch prompt, so the prompt goes to the front of the held
-  /// messages before the stop.
+  /// messages before the stop. The prompt of a launch whose startup screen sbd can't read stays out.
   func enforcePause(_ id: String, now: Int64) {
     guard let e = entries[id], !e.facts.exiting else { return }
     if let tried = e.pauseStopTriedAt, now - tried < Service.pauseStopMs { return }
@@ -472,6 +472,8 @@ extension Service {
     guard !e.facts.hookSinceLaunch,
       // `closeStartupDialog` puts the prompt back when a startup dialog's card is open.
       e.facts.startupDialogCard == nil,
+      // sbd can't tell whether a claude at a startup screen that it can't read took the prompt.
+      e.facts.startupScreen == nil,
       let prompt = e.facts.lastLaunchPrompt, !prompt.isEmpty,
       !e.pending.contains(where: { $0.text == prompt })
     else { return }

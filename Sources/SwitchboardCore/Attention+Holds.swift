@@ -66,9 +66,13 @@ extension Attention {
     }
     if facts.prompts == 0 && facts.lastReply == nil {
       let v =
-        facts.launchPromptPending(now: now)
-        ? Verdict(state: .working, reason: "starting with its first prompt")
-        : Verdict(state: .needsYou, reason: "give it a first prompt")
+        if facts.firstPromptStarting(now: now) {
+          Verdict(state: .working, reason: "starting with its first prompt")
+        } else if facts.launchPromptUnread {
+          Verdict(state: .needsYou, reason: "hasn't started on its first prompt. Check its terminal")
+        } else {
+          Verdict(state: .needsYou, reason: "give it a first prompt")
+        }
       out.append(Hold(kind: .firstPrompt, verdict: v))
     }
     if let v = finishedWithoutPR(kind: kind, facts, now: now) { out.append(Hold(kind: .finished, verdict: v)) }

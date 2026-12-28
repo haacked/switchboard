@@ -124,6 +124,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Whether sbd holds a message because the screen has shown no prompt box for `Service.promptBoxMs`, as `prompt_box`
   /// records. A turn's start, a launch, a SessionStart, and claude's exit clear it.
   public var promptBoxMissing = false
+  /// Whether the last launch's claude stopped at a startup screen that sbd can't read, as `startup_screen` records.
+  /// A launch and any hook of the main session clear it.
+  public var startupScreen: StartupScreen?
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
   /// window. A built-in command's paste does not set it, because Claude Code sends no UserPromptSubmit for one.
@@ -150,6 +153,18 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public func launchPromptPending(now: Int64) -> Bool {
     guard let since = promptOnItsWaySince, now - since < Self.launchPromptWindowMs else { return false }
     return lastExit.map { $0 < since } ?? true
+  }
+
+  /// Whether the last launch passed a prompt to an agent that has sent no hook and has not ended since.
+  public var launchPromptUnread: Bool {
+    guard lastLaunchPrompt?.isEmpty == false, !hookSinceLaunch else { return false }
+    return lastExit.map { $0 < (lastLaunch ?? 0) } ?? true
+  }
+
+  /// Whether the session's first prompt is on its way. `launchPromptPending` leaves out a built-in command, because
+  /// Claude Code sends no UserPromptSubmit for one. Here a launch with one counts until the same window passes.
+  func firstPromptStarting(now: Int64) -> Bool {
+    launchPromptPending(now: now) || (launchPromptUnread && now - (lastLaunch ?? 0) < Self.launchPromptWindowMs)
   }
 
   /// Background jobs that run under claude, as the last `job` event counted
@@ -392,6 +407,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The event that says in `shown` whether the screen of a session with a held message shows a prompt box.
   public static let promptBoxEvent = "prompt_box"
 
+  /// The event that says in `known` whether sbd can read what claude shows before its first hook.
+  public static let startupScreenEvent = "startup_screen"
+
   /// The hook events that sbd's settings file subscribes claude to.
   public static let hookKinds = [
     "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
@@ -448,7 +466,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     let fromSubagent = event.fromSubagent
     let tool = d["tool_name"]?.string ?? ""
     if !fromSubagent, let mode = d["permission_mode"]?.string { permissionMode = mode }
-    if !fromSubagent, SessionFacts.hookKinds.contains(event.kind) { hookSinceLaunch = true }
+    if !fromSubagent, SessionFacts.hookKinds.contains(event.kind) {
+      hookSinceLaunch = true
+      startupScreen = nil
+    }
     // SubagentStart and SubagentStop carry agent_id too, so this covers them.
     if fromSubagent { lastSubagentEvent = event.t }
     switch event.kind {
@@ -490,6 +511,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       exitedAtAccountDialog = false
       codeModeRefusal = nil
       hookSinceLaunch = false
+      startupScreen = nil
       promptOnItsWaySince =
         lastLaunchPrompt.map { !$0.isEmpty && !SlashCommand.isBuiltIn(prompt: $0) } == true ? event.t : nil
       permissionMode = d["permission_mode"]?.string
@@ -515,6 +537,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       live = false
       lastExit = event.t
       promptBoxMissing = false
+      if startupScreen == .unread { startupScreen = .exited }
       jobs = 0
       endTurn()
       subagents = []
@@ -594,6 +617,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       userPromptSinceReply = nil
     case SessionFacts.promptBoxEvent:
       promptBoxMissing = d["shown"]?.bool == false
+    case SessionFacts.startupScreenEvent:
+      startupScreen = d["known"]?.bool == false ? .unread : nil
     case "hooks-missing":
       hooksMissing = true
     case "thread-ambiguous":
@@ -886,8 +911,8 @@ public struct Verdict: Equatable, Sendable {
   /// True for the Needs you of a turn that the account's usage limit stopped.
   public var usageLimited = false
   /// True for the Needs you of a claude that can't go on until the user fixes something outside the conversation: an
-  /// exit at a startup dialog, a resume that claude refused for Code Mode, a terminal that shows no prompt box for a
-  /// held message, or a turn that a failed login stopped.
+  /// exit at a startup dialog, a startup screen that sbd can't read, a resume that claude refused for Code Mode, a
+  /// terminal that shows no prompt box for a held message, or a turn that a failed login stopped.
   public var claudeBlocked = false
   /// The verdicts of the rules that a reply which asks something leads, in the order of `Attention.holds`. Each adds
   /// a callout and its button to the reply's item.
@@ -1112,10 +1137,12 @@ public enum Attention {
       ?? replyVerdict(facts.askReply ?? "")
   }
 
-  /// Needs you for a claude that refused to start or that can't take a message. An open permission prompt or question
-  /// also hides the prompt box, and its own verdict says what to do.
+  /// Needs you for a claude that refused to start, that stopped at a startup screen that sbd can't read, or that can't
+  /// take a message. An open permission prompt or question also hides the prompt box, and its own verdict says what to
+  /// do.
   static func stuckClaudeVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
     if let refusal = launchRefusalVerdict(session, facts) { return refusal }
+    if let screen = facts.startupScreen { return screen == .exited ? startupExitVerdict : startupScreenVerdict }
     return facts.promptBoxMissing && openPromptVerdict(facts) == nil ? promptBoxMissingVerdict : nil
   }
 
@@ -1158,6 +1185,17 @@ public enum Attention {
 
   static let serversExitVerdict = Verdict(
     state: .needsYou, reason: "claude exited at the new MCP servers prompt. Open the session to answer it again",
+    claudeBlocked: true)
+
+  static let startupScreenVerdict = Verdict(
+    state: .needsYou, reason: "claude is waiting in the terminal",
+    summary: "Claude hasn't started, and its terminal shows something that Switchboard can't read, such as a new "
+      + "prompt. Open the session and answer it there.",
+    claudeBlocked: true)
+
+  static let startupExitVerdict = Verdict(
+    state: .needsYou,
+    reason: "claude exited at a startup screen that Switchboard can't read. Open the session to see it again",
     claudeBlocked: true)
 
   static let promptBoxMissingVerdict = Verdict(
