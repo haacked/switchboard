@@ -76,8 +76,8 @@ extension Service {
     var now: Int64
     /// The session's unconfirmed pastes.
     var pastes: [UnconfirmedPastes.Paste]
-    /// The newest of them whose turn ended, and where the line of that turn end starts in the rollout.
-    var taken: (paste: UnconfirmedPastes.Paste, end: UInt64)?
+    /// The newest of them whose message the rollout holds before the newest turn end that this read reached.
+    var taken: UnconfirmedPastes.Paste?
     var threads: [CodexRollout.Meta]?
     /// Whether a read failed, so a read after codex exited must run again.
     var failed = false
@@ -135,8 +135,8 @@ extension Service {
           let followed = follow.tail
         {
           applyTail(followed.tail, to: r.id, offset: 0, quietMs: codexActivityGapMs)
-          if let taken = r.taken {
-            record(r.id, UnconfirmedPastes.takenEvent, UnconfirmedPastes.taken(taken.paste, readTo: taken.end))
+          if let taken = r.taken, let end = followed.turnEnd {
+            record(r.id, UnconfirmedPastes.takenEvent, UnconfirmedPastes.taken(taken, readTo: end.start))
           }
           let earlier = e.codexFollow.flatMap { $0.launch == follow.launch ? $0.tail?.turnEnd : nil }
           noteRolloutTurnEnd(r.id, followed.turnEnd, earlier: earlier, running: r.until == nil)
@@ -215,15 +215,15 @@ extension Service {
   /// newest turn end starts. A removal before that end would stop codex while it works on the message. It skips a paste
   /// with the text of an older one, because the older one's message can come after both offsets. It skips a paste of
   /// only images, whose message has no text to find.
-  private func takenPaste(of read: CodexRead, in rollout: CodexRollout, before end: UInt64) -> (
-    paste: UnconfirmedPastes.Paste, end: UInt64
-  )? {
+  private func takenPaste(of read: CodexRead, in rollout: CodexRollout, before end: UInt64)
+    -> UnconfirmedPastes.Paste?
+  {
     let texts = read.pastes.map { pastedText($0.text, read.id) }
     let taken = texts.indices.last { i in
       !texts[i].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !texts[..<i].contains(texts[i])
         && rollout.hasUserMessage(holding: texts[i], from: read.pastes[i].offset, before: end)
     }
-    return taken.map { (read.pastes[$0], end) }
+    return taken.map { read.pastes[$0] }
   }
 
   /// Records `action-required` when the pane's title starts or stops showing Codex's own approval dialog. While

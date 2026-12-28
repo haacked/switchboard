@@ -1,8 +1,9 @@
 import Foundation
 
 /// The pasted messages whose UserPromptSubmit sbd has not seen, oldest first. claude keeps a message that reaches it
-/// during a turn, and submits it after that turn ends. Another prompt takes none of them from the list. sbd folds the
-/// same events in as they happen and when it replays the log, so a restart keeps the list.
+/// during a turn, and submits it after that turn ends. Another prompt takes none of them from the list. A
+/// Codex without hooks sends no UserPromptSubmit, so its paste stays until the rollout shows the end of the message's
+/// turn. sbd folds the same events in as they happen and when it replays the log, so a restart keeps the list.
 public struct UnconfirmedPastes: Codable, Equatable, Sendable {
   /// How long a paste counts from its `since`. sbd can miss a UserPromptSubmit, so a record can stay in the list after
   /// claude submitted the message.
