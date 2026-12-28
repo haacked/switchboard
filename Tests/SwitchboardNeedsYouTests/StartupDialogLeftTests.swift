@@ -40,6 +40,7 @@ import Testing
     "Choose plugins\n\n❯ Edit\n  Not now\n\nPress Ctrl-C again to exit",
     "Choose plugins\n\n❯ Never enable selected\n\nspace to select · esc to reject all",
     "Choose plugins\n\n❯ Never enable selected\n\nPress Ctrl-C again to exit",
+    "❯ Exit", "2. Exit", "❯ 2. Exit", "❯ Cancel", "❯ Reject all",
     "Choose a folder\n\n❯ Yes, I trust this folder now\n\nenter to confirm · esc to cancel",
     "Choose a folder\n\n❯ Say Yes, I trust this folder\n\nenter to confirm · esc to cancel",
   ]
@@ -85,6 +86,11 @@ import Testing
     [[" Press Ctrl-C again to exit"], [" Press Ctrl-C again to", " exit"], [" Press Ctrl-D again to exit"]])
   func aDialogWhoseFooterAsksForASecondKeyStillShows(_ dialog: (Card.Kind, String), _ hint: [String]) throws {
     try expectShown(dialog.0, dialog.1, footer: hint)
+  }
+
+  /// Such a pane can show the end of the dialog's hint, so it doesn't close the card.
+  @Test(arguments: [Card.Kind.trust, .projectServers]) func aPaneThatShowsOnlyExitKeepsTheCard(_ kind: Card.Kind) {
+    #expect(!past(kind, "exit"))
   }
 
   /// sbd's reader would open the card again for these screens, so closing it would only replace it.
