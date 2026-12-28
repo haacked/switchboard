@@ -314,6 +314,127 @@ private final class HoldingSbd: Sendable {
     #expect(sbd.ended("send s"))
   }
 
+  /// When the folder of s went missing, for a start that waits for the removal of a's worktree.
+  enum Removed: String, CaseIterable, Sendable {
+    case never
+    /// The message goes out before the start begins.
+    case beforeTheMessage
+    /// The start begins and makes the folder again before the message goes out.
+    case beforeTheStartMadeItAgain
+  }
+
+  /// The start can wait minutes for an earlier slow action, and the folder can go missing in that time.
+  @Test(.serialized, arguments: starts, Removed.allCases)
+  func anActionWaitsForAStartWhenItsFolderWentMissingWhileTheStartWaited(_ start: Action, removed: Removed) async throws
+  {
+    let top = try makeFolders()
+    defer { try? FileManager.default.removeItem(atPath: top) }
+    let name = start.testDescription
+    let sbd = HoldingSbd(holding: ["rm a", name])
+    defer { sbd.releaseAll() }
+    let folder = "\(top)/real/there"
+    let model = model(sbd, adding: [session("s", in: folder)])
+
+    model.delete("a")
+    start.value(model)
+    await letOthersThrough(model, sbd, probe: Self.stop("b"))
+    if removed != .never { try FileManager.default.removeItem(atPath: folder) }
+    if removed == .beforeTheStartMadeItAgain {
+      sbd.release("rm a")
+      await settle { sbd.started(name) }
+      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+    }
+    model.send("s", "hello")
+    await letOthersThrough(model, sbd, probe: Self.send("b"))
+    #expect(sbd.started("send s") == (removed == .never))
+    #expect(!sbd.ended(name))
+
+    sbd.release("rm a")
+    await settle { sbd.started(name) }
+    await SwitchboardAppTests.pause()
+    #expect(sbd.started("send s") == (removed == .never))
+    sbd.release(name)
+    await settle { sbd.ended("send s") }
+    #expect(sbd.ended("send s"))
+  }
+
+  /// The first start made the folder by the time of the message. It can fail and remove the folder, and the second
+  /// start can then make it. `there` goes missing after both starts took their turn, so only the first start finds it
+  /// missing.
+  @Test(.serialized, arguments: ["gone", "there"])
+  func anActionWaitsForEachStartThatCanMakeItsFolder(_ name: String) async throws {
+    let top = try makeFolders()
+    defer { try? FileManager.default.removeItem(atPath: top) }
+    let sbd = HoldingSbd(holding: ["rm a", "followup-start u", "new"])
+    defer { sbd.releaseAll() }
+    let folder = "\(top)/real/\(name)"
+    let model = model(sbd, adding: [session("s", in: folder)])
+
+    model.delete("a")
+    Self.startU.value(model)
+    Self.new.value(model)
+    await letOthersThrough(model, sbd, probe: Self.stop("b"))
+    if name == "there" { try FileManager.default.removeItem(atPath: folder) }
+    sbd.release("rm a")
+    await settle { sbd.started("followup-start u") }
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+    model.send("s", "hello")
+    await letOthersThrough(model, sbd, probe: Self.send("b"))
+
+    sbd.release("followup-start u")
+    await settle { sbd.started("new") }
+    await SwitchboardAppTests.pause()
+    #expect(!sbd.started("send s"))
+    sbd.release("new")
+    await settle { sbd.ended("send s") }
+    #expect(sbd.ended("send s"))
+  }
+
+  /// The app can't read the folder of t. The folder of s exists, so no start can make it. Root may read every
+  /// folder, so the test needs another user.
+  @Test(
+    .serialized, .enabled(if: getuid() != 0),
+    arguments: ["locked/link", "locked/gone"], [[new], [new, Action("followup-start v") { $0.startFollowup("v") }]])
+  func anActionPassesAStartWhenOnlyAnotherSessionsFolderIsUnreadable(path: String, starts: [Action]) async throws {
+    let top = try makeFolders()
+    defer { try? FileManager.default.removeItem(atPath: top) }
+    try addLockedFolder(in: top)
+    defer { unlockFolder(in: top) }
+    let sbd = HoldingSbd(holding: starts.map(\.testDescription))
+    defer { sbd.releaseAll() }
+    let model = model(sbd, adding: [session("s", in: "\(top)/real/there"), session("t", in: "\(top)/\(path)")])
+
+    for start in starts { start.value(model) }
+    model.send("s", "hello")
+    await settle { sbd.ended("send s") }
+
+    #expect(sbd.ended("send s") && !sbd.ended("new"))
+  }
+
+  /// The app can't tell whether t's removal reaches the folder of s, so an action on s waits for the removal. It
+  /// doesn't wait for the start that follows.
+  @Test(.enabled(if: getuid() != 0))
+  func anActionPassesAStartThatFollowsTheRemovalOfAnUnreadableFolder() async throws {
+    let top = try makeFolders()
+    defer { try? FileManager.default.removeItem(atPath: top) }
+    try addLockedFolder(in: top)
+    defer { unlockFolder(in: top) }
+    let sbd = HoldingSbd(holding: ["rm t", "new"])
+    defer { sbd.releaseAll() }
+    let model = model(
+      sbd, adding: [session("s", in: "\(top)/real/there"), session("t", in: "\(top)/locked/gone")])
+
+    model.delete("t")
+    Self.new.value(model)
+    await letOthersThrough(model, sbd, probe: Action("ack b") { $0.acknowledge("b") })
+    sbd.release("rm t")
+    await settle { sbd.started("new") }
+    model.send("s", "hello")
+    await settle { sbd.ended("send s") }
+
+    #expect(sbd.ended("send s") && !sbd.ended("new"))
+  }
+
   /// A start changes the list of repositories. The read waits apart from the queue, so a message still goes out.
   @Test(arguments: starts)
   func theListOfRepositoriesWaitsForAStartApartFromTheQueue(_ start: Action) async {
@@ -328,6 +449,80 @@ private final class HoldingSbd: Sendable {
   /// The first start holds the list. The second one changes the list, so it waits for the read.
   @Test func aStartWaitsForAnEarlierReadOfTheListOfRepositories() async {
     await expectEachInTurn([Self.new, Self.repos, Self.startU], probe: Self.send("b"))
+  }
+
+  /// The app keeps the answer that arrives last, so sbd gets a read only after it answered the one before it. The
+  /// second read comes after the start ended, while the first one still runs apart from the queue.
+  @Test func aReadOfTheListOfRepositoriesWaitsForAnEarlierRead() async {
+    let sbd = HoldingSbd(holding: ["new", "repos"])
+    defer { sbd.releaseAll() }
+    let model = model(sbd)
+    var reads: [String] { sbd.log.filter { $0.hasSuffix(" repos") } }
+
+    Self.new.value(model)
+    model.loadRepos()
+    sbd.release("new")
+    await settle { sbd.started("repos") }
+    model.loadRepos()
+    await letOthersThrough(model, sbd, probe: Self.send("b"))
+    #expect(reads == ["start repos"])
+
+    sbd.release("repos")
+    await settle { reads.count == 3 }
+    await SwitchboardAppTests.pause()
+    #expect(reads == ["start repos", "end repos", "start repos"])
+    sbd.release("repos")
+    await settle { reads.count == 4 }
+    #expect(reads == ["start repos", "end repos", "start repos", "end repos"])
+  }
+
+  // MARK: - Requests that the app sends apart from an action
+
+  nonisolated static let accounts = [
+    AccountInfo(name: "a", folder: "/a", active: true, sessions: 0),
+    AccountInfo(name: "b", folder: "/b", active: false, sessions: 2),
+  ]
+
+  /// sbd lists no session that a cleanup or a start holds, and the app switches without asking when the list is
+  /// empty. The switch itself waits for the slow action too.
+  @Test(arguments: [cleanup("a"), new])
+  func aSwitchOfAccountsReadsTheSessionsToMoveAfterASlowAction(_ slow: Action) async {
+    let name = slow.testDescription
+    let sbd = HoldingSbd(holding: [name])
+    defer { sbd.releaseAll() }
+    let model = model(sbd)
+    model.accounts = Self.accounts
+
+    slow.value(model)
+    model.useAccount("/b")
+    await settle { sbd.started(name) }
+    await SwitchboardAppTests.pause()
+    #expect(sbd.log == ["start \(name)"])
+
+    sbd.release(name)
+    await settle { sbd.ended("account-use") }
+    #expect(
+      sbd.log == [
+        "start \(name)", "end \(name)", "start account-move", "end account-move", "start account-use",
+        "end account-use",
+      ])
+  }
+
+  /// The account menu reads the sessions to move when it opens. A read that waited would hold every later action.
+  @Test(arguments: [cleanup("a"), new])
+  func theAccountMenusReadPassesASlowAction(_ slow: Action) async {
+    let name = slow.testDescription
+    let sbd = HoldingSbd(holding: [name])
+    defer { sbd.releaseAll() }
+    let model = model(sbd)
+    model.accounts = Self.accounts
+
+    slow.value(model)
+    model.readMovable()
+    model.send("b", "hello")
+    await settle { sbd.ended("account-move") && sbd.ended("send b") }
+
+    #expect(sbd.ended("account-move") && sbd.ended("send b") && !sbd.ended(name))
   }
 
   // MARK: - Hosts
@@ -664,9 +859,9 @@ private func unlockFolder(in top: String) {
   /// The request names no item, so the app can't tell whether sbd acts on the session or on the operator.
   @Test func onlyAnAckCanRunOnTheOperatorInPlaceOfItsSession() {
     let local = work("a")
-    #expect(reach("ack", [:], local) != .any)
-    #expect(reach("ack", [:], local) != reach("send", [:], local))
+    #expect(reach("ack", [:], local) == .only(ActionOrder.Target(session: "a", orOperator: true)))
     #expect(reach("ack", ["undo": true], local) == reach("ack", [:], local))
+    #expect(reach("send", [:], local) == .only(ActionOrder.Target(session: "a", folder: local.cwd)))
   }
 
   /// Only `repos` acts on no session. sbd picks the conversation that the others open, and a project's description

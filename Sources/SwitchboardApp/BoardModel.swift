@@ -1341,7 +1341,7 @@ final class BoardModel: ObservableObject {
   /// When sessions on other accounts could move to it, this asks first.
   func useAccount(_ folder: String) {
     showingAccounts = false
-    planMove(to: folder) { plan in
+    planMove(to: folder, afterSlowActions: true) { plan in
       if let plan, !plan.moved.isEmpty {
         self.switchingAccount = AccountSwitch(folder: folder, plan: plan, switches: true)
       } else {
@@ -1367,13 +1367,19 @@ final class BoardModel: ObservableObject {
     planMove(to: target.folder) { self.movable = $0 }
   }
 
-  private func planMove(to folder: String, then: @escaping @MainActor (AccountMove?) -> Void) {
+  /// sbd lists no session that a slow action holds, such as one that Clean Up keeps. With `afterSlowActions`, the read
+  /// waits for every slow action and holds the actions after it, as the switch that follows it does. The account
+  /// menu's read doesn't wait, so opening the menu holds no action.
+  private func planMove(
+    to folder: String, afterSlowActions: Bool = false, then: @escaping @MainActor (AccountMove?) -> Void
+  ) {
     let send = send
-    worker.async {
+    let read: @Sendable () -> Void = {
       let plan = try? JSONCoding.convert(
         send("account-move", ["account": .string(folder), "dryRun": .bool(true)]), to: AccountMove.self)
       Task { @MainActor in then(plan) }
     }
+    if afterSlowActions { actionOrder.run(.any, read) } else { worker.async(execute: read) }
   }
 
   /// Asks sbd to read every account's usage now, so an account that has just

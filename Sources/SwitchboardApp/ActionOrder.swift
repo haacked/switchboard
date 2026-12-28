@@ -43,19 +43,42 @@ final class ActionOrder: @unchecked Sendable {
     case startsSession(folders: [String])
   }
 
+  /// The folders of sessions on this Mac that a start can make. A folder is one when it was missing at a moment that
+  /// the app looked, or when an earlier action could still remove it. git makes a new worktree's folder long before
+  /// the checkout ends, so a folder that exists later can be half made. The unfinished starts share one `Made`, because
+  /// a start that fails removes the folder that it made, and the next start can then make it.
+  private final class Made: @unchecked Sendable {
+    private let lock = NSLock()
+    private var folders: Set<String> = []
+
+    func add(_ folders: [String]) { lock.withLock { self.folders.formUnion(folders) } }
+
+    func contains(_ folder: String) -> Bool { lock.withLock { folders.contains(folder) } }
+  }
+
   /// An action that left `worker`. The reference is weak, because an operation that ended still holds its request,
   /// which can carry a message's images.
   private struct Left {
     weak var action: Operation?
     var target: Target
-    /// The folders on this Mac that the action can make or remove.
-    var changes: [String]
+    /// Set for an action that starts a session.
+    var made: Made?
+
+    /// Whether the action can make or remove the folder of a session on this Mac. A start's folders are those of
+    /// sessions, so the text of `folder` tells whether it is one of them. Another session's folder that the app can't
+    /// read then holds no action back.
+    func changes(_ folder: String) -> Bool {
+      if let made { return made.contains(folder) }
+      return target.slow == .changesFolder && ActionOrder.isInside(folder, target.folder)
+    }
   }
 
   private let worker: DispatchQueue
   private let apart = OperationQueue()
   /// Only code on `worker` uses it.
   private var left: [Left] = []
+  /// The last read of the list of repositories that left `worker`. Only code on `worker` uses it.
+  private weak var repoRead: Operation?
 
   init(worker: DispatchQueue) {
     self.worker = worker
@@ -67,8 +90,10 @@ final class ActionOrder: @unchecked Sendable {
       left.removeAll { $0.action?.isFinished ?? true }
       switch reach {
       case .repoList:
-        let starts = left.filter(\.target.startsSession).compactMap(\.action)
-        if starts.isEmpty { body() } else { run(after: starts, body) }
+        // The app keeps the answer that arrives last, so a read also waits for an earlier read that still runs.
+        let reading = repoRead.flatMap { $0.isFinished ? nil : $0 }
+        let earlier = left.filter(\.target.startsSession).compactMap(\.action) + [reading].compactMap { $0 }
+        if earlier.isEmpty { body() } else { repoRead = run(after: earlier, body) }
       case .only(let target): run(target, body)
       case .any:
         apart.waitUntilAllOperationsAreFinished()
@@ -78,20 +103,32 @@ final class ActionOrder: @unchecked Sendable {
   }
 
   private func run(_ target: Target, _ body: @escaping @Sendable () -> Void) {
-    let earlier: [Operation]
-    if target.slow != nil {
-      // The app can't tell whether two slow actions ask one repository for the same branch. A slow action also waits for
-      // a read of the list of repositories, which isn't in `left`.
-      earlier = apart.operations
-    } else {
+    guard let slow = target.slow else {
       let waiting = left.filter { $0.target.slow == nil }
       let slow = left.filter { $0.target.slow != nil && Self.waits(target, for: $0) }
       guard !slow.isEmpty || waiting.contains(where: { Self.waits(target, for: $0) }) else { return body() }
       // The action also waits for each earlier one that waits, so sbd gets the two in the user's order.
-      earlier = (waiting + slow).compactMap(\.action)
+      left.append(Left(action: run(after: (waiting + slow).compactMap(\.action), body), target: target))
+      return
     }
-    let changes = changes(of: target)
-    left.append(Left(action: run(after: earlier, body), target: target, changes: changes))
+    // The app can't tell whether two slow actions ask one repository for the same branch. A slow action also waits for
+    // a read of the list of repositories, which isn't in `left`.
+    let earlier = apart.operations
+    guard case .startsSession(let folders) = slow else {
+      left.append(Left(action: run(after: earlier, body), target: target))
+      return
+    }
+    let removed = left.filter { $0.target.slow == .changesFolder }.compactMap(\.target.folder)
+    let made = left.lazy.compactMap(\.made).first ?? Made()
+    // A removed folder that the app can't read counts for itself only, because `isMissing` is true for it.
+    made.add(
+      folders.filter { folder in Self.isMissing(folder) || removed.contains { isFolderPath(folder, atOrInside: $0) } })
+    let action = run(after: earlier) {
+      // The start can have waited minutes for the earlier actions, and a folder can have gone missing since.
+      made.add(folders.filter(Self.isMissing))
+      body()
+    }
+    left.append(Left(action: action, target: target, made: made))
   }
 
   @discardableResult
@@ -102,31 +139,23 @@ final class ActionOrder: @unchecked Sendable {
     return action
   }
 
-  /// The folders on this Mac that the action can make or remove. It runs at the action's turn, because git makes a new
-  /// worktree's folder long before the checkout ends. An unfinished earlier action can still remove a folder that
-  /// exists.
-  private func changes(of target: Target) -> [String] {
-    switch target.slow {
-    case nil: []
-    case .changesFolder: target.folder.map { [$0] } ?? []
-    case .startsSession(let folders):
-      folders.filter { folder in
-        !FileManager.default.fileExists(atPath: folder)
-          || left.contains { $0.changes.contains { Self.isInside(folder, $0) } }
-      }
-    }
-  }
-
   /// Whether sbd must get an action that isn't slow after an earlier one that left `worker`. Two actions on one session
-  /// wait in order. An action on a session in a folder that a slow action changes waits for it. The app can't compare
-  /// folders on a host, so an action on any session there waits. An action that sbd can run on the operator waits for
-  /// every action that isn't slow, and every later action waits for it.
+  /// wait in order. An action on a session in a folder that a slow action changes waits for it. A start that still
+  /// waits looks for missing folders again when it begins, so an action whose folder is missing now waits for it too.
+  /// The app can't compare folders on a host, so an action on any session there waits. An action that sbd can run on
+  /// the operator waits for every action that isn't slow, and every later action waits for it.
   private static func waits(_ action: Target, for earlier: Left) -> Bool {
     if action.session == earlier.target.session { return true }
     guard earlier.target.slow != nil else { return action.orOperator || earlier.target.orOperator }
     guard action.site == earlier.target.site else { return false }
-    return action.site != nil || earlier.changes.contains { isInside(action.folder, $0) }
+    if action.site != nil { return true }
+    guard let folder = action.folder else { return false }
+    // The start records a missing folder before git makes it, so a folder that exists here is already recorded.
+    return earlier.target.startsSession && isMissing(folder) || earlier.changes(folder)
   }
+
+  /// Also true for a folder that the app can't read.
+  private static func isMissing(_ folder: String) -> Bool { !FileManager.default.fileExists(atPath: folder) }
 
   /// Whether the folder is `root` or below it, as sbd compares them. A folder that the app can't read counts as
   /// inside.

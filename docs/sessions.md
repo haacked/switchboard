@@ -145,10 +145,10 @@ Some actions in the app can take minutes, because git makes or removes a worktre
 
 While one runs, a message, a stop, a pause, an acknowledgment, an answer to a prompt, a restore, a note, a highlight, or opening the session still goes out at once in another session. These wait for the slow action:
 
-- what you do in its session, or in a session in a folder that it makes or removes. While a new session or a follow-up starts, that includes a session whose own folder is gone, because the new worktree can take that path.
+- what you do in its session, or in a session in a folder that it makes or removes. While a new session or a follow-up starts, that includes a session whose own folder is gone, because the new worktree can take that path. The app looks for the folder when you start the session, again when the start begins after it waited for an earlier slow action, and when you act in the session. A session whose folder is still there doesn't wait, also when the folder of another session is gone or the app can't read it.
 - what you do in another session on the same host, when the slow action runs on a host. A session with a devbox of its own doesn't wait.
-- the New Session sheet's list of repositories, while a new session or a follow-up starts.
-- any other action, such as opening a project's chat or the Manager, a change to a project's description, a rename, **Delete…** in the session menu, a card's trash icon, the header's trash button when the folder stays, or a switch of accounts. What you do after one of those waits with it.
+- the New Session sheet's list of repositories, while a new session or a follow-up starts. A read of the list also waits for an earlier read of it, so the sheet never shows an older list after a newer one.
+- any other action, such as opening a project's chat or the Manager, a change to a project's description, a rename, **Delete…** in the session menu, a card's trash icon, the header's trash button when the folder stays, or a switch of accounts. What you do after one of those waits with it. A switch of accounts also waits before it reads which sessions can move, because sbd lists no session that a **Clean Up** still holds.
 
 An acknowledgment waits for a slow action only in that action's own session, so the folder and host rules above don't apply to it. It also waits while something that you did earlier in any session, other than a slow action, still waits. An acknowledgment that waits also holds what you do after it. The actions that wait go out in the order that you took them.
 
