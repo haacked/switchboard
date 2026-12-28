@@ -1694,7 +1694,11 @@ public final class Service {
       let calls = e.facts.openCalls.count
       let turnRan = e.facts.turnRunning
       e.facts.apply(event)
-      if turnRan, !e.facts.turnRunning { e.restartUnconfirmedPastes(now: nowMs()) }
+      // sbd can miss the start of a turn, so an event that ends one counts when the facts show no turn too. A claude
+      // that exited submits nothing, and a new time would refuse the end of a conversation after its claude stopped.
+      if turnRan || event.endsTurn, !e.facts.turnRunning, !event.endsClaude {
+        e.restartUnconfirmedPastes(now: nowMs())
+      }
       if e.facts.openCalls.count < calls { e.lastCallEnd = nowMs() }
       // The bypass lets through the Skill calls of a run-here message until its turn ends.
       if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }

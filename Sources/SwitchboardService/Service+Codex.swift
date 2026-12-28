@@ -142,8 +142,9 @@ extension Service {
   /// ended after sbd sent that prompt. A codex that runs none of sbd's hooks sends no UserPromptSubmit to end it. A
   /// paste's turn ends past the rollout's size that its `pasting` event recorded. The launch's prompt's turn ends at
   /// or after the launch. A queued message's first paste gave up while the prompt was on its way, so this tries the
-  /// queue again.
-  private func notePromptTaken(_ id: String, _ end: CodexRollout.TurnEnd?) {
+  /// queue again. The turn that ran before a paste can end past that size too, and Codex then starts the paste's turn. So
+  /// this confirms no paste, and starts the time of each one again.
+  func notePromptTaken(_ id: String, _ end: CodexRollout.TurnEnd?) {
     guard let end, let e = entries[id], let since = e.facts.promptOnItsWaySince else { return }
     if since == e.facts.lastLaunch {
       guard let t = end.t, t >= since else { return }
@@ -153,7 +154,7 @@ extension Service {
       else { return }
     }
     entries[id]?.inFlight = nil
-    entries[id]?.unconfirmedPastes = []
+    entries[id]?.restartUnconfirmedPastes(now: nowMs())
     record(id, "rollout-turn-ended", ["start": .number(Double(end.start))])
     deliverPending(id, after: 0.5)
   }

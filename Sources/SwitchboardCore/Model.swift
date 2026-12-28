@@ -426,10 +426,13 @@ public struct Event: Codable, Equatable, Sendable {
   public var endsTurn: Bool {
     switch kind {
     case "Interrupt": true
-    case "Stop", "StopFailure", "idle", "SessionEnd", "stopped", "exited": !fromSubagent
-    default: false
+    case "Stop", "StopFailure", "idle": !fromSubagent
+    default: endsClaude
     }
   }
+
+  /// Whether the main session's claude ended.
+  public var endsClaude: Bool { ["SessionEnd", "stopped", "exited"].contains(kind) && !fromSubagent }
 }
 
 /// What `sb ls` and the GUI show for a session.

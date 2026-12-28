@@ -30,14 +30,15 @@ public struct InboxRequest: Codable, Equatable, Sendable, SeenVerdict {
   /// subagent, or a Monitor.
   public var launchedInTurn: Bool?
 
-  /// Whether claude's prompt is the request's message. claude shows each
-  /// attached image as `[Image #n]` after the text, so only those may follow
-  /// the message. Any other text after it makes another prompt.
-  public static func isPrompt(_ prompt: String, of message: String) -> Bool {
-    matches(prompt, message) || matches(PermissionMode.withoutPlanCommand(prompt), message)
+  /// Whether claude's prompt is the request's message. A launch can put `/plan ` before the message, so the prompt
+  /// may start with it.
+  static func isPrompt(_ prompt: String, of message: String) -> Bool {
+    isPrompt(prompt, ofPaste: message) || isPrompt(PermissionMode.withoutPlanCommand(prompt), ofPaste: message)
   }
 
-  private static func matches(_ prompt: String, _ message: String) -> Bool {
+  /// Whether claude's prompt is the text that a paste typed. claude shows each attached image as `[Image #n]` after
+  /// the text, so only those may follow it. Any other text before or after it makes another prompt.
+  public static func isPrompt(_ prompt: String, ofPaste message: String) -> Bool {
     guard prompt != message else { return true }
     guard prompt.hasPrefix(message) else { return false }
     let rest = prompt.dropFirst(message.count).trimmingCharacters(in: .whitespacesAndNewlines)

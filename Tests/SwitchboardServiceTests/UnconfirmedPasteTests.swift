@@ -74,6 +74,12 @@ private final class PasteBench {
     }
   }
 
+  /// Reads the end of a turn in the rollout, past the size that the last `pasting` event holds.
+  func noteRolloutTurnEnd() {
+    service.queue.sync { service.notePromptTaken(id, CodexRollout.TurnEnd(start: .max, t: nil)) }
+    #expect(service.queue.sync { service.entries[id]?.inFlight == nil })
+  }
+
   var unconfirmed: [String]? { service.queue.sync { service.entries[id]?.unconfirmedPastes.map(\.text) } }
 
   var notIdle: String? { service.queue.sync { service.notIdle(service.entries[id]!)?.description } }
@@ -155,6 +161,54 @@ private let turnEnds: [Named<SelfRemovalStep>] = [
     b.expectAMessageWaits()
   }
 
+  /// sbd can miss the UserPromptSubmit of a turn that makes no tool call, so it sees no turn run.
+  @Test(arguments: [
+    Named("Stop", SelfRemovalStep.stop("p3")),
+    Named("StopFailure", .hook("StopFailure", ["prompt_id": "p3", "error": "server_error"])),
+    Named("Interrupt", .hook("Interrupt", [:])),
+  ])
+  func theWindowStartsAgainWhenATurnEndsWhoseStartSbdMissed(_ end: Named<SelfRemovalStep>) throws {
+    let b = try PasteBench()
+    try b.paste("keep this session")
+    try b.takeTurn("another prompt", "p2")
+    b.endWindows()
+    try #require(!b.dropsMessage)
+
+    try b.send(end.value)
+
+    b.expectAMessageWaits()
+  }
+
+  @Test(arguments: [
+    Named("a subagent's Stop", SelfRemovalStep.hook("Stop", ["prompt_id": "p2", "agent_id": "agent-1"])),
+    Named("the idle prompt", .hook("Notification", ["notification_type": "idle_prompt"])),
+    Named("claude's exit hook", .hook("SessionEnd", ["reason": "other"])),
+    Named("sbd's stop", .event("stopped", ["reason": "removal"])),
+    Named("the tick's exit check", .event("exited", [:])),
+  ])
+  func anEventAfterWhichClaudeSubmitsNothingStartsNoWindow(_ event: Named<SelfRemovalStep>) throws {
+    let b = try PasteBench()
+    try b.paste("keep this session")
+    try b.takeTurn("another prompt", "p2")
+    b.endWindows()
+
+    try b.send(event.value)
+
+    b.expectNoMessageWaits()
+  }
+
+  @Test(arguments: ["SessionEnd", "stopped", "exited"])
+  func theExitOfAClaudeWhoseTurnRanStartsNoWindow(_ exit: String) throws {
+    let b = try PasteBench()
+    try b.paste("keep this session")
+    try b.send(.prompt("another prompt", "p2"))
+    b.endWindows()
+
+    try b.send(.event(exit, [:]))
+
+    b.expectNoMessageWaits()
+  }
+
   @Test func aMessageThatClaudeNeverConfirmsStopsWaitingWhenItsWindowEnds() throws {
     let b = try PasteBench()
     try b.paste("keep this session")
@@ -188,6 +242,30 @@ private let turnEnds: [Named<SelfRemovalStep>] = [
     b.service.queue.sync { b.service.noteLaunch(id, prompt: nil, sent: nil) }
 
     b.expectNoMessageWaits("after the launch")
+  }
+
+  /// The rollout of a Codex without hooks can show the end of the turn that ran before the paste.
+  @Test func aCodexTurnEndBeforeThePasteReturnsLeavesTheMessageWaiting() throws {
+    let b = try PasteBench()
+    try b.pasteWithoutReturning("keep this session")
+    b.noteRolloutTurnEnd()
+    b.endWindows()
+
+    try b.open("hold-delivered")
+    try b.finishPastes()
+
+    b.expectAMessageWaits()
+  }
+
+  @Test(arguments: [false, true])
+  func aCodexTurnEndAfterThePasteReturnedLeavesTheMessageWaiting(windowEnded: Bool) throws {
+    let b = try PasteBench()
+    try b.paste("keep this session")
+    if windowEnded { b.endWindows() }
+
+    b.noteRolloutTurnEnd()
+
+    b.expectAMessageWaits()
   }
 
   /// The message goes back to the queue, and its retry adds a record of its own.
@@ -245,7 +323,7 @@ private let turnEnds: [Named<SelfRemovalStep>] = [
 
   @Test(arguments: [
     "look at the tokens", "ok, and rebase too", "say ok", "is this ok?", "OK",
-    "<task-notification>ok</task-notification>",
+    "<task-notification>ok</task-notification>", "/plan ok",
   ])
   func aPromptThatOnlyContainsTheMessageDoesNotConfirmIt(_ prompt: String) throws {
     let b = try PasteBench()
@@ -254,6 +332,15 @@ private let turnEnds: [Named<SelfRemovalStep>] = [
     try b.takeTurn(prompt, "p2")
 
     b.expectAMessageWaits()
+  }
+
+  @Test func aPromptWithThePlanCommandConfirmsAMessageThatHasIt() throws {
+    let b = try PasteBench()
+    try b.paste("/plan ok")
+
+    try b.takeTurn("/plan ok", "p2")
+
+    b.expectNoMessageWaits()
   }
 
   @Test func aSubagentsPromptDoesNotConfirmTheMessage() throws {

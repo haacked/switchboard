@@ -8,12 +8,13 @@ extension Service.Entry {
   }
 
   /// Removes the oldest paste whose text claude submitted as `prompt`, and the ones before it, because claude submits
-  /// messages in order. A prompt that no paste typed removes none.
+  /// messages in order. A prompt that no paste typed removes none. A paste types its text unchanged, so a prompt with
+  /// `/plan ` before that text is another prompt.
   mutating func confirmPaste(prompt: String) {
     let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
     guard
       let index = unconfirmedPastes.firstIndex(where: {
-        InboxRequest.isPrompt(prompt, of: $0.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        InboxRequest.isPrompt(prompt, ofPaste: $0.text.trimmingCharacters(in: .whitespacesAndNewlines))
       })
     else { return }
     unconfirmedPastes.removeSubrange(...index)
