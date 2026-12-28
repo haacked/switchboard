@@ -113,10 +113,10 @@ import Testing
   @Test func aStoredReplyNamesTheItemAsAReplayOfTheLogDoes() throws {
     let lost = event("Stop", 2, ["last_assistant_message": .string(proseQuestion)], id: 0)
     var f = facts([opPrompt(1, "go"), lost])
-    try #require(f.hasUnstoredReply(from: lost))
+    let unstored = try #require(facts([opPrompt(1, "go")]).unstoredReply(lost, after: nil))
     try #require(f.replyItemRef == "stop:0")
 
-    f.nameUnstoredReply(event("Stop", 2, [:], id: 7))
+    f.nameUnstoredReply(7, keysSummary: unstored.keysSummary)
 
     let replayed = facts([opPrompt(1, "go"), stop(7, 2, proseQuestion)])
     #expect(f.replyItemRef == "stop:7")
@@ -128,7 +128,7 @@ import Testing
     let lost = event("Stop", 2, ["last_assistant_message": .string(proseQuestion)], id: 0)
     var f = facts([opPrompt(1, "go"), lost, opPrompt(3, "next")])
 
-    f.nameUnstoredReply(event("Stop", 2, [:], id: 7))
+    f.nameUnstoredReply(7, keysSummary: true)
 
     #expect(f.replyItemRef == "stop:7")
     #expect(f.lastStop == 0)

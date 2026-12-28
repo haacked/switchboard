@@ -117,8 +117,8 @@ public final class Service {
     var branch: String? { facts.branch ?? session.branch }
     /// How many events `facts` includes.
     var events = 0
-    /// The events of replies that the store rejected, oldest first. See `storeUnstoredReply`.
-    var unstoredReplies: [Event] = []
+    /// The events of replies that the store rejected, oldest first. See `storeUnstoredReplies`.
+    var unstoredReplies: [SessionFacts.UnstoredReply] = []
     var turnProbe = TurnProbe()
     /// When the tick last saw a terminal on the Claude pane, or the user last opened the session.
     var lastViewed: Int64 = 0
@@ -1600,7 +1600,7 @@ public final class Service {
     }
     let event: Event
     if let stamp {
-      storeUnstoredReply(id)
+      storeUnstoredReplies(id)
       let stored = try store.append(
         Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
@@ -1708,29 +1708,35 @@ public final class Service {
       return try recordStored(id, kind, data)
     } catch {
       logLine("can't store \(kind) for \(id): \(error)")
-      let event = fold(Event(session: id, t: nowMs(), kind: kind, data: data))
-      if entries[id]?.facts.hasUnstoredReply(from: event) == true { entries[id]?.unstoredReplies.append(event) }
-      return event
+      let lost = Event(session: id, t: nowMs(), kind: kind, data: data)
+      let earlier = entries[id]?.unstoredReplies.last
+      if let reply = entries[id]?.facts.unstoredReply(lost, after: earlier) {
+        entries[id]?.unstoredReplies.append(reply)
+      }
+      return fold(lost)
     }
   }
 
   /// Stores the events of the session's replies that the store rejected before, and gives the last reply's item its
   /// event's ref. The item had the ref `stop:0`, which no restart gives again. An event that the store still rejects
   /// waits, and so do the ones after it.
-  func storeUnstoredReply(_ id: String) {
+  func storeUnstoredReplies(_ id: String) {
     while let lost = entries[id]?.unstoredReplies.first {
       // The log already names the write that failed.
-      guard let stored = try? store.append(lost) else { return }
+      guard let stored = try? store.append(lost.event) else { return }
       entries[id]?.unstoredReplies.removeFirst()
-      if entries[id]?.unstoredReplies.isEmpty == true { entries[id]?.facts.nameUnstoredReply(stored) }
+      if entries[id]?.unstoredReplies.isEmpty == true {
+        entries[id]?.facts.nameUnstoredReply(stored.id, keysSummary: lost.keysSummary)
+      }
     }
   }
 
-  /// Appends an event to the log and folds it into the session's facts. It
-  /// throws, and changes nothing, when the store can't keep the event.
+  /// Appends an event to the log and folds it into the session's facts. It throws, and doesn't fold the event, when
+  /// the store can't keep it. It first stores the replies that the store rejected before, which can change the ref of
+  /// the session's item. A caller that compares a ref calls `storeUnstoredReplies` before it reads the item.
   @discardableResult
   func recordStored(_ id: String, _ kind: String, _ data: JSON = [:]) throws -> Event {
-    storeUnstoredReply(id)
+    storeUnstoredReplies(id)
     let stored = try store.append(Event(session: id, t: nowMs(), kind: kind, data: data))
     dropUnstoredReplies(id)
     return fold(stored)
@@ -2762,7 +2768,7 @@ public final class Service {
   /// answer from the Inbox field.
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
     // The `sent` event stores the reply first and so changes the item's ref, which `ref` must name.
-    storeUnstoredReply(id)
+    storeUnstoredReplies(id)
     let chosen = args["answersCard"]?.bool
     if let chosen {
       // `deliver` puts a dead launch's unread prompt back in the queue. That prompt can be an answer to this item, so
@@ -4561,7 +4567,7 @@ public final class Service {
   /// It is separate from `tick` because its copies of the entry take over 100 KB of a debug frame. In `tick`, that
   /// frame would stay on the state queue's 512 KB stack while a due schedule launches claude.
   private func superviseSession(_ id: String, now: Int64) {
-    storeUnstoredReply(id)
+    storeUnstoredReplies(id)
     let live = entries[id]?.facts.live ?? false
     switch claudeState(id) {
     case .running(let pid):

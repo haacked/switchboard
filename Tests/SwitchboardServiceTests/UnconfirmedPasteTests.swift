@@ -1376,6 +1376,73 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
     }
   }
 
+  /// Storing the earlier reply during the read gives it an id, and the rollout still holds a newer one.
+  @Test func aRejectedReplyStoredDuringTheReadDoesNotHideTheNextOne() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.h.home.blockWrites(to: "events")
+      try b.readRollout(adding: [Self.said("Older text.")])
+      try #require(try Self.facts(b).lastReplyEvent == 0)
+      try b.addToRollout([Self.said(Self.question)])
+
+      try b.readRollout {
+        try b.h.home.unblockWrites(to: "events")
+        b.service.queue.sync { b.service.storeUnstoredReplies(id) }
+        try #require(try Self.facts(b).lastReplyEvent != 0)
+      }
+
+      #expect(try Self.facts(b).lastReply == Self.question)
+    }
+  }
+
+  /// The session has no reply when the read starts, so the id is 0 before and after the Stop.
+  @Test func aRejectedStopDuringTheReadKeepsItsReply() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try #require(try Self.facts(b).lastReplyEvent == 0)
+      try b.addToRollout([Self.said("Older text.")])
+
+      try b.readRollout {
+        try b.h.home.blockWrites(to: "events")
+        b.service.queue.sync {
+          _ = b.service.record(id, "Stop", ["last_assistant_message": .string(Self.question)])
+        }
+      }
+
+      #expect(try Self.facts(b).lastReply == Self.question)
+    }
+  }
+
+  /// The host's clock is two minutes behind, so its prompt from a minute before the card came a minute after the card.
+  @Test func aPromptOfAHostWhoseClockIsBehindEndsTheCard() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start.", at: .minuteAgo))
+      try Self.writeCard(b)
+      let known = b.service.queue.sync { b.service.knownReply(b.service.entries[id]!) }
+      let rollout = CodexRollout(path: b.rolloutPath, machine: b.service.mac.machine)
+      let tail = rollout.tail()
+
+      #expect(known.endedCard(tail, in: rollout, offset: 0) == nil)
+      #expect(known.endedCard(tail, in: rollout, offset: 120_000) == known.card?.id)
+      #expect(known.card != nil)
+    }
+  }
+
+  /// The line that was cut off can hold anything, so the prompt after it doesn't show that the card's turn ended.
+  @Test func aRolloutWithAnUnreadableLineKeepsTheCard() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start.", at: .minuteAgo))
+      try Self.writeCard(b)
+
+      try b.readRollout(adding: [
+        "{\"cut\n", rolloutLine(["type": "user_message", "message": "go on"]), Self.said(Self.question),
+      ])
+
+      #expect(try Self.facts(b).lastReply == Self.question)
+      #expect(try Self.facts(b).sessionSummary != nil)
+    }
+  }
+
   @Test func theCardsOwnTurnKeepsItAndTheNextTurnsReplyDropsIt() throws {
     try withSleepingChild { child in
       let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start.", at: .minuteAgo))

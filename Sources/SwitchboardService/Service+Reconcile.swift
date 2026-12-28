@@ -336,7 +336,7 @@ extension Service {
       }
       queue.sync {
         guard let e = entries[id] else { return }
-        let overtaken = e.facts.hasReply(after: check.known.facts.lastReplyEvent)
+        let overtaken = e.facts.hasReply(after: check.known.facts.value)
         for (paste, landed) in zip(check.pastes, landed) {
           settle(id, paste, landed: landed)
         }

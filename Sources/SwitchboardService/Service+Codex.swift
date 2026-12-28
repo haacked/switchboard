@@ -76,13 +76,13 @@ extension Service {
     var now: Int64
     /// The session's unconfirmed pastes.
     var pastes: [UnconfirmedPastes.Paste]
-    var known: KnownReply
-    /// What `KnownReply.endedCard` gave for the read's tail.
-    var endedCard: Int64?
     /// The newest of them that the rollout's user messages confirm, up to the newest turn end that this read reached.
     var taken: UnconfirmedPastes.Paste?
     /// The turn end before which this read looked for the messages of `pastes`, or the one of an earlier read.
     var searched: CodexRollout.TurnEnd?
+    var known: KnownReply
+    /// What `KnownReply.endedCard` gave for the read's tail.
+    var endedCard: Int64?
     var threads: [CodexRollout.Meta]?
     /// Whether a read failed, so a read after codex exited must run again.
     var failed = false
@@ -147,7 +147,7 @@ extension Service {
         let adopted = e.session.claudeSessionId.isEmpty && entries[r.id]?.session.claudeSessionId.isEmpty == false
         if r.until != nil, !adopted, !r.failed { follow.settled = true }
         // Until the rollout holds a newer reply, each later read starts from this tail, so it can't bring the old one back.
-        if e.facts.hasReply(after: r.known.facts.lastReplyEvent) { follow.tail?.tail.lastReply = nil }
+        if e.facts.hasReply(after: r.known.facts.value) { follow.tail?.tail.lastReply = nil }
         entries[r.id]?.codexFollow = follow
         if !r.session.claudeSessionId.isEmpty, e.session.claudeSessionId == r.session.claudeSessionId,
           let followed = follow.tail

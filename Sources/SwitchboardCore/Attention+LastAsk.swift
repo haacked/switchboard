@@ -62,26 +62,49 @@ extension SessionFacts {
     return trimmed(text) == (last.isEmpty ? readReply.map(trimmed) : last)
   }
 
-  /// Whether sbd recorded a reply with text since the event `earlier` was `lastReplyEvent`. A Stop without text doesn't
-  /// count, because the transcript holds its turn's text.
-  public func hasReply(after earlier: Int64) -> Bool { lastReplyEvent != earlier && lastReply?.nonBlank != nil }
-
-  /// Whether `event`, which the store rejected, carried the last reply. Its id is 0, so the reply's item has a ref that
-  /// the log can't give again.
-  public func hasUnstoredReply(from event: Event) -> Bool {
-    event.id == 0 && lastReplyEvent == 0 && !event.fromSubagent
-      && ["Stop", "reconciled", "imported"].contains(event.kind)
+  /// Whether sbd recorded a reply with text since the facts were `earlier`. A Stop without text doesn't count, because
+  /// the transcript holds its turn's text. The id of a rejected reply is 0 until the store takes it, so after such a
+  /// reply only the text shows a newer one.
+  public func hasReply(after earlier: SessionFacts) -> Bool {
+    guard let reply = lastReply?.nonBlank else { return false }
+    return earlier.lastReplyEvent == 0 ? !earlier.hasRead(reply) : lastReplyEvent != earlier.lastReplyEvent
   }
 
-  /// Gives the last reply the id that its event got once the store took it. The other facts that the event changed
-  /// stay, because `apply` already ran for it.
-  public mutating func nameUnstoredReply(_ event: Event) {
+  /// The event of a reply that the store rejected.
+  public struct UnstoredReply: Sendable {
+    public var event: Event
+    /// Whether the event's id becomes `lastStop`.
+    public var keysSummary: Bool
+  }
+
+  /// `event`, which the store rejected, when `apply` will write `lastReply` from it, or nil. Its id is 0, so the item
+  /// of the reply gets a ref that the log can't give again. Call it before `apply`, which marks the reply as read.
+  /// `earlier` is the newest event that the store rejected before and still lacks.
+  public func unstoredReply(_ event: Event, after earlier: UnstoredReply?) -> UnstoredReply? {
+    switch event.kind {
+    case "Stop" where !event.fromSubagent:
+      return UnstoredReply(event: event, keysSummary: true)
+    case "imported":
+      return UnstoredReply(event: event, keysSummary: false)
+    case "reconciled":
+      guard let reply = event.data["lastReply"]?.string, !hasRead(reply) else { return nil }
+      // The text of a Stop without text gets that Stop's summary. `lastStop` is 0 when the store rejected the Stop too.
+      let followsBlankStop = lastReply?.nonBlank == nil && (lastStop != 0 || earlier?.keysSummary == true)
+      return UnstoredReply(event: event, keysSummary: followsBlankStop && !promptSinceReply)
+    default:
+      return nil
+    }
+  }
+
+  /// Gives the last reply `id`, which its event got once the store took it. `keysSummary` is that of its
+  /// `UnstoredReply`. The other facts that the event changed stay, because `apply` already ran for it.
+  public mutating func nameUnstoredReply(_ id: Int64, keysSummary: Bool) {
     guard lastReplyEvent == 0 else { return }
-    lastReplyEvent = event.id
-    if event.kind == "Stop", !promptSinceReply { lastStop = event.id }
-    if decisionList?.ref == Triage.stopRef(0) { decisionList?.ref = Triage.stopRef(event.id) }
+    lastReplyEvent = id
+    if keysSummary, !promptSinceReply { lastStop = id }
+    if decisionList?.ref == Triage.stopRef(0) { decisionList?.ref = Triage.stopRef(id) }
     if lastAsk?.stop == 0, var ask = lastAsk?.value {
-      ask.stop = event.id
+      ask.stop = id
       lastAsk = Box(ask)
     }
   }
