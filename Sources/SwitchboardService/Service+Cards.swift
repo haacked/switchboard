@@ -288,7 +288,7 @@ extension Service {
       }
       return stored
     } catch {
-      record(id, "withdrawn", ["text": .string(message)])
+      record(id, "withdrawn", ["text": .string(message), "cardMessage": .number(Double(stored.id))])
       throw error
     }
   }

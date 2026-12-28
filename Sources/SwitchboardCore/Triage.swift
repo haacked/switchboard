@@ -494,9 +494,9 @@ public struct TriageItem: Codable, Equatable, Sendable {
 
 /// A message to the session that answered its own summary card or its last reply, that sbd still has to deliver, or
 /// that sbd last launched claude with.
-struct TrackedMessage: Codable, Equatable, Sendable {
-  /// The ref of the item that the message answered, or nil for a message that answered none. A `delivered` event names
-  /// only a text, so a message that answers no item is tracked too, in case an answer has the same text.
+struct TrackedMessage: Codable, Equatable, Sendable, LoggedMessage {
+  /// The ref of the item that the message answered, or nil for a message that answered none. A `delivered` event of an
+  /// older sbd names only a text, so a message that answers no item is tracked too, in case an answer has the same text.
   var ref: String?
   var text: String
   /// Whether sbd still has the message to deliver. It is false for a prompt that sbd launched claude with.
@@ -572,18 +572,18 @@ extension SessionFacts {
       startPaste(of: event)
     case "requeued":
       // `Service.requeue` puts the message at the front of the queue.
-      guard let i = tracked.firstIndex(where: { $0.pasting && $0.text == event.data["text"]?.string }) else { return }
+      guard let i = event.messageIndex(in: tracked, where: \.pasting) else { return }
       var message = tracked.remove(at: i)
       message.pasting = false
       tracked.insert(message, at: 0)
     case "delivered", "delivery_unknown":
-      endHold(of: event.data["text"]?.string ?? "")
+      endHold(of: event)
     case "triage":
       countSummaryCall(event)
       guard let summary = Triage.summary(event, forStop: lastStop) else { return }
       triage = Box(summary)
     default:
-      if let prompt = event.unreadPrompt { holdAgain(prompt) }
+      if let prompt = event.unreadPrompt { holdAgain(prompt, sent: event.namedSent) }
     }
   }
 
@@ -633,23 +633,16 @@ extension SessionFacts {
     return tracked.first { $0.sent == Int64(resends) }?.ref
   }
 
-  /// Marks the held message that a paste started for. `pasting` names no `sent` event for a message that a restart of
-  /// sbd rebuilt from its text, so the first one with that text is marked.
+  /// Marks the held message that a paste started for.
   private mutating func startPaste(of event: Event) {
-    let sent = event.data["sent"]?.int.map(Int64.init)
-    let waiting = tracked.indices.filter {
-      tracked[$0].held && !tracked[$0].pasting && tracked[$0].text == event.data["text"]?.string
-    }
-    guard let i = waiting.first(where: { sent != nil && tracked[$0].sent == sent }) ?? waiting.first else { return }
+    guard let i = event.messageIndex(in: tracked, where: { $0.held && !$0.pasting }) else { return }
     tracked[i].pasting = true
   }
 
-  /// Ends the hold of the message with `text` whose paste runs, or of the oldest held one when the log has no
-  /// `pasting` for it.
-  private mutating func endHold(of text: String) {
+  /// Ends the hold of the event's message, whose paste runs, or of a held one when the log has no `pasting` for it.
+  private mutating func endHold(of event: Event) {
     guard
-      let i = tracked.firstIndex(where: { $0.pasting && $0.text == text })
-        ?? tracked.firstIndex(where: { $0.held && $0.text == text })
+      let i = event.messageIndex(in: tracked, where: \.pasting) ?? event.messageIndex(in: tracked, where: \.held)
     else { return }
     tracked[i].held = false
     tracked[i].pasting = false
@@ -657,9 +650,9 @@ extension SessionFacts {
   }
 
   /// Holds a launch's prompt that claude never read, at the front, where `SessionReplay` puts it. It answers the item
-  /// that the launch's own message answered, which `launchedIndex` finds.
-  private mutating func holdAgain(_ prompt: String) {
-    var message = TrackedMessage(ref: nil, text: prompt, held: true)
+  /// that the launch's own message answered, which `launchedIndex` finds. `sent` is the id of the prompt's `sent` event.
+  private mutating func holdAgain(_ prompt: String, sent: Int64?) {
+    var message = TrackedMessage(ref: nil, text: prompt, held: true, sent: sent)
     if let i = launchedIndex(prompt) {
       message = tracked.remove(at: i)
       message.held = true
@@ -682,24 +675,25 @@ extension SessionFacts {
   /// Marks the message of the last accepted submit of a decision list: the one whose `sent` event has the id `sent`,
   /// or the last held one with `text` when the caller has no id.
   mutating func markSubmit(_ text: String, sent: Int64?) {
+    let named = sent.flatMap { id in tracked.firstIndex { $0.sent == id } }
+    setSubmit(at: named ?? tracked.lastIndex { $0.held && $0.text == text })
+  }
+
+  /// Marks the submit's message that `holdAgain` just put at the front.
+  mutating func markFirstAsSubmit() { setSubmit(at: 0) }
+
+  mutating func unmarkSubmit() { setSubmit(at: nil) }
+
+  /// Marks the message at the index as the submit's, and no other.
+  private mutating func setSubmit(at index: Int?) {
     var messages = tracked
-    for i in messages.indices { messages[i].submit = false }
-    let named = sent.flatMap { id in messages.firstIndex { $0.sent == id } }
-    if let i = named ?? messages.lastIndex(where: { $0.held && $0.text == text }) { messages[i].submit = true }
+    for i in messages.indices { messages[i].submit = i == index }
     tracked = messages
   }
 
   /// Whether the running paste of `text` is of a message that has a `sent` event.
   func pastesMessageWithSentEvent(_ text: String) -> Bool {
     tracked.contains { $0.pasting && $0.text == text && $0.sent != nil }
-  }
-
-  mutating func unmarkSubmit() {
-    tracked = tracked.map { message in
-      var message = message
-      message.submit = false
-      return message
-    }
   }
 
   /// Whether sbd still has the submit's message to deliver. It is false in a log that tracks no message for the

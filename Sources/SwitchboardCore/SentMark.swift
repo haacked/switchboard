@@ -31,8 +31,8 @@ public struct SentMark: Equatable, Sendable {
   /// the same conversation, which can only shorten the mark.
   ///
   /// It is nil when the event is not a `sent` event, when the text is empty, or when no event records where the
-  /// message started. A message that sbd restored from the log after a restart has a `pasting` that names no
-  /// `sent`, so it gets no mark.
+  /// message started. An older sbd recorded a `pasting` that names no `sent` for a message that it restored from the
+  /// log after a restart, so that message gets no mark.
   public static func of(sent: Event, later: [Event], text: String) -> SentMark? {
     guard sent.kind == "sent", !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     let start: (data: JSON, after: Int)
@@ -66,7 +66,7 @@ public struct SentMark: Equatable, Sendable {
   }
 
   private static func names(_ pasting: Event, _ sent: Int64) -> Bool {
-    pasting.data["sent"]?.int.map(Int64.init) == sent
+    pasting.namedSent == sent
   }
 
   /// A `pasting` that found no transcript records no size, because the file did not exist yet.

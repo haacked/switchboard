@@ -36,7 +36,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
   func anAcceptedMessageStaysPendingUntilDelivered(_ delivery: Delivery) {
     let r = replay([sent("fix it", delivery, 1)])
 
-    #expect(r.pending == ["fix it"])
+    #expect(r.pending.map(\.text) == ["fix it"])
   }
 
   @Test(arguments: pasteDeliveries)
@@ -52,7 +52,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
     let r = replay([sent("fix it", delivery, 1), after("pasting", "fix it", 2)])
 
     #expect(r.pending.isEmpty)
-    #expect(r.uncertain == ["fix it"])
+    #expect(r.uncertain.map(\.text) == ["fix it"])
   }
 
   @Test func deliveryUnknownDropsTheUncertainMessage() {
@@ -72,7 +72,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
       [sent("fix it", delivery, 1)] + (started ? [after("pasting", "fix it", 2)] : [])
         + [after("requeued", "fix it", 3)])
 
-    #expect(r.pending == ["fix it"])
+    #expect(r.pending.map(\.text) == ["fix it"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -81,7 +81,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
   @Test func anOldFailedDirectPasteIsPendingOnce() {
     let r = replay([oldSent("fix it", 1), after("requeued", "fix it", 2)])
 
-    #expect(r.pending == ["fix it"])
+    #expect(r.pending.map(\.text) == ["fix it"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -92,7 +92,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
       sent("one", .queued, 1), sent("two", .queued, 2), after("pasting", "one", 3), after("requeued", "one", 4),
     ])
 
-    #expect(r.pending == ["one", "two"])
+    #expect(r.pending.map(\.text) == ["one", "two"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -111,7 +111,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
       sent("fix it", .pasted, 4),
     ])
 
-    #expect(r.pending == ["fix it"])
+    #expect(r.pending.map(\.text) == ["fix it"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -120,7 +120,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
       sent("one", .queued, 1), sent("two", .queued, 2), after("card_message", "one", 3), after("withdrawn", "one", 4),
     ])
 
-    #expect(r.pending == ["one", "two"])
+    #expect(r.pending.map(\.text) == ["one", "two"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -129,7 +129,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
     let sent = event("sent", 2, ["text": "one", "delivery": .string(Delivery.queued.rawValue), "cardMessage": 1])
     let queued = [after("card_message", "one", 1)] + (withSent ? [sent] : [])
 
-    #expect(replay(queued).pending == ["one"])
+    #expect(replay(queued).pending.map(\.text) == ["one"])
     #expect(replay(queued + [after("pasting", "one", 3), after("delivered", "one", 4)]).pending.isEmpty)
   }
 
@@ -147,8 +147,8 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
       sent("one", .queued, 1), sent("two", .queued, 2), sent("three", .queued, 3), after("pasting", "one", 4),
     ])
 
-    #expect(r.pending == ["two", "three"])
-    #expect(r.uncertain == ["one"])
+    #expect(r.pending.map(\.text) == ["two", "three"])
+    #expect(r.uncertain.map(\.text) == ["one"])
   }
 
   /// A log from an sbd that wrote no `awaitsDeliveredKey` holds a `sent` with
@@ -194,7 +194,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
     ])
 
     #expect(r.pending.isEmpty)
-    #expect(r.uncertain == ["fix it"])
+    #expect(r.uncertain.map(\.text) == ["fix it"])
   }
 
   /// The replay is what a snapshot stores, so `uncertain` survives a snapshot.
@@ -203,7 +203,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
 
     let decoded = try JSONCoding.decode(SessionReplay.self, from: try JSONCoding.encode(r))
 
-    #expect(decoded.uncertain == ["fix it"])
+    #expect(decoded.uncertain.map(\.text) == ["fix it"])
   }
 }
 
@@ -225,7 +225,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
   func trustClosedPutsThePromptFirst(_ prompt: String) {
     let r = replay(exitAtTheDialog(prompt))
 
-    #expect(r.pending == [prompt, "queued before the exit", "queued after the exit"])
+    #expect(r.pending.map(\.text) == [prompt, "queued before the exit", "queued after the exit"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -235,7 +235,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
       trustClosed(5, prompt: "hello"),
     ])
 
-    #expect(r.pending == ["hello", "one"])
+    #expect(r.pending.map(\.text) == ["hello", "one"])
   }
 
   @Test(arguments: [nil, ""] as [String?])
@@ -245,7 +245,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
       trustClosed(5, prompt: prompt),
     ])
 
-    #expect(r.pending == ["queued"])
+    #expect(r.pending.map(\.text) == ["queued"])
   }
 
   @Test func trustClosedWithANullPromptAddsNothing() {
@@ -265,7 +265,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
         after("delivered", "hello", 11),
       ])
 
-    #expect(r.pending == ["queued before the exit", "queued after the exit"])
+    #expect(r.pending.map(\.text) == ["queued before the exit", "queued after the exit"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -297,7 +297,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
   func accountClosedPutsThePromptFirst(_ prompt: String) {
     let r = replay(exitAtTheDialog(prompt))
 
-    #expect(r.pending == [prompt, "queued before the exit", "queued after the exit"])
+    #expect(r.pending.map(\.text) == [prompt, "queued before the exit", "queued after the exit"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -308,14 +308,14 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
       sent("queued", .queued, 4), accountClosed(5, prompt: nil, left: true),
     ])
 
-    #expect(r.pending == ["queued"])
+    #expect(r.pending.map(\.text) == ["queued"])
   }
 
   @Test(arguments: [nil, ""] as [String?])
   func accountClosedWithoutAPromptAddsNothing(_ prompt: String?) {
     let r = replay([accountDialog(prompt: nil), sent("queued", .queued, 4), accountClosed(5, prompt: prompt)])
 
-    #expect(r.pending == ["queued"])
+    #expect(r.pending.map(\.text) == ["queued"])
   }
 
   @Test func theKeptPromptLeavesPendingWhenItsPasteIsDelivered() {
@@ -325,7 +325,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
         after("delivered", "hello", 11),
       ])
 
-    #expect(r.pending == ["queued before the exit", "queued after the exit"])
+    #expect(r.pending.map(\.text) == ["queued before the exit", "queued after the exit"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -353,13 +353,13 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
   @Test func aFirstMessageGoesAheadOfTheMessagesQueuedBeforeIt() {
     let r = replay([queued("A", 1), queued("B", 2), queued("C", 3, first: true)])
 
-    #expect(r.pending == ["C", "A", "B"])
+    #expect(r.pending.map(\.text) == ["C", "A", "B"])
   }
 
   @Test func heldMessagesWaitInPendingInTheirOrder() {
     let r = replay([queued("A", 1, held: true), queued("B", 2, held: true)])
 
-    #expect(r.pending == ["A", "B"])
+    #expect(r.pending.map(\.text) == ["A", "B"])
   }
 
   @Test func theResumeMessageGoesAheadOfTheHeldMessagesAndLaterOnesFollow() {
@@ -367,14 +367,14 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
       queued("A", 1, held: true), queued("B", 2, held: true), queued("go on", 3, first: true), queued("D", 4),
     ])
 
-    #expect(r.pending == ["go on", "A", "B", "D"])
+    #expect(r.pending.map(\.text) == ["go on", "A", "B", "D"])
   }
 
   @Test(arguments: ["hello", "null", "", "  42  ", "Say \"hi\"\nthen\tstop"])
   func theFirstMessageKeepsItsTextExactly(_ text: String) {
     let r = replay([queued("A", 1), queued(text, 2, first: true)])
 
-    #expect(r.pending == [text, "A"])
+    #expect(r.pending.map(\.text) == [text, "A"])
   }
 
   @Test func theFirstMessageLeavesPendingWhenItsPasteIsDelivered() {
@@ -383,7 +383,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
       after("delivered", "go on", 4),
     ])
 
-    #expect(r.pending == ["A"])
+    #expect(r.pending.map(\.text) == ["A"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -393,7 +393,7 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
 
     let r = replay([queued("A", 1), queued("B", 2), late])
 
-    #expect(r.pending == ["A", "B", "C"])
+    #expect(r.pending.map(\.text) == ["A", "B", "C"])
   }
 
   @Test func theRebuiltOrderSurvivesEncoding() throws {
@@ -401,6 +401,6 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
 
     let decoded = try JSONCoding.decode(SessionReplay.self, from: try JSONCoding.encode(r))
 
-    #expect(decoded.pending == ["go on", "A"])
+    #expect(decoded.pending.map(\.text) == ["go on", "A"])
   }
 }

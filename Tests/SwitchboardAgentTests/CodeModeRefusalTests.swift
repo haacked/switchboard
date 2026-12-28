@@ -248,7 +248,7 @@ private func refused(_ t: Int64, _ cause: CodeModeRefusal, retry: Bool, launch: 
         refused(3, .off, retry: true, launch: 2, prompt: "fix it"),
       ], session: session())
 
-    #expect(r.pending == ["fix it", "later"])
+    #expect(r.pending.map(\.text) == ["fix it", "later"])
   }
 }
 

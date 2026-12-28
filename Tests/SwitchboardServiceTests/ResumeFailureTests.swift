@@ -96,7 +96,8 @@ private let message = "go on"
     #expect(
       log.filter { ["started", "resumed"].contains($0.kind) }.count == launches, sourceLocation: sourceLocation)
     #expect(e.pending.map(\.text) == texts, sourceLocation: sourceLocation)
-    #expect(SessionReplay.replaying(log, session: e.session).pending == texts, sourceLocation: sourceLocation)
+    #expect(
+      SessionReplay.replaying(log, session: e.session).pending.map(\.text) == texts, sourceLocation: sourceLocation)
     guard !texts.isEmpty else { return }
     let first = e.pending.first?.sent?.data
     #expect(first?["first"]?.bool == true, sourceLocation: sourceLocation)

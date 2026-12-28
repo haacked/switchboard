@@ -84,7 +84,7 @@ import Testing
     /// The messages that sbd would paste after a restart.
     func pendingAfterARestart() throws -> [String] {
       let session = try #require(service.queue.sync { service.entries["s1"]?.session })
-      return SessionReplay.replaying(try events(), session: session).pending
+      return SessionReplay.replaying(try events(), session: session).pending.map(\.text)
     }
 
     func waitForPastes() -> Bool {

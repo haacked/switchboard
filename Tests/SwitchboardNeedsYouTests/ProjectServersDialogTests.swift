@@ -560,7 +560,7 @@ struct ChangedServersScreen: Sendable, CustomTestStringConvertible {
   func serversClosedPutsThePromptFirstOnce(_ prompt: String) {
     let r = replay(exitAtTheDialog(prompt))
 
-    #expect(r.pending == [prompt, "queued before the exit", "queued after the exit"])
+    #expect(r.pending.map(\.text) == [prompt, "queued before the exit", "queued after the exit"])
     #expect(r.uncertain.isEmpty)
   }
 
@@ -568,7 +568,7 @@ struct ChangedServersScreen: Sendable, CustomTestStringConvertible {
   func serversClosedWithoutAPromptAddsNothing(_ prompt: String?) {
     let r = replay([serversDialogEvent(prompt: nil), sent("queued", .queued, 4), serversClosed(5, prompt: prompt)])
 
-    #expect(r.pending == ["queued"])
+    #expect(r.pending.map(\.text) == ["queued"])
   }
 
   /// claude goes on after either answer and takes the prompt itself, so a queued copy would send it twice.
@@ -589,7 +589,7 @@ struct ChangedServersScreen: Sendable, CustomTestStringConvertible {
         after("delivered", "hello", 11),
       ])
 
-    #expect(r.pending == ["queued before the exit", "queued after the exit"])
+    #expect(r.pending.map(\.text) == ["queued before the exit", "queued after the exit"])
     #expect(r.uncertain.isEmpty)
   }
 }

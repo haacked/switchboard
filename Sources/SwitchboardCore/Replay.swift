@@ -7,11 +7,11 @@ public struct SessionReplay: Codable, Equatable, Sendable {
   public var facts = SessionFacts()
   /// Messages that sbd accepted and has not started to paste. sbd pastes
   /// them after a restart.
-  public var pending: [String] = []
+  public var pending: [WaitingMessage] = []
   /// Messages whose paste started without a `delivered` or a `requeued`
   /// after it. The paste may or may not have reached claude, so sbd never
   /// pastes them again on its own.
-  public var uncertain: [String] = []
+  public var uncertain: [WaitingMessage] = []
   /// The pasted messages that claude has not submitted.
   public var unconfirmedPastes = UnconfirmedPastes()
   /// The id of the last event applied, or 0 before any.
@@ -36,35 +36,53 @@ public struct SessionReplay: Codable, Equatable, Sendable {
     let text = event.data["text"]?.string ?? ""
     switch event.kind {
     case "card_message":
-      pending.append(text)
+      pending.append(WaitingMessage(text: text, card: event.id))
     case "withdrawn":
-      if let i = pending.lastIndex(of: text) { pending.remove(at: i) }
-    // A `card_message` already queued the message of a `sent` that names one.
-    case "sent" where Delivery.awaitsDelivered(event) && event.data["cardMessage"] == nil:
+      // A log from an older sbd names no `card_message`.
+      let card = event.data["cardMessage"]?.int.map(Int64.init)
+      if let i = pending.lastIndex(where: { $0.text == text && (card == nil || $0.card == card) }) {
+        pending.remove(at: i)
+      }
+    case "sent" where Delivery.awaitsDelivered(event):
+      let sent = event.id > 0 ? event.id : nil
+      // A `card_message` already queued the message of a `sent` that names one.
+      if let card = event.data["cardMessage"]?.int.map(Int64.init) {
+        if let i = pending.firstIndex(where: { $0.card == card }) { pending[i].sent = sent }
+        break
+      }
+      let message = WaitingMessage(text: text, sent: sent)
       // A resume message goes ahead of the held messages, as `Service.unpause` puts it.
-      if event.data["first"]?.bool == true { pending.insert(text, at: 0) } else { pending.append(text) }
+      if event.data["first"]?.bool == true { pending.insert(message, at: 0) } else { pending.append(message) }
     case "pasting":
-      if let i = pending.firstIndex(of: text) { uncertain.append(pending.remove(at: i)) }
+      if let i = event.messageIndex(in: pending) {
+        var message = pending.remove(at: i)
+        // An older sbd put a launch's prompt back without its id, and its paste can still name it.
+        message.sent = message.sent ?? event.namedSent
+        message.pasting = event.id
+        uncertain.append(message)
+      }
     case "delivered":
-      if let i = uncertain.firstIndex(of: text) {
+      if let i = event.messageIndex(in: uncertain) {
         uncertain.remove(at: i)
-      } else if let i = pending.firstIndex(of: text) {
+      } else if let i = event.messageIndex(in: pending) {
         pending.remove(at: i)
       }
     case "delivery_unknown":
-      if let i = uncertain.firstIndex(of: text) { uncertain.remove(at: i) }
+      if let i = event.messageIndex(in: uncertain) { uncertain.remove(at: i) }
     case "requeued":
       // A failed paste goes back to the front of the queue, where `Service.requeue` puts it.
       // A log from before `pasting` existed records `requeued` after a
       // direct paste whose `sent` added nothing to `pending`.
-      if let i = uncertain.firstIndex(of: text) {
+      if let i = event.messageIndex(in: uncertain) {
         pending.insert(uncertain.remove(at: i), at: 0)
-      } else if !pending.contains(text) {
-        pending.append(text)
+      } else if event.messageIndex(in: pending) == nil {
+        pending.append(WaitingMessage(text: text, sent: event.namedSent))
       }
     default:
       // `Service.requeueLaunchPrompt` puts the prompt at the front too.
-      if let prompt = event.unreadPrompt { pending.insert(prompt, at: 0) }
+      if let prompt = event.unreadPrompt {
+        pending.insert(WaitingMessage(text: prompt, sent: event.namedSent), at: 0)
+      }
     }
     events += 1
     if event.id > 0 { lastEvent = event.id }
