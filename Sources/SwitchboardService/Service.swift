@@ -2259,8 +2259,8 @@ public final class Service {
     return env
   }
 
-  /// The two panes' tmux targets. It starts a missing Claude pane, and a
-  /// missing shell pane unless the shell is closed. It closes a shell pane
+  /// The two panes' tmux targets. It starts claude when the Claude pane is missing, and creates the pane without
+  /// claude when that start queues. It starts a missing shell pane unless the shell is closed. It closes a shell pane
   /// whose shell exited. It leaves a dead Claude pane dead. Only a request from this Mac gets the route through the
   /// link's master, whose paths are this Mac's.
   ///
@@ -2274,17 +2274,10 @@ public final class Service {
     if paneRow(id, .shell)?.dead == true { try closeShell(id) }
     if claudeState(id) == .stopped { try requireResumedFolder(session) }
     if entries[id]?.session.shellClosed != true { try startShell(id) }
-    if paneRow(id, .claude) == nil {
-      if let message = Service.heldPaneMessage(session) ?? (launches ? nil : Service.stoppedPaneMessage) {
-        // A pane whose command exits at once shows the message, so a terminal can attach to it. A keystroke in a
-        // paused or reclaimed session's pane starts nothing. Showing a reclaimed session starts no restore, which can
-        // take minutes.
-        try site(for: session).terminals().create(
-          paneName(id, .claude), cwd: session.cwd, env: try newPaneEnv(id), command: "true", deadMessage: message)
-      } else {
-        try launch(id, prompt: nil, trigger: .open)
-      }
+    if launches, Service.heldPaneMessage(session) == nil, paneRow(id, .claude) == nil {
+      try launch(id, prompt: nil, trigger: .open)
     }
+    if paneRow(id, .claude) == nil { try createIdlePane(id, session) }
     let terminals = try site(for: session).terminals()
     var route: SSHRoute?
     if origin == .mac, let key = session.siteKey {
@@ -2294,6 +2287,20 @@ public final class Service {
     return Terminals(
       tmux: terminals.tmux, socket: terminals.socket, claude: paneName(id, .claude), shell: shell, host: session.host,
       route: route)
+  }
+
+  /// Creates a Claude pane without claude, so that a terminal can attach to it. A later launch starts claude in the
+  /// same pane, and the terminal stays attached. The pane shows why claude does not run. A keystroke in the pane of a
+  /// paused or reclaimed session starts nothing. Showing a reclaimed session starts no restore, which can take minutes.
+  private func createIdlePane(_ id: String, _ session: Session) throws {
+    let queued = entries[id]?.queuedSince != nil
+    let message = Service.heldPaneMessage(session) ?? (queued ? Service.queuedPaneMessage : Service.stoppedPaneMessage)
+    let terminals = try site(for: session).terminals()
+    let name = paneName(id, .claude)
+    try terminals.create(name, cwd: session.cwd, env: try newPaneEnv(id), command: "true", deadMessage: message)
+    // The next tick can run the queued start, and tmux starts no claude in a pane whose command still runs. A host
+    // gets no wait. Each check there takes an ssh command, and the start runs ssh commands before it uses the pane.
+    if queued, session.host == nil { poll(seconds: 2) { terminals.isDead(name) != false } }
   }
 
   /// The text of a launch's `--append-system-prompt`, or nil to pass none. The triage prompt is written for work
@@ -2416,6 +2423,8 @@ public final class Service {
       "\(terminals.shell) \(Service.claudeShellFlags.joined(separator: " ")) 'source \"$SB_HOME/sessions/$SB_SESSION_ID/claude.sh\"'"
     let name = paneName(id, .claude)
     if paneRow(id, .claude) != nil {
+      // The pane can hold the line of the queued start. tmux writes the line when claude exits.
+      refreshClaudeDeadMessage(id)
       try terminals.respawn(name, cwd: session.cwd, env: spec.env, command: command)
     } else {
       try terminals.create(

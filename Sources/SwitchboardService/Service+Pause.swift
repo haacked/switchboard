@@ -6,6 +6,9 @@ extension Service {
   static let stoppedPaneMessage =
     "Claude stopped. Switchboard resumes it when you open the session or send it a message."
 
+  /// The line that a Claude pane shows while the start that would fill it is queued.
+  static let queuedPaneMessage = "Claude isn't running yet. Switchboard starts it once a live slot is free."
+
   /// The tick stops a paused session's claude at most this often.
   static let pauseStopMs: Int64 = 5_000
 

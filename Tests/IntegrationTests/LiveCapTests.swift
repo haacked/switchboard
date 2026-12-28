@@ -2,6 +2,8 @@ import Foundation
 import SwitchboardCore
 import Testing
 
+@testable import SwitchboardService
+
 extension Instance {
   /// What `sb live --json` prints.
   func liveStatus() throws -> JSON {
@@ -374,6 +376,66 @@ extension Instance {
     try sbd.sb("live", "--set", "2")
 
     try sbd.waitFor(b.id, "the queued start to run") { $0.lastReply == "Done: hello" }
+  }
+
+  // MARK: The terminal of a queued first start
+
+  /// The tmux clients that show the session's Claude pane, by pid.
+  private func clients(_ sbd: Instance, _ terminals: Terminals) throws -> [String] {
+    let r = try sbd.tmux("list-clients", "-t", "=\(terminals.claude)", "-F", "#{client_pid}")
+    return r.status == 0 ? r.stdout.split(separator: "\n").map(String.init) : []
+  }
+
+  /// The app attaches its terminal to the pane that an open names, and nothing attaches it again on this Mac.
+  @Test(arguments: [true, false])
+  func aTerminalAttachedWhileTheFirstStartIsQueuedShowsClaudeOnceItRuns(launch: Bool) throws {
+    let sbd = try instance(cap: 1)
+    _ = try busySession(sbd, name: "a", seconds: 60)
+    let b = try sbd.new(name: "b")
+    try waitForQueued(sbd, b.id, cap: 1)
+
+    let terminals = try launch ? sbd.client.open(b.id) : sbd.client.terminals(b.id, launch: false)
+    let detach = try sbd.attach(b.id)
+    defer { detach() }
+    let attached = try sbd.waitFor(
+      "a client on b's pane", fetch: { try clients(sbd, terminals) }, until: { !$0.isEmpty })
+
+    // Until sbd's snapshot has the pane, the start takes another path, which sets the pane's line itself.
+    try sbd.waitFor(b.id, "sbd to see the client") { $0.attached }
+
+    #expect(try sbd.screen(b.id).contains(Service.queuedPaneMessage))
+    #expect(try sbd.get(b.id).queued == true)
+    #expect(try !sbd.get(b.id).live)
+    #expect(try sbd.launchEvents(b.id, after: 0).count == 0)
+
+    try sbd.sb("live", "--set", "2")
+    try sbd.waitFor(b.id, "the queued start to run") { $0.live && $0.claudePid != nil }
+
+    #expect(try clients(sbd, terminals) == attached)
+    #expect(try sbd.launchEvents(b.id, after: 0).count == 1)
+    #expect(try !sbd.screen(b.id).contains(Service.queuedPaneMessage))
+
+    try sbd.stop(b.id)
+    try sbd.waitFor("the stopped line") { try sbd.screen(b.id).contains(Service.stoppedPaneMessage) }
+    #expect(try !sbd.screen(b.id).contains(Service.queuedPaneMessage))
+  }
+
+  /// sbd starts claude from a snapshot that lacks the pane, so tmux reports that the pane's session exists.
+  @Test func aQueuedStartRunsWhenSbdHasNotSeenItsNewPane() throws {
+    let sbd = try instance(cap: 1)
+    _ = try busySession(sbd, name: "a", seconds: 60)
+    let b = try sbd.new(name: "b")
+    try waitForQueued(sbd, b.id, cap: 1)
+    sbd.hold("hold-snapshot")
+    defer { try? sbd.release("hold-snapshot") }
+
+    _ = try sbd.client.open(b.id)
+    try sbd.sb("live", "--set", "2")
+    try sbd.waitFor("the queued start") { try sbd.launchEvents(b.id, after: 0).count == 1 }
+    try sbd.release("hold-snapshot")
+
+    try sbd.waitFor(b.id, "b's claude") { $0.live && $0.claudePid != nil }
+    #expect(try sbd.launchEvents(b.id, after: 0).count == 1)
   }
 
   // MARK: Sessions sbd never stops
