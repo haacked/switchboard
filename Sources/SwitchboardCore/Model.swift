@@ -499,6 +499,7 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// The earliest time from which the Claude pane can have dropped the user's keys, because the session's last claude
   /// ended. It is the start of sbd's last read that showed that claude running, less 3 s for an end that sbd did not
   /// cause, and never before the claude's launch. So claude may have read some of what the user typed from then on.
+  /// Two ends in a row never give the same value. The second is 1 ms later when no read showed claude between them.
   /// It changes only when a claude that sbd saw running ends, and not when the user ended it in claude, such as
   /// with `/exit`. It is on sbd's clock, also for a session on a host. It is nil until this run of sbd saw such an
   /// end, and an sbd that predates it sends nil.

@@ -53,6 +53,14 @@ private let id = "s1"
     service.queue.sync { service.entries[id]?.facts.turnRunning }
   }
 
+  private func works(_ service: Service) -> Bool? {
+    service.queue.sync {
+      service.entries[id].map {
+        $0.facts.turnRunning || !$0.facts.subagents.isEmpty || !$0.facts.openCalls.isEmpty
+      }
+    }
+  }
+
   /// Where the session's claude runs.
   enum Place: String, CaseIterable, Sendable, CustomTestStringConvertible {
     case mac, host
@@ -458,7 +466,8 @@ private let id = "s1"
 
   private func hostKinds(_ service: Service) throws -> [String] {
     try service.queue.sync {
-      try service.store.events(session: id, kinds: ["exited", "SessionEnd", "Stop", "UserPromptSubmit"]).map(\.kind)
+      try service.store.events(session: id, kinds: ["exited", "SessionEnd", "Stop", "UserPromptSubmit", "PreToolUse"])
+        .map(\.kind)
     }
   }
 
@@ -524,6 +533,90 @@ private let id = "s1"
       #expect(isLive(service) == false)
       #expect(bound(service) == expected)
     }
+  }
+
+  /// The app sends keys to the dead pane again once a late SessionStart makes the session live.
+  @Test(arguments: DeadPaneFinder.allCases)
+  func aSessionStartReleasedAfterTheExitGivesTheNextExitANewBound(_ finder: DeadPaneFinder) throws {
+    try withDeadPaneOnAHost { service, seen, _, readDeadPane in
+      try arrive(
+        service, ["hook_event_name": "SessionStart", "session_id": "u-s1", "source": "compact"], at: seen + 500)
+      try readDeadPane()
+      try finder.find(service)
+      let first = try #require(bound(service))
+      try releaseWaiting(service)
+      try #require(isLive(service) == true)
+
+      try finder.find(service)
+
+      #expect(try hostKinds(service) == ["exited", "exited"])
+      #expect(isLive(service) == false)
+      #expect(bound(service) == first + 1)
+    }
+  }
+
+  static let lateWork: [JSON] = [
+    ["hook_event_name": "UserPromptSubmit", "session_id": "u-s1", "prompt": "go"],
+    ["hook_event_name": "PreToolUse", "session_id": "u-s1", "tool_name": "Read", "tool_use_id": "t1"],
+    ["hook_event_name": "SubagentStart", "session_id": "u-s1", "agent_id": "a1"],
+    [
+      "hook_event_name": "PreToolUse", "session_id": "u-s1", "tool_name": "Read", "tool_use_id": "t1",
+      "agent_id": "a1",
+    ],
+  ]
+
+  @Test(arguments: lateWork, DeadPaneFinder.allCases)
+  func workThatALateHookStartsEndsAtTheNextLook(_ payload: JSON, _ finder: DeadPaneFinder) throws {
+    try withDeadPaneOnAHost { service, seen, _, readDeadPane in
+      try arrive(service, payload, at: seen + 500)
+      try readDeadPane()
+      try finder.find(service)
+      let first = bound(service)
+      try releaseWaiting(service)
+      try #require(works(service) == true)
+
+      try finder.find(service)
+      try finder.find(service)
+
+      #expect(works(service) == false)
+      #expect(try hostKinds(service).filter { $0 == "exited" }.count == 2)
+      #expect(bound(service) == first)
+    }
+  }
+
+  /// The user can run claude in the Shell pane, and its hooks name the session too.
+  @Test func aTurnOfAClaudeOutsideTheClaudePaneGoesOn() throws {
+    let (b, _) = try liveSession()
+    record(b.service, "exited")
+    record(b.service, "UserPromptSubmit", ["prompt": "go"])
+
+    b.service.queue.sync { b.service.noteExit(id, now: nowMs()) }
+
+    #expect(turnRunning(b.service) == true)
+    #expect(try b.events(id, ["exited"]).count == 1)
+  }
+
+  @Test func aTurnOnAHostThatStartsAfterTheOrderWindowGoesOn() throws {
+    try withDeadPaneOnAHost { service, _, _, readDeadPane in
+      try readDeadPane()
+      try DeadPaneFinder.launch.find(service)
+      service.queue.sync { service.entries[id]?.facts.lastExit = nowMs() - service.hostEventWindowMs - 1_000 }
+      record(service, "UserPromptSubmit", ["prompt": "go"])
+
+      try DeadPaneFinder.launch.find(service)
+
+      #expect(turnRunning(service) == true)
+    }
+  }
+
+  /// The app reads a bound that is earlier than the last one after the Mac's clock went back.
+  @Test func anEndAfterTheClockWentBackGivesTheEarlierBound() throws {
+    let (b, _) = try liveSession()
+    b.service.queue.sync { b.service.entries[id]?.keysLostSince = nowMs() + 3_600_000 }
+
+    record(b.service, "exited")
+
+    #expect(try #require(bound(b.service)) <= nowMs())
   }
 
   /// The dead pane releases no waiting hook, so a hook with a lower id that is still on its way keeps its turn.
