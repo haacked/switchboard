@@ -12,13 +12,23 @@ struct HeldInput: Equatable {
     /// Typed characters. A dead key is an empty text.
     case text(String)
     case paste(String)
-    /// Shift+Return.
+    /// Shift+Return in a hold. In a running pane, Return or keypad Enter with any modifier but ⌘.
     case newline
     case delete
     /// Esc or Ctrl-C.
     case cancel
     case other
     case click
+
+    /// Does to `text` what the key does to a prompt. A Delete leaves the first `kept` characters.
+    func edit(_ text: inout String, keeping kept: Int = 0) {
+      switch self {
+      case .text(let more), .paste(let more): text += HeldText.cleaned(more)
+      case .newline: text += "\n"
+      case .delete: if text.count > kept { text.removeLast() }
+      case .cancel, .other, .click: break
+      }
+    }
   }
 
   enum Event {
@@ -256,21 +266,11 @@ struct HeldInput: Equatable {
     return [.discarded, .dropComposed] + discard(cancel, Self.discarded, earlierStays: true, now: now)
   }
 
+  /// A Delete never shortens the fixed part of the prompt. A batch in flight counts as typed.
   private mutating func edit(_ key: Key) {
-    switch key {
-    case .text(let more), .paste(let more): text += HeldText.cleaned(more)
-    case .newline: text += "\n"
-    case .delete: delete()
-    case .cancel, .other, .click: break
-    }
-  }
-
-  /// Removes the last character, unless that would shorten the fixed part of the prompt. A batch in flight counts
-  /// as typed.
-  private mutating func delete() {
     var limit = fixed
-    if case .asking(let becomes) = phase { limit = fixedLength(after: becomes) }
-    if text.count > limit { text.removeLast() }
+    if key == .delete, case .asking(let becomes) = phase { limit = fixedLength(after: becomes) }
+    key.edit(&text, keeping: limit)
   }
 
   private mutating func opened(queued: Int64?, now: Int64) -> [Effect] {

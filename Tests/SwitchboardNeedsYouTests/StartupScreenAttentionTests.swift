@@ -68,7 +68,8 @@ import Testing
     #expect(facts(Self.exited + [hook]).startupScreen == nil, "\(hook.kind)")
   }
 
-  /// `settleExitedLaunch` records the event for a stopped claude. It ends no turn, card, or ask.
+  /// `settleExitedLaunch` records the event for a claude that stopped before its SessionStart. It ends no turn, card,
+  /// or ask.
   @Test func theLaunchEndEventOnlyMarksTheEnd() {
     let before = facts(unreadLaunch())
     var after = before

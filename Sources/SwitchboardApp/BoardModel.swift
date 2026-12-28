@@ -1149,6 +1149,7 @@ final class BoardModel: ObservableObject {
     removed: [RemovedSession]? = nil, readRemoved: Bool = false, began: Int? = nil
   ) {
     if readRemoved, removed == nil || (try? result.get()) == nil { readRemovedNext = true }
+    pruneTypedTails()
     switch result {
     case .success(let list):
       // Assigning a @Published property republishes even an equal value. A
@@ -1188,6 +1189,7 @@ final class BoardModel: ObservableObject {
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
       forgetItemSessions(keeping: list)
       dropStaleTerminalInserts(list)
+      keepLostInput(list)
       dropStaleHeldInput(list, began: began ?? beginRefresh())
       dropLogsOfReplacedConversations(list)
       if !sameShown(allSessions, list) { allSessions = list }

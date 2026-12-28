@@ -436,6 +436,12 @@ public struct Event: Codable, Equatable, Sendable {
 
   /// Whether the event is the SessionEnd of `/clear` or `/resume`. claude keeps running across both.
   public var keepsClaude: Bool { kind == "SessionEnd" && ["clear", "resume"].contains(data["reason"]?.string) }
+
+  /// Whether the event is the SessionEnd of a claude that the user ended in claude, such as with `/exit`. Claude
+  /// Code gives every other end, a crash that still runs the hook included, the reason `other` or a newer one.
+  public var leavesOnPurpose: Bool {
+    kind == "SessionEnd" && !fromSubagent && ["prompt_input_exit", "logout"].contains(data["reason"]?.string)
+  }
 }
 
 /// What `sb ls` and the GUI show for a session.
@@ -490,6 +496,16 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// When sbd last started or resumed the agent. It names that launch, as `HeldText.Reply.launch` does. It is nil
   /// before the first launch, and an sbd that predates it sends nil.
   public var launch: Int64?
+  /// The earliest time from which the Claude pane can have dropped the user's keys, because the session's last claude
+  /// ended. It is the start of sbd's last read that showed that claude running, less 3 s for an end that sbd did not
+  /// cause, and never before the claude's launch. So claude may have read some of what the user typed from then on.
+  /// It changes only when a claude that sbd saw running ends, and not when the user ended it in claude, such as
+  /// with `/exit`. It is on sbd's clock, also for a session on a host. It is nil until this run of sbd saw such an
+  /// end, and an sbd that predates it sends nil.
+  public var keysLostSince: Int64?
+  /// Names the end of claude that last set `keysLostSince`. Two ends can give the same time, and they never share this
+  /// id, also across restarts of sbd. It is nil when `keysLostSince` is.
+  public var keysLostEnd: UUID?
   /// True while a terminal shows the session's Claude pane.
   public var attached: Bool
   public var lastReply: String?

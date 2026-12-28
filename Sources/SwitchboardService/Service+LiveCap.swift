@@ -163,6 +163,8 @@ extension Service {
       let reason = "the live cap\(cap)\(host.map { " on \($0)" } ?? "") needs the slot"
       for id in plan.stops { try? stop(id, reason: reason) }
       for id in plan.starts {
+        // No launch ran this for a start that queued while sbd couldn't read the host.
+        settleExitedLaunch(id)
         let since = entries[id]?.queuedSince
         let trigger = entries[id]?.queuedTrigger ?? .pending
         entries[id]?.queuedSince = nil

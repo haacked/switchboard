@@ -235,6 +235,28 @@ extension Service {
     }
   }
 
+  /// `exited` ends a question that waits, so the send must record the exit of a crashed claude before the question.
+  @Test func anAskRightAfterACrashStaysPending() throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(.review)
+      try service.send(service.ack)
+      service.queue.sync {
+        service.entries["s1"]!.facts.lastLaunch = nowMs() - 30_000
+        service.entries["s1"]!.facts.live = true
+      }
+      let ref = try #require(service.queue.sync { service.summary("s1") }.shownDecisions).ref
+
+      try service.send(
+        Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+
+      #expect(try service.count(of: "exited") == 1)
+      #expect(try service.count(of: SessionFacts.launchEndedEvent) == 0)
+      let exchange = try #require(service.queue.sync { service.entries["s1"]?.facts.decisionList?.exchanges.last })
+      #expect(exchange.pending)
+      #expect(exchange.error == nil)
+    }
+  }
+
   /// The claude that the ask started exits before its SessionStart, and the tick starts another for the question,
   /// which still waits in the queue.
   @Test func aQuestionThatWaitsThroughAnEarlyExitStaysPending() throws {

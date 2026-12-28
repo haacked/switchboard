@@ -114,6 +114,8 @@ struct TerminalCapture {
   var showsStopped: () -> Bool
   /// Takes one key or paste. Text starts a hold and wakes the session when none lasts.
   var take: (HeldInput.Key) -> Void
+  /// Gets the text, and each Return and Delete, that went to the terminal because no hold took it.
+  var passed: (HeldInput.Key) -> Void
 
   /// Whether a hold takes the pane's input now.
   func captures() -> Bool { hold() != nil }
@@ -143,6 +145,7 @@ final class PaddedTerminalView: NSView {
       guard let self, holds || isStopped else { return nil }
       return capture
     }
+    terminal.passed = { [weak self] in self?.capture?.passed($0) }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -245,7 +248,12 @@ final class PaddedTerminalView: NSView {
 
   /// A hold takes the text as a paste, so that no byte passes the held text on its way to claude's prompt.
   private func pasteWithFocus(_ text: String) {
-    if holds, let capture { capture.take(.paste(text)) } else { paste(text) }
+    if holds, let capture {
+      capture.take(.paste(text))
+    } else {
+      paste(text)
+      capture?.passed(.paste(text))
+    }
     window?.makeFirstResponder(terminal)
   }
 
@@ -304,6 +312,7 @@ final class PaddedTerminalView: NSView {
     guard let window, event.window === window else { return event }
     guard holds || isStopped else {
       clickStart = nil
+      if event.type == .keyDown, window.firstResponder === terminal, let key = passedKey(event) { capture?.passed(key) }
       return event
     }
     switch event.type {
@@ -323,6 +332,18 @@ final class PaddedTerminalView: NSView {
     default: break
     }
     return event
+  }
+
+  /// The key that a running pane gets without a call to the terminal's `insertText`, or nil for any other key. An
+  /// input method that composes takes the key and commits its text through `insertText`.
+  private func passedKey(_ event: NSEvent) -> HeldInput.Key? {
+    guard !event.modifierFlags.contains(.command), !terminal.hasMarkedText() else { return nil }
+    switch (event.keyCode, TerminalWake.heldKey(event)) {
+    case (TerminalReturnKey.returnKeyCode, _), (TerminalWake.keypadEnterCode, _): return .newline
+    case (_, .delete): return .delete
+    case (let code, .text(let text)) where TerminalWake.keypadTextCodes.contains(code): return .text(text)
+    default: return nil
+    }
   }
 
   private var usesKittyKeyboard: Bool { !terminal.keyboardEnhancementFlags.isEmpty }

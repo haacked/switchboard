@@ -153,6 +153,12 @@ public final class Service {
     var callsConfirmed = false
     /// When the session's claude last sent a hook, by sbd's clock.
     var lastHook: Int64?
+    /// When sbd began the last read of the processes that showed the session's claude running.
+    var seenRunning: Int64?
+    /// See `SessionSummary.keysLostSince`.
+    var keysLostSince: Int64?
+    /// See `SessionSummary.keysLostEnd`.
+    var keysLostEnd: UUID?
     /// When a tool call last left `facts.openCalls`, by sbd's clock. Claude saves the call's result only after sbd
     /// answers the hook that ended it.
     var lastCallEnd: Int64?
@@ -367,6 +373,9 @@ public final class Service {
   /// How long after a launch the tick waits before it launches again or counts the claude as exited early. A process
   /// snapshot from before the launch can still show the old dead pane.
   static let relaunchGapMs: Int64 = 5_000
+  /// The longest that a claude stays in the process table after it stops reading keys. Over 1,428 stops, the
+  /// SessionEnd hook followed `stopped` by 2.8 s at most.
+  static let shutdownMs: Int64 = 3_000
   /// How long after a failed launch the tick tries it again. The wait doubles while the error stays the same. A folder
   /// that is gone can stay gone, and each try on a host reads the host on the state queue.
   static let relaunchRetryMs: Int64 = 10_000
@@ -754,6 +763,7 @@ public final class Service {
     slackThreads = try store.slackThreads()
     pruneDeclinedSuggestions()
     mac.snapshot = buildSnapshot() ?? Snapshot()
+    noteSeenRunning(mac.snapshot, onSite: nil)
     for (id, messages) in uncertain {
       // A transcript on a host can't be read before the host's link is up. The reconcile settles those.
       if entries[id]?.session.host == nil { try settleUncertain(id, messages) } else { unsettled[id] = messages }
@@ -1709,6 +1719,18 @@ public final class Service {
     let id = event.session
     if var e = entries[id] {
       let calls = e.facts.openCalls.count
+      // The first end of a claude counts. A host's SessionEnd can arrive after a stop and a relaunch, and a bound from
+      // then would hide the keys that the pane dropped since the stop. The app remembers keys only while the session
+      // is live. The user typed nothing for a claude that they ended on purpose, and the `/exit` itself must not show
+      // on a card.
+      if event.endsClaude, e.facts.claudeRuns, !event.leavesOnPurpose, !leftOnPurpose(event) {
+        if let bound = Self.keysLostSince(event, e) {
+          e.keysLostSince = bound
+          // A host's SessionStart that waited for its turn can make a dead claude live again. No read then moves the
+          // bound of its second end, so the app needs the id to see that end.
+          e.keysLostEnd = UUID()
+        }
+      }
       // A host's event carries the host's clock.
       e.unconfirmedPastes.apply(event, with: &e.facts, now: nowMs())
       if e.facts.openCalls.count < calls { e.lastCallEnd = nowMs() }
@@ -1729,6 +1751,28 @@ public final class Service {
     }
     releaseCards(id)
     return event
+  }
+
+  /// Whether `event` is the `exited` of a claude on a host whose `/exit` or `/logout` SessionEnd waits for its turn in
+  /// `hostEvents`. sbd read the dead pane before it applied the hook.
+  private func leftOnPurpose(_ event: Event) -> Bool {
+    guard event.kind == "exited", let waiting = hostEvents[event.session]?.payloads.values else { return false }
+    return waiting.contains {
+      Event(session: event.session, t: 0, kind: HostHook.kind($0) ?? "", data: $0).leavesOnPurpose
+    }
+  }
+
+  /// The `keysLostSince` of the claude that `event` ends, or nil when sbd knows no time at which that claude ran. No
+  /// event's own time says when claude stopped reading keys: a hook can arrive late or carry a host's clock, and sbd
+  /// records `exited` when it notices the exit. So the last read that showed claude running stands in. That read can
+  /// show a claude that already runs its shutdown, which takes up to `shutdownMs`. A stop needs no such margin. sbd
+  /// holds the state queue from its signal to the `stopped`, so it takes no read that began after the signal.
+  private static func keysLostSince(_ event: Event, _ e: Entry) -> Int64? {
+    let launch = e.facts.lastLaunch
+    if event.kind == "stopped" {
+      return [e.seenRunning, launch].compactMap(\.self).max().map { min($0, event.t) } ?? event.t
+    }
+    return [e.seenRunning.map { $0 - shutdownMs }, launch].compactMap(\.self).max()
   }
 
   /// Runs after each verdict sbd computes for a session: after an event, on
@@ -2365,16 +2409,37 @@ public final class Service {
     session.manualMode == true ? [] : settings.args(current: config.claudeArgs)
   }
 
+  /// Ends an open startup dialog's card, and records `exited` for a claude that ended without a hook. Call it only
+  /// when `claudeState` is `.stopped`.
+  func noteExit(_ id: String, now: Int64) {
+    // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
+    if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
+    // A claude that dies before its SessionStart while its launch prompt is pending needs the event too. Without it,
+    // the session reads Working until `launchPromptWindowMs` passes. So does a claude that dies between the two hooks
+    // of `/clear` or `/resume`, because only an end of claude sets `keysLostSince`.
+    // A built-in command is never pending, but `launchPromptUnread` counts it.
+    guard let facts = entries[id]?.facts,
+      facts.claudeRuns || facts.launchPromptPending(now: now) || facts.launchPromptUnread
+    else { return }
+    record(id, "exited")
+  }
+
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
   /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the
-  /// tick does. It also records `launch_ended` for a launch's claude whose end the log lacks. That end then comes
-  /// before the `sent` event of a new message in the log. An exit at a startup screen that sbd records later, as for a
-  /// dialog that the tick captured before claude exited, then does not hold back that message's launch. It leaves
-  /// `exited` to the tick, because that event also ends a turn, cards, and a decision question that still waits.
-  /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued.
+  /// tick does. It also records the end of a launch's claude that the log lacks. That end then comes before the `sent`
+  /// event of a new message in the log. An exit at a startup screen that sbd records later, as for a dialog that the
+  /// tick captured before claude exited, then does not hold back that message's launch.
+  ///
+  /// The end is `exited` for a claude that reported its start. A launch doesn't end `facts.live`, so without that event
+  /// the session would read live until the new claude starts, or for as long as its start is queued, and the app would
+  /// send the user's keys to the dead pane. `exited` also ends a turn, cards, and a decision question that still waits.
+  /// So any other claude gets `launch_ended`, and the tick records its `exited`.
+  /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued, unless sbd couldn't read
+  /// the host then.
   func settleExitedLaunch(_ id: String) {
     guard claudeState(id) == .stopped else { return }
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
+    if entries[id]?.facts.claudeRuns == true { record(id, "exited") }
     if let f = entries[id]?.facts, f.lastLaunch != nil, f.launchEnd == nil {
       record(id, SessionFacts.launchEndedEvent)
     }
@@ -4492,16 +4557,7 @@ public final class Service {
       }
     case .stopped:
       entries[id]?.unreportedSince = nil
-      // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
-      if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
-      // sbd records `exited` for a claude that dies before its SessionStart while its launch prompt is pending.
-      // Without the event, the session reads Working until `launchPromptWindowMs` passes. A built-in command is never
-      // pending, but `launchPromptUnread` counts it.
-      if live || entries[id]?.facts.launchPromptPending(now: now) == true
-        || entries[id]?.facts.launchPromptUnread == true
-      {
-        record(id, "exited")
-      }
+      noteExit(id, now: now)
       // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
       entries[id]?.startedFromQueue = nil
       // A relaunch for a held message would start the turn that the pause holds back.
@@ -4660,6 +4716,8 @@ public final class Service {
     if verdict.busyHold == .ended { out.busyHoldEnded = true }
     out.permissionMode = facts.permissionMode
     out.launch = facts.lastLaunch
+    out.keysLostSince = e.keysLostSince
+    out.keysLostEnd = e.keysLostEnd
     if facts.userPromptSinceReply == true { out.replyAnswered = true }
     if facts.jobs > 0 { out.backgroundJobs = facts.jobs }
     if facts.subagentsRunning(now: now) { out.subagents = facts.subagents.count }
