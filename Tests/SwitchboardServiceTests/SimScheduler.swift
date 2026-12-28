@@ -1,0 +1,222 @@
+import Dispatch
+import Foundation
+import os
+
+@testable import SwitchboardCore
+@testable import SwitchboardService
+
+/// The clock and the queued work of one simulated run. The thread that makes it runs everything.
+final class Simulation: @unchecked Sendable {
+  /// `owner` is nil for work of the simulated machine, which goes on while sbd is down.
+  private struct Job {
+    var due: Int64
+    var order: Int
+    var queue: DispatchQueue
+    var owner: SimSbd?
+    var body: () -> Void
+  }
+
+  static let start: Int64 = 1_800_000_000_000
+  private(set) var microseconds = start * 1000
+  private var jobs: [Job] = []
+  private var sent = 0
+  private var busy: Set<ObjectIdentifier> = []
+  private let thread = pthread_self()
+  private let errors = OSAllocatedUnfairLock<[String]>(initialState: [])
+  /// Runs at each point where sbd waits outside its state queue.
+  var atWait: (() -> Void)?
+
+  var now: Int64 { microseconds / 1000 }
+
+  /// What went wrong in the simulation itself. A run with one says nothing about sbd.
+  var harnessErrors: [String] { errors.withLock { $0 } }
+
+  func fail(_ error: String) { errors.withLock { if !$0.contains(error) { $0.append(error) } } }
+
+  /// Reports work that reached the simulated machine on a thread that the simulation doesn't control.
+  func checkThread(_ what: @autoclosure () -> String) -> Bool {
+    if pthread_equal(pthread_self(), thread) != 0 { return true }
+    fail("\(what()) ran off the simulation's thread")
+    return false
+  }
+
+  /// Runs `body` with this clock on a thread whose stack holds nested requests.
+  static func onItsThread<T: Sendable>(_ body: @escaping @Sendable (Simulation) throws -> T) throws -> T {
+    let result = OSAllocatedUnfairLock<Result<T, any Error>?>(initialState: nil)
+    let done = DispatchSemaphore(value: 0)
+    let thread = Thread {
+      let sim = Simulation()
+      let value = Result { try Clock.$source.withValue({ sim.now }) { try body(sim) } }
+      result.withLock { $0 = value }
+      done.signal()
+    }
+    thread.stackSize = 64 << 20
+    thread.start()
+    done.wait()
+    return try result.withLock { $0! }.get()
+  }
+
+  /// Every machine command and store write takes this long, so no two events share a time.
+  func takeOneMillisecond() { microseconds += 1000 }
+
+  func send(on queue: DispatchQueue, after seconds: Double = 0, owner: SimSbd?, _ body: @escaping () -> Void) {
+    sent += 1
+    let due = microseconds + Int64(max(0, seconds) * 1_000_000)
+    jobs.append(Job(due: due, order: sent, queue: queue, owner: owner, body: body))
+  }
+
+  func drop(jobsOf owner: SimSbd) { jobs.removeAll { $0.owner === owner } }
+
+  /// Runs the jobs that are due by `end` in the order of their times, and then moves the clock to `end`.
+  func advance(to end: Int64) {
+    while let i = nextJob(by: end) {
+      let job = jobs.remove(at: i)
+      microseconds = max(microseconds, job.due)
+      run(job)
+    }
+    microseconds = max(microseconds, end)
+  }
+
+  func runDue() { while let i = nextJob(by: microseconds) { run(jobs.remove(at: i)) } }
+
+  private func nextJob(by end: Int64) -> Int? {
+    jobs.indices.filter { jobs[$0].due <= end && !busy.contains(ObjectIdentifier(jobs[$0].queue)) }
+      .min { (jobs[$0].due, jobs[$0].order) < (jobs[$1].due, jobs[$1].order) }
+  }
+
+  private func run(_ job: Job) {
+    let queue = ObjectIdentifier(job.queue)
+    let serial = job.queue !== DispatchQueue.global()
+    if serial { busy.insert(queue) }
+    job.queue.sync(execute: job.body)
+    if serial { busy.remove(queue) }
+  }
+}
+
+/// One process of sbd: its scheduler, its view of the machine, and its store hook. Once it dies, its commands, its queued
+/// work, and the writes of `Service.store` do nothing. The files that sbd writes itself, such as `claude.sh`, and the
+/// token reader's own connection to the database get no faults and no such check.
+final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
+  struct Died: Error, CustomStringConvertible { var description: String { "sbd died" } }
+
+  private static let onStateQueue = DispatchSpecificKey<Bool>()
+  let world: LifecycleWorld
+  private(set) var service: Service!
+  private(set) var dead = false
+  /// Whether other work may run while sbd waits. `load` runs before any other work.
+  private var loaded = false
+  private var sim: Simulation { world.sim }
+
+  init(_ world: LifecycleWorld) throws {
+    self.world = world
+    service = try Service(
+      home: world.home, sbPath: "/usr/bin/true",
+      runtime: ServiceRuntime(
+        work: self, machine: self,
+        processes: { [world] in world.sim.checkThread("a process read") ? world.processTable() : ProcessTable() },
+        processExists: { [world] in world.sim.checkThread("a process check") && world.runs(pid: $0) }))
+    service.queue.setSpecific(key: Self.onStateQueue, value: true)
+    service.store.beforeWrite = { [unowned self] in try willWrite($0, $1) }
+    do {
+      try service.load()
+    } catch {
+      discard()
+      throw error
+    }
+    guard !dead else {
+      discard()
+      throw Died()
+    }
+    loaded = true
+  }
+
+  /// Ends the process where it is. The calls that it is in return an error to nobody.
+  func die() {
+    dead = true
+    sim.drop(jobsOf: self)
+  }
+
+  /// Breaks the reference cycle with the service, so that its SQLite connections close.
+  func discard() {
+    die()
+    service = nil
+  }
+
+  // MARK: WorkScheduler
+
+  func async(on queue: DispatchQueue, _ work: @escaping @Sendable () -> Void) { async(on: queue, after: 0, work) }
+
+  func async(on queue: DispatchQueue, after seconds: Double, _ work: @escaping @Sendable () -> Void) {
+    guard sim.checkThread("async"), !dead else { return }
+    sim.send(on: queue, after: seconds, owner: self, work)
+  }
+
+  func sleep(microseconds: UInt32) {
+    guard sim.checkThread("sleep") else { return }
+    let end = sim.microseconds + Int64(microseconds)
+    if mayWait {
+      sim.atWait?()
+      if !dead { sim.advance(to: end) }
+    }
+    if sim.microseconds < end { sim.advanceClockOnly(to: end) }
+  }
+
+  func now() -> Date { Date(timeIntervalSince1970: Double(sim.microseconds) / 1_000_000) }
+
+  /// Whether sbd holds no state queue, so another thread of the real sbd could run now.
+  private var mayWait: Bool { loaded && !dead && DispatchQueue.getSpecific(key: Self.onStateQueue) == nil }
+
+  // MARK: The store
+
+  private func willWrite(_ sql: String, _ args: [Any]) throws {
+    guard sim.checkThread("a store write") else { return }
+    // A dead sbd that kept its transaction open would lock the next one out of the database.
+    if sql == "ROLLBACK" { return }
+    if dead { throw Died() }
+    if sql.hasPrefix("BEGIN") || sql.hasPrefix("PRAGMA") { return }
+    sim.takeOneMillisecond()
+    try world.faults.beforeWrite(sql, args, of: self)
+  }
+
+  // MARK: Machine
+
+  private let files = LocalMachine()
+
+  func run(
+    _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
+  ) throws -> CommandResult {
+    guard sim.checkThread("the command \(args.prefix(6))") else { throw Died() }
+    if dead { throw Died() }
+    sim.takeOneMillisecond()
+    if let refused = try world.faults.beforeCommand(isTmux: executable == world.tmuxPath, of: self) { return refused }
+    let result = world.run(executable, args, input: input)
+    world.faults.afterCommand(of: self)
+    if mayWait {
+      sim.atWait?()
+      if !dead { sim.runDue() }
+    }
+    if dead { throw Died() }
+    return result
+  }
+
+  private var reads: Bool { sim.checkThread("a file read") && !dead }
+
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    reads ? files.read(path, from: offset, count: count) : nil
+  }
+  func size(_ path: String) -> UInt64? { reads ? files.size(path) : nil }
+  func exists(_ path: String) -> Bool { reads && files.exists(path) }
+  func isFolder(_ path: String) -> Bool { reads && files.isFolder(path) }
+  func modified(_ path: String) -> Date? { reads && files.exists(path) ? world.modified(path) : nil }
+  func list(_ folder: String) -> [String] { reads ? files.list(folder).sorted() : [] }
+  func createFolder(_ path: String) throws {
+    guard reads else { throw Died() }
+    try files.createFolder(path)
+  }
+  func signal(_ pid: Int, _ signal: Int32) { if reads { world.signal(pid, signal) } }
+}
+
+extension Simulation {
+  /// Moves the clock without running the jobs that become due, as while the only free thread is blocked.
+  func advanceClockOnly(to end: Int64) { microseconds = max(microseconds, end) }
+}

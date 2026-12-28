@@ -150,16 +150,20 @@ final class MacSite: SessionSite {
   private let config: Config
   private let tmuxServer: TerminalHost
   private let gitPath: String
+  private let readProcesses: @Sendable () -> ProcessTable
+  private let processExists: @Sendable (Int) -> Bool
   /// Set when config.json turns `machineLog` on.
   private let log: MachineLog?
 
-  init(home: Home, config: Config) throws {
+  init(home: Home, config: Config, runtime: ServiceRuntime = ServiceRuntime()) throws {
     self.home = home
     self.config = config
     let log = config.machineLog ? MachineLog(path: home.machineLog) : nil
     self.log = log
-    self.machine = log.map { LoggedMachine(LocalMachine(), log: $0) } ?? LocalMachine()
-    self.tmuxServer = try TerminalHost(home: home, config: config, machine: machine)
+    self.machine = log.map { LoggedMachine(runtime.machine, log: $0) } ?? runtime.machine
+    self.readProcesses = runtime.processes
+    self.processExists = runtime.processExists
+    self.tmuxServer = try TerminalHost(home: home, config: config, machine: machine, work: runtime.work)
     guard let git = findExecutable("git") else { throw APIError("can't find git") }
     self.gitPath = git
   }
@@ -194,12 +198,12 @@ final class MacSite: SessionSite {
 
   func processes() -> ProcessTable {
     log?.append("processes")
-    return ProcessTable.readLocal()
+    return readProcesses()
   }
 
   func alive(_ pids: Set<Int>) throws -> Set<Int> {
     log?.append("alive", ["pids": .array(pids.sorted().map { .number(Double($0)) })])
-    return pids.filter(Processes.exists)
+    return pids.filter(processExists)
   }
 
   func folderUsers(_ folder: String) throws -> [FolderUser] {

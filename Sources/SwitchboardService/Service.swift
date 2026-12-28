@@ -29,6 +29,7 @@ public final class Service {
   public let home: Home
   let config: Config
   let store: Store
+  let work: any WorkScheduler
   /// This Mac's site. Sessionless work, such as the shared MCP servers and import, runs here.
   let mac: MacSite
   let sbPath: String
@@ -698,12 +699,19 @@ public final class Service {
   }
 
   /// `boxTools` makes the coder and hogli tools from the config. Only sbd's main passes the real ones.
-  public init(home: Home, sbPath: String, boxTools: (Config) -> BoxTools = { _ in .refusing }) throws {
+  public convenience init(home: Home, sbPath: String, boxTools: (Config) -> BoxTools = { _ in .refusing }) throws {
+    try self.init(home: home, sbPath: sbPath, boxTools: boxTools, runtime: ServiceRuntime())
+  }
+
+  init(
+    home: Home, sbPath: String, boxTools: (Config) -> BoxTools = { _ in .refusing }, runtime: ServiceRuntime
+  ) throws {
     self.home = home
     self.config = home.loadConfig()
     self.boxTools = boxTools(config)
     self.store = try Store(path: home.database)
-    self.mac = try MacSite(home: home, config: config)
+    self.work = runtime.work
+    self.mac = try MacSite(home: home, config: config, runtime: runtime)
     self.extensions = ExtensionLibrary(root: home.extensions, settings: config.extensions)
     self.marketplaces = Marketplaces(config.extensions.marketplaces) { [gh = config.github.gh] in
       try Self.runGhResult(gh, ["api", $0], timeout: 30)
@@ -711,7 +719,7 @@ public final class Service {
     self.sbPath = sbPath
     self.hostCLIRunner = HostCLIRunner(program: sbPath)
     self.keeper = SnapshotKeeper(path: home.database, every: config.snapshotEvery)
-    self.tokenReader = TokenReader(database: home.database, machine: mac.machine)
+    self.tokenReader = TokenReader(database: home.database, machine: mac.machine, work: runtime.work)
     self.liveCap = config.liveCap
     self.defaultAutoMode = config.autoMode
     self.openShellByDefault = config.openShell
@@ -804,7 +812,7 @@ public final class Service {
         now: nowMs(), agentMayRun: e.facts.live || claudeState(id) != .stopped)
     }
     // The deliveries change `entries` on the state queue, so they start after load's own changes.
-    queue.async { [self] in
+    work.async(on: queue) { [self] in
       loading = false
       // A migrated session holds its queued messages, so its pause comes before the deliveries.
       migrateSnoozes(Set(entries.keys), now: nowMs())
@@ -1915,7 +1923,7 @@ public final class Service {
       return known.path
     }
     if checkoutLookups.insert(folder).inserted {
-      DispatchQueue.global().async { [self] in
+      work.async(on: .global()) { [self] in
         let main: String?
         let failed: Bool
         do {
@@ -1928,7 +1936,7 @@ public final class Service {
           main = nil
           failed = !"\(error)".contains("not a git repository (or any")
         }
-        queue.async { [self] in
+        work.async(on: queue) { [self] in
           checkouts[folder] = (main, nowMs(), failed)
           checkoutLookups.remove(folder)
         }
@@ -2937,7 +2945,7 @@ public final class Service {
     guard entries[id]?.pending.isEmpty == false else { return }
     entries[id]!.deliveryGeneration += 1
     let generation = entries[id]!.deliveryGeneration
-    queue.asyncAfter(deadline: .now() + delay) { [self] in
+    work.async(on: queue, after: delay) { [self] in
       // A session that the removal job holds keeps its messages. `failRemoval` delivers them.
       guard let e = entries[id], !e.pending.isEmpty, e.deliveryGeneration == generation, removalRefusal(id) == nil
       else { return }
@@ -3056,16 +3064,16 @@ public final class Service {
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
     let followsMove = entries[id]?.facts.launchFollowsMove == true
     let launch = entries[id]?.facts.lastLaunch
-    pasteQueue.async { [self] in
+    work.async(on: pasteQueue) { [self] in
       // Each exit below queues its own block first, so a message that goes back is in `pending` before this runs.
-      defer { queue.async { self.entries[id]?.pastesOpen -= 1 } }
+      defer { work.async(on: queue) { self.entries[id]?.pastesOpen -= 1 } }
       waitAtGate("hold-paste")
       let screen = readsPromptBox ? try? site?.screen(name, colors: true) : nil
       guard let terminals, !queue.sync(execute: { awaitsHeldText(id, now: nowMs()) }),
         !readsPromptBox || screen.map({ ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove) }) == true
       else {
         let box = screen.map(ClaudeScreen.promptBoxState)
-        queue.async { [self] in
+        work.async(on: queue) { [self] in
           guard requeue(id, message, after: 2) else { return }
           if entries[id]?.heldText != text {
             logLine("holds a message for \(id) until claude's prompt box shows empty")
@@ -3086,13 +3094,13 @@ public final class Service {
           name, parts?.text ?? text, attachments: parts?.paths,
           mark: onHost ? UnansweredPaste.mark(pasting) : nil)
         if holdsDelivered { waitAtGate("hold-delivered") }
-        queue.async { self.notePasted(id, message, pastedAt: pastedAt) }
+        work.async(on: queue) { self.notePasted(id, message, pastedAt: pastedAt) }
       } catch let error as TerminalHost.NoAnswer {
         logLine("can't tell whether \(id) got a message: \(error)")
-        queue.async { self.noteUnansweredPaste(id, message, pasting: pasting, pastedAt: pastedAt) }
+        work.async(on: queue) { self.noteUnansweredPaste(id, message, pasting: pasting, pastedAt: pastedAt) }
       } catch {
         logLine("can't paste into \(id): \(error)")
-        queue.async { self.noteFailedPaste(id, message) }
+        work.async(on: queue) { self.noteFailedPaste(id, message) }
       }
     }
   }
@@ -4404,9 +4412,9 @@ public final class Service {
   /// Takes a snapshot off the state queue and installs it, without making
   /// the caller wait.
   private func refreshSoon() {
-    DispatchQueue.global().async { [self] in
+    work.async(on: .global()) { [self] in
       let s = buildSnapshot()
-      queue.async { self.install(s) }
+      work.async(on: queue) { self.install(s) }
     }
   }
 
@@ -4443,8 +4451,8 @@ public final class Service {
 
   /// Checks `done` every 50 ms until it returns true, or for at most `seconds`.
   func poll(seconds: Double, _ done: () -> Bool) {
-    let deadline = Date().addingTimeInterval(seconds)
-    while !done(), Date() < deadline { usleep(50_000) }
+    let deadline = work.now().addingTimeInterval(seconds)
+    while !done(), work.now() < deadline { work.sleep(microseconds: 50_000) }
   }
 
   /// The number of background jobs. A job is a child of claude that leads its

@@ -7,8 +7,13 @@ import os
 public enum Clock {
   private static let offset = OSAllocatedUnfairLock<Int64>(initialState: 0)
 
+  /// The time that `now()` returns for the code that a test runs in `$source.withValue`. It also reaches the blocks
+  /// that this code passes to `DispatchQueue.sync`, and no block that runs on another thread.
+  @TaskLocal static var source: (@Sendable () -> Int64)?
+
   public static func now() -> Int64 {
-    offset.withLock { systemMs() + $0 }
+    if let source { return source() }
+    return offset.withLock { systemMs() + $0 }
   }
 
   /// Refuses an advance that would take the time past Int64's range, because

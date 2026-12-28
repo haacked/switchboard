@@ -1,0 +1,344 @@
+import Foundation
+
+@testable import SwitchboardCore
+@testable import SwitchboardService
+
+/// A message that carries a token, and what its sender heard.
+struct SimMessage {
+  enum Reply {
+    case accepted, refused
+    /// sbd died before it answered.
+    case unknown
+    /// The message of a wait or a pause. sbd accepts it when it stores the `sent` event, or when the resume that sends
+    /// the pause's message says so.
+    case deferred
+  }
+  let token: String
+  let session: String
+  var reply: Reply
+  /// When its sender heard that sbd accepted it.
+  private(set) var acceptedAt: Int64?
+
+  mutating func accept(at t: Int64) {
+    reply = .accepted
+    acceptedAt = t
+  }
+}
+
+/// What the user's own requests say about a pause.
+enum SimPause { case yes, no, unknown }
+
+struct LifecycleViolation: Equatable, Hashable, CustomStringConvertible, Sendable {
+  enum Property: String, Sendable, CaseIterable {
+    case lost = "an accepted message is lost"
+    case twice = "a message was received twice"
+    case stuck = "nothing will start claude for a queued message"
+    case restart = "a restart changes the state"
+  }
+  let property: Property
+  let session: String
+  /// Nil when the violation is about the session.
+  let token: String?
+  let detail: String
+
+  var description: String { "\(session) \(token ?? "") \(property.rawValue): \(detail)" }
+
+  static func same(_ a: LifecycleViolation, _ b: LifecycleViolation) -> Bool {
+    a.property == b.property && a.session == b.session && a.token == b.token
+  }
+}
+
+/// What in the world, and not in sbd, keeps a queued message from starting claude.
+enum LifecycleExcuse: String, CaseIterable, Sendable {
+  /// `Session.messageHold`: a pause holds the queue.
+  case paused
+  /// docs/sessions.md: sbd never pastes over a draft, a dialog, or a menu.
+  case screen
+  /// Claudes that only the user can move fill the live cap, so the start waits for a slot.
+  case fullCap
+  /// `SessionFacts.startupExitHoldsLaunch`: claude ended at a screen that only the user clears.
+  case startupExit
+  /// `Service.noteEarlyExit`: a paste began in the latest launch, and claude ended before its SessionStart.
+  case paste
+
+  /// `message` is the queued message's text, and `newest` is when the session's newest message was sent. `showsPause`
+  /// says whether sbd tells the user that the session is paused. It can only take the excuse of a pause away. `waiting`
+  /// holds the tokens that sbd still queues or left to the user.
+  static func of(
+    _ message: String, pause: SimPause, showsPause: Bool, history: SimHistory, live: SimClaude?, newest: Int64,
+    capIsStuck: Bool, waiting: Set<String>
+  ) -> LifecycleExcuse? {
+    if pause != .no, showsPause { return .paused }
+    if let live {
+      // sbd waits for an empty box. The text of a message that sbd took for delivered is no reason to wait.
+      let left = MessageToken.all(in: live.box)
+      let holds =
+        live.screen != .box || live.box.contains(LifecycleRun.draft) || live.box.contains(message)
+        || (!left.isEmpty && waiting.isSuperset(of: left))
+      return holds ? .screen : nil
+    }
+    if capIsStuck { return .fullCap }
+    guard let last = history.launches.last, last.ended != nil, !last.reported else { return nil }
+    // Until sbd reads the end, no message counts as sent after it.
+    if let seen = last.endSeen, newest > seen { return nil }
+    if last.endScreen == .trust || last.endScreen == .unknown { return .startupExit }
+    return last.pasteBegan ? .paste : nil
+  }
+}
+
+extension LifecycleRun {
+  /// Ends every run the same way, whatever its seed, and returns one violation for each property and token.
+  func finish() -> [LifecycleViolation] {
+    world.faults.stop()
+    // Most queues are empty once the run settles, so the replay is also compared here.
+    var found = sessions.flatMap { checkReplay($0, settled: false) }
+    settle()
+    for v in check() where !found.contains(where: { LifecycleViolation.same($0, v) }) { found.append(v) }
+    restart()
+    settle()
+    for v in check() where !found.contains(where: { LifecycleViolation.same($0, v) }) { found.append(v) }
+    return found
+  }
+
+  /// Ends the faults, lets every claude work as it should, and moves time on until nothing changes. A trust dialog
+  /// and a screen that sbd can't read stay, because only the user clears them.
+  func settle() {
+    world.faults.stop()
+    world.nextScreen = [:]
+    for id in sessions {
+      deliverHooks(of: id)
+      guard let claude = world.claude(id) else { continue }
+      if claude.screen == .blank { claude.screen = .box }
+      claude.box = claude.box.replacingOccurrences(of: Self.draft, with: "")
+    }
+    world.claudesWork = true
+    defer { world.claudesWork = false }
+    // An idle claude that keeps the live cap full stops only after `idleStopSeconds`.
+    let longestDelay = max(Double(Service.relaunchRetryMaxMs) / 1000, Double(Config().idleStopSeconds))
+    var quiet = 0.0
+    var stride = 1.0
+    for _ in 0..<60 where sim.harnessErrors.isEmpty {
+      let before = signature()
+      tick()
+      advance(seconds: stride)
+      tick()
+      quiet = signature() == before ? quiet + stride : 0
+      stride = min(stride * 2, 310)
+      if quiet > longestDelay + 2 * stride { return }
+    }
+    if sim.harnessErrors.isEmpty { sim.fail("the run did not settle: \(signature())") }
+  }
+
+  private func signature() -> [String] {
+    sessions.map { id in
+      let history = world.history[id] ?? SimHistory()
+      let claude = world.claude(id)
+      let state = claude.map { "\($0.screen) \($0.reported) \($0.inTurn) \($0.entered) \($0.box)" } ?? "none"
+      return "\(id) launches \(history.launches.count) received \(history.received.count) claude \(state) "
+        + "queue \(queued(id))"
+    }
+  }
+
+  /// The texts of the messages that sbd holds for the session.
+  func queued(_ id: String) -> [String] {
+    guard let service else { return [] }
+    return service.queue.sync { service.entries[id]?.pending.map(\.text) ?? [] }
+  }
+
+  func check() -> [LifecycleViolation] {
+    if service == nil { sim.fail("no sbd runs at the check") }
+    guard sim.harnessErrors.isEmpty else { return [] }
+    return sessions.flatMap { id in checkMessages(id) + checkQueue(id) + checkReplay(id, settled: true) }
+  }
+
+  private func checkMessages(_ id: String) -> [LifecycleViolation] {
+    let history = world.history[id] ?? SimHistory()
+    let log = events(id)
+    let sent = Set(log.filter { $0.kind == "sent" }.flatMap { MessageToken.all(in: $0.data.text) })
+    let given = leftToTheUser(log)
+    let queued = Set(self.queued(id).flatMap(MessageToken.all))
+    let claude = world.claude(id)
+    let unsubmitted = Set(claude?.unsubmitted ?? [])
+    let held = Set(claude?.awaitsTheUser ?? [])
+    let stoppedForPause = Set(
+      log.filter { $0.kind == "stopped" && $0.data["reason"]?.string == "paused" }.compactMap { $0.data["pid"]?.int })
+    return messages.values.filter { $0.session == id }.sorted { $0.token < $1.token }.flatMap {
+      m -> [LifecycleViolation] in
+      let times = history.received.count { $0 == m.token }
+      if times > 1 {
+        return [LifecycleViolation(property: .twice, session: id, token: m.token, detail: "received \(times) times")]
+      }
+      if times == 1, queued.contains(m.token) || unsubmitted.contains(m.token) {
+        return [LifecycleViolation(property: .twice, session: id, token: m.token, detail: "received, and sent again")]
+      }
+      let accepted = m.reply == .accepted || (m.reply == .deferred && sent.contains(m.token))
+      guard accepted, times == 0, !queued.contains(m.token), !held.contains(m.token), !given.contains(m.token) else {
+        return []
+      }
+      if let launch = history.unreadPrompt(m.token, stoppedForPause: stoppedForPause) {
+        if documentedLosses.insert(m.token).inserted {
+          count("documented loss at \(launch.endScreen.map(\.rawValue) ?? "no screen")")
+        }
+        return []
+      }
+      let last = history.launches.lastIndex { $0.unsubmitted.contains(m.token) }
+      return [
+        LifecycleViolation(
+          property: .lost, session: id, token: m.token,
+          detail: (unsubmitted.contains(m.token)
+            ? "claude has it and never submits it"
+            : last.map {
+              "claude \($0 + 1) had it and ended "
+                + (history.launches[$0].reported ? "before it submitted it" : "before its SessionStart")
+            } ?? "no claude had it") + shown(id))
+      ]
+    }
+  }
+
+  /// The tokens of the messages that sbd left to the user. docs/sessions.md allows that only after a restart, and only
+  /// for a message whose paste had started.
+  private func leftToTheUser(_ log: [Event]) -> Set<String> {
+    var pasting: [String: Int64] = [:]
+    var left: Set<String> = []
+    for event in log {
+      for token in MessageToken.all(in: event.data.text) {
+        if event.kind == "pasting" { pasting[token] = event.t }
+        guard event.kind == "delivery_unknown", let began = pasting[token] else { continue }
+        if restartTimes.contains(where: { began <= $0 && $0 <= event.t }) { left.insert(token) }
+      }
+    }
+    return left
+  }
+
+  /// What the user sees of the session, for the report only.
+  private func shown(_ id: String) -> String {
+    guard let service else { return "" }
+    let summary = service.queue.sync { service.summary(id) }
+    return "; shown as \(summary.state.rawValue): \(summary.reason)"
+  }
+
+  private func checkQueue(_ id: String) -> [LifecycleViolation] {
+    let queued = self.queued(id)
+    guard !queued.isEmpty else { return [] }
+    let blocked = sessions.compactMap(world.claude).count { $0.screen != .box }
+    let newest = newestSend(id, queued: queued)
+    let waiting = leftToTheUser(events(id)).union(queued.flatMap(MessageToken.all))
+    return queued.flatMap { text -> [LifecycleViolation] in
+      let excuse = LifecycleExcuse.of(
+        text, pause: paused[id] ?? .no, showsPause: showsPause(id), history: world.history[id] ?? SimHistory(),
+        live: world.claude(id), newest: newest, capIsStuck: liveCap.map { blocked >= $0 } ?? false,
+        waiting: waiting)
+      count("queue \(excuse?.rawValue ?? "stuck")")
+      guard excuse == nil else { return [] }
+      let detail =
+        world.claude(id).map {
+          $0.box.isEmpty ? "claude's prompt box is empty" : "sbd left other text in the prompt box"
+        }
+        ?? "no claude runs"
+      return [
+        LifecycleViolation(
+          property: .stuck, session: id, token: MessageToken.all(in: text).first, detail: detail + shown(id))
+      ]
+    }
+  }
+
+  private func showsPause(_ id: String) -> Bool {
+    guard let service else { return false }
+    return service.queue.sync { service.entries[id]?.session.pause != nil }
+  }
+
+  /// When the session's newest message was sent. A repeat of an earlier message doesn't count, because it doesn't end
+  /// the hold of `SessionFacts.startupExitHoldsLaunch`. A message that sbd accepted or queued and whose `sent` event is
+  /// missing counts too, so a lost event excuses nothing.
+  func newestSend(_ id: String, queued: [String]) -> Int64 {
+    var seen: Set<String> = []
+    var times: [Int64] = []
+    for event in events(id) where event.kind == "sent" {
+      let tokens = MessageToken.all(in: event.data.text)
+      let isNew = tokens.isEmpty ? event.data["resends"] == nil : !seen.isSuperset(of: tokens)
+      seen.formUnion(tokens)
+      if isNew { times.append(event.t) }
+    }
+    times += messages.values.filter { $0.session == id && !seen.contains($0.token) }.compactMap(\.acceptedAt)
+    if !seen.isSuperset(of: queued.flatMap(MessageToken.all)) { times.append(.max) }
+    return times.max() ?? 0
+  }
+
+  /// Compares sbd's state with the replay of its log. A refused write leaves an event only in memory on purpose, so
+  /// after one only the outcomes count.
+  private func checkReplay(_ id: String, settled: Bool) -> [LifecycleViolation] {
+    guard world.faults.refused.isEmpty, let service else { return [] }
+    do {
+      return try service.queue.sync {
+        guard let live = service.entries[id], let stored = try service.store.sessions().first(where: { $0.id == id })
+        else { return [LifecycleViolation(property: .restart, session: id, token: nil, detail: "the session is gone")] }
+        // The log of a paste that has not ended has no outcome yet.
+        guard live.pastesOpen == 0 else {
+          return settled
+            ? [LifecycleViolation(property: .restart, session: id, token: nil, detail: "a paste never ends")] : []
+        }
+        count("replay")
+        if !live.pending.isEmpty { count("replay with a queue") }
+        if live.session.waits?.isEmpty == false { count("replay with a wait") }
+        if live.session.pause != nil { count("replay with a pause") }
+        if live.session.pause == nil, paused[id] ?? .no != .no {
+          count("no pause where the user's requests left \(paused[id]!), pending \(live.session.pendingPause != nil)")
+        }
+        let replay = SessionReplay.replaying(try service.store.events(session: id), session: stored)
+        let differences = [
+          Self.difference(
+            "queue", live.pending.map { "\($0.sent?.id ?? 0) \($0.text)" },
+            replay.pending.map { "\($0.sent ?? 0) \($0.text)" }),
+          Self.difference("messages of an open paste", [], replay.uncertain.map(\.text)),
+          Self.difference("waits", live.session.waits?.map(\.id) ?? [], stored.waits?.map(\.id) ?? []),
+          Self.difference("pause", live.session.pause, stored.pause),
+          Self.difference("done", live.session.done, stored.done),
+        ].compactMap { $0 }
+        return differences.map { LifecycleViolation(property: .restart, session: id, token: nil, detail: $0) }
+      }
+    } catch {
+      sim.fail("can't replay \(id): \(error)")
+      return []
+    }
+  }
+
+  private func count(_ what: String) { tally[what, default: 0] += 1 }
+
+  private static func difference<T: Equatable>(_ name: String, _ live: T, _ replayed: T) -> String? {
+    live == replayed ? nil : "\(name): \(live) live, \(replayed) replayed"
+  }
+}
+
+/// What one plan led to.
+struct LifecycleOutcome: Sendable {
+  var plan: LifecyclePlan
+  var violations: [LifecycleViolation]
+  var harnessErrors: [String]
+  var refused: [String]
+  var restarts: Int
+  var documentedLosses: Int
+  /// How often the checks met each state and each excuse.
+  var tally: [String: Int]
+  var traces: [[String]]
+
+  /// The plan, what failed, and what happened, for a person to read.
+  var report: String {
+    ([plan.description] + violations.map { "VIOLATION \($0)" } + harnessErrors.map { "HARNESS \($0)" }
+      + ["refused writes: \(refused)", "documented losses: \(documentedLosses)"]
+      + traces.enumerated().map { i, lines in "s\(i + 1):\n    " + lines.joined(separator: "\n    ") })
+      .joined(separator: "\n")
+  }
+
+  static func of(_ plan: LifecyclePlan) throws -> LifecycleOutcome {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim, sessions: plan.sessions, liveCap: plan.liveCap)
+      defer { run.close() }
+      run.perform(plan.steps)
+      let violations = run.finish()
+      return LifecycleOutcome(
+        plan: plan, violations: violations, harnessErrors: sim.harnessErrors, refused: run.world.faults.refused,
+        restarts: run.restarts, documentedLosses: run.documentedLosses.count, tally: run.tally,
+        traces: run.sessions.map(run.trace))
+    }
+  }
+}
