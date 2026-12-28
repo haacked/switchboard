@@ -49,7 +49,8 @@ public final class Service {
     var facts = SessionFacts()
     /// Messages that wait for a paste: for a turn to end, for claude to start, or for a paused session's resume.
     /// Each end of a turn, each SessionStart, and sbd's start pastes the oldest one. A stopped claude's
-    /// messages wait for its next launch. A message with an open paste waits for the check of that paste first.
+    /// messages wait for its next launch. A message whose last paste has no known outcome waits for the check of
+    /// that paste first.
     var pending: [QueuedMessage] = []
     /// When the tick first saw a running claude that no SessionStart reported.
     var unreportedSince: Int64?
@@ -67,8 +68,8 @@ public final class Service {
       let now = nowMs()
       // `pastesOpen` already counts a paste that started and has not ended, so the list adds only the ended ones.
       // `inFlight` can mark one of these same messages, so it counts only when nothing else does.
-      // `pending` already holds the message of an open paste.
-      let onItsWay = !holdsOpenPaste && (inFlight != nil || unconfirmedPastes.waits(now: now))
+      // `pending` already holds a message whose paste has no known outcome.
+      let onItsWay = !awaitsPasteOutcome && (inFlight != nil || unconfirmedPastes.waits(now: now))
       return max(pastesOpen + unconfirmedPastes.endedCount(now: now), onItsWay ? 1 : 0)
     }
     /// The conversation that the user asked to clear, while the clear waits for claude to exit. A restart of sbd
@@ -2873,11 +2874,11 @@ public final class Service {
       // A session that the removal job holds keeps its messages. `failRemoval` delivers them.
       guard let e = entries[id], !e.pending.isEmpty, e.deliveryGeneration == generation, removalRefusal(id) == nil
       else { return }
-      // The facts of a session whose host sbd can't read may be old. The reconcile delivers after it.
+      // The facts of a session whose host sbd can't read may be old. The next read that the host answers delivers.
       guard claudeState(id) != .unknown else { return }
       // The check types nothing, so it doesn't wait until claude is ready.
-      if let message = e.pending.first(where: \.hasOpenPaste) {
-        checkOpenPaste(id, message)
+      if let message = e.pending.first(where: \.awaitsPasteOutcome) {
+        checkPasteOutcome(id, message)
         return
       }
       let now = nowMs()
@@ -2970,7 +2971,7 @@ public final class Service {
   /// follows only a paste that succeeded. A failed paste records `requeued`
   /// and puts the message back at the front of the session's queue. When a
   /// host did not say whether the paste ran, the message goes back too, and
-  /// `checkOpenPaste` records the outcome. A paste
+  /// `checkPasteOutcome` records the outcome. A paste
   /// also submits text that the user left in claude's prompt box, so a
   /// message waits at the front of the queue until the box shows empty. It also waits while `awaitsHeldText`.
   /// `notePromptBox` tells the user when no box shows for long.

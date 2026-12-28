@@ -333,7 +333,10 @@ extension Service {
         }
         queue.async { [self, snapshot] in
           siteStates[key]?.reading = false
+          let wasUnread = siteStates[key]?.snapshot == nil
           install(snapshot, onSite: key)
+          // `deliverPending` gives up while the site is unread, so a message can wait without a timer.
+          if wasUnread, siteStates[key]?.snapshot != nil { deliverPending(onSite: key) }
         }
       }
     }

@@ -232,6 +232,22 @@ private final class PasteHost {
     try waitForUnanswered(text)
   }
 
+  /// Queues the text ahead of the message `other`, as a resume does. With `held`, it first waits until sbd saw that
+  /// the prompt box holds the text of `other`.
+  func queue(_ text: String, aheadOf other: String, held: Bool) throws {
+    // sbd takes the other message from the queue while it reads the box, and then puts it back in front.
+    try wait("\(text) to go in front") {
+      try self.service.queue.sync {
+        guard let e = self.service.entries["s1"], e.pastesOpen == 0, e.pending.map(\.text) == [other],
+          !held || e.heldText == other
+        else { return false }
+        let sent = try self.service.recordSent("s1", text, .queued, by: .you, from: nil, extra: ["first": true])
+        self.service.entries["s1"]?.pending.insert(Service.QueuedMessage(text: text, sent: sent), at: 0)
+        return true
+      }
+    }
+  }
+
   func dropLink() { service.sites.link(mini)?.disconnect() }
 
   /// Connects the link again and runs the reconcile, which finds no pane on the host.
@@ -314,6 +330,8 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
       host.dropLink()
       try host.waitForUnanswered(Self.text)
       host.clear("blocked")
+      // The retry of the lost paste runs while the link is down, so only the reconcile can start the check.
+      Thread.sleep(forTimeInterval: 1.5)
       #expect(try host.deliveries() == ["pasting"])
       try host.reconnect()
       try host.waitFor("delivered", Self.text)
@@ -357,7 +375,31 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
         try host.deliveries() == ["pasting", "requeued"] + (submits ? ["delivered"] : ["pasting", "delivered"]))
       #expect(host.pastes.count == (submits ? 1 : 2))
       #expect(host.pending.isEmpty)
+      // A prompt that the log already holds ends the wait for one.
+      #expect((host.entry?.inFlight == nil) == submits)
       try host.expectReplayHasTheSameQueue()
+    }
+  }
+
+  /// A menu hid the prompt box for a minute after the user submitted the text.
+  @Test func aMessageThatArrivedEndsTheReportOfAMissingPromptBox() throws {
+    try withPasteHost { host in
+      try host.fault(.paste, .lost)
+      try host.send(Self.text)
+      try host.waitFor("requeued", Self.text)
+      try host.wait("sbd to see the text in the box") { host.entry?.heldText == Self.text }
+
+      try host.prompt(Self.text)
+      _ = host.service.queue.sync {
+        host.service.record("s1", SessionFacts.promptBoxEvent, ["shown": false])
+      }
+      #expect(host.entry?.facts.promptBoxMissing == true)
+      try host.set("box")
+      try host.stop()
+      try host.waitFor("delivered", Self.text)
+
+      #expect(host.entry?.facts.promptBoxMissing == false)
+      #expect(host.pastes == [Self.text])
     }
   }
 
@@ -407,6 +449,47 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
       try host.waitFor("delivered", Self.text)
       #expect(try host.deliveries() == ["pasting"] + (ran ? ["delivered"] : ["requeued", "pasting", "delivered"]))
       #expect(host.pastes.count == (ran ? 1 : 2))
+    }
+  }
+
+  /// The host stops answering after it said that Enter had not run.
+  @Test func aHostThatDoesNotAnswerTheLastCheckGetsNoPaste() throws {
+    try withPasteHost { host in
+      try host.fault(.paste, .lost)
+      try host.send(Self.text)
+      try host.waitFor("requeued", Self.text)
+
+      try host.set("silent")
+      try host.set("box")
+      try host.waitForReads(2)
+      #expect(try host.deliveries() == ["pasting", "requeued"])
+      #expect(host.pastes == [Self.text])
+
+      host.clear("silent")
+      try host.waitFor("delivered", Self.text)
+      #expect(try host.deliveries() == ["pasting", "requeued", "pasting", "delivered"])
+      #expect(host.pastes == [Self.text, Self.text])
+    }
+  }
+
+  /// The read of the host's panes failed too, so the check's retry gave up, and the link stayed up.
+  @Test func aHostThatAnswersAgainOnTheSameConnectionGetsTheCheck() throws {
+    try withPasteHost { host in
+      try host.sendUnanswered(Self.text, enter: .lost)
+      host.service.queue.sync { host.service.install(nil, onSite: mini) }
+      // The last retry comes at most 2 seconds after a check.
+      Thread.sleep(forTimeInterval: 2.5)
+      host.clear("silent")
+      #expect(try host.deliveries() == ["pasting"])
+
+      host.service.queue.sync {
+        #expect(host.service.isReconciled(mini, on: host.service.sites.link(mini)?.status.connection))
+        host.service.superviseSites(now: nowMs())
+      }
+      try host.waitFor("delivered", Self.text)
+
+      #expect(try host.deliveries() == ["pasting", "delivered"])
+      #expect(host.pastes == [Self.text])
     }
   }
 
@@ -557,6 +640,50 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
     }
   }
 
+  /// A paste can outlast the wait for its prompt, and the next message's paste is then already on the paste queue.
+  @Test func aPasteAlreadyOnThePasteQueueWaitsForTheCheckOfTheOneBefore() throws {
+    try withPasteHost { host in
+      try host.sendUnanswered("first", enter: .cut)
+      try host.set("box")
+      // A silent check ends here, and the next one is 2 seconds away.
+      try host.waitForReads(1)
+      try host.service.pasteQueue.sync {
+        try host.service.queue.sync {
+          host.clear("silent")
+          let sent = try host.service.recordSent("s1", "second", .queued, by: .you, from: nil)
+          host.service.paste("s1", Service.QueuedMessage(text: "second", sent: sent))
+        }
+      }
+      try host.waitFor("delivered", "first")
+      try host.prompt("first")
+      try host.stop()
+      try host.waitFor("delivered", "second")
+
+      #expect(try host.deliveries("first") == ["pasting", "requeued", "pasting", "delivered"])
+      #expect(host.pastes == ["first", "first", "second"])
+    }
+  }
+
+  /// The mark of the message ahead would replace the one that the host did not tell.
+  @Test func aHostThatDoesNotAnswerForAWaitingMessageGetsNoPasteOfTheOneAhead() throws {
+    try withPasteHost { host in
+      try host.fault(.paste, .lost)
+      try host.send("old")
+      try host.waitFor("requeued", "old")
+      try host.queue("resume", aheadOf: "old", held: true)
+
+      try host.set("silent")
+      try host.set("box")
+      try host.waitForReads(2)
+      #expect(try host.deliveries("resume") == [])
+      #expect(host.pastes == ["old"])
+
+      host.clear("silent")
+      try host.waitFor("delivered", "resume")
+      #expect(host.pastes == ["old", "resume"])
+    }
+  }
+
   /// How the unanswered message arrives while a resume message waits ahead of it.
   enum Arrival: String, CaseIterable, CustomTestStringConvertible {
     /// Enter ran before the first check.
@@ -577,17 +704,7 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
         host.clear("silent")
         try host.waitFor("requeued", "old")
       }
-      // sbd takes the old message from the queue while it reads the box, and then puts it back in front.
-      try host.wait("the resume message to go in front") {
-        try host.service.queue.sync {
-          guard let e = host.service.entries["s1"], e.pastesOpen == 0, e.pending.map(\.text) == ["old"],
-            arrival == .enterRan || e.heldText == "old"
-          else { return false }
-          let sent = try host.service.recordSent("s1", "resume", .queued, by: .you, from: nil, extra: ["first": true])
-          host.service.entries["s1"]?.pending.insert(Service.QueuedMessage(text: "resume", sent: sent), at: 0)
-          return true
-        }
-      }
+      try host.queue("resume", aheadOf: "old", held: arrival != .enterRan)
 
       switch arrival {
       case .enterRan: host.clear("silent")
@@ -622,6 +739,39 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
       #expect(try host.deliveries() == ["pasting", "delivered"])
       #expect(host.pastes == ["/compact"])
       #expect(host.entry?.inFlight == nil)
+    }
+  }
+
+  /// The user presses Enter on a `/clear` in the box. Only the SessionStart of the clear shows it.
+  @Test func aClearThatTheUserSubmitsIsNotPastedAgain() throws {
+    try withPasteHost { host in
+      try host.fault(.paste, .lost)
+      try host.send("/clear")
+      try host.waitFor("requeued", "/clear")
+
+      try host.hook("SessionStart", ["source": "clear"])
+      try host.set("box")
+      try host.waitFor("delivered", "/clear")
+
+      #expect(try host.deliveries() == ["pasting", "requeued", "delivered"])
+      #expect(host.pastes == ["/clear"])
+      #expect(host.entry?.inFlight == nil)
+    }
+  }
+
+  /// Claude Code also compacts on its own, so its SessionStart doesn't show that the message ran.
+  @Test func aCompactionIsNoSignOfAQueuedCompact() throws {
+    try withPasteHost { host in
+      try host.fault(.paste, .lost)
+      try host.send("/compact keep the plan")
+      try host.waitFor("requeued", "/compact keep the plan")
+
+      try host.hook("SessionStart", ["source": "compact"])
+      try host.set("box")
+      try host.waitFor("delivered", "/compact keep the plan")
+
+      #expect(try host.deliveries() == ["pasting", "requeued", "pasting", "delivered"])
+      #expect(host.pastes.count == 2)
     }
   }
 

@@ -364,13 +364,16 @@ extension Service {
       install(read, onSite: key)
       // A migrated session holds its queued messages, so its pause comes before the deliveries.
       migrateSnoozes(pendingSnoozes, now: nowMs())
-      for id in ids {
-        if case .running = claudeState(id) {
-          deliverPending(id, after: 0)
-        } else if entries[id]?.holdsOpenPaste == true {
-          deliverPending(id, after: 0)
-        }
-      }
+      deliverPending(onSite: key)
+    }
+  }
+
+  /// Delivers the queued messages of each running claude on the site, and checks each paste there that has no known
+  /// outcome. It runs on the state queue.
+  func deliverPending(onSite key: SiteKey) {
+    for e in entries.values where e.session.siteKey == key {
+      let running = if case .running = claudeState(e.session.id) { true } else { false }
+      if running || e.awaitsPasteOutcome { deliverPending(e.session.id, after: 0) }
     }
   }
 }
