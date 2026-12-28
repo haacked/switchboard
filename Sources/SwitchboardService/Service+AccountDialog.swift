@@ -9,7 +9,7 @@ extension Service {
   /// with `account_dialog`. An open card closes with `account_closed` at the second check in a row that shows
   /// claude's prompt box and no part of the dialog, as an answer in the terminal leaves it. A screen that shows a
   /// part of the dialog starts that count again, and a screen that shows neither is no check. A prompt box with a
-  /// lone part under it closes the card after `AccountDialogWatch.lonePartChecks` checks. An open card whose
+  /// lone part under it closes the card after `StartupDialogWatch.lonePartChecks` checks. An open card whose
   /// dialog shows another menu, as after a resize, gets the menu with a second `account_dialog`.
   func noteAccountDialogs() {
     let screens = claudeScreens { e in
@@ -34,7 +34,7 @@ extension Service {
       // Exit runs the SessionEnd hook before claude ends. The card stays for the stop, which puts the launch's
       // prompt back, and a miss after SessionEnd would close it without the prompt.
       guard f.live, shows || past else { return }
-      if entries[id]?.accountDialogs.check(card: card.id, shown: shows, lonePart: lonePart) == true {
+      if entries[id]?.startupDialogs.check(card: card.id, shown: shows, lonePart: lonePart) == true {
         record(id, "account_closed", ["card": .number(Double(card.id)), "left": true])
         // The open card held each paste that was due, and such a paste schedules no other.
         deliverPending(id, after: 0)

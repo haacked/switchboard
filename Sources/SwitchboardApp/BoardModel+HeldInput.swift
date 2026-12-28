@@ -24,6 +24,8 @@ final class HeldInputStore: ObservableObject {
   /// removal clears it.
   @Published var kept: [String: KeptText] = [:]
 
+  /// What the user typed straight into each session's running claude.
+  var tails: [String: TypedTail] = [:]
   /// The number of each hold.
   var holds: [String: Int] = [:]
   var lastHold = 0
@@ -58,7 +60,8 @@ extension BoardModel {
         self?.allSessions.first { $0.id == id }.map { $0.live || Self.showsDialog($0) } ?? false
       },
       showsStopped: { [weak self] in self?.allSessions.first { $0.id == id }?.showsStoppedClaude ?? false },
-      take: { [weak self] in self?.takeInput($0, id) })
+      take: { [weak self] in self?.takeInput($0, id) },
+      passed: { [weak self] in self?.notePassed($0, id) })
   }
 
   /// Names the pane that shows the session. The hold reads and drops the text that an input method composes there. A
@@ -145,6 +148,44 @@ extension BoardModel {
     held.repliedAt[id] = held.refreshes
     refresh()
   }
+
+  /// Remembers a key that went straight to claude. Before claude reports its start, the keys answer a dialog.
+  private func notePassed(_ key: HeldInput.Key, _ id: String) {
+    guard allSessions.first(where: { $0.id == id })?.live == true else { return }
+    held.tails[id, default: TypedTail()].append(key, now: nowMs())
+  }
+
+  /// Keeps what the user typed into the pane of a claude that had ended, for the user to copy. claude may have read
+  /// some of it, so sbd doesn't type it again. Call it before `allSessions` takes `list`. A new `keysLostEnd` says
+  /// that a claude ended, and `live` can't, because a claude that started again since then makes it true.
+  func keepLostInput(_ list: [SessionSummary]) {
+    guard !held.tails.isEmpty else { return }
+    var tails: [String: TypedTail] = [:]
+    for s in list {
+      guard let tail = held.tails[s.id] else { continue }
+      if let since = s.keysLostSince, allSessions.first(where: { $0.id == s.id })?.keysLostEnd != s.keysLostEnd {
+        if let text = tail.text(since: since) { keep(text, Self.lostInput, continues: false, s.id) }
+      } else {
+        tails[s.id] = tail
+      }
+    }
+    held.tails = tails
+  }
+
+  /// Forgets the typed text that is older than a tail keeps. Each refresh calls it, also one that failed, because the
+  /// text can be a secret and no later key may come to prune it.
+  func pruneTypedTails() {
+    let now = nowMs()
+    held.tails = held.tails.compactMapValues { tail in
+      var tail = tail
+      tail.prune(now: now)
+      return tail.isEmpty ? nil : tail
+    }
+  }
+
+  private static let lostInput =
+    "claude stopped while you typed, so this text may be lost. claude may have read some of it, so check before you "
+    + "paste."
 
   private func keep(_ text: String, _ reason: String, continues: Bool, _ id: String) {
     guard var kept = held.kept[id] else {

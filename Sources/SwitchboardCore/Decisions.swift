@@ -233,6 +233,9 @@ public struct Clarifying: Codable, Equatable, Sendable {
   /// True when a prompt that is not the message arrived while the paste ran. When the paste then lands, that prompt
   /// held the message as the user changed it in the terminal.
   public var otherPromptDuringPaste: Bool
+  /// True when claude ended before the paste began or while it ran. When the paste then lands, it went to the claude
+  /// that ended.
+  public var endedBeforeLanding: Bool
 }
 
 /// The data of a `decision_asked` event. `verdict` and `item` are what the session showed when the user asked.
@@ -345,6 +348,11 @@ extension SessionFacts {
         endClarifying(error: Self.changedAsk)
         break
       }
+      // Claude ended before the paste landed, and no later event ends the ask. Another claude can run by now.
+      if event.kind == "delivered" && (ask.endedBeforeLanding || !claudeRuns) {
+        endClarifying(error: Self.undeliveredAsk)
+        break
+      }
       // A failed paste puts the message back in the queue, so a prompt during it did not hold the message.
       switch event.kind {
       case "pasting": ask.paste = .running
@@ -352,16 +360,22 @@ extension SessionFacts {
       default: ask.paste = .waiting
       }
       ask.otherPromptDuringPaste = false
+      ask.endedBeforeLanding = event.kind == "pasting" && !claudeRuns
       clarifying = ask
     case "UserPromptSubmit":
       submitAwaitsLaunch = false
       applyPromptToList(event.data["prompt"]?.string ?? "")
     case "SessionEnd", "stopped", "exited":
-      // A claude that ends before the question's prompt arrived lost the question, and no prompt can start the
-      // clarifying turn. A started ask is still open here only when a subagent ended the turn. Either pending ask
-      // would refuse every change to the list for good.
-      guard let ask = clarifying else { break }
-      endClarifying(error: ask.started ? Self.unansweredAsk : Self.undeliveredAsk)
+      // A claude that ends between the paste and the question's prompt lost the question. A started ask is still open
+      // here only when a subagent ended the turn. Either pending ask would refuse every change to the list for good.
+      // The next claude gets a question whose paste has not landed, because tmux refuses a paste into the dead pane.
+      guard var ask = clarifying else { break }
+      if ask.started || ask.paste == .landed {
+        endClarifying(error: ask.started ? Self.unansweredAsk : Self.undeliveredAsk)
+      } else if ask.paste == .running && !claudeRuns {
+        ask.endedBeforeLanding = true
+        clarifying = ask
+      }
     case "delivery_unknown":
       // sbd restarted during the question's paste and found no sign of it in the transcript.
       guard let ask = clarifying, !ask.started, event.data["text"]?.string == ask.message else { break }
@@ -438,7 +452,7 @@ extension SessionFacts {
       DecisionExchange(askId: ask.askId, number: ask.number, text: ask.text, pending: true))
     clarifying = Clarifying(
       askId: ask.askId, number: ask.number, message: ask.message, started: false, paste: .waiting,
-      otherPromptDuringPaste: false)
+      otherPromptDuringPaste: false, endedBeforeLanding: false)
   }
 
   /// The prompt that is the ask's message starts the clarifying turn and leaves the list fresh. Any other prompt
@@ -457,6 +471,8 @@ extension SessionFacts {
       }
       switch ask.paste {
       case .waiting: break
+      // Another claude's prompt can't hold the text that went to the one that ended.
+      case .running where ask.endedBeforeLanding: break
       case .running:
         ask.otherPromptDuringPaste = true
         clarifying = ask

@@ -101,6 +101,19 @@ extension Service {
     try #require(response.ok, "\(response.error ?? "")")
   }
 
+  /// Asks the session a question about decision 1 of the list that it shows.
+  fileprivate func askWhy() throws {
+    let response = try answerToWhy()
+    try #require(response.ok, "\(response.error ?? "")")
+  }
+
+  /// sbd's answer to a question about decision 1 of the list that the session shows.
+  fileprivate func answerToWhy() throws -> Response {
+    let ref = try #require(queue.sync { summary("s1") }.shownDecisions).ref
+    return handleOnLargeStack(
+      Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+  }
+
   /// Sends a request that must fail because the session shows another item than the request's.
   fileprivate func expectAnotherItem(_ request: Request, sourceLocation: SourceLocation = #_sourceLocation) {
     let response = handleOnLargeStack(request)
@@ -223,12 +236,29 @@ extension Service {
       try service.send(service.ack)
       service.queue.sync { service.entries["s1"]!.facts.lastLaunch = nowMs() - 30_000 }
 
-      let ref = try #require(service.queue.sync { service.summary("s1") }.shownDecisions).ref
-
-      try service.send(
-        Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+      try service.askWhy()
 
       #expect(try service.count(of: SessionFacts.launchEndedEvent) == 1)
+      let exchange = try #require(service.queue.sync { service.entries["s1"]?.facts.decisionList?.exchanges.last })
+      #expect(exchange.pending)
+      #expect(exchange.error == nil)
+    }
+  }
+
+  /// The send records the exit of a crashed claude once, and the question waits for the next claude.
+  @Test func anAskRightAfterACrashStaysPending() throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(.review)
+      try service.send(service.ack)
+      service.queue.sync {
+        service.entries["s1"]!.facts.lastLaunch = nowMs() - 30_000
+        service.entries["s1"]!.facts.live = true
+      }
+
+      try service.askWhy()
+
+      #expect(try service.count(of: "exited") == 1)
+      #expect(try service.count(of: SessionFacts.launchEndedEvent) == 0)
       let exchange = try #require(service.queue.sync { service.entries["s1"]?.facts.decisionList?.exchanges.last })
       #expect(exchange.pending)
       #expect(exchange.error == nil)
@@ -241,9 +271,7 @@ extension Service {
     try withService { service, _ in
       try service.addDecisionsBehind(.review)
       try service.send(service.ack)
-      let ref = try #require(service.queue.sync { service.summary("s1") }.shownDecisions).ref
-      try service.send(
-        Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+      try service.askWhy()
       try #require(try service.count(of: "started") + service.count(of: "resumed") == 1)
 
       let now = nowMs()
@@ -260,6 +288,83 @@ extension Service {
       #expect(e.pending.count == 1)
       #expect(exchange.pending)
       #expect(exchange.error == nil)
+    }
+  }
+
+  /// The claude that the ask started reports its SessionStart and crashes before the paste. The tick records the exit
+  /// and starts another claude for the question, which still waits in the queue (#1205).
+  @Test func aQuestionThatWaitsThroughACrashStaysPending() throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(.review)
+      try service.send(service.ack)
+      try service.askWhy()
+
+      try #require(try service.count(of: "started") + service.count(of: "resumed") == 1)
+
+      let now = nowMs()
+      service.queue.sync {
+        service.record("s1", "SessionStart", ["source": "resume"])
+        service.mac.snapshot.panes[service.paneName("s1", .claude)] = nil
+        service.noteExit("s1", now: now)
+        service.relaunchIfDue("s1", now: now + Service.relaunchRetryMs)
+      }
+
+      #expect(try service.count(of: "exited") == 1)
+      #expect(try service.count(of: "started") + service.count(of: "resumed") == 2)
+      let e = try #require(service.queue.sync { service.entries["s1"] })
+      let exchange = try #require(e.facts.decisionList?.exchanges.last)
+      #expect(e.pending.count == 1)
+      #expect(exchange.pending)
+      #expect(exchange.error == nil)
+    }
+  }
+
+  /// What the dead Claude pane of the session's last launch shows.
+  enum DeadScreen: String, CaseIterable, Sendable {
+    case codeModeRefusal, noRefusal
+
+    var text: String {
+      let refusal = "This session was started in Code Mode (experimental), which is off, so it can't be resumed.\n\n"
+      return (self == .codeModeRefusal ? refusal : "") + Service.stoppedPaneMessage + "\n"
+    }
+  }
+
+  /// claude refused a resume and never read its prompt, and sbd has not read the dead pane yet. The send reads the pane
+  /// and puts that prompt back in the queue. A question would go behind it, and its turn makes the list stale.
+  @Test(arguments: DeadScreen.allCases)
+  func anAskBehindTheUnreadPromptOfADeadLaunchIsRefused(_ screen: DeadScreen) throws {
+    let folder = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    try screen.text.write(toFile: "\(folder)/screen", atomically: true, encoding: .utf8)
+    let tmux = "\(folder)/tmux"
+    try "#!/bin/sh\ncase \" $* \" in *\" capture-pane \"*) cat \(shellQuote("\(folder)/screen")) ;; esac\n"
+      .write(toFile: tmux, atomically: true, encoding: .utf8)
+    chmod(tmux, 0o755)
+    try withService(config: ["tmux": .string(tmux)]) { service, _ in
+      try service.addDecisionsBehind(.review)
+      try service.send(service.ack)
+      service.queue.sync {
+        service.entries["s1"]!.facts.lastLaunch = nowMs() - 30_000
+        service.entries["s1"]!.facts.lastResumeTrigger = .send
+        service.entries["s1"]!.facts.lastLaunchPrompt = "Go on."
+      }
+
+      let response = try service.answerToWhy()
+
+      let exchanges = service.queue.sync { service.entries["s1"]?.facts.decisionList?.exchanges ?? [] }
+      switch screen {
+      case .codeModeRefusal:
+        #expect(response.error?.contains("is working; ask when it stops") == true, "\(response)")
+        #expect(try service.count(of: "decision_asked") == 0)
+        #expect(exchanges.isEmpty)
+        // The refusal keeps the prompt for the next claude.
+        #expect(try service.count(of: "code_mode_refused") == 1)
+        #expect(service.queue.sync { service.entries["s1"]?.pending.map(\.text) } == ["Go on."])
+      case .noRefusal:
+        #expect(response.ok, "\(response.error ?? "")")
+        #expect(exchanges.map(\.pending) == [true])
+        #expect(service.queue.sync { service.entries["s1"]?.pending.count } == 1)
+      }
     }
   }
 

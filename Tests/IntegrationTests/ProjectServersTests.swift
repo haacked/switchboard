@@ -170,6 +170,32 @@ import Testing
     try waitForTheReply(sbd, s.id)
   }
 
+  /// A dialog that sbd can't read follows the one that the user answers in the terminal (#1192). An exit there does not
+  /// put the prompt back, because sbd can't tell whether claude read it.
+  @Test(arguments: ["ask-trust", "ask-servers"], [true, false])
+  func aCardThatTheTerminalAnsweredLeavesWhileTheNextDialogShows(_ dialog: String, _ exits: Bool) throws {
+    let sbd = try Instance()
+    if dialog == "ask-servers" { try show(sbd, Self.three) } else { sbd.hold(dialog) }
+    sbd.hold("ask-startup-unknown")
+    let s = try decode(SessionSummary.self, sbd.sb("new", "--json", "--prompt", "hello", sbd.work))
+    try sbd.waitFor(s.id, "the first dialog's card") { $0.cards.count == 1 }
+
+    if dialog == "ask-trust" { try sbd.press(s.id, "Down") }
+    try sbd.press(s.id, dialog == "ask-trust" ? "Enter" : "Escape")
+
+    try sbd.waitFor("the next dialog") { try sbd.screen(s.id).contains("Try the new renderer?") }
+    try sbd.waitFor(s.id, "the card to leave") { $0.cards.isEmpty && $0.claudePid != nil }
+    try sbd.press(s.id, exits ? "Escape" : "Enter")
+    if exits {
+      try sbd.waitFor(s.id, "the exit") { $0.claudePid == nil }
+      #expect(try sbd.events(s.id).filter { $0.kind.hasSuffix("_closed") }.map { $0.data["left"]?.bool } == [true])
+      #expect(try sbd.events(s.id).allSatisfy { !$0.kind.hasSuffix("_closed") || $0.data["prompt"] == nil })
+    } else {
+      try sbd.waitFor(s.id, "the launch prompt's reply") { $0.lastReply == "Done: hello" }
+      #expect(try prompts(sbd, s.id) == ["hello"])
+    }
+  }
+
   @Test func aStopAtTheDialogKeepsTheMessage() throws {
     let sbd = try instance()
     let (id, _) = try stopped(sbd)

@@ -38,6 +38,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// True from claude's SessionStart until claude ends or exits.
   public var live = false
   public var turnRunning = false
+  /// True from the SessionEnd of a `/clear` or a `/resume` in a running claude until the SessionStart that follows, or
+  /// until claude ends.
+  public var switchingConversation = false
   public var turnStarted: Int64?
   /// When the last turn that ran ended. Each Stop moves it, and so does a StopFailure, an Escape, or claude's exit
   /// that ends a running turn. The idle prompt after a Stop does not move it.
@@ -103,8 +106,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var putBackPrompts: Set<String> = []
   /// What caused the last launch, when it resumed a conversation.
   public var lastResumeTrigger: LaunchTrigger?
-  /// The launch whose trust dialog opened a trust card. sbd opens one card
-  /// per launch.
+  /// The launch whose trust dialog opened a trust card. sbd opens no second card for it, unless `trust_closed` with
+  /// `left` cleared this and the dialog shows again.
   public var trustLaunch: Int64?
   /// Whether claude exited at the workspace trust dialog since its last launch.
   public var exitedAtTrust = false
@@ -133,13 +136,14 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// A launch and any hook of the main session clear it. A SessionEnd leaves `.exited` as it is.
   public var startupScreen: StartupScreen?
   /// Whether sbd recorded that the last launch's claude ended, and whether a message was sent since. `launch_ended`,
-  /// `trust_closed`, and `servers_closed` record an end too, when no earlier event did. A launch and `running` clear
-  /// it.
+  /// `trust_closed`, and `servers_closed` record an end too, when no earlier event did and they have no `left`. A
+  /// launch and `running` clear it.
   public var launchEnd: LaunchEnd?
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
   /// window. A built-in command's paste does not set it, because Claude Code sends no UserPromptSubmit for one.
-  /// `requeued` clears it, and so do `trust_closed` and `servers_closed`, because each moves the message to the queue.
+  /// `requeued` clears it, and so do `trust_closed` and `servers_closed` without `left`, because each moves the
+  /// message to the queue.
   /// For a Codex session that runs none of sbd's hooks, `rollout-turn-ended` clears it once the rollout shows the
   /// prompt's turn ended.
   public var promptOnItsWaySince: Int64?
@@ -424,8 +428,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
 
   /// The event that says in `known` whether sbd can read what claude shows before its first hook.
   public static let startupScreenEvent = "startup_screen"
-  /// What sbd records when it finds a launch's claude stopped and the log holds no end of it. Only `launchEnd` and
-  /// `startupScreen` read it, so it ends no turn, card, or ask.
+  /// What sbd records when it finds a launch's claude stopped before its SessionStart and the log holds no end of
+  /// it. Only `launchEnd` and `startupScreen` read it, so it ends no turn, card, or ask.
   public static let launchEndedEvent = "launch_ended"
 
   /// The hook events that sbd's settings file subscribes claude to.
@@ -449,6 +453,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   ])
 
   public init() {}
+
+  /// Whether claude reported its start and has not ended. Unlike `live`, it stays true through `/clear` and `/resume`.
+  public var claudeRuns: Bool { live || switchingConversation }
 
   /// Whether the claude that the last launch started has reported its SessionStart.
   public var startedSinceLaunch: Bool { (lastStart ?? 0) >= (lastLaunch ?? 0) }
@@ -499,6 +506,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     switch event.kind {
     case "SessionStart":
       live = true
+      switchingConversation = false
       lastStart = event.t
       hooksMissing = false
       threadAmbiguous = false
@@ -559,6 +567,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       if count == 0, jobs > 0 { jobsEndedAt = event.t }
       jobs = count
     case "SessionEnd", "stopped", "exited":
+      switchingConversation = event.keepsClaude && claudeRuns
       live = false
       lastExit = event.t
       promptBoxMissing = false

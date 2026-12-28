@@ -10,6 +10,8 @@ enum TerminalWake {
   static func wakes(key modifiers: NSEvent.ModifierFlags) -> Bool { !modifiers.contains(.command) }
 
   static let keypadEnterCode: UInt16 = 76
+  /// The keypad's digits, period, and operators. SwiftTerm sends them as function keys, past `insertText`.
+  static let keypadTextCodes: Set<UInt16> = [65, 67, 69, 75, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92]
   private static let tabCode: UInt16 = 48
   static let deleteCode: UInt16 = 51
   static let escapeCode: UInt16 = 53
