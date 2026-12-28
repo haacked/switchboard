@@ -248,26 +248,62 @@ extension Service {
     guard !card.deferred else {
       throw APIError("card \(card.id) was deferred, so answer its questions or send \(mention(id)) a message")
     }
-    // The Escape ends the turn and closes the dialog, so a session that takes no message must refuse before it.
-    if case .escape(.some) = reply.typed { try requireTakesMessage(id) }
-    try type(reply.typed, card)
     switch reply.typed {
     case .yes:
+      try type(.yes, card)
       return answered("terminal")
     case .escape(let message):
       data["interrupted"] = true
-      let result = answered("terminal")
-      // The Escape ended the turn, so the message pastes once the dialog closes.
-      if let message {
-        guard dialogClosed(card) else {
-          throw APIError(
-            "card \(card.id)'s dialog still shows after Escape, so sbd didn't send the message. Answer it in the terminal"
-          )
-        }
-        _ = try deliver(id, message, by: .sbd, trigger: .card)
+      guard let message else {
+        try type(.escape(then: nil), card)
+        return answered("terminal")
       }
+      let stored = try escape(card, storing: message)
+      let result = answered("terminal")
+      queueCardMessage(id, message, stored: stored)
       return result
     }
+  }
+
+  /// Cancels the card's dialog and returns the `card_message` event that holds `message`. The log holds the message
+  /// before the Escape, because a store that refuses it later would lose it. Only the queue that a restart rebuilds
+  /// reads that event. When this throws, a `withdrawn` event follows, so the user can answer again without a second
+  /// copy. When the store refuses `withdrawn`, a restart does send the message.
+  private func escape(_ card: Card, storing message: String) throws -> Event {
+    let id = card.session
+    try requireTakesMessage(id)
+    let stored = try recordStored(
+      id, "card_message", ["card": .number(Double(card.id)), "text": .string(message)])
+    do {
+      // The store can wait on a lock while the user answers the dialog in the terminal, so this check comes after it.
+      let (pane, _) = try shownDialog(card)
+      let press = Result { try site(of: id).terminals().press(pane, ["Escape"]) }
+      // A host can type the key and lose its reply, so the screen decides, not the error. The message stays queued when
+      // the screen doesn't show the card's dialog, because its paste waits for an empty prompt box.
+      if case .dialog(let dialog) = screenAfterEscape(card), ClaudeScreen.mayShow(card, dialog) {
+        try press.get()
+        throw APIError(
+          "card \(card.id)'s dialog still shows after Escape, so sbd didn't send the message. Answer it in the terminal"
+        )
+      }
+      return stored
+    } catch {
+      record(id, "withdrawn", ["text": .string(message)])
+      throw error
+    }
+  }
+
+  /// Queues the message that the `card_message` event `stored` holds. The message goes out even when the store refuses
+  /// its `sent` event.
+  private func queueCardMessage(_ id: String, _ message: String, stored: Event) {
+    let sent = record(
+      id, "sent",
+      [
+        "text": .string(message), "delivery": .string(Delivery.queued.rawValue),
+        "by": .string(MessageAuthor.sbd.rawValue), "cardMessage": .number(Double(stored.id)),
+      ])
+    entries[id]?.pending.append(QueuedMessage(text: message, sent: sent.id > 0 ? sent : nil))
+    deliverPending(id, after: 0)
   }
 
   /// What the session's held PermissionRequest hook prints for the decision, in its agent's form.
