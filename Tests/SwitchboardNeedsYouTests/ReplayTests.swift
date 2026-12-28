@@ -115,6 +115,33 @@ private let pasteDeliveries: [Delivery] = [.pasted, .queued]
     #expect(r.uncertain.isEmpty)
   }
 
+  @Test func aWithdrawnCardMessageLeavesTheOlderOnesPendingInOrder() {
+    let r = replay([
+      sent("one", .queued, 1), sent("two", .queued, 2), after("card_message", "one", 3), after("withdrawn", "one", 4),
+    ])
+
+    #expect(r.pending == ["one", "two"])
+    #expect(r.uncertain.isEmpty)
+  }
+
+  /// A store that refuses the `sent` event leaves the message to its `card_message`.
+  @Test(arguments: [true, false]) func aCardMessageIsPendingOnce(withSent: Bool) {
+    let sent = event("sent", 2, ["text": "one", "delivery": .string(Delivery.queued.rawValue), "cardMessage": 1])
+    let queued = [after("card_message", "one", 1)] + (withSent ? [sent] : [])
+
+    #expect(replay(queued).pending == ["one"])
+    #expect(replay(queued + [after("pasting", "one", 3), after("delivered", "one", 4)]).pending.isEmpty)
+  }
+
+  /// The operator's reports still go to the session that handed off the work.
+  @Test func aWithdrawnCardMessageChangesNoFacts() {
+    let work = event("sent", 1, ["text": "go", "delivery": "resumed", "by": "sbd", "handedFrom": "s9"])
+    let before = replay([work]).facts
+
+    #expect(before.workFrom == "s9")
+    #expect(replay([work, after("card_message", "one", 1), after("withdrawn", "one", 1)]).facts == before)
+  }
+
   @Test func anUncertainMessageLeavesTheOthersPendingInOrder() {
     let r = replay([
       sent("one", .queued, 1), sent("two", .queued, 2), sent("three", .queued, 3), after("pasting", "one", 4),

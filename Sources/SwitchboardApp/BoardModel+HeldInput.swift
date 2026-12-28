@@ -234,7 +234,8 @@ extension BoardModel {
       held.kept[id] = nil
     }
     for s in list where held.inputs[s.id] != nil && began > held.repliedAt[s.id] ?? 0 {
-      handleHeld(.listed(live: s.live, dialog: Self.showsDialog(s), queued: s.queuedSince), s.id)
+      handleHeld(
+        .listed(live: s.live, dialog: Self.showsDialog(s), queued: s.queuedSince, launch: s.launch), s.id)
     }
   }
 }

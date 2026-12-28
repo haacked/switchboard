@@ -73,7 +73,7 @@ private struct Held {
   }
 
   /// Answers the request in flight as an sbd that typed it. A Delete removes one character from the prompt.
-  mutating func typed(launch: Int64 = 7, pane: String = "%1 42") {
+  mutating func typed(launch: Int64? = 7, pane: String = "%1 42") {
     switch sends.last?.change {
     case .text(let text): prompt += text
     case .deletes(let count): prompt.removeLast(count)
@@ -88,8 +88,9 @@ private struct Held {
     if input.awaitsReply { Issue.record("the hold still asks after 20 requests") }
   }
 
-  mutating func list(live: Bool = true, dialog: Bool = false, queued: Int64? = nil) {
-    handle(.listed(live: live, dialog: dialog, queued: queued))
+  /// `launch` is nil for a list from an sbd that doesn't send it.
+  mutating func list(live: Bool = true, dialog: Bool = false, queued: Int64? = nil, launch: Int64? = nil) {
+    handle(.listed(live: live, dialog: dialog, queued: queued, launch: launch))
   }
 
   /// Answers the request in flight as an sbd whose live cap queued the start.
@@ -1321,9 +1322,12 @@ private struct Held {
     }
 
     /// A hold whose prompt holds "ab" and that waits for a list.
-    fileprivate var settled: Held {
+    fileprivate var settled: Held { settled(launch: 7) }
+
+    /// `launch` is what sbd's reply names.
+    fileprivate func settled(launch: Int64?) -> Held {
       var held = asking
-      held.typed()
+      held.typed(launch: launch)
       return held
     }
   }
@@ -2020,35 +2024,12 @@ private struct Held {
 
   // MARK: Lists after sbd typed
 
-  @Test(arguments: Entrance.allCases)
-  func aStopAfterTheTextReachedThePromptKeepsTheText(_ entrance: Entrance) {
-    var held = entrance.settled
-
-    held.list(live: false)
-
-    #expect(held.keeps.map(\.text) == ["ab"])
-    #expect(held.keeps.first?.continues == false)
-    #expect(held.keeps.first?.reason.contains("may be lost") == true)
-    #expect(held.notices.isEmpty)
-    #expect(!held.input.captures)
-  }
-
   @Test func aStopAfterTheUserEmptiedThePromptKeepsNothing() {
     var held = Entrance.startedQueued.settled
     held.keys([.delete, .delete])
     held.typeEverything()
 
     held.list(live: false)
-
-    #expect(!held.input.captures)
-    #expect(held.keeps.isEmpty)
-    #expect(held.notices.isEmpty)
-  }
-
-  @Test func aRunningClaudeAfterTypedKeepsNothing() {
-    var held = Entrance.startedQueued.settled
-
-    held.list(live: true)
 
     #expect(!held.input.captures)
     #expect(held.keeps.isEmpty)
@@ -2085,6 +2066,187 @@ private struct Held {
     #expect(held.keeps.map(\.text) == ["y"])
     #expect(held.keeps.first?.continues == false)
     #expect(held.sends.isEmpty)
+  }
+
+  // MARK: Another launch after sbd typed
+
+  static let startedAgain =
+    "claude started again after your text reached its prompt, so the text may be lost."
+
+  /// The list shows a new claude as not live until it reports its start.
+  @Test(arguments: Entrance.allCases, [true, false])
+  func aRestartAfterTheTextReachedThePromptKeepsTheText(_ entrance: Entrance, live: Bool) {
+    var held = entrance.settled
+    let sent = held.sends.count
+
+    held.list(live: live, launch: 8)
+
+    #expect(held.keeps == [Held.Kept(text: "ab", reason: Self.startedAgain, continues: false)])
+    #expect(held.notices.isEmpty)
+    #expect(held.sends.count == sent)
+    #expect(!held.input.captures)
+  }
+
+  /// The clock can move back between two launches, so a lower number names another launch too.
+  @Test func aLaunchWithALowerNumberKeepsTheText() {
+    var held = Self.settledHold()
+
+    held.list(live: true, launch: 6)
+
+    #expect(held.keeps == [Held.Kept(text: "ab", reason: Self.startedAgain, continues: false)])
+  }
+
+  /// The text of every batch was in the prompt that is gone.
+  @Test func aRestartAfterSeveralBatchesKeepsAllOfTheirTextAsLastEdited() {
+    var held = Self.settledHold()
+    held.keys([.delete, .paste("c\nd")])
+    held.typeEverything()
+    #expect(held.prompt == "ac\nd")
+
+    held.list(live: true, launch: 8)
+
+    #expect(held.keeps == [Held.Kept(text: "ac\nd", reason: Self.startedAgain, continues: false)])
+  }
+
+  /// The keys that the user still types must not answer the new claude's dialog.
+  @Test(arguments: Entrance.allCases, [true, false])
+  func aRestartAtADialogKeepsTheTextAndWhatTheUserTypesNext(_ entrance: Entrance, live: Bool) {
+    var held = entrance.settled
+    let sent = held.sends.count
+
+    held.list(live: live, dialog: true, launch: 8)
+
+    #expect(held.keeps == [Held.Kept(text: "ab", reason: Self.startedAgain, continues: false)])
+    #expect(held.input.isQuiet)
+    held.keys([.text(""), .text("y"), .other])
+    #expect(held.keeps.map(\.text) == ["ab", "y"])
+    #expect(held.keeps.map(\.continues) == [false, true])
+    #expect(held.notices.isEmpty)
+    #expect(held.sends.count == sent)
+  }
+
+  @Test(arguments: [true, false])
+  func theNextListAfterARestartAtADialogKeepsNothingMore(dialog: Bool) {
+    var held = Self.settledHold()
+    held.list(live: true, dialog: true, launch: 8)
+
+    held.list(live: true, dialog: dialog, launch: 8)
+    held.advance(Self.quiet)
+
+    #expect(held.keeps.map(\.text) == ["ab"])
+    #expect(!held.input.captures)
+  }
+
+  /// The launch that got the text and the launch that the list names. No pair shows a restart.
+  static let noRestart: [Named<(typed: Int64?, listed: Int64?)>] = [
+    Named("the same launch", (7, 7)), Named("a list without a launch", (7, nil)),
+    Named("a reply without a launch", (nil, 8)), Named("no launch at all", (nil, nil)),
+  ]
+
+  @Test(arguments: Entrance.allCases, noRestart)
+  func aRunningClaudeWithoutAnotherLaunchKeepsNothing(
+    _ entrance: Entrance, _ row: Named<(typed: Int64?, listed: Int64?)>
+  ) {
+    var held = entrance.settled(launch: row.value.typed)
+
+    held.list(live: true, launch: row.value.listed)
+
+    #expect(!held.input.captures)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
+  @Test(arguments: [true, false], noRestart)
+  func aDialogWithoutAnotherLaunchKeepsOnlyWhatTheUserTypesNext(
+    live: Bool, _ row: Named<(typed: Int64?, listed: Int64?)>
+  ) {
+    var held = Entrance.neverQueued.settled(launch: row.value.typed)
+
+    held.list(live: live, dialog: true, launch: row.value.listed)
+
+    #expect(held.input.isQuiet)
+    #expect(held.keeps.isEmpty)
+    held.key(.text("y"))
+    #expect(held.keeps.map(\.text) == ["y"])
+    #expect(held.keeps.first?.continues == false)
+  }
+
+  @Test(arguments: Entrance.allCases, noRestart)
+  func aStopWithoutAnotherLaunchSaysThatClaudeStopped(
+    _ entrance: Entrance, _ row: Named<(typed: Int64?, listed: Int64?)>
+  ) {
+    var held = entrance.settled(launch: row.value.typed)
+
+    held.list(live: false, launch: row.value.listed)
+
+    let reason = "claude stopped after your text reached its prompt, so the text may be lost."
+    #expect(held.keeps == [Held.Kept(text: "ab", reason: reason, continues: false)])
+    #expect(held.notices.isEmpty)
+    #expect(!held.input.captures)
+  }
+
+  @Test(arguments: [true, false], [true, false])
+  func aRestartAfterTheUserEmptiedThePromptKeepsNothing(live: Bool, dialog: Bool) {
+    var held = Self.emptiedHold()
+    #expect(held.prompt.isEmpty)
+
+    held.list(live: live, dialog: dialog, launch: 8)
+
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.isEmpty)
+    #expect(held.input.captures == dialog)
+    #expect(held.input.isQuiet == dialog)
+  }
+
+  /// The prompt never got any text, so a launch that differs from the one in a `wait` reply loses nothing.
+  @Test func aRestartOfAHoldThatNeverTypedKeepsNothing() {
+    var held = Phase.waiting.held
+    held.keys([.delete, .delete])
+
+    held.list(live: true, launch: 8)
+
+    #expect(!held.input.captures)
+    #expect(held.keeps.isEmpty)
+    #expect(held.notices.isEmpty)
+  }
+
+  /// sbd refuses a request that names an earlier launch, and that refusal hands back the whole text.
+  @Test(arguments: [true, false], [true, false])
+  func aRestartWithTextLeftToTypeLeavesTheTextToSbdsRefusal(waits: Bool, dialog: Bool) {
+    var held = Self.settledHold()
+    held.key(.text("c"))
+    if waits { held.reply(.wait, launch: 7) }
+
+    held.list(live: true, dialog: dialog, launch: 8)
+
+    #expect(held.keeps.isEmpty)
+    #expect(held.input.text == "abc")
+    if waits { held.advance(Self.retry) }
+    #expect(held.input.awaitsReply)
+    #expect(held.sends.last?.launch == 7)
+    #expect(held.sends.last?.change == .text("c"))
+    held.reply(.refused, reason: "claude started again")
+    #expect(held.keeps.map(\.text) == ["abc"])
+  }
+
+  /// The composed text belongs to the same hold, so nothing is handed back until a list that the app asks for after
+  /// the composition.
+  @Test func aRestartWhileTheUserComposesKeepsTheTextOnceTheCompositionEnds() {
+    var held = Self.settledHold()
+    held.composing = true
+    held.advance(Self.retry)
+    held.list(live: true, launch: 8)
+    #expect(held.keeps.isEmpty)
+    #expect(held.input.isSettled)
+    let asked = held.refreshes
+    held.composing = false
+    held.advance(Self.retry)
+    #expect(held.refreshes == asked + 1)
+
+    held.list(live: true, launch: 8)
+
+    #expect(held.keeps == [Held.Kept(text: "ab", reason: Self.startedAgain, continues: false)])
+    #expect(!held.input.captures)
   }
 
   // MARK: Quiet after kept text

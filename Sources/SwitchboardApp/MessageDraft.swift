@@ -12,13 +12,13 @@ extension Attachments.Kind {
 }
 
 extension MessageField {
-  /// What the app still needs to know about a draft reply, or text typed on a decision or a card, once the item or the
-  /// card that held it is gone.
+  /// What the app still needs to know about a draft reply, or text typed on a decision, a card, or an option, once the
+  /// item or the card that held it is gone.
   struct DraftSource: Codable, Equatable {
     /// The session's text, which the field starts with. Nil for a draft that an older app saved.
     var original: String?
     var label: String?
-    /// The question that the text was typed on, or a permission card's tool call.
+    /// The question that the text was typed on, a permission card's tool call, or the title of an option's item.
     var question: String?
     /// The GitHub comment that the draft answers.
     var url: String?
