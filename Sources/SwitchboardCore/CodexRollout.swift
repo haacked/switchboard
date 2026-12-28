@@ -237,6 +237,37 @@ extension CodexRollout {
     Transcript.hasUserMessage(path, holding: text, from: offset, on: machine, whole: true, parse: Self.message)
   }
 
+  /// A user message: its text, where its line starts in the rollout, and when Codex wrote it.
+  public struct UserMessage: Equatable, Sendable {
+    public var text: String
+    public var start: UInt64
+    public var t: Int64?
+
+    public init(text: String, start: UInt64, t: Int64?) {
+      self.text = text
+      self.start = start
+      self.t = t
+    }
+  }
+
+  /// The user messages whose lines start at `offset` or later and before `end`, oldest first. It is nil when the
+  /// rollout can't be read, or when the read gave fewer bytes than that range holds.
+  public func userMessages(from offset: UInt64, before end: UInt64) -> [UserMessage]? {
+    guard end > offset else { return [] }
+    let count = Int(end - offset)
+    guard let data = machine.read(path, from: offset, count: count), data.count == count else { return nil }
+    var messages: [UserMessage] = []
+    var start = data.startIndex
+    while start < data.endIndex {
+      let stop = data[start...].firstIndex(of: UInt8(ascii: "\n")) ?? data.endIndex
+      if let m = Self.message(Data(data[start..<stop])), m.role == .user {
+        messages.append(UserMessage(text: m.text, start: offset + UInt64(start - data.startIndex), t: m.t))
+      }
+      start = stop + 1
+    }
+    return messages
+  }
+
   /// The steps are the agent's messages. Codex's tool calls carry no Claude tool name, so a tool call anchor
   /// matches nothing, and the answer is then the newest steps, unanchored.
   public func context(anchor: TranscriptAnchor, steps: Int) -> (steps: [TranscriptStep], anchored: Bool, more: Bool) {
