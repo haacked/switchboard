@@ -440,7 +440,7 @@ import Testing
   }
 }
 
-/// `StartupDialogWatch`, which decides when an account card's dialog has left the screen.
+/// `StartupDialogWatch`, which decides when a startup card's dialog has left the screen.
 @Suite struct StartupDialogWatchChecks {
   /// What each check in turn returns, for checks of (card, shown).
   func checks(_ checks: [(Int64, Bool)]) -> [Bool] {

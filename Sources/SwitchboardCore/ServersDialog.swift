@@ -184,7 +184,8 @@ extension ServersDialog {
 
 /// What `servers_dialog` and `servers_closed` recorded for a launch.
 public struct ServersLaunch: Codable, Equatable, Sendable {
-  /// The launch whose new MCP servers dialog opened a card. sbd opens one card per launch.
+  /// The launch whose new MCP servers dialog opened a card. sbd opens no second card for it, unless `servers_closed`
+  /// with `left` cleared the record and the dialog shows again.
   public var launch: Int64?
   /// Whether claude exited at that dialog.
   public var exited = false

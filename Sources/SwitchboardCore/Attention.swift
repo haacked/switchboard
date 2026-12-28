@@ -98,8 +98,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var lastLaunchPrompt: String?
   /// What caused the last launch, when it resumed a conversation.
   public var lastResumeTrigger: LaunchTrigger?
-  /// The launch whose trust dialog opened a trust card. sbd opens one card
-  /// per launch.
+  /// The launch whose trust dialog opened a trust card. sbd opens no second card for it, unless `trust_closed` with
+  /// `left` cleared this and the dialog shows again.
   public var trustLaunch: Int64?
   /// Whether claude exited at the workspace trust dialog since its last launch.
   public var exitedAtTrust = false

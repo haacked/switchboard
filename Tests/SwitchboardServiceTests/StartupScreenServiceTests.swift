@@ -551,8 +551,12 @@ import Testing
   @Test(arguments: cardDialogs)
   func aCheckThatShowsTheDialogStartsTheCountAgain(_ fixture: String) throws {
     let dialog = try Self.fixture(fixture)
-    try withCard(fixture, then: [Self.tmux, dialog, Self.tmux, Self.tmux]) { _, _, open in
+    try withCard(fixture, then: [Self.tmux, dialog, Self.tmux, Self.tmux]) { service, _, open in
       #expect(open == [true, true, true, false])
+      let opened = try service.queue.sync {
+        try service.store.events(session: "s1", kinds: ["trust_dialog", "servers_dialog"])
+      }
+      #expect(opened.count == 1)
     }
   }
 

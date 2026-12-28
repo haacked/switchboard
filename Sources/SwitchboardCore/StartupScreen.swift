@@ -67,7 +67,10 @@ extension ClaudeScreen {
     let parts =
       kind == .trust
       ? trustTitles.keys + ["Yes, I trust this"]
-      : ["new MCP server", "MCP servers may execute code", enableSelectedItem, enableOneItem, rejectOneItem]
+      : [
+        "new MCP server", "New MCP server", "MCP servers may execute code", enableSelectedItem, enableOneItem,
+        rejectOneItem,
+      ]
     let text = squeezed(plain)
     return parts.contains { text.contains(squeezed($0)) }
   }
