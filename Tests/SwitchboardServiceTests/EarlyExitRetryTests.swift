@@ -4,8 +4,8 @@ import Testing
 
 @testable import SwitchboardService
 
-/// claude can exit before its SessionStart while a message waits. The tick then starts claude again for the message,
-/// and waits longer after each such exit (#1146).
+/// claude can exit before it gets a waiting message. The tick then starts claude again for the message, and waits longer
+/// after each such exit (#1146, #1175).
 @Suite(.timeLimit(.minutes(1))) struct EarlyExitRetryTests {
   fileprivate static let message = "go on"
 
@@ -494,7 +494,8 @@ import Testing
     #expect(e.relaunchFailure == nil)
   }
 
-  @Test func aSessionStartEndsTheRetries() throws {
+  /// The delay stays until claude gets the message, because claude can still exit before that.
+  @Test func aSessionStartEndsTheRetriesAndKeepsTheDelay() throws {
     let b = try strand()
     let service = b.service
     let now = nowMs()
@@ -507,15 +508,107 @@ import Testing
         service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(pid)
         service.mac.snapshot.claudePids["s1"] = pid
       }
-      let start: JSON = ["hook_event_name": "SessionStart", "session_id": "c-s1", "source": "startup"]
-      _ = try onQueue(service) { try service.hook(["session": "s1", "payload": start])?.answer }
+      try reportStart(service)
 
-      #expect(try !isNoted(service))
+      #expect(try entry(service).resumeLaunch == nil)
       for _ in 0..<2 { try service.tickKeepingPanes() }
 
-      #expect(try !isNoted(service))
+      let e = try entry(service)
+      #expect(e.resumeLaunch == nil)
+      #expect(e.relaunchFailure?.delayMs == Service.relaunchRetryMs)
       #expect(try count(service, "started") == 1)
     }
+  }
+
+  // MARK: An exit after SessionStart
+
+  /// How far a claude gets before it exits without the waiting message.
+  enum LateExit: String, Sendable, CustomTestStringConvertible {
+    case afterStart = "after its SessionStart"
+    case duringPaste = "while sbd pastes the message, so tmux refuses the paste"
+    case beforeStart = "before its SessionStart"
+  }
+
+  private func reportStart(_ service: Service) throws {
+    let start: JSON = ["hook_event_name": "SessionStart", "session_id": "c-s1", "source": "resume"]
+    _ = try onQueue(service) { try service.hook(["session": "s1", "payload": start])?.answer }
+  }
+
+  /// Runs the claude of the last launch until it exits. The launch then counts as 5 s old.
+  private func run(_ service: Service, until end: LateExit) throws {
+    service.queue.sync { service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000 }
+    if end != .beforeStart { try reportStart(service) }
+    if end == .duringPaste {
+      service.showLivePane("s1")
+      try onQueue(service) {
+        let message = try #require(service.entries["s1"]?.pending.first)
+        service.entries["s1"]?.pending.removeFirst()
+        try #require(service.startPaste("s1", message))
+        service.noteFailedPaste("s1", message)
+      }
+    }
+    exit(service)
+  }
+
+  /// A session whose claude started and then exited while the message waited. The next tick starts claude at once.
+  private func strandStarted() throws -> SaveBench {
+    let b = try strand()
+    b.service.queue.sync { b.service.entries["s1"]?.facts.lastStart = nowMs() - 50_000 }
+    try b.tick()
+    try #require(try count(b.service, "started", "resumed") == 1, "sbd didn't start claude at once")
+    return b
+  }
+
+  @Test(
+    arguments: [
+      [.afterStart], [.duringPaste], [.beforeStart, .afterStart], [.afterStart, .beforeStart],
+    ] as [[LateExit]])
+  func eachExitWithoutTheMessageDoublesTheDelay(_ exits: [LateExit]) throws {
+    let b = try strandStarted()
+    let service = b.service
+
+    for (i, delay) in [Int64(10_000), 20_000, 40_000, 80_000, 160_000, 300_000, 300_000].enumerated() {
+      try run(service, until: exits[i % exits.count])
+      try b.tick()
+      let failure = try #require(try entry(service).relaunchFailure, "exit \(i + 1) set no delay")
+      #expect(failure.delayMs == delay)
+      try b.tick()
+      #expect(try entry(service).relaunchFailure?.at == failure.at)
+      #expect(try count(service, "started", "resumed") == i + 1, "sbd started claude before the delay ended")
+
+      endDelay(service)
+      try b.tick()
+      try #require(try count(service, "started", "resumed") == i + 2)
+      #expect(try entry(service).pending.map(\.text) == [Self.message])
+    }
+  }
+
+  /// A claude that got its message works, so its exit is no failed start.
+  @Test func aDeliveredMessageEndsTheDelay() throws {
+    let b = try strandStarted()
+    let service = b.service
+    try run(service, until: .afterStart)
+    try b.tick()
+    endDelay(service)
+    try b.tick()
+    try #require(try count(service, "started", "resumed") == 2)
+    try writeStub("\(b.home.path)/tmux-stub", "exit 0")
+    try reportStart(service)
+    service.showLivePane("s1")
+    try onQueue(service) {
+      let message = try #require(service.entries["s1"]?.pending.first)
+      service.entries["s1"]?.pending.removeFirst()
+      service.notePasted("s1", message, pastedAt: nowMs())
+      #expect(service.entries["s1"]?.relaunchFailure == nil)
+      try service.queueMessage("s1", "next", by: .you)
+      service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000
+    }
+    exit(service)
+
+    try b.tick()
+
+    #expect(try entry(service).relaunchFailure == nil)
+    #expect(try count(service, "started", "resumed") == 3, "sbd didn't start claude at once for the next message")
   }
 
   @Test(arguments: [(Int64(4_999), false), (5_000, true)])

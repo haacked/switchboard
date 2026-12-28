@@ -170,8 +170,11 @@ public final class Service {
     var resumeLaunch: LaunchTrigger?
     /// Whether a paste failed since the last launch. The store can refuse the `requeued` event that says so.
     var pasteFailed = false
-    /// The last failed start for a waiting message, or nil once claude reported SessionStart.
+    /// The last failed start for a waiting message. It is nil once sbd pasted a message, or once claude reported
+    /// SessionStart with no message waiting.
     var relaunchFailure: RelaunchFailure?
+    /// Whether a message waited when claude launched, and sbd has pasted none since.
+    var launchedForMessage = false
     /// The judge of the session's Slack pause condition.
     var slackJudge: SlackJudgeState?
     /// The user's `sb send --run-here` for a work skill in a manager-kind session.
@@ -189,7 +192,7 @@ public final class Service {
     var accountDialogPassed = AccountDialogPassed()
   }
 
-  /// A failed start of claude for a waiting message. A claude that exited before its SessionStart counts as one.
+  /// A failed start of claude for a waiting message. A claude that exited before it got the message counts as one.
   struct RelaunchFailure {
     var at: Int64
     /// The session's last launch when the start failed.
@@ -269,19 +272,31 @@ public final class Service {
     do { try launch(id, prompt: nil, trigger: trigger) } catch { noteFailedRelaunch(id, error, now: now) }
   }
 
-  /// Makes the tick start claude again for the waiting messages when the last launch's claude exited before its
-  /// SessionStart. The caller checks that claude is stopped. `resumeLaunch` stays set until the next launch, so later
-  /// ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act on. That
-  /// includes a dialog that sbd couldn't read. A message sent after such an exit ends that hold. It also adds nothing
-  /// for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the dead pane
-  /// for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it reads that
-  /// pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have read it.
-  /// For the same reason, it adds nothing once sbd began a paste during the launch (#1150). The messages then wait for
-  /// the next start.
+  /// Records a failed start when the last launch's claude exited before it got a waiting message. The caller checks that
+  /// claude is stopped.
+  ///
+  /// After a SessionStart, it only adds the delay, because `relaunchTrigger` starts that claude again anyway. It adds
+  /// none for a claude that launched with no message waiting or that got one, so a message sent while such a claude
+  /// exits doesn't wait.
+  ///
+  /// Before a SessionStart, it also makes the tick start claude again. `resumeLaunch` stays set until the next launch,
+  /// so later ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act
+  /// on. That includes a dialog that sbd couldn't read. A message sent after such an exit ends that hold. It also adds
+  /// nothing for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the
+  /// dead pane for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it
+  /// reads that pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have
+  /// read it. For the same reason, it adds nothing once sbd began a paste during the launch (#1150). The messages then
+  /// wait for the next start.
   func noteEarlyExit(_ id: String, now: Int64) {
-    guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, !e.facts.startedSinceLaunch,
-      Self.tickMayLaunch(e, now: now), !e.facts.startupExitHoldsLaunch,
-      e.facts.startupScreen != .unread, e.pastesOpen == 0, codeModeReadDue(id, now: now) == nil
+    guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, Self.tickMayLaunch(e, now: now) else {
+      return
+    }
+    if e.facts.startedSinceLaunch {
+      if e.launchedForMessage { noteExitWithoutMessage(id, now: now) }
+      return
+    }
+    guard !e.facts.startupExitHoldsLaunch, e.facts.startupScreen != .unread, e.pastesOpen == 0,
+      codeModeReadDue(id, now: now) == nil
     else { return }
     noteCodeModeRefusalBeforeLaunch(id)
     // The read is still due when the session's host didn't answer it.
@@ -291,9 +306,14 @@ public final class Service {
       read.facts.codeModeRefusedLaunch != read.facts.lastLaunch, !pastedSinceLaunch(id)
     else { return }
     entries[id]?.resumeLaunch = .pending
+    noteExitWithoutMessage(id, now: now)
+  }
+
+  /// Sets the delay for the last launch's exit, once per launch.
+  private func noteExitWithoutMessage(_ id: String, now: Int64) {
     // A start that failed since the launch already set the delay. A later failure with the same error doubles it.
-    if let failed = read.relaunchFailure, failed.launch == read.facts.lastLaunch { return }
-    noteFailedRelaunch(id, APIError("claude exited before its SessionStart"), now: now)
+    if let failed = entries[id]?.relaunchFailure, failed.launch == entries[id]?.facts.lastLaunch { return }
+    noteFailedRelaunch(id, APIError("claude exited before it got the message"), now: now)
   }
 
   /// Whether a paste began or failed since the session's last launch. A paste can begin before a launch and reach the
@@ -1630,7 +1650,8 @@ public final class Service {
       entries[id]?.inFlight?.since = event.t
       // This claude takes the queued resume message, so the tick launches no other claude for the resume.
       entries[id]?.resumeLaunch = nil
-      entries[id]?.relaunchFailure = nil
+      // claude can still exit before it gets a waiting message, so that message's delay stays until its paste.
+      if entries[id]?.pending.isEmpty == true { entries[id]?.relaunchFailure = nil }
       refreshSoon()
       // A message that arrived while claude was starting waits until claude has drawn its prompt.
       deliverPending(id, after: config.pasteSettleSeconds)
@@ -2577,7 +2598,9 @@ public final class Service {
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
-    // `relaunchFailure` stays until SessionStart, so the delay grows when this claude exits early too.
+    // `relaunchFailure` stays, so the delay grows when this claude exits early too.
+    let messageWaits = entries[id]?.pending.isEmpty == false
+    entries[id]?.launchedForMessage = messageWaits
     entries[id]?.resumeLaunch = nil
     entries[id]?.pasteFailed = false
     entries[id]?.unreportedSince = nil
@@ -3060,18 +3083,23 @@ public final class Service {
       do {
         try terminals.paste(name, parts?.text ?? text, attachments: parts?.paths)
         if holdsDelivered { waitAtGate("hold-delivered") }
-        queue.async {
-          self.record(id, "delivered", .object(message.eventData))
-          // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
-          // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
-          if !startsTurn, self.entries[id]?.inFlight?.sent == pastedAt {
-            self.entries[id]?.inFlight = nil
-          }
-        }
+        queue.async { self.notePasted(id, message, pastedAt: pastedAt) }
       } catch {
         logLine("can't paste into \(id): \(error)")
         queue.async { self.noteFailedPaste(id, message) }
       }
+    }
+  }
+
+  /// Records `delivered` for the message of the paste that started at `pastedAt`.
+  func notePasted(_ id: String, _ message: QueuedMessage, pastedAt: Int64) {
+    record(id, "delivered", .object(message.eventData))
+    entries[id]?.relaunchFailure = nil
+    entries[id]?.launchedForMessage = false
+    // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
+    // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
+    if SlashCommand.isBuiltIn(prompt: message.text), entries[id]?.inFlight?.sent == pastedAt {
+      entries[id]?.inFlight = nil
     }
   }
 
