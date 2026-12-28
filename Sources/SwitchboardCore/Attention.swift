@@ -246,7 +246,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// ends without a Stop.
   var lastReplyEvent: Int64 = 0
   /// The id that a `triage` event must name to be the summary of the last reply: the last Stop's, or that of the
-  /// `reconciled` event that carried a newer reply. A prompt resets it to 0, so a late summary matches nothing.
+  /// `reconciled` event that carried a newer reply. A prompt resets it to 0, and so does a newer reply that sbd reads
+  /// while `hooksMissing` is set. A late summary then matches nothing.
   public var lastStop: Int64 = 0
   /// The summary of the last reply, once a `triage` event that names `lastStop`
   /// recorded it. The box keeps `SessionFacts` small enough for the server threads' stacks.
