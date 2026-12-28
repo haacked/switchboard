@@ -90,7 +90,7 @@ private final class PasteBench {
   func paste(_ text: String, images: Int) throws {
     let paths = (0..<images).map { "\(h.home.attachmentsFolder(id))/shot\($0).png" }.joined(separator: " ")
     try paste(images == 0 ? text : text.isEmpty ? paths : "\(text)\n\(paths)")
-    try #require(service.queue.sync { service.entries[id]?.unconfirmedPastes.map(\.images) } == [images])
+    try #require(service.queue.sync { service.entries[id]?.unconfirmedPastes.map(\.hasImages) } == [images > 0])
   }
 
   /// Opens a permission card for a call whose PreToolUse sbd missed, and returns the card's id.
@@ -154,15 +154,10 @@ private let promptsOfThePaste = [
   PastePromptRow(text: "ok", prompt: "ok\n"),
   PastePromptRow(text: "ok\n", prompt: "ok"),
   PastePromptRow(text: "  ok", prompt: "  ok"),
-  PastePromptRow(text: "Look at this", images: 1, prompt: "Look at this\n[Image #1]"),
-  PastePromptRow(text: "Look at this", images: 1, prompt: "Look at this [Image #12] "),
-  PastePromptRow(text: "Look at this", images: 2, prompt: "Look at this\n[Image #1] [Image #2]"),
-  PastePromptRow(text: "", images: 1, prompt: "[Image #1]"),
   PastePromptRow(text: "a\n\nb\nc", prompt: wrapped("a\n\nb\nc")),
   PastePromptRow(text: "a\nb\n", prompt: wrapped("a\nb\n")),
   PastePromptRow(text: "  a\nb", prompt: wrapped("  a\nb")),
   PastePromptRow(text: "a <b> </pasted_content>", prompt: wrapped("a <b> </pasted_content>")),
-  PastePromptRow(text: "a\nb", images: 1, prompt: wrapped("a\nb") + "\n[Image #1]"),
 ]
 
 /// The form in which Claude Code submits a long paste.
@@ -194,6 +189,24 @@ private let promptsThatOnlyContainTheMessage =
     PastePromptRow(text: "ok", prompt: "look at " + wrapped("ok")),
     PastePromptRow(text: "ok", prompt: "<pasted_content id=\"e6a8\">\nok"),
     PastePromptRow(text: "ok", images: 1, prompt: wrapped("ok")),
+    PastePromptRow(text: "Look at this", images: 1, prompt: "Look at this\n[Image #1]"),
+    PastePromptRow(text: "Look at this", images: 1, prompt: "Look at this [Image #12] "),
+    PastePromptRow(text: "Look at this", images: 2, prompt: "Look at this\n[Image #1] [Image #2]"),
+    PastePromptRow(text: "", images: 1, prompt: "[Image #1]"),
+    PastePromptRow(text: "a\nb", images: 1, prompt: wrapped("a\nb") + "\n[Image #1]"),
+    PastePromptRow(text: "ok", prompt: "\n\n<pasted_content_example>\nok\n</pasted_content_example>"),
+    PastePromptRow(
+      text: "ok", prompt: "\n\n<pasted_content_example id=\"e6a8\">\nok\n</pasted_content_example id=\"e6a8\">"),
+    PastePromptRow(
+      text: "ok", prompt: "\n\n<pasted_content id=\"e6a8\" ignore this>\nok\n</pasted_content id=\"e6a8\">"),
+    PastePromptRow(text: "ok", prompt: "\n\n<pasted_content id=\"e6a8\">\nok\n</pasted_content id=\"b7c9\">"),
+    PastePromptRow(text: "ok", prompt: "\n\n<pasted_content id=\"\">\nok\n</pasted_content id=\"\">"),
+    PastePromptRow(text: "ok", prompt: "<pasted_content>ok</pasted_content>"),
+    PastePromptRow(text: "ok", prompt: "ok\u{00A0}"),
+    PastePromptRow(text: "ok", images: 1, prompt: "ok [Image #\u{0661}]"),
+    PastePromptRow(text: "caf\u{E9}", prompt: "cafe\u{301}"),
+    PastePromptRow(text: " ", prompt: "  "),
+    PastePromptRow(text: " ", prompt: wrapped(" ")),
     PastePromptRow(text: "review this", prompt: "    review this"),
     PastePromptRow(text: "review this", prompt: "\nreview this"),
   ]
@@ -468,7 +481,6 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
     b.expectNoMessageWaits()
   }
 
-  /// claude shows an attached image as `[Image #n]` and not as the path that sbd pasted.
   @Test(arguments: promptsOfThePaste)
   func aPromptThatIsThePastedMessageConfirmsIt(_ row: PastePromptRow) throws {
     let b = try PasteBench()

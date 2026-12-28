@@ -218,6 +218,10 @@ extension InboxRequestTests {
       #expect(!InboxRequest.isPrompt("go ahead", of: ""))
     }
 
+    @Test func aMarkWhoseDigitIsNotASCIIIsNoImage() {
+      #expect(!InboxRequest.isPrompt("Fix the cache [Image #\u{0661}]", of: "Fix the cache"))
+    }
+
     @Test func laterRequestReplacesTheEarlierOne() throws {
       let f = facts(try before() + [requestEvent(), requestEvent(requestAt + 5)])
 

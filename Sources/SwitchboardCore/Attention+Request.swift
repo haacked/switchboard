@@ -38,19 +38,29 @@ public struct InboxRequest: Codable, Equatable, Sendable, SeenVerdict {
     }
   }
 
-  /// Whether claude's prompt is what a paste typed: `text`, then one `[Image #n]` for each of its `images`, and
-  /// nothing else. White space at the end of the text or of the prompt does not count. White space at the start
-  /// does, so a prompt that differs there is another prompt. Claude Code puts a long paste in a `<pasted_content>`
-  /// block, which must hold all of the text and nothing else.
-  public static func isPrompt(_ prompt: String, ofPaste text: String, images: Int) -> Bool {
-    let text = text.replacing(#/\s+$/#, with: "")
-    if imageMarks(in: prompt, after: text) == images { return true }
-    guard let open = prompt.prefixMatch(of: #/\s*<pasted_content[^>]*>\n?/#) else { return false }
-    let block = prompt[open.range.upperBound...]
-    guard block.hasPrefix(text),
-      let close = block.dropFirst(text.count).prefixMatch(of: #/\s*</pasted_content[^>]*>/#)
+  /// Whether claude's prompt is what a paste without images typed: `text`, or the `<pasted_content>` block that Claude
+  /// Code puts around a long paste, with `text` and nothing else in it. It compares bytes, and ignores only ASCII white
+  /// space at the end. It is false for a blank text.
+  public static func isPrompt(_ prompt: String, ofPaste text: String) -> Bool {
+    let typed = withoutSpaceAtEnd(text.utf8)
+    let prompt = withoutSpaceAtEnd(prompt.utf8)
+    guard !typed.isEmpty else { return false }
+    if prompt == typed { return true }
+    let head = Array("\n\n<pasted_content id=\"".utf8)
+    guard prompt.starts(with: head) else { return false }
+    let id = prompt.dropFirst(head.count).prefix { $0 != UInt8(ascii: "\"") && $0 != UInt8(ascii: "\n") }
+    let open = head + id + Array("\">\n".utf8)
+    let close = Array("</pasted_content id=\"".utf8) + id + Array("\">".utf8)
+    guard !id.isEmpty, prompt.count >= open.count + close.count, prompt.starts(with: open),
+      prompt.suffix(close.count).elementsEqual(close)
     else { return false }
-    return imageMarks(in: String(prompt[close.range.upperBound...]), after: "") == images
+    return withoutSpaceAtEnd(prompt.dropFirst(open.count).dropLast(close.count)) == typed
+  }
+
+  private static func withoutSpaceAtEnd(_ bytes: some Sequence<UInt8>) -> ArraySlice<UInt8> {
+    var bytes = ArraySlice(bytes)
+    while let last = bytes.last, [0x20, 0x09, 0x0A, 0x0D].contains(last) { bytes.removeLast() }
+    return bytes
   }
 
   /// How many `[Image #n]` marks follow `text` in the prompt. It is nil when the prompt does not start with `text`,
@@ -59,8 +69,8 @@ public struct InboxRequest: Codable, Equatable, Sendable, SeenVerdict {
   private static func imageMarks(in prompt: String, after text: String) -> Int? {
     guard prompt.hasPrefix(text) else { return nil }
     let rest = prompt.dropFirst(text.count)
-    guard rest.wholeMatch(of: #/(?:\s*\[Image #\d+\])*\s*/#) != nil else { return nil }
-    return rest.matches(of: #/\[Image #\d+\]/#).count
+    guard rest.wholeMatch(of: #/(?:\s*\[Image #[0-9]+\])*\s*/#) != nil else { return nil }
+    return rest.matches(of: #/\[Image #[0-9]+\]/#).count
   }
 
   public init(_ verdict: Verdict, _ facts: SessionFacts, message: String, until: Int64, readMs: Int64) {

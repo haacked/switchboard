@@ -342,8 +342,7 @@ public final class Service {
     let sent: Int64
     /// The text that the paste typed, without the image paths.
     let text: String
-    /// How many images the paste attached.
-    let images: Int
+    let hasImages: Bool
     /// When sbd started to type, when the paste ended, or when a turn last ended, whichever came last.
     var since: Int64
   }
@@ -2921,7 +2920,6 @@ public final class Service {
     let parts = Attachments.split(text, folder: home.attachmentsFolder(id))
     let pastedAt = nowMs()
     let typed = parts?.text ?? text
-    let images = parts.map { Attachments.unescapedPaths($0.paths).count } ?? 0
     let startsTurn = !SlashCommand.isBuiltIn(prompt: text)
     entries[id]?.inFlight = InFlight(pastedAt, startsTurn: startsTurn)
     entries[id]?.pastesOpen += 1
@@ -2955,7 +2953,9 @@ public final class Service {
       // claude can confirm the message before the paste returns, so the record comes first.
       let started = queue.sync {
         guard startPaste(id, message) else { return false }
-        if startsTurn { entries[id]?.addUnconfirmedPaste(typed, images: images, sent: pastedAt, now: nowMs()) }
+        if startsTurn {
+          entries[id]?.addUnconfirmedPaste(typed, hasImages: parts != nil, sent: pastedAt, now: nowMs())
+        }
         return true
       }
       guard started else { return }
