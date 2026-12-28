@@ -56,19 +56,29 @@ extension ClaudeScreen {
   /// takes.
   public static func isPastStartupDialog(_ kind: Card.Kind, _ screen: String, rows: String) -> Bool {
     // tmux takes the captures one after the other, so a redraw can hide the dialog from one of them.
-    promptBoxIsLowest(plainLines(rows)) || ![screen, rows].contains { endsWithStartupDialog(kind, $0) }
+    ![screen, rows].contains { endsWithStartupDialog(kind, $0) }
   }
 
-  /// Whether the screen can end with the dialog: it shows the dialog, or it ends with the last menu item and the
-  /// footer, or a short pane shows only an end of those two. Text elsewhere on the screen doesn't count, because other
-  /// dialogs can hold the same words. After one Ctrl-C, Claude Code can show "Press Ctrl-C again to exit" in place of
-  /// any footer, so that hint counts too.
+  /// Whether the screen can end with the dialog. It does when the reader that opens the dialog's card reads it. It also
+  /// does when its last rows are the dialog's last menu item and footer, or when a short pane shows only an end of
+  /// those. After one Ctrl-C or Ctrl-D, Claude Code can show a hint in place of the footer.
   private static func endsWithStartupDialog(_ kind: Card.Kind, _ screen: String) -> Bool {
-    let plain = plainLines(screen).joined(separator: "\n")
-    let text = squeezed(plain).lowercased()
-    guard !text.isEmpty else { return false }
-    let shows = kind == .trust ? dialog(plain).flatMap(trustDialog) != nil : serversDialog(plain) != nil
-    let ends = (kind == .trust ? trustDialogEnds : serversDialogEnds).map { squeezed($0).lowercased() }
-    return shows || text.hasSuffix("againtoexit") || ends.contains { text.hasSuffix($0) || $0.hasSuffix(text) }
+    let lines = plainLines(screen)
+    let plain = lines.joined(separator: "\n")
+    if kind == .trust ? dialog(plain).flatMap(trustDialog) != nil : serversDialog(plain) != nil { return true }
+    let texts = lines.map {
+      squeezed($0.replacingOccurrences(of: "^ *(❯ )?(\\d+\\. )?", with: "", options: .regularExpression)).lowercased()
+    }.filter { !$0.isEmpty }
+    guard !texts.isEmpty else { return false }
+    let ends = (kind == .trust ? trustDialogEnds : serversDialogEnds)
+      .flatMap { end in
+        [end.footer, "Press Ctrl-C again to exit", "Press Ctrl-D again to exit"].map {
+          squeezed(end.item + $0).lowercased()
+        }
+      }
+    // A longer menu item can end with the same words, so the item must start its row.
+    return ends.contains { end in
+      end.hasSuffix(texts.joined()) || texts.indices.contains { texts[$0...].joined() == end }
+    }
   }
 }

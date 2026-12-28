@@ -37,14 +37,20 @@ import Testing
     bypass, "Loading…", "Choose plugins\n\n❯ Enable selected plugins\n  Not now\n\nenter to confirm · esc to close",
     "Add a new MCP server?\n\nMCP servers may execute code\n\n❯ Use this MCP server\n  Not now\n\nesc to close",
     "Do you trust this folder?\n\n❯ Yes, I trust this folder\n  Ask later\n\nenter to confirm · esc to cancel",
+    "Choose plugins\n\n❯ Edit\n  Not now\n\nPress Ctrl-C again to exit",
+    "Choose plugins\n\n❯ Never enable selected\n\nspace to select · esc to reject all",
+    "Choose plugins\n\n❯ Never enable selected\n\nPress Ctrl-C again to exit",
+    "Choose a folder\n\n❯ Yes, I trust this folder now\n\nenter to confirm · esc to cancel",
+    "Choose a folder\n\n❯ Say Yes, I trust this folder\n\nenter to confirm · esc to cancel",
   ]
 
   static let dialogs: [(Card.Kind, String)] = [(.trust, "trust-355-plain"), (.projectServers, "servers-358-three")]
 
   /// A pane of any height still shows an end of the dialog.
-  func expectShown(_ kind: Card.Kind, _ fixture: String) throws {
-    var lines = try screenFixture(fixture).split(separator: "\n", omittingEmptySubsequences: false)
+  func expectShown(_ kind: Card.Kind, _ fixture: String, footer: [String]? = nil) throws {
+    var lines = try screenFixture(fixture).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
     while lines.last?.allSatisfy(\.isWhitespace) == true { lines.removeLast() }
+    if let footer { lines[(lines.count - 1)...] = footer[...] }
     for height in 1...lines.count {
       #expect(!past(kind, lines.suffix(height).joined(separator: "\n")), "\(fixture) in \(height) rows")
     }
@@ -64,24 +70,32 @@ import Testing
   }
 
   /// tmux captures the joined screen before the rows, and claude can redraw between the two.
-  @Test(arguments: dialogs, ["", "Loading…"])
+  @Test(arguments: dialogs, ["", "Loading…", promptBox])
   func aDialogInEitherCaptureStillShows(_ dialog: (Card.Kind, String), _ redraw: String) throws {
     let (kind, fixture) = dialog
     let screen = try screenFixture(fixture)
 
     #expect(!ClaudeScreen.isPastStartupDialog(kind, redraw, rows: screen))
-    #expect(!ClaudeScreen.isPastStartupDialog(kind, screen, rows: "Loading…"))
+    #expect(!ClaudeScreen.isPastStartupDialog(kind, screen, rows: redraw))
   }
 
-  /// claude exits at the next Ctrl-C, and the launch's prompt must then go back to the queue.
-  @Test(arguments: dialogs) func aDialogWhoseFooterAsksForASecondCtrlCStillShows(_ kind: Card.Kind, _ fixture: String)
-    throws
-  {
-    var lines = try screenFixture(fixture).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-    let footer = try #require(lines.lastIndex { !$0.allSatisfy(\.isWhitespace) })
-    lines[footer] = " Press Ctrl-C again to exit"
+  /// claude exits at the next Ctrl-C or Ctrl-D, and the launch's prompt must then go back to the queue.
+  @Test(
+    arguments: dialogs,
+    [[" Press Ctrl-C again to exit"], [" Press Ctrl-C again to", " exit"], [" Press Ctrl-D again to exit"]])
+  func aDialogWhoseFooterAsksForASecondKeyStillShows(_ dialog: (Card.Kind, String), _ hint: [String]) throws {
+    try expectShown(dialog.0, dialog.1, footer: hint)
+  }
 
-    #expect(!past(kind, lines.joined(separator: "\n")))
+  /// sbd's reader would open the card again for these screens, so closing it would only replace it.
+  @Test func aScreenThatOpensTheCardKeepsIt() throws {
+    let trust = try screenFixture("trust-355-plain") + "\n" + Self.bypass
+    let servers = "Choose plugins for MCP servers\n ❯ Install now\n   Not now\n enter to confirm · esc to reject"
+
+    #expect(ClaudeScreen.dialog(trust).flatMap(ClaudeScreen.trustDialog) != nil)
+    #expect(!past(.trust, trust))
+    #expect(ClaudeScreen.serversDialog(servers) != nil)
+    #expect(!past(.projectServers, servers))
   }
 
   /// The trust dialog has the same footer, so a pane that shows nothing else can't tell the two apart.
