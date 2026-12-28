@@ -170,11 +170,14 @@ public final class Service {
     var resumeLaunch: LaunchTrigger?
     /// Whether a paste failed since the last launch. The store can refuse the `requeued` event that says so.
     var pasteFailed = false
-    /// The last failed start for a waiting message. It is nil once sbd pasted a message, or once claude reported
-    /// SessionStart with no message waiting.
+    /// The last failed start for a waiting message. It is nil once sbd pasted a message into the claude of the last
+    /// launch, once a paste delivered the only message, or once claude reported SessionStart with no message waiting in
+    /// `pending` or for a paste to end.
     var relaunchFailure: RelaunchFailure?
     /// Whether a message waited when claude launched, and sbd has pasted none since.
     var launchedForMessage = false
+    /// Whether sbd stored `pasting` since the last launch. tmux can return from a paste after the next launch.
+    var pasteBeganSinceLaunch = false
     /// The judge of the session's Slack pause condition.
     var slackJudge: SlackJudgeState?
     /// The user's `sb send --run-here` for a work skill in a manager-kind session.
@@ -1651,7 +1654,8 @@ public final class Service {
       // This claude takes the queued resume message, so the tick launches no other claude for the resume.
       entries[id]?.resumeLaunch = nil
       // claude can still exit before it gets a waiting message, so that message's delay stays until its paste.
-      if entries[id]?.pending.isEmpty == true { entries[id]?.relaunchFailure = nil }
+      // A message that left `pending` for a paste comes back when the paste does not start.
+      if let e = entries[id], e.pending.isEmpty, e.pastesOpen == 0 { entries[id]?.relaunchFailure = nil }
       refreshSoon()
       // A message that arrived while claude was starting waits until claude has drawn its prompt.
       deliverPending(id, after: config.pasteSettleSeconds)
@@ -2601,6 +2605,7 @@ public final class Service {
     // `relaunchFailure` stays, so the delay grows when this claude exits early too.
     let messageWaits = entries[id]?.pending.isEmpty == false
     entries[id]?.launchedForMessage = messageWaits
+    entries[id]?.pasteBeganSinceLaunch = false
     entries[id]?.resumeLaunch = nil
     entries[id]?.pasteFailed = false
     entries[id]?.unreportedSince = nil
@@ -3094,8 +3099,12 @@ public final class Service {
   /// Records `delivered` for the message of the paste that started at `pastedAt`.
   func notePasted(_ id: String, _ message: QueuedMessage, pastedAt: Int64) {
     record(id, "delivered", .object(message.eventData))
-    entries[id]?.relaunchFailure = nil
-    entries[id]?.launchedForMessage = false
+    // A paste that began before the last launch can have gone to an earlier claude, so it doesn't end the delay of
+    // another message that waits. `pastesOpen` still counts this paste.
+    if let e = entries[id], e.pasteBeganSinceLaunch || (e.pending.isEmpty && e.pastesOpen <= 1) {
+      entries[id]?.relaunchFailure = nil
+      entries[id]?.launchedForMessage = false
+    }
     // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
     // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
     if SlashCommand.isBuiltIn(prompt: message.text), entries[id]?.inFlight?.sent == pastedAt {
@@ -3171,6 +3180,7 @@ public final class Service {
         return false
       }
       try recordStored(id, "pasting", .object(data))
+      entries[id]?.pasteBeganSinceLaunch = true
       // The agent runs, so the tick's own trigger is stale. It outlives a start that ran and reported an error, and it
       // would send this message to a second agent. A resume's trigger stays, because the resume can come before the
       // old agent stops.

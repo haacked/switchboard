@@ -526,7 +526,10 @@ import Testing
   enum LateExit: String, Sendable, CustomTestStringConvertible {
     case afterStart = "after its SessionStart"
     case duringPaste = "while sbd pastes the message, so tmux refuses the paste"
+    case afterSecondStart = "after a second SessionStart that came while the message waited for its paste"
     case beforeStart = "before its SessionStart"
+
+    var reportsStart: Bool { self != .beforeStart }
   }
 
   private func reportStart(_ service: Service) throws {
@@ -536,18 +539,40 @@ import Testing
 
   /// Runs the claude of the last launch until it exits. The launch then counts as 5 s old.
   private func run(_ service: Service, until end: LateExit) throws {
-    service.queue.sync { service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000 }
-    if end != .beforeStart { try reportStart(service) }
-    if end == .duringPaste {
-      service.showLivePane("s1")
+    service.queue.sync {
+      let launch = nowMs() - 5_000
+      service.entries["s1"]?.facts.lastLaunch = launch
+      // The SessionStart of an earlier claude is newer than this launch, and it would count as this claude's.
+      if !end.reportsStart { service.entries["s1"]?.facts.lastStart = launch - 1 }
+    }
+    if end.reportsStart { try reportStart(service) }
+    switch end {
+    case .afterStart, .beforeStart: break
+    case .duringPaste:
       try onQueue(service) {
+        // The hook's read of the panes finds none, so the pane is set in the block that needs it.
+        service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(4242)
         let message = try #require(service.entries["s1"]?.pending.first)
         service.entries["s1"]?.pending.removeFirst()
         try #require(service.startPaste("s1", message))
         service.noteFailedPaste("s1", message)
       }
+    case .afterSecondStart:
+      let message = try onQueue(service) {
+        let message = try #require(service.entries["s1"]?.pending.first)
+        service.entries["s1"]?.pending.removeFirst()
+        service.entries["s1"]?.pastesOpen += 1
+        return message
+      }
+      try reportStart(service)
+      exit(service)
+      try onQueue(service) {
+        try #require(!service.startPaste("s1", message))
+        service.entries["s1"]?.pastesOpen -= 1
+      }
     }
     exit(service)
+    #expect(try entry(service).facts.startedSinceLaunch == end.reportsStart)
   }
 
   /// A session whose claude started and then exited while the message waited. The next tick starts claude at once.
@@ -561,15 +586,17 @@ import Testing
 
   @Test(
     arguments: [
-      [.afterStart], [.duringPaste], [.beforeStart, .afterStart], [.afterStart, .beforeStart],
+      [.afterStart], [.duringPaste], [.afterSecondStart], [.beforeStart, .afterStart], [.afterStart, .beforeStart],
     ] as [[LateExit]])
   func eachExitWithoutTheMessageDoublesTheDelay(_ exits: [LateExit]) throws {
     let b = try strandStarted()
     let service = b.service
 
     for (i, delay) in [Int64(10_000), 20_000, 40_000, 80_000, 160_000, 300_000, 300_000].enumerated() {
-      try run(service, until: exits[i % exits.count])
+      let end = exits[i % exits.count]
+      try run(service, until: end)
       try b.tick()
+      #expect(try entry(service).resumeLaunch == (end.reportsStart ? nil : .pending))
       let failure = try #require(try entry(service).relaunchFailure, "exit \(i + 1) set no delay")
       #expect(failure.delayMs == delay)
       try b.tick()
@@ -594,10 +621,11 @@ import Testing
     try #require(try count(service, "started", "resumed") == 2)
     try writeStub("\(b.home.path)/tmux-stub", "exit 0")
     try reportStart(service)
-    service.showLivePane("s1")
     try onQueue(service) {
+      service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(4242)
       let message = try #require(service.entries["s1"]?.pending.first)
       service.entries["s1"]?.pending.removeFirst()
+      try #require(service.startPaste("s1", message))
       service.notePasted("s1", message, pastedAt: nowMs())
       #expect(service.entries["s1"]?.relaunchFailure == nil)
       try service.queueMessage("s1", "next", by: .you)
@@ -609,6 +637,64 @@ import Testing
 
     #expect(try entry(service).relaunchFailure == nil)
     #expect(try count(service, "started", "resumed") == 3, "sbd didn't start claude at once for the next message")
+  }
+
+  /// tmux can return from a paste after that claude exited and sbd started the next one for another message.
+  @Test func aPasteIntoAnEarlierClaudeKeepsTheDelayOfTheNextOne() throws {
+    let b = try strandStarted()
+    let service = b.service
+    try reportStart(service)
+    let message = try onQueue(service) {
+      service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(4242)
+      let message = try #require(service.entries["s1"]?.pending.first)
+      service.entries["s1"]?.pending.removeFirst()
+      try #require(service.startPaste("s1", message))
+      try service.queueMessage("s1", "next", by: .you)
+      service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000
+      return message
+    }
+    exit(service)
+    try b.tick()
+    endDelay(service)
+    try b.tick()
+    try #require(try count(service, "started", "resumed") == 2)
+    service.queue.sync { service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000 }
+    try reportStart(service)
+
+    service.queue.sync { service.notePasted("s1", message, pastedAt: nowMs()) }
+    exit(service)
+    for _ in 0..<2 { try b.tick() }
+
+    #expect(try entry(service).relaunchFailure?.delayMs == 2 * Service.relaunchRetryMs)
+    #expect(try count(service, "started", "resumed") == 2, "sbd started claude before the delay ended")
+    #expect(try entry(service).pending.map(\.text) == ["next"])
+  }
+
+  /// The user can open the session before tmux returns from the paste into the claude that exited.
+  @Test func aLatePasteOfTheOnlyMessageEndsTheDelay() throws {
+    let b = try strandStarted()
+    let service = b.service
+    try run(service, until: .afterStart)
+    try b.tick()
+    endDelay(service)
+    try b.tick()
+    try #require(try count(service, "started", "resumed") == 2)
+    let message = try onQueue(service) {
+      service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(4242)
+      let message = try #require(service.entries["s1"]?.pending.first)
+      service.entries["s1"]?.pending.removeFirst()
+      service.entries["s1"]?.pastesOpen += 1
+      try #require(service.startPaste("s1", message))
+      return message
+    }
+    exit(service)
+    try onQueue(service) { try service.launch("s1", prompt: nil, trigger: .open) }
+    try reportStart(service)
+    try #require(try entry(service).relaunchFailure != nil)
+
+    service.queue.sync { service.notePasted("s1", message, pastedAt: nowMs()) }
+
+    #expect(try entry(service).relaunchFailure == nil)
   }
 
   @Test(arguments: [(Int64(4_999), false), (5_000, true)])
