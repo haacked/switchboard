@@ -1007,15 +1007,6 @@ private func withScreenTmux(
   try withReadyService(host: ["tmux": .string("\(folder)/tmux")]) { b, service, _ in try body(b, service, folder) }
 }
 
-/// A machine that answers every command with one result.
-private struct CannedMachine: InertMachine {
-  var result: CommandResult
-
-  func run(
-    _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
-  ) throws -> CommandResult { result }
-}
-
 /// A screen of a pane on a host decides whether a dialog closed and whether the prompt box is empty. A tmux
 /// command that its timeout ends exits 0 with no output, which must not read as an empty screen.
 @Suite struct RemoteScreenGuardTests {
@@ -1130,7 +1121,7 @@ private struct CannedMachine: InertMachine {
       try addSession(service, facts)
       service.showLivePane("s1")
 
-      let started = service.queue.sync { service.startPaste("s1", Service.QueuedMessage(text: "hello")) }
+      let started = service.queue.sync { service.startPaste("s1", Service.QueuedMessage(text: "hello")) != nil }
 
       #expect(started)
       let pasting = try #require(try pastings(service).first)
@@ -1148,7 +1139,7 @@ private struct CannedMachine: InertMachine {
       service.showLivePane("s1")
       try makeUnanswered(shape, b, service)
 
-      let started = service.queue.sync { service.startPaste("s1", Service.QueuedMessage(text: "hello")) }
+      let started = service.queue.sync { service.startPaste("s1", Service.QueuedMessage(text: "hello")) != nil }
 
       #expect(!started)
       #expect(try pastings(service).isEmpty, "a paste started with a transcript size that the host did not answer")
