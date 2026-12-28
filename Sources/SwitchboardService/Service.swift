@@ -186,6 +186,8 @@ public final class Service {
   /// A failed start of claude for a waiting message. A claude that exited before its SessionStart counts as one.
   struct RelaunchFailure {
     var at: Int64
+    /// The session's last launch when the start failed.
+    var launch: Int64?
     var error: String
     /// How long the tick waits before it tries again.
     var delayMs: Int64
@@ -264,15 +266,16 @@ public final class Service {
   /// Makes the tick start claude again for the waiting messages when the last launch's claude exited before its
   /// SessionStart. The caller checks that claude is stopped. `resumeLaunch` stays set until the next launch, so later
   /// ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act on. That
-  /// includes a dialog that sbd couldn't read. It also adds nothing for a Code Mode refusal, which `codeModeRetry` or
-  /// the user handles. It waits until the tick has read the dead pane for such a refusal. No tick reads the pane of a
-  /// launch older than `CodeModeRefusal.windowMs`, so it reads that pane itself, on the state queue. sbd does not send
-  /// a launch's own prompt again, because claude may have read it. For the same reason, it adds nothing once sbd began
-  /// a paste during the launch (#1150). The messages then wait for the next start.
+  /// includes a dialog that sbd couldn't read. A message sent after such an exit ends that hold. It also adds nothing
+  /// for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the dead pane
+  /// for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it reads that
+  /// pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have read it.
+  /// For the same reason, it adds nothing once sbd began a paste during the launch (#1150). The messages then wait for
+  /// the next start.
   func noteEarlyExit(_ id: String, now: Int64) {
     guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, !e.facts.startedSinceLaunch,
-      Self.tickMayLaunch(e, now: now), !e.facts.exitedAtTrust, !e.facts.exitedAtServers,
-      e.facts.startupScreen == nil, e.pastesOpen == 0, codeModeReadDue(id, now: now) == nil
+      Self.tickMayLaunch(e, now: now), !e.facts.startupExitHoldsLaunch,
+      e.facts.startupScreen != .unread, e.pastesOpen == 0, codeModeReadDue(id, now: now) == nil
     else { return }
     noteCodeModeRefusalBeforeLaunch(id)
     // The read is still due when the session's host didn't answer it.
@@ -282,6 +285,8 @@ public final class Service {
       read.facts.codeModeRefusedLaunch != read.facts.lastLaunch, !pastedSinceLaunch(id)
     else { return }
     entries[id]?.resumeLaunch = .pending
+    // A start that failed since the launch already set the delay. A later failure with the same error doubles it.
+    if let failed = read.relaunchFailure, failed.launch == read.facts.lastLaunch { return }
     noteFailedRelaunch(id, APIError("claude exited before its SessionStart"), now: now)
   }
 
@@ -308,7 +313,8 @@ public final class Service {
     } else {
       logLine("can't start \(id) for its waiting message: \(text)")
     }
-    entries[id]?.relaunchFailure = RelaunchFailure(at: now, error: text, delayMs: delay)
+    let launch = entries[id]?.facts.lastLaunch
+    entries[id]?.relaunchFailure = RelaunchFailure(at: now, launch: launch, error: text, delayMs: delay)
   }
 
   /// Foundation prints the address of an underlying error, which differs each time.
@@ -2360,11 +2366,18 @@ public final class Service {
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
-  /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the tick does.
+  /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the
+  /// tick does. It also records `launch_ended` for a launch's claude whose end the log lacks. That end then comes
+  /// before the `sent` event of a new message in the log. An exit at a startup screen that sbd records later, as for a
+  /// dialog that the tick captured before claude exited, then does not hold back that message's launch. It leaves
+  /// `exited` to the tick, because that event also ends a turn, cards, and a decision question that still waits.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued.
   func settleExitedLaunch(_ id: String) {
     guard claudeState(id) == .stopped else { return }
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
+    if let f = entries[id]?.facts, f.lastLaunch != nil, f.launchEnd == nil {
+      record(id, SessionFacts.launchEndedEvent)
+    }
     noteCodeModeRefusalBeforeLaunch(id)
   }
 

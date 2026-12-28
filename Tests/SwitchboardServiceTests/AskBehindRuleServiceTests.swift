@@ -215,6 +215,54 @@ extension Service {
     }
   }
 
+  /// The send records the exit of a stopped claude whose end the log lacks. That exit came before the question, so
+  /// the question is still on its way.
+  @Test func anAskAfterAnExitThatSbdHadNotRecordedStaysPending() throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(.review)
+      try service.send(service.ack)
+      service.queue.sync { service.entries["s1"]!.facts.lastLaunch = nowMs() - 30_000 }
+
+      let ref = try #require(service.queue.sync { service.summary("s1") }.shownDecisions).ref
+
+      try service.send(
+        Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+
+      #expect(try service.count(of: SessionFacts.launchEndedEvent) == 1)
+      let exchange = try #require(service.queue.sync { service.entries["s1"]?.facts.decisionList?.exchanges.last })
+      #expect(exchange.pending)
+      #expect(exchange.error == nil)
+    }
+  }
+
+  /// The claude that the ask started exits before its SessionStart, and the tick starts another for the question,
+  /// which still waits in the queue.
+  @Test func aQuestionThatWaitsThroughAnEarlyExitStaysPending() throws {
+    try withService { service, _ in
+      try service.addDecisionsBehind(.review)
+      try service.send(service.ack)
+      let ref = try #require(service.queue.sync { service.summary("s1") }.shownDecisions).ref
+      try service.send(
+        Request(op: "decision-ask", args: ["session": "s1", "number": 1, "text": "Why?", "ref": .string(ref)]))
+      try #require(try service.count(of: "started") + service.count(of: "resumed") == 1)
+
+      let now = nowMs()
+      service.queue.sync {
+        service.entries["s1"]?.facts.lastLaunch = now - 60_000
+        service.mac.snapshot.panes[service.paneName("s1", .claude)] = nil
+        service.noteEarlyExit("s1", now: now)
+        service.relaunchIfDue("s1", now: now + Service.relaunchRetryMs)
+      }
+
+      try #require(try service.count(of: "started") + service.count(of: "resumed") == 2)
+      let e = try #require(service.queue.sync { service.entries["s1"] })
+      let exchange = try #require(e.facts.decisionList?.exchanges.last)
+      #expect(e.pending.count == 1)
+      #expect(exchange.pending)
+      #expect(exchange.error == nil)
+    }
+  }
+
   /// Records what `decision-ask` and the start of its clarifying turn record.
   private func startClarifying(_ service: Service) throws {
     let list = try #require(service.queue.sync { service.summary("s1") }.shownDecisions)

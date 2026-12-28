@@ -8,6 +8,28 @@ public enum StartupScreen: String, Codable, Sendable {
   case exited
 }
 
+/// The recorded end of the last launch's claude.
+public enum LaunchEnd: String, Codable, Sendable {
+  /// No message was sent since the end, apart from one that sends an earlier message again.
+  case ended
+  /// A message was sent since the end.
+  case sentSince
+}
+
+extension SessionFacts {
+  /// Whether claude exited at the trust dialog, the new MCP servers dialog, or a startup screen that sbd can't read,
+  /// and no message was sent since claude's recorded end. sbd then doesn't start claude again on its own for the
+  /// messages that waited. The order of the `sent` event and the first event that records the end decides, so an exit
+  /// at the screen that sbd records after both does not hold the message.
+  public var startupExitHoldsLaunch: Bool {
+    (exitedAtTrust || exitedAtServers || startupScreen == .exited) && launchEnd != .sentSince
+  }
+
+  mutating func noteLaunchEnd() {
+    if launchEnd == nil { launchEnd = .ended }
+  }
+}
+
 extension ClaudeScreen {
   /// What the screen of a claude that has sent no hook since its launch shows.
   public enum StartupReading: Equatable, Sendable {
