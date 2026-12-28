@@ -625,10 +625,10 @@ import Testing
       service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(4242)
       let message = try #require(service.entries["s1"]?.pending.first)
       service.entries["s1"]?.pending.removeFirst()
+      try service.queueMessage("s1", "next", by: .you)
       try #require(service.startPaste("s1", message))
       service.notePasted("s1", message, pastedAt: nowMs())
       #expect(service.entries["s1"]?.relaunchFailure == nil)
-      try service.queueMessage("s1", "next", by: .you)
       service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000
     }
     exit(service)
@@ -648,6 +648,7 @@ import Testing
       service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(4242)
       let message = try #require(service.entries["s1"]?.pending.first)
       service.entries["s1"]?.pending.removeFirst()
+      service.entries["s1"]?.pastesOpen += 1
       try #require(service.startPaste("s1", message))
       try service.queueMessage("s1", "next", by: .you)
       service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000
@@ -661,7 +662,10 @@ import Testing
     service.queue.sync { service.entries["s1"]?.facts.lastLaunch = nowMs() - 5_000 }
     try reportStart(service)
 
-    service.queue.sync { service.notePasted("s1", message, pastedAt: nowMs()) }
+    service.queue.sync {
+      service.notePasted("s1", message, pastedAt: nowMs())
+      service.entries["s1"]?.pastesOpen -= 1
+    }
     exit(service)
     for _ in 0..<2 { try b.tick() }
 
