@@ -302,6 +302,13 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       testDescription: "with the failed approval check among the runs left out",
       suites: [CheckSuite(1, [Run("Build", "SUCCESS")], unread: [Run(signOff, "FAILURE")])],
       gap: ApprovalGap(checks: [signOff], others: "SUCCESS")),
+    Commit(
+      testDescription: "in a later suite that lists the approval check's pass, beside another failed approval check",
+      suites: [
+        signOffSuite, CheckSuite(91, workflow: 90, [Run(signOff, "SUCCESS")], isCut: true),
+        CheckSuite(1, [Run(securitySignOff, "FAILURE")]),
+      ],
+      gap: ApprovalGap(checks: [securitySignOff], others: "SUCCESS")),
   ]
 
   @Test(arguments: ApprovalGapTests.cutRuns)
@@ -341,6 +348,12 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
         CheckSuite(1, workflow: nil, app: nil, [Run(signOff, "FAILURE")]),
         CheckSuite(2, workflow: nil, app: nil, [Run("Build", "SUCCESS")], isCut: true),
       ]),
+    Commit(
+      testDescription: "a later suite of the same app whose workflow is unknown",
+      suites: [signOffSuite, CheckSuite(91, workflow: nil, [Run("Build", "SUCCESS")], isCut: true)]),
+    Commit(
+      testDescription: "a later suite of the same workflow whose app is unknown",
+      suites: [signOffSuite, CheckSuite(91, workflow: 90, app: nil, [Run("Build", "SUCCESS")], isCut: true)]),
     Commit(
       testDescription: "another app's suite that leaves out a cancelled run",
       suites: [
@@ -629,7 +642,9 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       cancelled(
         "a later suite of another workflow that has not completed",
         CheckSuite(6, workflow: 11, status: "IN_PROGRESS", [])),
-      cancelled("a later suite without a status", CheckSuite(6, status: nil, [Run("Test (core)", "SUCCESS")])),
+      cancelled(
+        "a later suite without a status",
+        CheckSuite(6, status: nil, conclusion: "SUCCESS", [Run("Test (core)", "SUCCESS")])),
       Commit(
         testDescription: "a later suite of the same app, both without a workflow",
         suites: [
@@ -726,6 +741,24 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
   @Test(arguments: ApprovalGapTests.passedAgain)
   func aCheckThatPassedAgainGivesNoGap(_ commit: Commit) throws {
     #expect(try Self.read(commit, configured).approval == nil)
+  }
+
+  // MARK: The query
+
+  /// The parser reads a missing field as nil or false, so no other test fails when the query stops asking for one.
+  @Test func queryReadsTheFieldsThatTheGapNeeds() {
+    let query = GitHub.failedChecksQuery.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+
+    for field in [
+      "$after: String", "checkSuites(first: 100, after: $after)", "totalCount @include(if: $approval)",
+      "pageInfo @include(if: $approval) { hasNextPage endCursor }", "databaseId @include(if: $approval)",
+      "app @include(if: $approval) { databaseId }",
+      "status @include(if: $approval) conclusion @include(if: $approval)",
+      "workflowRun @include(if: $approval) { event workflow { databaseId } }",
+      "all: checkRuns(first: 100) @include(if: $approval) { pageInfo { hasNextPage } nodes { name conclusion } }",
+    ] {
+      #expect(query.contains(field), "\(field)")
+    }
   }
 
   // MARK: The rest of the read

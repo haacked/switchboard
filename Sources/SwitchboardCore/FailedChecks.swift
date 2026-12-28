@@ -176,10 +176,10 @@ extension ApprovalGap {
   private static let missingConclusions = ["ACTION_REQUIRED", "FAILURE"]
   private static let runningStates = ["EXPECTED", "IN_PROGRESS", "PENDING", "QUEUED", "WAITING"]
 
-  /// The gap of `commit`, a head commit of a failed checks response, whose check suites are `suites`, or nil unless the
-  /// response proves that only checks in `approvalChecks` fail its rollup. The response's counts cover every check run
-  /// and status, so a count above what the response lists gives nil, as does a state that sbd does not know. The gap
-  /// leaves out an approval check that passed again, and it is nil when no other approval check failed.
+  /// The gap of a head commit, or nil unless the read proves that only checks in `approvalChecks` fail its rollup.
+  /// `commit` is the commit in the last page's response, and `suites` holds the suites of every page. The counts cover
+  /// every check run and status, so a count above what the pages list gives nil, as does a state that sbd does not
+  /// know. The gap leaves out an approval check that passed again, and it is nil when no other approval check failed.
   init?(_ commit: JSON, suites: [JSON], approvalChecks: [String]) {
     let suites = suites.map(Suite.init)
     guard let listed = Self.listedFailures(commit, suites, approvalChecks),
@@ -188,13 +188,13 @@ extension ApprovalGap {
       let statuses = Self.counts(contexts["statusContextCountsByState"])
     else { return nil }
     func total(_ counts: [String: Int], _ states: [String]) -> Int { states.reduce(0) { $0 + counts[$1, default: 0] } }
-    guard listed.runs == total(runs, GitHub.failingConclusions),
-      listed.statuses.count == total(statuses, GitHub.failingStatuses),
+    guard listed.runCount == total(runs, GitHub.failingConclusions),
+      listed.statusNames.count == total(statuses, GitHub.failingStatuses),
       commit["checkSuites"]?["pageInfo"]?["hasNextPage"]?.bool != true,
       let cancelled = Self.replacedCancelledRuns(suites), cancelled.count == total(runs, ["CANCELLED"]),
       let failures = Self.unreplacedFailures(suites)
     else { return nil }
-    let missing = failures + listed.statuses
+    let missing = failures + listed.statusNames
     guard !missing.isEmpty else { return nil }
     let settled = GitHub.failingConclusions + GitHub.failingStatuses + ["CANCELLED"]
     let others = Set(runs.keys).union(statuses.keys).subtracting(settled)
@@ -207,7 +207,7 @@ extension ApprovalGap {
   /// not fail, or when one of them is anything but a missing approval, which rules a gap out whatever other suites hold.
   fileprivate static func listedFailures(
     _ commit: JSON, _ suites: [Suite], _ approvalChecks: [String]
-  ) -> (runs: Int, statuses: [String])? {
+  ) -> (runCount: Int, statusNames: [String])? {
     let runs = suites.flatMap(\.failures)
     let statuses = (commit["status"]?["contexts"]?.array ?? []).filter {
       GitHub.failingStatuses.contains($0["state"]?.string ?? "")
