@@ -256,8 +256,8 @@ import Testing
   /// A tmux whose joined capture of any pane prints `screen`. Its capture of the pane's rows prints `rows` between the
   /// cursor lines that `screenAndCursor` parses, or fails without `rows`. It logs each capture to a file beside itself
   /// as its last act, 20 ms after its start.
-  static func tmux(_ screen: String, rows: String?) -> String {
-    let cursor = "echo 'cursor 1 0 1 1 paste1 %1 pid7 dead0 mode0 off0 x0 own1'"
+  static func tmux(_ screen: String, rows: String?, dead: Bool = false) -> String {
+    let cursor = "echo 'cursor 1 0 1 1 paste1 %1 pid7 dead\(dead ? 1 : 0) mode0 off0 x0 own1'"
     let rows = rows.map { "sleep 0.02; \(cursor); cat <<'END'\n\($0)\nEND\n\(cursor)" } ?? "exit 1"
     return """
       case "$*" in
@@ -396,15 +396,28 @@ import Testing
     #expect(try checks(then: [Self.tmux(Self.dialog, rows: nil), Self.tmux]).known == [[], [false]])
   }
 
+  /// Claude can exit between the two captures, and tmux keeps the pane.
+  @Test func theRowsOfADeadPaneNeitherRecordNorEndTheCount() throws {
+    let dead = Self.tmux(Self.dialog, rows: Self.dialog, dead: true)
+
+    #expect(try checks(then: [dead, Self.tmux]).known == [[], [false]])
+  }
+
+  /// The card ends the count, so an unknown screen that follows the dialog starts its own.
   @Test(arguments: ["trust-355-plain", "servers-358-three"])
-  func aFailedCaptureOfTheRowsStillOpensTheCardOfADialog(_ fixture: String) throws {
+  func aFailedCaptureOfTheRowsStillOpensTheCardOfADialogAndEndsTheCount(_ fixture: String) throws {
     try withClaudeAtTheDialog { service, stub in
+      Self.check(service)
+      try #require(service.queue.sync { service.entries["s1"]?.unreadStartup != nil })
       try writeStub(stub, Self.tmux(try screenFixture(fixture), rows: nil))
 
       Self.check(service)
 
-      let hasCard = service.queue.sync { service.entries["s1"]?.facts.startupDialogCard != nil }
+      let (hasCard, counts) = service.queue.sync {
+        (service.entries["s1"]?.facts.startupDialogCard != nil, service.entries["s1"]?.unreadStartup != nil)
+      }
       #expect(hasCard)
+      #expect(!counts)
     }
   }
 

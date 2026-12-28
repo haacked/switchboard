@@ -18,7 +18,8 @@ extension Service {
   }
 
   /// Takes what one check read on the screen that `launch` showed. It records that sbd can't read the screen once that
-  /// has lasted `startupScreenMs`, and that it can once a later check reads the screen. A blank screen changes nothing.
+  /// has lasted `startupScreenMs`, and that it can once a later check reads the screen. A blank screen changes nothing,
+  /// unless a startup card is open.
   /// `now` is a time at which claude was seen running, before the check captured the screen. `captured` is a time
   /// after the capture. A count runs from the `captured` of its first check to the `now` of a later one, so it never
   /// exceeds the time that a running claude showed the screen.
@@ -26,7 +27,8 @@ extension Service {
   func noteStartupScreen(
     _ id: String, _ reading: ClaudeScreen.StartupReading, launch: Int64?, now: Int64, captured: Int64
   ) {
-    guard reading != .blank, let f = entries[id]?.facts, f.lastLaunch == launch, !f.hookSinceLaunch
+    guard let f = entries[id]?.facts, f.lastLaunch == launch, !f.hookSinceLaunch,
+      reading != .blank || f.startupDialogCard != nil
     else { return }
     // An open card already sends the user to the session.
     guard reading == .unknown, f.startupDialogCard == nil else {

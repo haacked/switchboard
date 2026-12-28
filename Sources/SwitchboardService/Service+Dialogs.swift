@@ -14,7 +14,7 @@ extension Service {
   /// The screen of the Claude pane of each session that `due` picks and whose claude runs, with the session's last
   /// launch. `seen` is when the read of the snapshot that shows claude running began. Claude can end after it. It picks
   /// on the state queue and captures the screens off it, so the caller must not hold the queue. With `rows`, a second
-  /// capture reads the pane with one row per line, and `rows` is nil when that capture fails.
+  /// capture reads the pane with one row per line, and `rows` is nil when that capture fails or shows an ended claude.
   func claudeScreens(
     rows: Bool = false, _ due: (Entry) -> Bool
   ) -> [(id: String, launch: Int64?, seen: Int64, screen: String, rows: String?)] {
@@ -28,7 +28,8 @@ extension Service {
     }
     return picked.compactMap { s in
       guard let screen = try? s.site.screen(s.pane) else { return nil }
-      return (s.id, s.launch, s.seen, screen, rows ? (try? s.site.screenAndCursor(s.pane))?.text : nil)
+      let pane = rows ? try? s.site.screenAndCursor(s.pane) : nil
+      return (s.id, s.launch, s.seen, screen, pane.flatMap { $0.dead ? nil : $0.text })
     }
   }
 
