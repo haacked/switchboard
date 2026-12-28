@@ -1007,15 +1007,6 @@ private func withScreenTmux(
   try withReadyService(host: ["tmux": .string("\(folder)/tmux")]) { b, service, _ in try body(b, service, folder) }
 }
 
-/// A machine that answers every command with one result.
-private struct CannedMachine: InertMachine {
-  var result: CommandResult
-
-  func run(
-    _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
-  ) throws -> CommandResult { result }
-}
-
 /// A screen of a pane on a host decides whether a dialog closed and whether the prompt box is empty. A tmux
 /// command that its timeout ends exits 0 with no output, which must not read as an empty screen.
 @Suite struct RemoteScreenGuardTests {

@@ -94,8 +94,13 @@ import Testing
   }
 }
 
-/// Records each command instead of running it. A command with an argument in `failing` exits 1. `if-shell` prints
-/// `typing`.
+/// How a host's answer to a command is lost.
+enum LostAnswer: CaseIterable {
+  case linkDropped, timedOut
+}
+
+/// Records each command instead of running it. A command with an argument in `failing` exits 1, and one with the argument
+/// in `losing` gets no answer. `if-shell` prints `typing`.
 private final class RecordingMachine: InertMachine, @unchecked Sendable {
   private let lock = NSLock()
   private let failing: Set<String>
@@ -103,13 +108,15 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   private let screen: String?
   private let display: String?
   private let typing: String
+  private let losing: (arg: String, loss: LostAnswer)?
   private var recorded: [(executable: String, args: [String], env: [String: String]?, input: Data?)] = []
 
   init(
     failing: Set<String> = ["failing"], inCopyMode: Bool = false, screen: String? = nil, display: String? = nil,
-    typing: String = "typed\n"
+    typing: String = "typed\n", losing: (arg: String, loss: LostAnswer)? = nil
   ) {
     self.typing = typing
+    self.losing = losing
     self.failing = failing
     self.inCopyMode = inCopyMode
     self.screen = screen
@@ -124,6 +131,10 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> CommandResult {
     lock.withLock { recorded.append((executable, args, env, input)) }
+    if let losing, args.contains(losing.arg) {
+      if losing.loss == .linkDropped { throw APIError("the link dropped") }
+      return CommandResult(status: 143, stdout: "", stderr: "", timedOut: true)
+    }
     if !failing.isDisjoint(with: args) {
       return CommandResult(status: 1, stdout: "", stderr: "no such command\n")
     }
@@ -361,6 +372,84 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
 
     #expect(error?.description == "tmux \(failing): no such command")
     #expect(!commands(machine).contains(Self.enter))
+  }
+
+  // MARK: A paste with a mark
+
+  private static let mark = "12-345"
+
+  /// One tmux call presses Enter and saves the mark, so the mark is there exactly when Enter ran.
+  @Test func aPasteWithAMarkSavesItInTheCommandThatPressesEnter() throws {
+    let machine = RecordingMachine()
+
+    try host(machine).paste("a", "hello", mark: Self.mark)
+
+    let enter = TmuxCommand(Self.enter.args + [";", "set-option", "-t", "=a:", "@sb-entered", Self.mark])
+    #expect(commands(machine) == [Self.readMode, Self.loadBuffer("hello"), Self.pasteBuffer, enter])
+  }
+
+  @Test(arguments: ["paste-buffer", "Enter"], LostAnswer.allCases)
+  func aLostAnswerToACommandThatTypesIsAnUnansweredPaste(_ command: String, _ loss: LostAnswer) {
+    let machine = RecordingMachine(losing: (command, loss))
+
+    #expect(throws: TerminalHost.NoAnswer.self) { try host(machine).paste("a", "hello", mark: Self.mark) }
+
+    #expect(commands(machine).last?.args.contains(command) == true, "sbd typed on after a lost answer")
+  }
+
+  /// These commands come before the first one that types.
+  @Test(arguments: ["cancel", "load-buffer"], LostAnswer.allCases)
+  func aLostAnswerBeforeThePasteTypesIsAnOrdinaryError(_ command: String, _ loss: LostAnswer) {
+    let machine = RecordingMachine(inCopyMode: true, losing: (command, loss))
+
+    #expect {
+      try host(machine).paste("a", "hello", mark: Self.mark)
+    } throws: { !($0 is TerminalHost.NoAnswer) }
+  }
+
+  @Test(arguments: ["cancel", "load-buffer", "paste-buffer", "Enter"])
+  func aCommandThatTmuxRefusesIsAnOrdinaryErrorWithAMark(_ command: String) {
+    let machine = RecordingMachine(failing: [command], inCopyMode: true)
+
+    #expect(throws: APIError.self) { try host(machine).paste("a", "hello", mark: Self.mark) }
+  }
+
+  @Test(arguments: ["paste-buffer", "Enter"], LostAnswer.allCases)
+  func aLostAnswerWithoutAMarkIsAnOrdinaryError(_ command: String, _ loss: LostAnswer) {
+    let machine = RecordingMachine(losing: (command, loss))
+
+    #expect(throws: APIError.self) { try host(machine).paste("a", "hello") }
+  }
+
+  /// Whether the mark is the session's, or nil for an answer that does not say.
+  @Test(
+    arguments: [
+      ("the same mark", 0, "sessiona entered12-345\n", "", true),
+      ("another mark", 0, "sessiona entered11-300\n", "", false),
+      ("a mark that starts with this one", 0, "sessiona entered12-3456\n", "", false),
+      ("a mark that this one starts with", 0, "sessiona entered12-34\n", "", false),
+      ("no mark", 0, "sessiona entered\n", "", false),
+      ("a missing session", 0, "session entered\n", "", false),
+      ("a missing pane", 1, "", "can't find pane: a", false),
+      ("no server", 1, "", "no server running on /tmp/s", false),
+      ("a missing socket", 1, "", "error connecting to /tmp/s (No such file or directory)", false),
+      ("no output", 0, "", "", nil),
+      ("a cut mark", 0, "sessiona entered12-345", "", nil),
+      ("a cut name", 0, "session", "", nil),
+      ("another session", 0, "sessionb entered12-345\n", "", nil),
+      ("another failure", 1, "", "lost server", nil),
+      ("a status that a signal gives", 143, "sessiona entered12-345\n", "", nil),
+    ] as [(String, Int32, String, String, Bool?)])
+  func readsWhetherEnterRan(_ what: String, status: Int32, stdout: String, stderr: String, entered: Bool?) throws {
+    let machine = CannedMachine(
+      result: CommandResult(status: status, stdout: stdout, stderr: stderr, timedOut: status == 143))
+    let host = host(RecordingMachine())
+
+    if let entered {
+      #expect(try host.entered("a", mark: Self.mark, on: machine) == entered)
+    } else {
+      #expect(throws: (any Error).self) { try host.entered("a", mark: Self.mark, on: machine) }
+    }
   }
 
   // MARK: Held text
@@ -703,5 +792,64 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
 
     #expect(try host.screen("a").contains("abcdxyz"))
     #expect(try !host.run(["list-buffers"]).contains("sb-held"))
+  }
+}
+
+/// The mark of a paste on a real tmux.
+@Suite(.enabled(if: findExecutable("tmux") != nil), .timeLimit(.minutes(1))) struct TerminalHostMarkTests {
+  private static let reader = "printf ready; exec cat"
+
+  private func withHost(_ body: (TerminalHost) throws -> Void) throws {
+    let host = try TerminalHost(home: Home(path: try TestHome.make()), config: Config())
+    defer { _ = try? TestHome.reap((host.socket as NSString).deletingLastPathComponent) }
+    try host.create("a", cwd: "/tmp", env: [:], command: Self.reader)
+    try body(host)
+  }
+
+  @Test func aPasteLeavesItsMarkAndTheNextOneReplacesIt() throws {
+    try withHost { host in
+      #expect(try !host.entered("a", mark: "1-1", on: LocalMachine()))
+
+      try host.paste("a", "hello", mark: "1-1")
+      #expect(try host.entered("a", mark: "1-1", on: LocalMachine()))
+      #expect(try !host.entered("b", mark: "1-1", on: LocalMachine()))
+
+      try host.paste("a", "hello", mark: "2-2")
+      #expect(try !host.entered("a", mark: "1-1", on: LocalMachine()))
+      #expect(try host.entered("a", mark: "2-2", on: LocalMachine()))
+    }
+  }
+
+  @Test func anEnterThatFailsLeavesTheOldMark() throws {
+    try withHost { host in
+      try host.paste("a", "hello", mark: "1-1")
+
+      // The target of `send-keys` is missing, and the one of `set-option` is not.
+      #expect(throws: APIError.self) {
+        try host.run(["send-keys", "-t", "=b:", "Enter", ";", "set-option", "-t", "=a:", "@sb-entered", "2-2"])
+      }
+
+      #expect(try host.entered("a", mark: "1-1", on: LocalMachine()))
+    }
+  }
+
+  @Test func theMarkOutlivesThePanesProgram() throws {
+    try withHost { host in
+      try host.paste("a", "hello", mark: "1-1")
+
+      try host.run(["respawn-pane", "-k", "-t", "=a:", Self.reader])
+      try host.run(["split-window", "-t", "=a:", Self.reader])
+
+      #expect(try host.entered("a", mark: "1-1", on: LocalMachine()))
+    }
+  }
+
+  @Test func aServerThatIsGoneHasNoMark() throws {
+    try withHost { host in
+      try host.paste("a", "hello", mark: "1-1")
+      try host.run(["kill-server"])
+
+      #expect(try !host.entered("a", mark: "1-1", on: LocalMachine()))
+    }
   }
 }

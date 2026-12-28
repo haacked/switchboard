@@ -49,7 +49,7 @@ public final class Service {
     var facts = SessionFacts()
     /// Messages that wait for a paste: for a turn to end, for claude to start, or for a paused session's resume.
     /// Each end of a turn, each SessionStart, and sbd's start pastes the oldest one. A stopped claude's
-    /// messages wait for its next launch.
+    /// messages wait for its next launch. A message with an open paste waits for the check of that paste first.
     var pending: [QueuedMessage] = []
     /// When the tick first saw a running claude that no SessionStart reported.
     var unreportedSince: Int64?
@@ -67,7 +67,8 @@ public final class Service {
       let now = nowMs()
       // `pastesOpen` already counts a paste that started and has not ended, so the list adds only the ended ones.
       // `inFlight` can mark one of these same messages, so it counts only when nothing else does.
-      let onItsWay = inFlight != nil || unconfirmedPastes.waits(now: now)
+      // `pending` already holds the message of an open paste.
+      let onItsWay = !holdsOpenPaste && (inFlight != nil || unconfirmedPastes.waits(now: now))
       return max(pastesOpen + unconfirmedPastes.endedCount(now: now), onItsWay ? 1 : 0)
     }
     /// The conversation that the user asked to clear, while the clear waits for claude to exit. A restart of sbd
@@ -206,6 +207,9 @@ public final class Service {
     static func sentField(_ id: Int64?) -> JSON { id.map { .number(Double($0)) } ?? .null }
     /// Whether the user sent it with `sb send --run-here`.
     var runHere: Bool { sent?.data["runHere"]?.bool == true }
+    /// The message's last paste, when the session's host did not say whether it ran. sbd pastes the message again only
+    /// after the checks in `Service+UnansweredPaste.swift`.
+    var unanswered: UnansweredPaste?
   }
 
   /// Whether a message is queued for the session or on its way, so a prompt sent now could land in its turn.
@@ -270,7 +274,7 @@ public final class Service {
   /// for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the dead pane
   /// for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it reads that
   /// pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have read it.
-  /// For the same reason, it adds nothing once sbd began a paste during the launch (#1150). The messages then wait for
+  /// For the same reason, it adds nothing once sbd began a paste during the launch. The messages then wait for
   /// the next start.
   func noteEarlyExit(_ id: String, now: Int64) {
     guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, !e.facts.startedSinceLaunch,
@@ -736,7 +740,7 @@ public final class Service {
       let replay = try replayed(session)
       var e = Entry(session: session)
       e.facts = replay.facts
-      e.pending = replay.pending.map { restored($0, session.id) }
+      e.pending = replay.pending.map { restored($0, session) }
       e.unconfirmedPastes = replay.unconfirmedPastes
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
       e.launchSent = try lastLaunchSent(session.id, replay.facts)
@@ -2871,6 +2875,11 @@ public final class Service {
       else { return }
       // The facts of a session whose host sbd can't read may be old. The reconcile delivers after it.
       guard claudeState(id) != .unknown else { return }
+      // The check types nothing, so it doesn't wait until claude is ready.
+      if let message = e.pending.first(where: \.hasOpenPaste) {
+        checkOpenPaste(id, message)
+        return
+      }
       let now = nowMs()
       guard readyForPaste(id, now: now) else {
         if e.facts.live, !e.facts.turnRunning, let start = Self.settleStart(e), start >= (e.facts.lastLaunch ?? 0) {
@@ -2907,8 +2916,12 @@ public final class Service {
   }
 
   /// The queued message that the replay of the log rebuilt, with its `sent` event.
-  private func restored(_ message: WaitingMessage, _ id: String) -> QueuedMessage {
-    QueuedMessage(text: message.text, sent: sentEvent(id, eventId: message.sent, text: message.text))
+  /// On a host, an earlier paste of it may have run after sbd recorded `requeued`.
+  private func restored(_ message: WaitingMessage, _ session: Session) -> QueuedMessage {
+    let pasting = session.host == nil ? nil : message.pasting.flatMap { try? store.event(id: $0) }
+    return QueuedMessage(
+      text: message.text, sent: sentEvent(session.id, eventId: message.sent, text: message.text),
+      unanswered: pasting.map { UnansweredPaste(pasting: $0, pastedAt: $0.t, requeued: true) })
   }
 
   /// A message whose paste started before sbd stopped, with what its `pasting` event recorded.
@@ -2918,6 +2931,8 @@ public final class Service {
     var pasted: String
     /// Whether the log holds the message's `pasting` event.
     var started: Bool
+    /// What the paste saved in tmux when Enter ran, or nil when the log lacks its `pasting` event.
+    var mark: String?
     /// The transcript and its size when the paste started.
     var transcript: String?
     var offset: UInt64
@@ -2942,7 +2957,8 @@ public final class Service {
       let pasting = try message.pasting.flatMap { try store.event(id: $0) }
       return UncertainPaste(
         message: message, pasted: pastedText(message.text, id),
-        started: pasting != nil, transcript: pasting?.data["transcript"]?.string,
+        started: pasting != nil, mark: pasting.map(UnansweredPaste.mark),
+        transcript: pasting?.data["transcript"]?.string,
         offset: UInt64(pasting?.data["transcript_bytes"]?.int ?? 0),
         conversation: adapter(of: id).conversation)
     }
@@ -2952,7 +2968,9 @@ public final class Service {
   /// UserPromptSubmit. `pasting` reaches the log before the paste starts, so
   /// a restart never pastes a message that may have arrived. `delivered`
   /// follows only a paste that succeeded. A failed paste records `requeued`
-  /// and puts the message back at the front of the session's queue. A paste
+  /// and puts the message back at the front of the session's queue. When a
+  /// host did not say whether the paste ran, the message goes back too, and
+  /// `checkOpenPaste` records the outcome. A paste
   /// also submits text that the user left in claude's prompt box, so a
   /// message waits at the front of the queue until the box shows empty. It also waits while `awaitsHeldText`.
   /// `notePromptBox` tells the user when no box shows for long.
@@ -2966,6 +2984,7 @@ public final class Service {
     entries[id]?.pastesOpen += 1
     let site = try? site(of: id)
     let terminals = try? site?.terminals()
+    let onHost = site?.hostName != nil
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
     let followsMove = entries[id]?.facts.launchFollowsMove == true
     let launch = entries[id]?.facts.lastLaunch
@@ -2991,11 +3010,18 @@ public final class Service {
       // claude can finish the turn before the paste returns. A test can make the gate after that turn. The paste reads
       // the gate before it records `pasting`, which keeps that gate from holding it.
       let holdsDelivered = gateIsClosed("hold-delivered")
-      guard queue.sync(execute: { startPaste(id, message) }) != nil else { return }
+      guard let message = settledForPaste(id, message, pastedAt: pastedAt),
+        let pasting = queue.sync(execute: { startPaste(id, message) })
+      else { return }
       do {
-        try terminals.paste(name, parts?.text ?? text, attachments: parts?.paths)
+        try terminals.paste(
+          name, parts?.text ?? text, attachments: parts?.paths,
+          mark: onHost ? UnansweredPaste.mark(pasting) : nil)
         if holdsDelivered { waitAtGate("hold-delivered") }
         queue.async { self.notePasted(id, message, pastedAt: pastedAt) }
+      } catch let error as TerminalHost.NoAnswer {
+        logLine("can't tell whether \(id) got a message: \(error)")
+        queue.async { self.noteUnansweredPaste(id, message, pasting: pasting, pastedAt: pastedAt) }
       } catch {
         logLine("can't paste into \(id): \(error)")
         queue.async { self.noteFailedPaste(id, message) }
@@ -3004,13 +3030,11 @@ public final class Service {
   }
 
   /// Records `delivered` for the message of the paste that started at `pastedAt`.
-  private func notePasted(_ id: String, _ message: QueuedMessage, pastedAt: Int64) {
+  func notePasted(_ id: String, _ message: QueuedMessage, pastedAt: Int64) {
     record(id, "delivered", .object(message.eventData))
     // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
     // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
-    if SlashCommand.isBuiltIn(prompt: message.text), entries[id]?.inFlight?.sent == pastedAt {
-      entries[id]?.inFlight = nil
-    }
+    if SlashCommand.isBuiltIn(prompt: message.text) { endFlight(id, of: pastedAt) }
   }
 
   /// Puts the message of a paste that tmux failed back in the queue and records `requeued`.
@@ -3021,7 +3045,7 @@ public final class Service {
   }
 
   /// Puts the message back at the front of the session's queue and tries again after `delay` seconds.
-  private func requeue(_ id: String, _ message: QueuedMessage, after delay: Double = 1) {
+  func requeue(_ id: String, _ message: QueuedMessage, after delay: Double = 1) {
     entries[id]?.inFlight = nil
     entries[id]?.pending.insert(message, at: 0)
     deliverPending(id, after: delay)
@@ -3029,8 +3053,8 @@ public final class Service {
 
   /// Checks that the log holds the message's `sent` event, then records
   /// `pasting` with the transcript's path and size, so that a restart looks
-  /// for the message only in what claude wrote after it. It returns that
-  /// event. A rolled-back
+  /// for the message only in what claude wrote after it. It returns the
+  /// `pasting` event. A rolled-back
   /// transaction can leave a message without its `sent` event, and SQLite
   /// can give the event's id to a later row, so the check also compares the
   /// session, the time, the kind, and the text. It returns nil and drops

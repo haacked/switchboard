@@ -291,13 +291,18 @@ extension Service {
           pastes: try unsettled[e.session.id].map { try uncertainPastes(e.session.id, $0) } ?? [])
       }
     }
+    let terminals = try site.terminals()
     for check in checks {
       let id = check.session.id
       let (tail, landed): (TranscriptTail?, [Bool]) = try site.confirmed("the transcript of \(id)") { machine in
         let transcript = try transcriptFile(check.session, named: check.named, on: machine)
         return (
           transcript?.tail(),
-          check.pastes.map { $0.landed(in: $0.transcript ?? transcript?.path, on: machine) }
+          check.pastes.map { paste in
+            // The transcript shows no built-in command and no message that waits in claude's own queue.
+            let entered = paste.mark.flatMap { try? terminals.entered(paneName(id, .claude), mark: $0, on: machine) }
+            return entered == true || paste.landed(in: paste.transcript ?? transcript?.path, on: machine)
+          }
         )
       }
       queue.sync {
@@ -360,7 +365,11 @@ extension Service {
       // A migrated session holds its queued messages, so its pause comes before the deliveries.
       migrateSnoozes(pendingSnoozes, now: nowMs())
       for id in ids {
-        if case .running = claudeState(id) { deliverPending(id, after: 0) }
+        if case .running = claudeState(id) {
+          deliverPending(id, after: 0)
+        } else if entries[id]?.holdsOpenPaste == true {
+          deliverPending(id, after: 0)
+        }
       }
     }
   }

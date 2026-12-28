@@ -499,6 +499,26 @@ extension DecisionClarifyVerdictTests {
     #expect(!exchange.pending)
   }
 
+  /// The question's prompt arrives after sbd recorded `requeued`, and sbd then records `delivered` without a paste.
+  @Test func aRequeuedQuestionThatIsFoundDeliveredFilesTheReply() throws {
+    var a = try Asked(.needsYou)
+    a.send()
+
+    track(
+      &a.facts,
+      [
+        Event(id: 8, session: "s1", t: 303, kind: "requeued", data: ["text": .string(askMessage)]),
+        promptEvent(9, t: 310, askMessage),
+        stop(10, 320, ClarifyStart.needsYou.clarifyingReply),
+        Event(id: 11, session: "s1", t: 321, kind: "delivered", data: ["text": .string(askMessage)]),
+      ])
+
+    let exchange = try #require(a.facts.decisionList?.exchanges.first)
+    #expect(exchange.reply == ClarifyStart.needsYou.clarifyingReply)
+    #expect(exchange.error == nil)
+    #expect(!exchange.pending)
+  }
+
   /// What came before a prompt that is not the question, while the question has not been pasted.
   enum BeforePaste: String, CaseIterable, Sendable, CustomTestStringConvertible {
     /// sbd chose to paste, but the paste waits until claude's prompt box shows empty.
