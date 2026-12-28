@@ -46,7 +46,7 @@ extension Service {
   /// The refusal for a session that asks sbd to act when its turn ends while sbd can't see its turns, or nil. sbd
   /// learns of a turn's start and end only from the agent's hooks. A stopped agent runs no turn.
   func unseenTurnRefusal(_ id: String) -> APIError? {
-    guard let e = entries[id], claudeState(id) != .stopped, e.facts.hooksMissing || !e.facts.hookSinceLaunch
+    guard let e = entries[id], claudeState(id) != .stopped, e.facts.hidesTurns
     else { return nil }
     return APIError(
       "\(e.session.mention) has sent sbd no hook since its agent started, so sbd can't tell when its turn ends")

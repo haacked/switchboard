@@ -60,10 +60,14 @@ public final class Service {
     /// `load` sets it from `SessionFacts.promptOnItsWaySince`, which the log keeps for a launch prompt and a paste.
     var inFlight: InFlight?
     /// Whether a message is queued for the session, or sbd pasted or launched one that claude has not confirmed.
-    var hasMessageOnItsWay: Bool { !pending.isEmpty || hasUnconfirmedMessage }
-    /// Whether sbd pasted or launched a message that claude has not confirmed. Another prompt clears `inFlight`, so this
+    var hasMessageOnItsWay: Bool { !pending.isEmpty || unconfirmedMessages > 0 }
+    /// How many messages sbd pasted or launched that claude has not confirmed. Another prompt clears `inFlight`, so this
     /// also reads the pastes. A paste that claude never confirms counts as `UnconfirmedPastes` says.
-    var hasUnconfirmedMessage: Bool { inFlight != nil || pastesOpen > 0 || unconfirmedPastes.waits(now: nowMs()) }
+    var unconfirmedMessages: Int {
+      let now = nowMs()
+      let onItsWay = inFlight != nil || unconfirmedPastes.waits(now: now)
+      return max(pastesOpen + unconfirmedPastes.endedCount(now: now), onItsWay ? 1 : 0)
+    }
     /// The conversation that the user asked to clear, while the clear waits for claude to exit. A restart of sbd
     /// drops it.
     var clearRequest: ConversationMark?
@@ -200,7 +204,7 @@ public final class Service {
   /// claude that exits before its SessionStart leaves its queue for that next launch or for the tick's. A start that
   /// waits behind the live cap does count, because a send then only adds to the queue that the start delivers.
   func messageWaiting(_ e: Entry, now: Int64) -> Bool {
-    if promptInFlight(e, now: now) { return true }
+    if e.pastesOpen > 0 || promptInFlight(e, now: now) { return true }
     guard !e.pending.isEmpty else { return false }
     return e.queuedSince != nil || e.session.startHold != nil || claudeState(e.session.id) != .stopped
   }
@@ -712,6 +716,7 @@ public final class Service {
       var e = Entry(session: session)
       e.facts = replay.facts
       e.pending = replay.pending.map { QueuedMessage(text: $0) }
+      e.unconfirmedPastes = replay.unconfirmedPastes
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
       e.launchSent = try lastLaunchSent(session.id, replay.facts)
       e.events = replay.events
@@ -756,6 +761,12 @@ public final class Service {
     itemSources = workItemSources(config.extensions)
     extensions.load(config.extensions.installed)
     argoCD = ArgoCDAuth(settings: config.argocd)
+    // The steps above take time, so each paste's time starts after them. `facts.live` alone is not enough, because sbd can
+    // have missed a SessionStart. `claudeState` alone is not enough, because it is `.stopped` when the process read failed.
+    for (id, e) in entries {
+      entries[id]!.unconfirmedPastes.sbdRestarted(
+        now: nowMs(), agentMayRun: e.facts.live || claudeState(id) != .stopped)
+    }
     // The deliveries change `entries` on the state queue, so they start after load's own changes.
     queue.async { [self] in
       loading = false

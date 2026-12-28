@@ -13,20 +13,44 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
     public let text: String
     /// When sbd started to type, when the paste ended, or when a turn last ended, whichever came last.
     public var since: Int64
+    /// The size of the agent's transcript when sbd started to type, or 0 when there was none.
+    public var offset: UInt64
+    /// Whether the paste ended.
+    public var ended = false
 
     func counts(now: Int64) -> Bool { now - since < UnconfirmedPastes.windowMs }
   }
 
   public var pastes: [Paste] = []
 
+  /// The event that confirms a paste of a Codex without hooks. Its data is what `taken` returns.
+  public static let takenEvent = "paste-taken"
+
+  /// The data of the event for `paste`, whose message a read of the rollout up to `size` found.
+  public static func taken(_ paste: Paste, size: UInt64) -> JSON {
+    ["text": .string(paste.text), "offset": .number(Double(paste.offset)), "size": .number(Double(size))]
+  }
+
+  private static func bytes(_ event: Event, _ key: String) -> UInt64 { UInt64(max(0, event.data[key]?.int ?? 0)) }
+
   public init() {}
 
   /// Whether claude can still hold a pasted message that it has not submitted, and that a stop would drop.
   public func waits(now: Int64) -> Bool { pastes.contains { $0.counts(now: now) } }
 
+  /// How many of the pastes that `waits` counts have ended.
+  public func endedCount(now: Int64) -> Int { pastes.count { $0.ended && $0.counts(now: now) } }
+
   /// Starts the time of each paste again.
   public mutating func restart(now: Int64) {
     for index in pastes.indices { pastes[index].since = now }
+  }
+
+  /// Marks each paste as ended, because a paste does not outlast the sbd that ran it. sbd misses the hooks of the time
+  /// when it did not run, so with `agentMayRun`, the time of each paste starts again.
+  public mutating func sbdRestarted(now: Int64, agentMayRun: Bool) {
+    for index in pastes.indices { pastes[index].ended = true }
+    if agentMayRun { restart(now: now) }
   }
 
   /// Folds the event into `facts` and then into the list. `now` is the time from which a paste counts.
@@ -43,26 +67,48 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
       pastes = []
     case "pasting" where !SlashCommand.isBuiltIn(prompt: text):
       // While no turn runs, claude holds no older message for longer than `windowMs`.
-      if !facts.turnRunning { pastes.removeAll { !$0.counts(now: now) } }
-      pastes.append(Paste(text: text, since: now))
-    case "delivered":
-      if let index = pastes.lastIndex(where: { $0.text == text }) { pastes[index].since = now }
+      if !facts.turnRunning, !facts.hidesTurns { pastes.removeAll { !$0.counts(now: now) } }
+      pastes.append(Paste(text: text, since: now, offset: Self.bytes(event, "transcript_bytes")))
+    case "delivered", "delivery_unknown":
+      if let index = pastes.lastIndex(where: { $0.text == text }) {
+        pastes[index].since = now
+        pastes[index].ended = true
+      }
     case "requeued":
       if let index = pastes.lastIndex(where: { $0.text == text }) { pastes.remove(at: index) }
     case "UserPromptSubmit" where !event.fromSubagent:
       // A payload without a prompt shows no text that claude submitted, so it confirms no paste.
       if let prompt = event.data["prompt"]?.string { confirm(prompt) }
+    case Self.takenEvent:
+      confirm(text, offset: Self.bytes(event, "offset"), readTo: Self.bytes(event, "size"))
     default:
       break
     }
   }
 
-  /// Removes the oldest paste that claude submitted as `prompt`, and the ones before it, because claude submits
-  /// messages in order. A prompt that no paste typed removes none. A paste types its text unchanged, so a prompt with
-  /// `/plan ` or white space before that text is another prompt. No prompt confirms a paste with images, because
-  /// claude shows `[Image #n]` where the paste's text holds a path.
+  /// Removes the oldest paste that claude submitted as `prompt`, and the ones before it. A prompt that no paste typed
+  /// removes none. A paste types its text unchanged, so a prompt with `/plan ` or white space before that text is
+  /// another prompt. No prompt confirms a paste with images, because claude shows `[Image #n]` where the paste's text
+  /// holds a path.
   private mutating func confirm(_ prompt: String) {
-    guard let index = pastes.firstIndex(where: { InboxRequest.isPrompt(prompt, ofPaste: $0.text) }) else { return }
+    removeThrough { InboxRequest.isPrompt(prompt, ofPaste: $0.text) }
+  }
+
+  /// Removes the paste whose message a read of the transcript up to `size` found, and the ones before it. A later paste
+  /// with the same text then needs a message of its own, past `size`.
+  private mutating func confirm(_ text: String, offset: UInt64, readTo size: UInt64) {
+    guard removeThrough({ $0.text == text && $0.offset == offset }) else { return }
+    for index in pastes.indices where pastes[index].text == text {
+      pastes[index].offset = max(pastes[index].offset, size)
+    }
+  }
+
+  /// Removes the oldest paste that matches, and the ones before it, because an agent submits messages in order. It
+  /// returns whether one matched.
+  @discardableResult
+  private mutating func removeThrough(_ matches: (Paste) -> Bool) -> Bool {
+    guard let index = pastes.firstIndex(where: matches) else { return false }
     pastes.removeSubrange(...index)
+    return true
   }
 }

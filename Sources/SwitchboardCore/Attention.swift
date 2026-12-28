@@ -417,6 +417,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Whether the claude that the last launch started has reported its SessionStart.
   public var startedSinceLaunch: Bool { (lastStart ?? 0) >= (lastLaunch ?? 0) }
 
+  /// Whether the agent runs none of sbd's hooks, or has sent none since its launch. `turnRunning` is then false during a
+  /// turn too.
+  public var hidesTurns: Bool { hooksMissing || !hookSinceLaunch }
+
   private mutating func applyInterventions(_ event: Event) {
     var log = interventions.value
     log.apply(event)

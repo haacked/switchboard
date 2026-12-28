@@ -59,6 +59,12 @@ private func refusal(_ body: () throws -> Void) -> String? {
   }
 }
 
+/// Records a paste to the conversation that ended and that claude has not submitted.
+private func land(_ text: String, _ service: Service) {
+  service.record(conversation, "pasting", ["text": .string(text)])
+  service.record(conversation, "delivered", ["text": .string(text)])
+}
+
 /// The removal guard for a conversation's own waits and schedules, at both check points, and the checks that keep
 /// `manager-end` to the user.
 @Suite struct ConversationEndGuardTests {
@@ -355,6 +361,87 @@ private func refusal(_ body: () throws -> Void) -> String? {
     }
   }
 
+  /// What the conversation holds, and how many messages the refusal then counts.
+  static let unconfirmed: [Named<(Int, @Sendable (Service) -> Void)>] = [
+    holding("two landed pastes", 2) {
+      land("the deploy finished", $0)
+      land("check #123", $0)
+    },
+    holding("two landed pastes with the same text", 2) {
+      land("check #123", $0)
+      land("check #123", $0)
+    },
+    holding("a landed paste and one whose delivery is unknown", 2) {
+      land("the deploy finished", $0)
+      $0.record(conversation, "pasting", ["text": "check #123"])
+      $0.record(conversation, "delivery_unknown", ["text": "check #123"])
+    },
+    holding("a landed paste and an open one that has not started", 2) {
+      land("the deploy finished", $0)
+      $0.entries[conversation]?.pastesOpen = 1
+    },
+    holding("a landed paste and an open one that started", 2) {
+      land("the deploy finished", $0)
+      $0.entries[conversation]?.pastesOpen = 1
+      $0.record(conversation, "pasting", ["text": "check #123"])
+    },
+    holding("an open paste that started", 1) {
+      $0.entries[conversation]?.pastesOpen = 1
+      $0.entries[conversation]?.inFlight = Service.InFlight(nowMs())
+      $0.record(conversation, "pasting", ["text": "check #123"])
+    },
+    holding("a landed paste that is still marked in flight", 1) {
+      $0.entries[conversation]?.inFlight = Service.InFlight(nowMs())
+      land("check #123", $0)
+    },
+    holding("a launch's prompt", 1) { $0.entries[conversation]?.inFlight = Service.InFlight(nowMs()) },
+    holding("a paste whose window ended beside one that waits", 1) {
+      land("the deploy finished", $0)
+      land("check #123", $0)
+      $0.entries[conversation]?.unconfirmedPastes.pastes[0].since = nowMs() - Service.inFlightMs - 1
+    },
+  ]
+
+  private static func holding(
+    _ name: String, _ count: Int, _ hold: @escaping @Sendable (Service) -> Void
+  ) -> Named<(Int, @Sendable (Service) -> Void)> { Named(name, (count, hold)) }
+
+  /// How many lines of the refusal stand for a message that claude has not confirmed.
+  private func unconfirmedLines(_ text: String) -> Int {
+    text.components(separatedBy: "\n").filter { $0 == "  a message that claude has not confirmed yet" }.count
+  }
+
+  @Test(arguments: unconfirmed)
+  func theRefusalCountsEachUnconfirmedMessageOnce(_ row: Named<(Int, @Sendable (Service) -> Void)>) throws {
+    let (count, hold) = row.value
+    try withSessions { service in
+      service.queue.sync { hold(service) }
+
+      let error = refusal { try service.queue.sync { try service.refuseConversationRemoval(conversation) } }
+
+      let text = try #require(error)
+      #expect(text.contains(count == 1 ? "has 1 message on its" : "has \(count) messages on their"), "\(text)")
+      #expect(unconfirmedLines(text) == count, "\(text)")
+    }
+  }
+
+  @Test func theRefusalCountsQueuedAndUnconfirmedMessagesTogether() throws {
+    try withSessions { service in
+      service.queue.sync {
+        service.entries[conversation]?.pending = [Service.QueuedMessage(text: "rebase on main", sent: nil)]
+        land("the deploy finished", service)
+        land("check #123", service)
+      }
+
+      let error = refusal { try service.queue.sync { try service.refuseConversationRemoval(conversation) } }
+
+      let text = try #require(error)
+      #expect(text.contains("has 3 messages on their way"), "\(text)")
+      #expect(text.contains("  rebase on main\n"), "\(text)")
+      #expect(unconfirmedLines(text) == 2, "\(text)")
+    }
+  }
+
   /// The message check comes first, because `--drop` can't name a message.
   @Test func dropsDoNotLetAQueuedMessageGo() throws {
     try withSessions { service in
@@ -580,6 +667,10 @@ private func refusal(_ body: () throws -> Void) -> String? {
 
       try restarted.load()
       let entry = try #require(restarted.queue.sync { restarted.entries[conversation] })
+      let windowEnd = AfterPaste.pastingAt + Service.inFlightMs
+      let readyAt = restarted.queue.sync {
+        [windowEnd - 1, windowEnd].map { restarted.readyForPaste(conversation, now: $0) }
+      }
       let atEntry = refusal { _ = try restarted.removalEntry(conversation, resolving: [], for: .rm) }
       let atForget = refusal {
         try restarted.queue.sync { try restarted.forgetSession(conversation, resolving: []) }
@@ -587,7 +678,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
 
       if after.refuses {
         #expect(entry.inFlight?.since == AfterPaste.pastingAt)
-        #expect(!restarted.messageWaiting(entry, now: AfterPaste.pastingAt + Service.inFlightMs))
+        #expect(readyAt == [false, true], "before and at the end of the window")
         let text = try #require(atEntry)
         #expect(text.contains("has 1 message"), Comment(rawValue: text))
         #expect(text.contains("a message that claude has not confirmed yet"), Comment(rawValue: text))
@@ -599,6 +690,29 @@ private func refusal(_ body: () throws -> Void) -> String? {
         #expect(atForget == nil, Comment(rawValue: atForget ?? ""))
         #expect(restarted.queue.sync { restarted.entries[conversation] } == nil)
       }
+    }
+  }
+
+  /// No paste is open after a restart, so each unconfirmed one counts. sbd settles a sent message without its
+  /// `delivered` while it starts. A log can also hold a `pasting` that nothing settles, as `firstLanded` false says.
+  @Test(arguments: [AfterPaste.delivered, .pastingOnly], [true, false])
+  func aRestartedSbdCountsEachUnconfirmedPaste(_ second: AfterPaste, firstLanded: Bool) throws {
+    try withService { service, home in
+      try service.store.save(session(conversation, .manager))
+      let first = (firstLanded ? ["pasting", "delivered"] : ["pasting"]).map {
+        Event(session: conversation, t: created + 1_100, kind: $0, data: ["text": "check #123"])
+      }
+      let events = second.events()
+      for event in Array(events.prefix(2)) + first + Array(events.dropFirst(2)) { _ = try service.store.append(event) }
+      let restarted = try Service(home: home, sbPath: "/usr/bin/true")
+      defer { for link in restarted.sites.all.values.map(\.link) { link.disconnect() } }
+
+      try restarted.load()
+      let error = refusal { try restarted.queue.sync { try restarted.refuseConversationRemoval(conversation) } }
+
+      let text = try #require(error)
+      #expect(text.contains("has 2 messages on their way"), "\(text)")
+      #expect(unconfirmedLines(text) == 2, "\(text)")
     }
   }
 

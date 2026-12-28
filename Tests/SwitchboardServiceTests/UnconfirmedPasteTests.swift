@@ -16,17 +16,78 @@ private final class PasteBench {
   let h: FailedRemovalHarness
   var service: Service { h.service }
 
-  init(config: [String: JSON] = [:]) throws {
-    h = try FailedRemovalHarness(config: config.merging(["testClock": true]) { $1 })
-    // The removal job never gets to its checks and its stop.
-    close("hold-removal")
-    var s = Session(id: id, name: "self", cwd: try h.folder(), claudeSessionId: "c-\(id)", created: 5)
-    s.started = true
-    s.agent = .codex
-    try h.add(s)
+  convenience init(config: [String: JSON] = [:]) throws {
+    try self.init(agent: .codex, thread: "c-\(id)", config: config)
     try send(.hook("SessionStart", ["source": "startup"]))
     try takeTurn("Start.", "p1")
     try #require(notIdle == nil && !dropsMessage)
+  }
+
+  /// A session of the agent that sbd has recorded nothing for.
+  private init(agent: Agent?, thread: String, config: [String: JSON] = [:]) throws {
+    h = try FailedRemovalHarness(config: config.merging(["testClock": true]) { $1 })
+    // The removal job never gets to its checks and its stop.
+    close("hold-removal")
+    var s = Session(id: id, name: "self", cwd: try h.folder(), claudeSessionId: thread, created: 5)
+    s.started = true
+    s.agent = agent
+    if agent == .codex {
+      s.claudeConfigDir = "\(h.home.path)/codex"
+      try FileManager.default.createDirectory(atPath: "\(h.home.path)/codex", withIntermediateDirectories: true)
+    }
+    try h.add(s)
+  }
+
+  /// A session whose agent runs as `child`, after the events. A SessionStart hook would make sbd read the processes
+  /// again and lose `child`, so the caller passes SessionStart as an event.
+  convenience init(
+    running child: Process, agent: Agent? = .codex, thread: String = "c-\(id)", after events: [SelfRemovalStep]
+  ) throws {
+    try self.init(agent: agent, thread: thread)
+    let pid = Int(child.processIdentifier)
+    service.queue.sync {
+      service.mac.snapshot.panes[service.paneName(id, .claude)] = live(pid)
+      service.mac.snapshot.claudePids[id] = pid
+    }
+    for event in events { try send(event) }
+    // sbd takes a prompt that has the launch's time for the launch's own prompt.
+    let launched = nowMs()
+    while nowMs() == launched { usleep(200) }
+  }
+
+  /// A Codex session that launched without a prompt and sent no hook, with an adopted thread whose rollout holds
+  /// `rollout`. `missing` says whether sbd recorded `hooks-missing`.
+  static func hookless(_ child: Process, missing: Bool = true, rollout: [String] = []) throws -> PasteBench {
+    let b = try PasteBench(
+      running: child, thread: "",
+      after: [.event("started", ["prompt": .null]), .event("running", [:])]
+        + (missing ? [.event("hooks-missing", [:])] : []))
+    try b.adoptThread(rollout)
+    return b
+  }
+
+  static let thread = "01941d3a-7c00-7000-8000-000000000001"
+
+  var rolloutPath: String {
+    "\(h.home.path)/codex/sessions/2026/12/02/rollout-2026-12-02T10-00-00-\(Self.thread).jsonl"
+  }
+
+  /// Gives the session its thread, whose rollout holds the lines.
+  func adoptThread(_ lines: [String]) throws {
+    let folder = (rolloutPath as NSString).deletingLastPathComponent
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    try lines.joined().write(toFile: rolloutPath, atomically: true, encoding: .utf8)
+    service.queue.sync { service.entries[id]!.session.claudeSessionId = Self.thread }
+    try send(.event("thread-adopted", ["thread": .string(Self.thread), "transcript_path": .string(rolloutPath)]))
+  }
+
+  /// Adds the lines to the thread's rollout, and makes sbd read it as the tick does.
+  func readRollout(adding lines: [String]) throws {
+    let file = try #require(FileHandle(forWritingAtPath: rolloutPath))
+    defer { try? file.close() }
+    try file.seekToEnd()
+    try file.write(contentsOf: Data(lines.joined().utf8))
+    service.followCodexRollouts()
   }
 
   func close(_ gate: String) { FileManager.default.createFile(atPath: "\(h.home.path)/\(gate)", contents: nil) }
@@ -72,6 +133,38 @@ private final class PasteBench {
     }
   }
 
+  /// Ends each window, and also the one of the last message, which a UserPromptSubmit would clear.
+  func endEveryWindow() {
+    endWindows()
+    service.queue.sync { service.entries[id]!.inFlight = nil }
+  }
+
+  /// Checks that only the hold for a Codex without hooks is left, and that the schedules, the idle stop, and the
+  /// delivery do not read it.
+  func expectOnlyARemovalWaits(_ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation) {
+    endEveryWindow()
+    expectAMessageWaits(comment, sourceLocation: sourceLocation)
+    let (inFlight, waiting) = service.queue.sync {
+      let e = service.entries[id]!
+      return (service.promptInFlight(e, now: nowMs()), service.messageWaiting(e, now: nowMs()))
+    }
+    #expect(!inFlight, comment, sourceLocation: sourceLocation)
+    #expect(!waiting, comment, sourceLocation: sourceLocation)
+  }
+
+  /// Why each caller that waits for a message would leave the session alone long after its last activity.
+  func waiters() -> (schedule: String?, idleStop: Bool, liveCap: Bool) {
+    service.queue.sync {
+      let e = service.entries[id]!
+      let now = nowMs() + Int64(service.config.idleStopSeconds) * 1000 + 60_000
+      let input = service.stopInput(e, jobs: 0, now: now)
+      return (
+        service.pasteBlocker(id, e, now: now), !service.stopPolicy.idleStopDue(input, now: now),
+        service.stopPolicy.capOrder([input], now: now).isEmpty
+      )
+    }
+  }
+
   /// Reads the end of a turn in the rollout, past the size that the last `pasting` event holds.
   func noteRolloutTurnEnd() {
     noteRolloutTurnEnd(at: .max, earlier: nil)
@@ -87,8 +180,9 @@ private final class PasteBench {
   /// Pastes the text with that many images attached.
   func paste(_ text: String, images: Int) throws {
     let paths = (0..<images).map { "\(h.home.attachmentsFolder(id))/shot\($0).png" }.joined(separator: " ")
-    try paste(images == 0 ? text : text.isEmpty ? paths : "\(text)\n\(paths)")
-    try #require(unconfirmed?.count == 1)
+    let full = images == 0 ? text : text.isEmpty ? paths : "\(text)\n\(paths)"
+    try paste(full)
+    try #require(unconfirmed == [full])
   }
 
   /// Opens a permission card for a call whose PreToolUse sbd missed, and returns the card's id.
@@ -97,9 +191,11 @@ private final class PasteBench {
     return Int(try #require(service.queue.sync { service.entries[id]?.facts.cards.last?.id }))
   }
 
+  var promptOnItsWaySince: Int64? { service.queue.sync { service.entries[id]?.facts.promptOnItsWaySince } }
+
   var turnRunning: Bool { service.queue.sync { service.entries[id]?.facts.turnRunning == true } }
 
-  var unconfirmed: [String]? { service.queue.sync { service.entries[id]?.unconfirmedPastes.pastes.map(\.text) } }
+  var unconfirmed: [String]? { service.queue.sync { service.entries[id]?.unconfirmedPastes.texts } }
 
   var notIdle: String? { service.queue.sync { service.notIdle(service.entries[id]!)?.description } }
 
@@ -126,6 +222,72 @@ private final class PasteBench {
   }
 
   func applyAtTurnEnd() { service.queue.sync { service.applyAtTurnEnd(id, now: nowMs()) } }
+}
+
+/// A line of a Codex rollout.
+private func rolloutLine(_ payload: JSON) -> String {
+  JSON.object(["timestamp": "2026-12-02T10:00:00.000Z", "type": "event_msg", "payload": payload]).text + "\n"
+}
+
+/// The rollout lines of a turn that the prompt started and that ended.
+private func rolloutTurn(_ prompt: String) -> [String] {
+  [
+    rolloutLine(["type": "user_message", "message": .string(prompt)]),
+    rolloutLine(["type": "agent_message", "message": "Done."]),
+    rolloutLine(["type": "task_complete", "last_agent_message": "Done."]),
+  ]
+}
+
+/// What happens to the session in a test that compares the running sbd with a replay of its log.
+enum PasteMove: Sendable {
+  case paste(String)
+  case send(SelfRemovalStep)
+  /// The answer to a new permission card.
+  case answerCard(JSON)
+}
+
+private func history(_ name: String, _ moves: [PasteMove]) -> Named<[PasteMove]> { Named(name, moves) }
+
+private let histories: [Named<[PasteMove]>] = [
+  history("its own prompt", [.paste("one"), .send(.prompt("one", "p2")), .send(.stop("p2"))]),
+  history("another prompt", [.paste("one"), .send(.prompt("two", "p2")), .send(.stop("p2"))]),
+  history(
+    "two pastes with the same text",
+    [.paste("ok"), .paste("ok"), .send(.prompt("ok", "p2")), .send(.stop("p2")), .send(.prompt("ok", "p3"))]),
+  history("a failed paste", [.paste("one"), .paste("two"), .send(.event("requeued", ["text": "two"])), .paste("two")]),
+  history("an unknown delivery", [.paste("one"), .send(.event("delivery_unknown", ["text": "one"]))]),
+  history("delivered twice", [.paste("one"), .paste("one"), .send(.event("delivered", ["text": "one"]))]),
+  history("a denial", [.paste("one"), .send(.prompt("two", "p2")), .answerCard(["behavior": "deny"])]),
+  history("an interrupt", [.paste("one"), .answerCard(["interrupted": true])]),
+  history(
+    "a subagent",
+    [
+      .paste("one"), .send(.hook("UserPromptSubmit", ["prompt": "one", "agent_id": "agent-1"])),
+      .send(.hook("Stop", ["agent_id": "agent-1"])),
+    ]),
+  history("/clear", [.paste("one"), .send(.hook("SessionEnd", ["reason": "clear"]))]),
+  history("an exit and a relaunch", [.paste("one"), .send(.event("exited", [:])), .send(.event("resumed", [:]))]),
+  history("a built-in command", [.paste("one"), .paste("/compact"), .send(.prompt("two", "p2"))]),
+]
+
+/// Whether a session's log and its pane show a claude when sbd starts, and whether the windows then start again.
+enum LoadedClaude: String, CaseIterable, Sendable, CustomTestStringConvertible {
+  /// The log shows a live claude, and tmux lists no pane, as when the read of the processes failed.
+  case liveInTheLog
+  /// sbd missed the SessionStart after a `/clear`.
+  case onlyInItsPane
+  case clearedWithoutAPane
+  case exited
+
+  var restarts: Bool { self == .liveInTheLog || self == .onlyInItsPane }
+
+  var lastEvent: (kind: String, data: JSON)? {
+    switch self {
+    case .liveInTheLog: nil
+    case .onlyInItsPane, .clearedWithoutAPane: ("SessionEnd", ["reason": "clear"])
+    case .exited: ("exited", [:])
+    }
+  }
 }
 
 private let turnEnds: [Named<SelfRemovalStep>] = [
@@ -444,9 +606,7 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
     let folder = try makeShortTempFolder()
     defer { try? FileManager.default.removeItem(atPath: folder) }
     let tmux = "\(folder)/tmux"
-    try "#!/bin/sh\ncase \" $* \" in *\" load-buffer \"*) exit 1 ;; esac\n".write(
-      toFile: tmux, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmux)
+    try writeStub(tmux, "case \" $* \" in *\" load-buffer \"*) exit 1 ;; esac")
     let b = try PasteBench(config: ["tmux": .string(tmux)])
 
     b.queuePaste("keep this session")
@@ -576,6 +736,294 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
     try b.takeTurn("second", "p2")
 
     b.expectNoMessageWaits()
+  }
+
+  // MARK: A restart of sbd
+
+  @Test(arguments: histories) func theLogRebuildsTheListOfTheRunningSbd(_ history: Named<[PasteMove]>) throws {
+    let b = try PasteBench()
+
+    for (i, move) in history.value.enumerated() {
+      switch move {
+      case .paste(let text): try b.paste(text)
+      case .send(let step): try b.send(step)
+      case .answerCard(let answer):
+        let card: JSON = ["card": .number(Double(try b.openPermissionCard()))]
+        try b.send(.event("answered", .object((card.object ?? [:]).merging(answer.object ?? [:]) { $1 })))
+      }
+
+      let events = try b.service.queue.sync { try b.service.store.events(session: id) }
+      let rebuilt = SessionReplay.replaying(events, session: try #require(b.h.session())).unconfirmedPastes
+      #expect(rebuilt.texts == b.unconfirmed, "after step \(i + 1)")
+    }
+  }
+
+  /// The windows of the log ended long ago. claude can still submit the message, unless it stopped.
+  @Test(arguments: LoadedClaude.allCases)
+  func aRestartGivesTheMessageOfAClaudeThatMayRunMoreTime(_ claude: LoadedClaude) throws {
+    try withSleepingChild { child in
+      let folder = try makeShortTempFolder()
+      defer { try? FileManager.default.removeItem(atPath: folder) }
+      let tmux = "\(folder)/tmux"
+      let pane = claude == .onlyInItsPane ? "\(id)-claude\\t\(child.processIdentifier)\\t0\\t0\\n" : ""
+      try writeStub(tmux, "case \" $* \" in *\" list-panes \"*) printf '\(pane)' ;; esac")
+      try withService(config: ["tmux": .string(tmux)]) { service, home in
+        let start = nowMs() - 120_000
+        try service.store.save(session(id, .work))
+        var events: [(String, JSON)] = [
+          ("SessionStart", ["source": "startup"]), ("pasting", ["text": "keep this session"]),
+          ("delivered", ["text": "keep this session"]), ("UserPromptSubmit", ["prompt": "another prompt"]),
+        ]
+        if let last = claude.lastEvent { events.append(last) }
+        for (i, (kind, data)) in events.enumerated() {
+          _ = try service.store.append(Event(session: id, t: start + Int64(i), kind: kind, data: data))
+        }
+        let restarted = try Service(home: home, sbPath: "/usr/bin/true")
+        defer { for link in restarted.sites.all.values.map(\.link) { link.disconnect() } }
+
+        try restarted.load()
+
+        let entry = try #require(restarted.queue.sync { restarted.entries[id] })
+        #expect(entry.unconfirmedPastes.texts == ["keep this session"])
+        #expect(entry.unconfirmedPastes.waits(now: nowMs()) == claude.restarts)
+      }
+    }
+  }
+
+  // MARK: A Codex without hooks
+
+  /// sbd can't see whether codex took the message, so no time limit ends the wait. It recorded `hooks-missing`, or
+  /// codex has not sent a SessionStart since its launch.
+  @Test(arguments: [true, false])
+  func aMessageToACodexWithoutHooksHoldsARemovalPastItsWindow(missing: Bool) throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, missing: missing)
+      b.expectNoMessageWaits("before the paste")
+
+      try b.paste("keep this session")
+
+      b.expectOnlyARemovalWaits()
+    }
+  }
+
+  @Test func theLaunchPromptOfACodexWithoutHooksHoldsARemovalUntilItsTurnEnds() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench(
+        running: child,
+        after: [.event("started", ["prompt": "go"]), .event("running", [:]), .event("hooks-missing", [:])])
+      b.expectOnlyARemovalWaits("while the prompt is on its way")
+
+      try b.send(.event("rollout-turn-ended", [:]))
+
+      b.expectNoMessageWaits("after its turn")
+    }
+  }
+
+  /// The user can type a message ahead of sbd's in Codex's own queue, and its turn can run for long.
+  @Test(arguments: ["another message", "keep this session, please"])
+  func theEndOfAnotherTurnLeavesTheMessageOfACodexWithoutHooksWaiting(_ prompt: String) throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.paste("keep this session")
+
+      try b.readRollout(adding: rolloutTurn(prompt))
+
+      try #require(b.promptOnItsWaySince == nil, "the read noted no turn end")
+      #expect(b.unconfirmed == ["keep this session"])
+      b.expectOnlyARemovalWaits()
+    }
+  }
+
+  /// `adopted` says whether sbd knew the thread when it pasted. A first message starts the thread.
+  @Test(arguments: [true, false])
+  func theRolloutsUserMessageConfirmsTheMessageOfACodexWithoutHooks(adopted: Bool) throws {
+    try withSleepingChild { child in
+      let b = try PasteBench(
+        running: child, thread: "",
+        after: [.event("started", ["prompt": .null]), .event("running", [:]), .event("hooks-missing", [:])])
+      if adopted { try b.adoptThread(rolloutTurn("Start.")) }
+      try b.paste("keep this session")
+      if !adopted { try b.adoptThread([]) }
+      b.expectOnlyARemovalWaits("before codex took it")
+
+      try b.readRollout(adding: rolloutTurn("keep this session"))
+
+      #expect(b.unconfirmed == [])
+      b.expectNoMessageWaits("after its turn")
+    }
+  }
+
+  /// codex took the message when its turn started. The turn still holds the removal until it ends.
+  @Test func theUserMessageConfirmsTheMessageBeforeItsTurnEnds() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.paste("keep this session")
+
+      try b.readRollout(adding: Array(rolloutTurn("keep this session").prefix(1)))
+
+      #expect(b.unconfirmed == [])
+      b.expectOnlyARemovalWaits("while the turn runs")
+    }
+  }
+
+  @Test func theSameTextBeforeThePasteDoesNotConfirmIt() throws {
+    try withSleepingChild { child in
+      let before = rolloutTurn("keep this session")
+      let b = try PasteBench.hookless(child, rollout: before)
+      try b.paste("keep this session")
+      let pasting = try b.service.queue.sync { try b.service.store.events(session: id, kinds: ["pasting"]) }
+      try #require(pasting.last?.data["transcript_bytes"]?.int == before.joined().utf8.count)
+
+      try b.readRollout(adding: rolloutTurn("another message"))
+
+      #expect(b.unconfirmed == ["keep this session"])
+      b.expectOnlyARemovalWaits()
+    }
+  }
+
+  @Test func oneUserMessageOfTheRolloutConfirmsOneOfTwoIdenticalMessages() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.paste("ok")
+      try b.paste("ok")
+
+      try b.readRollout(adding: rolloutTurn("ok"))
+      #expect(b.unconfirmed == ["ok"])
+      b.expectOnlyARemovalWaits("after the first")
+
+      try b.readRollout(adding: rolloutTurn("another message"))
+      #expect(b.unconfirmed == ["ok"], "a later read found the first one again")
+      b.expectOnlyARemovalWaits("after another turn")
+
+      try b.readRollout(adding: rolloutTurn("ok"))
+      #expect(b.unconfirmed == [])
+      b.expectNoMessageWaits("after the second")
+    }
+  }
+
+  /// Codex takes messages in order.
+  @Test func theRolloutsUserMessageConfirmsTheOlderMessagesToo() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      for text in ["first", "second", "third"] { try b.paste(text) }
+
+      try b.readRollout(adding: rolloutTurn("second"))
+
+      #expect(b.unconfirmed == ["third"])
+      b.expectOnlyARemovalWaits()
+    }
+  }
+
+  /// The rollout holds the text of a message without the paths of its images.
+  @Test func theRolloutConfirmsAMessageWithAnImageByItsText() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.paste("look at this", images: 1)
+
+      try b.readRollout(adding: rolloutTurn("look at this"))
+
+      #expect(b.unconfirmed == [])
+      b.expectNoMessageWaits()
+    }
+  }
+
+  @Test func anotherUserMessageDoesNotConfirmAMessageThatIsOnlyAnImage() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.paste("", images: 1)
+
+      try b.readRollout(adding: rolloutTurn("another message"))
+
+      #expect(b.unconfirmed?.count == 1)
+      b.expectOnlyARemovalWaits()
+    }
+  }
+
+  @Test func aCodexWithHooksHoldsNoRemovalPastTheWindow() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench(
+        running: child, after: [.event("started", ["prompt": .null]), .event("SessionStart", ["source": "startup"])])
+      try b.paste("keep this session")
+
+      b.endEveryWindow()
+
+      b.expectNoMessageWaits()
+    }
+  }
+
+  /// Claude Code runs sbd's hooks, so only Codex can hold a removal without a time limit.
+  @Test func aClaudeWithoutASessionStartHoldsNoRemovalPastTheWindow() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench(
+        running: child, agent: nil, after: [.event("started", ["prompt": .null]), .event("running", [:])])
+      try b.send(.event("pasting", ["text": "keep this session"]))
+      try b.send(.event("delivered", ["text": "keep this session"]))
+      try #require(b.dropsMessage)
+
+      b.endEveryWindow()
+
+      b.expectNoMessageWaits()
+    }
+  }
+
+  @Test func aCodexThatExitedHoldsNoRemovalPastTheWindow() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child)
+      try b.paste("keep this session")
+      b.expectOnlyARemovalWaits("while codex runs")
+
+      b.service.queue.sync {
+        b.service.mac.snapshot.panes[b.service.paneName(id, .claude)] = nil
+        b.service.mac.snapshot.claudePids[id] = nil
+      }
+      try b.send(.event("exited", [:]))
+
+      b.expectNoMessageWaits("after codex exited")
+    }
+  }
+
+  @Test func aBuiltInCommandToACodexWithoutHooksHoldsNoRemoval() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child)
+
+      try b.paste("/compact")
+
+      b.expectNoMessageWaits()
+    }
+  }
+
+  // MARK: An open paste
+
+  /// The paste can wait behind others for longer than its window.
+  @Test func anOpenPasteHoldsTheSchedulesTheIdleStopAndTheLiveCap() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench(
+        running: child, after: [.event("started", ["prompt": .null]), .event("SessionStart", ["source": "startup"])])
+      b.close("hold-paste")
+      b.queuePaste("keep this session")
+      let old = nowMs() - Service.inFlightMs - 1
+      b.service.queue.sync { b.service.entries[id]!.inFlight?.since = old }
+
+      let open = b.waiters()
+      #expect(open.schedule == "a message is on its way")
+      #expect(open.idleStop)
+      #expect(open.liveCap)
+      let (waiting, inFlight) = b.service.queue.sync {
+        let e = b.service.entries[id]!
+        return (b.service.messageWaiting(e, now: nowMs()), b.service.promptInFlight(e, now: nowMs()))
+      }
+      #expect(waiting)
+      #expect(!inFlight, "the end of a turn reads this, and an open paste does not count there")
+
+      try b.open("hold-paste")
+      try b.finishPastes()
+      try b.takeTurn("keep this session", "p2")
+
+      let done = b.waiters()
+      #expect(done.schedule == nil)
+      #expect(!done.idleStop)
+      #expect(!done.liveCap)
+    }
   }
 
   // MARK: Built-in commands

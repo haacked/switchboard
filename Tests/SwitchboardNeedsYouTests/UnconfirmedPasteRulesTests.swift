@@ -1,0 +1,408 @@
+import Foundation
+import Testing
+
+@testable import SwitchboardCore
+
+private let window = UnconfirmedPastes.windowMs
+private let message = "keep this session"
+
+/// One event of a session's log: its time, its kind, and its data.
+struct PasteLogStep: Sendable {
+  var t: Int64
+  var kind: String
+  var data: JSON
+
+  init(_ t: Int64, _ kind: String, _ data: JSON = [:]) {
+    self.t = t
+    self.kind = kind
+    self.data = data
+  }
+
+  static func pasting(_ t: Int64, _ text: String = message) -> PasteLogStep {
+    PasteLogStep(t, "pasting", ["text": .string(text)])
+  }
+  static func delivered(_ t: Int64, _ text: String = message) -> PasteLogStep {
+    PasteLogStep(t, "delivered", ["text": .string(text)])
+  }
+  static func requeued(_ t: Int64, _ text: String = message) -> PasteLogStep {
+    PasteLogStep(t, "requeued", ["text": .string(text)])
+  }
+  static func prompt(_ t: Int64, _ text: String = "another prompt") -> PasteLogStep {
+    PasteLogStep(t, "UserPromptSubmit", ["prompt": .string(text)])
+  }
+  static func stop(_ t: Int64) -> PasteLogStep { PasteLogStep(t, "Stop", ["last_assistant_message": "Done."]) }
+}
+
+/// The log's events, with the ids 1, 2, 3, and so on. A card has the id of the event that opened it.
+private func eventLog(_ steps: [PasteLogStep]) -> [Event] {
+  steps.enumerated().map { Event(id: Int64($0 + 1), session: "s1", t: $1.t, kind: $1.kind, data: $1.data) }
+}
+
+/// Folds the events in as sbd does while it runs. Each one arrives `late` ms after its own time.
+private func fold(_ steps: [PasteLogStep], late: Int64 = 0) -> UnconfirmedPastes {
+  var facts = SessionFacts()
+  var pastes = UnconfirmedPastes()
+  for event in eventLog(steps) { pastes.apply(event, with: &facts, now: event.t + late) }
+  return pastes
+}
+
+private func times(_ pastes: UnconfirmedPastes) -> [Int64] { pastes.pastes.map(\.since) }
+
+/// The payload of a UserPromptSubmit that does not submit the pasted message "ok".
+private let promptsThatAreNotTheMessage: [Named<JSON>] = [
+  Named("a subagent's prompt", ["prompt": "ok", "agent_id": "agent-1"]),
+  Named("a hook without a prompt", [:]),
+  Named("a prompt that is no string", ["prompt": 5]),
+  Named("a prompt with the plan command", ["prompt": "/plan ok"]),
+  Named("a longer prompt", ["prompt": "ok, and rebase too"]),
+]
+
+/// The log of a paste, another turn, and the answer to that turn's permission card.
+private func cardHistory(_ answer: JSON, turnRan: Bool) -> [PasteLogStep] {
+  let opened: [PasteLogStep] =
+    [.pasting(1_000), .prompt(2_000)] + (turnRan ? [] : [.stop(3_000)])
+    + [PasteLogStep(4_000, "PermissionRequest", ["tool_name": "Bash", "tool_input": ["command": "make test"]])]
+  let card: JSON = ["card": .number(Double(opened.count))]
+  return opened + [
+    PasteLogStep(50_000, "answered", .object((card.object ?? [:]).merging(answer.object ?? [:]) { $1 }))
+  ]
+}
+
+/// The rules that keep a pasted message in the list until claude submits it (#1157, #1189).
+@Suite struct UnconfirmedPasteRulesTests {
+  // MARK: Adding
+
+  @Test func aPasteCountsFromTheTimeThatTheCallerGives() {
+    let pastes = fold([.pasting(1_000)], late: 700)
+
+    #expect(pastes.texts == [message])
+    #expect(times(pastes) == [1_700])
+  }
+
+  @Test func aPasteKeepsTheFullTextWithItsImagePaths() {
+    let text = "look at this\n/tmp/sb/attachments/s1/shot0.png"
+
+    #expect(fold([.pasting(1_000, text)]).texts == [text])
+  }
+
+  @Test(arguments: ["/compact", "/compact keep the plan", "/clear"])
+  func aBuiltInCommandAddsNoPaste(_ command: String) {
+    #expect(fold([.pasting(1_000, command), .delivered(1_100, command)]).texts.isEmpty)
+  }
+
+  @Test func aSkillCommandAddsAPaste() {
+    #expect(fold([.pasting(1_000, "/code-review")]).texts == ["/code-review"])
+  }
+
+  @Test func theListLeavesTheFactsAsTheEventsAloneMakeThem() {
+    let events = eventLog([
+      .pasting(1_000), .delivered(1_100), .prompt(2_000), .stop(3_000), .prompt(4_000, message), .stop(5_000),
+    ])
+    var folded = SessionFacts()
+    var pastes = UnconfirmedPastes()
+
+    for event in events { pastes.apply(event, with: &folded, now: event.t + 5) }
+
+    #expect(folded == facts(events))
+  }
+
+  // MARK: The window
+
+  @Test func aPasteWaitsUntilItsWindowEnds() {
+    let pastes = fold([.pasting(1_000)])
+
+    #expect(pastes.waits(now: 1_000 + window - 1))
+    #expect(!pastes.waits(now: 1_000 + window))
+  }
+
+  @Test func anEmptyListDoesNotWait() {
+    #expect(!UnconfirmedPastes().waits(now: 0))
+  }
+
+  @Test func onePasteInsideItsWindowIsEnough() {
+    let pastes = fold([.prompt(500), .pasting(1_000, "old"), .pasting(60_000, "new")])
+
+    #expect(pastes.texts == ["old", "new"])
+    #expect(pastes.waits(now: 60_001))
+  }
+
+  // MARK: Confirmation
+
+  @Test func itsOwnPromptRemovesThePaste() {
+    #expect(fold([.pasting(1_000), .delivered(1_100), .prompt(2_000, message)]).texts.isEmpty)
+  }
+
+  @Test func anotherPromptRemovesNoPaste() {
+    let pastes = fold([.pasting(1_000), .delivered(1_100), .prompt(2_000)])
+
+    #expect(pastes.texts == [message])
+    #expect(times(pastes) == [1_100])
+  }
+
+  @Test func aPromptRemovesTheOlderPastesToo() {
+    let pastes = fold([
+      .pasting(1_000, "first"), .pasting(2_000, "second"), .pasting(3_000, "third"), .prompt(4_000, "second"),
+    ])
+
+    #expect(pastes.texts == ["third"])
+  }
+
+  @Test func aPromptRemovesTheOldestOfTwoPastesWithTheSameText() {
+    let pastes = fold([.pasting(1_000), .pasting(2_000), .prompt(3_000, message)])
+
+    #expect(pastes.texts == [message])
+    #expect(times(pastes) == [2_000])
+  }
+
+  @Test(arguments: promptsThatAreNotTheMessage)
+  func aPromptThatIsNotTheMessageRemovesNoPaste(_ prompt: Named<JSON>) {
+    #expect(fold([.pasting(1_000, "ok"), PasteLogStep(2_000, "UserPromptSubmit", prompt.value)]).texts == ["ok"])
+  }
+
+  /// claude shows `[Image #n]` where the paste typed a path, and a user can type that mark.
+  @Test(arguments: ["look", "look [Image #1]", "look\n[Image #1]", "[Image #1]", ""])
+  func noPromptRemovesAPasteWithAnImage(_ prompt: String) {
+    let text = "look\n/tmp/sb/attachments/s1/shot0.png"
+
+    #expect(fold([.pasting(1_000, text), .prompt(2_000, prompt)]).texts == [text])
+  }
+
+  // MARK: The end of a paste
+
+  @Test func deliveredStartsOnlyTheNewestPasteWithItsTextAgain() {
+    let pastes = fold([
+      .pasting(1_000), .pasting(2_000), .pasting(3_000, "another message"), .delivered(5_000),
+    ])
+
+    #expect(pastes.texts == [message, message, "another message"])
+    #expect(times(pastes) == [1_000, 5_000, 3_000])
+  }
+
+  @Test func deliveredAfterItsOwnPromptAddsNothing() {
+    #expect(fold([.pasting(1_000), .prompt(1_500, message), .delivered(2_000)]).texts.isEmpty)
+  }
+
+  /// The prompt took the older of the two. One record still stands for the text, whichever paste `delivered` names.
+  @Test func deliveredAfterItsOwnPromptLeavesTheOtherPasteWithTheSameText() {
+    let pastes = fold([.pasting(1_000), .pasting(2_000), .prompt(2_500, message), .delivered(3_000)])
+
+    #expect(pastes.texts == [message])
+    #expect(times(pastes) == [3_000])
+  }
+
+  @Test func requeuedRemovesOnlyTheNewestPasteWithItsText() {
+    let pastes = fold([
+      .pasting(1_000), .pasting(2_000), .pasting(3_000, "another message"), .requeued(4_000),
+    ])
+
+    #expect(pastes.texts == [message, "another message"])
+    #expect(times(pastes) == [1_000, 3_000])
+  }
+
+  /// tmux can fail a paste after claude read it.
+  @Test func thePromptOfAPasteThatTmuxFailedRemovesNoOtherPaste() {
+    #expect(
+      fold([.pasting(1_000, "first"), .pasting(2_000), .requeued(3_000), .prompt(4_000, message)]).texts == ["first"])
+  }
+
+  @Test func aPasteThatIsTriedAgainHasOneRecord() {
+    let pastes = fold([.pasting(1_000), .requeued(1_500), .pasting(3_000), .delivered(3_100)])
+
+    #expect(pastes.texts == [message])
+    #expect(times(pastes) == [3_100])
+  }
+
+  @Test(arguments: ["delivered", "requeued"])
+  func theEndOfAPasteThatTheListLacksChangesNothing(_ kind: String) {
+    let pastes = fold([.pasting(1_000), PasteLogStep(2_000, kind, ["text": "another message"])])
+
+    #expect(pastes.texts == [message])
+    #expect(times(pastes) == [1_000])
+  }
+
+  /// sbd can't tell whether claude got the message, so claude may hold it.
+  @Test func anUnknownDeliveryLeavesThePaste() {
+    #expect(
+      fold([.pasting(1_000), PasteLogStep(2_000, "delivery_unknown", ["text": .string(message)])]).texts == [message])
+  }
+
+  // MARK: Confirmation by the rollout
+
+  /// The rollout's size at that read is the least offset of a later message with the same text.
+  @Test func theRolloutRemovesThePasteAndTheOlderOnes() {
+    let taken = PasteLogStep(4_000, UnconfirmedPastes.takenEvent, ["text": .string(message), "offset": 0, "size": 900])
+
+    let pastes = fold([.pasting(1_000, "first"), .pasting(2_000), .pasting(3_000), taken])
+
+    #expect(pastes.pastes.map(\.offset) == [900])
+    #expect(fold([.pasting(1_000, "first"), taken]).texts == ["first"])
+  }
+
+  // MARK: Launches
+
+  @Test(arguments: ["started", "resumed"]) func aLaunchEmptiesTheList(_ kind: String) {
+    #expect(fold([.pasting(1_000, "first"), .pasting(2_000), PasteLogStep(3_000, kind)]).texts.isEmpty)
+  }
+
+  @Test func aPasteAfterALaunchStays() {
+    #expect(fold([.pasting(1_000, "first"), PasteLogStep(2_000, "resumed"), .pasting(3_000)]).texts == [message])
+  }
+
+  // MARK: The end of a turn
+
+  /// Claude Code sends no Stop after it blocks a prompt.
+  @Test func aBlockedSkillPromptStartsTheWindowAgain() {
+    let blocked = PasteLogStep(50_000, "skill_blocked", ["via": "prompt"])
+
+    #expect(times(fold([.pasting(1_000), .prompt(2_000, "/ship"), blocked])) == [50_000])
+  }
+
+  /// A host's hook carries the time at which it ran there.
+  @Test func aLateTurnEndCountsFromWhenItArrives() {
+    var facts = SessionFacts()
+    var pastes = UnconfirmedPastes()
+    let events = eventLog([.pasting(10_000), .prompt(11_000), .stop(9_000)])
+    for event in events.dropLast() { pastes.apply(event, with: &facts, now: event.t) }
+
+    pastes.apply(events[2], with: &facts, now: 60_000)
+
+    #expect(times(pastes) == [60_000])
+  }
+
+  // MARK: Dropping the pastes whose window ended
+
+  @Test func aNewPasteToAnIdleSessionDropsThePastesWhoseWindowEnded() {
+    let pastes = fold([
+      .stop(500), .pasting(1_000, "ended"), .pasting(1_001, "open"), .pasting(1_000 + window, "new"),
+    ])
+
+    #expect(pastes.texts == ["open", "new"])
+  }
+
+  /// claude submits none of them before the turn ends.
+  @Test func aNewPasteDuringATurnDropsNoPaste() {
+    #expect(fold([.prompt(500), .pasting(1_000, "ended"), .pasting(90_000, "new")]).texts == ["ended", "new"])
+  }
+
+  /// The next end of a turn can still show that claude held the message.
+  @Test func timeAloneDropsNoPaste() {
+    let later = 1_000 + 100 * window
+    let pastes = fold([.pasting(1_000), PasteLogStep(later, "note", ["text": "a note"]), .stop(later + 1)])
+
+    #expect(pastes.texts == [message])
+    #expect(pastes.waits(now: later + 2))
+  }
+
+  @Test func aBuiltInCommandDropsNoPaste() {
+    #expect(fold([.pasting(1_000), .pasting(90_000, "/compact")]).texts == [message])
+  }
+
+  /// sbd can't see that a turn runs in a codex without hooks, so an old paste may still wait behind one.
+  @Test func aNewPasteToACodexWithoutHooksDropsNoPaste() {
+    let pastes = fold([
+      PasteLogStep(500, "started"), .pasting(1_000, "ended"), PasteLogStep(16_000, "hooks-missing"),
+      .pasting(90_000, "new"),
+    ])
+
+    #expect(pastes.texts == ["ended", "new"])
+  }
+
+  // MARK: A restart of sbd
+
+  private static func history(_ name: String, _ steps: [PasteLogStep]) -> Named<[PasteLogStep]> { Named(name, steps) }
+
+  /// Logs whose list is not empty after at least one event.
+  private static let histories: [Named<[PasteLogStep]>] =
+    [
+      history("its own prompt", [.pasting(1_000), .delivered(1_100), .prompt(2_000, message), .stop(3_000)]),
+      history("another prompt", [.pasting(1_000), .delivered(1_100), .prompt(2_000), .stop(30_000)]),
+      history(
+        "two pastes with the same text",
+        [
+          .pasting(1_000), .delivered(1_100), .pasting(2_000), .delivered(2_100), .prompt(3_000, message),
+          .stop(30_000), .prompt(31_000, message), .stop(32_000),
+        ]),
+      history("a failed paste", [.pasting(1_000), .requeued(1_500), .pasting(3_000), .delivered(3_100)]),
+      history(
+        "its own prompt before delivered",
+        [.pasting(1_000, "first"), .pasting(2_000), .prompt(2_050, "first"), .delivered(2_100, "first")]),
+      history(
+        "delivered after the prompt of the same text",
+        [.pasting(1_000), .pasting(2_000), .prompt(2_050, message), .delivered(2_100)]),
+      history(
+        "an unknown delivery",
+        [
+          .pasting(1_000), PasteLogStep(2_000, "delivery_unknown", ["text": .string(message)]), .prompt(3_000),
+          .stop(30_000),
+        ]),
+      history("a denial that ends the turn", cardHistory(["behavior": "deny"], turnRan: true)),
+      history("a denial of a turn whose start sbd missed", cardHistory(["behavior": "deny"], turnRan: false)),
+      history("an interrupt", cardHistory(["interrupted": true], turnRan: true)),
+      history(
+        "a subagent's Stop",
+        [.pasting(1_000), .prompt(2_000), PasteLogStep(3_000, "Stop", ["agent_id": "agent-1"]), .stop(30_000)]),
+      history(
+        "/clear",
+        [.pasting(1_000), .prompt(2_000), PasteLogStep(30_000, "SessionEnd", ["reason": "clear"]), .stop(31_000)]),
+      history("an exit", [.pasting(1_000), .prompt(2_000), PasteLogStep(30_000, "SessionEnd", ["reason": "other"])]),
+      history(
+        "a relaunch",
+        [.pasting(1_000), PasteLogStep(2_000, "exited"), PasteLogStep(3_000, "resumed"), .pasting(4_000, "next")]),
+      history("a built-in command", [.pasting(1_000), .pasting(2_000, "/compact"), .delivered(2_100, "/compact")]),
+      history(
+        "an image",
+        [.pasting(1_000, "look\n/tmp/sb/attachments/s1/shot0.png"), .prompt(2_000, "look\n[Image #1]"), .stop(3_000)]),
+      history("a host's hook with an older time", [.pasting(10_000), .prompt(11_000), .stop(9_000)]),
+      history(
+        "a paste after a window ended",
+        [.stop(500), .pasting(1_000, "ended"), .pasting(90_000, "new"), .delivered(90_100)]),
+      history(
+        "a codex without hooks",
+        [
+          PasteLogStep(500, "started"), .pasting(1_000, "ended"), PasteLogStep(16_000, "hooks-missing"),
+          .pasting(90_000, "new"),
+          PasteLogStep(91_000, "rollout-turn-ended"),
+        ]),
+      history(
+        "a paste that the rollout confirms",
+        [
+          PasteLogStep(500, "started"), PasteLogStep(16_000, "hooks-missing"), .pasting(20_000), .pasting(31_000),
+          PasteLogStep(
+            40_000, UnconfirmedPastes.takenEvent, ["text": .string(message), "offset": 0, "size": 900]),
+        ]),
+    ]
+
+  /// sbd reads a snapshot as JSON and applies the events after it.
+  @Test(arguments: histories) func aSnapshotAndItsTailBuildTheListOfAFullReplay(_ history: Named<[PasteLogStep]>) throws
+  {
+    let events = eventLog(history.value)
+    let full = SessionReplay.replaying(events, session: session())
+    var saved: [Int] = []
+
+    for cut in 0...events.count {
+      let head = SessionReplay.replaying(Array(events[..<cut]), session: session())
+      var replay = try JSONCoding.decode(SessionReplay.self, from: JSONCoding.encode(head))
+      saved.append(replay.unconfirmedPastes.pastes.count)
+      for event in events[cut...] { replay.apply(event, session: session()) }
+
+      #expect(replay == full, "a snapshot after \(cut) events")
+    }
+
+    #expect(saved.contains { $0 > 0 }, "no snapshot held a paste")
+  }
+
+  @Test func aReplayCountsAPasteFromTheTimeOfItsEvent() {
+    let replay = SessionReplay.replaying(eventLog([.pasting(1_000), .delivered(1_200)]), session: session())
+
+    #expect(times(replay.unconfirmedPastes) == [1_200])
+  }
+
+  /// `restarted` ends each held request, which changes no paste.
+  @Test func theStepAfterAReplayKeepsTheList() {
+    var replay = SessionReplay.replaying(eventLog([.pasting(1_000), .prompt(2_000)]), session: session())
+
+    replay.restarted()
+
+    #expect(replay.unconfirmedPastes.texts == [message])
+  }
+}
