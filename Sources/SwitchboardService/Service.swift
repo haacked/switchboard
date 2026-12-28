@@ -2292,11 +2292,6 @@ public final class Service {
 
   /// Creates a Claude pane without claude, so that a terminal can attach to it. A later launch starts claude in the
   /// same pane, and the terminal stays attached. The pane shows why claude does not run.
-  ///
-  /// tmux starts no claude in a pane whose command still runs, so on this Mac sbd waits for the command to exit. The
-  /// next tick can run a queued start. When that start's pane is not ready in time, this throws and the start stays
-  /// queued. A host gets no wait. Each check there takes an ssh command, and the start runs ssh commands before it
-  /// uses the pane.
   private func createIdlePane(_ id: String, _ session: Session) throws {
     let queued = entries[id]?.queuedSince != nil
     let message =
@@ -2304,23 +2299,12 @@ public final class Service {
       ?? (queued ? Service.queuedPaneMessage(session.runningAgent) : Service.stoppedPaneMessage)
     let terminals = try site(for: session).terminals()
     let name = paneName(id, .claude)
-    // The snapshot can lack a pane that exists, and claude can run in it. Only a pane made here may be closed below.
-    let existed = try session.host == nil && terminals.checkedPanes()[name] != nil
-    if existed, !queued { return }
-    if !existed {
-      try terminals.create(name, cwd: session.cwd, env: try newPaneEnv(id), command: "true", deadMessage: message)
-    }
+    try terminals.createIdle(name, cwd: session.cwd, env: try newPaneEnv(id), message: message)
+    // Each check on a host takes an ssh command.
     guard session.host == nil else { return }
-    poll(seconds: 2) { terminals.isDead(name) != false }
-    guard terminals.isDead(name) == true else {
-      guard queued else { return }
-      if !existed {
-        try terminals.close(name)
-        markKilled(name)
-      }
-      throw APIError("the shell of \(session.name)'s terminal took too long to start. Try again")
-    }
-    // A snapshot that began while the command ran shows a starting claude, so it must not replace this one.
+    poll(seconds: 2) { terminals.isDead(name) == true }
+    guard terminals.isDead(name) == true else { return }
+    // A snapshot that began before the pane's command exited shows a starting claude, so it must not replace this one.
     mac.snapshot.panes[name] = PaneRow(pid: 0, dead: true, clients: 0)
     mac.snapshot.taken = nowMs()
   }

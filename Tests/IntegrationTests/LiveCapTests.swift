@@ -409,7 +409,8 @@ extension Instance {
   ])
   func aTerminalAttachedWhileTheFirstStartIsQueuedShowsClaudeOnceItRuns(launch: Bool, meanwhile: Meanwhile) throws {
     let (sbd, b) = try queuedFirstStart()
-    let line = Service.queuedPaneMessage(.claude)
+    // The line stays while a pause drops the start, so it must not promise one.
+    let line = "Claude isn't running yet. It shows here once it starts."
 
     let pane = try (launch ? sbd.client.open(b.id) : sbd.client.terminals(b.id, launch: false)).claude
     // `attach` asks for the terminals again, which would make a missing pane.
@@ -455,7 +456,7 @@ extension Instance {
     try waitForQueued(sbd, b.id, cap: 1)
 
     _ = try sbd.client.open(b.id)
-    #expect(try sbd.screen(b.id).contains("Codex isn't running yet."))
+    #expect(try sbd.screen(b.id).contains("Codex isn't running yet. It shows here once it starts."))
   }
 
   @Test func aQueuedStartRunsBeforeSbdReadsThePanesAgain() throws {
@@ -473,41 +474,25 @@ extension Instance {
     #expect(try sbd.launchEvents(b.id, after: 0).count == 1)
   }
 
-  /// A start that ran while the pane's first command still ran would start no claude.
-  @Test func anOpenWhosePaneCommandDoesNotExitKeepsTheStartQueued() throws {
+  /// The user's shell can take seconds to start. The pane's line must not wait for it, because tmux starts no claude in
+  /// a pane whose command still runs, and sbd takes that command for a starting claude.
+  @Test(arguments: [false, true]) func aSlowShellLeavesTheQueuedStart(afterRestart: Bool) throws {
     let (sbd, b) = try queuedFirstStart(shell: Instance.slowShell)
     try sbd.holdSlowShells()
+    if afterRestart {
+      sbd.stopSbd()
+      try sbd.startSbd()
+      _ = try sbd.client.terminals(b.id, launch: false)
+    }
 
-    #expect(throws: APIError.self) { try sbd.client.open(b.id) }
-
-    #expect(try !hasPane(sbd, b.id))
-    #expect(try sbd.get(b.id).queued == true)
-    try sbd.startSlowShells()
     _ = try sbd.client.open(b.id)
+
+    let line = afterRestart ? "Claude stopped." : "Claude isn't running yet."
+    #expect(try sbd.screen(b.id).contains(line))
+    #expect(try sbd.get(b.id).queued == true)
     try sbd.sb("live", "--set", "2")
-    try sbd.waitFor(b.id, "b's claude") { $0.live && $0.claudePid != nil }
-    #expect(try sbd.launchEvents(b.id, after: 0).count == 1)
-  }
-
-  /// A tick reads the panes while the pane's first command runs, and sbd takes that read after the open. The tick then
-  /// runs the queued start, and must not take the command for a running claude. The cap leaves a slot for the start
-  /// even if sbd counts the command as a claude. A tick that began before the open reads no pane of `b`, so the test
-  /// runs three times. With `refused`, the command outlasts the wait, so the open closes the pane that the read shows.
-  @Test(arguments: [false, true], 1...3)
-  func aReadFromWhileThePaneCommandRanKeepsTheQueuedStart(refused: Bool, run: Int) throws {
-    let (sbd, b) = try queuedFirstStart(shell: Instance.slowShell)
-    try sbd.holdSlowShells()
-
-    let socket = sbd.client.home.socket
-    let open = try HeldLine(Instance.requestLine("open", ["session": .string(b.id), "terminals": true]), to: socket)
-    // sbd takes requests and ticks in the order they arrive, so the raise has to come before the tick's read ends.
-    Thread.sleep(forTimeInterval: 0.03)
-    let raise = try HeldLine(Instance.requestLine("live", ["cap": 3]), to: socket)
-    if refused { #expect(open.wait(15) != nil) } else { Thread.sleep(forTimeInterval: 4 * Instance.tickSeconds) }
+    try sbd.waitFor("b's start") { try sbd.launchEvents(b.id, after: 0).count == 1 }
     try sbd.startSlowShells()
-
-    #expect(open.wait(15) != nil)
-    #expect(raise.wait(15) != nil)
     try sbd.waitFor(b.id, "b's claude") { $0.live && $0.claudePid != nil }
     #expect(try sbd.launchEvents(b.id, after: 0).count == 1)
   }

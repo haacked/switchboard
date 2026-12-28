@@ -346,13 +346,25 @@ final class TerminalHost {
   func create(
     _ name: String, cwd: String, env: [String: String], command: String? = nil, deadMessage: String? = nil
   ) throws {
+    try create(name, cwd: cwd, env: env, arguments: command.map { [$0] } ?? [], deadMessage: deadMessage)
+  }
+
+  /// Creates a pane that only shows `message`, so that a terminal can attach to it. Its command exits at once. tmux
+  /// runs a command of one word in the user's shell, which can start slowly, and starts one of several words itself.
+  func createIdle(_ name: String, cwd: String, env: [String: String], message: String) throws {
+    try create(name, cwd: cwd, env: env, arguments: ["/usr/bin/env", "true"], deadMessage: message)
+  }
+
+  private func create(
+    _ name: String, cwd: String, env: [String: String], arguments: [String], deadMessage: String?
+  ) throws {
     do {
       // tmux writes the dead message into the pane when the command exits. A command that exits at once can
       // beat a separate call, so the same tmux call sets it.
       try retryingRefusedTerminal {
         try run(
           ["new-session", "-d", "-E", "-s", name, "-x", "200", "-y", "50", "-c", cwd] + envArgs(env)
-            + (command.map { [$0] } ?? []) + (deadMessage.map { [";"] + deadMessageArgs(name, $0) } ?? []) + [";"]
+            + arguments + (deadMessage.map { [";"] + deadMessageArgs(name, $0) } ?? []) + [";"]
             + Self.ownerArgs("=\(name):"))
       }
     } catch {
@@ -361,7 +373,7 @@ final class TerminalHost {
       // pane stays as it is, and a dead one starts again.
       if isDead(name) == true {
         if let deadMessage { try setDeadMessage(name, deadMessage) }
-        try respawn(name, cwd: cwd, env: env, command: command)
+        try respawn(name, cwd: cwd, env: env, arguments: arguments)
       }
       return
     }
@@ -382,6 +394,10 @@ final class TerminalHost {
   /// fails, or when tmux can't start the program for another reason and
   /// leaves the pane broken.
   func respawn(_ name: String, cwd: String, env: [String: String], command: String?) throws {
+    try respawn(name, cwd: cwd, env: env, arguments: command.map { [$0] } ?? [])
+  }
+
+  private func respawn(_ name: String, cwd: String, env: [String: String], arguments: [String]) throws {
     let copied = try copiedFromTerminals()
     for line in try run(["show-environment", "-t", "=\(name)"]).split(separator: "\n") {
       // show-environment prints -NAME for a variable that is marked for removal.
@@ -396,7 +412,7 @@ final class TerminalHost {
     for key in copied.sorted() where baseEnv[key] != nil && env[key] == nil && fallsBack(key, in: name) {
       try run(["set-environment", "-t", "=\(name)", "-u", key])
     }
-    let launch = ["-c", cwd] + envArgs(env) + (command.map { [$0] } ?? [])
+    let launch = ["-c", cwd] + envArgs(env) + arguments
     let pane = try checkedPane(name)
     if pane.broken {
       return try replaceBrokenPane(pane.target, in: name, launch: launch, attempts: Self.terminalAttempts)
