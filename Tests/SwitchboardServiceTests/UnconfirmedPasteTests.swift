@@ -206,6 +206,9 @@ private let promptsThatOnlyContainTheMessage =
     PastePromptRow(text: "ok", images: 1, prompt: "ok [Image #\u{0661}]"),
     PastePromptRow(text: "caf\u{E9}", prompt: "cafe\u{301}"),
     PastePromptRow(text: " ", prompt: "  "),
+    PastePromptRow(text: "[Image #1]", prompt: "[Image #1]"),
+    PastePromptRow(text: "ok [Image #1]", prompt: "ok [Image #1]"),
+    PastePromptRow(text: "ok [Image #1]", prompt: wrapped("ok [Image #1]")),
     PastePromptRow(text: " ", prompt: wrapped(" ")),
     PastePromptRow(text: "review this", prompt: "    review this"),
     PastePromptRow(text: "review this", prompt: "\nreview this"),
@@ -498,6 +501,17 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
 
     try b.takeTurn(row.prompt, "p2")
 
+    b.expectAMessageWaits()
+  }
+
+  @Test func thePromptOfAnImageDoesNotConfirmALaterMessageThatReadsTheSame() throws {
+    let b = try PasteBench()
+    try b.paste("", images: 1)
+    try b.paste("[Image #1]")
+
+    try b.takeTurn("[Image #1]", "p2")
+
+    #expect(b.unconfirmed == ["", "[Image #1]"])
     b.expectAMessageWaits()
   }
 

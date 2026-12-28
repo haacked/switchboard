@@ -40,11 +40,12 @@ public struct InboxRequest: Codable, Equatable, Sendable, SeenVerdict {
 
   /// Whether claude's prompt is what a paste without images typed: `text`, or the `<pasted_content>` block that Claude
   /// Code puts around a long paste, with `text` and nothing else in it. It compares bytes, and ignores only ASCII white
-  /// space at the end. It is false for a blank text.
+  /// space at the end. It is false for a blank text, and for a text with `[Image #`, because the prompt of a paste with
+  /// images can have the same bytes.
   public static func isPrompt(_ prompt: String, ofPaste text: String) -> Bool {
     let typed = withoutSpaceAtEnd(text.utf8)
     let prompt = withoutSpaceAtEnd(prompt.utf8)
-    guard !typed.isEmpty else { return false }
+    guard !typed.isEmpty, !text.contains("[Image #") else { return false }
     if prompt == typed { return true }
     let head = Array("\n\n<pasted_content id=\"".utf8)
     guard prompt.starts(with: head) else { return false }
