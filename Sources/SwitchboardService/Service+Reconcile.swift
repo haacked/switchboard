@@ -303,7 +303,7 @@ extension Service {
       queue.sync {
         guard entries[id] != nil else { return }
         for (paste, landed) in zip(check.pastes, landed) {
-          record(id, landed ? "delivered" : "delivery_unknown", ["text": .string(paste.text)])
+          settle(id, paste, landed: landed)
         }
         unsettled[id] = nil
         if let tail { applyTail(tail, to: id, offset: site.clockOffsetMs ?? 0) }

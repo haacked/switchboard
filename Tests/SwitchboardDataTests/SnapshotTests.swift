@@ -114,8 +114,8 @@ import Testing
     let replay = try Snapshots.refresh(store, session, build: "b1").snapshot.replay
     // "wake up" is a direct paste from an sbd that recorded no `delivered` for it.
     // "four" started its paste with no `delivered`.
-    #expect(replay.pending == ["two", "three"])
-    #expect(replay.uncertain == ["four"])
+    #expect(replay.pending.map(\.text) == ["two", "three"])
+    #expect(replay.uncertain.map(\.text) == ["four"])
     // No prompt in the log holds any of these.
     #expect(replay.unconfirmedPastes.texts == ["four", "five", "six", "seven"])
     #expect(replay.facts.cards.map(\.input) == [["command": "rm -rf build"]])

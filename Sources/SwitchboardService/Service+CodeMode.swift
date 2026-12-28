@@ -75,7 +75,7 @@ extension Service {
     guard let e = entries[id] else { return }
     let first = e.session.codeMode != true
     let retry = first && cause.retryCanHelp
-    let prompt = requeueLaunchPrompt(id, e.facts.lastLaunchPrompt, sent: e.launchSent)
+    let message = requeueLaunchPrompt(id, e.facts.lastLaunchPrompt, sent: e.launchSent)
     // The conversation needs Code Mode on whatever the cause, so a resume after the organization allows it succeeds.
     if first {
       logFailure("can't save Code Mode as on for the resumes of \(id)") {
@@ -86,7 +86,7 @@ extension Service {
       id, "code_mode_refused",
       .object([
         "cause": .string(cause.rawValue), "launch": .number(Double(launchedAt)), "retry": .bool(retry),
-        "prompt": prompt.map(JSON.string) ?? .null,
+        "prompt": (message?.text).map(JSON.string) ?? .null, "sent": message?.sentField ?? .null,
       ]))
   }
 }

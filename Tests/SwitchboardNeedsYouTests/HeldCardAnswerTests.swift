@@ -75,7 +75,7 @@ import Testing
   @Test func theCardIsFreeOnceItsAnswerIsDeliveredBeforeAnEqualMessage() throws {
     let replay = try Self.replayed([Self.sent(), Self.sent(answers: nil), Self.after("delivered")])
 
-    try #require(replay.pending == [Self.text])
+    try #require(replay.pending.map(\.text) == [Self.text])
     #expect(try !Self.held(replay.facts))
   }
 
@@ -118,7 +118,7 @@ import Testing
     let back = [Self.sent(Self.text, .resumed)] + launch.events(Self.text)
 
     let queued = try Self.replayed(back, card: card)
-    try #require(queued.pending == [Self.text])
+    try #require(queued.pending.map(\.text) == [Self.text])
     #expect(try Self.held(queued.facts))
 
     let delivered = try Self.replayed(back + [Self.after("pasting"), Self.after("delivered")], card: card)
@@ -178,7 +178,7 @@ import Testing
     let back = shape.0.value + launch.events(Self.text)
 
     let queued = try Self.replayed(back)
-    try #require(queued.pending == [Self.text])
+    try #require(queued.pending.map(\.text) == [Self.text])
     #expect(try Self.held(queued.facts) == shape.1)
 
     let delivered = try Self.replayed(back + [Self.after("pasting"), Self.after("delivered")])
@@ -286,7 +286,7 @@ import Testing
   func aLaunchPromptWithoutASentEventHoldsNoEqualAnswer(_ launch: FailedLaunch) throws {
     let replay = try Self.replayed(Self.deliveredAnswer + Self.launch(launch, sent: nil))
 
-    try #require(replay.pending == [Self.text])
+    try #require(replay.pending.map(\.text) == [Self.text])
     #expect(try !Self.held(replay.facts))
   }
 
@@ -366,6 +366,11 @@ import Testing
             front, logged(0, after("pasting"), ["sent": 41]), after("delivered"),
           ]), true
       ),
+      (
+        Named(
+          "the events name no `sent` event",
+          [logged(0, after("pasting"), ["sent": .null]), logged(0, after("delivered"), ["sent": .null])]), false
+      ),
       (Named("an older log without `pasting`", [front, after("delivered")]), true),
     ] as [(Named<[Event]>, Bool)])
   func aPasteEndsTheHoldOfItsOwnMessage(_ shape: (Named<[Event]>, Bool)) throws {
@@ -419,7 +424,7 @@ import Testing
     #expect(unread.launchAnswered(AnsweredSummaryCardTests.ref) == answered)
     #expect(unread.launchAnswered(shown) == (answered && !newCard))
     let queued = try Self.replayed(events + [closed])
-    try #require(queued.pending == [Self.text])
+    try #require(queued.pending.map(\.text) == [Self.text])
     #expect(try Self.held(queued.facts) == (answered && !newCard))
     let delivered = try Self.replayed(events + [closed, Self.after("pasting"), Self.after("delivered")])
     #expect(try !Self.held(delivered.facts))
@@ -506,6 +511,16 @@ import Testing
           "a rebuilt submit is lost after an equal message went in front",
           submit + [queued(42, first: true), after("pasting", decisions), after("delivery_unknown", decisions)]),
         .unknown
+      ),
+      (
+        Named(
+          "an equal message lands in front of a submit that a refused launch put back",
+          [
+            logged(40, sent(decisions, .resumed, answers: nil)),
+            AnsweredSummaryCardTests.submitted(delivery: "resumed"),
+          ]
+            + launch(.codeMode, sent: 40, prompt: decisions)
+            + [queued(42, first: true), pasting(42), after("delivered", decisions)]), .sending
       ),
       (Named("a resend", resent), .sending),
       (
