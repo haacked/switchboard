@@ -68,11 +68,8 @@ final class TerminalCopyOverlay: NSResponder {
     host.addTrackingArea(area)
     trackingArea = area
     // A drag in the pane selects text, in tmux or in SwiftTerm, and the button would cover the selection.
-    monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp, .keyDown]) {
-      [weak self] event in
-      guard let self else { return event }
-      if closesPopover(event) { return nil }
-      mouse(event)
+    monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
+      self?.mouse(event)
       return event
     }
   }

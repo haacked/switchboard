@@ -266,6 +266,7 @@ final class PaddedTerminalView: NSView {
   /// The monitor reads this when an event arrives, because `updateNSView` replaces it on every refresh.
   var wake: (() -> Void)?
   /// The monitor also runs without this in a pane with a `capture`, because the pane learns late that claude stopped.
+  /// It runs in a pane with a `copyOverlay` too, to close an open diagram on Escape.
   var stopped = false {
     didSet { updateMonitor() }
   }
@@ -289,7 +290,7 @@ final class PaddedTerminalView: NSView {
 
   /// SwiftTerm's key and mouse handlers are not open to subclasses, so a local monitor sees the events first.
   private func updateMonitor() {
-    guard stopped || capture != nil, window != nil else { return stopMonitor() }
+    guard stopped || capture != nil || copyOverlay != nil, window != nil else { return stopMonitor() }
     guard monitor == nil else { return }
     monitor = NSEvent.addLocalMonitorForEvents(
       matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp]
@@ -309,7 +310,7 @@ final class PaddedTerminalView: NSView {
   /// at the terminal, and text aimed at a stopped pane starts one. Any other event passes unchanged. tmux drops a key
   /// that reaches a stopped pane.
   func handleMonitored(_ event: NSEvent) -> NSEvent? {
-    // This monitor can run before the overlay's own, and a stopped or held pane would act on the Escape.
+    // The event can belong to the popover's window, which the next guard ignores.
     if copyOverlay?.closesPopover(event) == true { return nil }
     guard let window, event.window === window else { return event }
     guard holds || isStopped else {
@@ -408,7 +409,9 @@ final class PaddedTerminalView: NSView {
     return content.hitTest(frame.convert(point, from: nil)) === terminal
   }
 
-  private(set) var copyOverlay: TerminalCopyOverlay?
+  private(set) var copyOverlay: TerminalCopyOverlay? {
+    didSet { updateMonitor() }
+  }
 
   /// Starts the copy and Diagram buttons over quotes and code blocks with `loadBlockSources`, or stops them when that
   /// is nil. A running overlay keeps the loader it started with, because SwiftUI passes a new closure on every update.

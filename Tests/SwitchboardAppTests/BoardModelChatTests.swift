@@ -100,10 +100,13 @@ import Testing
   @Test(arguments: SessionKind.allCases)
   func onlyAConversationOfTheUserReadsItsLog(kind: SessionKind) async {
     let session = ofKind(kind)
-    let model = offlineModel()
-    let sent = await firstSent(model) { model.loadConversationLog(session) }
+    // Both reads go through one serial queue, so the read of `end` comes first only when the session's log isn't read.
+    let sent = await firstRequest {
+      $0.loadConversationLog(session)
+      $0.loadChatLog("end")
+    }
 
-    #expect(sent.op == (kind == .chat || kind == .manager ? "chat-log" : "stop"))
+    #expect(sent.args == ["session": .string(kind == .chat || kind == .manager ? session.id : "end")])
   }
 
   @Test func theSessionViewOfAProjectChatReadsItsLog() async throws {

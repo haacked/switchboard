@@ -503,18 +503,12 @@ private final class HoveredPane {
     let pane = await HoveredPane(rows: ["Finished."], last: "Finished.") { _ in }
     defer { pane.view.showCopyButtons(nil) }
     let overlay = try #require(pane.view.copyOverlay)
-    func key(_ characters: String, _ code: UInt16) throws -> NSEvent {
-      try #require(
-        NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: pane.window.windowNumber,
-          context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false,
-          keyCode: code))
-    }
-    let escape = try key("\u{1B}", TerminalWake.escapeCode)
+    #expect(pane.view.monitorsInput)
+    let escape = try #require(NSEvent.key(.keyDown, "\u{1B}", code: TerminalWake.escapeCode, in: pane.window))
     let popover = OpenPopover()
     overlay.popover = popover
 
-    let letter = try key("j", 38)
+    let letter = try #require(NSEvent.key(.keyDown, "j", code: 38, in: pane.window))
     #expect(pane.view.handleMonitored(letter) === letter)
     #expect(!popover.closed)
     #expect(pane.view.handleMonitored(escape) == nil)

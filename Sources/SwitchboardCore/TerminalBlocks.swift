@@ -356,13 +356,14 @@ public enum TerminalBlocks {
     _ code: BlockSources.Code, from position: Int, over row: [Character], next: [Character]?
   ) -> (position: Int, compared: Int, cut: Bool)? {
     let rest = code.key[position...]
-    let literal: (Int, Int, Bool)? = rest.starts(with: row) ? (position + row.count, row.count, false) : nil
+    let literal: (position: Int, compared: Int, cut: Bool)? =
+      rest.starts(with: row) ? (position + row.count, row.count, false) : nil
     guard row.last == "…", code.lineStarts.contains(position) else { return literal }
     let end = code.lineStarts.first { $0 > position } ?? code.key.count
     if let literal {
       // A cut can fall on a `…` of the source line. The next row then doesn't continue that line.
-      let continues = next.map { !$0.isEmpty && code.key[literal.0...].starts(with: $0) } ?? true
-      if literal.0 >= end || continues { return literal }
+      let continues = next.map { !$0.isEmpty && code.key[literal.position...].starts(with: $0) } ?? true
+      if literal.position >= end || continues { return literal }
     }
     // Claude Code can end a row with two `…` when a wide character meets the pane's edge.
     let shown = row.reversed().drop { $0 == "…" }.reversed()
