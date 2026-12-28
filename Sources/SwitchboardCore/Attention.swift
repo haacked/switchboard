@@ -96,6 +96,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var lastExit: Int64?
   /// The prompt that the last launch passed to claude, if any.
   public var lastLaunchPrompt: String?
+  /// Whether sbd put the last launch's prompt back in the queue because claude never read it, as the `sent` event of
+  /// a pause's hold records, and as `trust_closed`, `account_closed`, `servers_closed`, and `code_mode_refused` record
+  /// with a prompt. A launch clears it. sbd puts a launch's prompt back once, so it adds nothing while this is set.
+  public var launchPromptPutBack = false
   /// What caused the last launch, when it resumed a conversation.
   public var lastResumeTrigger: LaunchTrigger?
   /// The launch whose trust dialog opened a trust card. sbd opens one card
@@ -490,6 +494,12 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     }
     // SubagentStart and SubagentStop carry agent_id too, so this covers them.
     if fromSubagent { lastSubagentEvent = event.t }
+    if event.putsBackLaunchPrompt { launchPromptPutBack = true }
+    // The store can refuse a launch's event. After a restart, only its startup dialog names that launch, and the last
+    // put-back in the log belongs to an earlier one.
+    if event.opensStartupDialog, let launch = d["launch"]?.int.map(Int64.init), launch != lastLaunch {
+      launchPromptPutBack = false
+    }
     switch event.kind {
     case "SessionStart":
       live = true
@@ -524,6 +534,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       threadAmbiguous = false
       promptBoxMissing = false
       lastLaunchPrompt = d["prompt"]?.string
+      launchPromptPutBack = false
       lastResumeTrigger = event.kind == "resumed" ? d["trigger"]?.string.flatMap(LaunchTrigger.init) : nil
       exitedAtTrust = false
       serversRecord = nil

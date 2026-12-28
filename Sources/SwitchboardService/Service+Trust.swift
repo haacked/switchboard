@@ -114,32 +114,15 @@ extension Service {
 
   /// Puts a launch's prompt that claude never read at the front of the queue, so the next start delivers it before
   /// later messages. `sent` is the id of the prompt's `sent` event. The queued message keeps that event, so its
-  /// paste keeps the send's details, such as `runHere`. It returns the message, or nil when there is none to queue.
-  /// The caller records its text and its `sent` id in an event, from which `SessionReplay` queues it at the front.
+  /// paste keeps the send's details, such as `runHere`. It returns the message, or nil when there is none to queue or
+  /// `launchPromptPutBack` says that the last launch's prompt went back already. The caller records its text and its
+  /// `sent` id in an event. `SessionReplay` queues it at the front from that event, and the event sets
+  /// `launchPromptPutBack`.
   func requeueLaunchPrompt(_ id: String, _ prompt: String?, sent: Int64?) -> QueuedMessage? {
-    guard let prompt, !prompt.isEmpty, let e = entries[id] else { return nil }
-    let promptSent = sentEvent(id, eventId: sent, text: prompt)
-    guard !Self.queueHasLaunchPrompt(e, prompt, launchSent: sent, promptSent: promptSent) else { return nil }
-    let message = QueuedMessage(text: prompt, sent: promptSent)
+    guard let prompt, !prompt.isEmpty, entries[id]?.facts.launchPromptPutBack == false else { return nil }
+    let message = QueuedMessage(text: prompt, sent: sentEvent(id, eventId: sent, text: prompt))
     entries[id]?.pending.insert(message, at: 0)
     return message
-  }
-
-  /// Whether the session's queue already holds the last launch's own prompt, and not only another message with the
-  /// same text. `launchSent` is the id of the prompt's `sent` event, and `promptSent` is that event when the log holds
-  /// it.
-  static func queueHasLaunchPrompt(_ e: Entry, _ prompt: String, launchSent: Int64?, promptSent: Event?) -> Bool {
-    e.pending.contains { message in
-      guard message.text == prompt else { return false }
-      // Nothing distinguishes the prompt from an equal message when the message has no `sent` event and sbd can't find
-      // the prompt's own. Treating the message as the prompt stops a repeated requeue from queueing the prompt twice.
-      guard let sent = message.sent else { return promptSent == nil }
-      let resends = sent.data["resends"]?.int.map(Int64.init)
-      if let launchSent, sent.id == launchSent || resends == launchSent { return true }
-      // A pause's hold has no `resends` when it found no `sent` event for the prompt. An earlier launch's hold is
-      // older than this launch.
-      return resends == nil && sent.holdsLaunchPrompt && sent.t >= (e.facts.lastLaunch ?? 0)
-    }
   }
 
   /// The session's `sent` event with the id `eventId` and the text `text`, or nil when the log no longer holds it.

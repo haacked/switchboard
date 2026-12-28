@@ -24,7 +24,15 @@ extension Event {
 
   /// Whether this `sent` event is a pause's hold of a launch prompt that claude never read. Only that hold records both
   /// fields.
-  public var holdsLaunchPrompt: Bool { data["held"]?.bool == true && data["first"]?.bool == true }
+  public var holdsLaunchPrompt: Bool {
+    kind == "sent" && data["held"]?.bool == true && data["first"]?.bool == true
+  }
+
+  /// Whether this event records that sbd put a launch's prompt back in the queue because claude never read it.
+  var putsBackLaunchPrompt: Bool { holdsLaunchPrompt || unreadPrompt != nil }
+
+  /// Whether this event records a dialog that claude showed at its start, before it read the launch's prompt.
+  var opensStartupDialog: Bool { ["trust_dialog", "servers_dialog", "account_dialog"].contains(kind) }
 
   /// The index of the message that this delivery event is about, among the ones with its text that `eligible` takes.
   /// The event's `sent` field decides:

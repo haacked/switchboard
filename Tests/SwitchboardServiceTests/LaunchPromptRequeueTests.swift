@@ -285,9 +285,11 @@ import Testing
   @Test func aPromptWhoseSentEventIsGoneQueuesTheTextAlone() throws {
     try withService { service, _ in
       _ = try Self.resumedWithRunHere(service)
+      let launch = try Self.lastLaunch(service)
 
       service.queue.sync {
-        for _ in 1...2 { _ = service.requeueLaunchPrompt("s1", Self.prompt, sent: 9_999) }
+        service.entries["s1"]?.launchSent = Self.missingSent
+        for _ in 1...2 { service.recordCodeModeRefusal("s1", .off, launchedAt: launch) }
       }
 
       let pending = Self.pending(service)
@@ -342,30 +344,35 @@ import Testing
     }
   }
 
-  /// Records a launch with `prompt`. A new session's first prompt has no `sent` event.
-  static func launched(_ service: Service, withSent: Bool) throws {
-    if withSent {
-      _ = try resumedWithRunHere(service)
-      return
-    }
+  static func addSession(_ service: Service) throws {
     let s = Session(id: "s1", name: "t", cwd: "/tmp", branch: nil, claudeSessionId: "c-s1", model: nil, created: 0)
     try service.store.save(s)
-    service.queue.sync {
-      service.entries["s1"] = Service.Entry(session: s)
-      service.record("s1", "started", ["prompt": .string(prompt), "sent": .null])
+    service.queue.sync { service.entries["s1"] = Service.Entry(session: s) }
+  }
+
+  /// Records a launch of the session with `prompt`, as `startClaude` and `noteLaunch` do. A prompt that `launch`
+  /// passes, such as a new session's first prompt, has no `sent` event.
+  static func recordLaunch(_ service: Service, withSent: Bool) throws {
+    try service.queue.sync {
+      if withSent {
+        _ = try recordResume(service, with: prompt, extra: ["runHere": true, "answers": "summary:9"])
+      } else {
+        service.record("s1", "resumed", ["prompt": .string(prompt), "sent": .null])
+        service.entries["s1"]?.launchSent = nil
+      }
     }
   }
 
-  /// Queues a message with the launch prompt's text and returns its `sent` event. `sinceLaunch` is the event's time in
-  /// milliseconds after the launch.
+  static func launched(_ service: Service, withSent: Bool) throws {
+    try addSession(service)
+    try recordLaunch(service, withSent: withSent)
+  }
+
+  /// Queues a message with the launch prompt's text, as a send does, and returns its `sent` event.
   @discardableResult
-  static func queueEqualMessage(
-    _ service: Service, _ extra: [String: JSON] = [:], sinceLaunch: Int64 = 0
-  ) throws -> Event {
-    let t = try lastLaunch(service) + sinceLaunch
-    let data = extra.merging(["text": .string(prompt), "delivery": "queued", "by": "you"]) { $1 }
-    return try service.queue.sync {
-      let sent = try service.store.append(Event(session: "s1", t: t, kind: "sent", data: .object(data)))
+  static func queueEqualMessage(_ service: Service, _ extra: [String: JSON] = [:]) throws -> Event {
+    try service.queue.sync {
+      let sent = try service.recordSent("s1", prompt, .queued, by: .you, from: nil, extra: extra)
       service.entries["s1"]?.pending.append(Service.QueuedMessage(text: prompt, sent: sent))
       return sent
     }
@@ -425,23 +432,51 @@ import Testing
     }
   }
 
-  /// A queued message that shares a mark with a put-back prompt but is not this launch's prompt.
+  /// A queued message with the prompt's text that is not the put-back of the launch under test.
   enum SeparateMessage: CaseIterable, Sendable {
     /// `deliver` records `held` for a message to a paused session.
     case heldOnly
     /// `sendResume` records `first` for a resume message.
     case firstOnly
-    case holdOfAnotherPrompt
-    /// The hold of an earlier launch's prompt that had no `sent` event.
-    case holdBeforeTheLaunch
+    /// The store refused the message's `sent` event, or a restart could not read its row.
+    case withoutASentEvent
+    /// The message's event has the id that the launch names, and the store holds no such row.
+    case namesTheLaunchsSentWithoutARow
+    /// The put-back of an earlier launch's prompt, which still waits when the launch under test starts.
+    case earlierHold, earlierHoldWithoutASent, earlierRequeue, earlierRequeueWithoutASent
 
-    var extra: [String: JSON] {
-      switch self {
-      case .heldOnly: ["held": true]
-      case .firstOnly: ["first": true]
-      case .holdOfAnotherPrompt: ["held": true, "first": true, "resends": 9_999]
-      case .holdBeforeTheLaunch: ["held": true, "first": true]
+    /// Whether a replay of the log rebuilds the message.
+    var isInTheLog: Bool { self != .withoutASentEvent && self != .namesTheLaunchsSentWithoutARow }
+  }
+
+  static let missingSent: Int64 = 9_999
+
+  /// Launches the session with `prompt` and leaves `message` in its queue. An earlier launch's put-back comes before
+  /// the launch under test in the log.
+  static func launched(_ service: Service, withSent: Bool, beside message: SeparateMessage) throws {
+    try addSession(service)
+    switch message {
+    case .earlierHold, .earlierHoldWithoutASent:
+      try recordLaunch(service, withSent: message == .earlierHold)
+      try run([.hold], service)
+    case .earlierRequeue, .earlierRequeueWithoutASent:
+      try recordLaunch(service, withSent: message == .earlierRequeue)
+      try run([.requeue], service)
+    default: break
+    }
+    try recordLaunch(service, withSent: withSent)
+    switch message {
+    case .heldOnly: try queueEqualMessage(service, ["held": true])
+    case .firstOnly: try queueEqualMessage(service, ["first": true])
+    case .withoutASentEvent:
+      service.queue.sync { service.entries["s1"]?.pending.append(Service.QueuedMessage(text: prompt, sent: nil)) }
+    case .namesTheLaunchsSentWithoutARow:
+      let event = Event(id: missingSent, session: "s1", t: 0, kind: "sent", data: ["text": .string(prompt)])
+      service.queue.sync {
+        service.entries["s1"]?.launchSent = missingSent
+        service.entries["s1"]?.pending.append(Service.QueuedMessage(text: prompt, sent: event))
       }
+    default: break
     }
   }
 
@@ -449,79 +484,76 @@ import Testing
     (.hold, true), (.hold, false), (.requeue, true), (.requeue, false),
   ]
 
+  /// The queue's contents don't decide whether the launch's prompt goes back.
   @Test(arguments: SeparateMessage.allCases, singlePutBacks)
   func aSeparateEqualMessageDoesNotStandInForTheLaunchPrompt(
     _ message: SeparateMessage, _ putBack: (Step, launchHasSent: Bool)
   ) throws {
     try withService { service, _ in
-      try Self.launched(service, withSent: putBack.launchHasSent)
-      let equal = try Self.queueEqualMessage(
-        service, message.extra, sinceLaunch: message == .holdBeforeTheLaunch ? -1 : 0)
+      try Self.launched(service, withSent: putBack.launchHasSent, beside: message)
+      let separate = try #require(Self.pending(service).first)
 
       try Self.run([putBack.0], service)
 
       let pending = Self.pending(service)
       #expect(pending.map(\.text) == [Self.prompt, Self.prompt])
-      #expect(pending.last?.sent?.id == equal.id)
+      #expect(pending.last?.sent?.id == separate.sent?.id)
+      if message == .namesTheLaunchsSentWithoutARow { #expect(pending.first?.sent?.id != Self.missingSent) }
+      if message.isInTheLog { try Self.expectTheReplayAgrees(service) }
+    }
+  }
+
+  /// `paste` takes a message out of the queue before it types it, and a paste that fails puts the message back.
+  @Test(arguments: [Step.hold, .requeue], singlePutBacks)
+  func aPromptThatIsOutForAPasteIsNotPutBackAgain(_ first: Step, _ second: (Step, launchHasSent: Bool)) throws {
+    try withService { service, _ in
+      try Self.launched(service, withSent: second.launchHasSent)
+      try Self.run([first], service)
+      service.queue.sync { _ = service.entries["s1"]?.pending.removeFirst() }
+
+      try Self.run([second.0], service)
+
+      #expect(Self.pending(service).isEmpty)
+    }
+  }
+
+  /// `restored` queues a message without its `sent` event when the restart can't read the event's row.
+  @Test(arguments: [Step.hold, .requeue], singlePutBacks)
+  func aPutBackWhoseRowARestartCouldNotReadIsNotRepeated(
+    _ first: Step, _ second: (Step, launchHasSent: Bool)
+  ) throws {
+    try withService { service, _ in
+      try Self.launched(service, withSent: second.launchHasSent)
+      try Self.run([first, .restart], service)
+      service.queue.sync { service.entries["s1"]?.pending[0].sent = nil }
+
+      try Self.run([second.0], service)
+
+      #expect(Self.pending(service).map(\.text) == [Self.prompt])
+    }
+  }
+
+  /// The log holds the launch at a time after the times of the put-backs that follow it, as when the clock moves back
+  /// after the launch.
+  @Test(arguments: putBacks, [true, false])
+  func aPutBackAfterTheClockMovedBackIsNotRepeated(_ steps: [Step], launchHasSent: Bool) throws {
+    try withService { service, _ in
+      let s = Session(id: "s1", name: "t", cwd: "/tmp", branch: nil, claudeSessionId: "c-s1", model: nil, created: 0)
+      try service.store.save(s)
+      let ahead = nowMs() + 600_000
+      var launch: [String: JSON] = ["prompt": .string(Self.prompt), "sent": .null]
+      if launchHasSent {
+        let data: JSON = ["text": .string(Self.prompt), "delivery": "resumed", "by": "you"]
+        let sent = try service.store.append(Event(session: "s1", t: ahead, kind: "sent", data: data))
+        launch["sent"] = .number(Double(sent.id))
+      }
+      _ = try service.store.append(Event(session: "s1", t: ahead, kind: "resumed", data: .object(launch)))
+      try service.load()
+
+      try Self.run(steps, service)
+
+      #expect(Self.pending(service).map(\.text) == [Self.prompt])
       try Self.expectTheReplayAgrees(service)
-    }
-  }
-
-  /// The launch's prompt has a `sent` event, so an equal message without one is another message.
-  @Test(arguments: [Step.hold, .requeue])
-  func anEqualMessageWithoutASentEventDoesNotStandInForAPromptThatHasOne(_ putBack: Step) throws {
-    try withService { service, _ in
-      try Self.launched(service, withSent: true)
-      service.queue.sync {
-        service.entries["s1"]?.pending.append(Service.QueuedMessage(text: Self.prompt, sent: nil))
-      }
-
-      try Self.run([putBack], service)
-
-      let pending = Self.pending(service)
-      #expect(pending.map(\.text) == [Self.prompt, Self.prompt])
-      #expect(pending.first?.sent != nil)
-      #expect(pending.last?.sent == nil)
-    }
-  }
-
-  /// A hold that can't read the prompt's `sent` event records no `resends`. It can fall in the launch's millisecond.
-  @Test(arguments: [Step.hold, .requeue], [Int64(0), 1])
-  func aHoldWithoutResendsSinceTheLaunchIsTheLaunchPrompt(_ putBack: Step, sinceLaunch: Int64) throws {
-    try withService { service, _ in
-      try Self.launched(service, withSent: true)
-      let held = try Self.queueEqualMessage(service, ["held": true, "first": true], sinceLaunch: sinceLaunch)
-
-      try Self.run([putBack], service)
-
-      #expect(Self.pending(service).map { $0.sent?.id } == [held.id])
-    }
-  }
-
-  /// The launch still names its `sent` event when the store can't return it, so the queued copy still matches. The
-  /// copy is the event itself after a requeue, and names it in `resends` after a hold.
-  @Test(arguments: [Step.hold, .requeue], [Step.hold, .requeue])
-  func aCopyOfThePromptMatchesWhenItsSentEventCannotBeRead(_ copy: Step, _ putBack: Step) throws {
-    try withService { service, _ in
-      try Self.launched(service, withSent: true)
-      let missing: Int64 = 9_999
-      let launch = try Self.lastLaunch(service)
-      let event =
-        copy == .requeue
-        ? Event(id: missing, session: "s1", t: launch - 1, kind: "sent", data: ["text": .string(Self.prompt)])
-        : Event(
-          id: 9_998, session: "s1", t: launch + 1, kind: "sent",
-          data: [
-            "text": .string(Self.prompt), "held": true, "first": true, "resends": .number(Double(missing)),
-          ])
-      service.queue.sync {
-        service.entries["s1"]?.launchSent = missing
-        service.entries["s1"]?.pending = [Service.QueuedMessage(text: Self.prompt, sent: event)]
-      }
-
-      try Self.run([putBack], service)
-
-      #expect(Self.pending(service).map { $0.sent?.id } == [event.id])
     }
   }
 
