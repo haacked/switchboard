@@ -443,7 +443,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   func readsWhetherEnterRan(_ what: String, status: Int32, stdout: String, stderr: String, entered: Bool?) throws {
     let machine = CannedMachine(
       result: CommandResult(status: status, stdout: stdout, stderr: stderr, timedOut: status == 143))
-    let host = host(RecordingMachine())
+    let host = self.host(RecordingMachine())
 
     if let entered {
       #expect(try host.entered("a", mark: Self.mark, on: machine) == entered)
@@ -558,7 +558,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   }
 
   @Test func typingWaitsForClaudeToReadThePaste() throws {
-    let host = host(RecordingMachine())
+    let host = self.host(RecordingMachine())
     let capture = try capture()
 
     let elapsed = try ContinuousClock().measure { _ = try host.typeHeld("a", .paste("hello"), ifStill: capture) }

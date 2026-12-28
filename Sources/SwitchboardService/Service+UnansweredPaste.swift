@@ -134,10 +134,10 @@ extension Service {
   private func resolve<T>(
     _ id: String, _ message: QueuedMessage, _ paste: UnansweredPaste, _ body: (PasteOutcome) -> T
   ) -> T {
-    let site = queue.sync { submitted(id, message, paste) == true ? nil : try? site(of: id) }
-    let entered = site.flatMap { entered(id, paste, at: $0) }
+    let site = queue.sync { self.submitted(id, message, paste) == true ? nil : try? self.site(of: id) }
+    let entered = site.flatMap { self.entered(id, paste, at: $0) }
     return queue.sync {
-      let submitted = submitted(id, message, paste)
+      let submitted = self.submitted(id, message, paste)
       if submitted == true { return body(.submitted) }
       if entered == true { return body(.entered) }
       return body(entered == nil || submitted == nil ? .unknown : .notEntered)
