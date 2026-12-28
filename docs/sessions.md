@@ -116,7 +116,7 @@ While the worktree is gone, also when you deleted or moved a worktree that sbd k
 
 ## Resuming after a worktree is gone
 
-When you resume a session on this Mac whose worktree folder was deleted, with **Resume** in the app or `sb resume <session>`, sbd recreates the worktree that it made for the session at the same path, on the branch that the folder last had checked out, and then resumes the conversation there. When git no longer has a record of the worktree, as after `git worktree prune`, sbd uses the branch that it last read from the folder, and only when that branch still contains the last commit that sbd read there. The folder gets the branch's current commit. When sbd removed the worktree because the session was marked done, the resume also puts back the ignored files that sbd saved, such as `.env`, and gives the folder no more access than it had. Uncommitted changes don't come back, and neither do files that a tool makes again, such as `node_modules`. When anything else deleted the folder, no ignored file comes back. A message, opening the session, a wait that comes due, and resuming a whole project don't recreate a worktree; their error names the `sb resume` command that does. While the app waits for that **Resume**, a message, a stop, a pause, an acknowledgment, or an answer to a prompt in another session still goes out at once. What you do in the resumed session, or in a session inside its worktree, goes out after the resume ends. So does a **Resume** that recreates another worktree, because both can need the same branch. So does any other action, such as a new session, opening a project's chat or the Manager, a change to a project's description, a rename, a delete, or a switch of accounts, and what you do after one of those waits with it. An acknowledgment that waits also holds what you do after it. The actions that wait go out in the order that you took them.
+When you resume a session on this Mac whose worktree folder was deleted, with **Resume** in the app or `sb resume <session>`, sbd recreates the worktree that it made for the session at the same path, on the branch that the folder last had checked out, and then resumes the conversation there. When git no longer has a record of the worktree, as after `git worktree prune`, sbd uses the branch that it last read from the folder, and only when that branch still contains the last commit that sbd read there. The folder gets the branch's current commit. When sbd removed the worktree because the session was marked done, the resume also puts back the ignored files that sbd saved, such as `.env`, and gives the folder no more access than it had. Uncommitted changes don't come back, and neither do files that a tool makes again, such as `node_modules`. When anything else deleted the folder, no ignored file comes back. A message, opening the session, a wait that comes due, and resuming a whole project don't recreate a worktree; their error names the `sb resume` command that does. While the app waits for that **Resume**, other actions can still go out, as [Actions during a slow one](#actions-during-a-slow-one) describes.
 
 A put-back never replaces a file. When the new worktree already has one at the same path, such as an `.env` that a git hook wrote, the saved file stays in `~/.sb/done-worktrees/<session id>`, claude starts, and `sb resume` names both files. Later resumes don't try that file again, and sbd doesn't remove the worktree again until you move or delete it. `sb resume` also lists what it put back and what sbd deleted.
 
@@ -138,6 +138,19 @@ When git fails to check the folder out, or the branch changes or another worktre
 A session whose disk space you freed gets its worktree back the same way, and its restore command then runs in the new folder, also when an earlier restore failed. `sb restore` refuses while the folder is being recreated. A restore that still waits for its turn keeps its place in line and runs after the resume ends, also when sbd refuses the resume. When sbd refuses a resume after the folder is back, a restore that failed earlier stays failed until `sb restore`.
 
 A worktree that `sb cleanup` removed after its PR merged stays removed, and so does a folder that sbd didn't make.
+
+## Actions during a slow one
+
+Some actions in the app can take minutes, because git makes or removes a worktree: a new session, starting a follow-up, a **Resume** that recreates a worktree, removing a session with its worktree, and cleaning up after a merge. The app sends slow actions one at a time, in the order that you took them, because two of them can need the same branch.
+
+While one runs, a message, a stop, a pause, an acknowledgment, an answer to a prompt, or a restore in another session still goes out at once. These wait for the slow action:
+
+- what you do in its session, or in a session in a folder that it makes or removes. While a new session or a follow-up starts, that includes a session whose own folder is gone, because the new worktree can take that path.
+- what you do in another session on the same host, when the slow action runs on a host. An acknowledgment doesn't wait, and neither does a session with a devbox of its own.
+- the New Session sheet's list of repositories, while a new session or a follow-up starts.
+- any other action, such as opening a project's chat or the Manager, a change to a project's description, a rename, a delete, or a switch of accounts. What you do after one of those waits with it.
+
+An acknowledgment that waits also holds what you do after it. The actions that wait go out in the order that you took them.
 
 ## Freeing disk space
 

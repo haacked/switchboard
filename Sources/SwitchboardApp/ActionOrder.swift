@@ -1,16 +1,16 @@
 import Foundation
 import SwitchboardCore
 
-/// The order of the user's actions. Each one takes its turn on `worker`. A Resume that can recreate a worktree can wait
-/// minutes for `git worktree add`, so at its turn it leaves `worker`. A later action doesn't wait for it when
-/// `Reach` shows that the action has nothing to do with the resumed session. An action that `waits` for one that
-/// left `worker` leaves `worker` too, and sbd gets the actions that left in the user's order. Any other action waits
-/// on `worker`, so the actions after it also wait.
+/// The order of the user's actions. Each one takes its turn on `worker`. A slow one can wait minutes for git to make or
+/// remove a worktree, so at its turn it leaves `worker`. A later action doesn't wait for it when `Reach` shows that the
+/// two have nothing to do with each other. An action that `waits` for one that left `worker` leaves `worker` too, and
+/// sbd gets the actions that left in the user's order. Any other action waits on `worker`, so the actions after it also
+/// wait.
 final class ActionOrder: @unchecked Sendable {
   /// What a request acts on.
   enum Reach: Equatable, Sendable {
-    /// No session that a Resume can recreate a worktree for.
-    case noSession
+    /// The list of repositories, which the request reads. A slow action that starts a session changes the list.
+    case repoList
     /// One session and nothing else, or the operator in its place when the target says so.
     case only(Target)
     /// Other sessions than the request names, or not known.
@@ -18,13 +18,29 @@ final class ActionOrder: @unchecked Sendable {
   }
 
   struct Target: Equatable, Sendable {
-    var session: String
-    /// The session's folder, or nil when it is on a host.
+    /// Nil for the session that `new` makes.
+    var session: String?
+    /// Where the session runs, or nil for this Mac and for a request that uses no folder.
+    var site: SiteKey?
+    /// The session's folder on this Mac, or nil when it has none there or the request doesn't use it.
     var folder: String?
-    /// Whether sbd can take minutes to answer the request.
-    var isSlow = false
+    /// Set when sbd can take minutes to answer the request.
+    var slow: Slow?
     /// Whether sbd can run the request on the operator in place of the session.
     var orOperator = false
+
+    var startsSession: Bool {
+      if case .startsSession = slow { true } else { false }
+    }
+  }
+
+  /// What a slow request does to folders on this Mac.
+  enum Slow: Equatable, Sendable {
+    /// It makes or removes the session's folder.
+    case changesFolder
+    /// It starts a session in a folder that sbd picks. sbd can pick one of `folders`, the folders of the other
+    /// sessions on this Mac, when that folder is gone.
+    case startsSession(folders: [String])
   }
 
   /// An action that left `worker`. The reference is weak, because an operation that ended still holds its request,
@@ -32,6 +48,8 @@ final class ActionOrder: @unchecked Sendable {
   private struct Left {
     weak var action: Operation?
     var target: Target
+    /// The folders on this Mac that the action can make or remove.
+    var changes: [String]
   }
 
   private let worker: DispatchQueue
@@ -46,8 +64,11 @@ final class ActionOrder: @unchecked Sendable {
 
   func run(_ reach: Reach, _ body: @escaping @Sendable () -> Void) {
     worker.async { [self] in
+      left.removeAll { $0.action?.isFinished ?? true }
       switch reach {
-      case .noSession: body()
+      case .repoList:
+        let starts = left.filter(\.target.startsSession).compactMap(\.action)
+        if starts.isEmpty { body() } else { run(after: starts, body) }
       case .only(let target): run(target, body)
       case .any:
         apart.waitUntilAllOperationsAreFinished()
@@ -57,26 +78,54 @@ final class ActionOrder: @unchecked Sendable {
   }
 
   private func run(_ target: Target, _ body: @escaping @Sendable () -> Void) {
-    left.removeAll { $0.action?.isFinished ?? true }
-    guard target.isSlow || left.contains(where: { Self.waits(target, for: $0.target) }) else { return body() }
-    let action = BlockOperation(block: body)
-    // The action also waits for each earlier one that waits, so sbd gets the two in the user's order.
-    for earlier in left where !earlier.target.isSlow || Self.waits(target, for: earlier.target) {
-      if let operation = earlier.action { action.addDependency(operation) }
+    let earlier: [Operation]
+    if target.slow != nil {
+      // The app can't tell whether two slow actions ask one repository for the same branch. A slow action also waits for
+      // a read of the list of repositories, which isn't in `left`.
+      earlier = apart.operations
+    } else {
+      let waiting = left.filter { $0.target.slow == nil }
+      let slow = left.filter { $0.target.slow != nil && Self.waits(target, for: $0) }
+      guard !slow.isEmpty || waiting.contains(where: { Self.waits(target, for: $0) }) else { return body() }
+      // The action also waits for each earlier one that waits, so sbd gets the two in the user's order.
+      earlier = (waiting + slow).compactMap(\.action)
     }
-    left.append(Left(action: action, target: target))
-    apart.addOperation(action)
+    let changes = changes(of: target)
+    left.append(Left(action: run(after: earlier, body), target: target, changes: changes))
   }
 
-  /// Whether sbd must get the action after an earlier one that left `worker`. A Resume that recreates a worktree waits
-  /// for every earlier one, because the app can't tell whether two Resumes ask one repository for the same branch.
-  /// Two actions on one session wait in order. An action on a session in a folder that a Resume recreates waits for
-  /// the Resume, because sbd refuses to start a session there. An action that sbd can run on the operator waits for
-  /// every action that isn't such a Resume, and every later action waits for it.
-  private static func waits(_ action: Target, for earlier: Target) -> Bool {
-    if action.isSlow || action.session == earlier.session { return true }
-    if earlier.isSlow { return isInside(action.folder, earlier.folder) }
-    return action.orOperator || earlier.orOperator
+  @discardableResult
+  private func run(after earlier: [Operation], _ body: @escaping @Sendable () -> Void) -> Operation {
+    let action = BlockOperation(block: body)
+    for operation in earlier { action.addDependency(operation) }
+    apart.addOperation(action)
+    return action
+  }
+
+  /// The folders on this Mac that the action can make or remove. It runs at the action's turn, because git makes a new
+  /// worktree's folder long before the checkout ends. An unfinished earlier action can still remove a folder that
+  /// exists.
+  private func changes(of target: Target) -> [String] {
+    switch target.slow {
+    case nil: []
+    case .changesFolder: target.folder.map { [$0] } ?? []
+    case .startsSession(let folders):
+      folders.filter { folder in
+        !FileManager.default.fileExists(atPath: folder)
+          || left.contains { $0.changes.contains { Self.isInside(folder, $0) } }
+      }
+    }
+  }
+
+  /// Whether sbd must get an action that isn't slow after an earlier one that left `worker`. Two actions on one session
+  /// wait in order. An action on a session in a folder that a slow action changes waits for it. The app can't compare
+  /// folders on a host, so an action on any session there waits. An action that sbd can run on the operator waits for
+  /// every action that isn't slow, and every later action waits for it.
+  private static func waits(_ action: Target, for earlier: Left) -> Bool {
+    if action.session == earlier.target.session { return true }
+    guard earlier.target.slow != nil else { return action.orOperator || earlier.target.orOperator }
+    guard action.site == earlier.target.site else { return false }
+    return action.site != nil || earlier.changes.contains { isInside(action.folder, $0) }
   }
 
   /// Whether the folder is `root` or below it, as sbd compares them. A folder that the app can't read counts as
@@ -89,17 +138,27 @@ final class ActionOrder: @unchecked Sendable {
 
 extension ActionOrder.Reach {
   /// The requests whose handler in sbd acts only on the session in `args`, except in the cases that `staysInSession`
-  /// excludes. Any other request except `repos` waits for every Resume.
+  /// excludes. `init` also reads `repos` and `new`. Any other request waits for every slow one.
   private static let onOneSession: Set<String> = [
     "send", "stop", "resume", "open", "pause", "pause-reminder", "pause-keep-waiting", "ack", "highlight", "shell",
     "brief", ChatActivity.readEvent, "note", "resolve-note", "link-open", "decision-answer", "choose", "answer",
+    "restore", "rm", "cleanup", "followup-start",
   ]
 
   init(_ op: String, _ args: [String: JSON], sessions: [SessionSummary]) {
-    // It reads the list of repositories and no session.
-    if op == "repos" {
-      self = .noSession
+    var starts: ActionOrder.Slow {
+      .startsSession(folders: Array(Set(sessions.filter { $0.host == nil && !$0.cwd.isEmpty }.map(\.cwd))))
+    }
+    switch op {
+    case "repos":
+      self = .repoList
       return
+    case "new":
+      // The parent's project and account decide the new session's. Every request that changes them is `any`.
+      let host = args["host"]?.string.flatMap { SessionHost.namesRemote($0) ? $0 : nil }
+      self = .only(ActionOrder.Target(site: host.map { .host($0) }, slow: starts))
+      return
+    default: break
     }
     guard Self.onOneSession.contains(op), let session = sessions.first(where: { $0.id == args["session"]?.string }),
       Self.staysInSession(op, args, session)
@@ -108,11 +167,22 @@ extension ActionOrder.Reach {
       return
     }
     let local = session.host == nil
+    let slow: ActionOrder.Slow? =
+      switch op {
+      // sbd recreates only a worktree that it made on this Mac, and only such a session has a `repo`.
+      case "resume": local && session.kind == .work && session.repo != nil ? .changesFolder : nil
+      case "rm", "cleanup": .changesFolder
+      case "followup-start": starts
+      default: nil
+      }
+    // sbd only records an event for an ack.
+    let usesFolder = op != "ack"
     self = .only(
       ActionOrder.Target(
-        session: session.id, folder: local ? session.cwd : nil,
-        // sbd recreates only a worktree that it made on this Mac, and only such a session has a `repo`.
-        isSlow: op == "resume" && local && session.kind == .work && session.repo != nil,
+        session: session.id, site: usesFolder ? session.siteKey : nil,
+        // A follow-up that hasn't started and a docket row have no folder.
+        folder: usesFolder && local && !session.cwd.isEmpty ? session.cwd : nil,
+        slow: slow,
         // sbd closes the operator's question when the session's item is one by then, and the request names no item.
         orOperator: op == "ack"))
   }
@@ -129,6 +199,8 @@ extension ActionOrder.Reach {
     let onReport = session.triage?.source == .report || args["ref"]?.string.map(Triage.isReportRef) == true
     switch op {
     case "ack": return !onReport
+    // A removal that keeps the worktree takes seconds and keeps its turn. A conversation has no worktree.
+    case "rm": return session.kind == .work && args["worktree"]?.bool == true
     case "choose":
       if onReport { return false }
       // A reply with several picks names no action.
