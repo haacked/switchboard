@@ -19,8 +19,9 @@ extension Service {
 
   /// Takes what one check read on the screen that `launch` showed. It records that sbd can't read the screen once that
   /// has lasted `startupScreenMs`, and that it can once a later check reads the screen. A blank screen changes nothing.
-  /// `now` is when the check started, and `captured` is a time after it captured the screen. A count runs from the
-  /// `captured` of its first check to the `now` of a later one, so it never exceeds the time that the screen showed.
+  /// `now` is a time at which claude was seen running, before the check captured the screen. `captured` is a time
+  /// after the capture. A count runs from the `captured` of its first check to the `now` of a later one, so it never
+  /// exceeds the time that a running claude showed the screen.
   /// It runs on the state queue.
   func noteStartupScreen(
     _ id: String, _ reading: ClaudeScreen.StartupReading, launch: Int64?, now: Int64, captured: Int64

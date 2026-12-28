@@ -12,17 +12,18 @@ enum TypedAnswer {
 
 extension Service {
   /// The screen of the Claude pane of each session that `due` picks and whose claude runs, with the session's last
-  /// launch. It picks on the state queue and captures the screens off it, so the caller must not hold the queue.
-  func claudeScreens(_ due: (Entry) -> Bool) -> [(id: String, launch: Int64?, screen: String)] {
-    let picked: [(id: String, pane: String, launch: Int64?, site: any SessionSite)] = queue.sync {
+  /// launch. `seen` is when the read of the snapshot that shows claude running began. Claude can end after it. It picks
+  /// on the state queue and captures the screens off it, so the caller must not hold the queue.
+  func claudeScreens(_ due: (Entry) -> Bool) -> [(id: String, launch: Int64?, seen: Int64, screen: String)] {
+    let picked: [(id: String, pane: String, launch: Int64?, seen: Int64, site: any SessionSite)] = queue.sync {
       entries.keys.sorted().compactMap { id in
-        guard let e = entries[id], due(e), case .running = claudeState(id), let site = try? site(of: id) else {
-          return nil
-        }
-        return (id, paneName(id, .claude), e.facts.lastLaunch, site)
+        guard let e = entries[id], due(e), case .running = claudeState(id), let seen = snapshotReadAt(id),
+          let site = try? site(of: id)
+        else { return nil }
+        return (id, paneName(id, .claude), e.facts.lastLaunch, seen, site)
       }
     }
-    return picked.compactMap { s in (try? s.site.screen(s.pane)).map { (s.id, s.launch, $0) } }
+    return picked.compactMap { s in (try? s.site.screen(s.pane)).map { (s.id, s.launch, s.seen, $0) } }
   }
 
   /// Records `dialog_closed` for each card whose dialog left Claude Code's

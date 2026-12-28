@@ -176,6 +176,20 @@ import Testing
     #expect(ClaudeScreen.startupReading(screen) == .unknown)
   }
 
+  /// A menu's option can hold rule characters, and so can the text above a menu.
+  @Test(arguments: [
+    ["Pick a theme", "❯\u{A0}Dark ─── preview", "  Light"],
+    ["❯\u{A0}Dark ─── preview", "  Light"],
+    ["Pick a theme", "❯\u{A0}Dark ─── preview", rule],
+    ["Pick a theme", "❯\u{A0}Dark ────────────", "  Light"],
+    ["Pick a command", "!\u{A0}echo ─── | wc", "  ls"],
+    ["Pick ─── one", "❯\u{A0}Dark", "  Light"],
+    ["", "❯\u{A0}Dark ─── preview", "  Light"],
+  ])
+  func aMarkerRowWithoutARuleBeforeItOpensNoBox(_ screen: [String]) {
+    #expect(ClaudeScreen.startupReading(screen.joined(separator: "\n")) == .unknown)
+  }
+
   // MARK: A prompt box
 
   typealias Damage = PromptBoxUnderAnOlderBox.Damage
@@ -213,6 +227,16 @@ import Testing
 
       #expect(ClaudeScreen.startupReading(screen) == reading, "\(fixture) above \(below)")
     }
+  }
+
+  /// The prompt box reader takes a top rule that starts or ends with one rule character, so a label can fill most
+  /// of a narrow pane.
+  @Test(arguments: ["─ fix-cache ─", "─ fix-cache", "fix-cache ─", "fix-cache ─ ", "  ─ fix-cache"], ["❯", "!"])
+  func aNarrowLabeledPromptBoxIsKnown(_ top: String, _ marker: String) {
+    let box = [top, "\(marker)\u{A0}", String(repeating: "─", count: 13)].joined(separator: "\n")
+
+    #expect(ClaudeScreen.startupReading(box) == .known)
+    #expect(ClaudeScreen.startupReading(box + "\n" + Self.unknownDialog) == .unknown)
   }
 
   /// The user can paste a drawing or a divider into the box.

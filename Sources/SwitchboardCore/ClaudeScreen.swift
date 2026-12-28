@@ -528,19 +528,24 @@ public enum ClaudeScreen {
   }
 
   /// Whether the lowest prompt box on a screen without colors takes the keys: no dialog shows under it. A redraw can
-  /// leave a box above a dialog. `capture-pane -J` can join a rule to the next row, so the box starts at a row that
-  /// `opensPromptBox` finds with a rule in it or just above it, and ends at the next row that ends in a full rule. A
-  /// draft can hold shorter rules.
+  /// leave a box above a dialog. The box ends at the next row that ends in a full rule. A draft can hold shorter
+  /// rules.
   static func promptBoxIsLowest(_ plain: [String]) -> Bool {
-    guard
-      let open = plain.indices.last(where: { row in
-        opensPromptBox(plain[row]) && plain[max(row - 1, 0)...row].contains { $0.contains("───") }
-      })
-    else { return false }
+    guard let open = plain.indices.last(where: { promptBoxOpens(at: $0, in: plain) }) else { return false }
     let bottom = plain[open...].firstIndex {
       $0.range(of: "─{10,}\\s*$", options: .regularExpression) != nil
     }
     return !plain[((bottom ?? open) + 1)...].contains(where: isDialogMark)
+  }
+
+  /// Whether a prompt box of either kind starts at the row. A row that starts with the marker needs a labeled rule
+  /// above it, as `promptBox` does. Rule characters after the marker are an option's or a draft's own text. On any
+  /// other row that `opensPromptBox` finds, `capture-pane -J` joined the rule to the marker.
+  private static func promptBoxOpens(at row: Int, in plain: [String]) -> Bool {
+    let line = plain[row]
+    guard opensPromptBox(line) else { return false }
+    guard line.range(of: "^[❯!]\u{A0}", options: .regularExpression) != nil else { return true }
+    return row > 0 && isLabeledRule(trimmed(plain[row - 1]))
   }
 
   /// Whether a prompt box of either kind starts on the line, also when `promptBox` can't read its rules.

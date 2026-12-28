@@ -709,6 +709,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     guard r.status == 0 else { throw APIError("the pane and process read on \(name) failed: \(r.problem)") }
     var read = try Self.parseBatchedRead(Data(r.stdout.utf8))
     read.taken = taken
+    read.readAt = taken
     read.connection = ready.facts.epoch
     return read
   }

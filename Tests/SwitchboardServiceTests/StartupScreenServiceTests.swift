@@ -277,6 +277,12 @@ import Testing
     }
   }
 
+  /// Runs the check of the startup screens with a snapshot whose read began at `readAt`.
+  private static func check(_ service: Service, readAt: Int64 = nowMs()) {
+    service.queue.sync { service.mac.snapshot.readAt = readAt }
+    service.noteStartupDialogs()
+  }
+
   /// Runs the check of the startup screens on that claude, at the start and at the end of the limit. With `failing`,
   /// tmux can't capture the pane at the end of the limit, and one more check follows once it can. `known` holds what
   /// each later check left, and `captured` tells whether tmux captured a pane.
@@ -286,11 +292,11 @@ import Testing
     var known: [[Bool?]] = []
     var captured = false
     try withClaudeAtTheDialog(prepare) { service, stub in
-      service.noteStartupDialogs()
+      Self.check(service)
       service.queue.sync { service.entries["s1"]?.unreadStartup?.since -= Self.limit }
       for tmux in failing ? ["echo down >&2; exit 1", Self.tmux] : [Self.tmux] {
         try writeStub(stub, tmux)
-        service.noteStartupDialogs()
+        Self.check(service)
         known.append(try Self.screenEvents(service).map { $0.data["known"]?.bool })
       }
       captured = FileManager.default.fileExists(atPath: "\(stub).captures")
@@ -298,30 +304,45 @@ import Testing
     return (known, captured)
   }
 
-  /// The captures end long after the limit, but the count ends when the check starts.
+  /// Claude can end after the read of the snapshot that shows it running. The other checks of the tick and the
+  /// captures end long after the limit here, but the count ends when that read began.
   @Test(arguments: [(limit - 1, [Bool]()), (limit, [false])])
-  func theCountEndsWhenTheCheckStarts(_ age: Int64, expected: [Bool]) throws {
+  func theCountEndsWhenTheReadOfTheSnapshotBegan(_ age: Int64, expected: [Bool]) throws {
     try withClaudeAtTheDialog { service, _ in
-      service.noteStartupDialogs()
+      Self.check(service)
       let since = nowMs() - 10 * Self.limit
       service.queue.sync { service.entries["s1"]?.unreadStartup?.since = since }
 
-      service.noteStartupDialogs(now: since + age)
+      Self.check(service, readAt: since + age)
 
       let known = try Self.screenEvents(service).map { $0.data["known"]?.bool }
       #expect(known == expected)
     }
   }
 
-  /// The screen can be blank until just before its capture, which can come long after the check starts.
-  @Test func theCountStartsAfterTheCapture() throws {
+  /// A snapshot that no read made shows no time at which claude ran.
+  @Test func aSnapshotWithoutAReadEndsNoCount() throws {
     try withClaudeAtTheDialog { service, _ in
-      let start = nowMs()
+      Self.check(service)
+      service.queue.sync { service.entries["s1"]?.unreadStartup?.since -= 10 * Self.limit }
 
-      service.noteStartupDialogs(now: start - Self.limit)
+      Self.check(service, readAt: 0)
+
+      let events = try Self.screenEvents(service)
+      #expect(events.isEmpty)
+    }
+  }
+
+  /// The screen can be blank until just before its capture, which can come long after the check starts. The stub
+  /// writes its log during the capture.
+  @Test func theCountStartsAfterTheCapture() throws {
+    try withClaudeAtTheDialog { service, stub in
+      Self.check(service)
 
       let since = try #require(service.queue.sync { service.entries["s1"]?.unreadStartup?.since })
-      #expect(since >= start)
+      let attributes = try FileManager.default.attributesOfItem(atPath: "\(stub).captures")
+      let captured = try #require(attributes[.modificationDate] as? Date)
+      #expect(since >= Int64(captured.timeIntervalSince1970 * 1000))
     }
   }
 

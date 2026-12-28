@@ -637,6 +637,8 @@ public final class Service {
     var claudePids: [String: Int] = [:]
     var processes = ProcessTable()
     var taken: Int64 = 0
+    /// When the read began. `taken` can be later, because `markStarting` and `markKilled` move it.
+    var readAt: Int64 = 0
     /// The connection of the host's link that answered the read. Nil for this Mac.
     var connection: Int?
   }
