@@ -246,8 +246,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// ends without a Stop.
   var lastReplyEvent: Int64 = 0
   /// The id that a `triage` event must name to be the summary of the last reply: the last Stop's, or that of the
-  /// `reconciled` event that carried a newer reply. A prompt resets it to 0, and so does a newer reply that sbd reads
-  /// while `hooksMissing` is set. A late summary then matches nothing.
+  /// `reconciled` event that carried the text of a Stop without text. It is 0 after a prompt, and after sbd reads any
+  /// other new reply from the transcript, because neither gets a summary.
   public var lastStop: Int64 = 0
   /// The summary of the last reply, once a `triage` event that names `lastStop`
   /// recorded it. The box keeps `SessionFacts` small enough for the server threads' stacks.
@@ -663,12 +663,12 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "reconciled":
       // Reconciliation also runs when only activity advanced, and then carries the reply the user already answered.
       if let reply = d["lastReply"]?.string, !hasRead(reply) {
-        setLastReply(reply, from: event)
-        // The summary is of an earlier reply. The new key makes a late summary of that reply match no turn. After a
-        // prompt the key stays 0, so the new reply gets no summary. Without hooks nothing tells whether Codex still
-        // works, and each message that it writes would get a model call, so the key becomes 0.
+        // A Stop without text left its own summary undone, so the text that follows it can get that one. After any
+        // other reply the text can come from the middle of a turn whose hooks sbd missed. The key becomes 0, so the
+        // text gets no summary, and a late summary of the earlier reply matches nothing.
+        if lastStop != 0 { lastStop = (lastReply ?? "").isEmpty ? event.id : 0 }
         triage = nil
-        if lastStop != 0 { lastStop = hooksMissing ? 0 : event.id }
+        setLastReply(reply, from: event)
       }
       if let activity = d["lastActivity"]?.int {
         // `lastActivity` is the later of the transcript's time and the fact, which can be an `ack`. An event that an

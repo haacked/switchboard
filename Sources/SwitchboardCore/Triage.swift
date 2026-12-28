@@ -723,10 +723,10 @@ extension SessionFacts {
   /// accepts the ref of the last ask while a later prompt hides the ask's item. The end of a job report's turn
   /// shows that item again under the same ref.
   public func namesAnswerableItem(_ ref: String) -> Bool {
+    // The kept item can be a PR rule's under the ref of the reply or the card whose decisions the user asked about.
+    if let ask = heldAsk?.value, ask.ref == ref { return ask.item.source.takesAnswer }
     if ref == ownSummaryRef || ref == replyItemRef { return true }
-    if let ask = lastAsk?.value, ref == Triage.stopRef(ask.stop) { return true }
-    guard let ask = heldAsk?.value else { return false }
-    return ask.ref == ref && ask.item.source.takesAnswer
+    return lastAsk.map { ref == Triage.stopRef($0.stop) } ?? false
   }
 
   /// Whether the user or a Claude Code answered the session's own summary card. A submit whose delivery is unknown

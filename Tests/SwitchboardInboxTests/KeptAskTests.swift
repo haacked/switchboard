@@ -264,6 +264,12 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       events: asked + [reconciled(3, testsOffer)] + turn(jobReport, 5, "Done."),
       askReply: testsOffer, ref: "stop:3", options: ["Yes", "No"]),
     KeptAskSequence(
+      testDescription: "an ask reconciled after a Stop without text keeps its own summary after a report",
+      events: [
+        prompt("go", 0), stop(1, 1, ""), reconciled(3, proseQuestion), triageEvent(3, options: databaseOptions),
+      ] + turn(jobReport, 5, "Done."),
+      askReply: proseQuestion, ref: "stop:3", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
       testDescription: "an imported ask keeps its ref after a report",
       events: [
         event("imported", 3, ["lastReply": .string(testsOffer), "hasReplies": true], id: 3)

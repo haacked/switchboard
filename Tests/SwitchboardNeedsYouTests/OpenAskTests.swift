@@ -158,11 +158,11 @@ extension OpenAskTests {
       try expectTheDecision(f, s, at: 40, title: "Pick a cache size")
     }
 
-    /// sbd missed the turn's hooks and read its reply from the transcript, so no Stop recorded the reply.
+    /// The turn's Stop carried no text, and sbd read the reply from the transcript.
     @Test(arguments: LeadingRule.allCases)
     func theDecisionOfAReplyReadFromTheTranscriptTakesItsOwnAck(_ rule: LeadingRule) throws {
       let s = rule.session()
-      var f = try rule.endedTurn("Pushed.")
+      var f = try rule.endedTurn("")
       f.apply(event("reconciled", 20, ["lastReply": .string(quietAsk), "lastActivity": 20], id: 20))
       f.apply(try modelSummary(forStop: 20, at: 21))
       try acknowledge(&f, s, at: 30)

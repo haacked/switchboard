@@ -63,16 +63,16 @@ import Testing
   static let jobReportTurn = [opPrompt(30, reportText), stop(31, 31, "The job finished.")]
 
   /// A question about one of the item's decisions. Its prompt sets `lastStop` to 0, and the ask keeps the item.
-  static func askedAbout(source: TriageSource, ref: String = "stop:2") throws -> [Event] {
+  static func askedAbout(source: TriageSource) throws -> [Event] {
     let question = "About decision 2: why?"
     let shown = TriageItem(
       title: "Pick", kind: .decision, summary: "It asks.",
-      options: [TriageOption(label: "Postgres", action: .send, message: text)], source: source, ref: ref)
+      options: [TriageOption(label: "Postgres", action: .send, message: text)], source: source, ref: "stop:2")
     let ask = DecisionAsk(
-      ref: ref, number: 2, askId: "ask-1", text: "Why?", message: question,
+      ref: "stop:2", number: 2, askId: "ask-1", text: "Why?", message: question,
       verdict: .init(state: .needsYou, reason: "Pick a way"), item: shown)
     return summarized + [
-      decisionsOpened(4, t: 4, ref: ref), event("decision_asked", 5, try JSON(encoding: ask).object ?? [:]),
+      decisionsOpened(4, t: 4, ref: "stop:2"), event("decision_asked", 5, try JSON(encoding: ask).object ?? [:]),
       opPrompt(6, question),
     ]
   }
@@ -100,10 +100,11 @@ import Testing
 
   @Test(arguments: [TriageSource.card, .rule, .report])
   func aMessageDoesNotAnswerAnotherItemThatAQuestionKeeps(_ source: TriageSource) throws {
-    let ref = "\(source.rawValue):4"
-    try #require(facts(try Self.askedAbout(source: .summary, ref: ref)).namesAnswerableItem(ref))
+    let events = try Self.askedAbout(source: source)
 
-    #expect(!facts(try Self.askedAbout(source: source, ref: ref)).namesAnswerableItem(ref))
+    #expect(!facts(events.dropLast()).namesAnswerableItem("stop:2"), "before the question's prompt")
+    #expect(!facts(events).namesAnswerableItem("stop:2"))
+    #expect(!facts(events + [event("idle", 7)]).namesAnswerableItem("stop:2"), "after Escape")
   }
 
   static let reportPrompt = jobReportTurn[0]
@@ -237,8 +238,8 @@ import Testing
     #expect(facts(late).lastAsk == facts(events).lastAsk)
   }
 
-  @Test func theNewReplysOwnSummaryAttachesToItsItem() throws {
-    let events = Self.fallback + [Self.read(20, Self.offer)]
+  @Test func theSummaryOfATextThatFollowsItsStopAttachesToItsItem() throws {
+    let events = Self.withoutText + [Self.read(20, Self.offer)]
 
     let item = try Self.item(events, [triageEvent(20, title: "Run the tests")])
 
@@ -262,20 +263,23 @@ import Testing
     #expect(after.lastAsk == before.lastAsk)
   }
 
+  static let withoutText = [opPrompt(1, "go"), stop(2, 2, "")]
+
   /// The events, and whether the last reply can still get a summary from the model.
   static let summaryNeeds: [(String, [Event], Bool)] = [
-    ("a new reply after a summarized one", summarized + [read(20, offer)], true),
-    ("a new reply after one without a summary", fallback + [read(20, offer)], true),
-    ("a reply after a Stop without text", [opPrompt(1, "go"), stop(2, 2, ""), read(20, offer)], true),
+    ("a new reply after a summarized one", summarized + [read(20, offer)], false),
+    ("a new reply after one without a summary", fallback + [read(20, offer)], false),
+    ("a reply after a Stop without text", withoutText + [read(20, offer)], true),
+    ("a new reply after a Stop with only whitespace", [opPrompt(1, "go"), stop(2, 2, "\n"), read(20, offer)], false),
+    ("a second reply after a Stop without text", withoutText + [read(20, "Looking."), read(21, offer)], false),
     ("the summarized reply again", summarized + [read(20, proseQuestion)], false),
-    ("a new reply that has its summary", fallback + [read(20, offer), triageEvent(20)], false),
+    ("a reply that has its summary", withoutText + [read(20, offer), triageEvent(20)], false),
     ("a new reply after an Escape", fallback + escaped + [read(20, offer)], false),
     ("an imported reply", [read(20, offer, by: "imported")], false),
-    ("a new reply of a Codex without hooks", summarized + [event("hooks-missing", 10), read(20, offer)], false),
   ]
 
   @Test(arguments: summaryNeeds.indices)
-  func aReplyReadFromTheTranscriptGetsOneSummary(_ row: Int) {
+  func aReplyReadFromTheTranscriptGetsASummaryOnlyForItsStop(_ row: Int) {
     let (name, events, needed) = Self.summaryNeeds[row]
     let f = facts(events)
 
