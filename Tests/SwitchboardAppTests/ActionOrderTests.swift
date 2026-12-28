@@ -314,7 +314,7 @@ private final class HoldingSbd: Sendable {
     #expect(sbd.ended("send s"))
   }
 
-  /// When the folder of s went missing, for a start that waits for the removal of a's worktree.
+  /// When something outside the app removed the folder of s, for a start that waits for the removal of a's worktree.
   enum Removed: String, CaseIterable, Sendable {
     case never
     /// The message goes out before the start begins.
@@ -323,10 +323,10 @@ private final class HoldingSbd: Sendable {
     case beforeTheStartMadeItAgain
   }
 
-  /// The start can wait minutes for an earlier slow action, and the folder can go missing in that time.
+  /// The app looks for the folder once, at the start's turn, and the folder exists then. sbd has to refuse a message
+  /// that would start claude in a half-made checkout (#1221).
   @Test(.serialized, arguments: starts, Removed.allCases)
-  func anActionWaitsForAStartWhenItsFolderWentMissingWhileTheStartWaited(_ start: Action, removed: Removed) async throws
-  {
+  func aStartLooksForMissingFoldersOnlyAtItsTurn(_ start: Action, removed: Removed) async throws {
     let top = try makeFolders()
     defer { try? FileManager.default.removeItem(atPath: top) }
     let name = start.testDescription
@@ -346,38 +346,28 @@ private final class HoldingSbd: Sendable {
     }
     model.send("s", "hello")
     await letOthersThrough(model, sbd, probe: Self.send("b"))
-    #expect(sbd.started("send s") == (removed == .never))
-    #expect(!sbd.ended(name))
-
-    sbd.release("rm a")
-    await settle { sbd.started(name) }
-    await SwitchboardAppTests.pause()
-    #expect(sbd.started("send s") == (removed == .never))
-    sbd.release(name)
-    await settle { sbd.ended("send s") }
-    #expect(sbd.ended("send s"))
+    #expect(sbd.ended("send s") && !sbd.ended(name))
   }
 
   /// The first start made the folder by the time of the message. It can fail and remove the folder, and the second
-  /// start can then make it. `there` goes missing after both starts took their turn, so only the first start finds it
-  /// missing.
-  @Test(.serialized, arguments: ["gone", "there"])
-  func anActionWaitsForEachStartThatCanMakeItsFolder(_ name: String) async throws {
+  /// start can then make it.
+  @Test(.serialized, arguments: [false, true])
+  func anActionWaitsForEachStartThatCanMakeItsFolder(secondStartFindsTheFolder: Bool) async throws {
     let top = try makeFolders()
     defer { try? FileManager.default.removeItem(atPath: top) }
     let sbd = HoldingSbd(holding: ["rm a", "followup-start u", "new"])
     defer { sbd.releaseAll() }
-    let folder = "\(top)/real/\(name)"
+    let folder = "\(top)/real/gone"
     let model = model(sbd, adding: [session("s", in: folder)])
 
     model.delete("a")
     Self.startU.value(model)
-    Self.new.value(model)
+    if !secondStartFindsTheFolder { Self.new.value(model) }
     await letOthersThrough(model, sbd, probe: Self.stop("b"))
-    if name == "there" { try FileManager.default.removeItem(atPath: folder) }
     sbd.release("rm a")
     await settle { sbd.started("followup-start u") }
     try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+    if secondStartFindsTheFolder { Self.new.value(model) }
     model.send("s", "hello")
     await letOthersThrough(model, sbd, probe: Self.send("b"))
 
@@ -388,6 +378,28 @@ private final class HoldingSbd: Sendable {
     sbd.release("new")
     await settle { sbd.ended("send s") }
     #expect(sbd.ended("send s"))
+  }
+
+  /// The first start made the folder and ended. A start on a host is still unfinished, and no local folder is its own.
+  @Test func aStartOnAHostCarriesNoFolderToALaterStart() async throws {
+    let top = try makeFolders()
+    defer { try? FileManager.default.removeItem(atPath: top) }
+    let sbd = HoldingSbd(holding: ["followup-start u", "new", "followup-start v"])
+    defer { sbd.releaseAll() }
+    let folder = "\(top)/real/gone"
+    let model = model(sbd, adding: Self.onHosts + [session("s", in: folder)])
+
+    Self.startU.value(model)
+    Self.newOnMini.value(model)
+    await settle { sbd.started("followup-start u") }
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+    sbd.release("followup-start u")
+    await settle { sbd.started("new") }
+    model.startFollowup("v")
+    model.send("s", "hello")
+    await settle { sbd.ended("send s") }
+
+    #expect(sbd.ended("send s") && !sbd.ended("new"))
   }
 
   /// The app can't read the folder of t. The folder of s exists, so no start can make it. Root may read every
@@ -461,6 +473,8 @@ private final class HoldingSbd: Sendable {
 
     Self.new.value(model)
     model.loadRepos()
+    // The first read has to leave the queue before the start ends.
+    await letOthersThrough(model, sbd, probe: Self.stop("b"))
     sbd.release("new")
     await settle { sbd.started("repos") }
     model.loadRepos()
