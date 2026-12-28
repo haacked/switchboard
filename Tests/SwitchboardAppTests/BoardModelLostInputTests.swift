@@ -216,6 +216,38 @@ import Testing
     #expect(model.held.tails["a"] == nil)
   }
 
+  /// A refresh, and whether its entry is older than a tail keeps.
+  struct Refresh: Sendable, CustomTestStringConvertible {
+    var fails: Bool
+    var old: Bool
+    var kept: Bool
+
+    var testDescription: String { "\(fails ? "a failed" : "a") refresh, \(old ? "old" : "new") text" }
+  }
+
+  /// While sbd doesn't answer, no list arrives, and no key comes for a session that the user left.
+  @Test(arguments: [
+    Refresh(fails: false, old: false, kept: true), Refresh(fails: false, old: true, kept: false),
+    Refresh(fails: true, old: false, kept: true), Refresh(fails: true, old: true, kept: false),
+  ])
+  func eachRefreshForgetsTextOlderThanTheTailKeeps(_ refresh: Refresh) {
+    let model = makeModel([running(), running("b")])
+    var typed = TypedTail()
+    typed.append(.text("secret"), now: nowMs() - (refresh.old ? TypedTail.keepsMs + 1_000 : 1_000))
+    model.held.tails["a"] = typed
+    type(.text("later"), in: model, "b")
+
+    if refresh.fails {
+      model.apply(.failure(APIError("sbd doesn't answer")), followups: nil)
+    } else {
+      list(running(), running("b"), in: model)
+    }
+
+    #expect(tail(model) == (refresh.kept ? "secret" : nil))
+    #expect((model.held.tails["a"] != nil) == refresh.kept)
+    #expect(tail(model, "b") == "later")
+  }
+
   /// A restart of sbd forgets the bound of an earlier exit.
   @Test func aBoundThatGoesAwayGivesNoCard() {
     let model = makeModel([running(lostSince: 5)])

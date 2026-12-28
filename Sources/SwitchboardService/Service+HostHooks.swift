@@ -143,9 +143,11 @@ extension Service {
     guard HostHook.kind(payload) != nil else { throw Service.notAClaudeHook(key.host) }
     let offset = sites.site(key)?.clockOffsetMs ?? 0
     let last = try store.lastEventTime(session: session) ?? 0
-    let t = min(max(id.ms &+ offset, last), nowMs())
+    let now = nowMs()
+    let ranAt = min(id.ms &+ offset, now)
+    let t = min(max(ranAt, last), now)
     return try hook(
-      ["session": .string(session), "payload": payload], stamp: HostEventStamp(id: id, site: key, t: t))
+      ["session": .string(session), "payload": payload], stamp: HostEventStamp(id: id, site: key, t: t), ranAt: ranAt)
   }
 
   /// Whether a held request from `host` that closed with no reply was closed by Claude Code. It is true only

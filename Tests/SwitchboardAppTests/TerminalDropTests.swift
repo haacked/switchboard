@@ -436,8 +436,15 @@ enum TerminalDropTests {
         passed: { recorded.append($0) })
 
       _ = view.performDragOperation(dragging(boards.board(for: drag)))
+      // A promised image pastes once its file arrived.
+      if drag == .imagePromise {
+        try #require(source.calls.count == 1)
+        source.fulfill(0, "shot.png", MessageAttachmentTests.png)
+        await waitForPaste()
+      }
       await TerminalDropTests.drainMainQueue()
 
+      #expect(pasted.count == (drag.accepted ? 1 : 0))
       #expect(recorded == pasted.map(HeldInput.Key.paste))
     }
 

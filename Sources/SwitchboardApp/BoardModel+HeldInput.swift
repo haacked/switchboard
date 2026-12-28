@@ -174,6 +174,17 @@ extension BoardModel {
     held.tails = tails
   }
 
+  /// Forgets the typed text that is older than a tail keeps. A refresh that failed calls it, because no list arrives
+  /// to do it and the text can be a secret.
+  func pruneTypedTails() {
+    let now = nowMs()
+    held.tails = held.tails.compactMapValues { tail in
+      var tail = tail
+      tail.prune(now: now)
+      return tail.isEmpty ? nil : tail
+    }
+  }
+
   private static let lostInput =
     "claude stopped while you typed, so this text may be lost. claude may have read some of it, so check before you "
     + "paste."

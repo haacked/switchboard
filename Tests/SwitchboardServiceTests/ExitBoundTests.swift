@@ -177,53 +177,162 @@ private let id = "s1"
 
   // MARK: The bound of a reported end
 
-  @Test(arguments: ["SessionEnd", "stopped"])
-  func anEndThatSbdWasToldOfIsItsOwnBound(_ kind: String) throws {
-    let (b, _) = try liveSession()
-    read(b.service, at: nowMs() - 3_000)
-
-    let end = record(b.service, kind, ["reason": "other"])
-
-    #expect(bound(b.service) == end.t)
+  /// Which time bounds a reported end.
+  enum Bound: String, Sendable {
+    /// The event's own time.
+    case event
+    /// The start of the last read that showed claude running.
+    case read
+    case launch
   }
 
-  /// The stopped claude still sends its SessionEnd.
-  @Test func theSessionEndAfterAStopKeepsTheTimeOfTheStop() throws {
-    let (b, _) = try liveSession()
+  /// An end of a claude on this Mac that sbd was told of. `read` is the start of the last read that showed claude
+  /// running, in ms after the launch.
+  struct ToldEnd: Sendable, CustomTestStringConvertible {
+    var kind: String
+    var read: Int64?
+    var bound: Bound
+
+    var testDescription: String { "\(kind), read \(read.map { "\($0) ms after the launch" } ?? "never"): \(bound)" }
+  }
+
+  /// claude reads no keys once it runs its SessionEnd hook. sbd records `stopped` only once the signal's
+  /// command returned, which takes a while on a host, and the user can type into the dying claude's pane until then.
+  static let toldEnds = [
+    ToldEnd(kind: "SessionEnd", read: 30_000, bound: .event),
+    ToldEnd(kind: "SessionEnd", read: nil, bound: .event),
+    ToldEnd(kind: "stopped", read: 30_000, bound: .read),
+    ToldEnd(kind: "stopped", read: -1_000, bound: .launch),
+    ToldEnd(kind: "stopped", read: nil, bound: .launch),
+  ]
+
+  @Test(arguments: toldEnds)
+  func anEndThatSbdWasToldOfIsBoundByATimeAtWhichClaudeRan(_ told: ToldEnd) throws {
+    let (b, launch) = try liveSession()
+    if let read = told.read { self.read(b.service, at: launch + read) }
+
+    let end = record(b.service, told.kind, ["reason": "other"])
+
+    try #require(end.t > launch + 30_000)
+    switch told.bound {
+    case .event: #expect(bound(b.service) == end.t)
+    case .read: #expect(bound(b.service) == launch + (told.read ?? 0))
+    case .launch: #expect(bound(b.service) == launch)
+    }
+  }
+
+  /// sbd knows no earlier time at which claude ran.
+  @Test func aStopWithNeitherAReadNorALaunchIsBoundByItsOwnTime() throws {
+    let b = try SaveBench()
+    try b.add(b.work())
+    record(b.service, "SessionStart", ["source": "startup"])
+
     let stop = record(b.service, "stopped")
-    usleep(5_000)
 
-    let end = record(b.service, "SessionEnd", ["reason": "other"])
-
-    try #require(end.t > stop.t)
     #expect(bound(b.service) == stop.t)
   }
 
+  /// The stopped claude still sends its SessionEnd.
+  @Test func theSessionEndAfterAStopKeepsTheBoundOfTheStop() throws {
+    let (b, launch) = try liveSession()
+    record(b.service, "stopped")
+    usleep(5_000)
+
+    record(b.service, "SessionEnd", ["reason": "other"])
+
+    #expect(bound(b.service) == launch)
+  }
+
   /// The hook of a host can arrive once sbd has already started the next claude.
-  @Test func aSessionEndAfterTheRelaunchKeepsTheTimeOfTheStop() throws {
-    let (b, _) = try liveSession()
-    let stop = record(b.service, "stopped")
+  @Test func aSessionEndAfterTheRelaunchKeepsTheBoundOfTheStop() throws {
+    let (b, launch) = try liveSession()
+    record(b.service, "stopped")
     usleep(5_000)
     record(b.service, "resumed")
 
     record(b.service, "SessionEnd", ["reason": "other"])
 
-    #expect(bound(b.service) == stop.t)
+    #expect(bound(b.service) == launch)
   }
 
-  /// A hook from a host carries the host's time, which `applyHostEvent` moves to sbd's clock.
-  @Test func theSessionEndOfAHostIsBoundByTheTimeOfTheHook() throws {
+  /// The user can type into the dead claude's pane while the hook waits for the state queue.
+  @Test func aSessionEndThatWaitedForSbdIsBoundByTheTimeItArrived() throws {
+    let (b, _) = try liveSession()
+    let service = b.service
+    let payload: JSON = ["hook_event_name": "SessionEnd", "session_id": "u-s1", "reason": "other"]
+    let busy = DispatchSemaphore(value: 0)
+    let free = DispatchSemaphore(value: 0)
+    service.queue.async {
+      busy.signal()
+      free.wait()
+    }
+    busy.wait()
+    let sent = nowMs()
+    let done = DispatchGroup()
+    DispatchQueue.global().async(group: done) {
+      _ = try? service.handleHook(["session": .string(id), "payload": payload], caller: .inProcess, hookGone: { false })
+    }
+    usleep(400_000)
+    free.signal()
+    done.wait()
+
+    let end = try #require(try b.events(id, ["SessionEnd"]).first)
+    try #require(end.t >= sent + 400)
+    let shown = try #require(bound(service))
+    #expect(shown >= sent)
+    #expect(shown < end.t)
+  }
+
+  /// A SessionEnd hook of a host. The times are in ms before now.
+  struct HostEnd: Sendable, CustomTestStringConvertible {
+    var name: String
+    /// When the hook ran, by the host's clock. A negative time is after now.
+    var hook: Int64
+    /// The start of the last read of the host that showed claude running.
+    var read: Int64?
+    /// Whether sbd stored an event for the session after the hook ran and before the hook arrived.
+    var laterEvent = false
+
+    var testDescription: String { name }
+  }
+
+  /// `applyHostEvent` moves a hook to the time of the session's last event, which can be after the user typed into
+  /// the dead claude's pane. A bound from the read before the hook would put the `/exit` that the user typed on a card.
+  static let hostEnds = [
+    HostEnd(name: "a later event, and a read before the hook", hook: 3_000, read: 5_000, laterEvent: true),
+    HostEnd(name: "a later event, and no read", hook: 3_000, read: nil, laterEvent: true),
+    HostEnd(name: "a read before the hook", hook: 3_000, read: 5_000),
+    HostEnd(name: "a read after the hook", hook: 3_000, read: 1_000),
+    HostEnd(name: "a host whose clock is ahead", hook: -60_000, read: 5_000),
+  ]
+
+  @Test(arguments: hostEnds)
+  func theSessionEndOfAHostIsBoundByTheTimeOfItsHook(_ end: HostEnd) throws {
     try withHostSession { service in
-      let ms = nowMs() - 3_000
-      let digits = String(ms * 1_000_000)
+      let now = nowMs()
+      if let read = end.read { self.read(service, at: now - read, onSite: .host("mini")) }
+      if end.laterEvent { record(service, "renamed") }
+      let digits = String((now - end.hook) * 1_000_000)
       let hook = try #require(
         HostEventID("\(String(repeating: "0", count: 20 - digits.count))\(digits)-77-a1b2"))
       let payload: JSON = ["hook_event_name": "SessionEnd", "session_id": "u-s1", "reason": "other"]
 
-      let applied = try service.queue.sync { try service.applyHostEvent(id, hook, payload) }
+      let applied = try #require(try service.queue.sync { try service.applyHostEvent(id, hook, payload) })
 
-      try #require(applied?.event.t == ms)
-      #expect(bound(service) == ms)
+      if end.laterEvent { try #require(applied.event.t >= now) }
+      #expect(bound(service) == (end.hook < 0 ? applied.event.t : now - end.hook))
+    }
+  }
+
+  /// sbd records the stop of a host's claude only after ssh answers.
+  @Test func theStopOfAHostsClaudeIsBoundByTheLastReadThatShowedIt() throws {
+    try withHostSession { service in
+      let taken = nowMs() - 3_000
+      read(service, at: taken, onSite: .host("mini"))
+
+      record(service, "stopped")
+
+      #expect(bound(service) == taken)
     }
   }
 
@@ -241,6 +350,70 @@ private let id = "s1"
     record(b.service, "SessionEnd", ["reason": .string(reason)])
 
     #expect(bound(b.service) == (afterACrash ? launch : nil))
+  }
+
+  // MARK: An end between the two hooks of a conversation change
+
+  /// How a claude ends after the SessionEnd of `/clear` or `/resume` and before the SessionStart that follows.
+  enum Ender: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case tick, launch, stopped, sessionEnd
+  }
+
+  /// That SessionEnd ends `facts.live`, and the app still has the keys that it sent while its list said live.
+  @Test(arguments: ["clear", "resume"], Ender.allCases)
+  func aClaudeThatEndsBetweenTheHooksOfAConversationChangeGetsABound(_ reason: String, _ ender: Ender) throws {
+    let (b, _) = try liveSession()
+    let taken = nowMs() - 3_000
+    read(b.service, at: taken)
+    read(b.service, at: taken + 1_000, row: nil, claude: nil)
+    record(b.service, "SessionEnd", ["reason": .string(reason)])
+    try #require(isLive(b.service) == false)
+    try #require(bound(b.service) == nil)
+
+    var expected = taken
+    switch ender {
+    case .tick: try b.tick()
+    case .launch: try onQueue(b.service) { b.service.settleExitedLaunch(id) }
+    case .stopped: record(b.service, "stopped")
+    case .sessionEnd: expected = record(b.service, "SessionEnd", ["reason": "other"]).t
+    }
+
+    let found = [.tick, .launch].contains(ender)
+    #expect(try b.events(id, ["exited"]).count == (found ? 1 : 0))
+    #expect(bound(b.service) == expected)
+
+    try b.tick()
+    #expect(try b.events(id, ["exited"]).count == (found ? 1 : 0))
+    #expect(bound(b.service) == expected)
+  }
+
+  /// The hook of a host can arrive after its claude ended, and that claude's end already has its bound.
+  @Test(arguments: ["clear", "resume"])
+  func aConversationChangeOfAClaudeThatEndedSetsNoBoundLater(_ reason: String) throws {
+    let (b, launch) = try liveSession()
+    record(b.service, "exited")
+    record(b.service, "SessionEnd", ["reason": .string(reason)])
+    read(b.service, at: nowMs())
+    read(b.service, at: nowMs() + 1_000, row: nil, claude: nil)
+
+    try b.tick()
+    record(b.service, "stopped")
+
+    #expect(try b.events(id, ["exited"]).count == 1)
+    #expect(bound(b.service) == launch)
+  }
+
+  @Test(arguments: ["clear", "resume"])
+  func aCrashAfterTheConversationChangeIsBoundAsAnyOther(_ reason: String) throws {
+    let (b, _) = try liveSession()
+    record(b.service, "SessionEnd", ["reason": .string(reason)])
+    record(b.service, "SessionStart", ["source": .string(reason)])
+    let taken = nowMs() - 3_000
+    read(b.service, at: taken)
+
+    record(b.service, "exited")
+
+    #expect(bound(b.service) == taken)
   }
 
   // MARK: When the bound changes
@@ -376,11 +549,14 @@ private let id = "s1"
     case .launch: try onQueue(b.service) { try b.service.launch(id, prompt: nil, trigger: .open) }
     case .send: try onQueue(b.service) { _ = try b.service.deliver(id, "next", by: .you, trigger: .send) }
     }
-    try b.tick()
 
-    #expect(try b.events(id, ["account_closed", "exited"]).map(\.kind) == ["account_closed", "exited"])
-    let pending = b.service.queue.sync { b.service.entries[id]?.pending.map(\.text) }
-    #expect(pending == [LaunchPromptRequeueTests.prompt] + (finder == .send ? ["next"] : []))
+    // The first check shows what the finder left. A later tick would record a missing exit itself.
+    for tickedAgain in [false, true] {
+      if tickedAgain { try b.tick() }
+      #expect(try b.events(id, ["account_closed", "exited"]).map(\.kind) == ["account_closed", "exited"])
+      let pending = b.service.queue.sync { b.service.entries[id]?.pending.map(\.text) }
+      #expect(pending == [LaunchPromptRequeueTests.prompt] + (finder == .send ? ["next"] : []))
+    }
   }
 
   // MARK: A request finds the exit as a tick does

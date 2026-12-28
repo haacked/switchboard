@@ -1211,6 +1211,7 @@ final class BoardModel: ObservableObject {
     case .failure(let error):
       let problem = "\(error)"
       if unreachable != problem { unreachable = problem }
+      pruneTypedTails()
     }
   }
 

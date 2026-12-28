@@ -70,6 +70,8 @@ final class ThemedTerminalView: LocalProcessTerminalView {
   var passed: (HeldInput.Key) -> Void = { _ in }
   /// The clipboard's text, which `paste` gives to a hold or to `passed`. Tests replace it.
   var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
+  /// The number that changes whenever the clipboard gets other contents. Tests replace it.
+  var clipboardChanges: () -> Int = { NSPasteboard.general.changeCount }
 
   /// Input methods, dictation, and the character viewer call this without a key event.
   override func insertText(_ string: Any, replacementRange: NSRange) {
@@ -86,8 +88,12 @@ final class ThemedTerminalView: LocalProcessTerminalView {
 
   override func paste(_ sender: Any) {
     guard let capture = activeCapture() else {
+      // SwiftTerm reads the clipboard itself. Another app can change the clipboard between that read and this one, and
+      // the record must not hold text that the terminal never got.
+      let changes = clipboardChanges()
+      let text = clipboardText()
       super.paste(sender)
-      if let text = clipboardText(), !text.isEmpty { passed(.paste(text)) }
+      if let text, !text.isEmpty, clipboardChanges() == changes { passed(.paste(text)) }
       return
     }
     guard let text = clipboardText(), !text.isEmpty else { return }

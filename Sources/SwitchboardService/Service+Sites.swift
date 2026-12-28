@@ -218,7 +218,7 @@ extension Service {
 
   /// Notes the read's time for each session of the site whose claude it shows. `Snapshot.taken` can't say that later,
   /// because `markStarting` and `markKilled` move it without a read.
-  private func noteSeenRunning(_ s: Snapshot, onSite key: SiteKey?) {
+  func noteSeenRunning(_ s: Snapshot, onSite key: SiteKey?) {
     for id in s.claudePids.keys
     where entries[id]?.session.siteKey == key && s.panes[paneName(id, .claude)]?.dead == false {
       entries[id]?.seenRunning = s.taken
