@@ -2,6 +2,8 @@ import Foundation
 import SwitchboardCore
 import Testing
 
+@testable import SwitchboardService
+
 extension Instance {
   /// What `sb live --json` prints.
   func liveStatus() throws -> JSON {
@@ -374,6 +376,125 @@ extension Instance {
     try sbd.sb("live", "--set", "2")
 
     try sbd.waitFor(b.id, "the queued start to run") { $0.lastReply == "Done: hello" }
+  }
+
+  // MARK: The terminal of a queued first start
+
+  /// The tmux clients that show the session's Claude pane, by pid.
+  private func clients(_ sbd: Instance, _ pane: String) throws -> [String] {
+    let r = try sbd.tmux("list-clients", "-t", "=\(pane)", "-F", "#{client_pid}")
+    return r.status == 0 ? r.stdout.split(separator: "\n").map(String.init) : []
+  }
+
+  private func hasPane(_ sbd: Instance, _ id: String) throws -> Bool {
+    try sbd.tmux("has-session", "-t", "=\(Service.paneName(id, .claude))").status == 0
+  }
+
+  /// An sbd whose only slot runs a turn, and a new session `b` whose first start waits.
+  private func queuedFirstStart(shell: String = "/bin/sh") throws -> (Instance, SessionSummary) {
+    let sbd = try Instance(shell: shell, config: ["liveCap": 1])
+    try sbd.startSlowShells()
+    _ = try busySession(sbd, name: "a", seconds: 60)
+    let b = try sbd.new(name: "b")
+    try waitForQueued(sbd, b.id, cap: 1)
+    return (sbd, b)
+  }
+
+  /// What happens to a queued first start after a terminal attached to its pane.
+  enum Meanwhile: CaseIterable { case nothing, pauseAndResume, restart }
+
+  /// The app attaches its terminal to the pane that an open names, and nothing attaches it again on this Mac.
+  @Test(arguments: [
+    (true, Meanwhile.nothing), (false, .nothing), (true, .pauseAndResume), (true, .restart),
+  ])
+  func aTerminalAttachedWhileTheFirstStartIsQueuedShowsClaudeOnceItRuns(launch: Bool, meanwhile: Meanwhile) throws {
+    let (sbd, b) = try queuedFirstStart()
+    // The line stays while a pause drops the start, so it must not promise one.
+    let line = "Claude isn't running yet. It shows here once it starts."
+
+    let pane = try (launch ? sbd.client.open(b.id) : sbd.client.terminals(b.id, launch: false)).claude
+    // `attach` asks for the terminals again, which would make a missing pane.
+    #expect(try sbd.screen(b.id).contains(line))
+    let detach = try sbd.attach(b.id)
+    defer { detach() }
+    let attached = try sbd.waitFor("a client on b's pane", fetch: { try clients(sbd, pane) }, until: { !$0.isEmpty })
+
+    switch meanwhile {
+    case .nothing: break
+    case .pauseAndResume:
+      try sbd.pauseJSON(b.id)
+      #expect(try sbd.screen(b.id).contains(line))
+      try sbd.sb("resume", b.id)
+    case .restart:
+      sbd.stopSbd()
+      try sbd.startSbd()
+      _ = try sbd.client.open(b.id)
+      try sbd.pauseJSON(b.id)
+      try sbd.sb("resume", b.id)
+    }
+    try waitForQueued(sbd, b.id, cap: 1)
+    #expect(try sbd.screen(b.id).contains(line))
+    #expect(try !sbd.get(b.id).live)
+    #expect(try sbd.launchEvents(b.id, after: 0).isEmpty)
+
+    try sbd.sb("live", "--set", "2")
+    try sbd.waitFor(b.id, "the queued start to run") { $0.live && $0.claudePid != nil }
+
+    #expect(try clients(sbd, pane) == attached)
+    #expect(try sbd.launchEvents(b.id, after: 0).count == 1)
+    #expect(try !sbd.screen(b.id).contains(line))
+
+    try sbd.stop(b.id)
+    try sbd.waitFor("the stopped line") { try sbd.screen(b.id).contains(Service.stoppedPaneMessage) }
+    #expect(try !sbd.screen(b.id).contains(line))
+  }
+
+  @Test func theQueuedLineNamesCodex() throws {
+    let sbd = try Instance.codexInstance(config: ["liveCap": 1])
+    _ = try busySession(sbd, name: "a", seconds: 60)
+    let b = try sbd.newCodex(try sbd.makeRepo(), name: "b")
+    try waitForQueued(sbd, b.id, cap: 1)
+
+    _ = try sbd.client.open(b.id)
+    #expect(try sbd.screen(b.id).contains("Codex isn't running yet. It shows here once it starts."))
+  }
+
+  @Test func aQueuedStartRunsBeforeSbdReadsThePanesAgain() throws {
+    let (sbd, b) = try queuedFirstStart()
+    sbd.hold("hold-snapshot")
+    defer { try? sbd.release("hold-snapshot") }
+
+    _ = try sbd.client.open(b.id)
+    #expect(try hasPane(sbd, b.id))
+    try sbd.sb("live", "--set", "2")
+    try sbd.waitFor("the queued start") { try sbd.launchEvents(b.id, after: 0).count == 1 }
+    try sbd.release("hold-snapshot")
+
+    try sbd.waitFor(b.id, "b's claude") { $0.live && $0.claudePid != nil }
+    #expect(try sbd.launchEvents(b.id, after: 0).count == 1)
+  }
+
+  /// The user's shell can take seconds to start. The pane's line must not wait for it, because tmux starts no claude in
+  /// a pane whose command still runs, and sbd takes that command for a starting claude.
+  @Test(arguments: [false, true]) func aSlowShellLeavesTheQueuedStart(afterRestart: Bool) throws {
+    let (sbd, b) = try queuedFirstStart(shell: Instance.slowShell)
+    try sbd.holdSlowShells()
+    if afterRestart {
+      sbd.stopSbd()
+      try sbd.startSbd()
+      _ = try sbd.client.terminals(b.id, launch: false)
+    }
+
+    _ = try sbd.client.open(b.id)
+
+    let line = afterRestart ? "Claude stopped." : "Claude isn't running yet."
+    #expect(try sbd.screen(b.id).contains(line))
+    #expect(try sbd.get(b.id).queued == true)
+    try sbd.sb("live", "--set", "2")
+    try sbd.waitFor("b's start") { try sbd.launchEvents(b.id, after: 0).count == 1 }
+    try sbd.startSlowShells()
+    try sbd.waitFor(b.id, "b's claude") { $0.live && $0.claudePid != nil }
+    #expect(try sbd.launchEvents(b.id, after: 0).count == 1)
   }
 
   // MARK: Sessions sbd never stops

@@ -6,6 +6,12 @@ extension Service {
   static let stoppedPaneMessage =
     "Claude stopped. Switchboard resumes it when you open the session or send it a message."
 
+  /// The line of a pane that sbd made while the session's start was queued. tmux doesn't rewrite the line when a pause
+  /// drops the start or the start fails, so the line has to stay true then.
+  static func queuedPaneMessage(_ agent: Agent) -> String {
+    "\(agent.displayName) isn't running yet. It shows here once it starts."
+  }
+
   /// The tick stops a paused session's claude at most this often.
   static let pauseStopMs: Int64 = 5_000
 
