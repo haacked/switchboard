@@ -382,12 +382,14 @@ extension SessionFacts {
     if event.unreadPrompt == message, submitAwaitsLaunch {
       decisionsDelivery = .sending
       submitAwaitsLaunch = false
+      markFirstAsSubmit()
     }
     guard event.data["text"]?.string == message else { return }
     switch (event.kind, decisionsDelivery) {
     // `applyTriage` ran first and marked the first waiting message with the text for a paste that names no `sent`
-    // event. A marked message that has a `sent` event means that a restart of sbd rebuilt the pasted message. That
-    // message can be the submit's own, so the text decides. A marked message without one is a launch's prompt.
+    // event. A marked message that has a `sent` event means that an older sbd rebuilt the pasted message after a
+    // restart. That message can be the submit's own, so the text decides. A marked message without one is a launch's
+    // prompt.
     case ("pasting", .sending) where event.data["sent"]?.int == nil && pastesMessageWithSentEvent(message):
       unmarkSubmit()
     // `applyTriage` ran first and ended the hold of the message that was pasted. A submit that sbd still holds

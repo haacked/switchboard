@@ -194,10 +194,14 @@ public final class Service {
   /// A message on its way to claude.
   struct QueuedMessage {
     var text: String
-    /// The message's `sent` event, or nil for a message that sbd restored
-    /// from the log. A paste checks that the log still holds it.
+    /// The message's `sent` event, or nil for a message that has none. A paste checks that the log still holds it.
     var sent: Event?
-    /// Whether the user sent it with `sb send --run-here`. A message that sbd restored from the log reads false.
+    /// The `sent` field of the events about the message. Null says that the message has no `sent` event, which a
+    /// missing field from an older sbd does not say.
+    var sentField: JSON { sent.map { .number(Double($0.id)) } ?? .null }
+    /// The data of an event about the message.
+    var eventData: [String: JSON] { ["text": .string(text), "sent": sentField] }
+    /// Whether the user sent it with `sb send --run-here`.
     var runHere: Bool { sent?.data["runHere"]?.bool == true }
   }
 
@@ -558,7 +562,7 @@ public final class Service {
   var siteStates: [SiteKey: SiteState] = [:]
   /// The messages of each session on a host whose paste may have reached claude before sbd stopped. The
   /// reconcile settles them from the transcript on the host.
-  var unsettled: [String: [String]] = [:]
+  var unsettled: [String: [WaitingMessage]] = [:]
   /// The Claude sessions that `claude agents` listed, by Claude session id.
   var remembered: [String: ClaudeSession] = [:]
   var github: GitHubPoller?
@@ -719,13 +723,13 @@ public final class Service {
     loadIssueCache()
     skillLabels = SkillLabelCache.load(home.skillLabels)
     try store.pruneSnapshots()
-    var uncertain: [String: [String]] = [:]
+    var uncertain: [String: [WaitingMessage]] = [:]
     for session in try store.sessions() {
       let session = try upgraded(session)
       let replay = try replayed(session)
       var e = Entry(session: session)
       e.facts = replay.facts
-      e.pending = replay.pending.map { QueuedMessage(text: $0) }
+      e.pending = replay.pending.map { restored($0, session.id) }
       e.unconfirmedPastes = replay.unconfirmedPastes
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
       e.launchSent = try lastLaunchSent(session.id, replay.facts)
@@ -743,9 +747,9 @@ public final class Service {
     slackThreads = try store.slackThreads()
     pruneDeclinedSuggestions()
     mac.snapshot = buildSnapshot() ?? Snapshot()
-    for (id, texts) in uncertain {
+    for (id, messages) in uncertain {
       // A transcript on a host can't be read before the host's link is up. The reconcile settles those.
-      if entries[id]?.session.host == nil { try settleUncertain(id, texts) } else { unsettled[id] = texts }
+      if entries[id]?.session.host == nil { try settleUncertain(id, messages) } else { unsettled[id] = messages }
     }
     markInterruptedPosts()
     recoverRuns()
@@ -2486,7 +2490,7 @@ public final class Service {
     if let sent = f.startupDialogCard?.input["sent"]?.int { return Int64(sent) }
     guard f.lastLaunchPrompt != nil else { return nil }
     let launch = try store.events(session: id, kinds: ["started", "resumed"], limit: 1, newest: true).last
-    return launch?.data["sent"]?.int.map(Int64.init)
+    return launch?.namedSent
   }
 
   /// Resets what sbd kept about the session's last claude, and notes the prompt that the new one launched with.
@@ -2871,18 +2875,28 @@ public final class Service {
   /// stopped and whose text the transcript holds in a user message after
   /// that paste started. It records `delivery_unknown` for the rest, which
   /// sbd leaves for the user instead of pasting them again.
-  private func settleUncertain(_ id: String, _ texts: [String]) throws {
+  private func settleUncertain(_ id: String, _ messages: [WaitingMessage]) throws {
     let machine = try site(of: id).machine
-    for paste in try uncertainPastes(id, texts) {
+    for paste in try uncertainPastes(id, messages) {
       // A paste that found no transcript started before claude wrote any of it.
       let path = paste.transcript ?? entries[id].flatMap { transcriptFile($0.session)?.path }
-      record(id, paste.landed(in: path, on: machine) ? "delivered" : "delivery_unknown", ["text": .string(paste.text)])
+      settle(id, paste, landed: paste.landed(in: path, on: machine))
     }
+  }
+
+  /// Records whether the transcript holds the message of a paste that started before sbd stopped.
+  func settle(_ id: String, _ paste: UncertainPaste, landed: Bool) {
+    record(id, landed ? "delivered" : "delivery_unknown", .object(paste.message.eventData))
+  }
+
+  /// The queued message that the replay of the log rebuilt, with its `sent` event.
+  private func restored(_ message: WaitingMessage, _ id: String) -> QueuedMessage {
+    QueuedMessage(text: message.text, sent: sentEvent(id, eventId: message.sent, text: message.text))
   }
 
   /// A message whose paste started before sbd stopped, with what its `pasting` event recorded.
   struct UncertainPaste {
-    var text: String
+    var message: QueuedMessage
     /// The text that the paste typed, without the image paths.
     var pasted: String
     /// Whether the log holds the message's `pasting` event.
@@ -2906,12 +2920,11 @@ public final class Service {
   }
 
   /// The messages with the `pasting` event of each. It runs on the state queue.
-  func uncertainPastes(_ id: String, _ texts: [String]) throws -> [UncertainPaste] {
-    var pastings = try store.events(session: id).filter { $0.kind == "pasting" }
-    return texts.map { text in
-      let pasting = pastings.lastIndex { $0.data["text"]?.string == text }.map { pastings.remove(at: $0) }
+  func uncertainPastes(_ id: String, _ messages: [WaitingMessage]) throws -> [UncertainPaste] {
+    try messages.map { message in
+      let pasting = try message.pasting.flatMap { try store.event(id: $0) }
       return UncertainPaste(
-        text: text, pasted: pastedText(text, id),
+        message: restored(message, id), pasted: pastedText(message.text, id),
         started: pasting != nil, transcript: pasting?.data["transcript"]?.string,
         offset: UInt64(pasting?.data["transcript_bytes"]?.int ?? 0),
         conversation: adapter(of: id).conversation)
@@ -2966,7 +2979,7 @@ public final class Service {
         try terminals.paste(name, parts?.text ?? text, attachments: parts?.paths)
         if holdsDelivered { waitAtGate("hold-delivered") }
         queue.async {
-          self.record(id, "delivered", ["text": .string(text)])
+          self.record(id, "delivered", .object(message.eventData))
           // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
           // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
           if !startsTurn, self.entries[id]?.inFlight?.sent == pastedAt {
@@ -2984,7 +2997,7 @@ public final class Service {
   func noteFailedPaste(_ id: String, _ message: QueuedMessage) {
     requeue(id, message)
     entries[id]?.pasteFailed = true
-    record(id, "requeued", ["text": .string(message.text)])
+    record(id, "requeued", .object(message.eventData))
   }
 
   /// Puts the message back at the front of the session's queue and tries again after `delay` seconds.
@@ -3016,7 +3029,7 @@ public final class Service {
       requeue(id, message)
       return false
     }
-    var data: [String: JSON] = ["text": .string(message.text)]
+    var data = message.eventData
     do {
       // A restart looks for the message after this size, so a size that a host did not answer must not
       // read as a missing transcript.
@@ -3027,7 +3040,6 @@ public final class Service {
       // `chat-log` finds a run's prompt from the last `pasting` that names its `sent` event.
       if let conversation = entries[id]?.session.claudeSessionId { data["conversation"] = .string(conversation) }
       if let sent = message.sent {
-        data["sent"] = .number(Double(sent.id))
         guard let row = try store.event(id: sent.id), row.session == id, row.t == sent.t, row.kind == "sent",
           row.data["text"] == sent.data["text"]
         else {
