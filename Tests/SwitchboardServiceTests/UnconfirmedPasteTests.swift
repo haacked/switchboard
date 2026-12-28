@@ -1375,7 +1375,7 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
   @Test func aBlankStopDuringTheReadGetsTheText() throws {
     try withSleepingChild { child in
       let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
-      try b.addToRollout([Self.said("The text.")])
+      try b.addToRollout([Self.said("The text.", at: .minuteAgo)])
 
       try b.readRollout { try b.send(.event("Stop", ["last_assistant_message": "\n"])) }
 
@@ -1463,6 +1463,42 @@ private let rolloutReads: [Named<(UInt64?, UInt64?, Bool, Bool)>] = [
         if stop == "dropped" { b.service.queue.sync { b.service.entries[id]?.unstoredReplies = [] } }
         usleep(5_000)
         try b.addToRollout([Self.asked(), Self.said(Self.question)])
+      }
+
+      #expect(try Self.facts(b).lastReply == Self.question)
+    }
+  }
+
+  /// The two Stops have the same text, and the store rejects both.
+  @Test func aRejectedStopThatRepeatsTheReplyBeforeTheReadCounts() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      try b.h.home.blockWrites(to: "events")
+      let stop = {
+        b.service.queue.sync { _ = b.service.record(id, "Stop", ["last_assistant_message": .string("Pushed.")]) }
+      }
+      stop()
+      try b.addToRollout([Self.said("Still working.", at: .minuteAgo)])
+
+      try b.readRollout { stop() }
+
+      #expect(try Self.facts(b).lastReply == "Pushed.")
+    }
+  }
+
+  /// The hook of the Stop came late, so its event got the time of the session's last event.
+  @Test func aLateStopCountsFromTheTimeThatItRan() throws {
+    try withSleepingChild { child in
+      let b = try PasteBench.hookless(child, rollout: rolloutTurn("Start."))
+      let ran = nowMs() - 10_000
+
+      try b.readRollout {
+        b.service.queue.sync {
+          _ = b.service.record(
+            id, "Stop",
+            ["last_assistant_message": "Pushed.", Event.raisedFromKey: .number(Double(ran - 60_000))])
+        }
+        try b.addToRollout([Self.said(Self.question, at: .minuteAgo)])
       }
 
       #expect(try Self.facts(b).lastReply == Self.question)

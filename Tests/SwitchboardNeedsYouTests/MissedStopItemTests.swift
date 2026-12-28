@@ -130,25 +130,47 @@ import Testing
     #expect(after.decisionList?.stale == ends)
   }
 
-  /// The missed prompt can be the user's question about the list, whose answer the read brings. A question that sbd has
-  /// not pasted is not that prompt.
+  /// The missed prompt can be the user's question about the list or any other text, so the list becomes stale and the
+  /// question ends. A question that sbd has not pasted still waits.
   @Test(arguments: [
-    ([], true), ([event("pasting", 6, ["text": .string(question)])], false),
-    ([event("pasting", 6, ["text": .string(question)]), event("delivered", 7, ["text": .string(question)])], false),
+    ([], true), ([event("pasting", 6, ["text": .string(question)])], true),
     ([event("pasting", 6, ["text": .string(question)]), event("requeued", 7, ["text": .string(question)])], true),
-    ([opPrompt(6, question)], false),
+    ([event("pasting", 6, ["text": .string(question)]), event("delivered", 7, ["text": .string(question)])], false),
   ])
-  func aPastedQuestionAboutTheListLeavesTheListOpen(_ paste: [Event], _ stale: Bool) throws {
-    let before = [event("SessionStart", 0)] + Self.withCard + [decisionsOpened(4, t: 4, ref: "summary:3")]
-    let ask = DecisionAsk(
-      ref: "summary:3", number: 2, askId: "ask-1", text: "Why?", message: Self.question,
-      verdict: .init(state: .needsYou, reason: "asked"), item: try Self.item(before))
-    let asked = before + [event("decision_asked", 5, try JSON(encoding: ask).object ?? [:])] + paste
+  func aMissedPromptEndsThePastedQuestionAndTheList(_ paste: [Event], _ waits: Bool) throws {
+    let asked = try Self.askedAboutTheCard() + paste
     try #require(facts(asked).clarifying != nil)
 
     let after = facts(asked + [Replies.read(20, Replies.offer, endedCard: 3)])
 
-    #expect(after.decisionList?.stale == stale)
+    #expect(after.decisionList?.stale == true)
+    #expect((after.clarifying != nil) == waits)
+    #expect(after.decisionList?.exchanges.last?.pending == waits)
+    #expect(after.decisionList?.exchanges.last?.error == (waits ? nil : SessionFacts.unconfirmedAsk))
+  }
+
+  static func askedAboutTheCard() throws -> [Event] {
+    let before = [event("SessionStart", 0)] + withCard + [decisionsOpened(4, t: 4, ref: "summary:3")]
+    let ask = DecisionAsk(
+      ref: "summary:3", number: 2, askId: "ask-1", text: "Why?", message: question,
+      verdict: .init(state: .needsYou, reason: "asked"), item: try item(before))
+    return before + [event("decision_asked", 5, try JSON(encoding: ask).object ?? [:])]
+  }
+
+  /// The hold of a submitted list keeps its item for Resend until the next prompt.
+  @Test func aMissedPromptEndsTheHoldOfASubmittedList() throws {
+    let card = Event(id: 30, session: "s1", t: 30, kind: Triage.sessionEvent, data: decisionSummaryJSON)
+    let submitted =
+      try Self.askedAboutTheCard() + [
+        opPrompt(6, Self.question), stop(7, 7, "Because."),
+        event("decisions_submitted", 8, ["message": "My decisions", "ref": "summary:3"]), card,
+      ]
+    try #require(facts(submitted).heldAsk != nil)
+
+    let events = submitted + [Replies.read(40, Replies.offer, endedCard: 30)]
+
+    #expect(facts(events).heldAsk == nil)
+    #expect(try Self.item(events).ref == "stop:40")
   }
 
   // MARK: A rejected reply

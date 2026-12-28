@@ -526,6 +526,12 @@ extension Attention {
 }
 
 extension SessionFacts {
+  /// Whether `event` ends the session's card because the transcript holds a later prompt, whose hook sbd missed.
+  func showsMissedPrompt(_ event: Event) -> Bool {
+    guard event.kind == "reconciled", sessionSummary != nil else { return false }
+    return event.data[Triage.endedCardKey]?.int.map(Int64.init) == sessionSummaryId
+  }
+
   /// Keeps the summary that `lastStop` keys, and the card
   /// that the session wrote during its current turn. A failed or skipped
   /// summary, and a summary for any other turn, leave none. A new prompt
@@ -557,13 +563,9 @@ extension SessionFacts {
       sessionSummaryStopped = !turnRunning
       dropDeliveredMessages()
     case "reconciled":
-      if let ended = event.data[Triage.endedCardKey]?.int, sessionSummary != nil, Int64(ended) == sessionSummaryId {
-        // A turn began whose prompt sbd missed, so the facts that its prompt ends go too.
+      if showsMissedPrompt(event) {
         dropSessionSummary()
         acknowledgment = nil
-        // The prompt can be the pending question about the list, which the reply answers. A question that still waits
-        // in the queue is not that prompt.
-        if clarifying.map({ !$0.started && $0.paste == .waiting }) ?? true { decisionList?.stale = true }
       }
     case "sent":
       let message = TrackedMessage(

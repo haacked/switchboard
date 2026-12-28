@@ -194,6 +194,21 @@ import Testing
     }
   }
 
+  /// A tool call's own argument can look like a ref.
+  @Test func aHookPayloadKeepsItsText() throws {
+    try Self.withRejectedStop { service, restore in
+      let old = try service.shownItem("s1").ref
+      try restore()
+      Self.storeReply(service)
+
+      let call = service.queue.sync {
+        service.record("s1", "PreToolUse", ["tool_name": "lookup", "tool_input": ["ref": .string(old)]])
+      }
+
+      #expect(call.data["tool_input"]?["ref"]?.string == old)
+    }
+  }
+
   /// The session records no other event, so only the tick can store its reply.
   @Test func theTickStoresTheReplyOfAnIdleSession() throws {
     try withService(config: ["triage": ["enabled": false]]) { service, home in

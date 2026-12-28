@@ -764,13 +764,14 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     applyReplies(event, userPrompt: userPrompt)
     applyCards(event, userPrompt: userPrompt)
     applyLastAsk(event, reply: reply, turnEnded: turnWasRunning && !turnRunning, userPrompt: userPrompt)
+    let missedPrompt = showsMissedPrompt(event)
     applyTriage(event)
     applyMergeBrief(event)
     applyPlanBrief(event)
     let turnEnded = turnWasRunning && !turnRunning
     // A Stop hook can continue a turn that already ended, and its last Stop ends it again.
     if turnEnded || (event.kind == "Stop" && !event.fromSubagent) { lastTurnEnd = event.t }
-    applyDecisions(event, turnEnded: turnEnded)
+    applyDecisions(event, turnEnded: turnEnded, missedPrompt: missedPrompt)
     applyDraftReplies(event)
     applyAutoContinue(event, userPrompt: userPrompt)
     applyTurnFailure(event)

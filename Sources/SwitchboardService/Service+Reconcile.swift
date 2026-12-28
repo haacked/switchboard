@@ -284,6 +284,8 @@ extension Service {
   /// so sbd can record a Stop before it applies the read.
   struct KnownReply {
     var facts: Box<SessionFacts>
+    /// `Entry.replies` at that time.
+    var replies: Int
     /// The id and the time of the `summary` event of the session's card.
     var card: (id: Int64, t: Int64)?
 
@@ -293,7 +295,7 @@ extension Service {
     /// `offset` is what the tail's caller adds to a time of the conversation's machine to get sbd's time.
     func endedCard(_ tail: TranscriptTail?, in conversation: (any Conversation)?, offset: Int64) -> Int64? {
       guard let card, let conversation, let reply = tail?.lastReply, let at = tail?.lastReplyAt,
-        !facts.value.hasRead(reply), (try? conversation.hasPrompt(since: card.t - offset, until: at)) == true
+        !facts.value.hasRead(reply), (try? conversation.hasPrompt(since: card.t - offset, beforeReplyAt: at)) == true
       else { return nil }
       return card.id
     }
@@ -302,14 +304,14 @@ extension Service {
   /// Whether sbd recorded a reply after it started the read that gave `tail`, and the tail's reply is no newer than
   /// that one. `offset` is what turns the machine's time into sbd's. It runs on the state queue.
   func isOvertaken(_ tail: TranscriptTail, _ known: KnownReply, _ e: Entry, offset: Int64) -> Bool {
-    guard e.facts.hasReply(after: known.facts.value) else { return false }
+    guard e.replies != known.replies else { return false }
     guard let at = tail.lastReplyAt, let recorded = e.lastReplyAt else { return true }
     return at + offset <= recorded
   }
 
   /// It runs on the state queue.
   func knownReply(_ e: Entry) -> KnownReply {
-    var known = KnownReply(facts: Box(e.facts))
+    var known = KnownReply(facts: Box(e.facts), replies: e.replies)
     if e.facts.sessionSummary != nil, let card = try? store.event(id: e.facts.sessionSummaryId) {
       known.card = (card.id, card.t)
     }

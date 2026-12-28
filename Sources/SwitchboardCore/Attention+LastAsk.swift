@@ -62,13 +62,7 @@ extension SessionFacts {
     return trimmed(text) == (last.isEmpty ? readReply.map(trimmed) : last)
   }
 
-  /// Whether sbd recorded a reply with text since the facts were `earlier`. A Stop without text doesn't count, because
-  /// the transcript holds its turn's text. A rejected reply has a negative id until the store takes it, so after
-  /// such a reply only the text shows a newer one.
-  public func hasReply(after earlier: SessionFacts) -> Bool {
-    guard let reply = lastReply?.nonBlank else { return false }
-    return earlier.lastReplyEvent <= 0 ? !earlier.hasRead(reply) : lastReplyEvent != earlier.lastReplyEvent
-  }
+  public var lastReplyHasText: Bool { lastReply?.nonBlank != nil }
 
   /// The kinds of the events that can carry the session's reply.
   public static let replyKinds: Set<String> = ["Stop", "reconciled", "imported"]

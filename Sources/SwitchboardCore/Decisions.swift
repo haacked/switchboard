@@ -314,7 +314,7 @@ extension SessionFacts {
   /// verdict, through `heldAsk`. A new prompt makes the open list stale,
   /// unless it starts the clarifying turn. `turnEnded` is true when the event
   /// ended the running turn.
-  mutating func applyDecisions(_ event: Event, turnEnded: Bool) {
+  mutating func applyDecisions(_ event: Event, turnEnded: Bool, missedPrompt: Bool) {
     if let ask = clarifying, ask.started, !event.fromSubagent, turnEnded || Self.endsTurn(event) {
       // A subagent's event leaves the ask open. The main session's own end of the turn closes it, and a main Stop
       // files its reply.
@@ -365,6 +365,8 @@ extension SessionFacts {
     case "UserPromptSubmit":
       submitAwaitsLaunch = false
       applyPromptToList(event.data["prompt"]?.string ?? "")
+    case "reconciled" where missedPrompt:
+      applyPromptToList(nil)
     case "SessionEnd", "stopped", "exited":
       // A claude that ends between the paste and the question's prompt lost the question. A started ask is still open
       // here only when a subagent ended the turn. Either pending ask would refuse every change to the list for good.
@@ -389,7 +391,7 @@ extension SessionFacts {
       let open = decisionList.map { !$0.stale && $0.ref == held.ref } ?? false
       let sent =
         decisionList == nil && submittedDecisionsRef == held.ref && event.kind != "UserPromptSubmit"
-        && event.kind != "decisions_discarded"
+        && event.kind != "decisions_discarded" && !missedPrompt
       if !open && !sent { heldAsk = nil }
     }
     guard let message = submittedDecisionsMessage else { return }
@@ -460,10 +462,10 @@ extension SessionFacts {
   /// any other prompt also ends the unstarted ask with an error. Text that the user typed in the terminal while the
   /// paste ran changed the message into that prompt, so the message never arrives as its own prompt. A prompt while
   /// the paste runs ends the ask only when the paste then lands, because a failed paste puts the message back in the
-  /// queue.
-  private mutating func applyPromptToList(_ prompt: String) {
+  /// queue. `prompt` is nil for a prompt that sbd missed, which can be the message or another text.
+  private mutating func applyPromptToList(_ prompt: String?) {
     if var ask = clarifying, !ask.started {
-      if InboxRequest.isPrompt(prompt, of: ask.message) {
+      if let prompt, InboxRequest.isPrompt(prompt, of: ask.message) {
         ask.started = true
         ask.otherPromptDuringPaste = false
         clarifying = ask
@@ -476,7 +478,7 @@ extension SessionFacts {
       case .running:
         ask.otherPromptDuringPaste = true
         clarifying = ask
-      case .landed: endClarifying(error: Self.changedAsk)
+      case .landed: endClarifying(error: prompt == nil ? Self.unconfirmedAsk : Self.changedAsk)
       }
     } else if clarifying != nil {
       endClarifying(error: Self.unansweredAsk)

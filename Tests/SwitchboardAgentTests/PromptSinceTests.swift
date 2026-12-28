@@ -10,13 +10,13 @@ import Testing
   private static let after = "2026-12-23T12:00:00.500Z"
 
   private func hasPrompt<C: Conversation>(
-    _ kind: C.Type, _ lines: [String], ending: String = "\n", until: Int64? = nil
+    _ kind: C.Type, _ lines: [String], ending: String = "\n", beforeReplyAt: Int64? = nil
   ) throws -> Bool {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
     let path = "\(dir)/t.jsonl"
     try (lines.joined(separator: "\n") + ending).write(toFile: path, atomically: true, encoding: .utf8)
-    return try C(path: path, machine: LocalMachine()).hasPrompt(since: Self.mark, until: until)
+    return try C(path: path, machine: LocalMachine()).hasPrompt(since: Self.mark, beforeReplyAt: beforeReplyAt)
   }
 
   private func user(_ content: String, at time: String? = Self.after, extra: String = "") -> String {
@@ -45,18 +45,29 @@ import Testing
     #expect(try hasPrompt(ClaudeTranscript.self, [user(#""go on""#, at: nil)]))
   }
 
-  /// `until` is the time of a reply. Only a prompt that has a time shows that it came before that reply.
+  /// Only a prompt that has a time, and that comes before the reply in the file too, shows that it came before the reply.
   @Test(
     arguments: [
-      (before, false), (after, true), ("2026-12-23T12:00:00.999Z", true), ("2026-12-23T12:00:01Z", false), (nil, false),
-    ] as [(String?, Bool)])
-  func aPromptCountsUpToTheEndOfTheSpan(_ time: String?, _ counts: Bool) throws {
-    let until = Transcript.milliseconds("2026-12-23T12:00:01.000Z")!
+      (Self.before, true, false), (Self.after, true, true), ("2026-12-23T12:00:01Z", true, true),
+      ("2026-12-23T12:00:01Z", false, false), ("2026-12-23T12:00:01.001Z", true, false),
+      ("2026-12-23T12:00:02Z", false, false), (Self.after, false, false), (nil, true, false),
+    ] as [(String?, Bool, Bool)])
+  func aPromptCountsOnlyBeforeTheReply(_ time: String?, _ first: Bool, _ counts: Bool) throws {
+    let at = "2026-12-23T12:00:01Z"
     let stamp = time.map { #""timestamp":"\#($0)","# } ?? ""
-    let codex = #"{\#(stamp)"type":"event_msg","payload":{"type":"user_message","message":"go on"}}"#
+    let claude = [
+      user(#""go on""#, at: time),
+      #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Which?"}]},"timestamp":"\#(at)"}"#,
+    ]
+    let codex = [
+      #"{\#(stamp)"type":"event_msg","payload":{"type":"user_message","message":"go on"}}"#,
+      #"{"timestamp":"\#(at)","type":"event_msg","payload":{"type":"agent_message","message":"Which?"}}"#,
+    ]
+    let reply = Transcript.milliseconds(at)
 
-    #expect(try hasPrompt(ClaudeTranscript.self, [user(#""go on""#, at: time)], until: until) == counts)
-    #expect(try hasPrompt(CodexRollout.self, [codex], until: until) == counts)
+    #expect(
+      try hasPrompt(ClaudeTranscript.self, first ? claude : claude.reversed(), beforeReplyAt: reply) == counts)
+    #expect(try hasPrompt(CodexRollout.self, first ? codex : codex.reversed(), beforeReplyAt: reply) == counts)
   }
 
   @Test func aPromptQueuedDuringATurnCounts() throws {

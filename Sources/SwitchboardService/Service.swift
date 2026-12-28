@@ -124,7 +124,10 @@ public final class Service {
     /// The stored ids of the replies that the store rejected at first, by the negative ids that they had. A caller can
     /// hold an item's old ref while sbd stores the reply, and then record several events that name the ref.
     var renamedReplies: [Int64: Int64] = [:]
-    /// The time of the event that `facts.lastReplyEvent` names, or nil when sbd folded no such event since it started.
+    /// How many replies with text sbd recorded since it started. A Stop without text doesn't count, because the
+    /// transcript holds its turn's text.
+    var replies = 0
+    /// When the newest reply that `replies` counts happened. A late host hook's event has a later time than its turn.
     var lastReplyAt: Int64?
     var turnProbe = TurnProbe()
     /// When the tick last saw a terminal on the Claude pane, or the user last opened the session.
@@ -1720,7 +1723,7 @@ public final class Service {
       return try recordStored(id, kind, data)
     } catch {
       logLine("can't store \(kind) for \(id): \(error)")
-      var lost = Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, in: data))
+      var lost = Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, kind, in: data))
       // The facts tell two rejected replies apart by their ids. The store gives no negative id.
       if let e = entries[id], SessionFacts.replyKinds.contains(kind) { lost.id = -Int64(e.events + 1) }
       return fold(lost)
@@ -1742,8 +1745,10 @@ public final class Service {
   }
 
   /// `data` with the current ref of each reply that it names by the ref from before the store took the reply.
-  private func renamingReplies(_ id: String, in data: JSON) -> JSON {
-    Triage.renamingReplies(entries[id]?.renamedReplies ?? [:], in: data)
+  /// A hook's payload stays as the agent sent it.
+  private func renamingReplies(_ id: String, _ kind: String, in data: JSON) -> JSON {
+    HostHook.agentKinds.contains(kind)
+      ? data : Triage.renamingReplies(entries[id]?.renamedReplies ?? [:], in: data)
   }
 
   /// Appends an event to the log and folds it into the session's facts. It throws, and doesn't fold the event, when
@@ -1752,7 +1757,7 @@ public final class Service {
   @discardableResult
   func recordStored(_ id: String, _ kind: String, _ data: JSON = [:]) throws -> Event {
     storeUnstoredReplies(id)
-    let stored = try store.append(Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, in: data)))
+    let stored = try store.append(Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, kind, in: data)))
     dropUnstoredReplies(id)
     return fold(stored)
   }
@@ -1786,7 +1791,10 @@ public final class Service {
       let verdict = track(e.session, &e.facts, now: event.t)
       e.events += 1
       if event.id != 0, e.facts.lastReplyEvent == event.id {
-        e.lastReplyAt = event.t
+        if e.facts.lastReplyHasText {
+          e.replies += 1
+          e.lastReplyAt = event.ranAt
+        }
         // `afterTrack` can record an event, which must come after this reply in the log.
         if event.id < 0 { e.unstoredReplies.append(event) }
       }

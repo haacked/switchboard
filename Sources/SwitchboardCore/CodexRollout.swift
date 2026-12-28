@@ -303,13 +303,15 @@ extension CodexRollout {
     return complete ? (newest.reversed(), false, more) : ([], false, false)
   }
 
-  public func hasPrompt(since: Int64, until: Int64?) throws -> Bool {
-    try Transcript.anyLine(path, on: machine) { data in
-      guard Self.holds(data, any: Self.messageMarkers) else { return false }
+  public func hasPrompt(since: Int64, beforeReplyAt reply: Int64?) throws -> Bool {
+    let markers = reply == nil ? Self.messageMarkers : Self.messageMarkers + Self.replyMarkers
+    return try Transcript.hasPrompt(path, since: since, beforeReplyAt: reply, on: machine) { data in
+      guard Self.holds(data, any: markers) else { return nil }
       guard let line = Self.line(data) else { throw APIError("can't read a line of the transcript \(path)") }
+      if let text = Self.reply(line), !text.isBlank { return .reply(line.t) }
       let isPrompt =
         line.payload["type"]?.string == "user_message" || line.payload["item"]?["type"]?.string == "UserMessage"
-      return line.type == "event_msg" && isPrompt && Transcript.isPromptTime(line.t, since: since, until: until)
+      return line.type == "event_msg" && isPrompt ? .prompt(line.t) : nil
     }
   }
 
