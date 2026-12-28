@@ -153,7 +153,7 @@ extension Service {
     let events = try? store.events(
       since: paste.pasting.id, session: id, kinds: ["UserPromptSubmit", "SessionStart"])
     return events?.contains { event in
-      guard !event.fromSubagent, event.t >= paste.pasting.t else { return false }
+      guard !event.fromSubagent, event.ranAt >= paste.pasting.t else { return false }
       if event.kind == "SessionStart" { return clears && event.data["source"]?.string == "clear" }
       return InboxRequest.isPrompt(event.data["prompt"]?.string ?? "", ofPaste: message.text)
     }

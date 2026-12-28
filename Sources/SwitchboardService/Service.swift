@@ -1593,8 +1593,10 @@ public final class Service {
     }
     let event: Event
     if let stamp {
+      var data = payload.object ?? [:]
+      if let raisedFrom = stamp.raisedFrom { data[Event.raisedFromKey] = .number(Double(raisedFrom)) }
       let stored = try store.append(
-        Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.site.folder)
+        Event(session: id, t: stamp.t, kind: kind, data: .object(data)), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
       lowerSpoolFloors(stamp.id, site: stamp.site)
       event = fold(stored)

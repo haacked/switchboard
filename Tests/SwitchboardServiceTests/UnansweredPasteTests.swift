@@ -167,18 +167,15 @@ private final class PasteHost {
     _ = try service.queue.sync { try service.deliver("s1", text, by: .you, trigger: .send) }
   }
 
-  /// Records a hook of the session's claude the way the host's socket does. With `t`, the event has that time.
-  func hook(_ kind: String, _ extra: [String: JSON] = [:], t: Int64? = nil) throws {
+  /// Records a hook of the session's claude the way the host's socket and its spool do. With `ranAt`, claude ran the
+  /// hook at that time on sbd's clock.
+  func hook(_ kind: String, _ extra: [String: JSON] = [:], ranAt: Int64? = nil) throws {
     hooks += 1
-    let digits = String(UInt64(nowMs()) * 1_000_000 + hooks)
+    let clock = (ranAt ?? nowMs()) - (service.sites.site(mini)?.clockOffsetMs ?? 0)
+    let digits = String(UInt64(clock) * 1_000_000 + hooks)
     let id = try #require(HostEventID("\(String(repeating: "0", count: 20 - digits.count))\(digits)-77-a1b2"))
     let payload = JSON.object(extra.merging(["hook_event_name": .string(kind), "session_id": "u-s1"]) { $1 })
-    let recorded = try service.queue.sync {
-      guard let t else { return try service.applyHostEvent("s1", id, payload) != nil }
-      return try service.hook(
-        ["session": "s1", "payload": payload], stamp: HostEventStamp(id: id, site: mini, t: t)) != nil
-    }
-    try #require(recorded)
+    try #require(try service.queue.sync { try service.applyHostEvent("s1", id, payload) != nil })
   }
 
   func prompt(_ text: String) throws { try hook("UserPromptSubmit", ["prompt": .string(text)]) }
@@ -473,7 +470,8 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
   }
 
   /// The read of the host's panes failed too, so the check's retry gave up, and the link stayed up.
-  @Test func aHostThatAnswersAgainOnTheSameConnectionGetsTheCheck() throws {
+  @Test(arguments: [true, false])
+  func aHostThatAnswersAgainOnTheSameConnectionGetsTheCheck(tickReads: Bool) throws {
     try withPasteHost { host in
       try host.sendUnanswered(Self.text, enter: .lost)
       host.service.queue.sync { host.service.install(nil, onSite: mini) }
@@ -484,8 +482,10 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
 
       host.service.queue.sync {
         #expect(host.service.isReconciled(mini, on: host.service.sites.link(mini)?.status.connection))
-        host.service.superviseSites(now: nowMs())
+        if tickReads { host.service.superviseSites(now: nowMs()) }
       }
+      // A request of the app installs its own read of the host.
+      if !tickReads { host.setClaude(pid: 4242) }
       try host.waitFor("delivered", Self.text)
 
       #expect(try host.deliveries() == ["pasting", "delivered"])
@@ -574,8 +574,6 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
     /// The user typed a longer prompt that holds the message's text.
     case longer
     case subagents
-    /// The event has a later id than the paste and an earlier time.
-    case earlier
     var testDescription: String { rawValue }
   }
 
@@ -583,11 +581,9 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
   func anotherPromptIsNoSignOfTheMessage(_ other: OtherPrompt) throws {
     try withPasteHost { host in
       try host.sendUnanswered(Self.text, enter: .cut)
-      let pasting = try #require(try host.events("pasting").first)
       switch other {
       case .longer: try host.prompt("\(Self.text), and then the tests")
       case .subagents: try host.hook("UserPromptSubmit", ["prompt": .string(Self.text), "agent_id": "a1"])
-      case .earlier: try host.hook("UserPromptSubmit", ["prompt": .string(Self.text)], t: pasting.t - 1_000)
       }
 
       try host.waitForReads(2)
@@ -600,6 +596,47 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
 
       #expect(try host.deliveries() == ["pasting", "requeued", "pasting", "delivered"])
       #expect(host.pastes == [Self.text, Self.text])
+    }
+  }
+
+  /// A hook that the host's spool held until after the paste. sbd raises its time to the session's last event.
+  struct SpooledHook: CustomTestStringConvertible {
+    var text: String
+    var kind: String
+    var data: [String: JSON]
+    /// When claude ran the hook, in ms after the paste started.
+    var ranAfter: Int64
+    var isSign: Bool { ranAfter >= 0 }
+    var testDescription: String { "\(kind) of \(text) at \(ranAfter)" }
+
+    static let all = [-60_000, -1, 0, 1].flatMap { ranAfter in
+      [
+        SpooledHook(text: "go on", kind: "UserPromptSubmit", data: ["prompt": "go on"], ranAfter: ranAfter),
+        SpooledHook(text: "/clear", kind: "SessionStart", data: ["source": "clear"], ranAfter: ranAfter),
+      ]
+    }
+  }
+
+  @Test(arguments: SpooledHook.all)
+  func aSpooledHookIsASignOnlyWhenClaudeRanItAfterThePaste(_ hook: SpooledHook) throws {
+    try withPasteHost { host in
+      try host.sendUnanswered(hook.text, enter: .cut)
+      let pasting = try #require(try host.events("pasting").first)
+      Thread.sleep(forTimeInterval: 0.01)
+      let last = host.service.queue.sync { host.service.record("s1", "link_down", ["host": "mini"]) }
+      try host.hook(hook.kind, hook.data, ranAt: pasting.t + hook.ranAfter)
+      let stored = try #require(try host.events(hook.kind).last)
+      #expect(stored.t == last.t)
+
+      if hook.isSign {
+        try host.waitFor("delivered", hook.text)
+        #expect(try host.deliveries() == ["pasting", "delivered"])
+      } else {
+        try host.waitForReads(2)
+        #expect(try host.deliveries() == ["pasting"])
+        host.clear("silent")
+        try host.waitFor("requeued", hook.text)
+      }
     }
   }
 
