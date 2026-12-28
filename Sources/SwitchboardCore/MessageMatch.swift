@@ -22,6 +22,15 @@ extension Event {
   /// The id of the `sent` event that this event names in its `sent` field.
   public var namedSent: Int64? { data["sent"]?.int.map(Int64.init) }
 
+  /// Whether this `sent` event is a pause's hold of a launch prompt that claude never read. Only that hold records both
+  /// fields.
+  public var holdsLaunchPrompt: Bool {
+    kind == "sent" && data["held"]?.bool == true && data["first"]?.bool == true
+  }
+
+  /// The launch's prompt that this event records as put back in the queue because claude never read it, or nil.
+  var putBackPrompt: String? { holdsLaunchPrompt ? data["text"]?.string : unreadPrompt }
+
   /// The index of the message that this delivery event is about, among the ones with its text that `eligible` takes.
   /// The event's `sent` field decides:
   /// - No field, in a log from an older sbd: the first message.

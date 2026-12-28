@@ -1037,6 +1037,45 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     #expect(up < delivered, "sbd pasted before the reconcile ended: \(after)")
   }
 
+  /// tmux on the box ran the Enter of a paste, and the link dropped before its answer reached sbd (#1150).
+  @Test func aMessageWhoseEnterLostItsAnswerReachesClaudeOnce() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sb-tmux-\(UUID().uuidString)").path
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let tmux = try #require(findExecutable("tmux"))
+    // The file `drop` holds the pid of the ssh master, and the run that takes the file kills it.
+    let script = """
+      '\(tmux)' "$@"
+      s=$?
+      case " $* " in
+      *" send-keys "*" Enter "*)
+        if mv '\(folder)/drop' '\(folder)/dropped' 2>/dev/null; then kill -KILL "$(cat '\(folder)/dropped')"; fi
+        ;;
+      esac
+      exit $s
+      """
+    try writeScript("\(folder)/tmux", script)
+    let sbd = try Instance.remote(host: ["tmux": .string("\(folder)/tmux")])
+    let s = try idle(sbd)
+    let mark = try sbd.lastEventId(s.id)
+    let text = "sent as the link dropped"
+    let master = try #require(try sbd.sshStubPid(Instance.boxDestination))
+    try sbd.setSSHStub("refuse", refusal + "\n")
+    try "\(master)".write(toFile: "\(folder)/drop", atomically: true, encoding: .utf8)
+
+    try sbd.sb("send", s.id, text)
+    try sbd.waitFor("the link_down of \(s.id)") { try kinds(sbd, s.id, after: mark).contains("link_down") }
+    try reconnect(sbd, s, after: mark)
+    try sbd.waitFor("delivered", timeout: 45) { try sbd.events(s.id, "delivered", text: text).count == 1 }
+    try sbd.waitFor(s.id, "the reply") { $0.lastReply == "Done: \(text)" }
+    _ = try sbd.settledEvents()
+
+    #expect(FileManager.default.fileExists(atPath: "\(folder)/dropped"), "the link did not drop at the Enter")
+    #expect(sbd.boxStubInput().filter { $0.contains(text) }.count == 1)
+    #expect(try prompts(sbd, s.id, text) == 1)
+    #expect(try sbd.events(s.id, "delivered", text: text).count == 1)
+    #expect(try sbd.events(s.id, "requeued", text: text).isEmpty)
+  }
+
   /// A queued message survives a restart of sbd as its `sent` event.
   @Test func aMessageQueuedWhileTheLinkIsDownIsDeliveredAfterSbdRestartsAndTheLinkReconnects() throws {
     let sbd = try Instance.remote(config: Instance.attemptHostWait)

@@ -726,7 +726,7 @@ import Testing
       b.service.entries["s1"]?.resumeLaunch = trigger
       let message = try #require(b.service.entries["s1"]?.pending.first)
       b.service.entries["s1"]?.pending = []
-      try #require(b.service.startPaste("s1", message))
+      _ = try #require(b.service.startPaste("s1", message))
       b.service.noteFailedPaste("s1", message)
     }
 
@@ -743,7 +743,7 @@ import Testing
     let b = try strand()
     let started = b.service.queue.sync { () -> Bool? in
       guard let message = b.service.entries["s1"]?.pending.removeFirst() else { return nil }
-      return b.service.startPaste("s1", message)
+      return b.service.startPaste("s1", message) != nil
     }
 
     #expect(started == false)
@@ -777,7 +777,7 @@ import Testing
         stored
         ? try b.service.recordSent("s1", "next", .pasted, by: .you, from: nil)
         : Event(session: "s1", t: 1, kind: "sent", data: ["text": "next"])
-      return b.service.startPaste("s1", Service.QueuedMessage(text: "next", sent: sent))
+      return b.service.startPaste("s1", Service.QueuedMessage(text: "next", sent: sent)) != nil
     }
 
     #expect(!started)

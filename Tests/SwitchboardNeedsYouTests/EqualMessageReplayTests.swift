@@ -54,6 +54,16 @@ import Testing
     #expect(r.uncertain.map(\.sent) == [2])
   }
 
+  /// tmux's answer to a paste was lost, sbd recorded `requeued`, and a later check found the message in claude.
+  @Test func aRequeuedMessageThatIsFoundDeliveredLeavesTheQueue() {
+    let requeued = Self.two + [Self.about("pasting", 1), Self.about("requeued", 1)]
+
+    let r = Self.replay(requeued + [Self.about("delivered", 1)])
+
+    #expect(r.pending.map(\.sent) == [2])
+    #expect(r.uncertain.isEmpty)
+  }
+
   /// The queue has only the equal message 2, so an event about another message leaves it there.
   @Test func anEventAboutAnotherMessageTakesNoEqualOne() {
     #expect(Self.replay([Self.queued(2), Self.about("delivered", 1)]).pending.map(\.sent) == [2])

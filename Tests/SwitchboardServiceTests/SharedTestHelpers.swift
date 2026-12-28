@@ -143,6 +143,15 @@ struct NoBudget: QuotaBudget {
   func loginWorks(account: String, since: Int64) -> Bool { loginWorks }
 }
 
+/// A machine that answers every command with one result.
+struct CannedMachine: InertMachine {
+  var result: CommandResult
+
+  func run(
+    _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
+  ) throws -> CommandResult { result }
+}
+
 /// Writes an executable bash script to `path`, as a stand-in for claude or gh.
 func writeStub(_ path: String, _ text: String) throws {
   try "#!/bin/bash\n\(text)\n".write(toFile: path, atomically: true, encoding: .utf8)
