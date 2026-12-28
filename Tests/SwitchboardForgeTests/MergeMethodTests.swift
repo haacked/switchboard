@@ -624,7 +624,7 @@ extension MergeMethodTests {
     @Test func mergeEventWithAnEnqueuedResultSetsTheAttempt() {
       let f = facts([mergeEvent(1, head: "abc", "enqueued")])
 
-      #expect(f.merge == MergeAttempt(head: "abc", result: .enqueued))
+      #expect(f.merge?.value == MergeAttempt(head: "abc", result: .enqueued))
     }
 
     @Test func enqueuedAttemptHasNoMergeError() throws {

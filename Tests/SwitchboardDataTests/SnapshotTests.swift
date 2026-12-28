@@ -17,7 +17,7 @@ import Testing
 
   /// Events that leave an open card, a deferred card, queued messages, a
   /// message whose paste may not have arrived, a PR with comments, an sbd
-  /// message, and a running turn.
+  /// message, and a running turn with a pasted message behind it.
   func history(_ t: inout Int64) -> [Event] {
     func e(_ kind: String, _ data: JSON = [:]) -> Event {
       t += 1000
@@ -41,7 +41,9 @@ import Testing
       e("PermissionRequest", tool("Bash", "touch x")),
       e("pr", ["pr": try! JSON(encoding: pr), "comments": try! JSON(encoding: comments)]),
       e("PostToolUse", tool("Bash", "touch x")), e("Stop", ["last_assistant_message": "Done. Want me to push?"]),
-      e("UserPromptSubmit", ["prompt": "again"]), e("PreToolUse", tool("Bash", "sleep 9")),
+      e("UserPromptSubmit", ["prompt": "again"]),
+      e("sent", ["text": "seven", "delivery": "pasted", "awaits_delivered": true]), e("pasting", ["text": "seven"]),
+      e("delivered", ["text": "seven"]), e("PreToolUse", tool("Bash", "sleep 9")),
       e("PermissionRequest", tool("Bash", "rm -rf build")),
       e("worktree", ["dirty": 3]),
     ]
@@ -114,6 +116,8 @@ import Testing
     // "four" started its paste with no `delivered`.
     #expect(replay.pending == ["two", "three"])
     #expect(replay.uncertain == ["four"])
+    // No prompt in the log holds any of these.
+    #expect(replay.unconfirmedPastes.texts == ["four", "five", "six", "seven"])
     #expect(replay.facts.cards.map(\.input) == [["command": "rm -rf build"]])
     #expect(replay.facts.pr?.number == 7)
     #expect(replay.facts.prComments.map(\.id) == ["IC_1"])

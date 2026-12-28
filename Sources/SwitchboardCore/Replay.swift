@@ -12,6 +12,8 @@ public struct SessionReplay: Codable, Equatable, Sendable {
   /// after it. The paste may or may not have reached claude, so sbd never
   /// pastes them again on its own.
   public var uncertain: [String] = []
+  /// The pasted messages that claude has not submitted.
+  public var unconfirmedPastes = UnconfirmedPastes()
   /// The id of the last event applied, or 0 before any.
   public var lastEvent: Int64 = 0
   /// How many events were applied.
@@ -29,7 +31,7 @@ public struct SessionReplay: Codable, Equatable, Sendable {
   /// Folds one event in, and evaluates the session under `session` at the
   /// event's time.
   public mutating func apply(_ event: Event, session: Session) {
-    facts.apply(event)
+    unconfirmedPastes.apply(event, with: &facts, now: event.t)
     Attention.track(session, &facts, now: event.t)
     let text = event.data["text"]?.string ?? ""
     switch event.kind {

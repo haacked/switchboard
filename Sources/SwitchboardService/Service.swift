@@ -60,10 +60,16 @@ public final class Service {
     /// `load` sets it from `SessionFacts.promptOnItsWaySince`, which the log keeps for a launch prompt and a paste.
     var inFlight: InFlight?
     /// Whether a message is queued for the session, or sbd pasted or launched one that claude has not confirmed.
-    var hasMessageOnItsWay: Bool { !pending.isEmpty || hasUnconfirmedMessage }
-    /// Whether sbd pasted or launched a message that claude has not confirmed. Another prompt clears `inFlight`, so this
-    /// also reads the pastes. A paste that claude never confirms counts as `pasteUnconfirmed` says.
-    var hasUnconfirmedMessage: Bool { inFlight != nil || pastesOpen > 0 || pasteUnconfirmed(now: nowMs()) }
+    var hasMessageOnItsWay: Bool { !pending.isEmpty || unconfirmedMessages > 0 }
+    /// How many messages sbd pasted or launched that claude has not confirmed. Another prompt clears `inFlight`, so this
+    /// also reads the pastes. A paste that claude never confirms counts as `UnconfirmedPastes` says.
+    var unconfirmedMessages: Int {
+      let now = nowMs()
+      // `pastesOpen` already counts a paste that started and has not ended, so the list adds only the ended ones.
+      // `inFlight` can mark one of these same messages, so it counts only when nothing else does.
+      let onItsWay = inFlight != nil || unconfirmedPastes.waits(now: now)
+      return max(pastesOpen + unconfirmedPastes.endedCount(now: now), onItsWay ? 1 : 0)
+    }
     /// The conversation that the user asked to clear, while the clear waits for claude to exit. A restart of sbd
     /// drops it.
     var clearRequest: ConversationMark?
@@ -77,9 +83,9 @@ public final class Service {
     /// The messages that left `pending` for a paste that has not ended. `inFlight` can't count them, because any
     /// UserPromptSubmit clears it.
     var pastesOpen = 0
-    /// The pastes whose UserPromptSubmit sbd has not seen, oldest first. Another prompt clears `inFlight`, but it takes
-    /// none of these from the list.
-    var unconfirmedPastes: [UnconfirmedPaste] = []
+    /// The pastes whose UserPromptSubmit sbd has not seen. Another prompt clears `inFlight`, but it takes none of these
+    /// from the list.
+    var unconfirmedPastes = UnconfirmedPastes()
     /// The session's conversation now.
     var conversationMark: ConversationMark {
       ConversationMark(
@@ -91,6 +97,9 @@ public final class Service {
     var unseenHeldText: UnseenHeldText?
     /// When a check for a held message first found no prompt box on the screen, until a check finds one.
     var noPromptBoxSince: Int64?
+    /// The launch whose startup screen sbd couldn't read, and when a check first found that. A check that reads the
+    /// screen clears it.
+    var unreadStartup: (launch: Int64?, since: Int64)?
     /// Counts the calls to `deliverPending`. Only the newest call's timer
     /// pastes, so a held message keeps one retry timer however many messages
     /// queue behind it.
@@ -114,8 +123,8 @@ public final class Service {
     /// When the user last opened the session, with `open` or `live-next`. The
     /// live cap never stops the session that the user opened last.
     var lastOpened: Int64 = 0
-    /// The Stop event of the last turn whose summary this sbd started or
-    /// skipped. A turn gets one attempt per run of sbd, so a restart retries
+    /// The `lastStop` of the last reply whose summary this sbd started or
+    /// skipped. A reply gets one attempt per run of sbd, so a restart retries
     /// a summary that failed.
     var summaryAttempt: Int64 = 0
     var prBrief: PRBriefAttempt?
@@ -183,6 +192,8 @@ public final class Service {
   /// A failed start of claude for a waiting message. A claude that exited before its SessionStart counts as one.
   struct RelaunchFailure {
     var at: Int64
+    /// The session's last launch when the start failed.
+    var launch: Int64?
     var error: String
     /// How long the tick waits before it tries again.
     var delayMs: Int64
@@ -199,21 +210,24 @@ public final class Service {
   }
 
   /// Whether a message is queued for the session or on its way, so a prompt sent now could land in its turn.
-  /// A launch's prompt stays on its way until SessionStart, for up to `startingMs`. A paste stays on its way
-  /// for `inFlightMs`, even after claude exits, because the paste queue may not have run it yet. Its time starts again
-  /// as `UnconfirmedPaste` says. The queue of a stopped claude in a session that is neither paused nor reclaimed does
-  /// not count. A send launches that claude, and the launch takes the queued messages in order before the new one. A
-  /// claude that exits before its SessionStart leaves its queue for that next launch or for the tick's. A start that
-  /// waits behind the live cap does count, because a send then only adds to the queue that the start delivers.
+  /// A launch's prompt stays on its way until SessionStart, for up to `startingMs`. A paste stays on its way until it
+  /// ends, however long it waits in the paste queue, and then for `inFlightMs`, even after claude exits. When claude
+  /// exited after the paste started, that time counts from the paste's start. That time starts again as
+  /// `UnconfirmedPastes` says. The queue of a stopped claude in a session that is neither paused nor reclaimed does
+  /// not count. A send launches that claude, and the launch takes the queued messages in order before
+  /// the new one. A claude that exits before its SessionStart leaves its queue for that next launch or for the tick's.
+  /// A start that waits behind the live cap does count, because a send then only adds to the queue that the start
+  /// delivers.
   func messageWaiting(_ e: Entry, now: Int64) -> Bool {
-    if promptInFlight(e, now: now) { return true }
+    if e.pastesOpen > 0 || promptInFlight(e, now: now) { return true }
     guard !e.pending.isEmpty else { return false }
     return e.queuedSince != nil || e.session.startHold != nil || claudeState(e.session.id) != .stopped
   }
 
-  /// Whether a launch's prompt or a paste is on its way to claude, for as long as `messageWaiting` says.
+  /// Whether a launch's prompt or a paste is inside its in-flight window. Unlike `messageWaiting`, it leaves out a
+  /// paste that waits in the paste queue past that window.
   func promptInFlight(_ e: Entry, now: Int64) -> Bool {
-    if e.pasteUnconfirmed(now: now) { return true }
+    if e.unconfirmedPastes.waits(now: now) { return true }
     guard let sent = e.inFlight?.since else { return false }
     let starting = !e.facts.startedSinceLaunch && now - (e.facts.lastLaunch ?? 0) < Service.startingMs
     return starting || now - sent < Service.inFlightMs
@@ -252,7 +266,8 @@ public final class Service {
 
   /// Makes the tick start claude again for the waiting messages when the last launch's claude exited before its
   /// SessionStart. The caller checks that claude is stopped. `resumeLaunch` stays set until the next launch, so later
-  /// ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act on, or
+  /// ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act on. That
+  /// includes a dialog that sbd couldn't read. A message sent after such an exit ends that hold. It also adds nothing
   /// for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the dead pane
   /// for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it reads that
   /// pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have read it.
@@ -260,8 +275,8 @@ public final class Service {
   /// the next start.
   func noteEarlyExit(_ id: String, now: Int64) {
     guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, !e.facts.startedSinceLaunch,
-      Self.tickMayLaunch(e, now: now), !e.facts.exitedAtTrust, !e.facts.exitedAtServers, e.pastesOpen == 0,
-      codeModeReadDue(id, now: now) == nil
+      Self.tickMayLaunch(e, now: now), !e.facts.startupExitHoldsLaunch,
+      e.facts.startupScreen != .unread, e.pastesOpen == 0, codeModeReadDue(id, now: now) == nil
     else { return }
     noteCodeModeRefusalBeforeLaunch(id)
     // The read is still due when the session's host didn't answer it.
@@ -271,6 +286,8 @@ public final class Service {
       read.facts.codeModeRefusedLaunch != read.facts.lastLaunch, !pastedSinceLaunch(id)
     else { return }
     entries[id]?.resumeLaunch = .pending
+    // A start that failed since the launch already set the delay. A later failure with the same error doubles it.
+    if let failed = read.relaunchFailure, failed.launch == read.facts.lastLaunch { return }
     noteFailedRelaunch(id, APIError("claude exited before its SessionStart"), now: now)
   }
 
@@ -297,7 +314,8 @@ public final class Service {
     } else {
       logLine("can't start \(id) for its waiting message: \(text)")
     }
-    entries[id]?.relaunchFailure = RelaunchFailure(at: now, error: text, delayMs: delay)
+    let launch = entries[id]?.facts.lastLaunch
+    entries[id]?.relaunchFailure = RelaunchFailure(at: now, launch: launch, error: text, delayMs: delay)
   }
 
   /// Foundation prints the address of an underlying error, which differs each time.
@@ -307,7 +325,7 @@ public final class Service {
   }
 
   /// How long a message counts as in flight without its UserPromptSubmit.
-  static let inFlightMs: Int64 = 10_000
+  static let inFlightMs = UnconfirmedPastes.windowMs
 
   /// A session's conversation at one moment: its Claude session id, when sbd last saw it start fresh, and its turns
   /// since.
@@ -338,19 +356,6 @@ public final class Service {
       since = t
       self.startsTurn = startsTurn
     }
-  }
-
-  /// A paste of a message that starts a turn, which claude has not confirmed. claude keeps a message that reaches it
-  /// during a turn, and submits it after that turn ends. A UserPromptSubmit that sbd missed leaves the record in the
-  /// list, so it counts only for `inFlightMs` from `since`.
-  struct UnconfirmedPaste: Equatable {
-    /// The `InFlight.sent` of the same paste.
-    let sent: Int64
-    /// The text that the paste typed, without the image paths.
-    let text: String
-    let hasImages: Bool
-    /// When sbd started to type, when the paste ended, or when a turn last ended, whichever came last.
-    var since: Int64
   }
 
   /// How long a running claude with no SessionStart may run before the tick
@@ -663,6 +668,8 @@ public final class Service {
     var claudePids: [String: Int] = [:]
     var processes = ProcessTable()
     var taken: Int64 = 0
+    /// When the read began. `taken` can be later, because `markStarting` and `markKilled` move it.
+    var readAt: Int64 = 0
     /// The connection of the host's link that answered the read. Nil for this Mac.
     var connection: Int?
   }
@@ -734,6 +741,7 @@ public final class Service {
       var e = Entry(session: session)
       e.facts = replay.facts
       e.pending = replay.pending.map { QueuedMessage(text: $0) }
+      e.unconfirmedPastes = replay.unconfirmedPastes
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
       e.launchSent = try lastLaunchSent(session.id, replay.facts)
       e.events = replay.events
@@ -779,6 +787,12 @@ public final class Service {
     itemSources = workItemSources(config.extensions)
     extensions.load(config.extensions.installed)
     argoCD = ArgoCDAuth(settings: config.argocd)
+    // The steps above take time, so each paste's time starts after them. `facts.live` alone is not enough, because sbd can
+    // have missed a SessionStart. `claudeState` alone is not enough, because it is `.stopped` when the process read failed.
+    for (id, e) in entries {
+      entries[id]!.unconfirmedPastes.sbdRestarted(
+        now: nowMs(), agentMayRun: e.facts.live || claudeState(id) != .stopped)
+    }
     // The deliveries change `entries` on the state queue, so they start after load's own changes.
     queue.async { [self] in
       loading = false
@@ -1622,11 +1636,7 @@ public final class Service {
       }
     case "UserPromptSubmit":
       entries[id]?.inFlight = nil
-      if !event.fromSubagent {
-        entries[id]?.promptUnstored = event.id == 0
-        // A payload without a prompt shows no text that claude submitted, so it confirms no paste.
-        if let prompt = payload["prompt"]?.string { entries[id]?.confirmPaste(prompt: prompt) }
-      }
+      if !event.fromSubagent { entries[id]?.promptUnstored = event.id == 0 }
       if let block = managerSkillPromptGate(id, payload, stamp: stamp) {
         answer = block
         break
@@ -1704,8 +1714,6 @@ public final class Service {
     let id = event.session
     if var e = entries[id] {
       let calls = e.facts.openCalls.count
-      let turnRan = e.facts.turnRunning
-      let answerEndsTurn = e.facts.answerEndsTurn(event)
       // The first end of a claude counts. A host's SessionEnd can arrive after a stop and a relaunch, and a bound from
       // then would hide the keys that the pane dropped since the stop. The app remembers keys only while the session
       // is live. The user typed nothing for a claude that they ended on purpose, and the `/exit` itself must not show
@@ -1718,12 +1726,8 @@ public final class Service {
           e.keysLostEnd = UUID()
         }
       }
-      e.facts.apply(event)
-      // sbd can miss the start of a turn, so an event that ends one counts when the facts show no turn too. A claude
-      // that exited submits nothing, and a new time would refuse the end of a conversation after its claude stopped.
-      if turnRan || event.endsTurn || answerEndsTurn, !e.facts.turnRunning, !event.endsClaude {
-        e.restartUnconfirmedPastes(now: nowMs())
-      }
+      // A host's event carries the host's clock.
+      e.unconfirmedPastes.apply(event, with: &e.facts, now: nowMs())
       if e.facts.openCalls.count < calls { e.lastCallEnd = nowMs() }
       // The bypass lets through the Skill calls of a run-here message until its turn ends.
       if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }
@@ -2408,17 +2412,32 @@ public final class Service {
     // A claude that dies before its SessionStart while its launch prompt is pending needs the event too. Without it,
     // the session reads Working until `launchPromptWindowMs` passes. So does a claude that dies between the two hooks
     // of `/clear` or `/resume`, because only an end of claude sets `keysLostSince`.
-    guard let facts = entries[id]?.facts, facts.claudeRuns || facts.launchPromptPending(now: now) else { return }
+    // A built-in command is never pending, but `launchPromptUnread` counts it.
+    guard let facts = entries[id]?.facts,
+      facts.claudeRuns || facts.launchPromptPending(now: now) || facts.launchPromptUnread
+    else { return }
     record(id, "exited")
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
-  /// replaces the dead pane. It records the exit and reads the pane for a Code Mode refusal, as the tick does. A launch
-  /// doesn't end `facts.live`, so without the record a session whose claude crashed would read live until the new
-  /// claude starts, or for as long as its start is queued.
+  /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the
+  /// tick does. It also records the end of a launch's claude that the log lacks. That end then comes before the `sent`
+  /// event of a new message in the log. An exit at a startup screen that sbd records later, as for a dialog that the
+  /// tick captured before claude exited, then does not hold back that message's launch.
+  ///
+  /// The end is `exited` for a claude that reported its start. A launch doesn't end `facts.live`, so without that event
+  /// the session would read live until the new claude starts, or for as long as its start is queued, and the app would
+  /// send the user's keys to the dead pane. `exited` also ends a turn, cards, and a decision question that still waits.
+  /// So any other claude gets `launch_ended`, and the tick records its `exited`.
+  /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued, unless sbd couldn't read
+  /// the host then.
   func settleExitedLaunch(_ id: String) {
     guard claudeState(id) == .stopped else { return }
-    noteExit(id, now: nowMs())
+    if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
+    if entries[id]?.facts.claudeRuns == true { record(id, "exited") }
+    if let f = entries[id]?.facts, f.lastLaunch != nil, f.launchEnd == nil {
+      record(id, SessionFacts.launchEndedEvent)
+    }
     noteCodeModeRefusalBeforeLaunch(id)
   }
 
@@ -2549,7 +2568,7 @@ public final class Service {
   }
 
   /// Resets what sbd kept about the session's last claude, and notes the prompt that the new one launched with.
-  func noteLaunch(_ id: String, prompt: String?, sent: Event?) {
+  private func noteLaunch(_ id: String, prompt: String?, sent: Event?) {
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
@@ -2561,7 +2580,6 @@ public final class Service {
     entries[id]?.skillBypass = nil
     entries[id]?.inFlight =
       prompt.flatMap { $0.isEmpty ? nil : InFlight(nowMs(), startsTurn: !SlashCommand.isBuiltIn(prompt: $0)) }
-    entries[id]?.unconfirmedPastes = []
     entries[id]?.launchSent = prompt == nil ? nil : sent?.id
   }
 
@@ -2991,7 +3009,6 @@ public final class Service {
     let name = paneName(id, .claude)
     let parts = Attachments.split(text, folder: home.attachmentsFolder(id))
     let pastedAt = nowMs()
-    let typed = parts?.text ?? text
     let startsTurn = !SlashCommand.isBuiltIn(prompt: text)
     entries[id]?.inFlight = InFlight(pastedAt, startsTurn: startsTurn)
     entries[id]?.pastesOpen += 1
@@ -3022,21 +3039,12 @@ public final class Service {
       // claude can finish the turn before the paste returns. A test can make the gate after that turn. The paste reads
       // the gate before it records `pasting`, which keeps that gate from holding it.
       let holdsDelivered = gateIsClosed("hold-delivered")
-      // claude can confirm the message before the paste returns, so the record comes first.
-      let started = queue.sync {
-        guard startPaste(id, message) else { return false }
-        if startsTurn {
-          entries[id]?.addUnconfirmedPaste(typed, hasImages: parts != nil, sent: pastedAt, now: nowMs())
-        }
-        return true
-      }
-      guard started else { return }
+      guard queue.sync(execute: { startPaste(id, message) }) else { return }
       do {
-        try terminals.paste(name, typed, attachments: parts?.paths)
+        try terminals.paste(name, parts?.text ?? text, attachments: parts?.paths)
         if holdsDelivered { waitAtGate("hold-delivered") }
         queue.async {
           self.record(id, "delivered", ["text": .string(text)])
-          self.entries[id]?.restartUnconfirmedPaste(sent: pastedAt, now: nowMs())
           // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
           // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
           if !startsTurn, self.entries[id]?.inFlight?.sent == pastedAt {
@@ -3045,10 +3053,7 @@ public final class Service {
         }
       } catch {
         logLine("can't paste into \(id): \(error)")
-        queue.async {
-          self.entries[id]?.unconfirmedPastes.removeAll { $0.sent == pastedAt }
-          self.noteFailedPaste(id, message)
-        }
+        queue.async { self.noteFailedPaste(id, message) }
       }
     }
   }
@@ -4565,9 +4570,11 @@ public final class Service {
 
   /// The session's running claude, as the stop rules see it.
   func stopInput(_ e: Entry, jobs: Int, now: Int64) -> StopPolicy.Claude {
-    StopPolicy.Claude(
+    var c = StopPolicy.Claude(
       session: e.session, facts: e.facts, lastJobSeen: e.lastJobSeen, jobs: jobs,
       messageWaiting: messageWaiting(e, now: now), attached: attached(e.session.id))
+    c.startupScreenPending = startupScreenPending(e, now: now)
+    return c
   }
 
   // MARK: Summaries

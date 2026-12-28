@@ -7,8 +7,8 @@ public func session(done: Bool = false, wait: String? = nil) -> Session {
   return s
 }
 
-public func event(_ kind: String, _ t: Int64, _ fields: [String: JSON] = [:]) -> Event {
-  Event(session: "s1", t: t, kind: kind, data: .object(fields))
+public func event(_ kind: String, _ t: Int64, _ fields: [String: JSON] = [:], id: Int64 = 0) -> Event {
+  Event(id: id, session: "s1", t: t, kind: kind, data: .object(fields))
 }
 
 /// The prompt that UserPromptSubmit carried for a message from another

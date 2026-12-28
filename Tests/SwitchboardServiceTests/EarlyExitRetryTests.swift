@@ -101,14 +101,13 @@ import Testing
   }
 
   /// Loads a new service on a log that holds a launch, a message that waits, and then `later`.
-  private func restart(_ b: SaveBench, later: [String] = []) throws -> Service {
+  private func restart(_ b: SaveBench, later: [(String, JSON)] = []) throws -> Service {
     try b.add(b.work())
-    let text: JSON = .string(Self.message)
     let log: [(String, JSON)] =
       [
         ("started", ["trigger": .string(LaunchTrigger.send.rawValue)]),
-        ("sent", ["text": text, "delivery": .string(Delivery.queued.rawValue), "by": "you"]),
-      ] + later.map { ($0, ["text": text]) }
+        Self.queuedSent(Self.message),
+      ] + later
     for (i, (kind, data)) in log.enumerated() {
       _ = try b.service.store.append(Event(session: "s1", t: nowMs() - 60_000 + Int64(i), kind: kind, data: data))
     }
@@ -135,7 +134,7 @@ import Testing
   /// claude may have the message already.
   @Test func aRestartDoesNotRetryAMessageWhosePasteStarted() throws {
     let b = try SaveBench()
-    let service = try restart(b, later: ["pasting"])
+    let service = try restart(b, later: [("pasting", ["text": .string(Self.message)])])
 
     for _ in 0..<3 {
       try service.tickKeepingPanes()
@@ -145,6 +144,62 @@ import Testing
     #expect(try count(service, "started") == 1)
     #expect(try entry(service).pending.isEmpty)
     #expect(try count(service, "delivery_unknown") == 1)
+  }
+
+  fileprivate static func queuedSent(_ text: String) -> (String, JSON) {
+    ("sent", ["text": .string(text), "delivery": .string(Delivery.queued.rawValue), "by": "you"])
+  }
+
+  /// claude's exit at a startup screen that the user has to act on.
+  enum ScreenExit: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case trust = "the trust dialog"
+    case servers = "the servers dialog"
+    case unread = "a screen that sbd can't read"
+
+    /// What sbd stores for the exit.
+    var events: [(String, JSON)] {
+      switch self {
+      case .trust: [("trust_closed", [:])]
+      case .servers: [("servers_closed", [:])]
+      case .unread: [(SessionFacts.startupScreenEvent, ["known": false]), ("exited", [:])]
+      }
+    }
+
+    /// Runs on the state queue.
+    func record(_ service: Service) {
+      for (kind, data) in events { service.record("s1", kind, data) }
+    }
+  }
+
+  /// When the user sent a second message to a claude that exited at a startup screen.
+  enum LaterSend: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case none = "no later message"
+    case afterTheExit = "a message after sbd recorded the exit at the screen"
+    case afterTheStop = "a message between a stop of claude and the record of its exit at the screen"
+
+    func log(_ exit: ScreenExit) -> [(String, JSON)] {
+      switch self {
+      case .none: exit.events
+      case .afterTheExit: exit.events + [EarlyExitRetryTests.queuedSent("new")]
+      case .afterTheStop:
+        exit.events.dropLast() + [("stopped", [:]), EarlyExitRetryTests.queuedSent("new")] + exit.events.suffix(1)
+      }
+    }
+  }
+
+  /// The log alone tells a message that waited at the screen from one that the user sent after claude's end.
+  @Test(arguments: ScreenExit.allCases, LaterSend.allCases)
+  func aRestartRetriesOnlyAMessageSentAfterAnExitAtAStartupScreen(_ exit: ScreenExit, _ send: LaterSend) throws {
+    let b = try SaveBench()
+    let service = try restart(b, later: send.log(exit))
+    let sentLater = send != .none
+
+    try service.tickKeepingPanes()
+    endDelay(service)
+    try service.tickKeepingPanes()
+
+    #expect(try count(service, "started") == (sentLater ? 2 : 1))
+    #expect(try entry(service).pending.map(\.text) == [Self.message] + (sentLater ? ["new"] : []))
   }
 
   /// The start of s2 stays queued, so each new start of s1 queues behind it.
@@ -175,6 +230,11 @@ import Testing
   enum FailedQueuedStart: String, CaseIterable, Sendable, CustomTestStringConvertible {
     case sendAfterEarlyExit = "a send after an exit before SessionStart"
     case sendAfterTrustExit = "a send after an exit at the trust dialog"
+    case sendAfterServersExit = "a send after an exit at the servers dialog"
+    case sendAfterScreenExit = "a send after an exit at a startup screen that sbd can't read"
+    case sendBeforeTheTickSawTheScreenExit = "a send after such an exit that no tick has recorded"
+    case sendBeforeTheTrustCardOpened = "a send after an exit at the trust dialog, before sbd recorded the dialog"
+    case sendBeforeTheServersCardOpened = "a send after an exit at the servers dialog, before sbd recorded the dialog"
     case sendAfterStart = "a send after a claude that had started"
     case urgentSend = "a send whose start ran before sbd queued its message"
     case keptTrigger = "a message whose retry already has a trigger"
@@ -184,23 +244,49 @@ import Testing
     /// The trigger of the launch that the tick makes once the delay ends, or nil when the tick starts nothing.
     var retried: LaunchTrigger? {
       switch self {
-      case .sendAfterEarlyExit, .sendAfterStart, .urgentSend: .pending
+      case .sendAfterEarlyExit, .sendAfterTrustExit, .sendAfterServersExit, .sendAfterScreenExit,
+        .sendBeforeTheTickSawTheScreenExit, .sendBeforeTheTrustCardOpened, .sendBeforeTheServersCardOpened,
+        .sendAfterStart, .urgentSend:
+        .pending
       case .keptTrigger: .merge
       case .codeModeRetry: .send
-      case .open, .sendAfterTrustExit: nil
+      case .open: nil
       }
     }
 
     /// Runs on the state queue. `tick` is when the tick that runs the queued starts began.
     func run(_ service: Service, tick: Int64) throws {
       let launch = service.entries["s1"]?.facts.lastLaunch
-      switch self {
-      case .sendAfterEarlyExit, .sendAfterTrustExit, .sendAfterStart:
-        if self == .sendAfterStart { service.entries["s1"]?.facts.lastStart = launch }
-        if self == .sendAfterTrustExit { service.record("s1", "trust_closed") }
+      func sendBehindS2() throws {
         // The queued start of s2 leaves no room, so the start of s1 queues.
         service.queueStart("s2", trigger: .wait)
         _ = try service.deliver("s1", "new", by: .you, trigger: .send)
+      }
+      switch self {
+      case .sendAfterEarlyExit:
+        try sendBehindS2()
+      case .sendAfterTrustExit:
+        ScreenExit.trust.record(service)
+        try sendBehindS2()
+      case .sendAfterServersExit:
+        ScreenExit.servers.record(service)
+        try sendBehindS2()
+      case .sendAfterScreenExit:
+        ScreenExit.unread.record(service)
+        try sendBehindS2()
+      case .sendBeforeTheTickSawTheScreenExit:
+        service.record("s1", SessionFacts.startupScreenEvent, ["known": false])
+        try sendBehindS2()
+      case .sendBeforeTheTrustCardOpened, .sendBeforeTheServersCardOpened:
+        try sendBehindS2()
+        // The tick captured the screen before claude exited, and applies the capture after the send.
+        let dialog = self == .sendBeforeTheTrustCardOpened ? "trust_dialog" : "servers_dialog"
+        service.record("s1", dialog, ["launch": .number(Double(launch ?? 0))])
+        let card = try #require(service.entries["s1"]?.facts.startupDialogCard)
+        service.closeStartupDialog(card)
+      case .sendAfterStart:
+        service.entries["s1"]?.facts.lastStart = launch
+        try sendBehindS2()
       case .urgentSend:
         service.entries["s1"]?.facts.lastStart = launch
         service.entries["s1"]?.pending = []
@@ -237,12 +323,79 @@ import Testing
 
     let first = try #require(try entry(b.service).relaunchFailure, "the failed start left no delay")
     #expect(first.at >= began, "the delay began before the start failed")
-    note(b.service, at: first.at)
+    // The tick that supervises the stopped session runs later than the failed start.
+    note(b.service, at: first.at + 1_000)
     let e = try entry(b.service)
     let failure = try #require(e.relaunchFailure)
     #expect(e.queuedSince == nil)
+    #expect(failure.at == first.at)
+    #expect(failure.error == first.error)
     #expect(Service.relaunchTrigger(e, now: failure.at + failure.delayMs - 1) == nil)
     #expect(Service.relaunchTrigger(e, now: failure.at + failure.delayMs) == start.retried)
+
+    guard start.retried != nil else { return }
+    try onQueue(b.service) { b.service.relaunchIfDue("s1", now: failure.at + failure.delayMs) }
+    #expect(try entry(b.service).relaunchFailure?.delayMs == 2 * Service.relaunchRetryMs)
+  }
+
+  /// A claude that sbd stopped at a dialog's card, on a host that answers no read when the message arrives. The send
+  /// can't close the card then, so the tick closes it after the `sent` event.
+  @Test(arguments: [ScreenExit.trust, .servers], [false, true])
+  func aCardThatClosesAfterTheSendHoldsOnlyAMessageSentBeforeTheStop(_ exit: ScreenExit, sentFirst: Bool) throws {
+    let b = try strand()
+    try onQueue(b.service) {
+      let service = b.service
+      service.entries["s1"]?.pending = []
+      let launch = Double(service.entries["s1"]?.facts.lastLaunch ?? 0)
+      service.record("s1", exit == .trust ? "trust_dialog" : "servers_dialog", ["launch": .number(launch)])
+      if sentFirst { try service.queueMessage("s1", "new", by: .you) }
+      service.record("s1", "stopped", ["reason": "test"])
+      if !sentFirst { try service.queueMessage("s1", "new", by: .you) }
+      service.closeStartupDialog(try #require(service.entries["s1"]?.facts.startupDialogCard))
+    }
+
+    note(b.service, at: nowMs())
+
+    #expect(try isNoted(b.service) == !sentFirst)
+  }
+
+  /// What `settleExitedLaunch` finds when a send or a start calls it.
+  enum Settled: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case stoppedWithNoEnd = "a stopped claude whose end sbd has not recorded"
+    case stoppedWithAnEnd = "a stopped claude whose end sbd recorded"
+    case neverLaunched = "a session that sbd never launched"
+    case running = "a claude that runs"
+
+    var ends: Int {
+      switch self {
+      case .stoppedWithNoEnd: 1
+      case .stoppedWithAnEnd, .neverLaunched, .running: 0
+      }
+    }
+  }
+
+  /// The exit then comes before the `sent` event of the message that the caller queues.
+  @Test(arguments: Settled.allCases)
+  func aSendRecordsTheEndOfAStoppedClaudeOnce(_ settled: Settled) throws {
+    let b = try strand()
+    try withSleepingChild { child in
+      let pid = Int(child.processIdentifier)
+      b.service.queue.sync {
+        let service = b.service
+        switch settled {
+        case .stoppedWithNoEnd: break
+        case .stoppedWithAnEnd: service.record("s1", "exited")
+        case .neverLaunched: service.entries["s1"]?.facts.lastLaunch = nil
+        case .running:
+          service.mac.snapshot.panes[service.paneName("s1", .claude)] = live(pid)
+          service.mac.snapshot.claudePids["s1"] = pid
+        }
+        for _ in 0..<2 { service.settleExitedLaunch("s1") }
+      }
+    }
+
+    #expect(try count(b.service, SessionFacts.launchEndedEvent) == settled.ends)
+    #expect(try count(b.service, "exited") == (settled == .stoppedWithAnEnd ? 1 : 0))
   }
 
   /// The tick reads the dead pane after it supervises the session, so the retry must wait for that read. No tick reads
@@ -296,6 +449,25 @@ import Testing
     }
 
     #expect(delays == [10, 20, 40, 80, 160, 300, 300])
+  }
+
+  /// A start failed, and then another start ran a claude that exited early. `back` is how far the clock went back
+  /// between the two.
+  @Test(arguments: [Int64(0), 3_600_000])
+  func aFailureFromBeforeTheLaunchDoesNotStandForItsEarlyExit(back: Int64) throws {
+    let b = try strand()
+    let failed = nowMs()
+    let launch = failed + 1_000 - back
+    b.service.queue.sync {
+      b.service.noteFailedRelaunch("s1", APIError("down"), now: failed)
+      b.service.entries["s1"]?.facts.lastLaunch = launch
+    }
+
+    note(b.service, at: launch + 5_000)
+
+    let failure = try #require(try entry(b.service).relaunchFailure)
+    #expect(failure.at == launch + 5_000)
+    #expect(failure.error != "down")
   }
 
   @Test func aSecondTickBeforeTheRetryLeavesTheDelayAsItWas() throws {
@@ -433,6 +605,8 @@ import Testing
     case trust = "claude exited at the trust dialog"
     case servers = "claude exited at the servers dialog"
     case account = "claude exited at the account dialog"
+    case unreadScreen = "claude exited at a startup screen that sbd can't read"
+    case unreadScreenOpen = "sbd has not recorded claude's exit at a startup screen that it can't read"
     case refused = "claude refused the resume, and Code Mode can't fix that"
     case refusedOnce = "claude refused the resume, and Code Mode can fix that"
     case unread = "sbd has not read the dead pane of a resume"
@@ -470,9 +644,11 @@ import Testing
         for kind in kinds { service.record("s1", kind, ["text": .string(text)]) }
       }
       switch self {
-      case .trust: service.record("s1", "trust_closed")
-      case .servers: service.record("s1", "servers_closed")
+      case .trust: ScreenExit.trust.record(service)
+      case .servers: ScreenExit.servers.record(service)
       case .account: service.record("s1", "account_closed")
+      case .unreadScreen: ScreenExit.unread.record(service)
+      case .unreadScreenOpen: service.record("s1", SessionFacts.startupScreenEvent, ["known": false])
       case .refused: refuse(.managed, retry: false)
       case .refusedOnce: refuse(.off, retry: true)
       case .unread: break

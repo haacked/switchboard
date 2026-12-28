@@ -127,6 +127,13 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Whether sbd holds a message because the screen has shown no prompt box for `Service.promptBoxMs`, as `prompt_box`
   /// records. A turn's start, a launch, a SessionStart, and claude's exit clear it.
   public var promptBoxMissing = false
+  /// Whether the last launch's claude stopped at a startup screen that sbd can't read, as `startup_screen` records.
+  /// A launch and any hook of the main session clear it. A SessionEnd leaves `.exited` as it is.
+  public var startupScreen: StartupScreen?
+  /// Whether sbd recorded that the last launch's claude ended, and whether a message was sent since. `launch_ended`,
+  /// `trust_closed`, and `servers_closed` record an end too, when no earlier event did. A launch and `running` clear
+  /// it.
+  public var launchEnd: LaunchEnd?
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
   /// window. A built-in command's paste does not set it, because Claude Code sends no UserPromptSubmit for one.
@@ -153,6 +160,18 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public func launchPromptPending(now: Int64) -> Bool {
     guard let since = promptOnItsWaySince, now - since < Self.launchPromptWindowMs else { return false }
     return lastExit.map { $0 < since } ?? true
+  }
+
+  /// Whether the last launch passed a prompt to an agent that has sent no hook and has not ended since.
+  public var launchPromptUnread: Bool {
+    guard lastLaunchPrompt?.isEmpty == false, !hookSinceLaunch else { return false }
+    return lastExit.map { $0 < (lastLaunch ?? 0) } ?? true
+  }
+
+  /// Whether the session's first prompt is on its way. `launchPromptPending` leaves out a built-in command, because
+  /// Claude Code sends no UserPromptSubmit for one. Here a launch with one counts until the same window passes.
+  func firstPromptStarting(now: Int64) -> Bool {
+    launchPromptPending(now: now) || (launchPromptUnread && now - (lastLaunch ?? 0) < Self.launchPromptWindowMs)
   }
 
   /// Background jobs that run under claude, as the last `job` event counted
@@ -229,9 +248,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     guard pr?.state == .merged, dirty == 0 else { return nil }
     return cleanupChecked
   }
-  /// The id of the last Stop event, which keys the turn's triage summary.
+  /// The id of the event that last wrote `lastReply`: a main Stop, or a `reconciled` or `imported` event that carried
+  /// the reply. It names the reply's Inbox item. A prompt leaves it, so the item keeps its ref when the prompt's turn
+  /// ends without a Stop.
+  var lastReplyEvent: Int64 = 0
+  /// The id that a `triage` event must name to be the summary of the last reply: the last Stop's, or that of the
+  /// `reconciled` event that carried the text of a Stop without text. It is 0 after a prompt, and after sbd reads any
+  /// other new reply from the transcript, because neither gets a summary.
   public var lastStop: Int64 = 0
-  /// The summary of the turn that ended at `lastStop`, once a `triage` event
+  /// The summary of the last reply, once a `triage` event that names `lastStop`
   /// recorded it. The box keeps `SessionFacts` small enough for the server threads' stacks.
   public var triage: Box<TriageSummary>?
   /// The card that the session wrote with `sb summary set` during its
@@ -282,8 +307,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var dependencies: [Dependency] = []
   /// What a docket row's `docket` events say.
   public var docket = DocketStatus()
-  /// The last merge that sbd ran.
-  public var merge: MergeAttempt?
+  /// The last merge that sbd ran. The box keeps `SessionFacts` small enough for the server threads' stacks.
+  public var merge: Box<MergeAttempt>?
   /// The last review request that sbd ran. The box keeps `SessionFacts` small enough for the server threads' stacks.
   public var reviewRequest: Box<ReviewRequestAttempt>?
   /// The Inbox item that the user acknowledged during this turn. The box keeps `SessionFacts` small enough for the
@@ -395,6 +420,12 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The event that says in `shown` whether the screen of a session with a held message shows a prompt box.
   public static let promptBoxEvent = "prompt_box"
 
+  /// The event that says in `known` whether sbd can read what claude shows before its first hook.
+  public static let startupScreenEvent = "startup_screen"
+  /// What sbd records when it finds a launch's claude stopped before its SessionStart and the log holds no end of
+  /// it. Only `launchEnd` and `startupScreen` read it, so it ends no turn, card, or ask.
+  public static let launchEndedEvent = "launch_ended"
+
   /// The hook events that sbd's settings file subscribes claude to.
   public static let hookKinds = [
     "SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
@@ -422,6 +453,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
 
   /// Whether the claude that the last launch started has reported its SessionStart.
   public var startedSinceLaunch: Bool { (lastStart ?? 0) >= (lastLaunch ?? 0) }
+
+  /// Whether the agent runs none of sbd's hooks, or has sent none since its launch. `turnRunning` is then false during a
+  /// turn too.
+  public var hidesTurns: Bool { hooksMissing || !hookSinceLaunch }
 
   private mutating func applyInterventions(_ event: Event) {
     var log = interventions.value
@@ -454,7 +489,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     let fromSubagent = event.fromSubagent
     let tool = d["tool_name"]?.string ?? ""
     if !fromSubagent, let mode = d["permission_mode"]?.string { permissionMode = mode }
-    if !fromSubagent, SessionFacts.hookKinds.contains(event.kind) { hookSinceLaunch = true }
+    if !fromSubagent, SessionFacts.hookKinds.contains(event.kind) {
+      hookSinceLaunch = true
+      // A stopped claude can send its SessionEnd after sbd recorded its end at the screen.
+      if event.kind != "SessionEnd" || startupScreen != .exited { startupScreen = nil }
+    }
     // SubagentStart and SubagentStop carry agent_id too, so this covers them.
     if fromSubagent { lastSubagentEvent = event.t }
     switch event.kind {
@@ -473,6 +512,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       }
     case "running":
       live = true
+      launchEnd = nil
     case "account-moved":
       transcriptPath = nil
     case ConversationReset.event:
@@ -497,6 +537,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       exitedAtAccountDialog = false
       codeModeRefusal = nil
       hookSinceLaunch = false
+      startupScreen = nil
+      launchEnd = nil
       promptOnItsWaySince =
         lastLaunchPrompt.map { !$0.isEmpty && !SlashCommand.isBuiltIn(prompt: $0) } == true ? event.t : nil
       permissionMode = d["permission_mode"]?.string
@@ -506,9 +548,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         lastActivity = Int64(t)
         lastActivityBesidesAck = lastActivity
       }
-      lastReply = d["lastReply"]?.string
-      promptSinceReply = false
-      userPromptSinceReply = nil
+      setLastReply(d["lastReply"]?.string, from: event)
       // A reply means that the user sent a prompt before it.
       if d["hasReplies"]?.bool == true { prompts = max(prompts, 1) }
     case "code_mode_refused":
@@ -523,6 +563,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       live = false
       lastExit = event.t
       promptBoxMissing = false
+      if startupScreen == .unread { startupScreen = .exited }
+      noteLaunchEnd()
       jobs = 0
       endTurn()
       subagents = []
@@ -597,11 +639,14 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "Stop" where !fromSubagent:
       endTurn()
       jobsEndedAt = nil
-      lastReply = d["last_assistant_message"]?.string
-      promptSinceReply = false
-      userPromptSinceReply = nil
+      setLastReply(d["last_assistant_message"]?.string, from: event)
     case SessionFacts.promptBoxEvent:
       promptBoxMissing = d["shown"]?.bool == false
+    case SessionFacts.launchEndedEvent:
+      if startupScreen == .unread { startupScreen = .exited }
+      noteLaunchEnd()
+    case SessionFacts.startupScreenEvent:
+      startupScreen = d["known"]?.bool == false ? .unread : nil
     case "hooks-missing":
       hooksMissing = true
     case "thread-ambiguous":
@@ -644,9 +689,12 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "reconciled":
       // Reconciliation also runs when only activity advanced, and then carries the reply the user already answered.
       if let reply = d["lastReply"]?.string, !hasRead(reply) {
-        lastReply = reply
-        promptSinceReply = false
-        userPromptSinceReply = nil
+        // A Stop without text left its own summary undone, so the text that follows it can get that one. After any
+        // other reply the text can come from the middle of a turn whose hooks sbd missed. The key becomes 0, so the
+        // text gets no summary, and a late summary of the earlier reply matches nothing.
+        if lastStop != 0 { lastStop = (lastReply ?? "").isEmpty ? event.id : 0 }
+        triage = nil
+        setLastReply(reply, from: event)
       }
       if let activity = d["lastActivity"]?.int {
         // `lastActivity` is the later of the transcript's time and the fact, which can be an `ack`. An event that an
@@ -696,7 +744,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "dependencies":
       dependencies = d["dependencies"].flatMap { try? JSONCoding.convert($0, to: [Dependency].self) } ?? []
     case "merge":
-      merge = try? JSONCoding.convert(event.data, to: MergeAttempt.self)
+      merge = (try? JSONCoding.convert(event.data, to: MergeAttempt.self)).map(Box.init)
     case ReviewRequestAttempt.event:
       reviewRequest = (try? JSONCoding.convert(event.data, to: ReviewRequestAttempt.self)).map(Box.init)
     case GroupContext.heardEvent:
@@ -741,6 +789,13 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     default:
       break
     }
+  }
+
+  private mutating func setLastReply(_ reply: String?, from event: Event) {
+    lastReply = reply
+    lastReplyEvent = event.id
+    promptSinceReply = false
+    userPromptSinceReply = nil
   }
 
   private mutating func startTurn(_ t: Int64) {
@@ -894,8 +949,8 @@ public struct Verdict: Equatable, Sendable {
   /// True for the Needs you of a turn that the account's usage limit stopped.
   public var usageLimited = false
   /// True for the Needs you of a claude that can't go on until the user fixes something outside the conversation: an
-  /// exit at a startup dialog, a resume that claude refused for Code Mode, a terminal that shows no prompt box for a
-  /// held message, or a turn that a failed login stopped.
+  /// exit at a startup dialog, a startup screen that sbd can't read, a resume that claude refused for Code Mode, a
+  /// terminal that shows no prompt box for a held message, or a turn that a failed login stopped.
   public var claudeBlocked = false
   /// The verdicts of the rules that a reply which asks something leads, in the order of `Attention.holds`. Each adds
   /// a callout and its button to the reply's item.
@@ -1120,10 +1175,12 @@ public enum Attention {
       ?? replyVerdict(facts.askReply ?? "")
   }
 
-  /// Needs you for a claude that refused to start or that can't take a message. An open permission prompt or question
-  /// also hides the prompt box, and its own verdict says what to do.
+  /// Needs you for a claude that refused to start, that stopped at a startup screen that sbd can't read, or that can't
+  /// take a message. An open permission prompt or question also hides the prompt box, and its own verdict says what to
+  /// do.
   static func stuckClaudeVerdict(_ session: Session, _ facts: SessionFacts) -> Verdict? {
     if let refusal = launchRefusalVerdict(session, facts) { return refusal }
+    if let screen = facts.startupScreen { return screen == .exited ? startupExitVerdict : startupScreenVerdict }
     return facts.promptBoxMissing && openPromptVerdict(facts) == nil ? promptBoxMissingVerdict : nil
   }
 
@@ -1166,6 +1223,17 @@ public enum Attention {
 
   static let serversExitVerdict = Verdict(
     state: .needsYou, reason: "claude exited at the new MCP servers prompt. Open the session to answer it again",
+    claudeBlocked: true)
+
+  static let startupScreenVerdict = Verdict(
+    state: .needsYou, reason: "claude is waiting in the terminal",
+    summary: "Claude hasn't started, and its terminal shows something that Switchboard can't read, such as a new "
+      + "prompt. Open the session and answer it there.",
+    claudeBlocked: true)
+
+  static let startupExitVerdict = Verdict(
+    state: .needsYou,
+    reason: "claude exited at a startup screen that Switchboard can't read. Open the session to see it again",
     claudeBlocked: true)
 
   static let promptBoxMissingVerdict = Verdict(

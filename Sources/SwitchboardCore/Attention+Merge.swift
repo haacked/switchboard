@@ -47,7 +47,7 @@ extension SessionFacts {
   /// The last merge attempt at the PR's current head commit. A push makes
   /// earlier attempts irrelevant.
   public var currentMerge: MergeAttempt? {
-    guard let merge, merge.head == pr?.headSha else { return nil }
+    guard let merge = merge?.value, merge.head == pr?.headSha else { return nil }
     return merge
   }
 

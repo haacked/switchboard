@@ -1472,6 +1472,39 @@ extension FollowThroughTests {
     try sbd.waitFor("the removal", timeout: 30) { try !sessionIds(sbd).contains(kid.id) }
   }
 
+  /// sbd restarts while another turn runs and claude holds the message. The other turn's prompt cleared the mark of a
+  /// message on its way, so only the log's `pasting` event still shows the message. `snapshotEvery` 0 replays the
+  /// whole log. The clock's offset is lost at a restart, so the clock moves after it. Only the end of the turn can
+  /// then start the 10 s of the message again.
+  @Test(arguments: [0, 500])
+  func rmHoldsForAMessageThatClaudeHeldAcrossARestart(snapshotEvery: Int) throws {
+    let sbd = try Instance()
+    let kid = try sbd.idleSession(name: "kid")
+    let wait = try arm(sbd, ["--kind", "session", "--target", kid.id, "--state", "done", "--then", "rm"])
+    let message = "keep this session"
+    sbd.hold("hold")
+    try sbd.sb("send", kid.id, message)
+    try sbd.waitFor("the paste to land") { try !sbd.events(kid.id, "delivered", text: message).isEmpty }
+    try sbd.postHook(
+      kid.id, "UserPromptSubmit", ["prompt": "<task-notification>done</task-notification>", "prompt_id": "report"])
+    if snapshotEvery > 0 { try sbd.sb("snapshots", "--write") }
+
+    try sbd.restart(snapshotEvery: snapshotEvery)
+
+    let loaded = try #require(try sbd.loaded()[kid.id]?["loaded"]?.string)
+    #expect(loaded.hasPrefix(snapshotEvery > 0 ? "snapshot + " : "replay of "), Comment(rawValue: loaded))
+    try sbd.advanceClock(11_000)
+    try sbd.postHook(kid.id, "Stop", ["prompt_id": "report", "last_assistant_message": "The job is done."])
+    try sbd.sb("done", kid.id)
+    try waitForStatus(sbd, wait, .held)
+    #expect(try operatorsWait(sbd, wait)?.actionStatus?.reason == "a message waits for kid")
+    #expect(try sbd.get(kid.id).live)
+    sbd.hold("report")
+    try sbd.waitFor(kid.id, "the reply to the message", timeout: 30) { $0.lastReply == "Done: \(message)" }
+    try sbd.advanceClock(Self.pastHoldRetry)
+    try sbd.waitFor("the removal", timeout: 30) { try !sessionIds(sbd).contains(kid.id) }
+  }
+
   /// Only the user ends a conversation, so an rm action on a Manager conversation asks for judgment and removes
   /// nothing.
   @Test func rmOnAConversationAsksForJudgmentAndRemovesNothing() throws {

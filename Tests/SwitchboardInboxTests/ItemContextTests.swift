@@ -643,7 +643,7 @@ private struct TailOnlyMachine: ForwardingMachine {
     #expect(shown(read.steps) == ["Ran it.", "tool:Bash#t1", "Want me to push?"])
   }
 
-  /// After an Escape the item is `stop:0` and `lastReply` is an older turn's reply.
+  /// After an Escape the item is still the one of an older turn's reply.
   @Test func aStaleReplyTwoTurnsBackIsFoundAtThatMessage() throws {
     let read = try context(
       [
