@@ -474,12 +474,12 @@ extension Service {
       e.facts.startupDialogCard == nil,
       // sbd can't tell whether a claude at a startup screen that it can't read took the prompt.
       e.facts.startupScreen == nil,
-      let prompt = e.facts.lastLaunchPrompt, !prompt.isEmpty,
-      !e.pending.contains(where: { $0.text == prompt })
+      let prompt = e.facts.lastLaunchPrompt, !prompt.isEmpty
     else { return }
+    let sent = sentEvent(id, eventId: e.launchSent, text: prompt)
+    guard !Self.queueHasLaunchPrompt(e, prompt, launchSent: e.launchSent, launched: sent) else { return }
     // The held message keeps the author, `from`, `runHere`, and the answered card of the prompt's own `sent` event. A
     // new session's first prompt has no `sent` event, so its launch event records the author and `from`.
-    let sent = sentEvent(id, eventId: e.launchSent, text: prompt)
     let launch = sent == nil ? (try? store.events(session: id, kinds: ["started", "resumed"]))?.last : nil
     var extra: [String: JSON] = ["held": true]
     if sent?.data["runHere"]?.bool == true { extra["runHere"] = true }

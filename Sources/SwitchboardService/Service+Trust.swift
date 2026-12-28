@@ -117,13 +117,26 @@ extension Service {
   /// paste keeps the send's details, such as `runHere`. It returns the message, or nil when there is none to queue.
   /// The caller records its text and its `sent` id in an event, from which `SessionReplay` queues it at the front.
   func requeueLaunchPrompt(_ id: String, _ prompt: String?, sent: Int64?) -> QueuedMessage? {
-    guard let prompt, !prompt.isEmpty,
-      // A pause's hold put the prompt back already.
-      entries[id]?.pending.contains(where: { $0.text == prompt && $0.sent?.data["resends"] != nil }) == false
-    else { return nil }
-    let message = QueuedMessage(text: prompt, sent: sentEvent(id, eventId: sent, text: prompt))
+    guard let prompt, !prompt.isEmpty, let e = entries[id] else { return nil }
+    let launched = sentEvent(id, eventId: sent, text: prompt)
+    guard !Self.queueHasLaunchPrompt(e, prompt, launchSent: sent, launched: launched) else { return nil }
+    let message = QueuedMessage(text: prompt, sent: launched)
     entries[id]?.pending.insert(message, at: 0)
     return message
+  }
+
+  /// Whether the session's queue already holds the last launch's own prompt, and not only another message with the
+  /// same text. `launchSent` is the id of the prompt's `sent` event, and `launched` is that event when the log holds it.
+  static func queueHasLaunchPrompt(_ e: Entry, _ prompt: String, launchSent: Int64?, launched: Event?) -> Bool {
+    e.pending.contains { message in
+      guard message.text == prompt else { return false }
+      guard let sent = message.sent else { return launched == nil }
+      let resends = sent.data["resends"]?.int.map(Int64.init)
+      if let launchSent, sent.id == launchSent || resends == launchSent { return true }
+      // A pause's hold has no `resends` when it found no `sent` event for the prompt. An earlier launch's hold is
+      // older than this launch.
+      return resends == nil && sent.holdsLaunchPrompt && sent.t >= (e.facts.lastLaunch ?? 0)
+    }
   }
 
   /// The session's `sent` event with the id `eventId` and the text `text`, or nil when the log no longer holds it.
