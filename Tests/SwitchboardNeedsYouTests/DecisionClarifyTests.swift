@@ -117,7 +117,7 @@ private func delivered(_ id: Int64, t: Int64) -> Event {
   Event(id: id, session: "s1", t: t, kind: "delivered", data: ["text": .string(askMessage)])
 }
 
-private func requeued(_ id: Int64, t: Int64) -> Event {
+private func requeuedQuestion(_ id: Int64, t: Int64) -> Event {
   Event(id: id, session: "s1", t: t, kind: "requeued", data: ["text": .string(askMessage)])
 }
 
@@ -476,7 +476,7 @@ extension DecisionClarifyVerdictTests {
       &a.facts,
       [
         promptEvent(8, t: 305, "go on"),
-        requeued(9, t: 306),
+        requeuedQuestion(9, t: 306),
       ])
 
     #expect(a.facts.clarifying?.started == false)
@@ -493,7 +493,7 @@ extension DecisionClarifyVerdictTests {
       &a.facts,
       [
         promptEvent(8, t: 305, "go on"),
-        requeued(9, t: 306),
+        requeuedQuestion(9, t: 306),
         stop(10, 308, "Going on."),
         pasting(11, t: 310),
         delivered(12, t: 311),
@@ -529,7 +529,7 @@ extension DecisionClarifyVerdictTests {
       case .requeued:
         [
           sentQuestion(6, t: 301), pasting(7, t: 302),
-          Event(id: 8, session: "s1", t: 303, kind: "requeued", data: ["text": .string(askMessage)]),
+          requeuedQuestion(8, t: 303),
         ]
       case .pasteOfAnotherMessage: [sentQuestion(6, t: 301), pasting(7, t: 302, message: "hello")]
       }
@@ -787,7 +787,7 @@ extension DecisionClarifyListTests {
     var a = try Asked(.needsYou)
     a.send()
 
-    track(&a.facts, [end.event(8, t: 305), requeued(9, t: 306)])
+    track(&a.facts, [end.event(8, t: 305), requeuedQuestion(9, t: 306)])
 
     #expect(a.facts.clarifying?.started == false)
     #expect(a.facts.decisionList?.exchanges.first?.pending == true)
@@ -838,6 +838,26 @@ extension DecisionClarifyListTests {
     #expect(exchange.error == "The question never reached the session. Ask again.")
     #expect(exchange.pending == false)
     #expect(a.facts.decisionList?.stale == false)
+  }
+
+  /// claude keeps running across `/clear` and `/resume`, so it can still take a question whose paste lands between the
+  /// SessionEnd and the next SessionStart.
+  @Test(arguments: ["clear", "resume"])
+  func aPasteThatLandsDuringAConversationSwitchLeavesTheAskPending(_ reason: String) throws {
+    var a = try Asked(.needsYou)
+
+    track(
+      &a.facts,
+      [
+        sentQuestion(6, t: 301), pasting(7, t: 302),
+        Event(id: 8, session: "s1", t: 303, kind: "SessionEnd", data: ["reason": .string(reason)]),
+        delivered(9, t: 304),
+      ])
+
+    #expect(a.facts.clarifying?.started == false)
+    let exchange = try #require(a.facts.decisionList?.exchanges.first)
+    #expect(exchange.pending == true)
+    #expect(exchange.error == nil)
   }
 
   /// sbd restarted during the question's paste and can't tell whether it landed. The ask closes, and a prompt of

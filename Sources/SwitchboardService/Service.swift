@@ -2432,8 +2432,8 @@ public final class Service {
   ///
   /// The end is `exited` for a claude that reported its start. A launch doesn't end `facts.live`, so without that event
   /// the session would read live until the new claude starts, or for as long as its start is queued, and the app would
-  /// send the user's keys to the dead pane. `exited` also ends a turn, cards, and a decision question that claude got.
-  /// So any other claude gets `launch_ended`, and the tick records its `exited`.
+  /// send the user's keys to the dead pane. `exited` also ends a turn, cards, and a decision question that sbd already
+  /// pasted. So any other claude gets `launch_ended`, and the tick records its `exited`.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued, unless sbd couldn't read
   /// the host then.
   func settleExitedLaunch(_ id: String) {

@@ -284,21 +284,26 @@ extension Service {
     }
   }
 
-  /// The claude that the ask started reports its SessionStart and crashes before the paste. The tick records the exit,
-  /// and the question still waits in the queue for the next claude (#1205).
+  /// The claude that the ask started reports its SessionStart and crashes before the paste. The tick records the exit
+  /// and starts another claude for the question, which still waits in the queue (#1205).
   @Test func aQuestionThatWaitsThroughACrashStaysPending() throws {
     try withService { service, _ in
       try service.addDecisionsBehind(.review)
       try service.send(service.ack)
       try service.askWhy()
 
+      try #require(try service.count(of: "started") + service.count(of: "resumed") == 1)
+
+      let now = nowMs()
       service.queue.sync {
         service.record("s1", "SessionStart", ["source": "resume"])
         service.mac.snapshot.panes[service.paneName("s1", .claude)] = nil
-        service.noteExit("s1", now: nowMs())
+        service.noteExit("s1", now: now)
+        service.relaunchIfDue("s1", now: now + Service.relaunchRetryMs)
       }
 
       #expect(try service.count(of: "exited") == 1)
+      #expect(try service.count(of: "started") + service.count(of: "resumed") == 2)
       let e = try #require(service.queue.sync { service.entries["s1"] })
       let exchange = try #require(e.facts.decisionList?.exchanges.last)
       #expect(e.pending.count == 1)
