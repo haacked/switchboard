@@ -198,9 +198,10 @@ public final class Service {
     var sent: Event?
     /// The `sent` field of the events about the message. Null says that the message has no `sent` event, which a
     /// missing field from an older sbd does not say.
-    var sentField: JSON { sent.map { .number(Double($0.id)) } ?? .null }
+    var sentField: JSON { Self.sentField(sent?.id) }
     /// The data of an event about the message.
     var eventData: [String: JSON] { ["text": .string(text), "sent": sentField] }
+    static func sentField(_ id: Int64?) -> JSON { id.map { .number(Double($0)) } ?? .null }
     /// Whether the user sent it with `sb send --run-here`.
     var runHere: Bool { sent?.data["runHere"]?.bool == true }
   }
@@ -2886,7 +2887,10 @@ public final class Service {
 
   /// Records whether the transcript holds the message of a paste that started before sbd stopped.
   func settle(_ id: String, _ paste: UncertainPaste, landed: Bool) {
-    record(id, landed ? "delivered" : "delivery_unknown", .object(paste.message.eventData))
+    let data: JSON = [
+      "text": .string(paste.message.text), "sent": QueuedMessage.sentField(paste.message.sent),
+    ]
+    record(id, landed ? "delivered" : "delivery_unknown", data)
   }
 
   /// The queued message that the replay of the log rebuilt, with its `sent` event.
@@ -2896,7 +2900,7 @@ public final class Service {
 
   /// A message whose paste started before sbd stopped, with what its `pasting` event recorded.
   struct UncertainPaste {
-    var message: QueuedMessage
+    var message: WaitingMessage
     /// The text that the paste typed, without the image paths.
     var pasted: String
     /// Whether the log holds the message's `pasting` event.
@@ -2924,7 +2928,7 @@ public final class Service {
     try messages.map { message in
       let pasting = try message.pasting.flatMap { try store.event(id: $0) }
       return UncertainPaste(
-        message: restored(message, id), pasted: pastedText(message.text, id),
+        message: message, pasted: pastedText(message.text, id),
         started: pasting != nil, transcript: pasting?.data["transcript"]?.string,
         offset: UInt64(pasting?.data["transcript_bytes"]?.int ?? 0),
         conversation: adapter(of: id).conversation)

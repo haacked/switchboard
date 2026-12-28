@@ -366,6 +366,11 @@ import Testing
             front, logged(0, after("pasting"), ["sent": 41]), after("delivered"),
           ]), true
       ),
+      (
+        Named(
+          "the events name no `sent` event",
+          [logged(0, after("pasting"), ["sent": .null]), logged(0, after("delivered"), ["sent": .null])]), false
+      ),
       (Named("an older log without `pasting`", [front, after("delivered")]), true),
     ] as [(Named<[Event]>, Bool)])
   func aPasteEndsTheHoldOfItsOwnMessage(_ shape: (Named<[Event]>, Bool)) throws {
