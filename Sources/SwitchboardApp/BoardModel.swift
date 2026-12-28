@@ -1188,6 +1188,7 @@ final class BoardModel: ObservableObject {
       forgetStartsOfRemovedSessions(keeping: list, removed: removed)
       forgetItemSessions(keeping: list)
       dropStaleTerminalInserts(list)
+      keepLostInput(list)
       dropStaleHeldInput(list, began: began ?? beginRefresh())
       dropLogsOfReplacedConversations(list)
       if !sameShown(allSessions, list) { allSessions = list }

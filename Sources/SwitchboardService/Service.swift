@@ -144,6 +144,10 @@ public final class Service {
     var callsConfirmed = false
     /// When the session's claude last sent a hook, by sbd's clock.
     var lastHook: Int64?
+    /// When sbd began the last read of the processes that showed the session's claude running.
+    var seenRunning: Int64?
+    /// See `SessionSummary.keysLostSince`.
+    var keysLostSince: Int64?
     /// When a tool call last left `facts.openCalls`, by sbd's clock. Claude saves the call's result only after sbd
     /// answers the hook that ended it.
     var lastCallEnd: Int64?
@@ -1696,6 +1700,7 @@ public final class Service {
       let calls = e.facts.openCalls.count
       let turnRan = e.facts.turnRunning
       let answerEndsTurn = e.facts.answerEndsTurn(event)
+      if event.endsClaude, mayRunClaude(e) { e.keysLostSince = Self.keysLostSince(event, e) }
       e.facts.apply(event)
       // sbd can miss the start of a turn, so an event that ends one counts when the facts show no turn too. A claude
       // that exited submits nothing, and a new time would refuse the end of a conversation after its claude stopped.
@@ -1720,6 +1725,12 @@ public final class Service {
     }
     releaseCards(id)
     return event
+  }
+
+  /// The `keysLostSince` of the claude that `event` ends. `exited` has the time when sbd noticed the exit, so the last
+  /// time at which claude is known to have run stands in for it.
+  private static func keysLostSince(_ event: Event, _ e: Entry) -> Int64? {
+    event.kind == "exited" ? [e.seenRunning, e.facts.lastLaunch].compactMap(\.self).max() : event.t
   }
 
   /// Runs after each verdict sbd computes for a session: after an event, on
@@ -2369,11 +2380,12 @@ public final class Service {
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
-  /// replaces the dead pane. It ends an open startup dialog's card and reads the pane for a Code Mode refusal, as the tick does.
-  /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued.
+  /// replaces the dead pane. It records the exit and reads the pane for a Code Mode refusal, as the tick does. A launch
+  /// doesn't end `facts.live`, so without the record a session whose claude crashed would read live until the new
+  /// claude starts, or for as long as its start is queued.
   func settleExitedLaunch(_ id: String) {
     guard claudeState(id) == .stopped else { return }
-    if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
+    noteExit(id, now: nowMs())
     noteCodeModeRefusalBeforeLaunch(id)
   }
 
@@ -4648,6 +4660,7 @@ public final class Service {
     if verdict.busyHold == .ended { out.busyHoldEnded = true }
     out.permissionMode = facts.permissionMode
     out.launch = facts.lastLaunch
+    out.keysLostSince = e.keysLostSince
     if facts.userPromptSinceReply == true { out.replyAnswered = true }
     if facts.jobs > 0 { out.backgroundJobs = facts.jobs }
     if facts.subagentsRunning(now: now) { out.subagents = facts.subagents.count }

@@ -490,6 +490,11 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// When sbd last started or resumed the agent. It names that launch, as `HeldText.Reply.launch` does. It is nil
   /// before the first launch, and an sbd that predates it sends nil.
   public var launch: Int64?
+  /// The earliest time from which the Claude pane can have dropped the user's keys, because the session's last claude
+  /// ended. It can be a little before that end, so claude may have read some of what the user typed from then on. It
+  /// changes only when a claude ends. It is on sbd's clock, also for a session on a host. It is nil until this run of
+  /// sbd saw a claude end, and an sbd that predates it sends nil.
+  public var keysLostSince: Int64?
   /// True while a terminal shows the session's Claude pane.
   public var attached: Bool
   public var lastReply: String?

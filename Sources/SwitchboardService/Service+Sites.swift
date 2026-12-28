@@ -196,7 +196,9 @@ extension Service {
   /// test instance is closed, it takes none.
   func install(_ s: Snapshot?) {
     guard !gateIsClosed("hold-snapshot") else { return }
-    if let s, s.taken >= mac.snapshot.taken { mac.snapshot = s }
+    guard let s, s.taken >= mac.snapshot.taken else { return }
+    mac.snapshot = s
+    noteSeenRunning(s, onSite: nil)
   }
 
   /// Takes the site's answered snapshot unless sbd started or killed a pane there after the read began, or
@@ -211,6 +213,16 @@ extension Service {
       return
     }
     siteStates[key, default: SiteState()].snapshot = s
+    noteSeenRunning(s, onSite: key)
+  }
+
+  /// Notes the read's time for each session of the site whose claude it shows. `Snapshot.taken` can't say that later,
+  /// because `markStarting` and `markKilled` move it without a read.
+  private func noteSeenRunning(_ s: Snapshot, onSite key: SiteKey?) {
+    for id in s.claudePids.keys
+    where entries[id]?.session.siteKey == key && s.panes[paneName(id, .claude)]?.dead == false {
+      entries[id]?.seenRunning = s.taken
+    }
   }
 
   // MARK: Hosts

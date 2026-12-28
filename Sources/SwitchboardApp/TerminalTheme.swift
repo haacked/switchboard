@@ -66,24 +66,28 @@ final class ThemedTerminalView: LocalProcessTerminalView {
 
   /// Returns the capture while typed and pasted text belongs to a hold, or nil while it goes to the program.
   var activeCapture: () -> TerminalCapture? = { nil }
+  /// Gets the text that `insertText` and `paste` give to the program.
+  var passed: (HeldInput.Key) -> Void = { _ in }
   /// The text that a captured paste takes. Tests replace it.
   var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
 
   /// Input methods, dictation, and the character viewer call this without a key event.
   override func insertText(_ string: Any, replacementRange: NSRange) {
+    let text = string as? String ?? (string as? NSAttributedString)?.string ?? ""
     guard let capture = activeCapture() else {
       super.insertText(string, replacementRange: replacementRange)
+      if !text.isEmpty { passed(.text(text)) }
       return
     }
     // SwiftTerm ends the marked text in the call that this replaces.
     unmarkText()
-    let text = string as? String ?? (string as? NSAttributedString)?.string ?? ""
     if !text.isEmpty { capture.take(.text(text)) }
   }
 
   override func paste(_ sender: Any) {
     guard let capture = activeCapture() else {
       super.paste(sender)
+      if let text = clipboardText(), !text.isEmpty { passed(.paste(text)) }
       return
     }
     guard let text = clipboardText(), !text.isEmpty else { return }
