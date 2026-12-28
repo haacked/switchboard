@@ -420,6 +420,40 @@ private func model(_ sbd: FakeSbd) -> BoardModel {
     withExtendedLifetime(window) {}
   }
 
+  /// The card lists its sessions at its end. A card that is taller than its room shortens its repository and its
+  /// title, so its sessions stay in the room. `short` is how much less room the card has than its whole height.
+  @Test(arguments: [0, 1, 20] as [CGFloat])
+  func aCardWithManySessionsShortensItsStartToFitItsRoom(short: CGFloat) async throws {
+    let repo = "an-organization-with-a-long-name/a-repository-whose-name-is-wider-than-the-reference-card"
+    let long = try #require(GitHubRef(repo: repo, number: 7))
+    let title = String(repeating: "Link every reference in a message ", count: 3)
+    let reply = issueReply.replacingOccurrences(of: "o/r", with: repo).replacingOccurrences(of: "Links", with: title)
+    let sbd = FakeSbd()
+    sbd.reply(.answer(try json(reply)), .answer(try json(reply)))
+    let model = model(sbd)
+    let sessions = (1...12).map { n -> SessionSummary in
+      var s = needsItem("s\(n)")
+      s.issues = [SessionIssue(repo: repo, number: 7, via: .body, url: "https://github.com/\(repo)/issues/7")]
+      return s
+    }
+    model.apply(.success(sessions), followups: nil)
+    model.loadReference(long)
+    await settle { model.references.details[long.key].map { $0 != .loading } == true }
+    let content = ReferenceCardContent(
+      long, load: model.references.details[long.key], sessions: model.allSessions, now: 0)
+    try #require(content.sessions.count == 12 && content.title == title)
+    func height(room: CGFloat) -> CGFloat {
+      NSHostingView(rootView: HoverCardRoom(height: room) { ReferenceCardView(model: model, ref: long) })
+        .fittingSize.height
+    }
+    let whole = height(room: 10_000)
+
+    let card = height(room: whole - short)
+
+    #expect(card <= whole - short)
+    #expect(short > 0 ? card < whole : card == whole)
+  }
+
   /// The reference card's panel takes clicks, so a click on one of its links does not close it first. The session
   /// card's panel does not.
   @Test func onlyTheReferenceCardsPanelTakesClicks() throws {

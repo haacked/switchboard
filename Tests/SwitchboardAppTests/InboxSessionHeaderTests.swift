@@ -126,10 +126,12 @@ private struct HostedDetail {
   }
 
   /// The link has only its tooltip, also in this pane, which has no side panel.
-  @Test func thePRsLinkHasNoHoverCard() throws {
-    let detail = HostedDetail(try factSession(), width: DetailWidth.regular)
-    try #require(!detail.hosted.prLinks.isEmpty)
+  @Test(arguments: DetailWidth.all)
+  func thePRsLinkHasItsTooltipAndNoHoverCard(width: CGFloat) throws {
+    let detail = HostedDetail(try factSession(), width: width)
+    let link = try #require(detail.hosted.prLinks.first)
 
+    #expect(link.help == "\(repo): Show the header")
     #expect(detail.hosted.window.contentView?.firstDescendant(HoverCardAnchorView.self) == nil)
   }
 
