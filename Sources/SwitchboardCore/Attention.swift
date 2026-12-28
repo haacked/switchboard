@@ -125,10 +125,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// records. A turn's start, a launch, a SessionStart, and claude's exit clear it.
   public var promptBoxMissing = false
   /// Whether the last launch's claude stopped at a startup screen that sbd can't read, as `startup_screen` records.
-  /// A launch and any hook of the main session clear it.
+  /// A launch and any hook of the main session clear it. A SessionEnd leaves `.exited` as it is.
   public var startupScreen: StartupScreen?
-  /// Whether sbd recorded that the last launch's claude ended, and whether a message was sent since. `trust_closed`
-  /// and `servers_closed` record an end too, when no earlier event did. A launch and `running` clear it.
+  /// Whether sbd recorded that the last launch's claude ended, and whether a message was sent since. `launch_ended`,
+  /// `trust_closed`, and `servers_closed` record an end too, when no earlier event did. A launch and `running` clear
+  /// it.
   public var launchEnd: LaunchEnd?
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
@@ -412,6 +413,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
 
   /// The event that says in `known` whether sbd can read what claude shows before its first hook.
   public static let startupScreenEvent = "startup_screen"
+  /// What sbd records when it finds a launch's claude stopped and the log holds no end of it. Only `launchEnd` and
+  /// `startupScreen` read it, so it ends no turn, card, or ask.
+  public static let launchEndedEvent = "launch_ended"
 
   /// The hook events that sbd's settings file subscribes claude to.
   public static let hookKinds = [
@@ -471,7 +475,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     if !fromSubagent, let mode = d["permission_mode"]?.string { permissionMode = mode }
     if !fromSubagent, SessionFacts.hookKinds.contains(event.kind) {
       hookSinceLaunch = true
-      startupScreen = nil
+      // A stopped claude can send its SessionEnd after sbd recorded its end at the screen.
+      if event.kind != "SessionEnd" || startupScreen != .exited { startupScreen = nil }
     }
     // SubagentStart and SubagentStop carry agent_id too, so this covers them.
     if fromSubagent { lastSubagentEvent = event.t }
@@ -623,6 +628,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       userPromptSinceReply = nil
     case SessionFacts.promptBoxEvent:
       promptBoxMissing = d["shown"]?.bool == false
+    case SessionFacts.launchEndedEvent:
+      if startupScreen == .unread { startupScreen = .exited }
+      noteLaunchEnd()
     case SessionFacts.startupScreenEvent:
       startupScreen = d["known"]?.bool == false ? .unread : nil
     case "hooks-missing":

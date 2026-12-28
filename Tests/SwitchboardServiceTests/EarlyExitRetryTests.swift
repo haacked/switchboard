@@ -366,10 +366,10 @@ import Testing
     case neverLaunched = "a session that sbd never launched"
     case running = "a claude that runs"
 
-    var exits: Int {
+    var ends: Int {
       switch self {
-      case .stoppedWithNoEnd, .stoppedWithAnEnd: 1
-      case .neverLaunched, .running: 0
+      case .stoppedWithNoEnd: 1
+      case .stoppedWithAnEnd, .neverLaunched, .running: 0
       }
     }
   }
@@ -394,7 +394,8 @@ import Testing
       }
     }
 
-    #expect(try count(b.service, "exited") == settled.exits)
+    #expect(try count(b.service, SessionFacts.launchEndedEvent) == settled.ends)
+    #expect(try count(b.service, "exited") == (settled == .stoppedWithAnEnd ? 1 : 0))
   }
 
   /// The tick reads the dead pane after it supervises the session, so the retry must wait for that read. No tick reads
@@ -448,6 +449,25 @@ import Testing
     }
 
     #expect(delays == [10, 20, 40, 80, 160, 300, 300])
+  }
+
+  /// A start failed, and then another start ran a claude that exited early. `back` is how far the clock went back
+  /// between the two.
+  @Test(arguments: [Int64(0), 3_600_000])
+  func aFailureFromBeforeTheLaunchDoesNotStandForItsEarlyExit(back: Int64) throws {
+    let b = try strand()
+    let failed = nowMs()
+    let launch = failed + 1_000 - back
+    b.service.queue.sync {
+      b.service.noteFailedRelaunch("s1", APIError("down"), now: failed)
+      b.service.entries["s1"]?.facts.lastLaunch = launch
+    }
+
+    note(b.service, at: launch + 5_000)
+
+    let failure = try #require(try entry(b.service).relaunchFailure)
+    #expect(failure.at == launch + 5_000)
+    #expect(failure.error != "down")
   }
 
   @Test func aSecondTickBeforeTheRetryLeavesTheDelayAsItWas() throws {

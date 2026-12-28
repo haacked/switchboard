@@ -50,6 +50,36 @@ import Testing
     #expect(facts(unreadLaunch() + [startupScreenEvent(6, known: true), event(ending, 7)]).startupScreen == nil)
   }
 
+  /// A stopped claude can send its SessionEnd after sbd recorded its end.
+  @Test(arguments: ScreenExit.allCases, ["exited", "stopped"])
+  func aSessionEndAfterTheExitKeepsTheHoldAndTheVerdict(_ at: ScreenExit, _ ending: String) {
+    let f = facts(at.launch + [event(ending, 6), at.close, event("SessionEnd", 10)])
+
+    #expect(f.startupExitHoldsLaunch)
+    #expect(Attention.evaluate(session(), f, now: 100_000) == at.verdict)
+  }
+
+  @Test(arguments: [
+    event("SessionStart", 200, ["source": "startup"]),
+    event("UserPromptSubmit", 200, ["prompt": "go"]),
+    event("PreToolUse", 200, tool("Bash", ["command": "ls"])),
+  ])
+  func aHookOfARunningClaudeClearsAnExitAtTheScreen(_ hook: Event) {
+    #expect(facts(Self.exited + [hook]).startupScreen == nil, "\(hook.kind)")
+  }
+
+  /// `settleExitedLaunch` records the event for a stopped claude. It ends no turn, card, or ask.
+  @Test func theLaunchEndEventOnlyMarksTheEnd() {
+    let before = facts(unreadLaunch())
+    var after = before
+    after.apply(event(SessionFacts.launchEndedEvent, 6))
+
+    var expected = before
+    expected.startupScreen = .exited
+    expected.launchEnd = .ended
+    #expect(after == expected)
+  }
+
   @Test(arguments: ["started", "resumed"])
   func aLaunchClearsAnExitAtTheScreen(_ launch: String) {
     #expect(facts(Self.exited + [event(launch, 10)]).startupScreen == nil)
@@ -98,6 +128,7 @@ import Testing
   enum CloseOrder: String, CaseIterable, Sendable, CustomTestStringConvertible {
     case sentBeforeTheClose = "a message, then the close"
     case stoppedThenSent = "stopped, a message, then the close"
+    case launchEndedThenSent = "the launch's end, a message, then the close"
     case exitedThenSent = "exited, a message, then the close"
     case exitedThenSentBeforeTheScreen = "exited, a message, then the screen's record and the close"
     case exitedThenResent = "exited, a resend, then the close"
@@ -111,6 +142,8 @@ import Testing
       switch self {
       case .sentBeforeTheClose: return launch + [Self.new, at.close]
       case .stoppedThenSent: return launch + [event("stopped", 6), Self.new, at.close]
+      case .launchEndedThenSent:
+        return launch + [event(SessionFacts.launchEndedEvent, 6), Self.new, at.close]
       case .exitedThenSent: return launch + [event("exited", 6), Self.new, at.close]
       case .exitedThenSentBeforeTheScreen:
         return launch.dropLast() + [event("exited", 3), event("sent", 4, ["text": "new"])] + launch.suffix(1)
@@ -126,7 +159,7 @@ import Testing
     /// Only a message sent before claude's recorded end waits for the user.
     var holds: Bool {
       switch self {
-      case .stoppedThenSent, .exitedThenSent, .exitedThenSentBeforeTheScreen: false
+      case .stoppedThenSent, .launchEndedThenSent, .exitedThenSent, .exitedThenSentBeforeTheScreen: false
       case .sentBeforeTheClose, .exitedThenResent, .exitedThenRunningThenSent, .sentThenExited: true
       }
     }
