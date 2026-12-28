@@ -13,8 +13,11 @@ enum TypedAnswer {
 extension Service {
   /// The screen of the Claude pane of each session that `due` picks and whose claude runs, with the session's last
   /// launch. `seen` is when the read of the snapshot that shows claude running began. Claude can end after it. It picks
-  /// on the state queue and captures the screens off it, so the caller must not hold the queue.
-  func claudeScreens(_ due: (Entry) -> Bool) -> [(id: String, launch: Int64?, seen: Int64, screen: String)] {
+  /// on the state queue and captures the screens off it, so the caller must not hold the queue. With `rows`, a second
+  /// capture reads the pane with one row per line, and `rows` is nil when that capture fails.
+  func claudeScreens(
+    rows: Bool = false, _ due: (Entry) -> Bool
+  ) -> [(id: String, launch: Int64?, seen: Int64, screen: String, rows: String?)] {
     let picked: [(id: String, pane: String, launch: Int64?, seen: Int64, site: any SessionSite)] = queue.sync {
       entries.keys.sorted().compactMap { id in
         guard let e = entries[id], due(e), case .running = claudeState(id), let seen = snapshotReadAt(id),
@@ -23,7 +26,10 @@ extension Service {
         return (id, paneName(id, .claude), e.facts.lastLaunch, seen, site)
       }
     }
-    return picked.compactMap { s in (try? s.site.screen(s.pane)).map { (s.id, s.launch, s.seen, $0) } }
+    return picked.compactMap { s in
+      guard let screen = try? s.site.screen(s.pane) else { return nil }
+      return (s.id, s.launch, s.seen, screen, rows ? (try? s.site.screenAndCursor(s.pane))?.text : nil)
+    }
   }
 
   /// Records `dialog_closed` for each card whose dialog left Claude Code's

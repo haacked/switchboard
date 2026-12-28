@@ -505,8 +505,7 @@ public enum ClaudeScreen {
     {
       return .dialog
     }
-    guard let box, let cursorRow, box.contains(cursorRow), accountParts == 0,
-      !lines[(box.upperBound + 1)...].contains(where: isDialogMark)
+    guard let box, let cursorRow, box.contains(cursorRow), accountParts == 0, promptBoxIsLowest(lines)
     else { return .unknown }
     return promptIsEmpty(coloredScreen) ? .empty : .holdsText
   }
@@ -527,25 +526,11 @@ public enum ClaudeScreen {
     return [ordinary, bash].compactMap(\.self).max { $0.rows.lowerBound < $1.rows.lowerBound }
   }
 
-  /// Whether the lowest prompt box on a screen without colors takes the keys: no dialog shows under it. A redraw can
-  /// leave a box above a dialog. The box ends at the next row that ends in a full rule. A draft can hold shorter
-  /// rules.
+  /// Whether the lowest prompt box on a screen without colors takes the keys: no dialog shows under its bottom rule.
+  /// A redraw can leave a box above a dialog. The screen has one row of the pane per line.
   static func promptBoxIsLowest(_ plain: [String]) -> Bool {
-    guard let open = plain.indices.last(where: { promptBoxOpens(at: $0, in: plain) }) else { return false }
-    let bottom = plain[open...].firstIndex {
-      $0.range(of: "─{10,}\\s*$", options: .regularExpression) != nil
-    }
-    return !plain[((bottom ?? open) + 1)...].contains(where: isDialogMark)
-  }
-
-  /// Whether a prompt box of either kind starts at the row. A row that starts with the marker needs a labeled rule
-  /// above it, as `promptBox` does. Rule characters after the marker are an option's or a draft's own text. On any
-  /// other row that `opensPromptBox` finds, `capture-pane -J` joined the rule to the marker.
-  private static func promptBoxOpens(at row: Int, in plain: [String]) -> Bool {
-    let line = plain[row]
-    guard opensPromptBox(line) else { return false }
-    guard line.range(of: "^[❯!]\u{A0}", options: .regularExpression) != nil else { return true }
-    return row > 0 && isLabeledRule(trimmed(plain[row - 1]))
+    guard let box = lowestPromptBox(plain)?.rows else { return false }
+    return !plain[(box.upperBound + 1)...].contains(where: isDialogMark)
   }
 
   /// Whether a prompt box of either kind starts on the line, also when `promptBox` can't read its rules.

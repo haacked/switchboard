@@ -241,18 +241,36 @@ import Testing
 
   // MARK: Reading the pane
 
-  /// A tmux whose panes all show a dialog that sbd has no reader for. It logs each capture to a file beside itself.
-  static let tmux = """
-    case "$*" in *capture-pane*) echo capture >>"$0.captures"; cat <<'END'
+  static let dialog = """
     ────────────────────────────────────────
      Try the new renderer?
 
      ❯ Try it
        Not now
      ? for details
-    END
-    esac
     """
+
+  /// A tmux whose panes all show a dialog that sbd has no reader for.
+  static let tmux = tmux(dialog, rows: dialog)
+
+  /// A tmux whose joined capture of any pane prints `screen`. Its capture of the pane's rows prints `rows` between the
+  /// cursor lines that `screenAndCursor` parses, or fails without `rows`. It logs each capture to a file beside itself
+  /// as its last act, 20 ms after its start.
+  static func tmux(_ screen: String, rows: String?) -> String {
+    let cursor = "echo 'cursor 1 0 1 1 paste1 %1 pid7 dead0 mode0 off0 x0 own1'"
+    let rows = rows.map { "sleep 0.02; \(cursor); cat <<'END'\n\($0)\nEND\n\(cursor)" } ?? "exit 1"
+    return """
+      case "$*" in
+      *display-message*capture-pane*) \(rows) ;;
+      *capture-pane*) sleep 0.02; cat <<'END'
+      \(screen)
+      END
+      ;;
+      *) exit 0 ;;
+      esac
+      echo capture >>"$0.captures"
+      """
+  }
 
   /// Runs `body` with a service whose claude sent no hook and shows that dialog, and with the path of its tmux stub.
   /// `prepare` runs on the state queue first.
@@ -283,18 +301,18 @@ import Testing
     service.noteStartupDialogs()
   }
 
-  /// Runs the check of the startup screens on that claude, at the start and at the end of the limit. With `failing`,
-  /// tmux can't capture the pane at the end of the limit, and one more check follows once it can. `known` holds what
-  /// each later check left, and `captured` tells whether tmux captured a pane.
+  /// Runs the check of the startup screens on that claude at the start of the limit, and then one check with each
+  /// tmux of `later`, from the end of the limit on. `known` holds what each later check left, and `captured` tells
+  /// whether tmux captured a pane.
   private func checks(
-    failing: Bool = false, _ prepare: @escaping @Sendable (Service) throws -> Void = { _ in }
+    then later: [String] = [tmux], _ prepare: @escaping @Sendable (Service) throws -> Void = { _ in }
   ) throws -> (known: [[Bool?]], captured: Bool) {
     var known: [[Bool?]] = []
     var captured = false
     try withClaudeAtTheDialog(prepare) { service, stub in
       Self.check(service)
       service.queue.sync { service.entries["s1"]?.unreadStartup?.since -= Self.limit }
-      for tmux in failing ? ["echo down >&2; exit 1", Self.tmux] : [Self.tmux] {
+      for tmux in later {
         try writeStub(stub, tmux)
         Self.check(service)
         known.append(try Self.screenEvents(service).map { $0.data["known"]?.bool })
@@ -334,7 +352,7 @@ import Testing
   }
 
   /// The screen can be blank until just before its capture, which can come long after the check starts. The stub
-  /// writes its log during the capture.
+  /// writes its log at the end of each capture, and the capture of the rows is the last one.
   @Test func theCountStartsAfterTheCapture() throws {
     try withClaudeAtTheDialog { service, stub in
       Self.check(service)
@@ -371,7 +389,32 @@ import Testing
   }
 
   @Test func aFailedCaptureNeitherRecordsNorEndsTheCount() throws {
-    #expect(try checks(failing: true).known == [[], [false]])
+    #expect(try checks(then: ["echo down >&2; exit 1", Self.tmux]).known == [[], [false]])
+  }
+
+  @Test func aFailedCaptureOfTheRowsNeitherRecordsNorEndsTheCount() throws {
+    #expect(try checks(then: [Self.tmux(Self.dialog, rows: nil), Self.tmux]).known == [[], [false]])
+  }
+
+  @Test(arguments: ["trust-355-plain", "servers-358-three"])
+  func aFailedCaptureOfTheRowsStillOpensTheCardOfADialog(_ fixture: String) throws {
+    try withClaudeAtTheDialog { service, stub in
+      try writeStub(stub, Self.tmux(try screenFixture(fixture), rows: nil))
+
+      Self.check(service)
+
+      let hasCard = service.queue.sync { service.entries["s1"]?.facts.startupDialogCard != nil }
+      #expect(hasCard)
+    }
+  }
+
+  /// `capture-pane -J` can put a box's top rule on the box's first row. A known screen ends the count, so the check
+  /// after it records nothing.
+  @Test func aBoxThatTheJoinedCaptureDamagesIsKnownByItsRows() throws {
+    let rows = "─ fix-cache ─\n❯\u{A0}\n─────────────"
+    let damaged = Self.tmux(rows.replacingOccurrences(of: "─\n❯", with: "─❯"), rows: rows)
+
+    #expect(try checks(then: [damaged, Self.tmux]).known == [[], []])
   }
 
   /// An unknown dialog can follow a known one.

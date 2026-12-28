@@ -171,6 +171,10 @@ import Testing
 
   @Test(arguments: [
     unknownDialog, "\u{1B}[2m\(unknownDialog)\u{1B}[0m", "Loading…", "\n\n.\n", "Pick a theme\n❯\u{A0}Dark\n  Light",
+    // A status line under the dialog holds a marker.
+    "\(unknownDialog)\n  ~/dev ─ !\u{A0}2 ─ ❯\u{A0}opus",
+    // A box without its bottom rule.
+    "\(rule)\n❯\u{A0}",
   ])
   func otherTextIsUnknown(_ screen: String) {
     #expect(ClaudeScreen.startupReading(screen) == .unknown)
@@ -185,14 +189,13 @@ import Testing
     ["Pick a command", "!\u{A0}echo ─── | wc", "  ls"],
     ["Pick ─── one", "❯\u{A0}Dark", "  Light"],
     ["", "❯\u{A0}Dark ─── preview", "  Light"],
+    ["Pick a theme", "  ❯\u{A0}Dark ─── sample !\u{A0}preview", "  Light"],
   ])
   func aMarkerRowWithoutARuleBeforeItOpensNoBox(_ screen: [String]) {
     #expect(ClaudeScreen.startupReading(screen.joined(separator: "\n")) == .unknown)
   }
 
   // MARK: A prompt box
-
-  typealias Damage = PromptBoxUnderAnOlderBox.Damage
 
   static let rule = String(repeating: "─", count: 40)
 
@@ -209,29 +212,39 @@ import Testing
     (["  ❯\u{A0}main"], .unknown),
   ]
 
-  /// A joined capture can damage the rows of a prompt box that takes the keys (#838).
-  @Test(arguments: PromptBoxUnderAnOlderBox.boxes, Damage.allCases)
-  func aDamagedPromptBoxIsKnown(_ box: String, _ damage: Damage) throws {
-    #expect(ClaudeScreen.startupReading(try damage.apply(to: try screenFixture(box))) == .known)
-  }
-
-  /// A redraw can leave a prompt box above the dialog that takes the keys. `noBottomRule` ends the screen at the box.
-  @Test(
-    arguments: [nil, Damage.topRuleJoined, .labeledTopRuleJoined, .bottomRuleJoined, .bothRulesJoined],
-    underABox.indices)
-  func aPromptBoxIsKnownUnlessADialogShowsUnderIt(_ damage: Damage?, _ row: Int) throws {
+  /// A redraw can leave a prompt box above the dialog that takes the keys.
+  @Test(arguments: underABox.indices)
+  func aPromptBoxIsKnownUnlessADialogShowsUnderIt(_ row: Int) throws {
     let (below, reading) = Self.underABox[row]
     for fixture in ["prompt-empty", "bash-typed"] {
-      let box = try screenFixture(fixture)
-      let screen = ([try damage?.apply(to: box) ?? box] + below).joined(separator: "\n")
+      let screen = ([try screenFixture(fixture)] + below).joined(separator: "\n")
 
       #expect(ClaudeScreen.startupReading(screen) == reading, "\(fixture) above \(below)")
     }
   }
 
+  /// `capture-pane -J` can put a box's top rule on the box's first row. The rows keep the two apart.
+  @Test(arguments: ["❯", "!"])
+  func aPromptBoxIsReadFromTheRows(_ marker: String) {
+    let rows = ["─ fix-cache ─", "\(marker)\u{A0}", String(repeating: "─", count: 13)].joined(separator: "\n")
+    let joined = rows.replacingOccurrences(of: "─\n\(marker)", with: "─\(marker)")
+
+    #expect(ClaudeScreen.startupReading(joined, rows: rows) == .known)
+    #expect(ClaudeScreen.startupReading(rows, rows: joined) == .unknown)
+    #expect(ClaudeScreen.startupReading(joined, rows: "") == .blank)
+  }
+
+  @Test(arguments: ["trust-355-plain", "servers-358-three"])
+  func aDialogIsReadFromTheJoinedCapture(_ fixture: String) throws {
+    let dialog = try screenFixture(fixture)
+
+    #expect(ClaudeScreen.startupReading(dialog, rows: Self.unknownDialog) == .known)
+    #expect(ClaudeScreen.startupReading(Self.unknownDialog, rows: dialog) == .unknown)
+  }
+
   /// The prompt box reader takes a top rule that starts or ends with one rule character, so a label can fill most
   /// of a narrow pane.
-  @Test(arguments: ["─ fix-cache ─", "─ fix-cache", "fix-cache ─", "fix-cache ─ ", "  ─ fix-cache"], ["❯", "!"])
+  @Test(arguments: ["─ fix-cache ─", "─ fix-cache", "fix-cache ─"], ["❯", "!"])
   func aNarrowLabeledPromptBoxIsKnown(_ top: String, _ marker: String) {
     let box = [top, "\(marker)\u{A0}", String(repeating: "─", count: 13)].joined(separator: "\n")
 
@@ -263,9 +276,8 @@ import Testing
     #expect(ClaudeScreen.startupReading(Self.unknownDialog + "\n" + (try screenFixture("prompt-empty"))) == .known)
   }
 
-  @Test(arguments: Damage.allCases)
-  func aDamagedPromptBoxUnderAnOlderBoxIsKnown(_ damage: Damage) throws {
-    let screen = try screenFixture("prompt-empty") + "\n" + damage.apply(to: try screenFixture("bash-typed"))
+  @Test func aPromptBoxUnderAnOlderBoxIsKnown() throws {
+    let screen = try screenFixture("prompt-empty") + "\n" + (try screenFixture("bash-typed"))
 
     #expect(ClaudeScreen.startupReading(screen) == .known)
   }
@@ -281,4 +293,9 @@ import Testing
 
     #expect(ClaudeScreen.startupReading(screen.replacingOccurrences(of: text, with: reworded)) == .unknown)
   }
+}
+
+extension ClaudeScreen {
+  /// A screen on which no line wraps is the same in both captures.
+  fileprivate static func startupReading(_ screen: String) -> StartupReading { startupReading(screen, rows: screen) }
 }

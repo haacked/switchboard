@@ -19,10 +19,12 @@ extension ClaudeScreen {
     case unknown
   }
 
-  public static func startupReading(_ screen: String) -> StartupReading {
-    let lines = plainLines(screen)
-    let plain = lines.joined(separator: "\n")
-    if plain.allSatisfy(\.isWhitespace) { return .blank }
+  /// `screen` is the joined capture, which the dialog readers take. `rows` is the capture with one row of the pane per
+  /// line. The prompt box is read from the rows, because a joined capture can put a box's top rule on its first row.
+  public static func startupReading(_ screen: String, rows: String) -> StartupReading {
+    let lines = plainLines(rows)
+    if lines.joined().allSatisfy(\.isWhitespace) { return .blank }
+    let plain = plainLines(screen).joined(separator: "\n")
     let known = promptBoxIsLowest(lines) || dialog(plain).flatMap(trustDialog) != nil || serversDialog(plain) != nil
     return known ? .known : .unknown
   }
