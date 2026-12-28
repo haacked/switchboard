@@ -877,7 +877,7 @@ extension CardFixture where ID == String {
     }
 
     /// A card names its session or reference at its start.
-    @Test func aCardThatIsCutKeepsItsStart() throws {
+    @Test func aCardThatIsCutKeepsItsStartAndNeverCoversItsAnchor() throws {
       _ = NSApplication.shared
       let window = NSWindow(
         contentRect: NSRect(x: 100, y: 300, width: 200, height: 40), styleMask: [], backing: .buffered, defer: true)
@@ -900,6 +900,11 @@ extension CardFixture where ID == String {
       content.cacheDisplay(in: content.bounds, to: rep)
       let color = try #require(rep.colorAt(x: rep.pixelsWide / 2, y: 10)?.usingColorSpace(.deviceRGB))
 
+      let (tile, screen) = ChildPanel.frames(of: HoverAnchor(view: anchor), in: window)
+      let card = try #require(presenter.panel?.frame)
+
+      #expect(!card.intersects(tile))
+      #expect(screen.contains(card))
       #expect(content.bounds.height < 9000)
       #expect(color.redComponent > color.blueComponent)
       withExtendedLifetime(window) {}

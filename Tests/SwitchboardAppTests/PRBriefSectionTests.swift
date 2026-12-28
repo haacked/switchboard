@@ -92,6 +92,12 @@ struct PRBriefField: Sendable, CustomTestStringConvertible {
       ])
   }
 
+  @Test(arguments: [("description", "PR description"), ("Sources/Shop/Coupon.swift", "Sources/Shop/Coupon.swift")])
+  func aRisksSourceIsShownAndSpoken(_ source: String, _ shown: String) {
+    #expect(PRBriefSection.shown(source: source) == shown)
+    #expect(PRBriefSection.spoken(source: source) == "Source: \(shown)")
+  }
+
   @Test func aCurrentBriefThatReadTheDiffShowsNoNote() throws {
     #expect(notes(session(pull(), try brief())).isEmpty)
   }
