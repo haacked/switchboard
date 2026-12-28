@@ -43,9 +43,9 @@ enum WaitingMessage: String, CaseIterable, Sendable, CustomTestStringConvertible
 }
 
 /// A message queued for a claude that then stopped before it took the message. The queue waits for claude's next
-/// launch, which delivers it. The tick makes that launch, unless claude exited at a startup dialog. The queue does not
-/// count as a message on its way, so `account move`, schedules, and the other prompts that sbd sends do not wait on it.
-/// A running claude that has a queued or in-flight message still refuses the move.
+/// launch, which delivers it. The tick makes that launch, unless claude exited at a startup dialog and no message was sent
+/// since. The queue does not count as a message on its way, so `account move`, schedules, and the other prompts that
+/// sbd sends do not wait on it. A running claude that has a queued or in-flight message still refuses the move.
 @Suite(.blocking(timeLimit: .seconds(180))) struct StoppedQueueTests {
   static let queuedText = "the stranded note"
 
