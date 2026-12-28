@@ -102,7 +102,8 @@ public struct BlockSources: Equatable, Sendable {
 /// know the language, as with Mermaid. Claude Code 2.1.358 cuts a code line at the pane's width and ends it with `…`.
 /// Version 2.1.322 wraps it.
 public enum TerminalBlocks {
-  /// A visible part of a block at the screen's edge has at least this many compared characters.
+  /// A match shows at least this many compared characters when the screen's edge cuts the block, or when a row of a
+  /// code block ends in the `…` that hides the rest of its line.
   static let minimumPartial = 12
 
   /// The blocks on the screen, ordered by their first row. `messages` are assistant message texts, newest first.
@@ -331,7 +332,8 @@ public enum TerminalBlocks {
     for row in start...last {
       if taken[row] { return nil }
       if !keys[row].isEmpty {
-        guard let step = advance(code, from: position, over: keys[row]) else { return nil }
+        let next = row < last ? keys[row + 1] : nil
+        guard let step = advance(code, from: position, over: keys[row], next: next) else { return nil }
         position = step.position
         compared += step.compared
         cut = cut || step.cut
@@ -348,14 +350,20 @@ public enum TerminalBlocks {
   }
 
   /// Where `code` continues after a row that shows its text from `position` on, or nil when the row shows other text.
-  /// A row that ends in `…` shows the start of one source line and hides the rest of it.
+  /// A row that ends in `…` shows the start of one source line and hides the rest of it, unless the line itself has that
+  /// `…`. `next` is the row below, or nil at the bottom of the screen.
   private static func advance(
-    _ code: BlockSources.Code, from position: Int, over row: [Character]
+    _ code: BlockSources.Code, from position: Int, over row: [Character], next: [Character]?
   ) -> (position: Int, compared: Int, cut: Bool)? {
     let rest = code.key[position...]
-    if rest.starts(with: row) { return (position + row.count, row.count, false) }
-    guard row.last == "…", code.lineStarts.contains(position) else { return nil }
+    let literal: (Int, Int, Bool)? = rest.starts(with: row) ? (position + row.count, row.count, false) : nil
+    guard row.last == "…", code.lineStarts.contains(position) else { return literal }
     let end = code.lineStarts.first { $0 > position } ?? code.key.count
+    if let literal {
+      // A cut can fall on a `…` of the source line. The next row then doesn't continue that line.
+      let continues = next.map { !$0.isEmpty && code.key[literal.0...].starts(with: $0) } ?? true
+      if literal.0 >= end || continues { return literal }
+    }
     // Claude Code can end a row with two `…` when a wide character meets the pane's edge.
     let shown = row.reversed().drop { $0 == "…" }.reversed()
     guard !shown.isEmpty, position + shown.count < end, rest.starts(with: shown) else {

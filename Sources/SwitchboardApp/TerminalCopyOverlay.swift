@@ -21,7 +21,8 @@ final class TerminalCopyOverlay: NSResponder {
   let diagramButton = NSButton()
   /// Shows the drawing of a Mermaid source beside a block's rectangle in the host's coordinates. Tests replace it.
   lazy var showDiagram: (String, NSRect) -> Void = { [weak self] in self?.openPopover($0, at: $1) }
-  private var popover: NSPopover?
+  /// The open diagram. Tests set one that never opens a window.
+  var popover: NSPopover?
   /// Tests set a pasteboard of their own, so they leave the user's clipboard alone.
   var pasteboard = NSPasteboard.general
   private var trackingArea: NSTrackingArea?
@@ -67,8 +68,11 @@ final class TerminalCopyOverlay: NSResponder {
     host.addTrackingArea(area)
     trackingArea = area
     // A drag in the pane selects text, in tmux or in SwiftTerm, and the button would cover the selection.
-    monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
-      self?.mouse(event)
+    monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp, .keyDown]) {
+      [weak self] event in
+      guard let self else { return event }
+      if closesPopover(event) { return nil }
+      mouse(event)
       return event
     }
   }
@@ -298,6 +302,18 @@ final class TerminalCopyOverlay: NSResponder {
     popover.contentViewController = content
     popover.show(relativeTo: rect, of: host, preferredEdge: .minY)
     self.popover = popover
+  }
+
+  /// Closes an open diagram popover when `event` is Escape, and returns whether it did. The terminal stays the first
+  /// responder under the popover, so the key would otherwise reach Claude and could interrupt its turn.
+  func closesPopover(_ event: NSEvent) -> Bool {
+    guard let popover, popover.isShown, event.type == .keyDown, event.keyCode == TerminalWake.escapeCode,
+      event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+      event.window === host.window || event.window === popover.contentViewController?.view.window
+    else { return false }
+    popover.close()
+    self.popover = nil
+    return true
   }
 
   private func showCopyLabel() {

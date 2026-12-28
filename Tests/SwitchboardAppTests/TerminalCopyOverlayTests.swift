@@ -261,6 +261,13 @@ private let diagramMarkdown = """
   Finished.
   """
 
+/// A popover that says it is open until `close`, without a window.
+private final class OpenPopover: NSPopover {
+  private(set) var closed = false
+  override var isShown: Bool { !closed }
+  override func close() { closed = true }
+}
+
 /// A pane in a window that shows `rows`, with the buttons over its blocks.
 @MainActor
 private final class HoveredPane {
@@ -490,6 +497,29 @@ private final class HoveredPane {
     #expect(copy.isHidden && diagram.isHidden)
     pane.view.showCopyButtons(nil)
     #expect(diagram.superview == nil)
+  }
+
+  @Test func escapeClosesAnOpenDiagramAndOnlyThatEscapeStaysFromTheTerminal() async throws {
+    let pane = await HoveredPane(rows: ["Finished."], last: "Finished.") { _ in }
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    func key(_ characters: String, _ code: UInt16) throws -> NSEvent {
+      try #require(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: pane.window.windowNumber,
+          context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false,
+          keyCode: code))
+    }
+    let escape = try key("\u{1B}", TerminalWake.escapeCode)
+    let popover = OpenPopover()
+    overlay.popover = popover
+
+    let letter = try key("j", 38)
+    #expect(pane.view.handleMonitored(letter) === letter)
+    #expect(!popover.closed)
+    #expect(pane.view.handleMonitored(escape) == nil)
+    #expect(popover.closed)
+    #expect(pane.view.handleMonitored(escape) === escape)
   }
 
   @Test func showingTheButtonsAgainKeepsTheRunningOverlay() throws {

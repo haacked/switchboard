@@ -106,6 +106,22 @@ import Testing
     #expect(sent.op == (kind == .chat || kind == .manager ? "chat-log" : "stop"))
   }
 
+  @Test func theSessionViewOfAProjectChatReadsItsLog() async throws {
+    var session = ofKind(.chat)
+    session.cleanup = CleanupStatus(state: .removed)
+    try #require(!session.hasTerminals)
+    let model = appliedModel([session])
+    let log = [ChatMessage(role: .assistant, text: "Done.", t: 100)]
+    let answer = try JSONCoding.convert(log, to: JSON.self)
+    model.send = { op, _ in op == "chat-log" ? answer : .null }
+
+    let hosted = HostedView(SessionView(session: session).environmentObject(model).inlineLinks(model))
+    await settle { model.chatLogs[session.id] != nil }
+
+    #expect(model.chatLogs[session.id] == log)
+    withExtendedLifetime(hosted) {}
+  }
+
   @Test func openChatSelectsAChatThatExistsWithoutAskingSbd() {
     let model = appliedModel([chatItem("c", group: "g1"), needsItem("a")])
     let sent = countingSends(model)

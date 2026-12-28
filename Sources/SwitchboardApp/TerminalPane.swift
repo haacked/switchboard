@@ -309,6 +309,8 @@ final class PaddedTerminalView: NSView {
   /// at the terminal, and text aimed at a stopped pane starts one. Any other event passes unchanged. tmux drops a key
   /// that reaches a stopped pane.
   func handleMonitored(_ event: NSEvent) -> NSEvent? {
+    // This monitor can run before the overlay's own, and a stopped or held pane would act on the Escape.
+    if copyOverlay?.closesPopover(event) == true { return nil }
     guard let window, event.window === window else { return event }
     guard holds || isStopped else {
       clickStart = nil

@@ -150,6 +150,9 @@ private let longRows = [
     // Cut rows of lines that also contain an ellipsis.
     ("A[Loading…] --> B[Ready to go]", "A[Loading…] --> B[Rea…"),
     ("A --> B: Loading… then ready", "A --> B: Loading……"),
+    // The cut falls on the line's own ellipsis.
+    ("A --> B: Loading… then ready", "A --> B: Loading…"),
+    ("A --> B: Loading … then ready", "A --> B: Loading…"),
     ("A --> B: Loading the page…", "A --> B: Loading the…"),
   ])
   func aLineWithEllipsesMatches(line: String, shown: String) {
@@ -224,6 +227,32 @@ private let longRows = [
   func aCutThatHidesTheDifferenceBetweenTwoDiagramsMatchesNeither(rows: [String]) {
     let other = longDiagram.replacing("when drawn?", with: "when resized?")
     #expect(TerminalBlocks.find(rows: rows, messages: [message(other), message(longDiagram)]) == [])
+  }
+
+  /// The rows show one diagram's whole line, and they could also be a cut row of the other's.
+  @Test(arguments: [true, false])
+  func aCutOfOneDiagramThatIsAWholeLineOfAnotherMatchesNeither(literalIsNewer: Bool) {
+    let literal = "graph TD\n  A --> B: Loading the page…\n  B --> C"
+    let longer = "graph TD\n  A --> B: Loading the page slowly\n  B --> C"
+    let messages = [message(literal), message(longer)]
+    let rows = screen(["  mermaid", "  graph TD", "    A --> B: Loading the page…", "    B --> C"])
+    #expect(TerminalBlocks.find(rows: rows, messages: literalIsNewer ? messages : messages.reversed()) == [])
+  }
+
+  @Test func diagramsThatDifferOnlyInUnicodeFormAreNotMermaid() {
+    let composed = "graph TD\n  A[Caf\u{E9} open] --> B"
+    let combining = "graph TD\n  A[Cafe\u{301} open] --> B"
+    let rows = screen(["  mermaid", "  graph TD", "    A[Caf\u{E9} open] --> B"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(composed), message(combining)]) == [
+        code(2...4, composed, isMermaid: false)
+      ])
+  }
+
+  @Test func aDiagramThatANewerPlainFenceRepeatsIsMermaid() {
+    let messages = [message(longDiagram, language: ""), message(longDiagram)]
+    let rows = screenCutByTop(Array(longRows.dropFirst()))
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(0...3, longDiagram)])
   }
 
   @Test func aVisibleDifferencePicksTheRightDiagram() {

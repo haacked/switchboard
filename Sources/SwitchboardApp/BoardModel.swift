@@ -253,7 +253,7 @@ final class BoardModel: ObservableObject {
   @Published var recentEvents: [String: [Event]] = [:]
   /// The transcript steps that lead up to each session's Inbox item, by session id.
   @Published var itemContexts: [String: ItemContext] = [:]
-  /// Each Manager conversation's last messages, by session id, read while its status strip shows.
+  /// The last messages of each Manager conversation and project chat, by session id, read while its session view shows.
   @Published var chatLogs: [String: [ChatMessage]] = [:]
   /// The `operator-tasks` read: whether one has not answered yet, and whether another was asked for meanwhile.
   var operatorTasksRead = (running: false, wantedAgain: false)
