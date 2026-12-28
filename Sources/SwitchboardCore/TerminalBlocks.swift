@@ -56,6 +56,10 @@ public struct BlockSources: Equatable, Sendable {
     /// The row that Claude Code draws above the code when its highlighter doesn't know the language. Empty when the
     /// fence names no language.
     var label: [Character]
+    /// How many blank lines the code starts with.
+    var leadingBlanks: Int
+    /// Where in `key` a blank line follows a source line.
+    var blanks: Set<Int> = []
 
     /// The other properties come from `block`.
     static func == (a: Self, b: Self) -> Bool { a.block == b.block }
@@ -65,9 +69,13 @@ public struct BlockSources: Equatable, Sendable {
       label = Array(ClaudeScreen.squeezed(block.language ?? ""))
       key = []
       lineStarts = []
-      for line in block.text.split(whereSeparator: \.isNewline) {
+      leadingBlanks = 0
+      for line in block.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
         let line = ClaudeScreen.squeezed(String(line))
-        guard !line.isEmpty else { continue }
+        guard !line.isEmpty else {
+          if key.isEmpty { leadingBlanks += 1 } else { blanks.insert(key.count) }
+          continue
+        }
         lineStarts.append(key.count)
         key += line
       }
@@ -131,7 +139,7 @@ public enum TerminalBlocks {
     var start = 0
     while start < rows.count {
       if let match = matchCode(at: start, keys: keys, taken: taken, codes: sources.codes) {
-        found.append(match)
+        if let block = match.block { found.append(block) }
         start = match.rows.upperBound + 1
       } else {
         start += 1
@@ -265,34 +273,42 @@ public enum TerminalBlocks {
     var whole: Bool
     /// Whether a row ends in the `…` that stands for the rest of its line.
     var cut: Bool
+    /// Whether the rows show enough of the block to pick it: all of it without a cut row, or `minimumPartial`
+    /// compared characters.
+    var enough: Bool
   }
 
-  /// The code block whose text the rows from `start` show. A whole block has a blank row or the screen's edge
-  /// above and below it, because Claude Code puts a blank line around a fenced block. A block cut by the top of
-  /// the screen starts at row 0 and shows the block's end. A block cut by the bottom ends at the last row and
+  /// The rows that code blocks can show from `start` on, and their block. A whole block has a blank row or the
+  /// screen's edge above and below it, because Claude Code puts a blank line around a fenced block. A block cut by the
+  /// top of the screen starts at row 0 and shows the block's end. A block cut by the bottom ends at the last row and
   /// shows the block's start.
   ///
-  /// Different blocks can match the same rows. A `…` can hide the part that differs, and then nothing matches. When
-  /// the screen's edge hides it, the copy is a block that shows whole, or else the newest one, and `isMermaid` is false
-  /// because the drawn diagram could be another one than the screen shows.
+  /// Different blocks can match the same rows. A `…` can hide the part that differs. Then the rows have no block, and
+  /// no other block can match inside them. When the screen's edge hides the part that differs, the copy is a block that
+  /// shows whole, or else the newest one, and `isMermaid` is false because the drawn diagram could be another one than
+  /// the screen shows.
   private static func matchCode(
     at start: Int, keys: [[Character]], taken: [Bool], codes: [BlockSources.Code]
-  ) -> TerminalBlock? {
+  ) -> (rows: ClosedRange<Int>, block: TerminalBlock?)? {
     guard !taken[start], !keys[start].isEmpty, start == 0 || keys[start - 1].isEmpty else { return nil }
     let candidates = codes.flatMap { codeMatches($0, at: start, keys: keys, taken: taken) }
+    let enough = candidates.filter(\.enough)
     // A longer block that starts with a shorter block's text is the one the rows show.
-    let wholes = candidates.filter(\.whole)
-    let pool = wholes.isEmpty ? candidates : wholes
+    let wholes = enough.filter(\.whole)
+    let pool = wholes.isEmpty ? enough : wholes
     guard let best = pool.max(by: { $0.rows.count < $1.rows.count }) else { return nil }
     // The screen's edge can cut a longer block just where a whole shorter one ends, so every candidate that covers the
-    // rows counts here.
+    // rows counts here, also one that shows too little to be picked.
     let fits = candidates.filter { $0.rows.count >= best.rows.count }
     // String equality calls two spellings of a letter equal, and Mermaid can draw them differently.
     let agree = fits.allSatisfy { $0.code.text.unicodeScalars.elementsEqual(best.code.text.unicodeScalars) }
-    guard agree || !fits.contains(where: \.cut) else { return nil }
-    return TerminalBlock(
+    guard agree || !fits.contains(where: { $0.cut && $0.enough }) else {
+      return (start...fits.map(\.rows.upperBound).max()!, nil)
+    }
+    let block = TerminalBlock(
       kind: .code, rows: best.rows, copy: .text(best.code.text),
       isMermaid: agree && fits.contains { MarkdownBlock.isMermaid($0.code.language) })
+    return (best.rows, block)
   }
 
   /// The matches of `code` whose first row is `start`, which shows its label or its code. Only rows from the top of the
@@ -311,65 +327,93 @@ public enum TerminalBlocks {
         if !keys[row].isEmpty { origins.insert(code.key.count - shown) }
       }
     }
-    var matches = origins.compactMap { walk(code, from: $0, at: start, keys: keys, taken: taken) }
-    if start + 1 < keys.count, keys[start] == code.label,
-      var match = walk(code, from: 0, at: start + 1, keys: keys, taken: taken)
+    var matches = origins.flatMap { walk(code, from: $0, at: start, keys: keys, taken: taken) }
+    // Claude Code draws the label directly above the code. Only the blank lines that the code starts with can come
+    // between them.
+    if keys[start] == code.label,
+      let first = keys[(start + 1)...].prefix(code.leadingBlanks + 1).firstIndex(where: { !$0.isEmpty })
     {
-      match.rows = start...match.rows.upperBound
-      matches.append(match)
+      for var match in walk(code, from: 0, at: first, keys: keys, taken: taken) {
+        match.rows = start...match.rows.upperBound
+        matches.append(match)
+      }
     }
     return matches
   }
 
-  /// The match of `code` whose text from `origin` on starts at the row `start`, or nil when the rows show other text.
+  /// The matches of `code` whose text from `origin` on starts at the row `start`. There is none when the rows show
+  /// other text, and more than one when a row has two readings that both fit the rows below it.
   private static func walk(
     _ code: BlockSources.Code, from origin: Int, at start: Int, keys: [[Character]], taken: [Bool]
-  ) -> CodeMatch? {
+  ) -> [CodeMatch] {
     let last = keys.count - 1
-    var position = origin
-    var compared = 0
-    var cut = false
+    var found: [CodeMatch] = []
+    var readings = [Reading(position: origin, compared: 0, cut: false)]
     for row in start...last {
-      if taken[row] { return nil }
+      if taken[row] || readings.isEmpty { break }
       if !keys[row].isEmpty {
-        let next = row < last ? keys[row + 1] : nil
-        guard let step = advance(code, from: position, over: keys[row], next: next) else { return nil }
-        position = step.position
-        compared += step.compared
-        cut = cut || step.cut
+        // Lines that repeat a `…` can give each row two readings. Readings that reach the same position merge here,
+        // because their number would otherwise grow exponentially with the rows.
+        var reached: [Reading] = []
+        for reading in readings {
+          for next in self.readings(code, after: reading, of: keys[row]) {
+            if let same = reached.firstIndex(where: { $0.position == next.position && $0.cut == next.cut }) {
+              reached[same].compared = max(reached[same].compared, next.compared)
+            } else {
+              reached.append(next)
+            }
+          }
+        }
+        readings = reached
       }
-      let atEnd = position == code.key.count
-      guard atEnd || row == last else { continue }
-      let whole = atEnd && origin == 0
       // The block's end needs a blank row below it, and rows that miss the start can't also miss the end.
-      guard row == last || keys[row + 1].isEmpty, atEnd || origin == 0 else { return nil }
-      guard whole && !cut || compared >= minimumPartial else { return nil }
-      return CodeMatch(code: code.block, rows: start...row, whole: whole, cut: cut)
+      for reading in readings where row == last || (reading.position == code.key.count && keys[row + 1].isEmpty) {
+        let atEnd = reading.position == code.key.count
+        // A blank last row can show only a blank line of a block that goes on below it.
+        guard atEnd || origin == 0 && (!keys[row].isEmpty || code.blanks.contains(reading.position)) else { continue }
+        let whole = atEnd && origin == 0
+        found.append(
+          CodeMatch(
+            code: code.block, rows: start...row, whole: whole, cut: reading.cut,
+            enough: whole && !reading.cut || reading.compared >= minimumPartial))
+      }
+      readings.removeAll { $0.position == code.key.count }
     }
-    return nil
+    return found
   }
 
-  /// Where `code` continues after a row that shows its text from `position` on, or nil when the row shows other text.
-  /// A row that ends in `…` shows the start of one source line and hides the rest of it, unless the line itself has that
-  /// `…`. `next` is the row below, or nil at the bottom of the screen.
-  private static func advance(
-    _ code: BlockSources.Code, from position: Int, over row: [Character], next: [Character]?
-  ) -> (position: Int, compared: Int, cut: Bool)? {
+  /// The part of a block's text that the rows show so far.
+  private struct Reading {
+    /// Where the text continues.
+    var position: Int
+    var compared: Int
+    var cut: Bool
+  }
+
+  /// `reading` after one more row. There is none when the row shows other text. A row that ends in `…` at the start of
+  /// a source line has two readings when the line has that `…` before its end: the row shows the line up to its own
+  /// `…`, or the pane cut the line there.
+  private static func readings(
+    _ code: BlockSources.Code, after reading: Reading, of row: [Character]
+  ) -> [Reading] {
+    let position = reading.position
     let rest = code.key[position...]
-    let literal: (position: Int, compared: Int, cut: Bool)? =
-      rest.starts(with: row) ? (position + row.count, row.count, false) : nil
-    guard row.last == "…", code.lineStarts.contains(position) else { return literal }
+    func step(to end: Int, comparing count: Int, cut: Bool) -> Reading {
+      Reading(position: end, compared: reading.compared + count, cut: reading.cut || cut)
+    }
+    var readings: [Reading] = []
+    if rest.starts(with: row) { readings.append(step(to: position + row.count, comparing: row.count, cut: false)) }
+    guard row.last == "…", code.lineStarts.contains(position) else { return readings }
     let end = code.lineStarts.first { $0 > position } ?? code.key.count
-    if let literal {
-      // A cut can fall on a `…` of the source line. The next row then doesn't continue that line.
-      let continues = next.map { !$0.isEmpty && code.key[literal.position...].starts(with: $0) } ?? true
-      if literal.position >= end || continues { return literal }
+    // The row shows the line to its end, so no cut hides a part of it.
+    if let literal = readings.first, literal.position >= end { return readings }
+    // A cut adds one `…`, or two when a wide character meets the pane's edge. Each `…` before those is the line's.
+    for added in 1...2 where row.suffix(added).allSatisfy({ $0 == "…" }) {
+      let shown = row.dropLast(added)
+      guard !shown.isEmpty, position + shown.count < end, rest.starts(with: shown) else { continue }
+      readings.append(step(to: end, comparing: shown.count, cut: true))
+      break
     }
-    // Claude Code can end a row with two `…` when a wide character meets the pane's edge.
-    let shown = row.reversed().drop { $0 == "…" }.reversed()
-    guard !shown.isEmpty, position + shown.count < end, rest.starts(with: shown) else {
-      return nil
-    }
-    return (end, shown.count, true)
+    return readings
   }
 }

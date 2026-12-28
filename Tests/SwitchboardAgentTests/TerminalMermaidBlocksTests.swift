@@ -1,4 +1,6 @@
+import Foundation
 import Testing
+import os
 
 @testable import SwitchboardCore
 
@@ -296,5 +298,194 @@ private let longRows = [
       TerminalBlocks.find(rows: rows, messages: [message(longer), message(shortDiagram)]) == [
         code(0...2, shortDiagram, isMermaid: false)
       ])
+  }
+
+  // MARK: - A label row and the rows below it
+
+  /// A fence whose content is another fence's language, above that fence.
+  @Test func aRowThatNamesTheLanguageOfTheBlockBelowABlankRowIsItsOwnBlock() {
+    let reply = "Run it:\n\n```sh\nswift\n```\n\n```swift\nlet x = 1\n```\n\nDone."
+    let rows = screen(["  swift", "", "  let x = 1"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [reply]) == [
+        code(2...2, "swift", isMermaid: false), code(4...4, "let x = 1", isMermaid: false),
+      ])
+  }
+
+  /// Only the source's own leading blank lines can come between the label and the code. Below more blank rows, the
+  /// code is a block without the label's row.
+  @Test(arguments: [(0, 2), (1, 2), (2, 5)])
+  func aLabelIsAtMostTheLeadingBlankLinesOfTheSourceAboveTheCode(blankRows: Int, firstRow: Int) {
+    let source = "\n" + shortDiagram
+    let rows = screen(["  mermaid"] + Array(repeating: "", count: blankRows) + shortRows.dropFirst())
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(firstRow...(5 + blankRows), source)])
+  }
+
+  // MARK: - Diagrams that the rows show too little of to tell apart
+
+  private static let pie = "pie\n  \"A\": 1"
+
+  /// The longer diagram shows fewer than `minimumPartial` characters, and the bottom of the screen hides the rest.
+  @Test(arguments: [true, false])
+  func aShortDiagramThatAnotherOneExtendsIsNotMermaidAtTheBottomOfTheScreen(extendedIsNewer: Bool) {
+    let messages = [message(Self.pie + "\n  \"B\": 2"), message(Self.pie)]
+    let rows = screenCutByBottom(["  mermaid", "  pie", "    \"A\": 1"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: extendedIsNewer ? messages : messages.reversed()) == [
+        code(2...4, Self.pie, isMermaid: false)
+      ])
+  }
+
+  @Test func aShortDiagramThatEndsAnotherOneIsNotMermaidAtTheTopOfTheScreen() {
+    let messages = [message("---\ntitle: Flow\n---\n" + Self.pie), message(Self.pie)]
+    let rows = screenCutByTop(["  pie", "    \"A\": 1"])
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(0...1, Self.pie, isMermaid: false)])
+  }
+
+  // MARK: - Rows inside a block that matches no one diagram
+
+  private static let body = "graph TD\n  A --> B"
+  private static func titled(_ name: String) -> String {
+    "---\ntitle: \(String(repeating: "a", count: 80)) \(name)\n---\n\n\(body)"
+  }
+  private static let titledRows = [
+    "  mermaid", "  ---", "  title: \(String(repeating: "a", count: 70))…", "  ---", "", "  graph TD", "    A --> B",
+  ]
+
+  @Test func theRowsOfDiagramsThatACutMakesAlikeMatchNoOtherDiagram() {
+    let messages = [message(Self.body), message(Self.titled("one")), message(Self.titled("two"))]
+    #expect(TerminalBlocks.find(rows: screen(Self.titledRows), messages: messages) == [])
+  }
+
+  @Test func aDiagramWithABlankLineKeepsItsRowsFromAShorterDiagram() {
+    let messages = [message(Self.body), message(Self.titled("one"))]
+    #expect(
+      TerminalBlocks.find(rows: screen(Self.titledRows), messages: messages) == [code(2...8, Self.titled("one"))])
+  }
+
+  /// `body` shows whole at the head of the refused rows, and `tail` shows whole at their end.
+  @Test func aShorterDiagramAtTheHeadOfRefusedRowsLeavesThemRefused() {
+    let tail = "C --> D[End of it]"
+    func long(_ end: String) -> String {
+      "\(Self.body)\n\n  %% \(String(repeating: "a", count: 80)) \(end)\n\n  \(tail)\n  D --> E"
+    }
+    let rows = screenCutByBottom([
+      "  mermaid", "  graph TD", "    A --> B", "", "    %% \(String(repeating: "a", count: 70))…", "", "    \(tail)",
+    ])
+    let messages = [long("one"), long("two"), Self.body, tail].map { message($0) }
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [])
+  }
+
+  /// The longer diagram has no blank line where the screen shows one.
+  @Test func aBlankLastRowEndsADiagramThatAnotherOneExtends() {
+    let short = "pie\n  \"A\": 1"
+    let rows = screenCutByBottom(["  mermaid", "  pie", "    \"A\": 1", ""])
+    let messages = [message(short + "\n  \"B\": 2"), message(short)]
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, short)])
+  }
+
+  /// The longer diagram has a blank line where the screen shows one, so the rows fit both.
+  @Test func aBlankLastRowCanBeTheBlankLineOfALongerDiagram() {
+    let short = "pie\n  \"A\": 1"
+    let rows = screenCutByBottom(["  mermaid", "  pie", "    \"A\": 1", ""])
+    let messages = [message(short + "\n\n  \"B\": 2"), message(short)]
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, short, isMermaid: false)])
+  }
+
+  // MARK: - Rows that end in an ellipsis
+
+  /// The pane cuts the comment at its own `…`, and the text after that `…` is the same as the next line.
+  @Test func aCutAtALinesOwnEllipsisMatchesWhenTheNextRowRepeatsTheHiddenText() {
+    let source = "graph TD\n  %% \(String(repeating: "x", count: 72))…A --> B hidden\n  A --> B"
+    let rows = screen(["  mermaid", "  graph TD", "    %% \(String(repeating: "x", count: 72))…", "    A --> B"])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...5, source)])
+  }
+
+  /// The row shows two `…` of one line before the `…` of the cut. The other line has other characters there.
+  @Test(arguments: [true, false])
+  func theEllipsesOfALineBeforeACutTellTwoDiagramsApart(shownIsNewer: Bool) {
+    let prefix = "Alice->>Bob: " + String(repeating: "x", count: 62)
+    let shown = "sequenceDiagram\n\(prefix)…… + more"
+    let messages = [message(shown), message("sequenceDiagram\n\(prefix)different ending")]
+    let rows = screen(["  mermaid", "  sequenceDiagram", "  \(prefix)………"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: shownIsNewer ? messages : messages.reversed()) == [code(2...4, shown)])
+  }
+
+  @Test func aRowWithMoreEllipsesThanACutAddsDoesNotMatch() {
+    let rows = screen(["  mermaid", "  graph TD", "    A[Start here] --> B[Mi………", "    B --> C[End]"])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(shortDiagram)]) == [])
+  }
+
+  /// The last row can be a cut of either line, so the `…` hides the difference.
+  @Test func aCutAtALinesOwnEllipsisOnTheLastRowMatchesNeitherOfTwoDiagrams() {
+    let messages = ["then ready", "and wait"].map { message("graph TD\n  A --> B: Loading… \($0)\n  B --> C") }
+    let rows = screenCutByBottom(["  mermaid", "  graph TD", "    A --> B: Loading…"])
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [])
+  }
+
+  /// A whole line that ends in `…` can also be the cut of a longer line. Nothing in the compared text says how wide
+  /// the pane is.
+  @Test func aWholeLineWithAnEllipsisInsideThePaneMatchesNeitherOfTwoDiagrams() {
+    let messages = ["Loading…", "Loading data"].map { message("sequenceDiagram\n  Alice->>Bob: \($0)") }
+    let rows = screen(["  mermaid", "  sequenceDiagram", "    Alice->>Bob: Loading…"])
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [])
+  }
+
+  /// The other source's cut line shows too little to refuse the rows, and enough to make the drawing uncertain.
+  @Test(arguments: [true, false])
+  func aWholeBlockThatEndsInAnEllipsisKeepsItsCopyBesideAShortCut(wholeIsNewer: Bool) {
+    let whole = "pie\n  %% a…"
+    let messages = [message(whole), message("pie\n  %% abc")]
+    #expect(
+      TerminalBlocks.find(
+        rows: screen(["  mermaid", "  pie", "    %% a…"]), messages: wholeIsNewer ? messages : messages.reversed())
+        == [code(2...4, whole, isMermaid: false)])
+  }
+
+  /// Each row is a cut line or half of one, so the number of ways to read the rows doubles about every other row.
+  ///
+  /// The search runs on another thread, because a slow one can take hours and a test can't stop it.
+  @Test func linesThatRepeatAnEllipsisMatchQuickly() {
+    let source = Array(repeating: "wait… wait…", count: 60).joined(separator: "\n")
+    let rows = screenCutByBottom(["  mermaid"] + Array(repeating: "  wait…", count: 30))
+    let messages = [message(source)]
+    let found = OSAllocatedUnfairLock<[TerminalBlock]?>(initialState: nil)
+    let done = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+      let blocks = TerminalBlocks.find(rows: rows, messages: messages)
+      found.withLock { $0 = blocks }
+      done.signal()
+    }
+    #expect(done.wait(timeout: .now() + 10) == .success, "the search still runs after 10 seconds")
+    #expect(found.withLock { $0 } == [code(2...32, source)])
+  }
+
+  // MARK: - Diagrams that differ where the rows show all of both
+
+  @Test func diagramsThatDifferOnlyInSpacesCopyTheNewestAndAreNotMermaid() {
+    let newest = "graph TD\n  A[NewYork] --> B"
+    let messages = [message(newest), message("graph TD\n  A[New York] --> B")]
+    let rows = screen(["  mermaid", "  graph TD", "    A[New York] --> B"])
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, newest, isMermaid: false)])
+  }
+
+  private static let revision = body + "\n\n  B --> C[Payment complete]\n  C --> D"
+
+  /// A whole block wins over a longer one that the bottom of the screen cuts, as for every code block.
+  @Test func aWholeDiagramAboveRowsOfItsRevisionCopiesTheWholeOneAndIsNotMermaid() {
+    let rows = screenCutByBottom(["  mermaid", "  graph TD", "    A --> B", "", "    B --> C[Payment complete]"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(Self.revision), message(Self.body)]) == [
+        code(2...4, Self.body, isMermaid: false)
+      ])
+  }
+
+  /// Only row 0 can show a block's end without its start.
+  @Test func theEndOfADiagramBelowABlankFirstRowDoesNotMatch() {
+    let source = Self.body + "\n\n  B --> C[Payment complete]"
+    let rows = padded(["", "    B --> C[Payment complete]", "", "  Done."])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [])
   }
 }
