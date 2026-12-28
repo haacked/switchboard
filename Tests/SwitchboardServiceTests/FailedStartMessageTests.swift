@@ -196,16 +196,19 @@ import Testing
     }
   }
 
-  /// tmux can report a failure for a start that ran. Its SessionStart ends the wait after that failure.
-  @Test func aSessionStartEndsTheWaitAfterAFailure() throws {
+  /// tmux can report a failure for a start that ran. Its SessionStart ends the wait after that failure, unless a
+  /// message still waits for claude.
+  @Test(arguments: [true, false])
+  func aSessionStartEndsTheWaitAfterAFailureOnceNoMessageWaits(waits: Bool) throws {
     try withStopped(.tmux) { service, _ in
       _ = try onLargeStack { try service.landPR("s1", pr: cachePR(), method: .merge) }
       #expect(try entry(service).relaunchFailure != nil)
+      if !waits { service.queue.sync { service.entries["s1"]?.pending = [] } }
 
       let start: JSON = ["hook_event_name": "SessionStart", "session_id": "c-s1", "source": "resume"]
       _ = try onQueue(service) { try service.hook(["session": "s1", "payload": start])?.answer }
 
-      #expect(try entry(service).relaunchFailure == nil)
+      #expect(try (entry(service).relaunchFailure != nil) == waits)
     }
   }
 
