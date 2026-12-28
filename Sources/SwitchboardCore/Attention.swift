@@ -804,7 +804,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       }
     case "Stop" where !event.fromSubagent:
       if let listed = event.listsRunningCaller { callerListedAt = listed ? event.t : nil }
-    case "SessionEnd" where ["clear", "resume"].contains(d["reason"]?.string):
+    case "SessionEnd" where event.keepsClaude:
       // Claude keeps running across `/clear` and `/resume`, and so do its background subagents. `endTurn` drops the
       // main session's calls.
       break

@@ -510,6 +510,18 @@ extension SessionFacts {
     }
   }
 
+  /// Whether the event answers an open card in a way that ends the main session's turn: an interrupt, or a denial
+  /// with no message that does not continue the turn, as Claude Code's deny records. An answer to a startup dialog's
+  /// card ends no turn. `Event.endsTurn` is false for the event.
+  public func answerEndsTurn(_ event: Event) -> Bool {
+    let d = event.data
+    guard event.kind == "answered", let id = d["card"]?.int,
+      let card = cards.first(where: { $0.id == Int64(id) }), !card.kind.isStartupDialog
+    else { return false }
+    if d["interrupted"]?.bool == true { return true }
+    return d["behavior"]?.string == "deny" && d["message"]?.string == nil && d["continues"]?.bool != true
+  }
+
   /// Opens, closes, and defers cards. The table in the answer cards plan
   /// lists what each event does.
   mutating func applyCards(_ event: Event, userPrompt: Bool) {
@@ -581,6 +593,7 @@ extension SessionFacts {
     case "PostToolUse" where !event.fromSubagent, "PostToolUseFailure" where !event.fromSubagent:
       cards.removeAll { !$0.outlivesTurn && $0.isCall(tool, d["tool_input"]) }
     case "answered":
+      let endsTurn = answerEndsTurn(event)
       guard let card else { return }
       let answered = cards.remove(at: card)
       // `Card.Kind.closedEvent` records an exit at a startup dialog.
@@ -597,8 +610,7 @@ extension SessionFacts {
       {
         openCalls[call.key] = nil
       }
-      // An event without `continues`, as Claude Code's deny records, ends the turn.
-      if d["message"]?.string == nil && d["continues"]?.bool != true {
+      if endsTurn {
         endTurn()
       } else if let running = runningTool, answered.isCall(running.tool, running.input) {
         runningTool = nil

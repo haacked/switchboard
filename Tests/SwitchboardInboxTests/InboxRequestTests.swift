@@ -192,6 +192,8 @@ extension InboxRequestTests {
     /// Only image placeholders may follow the message, so a longer prompt that starts with it is another prompt.
     @Test(arguments: [
       "\(mergeMessage) Then rebase too.", "\(mergeMessage)\n[Image #1] and rebase too", "[Image #1]",
+      "\(mergeMessage)\n[Image #1] #later", "\(mergeMessage) [Image #oops", "\(mergeMessage) [Image #1] [Image",
+      "\(mergeMessage) ",
     ])
     func promptThatGoesOnPastTheMessageClearsTheRequest(_ prompt: String) throws {
       let f = facts(
@@ -214,6 +216,10 @@ extension InboxRequestTests {
     @Test func imageOnlyPromptKeepsAnImageOnlyRequest() {
       #expect(InboxRequest.isPrompt("[Image #1] [Image #2]", of: ""))
       #expect(!InboxRequest.isPrompt("go ahead", of: ""))
+    }
+
+    @Test func aMarkWhoseDigitIsNotASCIIIsNoImage() {
+      #expect(!InboxRequest.isPrompt("Fix the cache [Image #\u{0661}]", of: "Fix the cache"))
     }
 
     @Test func laterRequestReplacesTheEarlierOne() throws {

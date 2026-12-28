@@ -317,6 +317,25 @@ private func refusal(_ body: () throws -> Void) -> String? {
     }
   }
 
+  /// Another prompt clears `inFlight` while claude still holds the pasted message.
+  @Test func aPasteBehindAnotherPromptIsRefusedAtBothCheckPoints() throws {
+    try withSessions { service in
+      service.queue.sync {
+        service.entries[conversation]?.addUnconfirmedPaste(
+          "the deploy finished", hasImages: false, sent: nowMs(), now: nowMs())
+      }
+
+      let atEntry = refusal { _ = try service.removalEntry(conversation, resolving: [], for: .rm) }
+      let atForget = refusal { try service.queue.sync { try service.forgetSession(conversation, resolving: []) } }
+
+      let text = try #require(atEntry)
+      #expect(text.contains("has 1 message"), Comment(rawValue: text))
+      #expect(text.contains("a message that claude has not confirmed yet"), Comment(rawValue: text))
+      #expect(atForget == atEntry)
+      #expect(service.queue.sync { service.entries[conversation] } != nil)
+    }
+  }
+
   /// Each queued message gets a line, and the unconfirmed one counts too.
   @Test func theRefusalCountsAndListsEveryMessage() throws {
     try withSessions { service in
