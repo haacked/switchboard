@@ -37,14 +37,9 @@ extension Service {
   func handleHook(_ args: JSON, caller: Caller, hookGone: @escaping () -> Bool) throws -> Response {
     // A claude can exit, and kill its hook, while the request waits for the state queue. sbd reads the hook's
     // parents first, so that it still sees which claude sent the hook.
-    let arrived = nowMs()
     let ancestry = caller.pid.map(ProcessTable.ancestors)
-    // The user can type into the dead claude's pane while the hook is on its way to sbd and while it waits here.
-    // claude started the hook's process when it ran the hook, and no wait moves that time. A process that is already
-    // gone leaves 0, which is before every launch, because its hook can have run at any time before `arrived`.
-    let ranAt = ancestry.map { min(($0.all.first?.startTime ?? 0) / 1_000, arrived) } ?? arrived
     let (answer, opened): (JSON, (card: Int64, request: HeldRequest)?) = try queue.sync {
-      guard let (event, answer) = try hook(args, ranAt: ranAt, ancestry: ancestry) else { return ([:], nil) }
+      guard let (event, answer) = try hook(args, ancestry: ancestry) else { return ([:], nil) }
       return (answer, hold(event, hookGone: hookGone))
     }
     return .success(awaitAnswer(opened, else: answer) { true })

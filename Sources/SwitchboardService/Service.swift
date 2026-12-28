@@ -361,6 +361,9 @@ public final class Service {
   /// How long after a launch the tick waits before it launches again or counts the claude as exited early. A process
   /// snapshot from before the launch can still show the old dead pane.
   static let relaunchGapMs: Int64 = 5_000
+  /// The longest that a claude stays in the process table after it stops reading keys. Over 1,428 stops, the
+  /// SessionEnd hook followed `stopped` by 2.8 s at most.
+  static let shutdownMs: Int64 = 3_000
   /// How long after a failed launch the tick tries it again. The wait doubles while the error stays the same. A folder
   /// that is gone can stay gone, and each try on a host reads the host on the state queue.
   static let relaunchRetryMs: Int64 = 10_000
@@ -1532,14 +1535,10 @@ public final class Service {
   /// `stamp` is set for an event that a host's shim made. Such an event is recorded with its id and its own
   /// time. The result is nil, and nothing is recorded, when the id is already recorded. It throws, and
   /// records nothing, when the store can't keep the event.
-  /// `ranAt` is a time on sbd's clock that is not after the moment claude ran the hook. The event's own time can be
-  /// later.
   /// `ancestry` holds the `sb hook` process that sent the event and its parents, nearest first. The result is nil,
   /// and nothing is recorded, for an event of another conversation that a claude other than the Claude pane's own
   /// sent, as `isOtherClaude` decides. Such a claude inherited `SB_SESSION_ID`, so its events would move the session to its conversation.
-  func hook(
-    _ args: JSON, stamp: HostEventStamp? = nil, ranAt: Int64? = nil, ancestry: ProcessTable? = nil
-  ) throws -> (
+  func hook(_ args: JSON, stamp: HostEventStamp? = nil, ancestry: ProcessTable? = nil) throws -> (
     event: Event, answer: JSON
   )? {
     guard let id = args["session"]?.string, let session = entries[id]?.session, var payload = args["payload"] else {
@@ -1582,9 +1581,9 @@ public final class Service {
         Event(session: id, t: stamp.t, kind: kind, data: payload), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
       lowerSpoolFloors(stamp.id, site: stamp.site)
-      event = fold(stored, ranAt: ranAt)
+      event = fold(stored)
     } else {
-      event = record(id, kind, payload, ranAt: ranAt)
+      event = record(id, kind, payload)
     }
     entries[id]?.lastHook = nowMs()
     if let facts = entries[id]?.facts, Self.showsEveryCall(event, facts) { entries[id]?.callsConfirmed = true }
@@ -1683,23 +1682,23 @@ public final class Service {
   /// Appends an event to the log and folds it into the session's facts. It
   /// folds in an event that the store failed to keep too.
   @discardableResult
-  func record(_ id: String, _ kind: String, _ data: JSON = [:], ranAt: Int64? = nil) -> Event {
+  func record(_ id: String, _ kind: String, _ data: JSON = [:]) -> Event {
     do {
-      return try recordStored(id, kind, data, ranAt: ranAt)
+      return try recordStored(id, kind, data)
     } catch {
       logLine("can't store \(kind) for \(id): \(error)")
-      return fold(Event(session: id, t: nowMs(), kind: kind, data: data), ranAt: ranAt)
+      return fold(Event(session: id, t: nowMs(), kind: kind, data: data))
     }
   }
 
   /// Appends an event to the log and folds it into the session's facts. It
   /// throws, and changes nothing, when the store can't keep the event.
   @discardableResult
-  func recordStored(_ id: String, _ kind: String, _ data: JSON = [:], ranAt: Int64? = nil) throws -> Event {
-    fold(try store.append(Event(session: id, t: nowMs(), kind: kind, data: data)), ranAt: ranAt)
+  func recordStored(_ id: String, _ kind: String, _ data: JSON = [:]) throws -> Event {
+    fold(try store.append(Event(session: id, t: nowMs(), kind: kind, data: data)))
   }
 
-  private func fold(_ event: Event, ranAt: Int64? = nil) -> Event {
+  private func fold(_ event: Event) -> Event {
     let id = event.session
     if var e = entries[id] {
       let calls = e.facts.openCalls.count
@@ -1707,8 +1706,11 @@ public final class Service {
       let answerEndsTurn = e.facts.answerEndsTurn(event)
       // The first end of a claude counts. A host's SessionEnd can arrive after a stop and a relaunch, and a bound from
       // then would hide the keys that the pane dropped since the stop. The app remembers keys only while the session
-      // is live.
-      if event.endsClaude, e.facts.claudeRuns { e.keysLostSince = Self.keysLostSince(event, ranAt: ranAt, e) }
+      // is live. The user typed nothing for a claude that they ended on purpose, and the `/exit` itself must not show
+      // on a card.
+      if event.endsClaude, e.facts.claudeRuns, !event.leavesOnPurpose, !leftOnPurpose(event) {
+        e.keysLostSince = Self.keysLostSince(event, e) ?? e.keysLostSince
+      }
       e.facts.apply(event)
       // sbd can miss the start of a turn, so an event that ends one counts when the facts show no turn too. A claude
       // that exited submits nothing, and a new time would refuse the end of a conversation after its claude stopped.
@@ -1735,23 +1737,26 @@ public final class Service {
     return event
   }
 
-  /// The `keysLostSince` of the claude that `event` ends. claude reads no keys once its SessionEnd hook runs, so the
-  /// time at which the hook's process started serves. That event's own time can be later than the end of claude,
-  /// because sbd takes it after the hook reached sbd and waited for the state queue, and `applyHostEvent` moves it to
-  /// the time of the session's last event. sbd records `exited` when it notices the exit and `stopped` after the
-  /// signal's command returns, so the last time at which sbd knows that claude ran stands in for those.
-  private static func keysLostSince(_ event: Event, ranAt: Int64?, _ e: Entry) -> Int64? {
-    let ran = [e.seenRunning, e.facts.lastLaunch].compactMap(\.self).max()
-    switch event.kind {
-    case "exited": return ran
-    case "SessionEnd":
-      let at = ranAt ?? event.t
-      // A hook that seems older than the last launch is the hook of an earlier claude, or its time is too early. Its
-      // time would put text of the claude before on a card. The event ends `claudeRuns` either way, so no later
-      // `exited` can set the value for the launched claude.
-      return at < (e.facts.lastLaunch ?? at) ? ran : at
-    default: return ran.map { min($0, event.t) } ?? event.t
+  /// Whether `event` is the `exited` of a claude on a host whose `/exit` or `/logout` SessionEnd waits for its turn in
+  /// `hostEvents`. sbd read the dead pane before it applied the hook.
+  private func leftOnPurpose(_ event: Event) -> Bool {
+    guard event.kind == "exited", let waiting = hostEvents[event.session]?.payloads.values else { return false }
+    return waiting.contains {
+      Event(session: event.session, t: 0, kind: HostHook.kind($0) ?? "", data: $0).leavesOnPurpose
     }
+  }
+
+  /// The `keysLostSince` of the claude that `event` ends, or nil when sbd knows no time at which that claude ran. No
+  /// event's own time says when claude stopped reading keys: a hook can arrive late or carry a host's clock, and sbd
+  /// records `exited` when it notices the exit. So the last read that showed claude running stands in. That read can
+  /// show a claude that already runs its shutdown, which takes up to `shutdownMs`. A stop needs no such margin. sbd
+  /// holds the state queue from its signal to the `stopped`, so it takes no read that began after the signal.
+  private static func keysLostSince(_ event: Event, _ e: Entry) -> Int64? {
+    let launch = e.facts.lastLaunch
+    if event.kind == "stopped" {
+      return [e.seenRunning, launch].compactMap(\.self).max().map { min($0, event.t) } ?? event.t
+    }
+    return [e.seenRunning.map { $0 - shutdownMs }, launch].compactMap(\.self).max()
   }
 
   /// Runs after each verdict sbd computes for a session: after an event, on
@@ -2388,12 +2393,9 @@ public final class Service {
     session.manualMode == true ? [] : settings.args(current: config.claudeArgs)
   }
 
-  /// Ends an open startup dialog's card, and records `exited` for a claude that ended without a hook. A SessionEnd of
-  /// a host that waits for its turn is applied first, so it is not taken for a missing hook. It does nothing while
-  /// claude runs or starts, or while sbd can't read its host.
+  /// Ends an open startup dialog's card, and records `exited` for a claude that ended without a hook. Call it only
+  /// when `claudeState` is `.stopped`.
   func noteExit(_ id: String, now: Int64) {
-    guard claudeState(id) == .stopped else { return }
-    applyWaitingHostEvents(id)
     // Exit typed in the terminal, a stop, or a crash ends claude at a startup dialog.
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     // A claude that dies before its SessionStart while its launch prompt is pending needs the event too. Without it,

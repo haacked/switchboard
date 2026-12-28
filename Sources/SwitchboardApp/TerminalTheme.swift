@@ -90,7 +90,10 @@ final class ThemedTerminalView: LocalProcessTerminalView {
       // change count. So one read serves the program and the record. `pasteText` sends what `super.paste` sends for
       // the same text, because the app's terminals grant no Kitty clipboard service.
       let text = clipboardText() ?? ""
-      unmarkText()
+      // `super.paste` ends the marked text and forgets the key whose text SwiftTerm still expects under the Kitty
+      // keyboard protocol. An empty marked text does both, and `unmarkText` keeps the key.
+      let none = NSRange(location: NSNotFound, length: 0)
+      setMarkedText("", selectedRange: none, replacementRange: none)
       pasteText(text)
       if !text.isEmpty { passed(.paste(text)) }
       return

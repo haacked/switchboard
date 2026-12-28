@@ -436,6 +436,12 @@ public struct Event: Codable, Equatable, Sendable {
 
   /// Whether the event is the SessionEnd of `/clear` or `/resume`. claude keeps running across both.
   public var keepsClaude: Bool { kind == "SessionEnd" && ["clear", "resume"].contains(data["reason"]?.string) }
+
+  /// Whether the event is the SessionEnd of a claude that the user ended in claude, such as with `/exit`. Claude
+  /// Code gives every other end, a crash that still runs the hook included, the reason `other` or a newer one.
+  public var leavesOnPurpose: Bool {
+    kind == "SessionEnd" && !fromSubagent && ["prompt_input_exit", "logout"].contains(data["reason"]?.string)
+  }
 }
 
 /// What `sb ls` and the GUI show for a session.
@@ -491,9 +497,11 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// before the first launch, and an sbd that predates it sends nil.
   public var launch: Int64?
   /// The earliest time from which the Claude pane can have dropped the user's keys, because the session's last claude
-  /// ended. It can be a little before that end, so claude may have read some of what the user typed from then on. It
-  /// changes only when a claude ends. It is on sbd's clock, also for a session on a host. It is nil until this run of
-  /// sbd saw a claude end, and an sbd that predates it sends nil.
+  /// ended. It is the start of sbd's last read that showed that claude running, less 3 s for an end that sbd did not
+  /// cause, and never before the claude's launch. So claude may have read some of what the user typed from then on.
+  /// It changes only when a claude that sbd saw running ends, and not when the user ended it in claude, such as
+  /// with `/exit`. It is on sbd's clock, also for a session on a host. It is nil until this run of sbd saw such an
+  /// end, and an sbd that predates it sends nil.
   public var keysLostSince: Int64?
   /// True while a terminal shows the session's Claude pane.
   public var attached: Bool

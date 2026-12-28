@@ -176,7 +176,6 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// Why the reconcile last failed, and the connection it failed on.
   private var reconcileFailure: (epoch: Int, text: String)?
   private var lastClockOffsetMs: Int64?
-  private var lastEarliestClockOffsetMs: Int64?
   /// One setup runs at a time.
   private let setup = NSLock()
 
@@ -235,20 +234,6 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
   /// This Mac's clock minus the host's, as the last setup measured it on any connection.
   var clockOffsetMs: Int64? { lock.withLock { lastClockOffsetMs } }
-
-  /// The lowest value that this Mac's clock minus the host's can have after the last setup. `clockOffsetMs` holds the
-  /// time that the setup took after the host read its clock. This offset holds none of it, because it starts from
-  /// this Mac's clock just before the setup's command left. So a time of the host that it moves to this Mac's clock is
-  /// never after the moment that the host meant.
-  var earliestClockOffsetMs: Int64? { lock.withLock { lastEarliestClockOffsetMs } }
-
-  /// Keeps the offset that a setup measured when it answered, `roundTripMs` after its command left.
-  func noteClock(offsetMs: Int64, roundTripMs: Int64) {
-    lock.withLock {
-      lastClockOffsetMs = offsetMs
-      lastEarliestClockOffsetMs = offsetMs - max(0, roundTripMs)
-    }
-  }
 
   private func unread(_ why: String) -> HostUnread { HostUnread(hostName: name, why: why) }
 
@@ -574,7 +559,6 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
   private func runSetup(epoch: Int) throws -> BoxFacts {
     let r: CommandResult
-    let sent = nowMs()
     do {
       r = try machine.run(
         "/bin/sh", ["-c", Self.setupScript, "sb", config.tmux ?? "", TerminalHost.configText, config.shell ?? ""],
@@ -583,9 +567,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
       throw unread("setup got no answer: \(error)")
     }
     guard r.status == 0 else { throw APIError("setup on \(name) failed: \(r.problem)") }
-    let answered = nowMs()
-    let facts = try BoxFacts.parse(Data(r.stdout.utf8), epoch: epoch, host: config, now: answered)
-    noteClock(offsetMs: facts.clockOffsetMs, roundTripMs: answered - sent)
+    let facts = try BoxFacts.parse(Data(r.stdout.utf8), epoch: epoch, host: config, now: nowMs())
+    lock.withLock { lastClockOffsetMs = facts.clockOffsetMs }
     try setUpHooks(facts)
     return facts
   }

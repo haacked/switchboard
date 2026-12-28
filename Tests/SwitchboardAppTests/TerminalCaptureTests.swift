@@ -446,6 +446,25 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     #expect(pane.clipboardReads == 1)
   }
 
+  /// SwiftTerm keeps a key whose text it expects, and encodes the next single character as that key. A key that
+  /// arrives during a hold stays so, because the hold takes its text. SwiftTerm's own paste forgets the key.
+  @Test func aPasteIntoARunningPaneForgetsTheKeyThatWaitsForItsText() async throws {
+    let pane = Pane(holding: true)
+    defer { pane.program.close() }
+    try await pane.program.start()
+    // Kitty `reportAllKeys` without `reportText`.
+    pane.terminal.feed(text: "\u{1B}[>8u")
+    pane.clipboard = "fix the build"
+    pane.terminal.keyDown(with: try Press.letter.event(in: pane.window))
+    pane.holding = false
+
+    let pasted = try await pane.program.bytes { pane.terminal.paste(self) }
+    let sent = try await pane.program.bytes { pane.terminal.insertText("é", replacementRange: noRange) }
+
+    #expect(pasted == "fix the build")
+    #expect(sent == "é")
+  }
+
   @Test func composingInARunningPaneSendsTheCommittedText() async throws {
     let pane = Pane()
     defer { pane.program.close() }
