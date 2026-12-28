@@ -294,8 +294,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var dependencies: [Dependency] = []
   /// What a docket row's `docket` events say.
   public var docket = DocketStatus()
-  /// The last merge that sbd ran.
-  public var merge: MergeAttempt?
+  /// The last merge that sbd ran. The box keeps `SessionFacts` small enough for the server threads' stacks.
+  public var merge: Box<MergeAttempt>?
   /// The last review request that sbd ran. The box keeps `SessionFacts` small enough for the server threads' stacks.
   public var reviewRequest: Box<ReviewRequestAttempt>?
   /// The Inbox item that the user acknowledged during this turn. The box keeps `SessionFacts` small enough for the
@@ -713,7 +713,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case "dependencies":
       dependencies = d["dependencies"].flatMap { try? JSONCoding.convert($0, to: [Dependency].self) } ?? []
     case "merge":
-      merge = try? JSONCoding.convert(event.data, to: MergeAttempt.self)
+      merge = (try? JSONCoding.convert(event.data, to: MergeAttempt.self)).map(Box.init)
     case ReviewRequestAttempt.event:
       reviewRequest = (try? JSONCoding.convert(event.data, to: ReviewRequestAttempt.self)).map(Box.init)
     case GroupContext.heardEvent:
