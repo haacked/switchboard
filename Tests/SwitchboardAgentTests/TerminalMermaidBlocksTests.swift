@@ -444,12 +444,8 @@ private let longRows = [
         == [code(2...4, whole, isMermaid: false)])
   }
 
-  /// Each row is a cut line or half of one, so the number of ways to read the rows doubles about every other row.
-  ///
   /// The search runs on another thread, because a slow one can take hours and a test can't stop it.
-  @Test func linesThatRepeatAnEllipsisMatchQuickly() {
-    let source = Array(repeating: "wait… wait…", count: 60).joined(separator: "\n")
-    let rows = screenCutByBottom(["  mermaid"] + Array(repeating: "  wait…", count: 30))
+  private func findWithin10Seconds(rows: [String], source: String) -> [TerminalBlock]? {
     let messages = [message(source)]
     let found = OSAllocatedUnfairLock<[TerminalBlock]?>(initialState: nil)
     let done = DispatchSemaphore(value: 0)
@@ -458,8 +454,25 @@ private let longRows = [
       found.withLock { $0 = blocks }
       done.signal()
     }
-    #expect(done.wait(timeout: .now() + 10) == .success, "the search still runs after 10 seconds")
-    #expect(found.withLock { $0 } == [code(2...32, source)])
+    guard done.wait(timeout: .now() + 10) == .success else {
+      Issue.record("The search still runs after 10 seconds")
+      return nil
+    }
+    return found.withLock { $0 }
+  }
+
+  /// Each row shows half of a line, and could be cut there.
+  @Test func linesThatRepeatAnEllipsisMatchQuickly() {
+    let source = Array(repeating: "wait… wait…", count: 60).joined(separator: "\n")
+    let rows = screenCutByBottom(["  mermaid"] + Array(repeating: "  wait…", count: 30))
+    #expect(findWithin10Seconds(rows: rows, source: source) == [code(2...32, source)])
+  }
+
+  /// At the top of the screen, the rows can start at each of the source's lines.
+  @Test func manyEqualLinesAtTheTopMatchQuickly() {
+    let source = Array(repeating: "0,", count: 20_000).joined(separator: "\n")
+    let rows = screenCutByTop(Array(repeating: "  0,", count: 60))
+    #expect(findWithin10Seconds(rows: rows, source: source) == [code(0...59, source)])
   }
 
   // MARK: - Diagrams that differ where the rows show all of both
@@ -487,5 +500,353 @@ private let longRows = [
     let source = Self.body + "\n\n  B --> C[Payment complete]"
     let rows = padded(["", "    B --> C[Payment complete]", "", "  Done."])
     #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [])
+  }
+
+  // MARK: - Blank rows
+
+  private static let longPrint = "print(\"" + String(repeating: "x", count: 70)
+
+  /// Two fences with a blank row between them, and older fences that hold both statements on adjacent lines.
+  @Test(arguments: [true, false])
+  func aBlankRowEndsABlockWhoseSourceHasNoBlankLineThere(cut: Bool) {
+    let first = cut ? Self.longPrint + "one\")" : "print(\"one\")"
+    let second = "print(\"done\")"
+    let start = cut ? Self.longPrint : "print(\""
+    let joined = ["one", "two"].map { message("\(start)\($0)\")\n\(second)", language: "swift") }
+    let reply = "Run both:\n\n```swift\n\(first)\n```\n\n```swift\n\(second)\n```\n\nDone."
+    let rows = screen(["  \(cut ? Self.longPrint + "…" : first)", "", "  \(second)"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [reply] + joined) == [
+        code(2...2, first, isMermaid: false), code(4...4, second, isMermaid: false),
+      ])
+  }
+
+  /// The longer chart has `blankLines` blank lines where the bottom of the screen shows `blankRows` blank rows. It
+  /// fits the rows unless they show more blank rows than it has blank lines.
+  @Test(arguments: [(1, 0, true), (1, 1, false), (1, 2, false), (2, 1, true), (2, 2, false), (3, 2, true)])
+  func aBlankRowAtTheBottomIsOneBlankLineOfALongerDiagram(blankRows: Int, blankLines: Int, isMermaid: Bool) {
+    let longer = Self.pie + String(repeating: "\n", count: blankLines + 1) + "  \"B\": 2"
+    let rows = screenCutByBottom(["  mermaid", "  pie", "    \"A\": 1"] + Array(repeating: "", count: blankRows))
+    for messages in [[message(longer), message(Self.pie)], [message(Self.pie + "\n"), message(longer)]] {
+      #expect(TerminalBlocks.find(rows: rows, messages: messages).map(\.isMermaid) == [isMermaid])
+    }
+  }
+
+  @Test func aDiagramWithMoreBlankRowsThanItsSourceHasBlankLinesDoesNotMatch() {
+    let source = "graph TD\n  A --> B\n\n  B --> C"
+    let rows = screen(["  mermaid", "  graph TD", "    A --> B", "", "", "    B --> C"])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [])
+  }
+
+  // MARK: - Rows and source lines
+
+  /// The row `AB` is one line of the first graph. It is not the lines `A` and `B` of the second.
+  @Test(arguments: [true, false])
+  func aRowIsNotTwoSourceLines(oneLineIsNewer: Bool) {
+    let oneLine = "graph TD\n  AB"
+    let messages = [message(oneLine), message("graph TD\n  A\n  B\n  A --> B")]
+    let rows = screenCutByBottom(["  mermaid", "  graph TD", "    AB"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: oneLineIsNewer ? messages : messages.reversed()) == [
+        code(2...4, oneLine)
+      ])
+  }
+
+  /// A line separator inside a line of the fence starts no new line.
+  @Test func aRowShowsALineThatHoldsALineSeparator() {
+    let source = "let first = 1\u{2028}let second = 2"
+    let rows = screen(["  let first = 1 let second = 2"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(source, language: "swift")]) == [
+        code(2...2, source, isMermaid: false)
+      ])
+  }
+
+  /// The rows start inside a wrapped line, and a blank line is between them and the block's end.
+  @Test func theEndOfAWrappedDrawingWithABlankLineMatchesAtTheTop() {
+    let rows = screenCutByTop(["  when drawn?}", "", "    B --> C[End]"])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(longDiagram)]) == [code(0...2, longDiagram)])
+  }
+
+  // MARK: - White space that wraps to a row of its own
+
+  private static let longURL = "https://example.com/" + String(repeating: "x", count: 56)
+
+  /// The indented URL fits a row only without its indentation, so a pane that wraps lines leaves a blank row above it.
+  @Test func indentationOnARowOfItsOwnKeepsTheCopy() {
+    let source = "curl -sSL \\\n    \(Self.longURL)\necho done"
+    let rows = screen(["  curl -sSL \\", "", "  \(Self.longURL)", "  echo done"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(source, language: "bash")]) == [
+        code(2...5, source, isMermaid: false)
+      ])
+  }
+
+  @Test func aSpaceAfterALineAsWideAsThePaneKeepsTheCopy() {
+    let first = "let a = \"" + String(repeating: "x", count: 68) + "\""
+    let source = "\(first) \nlet b = 2"
+    let rows = screen(["  \(first)", "", "  let b = 2"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(source, language: "swift")]) == [
+        code(2...4, source, isMermaid: false)
+      ])
+  }
+
+  /// Both kinds of blank row are between the lines.
+  @Test func aBlankLineBesideARowOfWhiteSpaceKeepsTheCopy() {
+    let source = "curl -sSL \\\n\n    \(Self.longURL)"
+    let rows = ["  curl -sSL \\", "", "", "  \(Self.longURL)"]
+    let messages = [message(source, language: "bash")]
+    #expect(TerminalBlocks.find(rows: screen(rows), messages: messages) == [code(2...5, source, isMermaid: false)])
+    #expect(
+      TerminalBlocks.find(rows: screenCutByTop(rows), messages: messages) == [code(0...3, source, isMermaid: false)])
+  }
+
+  /// The top of the screen hides the block's first line, and the rows start inside a wrapped line.
+  @Test func theEndOfADrawingWithARowOfWhiteSpaceMatchesAtTheTop() {
+    let source = "echo first second\n    \(Self.longURL)\necho done"
+    let rows = screenCutByTop(["  second", "", "  \(Self.longURL)", "  echo done"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(source, language: "bash")]) == [
+        code(0...3, source, isMermaid: false)
+      ])
+  }
+
+  /// The blank row can be the wrapped indentation of the longer diagram's last line, or the end of the shorter one.
+  @Test(arguments: [true, false])
+  func aDiagramAboveARowOfWhiteSpaceIsNotMermaid(longerIsNewer: Bool) {
+    let short = "graph TD\n  A --> B"
+    let end = "click_A_https://example.com/" + String(repeating: "x", count: 48)
+    let longer = short + "\n    " + end
+    let messages = longerIsNewer ? [message(longer), message(short)] : [message(short), message(longer)]
+    let rows = ["  mermaid", "  graph TD", "    A --> B", "", "  " + end]
+    for rows in [screen(rows), screenCutByBottom(Array(rows.dropLast()))] {
+      #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, short, isMermaid: false)])
+    }
+    #expect(
+      TerminalBlocks.find(rows: screen(rows), messages: [message(longer)]) == [code(2...6, longer, isMermaid: false)])
+  }
+
+  /// The older diagram holds both blocks. Its long line is above the screen, or fits the pane.
+  @Test(arguments: [true, false])
+  func anOlderDiagramThatJoinsTwoBlocksDoesNotOpen(longLineIsAboveTheScreen: Bool) {
+    let last = longLineIsAboveTheScreen ? "make build-all" : String(repeating: "\u{2265}", count: 45)
+    let chart =
+      longLineIsAboveTheScreen
+      ? "graph TD\n  %% \(String(repeating: "x", count: 90))\n  A[Start here] --> B" : "graph TD\n  A[Start here] --> B"
+    let reply = "Draw:\n\n```mermaid\n\(chart)\n```\n\n```\n\(last)\n```\n\nDone."
+    let rows = screenCutByTop(["    A[Start here] --> B", "", "  " + last])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [reply, message(chart + "\n" + last)]) == [
+        code(0...0, chart, isMermaid: false), code(2...2, last, isMermaid: false),
+      ])
+  }
+
+  /// The first row with text is a word without its indentation, so the row doesn't show the margin.
+  @Test(arguments: [74, 75, 76, 77])
+  func wrappedIndentationAboveTheFirstLineKeepsTheCopy(length: Int) {
+    let url = "https://example.com/" + String(repeating: "x", count: length - 20)
+    let source = "    \(url)\n    \(url)\nend"
+    let rows = screen(["", "  " + url, "", "  " + url, "  end"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(source, language: "bash")]) == [
+        code(3...6, source, isMermaid: false)
+      ])
+  }
+
+  /// The rows of a list item wrap to column 2, left of the item's margin.
+  @Test func theEndOfAWrappedListItemKeepsTheCopyAtTheTop() {
+    let url = "https://example.com/" + String(repeating: "x", count: 55)
+    let source = "curl \(String(repeating: "x", count: 50)) --header token_abcdef\n  \(url)\nend"
+    let indented = source.split(separator: "\n").map { "   " + $0 }.joined(separator: "\n")
+    let rows = screenCutByTop(["  token_abcdef", "", "  " + url, "     end"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: ["1. Do it:\n\n   ```bash\n\(indented)\n   ```"]) == [
+        code(0...3, source, isMermaid: false)
+      ])
+  }
+
+  /// The longer diagram's next line fits the pane, so a blank row can't be its indentation.
+  @Test func aBlankLastRowIsNotTheIndentationOfALineThatFits() {
+    let short = "graph TD\n  A --> B"
+    let rows = screenCutByBottom(["  mermaid", "  graph TD", "    A --> B", ""])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(short + "\n      B --> C"), message(short)]).map(\.isMermaid)
+        == [true])
+  }
+
+  /// The rows below the blank row are cut, so the pane doesn't wrap, and the older diagram has no blank line there.
+  @Test func aBlankRowAboveACutRowIsNotWhiteSpaceThatWrapped() {
+    let short = "graph TD\n  A --> B"
+    let url = "https://example.com/" + String(repeating: "x", count: 90)
+    let reply = "Draw:\n\n```mermaid\n\(short)\n```\n\n```\n\(url)\n```\n\nDone."
+    let rows = screen(["  mermaid", "  graph TD", "    A --> B", "", "  \(url.prefix(77))…"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [reply, message(short + "\n  " + url)]) == [
+        code(2...4, short), code(6...6, url, isMermaid: false),
+      ])
+  }
+
+  @Test(arguments: [true, false])
+  func aBlankRowAboveACutRowTellsTwoDiagramsApart(shownIsNewer: Bool) {
+    let end = "    note_" + String(repeating: "x", count: 80)
+    let shown = "graph TD\n  A --> B\n\n" + end
+    let messages = [message(shown), message("graph TD\n  A --> B\n" + end)]
+    let rows = screen(["  mermaid", "  graph TD", "    A --> B", "", "  \(end.prefix(77))…"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: shownIsNewer ? messages : messages.reversed()) == [code(2...6, shown)])
+  }
+
+  /// The second line fits the pane beside the margin, so the older fence would show no blank row.
+  @Test func theIndentationOfTheFirstRowIsNotTheMargin() {
+    let first = String(repeating: " ", count: 12) + "first_call()"
+    let second = "    second_call(" + String(repeating: "x", count: 56) + ")"
+    let reply = "Run both:\n\n```swift\n\(first)\n```\n\n```swift\n\(second)\n```\n\nDone."
+    let rows = screen(["  " + first, "", "  " + second])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [reply, message(first + "\n" + second, language: "swift")]) == [
+        code(2...2, first, isMermaid: false), code(4...4, second, isMermaid: false),
+      ])
+  }
+
+  @Test func aLineOfArrowsThatFitsThePaneDoesNotWrap() {
+    let end = "  A[\"" + String(repeating: "→", count: 45) + "\"]"
+    let shown = "graph TD\n  A --> B\n\n" + end
+    let messages = [message("graph TD\n  A --> B\n" + end), message(shown)]
+    let rows = screen(["  mermaid", "  graph TD", "    A --> B", "", "  " + end])
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...6, shown)])
+  }
+
+  /// A list item's own indentation can wrap to a row of its own.
+  @Test func aRowOfWhiteSpaceInAListItemKeepsTheCopy() {
+    let list = "1. Do it:\n\n   ```bash\n   run it:\n   \(Self.longURL)x\n   ```"
+    let rows = padded(["\u{23FA} 1. Do it:", "", "     run it:", "", "  \(Self.longURL)x", "", "  Done."])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [list]) == [
+        code(2...4, "run it:\n\(Self.longURL)x", isMermaid: false)
+      ])
+  }
+
+  /// A drawing wraps only at an ordinary space.
+  @Test(arguments: ["\u{3000}", "\u{A0}", "\t"])
+  func aLongWordWithOtherWhiteSpaceKeepsTheCopy(space: String) {
+    let word = String(repeating: "x", count: 40) + space + String(repeating: "x", count: 35)
+    let source = "run it:\n    " + word
+    let rows = screen(["  run it:", "", "  " + word])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(source, language: "bash")]) == [
+        code(2...4, source, isMermaid: false)
+      ])
+  }
+
+  // MARK: - Two ellipses at a cut
+
+  private static let wideRowPrefix = "Alice->>Bob: " + String(repeating: "x", count: 63)
+
+  /// A cut adds two `…` only before a wide character, so the row is not a cut of the line that goes on in ASCII.
+  @Test(arguments: [true, false])
+  func twoEllipsesAreNotTheCutOfALineThatGoesOnInASCII(shownIsNewer: Bool) {
+    let shown = "sequenceDiagram\n\(Self.wideRowPrefix)… taking longer"
+    let messages = [message(shown), message("sequenceDiagram\n\(Self.wideRowPrefix)different ending")]
+    let rows = screen(["  mermaid", "  sequenceDiagram", "  \(Self.wideRowPrefix)……"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: shownIsNewer ? messages : messages.reversed()) == [code(2...4, shown)])
+  }
+
+  @Test func twoEllipsesCanBeTheCutOfALineThatGoesOnInWideCharacters() {
+    let endings = ["… taking longer", "日本語のラベルです"]
+    let messages = endings.map { message("sequenceDiagram\n\(Self.wideRowPrefix)\($0)") }
+    let rows = screen(["  mermaid", "  sequenceDiagram", "  \(Self.wideRowPrefix)……"])
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [])
+  }
+
+  /// The first character that the cut hides is a space of two cells.
+  @Test(arguments: ["see details below", "ABC"])
+  func twoEllipsesCanBeTheCutAtAWideSpace(hidden: String) {
+    let source = "sequenceDiagram\n\(Self.wideRowPrefix)\u{3000}\(hidden)"
+    let rows = screen(["  mermaid", "  sequenceDiagram", "  \(Self.wideRowPrefix)……"])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...4, source)])
+  }
+
+  /// The other line ends in a character of one cell, which fits where the row shows the first `…`.
+  @Test(arguments: ["…", "é", "—", "│"], [true, false])
+  func twoEllipsesAreNotTheCutOfALineThatEndsInANarrowCharacter(last: String, shownIsNewer: Bool) {
+    let shown = "sequenceDiagram\n\(Self.wideRowPrefix)… taking longer"
+    let messages = [message(shown), message("sequenceDiagram\n\(Self.wideRowPrefix)\(last)")]
+    let rows = screen(["  mermaid", "  sequenceDiagram", "  \(Self.wideRowPrefix)……"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: shownIsNewer ? messages : messages.reversed()) == [code(2...4, shown)])
+  }
+
+  /// The line is one cell wider than the pane.
+  @Test func aCutThatHidesOnlySpacesMatches() {
+    let source = "sequenceDiagram\n\(Self.wideRowPrefix)   \nBob->>Alice: Done"
+    let rows = screen(["  mermaid", "  sequenceDiagram", "  \(Self.wideRowPrefix) …", "  Bob->>Alice: Done"])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...5, source)])
+  }
+
+  /// The other line ends in spaces that fit the pane, so the row's `…` can't be its cut.
+  @Test(arguments: [true, false])
+  func anEllipsisInsideThePaneIsNotACutOfSpaces(shownIsNewer: Bool) {
+    let shown = "graph TD\n  A --> B: Loading…"
+    let messages = [message(shown), message("graph TD\n  A --> B: Loading  ")]
+    let rows = screen(["  mermaid", "  graph TD", "    A --> B: Loading…"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: shownIsNewer ? messages : messages.reversed()) == [code(2...4, shown)])
+  }
+
+  /// The lines differ only in a space, so the rows show all of both without a cut.
+  @Test func linesThatDifferInASpaceBeforeTheirLastEllipsisCopyTheNewestAndAreNotMermaid() {
+    let prefix = "sequenceDiagram\nAlice->>Bob: " + String(repeating: "x", count: 64)
+    let rows = screen(["  mermaid", "  sequenceDiagram", "  Alice->>Bob: \(String(repeating: "x", count: 64))…"])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(prefix + " …"), message(prefix + "…")]) == [
+        code(2...4, prefix + " …", isMermaid: false)
+      ])
+  }
+
+  // MARK: - A label at the bottom of the screen
+
+  /// The bottom of the screen hides the code of a fence whose language is the first line of a diagram.
+  @Test(arguments: [(1, 0, false), (1, 1, false), (0, 1, true), (1, 2, true)])
+  func aLabelAboveHiddenCodeIsNotTheFirstLineOfADiagram(leadingBlankLines: Int, blankRows: Int, isMermaid: Bool) {
+    let diagram = "sequenceDiagram\n\n\nAlice->>Bob: Old"
+    let labelled = String(repeating: "\n", count: leadingBlankLines) + "Alice->>Bob: Third"
+    let rows = screenCutByBottom(["  sequenceDiagram"] + Array(repeating: "", count: blankRows))
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(labelled, language: "sequenceDiagram"), message(diagram)])
+        == [code(2...(2 + blankRows), diagram, isMermaid: isMermaid)])
+  }
+
+  /// The finding's sources. The newer diagram has no blank line below its first line.
+  @Test func aLabelAndABlankRowAtTheBottomDoNotOpenAnEarlierDiagram() {
+    let old = "sequenceDiagram\n\nAlice->>Bob: Old"
+    let messages = [
+      message("\nAlice->>Bob: Third", language: "sequenceDiagram"), message("sequenceDiagram\nAlice->>Bob: Newer"),
+      message(old),
+    ]
+    let rows = screenCutByBottom(["  sequenceDiagram", ""])
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...3, old, isMermaid: false)])
+  }
+
+  // MARK: - Indentation as wide as the pane
+
+  /// A pane of 24 columns that wraps lines draws 22 spaces of indentation as a blank row.
+  @Test func aRowOfIndentationBelowAWholeDiagramKeepsTheLongerOnePossible() {
+    let short = "graph TD\n  A --> B[Done]"
+    let messages = [message(short + "\n" + String(repeating: " ", count: 22) + "B --> C"), message(short)]
+    let rows = ["  mermaid", "  graph TD", "    A --> B[Done]", ""].map {
+      $0.padding(toLength: 24, withPad: " ", startingAt: 0)
+    }
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: messages) == [code(0...2, short, isMermaid: false)])
+  }
+
+  /// Claude Code 2.1.358 draws a line whose indentation fills the pane as a row with only `…`.
+  @Test func aRowWithOnlyAnEllipsisBelowAWholeDiagramMatchesNothing() {
+    let short = "graph TD\n  A --> B[Done]"
+    let messages = [message(short + "\n" + String(repeating: " ", count: 22) + "B --> C"), message(short)]
+    let rows = screenCutByBottom(["  mermaid", "  graph TD", "    A --> B[Done]", "                       …"])
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [])
   }
 }
