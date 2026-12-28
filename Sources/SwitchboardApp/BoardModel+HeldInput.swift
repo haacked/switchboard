@@ -156,14 +156,14 @@ extension BoardModel {
   }
 
   /// Keeps what the user typed into the pane of a claude that had ended, for the user to copy. claude may have read
-  /// some of it, so sbd doesn't type it again. Call it before `allSessions` takes `list`. A new `keysLostSince` says
+  /// some of it, so sbd doesn't type it again. Call it before `allSessions` takes `list`. A new `keysLostEnd` says
   /// that a claude ended, and `live` can't, because a claude that started again since then makes it true.
   func keepLostInput(_ list: [SessionSummary]) {
     guard !held.tails.isEmpty else { return }
     var tails: [String: TypedTail] = [:]
     for s in list {
       guard let tail = held.tails[s.id] else { continue }
-      if let since = s.keysLostSince, allSessions.first(where: { $0.id == s.id })?.keysLostSince != since {
+      if let since = s.keysLostSince, allSessions.first(where: { $0.id == s.id })?.keysLostEnd != s.keysLostEnd {
         if let text = tail.text(since: since) { keep(text, Self.lostInput, continues: false, s.id) }
       } else {
         tails[s.id] = tail

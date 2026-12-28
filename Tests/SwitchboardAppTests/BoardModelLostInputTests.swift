@@ -13,18 +13,22 @@ import Testing
   // MARK: Fixtures
 
   /// A session as a list shows it while its claude runs.
-  private func running(_ id: String = "a", launch: Int64 = 1, lostSince: Int64? = nil) -> SessionSummary {
+  private func running(_ id: String = "a", launch: Int64 = 1, lostSince: Int64? = nil, end: Int64? = nil)
+    -> SessionSummary
+  {
     var s = needsItem(id, state: .waiting)
     s.launch = launch
     s.keysLostSince = lostSince
+    s.keysLostEnd = end ?? lostSince
     return s
   }
 
   /// A session as a list shows it once sbd recorded the exit of its claude.
-  private func ended(_ id: String = "a", launch: Int64 = 1, lostSince: Int64?) -> SessionSummary {
+  private func ended(_ id: String = "a", launch: Int64 = 1, lostSince: Int64?, end: Int64? = nil) -> SessionSummary {
     var s = stoppedSession(id)
     s.launch = launch
     s.keysLostSince = lostSince
+    s.keysLostEnd = end ?? lostSince
     return s
   }
 
@@ -129,6 +133,20 @@ import Testing
   }
 
   // MARK: One card for each exit
+
+  /// claude can look live again after it died, so the user types into the dead pane twice.
+  @Test func aLaterExitWithTheSameBoundAddsWhatTheUserTypedSince() {
+    let model = makeModel([running()])
+    let crash = nowMs()
+    type(.text("one"), in: model)
+    list(running(lostSince: crash, end: 1), in: model)
+    type(.text("two"), in: model)
+
+    list(ended(lostSince: crash, end: 3), in: model)
+
+    #expect(model.held.kept["a"]?.text == "one\ntwo")
+    #expect(tail(model) == nil)
+  }
 
   @Test func theSameListAndALaterOneWithTheSameBoundAddNothing() {
     let model = makeModel([running()])

@@ -148,6 +148,8 @@ public final class Service {
     var seenRunning: Int64?
     /// See `SessionSummary.keysLostSince`.
     var keysLostSince: Int64?
+    /// See `SessionSummary.keysLostEnd`.
+    var keysLostEnd: Int64?
     /// When a tool call last left `facts.openCalls`, by sbd's clock. Claude saves the call's result only after sbd
     /// answers the hook that ended it.
     var lastCallEnd: Int64?
@@ -627,6 +629,8 @@ public final class Service {
   var removeDoneAfterDays: Int
   /// When this sbd started, in ms since the epoch.
   let startedAt = nowMs()
+  /// The last `keysLostEnd` that sbd gave out. It starts at the clock, so that a restarted sbd repeats none.
+  private lazy var claudeEnds = startedAt
   var autoRemoval = AutoRemoval()
   /// The `operator` settings that the tick last read, with config.json's modification time then.
   var cachedOperatorSettings: (modified: Date?, settings: OperatorSettings)?
@@ -1709,10 +1713,12 @@ public final class Service {
       // is live. The user typed nothing for a claude that they ended on purpose, and the `/exit` itself must not show
       // on a card.
       if event.endsClaude, e.facts.claudeRuns, !event.leavesOnPurpose, !leftOnPurpose(event) {
-        // The app looks for typed text only when the value changes. A host's SessionStart that waited for its turn can
-        // make a dead claude live again, and no read then moves the bound of its second end.
         if let bound = Self.keysLostSince(event, e) {
-          e.keysLostSince = bound == e.keysLostSince ? bound + 1 : bound
+          e.keysLostSince = bound
+          // A host's SessionStart that waited for its turn can make a dead claude live again. No read then moves the
+          // bound of its second end, so the app needs the number to see that end.
+          claudeEnds += 1
+          e.keysLostEnd = claudeEnds
         }
       }
       e.facts.apply(event)
@@ -2405,20 +2411,8 @@ public final class Service {
     // A claude that dies before its SessionStart while its launch prompt is pending needs the event too. Without it,
     // the session reads Working until `launchPromptWindowMs` passes. So does a claude that dies between the two hooks
     // of `/clear` or `/resume`, because only an end of claude sets `keysLostSince`.
-    guard let facts = entries[id]?.facts,
-      facts.claudeRuns || facts.launchPromptPending(now: now) || lateHookStartedWork(id)
-    else { return }
+    guard let facts = entries[id]?.facts, facts.claudeRuns || facts.launchPromptPending(now: now) else { return }
     record(id, "exited")
-  }
-
-  /// Whether a hook that waited for its turn in `hostEvents` started a turn or a subagent after sbd recorded that its
-  /// claude ended. Work that starts later than that belongs to a claude that the user runs outside the Claude pane.
-  private func lateHookStartedWork(_ id: String) -> Bool {
-    guard let e = entries[id], e.session.host != nil, let exit = e.facts.lastExit else { return false }
-    let facts = e.facts
-    let turn = facts.turnRunning ? facts.turnStarted : nil
-    let subagent = facts.subagents.isEmpty && facts.openCalls.isEmpty ? nil : facts.lastSubagentEvent
-    return [turn, subagent].compactMap(\.self).contains { (0...hostEventWindowMs).contains($0 - exit) }
   }
 
   /// Puts back the prompt of the stopped claude's last launch when claude never read it, before a send or a start
@@ -4703,6 +4697,7 @@ public final class Service {
     out.permissionMode = facts.permissionMode
     out.launch = facts.lastLaunch
     out.keysLostSince = e.keysLostSince
+    out.keysLostEnd = e.keysLostEnd
     if facts.userPromptSinceReply == true { out.replyAnswered = true }
     if facts.jobs > 0 { out.backgroundJobs = facts.jobs }
     if facts.subagentsRunning(now: now) { out.subagents = facts.subagents.count }

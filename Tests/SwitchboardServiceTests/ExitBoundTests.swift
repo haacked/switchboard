@@ -47,18 +47,14 @@ private let id = "s1"
   /// What the session's summary shows.
   private func bound(_ service: Service) -> Int64? { service.queue.sync { service.summary(id).keysLostSince } }
 
+  private func endNumber(_ service: Service) -> Int64? {
+    service.queue.sync { service.summary(id).keysLostEnd }
+  }
+
   private func isLive(_ service: Service) -> Bool? { service.queue.sync { service.entries[id]?.facts.live } }
 
   private func turnRunning(_ service: Service) -> Bool? {
     service.queue.sync { service.entries[id]?.facts.turnRunning }
-  }
-
-  private func works(_ service: Service) -> Bool? {
-    service.queue.sync {
-      service.entries[id].map {
-        $0.facts.turnRunning || !$0.facts.subagents.isEmpty || !$0.facts.openCalls.isEmpty
-      }
-    }
   }
 
   /// Where the session's claude runs.
@@ -466,7 +462,7 @@ private let id = "s1"
 
   private func hostKinds(_ service: Service) throws -> [String] {
     try service.queue.sync {
-      try service.store.events(session: id, kinds: ["exited", "SessionEnd", "Stop", "UserPromptSubmit", "PreToolUse"])
+      try service.store.events(session: id, kinds: ["exited", "SessionEnd", "Stop", "UserPromptSubmit"])
         .map(\.kind)
     }
   }
@@ -535,88 +531,64 @@ private let id = "s1"
     }
   }
 
-  /// The app sends keys to the dead pane again once a late SessionStart makes the session live.
+  /// The app sends keys to the dead pane again once a late SessionStart makes the session live. No read shows claude
+  /// between these ends, so all have the same bound.
   @Test(arguments: DeadPaneFinder.allCases)
-  func aSessionStartReleasedAfterTheExitGivesTheNextExitANewBound(_ finder: DeadPaneFinder) throws {
+  func eachExitAfterALateSessionStartGetsItsOwnNumber(_ finder: DeadPaneFinder) throws {
     try withDeadPaneOnAHost { service, seen, _, readDeadPane in
-      try arrive(
-        service, ["hook_event_name": "SessionStart", "session_id": "u-s1", "source": "compact"], at: seen + 500)
       try readDeadPane()
       try finder.find(service)
-      let first = try #require(bound(service))
-      try releaseWaiting(service)
-      try #require(isLive(service) == true)
+      var ends = [try #require(endNumber(service))]
+      for i in 1...2 {
+        try arrive(
+          service, ["hook_event_name": "SessionStart", "session_id": "u-s1", "source": "compact"],
+          at: seen + 500 + Int64(i))
+        try releaseWaiting(service)
+        try #require(isLive(service) == true)
+        try finder.find(service)
+        ends.append(try #require(endNumber(service)))
+        #expect(isLive(service) == false)
+        #expect(bound(service) == seen - Self.margin)
+      }
 
-      try finder.find(service)
-
-      #expect(try hostKinds(service) == ["exited", "exited"])
-      #expect(isLive(service) == false)
-      #expect(bound(service) == first + 1)
+      #expect(Set(ends).count == 3)
     }
   }
 
-  static let lateWork: [JSON] = [
-    ["hook_event_name": "UserPromptSubmit", "session_id": "u-s1", "prompt": "go"],
-    ["hook_event_name": "PreToolUse", "session_id": "u-s1", "tool_name": "Read", "tool_use_id": "t1"],
-    ["hook_event_name": "SubagentStart", "session_id": "u-s1", "agent_id": "a1"],
-    [
-      "hook_event_name": "PreToolUse", "session_id": "u-s1", "tool_name": "Read", "tool_use_id": "t1",
-      "agent_id": "a1",
-    ],
-  ]
-
-  @Test(arguments: lateWork, DeadPaneFinder.allCases)
-  func workThatALateHookStartsEndsAtTheNextLook(_ payload: JSON, _ finder: DeadPaneFinder) throws {
-    try withDeadPaneOnAHost { service, seen, _, readDeadPane in
-      try arrive(service, payload, at: seen + 500)
-      try readDeadPane()
-      try finder.find(service)
-      let first = bound(service)
-      try releaseWaiting(service)
-      try #require(works(service) == true)
-
-      try finder.find(service)
-      try finder.find(service)
-
-      #expect(works(service) == false)
-      #expect(try hostKinds(service).filter { $0 == "exited" }.count == 2)
-      #expect(bound(service) == first)
-    }
-  }
-
-  /// The user can run claude in the Shell pane, and its hooks name the session too.
-  @Test func aTurnOfAClaudeOutsideTheClaudePaneGoesOn() throws {
+  @Test func anEndOnPurposeKeepsTheNumber() throws {
     let (b, _) = try liveSession()
     record(b.service, "exited")
-    record(b.service, "UserPromptSubmit", ["prompt": "go"])
+    let first = try #require(endNumber(b.service))
 
-    b.service.queue.sync { b.service.noteExit(id, now: nowMs()) }
+    record(b.service, "SessionStart", ["source": "startup"])
+    record(b.service, "SessionEnd", ["reason": "prompt_input_exit"])
 
-    #expect(turnRunning(b.service) == true)
-    #expect(try b.events(id, ["exited"]).count == 1)
+    #expect(endNumber(b.service) == first)
   }
 
-  @Test func aTurnOnAHostThatStartsAfterTheOrderWindowGoesOn() throws {
-    try withDeadPaneOnAHost { service, _, _, readDeadPane in
-      try readDeadPane()
-      try DeadPaneFinder.launch.find(service)
-      service.queue.sync { service.entries[id]?.facts.lastExit = nowMs() - service.hostEventWindowMs - 1_000 }
-      record(service, "UserPromptSubmit", ["prompt": "go"])
-
-      try DeadPaneFinder.launch.find(service)
-
-      #expect(turnRunning(service) == true)
-    }
-  }
-
-  /// The app reads a bound that is earlier than the last one after the Mac's clock went back.
-  @Test func anEndAfterTheClockWentBackGivesTheEarlierBound() throws {
+  /// A new number with the old bound would put text from before this claude on the card.
+  @Test func anEndAtNoKnownTimeKeepsTheNumber() throws {
     let (b, _) = try liveSession()
-    b.service.queue.sync { b.service.entries[id]?.keysLostSince = nowMs() + 3_600_000 }
+    record(b.service, "exited")
+    let first = try #require(endNumber(b.service))
+    record(b.service, "SessionStart", ["source": "startup"])
+    b.service.queue.sync {
+      b.service.entries[id]?.facts.lastLaunch = nil
+      b.service.entries[id]?.seenRunning = nil
+    }
 
     record(b.service, "exited")
 
-    #expect(try #require(bound(b.service)) <= nowMs())
+    #expect(isLive(b.service) == false)
+    #expect(endNumber(b.service) == first)
+  }
+
+  /// The numbers of a restarted sbd are later than those of the one before, because its start is later.
+  @Test func theNumbersStartAtTheTimeOfTheStart() throws {
+    let (b, _) = try liveSession()
+    record(b.service, "exited")
+
+    #expect(endNumber(b.service) == b.service.startedAt + 1)
   }
 
   /// The dead pane releases no waiting hook, so a hook with a lower id that is still on its way keeps its turn.
