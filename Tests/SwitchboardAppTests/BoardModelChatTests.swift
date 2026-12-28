@@ -82,12 +82,12 @@ import Testing
     #expect(model.chatLogs["m"] == log)
   }
 
-  @Test func loadBlockSourcesAsksForClaudesMessagesOnly() async {
-    let sent = await firstRequest { $0.loadBlockSources("w") { _ in } }
+  @Test(arguments: [(SessionKind.work, 20), (.operator, 20), (.operatorChat, 20), (.manager, 50), (.chat, 50)])
+  func loadBlockSourcesAsksForClaudesMessagesOnly(kind: SessionKind, limit: Int) async {
+    let sent = await firstRequest { $0.loadBlockSources("w", kind: kind) { _ in } }
 
     #expect(sent.op == "chat-log")
-    #expect(
-      sent.args == ["session": "w", "role": "assistant", "limit": .number(Double(BoardModel.blockSourceMessageCount))])
+    #expect(sent.args == ["session": "w", "role": "assistant", "limit": .number(Double(limit))])
   }
 
   @Test func loadChatLogAsksForAManagerConversationsLog() async {
@@ -95,6 +95,15 @@ import Testing
 
     #expect(sent.op == "chat-log")
     #expect(sent.args == ["session": "m"])
+  }
+
+  @Test(arguments: SessionKind.allCases)
+  func onlyAProjectChatReadsItsLogForTheDiagramButton(kind: SessionKind) async {
+    let session = ofKind(kind)
+    let model = offlineModel()
+    let sent = await firstSent(model) { model.loadDiagramLog(for: session) }
+
+    #expect(sent.op == (kind == .chat ? "chat-log" : "stop"))
   }
 
   @Test func openChatSelectsAChatThatExistsWithoutAskingSbd() {

@@ -252,12 +252,15 @@ struct SessionView: View {
           ReplyDiagramsButton(texts: model.diagramTexts(for: session), kind: session.kind)
         }
         .task(id: TriageDetail.replyKey(session)) { model.loadReply(session) }
+        .task(id: ManagerStatusStrip.logKey(session)) { model.loadDiagramLog(for: session) }
         TerminalPane(
           command: terminals.attachCommand(.claude),
           onExit: session.host == nil ? nil : { [started = Date()] in reattachRemote(terminals, started: started) },
           takesFocus: model.terminalFocus == session.id,
           onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
-          loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
+          loadBlockSources: { [model, id = session.id, kind = session.kind] done in
+            model.loadBlockSources(id, kind: kind, then: done)
+          },
           stopped: session.showsStoppedClaude,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,

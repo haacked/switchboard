@@ -29,8 +29,8 @@ extension BoardModel {
   }
 
   /// The texts whose Mermaid diagrams the session's Diagram button lists, newest first: the last reply, then each of
-  /// Claude's messages in a Manager conversation's chat log once it has loaded. A diagram stays in the list after a
-  /// later reply that has none. Every other kind of session lists only its last reply.
+  /// Claude's messages in the chat log of a Manager conversation or a project chat once it has loaded. A diagram stays
+  /// in the list after a later reply that has none. Every other kind of session lists only its last reply.
   ///
   /// The app reads the reply and the log at different times, so the log can hold a message that is newer than the
   /// reply. A reply that the log holds therefore keeps its place in the log. The Stop hook's reply keeps the
@@ -38,11 +38,16 @@ extension BoardModel {
   /// how Markdown reads a fence, so the reply's own text stands in the log's place.
   func diagramTexts(for session: SessionSummary) -> [String] {
     let reply = reply(for: session) ?? ""
-    guard session.kind == .manager, let log = chatLogs[session.id] else { return [reply] }
+    guard session.kind.isUserConversation, let log = chatLogs[session.id] else { return [reply] }
     func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     let key = trimmed(reply)
     let logged = log.reversed().filter { $0.role == .assistant }.map { trimmed($0.text) == key ? reply : $0.text }
     return logged.contains(reply) ? logged : [reply] + logged
+  }
+
+  /// Reads a project chat's log for `diagramTexts(for:)`. A Manager conversation's status strip reads its own log.
+  func loadDiagramLog(for session: SessionSummary) {
+    if session.kind == .chat { loadChatLog(session.id) }
   }
 
   /// Ends the conversation. With `new`, it opens a new one in its place and selects it. Without it, the

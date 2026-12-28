@@ -15,8 +15,8 @@ struct TerminalPane: NSViewRepresentable {
   /// When true, Shift+Return sends ESC CR, which Claude Code reads as a new line in its prompt. Leave it false
   /// for a shell, where Shift+Return sends CR and runs the command.
   var newlineOnShiftReturn = false
-  /// Reads the blocks of the session's recent assistant messages for the copy button over quotes and code blocks. A pane
-  /// without one shows no copy button.
+  /// Reads the blocks of the session's recent assistant messages for the buttons over quotes and code blocks. A pane
+  /// without one shows no such button.
   var loadBlockSources: BlockSourcesLoader? = nil
   /// Whether claude is stopped, so that no program reads the pane's input. Text then goes to `capture`.
   var stopped = false
@@ -399,7 +399,7 @@ final class PaddedTerminalView: NSView {
     terminal.interpretHeldKey(event)
   }
 
-  /// A click on the copy button or the scroller hits that view instead, so it doesn't wake.
+  /// A click on the copy button, the Diagram button, or the scroller hits that view instead, so it doesn't wake.
   private func hitsTerminal(_ point: CGPoint) -> Bool {
     // `hitTest` takes a point in the superview's coordinates.
     guard let content = window?.contentView, let frame = content.superview else { return false }
@@ -408,8 +408,8 @@ final class PaddedTerminalView: NSView {
 
   private(set) var copyOverlay: TerminalCopyOverlay?
 
-  /// Starts the copy button over quotes and code blocks with `loadBlockSources`, or stops it when that is nil. A
-  /// running overlay keeps the loader it started with, because SwiftUI passes a new closure on every update.
+  /// Starts the copy and Diagram buttons over quotes and code blocks with `loadBlockSources`, or stops them when that
+  /// is nil. A running overlay keeps the loader it started with, because SwiftUI passes a new closure on every update.
   func showCopyButtons(_ loadBlockSources: BlockSourcesLoader?) {
     if let loadBlockSources {
       if copyOverlay == nil { copyOverlay = TerminalCopyOverlay(host: self, loadBlockSources: loadBlockSources) }

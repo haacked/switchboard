@@ -33,7 +33,8 @@ struct ReplyDiagramsButton: View {
   }
 
   static func help(for kind: SessionKind) -> String {
-    kind == .manager ? "Show the Mermaid diagrams in this conversation" : "Show the Mermaid diagrams in the last reply"
+    kind.isUserConversation
+      ? "Show the Mermaid diagrams in this conversation" : "Show the Mermaid diagrams in the last reply"
   }
 
   /// The Mermaid diagrams of `texts`, in the order of the texts. The list leaves out a diagram that repeats an
@@ -51,7 +52,7 @@ struct ReplyDiagramsButton: View {
   /// SwiftUI asks for the body each time the model changes, so the diagrams of recent replies stay parsed.
   private static let cache: NSCache<NSString, Sources> = {
     let cache = NSCache<NSString, Sources>()
-    // A Manager conversation's texts include its chat log, which holds up to 50 messages.
+    // A conversation's texts include its chat log, which holds up to 50 messages.
     cache.countLimit = 128
     return cache
   }()
