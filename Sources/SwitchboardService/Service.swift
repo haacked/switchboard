@@ -1673,7 +1673,14 @@ public final class Service {
       }
     case "UserPromptSubmit":
       entries[id]?.inFlight = nil
-      if !event.fromSubagent { entries[id]?.promptUnstored = event.id == 0 }
+      if !event.fromSubagent {
+        entries[id]?.promptUnstored = event.id == 0
+        // A paste that began before the launch can reach this claude, and `notePasted` can't tell. A host can send the
+        // prompt of an earlier claude late.
+        if let facts = entries[id]?.facts, facts.startedSinceLaunch, event.ranAt >= facts.lastLaunch ?? 0 {
+          endFailedStarts(id)
+        }
+      }
       if let block = managerSkillPromptGate(id, payload, stamp: stamp) {
         answer = block
         break
@@ -3125,18 +3132,24 @@ public final class Service {
     }
   }
 
-  /// Records `delivered` for the message of the paste that started at `pastedAt`.
-  func notePasted(_ id: String, _ message: QueuedMessage, pastedAt: Int64) {
+  /// Records `delivered` for the message of the paste that started at `pastedAt`. `ownPastes` is how many of the open
+  /// pastes are the message's own.
+  func notePasted(_ id: String, _ message: QueuedMessage, pastedAt: Int64, ownPastes: Int = 1) {
     record(id, "delivered", .object(message.eventData))
     // A paste that began before the last launch can have gone to an earlier claude, so it doesn't end the delay of
-    // another message that waits. When `paste` calls this, `pastesOpen` still counts its paste.
-    if let e = entries[id], e.pasteBeganSinceLaunch || (e.pending.isEmpty && e.pastesOpen <= 1) {
-      entries[id]?.relaunchFailure = nil
-      entries[id]?.launchedForMessage = false
+    // another message that waits or that is in a paste of its own.
+    if let e = entries[id], e.pasteBeganSinceLaunch || (e.pending.isEmpty && e.pastesOpen <= ownPastes) {
+      endFailedStarts(id)
     }
     // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
     // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
     if SlashCommand.isBuiltIn(prompt: message.text) { endFlight(id, of: pastedAt) }
+  }
+
+  /// Ends the delay of failed starts, because the claude of the last launch works.
+  private func endFailedStarts(_ id: String) {
+    entries[id]?.relaunchFailure = nil
+    entries[id]?.launchedForMessage = false
   }
 
   /// Puts the message of a paste that tmux failed back in the queue and records `requeued`.
