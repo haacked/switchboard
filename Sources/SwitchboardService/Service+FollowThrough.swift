@@ -648,9 +648,9 @@ extension Service {
   /// Whether sbd holds a message that a removal would delete with the session: one in its queue, one whose paste has
   /// not ended, or a launch's prompt or a paste inside its in-flight window. A message that claude never confirmed
   /// stops counting when that window ends, which `messageWaits` never does. A UserPromptSubmit that sbd missed would
-  /// otherwise keep a Done session forever. It runs on the state queue.
+  /// otherwise keep a Done session forever. `codexMayHoldPrompt` has no time limit. It runs on the state queue.
   func removalDropsMessage(_ e: Entry) -> Bool {
-    !e.pending.isEmpty || e.pastesOpen > 0 || promptInFlight(e, now: nowMs())
+    !e.pending.isEmpty || e.pastesOpen > 0 || promptInFlight(e, now: nowMs()) || Self.codexMayHoldPrompt(e)
   }
 
   /// Why a removal that the user didn't ask for must not stop the session now, or nil. A paused session would lose its
