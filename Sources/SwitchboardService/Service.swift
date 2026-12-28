@@ -149,7 +149,7 @@ public final class Service {
     /// See `SessionSummary.keysLostSince`.
     var keysLostSince: Int64?
     /// See `SessionSummary.keysLostEnd`.
-    var keysLostEnd: Int64?
+    var keysLostEnd: UUID?
     /// When a tool call last left `facts.openCalls`, by sbd's clock. Claude saves the call's result only after sbd
     /// answers the hook that ended it.
     var lastCallEnd: Int64?
@@ -629,8 +629,6 @@ public final class Service {
   var removeDoneAfterDays: Int
   /// When this sbd started, in ms since the epoch.
   let startedAt = nowMs()
-  /// The last `keysLostEnd` that sbd gave out. It starts at the clock, so that a restarted sbd repeats none.
-  private lazy var claudeEnds = startedAt
   var autoRemoval = AutoRemoval()
   /// The `operator` settings that the tick last read, with config.json's modification time then.
   var cachedOperatorSettings: (modified: Date?, settings: OperatorSettings)?
@@ -1716,9 +1714,8 @@ public final class Service {
         if let bound = Self.keysLostSince(event, e) {
           e.keysLostSince = bound
           // A host's SessionStart that waited for its turn can make a dead claude live again. No read then moves the
-          // bound of its second end, so the app needs the number to see that end.
-          claudeEnds += 1
-          e.keysLostEnd = claudeEnds
+          // bound of its second end, so the app needs the id to see that end.
+          e.keysLostEnd = UUID()
         }
       }
       e.facts.apply(event)

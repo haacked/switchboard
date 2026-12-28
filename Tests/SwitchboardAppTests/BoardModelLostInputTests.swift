@@ -12,6 +12,11 @@ import Testing
 
   // MARK: Fixtures
 
+  /// The same id for the same number, so a list without an `end` of its own gets one end for each bound.
+  private func endId(_ number: Int64) -> UUID? {
+    UUID(uuidString: String(format: "00000000-0000-0000-0000-%012llx", number))
+  }
+
   /// A session as a list shows it while its claude runs.
   private func running(_ id: String = "a", launch: Int64 = 1, lostSince: Int64? = nil, end: Int64? = nil)
     -> SessionSummary
@@ -19,7 +24,7 @@ import Testing
     var s = needsItem(id, state: .waiting)
     s.launch = launch
     s.keysLostSince = lostSince
-    s.keysLostEnd = end ?? lostSince
+    s.keysLostEnd = (end ?? lostSince).flatMap(endId)
     return s
   }
 
@@ -28,7 +33,7 @@ import Testing
     var s = stoppedSession(id)
     s.launch = launch
     s.keysLostSince = lostSince
-    s.keysLostEnd = end ?? lostSince
+    s.keysLostEnd = (end ?? lostSince).flatMap(endId)
     return s
   }
 

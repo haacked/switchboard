@@ -504,8 +504,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// end, and an sbd that predates it sends nil.
   public var keysLostSince: Int64?
   /// Names the end of claude that last set `keysLostSince`. Two ends can give the same time, and they never share this
-  /// number, also across restarts of sbd. It is nil when `keysLostSince` is.
-  public var keysLostEnd: Int64?
+  /// id, also across restarts of sbd. It is nil when `keysLostSince` is.
+  public var keysLostEnd: UUID?
   /// True while a terminal shows the session's Claude pane.
   public var attached: Bool
   public var lastReply: String?

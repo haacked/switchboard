@@ -47,7 +47,7 @@ private let id = "s1"
   /// What the session's summary shows.
   private func bound(_ service: Service) -> Int64? { service.queue.sync { service.summary(id).keysLostSince } }
 
-  private func endNumber(_ service: Service) -> Int64? {
+  private func endId(_ service: Service) -> UUID? {
     service.queue.sync { service.summary(id).keysLostEnd }
   }
 
@@ -534,11 +534,11 @@ private let id = "s1"
   /// The app sends keys to the dead pane again once a late SessionStart makes the session live. No read shows claude
   /// between these ends, so all have the same bound.
   @Test(arguments: DeadPaneFinder.allCases)
-  func eachExitAfterALateSessionStartGetsItsOwnNumber(_ finder: DeadPaneFinder) throws {
+  func eachExitAfterALateSessionStartGetsItsOwnId(_ finder: DeadPaneFinder) throws {
     try withDeadPaneOnAHost { service, seen, _, readDeadPane in
       try readDeadPane()
       try finder.find(service)
-      var ends = [try #require(endNumber(service))]
+      var ends = [try #require(endId(service))]
       for i in 1...2 {
         try arrive(
           service, ["hook_event_name": "SessionStart", "session_id": "u-s1", "source": "compact"],
@@ -546,7 +546,7 @@ private let id = "s1"
         try releaseWaiting(service)
         try #require(isLive(service) == true)
         try finder.find(service)
-        ends.append(try #require(endNumber(service)))
+        ends.append(try #require(endId(service)))
         #expect(isLive(service) == false)
         #expect(bound(service) == seen - Self.margin)
       }
@@ -555,22 +555,22 @@ private let id = "s1"
     }
   }
 
-  @Test func anEndOnPurposeKeepsTheNumber() throws {
+  @Test func anEndOnPurposeKeepsTheId() throws {
     let (b, _) = try liveSession()
     record(b.service, "exited")
-    let first = try #require(endNumber(b.service))
+    let first = try #require(endId(b.service))
 
     record(b.service, "SessionStart", ["source": "startup"])
     record(b.service, "SessionEnd", ["reason": "prompt_input_exit"])
 
-    #expect(endNumber(b.service) == first)
+    #expect(endId(b.service) == first)
   }
 
-  /// A new number with the old bound would put text from before this claude on the card.
-  @Test func anEndAtNoKnownTimeKeepsTheNumber() throws {
+  /// A new id with the old bound would put text from before this claude on the card.
+  @Test func anEndAtNoKnownTimeKeepsTheId() throws {
     let (b, _) = try liveSession()
     record(b.service, "exited")
-    let first = try #require(endNumber(b.service))
+    let first = try #require(endId(b.service))
     record(b.service, "SessionStart", ["source": "startup"])
     b.service.queue.sync {
       b.service.entries[id]?.facts.lastLaunch = nil
@@ -580,15 +580,26 @@ private let id = "s1"
     record(b.service, "exited")
 
     #expect(isLive(b.service) == false)
-    #expect(endNumber(b.service) == first)
+    #expect(endId(b.service) == first)
   }
 
-  /// The numbers of a restarted sbd are later than those of the one before, because its start is later.
-  @Test func theNumbersStartAtTheTimeOfTheStart() throws {
-    let (b, _) = try liveSession()
-    record(b.service, "exited")
+  /// The user can run claude in the host's Shell pane, and its hooks name the session too.
+  @Test(arguments: DeadPaneFinder.allCases)
+  func aDeadPaneLeavesALaterTurnOfTheShellPaneAlone(_ finder: DeadPaneFinder) throws {
+    try withDeadPaneOnAHost { service, seen, _, readDeadPane in
+      try arrive(
+        service, ["hook_event_name": "SubagentStop", "session_id": "u-s1", "agent_id": "a1"], at: seen + 500)
+      try readDeadPane()
+      try finder.find(service)
+      try releaseWaiting(service)
+      record(service, "PreToolUse", ["tool_name": "Read", "tool_use_id": "t1"])
 
-    #expect(endNumber(b.service) == b.service.startedAt + 1)
+      try finder.find(service)
+
+      #expect(turnRunning(service) == true)
+      #expect(service.queue.sync { service.entries[id]?.facts.openCalls["t1"] } != nil)
+      #expect(try hostKinds(service) == ["exited"])
+    }
   }
 
   /// The dead pane releases no waiting hook, so a hook with a lower id that is still on its way keeps its turn.

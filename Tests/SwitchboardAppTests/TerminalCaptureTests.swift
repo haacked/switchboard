@@ -1330,7 +1330,7 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
     var stopped = stoppedSession()
     stopped.launch = 1
     stopped.keysLostSince = crash
-    stopped.keysLostEnd = 1
+    stopped.keysLostEnd = UUID()
     model.apply(.success([stopped]), followups: nil)
     try pane.press(Press("c", "c", code: 8, held: .text("c")))
 
