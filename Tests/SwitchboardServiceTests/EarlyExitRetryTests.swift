@@ -237,21 +237,29 @@ import Testing
     /// Runs on the state queue. `tick` is when the tick that runs the queued starts began.
     func run(_ service: Service, tick: Int64) throws {
       let launch = service.entries["s1"]?.facts.lastLaunch
-      switch self {
-      case .sendAfterEarlyExit, .sendAfterTrustExit, .sendAfterServersExit, .sendAfterScreenExit,
-        .sendBeforeTheTickSawTheScreenExit, .sendAfterStart:
-        switch self {
-        case .sendAfterStart: service.entries["s1"]?.facts.lastStart = launch
-        case .sendAfterTrustExit: ScreenExit.trust.record(service)
-        case .sendAfterServersExit: ScreenExit.servers.record(service)
-        case .sendAfterScreenExit: ScreenExit.unread.record(service)
-        case .sendBeforeTheTickSawTheScreenExit:
-          service.record("s1", SessionFacts.startupScreenEvent, ["known": false])
-        default: break
-        }
+      func sendBehindS2() throws {
         // The queued start of s2 leaves no room, so the start of s1 queues.
         service.queueStart("s2", trigger: .wait)
         _ = try service.deliver("s1", "new", by: .you, trigger: .send)
+      }
+      switch self {
+      case .sendAfterEarlyExit:
+        try sendBehindS2()
+      case .sendAfterTrustExit:
+        ScreenExit.trust.record(service)
+        try sendBehindS2()
+      case .sendAfterServersExit:
+        ScreenExit.servers.record(service)
+        try sendBehindS2()
+      case .sendAfterScreenExit:
+        ScreenExit.unread.record(service)
+        try sendBehindS2()
+      case .sendBeforeTheTickSawTheScreenExit:
+        service.record("s1", SessionFacts.startupScreenEvent, ["known": false])
+        try sendBehindS2()
+      case .sendAfterStart:
+        service.entries["s1"]?.facts.lastStart = launch
+        try sendBehindS2()
       case .urgentSend:
         service.entries["s1"]?.facts.lastStart = launch
         service.entries["s1"]?.pending = []
