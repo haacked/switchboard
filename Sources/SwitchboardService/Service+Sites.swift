@@ -106,7 +106,13 @@ extension Service {
   private func snapshot(of id: String) -> Snapshot? {
     guard let key = entries[id]?.session.siteKey else { return mac.snapshot }
     // A box stays unread until its creation checked out the branch, so nothing starts claude or pastes before.
-    guard !creationOwns(key), let read = siteStates[key]?.snapshot, let connection = read.connection,
+    return creationOwns(key) ? nil : currentSnapshot(onSite: key)
+  }
+
+  /// The site's snapshot when the host answered it on the link's current connection and the reconcile finished on that
+  /// connection.
+  private func currentSnapshot(onSite key: SiteKey) -> Snapshot? {
+    guard let read = siteStates[key]?.snapshot, let connection = read.connection,
       sites.site(key)?.facts?.epoch == connection, siteStates[key]?.reconciledOn == connection
     else { return nil }
     return read
@@ -206,7 +212,8 @@ extension Service {
 
   /// Takes the site's answered snapshot unless sbd started or killed a pane there after the read began, or
   /// holds a snapshot that it read later. A nil snapshot means that a read got no answer: the site's sessions
-  /// then read `.unknown`.
+  /// then read `.unknown`. `deliverPending` gives up while they do and leaves no timer, so the snapshot that ends that
+  /// starts it again.
   func install(_ s: Snapshot?, onSite key: SiteKey) {
     guard let s else {
       siteStates[key]?.snapshot = nil
@@ -215,8 +222,10 @@ extension Service {
     guard s.taken >= siteStates[key]?.paneChangedAt ?? 0, s.taken >= siteStates[key]?.snapshot?.taken ?? 0 else {
       return
     }
+    let wasUnread = currentSnapshot(onSite: key) == nil
     siteStates[key, default: SiteState()].snapshot = s
     noteSeenRunning(s, onSite: key)
+    if wasUnread, currentSnapshot(onSite: key) != nil { deliverPending(onSite: key) }
   }
 
   /// Notes the read's time for each session of the site whose claude it shows. `Snapshot.taken` can't say that later,

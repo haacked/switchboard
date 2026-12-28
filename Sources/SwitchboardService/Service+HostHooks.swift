@@ -7,6 +7,15 @@ struct HostEventStamp {
   var site: SiteKey
   /// The event's time on sbd's clock.
   var t: Int64
+  /// The time of the id's clock on sbd's clock when `t` is later, because the session already had a later event.
+  var raisedFrom: Int64?
+}
+
+extension Event {
+  static let raisedFromKey = "host_t"
+
+  /// When claude ran the hook, on sbd's clock. `t` is later for an event of a host that arrived after later ones.
+  var ranAt: Int64 { data[Event.raisedFromKey]?.int.map(Int64.init) ?? t }
 }
 
 /// The hook events of one session on a host that wait for their turn in id order.
@@ -133,7 +142,8 @@ extension Service {
   }
 
   /// Records the event through `hook`, with its id and its time. The time is the id's clock on sbd's clock,
-  /// no lower than the session's last event and no higher than now. The result is nil when the id is already
+  /// no lower than the session's last event and no higher than now. The event keeps the time that a later last event
+  /// replaced. The result is nil when the id is already
   /// recorded or sbd no longer holds the session on a host. It throws, and records nothing, when the payload's
   /// kind is not one of `SessionFacts.hookKinds`. It runs on the state queue.
   func applyHostEvent(_ session: String, _ id: HostEventID, _ payload: JSON) throws -> (
@@ -143,9 +153,11 @@ extension Service {
     guard HostHook.kind(payload) != nil else { throw Service.notAClaudeHook(key.host) }
     let offset = sites.site(key)?.clockOffsetMs ?? 0
     let last = try store.lastEventTime(session: session) ?? 0
-    let t = min(max(id.ms &+ offset, last), nowMs())
+    let ranAt = id.ms &+ offset
+    let t = min(max(ranAt, last), nowMs())
     return try hook(
-      ["session": .string(session), "payload": payload], stamp: HostEventStamp(id: id, site: key, t: t))
+      ["session": .string(session), "payload": payload],
+      stamp: HostEventStamp(id: id, site: key, t: t, raisedFrom: ranAt < t ? ranAt : nil))
   }
 
   /// Whether a held request from `host` that closed with no reply was closed by Claude Code. It is true only

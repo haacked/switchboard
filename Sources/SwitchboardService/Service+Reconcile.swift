@@ -321,6 +321,7 @@ extension Service {
           known: knownReply(e))
       }
     }
+    let terminals = try site.terminals()
     for check in checks {
       let id = check.session.id
       let offset = site.clockOffsetMs ?? 0
@@ -330,7 +331,11 @@ extension Service {
         let tail = transcript?.tail()
         return (
           tail,
-          check.pastes.map { $0.landed(in: $0.transcript ?? transcript?.path, on: machine) },
+          check.pastes.map { paste in
+            // The transcript shows no built-in command and no message that waits in claude's own queue.
+            let entered = paste.mark.flatMap { try? terminals.entered(paneName(id, .claude), mark: $0, on: machine) }
+            return entered == true || paste.landed(in: paste.transcript ?? transcript?.path, on: machine)
+          },
           check.known.endedCard(tail, in: transcript, offset: offset)
         )
       }
@@ -400,9 +405,16 @@ extension Service {
       install(read, onSite: key)
       // A migrated session holds its queued messages, so its pause comes before the deliveries.
       migrateSnoozes(pendingSnoozes, now: nowMs())
-      for id in ids {
-        if case .running = claudeState(id) { deliverPending(id, after: 0) }
-      }
+      deliverPending(onSite: key)
+    }
+  }
+
+  /// Delivers the queued messages of each running claude on the site, and checks each paste there that has no known
+  /// outcome. It runs on the state queue.
+  func deliverPending(onSite key: SiteKey) {
+    for e in entries.values where e.session.siteKey == key {
+      let running = if case .running = claudeState(e.session.id) { true } else { false }
+      if running || e.awaitsPasteOutcome { deliverPending(e.session.id, after: 0) }
     }
   }
 }

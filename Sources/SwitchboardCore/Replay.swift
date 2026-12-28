@@ -9,8 +9,8 @@ public struct SessionReplay: Codable, Equatable, Sendable {
   /// them after a restart.
   public var pending: [WaitingMessage] = []
   /// Messages whose paste started without a `delivered` or a `requeued`
-  /// after it. The paste may or may not have reached claude, so sbd never
-  /// pastes them again on its own.
+  /// after it. The paste may or may not have reached claude, so after a
+  /// restart sbd never pastes them again on its own.
   public var uncertain: [WaitingMessage] = []
   /// The pasted messages that claude has not submitted.
   public var unconfirmedPastes = UnconfirmedPastes()

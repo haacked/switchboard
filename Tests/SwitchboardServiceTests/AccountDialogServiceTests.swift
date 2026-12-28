@@ -108,7 +108,7 @@ import Testing
       service.showLivePane("s1")
       let result = service.queue.sync { () -> (started: Bool, pending: [String], pasting: Bool) in
         service.noteAccountDialog("s1", launch: launch, screen: Self.dialogScreen())
-        let started = service.startPaste("s1", Service.QueuedMessage(text: "next", sent: nil))
+        let started = service.startPaste("s1", Service.QueuedMessage(text: "next", sent: nil)) != nil
         let pending = service.entries["s1"]?.pending.map(\.text) ?? []
         service.entries["s1"]?.pending = []
         let pasting = (try? service.store.events(session: "s1").contains { $0.kind == "pasting" }) ?? true
@@ -279,7 +279,7 @@ import Testing
       _ = try Self.movedAndResumed(service)
       service.showLivePane("s1")
       let result = service.queue.sync { () -> (started: Bool, pending: [String]) in
-        let started = service.startPaste("s1", Service.QueuedMessage(text: "next", sent: nil))
+        let started = service.startPaste("s1", Service.QueuedMessage(text: "next", sent: nil)) != nil
         let pending = service.entries["s1"]?.pending.map(\.text) ?? []
         service.entries["s1"]?.pending = []
         return (started, pending)

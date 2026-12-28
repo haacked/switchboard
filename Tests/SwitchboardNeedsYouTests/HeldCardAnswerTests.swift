@@ -53,6 +53,11 @@ import Testing
       ),
       (Named("no answer", []), false),
       (Named("delivered", [sent(), after("pasting"), after("delivered")]), false),
+      (
+        Named(
+          "found delivered after a failed paste", [sent(), after("pasting"), after("requeued"), after("delivered")]),
+        false
+      ),
       (Named("delivery unknown", [sent(), after("pasting"), after("delivery_unknown")]), false),
       (Named("both equal answers delivered", [sent(), sent(), after("delivered"), after("delivered")]), false),
       (Named("passed to a launch", [sent(text, .resumed)]), false),
@@ -499,6 +504,11 @@ import Testing
         Named(
           "a failed paste of an equal message",
           submit + [queued(42, first: true), pasting(42), after("requeued", decisions)]), .sending
+      ),
+      (
+        Named(
+          "the submit is found delivered after a failed paste",
+          submit + [pasting(40), after("requeued", decisions), after("delivered", decisions)]), .delivered
       ),
       // sbd rebuilt the submit's message from its text after a restart, so `pasting` names no `sent` event.
       (
