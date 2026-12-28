@@ -127,6 +127,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Whether the last launch's claude stopped at a startup screen that sbd can't read, as `startup_screen` records.
   /// A launch and any hook of the main session clear it.
   public var startupScreen: StartupScreen?
+  /// Whether claude exited at the trust dialog, the new MCP servers dialog, or a startup screen that sbd can't read,
+  /// and nobody has sent a message since. sbd then doesn't start it again on its own for the messages that waited.
+  /// A launch clears it.
+  public var startupExitHoldsLaunch = false
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
   /// window. A built-in command's paste does not set it, because Claude Code sends no UserPromptSubmit for one.
@@ -512,6 +516,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       codeModeRefusal = nil
       hookSinceLaunch = false
       startupScreen = nil
+      startupExitHoldsLaunch = false
       promptOnItsWaySince =
         lastLaunchPrompt.map { !$0.isEmpty && !SlashCommand.isBuiltIn(prompt: $0) } == true ? event.t : nil
       permissionMode = d["permission_mode"]?.string
@@ -537,7 +542,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       live = false
       lastExit = event.t
       promptBoxMissing = false
-      if startupScreen == .unread { startupScreen = .exited }
+      if startupScreen == .unread {
+        startupScreen = .exited
+        startupExitHoldsLaunch = true
+      }
       jobs = 0
       endTurn()
       subagents = []

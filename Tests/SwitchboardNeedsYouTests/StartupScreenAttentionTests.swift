@@ -55,6 +55,59 @@ import Testing
     #expect(facts(Self.exited + [event(launch, 10)]).startupScreen == nil)
   }
 
+  /// Claude's exit at each startup screen that the user has to act on.
+  enum ScreenExit: CaseIterable, Sendable {
+    case trust, servers, unread
+
+    var launch: [Event] {
+      switch self {
+      case .trust: trustLaunch()
+      case .servers: serversLaunch()
+      case .unread: unreadLaunch()
+      }
+    }
+
+    var exit: [Event] {
+      switch self {
+      case .trust: [trustClosed(5), event("exited", 7)]
+      case .servers: [serversClosed(5), event("exited", 7)]
+      case .unread: [event("exited", 7)]
+      }
+    }
+
+    var verdict: Verdict {
+      switch self {
+      case .trust: Attention.trustExitVerdict
+      case .servers: Attention.serversExitVerdict
+      case .unread: Attention.startupExitVerdict
+      }
+    }
+  }
+
+  @Test(arguments: ScreenExit.allCases)
+  func anExitHoldsTheLaunchOfTheMessagesThatWaited(_ at: ScreenExit) {
+    let queued = event("sent", 6, ["text": "queued"])
+
+    #expect(!facts(at.launch + [queued]).startupExitHoldsLaunch)
+    #expect(facts(at.launch + [queued] + at.exit).startupExitHoldsLaunch)
+  }
+
+  @Test(arguments: ScreenExit.allCases)
+  func onlyANewMessageLiftsTheHold(_ at: ScreenExit) {
+    let resend = event("sent", 8, ["text": "hello", "resends": 2])
+    let new = event("sent", 9, ["text": "new"])
+
+    #expect(facts(at.launch + at.exit + [resend]).startupExitHoldsLaunch)
+    let f = facts(at.launch + at.exit + [new, event("exited", 10)])
+    #expect(!f.startupExitHoldsLaunch)
+    #expect(Attention.evaluate(session(), f, now: 100_000) == at.verdict)
+  }
+
+  @Test(arguments: ScreenExit.allCases, ["started", "resumed"])
+  func aLaunchLiftsTheHold(_ at: ScreenExit, _ launch: String) {
+    #expect(!facts(at.launch + at.exit + [event(launch, 9)]).startupExitHoldsLaunch)
+  }
+
   @Test(arguments: [true, false])
   func theEventIsNoActivity(_ known: Bool) {
     let before = facts(unreadLaunch())
