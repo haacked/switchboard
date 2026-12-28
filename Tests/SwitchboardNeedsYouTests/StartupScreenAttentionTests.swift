@@ -169,9 +169,81 @@ import Testing
     #expect(ClaudeScreen.startupReading(screen) == .blank)
   }
 
-  @Test(arguments: [unknownDialog, "\u{1B}[2m\(unknownDialog)\u{1B}[0m", "Loading…", "\n\n.\n"])
+  @Test(arguments: [
+    unknownDialog, "\u{1B}[2m\(unknownDialog)\u{1B}[0m", "Loading…", "\n\n.\n", "Pick a theme\n❯\u{A0}Dark\n  Light",
+  ])
   func otherTextIsUnknown(_ screen: String) {
     #expect(ClaudeScreen.startupReading(screen) == .unknown)
+  }
+
+  // MARK: A prompt box
+
+  typealias Damage = PromptBoxUnderAnOlderBox.Damage
+
+  static let rule = String(repeating: "─", count: 40)
+
+  /// What shows under the lowest prompt box, and the reading. The first three are the user's own status line.
+  static let underABox: [(below: [String], reading: ClaudeScreen.StartupReading)] = [
+    ([], .known),
+    (["  main !\u{A0}2"], .known),
+    (["  ~/dev ─ !\u{A0}2 ─ ❯\u{A0}opus"], .known),
+    (["Try the new renderer?", "❯ Try it", "Not now"], .unknown),
+    (unknownDialog.components(separatedBy: "\n"), .unknown),
+    ([rule, " Pick a theme"], .unknown),
+    ([" Pick a theme", " Enter to confirm · Esc to cancel"], .unknown),
+    // A status line that starts as a menu's highlighted item does can't be told from one.
+    (["  ❯\u{A0}main"], .unknown),
+  ]
+
+  /// A joined capture can damage the rows of a prompt box that takes the keys (#838).
+  @Test(arguments: PromptBoxUnderAnOlderBox.boxes, Damage.allCases)
+  func aDamagedPromptBoxIsKnown(_ box: String, _ damage: Damage) throws {
+    #expect(ClaudeScreen.startupReading(try damage.apply(to: try screenFixture(box))) == .known)
+  }
+
+  /// A redraw can leave a prompt box above the dialog that takes the keys. `noBottomRule` ends the screen at the box.
+  @Test(
+    arguments: [nil, Damage.topRuleJoined, .labeledTopRuleJoined, .bottomRuleJoined, .bothRulesJoined],
+    underABox.indices)
+  func aPromptBoxIsKnownUnlessADialogShowsUnderIt(_ damage: Damage?, _ row: Int) throws {
+    let (below, reading) = Self.underABox[row]
+    for fixture in ["prompt-empty", "bash-typed"] {
+      let box = try screenFixture(fixture)
+      let screen = ([try damage?.apply(to: box) ?? box] + below).joined(separator: "\n")
+
+      #expect(ClaudeScreen.startupReading(screen) == reading, "\(fixture) above \(below)")
+    }
+  }
+
+  /// The user can paste a drawing or a divider into the box.
+  @Test(arguments: [["❯\u{A0}Use this:", "  ┌─────┐"], ["❯\u{A0}fix ─── here"], ["!\u{A0}echo ─── | wc"]])
+  func aDraftWithAShortRuleStaysInTheBox(_ draft: [String]) {
+    let box = ([Self.rule] + draft + [Self.rule, "  ? for shortcuts"]).joined(separator: "\n")
+
+    #expect(ClaudeScreen.startupReading(box) == .known)
+    #expect(ClaudeScreen.startupReading(box + "\n" + Self.unknownDialog) == .unknown)
+  }
+
+  /// The reader of the trust dialog starts at the first rule on the screen, which here is the old box's. It reads no
+  /// trust dialog there, so no card opens, and the reading sends the user to the terminal.
+  @Test(arguments: [("trust-355-plain", ClaudeScreen.StartupReading.unknown), ("servers-358-three", .known)])
+  func aDialogUnderAnOldPromptBoxIsKnownWhenItsReaderReadsIt(
+    _ dialog: String, _ reading: ClaudeScreen.StartupReading
+  ) throws {
+    let screen = try screenFixture("prompt-empty") + "\n" + (try screenFixture(dialog))
+
+    #expect(ClaudeScreen.startupReading(screen) == reading)
+  }
+
+  @Test func aPromptBoxUnderAnOldDialogIsKnown() throws {
+    #expect(ClaudeScreen.startupReading(Self.unknownDialog + "\n" + (try screenFixture("prompt-empty"))) == .known)
+  }
+
+  @Test(arguments: Damage.allCases)
+  func aDamagedPromptBoxUnderAnOlderBoxIsKnown(_ damage: Damage) throws {
+    let screen = try screenFixture("prompt-empty") + "\n" + damage.apply(to: try screenFixture("bash-typed"))
+
+    #expect(ClaudeScreen.startupReading(screen) == .known)
   }
 
   /// A Claude Code update that rewords a dialog leaves sbd without a card for it.

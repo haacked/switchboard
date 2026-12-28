@@ -7,10 +7,24 @@ extension Service {
   /// shows for less.
   static let startupScreenMs: Int64 = 30_000
 
+  /// Whether a check couldn't read the launch's screen, no later check read it, and claude sent no hook. The tick
+  /// decides its stops before it checks the screens. Without this, a stop that falls due on the tick that records the
+  /// screen ends claude first. It lasts twice `startupScreenMs`, so a claude whose screen went blank is still stopped.
+  func startupScreenPending(_ e: Entry, now: Int64) -> Bool {
+    guard let count = e.unreadStartup, count.launch == e.facts.lastLaunch, !e.facts.hookSinceLaunch else {
+      return false
+    }
+    return now - count.since < 2 * Self.startupScreenMs
+  }
+
   /// Takes what one check read on the screen that `launch` showed. It records that sbd can't read the screen once that
   /// has lasted `startupScreenMs`, and that it can once a later check reads the screen. A blank screen changes nothing.
+  /// `now` is when the check started, and `captured` is a time after it captured the screen. A count runs from the
+  /// `captured` of its first check to the `now` of a later one, so it never exceeds the time that the screen showed.
   /// It runs on the state queue.
-  func noteStartupScreen(_ id: String, _ reading: ClaudeScreen.StartupReading, launch: Int64?, now: Int64) {
+  func noteStartupScreen(
+    _ id: String, _ reading: ClaudeScreen.StartupReading, launch: Int64?, now: Int64, captured: Int64
+  ) {
     guard reading != .blank, let f = entries[id]?.facts, f.lastLaunch == launch, !f.hookSinceLaunch
     else { return }
     // An open card already sends the user to the session.
@@ -20,7 +34,7 @@ extension Service {
       return
     }
     let started = entries[id]?.unreadStartup
-    let since = started.flatMap { $0.launch == launch ? $0.since : nil } ?? now
+    let since = started.flatMap { $0.launch == launch ? $0.since : nil } ?? captured
     entries[id]?.unreadStartup = (launch, since)
     // Claude can exit between the capture and this check.
     if f.live, f.startupScreen == nil, now - since >= Self.startupScreenMs {

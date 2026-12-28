@@ -20,10 +20,10 @@ extension ClaudeScreen {
   }
 
   public static func startupReading(_ screen: String) -> StartupReading {
-    let plain = plainLines(screen).joined(separator: "\n")
+    let lines = plainLines(screen)
+    let plain = lines.joined(separator: "\n")
     if plain.allSatisfy(\.isWhitespace) { return .blank }
-    let known =
-      promptBoxState(plain) != .missing || dialog(plain).flatMap(trustDialog) != nil || serversDialog(plain) != nil
+    let known = promptBoxIsLowest(lines) || dialog(plain).flatMap(trustDialog) != nil || serversDialog(plain) != nil
     return known ? .known : .unknown
   }
 }

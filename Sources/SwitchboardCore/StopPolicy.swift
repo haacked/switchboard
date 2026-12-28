@@ -23,6 +23,8 @@ public struct StopPolicy: Sendable {
     public var lastViewed: Int64 = 0
     /// Whether the user opened this session after every other one.
     public var openedLast = false
+    /// Whether a check found text on the launch's screen that sbd can't read, and sbd has yet to record the screen.
+    public var startupScreenPending = false
 
     public init(
       session: Session, facts: SessionFacts, lastJobSeen: Int64 = 0, jobs: Int = 0, messageWaiting: Bool = false,
@@ -55,13 +57,13 @@ public struct StopPolicy: Sendable {
 
   var idleStopMs: Int64 { Int64(idleStopSeconds) * 1000 }
 
-  /// Whether claude sits idle with nothing that a stop would lose: no turn,
-  /// prompt, startup dialog, startup screen that sbd can't read, queued or in-flight message, or background job,
-  /// and no terminal on screen. The idle stop and the live cap both need it.
+  /// Whether claude sits idle with nothing that a stop would lose: no turn, prompt, startup dialog, startup screen
+  /// that sbd can't read or has yet to record, queued or in-flight message, or background job, and no terminal on
+  /// screen. The idle stop and the live cap both need it.
   public func isQuiet(_ c: Claude) -> Bool {
     let f = c.facts
     return f.live && !f.turnRunning && f.openPermission == nil && f.openQuestion == nil
-      && !f.atStartupDialog
+      && !f.atStartupDialog && !c.startupScreenPending
       && !c.messageWaiting && !c.attached && c.jobs == 0
   }
 

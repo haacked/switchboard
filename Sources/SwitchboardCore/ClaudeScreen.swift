@@ -527,6 +527,22 @@ public enum ClaudeScreen {
     return [ordinary, bash].compactMap(\.self).max { $0.rows.lowerBound < $1.rows.lowerBound }
   }
 
+  /// Whether the lowest prompt box on a screen without colors takes the keys: no dialog shows under it. A redraw can
+  /// leave a box above a dialog. `capture-pane -J` can join a rule to the next row, so the box starts at a row that
+  /// `opensPromptBox` finds with a rule in it or just above it, and ends at the next row that ends in a full rule. A
+  /// draft can hold shorter rules.
+  static func promptBoxIsLowest(_ plain: [String]) -> Bool {
+    guard
+      let open = plain.indices.last(where: { row in
+        opensPromptBox(plain[row]) && plain[max(row - 1, 0)...row].contains { $0.contains("───") }
+      })
+    else { return false }
+    let bottom = plain[open...].firstIndex {
+      $0.range(of: "─{10,}\\s*$", options: .regularExpression) != nil
+    }
+    return !plain[((bottom ?? open) + 1)...].contains(where: isDialogMark)
+  }
+
   /// Whether a prompt box of either kind starts on the line, also when `promptBox` can't read its rules.
   /// `capture-pane -J` keeps the spaces after a rule and can join the top rule to the box's first line. A marker
   /// after other text doesn't count, because the user's own status line can show one below the box.

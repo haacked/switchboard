@@ -4459,9 +4459,11 @@ public final class Service {
 
   /// The session's running claude, as the stop rules see it.
   func stopInput(_ e: Entry, jobs: Int, now: Int64) -> StopPolicy.Claude {
-    StopPolicy.Claude(
+    var c = StopPolicy.Claude(
       session: e.session, facts: e.facts, lastJobSeen: e.lastJobSeen, jobs: jobs,
       messageWaiting: messageWaiting(e, now: now), attached: attached(e.session.id))
+    c.startupScreenPending = startupScreenPending(e, now: now)
+    return c
   }
 
   // MARK: Summaries

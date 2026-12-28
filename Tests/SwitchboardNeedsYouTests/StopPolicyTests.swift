@@ -58,6 +58,16 @@ import Testing
     #expect(policy.capOrder([c], now: 10_000_000).isEmpty)
   }
 
+  /// The tick decides its stops before it checks the screens, so the fact can lag the screen by one tick.
+  @Test func aClaudeWhoseStartupScreenSbdHasYetToRecordIsNeverStopped() {
+    var c = idle()
+    c.startupScreenPending = true
+
+    #expect(!policy.isQuiet(c))
+    #expect(!policy.idleStopDue(c, now: 10_000_000))
+    #expect(policy.capOrder([c], now: 10_000_000).isEmpty)
+  }
+
   @Test func aClaudeWhoseStartupScreenSbdCanReadAgainIsQuiet() {
     #expect(policy.isQuiet(idle(events: [startupScreenEvent(1, known: false), startupScreenEvent(2, known: true)])))
   }

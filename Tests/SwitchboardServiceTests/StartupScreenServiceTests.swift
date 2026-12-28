@@ -34,7 +34,7 @@ import Testing
       for step in steps {
         switch step {
         case .check(let t, let reading, let launch):
-          service.noteStartupScreen("s1", reading, launch: launch, now: first + t)
+          service.noteStartupScreen("s1", reading, launch: launch, now: first + t, captured: first + t)
         case .event(let t, let kind, let data):
           service.entries["s1"]?.facts.apply(event(kind, first + t, data))
         }
@@ -186,6 +186,42 @@ import Testing
     #expect(try Self.known(after: steps) == [])
   }
 
+  // MARK: Stops before the record
+
+  /// The steps, a time after `first`, and whether the stop rules leave claude running then.
+  static let stopHolds: [(steps: [Step], at: Int64, held: Bool)] = [
+    ([], 0, false),
+    ([.check(0, .known)], 1_000, false),
+    ([.check(0, .blank)], 1_000, false),
+    ([.check(0, .unknown)], 0, true),
+    ([.check(0, .unknown)], limit - 1, true),
+    // The tick that records the screen decides its stops first.
+    ([.check(0, .unknown), .check(limit - 1_000, .unknown)], limit, true),
+    ([.check(0, .unknown)], 2 * limit - 1, true),
+    ([.check(0, .unknown)], 2 * limit, false),
+    ([.check(0, .unknown), .check(10_000, .blank)], limit, true),
+    ([.check(0, .unknown), .check(10_000, .known)], 11_000, false),
+    ([.check(0, .unknown), .check(10_000, .known), .check(12_000, .unknown)], 13_000, true),
+    ([.check(0, .unknown), .event(1_000, "SessionStart")], 2_000, false),
+    ([.check(0, .unknown), .event(1_000, "resumed", ["prompt": "again"]), .event(2_000, "running")], 3_000, false),
+    ([.check(0, .unknown, launch: launch - 1)], 1_000, false),
+  ]
+
+  @Test(arguments: stopHolds.indices)
+  func theStopRulesLeaveClaudeRunningWhileSbdCountsAnUnknownScreen(_ row: Int) throws {
+    let (steps, at, held) = Self.stopHolds[row]
+    try withService { service, _ in
+      try Self.addSession(service)
+      Self.run(service, steps)
+
+      let pending = service.queue.sync {
+        service.stopInput(service.entries["s1"]!, jobs: 0, now: Self.first + at).startupScreenPending
+      }
+
+      #expect(pending == held)
+    }
+  }
+
   // MARK: A restart of sbd
 
   /// A restarted sbd reads the facts from the log and has no count.
@@ -218,19 +254,16 @@ import Testing
     esac
     """
 
-  /// Runs the check of the startup screens on a claude whose pane shows that dialog, at the start and at the end of the
-  /// limit. `prepare` runs on the state queue before the first check. With `failing`, tmux can't capture the pane at
-  /// the end of the limit, and one more check follows once it can. `known` holds what each later check left, and
-  /// `captured` tells whether tmux captured a pane.
-  private func checks(
-    failing: Bool = false, _ prepare: @escaping @Sendable (Service) throws -> Void = { _ in }
-  ) throws -> (known: [[Bool?]], captured: Bool) {
+  /// Runs `body` with a service whose claude sent no hook and shows that dialog, and with the path of its tmux stub.
+  /// `prepare` runs on the state queue first.
+  private func withClaudeAtTheDialog(
+    _ prepare: @escaping @Sendable (Service) throws -> Void = { _ in }, _ body: (Service, String) throws -> Void
+  ) throws {
     let b = try SaveBench()
     try b.add(b.work())
     let stub = "\(b.home.path)/tmux-stub"
     try writeStub(stub, Self.tmux)
     let service = b.service
-    var known: [[Bool?]] = []
     try withSleepingChild { child in
       let pid = Int(child.processIdentifier)
       try onQueue(service) {
@@ -240,6 +273,19 @@ import Testing
         service.mac.snapshot.claudePids["s1"] = pid
         try prepare(service)
       }
+      try body(service, stub)
+    }
+  }
+
+  /// Runs the check of the startup screens on that claude, at the start and at the end of the limit. With `failing`,
+  /// tmux can't capture the pane at the end of the limit, and one more check follows once it can. `known` holds what
+  /// each later check left, and `captured` tells whether tmux captured a pane.
+  private func checks(
+    failing: Bool = false, _ prepare: @escaping @Sendable (Service) throws -> Void = { _ in }
+  ) throws -> (known: [[Bool?]], captured: Bool) {
+    var known: [[Bool?]] = []
+    var captured = false
+    try withClaudeAtTheDialog(prepare) { service, stub in
       service.noteStartupDialogs()
       service.queue.sync { service.entries["s1"]?.unreadStartup?.since -= Self.limit }
       for tmux in failing ? ["echo down >&2; exit 1", Self.tmux] : [Self.tmux] {
@@ -247,10 +293,53 @@ import Testing
         service.noteStartupDialogs()
         known.append(try Self.screenEvents(service).map { $0.data["known"]?.bool })
       }
+      captured = FileManager.default.fileExists(atPath: "\(stub).captures")
     }
-    // The bench deletes its folder when it goes away.
-    let captured = withExtendedLifetime(b) { FileManager.default.fileExists(atPath: "\(stub).captures") }
     return (known, captured)
+  }
+
+  /// The captures end long after the limit, but the count ends when the check starts.
+  @Test(arguments: [(limit - 1, [Bool]()), (limit, [false])])
+  func theCountEndsWhenTheCheckStarts(_ age: Int64, expected: [Bool]) throws {
+    try withClaudeAtTheDialog { service, _ in
+      service.noteStartupDialogs()
+      let since = nowMs() - 10 * Self.limit
+      service.queue.sync { service.entries["s1"]?.unreadStartup?.since = since }
+
+      service.noteStartupDialogs(now: since + age)
+
+      let known = try Self.screenEvents(service).map { $0.data["known"]?.bool }
+      #expect(known == expected)
+    }
+  }
+
+  /// The screen can be blank until just before its capture, which can come long after the check starts.
+  @Test func theCountStartsAfterTheCapture() throws {
+    try withClaudeAtTheDialog { service, _ in
+      let start = nowMs()
+
+      service.noteStartupDialogs(now: start - Self.limit)
+
+      let since = try #require(service.queue.sync { service.entries["s1"]?.unreadStartup?.since })
+      #expect(since >= start)
+    }
+  }
+
+  /// The tick applies a change of MCP servers before it checks the screens.
+  @Test(arguments: [(Int64(0), false), (limit, false), (2 * limit, true)])
+  func aChangeOfMCPServersDoesNotStopClaudeWhileSbdCountsAnUnknownScreen(_ age: Int64, stops: Bool) throws {
+    try withClaudeAtTheDialog { service, _ in
+      let phase = service.queue.sync {
+        let now = nowMs()
+        let launch = service.entries["s1"]?.facts.lastLaunch
+        service.entries["s1"]?.unreadStartup = (launch, now - age)
+        service.entries["s1"]?.mcpRelaunch = .pending
+        service.applyMCPChanges(now: now)
+        return service.entries["s1"]?.mcpRelaunch
+      }
+
+      #expect(phase == (stops ? .stopping : .pending))
+    }
   }
 
   @Test func sbdReadsThePaneOfAClaudeThatSentNoHook() throws {
