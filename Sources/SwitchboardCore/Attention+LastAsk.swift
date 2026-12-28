@@ -5,8 +5,8 @@ public struct LastAsk: Codable, Equatable, Sendable {
   public var reply: String
   /// The model's summary of the reply's turn, or nil when none arrived.
   public var triage: TriageSummary?
-  /// The id of the reply's Stop. For a reply that a `reconciled` or `imported` event carried, it is `lastStop` at
-  /// that event, which the item's ref already showed. A `triage` event for that Stop can arrive later.
+  /// The id of the event that carried the reply: its Stop, or a `reconciled` or `imported` event. It names the ask's
+  /// item. A `triage` event for a Stop or a `reconciled` event can arrive later.
   public var stop: Int64
   /// The id of the newest report's or result's prompt whose turn left the ask in place, as `applyLastAsk` describes,
   /// or nil before the first one. `MergeGuard.checkFacts` sends its message once per value.
@@ -142,8 +142,7 @@ extension SessionFacts {
   /// The ask that `reply` makes, as `event` carried it, or nil when it asks nothing.
   private func ask(in reply: String?, at event: Event) -> Box<LastAsk>? {
     guard let reply, Attention.classify(reply) != .other else { return nil }
-    let stopped = event.kind == "Stop"
-    return Box(LastAsk(reply: reply, triage: stopped ? nil : triage?.value, stop: stopped ? event.id : lastStop))
+    return Box(LastAsk(reply: reply, stop: event.id))
   }
 }
 

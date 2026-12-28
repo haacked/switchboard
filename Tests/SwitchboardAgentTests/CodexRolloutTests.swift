@@ -21,6 +21,13 @@ private func item(_ type: String, _ text: String, at time: String = "2026-12-02T
     ], at: time)
 }
 
+/// A local machine whose reads lack the last byte of what a caller asked for.
+private struct ShortRead: ForwardingMachine {
+  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
+    LocalMachine().read(path, from: offset, count: count.map { $0 - 1 })
+  }
+}
+
 private func rollout(_ lines: [String]) throws -> CodexRollout {
   let path = "\(try tempFolder())/rollout-2026-12-02T10-00-00-t1.jsonl"
   try (lines.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
@@ -92,6 +99,32 @@ private let newForm = [
 
     #expect(r.hasUserMessage(holding: "fix the bug", from: 0))
     #expect(!r.hasUserMessage(holding: "Fixed it", from: 0))
+  }
+
+  @Test(arguments: [oldForm, newForm]) func theUserMessagesComeWithTheByteWhereEachLineStarts(_ lines: [String]) throws
+  {
+    let turn = lines.joined(separator: "\n") + "\n"
+    let r = try rollout(lines + lines)
+    let second = UInt64(turn.utf8.count)
+    let t = Transcript.milliseconds("2026-12-02T10:00:00.000Z")
+
+    let all = try #require(r.userMessages(from: 0, before: second * 2))
+
+    #expect(all == [0, second].map { CodexRollout.UserMessage(text: "fix the bug", start: $0, t: t) })
+    #expect(r.userMessages(from: 1, before: second * 2)?.map(\.start) == [second])
+    #expect(r.userMessages(from: 0, before: second)?.map(\.start) == [0])
+    #expect(r.userMessages(from: second, before: second) == [])
+    #expect(CodexRollout(path: r.path + ".missing", machine: LocalMachine()).userMessages(from: 0, before: 9) == nil)
+  }
+
+  /// A read of fewer bytes than the range did not look at every message in it.
+  @Test func aShortReadOfTheUserMessagesFails() throws {
+    let r = try rollout(oldForm)
+    let short = CodexRollout(path: r.path, machine: ShortRead())
+    let size = UInt64((oldForm.joined(separator: "\n") + "\n").utf8.count)
+
+    #expect(r.userMessages(from: 0, before: size)?.count == 1)
+    #expect(short.userMessages(from: 0, before: size) == nil)
   }
 
   /// A prompt in another terminal can hold the text that sbd sent, so only the whole message matches.

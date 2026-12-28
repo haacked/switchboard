@@ -182,8 +182,9 @@ private func verdict(_ f: SessionFacts) -> Verdict { Attention.evaluate(session(
   }
 }
 
+/// A reply that sbd read from the transcript. Its id is `t`, because the reply's item takes the event's id as its ref.
 private func reconciled(_ t: Int64, _ reply: String) -> Event {
-  event("reconciled", t, ["lastReply": .string(reply), "lastActivity": .number(Double(t))])
+  event("reconciled", t, ["lastReply": .string(reply), "lastActivity": .number(Double(t))], id: t)
 }
 
 /// Stands for the `reconciled` event that `Service.applyTail` records for a transcript tail with newer activity and no
@@ -257,7 +258,23 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
     KeptAskSequence(
       testDescription: "an ask reconciled after the report's turn replaces the kept ask",
       events: asked + turn(jobReport, 5, "Done.") + [reconciled(6, regionQuestion)],
-      askReply: regionQuestion, ref: "stop:5"),
+      askReply: regionQuestion, ref: "stop:6"),
+    KeptAskSequence(
+      testDescription: "an ask reconciled with no prompt since the last ask is kept without that ask's summary",
+      events: asked + [reconciled(3, testsOffer)] + turn(jobReport, 5, "Done."),
+      askReply: testsOffer, ref: "stop:3", options: ["Yes", "No"]),
+    KeptAskSequence(
+      testDescription: "an ask reconciled after a Stop without text keeps its own summary after a report",
+      events: [
+        prompt("go", 0), stop(1, 1, ""), reconciled(3, proseQuestion), triageEvent(3, options: databaseOptions),
+      ] + turn(jobReport, 5, "Done."),
+      askReply: proseQuestion, ref: "stop:3", options: ["Postgres", "SQLite"]),
+    KeptAskSequence(
+      testDescription: "an imported ask keeps its ref after a report",
+      events: [
+        event("imported", 3, ["lastReply": .string(testsOffer), "hasReplies": true], id: 3)
+      ] + turn(jobReport, 5, "Done."),
+      askReply: testsOffer, ref: "stop:3", options: ["Yes", "No"]),
     KeptAskSequence(
       testDescription: "a peer's turn that ends without a Stop leaves the ask for a report to keep",
       events: asked + [prompt(peerMessage, 3), event("idle", 4)] + turn(jobReport, 5, "The tests passed."),
@@ -275,7 +292,7 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       testDescription: "an ask reconciled after a turn ended without a Stop keeps its ref after a report",
       events: [prompt("go", 0), event("idle", 1), reconciled(2, testsOffer)]
         + turn(subagentResult, 5, "The reviewer found nothing."),
-      askReply: testsOffer, ref: "stop:0"),
+      askReply: testsOffer, ref: "stop:2"),
     KeptAskSequence(
       testDescription: "a subagent's ask in a report's turn that ends without a Stop replaces nothing",
       events: asked + [prompt(jobReport, 3), subagentStop(4, regionQuestion), ranTool(5), event("idle", 6)],
@@ -372,7 +389,7 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
     KeptAskSequence(
       testDescription: "a subagent's prompt that looks like a report shows no kept ask after a peer's prompt",
       events: reported + [peerPrompt, subagentPrompt(7, jobReport), event("idle", 8)],
-      askReply: "The job finished.", ref: "stop:0"),
+      askReply: "The job finished.", ref: "stop:5"),
   ]
 
   /// A Stop without text clears `lastReply`, so a reconciliation then carries the transcript's last text again.
@@ -408,7 +425,7 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       KeptAskSequence(
         testDescription: "a new reply reconciled after sbd's turn ended without a Stop drops the kept ask",
         events: reported + sbdMessage + [event("idle", 7), reconciled(8, "Nothing is open.")],
-        askReply: "Nothing is open.", ref: "stop:0")
+        askReply: "Nothing is open.", ref: "stop:8")
     ]
 
   static let userAnswer = prompt("Use Postgres.", 6)
@@ -452,7 +469,7 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       KeptAskSequence(
         testDescription: "the user's prompt without a reply shows the report's reply",
         events: reported + [userAnswer, event("idle", 7)],
-        askReply: "The job finished.", ref: "stop:0"),
+        askReply: "The job finished.", ref: "stop:5"),
       KeptAskSequence(
         testDescription: "a report's prompt after the user's prompt keeps nothing at that turn's Stop",
         events: reported + [userAnswer, prompt(jobReport, 7), stop(8, 8, "Switched to Postgres.")],
@@ -464,7 +481,7 @@ struct KeptAskSequence: CustomTestStringConvertible, Sendable {
       KeptAskSequence(
         testDescription: "a peer's prompt without a reply shows the report's reply",
         events: reported + [peerPrompt, event("idle", 7)],
-        askReply: "The job finished.", ref: "stop:0"),
+        askReply: "The job finished.", ref: "stop:5"),
       KeptAskSequence(
         testDescription: "a report after sbd's prompt without a reply keeps the ask again",
         events: reported + sbdMessage + [event("idle", 7)] + nextReport,
@@ -594,7 +611,7 @@ struct EndWithoutStop: CustomTestStringConvertible, Sendable {
 
   @Test func anAskThatNoStopRecordedHasTheSameRefBeforeTheReport() throws {
     let f = facts([prompt("go", 0), reconciled(1, testsOffer), event("idle", 2)])
-    #expect(try #require(item(f)).ref == "stop:0")
+    #expect(try #require(item(f)).ref == "stop:1")
   }
 }
 
@@ -1240,7 +1257,7 @@ struct ReplylessPrompt: CustomTestStringConvertible, Sendable {
       for e in events { input.facts.apply(e) }
       input.verdict = Attention.evaluate(session(), input.facts, now: t + 7)
       #expect(input.facts.keptAsk?.reply == testsOffer)
-      #expect(input.facts.keptAsk?.stop == 0)
+      #expect(input.facts.keptAsk?.stop == t + 4)
       keys.append(try #require(MergeGuard.check(input).holdMessageKey))
       #expect(MergeGuard.check(input).holdMessageKey == keys.last)
     }
