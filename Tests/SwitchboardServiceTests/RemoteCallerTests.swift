@@ -1134,6 +1134,7 @@ private struct CannedMachine: InertMachine {
       #expect(started)
       let pasting = try #require(try pastings(service).first)
       #expect(pasting.data["text"] == "hello")
+      #expect(pasting.data["sent"] == JSON.null)
       #expect(pasting.data["transcript"]?.string?.hasSuffix("/u-s1.jsonl") == true)
       #expect(pasting.data["transcript_bytes"] == 3)
     }

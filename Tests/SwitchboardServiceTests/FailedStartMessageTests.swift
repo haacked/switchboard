@@ -62,7 +62,8 @@ import Testing
     let e = try entry(service)
     let log = try service.queue.sync { try service.store.events(session: "s1") }
     #expect(e.pending.map(\.text) == texts, sourceLocation: sourceLocation)
-    #expect(SessionReplay.replaying(log, session: e.session).pending == texts, sourceLocation: sourceLocation)
+    #expect(
+      SessionReplay.replaying(log, session: e.session).pending.map(\.text) == texts, sourceLocation: sourceLocation)
   }
 
   private static let dueWait = Wait(id: "w1", kind: .date, until: 1, created: 0)

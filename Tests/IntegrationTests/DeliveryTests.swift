@@ -321,6 +321,10 @@ enum ResendRefusal: String, CaseIterable, CustomStringConvertible {
 
     try sbd.waitFor(s.id, "the message's reply", timeout: 20) { $0.lastReply == "Done: \(text)" }
     #expect(sbd.settledStubInputCount(text) == 1)
+    let sent = try sbd.events(s.id, "sent", text: text).map { Int($0.id) }
+    for kind in ["pasting", "delivered"] {
+      #expect(try sbd.events(s.id, kind, text: text).map { $0.data["sent"]?.int } == sent, "\(kind)")
+    }
   }
 
   /// The paste landed and claude took the turn while `delivered` waited.

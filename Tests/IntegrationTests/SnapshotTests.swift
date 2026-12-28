@@ -59,7 +59,8 @@ extension Instance {
     try sbd.restart(snapshotEvery: 500)
     let loaded = try sbd.loaded()
     for id in ids { #expect(loaded[id]?["loaded"]?.string?.hasPrefix("snapshot + ") == true, "\(id)") }
-    #expect(loaded[ids[1]]?["replay"]?["pending"] == ["first", "second"])
+    #expect(
+      loaded[ids[1]]?["replay"]?["pending"]?.array?.map { $0["text"]?.string } == ["first", "second"])
     let withSnapshots = try sbd.shown()
     let cards = try sbd.cards()
 

@@ -65,6 +65,13 @@ import Testing
     #expect(message?.runHere == true)
   }
 
+  /// Checks that a restart puts the prompt back in the queue with its `sent` event.
+  static func expectTheLogNames(_ service: Service, _ sent: Event) throws {
+    let log = try service.queue.sync { try service.store.events(session: "s1") }
+    let session = try #require(service.queue.sync { service.entries["s1"]?.session })
+    #expect(SessionReplay.replaying(log, session: session).pending.map(\.sent) == [sent.id])
+  }
+
   // MARK: The send's details
 
   @Test(arguments: [CodeModeRefusal.managed, .off])
@@ -76,6 +83,7 @@ import Testing
       service.queue.sync { service.recordCodeModeRefusal("s1", cause, launchedAt: launch) }
 
       Self.expectTheSend(Self.pending(service).first, sent)
+      try Self.expectTheLogNames(service, sent)
     }
   }
 
@@ -91,6 +99,7 @@ import Testing
       service.queue.sync { service.closeStartupDialog(card) }
 
       Self.expectTheSend(Self.pending(service).first, sent)
+      try Self.expectTheLogNames(service, sent)
     }
   }
 
@@ -104,6 +113,7 @@ import Testing
       service.queue.sync { service.closeStartupDialog(card) }
 
       Self.expectTheSend(Self.pending(service).first, sent)
+      try Self.expectTheLogNames(service, sent)
     }
   }
 

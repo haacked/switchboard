@@ -108,22 +108,25 @@ extension Service {
     guard let event = card.kind.closedEvent else { return }
     var data: [String: JSON] = ["card": .number(Double(card.id))]
     let sent = card.input["sent"]?.int.map(Int64.init)
-    data["prompt"] = requeueLaunchPrompt(card.session, card.input["prompt"]?.string, sent: sent).map(JSON.string)
+    if let message = requeueLaunchPrompt(card.session, card.input["prompt"]?.string, sent: sent) {
+      data["prompt"] = .string(message.text)
+      data["sent"] = message.sentField
+    }
     record(card.session, event, .object(data))
   }
 
   /// Puts a launch's prompt that claude never read at the front of the queue, so the next start delivers it before
   /// later messages. `sent` is the id of the prompt's `sent` event. The queued message keeps that event, so its
-  /// paste keeps the send's details, such as `runHere`. It returns the prompt, or nil when there is none to queue.
-  /// The caller records the prompt in an event. `SessionReplay` queues the event's text alone at the front, so a
-  /// restart loses the `sent` event's `runHere` and author.
-  func requeueLaunchPrompt(_ id: String, _ prompt: String?, sent: Int64?) -> String? {
+  /// paste keeps the send's details, such as `runHere`. It returns the message, or nil when there is none to queue.
+  /// The caller records its text and its `sent` id in an event, from which `SessionReplay` queues it at the front.
+  func requeueLaunchPrompt(_ id: String, _ prompt: String?, sent: Int64?) -> QueuedMessage? {
     guard let prompt, !prompt.isEmpty,
       // A pause's hold put the prompt back already.
       entries[id]?.pending.contains(where: { $0.text == prompt && $0.sent?.data["resends"] != nil }) == false
     else { return nil }
-    entries[id]?.pending.insert(QueuedMessage(text: prompt, sent: sentEvent(id, eventId: sent, text: prompt)), at: 0)
-    return prompt
+    let message = QueuedMessage(text: prompt, sent: sentEvent(id, eventId: sent, text: prompt))
+    entries[id]?.pending.insert(message, at: 0)
+    return message
   }
 
   /// The session's `sent` event with the id `eventId` and the text `text`, or nil when the log no longer holds it.
