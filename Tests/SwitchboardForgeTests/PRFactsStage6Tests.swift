@@ -249,7 +249,7 @@ extension PRFactsStage6Tests {
           failedRun("Frontend Tests Pass", "FAILURE", required: true),
         ])
 
-      let read = try #require(GitHub.parseFailedChecks(node)).read
+      let read = try #require(GitHub.parseFailedChecks([node])).read
 
       #expect(
         read.failed == [
@@ -264,7 +264,7 @@ extension PRFactsStage6Tests {
         "commits": ["nodes": [["commit": ["oid": .string(samplePRHead), "statusCheckRollup": ["state": "FAILURE"]]]]],
       ]
 
-      #expect(GitHub.parseFailedChecks(node) == nil)
+      #expect(GitHub.parseFailedChecks([node]) == nil)
     }
 
     struct Counts: Sendable, CustomTestStringConvertible {
@@ -315,7 +315,7 @@ extension PRFactsStage6Tests {
     func theReadSaysWhetherOnlyCancelledRunsFailedTheRollup(_ counts: Counts) throws {
       let node = failedChecksNode(runs: counts.runs, statuses: counts.statuses)
 
-      #expect(try #require(GitHub.parseFailedChecks(node)).read.onlyCancelled == counts.onlyCancelled)
+      #expect(try #require(GitHub.parseFailedChecks([node])).read.onlyCancelled == counts.onlyCancelled)
     }
 
     /// The counts and the rollup of the same checks agree: only cancelled runs failed the rollup exactly when a run
@@ -328,7 +328,7 @@ extension PRFactsStage6Tests {
 
       let node = failedChecksNode(runs: counts.runs, statuses: counts.statuses)
 
-      #expect(try #require(GitHub.parseFailedChecks(node)).read.onlyCancelled == expected)
+      #expect(try #require(GitHub.parseFailedChecks([node])).read.onlyCancelled == expected)
     }
   }
 

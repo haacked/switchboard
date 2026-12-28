@@ -8,12 +8,13 @@ import os
 private let signOff = "Team sign-off"
 
 /// A poller whose one PR, acme/widgets#7 at head1, has a failed rollup. GitHub answers the failed checks query with
-/// `answer`, or with a 502 when it is nil, and `count` counts those requests.
+/// `answer`, and a later page with the entry of `laterPages` for its cursor. It answers a page that has neither with a
+/// 502.
 private final class FailedChecksReads {
   let h: PollerHarness
-  private let requests = OSAllocatedUnfairLock(initialState: 0)
+  private let requests = OSAllocatedUnfairLock(initialState: [String?]())
 
-  init(configured: Bool = true, polled: Int64, answer: JSON? = nil) throws {
+  init(configured: Bool = true, polled: Int64, answer: JSON? = nil, laterPages: [String: JSON] = [:]) throws {
     h = try PollerHarness(approvalChecks: configured ? ["acme/widgets": [signOff]] : [:])
     var pr = cachePR()
     pr.checks = "FAILURE"
@@ -21,9 +22,11 @@ private final class FailedChecksReads {
     h.poller.client.transport = { [requests] req in
       let body = JSON.parse(String(decoding: req.httpBody ?? Data(), as: UTF8.self))
       if body?["query"]?.string == GitHub.failedChecksQuery {
-        requests.withLock { $0 += 1 }
-        if let answer {
-          let response: JSON = ["data": ["rateLimit": ["cost": 1], "nodes": [answer]]]
+        let cursor = body?["variables"]?["after"]?.string
+        requests.withLock { $0.append(cursor) }
+        let page = if let cursor { laterPages[cursor] } else { answer }
+        if let page {
+          let response: JSON = ["data": ["rateLimit": ["cost": 1], "nodes": [page]]]
           return (200, [:], Data(response.text.utf8))
         }
       }
@@ -32,7 +35,9 @@ private final class FailedChecksReads {
   }
 
   var poller: GitHubPoller { h.poller }
-  var count: Int { requests.withLock { $0 } }
+  /// The cursor of each request for the failed checks, in order. The first page has none.
+  var cursors: [String?] { requests.withLock { $0 } }
+  var count: Int { cursors.count }
   /// The failed checks that the rules see.
   var shown: FailedChecks? { poller.prs["PR_7"]?.pr.failedChecks?.value }
 
@@ -66,28 +71,60 @@ private final class FailedChecksReads {
       approval: ApprovalGap(checks: [signOff], others: others, isOld: isOld))
   }
 
-  /// A response in which the approval check is the only failure and one other check passed.
-  static func answer(head: String = "head1", rollup: String = "FAILURE") -> JSON {
-    let run: JSON = ["name": .string(signOff), "conclusion": "FAILURE", "isRequired": true]
+  /// A suite of workflow 1 with `runs`, given as names and conclusions.
+  static func suite(_ id: Int, _ runs: [(name: String, conclusion: String)]) -> JSON {
+    func nodes(_ runs: [(name: String, conclusion: String)]) -> JSON {
+      .array(
+        runs.map { ["name": .string($0.name), "conclusion": .string($0.conclusion), "isRequired": true] })
+    }
+    return [
+      "databaseId": .number(Double(id)), "app": ["databaseId": 1], "status": "COMPLETED", "conclusion": .null,
+      "workflowRun": ["event": "pull_request", "workflow": ["databaseId": 1]], "all": ["nodes": nodes(runs)],
+      "checkRuns": ["nodes": nodes(runs.filter { ["FAILURE", "TIMED_OUT"].contains($0.conclusion) })],
+    ]
+  }
+
+  static let signOffSuite = suite(1, [(signOff, "FAILURE"), ("Lint", "SUCCESS")])
+  static let passingSuite = suite(2, [("Unit tests", "SUCCESS")])
+
+  /// A page of a response, by default the only one, in which the approval check is the only failure and one other check
+  /// passed. `next` is the cursor of the page after it.
+  static func answer(
+    head: String = "head1", rollup: String = "FAILURE", suites: [JSON] = [signOffSuite],
+    counts: [String: Int] = ["FAILURE": 1, "SUCCESS": 1], failedStatus: String? = nil, next: String? = nil,
+    suiteCount: Int = 1
+  ) -> JSON {
+    let runCounts = counts.sorted { $0.key < $1.key }.map { count -> JSON in
+      ["state": .string(count.key), "count": .number(Double(count.value))]
+    }
+    let status: JSON =
+      failedStatus.map { ["contexts": [["context": .string($0), "state": "FAILURE"]]] } ?? .null
     let commit: JSON = [
-      "oid": .string(head), "status": .null,
+      "oid": .string(head), "status": status,
       "statusCheckRollup": [
         "state": .string(rollup),
         "contexts": [
-          "checkRunCountsByState": [["state": "FAILURE", "count": 1], ["state": "SUCCESS", "count": 1]],
-          "statusContextCountsByState": [],
+          "checkRunCountsByState": .array(runCounts),
+          "statusContextCountsByState": failedStatus == nil ? [] : [["state": "FAILURE", "count": 1]],
         ],
       ],
       "checkSuites": [
-        "nodes": [
-          [
-            "databaseId": 1, "app": ["databaseId": 1], "workflowRun": ["workflow": ["databaseId": 1]],
-            "all": ["nodes": [run, ["name": "Lint", "conclusion": "SUCCESS"]]], "checkRuns": ["nodes": [run]],
-          ]
-        ]
+        "totalCount": .number(Double(suiteCount)),
+        "pageInfo": ["hasNextPage": .bool(next != nil), "endCursor": next.map(JSON.string) ?? .null],
+        "nodes": .array(suites),
       ],
     ]
     return ["id": "PR_7", "commits": ["nodes": [["commit": commit]]]]
+  }
+
+  /// Pages 2 to `last`, by cursor. Each lists a suite that passed, and the last one points to a page after it when
+  /// `isCut`.
+  static func passingPages(to last: Int, isCut: Bool) -> [String: JSON] {
+    Dictionary(
+      uniqueKeysWithValues: (2...last).map { page -> (String, JSON) in
+        let next = page < last || isCut ? "page\(page + 1)" : nil
+        return ("page\(page)", answer(suites: [suite(page, [("Unit tests", "SUCCESS")])], next: next))
+      })
   }
 }
 
@@ -189,6 +226,156 @@ private final class FailedChecksReads {
     r.poll(now: 5)
 
     #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
+  }
+
+  // MARK: Commits with more suites than one page lists
+
+  /// A first page after which a gap is still possible, or not.
+  struct FirstPage: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    var configured = true
+    let answer: JSON
+  }
+
+  static let openFirstPages: [FirstPage] = [
+    FirstPage(
+      testDescription: "the approval check's failed run",
+      answer: FailedChecksReads.answer(next: "page2", suiteCount: 500)),
+    FirstPage(
+      testDescription: "the approval check's failed status",
+      answer: FailedChecksReads.answer(
+        suites: [FailedChecksReads.passingSuite], counts: ["SUCCESS": 1], failedStatus: signOff, next: "page2")),
+    FirstPage(
+      testDescription: "a failed run counted and not listed",
+      answer: FailedChecksReads.answer(suites: [FailedChecksReads.passingSuite], next: "page2")),
+  ]
+
+  @Test(arguments: ApprovalCheckPollerTests.openFirstPages)
+  func theNextPageIsReadWhileAGapIsPossible(_ page: FirstPage) throws {
+    let r = try FailedChecksReads(
+      polled: 5, answer: page.answer, laterPages: FailedChecksReads.passingPages(to: 2, isCut: false))
+
+    r.poll(now: 5)
+
+    #expect(r.cursors == [nil, "page2"])
+  }
+
+  static let settledFirstPages: [FirstPage] = [
+    FirstPage(
+      testDescription: "a repo without approval checks", configured: false,
+      answer: FailedChecksReads.answer(next: "page2")),
+    FirstPage(
+      testDescription: "another failed run",
+      answer: FailedChecksReads.answer(
+        suites: [FailedChecksReads.suite(1, [(signOff, "FAILURE"), ("Lint", "FAILURE")])], counts: ["FAILURE": 2],
+        next: "page2")),
+    FirstPage(
+      testDescription: "another failed status",
+      answer: FailedChecksReads.answer(failedStatus: "coverage", next: "page2")),
+    FirstPage(
+      testDescription: "only a cancelled run",
+      answer: FailedChecksReads.answer(
+        suites: [FailedChecksReads.suite(1, [("Lint", "CANCELLED")])], counts: ["CANCELLED": 1], next: "page2")),
+    FirstPage(
+      testDescription: "an approval check that timed out",
+      answer: FailedChecksReads.answer(
+        suites: [FailedChecksReads.suite(1, [(signOff, "TIMED_OUT")])], counts: ["TIMED_OUT": 1], next: "page2")),
+    FirstPage(
+      testDescription: "more suites than five pages hold",
+      answer: FailedChecksReads.answer(next: "page2", suiteCount: 501)),
+    FirstPage(
+      testDescription: "a rollup that no longer fails",
+      answer: FailedChecksReads.answer(rollup: "PENDING", next: "page2")),
+  ]
+
+  @Test(arguments: ApprovalCheckPollerTests.settledFirstPages)
+  func noOtherPageIsReadWhenThereCanBeNoGap(_ page: FirstPage) throws {
+    let r = try FailedChecksReads(
+      configured: page.configured, polled: 5, answer: page.answer,
+      laterPages: FailedChecksReads.passingPages(to: 2, isCut: false))
+
+    r.poll(now: 5)
+
+    #expect(r.cursors == [nil])
+    #expect(r.poller.failedChecks["PR_7"]?.value.approval == nil)
+  }
+
+  @Test func aLastPageWithoutAnotherFailureGivesTheGap() throws {
+    let r = try FailedChecksReads(
+      polled: 5, answer: FailedChecksReads.answer(next: "page2"),
+      laterPages: FailedChecksReads.passingPages(to: 2, isCut: false))
+
+    r.poll(now: 5)
+
+    #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
+  }
+
+  @Test func aPassOfTheApprovalCheckOnTheNextPageGivesNoGap() throws {
+    let r = try FailedChecksReads(
+      polled: 5, answer: FailedChecksReads.answer(next: "page2"),
+      laterPages: ["page2": FailedChecksReads.answer(suites: [FailedChecksReads.suite(2, [(signOff, "SUCCESS")])])])
+
+    r.poll(now: 5)
+
+    try #require(r.cursors == [nil, "page2"])
+    try #require(r.shown != nil)
+    #expect(r.shown?.approval == nil)
+  }
+
+  @Test func anotherFailureOnTheNextPageStopsTheReadAndIsShown() throws {
+    let lint = FailedChecksReads.answer(
+      suites: [FailedChecksReads.suite(2, [("Lint", "FAILURE")])], counts: ["FAILURE": 2], next: "page3")
+    let r = try FailedChecksReads(
+      polled: 5, answer: FailedChecksReads.answer(next: "page2"), laterPages: ["page2": lint])
+
+    r.poll(now: 5)
+
+    #expect(r.cursors == [nil, "page2"])
+    #expect(r.shown?.failed.map(\.name).sorted() == ["Lint", signOff])
+    #expect(r.shown?.approval == nil)
+  }
+
+  @Test func theReadHasTheRollupOfItsLastPage() throws {
+    let r = try FailedChecksReads(
+      polled: 5, answer: FailedChecksReads.answer(next: "page2"),
+      laterPages: ["page2": FailedChecksReads.answer(rollup: "PENDING", suites: [FailedChecksReads.passingSuite])])
+
+    r.poll(now: 5)
+
+    #expect(r.poller.failedChecks["PR_7"]?.checks == "PENDING")
+  }
+
+  @Test(
+    arguments: [
+      ("a 502", [:]),
+      (
+        "another head",
+        ["page2": FailedChecksReads.answer(head: "head2", suites: [FailedChecksReads.passingSuite])]
+      ),
+    ] as [(String, [String: JSON])])
+  func aNextPageThatCannotBeUsedKeepsTheLastRead(_ label: String, _ laterPages: [String: JSON]) throws {
+    let r = try FailedChecksReads(
+      polled: 5, answer: FailedChecksReads.answer(next: "page2"), laterPages: laterPages)
+    r.cache(read: 4, FailedChecksReads.failed("PENDING"))
+
+    r.poll(now: 5)
+
+    try #require(r.cursors.contains("page2"), "\(label)")
+    #expect(r.poller.failedChecks["PR_7"]?.read == 4, "\(label)")
+    #expect(r.shown == FailedChecksReads.failed("PENDING", isOld: true), "\(label)")
+  }
+
+  @Test(arguments: [("the last page", false), ("a page with more after it", true)])
+  func aReadStopsAfterTheFifthPage(_ label: String, _ isCut: Bool) throws {
+    let r = try FailedChecksReads(
+      polled: 5, answer: FailedChecksReads.answer(next: "page2"),
+      laterPages: FailedChecksReads.passingPages(to: isCut ? 9 : 5, isCut: isCut))
+
+    r.poll(now: 5)
+
+    #expect(r.cursors == [nil, "page2", "page3", "page4", "page5"], "\(label)")
+    #expect(r.shown?.failed.map(\.name) == [signOff], "\(label)")
+    #expect(r.shown?.approval == (isCut ? nil : ApprovalGap(checks: [signOff], others: "SUCCESS")), "\(label)")
   }
 
   // MARK: Settling a `ci` wait
