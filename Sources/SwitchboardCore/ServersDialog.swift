@@ -31,8 +31,8 @@ extension ClaudeScreen {
   /// The item that enables the server in the dialog for one server.
   public static let enableOneItem = "Use this MCP server"
 
-  /// The last item in the dialog for one server.
-  static let rejectOneItem = "Continue without using this MCP server"
+  /// The last menu item of each form of the dialog with the footer below it.
+  static let serversDialogEnds = ServersMenu.allCases.map { "\($0.lastItem) \($0.footer)" }
 
   /// The new MCP servers dialog at the bottom of the screen, or nil when the screen doesn't end with its footer. A
   /// pane that cuts the dialog or wraps a server's name still gives one, which isn't complete, so that the session gets
@@ -73,6 +73,13 @@ extension ClaudeScreen {
       switch self {
       case .several: "space to select · esc to reject all"
       case .one: "enter to confirm · esc to reject"
+      }
+    }
+
+    var lastItem: String {
+      switch self {
+      case .several: enableSelectedItem
+      case .one: "Continue without using this MCP server"
       }
     }
 
@@ -121,7 +128,7 @@ extension ClaudeScreen {
         let text = ClaudeScreen.squeezed(rows.map { $0.hasPrefix("  ❯ ") ? String($0.dropFirst(4)) : $0 }.joined())
         let items = [
           enableOneItem, "Use this and all future MCP servers in this project",
-          rejectOneItem,
+          ServersMenu.one.lastItem,
         ]
         return (named.map { [$0] } ?? [], highlights == 1 && text == ClaudeScreen.squeezed(items.joined()))
       }

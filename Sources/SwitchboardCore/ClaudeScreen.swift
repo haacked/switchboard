@@ -335,7 +335,7 @@ public enum ClaudeScreen {
 
   /// Each trust title, and the words that start the text below the folder. A
   /// short pane drops the blank rows, so only those words end the folder.
-  static let trustTitles = [
+  private static let trustTitles = [
     "Accessing workspace:": "Quick safety check:",
     "Trust this folder?": "Files here can run code",
     "Trust this repository?": "Files here can run code",
@@ -415,6 +415,11 @@ public enum ClaudeScreen {
   public static func isTrustYes(_ item: String) -> Bool {
     ["folder", "folder and its repository", "repository"].contains { isItem(item, "Yes, I trust this \($0)") }
   }
+
+  /// Each last menu item of the trust dialog with the footer below it.
+  static let trustDialogEnds = [
+    "folder", "folder and its repository", "repository", "repository and my home folder",
+  ].map { "Yes, I trust this \($0) enter to confirm · esc to cancel" }
 
   /// Whether a menu item is the trust dialog's No, which exits claude.
   public static func isTrustNo(_ item: String) -> Bool { isItem(item, "No, exit") }

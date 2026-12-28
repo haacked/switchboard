@@ -55,23 +55,20 @@ extension ClaudeScreen {
   /// caller leaves out a blank screen, which tells nothing. `screen` and `rows` are the captures that `startupReading`
   /// takes.
   public static func isPastStartupDialog(_ kind: Card.Kind, _ screen: String, rows: String) -> Bool {
-    promptBoxIsLowest(plainLines(rows)) || !showsStartupDialogPart(kind, screen)
+    // tmux takes the captures one after the other, so a redraw can hide the dialog from one of them.
+    promptBoxIsLowest(plainLines(rows)) || ![screen, rows].contains { endsWithStartupDialog(kind, $0) }
   }
 
-  /// Whether the screen shows any part of the dialog, also when a short pane cuts its top or a narrow one wraps it.
-  /// The parts include the last row of each menu, which only the footer follows. Other dialogs of Claude Code share
-  /// "No, exit" and the trust dialog's footer, so those are no parts.
-  private static func showsStartupDialogPart(_ kind: Card.Kind, _ screen: String) -> Bool {
+  /// Whether the screen can end with the dialog: it shows the dialog, or it ends with the last menu item and the
+  /// footer, or a short pane shows only an end of those two. Text elsewhere on the screen doesn't count, because other
+  /// dialogs can hold the same words. After one Ctrl-C, Claude Code can show "Press Ctrl-C again to exit" in place of
+  /// any footer, so that hint counts too.
+  private static func endsWithStartupDialog(_ kind: Card.Kind, _ screen: String) -> Bool {
     let plain = plainLines(screen).joined(separator: "\n")
-    if kind == .projectServers, serversDialog(plain) != nil { return true }
-    let parts =
-      kind == .trust
-      ? trustTitles.keys + ["Yes, I trust this"]
-      : [
-        "new MCP server", "New MCP server", "MCP servers may execute code", enableSelectedItem, enableOneItem,
-        rejectOneItem,
-      ]
-    let text = squeezed(plain)
-    return parts.contains { text.contains(squeezed($0)) }
+    let text = squeezed(plain).lowercased()
+    guard !text.isEmpty else { return false }
+    let shows = kind == .trust ? dialog(plain).flatMap(trustDialog) != nil : serversDialog(plain) != nil
+    let ends = (kind == .trust ? trustDialogEnds : serversDialogEnds).map { squeezed($0).lowercased() }
+    return shows || text.hasSuffix("againtoexit") || ends.contains { text.hasSuffix($0) || $0.hasSuffix(text) }
   }
 }
