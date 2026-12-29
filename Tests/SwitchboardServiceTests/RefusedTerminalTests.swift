@@ -193,7 +193,7 @@ private struct Bench {
   }
 
   func createHeldPlaceholder() throws {
-    try createHeldPane { try $0.createIdle("a", cwd: "/tmp", env: [:], message: "waiting") }
+    try createHeldPane { host in try #expect(host.createIdle("a", cwd: "/tmp", env: [:], message: "waiting")) }
   }
 
   func expectTmuxReportsRunning(sourceLocation: SourceLocation = #_sourceLocation) throws {
@@ -416,9 +416,12 @@ struct RefusedTerminalTests {
     try bench.createHeldPlaceholder()
     let placeholder = try #require(try bench.pane()).pid
     try bench.refuse(refusal.count)
+    var broken: Bool?
+    bench.machine.after = { ran in if ran.contains("respawn-pane") { broken = try? bench.readsAsBrokenWithoutAPid() } }
 
     try start.value(bench.host)
 
+    #expect(broken == (refusal.count > 0))
     #expect(try bench.refusalsLeft() == 0)
     try bench.expectRunning()
     #expect(try bench.pane()?.pid != placeholder)
@@ -443,6 +446,18 @@ struct RefusedTerminalTests {
     try bench.expectServerSurvived()
   }
 
+  @Test func createIdleLeavesARunningProgramRunning() throws {
+    let bench = try Bench(ForkError.refused[0])
+    defer { bench.stop() }
+    try bench.host.create("a", cwd: "/tmp", env: [:], command: "sleep 60")
+    let pid = try #require(try bench.pane()).pid
+
+    #expect(try bench.host.createIdle("a", cwd: "/tmp", env: [:], message: "waiting") == false)
+
+    try bench.expectRunning()
+    #expect(try bench.pane()?.pid == pid)
+  }
+
   static let paneCommands = [
     respawn,
     Named<Start>("clearScreen", { try $0.clearScreen("a") }),
@@ -454,6 +469,7 @@ struct RefusedTerminalTests {
     [
       Named("tmux fails", CommandResult(status: 1, stdout: "", stderr: "lost connection")),
       Named("tmux prints nothing", CommandResult(status: 0, stdout: "", stderr: "")),
+      Named("tmux prints no value", CommandResult(status: 0, stdout: "%0:\n", stderr: "")),
     ])
   func aPaneThatSbdCannotReadGetsNoCommand(_ pane: (broken: Bool, command: Named<Start>), read: Named<CommandResult>)
     throws

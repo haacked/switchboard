@@ -254,7 +254,12 @@ final class TerminalHost {
   func isDead(_ name: String) -> Bool? { try? readDead(name) }
 
   /// `isDead`, but it throws when the pane is missing and when tmux doesn't say.
-  private func readDead(_ name: String) throws -> Bool { try readPane(name, Self.deadFormat).value == "1" }
+  private func readDead(_ name: String) throws -> Bool {
+    guard let dead = ["0": false, "1": true][try readPane(name, Self.deadFormat).value] else {
+      throw APIError("tmux display-message: can't read the pane of \(name)")
+    }
+    return dead
+  }
 
   /// Whether the pane's program exited, the command of `createIdle` too. tmux then shows the pane's dead message.
   func hasExited(_ name: String) -> Bool { display(name, "#{pane_dead}") == "1" }
@@ -370,14 +375,17 @@ final class TerminalHost {
   }
 
   /// Creates a pane that only shows `message`, so that a terminal can attach to it. Its command exits at once. `create`
-  /// and `respawn` start a program in the pane even before that.
-  func createIdle(_ name: String, cwd: String, env: [String: String], message: String) throws {
+  /// and `respawn` start a program in the pane even before that. Returns false when the pane already runs another
+  /// program, which this leaves alone.
+  func createIdle(_ name: String, cwd: String, env: [String: String], message: String) throws -> Bool {
     try create(name, cwd: cwd, env: env, arguments: Self.idleCommand, deadMessage: message)
   }
 
+  /// Returns false when the pane already runs a program, which this leaves alone.
+  @discardableResult
   private func create(
     _ name: String, cwd: String, env: [String: String], arguments: [String], deadMessage: String?
-  ) throws {
+  ) throws -> Bool {
     do {
       // tmux writes the dead message into the pane when the command exits. A command that exits at once can
       // beat a separate call, so the same tmux call sets it.
@@ -392,17 +400,17 @@ final class TerminalHost {
       // The pane exists, so sbd's list of panes was out of date. A running
       // pane stays as it is, and a dead one starts again. A pane that sbd
       // can't read may be dead, so a return would report a start that never ran.
-      if try readDead(name) {
-        if let deadMessage { try setDeadMessage(name, deadMessage) }
-        try respawn(name, cwd: cwd, env: env, arguments: arguments)
-      }
-      return
+      guard try readDead(name) else { return false }
+      if let deadMessage { try setDeadMessage(name, deadMessage) }
+      try respawn(name, cwd: cwd, env: env, arguments: arguments)
+      return true
     }
     // The program runs now, so a throw would make a caller start it or send its prompt again.
     logFailure("can't remove the terminals' variables from \(name)") {
       let copied = try copiedFromTerminals()
       for key in env.keys where copied.contains(key) { try run(["set-environment", "-t", "=\(name)", "-u", key]) }
     }
+    return true
   }
 
   /// Starts a dead pane again, with the command or the login shell. tmux

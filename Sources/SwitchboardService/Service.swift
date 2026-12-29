@@ -2475,7 +2475,8 @@ public final class Service {
       ?? (queued ? Service.queuedPaneMessage(session.runningAgent) : Service.stoppedPaneMessage)
     let terminals = try site(for: session).terminals()
     let name = paneName(id, .claude)
-    try terminals.createIdle(name, cwd: session.cwd, env: try newPaneEnv(id), message: message)
+    // The pane can already run claude when sbd's snapshot is out of date. The next snapshot shows it.
+    guard try terminals.createIdle(name, cwd: session.cwd, env: try newPaneEnv(id), message: message) else { return }
     // The wait lets the caller read the message from the screen. A start doesn't need it, because it replaces the
     // idle command. Each check on a host takes an ssh command, so a host gets no wait.
     if session.host == nil { poll(seconds: 2) { terminals.hasExited(name) } }
