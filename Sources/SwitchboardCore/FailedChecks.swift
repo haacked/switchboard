@@ -43,11 +43,15 @@ public struct ApprovalGap: Codable, Equatable, Sendable {
   public var others: String?
   /// true when sbd read the open PR's status after this, so the other checks can have changed since. nil otherwise.
   public var isOld: Bool?
+  /// The owners that the checks require, from the text of their check runs. At least one waits. nil when sbd can't read
+  /// any owner from that text, and in events that an older sbd recorded.
+  public var owners: [CodeOwnerGroup]?
 
-  public init(checks: [String], others: String?, isOld: Bool? = nil) {
+  public init(checks: [String], others: String?, isOld: Bool? = nil, owners: [CodeOwnerGroup]? = nil) {
     self.checks = checks
     self.others = others
     self.isOld = isOld
+    self.owners = owners
   }
 
   /// "Team sign-off", or the names joined as an English list.
@@ -74,7 +78,13 @@ extension GitHub {
         nodes { name conclusion }
       }
       checkRuns(first: 100, filterBy: {conclusions: [\(failingConclusions.joined(separator: ", "))]}) {
-        nodes { name conclusion isRequired(pullRequestId: $id) }
+        nodes {
+          name
+          conclusion
+          isRequired(pullRequestId: $id)
+          title @include(if: $approval)
+          summary @include(if: $approval)
+        }
       }
     }
     """
@@ -82,9 +92,9 @@ extension GitHub {
   /// The checks of a PR's head commit that did not pass. `isRequired` needs the PR, so a request reads one PR:
   /// `$ids` holds only `$id`. The counts cover every check run and status. The suites list names only the failed
   /// runs, up to 100 in each suite. A PostHog/posthog commit has about 60 to 100 suites and about 300 check runs.
-  /// `$approval` adds what `ApprovalGap` needs: the failed statuses' names, the number of suites, and up to 100 runs
-  /// of any conclusion in each suite with the suite's workflow. `$bothEnds` adds the last 100 suites, for a commit with
-  /// more than 100. A request costs 2 points with `$approval`, and 4 with `$bothEnds`.
+  /// `$approval` adds what `ApprovalGap` needs: the failed statuses' names, the number of suites, up to 100 runs
+  /// of any conclusion in each suite with the suite's workflow, and the failed runs' text, which can name owners.
+  /// `$bothEnds` adds the last 100 suites, for a commit with more than 100. A request costs 2 points with `$approval`, and 4 with `$bothEnds`.
   public static let failedChecksQuery = """
     query FailedChecks($ids: [ID!]!, $id: ID!, $approval: Boolean!, $bothEnds: Boolean = false) {
       rateLimit { cost }
@@ -192,7 +202,9 @@ extension ApprovalGap {
     // can stay QUEUED with no check run.
     let isRunning = suites.contains { $0.hasWorkflowRun && $0.status != "COMPLETED" }
     let isPending = isRunning || others.contains(where: Self.runningStates.contains)
-    self.init(checks: missing.sorted(), others: isPending ? "PENDING" : others.isEmpty ? nil : "SUCCESS")
+    self.init(
+      checks: missing.sorted(), others: isPending ? "PENDING" : others.isEmpty ? nil : "SUCCESS",
+      owners: Self.owners(suites))
   }
 
   /// The counts of `commit`'s check runs and statuses by state, and the names of its failed statuses. nil when the
@@ -292,6 +304,8 @@ extension ApprovalGap {
     /// Whether this is a later suite of the same workflow or app.
     func isLater(than other: Suite) -> Bool { source != nil && source == other.source && id > other.id }
 
+    func later(in suites: [Suite]) -> [Suite] { suites.filter { $0.isLater(than: self) } }
+
     /// Whether this later suite is of a workflow that the same event started again. Another event, such as
     /// workflow_dispatch, can run fewer jobs.
     func repeats(_ other: Suite) -> Bool {
@@ -306,11 +320,16 @@ extension ApprovalGap {
     var name: String
     /// nil while the run hasn't ended.
     var conclusion: String?
+    /// Only the list of failed runs has the title and the summary.
+    var title: String?
+    var summary: String?
 
     init?(_ json: JSON) {
       guard let name = json["name"]?.string else { return nil }
       self.name = name
       conclusion = json["conclusion"]?.string
+      title = json["title"]?.string
+      summary = json["summary"]?.string
     }
   }
 
@@ -326,7 +345,7 @@ extension ApprovalGap {
       let cancelled = suite.runs.filter { $0.conclusion == "CANCELLED" }
       if cancelled.isEmpty { continue }
       count += cancelled.count
-      let later = suites.filter { $0.isLater(than: suite) }
+      let later = suite.later(in: suites)
       if later.contains(where: { $0.repeats(suite) && ($0.succeeded || $0.isRunning) }) { continue }
       // The list of failed runs can name a run that the first 100 runs leave out.
       let ranAgain = Set(later.flatMap { $0.runs + $0.failures }.filter { $0.conclusion != "CANCELLED" }.map(\.name))
@@ -345,7 +364,7 @@ extension ApprovalGap {
     var standing = Set(statusNames)
     var unsure: Set<String> = []
     for suite in suites where !suite.failures.isEmpty {
-      let later = suites.filter { $0.isLater(than: suite) }
+      let later = suite.later(in: suites)
       let passed = Set(later.flatMap(\.runs).filter { $0.conclusion == "SUCCESS" }.map(\.name))
       let isHidden = later.contains(where: \.isCut)
       for failure in suite.failures where !passed.contains(failure.name) {
@@ -353,5 +372,21 @@ extension ApprovalGap {
       }
     }
     return unsure.isSubset(of: standing) ? standing : nil
+  }
+
+  /// The owners that the newest failed run of each approval check requires, or nil when no run names any. A run that a
+  /// later suite passed or failed again names none. Neither does one that a later suite could have run again among the
+  /// runs that the response leaves out.
+  private static func owners(_ suites: [Suite]) -> [CodeOwnerGroup]? {
+    let groups = suites.filter { !$0.failures.isEmpty }.flatMap { suite -> [CodeOwnerGroup] in
+      let later = suite.later(in: suites)
+      guard !later.contains(where: \.isCut) else { return [] }
+      let ranAgain = Set(
+        later.flatMap { $0.failures + $0.runs.filter { $0.conclusion == "SUCCESS" } }.map(\.name))
+      return suite.failures.filter { !ranAgain.contains($0.name) }.flatMap { run in
+        OwnerCheck.groups(title: run.title ?? "", summary: run.summary ?? "") ?? []
+      }
+    }
+    return groups.isEmpty ? nil : CodeOwners.merged(groups)
   }
 }

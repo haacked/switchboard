@@ -119,17 +119,19 @@ public enum BoardColumn: String, Codable, CaseIterable, Sendable {
     prColumn(pr) == .inReview && pr.rereview == nil
   }
 
-  /// The reviewers that the PR waits on, once each: its code owner requests,
-  /// `requestedReviewers`, and the people whose change request is on an older
-  /// commit. GitHub drops a reviewer from the requests once they review, so
-  /// only the change request names them. A stale requester is a login, so it
-  /// gets the `@` form, which a nudge never reads as a team's slug. A
-  /// reviewer that two sources name keeps the first form, so a code owner
-  /// request keeps the `@` and a team's org.
+  /// The reviewers that the PR waits on, once each: the owners that a failed
+  /// approval check waits for, its code owner requests, `requestedReviewers`, and
+  /// the people whose change request is on an older commit. GitHub may not
+  /// request the owners that a check waits for. It drops a reviewer from the
+  /// requests once they review, so only the change request names them. A stale
+  /// requester is a login, so it gets the `@` form, which a nudge never reads as
+  /// a team's slug. A reviewer that two sources name keeps the first form, so an
+  /// owner keeps the `@` and a team's org.
   static func reviewers(_ facts: SessionFacts) -> [String] {
     var seen = Set<String>()
     let stale = (facts.pr?.staleChangeRequesters ?? []).map { "@\($0)" }
-    return ((facts.pr?.codeOwnerRequests ?? []) + (facts.requestedReviewers ?? []) + stale).filter { name in
+    let waiting = (facts.pr?.approvalGap?.owners ?? []).filter { !$0.approved }.flatMap(\.owners)
+    return (waiting + (facts.pr?.codeOwnerRequests ?? []) + (facts.requestedReviewers ?? []) + stale).filter { name in
       let bare = name.lowercased().drop { $0 == "@" }.split(separator: "/").last.map(String.init) ?? ""
       return seen.insert(bare).inserted
     }

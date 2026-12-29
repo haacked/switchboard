@@ -147,7 +147,8 @@ public struct CodeOwnerRequirement: Codable, Equatable, Sendable {
   public var groups: [[String]]
 }
 
-/// One owner group and whether one of its owners approved the PR's head.
+/// One owner group and whether it approved the PR's head: one of its owners
+/// did, or the approval check that requires the group says that it did.
 public struct CodeOwnerGroup: Codable, Equatable, Sendable {
   public var owners: [String]
   public var approved: Bool
@@ -165,8 +166,12 @@ public struct CodeOwnerStatus: Codable, Equatable, Sendable {
   }
 
   /// The status of an open PR with a requirement, or nil when sbd knows none.
+  /// Its groups come from CODEOWNERS and from the approval checks that alone
+  /// fail the PR. Each source shows when sbd can't read the other.
   public init?(_ pr: PullRequest) {
-    guard pr.state == .open, let groups = Self.fileGroups(pr) else { return nil }
+    guard pr.state == .open else { return nil }
+    let groups = CodeOwners.merged((Self.fileGroups(pr) ?? []) + (pr.approvalGap?.owners ?? []))
+    guard !groups.isEmpty else { return nil }
     self.init(satisfied: groups.allSatisfy(\.approved), groups: groups)
   }
 
@@ -191,7 +196,7 @@ public struct CodeOwnerStatus: Codable, Equatable, Sendable {
     }
     let current = approvers(approvals.filter { $0.commit == pr.headSha })
     let older = approvers(approvals.filter { $0.commit != pr.headSha })
-    let groups = requirement.groups.sorted(by: CodeOwners.order).map { owners in
+    let groups = requirement.groups.map { owners in
       CodeOwnerGroup(owners: owners, approved: owners.contains { current.contains($0.lowercased()) })
     }
     let named = Set(groups.flatMap(\.owners).map { $0.lowercased() })
@@ -242,6 +247,14 @@ public enum CodeOwners {
       groups.append(owners)
     }
     return groups.isEmpty ? nil : CodeOwnerRequirement(groups: groups.sorted(by: order))
+  }
+
+  /// `groups` in order, with one group for each set of owners. Two sources can
+  /// require the same owners. The group is then approved only when both say so.
+  static func merged(_ groups: [CodeOwnerGroup]) -> [CodeOwnerGroup] {
+    Dictionary(grouping: groups) { Set($0.owners.map { $0.lowercased() }) }.values
+      .map { CodeOwnerGroup(owners: $0[0].owners, approved: $0.allSatisfy(\.approved)) }
+      .sorted { order($0.owners, $1.owners) }
   }
 
   /// Groups in order of their owners, compared case-insensitively.

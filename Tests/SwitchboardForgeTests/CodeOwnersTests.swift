@@ -911,6 +911,132 @@ private let hogqlTeam = [["@PostHog/hogql"]]
   }
 }
 
+// MARK: - The owners that an approval check reports
+
+private func group(_ owners: String..., approved: Bool = false) -> CodeOwnerGroup {
+  CodeOwnerGroup(owners: owners, approved: approved)
+}
+
+@Suite struct CodeOwnersOfAnApprovalCheck {
+  struct Combination: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    var pr: PullRequest
+    /// `ownerLines` of the status, or nil when the PR shows none.
+    var shown: [String]?
+
+    /// `pr` while only an approval check that reports `check` fails.
+    init(_ description: String, _ pr: PullRequest, check: [CodeOwnerGroup]?, shown: [String]?) {
+      testDescription = description
+      self.pr = withApprovalGap(pr, owners: check)
+      self.shown = shown
+    }
+  }
+
+  static let platform = [["@acme/platform"]]
+  static let platformApproval = ownerVerdict("bob", teams: ["acme/platform"])
+  static let olderApproval = ownerVerdict("bob", teams: ["acme/platform"], on: "olderhead")
+
+  /// `ownedPR(platform)` with `edit` applied.
+  static func platformPR(_ edit: (inout PullRequest) -> Void) -> PullRequest {
+    var pr = ownedPR(platform)
+    edit(&pr)
+    return pr
+  }
+
+  static let union: [Combination] = [
+    Combination(
+      "GitHub approved a PR without a CODEOWNERS requirement", samplePR(reviewDecision: .approved),
+      check: [group("@acme/data")], shown: ["@acme/data: waiting"]),
+    Combination(
+      "GitHub approved a PR whose CODEOWNERS group approved",
+      ownedPR(platform, verdicts: [platformApproval], decision: .approved), check: [group("@acme/data")],
+      shown: ["@acme/data: waiting", "@acme/platform: approved"]),
+    Combination(
+      "both wait for different owners", ownedPR(platform), check: [group("@acme/data")],
+      shown: ["@acme/data: waiting", "@acme/platform: waiting"]),
+    Combination(
+      "the check has an approved group", ownedPR(platform),
+      check: [group("@acme/data"), group("@acme/api", approved: true)],
+      shown: ["@acme/api: approved", "@acme/data: waiting", "@acme/platform: waiting"]),
+    Combination(
+      "an owner of a CODEOWNERS group with two owners", ownedPR([["@alice", "@acme/platform"]]),
+      check: [group("@acme/platform")], shown: ["@acme/platform or @alice: waiting", "@acme/platform: waiting"]),
+  ]
+
+  /// The two spell the group's owners in different cases.
+  static let sameGroup: [Combination] = [
+    Combination(
+      "only CODEOWNERS approved", ownedPR(platform, verdicts: [platformApproval], decision: .approved),
+      check: [group("@Acme/Platform")], shown: ["@acme/platform: waiting"]),
+    Combination(
+      "only the check approved", ownedPR(platform), check: [group("@Acme/Platform", approved: true), group("@alice")],
+      shown: ["@acme/platform: waiting", "@alice: waiting"]),
+    Combination(
+      "both approved", ownedPR(platform, verdicts: [platformApproval]),
+      check: [group("@Acme/Platform", approved: true), group("@alice")],
+      shown: ["@acme/platform: approved", "@alice: waiting"]),
+    Combination(
+      "the owners in another order", ownedPR([["@acme/platform", "@alice"]]),
+      check: [group("@Alice", "@acme/platform")], shown: ["@acme/platform or @alice: waiting"]),
+  ]
+
+  /// sbd can't show that its view of the CODEOWNERS groups equals GitHub's, so only the check's groups show.
+  static let unknownFile: [Combination] = [
+    Combination(
+      "GitHub approved while the CODEOWNERS group waits", ownedPR(platform, decision: .approved),
+      check: [group("@acme/data")], shown: ["@acme/data: waiting"]),
+    Combination(
+      "the waiting CODEOWNERS group has an older approval", ownedPR(platform, verdicts: [olderApproval]),
+      check: [group("@acme/data")], shown: ["@acme/data: waiting"]),
+    Combination(
+      "GitHub asked a code owner that only the check names", ownedPR(platform, requests: ["@acme/data"]),
+      check: [group("@acme/data")], shown: ["@acme/data: waiting"]),
+    Combination(
+      "the author was not read", platformPR { $0.author = nil }, check: [group("@acme/data")],
+      shown: ["@acme/data: waiting"]),
+    Combination(
+      "the code owner requests were not read", platformPR { $0.codeOwnerRequests = nil }, check: [group("@acme/data")],
+      shown: ["@acme/data: waiting"]),
+  ]
+
+  static let withoutTheCheck: [Combination] = [
+    Combination("a merged PR", ownedPR(platform, state: .merged), check: [group("@acme/data")], shown: nil),
+    Combination("a closed PR", ownedPR(platform, state: .closed), check: [group("@acme/data")], shown: nil),
+    Combination(
+      "a check without owners beside a CODEOWNERS group", ownedPR(platform), check: nil,
+      shown: ["@acme/platform: waiting"]),
+    Combination("a check without owners alone", samplePR(reviewDecision: .approved), check: nil, shown: nil),
+  ]
+
+  static let all: [Combination] = [union, sameGroup, unknownFile, withoutTheCheck].flatMap { $0 }
+
+  @Test(arguments: CodeOwnersOfAnApprovalCheck.all)
+  func theStatusIsTheUnionOfTheGroupsThatSbdKnows(_ c: Combination) {
+    let status = CodeOwnerStatus(c.pr)
+
+    #expect(ownerLines(status?.groups) == c.shown)
+    #expect(status?.satisfied != true)
+    #expect(PRSummary(c.pr).codeOwners == status)
+  }
+
+  @Test func anOldReadKeepsItsOwners() throws {
+    var pr = withApprovalGap(samplePR(reviewDecision: .approved), owners: [group("@acme/data")])
+    var read = try #require(pr.failedChecks).value
+    read.approval?.isOld = true
+    pr.failedChecks = Box(read)
+
+    #expect(ownerLines(CodeOwnerStatus(pr)?.groups) == ["@acme/data: waiting"])
+  }
+
+  /// The PR keeps the last read of its failed checks, so only the rollup says that the gap ended.
+  @Test func theChecksGroupsGoAwayWhenTheRollupPasses() {
+    var pr = withApprovalGap(ownedPR(Self.platform), owners: [group("@acme/data")])
+    pr.checks = "SUCCESS"
+
+    #expect(ownerLines(CodeOwnerStatus(pr)?.groups) == ["@acme/platform: waiting"])
+  }
+}
+
 // MARK: - Text
 
 private func ownerStatus(_ groups: [([String], Bool)]) -> CodeOwnerStatus {
