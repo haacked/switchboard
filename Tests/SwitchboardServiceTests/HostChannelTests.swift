@@ -86,8 +86,10 @@ extension LinkBench {
   }
 }
 
-private func withLink(_ body: (LinkBench) throws -> Void) throws {
-  let bench = try LinkBench(ssh: { sshWrapper($0) })
+private func withLink(
+  channelSeconds: Double = HostTimeouts.sshHelperSeconds, _ body: (LinkBench) throws -> Void
+) throws {
+  let bench = try LinkBench(channelSeconds: channelSeconds, ssh: { sshWrapper($0) })
   defer { bench.close() }
   defer { bench.endStrays() }
   try body(bench)
@@ -317,6 +319,31 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
     }
   }
 
+  // MARK: A channel that never opens
+
+  @Test(.timeLimit(.minutes(1)))
+  func aCommandWhoseChannelNeverShakesHandsThrowsAndNeverRuns() throws {
+    try withLink(channelSeconds: 2) { bench in
+      try bench.connect()
+      let connection = bench.link.status.connection
+      let ran = "\(bench.home.path)/ran"
+      try bench.interceptChannels("/bin/cat >/dev/null")
+
+      let long = Flight(bench.link.machine, "/bin/sh", countedCommand(ran), timeout: 600)
+      let outcome = try long.wait()
+      let next = try bench.echo("next")
+
+      #expect {
+        try outcome.get()
+      } throws: { "\($0)".contains("opened no second session") }
+      #expect(next == "next\n")
+      #expect(pids(in: ran).isEmpty)
+      #expect(bench.link.status.state == .connected)
+      #expect(bench.link.status.connection == connection)
+      try bench.waitForExit(try #require(bench.intercepted.first))
+    }
+  }
+
   // MARK: A channel that ends early
 
   @Test(.timeLimit(.minutes(1)))
@@ -338,6 +365,32 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       #expect(held.shells.count == 1)
       #expect(bench.link.status.state == .connected)
       #expect(bench.link.status.connection == connection)
+    }
+  }
+
+  /// The link stays connected, so only the report of the unanswered command makes `confirmed` throw.
+  @Test(.timeLimit(.minutes(1)))
+  func confirmedThrowsWhenAChannelDiesThoughTheBodySwallowedTheFailure() throws {
+    try withSite { b in
+      let connection = b.link.status.connection
+      let held = try HeldProgram("long", in: b.bench)
+
+      let result = Result {
+        try b.site.confirmed("a long read") { machine in
+          let long = Flight(machine, held.path, timeout: 40)
+          try b.bench.wait("the long command to start") { held.shells.count == 1 }
+          let channel = try #require(b.bench.channels.first, "the command got no channel")
+          kill(channel.pid, SIGKILL)
+          let answer = try long.wait()
+          return (try? answer.get()) == nil ? "no answer" : "answered"
+        }
+      }
+
+      #expect {
+        try result.get()
+      } throws: { isUnread($0) }
+      #expect(b.link.status.state == .connected)
+      #expect(b.link.status.connection == connection)
     }
   }
 

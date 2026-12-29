@@ -35,8 +35,6 @@ final class HostLink: @unchecked Sendable {
   static let attemptLimitMs: Int64 = 60_000
   /// A connection that stayed up this long starts a new run of failures when it closes.
   static let stableMs: Int64 = 60_000
-  /// How long `withChannel` waits for its shell's handshake.
-  private static let channelSeconds = HostTimeouts.sshHelperSeconds
   /// How long an attempt waits for the last ssh process to exit.
   private static let exitSeconds = 5.0
   private static let options = [
@@ -49,6 +47,8 @@ final class HostLink: @unchecked Sendable {
   private let home: Home
   /// The environment of every ssh that the link runs, or nil for sbd's own.
   private let environment: [String: String]?
+  /// How long `withChannel` waits for its shell's handshake.
+  private let channelSeconds: Double
   private let now: @Sendable () -> Int64
 
   /// Guards `current`, `generation`, `open`, and `channels`.
@@ -76,13 +76,14 @@ final class HostLink: @unchecked Sendable {
 
   init(
     config: HostConfig, destination: String, ssh: String, home: Home, environment: [String: String]? = nil,
-    now: @escaping @Sendable () -> Int64
+    channelSeconds: Double = HostTimeouts.sshHelperSeconds, now: @escaping @Sendable () -> Int64
   ) {
     self.config = config
     self.destination = destination
     self.ssh = ssh
     self.home = home
     self.environment = environment
+    self.channelSeconds = channelSeconds
     self.now = now
     current = Status(state: .disconnected, since: now(), failures: 0)
     queue = DispatchQueue(label: "HostLink.\(config.name)")
@@ -196,10 +197,10 @@ final class HostLink: @unchecked Sendable {
       return attempt == generation
     }
     guard kept else { throw dropped }
-    let settledInTime = settled.wait(timeout: .now() + Self.channelSeconds) == .success
+    let settledInTime = settled.wait(timeout: .now() + channelSeconds) == .success
     guard isCurrent(attempt) else { throw dropped }
     guard settledInTime else {
-      throw APIError("\(config.name) opened no second session within \(Int(Self.channelSeconds)) s")
+      throw APIError("\(config.name) opened no second session within \(Int(channelSeconds)) s")
     }
     guard channel.ready != nil else { return try refused(ended.withLock { $0 }) }
     return try body(channel)

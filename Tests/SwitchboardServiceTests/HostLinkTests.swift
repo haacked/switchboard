@@ -84,7 +84,10 @@ final class LinkBench {
 
   /// With `folder`, the home is the folder of that name in the temporary folder. With `ssh`,
   /// the link runs that `/bin/sh` script in place of the stub.
-  init(folder: String? = nil, ssh script: ((Layout) throws -> String)? = nil) throws {
+  init(
+    folder: String? = nil, channelSeconds: Double = HostTimeouts.sshHelperSeconds,
+    ssh script: ((Layout) throws -> String)? = nil
+  ) throws {
     let parsed = HostConfig.parse(["mini": ["kind": "ssh", "destination": .string(LinkBench.destination)]])
     let config = try #require(parsed.valid["mini"], "\(parsed.invalid)")
     let root = try makeShortTempFolder()
@@ -107,7 +110,9 @@ final class LinkBench {
       throw error
     }
     let clock = clock
-    link = HostLink(config: config, destination: LinkBench.destination, ssh: ssh, home: home, now: { clock.now })
+    link = HostLink(
+      config: config, destination: LinkBench.destination, ssh: ssh, home: home, channelSeconds: channelSeconds,
+      now: { clock.now })
   }
 
   /// Ends the link and every process that the stub started, then removes the home.

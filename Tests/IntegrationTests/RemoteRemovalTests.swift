@@ -506,7 +506,7 @@ private func placeholders(_ text: String, id: String, cwd: String, repo: String)
     try sbd.waitFor("the worktree removal to reach the box's git", timeout: 60) { sbd.boxGitHeld }
     let screen = try BackgroundSb(sbd, ["screen", other.id])
     #expect(screen.exits(within: 20), "the screen read waited for the worktree removal")
-    #expect(sbd.boxGitHeld)
+    #expect(rm.isRunning)
     try sbd.releaseBoxGit()
     #expect(screen.result().status == 0)
     let r = rm.result()
