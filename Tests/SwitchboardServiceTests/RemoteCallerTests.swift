@@ -1694,6 +1694,53 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
     }
   }
 
+  /// The link stays up and no session of the site has started, so only the queued start makes sbd read the host.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhoseAnswerGotLostRunsAfterTheNextReadOnTheSameConnection() throws {
+    try withQueuedStart(.missing, script: "[ -e \"$0.answers\" ] || exit 143") { service, facts in
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+      #expect(try launches(service) == 0)
+
+      try Data().write(to: URL(fileURLWithPath: "\(facts.tmux).answers"))
+      service.queue.sync { service.superviseSites(now: nowMs()) }
+      #expect(waitUntil(seconds: 10) { service.queue.sync { service.claudeState("s1") } == .stopped })
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      #expect(try entry(service).queuedSince == nil)
+      #expect(try launches(service) == 1)
+    }
+  }
+
+  /// The tick starts a read of the host just before it runs the queued starts.
+  @Test(.timeLimit(.minutes(1)))
+  func aReadThatBeganBeforeTheLostAnswerDecidesNothing() throws {
+    try withQueuedStart(.missing, script: "exit 143") { service, facts in
+      var early = Service.Snapshot()
+      early.taken = nowMs()
+      early.connection = facts.epoch
+      service.queue.sync {
+        service.runQueuedStarts(now: nowMs())
+        service.install(early, onSite: .host("mini"))
+      }
+
+      #expect(service.queue.sync { service.claudeState("s1") } == .unknown)
+    }
+  }
+
+  /// A start that fails before tmux runs must not lend its jump to a later automatic start.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhoseFolderIsGoneLeavesTheQueueWithItsJump() throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      try FileManager.default.removeItem(atPath: "\(facts.home)/work")
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil && e.queuedTrigger == nil && e.jumpedAt == nil)
+      #expect(try launches(service) == 0)
+    }
+  }
+
   /// tmux answered, so another try would fail the same way.
   @Test(.timeLimit(.minutes(1)), arguments: Pane.allCases)
   func aStartThatTmuxRefusedLeavesTheQueue(pane: Pane) throws {
@@ -1726,7 +1773,10 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
       var read = Service.Snapshot()
       read.panes = ["s1-claude": live(4_242), "s2-claude": live(4_243)]
       read.claudePids = ["s2": 4_244]
-      hold(Service.Entry(session: remoteSession("s2", cwd: "\(facts.home)/work")), in: service, facts, snapshot: read)
+      // The cap could stop s2 for another start, because s2 is live and idle.
+      var idle = Service.Entry(session: remoteSession("s2", cwd: "\(facts.home)/work"))
+      idle.facts.live = true
+      hold(idle, in: service, facts, snapshot: read)
 
       let plan = service.queue.sync { service.livePlan(onHost: "mini", now: nowMs()) }
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }

@@ -166,8 +166,7 @@ extension Service {
         let since = entries[id]?.queuedSince
         let trigger = entries[id]?.queuedTrigger ?? .pending
         let jumped = entries[id]?.jumpedAt
-        entries[id]?.queuedSince = nil
-        entries[id]?.queuedTrigger = nil
+        dropQueuedStart(id)
         do {
           try startClaude(id, prompt: nil, trigger: trigger)
           entries[id]?.startedFromQueue = since
@@ -177,7 +176,11 @@ extension Service {
           entries[id]?.queuedTrigger = trigger
           entries[id]?.jumpedAt = jumped
           // Each further try on the last read could hold the state queue until another timeout.
-          if let host = entries[id]?.session.siteKey { install(nil, onSite: host) }
+          if let key = entries[id]?.session.siteKey {
+            install(nil, onSite: key)
+            // A read that began before the lost answer can't show whether claude runs.
+            siteStates[key, default: SiteState()].paneChangedAt = nowMs()
+          }
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
           logLine("can't start queued \(id): \(error)")

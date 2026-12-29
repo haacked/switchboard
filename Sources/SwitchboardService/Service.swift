@@ -1658,7 +1658,8 @@ public final class Service {
     var answer: JSON = [:]
     switch kind {
     case "SessionStart":
-      // The answer to the launch can get lost while claude runs. `--session-id` then fails for the conversation.
+      // The answer to the launch can get lost while claude runs. Without this record, the next launch passes
+      // `--session-id`, which claude refuses for a conversation that exists.
       noteStarted(id)
       // `/clear` and `/resume` in the pane start another conversation, which
       // the next resume has to open.

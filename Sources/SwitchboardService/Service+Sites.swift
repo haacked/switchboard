@@ -17,7 +17,8 @@ struct SiteState {
   var idleRead = false
   /// The last answered snapshot. A session reads it only on the connection that answered it.
   var snapshot: Service.Snapshot?
-  /// When sbd last started or killed a pane at the site. An older snapshot can't replace the site's.
+  /// When sbd last started or killed a pane at the site, or got no answer to a queued start there. An older snapshot
+  /// can't replace the site's.
   var paneChangedAt: Int64?
   /// The site's reconcile or snapshot read runs off the state queue.
   var reading = false
@@ -331,7 +332,8 @@ extension Service {
   /// Connects each host that a session needs and whose link is disconnected. It records `link_down` for the
   /// sessions of each host that sbd has not read on the link's current connection. For a connected host, it
   /// starts the reconcile when the connection has none, and otherwise reads the panes and processes when the
-  /// host has a started session. Both run off the state queue, one at a time per host. `tick` and `load` call it.
+  /// host has a started session or a queued start. Both run off the state queue, one at a time per host. `tick` and
+  /// `load` call it.
   func superviseSites(now: Int64) {
     var atSites: [SiteKey: [Entry]] = [:]
     for e in entries.values {
@@ -384,7 +386,10 @@ extension Service {
         }
         continue
       }
-      guard sessions.contains(where: { $0.session.started }) else { continue }
+      // A box's creation runs its commands on the same shell. A read that times out behind one discards the snapshot
+      // that the creation's queued start needs.
+      let startWaits = !creationOwns(key) && sessions.contains { $0.queuedSince != nil }
+      guard startWaits || sessions.contains(where: { $0.session.started }) else { continue }
       siteStates[key, default: SiteState()].reading = true
       DispatchQueue.global().async { [self] in
         var snapshot: Snapshot?
