@@ -58,7 +58,15 @@ func ownerLines(_ groups: [CodeOwnerGroup]?) -> [String]? {
 
   static let platformTitle = "Needs approval from @acme/platform (required in owners.yaml)"
   static let platform = OwnerRow("@acme/platform")
-  static let fourOwners = ["@acme/api", "@acme/billing", "@acme/core", "@acme/data"].map { OwnerRow($0) }
+  static let fiveOwners = ["@acme/api", "@acme/billing", "@acme/core", "@acme/data", "@acme/edge"].map { OwnerRow($0) }
+  static let fourOwners = Array(fiveOwners.prefix(4))
+  static let platformLine = "| `@acme/platform` | Required, waiting | Why |\n"
+
+  /// A report whose table has platform's row and then `text`.
+  static func after(_ description: String, _ text: String, groups: [String]? = nil) -> Report {
+    Report(
+      "after a row, \(description)", title: platformTitle, summary: ownerHeader + platformLine + text, groups: groups)
+  }
 
   // MARK: Accepted
 
@@ -79,6 +87,37 @@ func ownerLines(_ groups: [CodeOwnerGroup]?) -> [String]? {
       title: "Needs approval from @acme/api, @acme/billing, @acme/core and 1 more (required in owners.yaml)",
       fourOwners,
       groups: ["@acme/api: waiting", "@acme/billing: waiting", "@acme/core: waiting", "@acme/data: waiting"]),
+    Report(
+      "five owners, of which the title names three",
+      title: "Needs approval from @acme/api, @acme/billing, @acme/core and 2 more", fiveOwners,
+      groups: fiveOwners.map { "\($0.owner.dropFirst().dropLast()): waiting" }),
+    Report(
+      "four owners that asked for changes",
+      title: "@acme/api, @acme/billing, @acme/core and 1 more requested changes",
+      fourOwners.map { OwnerRow(cell: $0.owner, "Required, changes requested by `@bob`") },
+      groups: fourOwners.map { "\($0.owner.dropFirst().dropLast()): waiting" }),
+    Report(
+      "owners that start with a digit", title: "Needs approval from @9lives/0day and @4d",
+      [OwnerRow("@9lives/0day"), OwnerRow("@4d")],
+      groups: ["@4d: waiting", "@9lives/0day: waiting"]),
+    Report(
+      "an owner that needs one approval", title: platformTitle,
+      [OwnerRow("@acme/platform", "Required, waiting for 1 approvals")], groups: ["@acme/platform: waiting"]),
+    Report(
+      "an approver with an underscore", title: platformTitle,
+      [OwnerRow("@acme/data", "Required, approved by `@bob_acme`, `@9-lives`"), platform],
+      groups: ["@acme/data: approved", "@acme/platform: waiting"]),
+    after("the end of the summary", "", groups: ["@acme/platform: waiting"]),
+    after(
+      "an empty line and text", "\nThe check passes once every required owner approves.",
+      groups: ["@acme/platform: waiting"]),
+    Report(
+      "a last row without a line end", title: platformTitle, summary: ownerHeader + String(platformLine.dropLast()),
+      groups: ["@acme/platform: waiting"]),
+    Report(
+      "lines that end in CRLF", title: platformTitle,
+      summary: ownerSummary([platform]).replacingOccurrences(of: "\n", with: "\r\n"),
+      groups: ["@acme/platform: waiting"]),
     Report(
       "an owner that is not required", title: platformTitle, [OwnerRow("@acme/data", "Not required"), platform],
       groups: ["@acme/platform: waiting"]),
@@ -138,10 +177,18 @@ func ownerLines(_ groups: [CodeOwnerGroup]?) -> [String]? {
     Report("the owner cell \(cell)", title: platformTitle, [OwnerRow(cell: cell, "Required, waiting")])
   }
 
-  static func approval(_ approval: String) -> Report {
-    Report(
-      "the approval \"\(approval)\" beside a row that waits", title: platformTitle,
-      [platform, OwnerRow("@acme/data", approval)])
+  /// A report for each way that the parser could read `approval` on @acme/data's row. Each title matches the table
+  /// under one reading, so that only the cell can refuse the report.
+  static func approval(_ approval: String) -> [Report] {
+    [
+      ("waiting", "Needs approval from @acme/platform and @acme/data"),
+      ("approved", platformTitle),
+      ("a change request", "@acme/data requested changes"),
+    ].map { reading, title in
+      Report(
+        "the approval \"\(approval)\" under the title for \(reading)", title: title,
+        [platform, OwnerRow("@acme/data", approval)])
+    }
   }
 
   static func title(_ title: String, _ rows: [OwnerRow] = [platform]) -> Report {
@@ -163,7 +210,10 @@ func ownerLines(_ groups: [CodeOwnerGroup]?) -> [String]? {
   ]
 
   static let refusedOwners: [Report] =
-    ["acme/platform", "@acme/", "@/platform", "@acme/platform/api", "@acme/plat form", "@"].map { owner($0) }
+    [
+      "acme/platform", "@acme/", "@/platform", "@acme/platform/api", "@acme/plat form", "@", "@-", "@_", "@-alice",
+      "@_alice", "@acme/-", "@acme/_core", "@-/platform", "@_acme/platform", "@-/-",
+    ].map { owner($0) }
 
   static let refusedCells: [Report] = [
     "@acme/platform", "", "`@acme/platform` (lead)", "`@acme/platform` `@acme/data`",
@@ -175,8 +225,30 @@ func ownerLines(_ groups: [CodeOwnerGroup]?) -> [String]? {
       "", "Optional", "Required", "Required, skipped", "required, waiting", "Not required, waiting",
       "Required, waiting for some approvals", "Required, approved by @bob", "Required, approved by `@bob` (2 of 2)",
       "Required, approved by `@bob` (soon)", "Required, changes requested by nobody",
+      "Required, waiting for 0 approvals", "Required, waiting for 02 approvals",
+      "Required, waiting for 99999999999999999999 approvals",
+      "Required, approved by `@bob` (0 of 2)", "Required, approved by `@bob` (3 of 2)",
+      "Required, approved by `@bob` (1 of 1)", "Required, approved by `@bob` (01 of 2)",
+      "Required, approved by `@bob` (1 of 02)", "Required, approved by `@bob` (1 of 99999999999999999999)",
+      "Required, approved by `@bob` (99999999999999999998 of 99999999999999999999)",
     ]
-    .map { approval($0) }
+    .flatMap { approval($0) }
+
+  /// Texts that name no person, each in every place of a cell that lists people.
+  static let refusedPeople: [Report] =
+    [
+      "`@not a login`", "`@`", "`@-`", "`@_bob`", "`@acme/data`", "`@bob[bot`", "`@bob[bot][bot]`", "`@bob`[bot]",
+      "`bob`", "nobody",
+    ]
+    .flatMap { person in
+      [
+        "Required, approved by \(person)", "Required, approved by `@amy`, \(person)",
+        "Required, approved by \(person), `@amy`", "Required, approved by \(person), the author",
+        "Required, approved by \(person) (1 of 2)", "Required, changes requested by \(person)",
+        "Required, changes requested by `@amy`, \(person)",
+      ]
+    }
+    .flatMap { approval($0) }
 
   static let refusedTables: [Report] = [
     Report("an empty summary", title: platformTitle, summary: ""),
@@ -192,6 +264,32 @@ func ownerLines(_ groups: [CodeOwnerGroup]?) -> [String]? {
     header("the columns in another order", "| Approval | Owner | Why |\n| --- | --- | --- |\n"),
     header("one more column", "| Owner | Approval | Count | Why |\n| --- | --- | --- | --- |\n"),
     header("a blank line before the first row", ownerHeader + "\n"),
+    Report(
+      "a summary that was cut, with a line end after the note", title: platformTitle,
+      summary: ownerSummary([platform]) + "\n\nThe rest of this summary was cut.\n"),
+    Report(
+      "a summary that was cut, with spaces after the note", title: platformTitle,
+      summary: ownerSummary([platform]) + "\n\nThe rest of this summary was cut.  "),
+    Report(
+      "a summary that was cut, with text after the note", title: platformTitle,
+      summary: ownerSummary([platform]) + "\n\nThe rest of this summary was cut.\n\nSee the check run."),
+    Report(
+      "a summary with the note of a cut before the table", title: platformTitle,
+      summary: "The rest of this summary was cut.\n\n" + ownerSummary([platform])),
+    after("an indented row of an owner that approved", " | `@acme/data` | Required, approved by `@bob` | Why |\n"),
+    after("an indented row of an owner that waits", " | `@acme/data` | Required, waiting | Why |\n"),
+    after("an indented row of an owner that is not required", " | `@acme/data` | Not required | Why |\n"),
+    after("an indented copy of the row", " " + platformLine),
+    after("a row after a tab", "\t| `@acme/data` | Required, approved by `@bob` | Why |\n"),
+    after("a row without its last pipe", "| `@acme/data` | Required, approved by `@bob` | Owns `a | b`\n"),
+    after("a row with text after its last pipe", "| `@acme/data` | Required, approved by `@bob` | Why | more\n"),
+    after("a row with a space after its last pipe", "| `@acme/data` | Required, approved by `@bob` | Why | \n"),
+    after("a row without its first pipe", "`@acme/data` | Required, approved by `@bob` | Why |\n"),
+    after("a line of spaces and a row", "  \n| `@acme/data` | Required, approved by `@bob` | Why |\n"),
+    after("a line of spaces", "  \n"),
+    after("text with no empty line between", "The check passes once every required owner approves."),
+    after(
+      "an indented row and a row", " | `@acme/data` | Not required | Why |\n| `@acme/core` | Not required | Why |\n"),
     Report(
       "the title's second owner after a blank line", title: "Needs approval from @acme/data and @acme/platform",
       summary: ownerHeader + "| `@acme/data` | Required, waiting | Why |\n\n"
@@ -218,6 +316,27 @@ func ownerLines(_ groups: [CodeOwnerGroup]?) -> [String]? {
     Report(
       "four owners and no count", title: "Needs approval from @acme/api, @acme/billing and @acme/core", fourOwners),
     Report(
+      "four owners in full", title: "Needs approval from @acme/api, @acme/billing, @acme/core and @acme/data",
+      fourOwners),
+    Report(
+      "two owners, one as a count", title: "Needs approval from @acme/api and 1 more", Array(fourOwners.prefix(2))),
+    Report(
+      "three owners, one as a count", title: "Needs approval from @acme/api, @acme/billing and 1 more",
+      Array(fourOwners.prefix(3))),
+    Report(
+      "three owners, two as a count", title: "Needs approval from @acme/api and 2 more", Array(fourOwners.prefix(3))),
+    Report(
+      "four owners, of which the title names two", title: "Needs approval from @acme/api, @acme/billing and 2 more",
+      fourOwners),
+    Report("four owners, of which the title names one", title: "Needs approval from @acme/api and 3 more", fourOwners),
+    Report(
+      "five owners, of which the title names four",
+      title: "Needs approval from @acme/api, @acme/billing, @acme/core, @acme/data and 1 more", fiveOwners),
+    Report("one owner and a count of none", title: "Needs approval from @acme/platform and 0 more", [platform]),
+    Report(
+      "two owners that asked for changes, one as a count", title: "@acme/api and 1 more requested changes",
+      fourOwners.prefix(2).map { OwnerRow(cell: $0.owner, "Required, changes requested by `@bob`") }),
+    Report(
       "a requested change that the title lacks", title: platformTitle,
       [platform, OwnerRow("@acme/data", "Required, changes requested by `@bob`")]),
     Report(
@@ -228,7 +347,7 @@ func ownerLines(_ groups: [CodeOwnerGroup]?) -> [String]? {
   ]
 
   static let refused: [Report] = [
-    refusedTitles, refusedOwners, refusedCells, refusedApprovals, refusedTables, disagreements,
+    refusedTitles, refusedOwners, refusedCells, refusedApprovals, refusedPeople, refusedTables, disagreements,
   ].flatMap { $0 }
 
   @Test(arguments: OwnerCheckTests.refused)

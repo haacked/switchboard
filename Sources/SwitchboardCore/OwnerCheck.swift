@@ -33,29 +33,31 @@ enum OwnerCheck {
     return rows.map { CodeOwnerGroup(owners: [$0.owner], approved: $0.approval == .approved) }
   }
 
-  /// Whether `text` lists exactly `owners` as a title does: "A", "A, B and C", or "A, B, C and 2 more".
+  /// Whether `text` lists exactly `owners` as a title does: "A", "A, B and C", or "A, B, C and 2 more". A title
+  /// names every owner up to three, and only the first three of more.
   private static func isList(_ text: String, of owners: [String]) -> Bool {
     guard let last = owners.last else { return false }
-    let all = owners.count == 1 ? last : "\(owners.dropLast().joined(separator: ", ")) and \(last)"
-    return text == all
-      || owners.indices.dropFirst().contains { shown in
-        text == "\(owners[..<shown].joined(separator: ", ")) and \(owners.count - shown) more"
-      }
+    switch owners.count {
+    case 1: return text == last
+    case ...3: return text == "\(owners.dropLast().joined(separator: ", ")) and \(last)"
+    default: return text == "\(owners.prefix(3).joined(separator: ", ")) and \(owners.count - 3) more"
+    }
   }
 
   /// The required owners in the summary's one table. nil when a row does not read as expected or the table can lack
-  /// rows. The "Why" cell is not read, because it can quote a path that the PR chose.
+  /// rows. The table ends at the first empty line, so a line before it that is not a row gives nil. The "Why" cell is
+  /// not read, because it can quote a path that the PR chose.
   private static func rows(_ summary: String) -> [(owner: String, approval: Approval)]? {
     // `isNewline` also matches U+2028 and others that a path in a "Why" cell can hold, which would split its row.
     let lines = summary.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }.map(String.init)
     let starts = lines.indices.filter { lines[$0] == header }
     guard starts.count == 1, let start = starts.first, lines.dropFirst(start + 1).first == divider,
-      !summary.hasSuffix(cutNote)
+      !summary.contains(cutNote)
     else { return nil }
     var rows: [(owner: String, approval: Approval)] = []
-    for line in lines.dropFirst(start + 2).prefix(while: { $0.hasPrefix("|") }) {
+    for line in lines.dropFirst(start + 2).prefix(while: { !$0.isEmpty }) {
       let cells = line.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-      guard cells.count >= 5, let owner = owner(cells[1]) else { return nil }
+      guard line.hasPrefix("|"), line.hasSuffix("|"), cells.count >= 5, let owner = owner(cells[1]) else { return nil }
       if cells[2] == "Not required" { continue }
       guard let approval = approval(cells[2]) else { return nil }
       rows.append((owner, approval))
@@ -64,12 +66,14 @@ enum OwnerCheck {
   }
 
   private static func approval(_ cell: String) -> Approval? {
-    if cell.wholeMatch(of: #/Required, waiting(?: for [0-9]+ approvals)?/#) != nil { return .waiting }
+    if let match = cell.wholeMatch(of: #/Required, waiting(?: for ([1-9][0-9]*) approvals)?/#) {
+      return match.1.map { Int($0) != nil } ?? true ? .waiting : nil
+    }
     if let match = cell.wholeMatch(of: #/Required, changes requested by (.+)/#) {
       return arePeople(match.1) ? .changesRequested : nil
     }
     // An owner that needs several approvals has a count, such as "(1 of 2)", until it has them all.
-    guard let match = cell.wholeMatch(of: #/Required, approved by ([^(]+?)(?: \(([0-9]+) of ([0-9]+)\))?/#),
+    guard let match = cell.wholeMatch(of: #/Required, approved by ([^(]+?)(?: \(([1-9][0-9]*) of ([1-9][0-9]*)\))?/#),
       arePeople(match.1)
     else { return nil }
     guard let count = match.2, let needed = match.3 else { return .approved }
@@ -77,13 +81,15 @@ enum OwnerCheck {
     return .waiting
   }
 
-  /// Whether `text` lists people as a cell does: "`@alice`, `@bob`, the author".
+  /// Whether `text` lists people as a cell does: "`@alice`, `@helper[bot]`, the author".
   private static func arePeople(_ text: Substring) -> Bool {
-    text.components(separatedBy: ", ").allSatisfy { $0.wholeMatch(of: #/`@[^`]+`|the author/#) != nil }
+    text.components(separatedBy: ", ").allSatisfy {
+      $0.wholeMatch(of: #/`@[A-Za-z0-9][A-Za-z0-9_-]*(?:\[bot\])?`|the author/#) != nil
+    }
   }
 
-  /// The `@login` or `@org/team` in a cell that is one code span, or nil.
+  /// The `@login` or `@org/team` in a cell that is one code span, or nil. Each part starts with a letter or a digit.
   private static func owner(_ cell: String) -> String? {
-    cell.wholeMatch(of: #/`(@[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)?)`/#).map { String($0.1) }
+    cell.wholeMatch(of: #/`(@[A-Za-z0-9][A-Za-z0-9_-]*(?:\/[A-Za-z0-9][A-Za-z0-9_-]*)?)`/#).map { String($0.1) }
   }
 }
