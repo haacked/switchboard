@@ -93,14 +93,17 @@ private let measureFilter = "^(MacOnlyTests\\.MeasureTests)/"
   }
 
   /// SwitchboardServiceTests shares slots 0 and 1 of its part, and the other unit test
-  /// targets run in a process of their own. So do the suites of MacOnlyTests,
-  /// so the app tests' time limits never wait behind tests that block threads.
+  /// targets of that part run in a process of their own. In the last part, so do
+  /// the suites of MacOnlyTests, so the time limits of the app tests and the core
+  /// tests never wait behind tests that block threads.
   @Test func threePartsRunIntegrationThenTheUnitTestsThenTheTestsThatNeedTheApp() throws {
     let tests = [
       "MacOnlyTests.FxMacATests/a()", "MacOnlyTests.FxMacBTests/b()",
       "IntegrationTests.FxATests/a()", "IntegrationTests.FxBTests/b()", "IntegrationTests.FxCTests/c()",
       "SwitchboardCoreTests.FxU/u()", "SwitchboardInboxTests.FxI/i()", "SwitchboardServiceTests.FxS/s()",
-      "SwitchboardServiceTests.FxT/t()", "SwitchboardServiceTests.FxT/u()", "SwitchboardAppTests.FxA/a()", measure,
+      "SwitchboardServiceTests.FxT/t()", "SwitchboardServiceTests.FxT/u()", "SwitchboardAppTests.FxA/a()",
+      "SwitchboardAgentTests.FxG/g()", "SwitchboardDataTests.FxD/d()", "SwitchboardForgeTests.FxF/f()",
+      "SwitchboardWaitsTests.FxW/w()", measure,
     ]
 
     let r = try plan(
@@ -120,8 +123,27 @@ private let measureFilter = "^(MacOnlyTests\\.MeasureTests)/"
         PlanLine(part: 2, slot: 1, filter: "^(SwitchboardServiceTests\\.FxS)/"),
         PlanLine(part: 2, slot: 2, filter: "^(SwitchboardCoreTests\\.FxU|SwitchboardInboxTests\\.FxI)/"),
         PlanLine(part: 3, slot: 0, filter: "^(MacOnlyTests\\.FxMacATests|MacOnlyTests\\.FxMacBTests)/"),
+        PlanLine(
+          part: 3, slot: 1,
+          filter:
+            "^(SwitchboardAgentTests\\.FxG|SwitchboardDataTests\\.FxD|SwitchboardForgeTests\\.FxF|SwitchboardWaitsTests\\.FxW)/"
+        ),
         PlanLine(part: 3, slot: 2, filter: "^(SwitchboardAppTests\\.FxA)/"),
         PlanLine(part: 3, slot: 3, filter: measureFilter),
+      ])
+  }
+
+  @Test func withOneShardTheLastPartsCoreTestsJoinTheAppTests() throws {
+    let r = try plan(
+      ["1", "3"],
+      tests: ["SwitchboardAppTests.FxA/a()", "SwitchboardWaitsTests.FxW/w()", "MacOnlyTests.FxMacTests/a()", measure])
+
+    #expect(r.status == 0, "\(r.stderr)")
+    #expect(
+      lines(r) == [
+        PlanLine(part: 3, slot: 0, filter: "^(MacOnlyTests\\.FxMacTests)/"),
+        PlanLine(part: 3, slot: 1, filter: "^(SwitchboardAppTests\\.FxA|SwitchboardWaitsTests\\.FxW)/"),
+        PlanLine(part: 3, slot: 2, filter: measureFilter),
       ])
   }
 
