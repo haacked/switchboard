@@ -242,6 +242,29 @@ import Testing
   }
 
   @Test(.timeLimit(.minutes(1)))
+  func theTimeOfASlowStopIsNotBeforeItsStoppedEvent() throws {
+    try ResumeBeforeStopTests.withRunningClaude { service, _ in
+      let (recorded, tried) = service.queue.sync {
+        var recorded: Int64 = 0
+        // sbd calls this closure inside `stop`, after it records `stopped`, because no card 7 is listed.
+        service.held[7] = HeldRequest(session: "s1") {
+          Thread.sleep(forTimeInterval: 0.05)
+          recorded = nowMs()
+          return true
+        }
+        service.entries["s1"]?.pauseStopIssued = true
+        service.enforcePause("s1", now: nowMs() - 3_000)
+        return (recorded, service.entries["s1"]?.pauseStopTriedAt)
+      }
+
+      let stops = try service.store.events(session: "s1", kinds: ["stopped"])
+      #expect(stops.count == 1)
+      #expect(recorded > 0)
+      #expect(try #require(tried) >= recorded)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
   func eachHookMovesTheClaudesLastHook() throws {
     try withService { service, _ in
       try Self.add(service, paused: false)
