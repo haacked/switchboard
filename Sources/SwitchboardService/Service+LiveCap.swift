@@ -148,13 +148,11 @@ extension Service {
   /// and stops the idle sessions that make room for the rest. The tick calls
   /// it after it reads the processes.
   func runQueuedStarts(now: Int64) {
-    // An open queues its start while sbd can't read claude's state. A claude that the read then finds running needs
-    // no start, so its queued start gives up its place before the plan counts it.
+    // An open queues its start while sbd can't read claude's state. A start whose answer got lost keeps its place. A
+    // claude that the read then finds running needs no start, so its queued start gives up its place before the plan
+    // counts it.
     for (id, e) in entries where e.queuedSince != nil {
-      if case .running = claudeState(id) {
-        entries[id]?.queuedSince = nil
-        entries[id]?.queuedTrigger = nil
-      }
+      if case .running = claudeState(id) { dropQueuedStart(id) }
     }
     let hosts = Set(entries.values.filter { $0.queuedSince != nil }.map(\.session.host))
     for host in hosts.sorted(by: { ($0 ?? "") < ($1 ?? "") }) {
@@ -167,15 +165,19 @@ extension Service {
         settleExitedLaunch(id)
         let since = entries[id]?.queuedSince
         let trigger = entries[id]?.queuedTrigger ?? .pending
+        let jumped = entries[id]?.jumpedAt
         entries[id]?.queuedSince = nil
         entries[id]?.queuedTrigger = nil
         do {
           try startClaude(id, prompt: nil, trigger: trigger)
           entries[id]?.startedFromQueue = since
         } catch let error as HostUnread {
-          // The host may answer later, so the start keeps its place.
+          // Claude may run, or the host may answer later, so the start keeps its place until a read of the host.
           entries[id]?.queuedSince = since
           entries[id]?.queuedTrigger = trigger
+          entries[id]?.jumpedAt = jumped
+          // Each further try on the last read could hold the state queue until another timeout.
+          if let host = entries[id]?.session.siteKey { install(nil, onSite: host) }
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
           logLine("can't start queued \(id): \(error)")
@@ -197,17 +199,19 @@ extension Service {
       mcpStarting: mcpStarting(now: now), names: entries.mapValues(\.session.name))
   }
 
-  /// The queued starts of the site that the live plan can run.
+  /// The queued starts of the site that the live plan can run. A session whose pane is starting already holds a slot,
+  /// so its start waits until a read shows its claude running or stopped.
   private func plannedStarts(onHost host: String?) -> [LivePlan.Start] {
     entries.values.filter {
-      $0.session.host == host && claudeState($0.session.id) != .unknown && !isRemovingFiles($0.session.id)
+      $0.session.host == host && claudeState($0.session.id) == .stopped && !isRemovingFiles($0.session.id)
         && $0.session.startHold == nil
         && $0.session.removal?.holdsSession != true
     }.compactMap(liveStart)
   }
 
-  /// The site's queued starts in the order in which they get a slot. A start on a host that sbd can't read isn't
-  /// in the plan. It waits after the others. `planned` is the live plan's order when the caller has it.
+  /// The site's queued starts in the order in which they get a slot. A start on a host that sbd can't read, or whose
+  /// pane is starting, isn't in the plan. It waits after the others. `planned` is the live plan's order when the
+  /// caller has it.
   func queuedOrder(onHost host: String?, planned: [String]? = nil) -> [String] {
     let planned = planned ?? LivePlan.order(plannedStarts(onHost: host)).map(\.session)
     let inPlan = Set(planned)
@@ -325,7 +329,8 @@ extension Service {
         let e = entries[id]!
         var s = LiveStatus.QueuedStart(session: id, name: e.session.name, since: e.queuedSince!)
         s.priority = livePriorityEntry(e)
-        s.reason = plan.waits[id] ?? "sbd can't read its host yet"
+        s.reason =
+          plan.waits[id] ?? (claudeState(id) == .starting ? "its claude is starting" : "sbd can't read its host yet")
         return s
       }
     }

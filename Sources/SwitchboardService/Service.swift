@@ -1658,6 +1658,8 @@ public final class Service {
     var answer: JSON = [:]
     switch kind {
     case "SessionStart":
+      // The answer to the launch can get lost while claude runs. `--session-id` then fails for the conversation.
+      noteStarted(id)
       // `/clear` and `/resume` in the pane start another conversation, which
       // the next resume has to open.
       let current = payload["session_id"]?.string ?? session.claudeSessionId
@@ -2645,25 +2647,32 @@ public final class Service {
     let command =
       "\(terminals.shell) \(Service.claudeShellFlags.joined(separator: " ")) 'source \"$SB_HOME/sessions/$SB_SESSION_ID/claude.sh\"'"
     let name = paneName(id, .claude)
-    if paneRow(id, .claude) != nil {
-      // The pane can hold the line of the queued start. tmux writes the line when claude exits.
-      refreshClaudeDeadMessage(id)
-      try terminals.respawn(name, cwd: session.cwd, env: spec.env, command: command)
-    } else {
-      try terminals.create(
-        name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
-    }
-    markStarting(name)
-    if !session.started {
-      // Claude has the prompt now, so a throw would make the caller send it again.
-      logFailure("can't save that \(id) started") { try update(id, keepUnsaved: true) { $0.started = true } }
-      do {
-        try store.recordSessionStart(id: id, t: nowMs(), kind: session.kind)
-      } catch {
-        logLine("can't record the start of \(id): \(error)")
+    let exists = paneRow(id, .claude) != nil
+    // The pane can hold the line of the queued start. tmux writes the line when claude exits.
+    if exists { refreshClaudeDeadMessage(id) }
+    try site.startPane {
+      if exists {
+        try $0.respawn(name, cwd: session.cwd, env: spec.env, command: command)
+      } else {
+        try $0.create(
+          name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
       }
     }
+    markStarting(name)
+    noteStarted(id)
     return (local, resume, start.mode)
+  }
+
+  /// Saves that claude started the session's conversation, unless sbd already knows. It throws nothing, because
+  /// claude can have the prompt already and a throw would make the caller send it again.
+  private func noteStarted(_ id: String) {
+    guard let session = entries[id]?.session, !session.started else { return }
+    logFailure("can't save that \(id) started") { try update(id, keepUnsaved: true) { $0.started = true } }
+    do {
+      try store.recordSessionStart(id: id, t: nowMs(), kind: session.kind)
+    } catch {
+      logLine("can't record the start of \(id): \(error)")
+    }
   }
 
   /// The id of the `sent` event of the last launch's prompt, which a running sbd keeps until the next launch. It is

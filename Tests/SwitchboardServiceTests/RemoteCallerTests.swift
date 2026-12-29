@@ -1631,6 +1631,129 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
   }
 }
 
+/// A start that the live cap queued on a host, whose tmux command that starts the pane gets no answer.
+@Suite struct RemoteQueuedStartTests {
+  /// Whether the session has a Claude pane, which decides the tmux command that starts claude.
+  enum Pane: CaseIterable {
+    case missing, dead
+
+    var command: String { self == .missing ? "new-session" : "respawn-pane" }
+  }
+
+  /// A site whose tmux runs `script` for the command of `pane` that starts claude, with s1's start queued there.
+  private func withQueuedStart(
+    _ pane: Pane, script: String, config: [String: JSON] = [:], _ body: (Service, BoxFacts) throws -> Void
+  ) throws {
+    let folder = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let tmux = """
+      case " $* " in
+      *" \(pane.command) "*)
+        \(script)
+        ;;
+      *" display-message "*) echo '%1:00' ;;
+      esac
+      exit 0
+      """
+    try writeStub("\(folder)/tmux", tmux)
+    try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: config) { _, service, facts in
+      let cwd = "\(facts.home)/work"
+      try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+      var entry = Service.Entry(session: remoteSession("s1", cwd: cwd))
+      entry.session.started = false
+      entry.queuedSince = 1_000
+      entry.queuedTrigger = .open
+      entry.jumpedAt = 2_000
+      var read = Service.Snapshot()
+      if pane == .dead { read.panes["s1-claude"] = PaneRow(pid: 0, dead: true, clients: 0) }
+      hold(entry, in: service, facts, snapshot: read)
+      try body(service, facts)
+    }
+  }
+
+  private func entry(_ service: Service) throws -> Service.Entry {
+    try #require(service.queue.sync { service.entries["s1"] })
+  }
+
+  private func launches(_ service: Service) throws -> Int {
+    try service.queue.sync { try service.store.events(session: "s1").filter { $0.kind == "started" }.count }
+  }
+
+  /// A status of 143 is what the host's timeout gives.
+  @Test(.timeLimit(.minutes(1)), arguments: Pane.allCases)
+  func aStartWhoseTmuxCommandGotNoAnswerKeepsItsPlace(pane: Pane) throws {
+    try withQueuedStart(pane, script: "exit 143") { service, _ in
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == 1_000)
+      #expect(e.queuedTrigger == .open)
+      #expect(e.jumpedAt == 2_000)
+      #expect(try launches(service) == 0)
+      #expect(service.queue.sync { service.claudeState("s1") } == .unknown, "sbd would try again on the same read")
+    }
+  }
+
+  /// tmux answered, so another try would fail the same way.
+  @Test(.timeLimit(.minutes(1)), arguments: Pane.allCases)
+  func aStartThatTmuxRefusedLeavesTheQueue(pane: Pane) throws {
+    try withQueuedStart(pane, script: "echo 'no space for a pane' >&2; exit 1") { service, _ in
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil)
+      #expect(try launches(service) == 0)
+    }
+  }
+
+  /// Claude runs once tmux answered the start. A later command of the start that gets no answer changes nothing.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartThatTmuxAnsweredCountsWhenALaterCommandGetsNoAnswer() throws {
+    try withQueuedStart(.missing, script: "exit 0 ;;\n  *\" update-environment \"*) exit 143") { service, _ in
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil)
+      #expect(try launches(service) == 1)
+    }
+  }
+
+  /// The first read after a lost answer can show the pane before claude's process. The session then holds its own
+  /// slot, so its start neither runs again nor takes a slot from another session.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhosePaneIsStartingWaitsAndTakesNoOtherSlot() throws {
+    try withQueuedStart(.missing, script: "exit 0", config: ["liveCap": 2]) { service, facts in
+      var read = Service.Snapshot()
+      read.panes = ["s1-claude": live(4_242), "s2-claude": live(4_243)]
+      read.claudePids = ["s2": 4_244]
+      hold(Service.Entry(session: remoteSession("s2", cwd: "\(facts.home)/work")), in: service, facts, snapshot: read)
+
+      let plan = service.queue.sync { service.livePlan(onHost: "mini", now: nowMs()) }
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      #expect(plan.starts.isEmpty && plan.stops.isEmpty)
+      let e = try entry(service)
+      #expect(e.queuedSince == 1_000)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhoseClaudeRunsLeavesTheQueueWithItsJump() throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      var read = Service.Snapshot()
+      read.panes = ["s1-claude": live(4_242)]
+      read.claudePids = ["s1": 4_243]
+      hold(try entry(service), in: service, facts, snapshot: read)
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil && e.queuedTrigger == nil && e.jumpedAt == nil)
+      #expect(try launches(service) == 0)
+    }
+  }
+}
+
 /// A link at the box's folder, its `sessions`, or a launcher folder would lead the write of claude.sh into the
 /// folder that it leads to.
 @Suite struct RemoteLauncherLinkTests {
