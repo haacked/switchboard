@@ -10,13 +10,13 @@ extension Service {
   }
 
   /// The sessions at the site that `host` names whose claude runs or is starting. A session whose host sbd
-  /// can't read holds its slot while its claude may run there, as after a queued start whose tmux command got no answer.
+  /// can't read holds its slot while its claude may run there.
   func liveEntries(onHost host: String?) -> [Entry] {
     entries.values.filter { e in
       guard e.session.host == host else { return false }
       switch claudeState(e.session.id) {
       case .stopped: return false
-      case .unknown: return e.facts.unread != nil || mayRunClaude(e) || e.unansweredStart?.mayRun == true
+      case .unknown: return e.facts.unread != nil || mayRunClaude(e)
       case .running, .starting: return true
       }
     }
@@ -198,8 +198,7 @@ extension Service {
           let connection = entries[id].flatMap(linkConnection)
           let again = unanswered.flatMap { $0.connection == connection ? $0.delayMs * 2 : nil }
           entries[id]?.unansweredStart = UnansweredStart(
-            at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs),
-            mayRun: error.mayHaveStarted)
+            at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs))
           // Each further try on the last read could hold the state queue until another timeout.
           if let key = entries[id]?.session.siteKey {
             install(nil, onSite: key)

@@ -143,8 +143,6 @@ struct SitePath: Hashable {
 struct HostUnread: Error, CustomStringConvertible {
   var hostName: String
   var why: String
-  /// Whether sbd was starting a pane, so the pane's program may run.
-  var mayHaveStarted = false
   var description: String { "\(hostName) is not connected: \(why)" }
 }
 

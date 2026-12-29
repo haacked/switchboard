@@ -231,8 +231,6 @@ public final class Service {
     var connection: Int?
     /// How long the live plan waits before it tries again on the same connection.
     var delayMs: Int64
-    /// Whether claude may run since the try, which is false when the host stopped answering before the pane's start.
-    var mayRun: Bool
   }
 
   /// A message on its way to claude.

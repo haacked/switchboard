@@ -1627,8 +1627,6 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
 
       #expect(!FileManager.default.fileExists(atPath: launcher(facts)))
       #expect(service.queue.sync { service.entries["s1"]?.queuedSince } == 1_000)
-      #expect(service.queue.sync { service.entries["s1"]?.unansweredStart?.mayRun } == false)
-      #expect(service.queue.sync { service.liveCount(onHost: "mini") } == 0, "sbd sent no command that starts claude")
     }
   }
 }
@@ -1695,7 +1693,6 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
       #expect(e.queuedSince == 1_000)
       #expect(e.queuedTrigger == .open)
       #expect(e.jumpedAt == 2_000)
-      #expect(e.unansweredStart?.mayRun == true)
       #expect(try launches(service) == 0)
       #expect(service.queue.sync { service.claudeState("s1") } == .unknown, "sbd would try again on the same read")
     }
@@ -1872,7 +1869,7 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
       queued.session.started = before == .alreadyStarted
       if before == .unansweredTry {
         queued.unansweredStart = Service.UnansweredStart(
-          at: 5_000, connection: facts.epoch, delayMs: Service.relaunchRetryMs, mayRun: true)
+          at: 5_000, connection: facts.epoch, delayMs: Service.relaunchRetryMs)
       }
       if before == .directLaunch { queued.queuedSince = nil }
       var read = Service.Snapshot()
@@ -1960,34 +1957,6 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
         #expect(entries["s1"]?.queuedSince == nil)
         #expect(try launches(service, of: "s1") == 1)
       }
-    }
-  }
-
-  /// What sbd knows of a session whose queued start it may have tried.
-  enum Slot: CaseIterable {
-    case unansweredAndUnread, untriedAndUnread, unansweredAndReadStopped, neverSentAndUnread
-
-    var unanswered: Bool { self != .untriedAndUnread }
-    var mayRun: Bool { self != .neverSentAndUnread }
-    var unread: Bool { self != .unansweredAndReadStopped }
-    var held: Int { self == .unansweredAndUnread ? 1 : 0 }
-  }
-
-  /// Claude may run after a start that got no answer. Boxes of one host share its cap, so another box's start
-  /// must not take the slot before a read of this one.
-  @Test(.timeLimit(.minutes(1)), arguments: Slot.allCases)
-  func aStartThatGotNoAnswerHoldsASlotUntilTheNextRead(slot: Slot) throws {
-    try withQueuedStart(.missing, script: "exit 0") { service, facts in
-      let held = service.queue.sync {
-        if slot.unanswered {
-          service.entries["s1"]?.unansweredStart = Service.UnansweredStart(
-            at: nowMs(), connection: facts.epoch, delayMs: Service.relaunchRetryMs, mayRun: slot.mayRun)
-        }
-        if slot.unread { service.install(nil, onSite: .host("mini")) }
-        return service.liveCount(onHost: "mini")
-      }
-
-      #expect(held == slot.held)
     }
   }
 }
