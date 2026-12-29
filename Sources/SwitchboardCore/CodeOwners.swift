@@ -164,7 +164,13 @@ public struct CodeOwnerStatus: Codable, Equatable, Sendable {
     self.groups = groups
   }
 
-  /// The status of an open PR with a requirement. A group is approved by an
+  /// The status of an open PR with a requirement, or nil when sbd knows none.
+  public init?(_ pr: PullRequest) {
+    guard pr.state == .open, let groups = Self.fileGroups(pr) else { return nil }
+    self.init(satisfied: groups.allSatisfy(\.approved), groups: groups)
+  }
+
+  /// The groups that CODEOWNERS gives the PR. A group is approved by an
   /// APPROVED last verdict on the head commit from someone other than the
   /// PR's author. A user owner approves by their login. A team owner
   /// approves through a team that the review was on behalf of. nil when sbd
@@ -174,8 +180,8 @@ public struct CodeOwnerStatus: Codable, Equatable, Sendable {
   /// that no group names, and when the poll did not read the author or every
   /// code owner request. GitHub keeps an older commit's approval on a base
   /// that keeps stale reviews, and sbd does not read that setting.
-  public init?(_ pr: PullRequest) {
-    guard pr.state == .open, let requirement = pr.codeOwners, !requirement.groups.isEmpty,
+  private static func fileGroups(_ pr: PullRequest) -> [CodeOwnerGroup]? {
+    guard let requirement = pr.codeOwners, !requirement.groups.isEmpty,
       let author = pr.author?.lowercased(), let requests = pr.codeOwnerRequests
     else { return nil }
     let approvals = pr.verdicts.filter { $0.isApproval && $0.author.lowercased() != author }
@@ -188,15 +194,14 @@ public struct CodeOwnerStatus: Codable, Equatable, Sendable {
     let groups = requirement.groups.sorted(by: CodeOwners.order).map { owners in
       CodeOwnerGroup(owners: owners, approved: owners.contains { current.contains($0.lowercased()) })
     }
-    let satisfied = groups.allSatisfy(\.approved)
     let named = Set(groups.flatMap(\.owners).map { $0.lowercased() })
     let olderApprovalWaits = groups.contains { group in
       !group.approved && group.owners.contains { older.contains($0.lowercased()) }
     }
-    guard pr.reviewDecision != .approved || satisfied, !olderApprovalWaits,
+    guard pr.reviewDecision != .approved || groups.allSatisfy(\.approved), !olderApprovalWaits,
       requests.allSatisfy({ named.contains($0.lowercased()) })
     else { return nil }
-    self.init(satisfied: satisfied, groups: groups)
+    return groups
   }
 
   /// The status in words. `separator` joins its lines. One group takes one
