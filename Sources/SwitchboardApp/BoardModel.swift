@@ -2387,7 +2387,7 @@ final class BoardModel: ObservableObject {
 
   /// The transcript messages that the buttons over blocks match against. The count includes user messages, so fewer
   /// assistant messages come back. A conversation reaches as far back as its chat log. In other sessions 50 messages
-  /// can span 20 MB of transcript, and a hover can read them every `TerminalCopyOverlay.fetchInterval`.
+  /// can span 20 MB of transcript, and a hover can read them every `BlockSourcesFeed.fetchInterval`.
   nonisolated static func blockSourceMessageCount(_ kind: SessionKind) -> Int {
     kind.isUserConversation ? ChatMessage.defaultLogLimit : 20
   }

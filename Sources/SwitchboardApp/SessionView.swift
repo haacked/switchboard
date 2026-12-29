@@ -257,6 +257,7 @@ struct SessionView: View {
           loadBlockSources: { [model, id = session.id, kind = session.kind] done in
             model.loadBlockSources(id, kind: kind, then: done)
           },
+          transcriptKey: BoardModel.conversationLogKey(session),
           stopped: session.showsStoppedClaude,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,

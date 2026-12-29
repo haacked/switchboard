@@ -31,12 +31,18 @@ public struct TerminalBlock: Equatable, Sendable {
   public var copy: Copy
   /// Whether `copy` holds the source of the one Mermaid diagram that the rows can show, one source line on each row.
   public var isMermaid: Bool
+  /// Whether the rows show a code block's language row and then each of its lines on a row of its own, none cut with
+  /// `…`.
+  public var isWhole: Bool
 
-  public init(kind: SourceBlock.Kind, rows: ClosedRange<Int>, copy: Copy, isMermaid: Bool = false) {
+  public init(
+    kind: SourceBlock.Kind, rows: ClosedRange<Int>, copy: Copy, isMermaid: Bool = false, isWhole: Bool = false
+  ) {
     self.kind = kind
     self.rows = rows
     self.copy = copy
     self.isMermaid = isMermaid
+    self.isWhole = isWhole
   }
 }
 
@@ -156,6 +162,15 @@ public enum TerminalBlocks {
       }
     }
     return found.sorted { $0.rows.lowerBound < $1.rows.lowerBound }
+  }
+
+  /// The text of each Mermaid block that `rows` show and that none of `blocks` starts at, from its language row down to
+  /// the first blank row.
+  public static func unknownMermaid(rows: [String], blocks: [TerminalBlock]) -> [[String]] {
+    let starts = Set(blocks.map(\.rows.lowerBound))
+    let rows = screenRows(rows).map(ClaudeScreen.squeezed)
+    return rows.indices.filter { MarkdownBlock.isMermaid(rows[$0]) && !starts.contains($0) }
+      .map { Array(rows[$0...].prefix { !$0.isEmpty }) }
   }
 
   /// The copy text of a screen quote that has no rich copy. `rows` are the quote's rows as the screen shows them.
@@ -308,6 +323,8 @@ public enum TerminalBlocks {
     var isWrapped = false
     /// Whether a blank row has no blank line in the block, or a blank line has no blank row.
     var isGuess = false
+    /// Whether the first row shows the block's language.
+    var isLabelled = false
   }
 
   /// The rows that code blocks can show from `start` on, and their block. A whole block has a blank row or the
@@ -347,7 +364,10 @@ public enum TerminalBlocks {
       !best.isWrapped && agree && fits.contains { MarkdownBlock.isMermaid($0.code.language) }
       && !canBeInside(codes.filter { !isBest($0.block) }, best.rows, screen: screen)
     return (
-      best.rows, TerminalBlock(kind: .code, rows: best.rows, copy: .text(best.code.text), isMermaid: isMermaid)
+      best.rows,
+      TerminalBlock(
+        kind: .code, rows: best.rows, copy: .text(best.code.text), isMermaid: isMermaid,
+        isWhole: best.whole && best.isLabelled && !best.cut && !best.isWrapped)
     )
   }
 
@@ -381,6 +401,7 @@ public enum TerminalBlocks {
     if let first = below.prefix(code.leadingBlanks + 1).firstIndex(where: { !$0.isEmpty }) {
       for var match in matches(at: first) {
         match.rows = start...match.rows.upperBound
+        match.isLabelled = true
         found.append(match)
       }
     } else if below.count <= code.leadingBlanks {
