@@ -163,6 +163,19 @@ private let claude = BackgroundJobCountTests.claude
 
     func tick() throws { try service.tickKeepingPanes() }
 
+    var live: Bool { service.queue.sync { service.entries[id]?.facts.live == true } }
+
+    /// How many times sbd recorded that claude exited.
+    func exits() throws -> Int {
+      try service.queue.sync { try service.store.events(session: id, kinds: ["exited"]).count }
+    }
+
+    /// Starts a turn of a claude that something other than sbd started in the pane.
+    func startOnHost() throws {
+      try hook("SessionStart", ["source": "resume"])
+      record("UserPromptSubmit", ["prompt": "Run it."])
+    }
+
     var admission: Admission { Admission(service) }
 
     /// Ends the time in which claude may still report the job that ended. No merge is ready in that time.
@@ -824,6 +837,85 @@ private let claude = BackgroundJobCountTests.claude
 
       #expect(b.jobs == 0)
       #expect(b.unreadSince == nil)
+    }
+  }
+
+  // MARK: A claude that something other than sbd started
+
+  private static let goneReads: [Read] = [.paneDead, .claudeGone]
+
+  /// Someone respawns the pane on the host, and the new claude's hooks arrive before the next read (#1246).
+  @Test(arguments: goneReads, [Listed.shell, .noList])
+  func aReadFromBeforeAStartOnTheHostRecordsNoExit(_ gone: Read, _ listed: Listed) throws {
+    try withHostTurn { b in
+      b.read(gone, at: nowMs() - 5_000)
+      try b.tick()
+      try #require(try b.exits() == 1)
+
+      try b.startOnHost()
+      // A send or an open launches claude only in a stopped pane.
+      #expect(b.service.queue.sync { b.service.claudeState(id) } == .starting)
+      try b.stop(listed)
+      try b.tick()
+
+      #expect(try b.exits() == 1)
+      #expect(b.live)
+      #expect(b.jobs == (listed == .shell ? 1 : 0))
+      #expect(b.admission == (listed == .shell ? .notReady : .jobsUnread))
+    }
+  }
+
+  /// The read began before the start and its answer arrives after it.
+  @Test(arguments: goneReads)
+  func aReadThatWasUnderWayAtAStartOnTheHostRecordsNoExit(_ gone: Read) throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      let began = nowMs() - 1_000
+      try b.startOnHost()
+      try b.stop(.shell)
+
+      b.read(gone, at: began)
+      try b.tick()
+
+      #expect(try b.exits() == 0)
+      #expect(b.live)
+      #expect(b.jobs == 1)
+      #expect(b.admission == .notReady)
+    }
+  }
+
+  @Test(arguments: goneReads)
+  func aReadFromAfterAStartOnTheHostRecordsTheExit(_ gone: Read) throws {
+    try withHostTurn { b in
+      b.read(gone, at: nowMs() - 5_000)
+      try b.tick()
+      try b.startOnHost()
+      let since = try b.stop(.shell)
+
+      b.read(gone, at: since + 1)
+      try b.tick()
+
+      #expect(try b.exits() == 2)
+      #expect(!b.live)
+      #expect(b.jobs == 0)
+      #expect(b.unreadSince == nil)
+    }
+  }
+
+  /// `/clear` and a compaction send a SessionStart from the claude that sbd already sees. sbd still installs a read
+  /// that was under way then, because the read also shows the host's other sessions.
+  @Test func aSessionStartOfAClaudeThatTheReadShowsDropsNoRead() throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      let began = nowMs() - 1_000
+
+      try b.hook("SessionStart", ["source": "compact"])
+      #expect(b.service.queue.sync { b.service.claudeState(id) } == .running(claude))
+      b.read(.oneJob, at: began)
+
+      #expect(b.service.queue.sync { b.service.snapshotReadAt(id) } == began)
+      #expect(b.service.queue.sync { b.service.paneRow(id, .claude)?.pid } == 100)
+      #expect(b.service.queue.sync { b.service.claudeState(id) } == .running(claude))
     }
   }
 

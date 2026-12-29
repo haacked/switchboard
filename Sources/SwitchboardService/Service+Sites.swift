@@ -204,6 +204,15 @@ extension Service {
   /// this can no longer replace it.
   func markStarting(_ name: String) { markPane(name, dead: false) }
 
+  /// Keeps each read of the session's host that began before now from showing the claude that just reported its start
+  /// as stopped. Something other than sbd can have started that claude, so no `markStarting` preceded it. It does
+  /// nothing for a session on this Mac.
+  func noteStartOnHost(_ id: String) {
+    guard let key = entries[id]?.session.siteKey else { return }
+    entries[id]?.startReportedAt = nowMs()
+    siteStates[key]?.snapshot?.showStarted(id)
+  }
+
   /// Marks a pane that `createIdle` just made as dead until the next snapshot, so that a start uses the pane. A
   /// snapshot that began before this can no longer replace it.
   func markIdle(_ name: String) { markPane(name, dead: true) }
@@ -253,12 +262,16 @@ extension Service {
   /// then read `.unknown`. `deliverPending` gives up while they do and leaves no timer, so the snapshot that ends that
   /// starts it again.
   func install(_ s: Snapshot?, onSite key: SiteKey) {
-    guard let s else {
+    guard var s else {
       siteStates[key]?.snapshot = nil
       return
     }
     guard s.taken >= siteStates[key]?.paneChangedAt ?? 0, s.taken >= siteStates[key]?.snapshot?.taken ?? 0 else {
       return
+    }
+    for id in entries.keys
+    where entries[id]?.session.siteKey == key && s.taken < entries[id]?.startReportedAt ?? 0 {
+      s.showStarted(id)
     }
     let wasUnread = currentSnapshot(onSite: key) == nil
     siteStates[key, default: SiteState()].snapshot = s
