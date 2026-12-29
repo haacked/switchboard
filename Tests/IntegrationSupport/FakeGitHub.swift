@@ -578,7 +578,7 @@ final class FakeGitHub {
       commit["status"] = statuses.isEmpty ? .null : ["contexts": .array(contexts)]
       commit["oid"] = commit["oid"] ?? pr["headRefOid"] ?? .null
       commit["checkSuites"] = [
-        "pageInfo": ["hasNextPage": false],
+        "totalCount": 2,
         "nodes": [
           suite(1, earlier),
           suite(
