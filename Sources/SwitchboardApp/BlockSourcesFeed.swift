@@ -61,32 +61,28 @@ final class BlockSourcesFeed {
       if lastFetch != nil { settledAt = ContinuousClock.now + settleInterval }
       if !isHovered, !needsStaleRead { cancelPending() }
     }
-    fetchUnknown()
-    fetchStale()
+    fetchNeeded()
   }
 
   /// Reads the transcript again once a Mermaid block is on screen, because the transcript can hold a new reply.
   func transcriptChanged() {
     staleReads = 2
     retryUnknown()
-    fetchStale()
-  }
-
-  private func fetchStale() {
-    guard !fetching, needsStaleRead else { return }
-    fetch()
   }
 
   /// Starts the reads for the unknown blocks again.
   private func retryUnknown() {
     unknownFetches = 0
-    fetchUnknown()
+    fetchNeeded()
   }
 
   /// The transcript gets a block only when Claude finishes the message, which can be long after the block shows.
-  private func fetchUnknown() {
-    guard !fetching, !unknown.isEmpty, unknownFetches < unknownFetchIntervals.count else { return }
-    fetch(after: unknownFetchIntervals[unknownFetches], notBefore: settledAt)
+  private func fetchNeeded() {
+    if !fetching, !unknown.isEmpty, unknownFetches < unknownFetchIntervals.count {
+      fetch(after: unknownFetchIntervals[unknownFetches], notBefore: settledAt)
+    }
+    // The fetch above can start a read at once.
+    if !fetching, needsStaleRead { fetch() }
   }
 
   private func cancelPending() {
@@ -137,8 +133,7 @@ final class BlockSourcesFeed {
         fetchRequested = false
         fetch()
       } else {
-        fetchUnknown()
-        fetchStale()
+        fetchNeeded()
       }
     }
   }

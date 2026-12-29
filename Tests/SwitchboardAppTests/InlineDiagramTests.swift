@@ -234,13 +234,13 @@ extension HoveredPane {
     var prompt = needsItem("a")
     prompt.cards = []
     prompt.openPrompt = false
-    #expect(!SessionView.showsDialog(prompt))
+    #expect(!SessionView.waitsOnDialog(prompt))
     prompt.openPrompt = true
-    #expect(SessionView.showsDialog(prompt))
+    #expect(SessionView.waitsOnDialog(prompt))
 
     var card = try needsItem("b", waitingOn: .permission)
     card.openPrompt = false
-    #expect(SessionView.showsDialog(card))
+    #expect(SessionView.waitsOnDialog(card))
   }
 
   // MARK: - Output
@@ -327,6 +327,7 @@ extension HoveredPane {
     try #require(pane.drawsChart(label: 2))
     try #require(reads.value == 1)
     pane.view.copyOverlay?.feed.fetchInterval = .milliseconds(50)
+    pane.view.copyOverlay?.transcriptKey = "first"
     return pane
   }
 
@@ -352,6 +353,15 @@ extension HoveredPane {
     // One change causes two reads and no more.
     await pane.refresh()
     #expect(reads.value == 3)
+  }
+
+  @Test func theFirstTranscriptKeyCausesNoRead() async throws {
+    let reads = Counter()
+    let pane = try await readPane(reads, replyRead: 2)
+    defer { pane.view.showCopyButtons(nil) }
+
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(reads.value == 1)
   }
 
   @Test func aTranscriptChangeCausesAReadOnceAMermaidBlockShows() async throws {
@@ -382,6 +392,7 @@ extension HoveredPane {
     overlay.feed.fetchInterval = .milliseconds(20)
     overlay.feed.settleInterval = .milliseconds(20)
     overlay.feed.unknownFetchIntervals = Array(repeating: .milliseconds(20), count: 3)
+    overlay.transcriptKey = "first"
 
     await pane.show(chartRows, last: "Finished.")
     await settle { reads.value == 3 }

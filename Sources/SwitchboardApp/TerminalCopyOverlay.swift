@@ -36,9 +36,10 @@ final class TerminalCopyOverlay: NSResponder {
     get { inline.retryDelays }
     set { inline.retryDelays = newValue }
   }
-  /// Changes when the transcript can hold a new reply.
+  /// Changes when the transcript can hold a new reply. The first key is no change, because the pane reads the transcript
+  /// for the blocks that it opens with.
   var transcriptKey = "" {
-    didSet { if transcriptKey != oldValue { feed.transcriptChanged() } }
+    didSet { if transcriptKey != oldValue, !oldValue.isEmpty { feed.transcriptChanged() } }
   }
   /// Whether the session waits on a dialog in its terminal, as sbd reports. The rows can't show that when the user
   /// scrolled the dialog's edges off the screen.

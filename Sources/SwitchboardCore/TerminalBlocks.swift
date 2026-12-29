@@ -176,8 +176,9 @@ public enum TerminalBlocks {
   /// Whether `rows` show an open dialog, or a dashed rule, which a permission dialog draws around the command or the
   /// change that it asks about.
   public static func showsDialog(rows: [String]) -> Bool {
-    let rows = screenRows(rows).map { String($0.reversed().drop(while: \.isWhitespace).reversed()) }
-    return rows.contains(where: ClaudeScreen.isDashedRule) || ClaudeScreen.dialog(rows.joined(separator: "\n")) != nil
+    let rows = screenRows(rows)
+    return rows.contains { $0.hasPrefix("╌") && ClaudeScreen.isDashedRule(trimmedEnd($0)) }
+      || ClaudeScreen.dialog(rows.joined(separator: "\n")) != nil
   }
 
   /// The copy text of a screen quote that has no rich copy. `rows` are the quote's rows as the screen shows them.
@@ -240,7 +241,11 @@ public enum TerminalBlocks {
     guard let bar = row.firstIndex(of: "▎") else { return row }
     var body = row[row.index(after: bar)...]
     if body.first == " " { body = body.dropFirst() }
-    return String(body.reversed().drop(while: \.isWhitespace).reversed())
+    return trimmedEnd(body)
+  }
+
+  private static func trimmedEnd(_ text: some StringProtocol) -> String {
+    String(text.reversed().drop(while: \.isWhitespace).reversed())
   }
 
   private static func startsWithListMarker(_ text: Substring) -> Bool {

@@ -258,7 +258,7 @@ struct SessionView: View {
             model.loadBlockSources(id, kind: kind, then: done)
           },
           transcriptKey: BoardModel.conversationLogKey(session),
-          showsDialog: Self.showsDialog(session),
+          showsDialog: Self.waitsOnDialog(session),
           stopped: session.showsStoppedClaude,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,
@@ -353,7 +353,7 @@ struct SessionView: View {
 
   /// Whether the Claude terminal shows a dialog that waits for the user. A subagent's prompt can have a card without
   /// `openPrompt`.
-  static func showsDialog(_ session: SessionSummary) -> Bool {
+  static func waitsOnDialog(_ session: SessionSummary) -> Bool {
     session.openPrompt || session.cards.contains(where: \.showsTerminalDialog)
   }
 
