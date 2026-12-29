@@ -430,7 +430,7 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
   func anAttemptRunsTheDocumentedSshCommands() throws {
     let bench = try LinkBench()
     defer { bench.close() }
-    let pattern = "ControlPath=\(bench.home.path)/ssh/%C"
+    let path = "ControlPath=\(bench.controlPath)"
 
     try bench.connect()
 
@@ -440,13 +440,13 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     let check = try #require(runs.firstIndex { $0.argv.contains("-O") })
     #expect(resolve < master)
     #expect(master < check)
-    #expect(runs[resolve].argv == ["-T", "-G", "-o", pattern, "--", LinkBench.destination])
+    #expect(runs[resolve].argv == ["-T", "-G", "-o", path, "--", LinkBench.destination])
     #expect(
       runs[check].argv == ["-T", "-O", "check", "-o", "ControlPath=\(bench.controlPath)", "--", LinkBench.destination])
     #expect(Array(runs[master].argv.prefix(2)) == ["-M", "-T"])
     var options = runs[master].options
     let controlPath = options.removeValue(forKey: "ControlPath")
-    #expect(controlPath == "\(bench.home.path)/ssh/%C" || controlPath == bench.controlPath)
+    #expect(controlPath == bench.controlPath)
     #expect(
       options == [
         "ControlPersist": "no", "ServerAliveInterval": "10", "ServerAliveCountMax": "6", "ForwardAgent": "yes",
@@ -1110,125 +1110,45 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     #expect(!bench.logText.contains("multiplexing disabled"))
   }
 
-  // MARK: Whose master has the control socket
-
-  @Test(arguments: [
-    CheckOutput("Master running (pid=4242)\r\n", 4242),
-    CheckOutput("Master running (pid=1)", 1),
-    CheckOutput("warning: x\nMaster running (pid=77)\r\n", 77),
-    CheckOutput("", nil),
-    CheckOutput("Master running", nil),
-    CheckOutput("Master running (pid=)", nil),
-    CheckOutput("Master running (pid=abc)", nil),
-    CheckOutput("Master running (pid=12", nil),
-    CheckOutput("Master running (pid=12 34)", nil),
-    CheckOutput("Master running (pid=99999999999999)", nil),
-  ])
-  func theCheckNamesTheMastersPid(row: CheckOutput) {
-    #expect(HostLink.masterPid(inCheck: row.text) == row.pid)
-  }
-
-  /// `%C` leaves the `ProxyCommand` out, so two hosts can share a control path. Both attempts pass the check for a
-  /// stale socket before either master binds, and the master that binds answers the other link's check.
+  /// ssh's `%C` can be the same for two hosts, as when only their `ProxyCommand` differs. This ssh gives every host the
+  /// same `%C`.
   @Test(.timeLimit(.minutes(1)))
-  func aLinkWhoseControlPathAnotherLinksMasterTookDoesNotConnect() throws {
-    let bench = try LinkBench { layout in
-      let waiting = shellQuote("\(layout.home)/loser-waits")
-      let taken = shellQuote(layout.controlPath)
-      return sshWrapper(
-        layout,
-        beforeMaster: ": >\(waiting); i=0; while [ ! -S \(taken) ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done"
-      )
-    }
-    defer { bench.close() }
-    let clock = bench.clock
-    let winner = HostLink(
-      config: bench.link.config, destination: LinkBench.destination, ssh: LinkBench.stub, home: bench.home,
-      now: { clock.now })
-    defer { winner.disconnect() }
-    try bench.set("hang")
-    winner.connect()
-    try bench.waitForMasters(1)
-    bench.link.connect()
-    try bench.wait("the second link's ssh to start") {
-      FileManager.default.fileExists(atPath: "\(bench.home.path)/loser-waits")
-    }
-
-    try bench.clear("hang")
-    let status = try bench.waitFor(.unreachable)
-    try bench.wait("the first link to connect") { winner.status.state == .connected }
-
-    let master = try winner.shell().pid
-    #expect(bench.logText.contains("multiplexing disabled"))
-    #expect(status.error?.contains("is pid \(master), and this link started pid") == true, "\(status)")
-    #expect(bench.link.route == nil)
-    #expect(throws: (any Error).self) { try bench.link.withChannel { _ in () } }
-    #expect(try winner.machine.run("/bin/echo", ["mine"]).stdout == "mine\n")
-  }
-
-  @Test(.timeLimit(.minutes(1)), arguments: CheckAnswer.allCases)
-  func aLinkConnectsOnlyWhenTheCheckNamesItsOwnMaster(answer: CheckAnswer) throws {
+  func twoHostsWithTheSameHashOfTheConnectionHaveTheirOwnSockets() throws {
     let bench = try LinkBench { layout in
       """
       #!/bin/sh
-      stub=\(shellQuote(layout.stub))
-      case " $* " in
-      *" -O check "*)
-        \(answer.script)
-        ;;
-      esac
-      exec "$stub" "$@"
+      n=$#
+      while [ $n -gt 0 ]; do
+        set -- "$@" "$(printf '%s' "$1" | /usr/bin/sed 's/%C/same/')"
+        shift
+        n=$((n - 1))
+      done
+      exec \(shellQuote(layout.stub)) "$@"
 
       """
     }
     defer { bench.close() }
+    let clock = bench.clock
+    let other = HostLink(
+      config: bench.link.config, destination: "other.\(LinkBench.destination)", ssh: "\(bench.home.path)/ssh-wrapper",
+      home: bench.home, now: { clock.now })
+    defer { other.disconnect() }
 
     bench.link.connect()
-    let status = try bench.waitForStatus("the link to settle") { $0.state != .connecting }
+    other.connect()
+    try bench.waitFor(.connected)
+    try bench.wait("the other link to connect") { other.status.state == .connected }
 
-    #expect(status.state == (answer.connects ? .connected : .unreachable), "\(status)")
-    #expect((bench.link.route != nil) == answer.connects)
-    if let error = answer.error { #expect(status.error?.contains(error) == true, "\(status)") }
-  }
-}
-
-struct CheckOutput: Sendable, CustomTestStringConvertible {
-  var text: String
-  var pid: Int32?
-
-  init(_ text: String, _ pid: Int32?) {
-    self.text = text
-    self.pid = pid
-  }
-
-  var testDescription: String { text.debugDescription }
-}
-
-/// What `ssh -O check` answers in a test, with exit status 0 unless the case says otherwise.
-enum CheckAnswer: String, CaseIterable, Sendable {
-  case ownPidOnStdout, ownPidOnStderr, anotherPid, noPid, pidThatIsNoNumber, ownPidWithAFailedStatus
-
-  /// The lines of the wrapper that answer the check. `$stub` prints the pid of the master that bound the socket.
-  var script: String {
-    switch self {
-    case .ownPidOnStdout: return #""$stub" "$@"; exit $?"#
-    case .ownPidOnStderr: return #""$stub" "$@" >&2; exit $?"#
-    case .anotherPid: return "echo 'Master running (pid=1)' >&2; exit 0"
-    case .noPid: return "echo 'Master running' >&2; exit 0"
-    case .pidThatIsNoNumber: return "echo 'Master running (pid=abc)' >&2; exit 0"
-    case .ownPidWithAFailedStatus: return #""$stub" "$@"; exit 255"#
+    let path = try #require(bench.link.route?.controlPath)
+    let otherPath = try #require(other.route?.controlPath)
+    #expect(path != otherPath)
+    #expect(!bench.logText.contains("multiplexing disabled"))
+    bench.drop(try #require(bench.masters().first { $0.pid == (try? bench.link.shell().pid) }))
+    try bench.waitFor(.unreachable)
+    let answer = try other.withChannel {
+      try $0.run(["/bin/echo", "other"], env: nil, input: nil, timeout: 5, deadline: 10)
     }
-  }
-
-  var connects: Bool { self == .ownPidOnStdout || self == .ownPidOnStderr }
-
-  var error: String? {
-    switch self {
-    case .ownPidOnStdout, .ownPidOnStderr: return nil
-    case .anotherPid: return "is pid 1, and this link started pid"
-    case .noPid, .pidThatIsNoNumber: return "named no ssh master"
-    case .ownPidWithAFailedStatus: return "the control socket check failed"
-    }
+    #expect(String(decoding: answer.stdout, as: UTF8.self) == "other\n")
   }
 }
 
