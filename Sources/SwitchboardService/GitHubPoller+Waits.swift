@@ -75,6 +75,8 @@ extension GitHubPoller {
   struct Waited {
     var created: [String: Int64] = [:]
     var needs: [String: ChangeSignals] = [:]
+    /// When a turn of one of the PR's sessions last ended, whether or not a wait is about the PR.
+    var turnEnded: [String: Int64] = [:]
     /// For each PR that an open `review` or `bot-review` wait is about, the earliest time after which one of
     /// those waits counts a review. A merge request among them reads its notes back to that time, because the
     /// notes give the reviews' times.

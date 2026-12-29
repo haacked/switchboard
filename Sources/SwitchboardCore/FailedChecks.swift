@@ -41,7 +41,8 @@ public struct ApprovalGap: Codable, Equatable, Sendable {
   public var checks: [String]
   /// The rollup state of the other checks: SUCCESS or PENDING. nil when the commit has no other check.
   public var others: String?
-  /// true when sbd read the open PR's status after this, so the other checks can have changed since. nil otherwise.
+  /// true when sbd read the open PR's status after this and that read doesn't show that the same checks fail, so the
+  /// other checks can have changed since. nil otherwise.
   public var isOld: Bool?
   /// The owners that the checks require, from the text of their check runs. At least one waits. The list lacks the
   /// owners of a check whose text sbd can't read. nil when sbd can't read any owner, and in events that an older sbd

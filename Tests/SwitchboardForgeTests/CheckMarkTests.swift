@@ -248,6 +248,23 @@ private func setting(_ path: ArraySlice<String>, of json: JSON, to value: JSON?)
     #expect(marks.isEmpty)
   }
 
+  @Test(
+    arguments: [
+      ("another PR's error", ["nodes", 1, "commits"], true),
+      ("an unreadable trunkConfig", ["nodes", 0, "repository", "trunkConfig"], true),
+      ("an error under the commits", ["nodes", 0, "commits", "nodes", 0, "commit", "status"], false),
+      ("an error under the verdicts", ["nodes", 0, "latestOpinionatedReviews"], false),
+      ("an error of the whole PR", ["nodes", 0], false),
+    ] as [(String, JSON, Bool)])
+  func onlyAnErrorThatCanHideACheckOrAVerdictDropsAPRsMark(_ label: String, _ path: JSON, _ hasMark: Bool) {
+    let marks = GitHub.parseCheckMarks([
+      "data": ["nodes": [Self.node("PR_1", commit()), .null]],
+      "errors": [["message": "Something went wrong", "path": path]],
+    ])
+
+    #expect((marks["PR_1"] != nil) == hasMark, "\(label)")
+  }
+
   /// A query that stops asking for a field gives no mark, and no other test would show it.
   @Test(arguments: [
     (GitHub.statusQuery, "$checkMarks: Boolean = false"),

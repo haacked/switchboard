@@ -512,6 +512,7 @@ final class GitHubPoller {
       for s in sessions {
         guard let id = s.facts.pr?.id else { continue }
         if let ended = s.facts.request?.ended { waited.created[id] = max(waited.created[id] ?? 0, ended) }
+        if let ended = s.facts.lastTurnEnd { waited.turnEnded[id] = max(waited.turnEnded[id] ?? 0, ended) }
         if let at = s.facts.acknowledgment?.at, at + acknowledgedMs <= now {
           waited.created[id] = max(waited.created[id] ?? 0, at + acknowledgedMs)
         }
@@ -1030,14 +1031,15 @@ final class GitHubPoller {
     all: Bool, now: Int64, waited: Waited, requested: [String: ReadTrigger], queued: Set<String>, readGitHub: Bool,
     stats: inout Stats
   ) throws {
-    // A PR that `waited.needs` names or that Trunk queued polls at the pending rate. A PR with any open wait also
-    // polls at once when the wait is newer than the last read. That read can't show what happened after the wait
-    // was set. A requested PR, such as an edge that `recordDependencies` kept, is read at once.
+    // A PR that Trunk queued polls at the pending rate. One that `waited.needs` names polls at the pending rate, or
+    // at the review rate when it only awaits a review. A PR with any open wait also polls at once when the wait is
+    // newer than the last read. That read can't show what happened after the wait was set. A requested PR, such as an
+    // edge that `recordDependencies` kept, is read at once.
     var candidates: [String: ReadCandidate] = [:]
     for id in namedPRIds {
       candidates[id] = ReadCandidate(
         pr: prs[id]?.pr, lastPolled: prs[id]?.polled, waitedAt: waited.created[id], requested: requested[id],
-        needs: waited.needs(of: id, queued: queued))
+        needs: waited.needs(of: id, queued: queued), turnEndedAt: waited.turnEnded[id])
     }
     let triggers = GitHub.dueReads(candidates, all: all, now: now, policy: pollPolicy())
     // Only a chunk with a PR that wants its check mark asks for marks, so those PRs share the first chunks.

@@ -297,12 +297,13 @@ extension GitHub {
     return requests
   }
 
-  /// The `CheckMark` of each PR in a response with `$checkMarks`, by id. A response with errors gives none, because a
-  /// field that an error left null could hide a check.
+  /// The `CheckMark` of each PR in a response with `$checkMarks`, by id. A PR with an error gets none, because a field
+  /// that the error left null could hide a check or a verdict. An error under its `repository`, such as the one for a
+  /// `trunkConfig` that the token can't read, hides neither.
   public static func parseCheckMarks(_ response: JSON) -> [String: CheckMark] {
-    guard response["errors"]?.array?.isEmpty != false else { return [:] }
+    let unread = nodeErrors(response) { $0 != "repository" }
     var marks: [String: CheckMark] = [:]
-    for node in response["data"]?["nodes"]?.array ?? [] {
+    for (i, node) in (response["data"]?["nodes"]?.array ?? []).enumerated() where !unread(i) {
       guard let id = node["id"]?.string, let commit = nodes(node["commits"]).first?["commit"] else { continue }
       marks[id] = CheckMark(commit: commit)
     }
@@ -315,7 +316,9 @@ extension GitHub {
   public static func parseStatus(_ response: JSON, _ ids: [String]) -> (
     prs: [(pr: PullRequest, comments: [PRComment])], gone: Set<String>
   ) {
-    let unread = trunkConfigErrors(response)
+    // GitHub answers `trunkConfig` with null after an error at or under the repository, which would read as a
+    // repository without a `.trunk` folder.
+    let unread = nodeErrors(response) { $0 == "repository" }
     let prs = (response["data"]?["nodes"]?.array ?? []).enumerated().compactMap { i, node in
       parsePR(node).map { parsed in
         var parsed = parsed
@@ -326,16 +329,14 @@ extension GitHub {
     return (prs, notFoundNodes(response, ids))
   }
 
-  /// Whether GitHub reported an error for node `i` at or under its
-  /// repository. GitHub then answers `trunkConfig` with null, which would
-  /// read as a repository without a `.trunk` folder. An error without a path
-  /// counts for every node.
-  static func trunkConfigErrors(_ response: JSON) -> (Int) -> Bool {
+  /// Whether GitHub reported an error for node `i`, or at or under one of its fields that `counts` accepts. An error
+  /// without a path counts for every node.
+  static func nodeErrors(_ response: JSON, under counts: (String) -> Bool) -> (Int) -> Bool {
     var nodes: Set<Int> = []
     for error in response["errors"]?.array ?? [] {
       guard let path = error["path"]?.array else { return { _ in true } }
       guard path.first?.string == "nodes", let i = path.dropFirst().first?.int else { continue }
-      if path.count == 2 || path[2].string == "repository" { nodes.insert(i) }
+      if path.count == 2 || path[2].string.map(counts) ?? true { nodes.insert(i) }
     }
     return { nodes.contains($0) }
   }

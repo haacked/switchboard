@@ -115,11 +115,11 @@ import Testing
 
   func trigger(
     _ pr: PullRequest, polledAgo: Int64, waitedAgo: Int64? = nil, requested: ReadTrigger? = nil,
-    needs: ChangeSignals = [], all: Bool = false
+    needs: ChangeSignals = [], turnEndedAgo: Int64? = nil, all: Bool = false
   ) -> ReadTrigger? {
     let c = ReadCandidate(
       pr: pr, lastPolled: Self.now - polledAgo, waitedAt: waitedAgo.map { Self.now - $0 }, requested: requested,
-      needs: needs)
+      needs: needs, turnEndedAt: turnEndedAgo.map { Self.now - $0 })
     return GitHub.dueReads(["PR_42": c], all: all, now: Self.now, policy: .uniform(Self.rates))["PR_42"]
   }
 
@@ -188,6 +188,20 @@ import Testing
     _ label: String, _ waitedAgo: Int64, _ polledAgo: Int64, _ expected: ReadTrigger?
   ) {
     #expect(trigger(Self.awaiting, polledAgo: polledAgo, waitedAgo: waitedAgo) == expected, "\(label)")
+  }
+
+  @Test(
+    arguments: [
+      ("just inside", nil, window - 1, 30_000, .pending), ("just outside", nil, window, 30_000, nil),
+      ("outside, at the review interval", nil, window, 120_000, .review),
+      ("after an old wait", window, 60_000, 30_000, .pending),
+      ("a turn that ended after the last read", nil, 5, 10, nil),
+    ] as [(String, Int64?, Int64, Int64, ReadTrigger?)])
+  func aTurnEndKeepsThePendingRateFor15MinutesAndDoesNotMakeThePRDue(
+    _ label: String, _ waitedAgo: Int64?, _ turnEndedAgo: Int64, _ polledAgo: Int64, _ expected: ReadTrigger?
+  ) {
+    let found = trigger(Self.awaiting, polledAgo: polledAgo, waitedAgo: waitedAgo, turnEndedAgo: turnEndedAgo)
+    #expect(found == expected, "\(label)")
   }
 
   // MARK: Reads that the review rate must not delay

@@ -3,9 +3,10 @@ import Foundation
 /// How long a PR waits between two reads.
 public struct PollRates: Equatable, Sendable {
   /// The wait while the PR's checks or review are pending, or while a wait or Trunk's queue needs the PR read at
-  /// the pending rate.
+  /// the pending rate, unless `reviewMs` applies.
   public var pendingMs: Int64
-  /// The wait while the PR only awaits a review and nothing about it is new, as `GitHub.pollsAtReviewRate` decides.
+  /// The wait while the PR only awaits a review and `GitHub.reviewSettlesMs` has passed since its newest wait, turn
+  /// end, or expired acknowledgment, as `GitHub.pollsAtReviewRate` decides.
   public var reviewMs: Int64
   /// The wait otherwise.
   public var idleMs: Int64
@@ -54,15 +55,20 @@ public struct ReadCandidate: Sendable {
   /// The changes that the PR's open waits and queue need the poller to see. A PR with any need polls at the
   /// pending or review rate whatever its state.
   public var needs: ChangeSignals
+  /// When a turn of one of the PR's sessions last ended. It keeps the pending rate for `GitHub.reviewSettlesMs`, and
+  /// it does not make the PR due.
+  public var turnEndedAt: Int64?
 
   public init(
-    pr: PullRequest?, lastPolled: Int64?, waitedAt: Int64?, requested: ReadTrigger? = nil, needs: ChangeSignals
+    pr: PullRequest?, lastPolled: Int64?, waitedAt: Int64?, requested: ReadTrigger? = nil, needs: ChangeSignals,
+    turnEndedAt: Int64? = nil
   ) {
     self.pr = pr
     self.lastPolled = lastPolled
     self.waitedAt = waitedAt
     self.requested = requested
     self.needs = needs
+    self.turnEndedAt = turnEndedAt
   }
 }
 
@@ -79,15 +85,17 @@ extension GitHub {
   /// mostly answer a review request in that time.
   static let reviewSettlesMs: Int64 = 15 * 60_000
 
-  /// Whether the PR polls at the review rate once nothing about it is new. A wait for the merge of a PR that passed
-  /// review keeps the pending rate, because the merge can come at any moment.
+  /// Whether the PR polls at the review rate once `reviewSettlesMs` has passed. A wait for the merge of a PR that
+  /// passed review keeps the pending rate, because the merge can come at any moment.
   static func mayPollAtReviewRate(_ pr: PullRequest?, needs: ChangeSignals) -> Bool {
     onlyAwaitsReview(pr, needs: needs) && (!needs.contains(.state) || pr?.awaitsReview == true)
   }
 
-  /// Whether the PR polls at the review rate at `now`.
+  /// Whether the PR polls at the review rate at `now`. A PR without a wait, a turn end, or an expired acknowledgment
+  /// does so at once.
   static func pollsAtReviewRate(_ c: ReadCandidate, now: Int64) -> Bool {
-    mayPollAtReviewRate(c.pr, needs: c.needs) && now - (c.waitedAt ?? 0) >= reviewSettlesMs
+    mayPollAtReviewRate(c.pr, needs: c.needs)
+      && now - max(c.waitedAt ?? 0, c.turnEndedAt ?? 0) >= reviewSettlesMs
   }
 
   /// Why a poll at `now` reads each due PR, by id. A PR that isn't due is left out. Each PR's intervals come from

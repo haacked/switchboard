@@ -18,7 +18,7 @@ struct CachedFailedChecks {
   func matches(_ pr: PullRequest) -> Bool { head == pr.headSha && checks == pr.checks }
 
   /// Whether the poller read the PR's status after this, and that read doesn't show that the same checks fail.
-  func isOlder(than status: GitHubPoller.CachedPR) -> Bool { read < status.polled && !showsSameChecks(status) }
+  func isOutdated(by status: GitHubPoller.CachedPR) -> Bool { read < status.polled && !showsSameChecks(status) }
 
   /// Whether `status` shows that the same checks still fail with the same text. A missing mark shows nothing. A mark
   /// does not show the text of a check, which names the owners that approved, so the verdicts must be the same too.
@@ -43,21 +43,24 @@ extension GitHubPoller {
   /// state, or once per idle interval besides. A read that saw a newer head than the status read waits for the next
   /// status read. A rerun at the same head can change which checks fail without moving the head or the rollup. In a
   /// repo with approval checks, a PR gets a read after each status read whose `CheckMark` and verdicts don't show
-  /// that the same checks fail with the same text. An old read there could hide a new failure, or show one that a rerun fixed. `all` reads every
-  /// such PR. A request reads one PR, because `isRequired` needs the PR. A commit with 101 to 200 suites takes a second
-  /// request, for the suites at both ends of its list, while only an approval check may fail. That response replaces
-  /// the first. In a repo with approval checks, a response with errors is a failed read, because a field that an error
-  /// left null could hide a check. A failed read keeps the last one. Returns the first failure.
+  /// that the same checks fail with the same text. An old read there could hide a new failure, or show one that a
+  /// rerun fixed. `all` reads every such PR. A request reads one PR, because `isRequired` needs the PR. A commit with
+  /// 101 to 200 suites takes a second request, for the suites at both ends of its list, while only an approval check
+  /// may fail. That response replaces the first. In a repo with approval checks, a response with errors is a failed
+  /// read, because a field that an error left null could hide a check. A failed read keeps the last one without its
+  /// mark. Returns the first failure.
   func readFailedChecks(all: Bool, now: Int64, stats: inout Stats) -> String? {
     let due = prs.filter { id, read in
       guard read.pr.state == .open, ChecksRollup(read.pr.checks) == .failed else { return false }
       guard let cached = failedChecks[id] else { return true }
-      guard cached.matches(read.pr) else { return cached.isOlder(than: read) }
-      if cached.isOlder(than: read), !settings.approvalChecks(of: read.pr.repo).isEmpty { return true }
+      guard cached.matches(read.pr) else { return cached.isOutdated(by: read) }
+      if cached.isOutdated(by: read), !settings.approvalChecks(of: read.pr.repo).isEmpty { return true }
       return all || GitHub.elapsed(since: cached.read, settings.idleMs, now: now)
     }
     var failure: String?
     for id in due.keys.sorted() {
+      // Equal marks may vouch for the checks again only after a read that succeeds.
+      failedChecks[id]?.mark = nil
       let approvalChecks = settings.approvalChecks(of: due[id]!.pr.repo)
       let variables: [String: JSON] = ["id": .string(id), "approval": .bool(!approvalChecks.isEmpty)]
       readNodes(
@@ -105,13 +108,13 @@ extension GitHubPoller {
   }
 
   /// Sets each PR's failed checks from the read that matches it. A status read rebuilds the PR without them. A read
-  /// that is older than the PR's last status read can't show that the other checks still pass, so the approval gap is
-  /// marked as old. A PR that ended keeps its last read, because sbd reads the failed checks of open PRs only.
+  /// that the PR's last status read leaves out of date can't show that the other checks still pass, so the approval
+  /// gap is marked as old. A PR that ended keeps its last read, because sbd reads the failed checks of open PRs only.
   func applyFailedChecks() {
     for (id, read) in prs {
       guard let cached = failedChecks[id], cached.matches(read.pr) else { continue }
       var value = cached.value
-      if read.pr.state == .open, cached.isOlder(than: read) { value.approval?.isOld = true }
+      if read.pr.state == .open, cached.isOutdated(by: read) { value.approval?.isOld = true }
       prs[id]!.pr.failedChecks = Box(value)
     }
   }
@@ -122,7 +125,7 @@ extension GitHubPoller {
     let pr = read.pr
     guard mayFailOnApproval(pr), pr.depotFailure == nil else { return false }
     guard let cached = failedChecks[pr.id], cached.matches(pr) else { return true }
-    return cached.isOlder(than: read)
+    return cached.isOutdated(by: read)
   }
 
   /// Caches the failed checks that the event log holds for `pr`, which this sbd has not read yet. They are older than
@@ -137,7 +140,7 @@ extension GitHubPoller {
   /// `named` PRs that have no status read yet.
   func pruneFailedChecks(keeping named: Set<String>) {
     failedChecks = failedChecks.filter { id, cached in
-      prs[id].map { cached.matches($0.pr) || !cached.isOlder(than: $0) } ?? named.contains(id)
+      prs[id].map { cached.matches($0.pr) || !cached.isOutdated(by: $0) } ?? named.contains(id)
     }
   }
 }

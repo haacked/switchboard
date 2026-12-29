@@ -320,6 +320,7 @@ private final class FailedChecksReads {
   @Test(
     arguments: [
       ("no verdict", [], 0), ("a verdict", [approval], 120_000), ("a verdict without a time", [undated], 180_000),
+      ("older verdicts around the newest", [older, approval, older], 120_000),
     ] as [(String, [Review], Int64)])
   func theFirstReadCountsFromTheNewestVerdict(_ label: String, _ verdicts: [Review], _ settles: Int64) throws {
     let approved = try #require(Transcript.milliseconds("2026-10-20T08:00:00Z"))
@@ -328,6 +329,7 @@ private final class FailedChecksReads {
   }
 
   static let undated = Review(author: "bob", state: "APPROVED")
+  static let older = Review(author: "carol", state: "APPROVED", submittedAt: "2026-10-20T07:00:00Z")
 
   /// GitHub would answer a request with a 502, which would leave the gap marked as old.
   @Test func equalMarksKeepTheGapCurrent() throws {
@@ -400,6 +402,23 @@ private final class FailedChecksReads {
     #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
     poll(at: 1_000 + idleMs * 2 - 1)
     #expect(r.count == 1)
+  }
+
+  /// GitHub answers each request with a 502, so nothing shows that the gap still holds after the idle interval.
+  @Test func aFailedIdleReadEndsTheTrustInEqualMarks() throws {
+    let r = try FailedChecksReads(polled: 1_000)
+    r.cache(read: 1_000, FailedChecksReads.failed("SUCCESS"), mark: Self.mark)
+    let idle = 1_000 + r.poller.settings.idleMs
+
+    r.readStatus(at: idle, mark: Self.mark)
+    r.poll(now: idle)
+    let requests = r.count
+    #expect(requests > 0)
+    #expect(r.shown == FailedChecksReads.failed("SUCCESS", isOld: true))
+
+    r.readStatus(at: idle + 1, mark: Self.mark)
+    r.poll(now: idle + 1)
+    #expect(r.count > requests)
   }
 
   /// The mark comes from the same response as the failed checks, so the next status read can match it.
@@ -655,10 +674,10 @@ private final class MarkedPolls {
   private let failedLog = OSAllocatedUnfairLock(initialState: 0)
 
   init(
-    _ prs: [PullRequest], waits: [Wait] = [], failedChecks: JSON? = nil,
+    _ prs: [PullRequest], waits: [Wait] = [], pollSeconds: Double = 0, failedChecks: JSON? = nil,
     statusNode: @escaping @Sendable (_ id: String, _ read: Int, _ asksForMarks: Bool) -> JSON = { _, _, _ in .null }
   ) throws {
-    h = try PollerHarness(approvalChecks: ["acme/widgets": [signOff]])
+    h = try PollerHarness(pollSeconds: pollSeconds, approvalChecks: ["acme/widgets": [signOff]])
     h.service.queue.sync {
       for pr in prs {
         let id = "s-\(pr.id)"
@@ -715,6 +734,26 @@ private final class MarkedPolls {
         head: pr.headSha, checks: pr.checks, read: polled, value: FailedChecksReads.failed("SUCCESS"), mark: mark,
         verdicts: pr.verdicts)
     }
+  }
+}
+
+@Suite struct TurnEndPollTests {
+  /// An ordinary turn sets no wait. The PR's last read is too recent for the review rate.
+  @Test(arguments: [(60_000, 1), (16 * 60_000, 0), (nil, 0)] as [(Int64?, Int)])
+  func aPRThatAwaitsAReviewPollsFasterAfterATurnOfItsSession(_ endedAgo: Int64?, _ reads: Int) throws {
+    var pr = MarkedPolls.pr("PR_7", checks: "SUCCESS")
+    pr.reviewDecision = .reviewRequired
+    let p = try MarkedPolls([pr], pollSeconds: 30)
+    try #require(GitHub.onlyAwaitsReview(pr, needs: []))
+    let now = nowMs()
+    p.h.poller.store(pr, comments: [], polled: now - 45_000)
+    p.h.service.queue.sync {
+      p.h.service.entries["s-PR_7"]!.facts.lastTurnEnd = endedAgo.map { now - $0 }
+    }
+
+    _ = p.h.poller.poll(all: false)
+
+    #expect(p.statusReads.count == reads)
   }
 }
 
