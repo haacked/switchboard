@@ -418,8 +418,8 @@ private let id = "s1"
   // MARK: A dead pane that sbd reads while a host's hook waits for its turn
 
   /// A session on the connected host mini whose claude reported SessionStart. sbd read the host's panes at `seen`,
-  /// and `readDeadPane` installs a later read that shows the Claude pane dead. Each hook of the host waits a minute for
-  /// its turn. `prior` is the bound of an earlier crash.
+  /// and `readDeadPane` installs a read that began now and shows the Claude pane dead. Each hook of the host waits a
+  /// minute for its turn. `prior` is the bound of an earlier crash.
   private func withDeadPaneOnAHost(
     _ body: (Service, _ seen: Int64, _ prior: Int64, _ readDeadPane: () throws -> Void) throws -> Void
   ) throws {
@@ -440,7 +440,7 @@ private let id = "s1"
       read(service, at: seen, onSite: mini, connection: epoch)
       service.queue.sync { service.siteStates[mini]?.reconciledOn = epoch }
       try body(service, seen, prior) {
-        read(service, at: seen + 1_000, row: nil, claude: nil, onSite: mini, connection: epoch)
+        read(service, at: nowMs(), row: nil, claude: nil, onSite: mini, connection: epoch)
         try #require(service.queue.sync { service.claudeState(id) } == .stopped)
       }
     }
@@ -537,8 +537,8 @@ private let id = "s1"
     }
   }
 
-  /// The app sends keys to the dead pane again once a late SessionStart makes the session live. No read shows claude
-  /// between these ends, so all have the same bound.
+  /// The app sends keys to the dead pane again once a late SessionStart makes the session live, until the next read. No
+  /// read shows claude between these ends, so all have the same bound.
   @Test(arguments: DeadPaneFinder.allCases)
   func eachExitAfterALateSessionStartGetsItsOwnId(_ finder: DeadPaneFinder) throws {
     try withDeadPaneOnAHost { service, seen, _, readDeadPane in
@@ -551,6 +551,7 @@ private let id = "s1"
           at: seen + 500 + Int64(i))
         try releaseWaiting(service)
         try #require(isLive(service) == true)
+        try readDeadPane()
         try finder.find(service)
         ends.append(try #require(endId(service)))
         #expect(isLive(service) == false)
