@@ -107,7 +107,7 @@ private let longRows = [
   }
 
   @Test(arguments: [[], ["  mermaid"]])
-  func aWrappedDrawingMatches(label: [String]) {
+  func aWrappedDrawingMatchesAndIsNotMermaid(label: [String]) {
     let rows = screen(
       label + [
         "  graph TD",
@@ -117,7 +117,9 @@ private let longRows = [
         "    B --> C[End]",
       ])
     #expect(
-      TerminalBlocks.find(rows: rows, messages: [message(longDiagram)]) == [code(2...(6 + label.count), longDiagram)])
+      TerminalBlocks.find(rows: rows, messages: [message(longDiagram)]) == [
+        code(2...(6 + label.count), longDiagram, isMermaid: false)
+      ])
   }
 
   @Test func aDiagramInAnEarlierMessageMatches() {
@@ -534,7 +536,7 @@ private let longRows = [
   @Test func aDiagramWithMoreBlankRowsThanItsSourceHasBlankLinesMatches() {
     let source = "graph TD\n  A --> B\n\n  B --> C"
     let rows = screen(["  mermaid", "  graph TD", "    A --> B", "", "", "    B --> C"])
-    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...7, source)])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...7, source, isMermaid: false)])
   }
 
   // MARK: - Rows and source lines
@@ -564,7 +566,8 @@ private let longRows = [
   /// The rows start inside a wrapped line, and a blank line is between them and the block's end.
   @Test func theEndOfAWrappedDrawingWithABlankLineMatchesAtTheTop() {
     let rows = screenCutByTop(["  when drawn?}", "", "    B --> C[End]"])
-    #expect(TerminalBlocks.find(rows: rows, messages: [message(longDiagram)]) == [code(0...2, longDiagram)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(longDiagram)]) == [code(0...2, longDiagram, isMermaid: false)])
   }
 
   // MARK: - White space that wraps to a row of its own
@@ -623,7 +626,7 @@ private let longRows = [
       #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, short, isMermaid: false)])
     }
     #expect(
-      TerminalBlocks.find(rows: screen(rows), messages: [message(longer)]) == [code(2...6, longer)])
+      TerminalBlocks.find(rows: screen(rows), messages: [message(longer)]) == [code(2...6, longer, isMermaid: false)])
   }
 
   /// The older diagram holds both blocks. Its long line is above the screen, or fits the pane.
@@ -731,7 +734,7 @@ private let longRows = [
     ]
     #expect(
       TerminalBlocks.find(rows: rows, messages: [message(text, language: "text"), message(diagram)]) == [
-        code(0...6, text, isMermaid: false), code(8...13, diagram),
+        code(0...6, text, isMermaid: false), code(8...13, diagram, isMermaid: false),
       ])
   }
 
@@ -777,7 +780,9 @@ private let longRows = [
       "  second row here]",
     ])
     #expect(
-      TerminalBlocks.find(rows: rows, messages: longerIsNewer ? messages : messages.reversed()) == [code(2...7, longer)]
+      TerminalBlocks.find(rows: rows, messages: longerIsNewer ? messages : messages.reversed()) == [
+        code(2...7, longer, isMermaid: false)
+      ]
     )
   }
 
@@ -807,6 +812,103 @@ private let longRows = [
     #expect(
       findWithin10Seconds(rows: shown.map { "  " + $0 }, messages: messages) == [code(0...59, source, isMermaid: false)]
     )
+  }
+
+  private static let head = "graph TD\n  A --> B"
+  private static let middle = "  subgraph Payments\n    C --> D\n  end"
+  private static let paragraphs = head + "\n\n" + middle + "\n\n  D --> E"
+  private static let paragraphRows = [
+    "  mermaid", "  graph TD", "    A --> B", "", "    subgraph Payments", "      C --> D", "    end", "",
+    "    D --> E",
+  ]
+
+  /// The other diagrams are paragraphs of the drawn one, which gets no match because an edge of the screen hides its
+  /// start.
+  @Test(
+    arguments: [
+      // The first row is a blank line of the diagram.
+      screenCutByTop(Array(paragraphRows.dropFirst(3))),
+      // Both edges cut the diagram.
+      Array(paragraphRows[2...6]),
+      // The bottom cuts the diagram.
+      screenCutByBottom(Array(paragraphRows.dropLast(2))),
+    ], [true, false])
+  func aParagraphOfADiagramDoesNotOpenAnother(rows: [String], drawnIsNewer: Bool) {
+    let messages = [Self.paragraphs, Self.head, Self.middle].map { message($0) }
+    let found = TerminalBlocks.find(rows: rows, messages: drawnIsNewer ? messages : messages.reversed())
+    #expect(!found.isEmpty)
+    #expect(found.allSatisfy { !$0.isMermaid })
+  }
+
+  @Test func aDiagramWhoseParagraphsAreOtherDiagramsOpens() {
+    let messages = [Self.head, Self.middle, Self.paragraphs].map { message($0) }
+    #expect(
+      TerminalBlocks.find(rows: screen(Self.paragraphRows), messages: messages) == [code(2...10, Self.paragraphs)])
+    #expect(
+      TerminalBlocks.find(rows: screen(Array(Self.paragraphRows.prefix(3))), messages: messages)
+        == [code(2...4, Self.head)])
+  }
+
+  // MARK: - Wrapped blocks open no diagram
+
+  /// The older diagram fits both fences when its long line wraps.
+  @Test func anOlderWrappedDiagramOverTwoFencesDoesNotOpen() {
+    let first = "sequenceDiagram\nAlice->>Bob: hi\nBob->>Alice: OK"
+    let reply = "Draw:\n\n```mermaid\n\(first)\n```\n\n```\nBob->>Alice: Later\n```\n\nDone."
+    let older = "sequenceDiagram\nAlice->>Bob: hi Bob->>Alice: OK\n\nBob->>Alice: Later"
+    let rows = screen([
+      "  mermaid", "  sequenceDiagram", "  Alice->>Bob: hi", "  Bob->>Alice: OK", "", "  Bob->>Alice: Later",
+    ])
+    #expect(TerminalBlocks.find(rows: rows, messages: [reply, message(older)]).allSatisfy { !$0.isMermaid })
+  }
+
+  /// The indentation of the node is a row of its own.
+  @Test(arguments: [
+    ["  graph TD", "", "  N[Processing_request]", ""],
+    ["  title: Larger", "  ---", "", "  graph TD", "", "  N[Processing_request]"],
+  ])
+  func aPartOfALargerWrappedDiagramDoesNotOpenAnother(rows: [String]) {
+    let short = "graph TD\n    N[Processing_request]"
+    let larger = "---\ntitle: Larger\n---\n\n\(short)\n\n    N --> End"
+    let found = TerminalBlocks.find(rows: rows, messages: [message(larger), message(short)])
+    #expect(!found.isEmpty)
+    #expect(found.allSatisfy { !$0.isMermaid })
+  }
+
+  /// The space after the first message of the newer diagram wrapped to a row of its own.
+  @Test func twoWrappedDiagramsCopyTheNewestWhenOneHasABlankLine() {
+    let start = "sequenceDiagram\nA->>B:Processing_order"
+    let newer = start + " \nC->>D:Status waiting_for_payment\nD->>C:OK"
+    let older = start + "\n\nC->>D:Status waiting_for_payment D->>C:OK"
+    let rows = screen([
+      "  sequenceDiagram", "  A->>B:Processing_order", "", "  C->>D:Status", "  waiting_for_payment", "  D->>C:OK",
+    ])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(newer), message(older)]) == [
+        code(2...7, newer, isMermaid: false)
+      ])
+  }
+
+  @Test func theEndsOfTwoSourceLinesAreNotOneRow() {
+    let messages = [message("graph TD\n  AB"), message("graph TD\n  A\n  B")]
+    let rows = screenCutByTop(["  graph TD", "    AB"])
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(0...1, "graph TD\n  AB")])
+  }
+
+  @Test func aCutBetweenTwoRegionalIndicatorsMatchesNeitherOfTwoDiagrams() {
+    let start = "sequenceDiagram\nAlice->>Bob: Sending \u{1F1FA}"
+    let messages = [message(start + " \u{1F1F8} tomorrow"), message(start + " Friday")]
+    let rows = screen(["  mermaid", "  sequenceDiagram", "  Alice->>Bob: Sending \u{1F1FA}…"])
+    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [])
+  }
+
+  /// The blank row is the indentation of the first line below the label.
+  @Test func aLabelAboveWrappedIndentationDoesNotOpenADiagram() {
+    let messages = [
+      message("    N[Processing_request]", language: "sequenceDiagram"), message("sequenceDiagram\nAlice->>Bob: Old"),
+    ]
+    let found = TerminalBlocks.find(rows: screenCutByBottom(["  sequenceDiagram", ""]), messages: messages)
+    #expect(found.allSatisfy { !$0.isMermaid })
   }
 
   /// The blank row can be a line of the longer diagram, which starts above the screen.

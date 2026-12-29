@@ -29,7 +29,7 @@ public struct TerminalBlock: Equatable, Sendable {
   /// Visible rows, 0 being the top of the screen.
   public var rows: ClosedRange<Int>
   public var copy: Copy
-  /// Whether `copy` holds the source of the one Mermaid diagram that the rows can show.
+  /// Whether `copy` holds the source of the one Mermaid diagram that the rows can show, one source line on each row.
   public var isMermaid: Bool
 
   public init(kind: SourceBlock.Kind, rows: ClosedRange<Int>, copy: Copy, isMermaid: Bool = false) {
@@ -318,7 +318,8 @@ public enum TerminalBlocks {
   /// Different blocks can match the same rows. A `…` can hide the part that differs. Then the rows have no block, and
   /// no other block can match inside them. When the screen's edge hides the part that differs, the copy is a block that
   /// shows whole, or else the newest one, and `isMermaid` is false because the drawn diagram could be another one than
-  /// the screen shows. A guess counts there too, and it is the copy only when nothing else matches.
+  /// the screen shows. A guess counts there too, and it is the copy only when no lines match one by one.
+  /// A wrapped block gets no diagram, because its rows can also be other lines.
   private static func matchCode(
     at start: Int, screen: Screen, codes: [BlockSources.Code]
   ) -> (rows: ClosedRange<Int>, block: TerminalBlock?)? {
@@ -326,8 +327,7 @@ public enum TerminalBlocks {
     guard !screen.taken[start], !keys[start].isEmpty, start == 0 || keys[start - 1].isEmpty else { return nil }
     let candidates = codes.flatMap { codeMatches($0, at: start, screen: screen) }
     let all = candidates.filter(\.enough)
-    let sure = all.filter { !$0.isGuess }
-    let enough = sure.isEmpty ? all : sure
+    let enough = all.contains { !$0.isWrapped } ? all.filter { !$0.isGuess } : all
     // A longer block that starts with a shorter block's text is the one the rows show.
     let wholes = enough.filter(\.whole)
     let pool = wholes.isEmpty ? enough : wholes
@@ -344,36 +344,28 @@ public enum TerminalBlocks {
       return (start...fits.map(\.rows.upperBound).max()!, nil)
     }
     let isMermaid =
-      agree && fits.contains { MarkdownBlock.isMermaid($0.code.language) }
-      && !codes.contains { !isBest($0.block) && canContinueAbove($0, best.rows, screen: screen) }
+      !best.isWrapped && agree && fits.contains { MarkdownBlock.isMermaid($0.code.language) }
+      && !canBeInside(codes.filter { !isBest($0.block) }, best.rows, screen: screen)
     return (
       best.rows, TerminalBlock(kind: .code, rows: best.rows, copy: .text(best.code.text), isMermaid: isMermaid)
     )
   }
 
-  /// Whether `rows` can be a part of `code` whose start is above the screen. The end can be below the screen, so this
-  /// also finds a block that both edges cut, which is no match. Lines that repeat make the search slow, so after
-  /// `maximumCompared` characters or rows that matched in vain, the answer is true.
-  private static func canContinueAbove(_ code: BlockSources.Code, _ rows: ClosedRange<Int>, screen: Screen) -> Bool {
-    guard screen.keys[..<rows.lowerBound].allSatisfy(\.isEmpty) else { return false }
-    let keys = Array(screen.keys[rows])
-    let shown = Array(keys.joined())
-    let reachesBottom = rows.upperBound == screen.last
-    /// Whether a run of `count` matches starts at one of the first `places` places, or at the last one only.
-    func finds(_ count: Int, places: Int, matches: (_ place: Int, _ offset: Int) -> Bool) -> Bool {
-      guard places > 0 else { return false }
-      var compared = 0
-      for place in (reachesBottom ? 0 : places - 1)..<places {
-        let run = (0..<count).prefix { matches(place, $0) }.count
+  /// Whether `rows` can be lines inside one of `codes`, with every other visible line of that code on the rows around
+  /// them. This also finds a block that is no match, such as one that both edges of the screen cut. Lines that repeat
+  /// make the search slow, so after `maximumCompared` rows that matched in vain, the answer is true.
+  private static func canBeInside(_ codes: [BlockSources.Code], _ rows: ClosedRange<Int>, screen: Screen) -> Bool {
+    var compared = 0
+    for code in codes {
+      for line in code.lines.indices.dropLast(rows.count - 1) {
+        let offset = line - rows.lowerBound
+        let visible = max(0, -offset)...min(screen.last, code.lines.count - 1 - offset)
+        let run = visible.prefix { shownCount(of: code.lines[$0 + offset], in: screen.keys[$0]) != nil }.count
         compared += run
-        if run == count || compared > maximumCompared { return true }
+        if run == visible.count || compared > maximumCompared { return true }
       }
-      return false
     }
-    return finds(shown.count, places: code.key.count - shown.count + 1) { code.key[$0 + $1] == shown[$1] }
-      || finds(keys.count, places: code.lines.count - keys.count + 1) {
-        shownCount(of: code.lines[$0 + $1], in: keys[$1]) != nil
-      }
+    return false
   }
 
   /// The matches of `code` whose first row is `start`, which shows its label or its code.
@@ -436,8 +428,14 @@ public enum TerminalBlocks {
     // line's end.
     for added in 1...2 where row.count > added && row.suffix(added).allSatisfy({ $0 == "…" }) {
       let shown = row.dropLast(added)
-      guard shown.count < line.key.count || line.endsInWhiteSpace else { continue }
-      if line.key.starts(with: shown) { return (shown.count, true) }
+      if line.key.starts(with: shown) {
+        guard shown.count < line.key.count || line.endsInWhiteSpace else { continue }
+        return (shown.count, true)
+      }
+      // The cut can fall between two regional indicators, which are one character in the key.
+      if line.key.lazy.flatMap(\.unicodeScalars).starts(with: shown.lazy.flatMap(\.unicodeScalars)) {
+        return (shown.count, true)
+      }
     }
     return nil
   }
