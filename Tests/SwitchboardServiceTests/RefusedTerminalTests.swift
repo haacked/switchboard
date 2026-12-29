@@ -431,21 +431,26 @@ struct RefusedTerminalTests {
     try bench.expectServerSurvived()
   }
 
-  /// Each row is a placeholder that sbd read, what another tmux client did before sbd's respawn, and the command of
-  /// the start. tmux starts a pane's last command again when a respawn gives none, so the row of an exited
-  /// placeholder without a command is absent: that respawn ends no program.
+  /// Each row is a placeholder that sbd read, what another tmux client did to the pane before sbd's respawn, and the
+  /// command of the start. `runs` is a program that still runs, `exited` is one that exited, and `broken` is a respawn
+  /// that got no terminal. tmux starts a pane's last command again when a respawn gives none, so the rows without a
+  /// command and without a running program are absent: that respawn ends no program.
   @Test(
     arguments: [
-      (live: true, raced: false, command: "sleep 60", starts: true),
-      (live: false, raced: false, command: "sleep 60", starts: true),
-      (live: true, raced: true, command: "sleep 60", starts: false),
-      (live: false, raced: true, command: "sleep 60", starts: false),
-      (live: true, raced: false, command: nil, starts: false),
-      (live: true, raced: true, command: nil, starts: false),
-      (live: false, raced: true, command: nil, starts: false),
-    ] as [(live: Bool, raced: Bool, command: String?, starts: Bool)])
+      (live: true, raced: "nothing", command: "sleep 60", starts: true),
+      (live: false, raced: "nothing", command: "sleep 60", starts: true),
+      (live: true, raced: "runs", command: "sleep 60", starts: false),
+      (live: false, raced: "runs", command: "sleep 60", starts: false),
+      (live: true, raced: "exited", command: "sleep 60", starts: true),
+      (live: false, raced: "exited", command: "sleep 60", starts: true),
+      (live: true, raced: "broken", command: "sleep 60", starts: false),
+      (live: false, raced: "broken", command: "sleep 60", starts: false),
+      (live: true, raced: "nothing", command: nil, starts: false),
+      (live: true, raced: "runs", command: nil, starts: false),
+      (live: false, raced: "runs", command: nil, starts: false),
+    ] as [(live: Bool, raced: String, command: String?, starts: Bool)])
   func respawnEndsOnlyAPlaceholderAndOnlyForACommand(
-    _ row: (live: Bool, raced: Bool, command: String?, starts: Bool)
+    _ row: (live: Bool, raced: String, command: String?, starts: Bool)
   ) throws {
     let bench = try Bench(ForkError.refused[0])
     defer { bench.stop() }
@@ -455,12 +460,24 @@ struct RefusedTerminalTests {
       try FileManager.default.removeItem(atPath: "\(bench.dir)/hold/true")
       try #require(waitUntil(seconds: 10) { host.hasExited("a") })
     }
+    try host.run(["set-option", "-p", "-t", "=a:", "remain-on-exit", "on"])
     var read = false
     var pid: Int?
     bench.machine.after = { ran in
       guard ran.first == "display-message", !read else { return }
       read = true
-      if row.raced { _ = try? host.run(["respawn-pane", "-k", "-t", "=a:", "/bin/sleep", "25"]) }
+      let respawn = ["respawn-pane", "-k", "-t", "=a:"]
+      switch row.raced {
+      case "runs": _ = try? host.run(respawn + ["/bin/sleep", "25"])
+      case "exited":
+        _ = try? host.run(respawn + ["/bin/sh", "-c", "exit 0"])
+        _ = waitUntil(seconds: 10) { host.hasExited("a") }
+      case "broken":
+        try? bench.refuse(1)
+        // tmux 3.8 shows that the pane is broken only when this option is set.
+        _ = try? host.run(["set-option", "-p", "-t", "=a:", TerminalHost.startingOption, "1", ";"] + respawn)
+      default: break
+      }
       pid = host.panePid("a")
     }
     let start = { try host.respawn("a", cwd: "/tmp", env: [:], command: row.command) }
@@ -468,13 +485,18 @@ struct RefusedTerminalTests {
     if row.starts { try start() } else { #expect(throws: APIError.self) { try start() } }
 
     #expect(read)
+    try bench.expectServerSurvived()
     try bench.expectTmuxReportsRunning()
     #expect((host.panePid("a") != pid) == row.starts)
     let command = try host.run(["display-message", "-p", "-t", "=a:", "#{pane_start_command}"])
     #expect(command.contains("sleep 60") == row.starts, "\(command)")
-    #expect(try bench.readsAsBrokenWithoutAPid() == false)
-    #expect(try host.run(["show-options", "-p", "-t", "=a:"]).contains("remain-on-exit ") == false)
-    try bench.expectServerSurvived()
+    if row.raced == "broken" {
+      #expect(try bench.refusalsLeft() == 0)
+      #expect(host.isDead("a") == true)
+    } else {
+      #expect(try bench.readsAsBrokenWithoutAPid() == false)
+    }
+    #expect(try host.run(["show-options", "-p", "-t", "=a:"]).contains("remain-on-exit on"))
   }
 
   /// tmux runs a command of one word in a shell, so this pane isn't a placeholder.

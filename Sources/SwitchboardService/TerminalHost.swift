@@ -464,17 +464,16 @@ final class TerminalHost {
   }
 
   /// With `replacing`, tmux ends the program that still runs in the pane instead of refusing, so a fork that fails
-  /// always leaves the pane without a terminal. Another tmux client can start a program in the pane after sbd read it.
-  /// So the call first sets `remain-on-exit`, to a value that tmux refuses unless the pane still matches `idleFormat`,
-  /// and tmux skips the rest of a call that fails. The pane then drops the value and follows the server's again.
+  /// always leaves the pane without a terminal. Another tmux client can change the pane after sbd read it, so the
+  /// call checks the pane itself. tmux expands the option name of `set-option -F` as a format, refuses a name that
+  /// is not an option, and skips the rest of a call that fails. The name is `startingOption` only for a pane that
+  /// `deadFormat` matches and `brokenFormat` doesn't.
   static func respawnArgs(_ target: String, _ launch: [String], replacing: Bool = false) -> [String] {
     let pane = ["-t", target]
-    let check = "#{?\(idleFormat),on,the pane runs another program}"
-    let idleCheck =
-      ["set-option", "-Fp"] + pane + ["remain-on-exit", check, ";", "set-option", "-pu"] + pane
-      + ["remain-on-exit", ";"]
-    return (replacing ? idleCheck : []) + ["set-option", "-Fp"] + pane
-      + [startingOption, replacing ? "1" : startingFormat, ";", "respawn-pane"] + (replacing ? ["-k"] : [])
+    let free = "#{&&:\(deadFormat),#{==:\(brokenFormat),0}}"
+    let option = replacing ? "#{?\(free),\(startingOption),the pane runs another program}" : startingOption
+    return ["set-option", "-Fp"] + pane
+      + [option, replacing ? "1" : startingFormat, ";", "respawn-pane"] + (replacing ? ["-k"] : [])
       + pane + launch
       + [";"] + ownerArgs(target) + [";", "set-option", "-pu"] + pane + [startingOption]
   }
