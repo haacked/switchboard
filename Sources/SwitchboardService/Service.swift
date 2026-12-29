@@ -4547,10 +4547,12 @@ public final class Service {
     }
   }
 
+  /// Where the session's claude is. It looks the snapshot up once, because a host's link can drop between two lookups.
+  /// The second one would then find no pane, and a running claude would read as stopped.
   func claudeState(_ id: String) -> ClaudeState {
-    if isUnread(id) { return .unknown }
-    guard let pane = paneRow(id, .claude), !pane.dead else { return .stopped }
-    return claudePid(id).map(ClaudeState.running) ?? .starting
+    guard let read = snapshot(of: id) else { return .unknown }
+    guard let pane = read.panes[paneName(id, .claude)], !pane.dead else { return .stopped }
+    return read.claudePids[id].map(ClaudeState.running) ?? .starting
   }
 
   /// Returns once the session's claude is live, or its Claude pane is dead

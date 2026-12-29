@@ -104,7 +104,7 @@ extension Service {
 
   /// The snapshot of the session's site. It is nil for a session on a host unless the host answered a read on
   /// the link's current connection and the reconcile finished on that connection.
-  private func snapshot(of id: String) -> Snapshot? {
+  func snapshot(of id: String) -> Snapshot? {
     guard let key = entries[id]?.session.siteKey else { return mac.snapshot }
     // A box stays unread until its creation checked out the branch, so nothing starts claude or pastes before.
     return creationOwns(key) ? nil : currentSnapshot(onSite: key)
