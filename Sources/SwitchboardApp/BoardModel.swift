@@ -103,8 +103,6 @@ final class BoardModel: ObservableObject {
   @Published var showingFilter = false
   /// Decides when a session tile's hover card shows. Tests replace it.
   var hoverCard: HoverCard<String>?
-  /// Decides when the brief of a session's PR shows below the PR link in the session's header.
-  var briefCard: HoverCard<String>?
   /// Decides when a reference's hover card shows. Tests replace it.
   var referenceCard: HoverCard<ReferenceCardID>?
   let references: ReferenceStore
@@ -253,7 +251,7 @@ final class BoardModel: ObservableObject {
   @Published var recentEvents: [String: [Event]] = [:]
   /// The transcript steps that lead up to each session's Inbox item, by session id.
   @Published var itemContexts: [String: ItemContext] = [:]
-  /// Each Manager conversation's last messages, by session id, read while its status strip shows.
+  /// The last messages of each Manager conversation and project chat, by session id, read while its session view shows.
   @Published var chatLogs: [String: [ChatMessage]] = [:]
   /// The `operator-tasks` read: whether one has not answered yet, and whether another was asked for meanwhile.
   var operatorTasksRead = (running: false, wantedAgain: false)
@@ -612,7 +610,7 @@ final class BoardModel: ObservableObject {
   /// poll. The queue is serial, so two reads for one session answer in the order the user asked for them.
   private let contextWork = DispatchQueue(label: "switchboard.context")
   let worker = DispatchQueue(label: "switchboard.actions")
-  /// Keeps the order of the actions on `worker` while a Resume runs apart from it.
+  /// Keeps the order of the actions on `worker` while a slow one, such as a Resume, runs apart from it.
   private lazy var actionOrder = ActionOrder(worker: worker)
   /// Host reads run apart from `worker`, because sbd can read `coder list` for up to 30 s before it answers `hosts`.
   private let hostsWork = DispatchQueue(label: "switchboard.hosts")
@@ -620,8 +618,8 @@ final class BoardModel: ObservableObject {
   let youWork = DispatchQueue(label: "switchboard.you")
   /// The profile's reads and saves. sbd answers them at once, so they don't wait behind a stats read on `youWork`.
   let profileWork = DispatchQueue(label: "switchboard.you.profile")
-  /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind a slow action
-  /// on `worker`, such as the header's `rm --worktree`.
+  /// Undo's `rm-cancel` must reach sbd before the removals' `notBefore`, so it does not wait behind an action
+  /// on `worker`.
   let undos = DispatchQueue(label: "switchboard.undo")
   /// Actions that can wait minutes on another service, such as a merge, which waits on gh for up to 120 s.
   /// They run apart from other actions and from each other.
@@ -718,7 +716,6 @@ final class BoardModel: ObservableObject {
       }
     }
     hoverCard?.sessionsChanged(shown: listed)
-    briefCard?.sessionsChanged(shown: listed)
     if NSApp != nil { NSApp.dockTile.badgeLabel = needsUser.isEmpty ? nil : "\(needsUser.count)" }
   }
 
@@ -1034,7 +1031,6 @@ final class BoardModel: ObservableObject {
   func start() {
     guard timer == nil else { return }
     hoverCard?.closeOnEvents()
-    briefCard?.closeOnEvents()
     referenceCard?.closeOnEvents()
     if Bundle.main.bundleIdentifier != nil {
       UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -1311,7 +1307,7 @@ final class BoardModel: ObservableObject {
       }
     }
     if let queue { return queue.async(execute: request) }
-    actionOrder.run(ActionOrder.Reach(op, args, sessions: allSessions), request)
+    actionOrder.run(ActionOrder.Reach(op, args, sessions: allBoard), request)
   }
 
   /// Registers `handler` as the undo of an action named `name` on `actionUndoManager`. An answer from sbd arrives
@@ -1341,7 +1337,7 @@ final class BoardModel: ObservableObject {
   /// When sessions on other accounts could move to it, this asks first.
   func useAccount(_ folder: String) {
     showingAccounts = false
-    planMove(to: folder) { plan in
+    planMove(to: folder, afterSlowActions: true) { plan in
       if let plan, !plan.moved.isEmpty {
         self.switchingAccount = AccountSwitch(folder: folder, plan: plan, switches: true)
       } else {
@@ -1367,13 +1363,19 @@ final class BoardModel: ObservableObject {
     planMove(to: target.folder) { self.movable = $0 }
   }
 
-  private func planMove(to folder: String, then: @escaping @MainActor (AccountMove?) -> Void) {
+  /// sbd lists no session that a slow action holds, such as one that Clean Up keeps. With `afterSlowActions`, the read
+  /// waits for every slow action and holds the actions after it, as the switch that follows it does. The account
+  /// menu's read doesn't wait, so opening the menu holds no action.
+  private func planMove(
+    to folder: String, afterSlowActions: Bool = false, then: @escaping @MainActor (AccountMove?) -> Void
+  ) {
     let send = send
-    worker.async {
+    let read: @Sendable () -> Void = {
       let plan = try? JSONCoding.convert(
         send("account-move", ["account": .string(folder), "dryRun": .bool(true)]), to: AccountMove.self)
       Task { @MainActor in then(plan) }
     }
+    if afterSlowActions { actionOrder.run(.any, read) } else { worker.async(execute: read) }
   }
 
   /// Asks sbd to read every account's usage now, so an account that has just
@@ -2364,25 +2366,31 @@ final class BoardModel: ObservableObject {
 
   private static func clearingWaitKey(_ session: String, _ wait: String) -> String { "\(session)/\(wait)" }
 
-  /// Reads the blocks of the session's recent assistant messages for the copy buttons in its Claude terminal.
+  /// Reads the blocks of the session's recent assistant messages for the buttons over blocks in its Claude terminal.
   /// A failed read gives no blocks, so a quote's button copies the screen's text.
-  func loadBlockSources(_ session: String, then done: @escaping @MainActor @Sendable (BlockSources) -> Void) {
+  func loadBlockSources(
+    _ session: String, kind: SessionKind, then done: @escaping @MainActor @Sendable (BlockSources) -> Void
+  ) {
     let send = send
+    let limit = Self.blockSourceMessageCount(kind)
     poller.async {
       let messages = Self.chatMessages(
         send,
         [
           "session": .string(session), "role": .string(ChatMessage.Role.assistant.rawValue),
-          "limit": .number(Double(Self.blockSourceMessageCount)),
+          "limit": .number(Double(limit)),
         ])
       let sources = BlockSources(messages: (messages ?? []).reversed().map(\.text))
       Task { @MainActor in done(sources) }
     }
   }
 
-  /// The transcript messages that the copy buttons match against. The count includes user messages, so fewer
-  /// assistant messages come back.
-  nonisolated static let blockSourceMessageCount = 20
+  /// The transcript messages that the buttons over blocks match against. The count includes user messages, so fewer
+  /// assistant messages come back. A conversation reaches as far back as its chat log. In other sessions 50 messages
+  /// can span 20 MB of transcript, and a hover can read them every `TerminalCopyOverlay.fetchInterval`.
+  nonisolated static func blockSourceMessageCount(_ kind: SessionKind) -> Int {
+    kind.isUserConversation ? ChatMessage.defaultLogLimit : 20
+  }
 
   func messageDraft(for session: SessionSummary) -> MessageField.Draft {
     messageDrafts.draft(for: MessageDrafts.key(for: session))
@@ -2704,7 +2712,7 @@ final class BoardModel: ObservableObject {
   }
 
   /// Puts the repository of a session on this Mac first in `knownRepos` at once. A New Session sheet opened before
-  /// `new` returns preselects it, because the sheet's `repos` request waits behind `new` on `worker`. `done` takes
+  /// `new` returns preselects it, because the sheet's `repos` request waits for `new`. `done` takes
   /// whether sbd made the session, which an answer without the session's id doesn't show. The window's error banner
   /// shows a refusal either way.
   func create(_ args: NewSession, done: ((Bool) -> Void)? = nil) {

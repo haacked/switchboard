@@ -17,7 +17,8 @@ struct SiteState {
   var idleRead = false
   /// The last answered snapshot. A session reads it only on the connection that answered it.
   var snapshot: Service.Snapshot?
-  /// When sbd last started or killed a pane at the site. An older snapshot can't replace the site's.
+  /// When sbd last started or killed a pane at the site, or got no answer to a queued start there. An older snapshot
+  /// can't replace the site's.
   var paneChangedAt: Int64?
   /// The site's reconcile or snapshot read runs off the state queue.
   var reading = false
@@ -106,7 +107,7 @@ extension Service {
 
   /// The snapshot of the session's site. It is nil for a session on a host unless the host answered a read on
   /// the link's current connection and the reconcile finished on that connection.
-  private func snapshot(of id: String) -> Snapshot? {
+  func snapshot(of id: String) -> Snapshot? {
     guard let key = entries[id]?.session.siteKey else { return mac.snapshot }
     // A box stays unread until its creation checked out the branch, so nothing starts claude or pastes before.
     return creationOwns(key) ? nil : currentSnapshot(onSite: key)
@@ -154,6 +155,37 @@ extension Service {
   /// The claude process in the session's Claude pane.
   func claudePid(_ id: String) -> Int? { snapshot(of: id)?.claudePids[id] }
 
+  /// The processes at the session's site and when their read began, or nil when the site has no snapshot.
+  func processRead(of id: String) -> (began: Int64, processes: ProcessTable)? {
+    snapshot(of: id).map { ($0.readAt, $0.processes) }
+  }
+
+  /// The background jobs of a session on a host that the host's last read proves, or nil when it proves none. The read
+  /// must have begun after `jobsUnreadSince`. A matched claude gives its count while claude may run and no turn runs.
+  /// A dead or missing pane gives 0. So does a live pane whose process has no child, because a child can be a claude
+  /// that sbd does not match.
+  private func provenHostJobs(_ id: String) -> Int? {
+    guard entries[id]?.session.host != nil, let read = snapshot(of: id),
+      read.readAt > entries[id]?.jobsUnreadSince ?? 0
+    else { return nil }
+    guard let pane = read.panes[paneName(id, .claude)], !pane.dead else { return 0 }
+    if let pid = read.claudePids[id] {
+      let counts = mayRunClaude(id) && entries[id]?.facts.turnRunning == false
+      return counts ? backgroundJobs(pid, in: read.processes) : nil
+    }
+    // A launch marks the pane alive with pid 0, which no read lists.
+    let alone = read.processes.row(pane.pid) != nil && read.processes.children(of: pane.pid).isEmpty
+    return alone ? 0 : nil
+  }
+
+  /// Records the jobs that the last read of the session's host proves, and ends the wait for a read. It does nothing
+  /// for a session on this Mac.
+  func countHostJobs(_ id: String) {
+    guard let jobs = provenHostJobs(id) else { return }
+    recordJobs(id, jobs)
+    entries[id]?.jobsUnreadSince = nil
+  }
+
   /// The processes at the session's site. The table is empty when the site has no snapshot.
   func processes(of id: String) -> ProcessTable { snapshot(of: id)?.processes ?? ProcessTable() }
 
@@ -173,14 +205,20 @@ extension Service {
   /// Marks a pane that sbd just started as alive until the next snapshot, so
   /// a second request can't start it again. A snapshot that began before
   /// this can no longer replace it.
-  func markStarting(_ name: String) {
+  func markStarting(_ name: String) { markPane(name, dead: false) }
+
+  /// Marks a pane that `createIdle` just made as dead until the next snapshot, so that a start uses the pane. A
+  /// snapshot that began before this can no longer replace it.
+  func markIdle(_ name: String) { markPane(name, dead: true) }
+
+  private func markPane(_ name: String, dead: Bool) {
     if let key = siteKey(ofPane: name) {
       let clients = siteStates[key]?.snapshot?.panes[name]?.clients ?? 0
-      siteStates[key]?.snapshot?.panes[name] = PaneRow(pid: 0, dead: false, clients: clients)
+      siteStates[key]?.snapshot?.panes[name] = PaneRow(pid: 0, dead: dead, clients: clients)
       siteStates[key, default: SiteState()].paneChangedAt = nowMs()
       return
     }
-    mac.snapshot.panes[name] = PaneRow(pid: 0, dead: false, clients: mac.snapshot.panes[name]?.clients ?? 0)
+    mac.snapshot.panes[name] = PaneRow(pid: 0, dead: dead, clients: mac.snapshot.panes[name]?.clients ?? 0)
     mac.snapshot.taken = nowMs()
   }
 
@@ -231,12 +269,15 @@ extension Service {
     if wasUnread, currentSnapshot(onSite: key) != nil { deliverPending(onSite: key) }
   }
 
-  /// Notes the read's time for each session of the site whose claude it shows. `Snapshot.taken` can't say that later,
+  /// Notes the read's time for each session of the site whose claude it shows, and saves that its conversation started.
+  /// `Snapshot.taken` can't say that later,
   /// because `markStarting` and `markKilled` move it without a read.
   func noteSeenRunning(_ s: Snapshot, onSite key: SiteKey?) {
     for id in s.claudePids.keys
     where entries[id]?.session.siteKey == key && s.panes[paneName(id, .claude)]?.dead == false {
       entries[id]?.seenRunning = s.taken
+      // The answer to the start and claude's SessionStart can both be lost.
+      noteStarted(id, at: entries[id]?.unansweredStart?.at ?? s.taken)
     }
   }
 
@@ -291,10 +332,14 @@ extension Service {
     return e.facts.claudeRuns || launched
   }
 
+  /// `mayRunClaude` of the session `id`, or false when sbd has no such session.
+  func mayRunClaude(_ id: String) -> Bool { entries[id].map(mayRunClaude) ?? false }
+
   /// Connects each host that a session needs and whose link is disconnected. It records `link_down` for the
   /// sessions of each host that sbd has not read on the link's current connection. For a connected host, it
   /// starts the reconcile when the connection has none, and otherwise reads the panes and processes when the
-  /// host has a started session. Both run off the state queue, one at a time per host. `tick` and `load` call it.
+  /// host has a started session, or a queued start whose claude sbd can't tell to be stopped. Both run off the state
+  /// queue, one at a time per host. `tick` and `load` call it.
   func superviseSites(now: Int64) {
     var atSites: [SiteKey: [Entry]] = [:]
     for e in entries.values {
@@ -347,7 +392,10 @@ extension Service {
         }
         continue
       }
-      guard sessions.contains(where: { $0.session.started }) else { continue }
+      // The commands of a box's creation run on the same shell, and no session can start there until it ends.
+      guard !creationOwns(key), sessions.contains(where: { $0.session.started || queuedStartNeedsRead($0) }) else {
+        continue
+      }
       siteStates[key, default: SiteState()].reading = true
       work.async(on: .global()) { [self] in
         var snapshot: Snapshot?

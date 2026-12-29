@@ -39,8 +39,6 @@ struct SessionHeader: View {
   /// The group whose conversations a Conversations menu lists, for a group chat whose view has no room for the
   /// conversations column. Nil shows no menu.
   var conversationsMenu: String?
-  /// True while the session's side panel shows, so the PR link doesn't open a second copy of the panel's brief.
-  var sidePanelShown = false
 
   var body: some View {
     let facts = SessionInfo(session: session).facts
@@ -156,8 +154,8 @@ struct SessionHeader: View {
     }
   }
 
-  /// A fact that is wider than its line truncates, and its help has the full text. The PR wraps instead, because its
-  /// brief can take the place of its help. The stack, the code owners, and the commit counts never truncate.
+  /// A fact that is wider than its line truncates, and its help has the full text. The PR wraps instead, so
+  /// that its whole status shows. The stack, the code owners, and the commit counts never truncate.
   @ViewBuilder private func view(_ fact: SessionInfo.Fact) -> some View {
     switch fact.kind {
     case .repo:
@@ -168,7 +166,7 @@ struct SessionHeader: View {
         // A `Link` ignores a text alignment that is set on it, so the label sets its own.
         Link(destination: url) { Text(verbatim: fact.text).multilineTextAlignment(.leading) }
           .accessibilityLabel(PRLink.accessibilityLabel(fact.text))
-          .prBriefPopover(session, help: fact.help, sidePanelShown: sidePanelShown)
+          .help(fact.help)
       }
     case .head:
       Text(fact.text).lineLimit(1).truncationMode(.middle).help(fact.help).textSelection(.enabled)

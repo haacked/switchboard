@@ -46,14 +46,14 @@ private struct OnHost {
   }
 
   /// Whether the session's start waits for a slot. The text of a host's queued reason is not fixed, so this reads
-  /// only that it is queued and names a full cap of one.
-  private func isQueued(_ s: SessionSummary) -> Bool {
-    s.claudePid == nil && s.reason.contains("queued") && s.reason.contains("1 of 1")
+  /// only that it is queued and names a full cap.
+  private func isQueued(_ s: SessionSummary, cap: Int) -> Bool {
+    s.claudePid == nil && s.reason.contains("queued") && s.reason.contains("\(cap) of \(cap)")
   }
 
   @discardableResult
-  private func waitForQueued(_ sbd: Instance, _ id: String) throws -> SessionSummary {
-    try sbd.waitFor(id, "the queued start", timeout: 30) { isQueued($0) }
+  private func waitForQueued(_ sbd: Instance, _ id: String, cap: Int = 1) throws -> SessionSummary {
+    try sbd.waitFor(id, "the queued start", timeout: 30) { isQueued($0, cap: cap) }
   }
 
   /// The row of `sb live --json`'s `hosts` for the host.
@@ -165,6 +165,49 @@ private struct OnHost {
     #expect(ids(try hostRow(sbd), "queued").isEmpty)
   }
 
+  /// A sbd whose box runs its own `true`. While the home's `true-gate` exists, that `true` creates `true-waiting` and
+  /// waits for the gate to go. The box's tmux is wrapped because a pane gets the PATH of the client that creates it.
+  private func instanceWithHeldPlaceholder(hostCap: Int) throws -> Instance {
+    let sbd = try Instance.remote(
+      host: ["liveCap": .number(Double(hostCap))], boxBin: true, startingSbd: false)
+    let tmux = try #require(findExecutable("tmux"))
+    let held = """
+      #!/bin/sh
+      if [ -e '\(sbd.gate("true-gate"))' ]; then : >'\(sbd.gate("true-waiting"))'; fi
+      while [ -e '\(sbd.gate("true-gate"))' ]; do /bin/sleep 0.05; done
+
+      """
+    try sbd.writeBoxProgram("true", held)
+    try sbd.writeBoxProgram("tmux", "#!/bin/sh\nexport PATH='\(sbd.boxBin)':\"$PATH\"\nexec '\(tmux)' \"$@\"\n")
+    try sbd.startSbd()
+    return sbd
+  }
+
+  /// sbd's read of the host after a stop also reads b's pane, so the queued start meets a placeholder that tmux
+  /// reports as running. The cap leaves a slot for the start even when sbd counts the placeholder as a claude.
+  @Test func aQueuedStartRunsWhileThePlaceholderOfItsPaneStillRuns() throws {
+    let sbd = try instanceWithHeldPlaceholder(hostCap: 2)
+    let a = try busyOnHost(sbd, "a", seconds: 120)
+    let c = try busyOnHost(sbd, "c", seconds: 120)
+    try sbd.makeBoxFolder("b")
+    let summary = try sbd.newOnHost("~/b", "--name", "b")
+    let b = OnHost(id: try sbd.id(of: summary), claudeSessionId: try #require(summary["claudeSessionId"]?.string))
+    try waitForQueued(sbd, b.id, cap: 2)
+    sbd.hold("true-gate")
+    defer { try? sbd.release("true-gate") }
+    let pane = try sbd.client.open(b.id).claude
+    try sbd.waitFor("b's placeholder to run") { FileManager.default.fileExists(atPath: sbd.gate("true-waiting")) }
+    try #require(try sbd.boxTmux("display-message", "-p", "-t", "=\(pane):", "#{pane_dead}").stdout == "0\n")
+
+    try sbd.sb("stop", a.id)
+    try sbd.sb("stop", c.id)
+
+    try sbd.waitFor(b.id, "b's queued start on mini to run", timeout: 45) {
+      $0.live && $0.claudePid != nil && startedOnBox(sbd, b)
+    }
+    #expect(try sbd.launchEvents(b.id, after: 0).map(\.kind) == ["started"])
+  }
+
   @Test func anIdleRemoteSessionIsStoppedToMakeRoomOnItsHost() throws {
     let sbd = try instance(macCap: 1, hostCap: 1)
     let a = try idleOnHost(sbd, "a")
@@ -258,6 +301,88 @@ private struct OnHost {
     try sbd.restoreLink()
     try sbd.waitFor(b.id, "b's start after the reconnect", timeout: 60) { $0.lastReply == "Done: hello" }
     #expect(try !sbd.capStops(a.id).isEmpty)
+  }
+
+  /// When the link drops during the tmux command that starts a queued session's pane.
+  enum Drop: String, CaseIterable {
+    case beforeTmuxRan = "before"
+    case afterTmuxRan = "after"
+  }
+
+  /// Puts a tmux on the box that ends the link once, at a start of a pane. The home's `start-drop` file holds the pid
+  /// of the ssh master to kill, and whether to kill it before or after the real tmux ran. The `start-status` file
+  /// then holds the real tmux's exit status, or `skipped`.
+  private func installDroppingTmux(_ sbd: Instance) throws {
+    let tmux = try #require(findExecutable("tmux"))
+    try sbd.writeBoxProgram(
+      "tmux",
+      """
+      #!/bin/sh
+      home='\(sbd.home.path)'
+      case " $* " in
+      *" new-session "* | *" respawn-pane "*)
+        if [ -e "$home/start-drop" ]; then
+          read -r when master <"$home/start-drop"
+          mv "$home/start-drop" "$home/start-dropped"
+          status=skipped
+          [ "$when" = before ] || { '\(tmux)' "$@"; status=$?; }
+          echo "$status" >"$home/start-status"
+          kill -KILL "$master"
+          exit 0
+        fi
+        ;;
+      esac
+      exec '\(tmux)' "$@"
+
+      """)
+  }
+
+  /// The answer to the start never arrives, so sbd can't tell whether claude runs until it reads the host again.
+  @Test(arguments: Drop.allCases, [nil, "hello"])
+  func aQueuedStartWhoseLinkDropsPartwayRunsOnceAfterTheReconnect(drop: Drop, prompt: String?) throws {
+    let sbd = try Instance.remote(host: ["liveCap": 1], boxBin: true, startingSbd: false)
+    try installDroppingTmux(sbd)
+    try sbd.startSbd()
+    let a = try busyOnHost(sbd, "a", seconds: 120)
+    try sbd.makeBoxFolder("b")
+    let summary = try sbd.newOnHost("~/b", "--name", "b")
+    let b = OnHost(id: try sbd.id(of: summary), claudeSessionId: try #require(summary["claudeSessionId"]?.string))
+    try waitForQueued(sbd, b.id)
+    if let prompt { try sbd.sb("send", b.id, prompt) }
+
+    let master = try #require(try sbd.sshStubPid(Instance.boxDestination))
+    try sbd.setSSHStub("refuse", refusal + "\n")
+    try "\(drop.rawValue) \(master)\n".write(
+      toFile: "\(sbd.home.path)/start-drop", atomically: true, encoding: .utf8)
+    try sbd.sb("stop", a.id)
+    try sbd.waitFor("the link to drop during b's start", timeout: 30) {
+      FileManager.default.fileExists(atPath: "\(sbd.home.path)/start-dropped")
+    }
+    try sbd.waitForHost("mini", "mini's link to be unreachable") { $0.link == .unreachable }
+    #expect(ids(try hostRow(sbd), "queued") == [b.id])
+    // The after case needs a pane that tmux started before the link dropped.
+    let status = try String(contentsOfFile: "\(sbd.home.path)/start-status", encoding: .utf8)
+    #expect(status == (drop == .beforeTmuxRan ? "skipped\n" : "0\n"))
+
+    try sbd.restoreLink()
+    try sbd.waitFor(b.id, "b's claude after the reconnect", timeout: 60) {
+      $0.claudePid != nil && (prompt == nil || $0.lastReply == "Done: hello")
+    }
+    try sbd.waitFor("b's start to leave the queue") { ids(try hostRow(sbd), "queued").isEmpty }
+    if prompt == nil {
+      try sbd.sb("send", b.id, "hello")
+      try sbd.waitFor(b.id, "b's first reply", timeout: 30) { $0.lastReply == "Done: hello" }
+    }
+    func runs() -> [String] { sbd.boxStubArgs().filter { $0.contains(b.claudeSessionId) } }
+    #expect(runs().count == 1, "\(runs())")
+    #expect(try sbd.events(b.id).filter { $0.kind == "UserPromptSubmit" }.count == 1)
+
+    // A conversation that sbd doesn't know as started would get `--session-id`, which claude refuses here.
+    try sbd.sb("stop", b.id)
+    try sbd.waitFor(b.id, "b to stop", timeout: 30) { $0.claudePid == nil && !$0.live }
+    try sbd.sb("send", b.id, "again")
+    try sbd.waitFor(b.id, "b's reply after the resume", timeout: 30) { $0.lastReply == "Done: again" }
+    #expect(runs().last?.hasPrefix("--resume \(b.claudeSessionId)") == true, "\(runs())")
   }
 
   /// Sessions on a host that sbd can't read once held a slot of this Mac's cap each.

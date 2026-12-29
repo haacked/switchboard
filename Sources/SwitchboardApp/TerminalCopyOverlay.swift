@@ -1,12 +1,14 @@
 import AppKit
 import SwiftTerm
+import SwiftUI
 import SwitchboardCore
 import os
 
 /// Reads the blocks of the session's recent assistant messages off the main thread, and calls back on it.
 typealias BlockSourcesLoader = (@escaping @MainActor @Sendable (BlockSources) -> Void) -> Void
 
-/// Shows a copy button at the top right of the block quote or code block under the pointer in a Claude terminal.
+/// Shows a copy button at the top right of the block quote or code block under the pointer in a Claude terminal. A
+/// Mermaid block also gets a Diagram button, which opens the drawn diagram in a popover at the block.
 /// It owns the padded view's tracking area, so the terminal's own mouse events do not reach it.
 @MainActor
 final class TerminalCopyOverlay: NSResponder {
@@ -16,6 +18,11 @@ final class TerminalCopyOverlay: NSResponder {
   private unowned let host: PaddedTerminalView
   private let loadBlockSources: BlockSourcesLoader
   let button = NSButton()
+  let diagramButton = NSButton()
+  /// Shows the drawing of a Mermaid source beside a block's rectangle in the host's coordinates. Tests replace it.
+  lazy var showDiagram: (String, NSRect) -> Void = { [weak self] in self?.openPopover($0, at: $1) }
+  /// The open diagram. Tests set one that never opens a window.
+  var popover: NSPopover?
   /// Tests set a pasteboard of their own, so they leave the user's clipboard alone.
   var pasteboard = NSPasteboard.general
   private var trackingArea: NSTrackingArea?
@@ -42,15 +49,20 @@ final class TerminalCopyOverlay: NSResponder {
     self.host = host
     self.loadBlockSources = loadBlockSources
     super.init()
-    button.bezelStyle = .inline
-    button.controlSize = .small
-    button.imagePosition = .imageLeading
-    button.target = self
-    button.action = #selector(copyBlock)
-    button.isHidden = true
+    for (button, action) in [(button, #selector(copyBlock)), (diagramButton, #selector(openDiagram))] {
+      button.bezelStyle = .inline
+      button.controlSize = .small
+      button.imagePosition = .imageLeading
+      button.target = self
+      button.action = action
+      button.isHidden = true
+      host.addSubview(button)
+    }
     button.toolTip = "Copy the block's Markdown"
     showCopyLabel()
-    host.addSubview(button)
+    diagramButton.title = "Diagram"
+    diagramButton.toolTip = "Show the Mermaid diagram that this block draws"
+    diagramButton.sizeToFit()
     let area = NSTrackingArea(
       rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
     host.addTrackingArea(area)
@@ -72,6 +84,9 @@ final class TerminalCopyOverlay: NSResponder {
     if let trackingArea { host.removeTrackingArea(trackingArea) }
     trackingArea = nil
     button.removeFromSuperview()
+    diagramButton.removeFromSuperview()
+    popover?.close()
+    popover = nil
   }
 
   override func mouseEntered(with event: NSEvent) {
@@ -178,23 +193,22 @@ final class TerminalCopyOverlay: NSResponder {
     }
   }
 
-  /// Shows the button on the block under the pointer, or hides it.
+  /// Shows the buttons on the block under the pointer, or hides them.
   private func place() {
     let terminal = host.terminal
-    let rowCount = terminal.terminalDimensions.rows
-    guard let pointer, !dragging, rowCount > 0, !terminal.selectionActive else { return hide() }
-    let cellHeight = terminal.getOptimalFrameSize().height / CGFloat(rowCount)
-    guard cellHeight > 0 else { return hide() }
-    let size = terminal.bounds.size
-    let row = Self.row(at: pointer.y, cellHeight: cellHeight, height: size.height)
-    guard let block = blocks.first(where: { $0.rows.contains(row) }) else { return hide() }
+    guard let pointer, !dragging, let cellHeight, !terminal.selectionActive else { return hide() }
+    let row = Self.row(at: pointer.y, cellHeight: cellHeight, height: terminal.bounds.height)
+    guard let block = blocks.first(where: { $0.rows.contains(row) }), let area = area(of: block) else { return hide() }
     let changed = block != shown
     shown = block
     if changed, copiedUntil == nil { showCopyLabel() }
-    let topRight = host.convert(
-      Self.topRight(row: block.rows.lowerBound, cellHeight: cellHeight, size: size), from: terminal)
-    button.setFrameOrigin(NSPoint(x: topRight.x - button.frame.width, y: topRight.y - button.frame.height))
+    button.setFrameOrigin(
+      NSPoint(x: area.maxX - Self.inset - button.frame.width, y: area.maxY - button.frame.height))
     button.isHidden = false
+    diagramButton.setFrameOrigin(
+      NSPoint(
+        x: button.frame.minX - Self.inset - diagramButton.frame.width, y: area.maxY - diagramButton.frame.height))
+    diagramButton.isHidden = !block.isMermaid
   }
 
   /// The screen row at `y` in the terminal's coordinates. The terminal is not flipped. SwiftTerm draws row 0 at
@@ -203,13 +217,35 @@ final class TerminalCopyOverlay: NSResponder {
     Int((height - y) / cellHeight)
   }
 
-  /// The button's top right corner in the terminal's coordinates, inset from the pane's right edge.
-  static func topRight(row: Int, cellHeight: CGFloat, size: NSSize) -> NSPoint {
-    NSPoint(x: size.width - 4, y: size.height - CGFloat(row) * cellHeight)
+  /// The rectangle of `rows` across the terminal, in its coordinates.
+  static func rect(rows: ClosedRange<Int>, cellHeight: CGFloat, size: NSSize) -> NSRect {
+    NSRect(
+      x: 0, y: size.height - CGFloat(rows.upperBound + 1) * cellHeight, width: size.width,
+      height: CGFloat(rows.count) * cellHeight)
+  }
+
+  /// The space between the copy button and the pane's right edge, and between the two buttons.
+  private static let inset: CGFloat = 4
+
+  /// The height of a row, or nil before the terminal has a size.
+  private var cellHeight: CGFloat? {
+    let rows = host.terminal.terminalDimensions.rows
+    guard rows > 0 else { return nil }
+    let height = host.terminal.getOptimalFrameSize().height / CGFloat(rows)
+    return height > 0 ? height : nil
+  }
+
+  /// The rectangle of the block's rows in the host's coordinates.
+  private func area(of block: TerminalBlock) -> NSRect? {
+    cellHeight.map {
+      host.convert(
+        Self.rect(rows: block.rows, cellHeight: $0, size: host.terminal.bounds.size), from: host.terminal)
+    }
   }
 
   private func hide() {
     button.isHidden = true
+    diagramButton.isHidden = true
     shown = nil
   }
 
@@ -243,6 +279,38 @@ final class TerminalCopyOverlay: NSResponder {
       showCopyLabel()
       place()
     }
+  }
+
+  @objc private func openDiagram() {
+    guard let shown, shown.isMermaid, case .text(let source) = shown.copy, let area = area(of: shown) else { return }
+    showDiagram(source, area)
+  }
+
+  /// The popover belongs to the host and not to the button, which hides once the pointer moves into the popover.
+  private func openPopover(_ source: String, at rect: NSRect) {
+    // AppKit raises an exception for a popover on a view that has no window.
+    guard host.window != nil else { return }
+    popover?.close()
+    let content = NSHostingController(rootView: DiagramList(sources: [source]))
+    // By default the popover opens at the content's minimum size.
+    content.sizingOptions = .preferredContentSize
+    let popover = NSPopover()
+    popover.behavior = .transient
+    popover.contentViewController = content
+    popover.show(relativeTo: rect, of: host, preferredEdge: .minY)
+    self.popover = popover
+  }
+
+  /// Closes an open diagram popover when `event` is Escape, and returns whether it did. The terminal stays the first
+  /// responder under the popover, so the key would otherwise reach Claude and could interrupt its turn.
+  func closesPopover(_ event: NSEvent) -> Bool {
+    guard let popover, popover.isShown, event.type == .keyDown, event.keyCode == TerminalWake.escapeCode,
+      event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+      event.window === host.window || event.window === popover.contentViewController?.view.window
+    else { return false }
+    popover.close()
+    self.popover = nil
+    return true
   }
 
   private func showCopyLabel() {

@@ -63,7 +63,7 @@ extension Service {
         if outcome == .notEntered {
           noteNotEntered(id, message, paste)
         } else {
-          noteArrived(id, message, outcome, pastedAt: paste.pastedAt)
+          noteArrived(id, message, outcome, pastedAt: paste.pastedAt, ownPastes: 0)
         }
         deliverPending(id, after: 0)
       }
@@ -96,7 +96,7 @@ extension Service {
       case .submitted, .entered:
         entries[id]?.heldText = nil
         notePromptBoxShown(id)
-        noteArrived(id, message, outcome, pastedAt: pastedAt)
+        noteArrived(id, message, outcome, pastedAt: pastedAt, ownPastes: 1)
         deliverPending(id, after: 0)
         return nil
       }
@@ -119,7 +119,7 @@ extension Service {
           entries[id]?.pending[i].unanswered = nil
         } else {
           entries[id]?.pending.remove(at: i)
-          noteArrived(id, other, outcome, pastedAt: paste.pastedAt)
+          noteArrived(id, other, outcome, pastedAt: paste.pastedAt, ownPastes: 0)
         }
         return true
       }
@@ -187,8 +187,10 @@ extension Service {
 
   /// When the log already shows that claude took the message, no later prompt clears the `InFlight` of `pastedAt`, so
   /// this clears it.
-  private func noteArrived(_ id: String, _ message: QueuedMessage, _ outcome: PasteOutcome, pastedAt: Int64) {
-    notePasted(id, message, pastedAt: pastedAt)
+  private func noteArrived(
+    _ id: String, _ message: QueuedMessage, _ outcome: PasteOutcome, pastedAt: Int64, ownPastes: Int
+  ) {
+    notePasted(id, message, pastedAt: pastedAt, ownPastes: ownPastes)
     if outcome == .submitted { endFlight(id, of: pastedAt) }
   }
 }

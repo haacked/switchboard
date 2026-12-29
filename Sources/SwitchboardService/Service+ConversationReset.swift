@@ -35,7 +35,7 @@ extension Service {
     guard due(e) else { return }
     switch claudeState(id) {
     case .running(let pid):
-      let jobs = backgroundJobs(pid, in: processes(of: id))
+      let jobs = jobCount(id, pid)
       var input = stopInput(e, jobs: jobs, now: now)
       if !viewBlocks { input.attached = false }
       // A job's process exits shortly before claude starts the turn that reports it.

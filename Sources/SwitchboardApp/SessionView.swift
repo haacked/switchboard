@@ -101,14 +101,11 @@ struct SessionView: View {
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
   @AppStorage("sessionSidePanel") private var showsSidePanel = true
-  @State private var sidePanelShown = false
 
   var body: some View {
     VStack(spacing: 0) {
       if showsHeader {
-        SessionHeader(
-          session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup,
-          sidePanelShown: sidePanelShown)
+        SessionHeader(session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup)
       }
       SessionStrips(session: session)
       // The Inbox lists every proposal above the item that nests this view.
@@ -161,7 +158,6 @@ struct SessionView: View {
       // their minimum widths, and the shell pane is laid out past the trailing edge.
       .frame(minWidth: SessionView.terminalsMinWidth(session))
     }
-    .onPreferenceChange(SidePanelShown.self) { [$sidePanelShown] in $sidePanelShown.wrappedValue = $0 }
     // Every view that observes the model draws again on each assignment, even of the same value.
     .onChange(of: session.id, initial: true) {
       model.shownSessionOwner = ObjectIdentifier(ui)
@@ -177,6 +173,7 @@ struct SessionView: View {
         model.shownSession = nil
       }
     }
+    .task(id: BoardModel.conversationLogKey(session)) { model.loadConversationLog(session) }
     .task(id: TerminalOpen(session, retry: ui.terminalRetry)) {
       // `open` refuses a session whose worktree is gone, set aside, or waits for a resume.
       guard session.hasTerminals else { return connection.dropTerminals() }
@@ -257,7 +254,9 @@ struct SessionView: View {
           onExit: session.host == nil ? nil : { [started = Date()] in reattachRemote(terminals, started: started) },
           takesFocus: model.terminalFocus == session.id,
           onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
-          loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
+          loadBlockSources: { [model, id = session.id, kind = session.kind] done in
+            model.loadBlockSources(id, kind: kind, then: done)
+          },
           stopped: session.showsStoppedClaude,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,

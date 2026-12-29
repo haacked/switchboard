@@ -80,6 +80,9 @@ extension Service {
     var taken: UnconfirmedPastes.Paste?
     /// The turn end before which this read looked for the messages of `pastes`, or the one of an earlier read.
     var searched: CodexRollout.TurnEnd?
+    var known: KnownReply
+    /// What `KnownReply.endedCard` gave for the read's tail.
+    var endedCard: Int64?
     var threads: [CodexRollout.Meta]?
     /// Whether a read failed, so a read after codex exited must run again.
     var failed = false
@@ -117,7 +120,7 @@ extension Service {
         return CodexRead(
           id: id, session: e.session, named: follow.rollout ?? e.facts.transcriptPath, follow: follow, scan: scan,
           cwd: scan ? realFolder(e.session.cwd) : "", sent: sent, until: running ? nil : e.facts.lastExit, now: now,
-          pastes: e.unconfirmedPastes.pastes)
+          pastes: e.unconfirmedPastes.pastes, known: knownReply(e))
       }
     }
   }
@@ -143,11 +146,16 @@ extension Service {
         }
         let adopted = e.session.claudeSessionId.isEmpty && entries[r.id]?.session.claudeSessionId.isEmpty == false
         if r.until != nil, !adopted, !r.failed { follow.settled = true }
+        // Until the rollout holds a newer reply, each later read starts from this tail, so it can't bring the old one back.
+        if let tail = follow.tail?.tail, isOvertaken(tail, r.known, e, offset: 0) {
+          follow.tail?.tail.lastReply = nil
+          follow.tail?.tail.lastReplyAt = nil
+        }
         entries[r.id]?.codexFollow = follow
         if !r.session.claudeSessionId.isEmpty, e.session.claudeSessionId == r.session.claudeSessionId,
           let followed = follow.tail
         {
-          applyTail(followed.tail, to: r.id, offset: 0, quietMs: codexActivityGapMs)
+          applyTail(followed.tail, to: r.id, offset: 0, quietMs: codexActivityGapMs, endedCard: r.endedCard)
           if searched, let taken = r.taken, let end = r.searched {
             record(r.id, UnconfirmedPastes.takenEvent, UnconfirmedPastes.taken(taken, readTo: end.start))
           }
@@ -222,6 +230,7 @@ extension Service {
         pastedText($0, r.id)
       }
       r.follow.tail = read.tail
+      r.endedCard = r.known.endedCard(read.tail?.tail, in: rollout, offset: 0)
       r.taken = read.taken
       r.searched = read.searched
       if read.failed { r.failed = true }

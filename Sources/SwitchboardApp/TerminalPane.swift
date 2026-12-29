@@ -15,8 +15,8 @@ struct TerminalPane: NSViewRepresentable {
   /// When true, Shift+Return sends ESC CR, which Claude Code reads as a new line in its prompt. Leave it false
   /// for a shell, where Shift+Return sends CR and runs the command.
   var newlineOnShiftReturn = false
-  /// Reads the blocks of the session's recent assistant messages for the copy button over quotes and code blocks. A pane
-  /// without one shows no copy button.
+  /// Reads the blocks of the session's recent assistant messages for the buttons over quotes and code blocks. A pane
+  /// without one shows no such button.
   var loadBlockSources: BlockSourcesLoader? = nil
   /// Whether claude is stopped, so that no program reads the pane's input. Text then goes to `capture`.
   var stopped = false
@@ -266,6 +266,7 @@ final class PaddedTerminalView: NSView {
   /// The monitor reads this when an event arrives, because `updateNSView` replaces it on every refresh.
   var wake: (() -> Void)?
   /// The monitor also runs without this in a pane with a `capture`, because the pane learns late that claude stopped.
+  /// It runs in a pane with a `copyOverlay` too, to close an open diagram on Escape.
   var stopped = false {
     didSet { updateMonitor() }
   }
@@ -289,7 +290,7 @@ final class PaddedTerminalView: NSView {
 
   /// SwiftTerm's key and mouse handlers are not open to subclasses, so a local monitor sees the events first.
   private func updateMonitor() {
-    guard stopped || capture != nil, window != nil else { return stopMonitor() }
+    guard stopped || capture != nil || copyOverlay != nil, window != nil else { return stopMonitor() }
     guard monitor == nil else { return }
     monitor = NSEvent.addLocalMonitorForEvents(
       matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .leftMouseUp]
@@ -309,6 +310,8 @@ final class PaddedTerminalView: NSView {
   /// at the terminal, and text aimed at a stopped pane starts one. Any other event passes unchanged. tmux drops a key
   /// that reaches a stopped pane.
   func handleMonitored(_ event: NSEvent) -> NSEvent? {
+    // The event can belong to the popover's window, which the next guard ignores.
+    if copyOverlay?.closesPopover(event) == true { return nil }
     guard let window, event.window === window else { return event }
     guard holds || isStopped else {
       clickStart = nil
@@ -399,17 +402,19 @@ final class PaddedTerminalView: NSView {
     terminal.interpretHeldKey(event)
   }
 
-  /// A click on the copy button or the scroller hits that view instead, so it doesn't wake.
+  /// A click on the copy button, the Diagram button, or the scroller hits that view instead, so it doesn't wake.
   private func hitsTerminal(_ point: CGPoint) -> Bool {
     // `hitTest` takes a point in the superview's coordinates.
     guard let content = window?.contentView, let frame = content.superview else { return false }
     return content.hitTest(frame.convert(point, from: nil)) === terminal
   }
 
-  private(set) var copyOverlay: TerminalCopyOverlay?
+  private(set) var copyOverlay: TerminalCopyOverlay? {
+    didSet { updateMonitor() }
+  }
 
-  /// Starts the copy button over quotes and code blocks with `loadBlockSources`, or stops it when that is nil. A
-  /// running overlay keeps the loader it started with, because SwiftUI passes a new closure on every update.
+  /// Starts the copy and Diagram buttons over quotes and code blocks with `loadBlockSources`, or stops them when that
+  /// is nil. A running overlay keeps the loader it started with, because SwiftUI passes a new closure on every update.
   func showCopyButtons(_ loadBlockSources: BlockSourcesLoader?) {
     if let loadBlockSources {
       if copyOverlay == nil { copyOverlay = TerminalCopyOverlay(host: self, loadBlockSources: loadBlockSources) }

@@ -787,7 +787,7 @@ extension Instance {
     try sbd.tickThrice()
     let stops = try sbd.stopEvents(s.id, reason: "paused", after: mark)
     #expect(stops.allSatisfy { $0.data["pid"]?.int == old })
-    #expect(zip(stops, stops.dropFirst()).allSatisfy { $1.t - $0.t >= 5_000 })
+    #expect(zip(stops, stops.dropFirst()).allSatisfy { $1.t - $0.t >= 5_000 }, "\(stops.map(\.t))")
     #expect(try sbd.launchEvents(s.id, after: mark).isEmpty)
     #expect(try !sbd.get(s.id).live)
   }

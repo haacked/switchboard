@@ -526,11 +526,18 @@ extension Attention {
 }
 
 extension SessionFacts {
+  /// Whether `event` ends the session's card because the transcript holds a later prompt, whose hook sbd missed.
+  func showsMissedPrompt(_ event: Event) -> Bool {
+    guard event.kind == "reconciled", sessionSummary != nil else { return false }
+    return event.data[Triage.endedCardKey]?.int.map(Int64.init) == sessionSummaryId
+  }
+
   /// Keeps the summary that `lastStop` keys, and the card
   /// that the session wrote during its current turn. A failed or skipped
   /// summary, and a summary for any other turn, leave none. A new prompt
   /// starts a newer turn, which drops both. A turn can also start without a
   /// prompt, so the second main Stop after the card's turn drops the card.
+  /// A reply read from the transcript drops the card that its event names.
   mutating func applyTriage(_ event: Event) {
     switch event.kind {
     case "Stop" where !event.fromSubagent:
@@ -555,6 +562,11 @@ extension SessionFacts {
       // A card recorded after its turn's Stop belongs to that ended turn.
       sessionSummaryStopped = !turnRunning
       dropDeliveredMessages()
+    case "reconciled":
+      if showsMissedPrompt(event) {
+        dropSessionSummary()
+        acknowledgment = nil
+      }
     case "sent":
       let message = TrackedMessage(
         ref: event.data[Triage.answersKey]?.string ?? resentRef(event), text: event.data["text"]?.string ?? "",
@@ -717,8 +729,8 @@ extension SessionFacts {
   /// accepts the ref of the last ask while a later prompt hides the ask's item. The end of a job report's turn
   /// shows that item again under the same ref.
   public func namesAnswerableItem(_ ref: String) -> Bool {
-    // The kept item can be a PR rule's under the ref of the reply or the card whose decisions the user asked about.
-    if let ask = heldAsk?.value, ask.ref == ref { return ask.item.source.takesAnswer }
+    // The kept item can be a PR rule's, which no message answers.
+    if let ask = heldAsk?.value, ask.item.ref == ref { return ask.item.source.takesAnswer }
     if ref == ownSummaryRef || ref == replyItemRef { return true }
     return lastAsk.map { ref == Triage.stopRef($0.stop) } ?? false
   }
@@ -770,6 +782,10 @@ public enum Triage {
   /// or the item of its last reply.
   public static let answersKey = "answers"
 
+  /// The field of a `reconciled` event that holds the id of the session's card, when the event carries a new reply and the
+  /// transcript holds a prompt from after the card.
+  public static let endedCardKey = "endedCard"
+
   /// The session's item, or nil when it needs nothing from the user.
   /// `verdict` is the session's attention verdict. An open decision list
   /// puts its stored decisions on the item, so a later card or rule doesn't
@@ -795,9 +811,12 @@ public enum Triage {
     switch kind.inboxItems {
     case .all:
       let live = liveItem(facts, verdict)
+      // The item of a held ask holds the decisions of the list that the user asked about, and its own ref can name a
+      // later reply.
+      let listRef = verdict.savedAtAsk ? facts.heldAsk?.ref : live?.ref
       return (
-        item(facts, verdict, live: live), decisionList(facts, live: live), decisionsSent(facts, live: live),
-        blocked != nil
+        item(facts, verdict, live: live), decisionList(facts, live: live, listRef: listRef),
+        decisionsSent(facts, live: live, listRef: listRef), blocked != nil
       )
     case .blockingPrompts:
       return (promptItem(facts, verdict) ?? blocked, nil, false, blocked != nil)
@@ -939,19 +958,20 @@ public enum Triage {
     }
   }
 
-  /// The open decision list, with the decisions of a later item in `newer`.
-  private static func decisionList(_ facts: SessionFacts, live: TriageItem?) -> DecisionList? {
+  /// The open decision list, with the decisions of a later item in `newer`. `listRef` is the ref of the list whose
+  /// decisions `live` holds.
+  private static func decisionList(_ facts: SessionFacts, live: TriageItem?, listRef: String?) -> DecisionList? {
     guard var list = facts.decisionList else { return nil }
-    if let live, live.ref != list.ref { list.newer = live.decisions }
+    if let live, listRef != list.ref { list.newer = live.decisions }
     return list
   }
 
   /// Whether the last accepted submit sent the decisions of the session's
   /// item. The item keeps them until the session's next prompt lands, and
   /// they don't open again.
-  private static func decisionsSent(_ facts: SessionFacts, live: TriageItem?) -> Bool {
+  private static func decisionsSent(_ facts: SessionFacts, live: TriageItem?, listRef: String?) -> Bool {
     guard facts.decisionList == nil, let sent = facts.submittedDecisionsRef, let live else { return false }
-    return live.ref == sent && live.hasDecisionList
+    return listRef == sent && live.hasDecisionList
   }
 
   /// The ref of the item that the session's own summary gives, or nil when a
@@ -983,8 +1003,9 @@ public enum Triage {
     guard AttentionState.inbox.contains(verdict.state) else { return nil }
     var item: TriageItem
     if verdict.savedAtAsk, let ask = facts.heldAsk {
+      // The user can ask about a list from an earlier reply while a later reply gives the item, so the item keeps the
+      // ref that it had then, not the list's.
       item = ask.item
-      item.ref = ask.ref
       let at = item.callouts.firstIndex { $0.title.hasPrefix(prChangedPrefix) }
       if let at { item.callouts.remove(at: at) }
       if let pr = facts.pr, let callout = prChangedCallout(item, pr: PRSummary(pr)) {
@@ -1205,7 +1226,7 @@ public enum Triage {
   }
 
   /// Whether the turn that just ended needs a summary: the session is in the Inbox, no prompt answered the reply,
-  /// the reply is not empty, and no summary exists yet. The item of a held ask, an operator's report, a due pause, or
+  /// the reply is not blank, and no summary exists yet. The item of a held ask, an operator's report, a due pause, or
   /// an open card or prompt doesn't show the turn's summary, so it needs none.
   public static func needsSummary(_ facts: SessionFacts, _ verdict: Verdict) -> Bool {
     mayNeedSummary(facts) && AttentionState.inbox.contains(verdict.state) && !promptLeads(facts, verdict)
@@ -1213,9 +1234,9 @@ public enum Triage {
   }
 
   /// The part of `needsSummary` that reads no verdict. A caller that must evaluate the session first can check it
-  /// before that cost.
+  /// before that cost. A summary names the reply's event, so a reply that the store rejected waits for its stored id.
   public static func mayNeedSummary(_ facts: SessionFacts) -> Bool {
-    facts.lastStop != 0 && facts.triage == nil && !(facts.lastReply ?? "").isEmpty && !facts.promptSinceReply
+    facts.lastStop > 0 && facts.triage == nil && facts.lastReply?.nonBlank != nil && !facts.promptSinceReply
   }
 
   /// `brief` is the model's TL;DR of the card's plan, from `SessionFacts.planBrief(for:)`.
@@ -1477,6 +1498,23 @@ public enum Triage {
 
   /// The ref of the rule item that `verdict` gives.
   public static func ruleRef(_ verdict: Verdict) -> String { ruleItem(verdict).ref }
+
+  /// `data` with the refs of renamed replies replaced, wherever an event names an item. `renamed` maps the old event ids
+  /// to the new ones.
+  public static func renamingReplies(_ renamed: [Int64: Int64], in data: JSON) -> JSON {
+    guard !renamed.isEmpty else { return data }
+    let refs = Dictionary(uniqueKeysWithValues: renamed.map { (stopRef($0), stopRef($1)) })
+    func rename(_ value: JSON, key: String?) -> JSON {
+      switch value {
+      case .string(let ref) where key == "ref" || key == "item" || key == answersKey: .string(refs[ref] ?? ref)
+      case .object(let fields):
+        .object(Dictionary(uniqueKeysWithValues: fields.map { ($0, rename($1, key: $0)) }))
+      case .array(let values): .array(values.map { rename($0, key: nil) })
+      default: value
+      }
+    }
+    return rename(data, key: nil)
+  }
 
   /// The ref of the item of the reply that the event with this id carried, as `SessionFacts.lastReplyEvent` describes.
   static func stopRef(_ stop: Int64) -> String { "stop:\(stop)" }

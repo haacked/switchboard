@@ -153,6 +153,19 @@ private final class PasteHost {
     _ = service.queue.sync { service.record("s1", "exited", [:]) }
   }
 
+  /// A failed start and then a launch for a waiting message, whose claude reported its SessionStart.
+  func startNextClaude() throws {
+    try service.queue.sync {
+      service.noteFailedRelaunch("s1", APIError("claude exited before it got the message"), now: nowMs())
+      var e = try #require(service.entries["s1"])
+      e.facts.lastLaunch = nowMs()
+      e.facts.lastStart = e.facts.lastLaunch
+      e.launchedForMessage = true
+      e.pasteBeganSinceLaunch = false
+      service.entries["s1"] = e
+    }
+  }
+
   func pause() throws {
     try service.queue.sync { try service.update("s1") { $0.pause = Pause(by: .you, since: 1) } }
   }
@@ -514,6 +527,25 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
     }
   }
 
+  /// Claude exits after an unanswered paste, and sbd starts the next one before it knows the outcome.
+  @Test(arguments: [true, false])
+  func theDelayOfTheNextStartEndsOnlyWhenTheMessageArrived(ran: Bool) throws {
+    try withPasteHost { host in
+      try host.sendUnanswered(Self.text, enter: ran ? .lost : .cut)
+      host.service.queue.sync {
+        host.service.noteFailedRelaunch("s1", APIError("claude exited before it got the message"), now: nowMs())
+        host.service.entries["s1"]?.pasteBeganSinceLaunch = false
+      }
+      try host.waitForReads(1)
+      #expect(host.entry?.relaunchFailure != nil)
+
+      host.clear("silent")
+      try host.waitFor(ran ? "delivered" : "requeued", Self.text)
+
+      #expect((host.entry?.relaunchFailure == nil) == ran)
+    }
+  }
+
   /// The program of the pane was started again after Enter ran, and the mark is the tmux session's.
   @Test func aClaudeThatStartedAgainAfterEnterRanGetsNoSecondPaste() throws {
     try withPasteHost { host in
@@ -754,6 +786,58 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
       #expect(host.pastes.filter { $0 == "resume" }.count == 1, "\(host.pastes)")
       #expect(host.pending.isEmpty)
       try host.expectReplayHasTheSameQueue()
+    }
+  }
+
+  /// The next claude starts for the resume message and gets nothing while sbd learns that the old message arrived. The
+  /// paste of the resume message then waits on Enter, so the delay shows what the old message's arrival changed.
+  @Test func anOldMessageThatArrivedKeepsTheDelayOfAResumeMessageInItsPaste() throws {
+    try withPasteHost { host in
+      try host.sendUnanswered("old", enter: .cut)
+      host.clear("silent")
+      try host.waitFor("requeued", "old")
+      try host.queue("resume", aheadOf: "old", held: true)
+      try host.startNextClaude()
+
+      try host.fault(.enter, .blocks)
+      try host.runLateEnter()
+      try host.wait("Enter of the resume message") { host.has("blocked") }
+
+      #expect(try host.deliveries("old").last == "delivered")
+      #expect(host.entry?.relaunchFailure != nil)
+      #expect(host.entry?.launchedForMessage == true)
+      host.clear("blocked")
+      try host.waitFor("delivered", "resume")
+      #expect(host.entry?.relaunchFailure == nil)
+    }
+  }
+
+  /// A prompt that reaches sbd after a launch for a waiting message.
+  enum LaunchPrompt: String, CaseIterable, CustomTestStringConvertible {
+    case ofThisClaude = "a prompt of this claude"
+    case ofEarlierClaude = "a prompt that an earlier claude ran, from the spool"
+    case beforeStart = "a prompt before this claude's SessionStart"
+    case ofSubagent = "a subagent's prompt"
+    var testDescription: String { rawValue }
+  }
+
+  @Test(arguments: LaunchPrompt.allCases)
+  func onlyAPromptOfTheLaunchedClaudeEndsTheDelay(_ prompt: LaunchPrompt) throws {
+    try withPasteHost { host in
+      try host.startNextClaude()
+      let launch = try #require(host.entry?.facts.lastLaunch)
+      if prompt == .beforeStart {
+        host.service.queue.sync { host.service.entries["s1"]?.facts.lastStart = launch - 1 }
+      }
+
+      try host.hook(
+        "UserPromptSubmit",
+        ["prompt": "Fix the cache"].merging(prompt == .ofSubagent ? ["agent_id": "a1"] : [:]) { $1 },
+        ranAt: prompt == .ofEarlierClaude ? launch - 1_000 : launch + 1_000)
+
+      let ends = prompt == .ofThisClaude
+      #expect((host.entry?.relaunchFailure == nil) == ends)
+      #expect(host.entry?.launchedForMessage == !ends)
     }
   }
 

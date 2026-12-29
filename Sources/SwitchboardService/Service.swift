@@ -113,6 +113,11 @@ public final class Service {
     /// When the tick last saw a background job under claude. A job sends no
     /// hooks while it runs, so the idle wait counts from here too.
     var lastJobSeen: Int64 = 0
+    /// When sbd last handled an event after which claude of a session on a host could have started a job outside a
+    /// running turn, or loaded the session, until the tick counts the jobs of a read that began later. An older read
+    /// can miss that job. It is set only while claude may run, as `mayRunClaude` says. sbd refuses a merge and stops no
+    /// idle claude while it is set.
+    var jobsUnreadSince: Int64?
     /// What sbd read of a hookless Codex session's rollouts.
     var codexFollow: CodexFollow?
     /// The branch that sbd shows: the folder's checked-out branch once the poller reads one.
@@ -120,6 +125,16 @@ public final class Service {
     var branch: String? { facts.branch ?? session.branch }
     /// How many events `facts` includes.
     var events = 0
+    /// The events of replies that the store rejected, oldest first. See `storeUnstoredReplies`.
+    var unstoredReplies: [Event] = []
+    /// The stored ids of the replies that the store rejected at first, by the negative ids that they had. A caller can
+    /// hold an item's old ref while sbd stores the reply, and then record several events that name the ref.
+    var renamedReplies: [Int64: Int64] = [:]
+    /// How many replies with text sbd recorded since it started. A Stop without text doesn't count, because the
+    /// transcript holds its turn's text.
+    var replies = 0
+    /// When the newest reply that `replies` counts happened. A late host hook's event has a later time than its turn.
+    var lastReplyAt: Int64?
     var turnProbe = TurnProbe()
     /// When the tick last saw a terminal on the Claude pane, or the user last opened the session.
     var lastViewed: Int64 = 0
@@ -142,12 +157,14 @@ public final class Service {
     /// When the user opened the stopped session, which starts it ahead of
     /// every queued start. A start of claude clears it.
     var jumpedAt: Int64?
+    /// The last try of the queued start that got no answer from the host. It is cleared with `queuedSince`.
+    var unansweredStart: UnansweredStart?
     /// Set when a running claude's MCP servers changed. `applyMCPChanges`
     /// relaunches claude once it can take the change.
     var mcpRelaunch: MCPRelaunch?
     /// Whether sbd stopped the claude of the paused session. A stop that failed leaves it false.
     var pauseStopIssued = false
-    /// When sbd last tried to stop the claude of the paused session, whether or not the stop failed.
+    /// When sbd's last try to stop the claude of the paused session ended, whether or not the stop failed.
     var pauseStopTriedAt: Int64?
     /// Whether `facts` hold every call of the running claude, as `Service.showsEveryCall` decides. This run of sbd
     /// launched it, or it reported a `startup` SessionStart since this run started, or a main Stop that listed no
@@ -173,8 +190,14 @@ public final class Service {
     var resumeLaunch: LaunchTrigger?
     /// Whether a paste failed since the last launch. The store can refuse the `requeued` event that says so.
     var pasteFailed = false
-    /// The last failed start for a waiting message, or nil once claude reported SessionStart.
+    /// The last failed start for a waiting message. It is nil once sbd pasted a message into the claude of the last
+    /// launch, once a paste delivered the only message, or once claude reported SessionStart with no message waiting in
+    /// `pending` or for a paste to end.
     var relaunchFailure: RelaunchFailure?
+    /// Whether a message waited when claude launched, and sbd has pasted none since.
+    var launchedForMessage = false
+    /// Whether sbd stored `pasting` since the last launch. tmux can return from a paste after the next launch.
+    var pasteBeganSinceLaunch = false
     /// The judge of the session's Slack pause condition.
     var slackJudge: SlackJudgeState?
     /// The user's `sb send --run-here` for a work skill in a manager-kind session.
@@ -192,13 +215,22 @@ public final class Service {
     var accountDialogPassed = AccountDialogPassed()
   }
 
-  /// A failed start of claude for a waiting message. A claude that exited before its SessionStart counts as one.
+  /// A failed start of claude for a waiting message. A claude that exited before it got the message counts as one.
   struct RelaunchFailure {
     var at: Int64
     /// The session's last launch when the start failed.
     var launch: Int64?
     var error: String
     /// How long the tick waits before it tries again.
+    var delayMs: Int64
+  }
+
+  /// A try of a queued start to which the host gave no answer.
+  struct UnansweredStart {
+    var at: Int64
+    /// The connection of the host's link at the try. A new connection tries again without the delay.
+    var connection: Int?
+    /// How long the live plan waits before it tries again on the same connection.
     var delayMs: Int64
   }
 
@@ -275,19 +307,31 @@ public final class Service {
     do { try launch(id, prompt: nil, trigger: trigger) } catch { noteFailedRelaunch(id, error, now: now) }
   }
 
-  /// Makes the tick start claude again for the waiting messages when the last launch's claude exited before its
-  /// SessionStart. The caller checks that claude is stopped. `resumeLaunch` stays set until the next launch, so later
-  /// ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act on. That
-  /// includes a dialog that sbd couldn't read. A message sent after such an exit ends that hold. It also adds nothing
-  /// for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the dead pane
-  /// for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it reads that
-  /// pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have read it.
-  /// For the same reason, it adds nothing once sbd began a paste during the launch. The messages then wait for
-  /// the next start.
+  /// Records a failed start when the last launch's claude exited before it got a waiting message. The caller checks that
+  /// claude is stopped.
+  ///
+  /// After a SessionStart, it only adds the delay, because `relaunchTrigger` starts that claude again anyway. It adds
+  /// none for a claude that launched with no message waiting or that got one, so a message sent while such a claude
+  /// exits doesn't wait.
+  ///
+  /// Before a SessionStart, it also makes the tick start claude again. `resumeLaunch` stays set until the next launch,
+  /// so later ticks don't count the same exit again. It adds nothing for an exit at a dialog, which the user has to act
+  /// on. That includes a dialog that sbd couldn't read. A message sent after such an exit ends that hold. It also adds
+  /// nothing for a Code Mode refusal, which `codeModeRetry` or the user handles. It waits until the tick has read the
+  /// dead pane for such a refusal. No tick reads the pane of a launch older than `CodeModeRefusal.windowMs`, so it
+  /// reads that pane itself, on the state queue. sbd does not send a launch's own prompt again, because claude may have
+  /// read it. For the same reason, it adds nothing once sbd began a paste during the launch. The messages then
+  /// wait for the next start.
   func noteEarlyExit(_ id: String, now: Int64) {
-    guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, !e.facts.startedSinceLaunch,
-      Self.tickMayLaunch(e, now: now), !e.facts.startupExitHoldsLaunch,
-      e.facts.startupScreen != .unread, e.pastesOpen == 0, codeModeReadDue(id, now: now) == nil
+    guard let e = entries[id], !e.pending.isEmpty, e.resumeLaunch == nil, Self.tickMayLaunch(e, now: now) else {
+      return
+    }
+    if e.facts.startedSinceLaunch {
+      if e.launchedForMessage { noteExitWithoutMessage(id, now: now) }
+      return
+    }
+    guard !e.facts.startupExitHoldsLaunch, e.facts.startupScreen != .unread, e.pastesOpen == 0,
+      codeModeReadDue(id, now: now) == nil
     else { return }
     noteCodeModeRefusalBeforeLaunch(id)
     // The read is still due when the session's host didn't answer it.
@@ -297,9 +341,14 @@ public final class Service {
       read.facts.codeModeRefusedLaunch != read.facts.lastLaunch, !pastedSinceLaunch(id)
     else { return }
     entries[id]?.resumeLaunch = .pending
+    noteExitWithoutMessage(id, now: now)
+  }
+
+  /// Sets the delay for the last launch's exit, once per launch.
+  private func noteExitWithoutMessage(_ id: String, now: Int64) {
     // A start that failed since the launch already set the delay. A later failure with the same error doubles it.
-    if let failed = read.relaunchFailure, failed.launch == read.facts.lastLaunch { return }
-    noteFailedRelaunch(id, APIError("claude exited before its SessionStart"), now: now)
+    if let failed = entries[id]?.relaunchFailure, failed.launch == entries[id]?.facts.lastLaunch { return }
+    noteFailedRelaunch(id, APIError("claude exited before it got the message"), now: now)
   }
 
   /// Whether a paste began or failed since the session's last launch. A paste can begin before a launch and reach the
@@ -764,6 +813,8 @@ public final class Service {
       e.inFlight = replay.facts.promptOnItsWaySince.map { InFlight($0) }
       e.launchSent = try lastLaunchSent(session.id, replay.facts)
       e.events = replay.events
+      // The store does not keep the time, and the reads from before the restart are gone.
+      if session.host != nil, mayRunClaude(e) { e.jobsUnreadSince = nowMs() }
       entries[session.id] = e
       holdUnfinishedDoneWorktree(session)
       if !replay.uncertain.isEmpty { uncertain[session.id] = replay.uncertain }
@@ -1601,22 +1652,22 @@ public final class Service {
     // A job starts inside a turn, and the tick skips a running turn. The count
     // is recorded before the Stop, so the session never shows Needs you
     // between the Stop and the next tick.
-    if kind == "Stop", case .running(let pid) = claudeState(id) {
-      // A session on a host counts from the host's last answered read. A process read here would hold the
-      // state queue for a round trip, and a read with no answer would count no jobs.
-      let table =
-        session.host == nil
-        ? (try? site(for: session).processes()) ?? ProcessTable()
-        : processes(of: id)
-      recordJobs(id, backgroundJobs(pid, in: table))
+    if kind == "Stop" {
+      if session.host != nil {
+        recordHostJobs(id, payload)
+      } else if case .running(let pid) = claudeState(id) {
+        recordJobs(id, backgroundJobs(pid, in: (try? site(for: session).processes()) ?? ProcessTable()))
+      }
     }
     let event: Event
     if let stamp {
+      storeUnstoredReplies(id)
       var data = payload.object ?? [:]
       if let raisedFrom = stamp.raisedFrom { data[Event.raisedFromKey] = .number(Double(raisedFrom)) }
       let stored = try store.append(
         Event(session: id, t: stamp.t, kind: kind, data: .object(data)), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
+      dropUnstoredReplies(id)
       lowerSpoolFloors(stamp.id, site: stamp.site)
       event = fold(stored)
     } else {
@@ -1627,6 +1678,9 @@ public final class Service {
     var answer: JSON = [:]
     switch kind {
     case "SessionStart":
+      // The answer to the launch can get lost while claude runs. Without this record, the next launch passes
+      // `--session-id`, which claude refuses for a conversation that exists.
+      noteStarted(id, at: event.ranAt)
       // `/clear` and `/resume` in the pane start another conversation, which
       // the next resume has to open.
       let current = payload["session_id"]?.string ?? session.claudeSessionId
@@ -1646,7 +1700,9 @@ public final class Service {
       entries[id]?.inFlight?.since = event.t
       // This claude takes the queued resume message, so the tick launches no other claude for the resume.
       entries[id]?.resumeLaunch = nil
-      entries[id]?.relaunchFailure = nil
+      // claude can still exit before it gets a waiting message, so that message's delay stays until its paste.
+      // A message that left `pending` for a paste comes back when the paste does not start.
+      if let e = entries[id], e.pending.isEmpty, e.pastesOpen == 0 { entries[id]?.relaunchFailure = nil }
       refreshSoon()
       // A message that arrived while claude was starting waits until claude has drawn its prompt.
       deliverPending(id, after: config.pasteSettleSeconds)
@@ -1657,7 +1713,14 @@ public final class Service {
       }
     case "UserPromptSubmit":
       entries[id]?.inFlight = nil
-      if !event.fromSubagent { entries[id]?.promptUnstored = event.id == 0 }
+      if !event.fromSubagent {
+        entries[id]?.promptUnstored = event.id == 0
+        // A paste that began before the launch can reach this claude, and `notePasted` can't tell. A host can send the
+        // prompt of an earlier claude late.
+        if let facts = entries[id]?.facts, facts.startedSinceLaunch, event.ranAt >= facts.lastLaunch ?? 0 {
+          endFailedStarts(id)
+        }
+      }
       if let block = managerSkillPromptGate(id, payload, stamp: stamp) {
         answer = block
         break
@@ -1720,17 +1783,50 @@ public final class Service {
       return try recordStored(id, kind, data)
     } catch {
       logLine("can't store \(kind) for \(id): \(error)")
-      return fold(Event(session: id, t: nowMs(), kind: kind, data: data))
+      var lost = Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, kind, in: data))
+      // The facts tell two rejected replies apart by their ids. The store gives no negative id.
+      if let e = entries[id], SessionFacts.replyKinds.contains(kind) { lost.id = -Int64(e.events + 1) }
+      return fold(lost)
     }
   }
 
-  /// Appends an event to the log and folds it into the session's facts. It
-  /// throws, and changes nothing, when the store can't keep the event.
-  @discardableResult
-  func recordStored(_ id: String, _ kind: String, _ data: JSON = [:]) throws -> Event {
-    fold(try store.append(Event(session: id, t: nowMs(), kind: kind, data: data)))
+  /// Stores the events of the session's replies that the store rejected before, oldest first, and gives the facts of
+  /// each reply its event's id. An item then gets a ref that a restart gives again. An event that the store still
+  /// rejects waits. Once the store takes a later one, sbd drops it, because a replay reads the events in the order of
+  /// their ids.
+  func storeUnstoredReplies(_ id: String) {
+    for lost in entries[id]?.unstoredReplies ?? [] {
+      // The log already names the write that failed.
+      guard let stored = try? store.append(lost) else { continue }
+      entries[id]?.unstoredReplies.removeAll { $0.id >= lost.id }
+      entries[id]?.facts.renameReply(lost.id, to: stored.id)
+      entries[id]?.renamedReplies[lost.id] = stored.id
+    }
   }
 
+  /// `data` with the current ref of each reply that it names by the ref from before the store took the reply.
+  /// A hook's payload stays as the agent sent it.
+  private func renamingReplies(_ id: String, _ kind: String, in data: JSON) -> JSON {
+    HostHook.agentKinds.contains(kind)
+      ? data : Triage.renamingReplies(entries[id]?.renamedReplies ?? [:], in: data)
+  }
+
+  /// Appends an event to the log and folds it into the session's facts. It throws, and doesn't fold the event, when
+  /// the store can't keep it. It first stores the replies that the store rejected before, which can change the ref of
+  /// the session's item. A caller that compares a ref calls `storeUnstoredReplies` before it reads the item.
+  @discardableResult
+  func recordStored(_ id: String, _ kind: String, _ data: JSON = [:]) throws -> Event {
+    storeUnstoredReplies(id)
+    let stored = try store.append(Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, kind, in: data)))
+    dropUnstoredReplies(id)
+    return fold(stored)
+  }
+
+  /// Gives up on the replies that the store rejected again just before it took a later event. A replay reads the events
+  /// in the order of their ids, so a reply stored after that event would end the wrong turn.
+  private func dropUnstoredReplies(_ id: String) { entries[id]?.unstoredReplies = [] }
+
+  @discardableResult
   private func fold(_ event: Event) -> Event {
     let id = event.session
     if var e = entries[id] {
@@ -1747,13 +1843,31 @@ public final class Service {
           e.keysLostEnd = UUID()
         }
       }
+      let wasActive = e.facts.turnRunning || e.facts.hasBlockingPrompt
       // A host's event carries the host's clock.
       e.unconfirmedPastes.apply(event, with: &e.facts, now: nowMs())
       if e.facts.openCalls.count < calls { e.lastCallEnd = nowMs() }
       // The bypass lets through the Skill calls of a run-here message until its turn ends.
       if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }
+      // sbd can miss the start of a turn. A hook of the main claude or the end of a card then shows that claude ran.
+      // A subagent's hooks could keep the time ahead of every read, and a SessionStart starts no job.
+      let claudeActed =
+        HostHook.agentKinds.contains(event.kind) && !event.fromSubagent && event.kind != "SessionStart"
+      if e.session.host != nil, !e.facts.turnRunning, wasActive || event.endsTurn || claudeActed {
+        // The end of claude ends its jobs. No read may follow it, because sbd can close the link of a host where no
+        // claude runs. The Mac's clock can go back, so the time is never before the start of the read that sbd holds.
+        e.jobsUnreadSince = mayRunClaude(e) ? max(nowMs(), snapshotReadAt(id) ?? 0) : nil
+      }
       let verdict = track(e.session, &e.facts, now: event.t)
       e.events += 1
+      if event.id != 0, e.facts.lastReplyEvent == event.id {
+        if e.facts.lastReplyHasText {
+          e.replies += 1
+          e.lastReplyAt = event.ranAt
+        }
+        // `afterTrack` can record an event, which must come after this reply in the log.
+        if event.id < 0 { e.unstoredReplies.append(event) }
+      }
       entries[id] = e
       // A reply can decide the state after its turn ended, as when a
       // background job outlasts the turn or a PR rule stops applying.
@@ -2399,14 +2513,12 @@ public final class Service {
       ?? (queued ? Service.queuedPaneMessage(session.runningAgent) : Service.stoppedPaneMessage)
     let terminals = try site(for: session).terminals()
     let name = paneName(id, .claude)
-    try terminals.createIdle(name, cwd: session.cwd, env: try newPaneEnv(id), message: message)
-    // Each check on a host takes an ssh command.
-    guard session.host == nil else { return }
-    poll(seconds: 2) { terminals.isDead(name) == true }
-    guard terminals.isDead(name) == true else { return }
-    // A snapshot that began before the pane's command exited shows a starting claude, so it must not replace this one.
-    mac.snapshot.panes[name] = PaneRow(pid: 0, dead: true, clients: 0)
-    mac.snapshot.taken = nowMs()
+    // The pane can already run claude when sbd's snapshot is out of date. The next snapshot shows it.
+    guard try terminals.createIdle(name, cwd: session.cwd, env: try newPaneEnv(id), message: message) else { return }
+    // The wait lets the caller read the message from the screen. A start doesn't need it, because it replaces the
+    // idle command. Each check on a host takes an ssh command, so a host gets no wait.
+    if session.host == nil { poll(seconds: 2) { terminals.hasExited(name) } }
+    markIdle(name)
   }
 
   /// The text of a launch's `--append-system-prompt`, or nil to pass none. The triage prompt is written for work
@@ -2556,25 +2668,32 @@ public final class Service {
     let command =
       "\(terminals.shell) \(Service.claudeShellFlags.joined(separator: " ")) 'source \"$SB_HOME/sessions/$SB_SESSION_ID/claude.sh\"'"
     let name = paneName(id, .claude)
-    if paneRow(id, .claude) != nil {
-      // The pane can hold the line of the queued start. tmux writes the line when claude exits.
-      refreshClaudeDeadMessage(id)
-      try terminals.respawn(name, cwd: session.cwd, env: spec.env, command: command)
-    } else {
-      try terminals.create(
-        name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
-    }
-    markStarting(name)
-    if !session.started {
-      // Claude has the prompt now, so a throw would make the caller send it again.
-      logFailure("can't save that \(id) started") { try update(id, keepUnsaved: true) { $0.started = true } }
-      do {
-        try store.recordSessionStart(id: id, t: nowMs(), kind: session.kind)
-      } catch {
-        logLine("can't record the start of \(id): \(error)")
+    let exists = paneRow(id, .claude) != nil
+    // The pane can hold the line of the queued start. tmux writes the line when claude exits.
+    if exists { refreshClaudeDeadMessage(id) }
+    try site.startPane {
+      if exists {
+        try $0.respawn(name, cwd: session.cwd, env: spec.env, command: command)
+      } else {
+        try $0.create(
+          name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
       }
     }
+    markStarting(name)
+    noteStarted(id, at: nowMs())
     return (local, resume, start.mode)
+  }
+
+  /// Saves that claude started the session's conversation at `t`, unless sbd already knows. It throws nothing, because
+  /// claude can have the prompt already and a throw would make the caller send it again.
+  func noteStarted(_ id: String, at t: Int64) {
+    guard let session = entries[id]?.session, !session.started else { return }
+    logFailure("can't save that \(id) started") { try update(id, keepUnsaved: true) { $0.started = true } }
+    do {
+      try store.recordSessionStart(id: id, t: t, kind: session.kind)
+    } catch {
+      logLine("can't record the start of \(id): \(error)")
+    }
   }
 
   /// The id of the `sent` event of the last launch's prompt, which a running sbd keeps until the next launch. It is
@@ -2593,7 +2712,10 @@ public final class Service {
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
-    // `relaunchFailure` stays until SessionStart, so the delay grows when this claude exits early too.
+    // `relaunchFailure` stays, so the delay grows when this claude exits early too.
+    let messageWaits = entries[id]?.pending.isEmpty == false
+    entries[id]?.launchedForMessage = messageWaits
+    entries[id]?.pasteBeganSinceLaunch = false
     entries[id]?.resumeLaunch = nil
     entries[id]?.pasteFailed = false
     entries[id]?.unreportedSince = nil
@@ -2752,6 +2874,8 @@ public final class Service {
   /// holds an earlier answer to the item, or can't tell yet whether claude read one. The user can still add to that
   /// answer from the Inbox field.
   private func answersCard(_ id: String, _ args: JSON, ref: String, typed: String) throws -> Bool {
+    // The `sent` event stores the reply first and so changes the item's ref, which `ref` must name.
+    storeUnstoredReplies(id)
     let chosen = args["answersCard"]?.bool
     if let chosen {
       // `deliver` puts a dead launch's unread prompt back in the queue. That prompt can be an answer to this item, so
@@ -3106,12 +3230,24 @@ public final class Service {
     }
   }
 
-  /// Records `delivered` for the message of the paste that started at `pastedAt`.
-  func notePasted(_ id: String, _ message: QueuedMessage, pastedAt: Int64) {
+  /// Records `delivered` for the message of the paste that started at `pastedAt`. `ownPastes` is how many of the open
+  /// pastes are the message's own.
+  func notePasted(_ id: String, _ message: QueuedMessage, pastedAt: Int64, ownPastes: Int = 1) {
     record(id, "delivered", .object(message.eventData))
+    // A paste that began before the last launch can have gone to an earlier claude, so it doesn't end the delay of
+    // another message that waits or that is in a paste of its own.
+    if let e = entries[id], e.pasteBeganSinceLaunch || (e.pending.isEmpty && e.pastesOpen <= ownPastes) {
+      endFailedStarts(id)
+    }
     // Claude Code runs a built-in command without a turn. No UserPromptSubmit clears its paste.
     // A `/clear` or `/compact` can move the window with its SessionStart first, so this compares `sent`.
     if SlashCommand.isBuiltIn(prompt: message.text) { endFlight(id, of: pastedAt) }
+  }
+
+  /// Ends the delay of failed starts, because the claude of the last launch works.
+  private func endFailedStarts(_ id: String) {
+    entries[id]?.relaunchFailure = nil
+    entries[id]?.launchedForMessage = false
   }
 
   /// Puts the message of a paste that tmux failed back in the queue and records `requeued`.
@@ -3183,6 +3319,7 @@ public final class Service {
         return nil
       }
       let pasting = try recordStored(id, "pasting", .object(data))
+      entries[id]?.pasteBeganSinceLaunch = true
       // The agent runs, so the tick's own trigger is stale. It outlives a start that ran and reported an error, and it
       // would send this message to a second agent. A resume's trigger stays, because the resume can come before the
       // old agent stops.
@@ -4419,10 +4556,12 @@ public final class Service {
     }
   }
 
+  /// Where the session's claude is. It looks the snapshot up once, because a host's link can drop between two lookups.
+  /// The second one would then find no pane, and a running claude would read as stopped.
   func claudeState(_ id: String) -> ClaudeState {
-    if isUnread(id) { return .unknown }
-    guard let pane = paneRow(id, .claude), !pane.dead else { return .stopped }
-    return claudePid(id).map(ClaudeState.running) ?? .starting
+    guard let read = snapshot(of: id) else { return .unknown }
+    guard let pane = read.panes[paneName(id, .claude)], !pane.dead else { return .stopped }
+    return read.claudePids[id].map(ClaudeState.running) ?? .starting
   }
 
   /// Returns once the session's claude is live, or its Claude pane is dead
@@ -4507,6 +4646,28 @@ public final class Service {
     #"core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref --format='%(objectname)'; }; f"#
     .split(separator: " ")
 
+  /// The number of background jobs of the session's claude `pid`, from the last read of its site. It is nil when the
+  /// site has no read, and while `jobsUnreadSince` is set and the read did not begin later, because that read can
+  /// miss a job. It looks the read up once, because a host's link can drop between two lookups.
+  func jobCount(_ id: String, _ pid: Int) -> Int? {
+    guard let read = processRead(of: id) else { return nil }
+    if let since = entries[id]?.jobsUnreadSince, read.began <= since { return nil }
+    return backgroundJobs(pid, in: read.processes)
+  }
+
+  /// Records the jobs of a session on a host at the Stop of its main turn: the jobs that claude lists in the payload,
+  /// or the jobs in the host's last answered read when that has more. A process read here would hold the state queue
+  /// for a round trip. A Stop that arrives after claude ended records none, because no later read would clear them.
+  private func recordHostJobs(_ id: String, _ payload: JSON) {
+    guard payload["agent_id"]?.string == nil, mayRunClaude(id) else { return }
+    var count = Event.listedJobs(payload)
+    // The link can drop after `claudeState` answers. The site then has no read, and an empty table would count 0.
+    if case .running(let pid) = claudeState(id), let read = processRead(of: id) {
+      count = max(count ?? 0, backgroundJobs(pid, in: read.processes))
+    }
+    if let count { recordJobs(id, count) }
+  }
+
   /// Records the job count when it differs from the one in the session's facts.
   func recordJobs(_ id: String, _ count: Int) {
     if count != entries[id]?.facts.jobs { record(id, "job", ["count": .number(Double(count))]) }
@@ -4574,6 +4735,7 @@ public final class Service {
   /// It is separate from `tick` because its copies of the entry take over 100 KB of a debug frame. In `tick`, that
   /// frame would stay on the state queue's 512 KB stack while a due schedule launches claude.
   private func superviseSession(_ id: String, now: Int64) {
+    storeUnstoredReplies(id)
     let live = entries[id]?.facts.live ?? false
     switch claudeState(id) {
     case .running(let pid):
@@ -4595,10 +4757,14 @@ public final class Service {
       } else {
         entries[id]?.unreportedSince = now
       }
-      let jobs = backgroundJobs(pid, in: processes(of: id))
-      if jobs > 0 { entries[id]?.lastJobSeen = now }
+      let jobs = jobCount(id, pid)
+      if jobs ?? entries[id]?.facts.jobs ?? 0 > 0 { entries[id]?.lastJobSeen = now }
       // A running turn outranks the job rule. The tick records the count after the turn ends.
-      if live, entries[id]?.facts.turnRunning == false { recordJobs(id, jobs) }
+      if entries[id]?.session.host != nil {
+        countHostJobs(id)
+      } else if live, let jobs, entries[id]?.facts.turnRunning == false {
+        recordJobs(id, jobs)
+      }
       applyAtTurnEnd(id, now: now)
       if let e = entries[id] {
         if Pause.blocker(e.session) != nil {
@@ -4610,6 +4776,8 @@ public final class Service {
     case .stopped:
       entries[id]?.unreportedSince = nil
       noteExit(id, now: now)
+      // `noteExit` records no exit for a claude that never reported its start.
+      countHostJobs(id)
       // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
       entries[id]?.startedFromQueue = nil
       // A relaunch for a held message would start the turn that the pause holds back.
@@ -4618,6 +4786,7 @@ public final class Service {
       relaunchIfDue(id, now: now)
     case .starting:
       entries[id]?.unreportedSince = nil
+      countHostJobs(id)
     case .unknown:
       break
     }
@@ -4637,7 +4806,7 @@ public final class Service {
   }
 
   /// The session's running claude, as the stop rules see it.
-  func stopInput(_ e: Entry, jobs: Int, now: Int64) -> StopPolicy.Claude {
+  func stopInput(_ e: Entry, jobs: Int?, now: Int64) -> StopPolicy.Claude {
     var c = StopPolicy.Claude(
       session: e.session, facts: e.facts, lastJobSeen: e.lastJobSeen, jobs: jobs,
       messageWaiting: messageWaiting(e, now: now), attached: attached(e.session.id))

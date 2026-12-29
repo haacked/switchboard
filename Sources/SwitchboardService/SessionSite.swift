@@ -82,6 +82,10 @@ protocol SessionSite: AnyObject {
   /// connection that the scope began on. The scope's machine refuses each command once `require` would throw,
   /// and the call throws then too. On this Mac, the scope's site is the site and `require` does nothing.
   func scoped<T>(_ what: String, _ body: (SiteScope) throws -> T) throws -> T
+  /// Runs `body`, which starts a pane, with the site's tmux server. On a remote site, when `body` throws and a command
+  /// that it sent got no answer or the link left its connection, this throws `HostUnread`, because the pane may have
+  /// started. It doesn't throw when `body` returns, whatever answers the commands got.
+  func startPane(_ body: (TerminalHost) throws -> Void) throws
   /// The panes and the processes, from one read. It throws when tmux can't list the panes.
   func readSnapshot(programs: Set<String>) throws -> Service.Snapshot
   /// The processes at the site, from a new read.
@@ -109,6 +113,8 @@ struct SiteScope {
 extension SessionSite {
   var gitSeconds: Double? { nil }
   var siteKey: SiteKey? { hostName.map(SiteKey.host) }
+
+  func startPane(_ body: (TerminalHost) throws -> Void) throws { try body(terminals()) }
 
   /// A scope whose site is a `CheckedSite` of one `confirmed` call. Its `require` checks nothing before the
   /// call ends.
@@ -364,6 +370,7 @@ final class CheckedSite: SessionSite {
   func worktreeRoot() throws -> String { try base.worktreeRoot() }
   func confirmed<T>(_ what: String, _ body: (any Machine) throws -> T) throws -> T { try base.confirmed(what, body) }
   func scoped<T>(_ what: String, _ body: (SiteScope) throws -> T) throws -> T { try base.scoped(what, body) }
+  func startPane(_ body: (TerminalHost) throws -> Void) throws { try base.startPane(body) }
   func readSnapshot(programs: Set<String>) throws -> Service.Snapshot {
     try base.readSnapshot(programs: programs)
   }

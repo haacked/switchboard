@@ -26,7 +26,7 @@ extension Service {
       }
       let (e, verdict): (Entry, Verdict)
       switch mergeAdmission(id) {
-      case .busy(let refusal): throw refusal
+      case .busy(let refusal), .jobsUnread(let refusal): throw refusal
       case .notReady(let v): throw APIError("\(name) isn't ready to merge: \(v.reason)")
       case .ready(let entry, let v): (e, verdict) = (entry, v)
       }
@@ -74,16 +74,29 @@ extension Service {
   enum MergeAdmission {
     case busy(APIError)
     case notReady(Verdict)
+    /// sbd has not counted the background jobs since the session's last turn ended.
+    case jobsUnread(APIError)
     case ready(Entry, Verdict)
   }
 
-  /// Checks in this order: the session is gone, being deleted, or already merging; it is not Ready to merge; it is
-  /// ready. The caller inserts a ready session in `merging`. It runs on the state queue.
+  /// Checks in this order: the session is gone, being deleted, or already merging; it is not Ready to merge; its
+  /// background jobs are not counted since its turn ended; it is ready. The caller inserts a ready session in
+  /// `merging`. It runs on the state queue.
   func mergeAdmission(_ id: String) -> MergeAdmission {
     if let refusal = mergeBusyRefusal(id) { return .busy(refusal) }
     let e = entries[id]!
     let verdict = evaluate(e.session, e.facts, now: nowMs())
-    return verdict.state == .readyToMerge ? .ready(e, verdict) : .notReady(verdict)
+    guard verdict.state == .readyToMerge else { return .notReady(verdict) }
+    if e.jobsUnreadSince != nil {
+      let retry =
+        isUnread(id)
+        ? "sbd can't read the host now. Try again once it is connected" : "Try again in a few seconds"
+      return .jobsUnread(
+        APIError(
+          "\(e.session.name) can't merge yet: sbd has not read the processes on its host since "
+            + "the turn ended, so a background job may still run. \(retry)"))
+    }
+    return .ready(e, verdict)
   }
 
   /// Merges or enqueues the session's PR by `method` and records a `merge` event with the attempt.

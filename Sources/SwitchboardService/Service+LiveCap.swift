@@ -142,19 +142,33 @@ extension Service {
     entries[id]?.queuedSince = nil
     entries[id]?.queuedTrigger = nil
     entries[id]?.jumpedAt = nil
+    entries[id]?.unansweredStart = nil
   }
+
+  /// Whether the queued start waits before its next try, because the host gave no answer to the last one on this
+  /// connection. A try can hold the state queue until its command times out. A later request of the user to start the
+  /// session now ends the wait.
+  private func waitsToRetry(_ e: Entry, now: Int64) -> Bool {
+    guard let last = e.unansweredStart, now - last.at < last.delayMs, (e.jumpedAt ?? 0) <= last.at else { return false }
+    return last.connection == linkConnection(e)
+  }
+
+  private func linkConnection(_ e: Entry) -> Int? {
+    e.session.siteKey.flatMap { sites.site($0)?.link.status.connection }
+  }
+
+  /// Whether sbd has to read the site before it can run or drop the session's queued start.
+  func queuedStartNeedsRead(_ e: Entry) -> Bool { e.queuedSince != nil && claudeState(e.session.id) != .stopped }
 
   /// Runs each site's live plan: it starts the queued starts that have a slot
   /// and stops the idle sessions that make room for the rest. The tick calls
   /// it after it reads the processes.
   func runQueuedStarts(now: Int64) {
-    // An open queues its start while sbd can't read claude's state. A claude that the read then finds running needs
-    // no start, so its queued start gives up its place before the plan counts it.
+    // An open queues its start while sbd can't read claude's state. A start whose answer got lost keeps its place. A
+    // claude that the read then finds running needs no start, so its queued start gives up its place before the plan
+    // counts it.
     for (id, e) in entries where e.queuedSince != nil {
-      if case .running = claudeState(id) {
-        entries[id]?.queuedSince = nil
-        entries[id]?.queuedTrigger = nil
-      }
+      if case .running = claudeState(id) { dropQueuedStart(id) }
     }
     let hosts = Set(entries.values.filter { $0.queuedSince != nil }.map(\.session.host))
     for host in hosts.sorted(by: { ($0 ?? "") < ($1 ?? "") }) {
@@ -163,19 +177,34 @@ extension Service {
       let reason = "the live cap\(cap)\(host.map { " on \($0)" } ?? "") needs the slot"
       for id in plan.stops { try? stop(id, reason: reason) }
       for id in plan.starts {
+        // An earlier start of this call got no answer, which left the site unread. A try of this start would send
+        // no command and still make the start wait before its next try.
+        if isUnread(id) { continue }
         // No launch ran this for a start that queued while sbd couldn't read the host.
         settleExitedLaunch(id)
         let since = entries[id]?.queuedSince
         let trigger = entries[id]?.queuedTrigger ?? .pending
-        entries[id]?.queuedSince = nil
-        entries[id]?.queuedTrigger = nil
+        let jumped = entries[id]?.jumpedAt
+        let unanswered = entries[id]?.unansweredStart
+        dropQueuedStart(id)
         do {
           try startClaude(id, prompt: nil, trigger: trigger)
           entries[id]?.startedFromQueue = since
         } catch let error as HostUnread {
-          // The host may answer later, so the start keeps its place.
+          // Claude may run, or the host may answer later, so the start keeps its place until a read of the host.
           entries[id]?.queuedSince = since
           entries[id]?.queuedTrigger = trigger
+          entries[id]?.jumpedAt = jumped
+          let connection = entries[id].flatMap(linkConnection)
+          let again = unanswered.flatMap { $0.connection == connection ? $0.delayMs * 2 : nil }
+          entries[id]?.unansweredStart = UnansweredStart(
+            at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs))
+          // Each further try on the last read could hold the state queue until another timeout.
+          if let key = entries[id]?.session.siteKey {
+            install(nil, onSite: key)
+            // A read that began before the lost answer can't show whether claude runs.
+            siteStates[key, default: SiteState()].paneChangedAt = nowMs()
+          }
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
           logLine("can't start queued \(id): \(error)")
@@ -193,23 +222,26 @@ extension Service {
     LivePlan.make(
       cap: liveCap(onHost: host) ?? .max,
       live: liveEntries(onHost: host).map { LivePlan.Process(session: $0.session.id, exiting: $0.facts.exiting) },
-      queued: plannedStarts(onHost: host), candidates: stoppable(onHost: host, now: now),
+      queued: plannedStarts(onHost: host, now: now), candidates: stoppable(onHost: host, now: now),
       mcpStarting: mcpStarting(now: now), names: entries.mapValues(\.session.name))
   }
 
-  /// The queued starts of the site that the live plan can run.
-  private func plannedStarts(onHost host: String?) -> [LivePlan.Start] {
+  /// The queued starts of the site that the live plan can run. A session whose pane is starting already holds a slot,
+  /// so its start waits until a read shows its claude running or stopped. A start that got no answer waits out its
+  /// delay.
+  private func plannedStarts(onHost host: String?, now: Int64) -> [LivePlan.Start] {
     entries.values.filter {
-      $0.session.host == host && claudeState($0.session.id) != .unknown && !isRemovingFiles($0.session.id)
-        && $0.session.startHold == nil
+      $0.session.host == host && claudeState($0.session.id) == .stopped && !isRemovingFiles($0.session.id)
+        && $0.session.startHold == nil && !waitsToRetry($0, now: now)
         && $0.session.removal?.holdsSession != true
     }.compactMap(liveStart)
   }
 
-  /// The site's queued starts in the order in which they get a slot. A start on a host that sbd can't read isn't
-  /// in the plan. It waits after the others. `planned` is the live plan's order when the caller has it.
+  /// The site's queued starts in the order in which they get a slot. A start on a host that sbd can't read, or whose
+  /// pane is starting, or that waits to try again, isn't in the plan. It waits after the others. `planned` is the live plan's order when the
+  /// caller has it.
   func queuedOrder(onHost host: String?, planned: [String]? = nil) -> [String] {
-    let planned = planned ?? LivePlan.order(plannedStarts(onHost: host)).map(\.session)
+    let planned = planned ?? LivePlan.order(plannedStarts(onHost: host, now: nowMs())).map(\.session)
     let inPlan = Set(planned)
     let rest = entries.values.filter {
       $0.queuedSince != nil && $0.session.host == host && !inPlan.contains($0.session.id)
@@ -250,7 +282,7 @@ extension Service {
       .max { ($0.lastOpened, $0.session.id) < ($1.lastOpened, $1.session.id) }?.session.id
     let running = entries.values.compactMap { e -> StopPolicy.Claude? in
       guard e.session.host == host, case .running(let pid) = claudeState(e.session.id) else { return nil }
-      var c = stopInput(e, jobs: backgroundJobs(pid, in: processes(of: e.session.id)), now: now)
+      var c = stopInput(e, jobs: jobCount(e.session.id, pid), now: now)
       c.rank = liveRank(e)
       c.lastViewed = e.lastViewed
       c.openedLast = e.session.id == lastOpened
@@ -294,6 +326,15 @@ extension Service {
     }
   }
 
+  /// Why the live plan leaves out the queued start.
+  private func unplannedReason(_ e: Entry, now: Int64) -> String {
+    switch claudeState(e.session.id) {
+    case .starting: "its claude is starting"
+    case .stopped where waitsToRetry(e, now: now): "its host didn't answer the last try, so sbd tries again later"
+    default: "sbd can't read its host yet"
+    }
+  }
+
   /// Sets the cap when the request names `cap`, removes it when the request says `unlimited`, and returns the
   /// status. A new cap is saved in config.json and holds at once.
   func liveRequest(_ args: JSON) throws -> JSON {
@@ -325,7 +366,7 @@ extension Service {
         let e = entries[id]!
         var s = LiveStatus.QueuedStart(session: id, name: e.session.name, since: e.queuedSince!)
         s.priority = livePriorityEntry(e)
-        s.reason = plan.waits[id] ?? "sbd can't read its host yet"
+        s.reason = plan.waits[id] ?? unplannedReason(e, now: now)
         return s
       }
     }

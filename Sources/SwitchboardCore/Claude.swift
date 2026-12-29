@@ -216,13 +216,18 @@ public struct ClaudeSession: Codable, Equatable, Sendable, Identifiable {
 public struct TranscriptTail: Equatable, Sendable {
   /// The text of the main conversation's last assistant message that has text.
   public var lastReply: String?
+  /// The timestamp of the line that holds `lastReply`, in ms since the epoch.
+  public var lastReplyAt: Int64?
   /// The timestamp of the last line that has one, in ms since the epoch.
   public var lastActivity: Int64?
   /// True when the main conversation has an assistant message.
   public var hasReplies: Bool
 
-  public init(lastReply: String? = nil, lastActivity: Int64? = nil, hasReplies: Bool = false) {
+  public init(
+    lastReply: String? = nil, lastReplyAt: Int64? = nil, lastActivity: Int64? = nil, hasReplies: Bool = false
+  ) {
     self.lastReply = lastReply
+    self.lastReplyAt = lastReplyAt
     self.lastActivity = lastActivity
     self.hasReplies = hasReplies
   }
@@ -440,26 +445,60 @@ public enum Transcript {
     }
   }
 
-  /// Bytes that each line with a prompt holds, so a line without any of them needs no JSON decode.
+  /// A line that `hasPrompt` tells apart, with its time.
+  enum TurnLine {
+    case prompt(Int64?)
+    case reply(Int64?)
+  }
+
+  /// `Conversation.hasPrompt` over the lines that `parse` recognizes. A prompt and a reply can have the same time, so
+  /// the prompt must also come first in the file.
+  static func hasPrompt(
+    _ path: String, since: Int64, beforeReplyAt reply: Int64?, on machine: any Machine,
+    parse: (Data) throws -> TurnLine?
+  ) throws -> Bool {
+    var prompted = false
+    return try anyLine(path, on: machine) { data in
+      switch try parse(data) {
+      case .prompt(let t):
+        guard let reply else { return (t ?? .max) >= since }
+        if let t, t >= since, t <= reply { prompted = true }
+        return false
+      case .reply(let t):
+        return prompted && t == reply
+      case nil:
+        return false
+      }
+    }
+  }
+
+  /// Bytes that each line with a prompt or a reply holds, so a line without any of them needs no JSON decode.
   private static let promptMarkers = [#""user""#, #""queued_command""#].map { Data($0.utf8) }
+  private static let replyMarkers = [Data(#""assistant""#.utf8)]
 
   /// `Conversation.hasPrompt` for Claude's transcript. Claude writes a prompt that arrives during a turn as an
   /// attachment.
-  static func hasPrompt(_ path: String, since: Int64, on machine: any Machine) throws -> Bool {
-    try anyLine(path, on: machine) { data in
-      guard promptMarkers.contains(where: { data.range(of: $0) != nil }) else { return false }
+  static func hasPrompt(
+    _ path: String, since: Int64, beforeReplyAt reply: Int64?, on machine: any Machine
+  ) throws -> Bool {
+    let markers = reply == nil ? promptMarkers : promptMarkers + replyMarkers
+    return try hasPrompt(path, since: since, beforeReplyAt: reply, on: machine) { data in
+      guard markers.contains(where: { data.range(of: $0) != nil }) else { return nil }
       guard let object = try? JSONCoding.decoder.decode(JSON.self, from: data), let line = TranscriptLine(data) else {
         throw APIError("can't read a line of the transcript \(path)")
       }
-      guard !line.isSidechain, (line.timestamp ?? .max) >= since else { return false }
+      guard !line.isSidechain else { return nil }
       if line.type == "attachment" {
         let attachment = object["attachment"]
-        return attachment?["type"]?.string == "queued_command" && attachment?["commandMode"]?.string == "prompt"
+        let isPrompt =
+          attachment?["type"]?.string == "queued_command" && attachment?["commandMode"]?.string == "prompt"
+        return isPrompt ? .prompt(line.timestamp) : nil
       }
-      guard line.type == "user", line.isMainConversation else { return false }
+      if line.type == "assistant" { return line.text.isEmpty ? nil : .reply(line.timestamp) }
+      guard line.type == "user", line.isMainConversation else { return nil }
       let content = object["message"]?["content"]
       let onlyResults = content?.array.map { $0.allSatisfy { $0["type"]?.string == "tool_result" } } ?? false
-      return !onlyResults && !isNoPrompt(line.text)
+      return !onlyResults && !isNoPrompt(line.text) ? .prompt(line.timestamp) : nil
     }
   }
 
@@ -484,6 +523,7 @@ public enum Transcript {
     let text = line.text
     guard !text.isEmpty else { return false }
     tail.lastReply = text
+    tail.lastReplyAt = line.timestamp
     return true
   }
 
@@ -555,7 +595,9 @@ public struct ClaudeTranscript: Conversation {
     Transcript.messages(path, limit: limit, mark: mark, on: machine)
   }
 
-  public func hasPrompt(since: Int64) throws -> Bool { try Transcript.hasPrompt(path, since: since, on: machine) }
+  public func hasPrompt(since: Int64, beforeReplyAt reply: Int64?) throws -> Bool {
+    try Transcript.hasPrompt(path, since: since, beforeReplyAt: reply, on: machine)
+  }
 
   public func hasUserMessage(holding text: String, from offset: UInt64) -> Bool {
     Transcript.hasUserMessage(path, holding: text, from: offset, on: machine)
