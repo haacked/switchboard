@@ -84,7 +84,9 @@ build_tests_without_warnings() {
 # Makes every later swift call build and list only the test targets that part
 # <part> of bin/test --shards runs, as bin/lib/shard-plan splits them. The last
 # part gets SwitchboardAppTests and MacOnlyTests, because AppCallerExecTests in
-# MacOnlyTests runs the built app. The part before it gets every other test
+# MacOnlyTests runs the built app. It also gets the four targets in
+# Package.swift's lastPartTests that test only SwitchboardCore, so that the last
+# two parts take about the same time. The part before it gets every other test
 # target but IntegrationTests, and leaves out the app. The parts before those
 # two get IntegrationTests. With one part, it gets every target. Package.swift
 # reads SB_TEST_TARGETS. CI's prebuild and bin/test both call this, so they
