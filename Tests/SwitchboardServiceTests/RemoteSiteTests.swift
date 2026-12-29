@@ -420,7 +420,7 @@ final class SiteBench {
     site = RemoteSite(key: .host(host.name), link: bench.link, config: host, home: bench.home, tap: { sent.wrap($0) })
   }
 
-  private static func write(_ script: String, to path: String) throws {
+  static func write(_ script: String, to path: String) throws {
     try Data(script.utf8).write(to: URL(fileURLWithPath: path))
     chmod(path, 0o755)
   }

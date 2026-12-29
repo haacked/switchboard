@@ -1,8 +1,11 @@
 import Foundation
 import SwitchboardCore
 
-/// A host that sbd reaches through one `RemoteShell`. Each member runs as one framed command.
+/// A host that sbd reaches over one connection. Each member runs as one framed command of a `RemoteShell`.
 /// Paths go to the host as given, so `~` is not expanded.
+///
+/// The connection's shell runs one command at a time. A command that `mayRunLong` picks runs in a shell of its own, so
+/// the others do not wait for it.
 ///
 /// When the host is not connected, `run` and `createFolder` throw, and the other members return
 /// nil, false, or none. So a nil, false, or empty result is a fact about the host only when the
@@ -19,9 +22,12 @@ import SwitchboardCore
 /// SIGKILL, where `LocalMachine` returns 15. Under a set `env`, the program may also see `PWD`,
 /// `SHLVL`, and `_`. `read` and `size` return nil for anything but a regular file.
 struct SSHMachine: Machine {
-  private static let fileTimeout = 30.0
+  private static let fileTimeout = sharedSeconds
   /// A local deadline this long after a command's timeout leaves the host time to answer.
   static let defaultDeadlineSlack = 15.0
+
+  /// A command other than git with a longer timeout runs in a shell of its own.
+  static let sharedSeconds = 30.0
 
   /// Signal numbers differ between macOS and Linux, so the host gets a name and never a number.
   private static let signalNames: [Int32: String] = [
@@ -32,28 +38,49 @@ struct SSHMachine: Machine {
   /// The statuses that a shell gives a program that SIGKILL or SIGTERM ended.
   private static let signalStatuses: Set<Int32> = [137, 143]
 
+  /// Runs its argument with a shell for a command that can take long, as `HostLink.withChannel` does.
+  typealias Channel = @Sendable ((RemoteShell) throws -> RemoteResult) throws -> RemoteResult
+
   private let shell: @Sendable () throws -> RemoteShell
+  private let channel: Channel
   private let deadlineSlack: Double
   private let check: AnswerCheck?
 
-  /// `shell` returns the host's open shell, and throws when the host is not connected. `check` gets the error
-  /// of each command that got no answer from the host.
+  /// `shell` returns the host's open shell, and throws when the host is not connected. Without a `channel`, every
+  /// command runs in that shell. `check` gets the error of each command that got no answer from the host.
   init(
-    shell: @escaping @Sendable () throws -> RemoteShell, deadlineSlack: Double = SSHMachine.defaultDeadlineSlack,
-    check: AnswerCheck? = nil
+    shell: @escaping @Sendable () throws -> RemoteShell, channel: Channel? = nil,
+    deadlineSlack: Double = SSHMachine.defaultDeadlineSlack, check: AnswerCheck? = nil
   ) {
     self.shell = shell
+    self.channel = channel ?? { try $0(shell()) }
     self.deadlineSlack = deadlineSlack
     self.check = check
+  }
+
+  /// The git commands that wait for a remote or check out a whole tree.
+  private static let longGit: Set<String> = ["fetch", "ls-remote", "push", "switch"]
+
+  /// Whether the command can keep a shell busy for long. The timeout decides for any program but git. sbd's git reads
+  /// have a long timeout and answer at once in most repos, so the subcommand decides for git.
+  static func mayRunLong(_ command: [String], timeout: Double?) -> Bool {
+    guard let program = command.first, (program as NSString).lastPathComponent == "git" else {
+      return timeout.map { $0 > sharedSeconds } ?? false
+    }
+    var words = command.dropFirst()
+    while let word = words.first, word == "-C" || word == "-c" { words = words.dropFirst(2) }
+    return words.first.map(longGit.contains) == true || TimedMachine.changesWorktree(Array(words))
   }
 
   /// Sends one command. An error means that the host gave no answer.
   private func send(
     _ command: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> RemoteResult {
+    func run(in shell: RemoteShell) throws -> RemoteResult {
+      try shell.run(command, env: env, input: input, timeout: timeout, deadline: timeout.map { $0 + deadlineSlack })
+    }
     do {
-      return try shell().run(
-        command, env: env, input: input, timeout: timeout, deadline: timeout.map { $0 + deadlineSlack })
+      return Self.mayRunLong(command, timeout: timeout) ? try channel(run) : try run(in: shell())
     } catch {
       check?.missed(error)
       throw error

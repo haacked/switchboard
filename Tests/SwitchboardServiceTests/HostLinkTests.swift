@@ -36,23 +36,23 @@ struct StubRun {
   var afterDashes: [String] { argv.firstIndex(of: "--").map { Array(argv[($0 + 1)...]) } ?? [] }
 }
 
-/// A command that runs on another thread, so that the test can end its link meanwhile.
+/// A command that runs on another thread, so that the test can go on meanwhile.
 final class Flight: Sendable {
   private let outcome = OSAllocatedUnfairLock<Result<CommandResult, Error>?>(initialState: nil)
 
-  init(_ machine: SSHMachine, _ executable: String, _ args: [String]) {
+  init(_ machine: any Machine, _ executable: String, _ args: [String] = [], timeout: Double? = nil) {
     Thread.detachNewThread {
-      let result = Result { try machine.run(executable, args) }
+      let result = Result { try machine.run(executable, args, env: nil, input: nil, timeout: timeout) }
       self.outcome.withLock { $0 = result }
     }
   }
 
-  var result: Result<CommandResult, Error>? { outcome.withLock { $0 } }
+  var isRunning: Bool { outcome.withLock { $0 == nil } }
 
-  /// The outcome, or nil when the command still runs after `seconds`.
-  func wait(seconds: Double = 10) -> Result<CommandResult, Error>? {
-    _ = waitUntil(seconds: seconds) { result != nil }
-    return result
+  /// The outcome. It throws when the command still runs after `seconds`.
+  func wait(seconds: Double = 10) throws -> Result<CommandResult, Error> {
+    _ = waitUntil(seconds: seconds) { !isRunning }
+    return try #require(outcome.withLock { $0 }, "the command did not return")
   }
 }
 
@@ -707,7 +707,7 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     let flight = try bench.startSleeper()
 
     bench.drop(first)
-    let outcome = try #require(flight.wait(), "the command did not return")
+    let outcome = try flight.wait()
     let down = try bench.waitFor(.unreachable)
     bench.tick(retryDelayMs(failuresInARow: down.failures))
     try bench.waitFor(.connected)
@@ -859,7 +859,7 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     let flight = try bench.startSleeper()
 
     bench.link.disconnect()
-    let outcome = try #require(flight.wait(), "the command did not return")
+    let outcome = try flight.wait()
 
     #expect(throws: (any Error).self) { try outcome.get() }
     #expect(bench.link.status.state == .disconnected)

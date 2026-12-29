@@ -37,6 +37,13 @@ public struct SSHRoute: Codable, Hashable, Sendable {
     [ssh] + clientArguments(["-t", "-e", "none"], remote)
   }
 
+  /// The arguments of an ssh that runs a `/bin/sh` on the host through the master, with its input and output on pipes.
+  /// `ForwardAgent=yes` asks for sbd's agent again, because a host's ssh server may give it only to a session that
+  /// asks, and a git command that contacts a remote can need it.
+  public var shellArguments: [String] {
+    clientArguments(["-T", "-o", "ForwardAgent=yes"], ["exec", "/bin/sh"])
+  }
+
   /// The arguments of an ssh that runs `remote` on the host through the master.
   ///
   /// ssh falls back to a connection of its own when the master is gone. On a Coder host that connection would start

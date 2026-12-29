@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import os
 
 /// The one ssh connection to a remote host: an `ssh -M` master whose own session is the host's
 /// `RemoteShell`. Nothing opens it until `connect()`. While it is wanted, it tries again after
@@ -11,6 +12,8 @@ import SwitchboardCore
 /// only while `$SB_HOME/ssh` is a folder and not a symlink. It opens that folder once, and
 /// every one of these checks and the unlink go through that descriptor. In every other case
 /// the attempt fails and deletes nothing.
+///
+/// `shell()` runs one command at a time. `withChannel` gives a command that can take long a shell of its own.
 final class HostLink: @unchecked Sendable {
   struct Status {
     var state: LinkState
@@ -32,6 +35,8 @@ final class HostLink: @unchecked Sendable {
   static let attemptLimitMs: Int64 = 60_000
   /// A connection that stayed up this long starts a new run of failures when it closes.
   static let stableMs: Int64 = 60_000
+  /// How long `withChannel` waits for its shell's handshake.
+  private static let channelSeconds = HostTimeouts.sshHelperSeconds
   /// How long an attempt waits for the last ssh process to exit.
   private static let exitSeconds = 5.0
   private static let options = [
@@ -46,7 +51,7 @@ final class HostLink: @unchecked Sendable {
   private let environment: [String: String]?
   private let now: @Sendable () -> Int64
 
-  /// Guards `current`, `generation`, and `open`.
+  /// Guards `current`, `generation`, `open`, and `channels`.
   private let lock = NSLock()
   private var current: Status
   /// Names the attempt or connection that may change the link's state. Every change of state
@@ -54,6 +59,8 @@ final class HostLink: @unchecked Sendable {
   private var generation = 0
   /// The shell of the current attempt or connection.
   private var open: RemoteShell?
+  /// The shells of the `withChannel` calls on the current connection.
+  private var channels: [RemoteShell] = []
 
   /// Runs the attempts one at a time, so the state lock never waits for ssh.
   private let queue: DispatchQueue
@@ -84,12 +91,13 @@ final class HostLink: @unchecked Sendable {
   var status: Status { lock.withLock { current } }
 
   /// The host's machine. Its commands fail at once while the link is not `connected`.
-  var machine: SSHMachine { SSHMachine { [self] in try shell() } }
+  var machine: SSHMachine { machine(slack: SSHMachine.defaultDeadlineSlack, check: nil) }
 
   /// The host's machine with a local deadline `slack` seconds after each command's timeout. It reports each
   /// command that got no answer to `check`.
   func machine(slack: Double, check: AnswerCheck?) -> SSHMachine {
-    SSHMachine(shell: { [self] in try shell() }, deadlineSlack: slack, check: check)
+    SSHMachine(
+      shell: { [self] in try shell() }, channel: { [self] in try withChannel($0) }, deadlineSlack: slack, check: check)
   }
 
   /// The ControlPath of the current connection's ssh master, or nil while the link is not `connected`.
@@ -97,11 +105,12 @@ final class HostLink: @unchecked Sendable {
 
   /// The route of a terminal through the current connection's master, or nil while the link is not `connected`. An
   /// attempt connects only with an absolute ssh path.
-  var route: SSHRoute? {
-    lock.withLock {
-      guard current.state == .connected, let path = connectedControlPath else { return nil }
-      return SSHRoute(ssh: ssh, destination: destination, controlPath: path, connection: connectionId)
-    }
+  var route: SSHRoute? { lock.withLock { currentRoute } }
+
+  /// The caller holds the lock.
+  private var currentRoute: SSHRoute? {
+    guard current.state == .connected, let path = connectedControlPath else { return nil }
+    return SSHRoute(ssh: ssh, destination: destination, controlPath: path, connection: connectionId)
   }
 
   /// Asks the current connection's ssh master to forward the socket at `remote` on the host to the socket at
@@ -136,10 +145,64 @@ final class HostLink: @unchecked Sendable {
   func shell() throws -> RemoteShell {
     try lock.withLock {
       guard current.state == .connected, let open else {
-        throw APIError("\(config.name) is not connected: its link is \(current.state.rawValue)")
+        throw notConnected
       }
       return open
     }
+  }
+
+  /// The caller holds the lock.
+  private var notConnected: APIError {
+    APIError("\(config.name) is not connected: its link is \(current.state.rawValue)")
+  }
+
+  /// Runs `body` with a shell of its own, which is a second session of the current connection's ssh master, and closes
+  /// that shell. A command there does not wait for the one in `shell()`, and does not delay it. The end of that shell
+  /// leaves the link as it is, and the end of the connection closes that shell.
+  ///
+  /// When that shell ends before its handshake, as when the host's ssh server allows no further session, nothing was
+  /// sent there, and `body` runs with the connection's `shell()`. It throws, and does not run `body`, when the link is
+  /// not `connected`, when it leaves the connection first, and when no handshake comes within `channelSeconds`.
+  func withChannel<T>(_ body: (RemoteShell) throws -> T) throws -> T {
+    let (route, shared, attempt) = try lock.withLock {
+      guard let currentRoute, let open else { throw notConnected }
+      return (currentRoute, open, generation)
+    }
+    func refused(_ reason: String) throws -> T {
+      logLine("host \(config.name): a long command runs in the connection's shell, as no second one opened: \(reason)")
+      return try body(shared)
+    }
+    let settled = DispatchSemaphore(value: 0)
+    let ended = OSAllocatedUnfairLock(initialState: "")
+    let channel: RemoteShell
+    do {
+      channel = try RemoteShell(
+        executable: ssh, arguments: route.shellArguments, environment: environment,
+        onReady: { _ in settled.signal() },
+        onClose: { reason in
+          ended.withLock { $0 = reason }
+          settled.signal()
+        })
+    } catch {
+      return try refused("\(error)")
+    }
+    defer {
+      lock.withLock { channels.removeAll { $0 === channel } }
+      channel.close()
+    }
+    let dropped = APIError("\(config.name)'s link dropped before the command was sent")
+    let kept = lock.withLock {
+      if attempt == generation { channels.append(channel) }
+      return attempt == generation
+    }
+    guard kept else { throw dropped }
+    let settledInTime = settled.wait(timeout: .now() + Self.channelSeconds) == .success
+    guard isCurrent(attempt) else { throw dropped }
+    guard settledInTime else {
+      throw APIError("\(config.name) opened no second session within \(Int(Self.channelSeconds)) s")
+    }
+    guard channel.ready != nil else { return try refused(ended.withLock { $0 }) }
+    return try body(channel)
   }
 
   /// Marks the link wanted and starts an attempt. It changes nothing on a link that is
@@ -155,35 +218,44 @@ final class HostLink: @unchecked Sendable {
     }
   }
 
-  /// Ends ssh, fails a command in flight, and drops the retry.
+  /// Ends ssh, fails each command in flight, and drops the retry.
   func disconnect() {
-    let shell: RemoteShell? = lock.withLock {
-      guard current.state != .disconnected else { return nil }
+    let shells: [RemoteShell] = lock.withLock {
+      guard current.state != .disconnected else { return [] }
       generation += 1
       current = Status(state: .disconnected, since: now(), failures: 0, connection: current.connection)
-      defer { open = nil }
-      return open
+      return takeShells()
     }
-    shell?.close()
+    shells.forEach { $0.close() }
+  }
+
+  /// Forgets the shells of the attempt or connection that ended, and returns them. The caller holds the lock and closes
+  /// them after it unlocks, because `close()` reports back to the link.
+  private func takeShells() -> [RemoteShell] {
+    defer {
+      open = nil
+      channels = []
+    }
+    return (open.map { [$0] } ?? []) + channels
   }
 
   /// Starts the next attempt when its time has come, and fails an attempt that is late.
   func poll(now: Int64) {
     var timedOut = false
-    let shell: RemoteShell? = lock.withLock {
+    let shells: [RemoteShell] = lock.withLock {
       switch current.state {
       case .unreachable:
         if let retryAt = current.retryAt, now >= retryAt { begin(at: now) }
-        return nil
+        return []
       case .connecting where now - current.since >= Self.attemptLimitMs:
         timedOut = true
         return failed("the host did not answer within \(Self.attemptLimitMs / 1000) s", at: now)
       case .connecting, .connected, .disconnected:
-        return nil
+        return []
       }
     }
     if timedOut { logLine("host \(config.name): the attempt timed out") }
-    shell?.close()
+    shells.forEach { $0.close() }
   }
 
   /// The caller holds the lock.
@@ -197,9 +269,8 @@ final class HostLink: @unchecked Sendable {
     queue.async { self.run(attempt) }
   }
 
-  /// Moves the link to `unreachable` and returns the shell to close. The caller holds the lock
-  /// and closes the shell after it unlocks, because `close()` reports back to the link.
-  private func failed(_ reason: String, at time: Int64) -> RemoteShell? {
+  /// Moves the link to `unreachable` and returns the shells to close, as `takeShells` does.
+  private func failed(_ reason: String, at time: Int64) -> [RemoteShell] {
     let stayedUp = current.state == .connected && time - current.since >= Self.stableMs
     current.failures = stayedUp ? 1 : current.failures + 1
     current.state = .unreachable
@@ -208,19 +279,18 @@ final class HostLink: @unchecked Sendable {
     current.error = reason
     current.lastFailure = reason
     generation += 1
-    defer { open = nil }
-    return open
+    return takeShells()
   }
 
   /// Fails the attempt or connection, unless the link has moved on from it.
   private func fail(_ attempt: Int, _ reason: String) {
     var current = false
-    let shell: RemoteShell? = lock.withLock {
+    let shells: [RemoteShell] = lock.withLock {
       current = attempt == generation
-      return current ? failed(reason, at: now()) : nil
+      return current ? failed(reason, at: now()) : []
     }
     if current { logLine("host \(config.name): \(reason)") }
-    shell?.close()
+    shells.forEach { $0.close() }
   }
 
   private func isCurrent(_ attempt: Int) -> Bool { lock.withLock { attempt == generation } }
