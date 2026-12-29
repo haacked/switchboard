@@ -336,20 +336,20 @@ final class HostLink: @unchecked Sendable {
     }
   }
 
-  /// The last step of an attempt, on `queue`, after the handshake. It refuses a master
-  /// that has no control socket at the claimed path.
+  /// The last step of an attempt, on `queue`, after the handshake. A master that found its control path taken runs
+  /// without a control socket, and the master that took the path answers the check. That one can be of another host, such
+  /// as one that a killed sbd left. So the link connects only when the check names its own ssh.
   private func checkControlSocket(_ attempt: Int) {
-    guard isCurrent(attempt), let controlPath else { return }
+    guard isCurrent(attempt), let controlPath, let started else { return }
     do {
       let r = try runCommand(
         ssh, ["-T", "-O", "check", "-o", SSHOptions.controlPath(controlPath), "--", destination],
         env: environment, timeout: HostTimeouts.sshHelperSeconds)
       guard r.status == 0 else { throw Self.failure("the control socket check", r) }
-      // The check can't show which master answers. The attempt removed any old file at its path, and the claim keeps
-      // sbd's other masters away, so a socket there is its own master's. A script that stands in for ssh can use another path than `ssh -G` prints.
-      var info = stat()
-      guard lstat(controlPath, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK else {
-        throw APIError("\(ssh) made no control socket at \(controlPath)")
+      guard Self.masterPid(inCheck: r.stdout + "\n" + r.stderr) == started.pid else {
+        throw APIError(
+          "another ssh master than pid \(started.pid), which this link started, answers at \(controlPath). "
+            + "A script that stands in for ssh must start it with exec")
       }
     } catch {
       fail(attempt, "\(error)")
@@ -364,6 +364,14 @@ final class HostLink: @unchecked Sendable {
       connectionId = UUID().uuidString
       connectedControlPath = controlPath
     }
+  }
+
+  /// The pid in the last `Master running (pid=N)` line of `ssh -O check`. ssh can print other text before that line.
+  static func masterPid(inCheck output: String) -> Int32? {
+    let prefix = "Master running (pid="
+    let line = output.split(whereSeparator: \.isNewline).last { $0.hasPrefix(prefix) }
+    guard let line, line.hasSuffix(")") else { return nil }
+    return Int32(line.dropFirst(prefix.count).dropLast())
   }
 
   /// An ssh master removes its control socket when it exits. A master that still runs could
@@ -539,12 +547,14 @@ final class ControlPathClaim: @unchecked Sendable {
 
   /// Claims `path` for `link`. It throws while another link starts or runs a master there. It also throws while that
   /// link still connects or counts as connected, because a link learns late that its master ended.
+  /// It ends the link's earlier claims, so the link's last ssh must have exited.
   static func take(_ path: String, for link: HostLink) throws -> ControlPathClaim {
     try lock.withLock {
       if let last = claims[path], last.link !== link, last.isHeld {
         let advice = last.host == link.config.name ? "" : ". List each box only once in config.json"
         throw APIError("the connection of \(last.host) has the control socket \(path)\(advice)")
       }
+      claims = claims.filter { $0.value.link !== link }
       let claim = ControlPathClaim(link: link)
       claims[path] = claim
       return claim
@@ -556,7 +566,6 @@ final class ControlPathClaim: @unchecked Sendable {
   func endStart() { Self.lock.withLock { starting = false } }
 
   private var isHeld: Bool {
-    if starting || shell?.isRunning == true { return true }
-    return [.connecting, .connected].contains(link?.status.state)
+    starting || shell?.isRunning == true || [.connecting, .connected].contains(link?.status.state)
   }
 }
