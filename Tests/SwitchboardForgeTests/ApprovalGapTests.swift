@@ -485,6 +485,11 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
         "a workflow run without a workflow id", 101, bothEnds: false, changed: [CheckSuite(20, []).withoutWorkflowId]),
       configured, false
     ),
+    (
+      large(
+        "a cancelled run in a suite without a source", 101, bothEnds: false,
+        changed: [sourceless([Run("Scan", "CANCELLED")])]), configured, false
+    ),
   ]
 
   @Test(arguments: ApprovalGapTests.firstResponses)

@@ -279,11 +279,13 @@ extension ApprovalGap {
       isCut = json["all"]?["pageInfo"]?["hasNextPage"]?.bool == true
     }
 
-    /// The suites of `nodes`. nil when one of them can't be read, and when a suite without a source has a failed run,
-    /// because no later suite can be found for it.
+    /// The suites of `nodes`. nil when one of them can't be read, and when a suite without a source has a failed or
+    /// cancelled run, because no later suite can be found for it.
     static func all(_ nodes: [JSON]) -> [Suite]? {
       let suites = nodes.compactMap(Suite.init)
-      let isPlaced = suites.allSatisfy { $0.source != nil || $0.failures.isEmpty }
+      let isPlaced = suites.allSatisfy { suite in
+        suite.source != nil || (suite.failures.isEmpty && !suite.runs.contains { $0.conclusion == "CANCELLED" })
+      }
       return suites.count == nodes.count && isPlaced ? suites : nil
     }
 

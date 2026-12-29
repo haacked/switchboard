@@ -93,14 +93,14 @@ private final class FailedChecksReads {
   static let signOffSuite = suite(1, [(signOff, "FAILURE"), ("Lint", "SUCCESS")])
 
   /// The PR node of a response that lists `suites`, and `last` when the request asked for both ends. By default the
-  /// approval check is the only failure and one other check passed. The counts are those of the suites, each once, unless `suiteCount` replaces their number.
+  /// approval check is the only failure and one other check passed. The counts are those
+  /// of `commit`, every suite of the commit, or of the listed suites when it is nil.
   static func answer(
     head: String = "head1", rollup: String = "FAILURE", suites: [JSON] = [signOffSuite], last: [JSON]? = nil,
-    suiteCount: Int? = nil
+    commit counted: [JSON]? = nil
   ) -> JSON {
-    var distinct: [Int: JSON] = [:]
-    for suite in suites + (last ?? []) { distinct[suite["databaseId"]?.int ?? 0] = suite }
-    let conclusions = distinct.values.flatMap { $0["all"]?["nodes"]?.array ?? [] }.compactMap {
+    let counted = counted ?? suites
+    let conclusions = counted.flatMap { $0["all"]?["nodes"]?.array ?? [] }.compactMap {
       $0["conclusion"]?.string
     }
     let counts = Dictionary(conclusions.map { ($0, 1) }, uniquingKeysWith: +).sorted { $0.key < $1.key }
@@ -114,7 +114,7 @@ private final class FailedChecksReads {
           "statusContextCountsByState": [],
         ],
       ],
-      "checkSuites": ["totalCount": .number(Double(suiteCount ?? distinct.count)), "nodes": .array(suites)],
+      "checkSuites": ["totalCount": .number(Double(counted.count)), "nodes": .array(suites)],
     ]
     if let last { commit["lastSuites"] = ["nodes": .array(last)] }
     return ["id": "PR_7", "commits": ["nodes": [["commit": .object(commit)]]]]
@@ -128,7 +128,7 @@ private final class FailedChecksReads {
       changed.first { $0["databaseId"]?.int == id }
         ?? (id == 1 ? signOffSuite : suite(id, workflow: 1000 + id, [("Unit tests", "SUCCESS")]))
     }
-    return answer(suites: Array(all.prefix(100)), last: bothEnds ? Array(all.suffix(100)) : nil, suiteCount: all.count)
+    return answer(suites: Array(all.prefix(100)), last: bothEnds ? Array(all.suffix(100)) : nil, commit: all)
   }
 }
 
@@ -312,6 +312,11 @@ private final class FailedChecksReads {
   @Test(
     arguments: [
       ("the first response has errors", true, partial, nil, [false], [false], true),
+      (
+        "the first response has errors, and a second one would have none", true,
+        FailedChecksReads.large(large, bothEnds: false), FailedChecksReads.large(large, bothEnds: true), [false],
+        [false], true
+      ),
       (
         "the response for both ends has errors", true, FailedChecksReads.large(large, bothEnds: false),
         FailedChecksReads.large(large, bothEnds: true), [true], [false, true], true
