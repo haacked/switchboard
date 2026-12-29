@@ -82,12 +82,12 @@ import Testing
     #expect(model.chatLogs["m"] == log)
   }
 
-  @Test func loadBlockSourcesAsksForClaudesMessagesOnly() async {
-    let sent = await firstRequest { $0.loadBlockSources("w") { _ in } }
+  @Test(arguments: [(SessionKind.work, 20), (.operator, 20), (.operatorChat, 20), (.manager, 50), (.chat, 50)])
+  func loadBlockSourcesAsksForClaudesMessagesOnly(kind: SessionKind, limit: Int) async {
+    let sent = await firstRequest { $0.loadBlockSources("w", kind: kind) { _ in } }
 
     #expect(sent.op == "chat-log")
-    #expect(
-      sent.args == ["session": "w", "role": "assistant", "limit": .number(Double(BoardModel.blockSourceMessageCount))])
+    #expect(sent.args == ["session": "w", "role": "assistant", "limit": .number(Double(limit))])
   }
 
   @Test func loadChatLogAsksForAManagerConversationsLog() async {
@@ -95,6 +95,34 @@ import Testing
 
     #expect(sent.op == "chat-log")
     #expect(sent.args == ["session": "m"])
+  }
+
+  @Test(arguments: SessionKind.allCases)
+  func onlyAConversationOfTheUserReadsItsLog(kind: SessionKind) async {
+    let session = ofKind(kind)
+    // Both reads go through one serial queue, so the read of `end` comes first only when the session's log isn't read.
+    let sent = await firstRequest {
+      $0.loadConversationLog(session)
+      $0.loadChatLog("end")
+    }
+
+    #expect(sent.args == ["session": .string(kind == .chat || kind == .manager ? session.id : "end")])
+  }
+
+  @Test func theSessionViewOfAProjectChatReadsItsLog() async throws {
+    var session = ofKind(.chat)
+    session.cleanup = CleanupStatus(state: .removed)
+    try #require(!session.hasTerminals)
+    let model = appliedModel([session])
+    let log = [ChatMessage(role: .assistant, text: "Done.", t: 100)]
+    let answer = try JSONCoding.convert(log, to: JSON.self)
+    model.send = { op, _ in op == "chat-log" ? answer : .null }
+
+    let hosted = HostedView(SessionView(session: session).environmentObject(model).inlineLinks(model))
+    await settle { model.chatLogs[session.id] != nil }
+
+    #expect(model.chatLogs[session.id] == log)
+    withExtendedLifetime(hosted) {}
   }
 
   @Test func openChatSelectsAChatThatExistsWithoutAskingSbd() {

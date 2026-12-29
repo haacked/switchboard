@@ -74,7 +74,7 @@ private let replyPlaces: [ReplyPlace] = [
     diagrams: [diagramB, diagramA]),
 ]
 
-/// One change to a Manager conversation, whether the status strip reads the chat log again after it, and whether the
+/// One change to a Manager conversation, whether the session view reads the chat log again after it, and whether the
 /// model drops the stored log when a refresh reports it.
 struct LogKeyChange: CustomTestStringConvertible, Sendable {
   let testDescription: String
@@ -151,11 +151,12 @@ private let logKeyChanges: [LogKeyChange] = [
 
   // MARK: Help
 
-  @Test func aManagerConversationsHelpNamesTheConversation() {
-    #expect(ReplyDiagramsButton.help(for: .manager) == "Show the Mermaid diagrams in this conversation")
+  @Test(arguments: [SessionKind.manager, .chat])
+  func aConversationsHelpNamesTheConversation(kind: SessionKind) {
+    #expect(ReplyDiagramsButton.help(for: kind) == "Show the Mermaid diagrams in this conversation")
   }
 
-  @Test(arguments: SessionKind.allCases.filter { $0 != .manager })
+  @Test(arguments: SessionKind.allCases.filter { $0 != .manager && $0 != .chat })
   func everyOtherKindsHelpNamesTheLastReply(kind: SessionKind) {
     #expect(ReplyDiagramsButton.help(for: kind) == "Show the Mermaid diagrams in the last reply")
   }
@@ -233,8 +234,16 @@ private let logKeyChanges: [LogKeyChange] = [
     #expect(model.diagramTexts(for: s) == ["Done.", mine])
   }
 
-  @Test(arguments: SessionKind.allCases.filter { $0 != .manager })
-  func aSessionThatIsNotAManagerConversationListsOnlyTheLastReply(kind: SessionKind) {
+  @Test func aProjectChatKeepsTheDiagramOfAnOlderReply() {
+    var s = ofKind(.chat)
+    s.lastReply = "Anything else?"
+    let model = model([s], logs: [s.id: [assistant(fence(diagramA)), user("Thanks."), assistant("Anything else?")]])
+
+    #expect(ReplyDiagramsButton.diagramSources(model.diagramTexts(for: s)) == [diagramA])
+  }
+
+  @Test(arguments: SessionKind.allCases.filter { $0 != .manager && $0 != .chat })
+  func aSessionThatIsNotAConversationListsOnlyTheLastReply(kind: SessionKind) {
     var s = ofKind(kind)
     s.lastReply = "plain"
     let model = model([s], logs: ["s1": [assistant(fence(diagramA))]])
@@ -253,12 +262,12 @@ private let logKeyChanges: [LogKeyChange] = [
   // MARK: Chat log reload
 
   @Test(arguments: logKeyChanges)
-  func theStatusStripReadsTheChatLogAgain(after change: LogKeyChange) {
+  func theSessionViewReadsTheChatLogAgain(after change: LogKeyChange) {
     let before = conversation(lastReply: "Done.")
     var after = before
     change.change(&after)
 
-    #expect((ManagerStatusStrip.logKey(after) != ManagerStatusStrip.logKey(before)) == change.reloads)
+    #expect((BoardModel.conversationLogKey(after) != BoardModel.conversationLogKey(before)) == change.reloads)
   }
 
   @Test(arguments: logKeyChanges)

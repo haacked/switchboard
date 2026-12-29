@@ -202,6 +202,26 @@ let legacyWithoutASession = Data(
   }
 }
 
+/// The Keychain account under which claude 2.1.358 keeps its login. It depends on USER only.
+@Suite struct UsageKeychainAccountTests {
+  @Test(arguments: [[:], ["LOGNAME": "haacked"]] as [[String: String]])
+  func withoutUSERTheAccountIsUnknown(_ environment: [String: String]) {
+    #expect(ClaudeAccount.keychainAccount(environment: environment) == "unknown")
+  }
+
+  @Test(arguments: ["haacked", "phil.haack-2", "a_b", "ZOE9", "-", "unknown"])
+  func aPlainUSERIsTheAccount(_ user: String) {
+    #expect(ClaudeAccount.keychainAccount(environment: ["USER": user, "LOGNAME": "other"]) == user)
+  }
+
+  @Test(arguments: [
+    "", "a:b", "a b", "a/b", "haacked\n", "\nhaacked", "caf\u{E9}", "cafe\u{301}", "haacked\u{663}", "\u{FF11}",
+  ])
+  func anyOtherUSERUsesClaudesFixedAccount(_ user: String) {
+    #expect(ClaudeAccount.keychainAccount(environment: ["USER": user, "LOGNAME": "other"]) == "claude-code-user")
+  }
+}
+
 /// `sb usage --json` writes `"source": "rollout"` for a Codex reading from a rollout and leaves it out of a reading
 /// that sbd fetched.
 @Suite struct UsageSourceTests {
@@ -415,6 +435,7 @@ let legacyWithoutASession = Data(
     #expect(settings.url == "https://api.anthropic.com/api/oauth/usage")
     #expect(settings.pollSeconds == 300)
     #expect(settings.keychain == true)
+    #expect(settings.security == "/usr/bin/security")
   }
 
   @Test func aPartialObjectKeepsTheOtherDefaults() throws {
@@ -423,15 +444,19 @@ let legacyWithoutASession = Data(
     #expect(settings.pollSeconds == 0)
     #expect(settings.url == UsageSettings().url)
     #expect(settings.keychain == true)
+    #expect(settings.security == "/usr/bin/security")
   }
 
   @Test func theConfigReadsItsUsageObject() throws {
     let config = try JSONCoding.decode(
-      Config.self, from: #"{"usage": {"url": "http://127.0.0.1:9/u", "pollSeconds": 0, "keychain": false}}"#)
+      Config.self,
+      from: #"{"usage": {"url": "http://127.0.0.1:9/u", "pollSeconds": 0, "keychain": false, "security": "/tmp/s"}}"#
+    )
 
     #expect(config.usage.url == "http://127.0.0.1:9/u")
     #expect(config.usage.pollSeconds == 0)
     #expect(config.usage.keychain == false)
+    #expect(config.usage.security == "/tmp/s")
   }
 }
 

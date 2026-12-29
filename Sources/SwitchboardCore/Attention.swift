@@ -257,7 +257,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// The id of the event that last wrote `lastReply`: a main Stop, or a `reconciled` or `imported` event that carried
   /// the reply. It names the reply's Inbox item. A prompt leaves it, so the item keeps its ref when the prompt's turn
   /// ends without a Stop.
-  var lastReplyEvent: Int64 = 0
+  public internal(set) var lastReplyEvent: Int64 = 0
   /// The id that a `triage` event must name to be the summary of the last reply: the last Stop's, or that of the
   /// `reconciled` event that carried the text of a Stop without text. It is 0 after a prompt, and after sbd reads any
   /// other new reply from the transcript, because neither gets a summary.
@@ -270,7 +270,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// stacks.
   public var sessionSummary: Box<TriageSummary>?
   public var sessionSummaryId: Int64 = 0
-  /// Whether the turn of `sessionSummary` has ended at a main Stop. The next main Stop drops the card.
+  /// Whether the turn of `sessionSummary` has ended at a main Stop. The next main Stop drops the card. So does a later
+  /// turn's reply that sbd reads from the transcript.
   public var sessionSummaryStopped = false
   /// The messages that sbd still has to deliver, the ones that answered the current item, and the prompt of the last
   /// launch, or nil for none. A submit of a decision list answers no item here. `submittedDecisionsRef` names the last
@@ -700,7 +701,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         // A Stop without text left its own summary undone, so the text that follows it can get that one. After any
         // other reply the text can come from the middle of a turn whose hooks sbd missed. The key becomes 0, so the
         // text gets no summary, and a late summary of the earlier reply matches nothing.
-        if lastStop != 0 { lastStop = (lastReply ?? "").isEmpty ? event.id : 0 }
+        if lastStop != 0 { lastStop = lastReply?.nonBlank == nil ? event.id : 0 }
         triage = nil
         setLastReply(reply, from: event)
       }
@@ -763,13 +764,14 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     applyReplies(event, userPrompt: userPrompt)
     applyCards(event, userPrompt: userPrompt)
     applyLastAsk(event, reply: reply, turnEnded: turnWasRunning && !turnRunning, userPrompt: userPrompt)
+    let missedPrompt = showsMissedPrompt(event)
     applyTriage(event)
     applyMergeBrief(event)
     applyPlanBrief(event)
     let turnEnded = turnWasRunning && !turnRunning
     // A Stop hook can continue a turn that already ended, and its last Stop ends it again.
     if turnEnded || (event.kind == "Stop" && !event.fromSubagent) { lastTurnEnd = event.t }
-    applyDecisions(event, turnEnded: turnEnded)
+    applyDecisions(event, turnEnded: turnEnded, missedPrompt: missedPrompt)
     applyDraftReplies(event)
     applyAutoContinue(event, userPrompt: userPrompt)
     applyTurnFailure(event)
@@ -869,8 +871,19 @@ extension Event {
   /// carries no list. A shell or monitor task makes none. A task of any other type, or of no type, can.
   public var listsRunningCaller: Bool? {
     guard let tasks = data["background_tasks"]?.array else { return nil }
-    return tasks.contains { $0["status"]?.string == "running" && !["shell", "monitor"].contains($0["type"]?.string) }
+    return tasks.contains { $0["status"]?.string == "running" && !Event.jobTypes.contains($0["type"]?.string) }
   }
+
+  /// How many running background jobs the `background_tasks` of a Stop's payload lists, or nil when the payload has no
+  /// list. A subagent is no job.
+  public static func listedJobs(_ payload: JSON) -> Int? {
+    payload["background_tasks"]?.array?.count {
+      $0["status"]?.string == "running" && jobTypes.contains($0["type"]?.string)
+    }
+  }
+
+  /// The types of the tasks that run a command and make no tool calls.
+  private static let jobTypes: Set<String?> = ["shell", "monitor"]
 }
 
 extension SessionFacts {

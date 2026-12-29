@@ -24,6 +24,14 @@ private let id = "s1"
     return (b, launch)
   }
 
+  /// A session on the host mini whose conversation claude already started.
+  private func hostSession() -> Session {
+    var s = Session(id: id, name: id, cwd: "/srv/repo", claudeSessionId: "u-s1", created: 5)
+    s.host = "mini"
+    s.started = true
+    return s
+  }
+
   /// Installs a read of the panes at `site`, or on this Mac, that shows `row` as the session's Claude pane.
   private func read(
     _ service: Service, at taken: Int64, row: PaneRow? = live(4242), claude: Int? = 4242, onSite site: SiteKey? = nil,
@@ -418,9 +426,7 @@ private let id = "s1"
     // sbd reads a host's panes only on a connection whose reconcile finished, so this host is connected.
     try withDeadPaneTmux("") { _, service, _ in
       let mini = SiteKey.host("mini")
-      var s = Session(id: id, name: id, cwd: "/srv/repo", claudeSessionId: "u-s1", created: 5)
-      s.host = "mini"
-      s.started = true
+      let s = hostSession()
       try service.store.save(s)
       let epoch = try #require(service.sites.site(mini)).prepare().epoch
       let prior: Int64 = 42
@@ -938,6 +944,33 @@ private let id = "s1"
     #expect(bound(b.service) == nil)
   }
 
+  /// The link's state changes off the state queue, so a drop can land at any point of a read of claude's state (#1203).
+  /// A single drop can miss a wrong answer, so the test drops the link several times.
+  @Test func aLinkThatDropsWhileSbdReadsClaudesStateNeverShowsTheClaudeAsGone() throws {
+    let mini = SiteKey.host("mini")
+    try withReadyService { _, service, _ in
+      let link = try #require(service.sites.link(mini))
+      let site = try #require(service.sites.site(mini))
+      service.queue.sync { service.entries[id] = Service.Entry(session: hostSession()) }
+      for _ in 0..<5 {
+        link.connect()
+        try #require(waitUntil(seconds: 10) { link.status.state == .connected }, "\(link.status)")
+        let epoch = try site.prepare().epoch
+        read(service, at: nowMs(), onSite: mini, connection: epoch)
+        try service.queue.sync {
+          service.siteStates[mini]?.reconciledOn = epoch
+          let running = Service.ClaudeState.running(4242)
+          try #require(service.claudeState(id) == running)
+          DispatchQueue.global().async { link.disconnect() }
+          let deadline = Date().addingTimeInterval(10)
+          var state = running
+          while state == running, Date() < deadline { state = service.claudeState(id) }
+          #expect(state == .unknown)
+        }
+      }
+    }
+  }
+
   /// The claude can still run on a host that sbd hasn't read, also when its start is queued.
   @Test func anOpenAndAQueuedStartOnAnUnreadHostRecordNoExit() throws {
     try withHostSession { service in
@@ -962,9 +995,7 @@ private let id = "s1"
   /// A session on the host mini whose claude reported SessionStart. sbd has not read the host.
   private func withHostSession(_ body: (Service) throws -> Void) throws {
     try withHostService { service, _ in
-      var s = Session(id: id, name: id, cwd: "/srv/repo", claudeSessionId: "u-s1", created: 5)
-      s.host = "mini"
-      s.started = true
+      let s = hostSession()
       try service.store.save(s)
       service.queue.sync {
         service.entries[id] = Service.Entry(session: s)

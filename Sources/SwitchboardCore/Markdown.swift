@@ -268,7 +268,7 @@ public enum MarkdownBlock: Equatable, Sendable {
       if event == CMARK_EVENT_EXIT {
         if node == quote { quote = nil }
       } else if quote == nil, kind(node) == "code_block" {
-        sources.found.append(SourceBlock(kind: .code, text: codeText(node)))
+        sources.found.append(SourceBlock(kind: .code, text: codeText(node), language: fenceLanguage(node)))
       } else if quote == nil, kind(node) == "block_quote" {
         quote = node
         if let source = quoteSource(node, lines: lines) {
@@ -298,10 +298,10 @@ public enum MarkdownBlock: Equatable, Sendable {
       }
       return .list(number: number, items: items)
     case "code_block":
-      let info = string(cmark_node_get_fence_info(node)).split(whereSeparator: \.isWhitespace).first.map(String.init)
+      let language = fenceLanguage(node)
       let text = codeText(node)
-      sources?.found.append(SourceBlock(kind: .code, text: text))
-      return .code(language: info, text: text)
+      sources?.found.append(SourceBlock(kind: .code, text: text, language: language))
+      return .code(language: language, text: text)
     case "block_quote":
       // The quote's own collector finds a container inside the quote that is past the depth limit. Its blocks
       // are part of the quote, so they are not source blocks.
@@ -447,6 +447,10 @@ public enum MarkdownBlock: Equatable, Sendable {
     var text = literal(node)
     if text.hasSuffix("\n") { text.removeLast() }
     return text
+  }
+  /// The first word of a code block's info string, or nil when it has none.
+  private static func fenceLanguage(_ node: Node) -> String? {
+    string(cmark_node_get_fence_info(node)).split(whereSeparator: \.isWhitespace).first.map(String.init)
   }
   private static func string(_ c: UnsafePointer<CChar>?) -> String { c.map { String(cString: $0) } ?? "" }
 }

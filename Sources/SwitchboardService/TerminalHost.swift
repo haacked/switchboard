@@ -250,10 +250,19 @@ final class TerminalHost {
     display(name, "#{pane_pid}").flatMap { Int($0) }
   }
 
-  /// Whether the pane's program exited or never started, or nil when the pane is missing.
-  func isDead(_ name: String) -> Bool? {
-    display(name, Self.deadFormat).map { $0 == "1" }
+  /// Whether the pane is free for a new program, as `deadFormat` describes, or nil when the pane is missing.
+  func isDead(_ name: String) -> Bool? { try? readDead(name) }
+
+  /// `isDead`, but it throws when the pane is missing and when tmux doesn't say.
+  private func readDead(_ name: String) throws -> Bool {
+    guard let dead = ["0": false, "1": true][try readPane(name, Self.deadFormat).value] else {
+      throw APIError("tmux display-message: can't read the pane of \(name)")
+    }
+    return dead
   }
+
+  /// Whether the pane's program exited, the command of `createIdle` too. tmux then shows the pane's dead message.
+  func hasExited(_ name: String) -> Bool { display(name, "#{pane_dead}") == "1" }
 
   /// `isDead` for the pane with the tmux id `id`, or nil when the session has no such pane. `display-message` can't
   /// look the pane up, because it answers for another pane when its target names none of the session's.
@@ -298,17 +307,26 @@ final class TerminalHost {
   static let brokenFormat =
     "#{||:#{==:#{pane_pid},-1},#{&&:#{==:#{pane_dead},0},#{&&:#{\(startingOption)},#{==:#{pane_pid},}}}}"
 
-  /// Prints 1 for a pane whose program exited or never started.
-  private static let deadFormat = "#{||:#{pane_dead},\(brokenFormat)}"
+  /// The command of a pane that `createIdle` made. tmux runs a command of one word in the user's shell, which can
+  /// start slowly, and starts one of several words itself.
+  private static let idleCommand = ["/usr/bin/env", "true"]
+
+  /// Prints 1 for a pane whose last program was `idleCommand`, also while that still runs. A respawn changes what
+  /// tmux prints for the pane.
+  private static let idleFormat = "#{==:#{pane_start_command},\(idleCommand.joined(separator: " "))}"
+
+  /// Prints 1 for a pane whose program exited or never started, and for one that `createIdle` made. The idle command
+  /// can still run there when sbd reads the pane, and it must not count as a claude.
+  private static let deadFormat = "#{||:#{||:#{pane_dead},\(idleFormat)},\(brokenFormat)}"
 
   /// The session's active pane, as a target that tmux accepts only while the session holds that pane, and whether
-  /// the pane is broken as `brokenFormat` describes. It throws when tmux doesn't say.
-  private func checkedPane(_ name: String) throws -> (target: String, broken: Bool) {
-    let pane = try readPane(name, Self.brokenFormat)
-    guard let broken = ["0": false, "1": true][pane.value] else {
+  /// the pane is broken as `brokenFormat` describes and idle as `idleFormat` does. It throws when tmux doesn't say.
+  private func checkedPane(_ name: String) throws -> (target: String, broken: Bool, idle: Bool) {
+    let pane = try readPane(name, Self.brokenFormat + Self.idleFormat)
+    guard pane.value.count == 2, pane.value.allSatisfy({ "01".contains($0) }) else {
       throw APIError("tmux display-message: can't read the pane of \(name)")
     }
-    return ("=\(name):.\(pane.id)", broken)
+    return ("=\(name):.\(pane.id)", pane.value.first == "1", pane.value.last == "1")
   }
 
   /// Whether tmux failed because macOS refused a terminal. macOS now and then gives -6 while several processes open
@@ -356,15 +374,18 @@ final class TerminalHost {
     try create(name, cwd: cwd, env: env, arguments: command.map { [$0] } ?? [], deadMessage: deadMessage)
   }
 
-  /// Creates a pane that only shows `message`, so that a terminal can attach to it. Its command exits at once. tmux
-  /// runs a command of one word in the user's shell, which can start slowly, and starts one of several words itself.
-  func createIdle(_ name: String, cwd: String, env: [String: String], message: String) throws {
-    try create(name, cwd: cwd, env: env, arguments: ["/usr/bin/env", "true"], deadMessage: message)
+  /// Creates a pane that only shows `message`, so that a terminal can attach to it. Its command exits at once. `create`
+  /// and `respawn` start a program in the pane even before that. Returns false when the pane already runs another
+  /// program, which this leaves alone.
+  func createIdle(_ name: String, cwd: String, env: [String: String], message: String) throws -> Bool {
+    try create(name, cwd: cwd, env: env, arguments: Self.idleCommand, deadMessage: message)
   }
 
+  /// Returns false when the pane already runs a program, which this leaves alone.
+  @discardableResult
   private func create(
     _ name: String, cwd: String, env: [String: String], arguments: [String], deadMessage: String?
-  ) throws {
+  ) throws -> Bool {
     do {
       // tmux writes the dead message into the pane when the command exits. A command that exits at once can
       // beat a separate call, so the same tmux call sets it.
@@ -377,22 +398,26 @@ final class TerminalHost {
     } catch {
       guard TerminalHost.isDuplicateSession(error) else { throw error }
       // The pane exists, so sbd's list of panes was out of date. A running
-      // pane stays as it is, and a dead one starts again.
-      if isDead(name) == true {
-        if let deadMessage { try setDeadMessage(name, deadMessage) }
-        try respawn(name, cwd: cwd, env: env, arguments: arguments)
-      }
-      return
+      // pane stays as it is, and a dead one starts again. A pane that sbd
+      // can't read may be dead, so a return would report a start that never ran.
+      guard try readDead(name) else { return false }
+      if let deadMessage { try setDeadMessage(name, deadMessage) }
+      try respawn(name, cwd: cwd, env: env, arguments: arguments)
+      return true
     }
     // The program runs now, so a throw would make a caller start it or send its prompt again.
     logFailure("can't remove the terminals' variables from \(name)") {
       let copied = try copiedFromTerminals()
       for key in env.keys where copied.contains(key) { try run(["set-environment", "-t", "=\(name)", "-u", key]) }
     }
+    return true
   }
 
   /// Starts a dead pane again, with the command or the login shell. tmux
-  /// refuses when the pane's program still runs. The new program gets the
+  /// refuses when the pane's program still runs, unless `createIdle` made the
+  /// pane and the start has a command. This then ends the idle command. A
+  /// respawn without a command runs the pane's last one again, which would be
+  /// the idle command. The new program gets the
   /// variables that the pane's tmux session holds, and the server's value of
   /// each one that the session lacks. This unsets each one that `env` lacks,
   /// except a value that tmux copied from a terminal, such as a forwarded
@@ -425,7 +450,7 @@ final class TerminalHost {
       return try replaceBrokenPane(pane.target, in: name, launch: launch, attempts: Self.terminalAttempts)
     }
     do {
-      try run(Self.respawnArgs(pane.target, launch))
+      try run(Self.respawnArgs(pane.target, launch, replacing: pane.idle && !arguments.isEmpty))
     } catch {
       // Only a fork error leaves the pane broken.
       guard "\(error)".contains("fork failed:") else { throw error }
@@ -438,9 +463,18 @@ final class TerminalHost {
     }
   }
 
-  static func respawnArgs(_ target: String, _ launch: [String]) -> [String] {
+  /// With `replacing`, tmux ends the program that still runs in the pane instead of refusing, so a fork that fails
+  /// always leaves the pane without a terminal. Another tmux client can change the pane after sbd read it, so the
+  /// call checks the pane itself. tmux expands the option name of `set-option -F` as a format, refuses a name that
+  /// is not an option, and skips the rest of a call that fails. The name is `startingOption` only for a pane that
+  /// `deadFormat` matches and `brokenFormat` doesn't.
+  static func respawnArgs(_ target: String, _ launch: [String], replacing: Bool = false) -> [String] {
     let pane = ["-t", target]
-    return ["set-option", "-Fp"] + pane + [startingOption, startingFormat, ";", "respawn-pane"] + pane + launch
+    let free = "#{&&:\(deadFormat),#{==:\(brokenFormat),0}}"
+    let option = replacing ? "#{?\(free),\(startingOption),the pane runs another program}" : startingOption
+    return ["set-option", "-Fp"] + pane
+      + [option, replacing ? "1" : startingFormat, ";", "respawn-pane"] + (replacing ? ["-k"] : [])
+      + pane + launch
       + [";"] + ownerArgs(target) + [";", "set-option", "-pu"] + pane + [startingOption]
   }
 

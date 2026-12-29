@@ -576,10 +576,12 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// The host's tmux server. A pane gets the host's values and nothing from sbd's environment. SSH_AUTH_SOCK
   /// names the box's agent.sock, which setup points at each connection's agent. The link may forward no agent,
   /// and the name then leads nowhere.
-  private func terminals(for facts: BoxFacts) -> TerminalHost {
+  /// Its commands run on `machine`, or on the site's machine when that is nil.
+  private func terminals(for facts: BoxFacts, on machine: (any Machine)? = nil) -> TerminalHost {
     TerminalHost(
       tmux: facts.tmux, socket: "\(facts.folder)/tmux.sock", conf: "\(facts.folder)/tmux.conf", shell: facts.shell,
-      baseEnv: Self.environment(for: facts), timeout: Self.commandSeconds, machine: machine)
+      baseEnv: Self.environment(for: facts), timeout: Self.commandSeconds,
+      machine: machine ?? self.machine)
   }
 
   /// The environment that sbd gives a program on the host that runs as a pane's program does: the host's
@@ -645,6 +647,17 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     let result = Result { try body(SiteScope(site: CheckedSite(self, machine: machine), require: require)) }
     try require()
     return try result.get()
+  }
+
+  func startPane(_ body: (TerminalHost) throws -> Void) throws {
+    let facts = try current().facts
+    let check = AnswerCheck()
+    do {
+      try body(terminals(for: facts, on: RemoteSite.timed(link, check: check, tap: tap)))
+    } catch {
+      try requireAnswered("the start of the pane", check: check, epoch: facts.epoch)
+      throw error
+    }
   }
 
   /// Throws `HostUnread` when a command got no answer or the link left the connection `epoch`. The link's

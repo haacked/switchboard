@@ -19,9 +19,10 @@ import Testing
   static let escaped = [opPrompt(10, "hm"), event("idle", 15)]
 
   /// A reply that sbd read from the transcript, because no Stop recorded it.
-  static func read(_ id: Int64, _ reply: String, by kind: String = "reconciled") -> Event {
+  static func read(_ id: Int64, _ reply: String, by kind: String = "reconciled", endedCard: Int64? = nil) -> Event {
     var data: [String: JSON] = ["lastReply": .string(reply), "lastActivity": .number(Double(id))]
     if kind == "imported" { data["hasReplies"] = true }
+    data[Triage.endedCardKey] = endedCard.map { .number(Double($0)) }
     return event(kind, id, data, id: id)
   }
 
@@ -270,7 +271,7 @@ import Testing
     ("a new reply after a summarized one", summarized + [read(20, offer)], false),
     ("a new reply after one without a summary", fallback + [read(20, offer)], false),
     ("a reply after a Stop without text", withoutText + [read(20, offer)], true),
-    ("a new reply after a Stop with only whitespace", [opPrompt(1, "go"), stop(2, 2, "\n"), read(20, offer)], false),
+    ("a new reply after a Stop with only whitespace", [opPrompt(1, "go"), stop(2, 2, "\n"), read(20, offer)], true),
     ("a second reply after a Stop without text", withoutText + [read(20, "Looking."), read(21, offer)], false),
     ("the summarized reply again", summarized + [read(20, proseQuestion)], false),
     ("a reply that has its summary", withoutText + [read(20, offer), triageEvent(20)], false),
