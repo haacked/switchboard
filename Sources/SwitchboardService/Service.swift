@@ -2475,14 +2475,12 @@ public final class Service {
       ?? (queued ? Service.queuedPaneMessage(session.runningAgent) : Service.stoppedPaneMessage)
     let terminals = try site(for: session).terminals()
     let name = paneName(id, .claude)
-    try terminals.createIdle(name, cwd: session.cwd, env: try newPaneEnv(id), message: message)
-    // Each check on a host takes an ssh command.
-    guard session.host == nil else { return }
-    poll(seconds: 2) { terminals.isDead(name) == true }
-    guard terminals.isDead(name) == true else { return }
-    // A snapshot that began before the pane's command exited shows a starting claude, so it must not replace this one.
-    mac.snapshot.panes[name] = PaneRow(pid: 0, dead: true, clients: 0)
-    mac.snapshot.taken = nowMs()
+    // The pane can already run claude when sbd's snapshot is out of date. The next snapshot shows it.
+    guard try terminals.createIdle(name, cwd: session.cwd, env: try newPaneEnv(id), message: message) else { return }
+    // The wait lets the caller read the message from the screen. A start doesn't need it, because it replaces the
+    // idle command. Each check on a host takes an ssh command, so a host gets no wait.
+    if session.host == nil { poll(seconds: 2) { terminals.hasExited(name) } }
+    markIdle(name)
   }
 
   /// The text of a launch's `--append-system-prompt`, or nil to pass none. The triage prompt is written for work
