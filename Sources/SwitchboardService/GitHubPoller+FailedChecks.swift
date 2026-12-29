@@ -9,10 +9,6 @@ struct CachedFailedChecks {
   var value: FailedChecks
   /// The mark of the checks in the response that `value` came from.
   var mark: CheckMark?
-  /// The PR's verdicts at its last status read before this. nil when sbd did not record them.
-  var verdicts: [Review]?
-  /// The time from which a read holds the text that an approval check wrote for `verdicts`, in ms.
-  var textSettles: Int64 = 0
 
   /// Whether the read belongs to `pr`'s head commit and rollup state.
   func matches(_ pr: PullRequest) -> Bool { head == pr.headSha && checks == pr.checks }
@@ -21,20 +17,10 @@ struct CachedFailedChecks {
   func isOutdated(by status: GitHubPoller.CachedPR) -> Bool { read < status.polled && !showsSameChecks(status) }
 
   /// Whether `status` shows that the same checks still fail with the same text. A missing mark shows nothing. A mark
-  /// does not show the text of a check, which names the owners that approved, so the verdicts must be the same too.
+  /// does not show the text of a check, which names the owners that approved, so the verdicts must have settled too.
   private func showsSameChecks(_ status: GitHubPoller.CachedPR) -> Bool {
     guard matches(status.pr), let mark, let seen = status.checkMark else { return false }
-    return mark == seen && verdicts == status.pr.verdicts && read >= textSettles
-  }
-
-  /// When an approval check has put `verdicts` in its text, for a read at `now` that follows `previous`. GitHub gives
-  /// no time for a dismissed review, so a change since `previous` counts from `now`.
-  static func textSettles(_ verdicts: [Review], after previous: CachedFailedChecks?, now: Int64) -> Int64 {
-    let settleMs: Int64 = 120_000
-    if let previous, let known = previous.verdicts {
-      return known == verdicts ? previous.textSettles : now + settleMs
-    }
-    return verdicts.map { $0.submittedAt.flatMap(Transcript.milliseconds) ?? now }.max().map { $0 + settleMs } ?? 0
+    return mark == seen && read >= status.verdictsSettled
   }
 }
 
@@ -79,10 +65,7 @@ extension GitHubPoller {
         else {
           throw APIError("GitHub failed to read the failed checks of \(id): \(GitHub.message(response))")
         }
-        let verdicts = due[id]!.pr.verdicts
-        let cached = CachedFailedChecks(
-          head: head, checks: checks, read: now, value: value, mark: mark, verdicts: verdicts,
-          textSettles: CachedFailedChecks.textSettles(verdicts, after: failedChecks[id], now: now))
+        let cached = CachedFailedChecks(head: head, checks: checks, read: now, value: value, mark: mark)
         failedChecks[id] = cached
         // The checks moved after the status read. Until the next status read, the PR shows a failure that may be the
         // approval check's alone.
@@ -101,10 +84,11 @@ extension GitHubPoller {
       && !settings.approvalChecks(of: pr.repo).isEmpty
   }
 
-  /// Whether the next status read of the PR should ask for its `CheckMark`. Without a mark in the last read of the
-  /// failed checks, there is nothing to compare it with.
+  /// Whether the next status read of the PR should ask for its `CheckMark`. The mark is of use only when the last
+  /// read of the failed checks has a mark too and came after the verdicts settled.
   func wantsCheckMark(_ read: CachedPR) -> Bool {
-    mayFailOnApproval(read.pr) && failedChecks[read.pr.id]?.mark != nil
+    guard mayFailOnApproval(read.pr), let cached = failedChecks[read.pr.id] else { return false }
+    return cached.mark != nil && cached.read >= read.verdictsSettled
   }
 
   /// Sets each PR's failed checks from the read that matches it. A status read rebuilds the PR without them. A read

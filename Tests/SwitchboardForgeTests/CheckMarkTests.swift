@@ -240,21 +240,13 @@ private func setting(_ path: ArraySlice<String>, of json: JSON, to value: JSON?)
   }
 
   /// An error can leave null in place of a field, such as a commit's `status`, which could hide a check.
-  @Test func aStatusResponseWithErrorsGivesNoMarks() {
-    let marks = GitHub.parseCheckMarks([
-      "data": ["nodes": [Self.node("PR_1", commit())]], "errors": [["message": "Something went wrong"]],
-    ])
-
-    #expect(marks.isEmpty)
-  }
-
   @Test(
     arguments: [
       ("another PR's error", ["nodes", 1, "commits"], true),
       ("an unreadable trunkConfig", ["nodes", 0, "repository", "trunkConfig"], true),
       ("an error under the commits", ["nodes", 0, "commits", "nodes", 0, "commit", "status"], false),
       ("an error under the verdicts", ["nodes", 0, "latestOpinionatedReviews"], false),
-      ("an error of the whole PR", ["nodes", 0], false),
+      ("an error of the whole PR", ["nodes", 0], false), ("an error without a path", .null, false),
     ] as [(String, JSON, Bool)])
   func onlyAnErrorThatCanHideACheckOrAVerdictDropsAPRsMark(_ label: String, _ path: JSON, _ hasMark: Bool) {
     let marks = GitHub.parseCheckMarks([

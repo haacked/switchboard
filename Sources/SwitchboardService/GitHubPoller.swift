@@ -144,8 +144,30 @@ final class GitHubPoller {
     var polled: Int64
     /// The mark of the head commit's checks in that read, when the read asked for it.
     var checkMark: CheckMark?
+    /// The time from which an approval check's text names the owners that `pr.verdicts` approve for, in ms. The check
+    /// updates its text a little after a review.
+    var verdictsSettled: Int64
     /// When sbd last applied a fact about the PR that came without a GitHub read, in ms. Nothing sets it yet.
     var factAt: Int64?
+
+    /// The `verdictsSettled` of a read at `polled` that follows `last`. GitHub gives no time for a dismissed review, so
+    /// a change since `last` counts from `polled`.
+    static func verdictsSettled(_ verdicts: [Review], after last: CachedPR?, polled: Int64) -> Int64 {
+      let settleMs: Int64 = 120_000
+      guard let last else {
+        return verdicts.map { $0.submittedAt.flatMap(Transcript.milliseconds) ?? polled }.max().map { $0 + settleMs }
+          ?? 0
+      }
+      // The status query doesn't read the teams. `applyCodeOwners` adds them later.
+      func withoutTeams(_ reviews: [Review]) -> [Review] {
+        reviews.map {
+          var review = $0
+          review.teams = nil
+          return review
+        }
+      }
+      return withoutTeams(verdicts) == withoutTeams(last.pr.verdicts) ? last.verdictsSettled : polled + settleMs
+    }
   }
 
   /// Caches a status read of a PR. The status query reads neither the merged base nor the Depot run. The PR
@@ -157,7 +179,8 @@ final class GitHubPoller {
     if let last, last.pr.base == pr.base { pr.mergedBase = last.pr.mergedBase }
     pr.depot = last?.pr.depot ?? recordedDepot.removeValue(forKey: pr.id)
     prs[pr.id] = CachedPR(
-      pr: pr, comments: comments, polled: polled, checkMark: checkMark, factAt: last?.factAt)
+      pr: pr, comments: comments, polled: polled, checkMark: checkMark,
+      verdictsSettled: CachedPR.verdictsSettled(pr.verdicts, after: last, polled: polled), factAt: last?.factAt)
   }
 
   /// What the poller knows about one session.

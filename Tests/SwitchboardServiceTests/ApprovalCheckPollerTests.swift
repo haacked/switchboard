@@ -48,9 +48,9 @@ private final class FailedChecksReads {
   }
 
   /// Puts a read of the failed checks from `read` in the poller's cache.
-  func cache(read: Int64, _ value: FailedChecks, mark: CheckMark? = nil, verdicts: [Review] = []) {
+  func cache(read: Int64, _ value: FailedChecks, mark: CheckMark? = nil) {
     poller.failedChecks["PR_7"] = CachedFailedChecks(
-      head: "head1", checks: "FAILURE", read: read, value: value, mark: mark, verdicts: verdicts)
+      head: "head1", checks: "FAILURE", read: read, value: value, mark: mark)
   }
 
   /// Caches a status read of the PR, whose rollup still fails.
@@ -69,6 +69,12 @@ private final class FailedChecksReads {
       _ = poller.readFailedChecks(all: all, now: now, stats: &stats)
       poller.applyFailedChecks()
     }
+  }
+
+  /// A status read at `now`, then the failed checks part of that poll.
+  func pollWithStatus(at now: Int64, mark: CheckMark?, verdicts: [Review] = []) {
+    readStatus(at: now, mark: mark, verdicts: verdicts)
+    poll(now: now)
   }
 
   static let lintFailed = FailedChecks(
@@ -289,11 +295,11 @@ private final class FailedChecksReads {
   func aChangedVerdictTakesAReadDespiteEqualMarks(
     _ label: String, _ before: [Review], _ after: [Review], _ requests: Int
   ) throws {
-    let r = try FailedChecksReads(polled: 4, answer: FailedChecksReads.answer())
-    r.cache(read: 4, FailedChecksReads.failed("SUCCESS"), mark: Self.mark, verdicts: before)
-    r.readStatus(at: 5, mark: Self.mark, verdicts: after)
+    let r = try FailedChecksReads(polled: 1_000, answer: FailedChecksReads.answer())
+    r.readStatus(at: 1_000, mark: Self.mark, verdicts: before)
+    r.cache(read: 121_000, FailedChecksReads.failed("SUCCESS"), mark: Self.mark)
 
-    r.poll(now: 5)
+    r.pollWithStatus(at: 151_000, mark: Self.mark, verdicts: after)
 
     #expect(r.count == requests, "\(label)")
   }
@@ -305,15 +311,12 @@ private final class FailedChecksReads {
   @Test func readsGoOnUntilTheApprovalChecksTextSettles() throws {
     let suites = FailedChecksReads.updated([FailedChecksReads.signOffSuite])
     let r = try FailedChecksReads(polled: 1_000, answer: FailedChecksReads.answer(suites: suites))
-    r.cache(read: 1_000, FailedChecksReads.failed("SUCCESS"), mark: Self.mark, verdicts: [Self.approval])
-    func poll(at now: Int64) {
-      r.readStatus(at: now, mark: Self.mark)
-      r.poll(now: now)
-    }
+    r.readStatus(at: 1_000, mark: Self.mark, verdicts: [Self.approval])
+    r.cache(read: 121_000, FailedChecksReads.failed("SUCCESS"), mark: Self.mark)
 
-    for now: Int64 in [31_000, 61_000, 150_999, 151_000] { poll(at: now) }
+    for now: Int64 in [151_000, 181_000, 270_999, 271_000] { r.pollWithStatus(at: now, mark: Self.mark) }
     #expect(r.count == 4)
-    poll(at: 181_000)
+    r.pollWithStatus(at: 301_000, mark: Self.mark)
     #expect(r.count == 4)
   }
 
@@ -324,8 +327,17 @@ private final class FailedChecksReads {
     ] as [(String, [Review], Int64)])
   func theFirstReadCountsFromTheNewestVerdict(_ label: String, _ verdicts: [Review], _ settles: Int64) throws {
     let approved = try #require(Transcript.milliseconds("2026-10-20T08:00:00Z"))
-    let found = CachedFailedChecks.textSettles(verdicts, after: nil, now: approved + 60_000)
+    let found = GitHubPoller.CachedPR.verdictsSettled(verdicts, after: nil, polled: approved + 60_000)
     #expect(found == (verdicts.isEmpty ? 0 : approved + settles), "\(label)")
+  }
+
+  @Test func theTeamsOfAVerdictAreNoChange() throws {
+    var read = Self.approval
+    read.teams = ["acme/platform"]
+    let r = try FailedChecksReads(polled: 1_000)
+    r.readStatus(at: 1_000, mark: Self.mark, verdicts: [read])
+    r.readStatus(at: 31_000, mark: Self.mark, verdicts: [Self.approval])
+    #expect(r.poller.prs["PR_7"]?.verdictsSettled == 121_000)
   }
 
   static let undated = Review(author: "bob", state: "APPROVED")
@@ -390,17 +402,15 @@ private final class FailedChecksReads {
       answer: FailedChecksReads.answer(suites: FailedChecksReads.updated([FailedChecksReads.signOffSuite])))
     let idleMs = r.poller.settings.idleMs
     r.cache(read: 1_000, FailedChecksReads.lintFailed, mark: Self.mark)
-    func poll(at now: Int64) {
-      r.readStatus(at: now, mark: Self.mark)
-      r.poll(now: now)
-    }
 
-    for now in [1_000 + idleMs / 3, 1_000 + idleMs / 3 * 2, 1_000 + idleMs - 1] { poll(at: now) }
+    for now in [1_000 + idleMs / 3, 1_000 + idleMs / 3 * 2, 1_000 + idleMs - 1] {
+      r.pollWithStatus(at: now, mark: Self.mark)
+    }
     #expect(r.count == 0)
-    poll(at: 1_000 + idleMs)
+    r.pollWithStatus(at: 1_000 + idleMs, mark: Self.mark)
     #expect(r.count == 1)
     #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
-    poll(at: 1_000 + idleMs * 2 - 1)
+    r.pollWithStatus(at: 1_000 + idleMs * 2 - 1, mark: Self.mark)
     #expect(r.count == 1)
   }
 
@@ -410,14 +420,12 @@ private final class FailedChecksReads {
     r.cache(read: 1_000, FailedChecksReads.failed("SUCCESS"), mark: Self.mark)
     let idle = 1_000 + r.poller.settings.idleMs
 
-    r.readStatus(at: idle, mark: Self.mark)
-    r.poll(now: idle)
+    r.pollWithStatus(at: idle, mark: Self.mark)
     let requests = r.count
     #expect(requests > 0)
     #expect(r.shown == FailedChecksReads.failed("SUCCESS", isOld: true))
 
-    r.readStatus(at: idle + 1, mark: Self.mark)
-    r.poll(now: idle + 1)
+    r.pollWithStatus(at: idle + 1, mark: Self.mark)
     #expect(r.count > requests)
   }
 
@@ -731,8 +739,7 @@ private final class MarkedPolls {
     for pr in prs {
       h.poller.store(pr, comments: [], polled: polled)
       h.poller.failedChecks[pr.id] = CachedFailedChecks(
-        head: pr.headSha, checks: pr.checks, read: polled, value: FailedChecksReads.failed("SUCCESS"), mark: mark,
-        verdicts: pr.verdicts)
+        head: pr.headSha, checks: pr.checks, read: polled, value: FailedChecksReads.failed("SUCCESS"), mark: mark)
     }
   }
 }
@@ -774,6 +781,17 @@ private final class MarkedPolls {
     _ = p.h.poller.poll(all: true)
 
     #expect(p.statusReads.map(\.asksForMarks) == [asks], "\(label)")
+  }
+
+  @Test func aStatusReadAsksForNoMarksWhileTheVerdictsSettle() throws {
+    var pr = MarkedPolls.pr("PR_7")
+    pr.verdicts = [Review(author: "alice", state: "APPROVED")]
+    let p = try MarkedPolls([pr])
+    try p.readBefore([pr])
+
+    _ = p.h.poller.poll(all: true)
+
+    #expect(p.statusReads.map(\.asksForMarks) == [false])
   }
 
   /// A check still ran at the last read of the failed checks, so a mark would have nothing to match.
