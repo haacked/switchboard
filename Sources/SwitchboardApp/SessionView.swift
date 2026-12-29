@@ -173,6 +173,7 @@ struct SessionView: View {
         model.shownSession = nil
       }
     }
+    .task(id: BoardModel.conversationLogKey(session)) { model.loadConversationLog(session) }
     .task(id: TerminalOpen(session, retry: ui.terminalRetry)) {
       // `open` refuses a session whose worktree is gone, set aside, or waits for a resume.
       guard session.hasTerminals else { return connection.dropTerminals() }
@@ -253,7 +254,9 @@ struct SessionView: View {
           onExit: session.host == nil ? nil : { [started = Date()] in reattachRemote(terminals, started: started) },
           takesFocus: model.terminalFocus == session.id,
           onFocus: { [model, id = session.id] in model.releaseTerminalFocus(id) }, newlineOnShiftReturn: true,
-          loadBlockSources: { [model, id = session.id] done in model.loadBlockSources(id, then: done) },
+          loadBlockSources: { [model, id = session.id, kind = session.kind] done in
+            model.loadBlockSources(id, kind: kind, then: done)
+          },
           stopped: session.showsStoppedClaude,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,
