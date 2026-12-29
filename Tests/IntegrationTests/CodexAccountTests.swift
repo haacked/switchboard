@@ -187,6 +187,16 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: "\(sbd.userHome)/.codex-work"))
   }
 
+  /// claude stores the login under the USER it gets, and sbd reads the item of config.env's USER.
+  @Test func addPrintsAClaudeLoginLineThatSetsTheUSEROfConfigEnv() throws {
+    let sbd = try Instance.discovering()
+    try sbd.restart(setting: "env", to: ["USER": "zoe"])
+
+    let out = try sbd.sb(["account", "add", "work", "--agent", "claude"], env: sbd.userHomeEnvironment)
+
+    #expect(out.contains("USER='zoe' CLAUDE_CONFIG_DIR="), "\(out)")
+  }
+
   /// A name becomes part of a folder name in the home. `add` refuses a name
   /// that would escape `~/.codex-<name>` or `~/.claude-<name>`, or that `sb`
   /// could read as a flag, both from the CLI and in the raw request.

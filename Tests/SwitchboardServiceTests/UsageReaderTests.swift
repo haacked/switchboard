@@ -328,3 +328,91 @@ import Testing
       env == ["PATH": "/sbd/bin", "HOME": "/sbd", "USER": "zoe", "CLAUDE_CONFIG_DIR": "/accounts/A"])
   }
 }
+
+/// What a read of claude's Keychain item says about the login, as claude 2.1.358 decides it.
+@Suite struct UsageReaderItemLogin {
+  static let login = #"{"claudeAiOauth":{"accessToken":"item-token","expiresAt":4102444800000}}"#
+  static let security = "/usr/bin/security"
+
+  @Test(arguments: [login, login + "\n", " \(login) "])
+  func anItemWithALoginGivesTheLogin(_ item: String) {
+    #expect(
+      UsageReader.itemLogin(.found(item), timedOut: false, security: Self.security)
+        == .login(token: "item-token", expiresAt: 4_102_444_800_000))
+  }
+
+  @Test(arguments: [
+    "{}", "[]", " {} \n", #"{"mcpOAuth":{"server":{"accessToken":"mcp-token"}}}"#,
+    #"{"claudeAiOauth":{"accessToken":"","expiresAt":4102444800000}}"#,
+  ])
+  func anItemOfJSONWithoutALoginIsSignedOut(_ item: String) {
+    #expect(UsageReader.itemLogin(.found(item), timedOut: false, security: Self.security) == .signedOut)
+  }
+
+  @Test(arguments: ["", "\n", "not json", #"{"claudeAiOauth":{"accessToken":"cut"#, "null", "null\n"])
+  func anItemThatIsNoJSONValueLeavesTheCredentialsFileInUse(_ item: String) {
+    #expect(UsageReader.itemLogin(.found(item), timedOut: false, security: Self.security) == .noItem)
+  }
+
+  @Test func aFinishedReadWithoutAnItemLeavesTheCredentialsFileInUse() {
+    #expect(UsageReader.itemLogin(.notFound, timedOut: false, security: Self.security) == .noItem)
+  }
+
+  @Test func aFailedReadSaysNothingAboutTheLogin() {
+    #expect(
+      UsageReader.itemLogin(.failed("status 51", stdout: Self.login), timedOut: false, security: Self.security)
+        == .unread("status 51"))
+    #expect(
+      UsageReader.itemLogin(.cannotRun(APIError("no such file")), timedOut: false, security: Self.security)
+        == .unread("no such file"))
+  }
+
+  /// A read that outlasted its limit can hold cut output with any status.
+  @Test(arguments: [
+    Keychain.Read.found("{}"), .found(login), .found(""), .found("null"), .notFound,
+    .failed("status 51", stdout: ""),
+  ])
+  func aReadThatTimedOutSaysNothingAboutTheLogin(_ read: Keychain.Read) {
+    #expect(
+      UsageReader.itemLogin(read, timedOut: true, security: Self.security)
+        == .unread("/usr/bin/security did not answer within 10 s"))
+  }
+}
+
+/// The sign-in command that sbd prints sets the USER that picks the Keychain item, when config.env has one.
+@Suite struct UsageReaderLoginCommand {
+  @Test(arguments: [
+    (folder: "/accounts/A", configured: nil as String?, expected: "CLAUDE_CONFIG_DIR='/accounts/A' claude"),
+    (folder: "/accounts/A", configured: "zoe", expected: "USER='zoe' CLAUDE_CONFIG_DIR='/accounts/A' claude"),
+    (folder: "~/.claude", configured: nil, expected: "claude"),
+    (folder: "~/.claude", configured: "zoe", expected: "USER='zoe' claude"),
+    (folder: "/accounts/A", configured: "", expected: "USER='' CLAUDE_CONFIG_DIR='/accounts/A' claude"),
+    (folder: "/accounts/A", configured: "z o'e", expected: #"USER='z o'\''e' CLAUDE_CONFIG_DIR='/accounts/A' claude"#),
+    (
+      folder: "/accounts/A", configured: "zoe/",
+      expected: "USER=\(shellQuote("zoe/".expandingTilde)) CLAUDE_CONFIG_DIR='/accounts/A' claude"
+    ),
+    (
+      folder: "/accounts/A", configured: "~/zoe",
+      expected: "USER=\(shellQuote("~/zoe".expandingTilde)) CLAUDE_CONFIG_DIR='/accounts/A' claude"
+    ),
+  ])
+  func theCommandSetsTheUSEROfConfigEnv(folder: String, configured: String?, expected: String) {
+    let command = UsageReader.loginCommand(
+      ClaudeAccount(folder: folder), claude: "claude",
+      configured: configured.map { ["USER": $0, "PATH": "/config/bin"] } ?? ["PATH": "/config/bin"])
+
+    #expect(command == expected)
+  }
+
+  /// The printed USER is the one that the Keychain read and the refresh use.
+  @Test(arguments: ["zoe", "", "zoe/", "~/zoe", "z o'e"])
+  func theCommandNamesTheUSEROfTheKeychainRead(_ configured: String) {
+    let account = ClaudeAccount(folder: "/accounts/A")
+    let user = UsageReader.claudeEnvironment(account, base: ["USER": "sbd"], configured: ["USER": configured])["USER"]!
+
+    #expect(
+      UsageReader.loginCommand(account, claude: "claude", configured: ["USER": configured]).hasPrefix(
+        "USER=\(shellQuote(user)) "))
+  }
+}

@@ -140,7 +140,7 @@ final class UsageReader: @unchecked Sendable {
   /// The account's access token. A token that expires within a minute is
   /// refreshed first, through claude.
   private func accessToken(_ account: ClaudeAccount) throws -> String {
-    let login = account.command(service.config.claude)
+    let login = Self.loginCommand(account, claude: service.config.claude, configured: service.config.env)
     guard var creds = try credentials(account) else { throw SignedOut(login: login) }
     if expiresSoon(creds.expiresAt) {
       refresh(account)
@@ -163,27 +163,20 @@ final class UsageReader: @unchecked Sendable {
   /// The credentials that claude itself uses, or nil when it has none. They
   /// come from the login keychain, else from .credentials.json. The keychain
   /// can hold items of the same service under other accounts, so the lookup
-  /// names claude's. When that item holds JSON other than null, claude ignores
-  /// the file, even when the item has no login. It throws when the keychain
-  /// read fails for a reason other than a missing item and the file holds no
-  /// login, because a locked keychain does not mean the account signed out.
+  /// names claude's. It throws when the keychain read fails for a reason other
+  /// than a missing item and the file holds no login, because a locked
+  /// keychain does not mean the account signed out.
   private func credentials(_ account: ClaudeAccount) throws -> (token: String, expiresAt: Int64?)? {
     var keychainFailure: String?
     if settings.keychain {
       let user = ClaudeAccount.keychainAccount(environment: claudeEnvironment(account))
-      switch Keychain.genericPassword(service: account.keychainService, account: user, security: settings.security).read
-      {
-      case .found(let stdout):
-        let data = Data(stdout.utf8)
-        if let item = try? JSONCoding.decoder.decode(JSON.self, from: data), item != .null {
-          return Usage.credentials(from: data)
-        }
-      case .notFound:
-        break
-      case .failed(let reason, _):
-        keychainFailure = reason
-      case .cannotRun(let error):
-        keychainFailure = "\(error)"
+      let (read, timedOut) = Keychain.genericPassword(
+        service: account.keychainService, account: user, security: settings.security)
+      switch Self.itemLogin(read, timedOut: timedOut, security: settings.security) {
+      case .login(let token, let expiresAt): return (token, expiresAt)
+      case .signedOut: return nil
+      case .noItem: break
+      case .unread(let reason): keychainFailure = reason
       }
     }
     if let creds = FileManager.default.contents(atPath: account.credentialsFile).flatMap(
@@ -193,6 +186,31 @@ final class UsageReader: @unchecked Sendable {
     }
     if let keychainFailure { throw APIError("could not read the login from the keychain: \(keychainFailure)") }
     return nil
+  }
+
+  /// What a read of claude's keychain item says about the account's login.
+  enum ItemLogin: Equatable {
+    case login(token: String, expiresAt: Int64?)
+    /// The item holds JSON other than null without a login. claude then ignores .credentials.json.
+    case signedOut
+    /// The keychain has no item, or the item holds no JSON value or null. claude then reads .credentials.json.
+    case noItem
+    /// The read failed, so it says nothing about the login.
+    case unread(String)
+  }
+
+  /// A read that timed out is a failed read, because its output can be cut short whatever its status.
+  static func itemLogin(_ read: Keychain.Read, timedOut: Bool, security: String) -> ItemLogin {
+    if timedOut { return .unread("\(security) did not answer within 10 s") }
+    switch read {
+    case .found(let stdout):
+      let data = Data(stdout.utf8)
+      guard let item = try? JSONCoding.decoder.decode(JSON.self, from: data), item != .null else { return .noItem }
+      return Usage.credentials(from: data).map { .login(token: $0.token, expiresAt: $0.expiresAt) } ?? .signedOut
+    case .notFound: return .noItem
+    case .failed(let reason, _): return .unread(reason)
+    case .cannotRun(let error): return .unread("\(error)")
+    }
   }
 
   /// Why `security find-generic-password` failed, or nil when it succeeded or
@@ -211,6 +229,15 @@ final class UsageReader: @unchecked Sendable {
 
   private func claudeEnvironment(_ account: ClaudeAccount) -> [String: String] {
     Self.claudeEnvironment(account, base: ProcessInfo.processInfo.environment, configured: service.config.env)
+  }
+
+  /// The command line that signs `account` in, for the user to copy. It sets the USER of `configured`, which is
+  /// config.env, as `claudeEnvironment` does. The user's terminal can have another USER, and claude stores the login
+  /// in the keychain item of the USER it gets.
+  static func loginCommand(_ account: ClaudeAccount, claude: String, configured: [String: String]) -> String {
+    let command = account.command(claude)
+    guard let user = configured["USER"] else { return command }
+    return "USER=\(shellQuote(user.expandingTilde)) \(command)"
   }
 
   /// The environment of the claude that refreshes `account`: `base`, then the USER of `configured`, which is

@@ -169,21 +169,36 @@ private struct KeychainInstance {
     #expect(fake.requests.isEmpty)
   }
 
+  /// `security` exits 0 with `{}`, which alone means signed out, while a child keeps its stdout open.
+  @Test func aKeychainReadThatTimedOutLeavesTheCredentialsFileInUse() throws {
+    let fake = try FakeUsage()
+    let test = try KeychainInstance(fake, user: "zoe")
+    try test.security.stall(stdout: "{}")
+    try test.sbd.signIn("A", token: "file-token")
+
+    let a = try test.sbd.usage(of: "A")
+
+    #expect(a.error == nil)
+    #expect(a.signedOut == nil)
+    #expect(fake.requests.map(\.authorization) == ["Bearer file-token"])
+  }
+
   // MARK: USER
 
   /// The `claude-code-user` item is the one that claude uses when USER is empty.
   @Test func anSbdWithAnEmptyUSERReadsTheItemOfTheRealUser() throws {
     let fake = try FakeUsage()
     let test = try KeychainInstance(fake, user: "")
+    let user = ClaudeAccount.keychainAccount(environment: ["USER": NSUserName()])
     try test.seed("claude-code-user", Instance.login(token: "other-token"))
-    try test.seed(NSUserName(), Instance.login(token: "user-token"))
+    try test.seed(user, Instance.login(token: "user-token"))
 
     let a = try test.sbd.usage(of: "A")
 
     #expect(a.error == nil)
     #expect(a.limits.map(\.percent) == [47, 20, 0])
     #expect(fake.requests.map(\.authorization) == ["Bearer user-token"])
-    #expect(test.lookups == [NSUserName()])
+    #expect(test.lookups == [user])
   }
 
   @Test func anSbdWithAnEmptyUSERGivesClaudeTheRealUser() throws {
@@ -215,5 +230,17 @@ private struct KeychainInstance {
     #expect(test.lookups == ["zoe"])
     #expect(test.users(running: "mcp get") == ["zoe"])
     #expect(test.users(running: "--session-id \(s.claudeSessionId)") == ["zoe"])
+  }
+
+  /// A terminal can have another USER than config.env, and claude stores the login under the USER it gets.
+  @Test func theSignInCommandOfASignedOutAccountSetsTheUSEROfConfigEnv() throws {
+    let fake = try FakeUsage()
+    let test = try KeychainInstance(fake, user: "other", env: ["USER": "zoe"])
+    try test.seed("other", Instance.login(token: "other-token"))
+
+    let a = try test.sbd.usage(of: "A")
+
+    #expect(a.signedOut == true)
+    #expect(a.error?.contains("run `USER='zoe' CLAUDE_CONFIG_DIR=") == true, "\(a.error ?? "nil")")
   }
 }
