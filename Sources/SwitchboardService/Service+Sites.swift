@@ -260,7 +260,8 @@ extension Service {
   /// Takes the site's answered snapshot unless sbd started or killed a pane there after the read began, or
   /// holds a snapshot that it read later. A nil snapshot means that a read got no answer: the site's sessions
   /// then read `.unknown`. `deliverPending` gives up while they do and leaves no timer, so the snapshot that ends that
-  /// starts it again.
+  /// starts it again. In a read that began before a session's last SessionStart arrived, it shows that session's dead or
+  /// missing Claude pane as alive.
   func install(_ s: Snapshot?, onSite key: SiteKey) {
     guard var s else {
       siteStates[key]?.snapshot = nil

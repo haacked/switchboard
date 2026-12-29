@@ -64,9 +64,9 @@ private let claude = BackgroundJobCountTests.claude
       }
     }
 
-    /// Applies a hook that the host's shim sent.
-    func hook(_ kind: String, _ fields: [String: JSON] = [:]) throws {
-      let digits = String(nowMs() * 1_000_000)
+    /// Applies a hook that the host's shim sent when the host's clock read `clock`.
+    func hook(_ kind: String, _ fields: [String: JSON] = [:], clock: Int64 = nowMs()) throws {
+      let digits = String(clock * 1_000_000)
       let hookId = try #require(
         HostEventID(
           "\(String(repeating: "0", count: 20 - digits.count))\(digits)-77-\(kind == "Stop" ? "a1b2" : "c3d4")")
@@ -171,8 +171,8 @@ private let claude = BackgroundJobCountTests.claude
     }
 
     /// Starts a turn of a claude that something other than sbd started in the pane.
-    func startOnHost() throws {
-      try hook("SessionStart", ["source": "resume"])
+    func startOnHost(clock: Int64 = nowMs()) throws {
+      try hook("SessionStart", ["source": "resume"], clock: clock)
       record("UserPromptSubmit", ["prompt": "Run it."])
     }
 
@@ -865,13 +865,15 @@ private let claude = BackgroundJobCountTests.claude
     }
   }
 
-  /// The read began before the start and its answer arrives after it.
-  @Test(arguments: goneReads)
-  func aReadThatWasUnderWayAtAStartOnTheHostRecordsNoExit(_ gone: Read) throws {
+  /// The read began before the start and its answer arrives after it. The host's clock is `behind` ms slow. sbd raises
+  /// the SessionStart of a slow host to the time of the session's last event, which is no later than the read.
+  @Test(arguments: goneReads, [Int64(0), 60_000])
+  func aReadThatWasUnderWayAtAStartOnTheHostRecordsNoExit(_ gone: Read, behind: Int64) throws {
     try withHostTurn { b in
       b.read(.noJob, at: nowMs() - 5_000)
-      let began = nowMs() - 1_000
-      try b.startOnHost()
+      let began = nowMs()
+      try #require(waitUntil(seconds: 5) { nowMs() > began })
+      try b.startOnHost(clock: nowMs() - behind)
       try b.stop(.shell)
 
       b.read(gone, at: began)
