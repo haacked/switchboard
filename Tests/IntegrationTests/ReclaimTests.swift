@@ -141,7 +141,7 @@ private func reclaimableSession(
   _ sbd: Instance, branch: String = "haacked/feature", stopped: Bool = true, nodeModules: Bool = true
 ) throws -> SessionSummary {
   let s = try sbd.worktreeSession(sbd.widgets, branch: branch)
-  try #require(try sbd.get(s.id).repository == repository)
+  try sbd.waitFor(s.id, "sbd's read of the repository") { $0.repository == repository }
   _ = try sbd.client.terminals(s.id)
   if nodeModules {
     try write("\(s.cwd)/node_modules/left-pad/index.js", "module.exports = pad")
