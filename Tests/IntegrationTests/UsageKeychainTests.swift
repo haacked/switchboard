@@ -244,14 +244,13 @@ private struct KeychainInstance {
     #expect(a.error?.contains("run `USER='zoe' CLAUDE_CONFIG_DIR=") == true, "\(a.error ?? "nil")")
   }
 
-  /// A terminal without USER starts a claude that stores the login under `unknown`, which sbd does not read.
-  @Test func theSignInCommandOfAnSbdWithAnEmptyUSERSetsTheRealUser() throws {
+  /// sbd restores the login name, which a terminal normally has as its USER, so the command sets none.
+  @Test func theSignInCommandOfAnSbdWithAnEmptyUSERSetsNoUSER() throws {
     let test = try KeychainInstance(try FakeUsage(), user: "")
 
     let a = try test.sbd.usage(of: "A")
 
     #expect(a.signedOut == true)
-    #expect(
-      a.error?.contains("run `USER=\(shellQuote(NSUserName())) CLAUDE_CONFIG_DIR=") == true, "\(a.error ?? "nil")")
+    #expect(a.error?.contains("run `CLAUDE_CONFIG_DIR=") == true, "\(a.error ?? "nil")")
   }
 }

@@ -379,19 +379,33 @@ import Testing
   }
 }
 
-/// The sign-in command that sbd prints sets the USER that picks the Keychain item, from config.env or from sbd.
+/// The sign-in command that sbd prints sets the USER that picks the Keychain item when config.env sets one, or when
+/// sbd's USER is not the login name.
 @Suite struct UsageReaderLoginCommand {
-  /// sbd's own USER is `alex` in each row but the last two.
+  /// The login name is `alex`. `base` is sbd's own USER.
   @Test(arguments: [
     (
       folder: "/accounts/A", base: "alex" as String?, configured: nil as String?,
+      expected: "CLAUDE_CONFIG_DIR='/accounts/A' claude"
+    ),
+    (
+      folder: "/accounts/A", base: "sam", configured: nil,
+      expected: "USER='sam' CLAUDE_CONFIG_DIR='/accounts/A' claude"
+    ),
+    (folder: "~/.claude", base: "sam", configured: nil, expected: "USER='sam' claude"),
+    (
+      folder: "/accounts/A", base: "alex", configured: "alex",
+      expected: "USER='alex' CLAUDE_CONFIG_DIR='/accounts/A' claude"
+    ),
+    (
+      folder: "/accounts/A", base: "sam", configured: "alex",
       expected: "USER='alex' CLAUDE_CONFIG_DIR='/accounts/A' claude"
     ),
     (
       folder: "/accounts/A", base: "alex", configured: "zoe",
       expected: "USER='zoe' CLAUDE_CONFIG_DIR='/accounts/A' claude"
     ),
-    (folder: "~/.claude", base: "alex", configured: nil, expected: "USER='alex' claude"),
+    (folder: "~/.claude", base: "alex", configured: nil, expected: "claude"),
     (folder: "~/.claude", base: "alex", configured: "zoe", expected: "USER='zoe' claude"),
     (
       folder: "/accounts/A", base: "alex", configured: "",
@@ -419,18 +433,19 @@ import Testing
     ),
     (folder: "/accounts/A", base: nil, configured: nil, expected: "CLAUDE_CONFIG_DIR='/accounts/A' claude"),
   ])
-  func theCommandSetsTheUSEROfTheKeychainRead(
+  func theCommandSetsUSERWhenConfigEnvOrSbdHasAnother(
     folder: String, base: String?, configured: String?, expected: String
   ) {
     let command = UsageReader.loginCommand(
       ClaudeAccount(folder: folder), claude: "claude",
       base: base.map { ["USER": $0, "HOME": "/home"] } ?? ["HOME": "/home"],
-      configured: configured.map { ["USER": $0, "PATH": "/config/bin"] } ?? ["PATH": "/config/bin"])
+      configured: configured.map { ["USER": $0, "PATH": "/config/bin"] } ?? ["PATH": "/config/bin"],
+      loginName: "alex")
 
     #expect(command == expected)
   }
 
-  /// The printed USER is the one that the Keychain read and the refresh use.
+  /// A printed USER is the one that the Keychain read and the refresh use.
   @Test(arguments: [nil, "zoe", "", "zoe/", "~/zoe", "z o'e"] as [String?])
   func theCommandNamesTheUSEROfTheKeychainRead(_ configured: String?) {
     let account = ClaudeAccount(folder: "/accounts/A")
@@ -438,7 +453,9 @@ import Testing
     let user = UsageReader.claudeEnvironment(account, base: ["USER": "sbd"], configured: configured)["USER"]!
 
     #expect(
-      UsageReader.loginCommand(account, claude: "claude", base: ["USER": "sbd"], configured: configured).hasPrefix(
-        "USER=\(shellQuote(user)) "))
+      UsageReader.loginCommand(
+        account, claude: "claude", base: ["USER": "sbd"], configured: configured, loginName: "alex"
+      )
+      .hasPrefix("USER=\(shellQuote(user)) "))
   }
 }

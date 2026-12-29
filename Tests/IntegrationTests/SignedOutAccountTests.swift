@@ -10,12 +10,12 @@ import Testing
     try JSONCoding.decode([AccountInfo].self, from: try sbd.sb("account", "--json")).filter(\.active).map(\.folder)
   }
 
-  /// The wording of UsageReader's `SignedOut` error for the account. The command sets sbd's USER, which sbd takes from
-  /// this process, or from the OS when this process has none.
+  /// The wording of UsageReader's `SignedOut` error for the account. sbd takes its USER from this process, and the
+  /// command sets it when it is not the login name.
   func login(_ sbd: Instance, _ account: String) -> String {
-    let inherited = ProcessInfo.processInfo.environment["USER"] ?? ""
-    let user = shellQuote(inherited.isEmpty ? NSUserName() : inherited)
-    return "run `USER=\(user) \(ClaudeAccount(folder: sbd.account(account)).command(Instance.stub))` and /login"
+    let user = ProcessInfo.processInfo.environment["USER"] ?? ""
+    let prefix = user.isEmpty || user == NSUserName() ? "" : "USER=\(shellQuote(user)) "
+    return "run `\(prefix)\(ClaudeAccount(folder: sbd.account(account)).command(Instance.stub))` and /login"
   }
 
   /// Checks that the refusal gives the login command and names the account

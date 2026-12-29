@@ -233,14 +233,19 @@ final class UsageReader: @unchecked Sendable {
     Self.claudeEnvironment(account, base: ProcessInfo.processInfo.environment, configured: service.config.env)
   }
 
-  /// The command line that signs `account` in, for the user to copy. It sets the USER that `claudeEnvironment` gives
-  /// the keychain read. The user's terminal can have another USER or none, and claude stores the login in the keychain
-  /// item of the USER it gets. `base` is sbd's environment, which always has a USER.
+  /// The command line that signs `account` in, for the user to copy. claude stores the login in the keychain item of
+  /// the USER it gets. The command sets the USER that `claudeEnvironment` gives the keychain read when config.env, which
+  /// is `configured`, sets one, or when the USER of `base` is not `loginName`. `base` is sbd's environment, which always
+  /// has a USER. In other cases the user's terminal normally has the same USER, and a longer command wraps sooner in
+  /// `sb`.
   static func loginCommand(
-    _ account: ClaudeAccount, claude: String, base: [String: String], configured: [String: String]
+    _ account: ClaudeAccount, claude: String, base: [String: String], configured: [String: String],
+    loginName: String = NSUserName()
   ) -> String {
     let command = account.command(claude)
-    guard let user = claudeEnvironment(account, base: base, configured: configured)["USER"] else { return command }
+    guard configured["USER"] != nil || base["USER"] != loginName,
+      let user = claudeEnvironment(account, base: base, configured: configured)["USER"]
+    else { return command }
     return "USER=\(shellQuote(user)) \(command)"
   }
 

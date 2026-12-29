@@ -197,16 +197,21 @@ import Testing
     #expect(out.contains("USER='zoe' CLAUDE_CONFIG_DIR="), "\(out)")
   }
 
-  /// Without a USER in config.env, sbd reads the item of its own USER, which the terminal can lack.
-  @Test func addPrintsAClaudeLoginLineThatSetsTheUSEROfSbd() throws {
+  /// Without a USER in config.env, sbd reads the item of its own USER. The line sets it only when it is not the login
+  /// name.
+  @Test(arguments: [true, false])
+  func addPrintsAClaudeLoginLineThatSetsAUSEROfSbdOtherThanTheLoginName(other: Bool) throws {
+    let user = other ? "\(NSUserName())-other" : NSUserName()
     let sbd = try Instance.discovering()
     sbd.stopSbd()
-    sbd.sbdEnvironment["USER"] = "zoe"
+    sbd.sbdEnvironment["USER"] = user
     try sbd.startSbd()
 
     let out = try sbd.sb(["account", "add", "work", "--agent", "claude"], env: sbd.userHomeEnvironment)
 
-    #expect(out.contains("USER='zoe' CLAUDE_CONFIG_DIR="), "\(out)")
+    #expect(out.contains("CLAUDE_CONFIG_DIR="), "\(out)")
+    #expect(out.contains("USER=\(shellQuote(user)) CLAUDE_CONFIG_DIR=") == other, "\(out)")
+    #expect(out.contains("USER=") == other, "\(out)")
   }
 
   /// A name becomes part of a folder name in the home. `add` refuses a name
