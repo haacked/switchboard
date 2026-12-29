@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import SwitchboardCore
 @testable import SwitchboardService
@@ -41,6 +42,16 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
     return plan
   }
 
+  private static let outcomes = OSAllocatedUnfairLock<[UInt64: LifecycleOutcome]>(initialState: [:])
+
+  /// What the plan led to. Several tests change the evidence of one run, so each plan runs once.
+  func outcome() throws -> LifecycleOutcome {
+    if let outcome = Self.outcomes.withLock({ $0[seed] }) { return outcome }
+    let outcome = try LifecycleOutcome.of(plan)
+    Self.outcomes.withLock { $0[seed] = outcome }
+    return outcome
+  }
+
   func violations(in outcome: LifecycleOutcome) -> [LifecycleViolation] {
     outcome.violations.filter { $0.session == session && $0.token == token }
   }
@@ -54,7 +65,7 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
   /// Without any one part of the evidence, or with another cause in its place, the failure matches no record.
   @Test(arguments: sequences)
   private func aKnownSequenceFailsAsItsRecordSaysAndNeedsEachPart(_ sequence: KnownSequence) throws {
-    let outcome = try LifecycleOutcome.of(sequence.plan)
+    let outcome = try sequence.outcome()
     #expect(outcome.harnessErrors == [])
     expectKnownIssue(sequence, outcome)
 
@@ -103,6 +114,13 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
     #expect(after == before)
   }
 
+  /// Runs a command of this Mac's tmux that sbd did not send.
+  private func tmux(_ world: LifecycleWorld, _ args: [String], input: Data? = nil) -> CommandResult {
+    let mac = world.mac
+    let server = ["-S", "\(mac.sbFolder)/tmux.sock", "-f", "\(mac.sbFolder)/tmux.conf"]
+    return world.run(mac.tmuxPath, server + args, input: input, on: mac)
+  }
+
   /// `decided` and `readEmpty` say what sbd's paste went by, and not what another command of tmux did.
   @Test func aPasteTellsWhenSbdDecidedAndWhetherItReadTheBox() throws {
     try Simulation.onItsThread { sim in
@@ -111,12 +129,9 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
       let asked = sim.now
       run.perform([LifecycleStep(.send, 2), LifecycleStep(.advance(milliseconds: 1000))])
       let pasting = try #require(run.events("s1").last { $0.kind == "pasting" })
-      let mac = run.world.mac
-      let args = ["-S", "\(mac.sbFolder)/tmux.sock", "-f", "\(mac.sbFolder)/tmux.conf"]
-      let load = args + ["load-buffer", "-b", "sb-s1", "-"]
-      #expect(run.world.run(mac.tmuxPath, load, input: Data("typed".utf8), on: mac).status == 0)
-      let paste = args + ["paste-buffer", "-b", "sb-s1", "-t", "=s1-claude:"]
-      #expect(run.world.run(mac.tmuxPath, paste, input: nil, on: mac).status == 0)
+      let load = ["load-buffer", "-b", "sb-s1", "-"]
+      #expect(tmux(run.world, load, input: Data("typed".utf8)).status == 0)
+      #expect(tmux(run.world, ["paste-buffer", "-b", "sb-s1", "-t", "=s1-claude:"]).status == 0)
       let pastes = try #require(run.world.history["s1"]?.launches.last?.pastes)
       #expect(pastes.map(\.readEmpty) == [true, false])
       #expect(asked <= pastes[0].decided && pastes[0].decided < pasting.t)
@@ -127,7 +142,7 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
   /// sbd can die between the save of a wait and its `wait` event, as in seed 592.
   @Test func aWaitNeedsOnlyTheEventOfItsEnd() throws {
     let sequence = try #require(sequences.first { $0.known == .waitSaveCrash })
-    let outcome = try LifecycleOutcome.of(sequence.plan)
+    let outcome = try sequence.outcome()
     let violation = try #require(sequence.violations(in: outcome).first)
     var evidence = try #require(outcome.evidence.first)
     evidence.remove("wait")
@@ -142,9 +157,7 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
         defer { run.close() }
         run.perform([LifecycleStep(.send, 2), LifecycleStep(.advance(milliseconds: 1000))])
         if closes {
-          let mac = run.world.mac
-          let args = ["-S", "\(mac.sbFolder)/tmux.sock", "-f", "\(mac.sbFolder)/tmux.conf", "kill-session", "-t"]
-          #expect(run.world.run(mac.tmuxPath, args + ["=s1-claude"], input: nil, on: mac).status == 0)
+          #expect(tmux(run.world, ["kill-session", "-t", "=s1-claude"]).status == 0)
         } else {
           run.claude("s1") { run.world.end($0, reports: false) }
         }
@@ -161,7 +174,7 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
     (1_004_866, "lost answer of kill that ran"),
   ]) func aFaultCountsOnlyForTheSessionThatItStruck(_ seed: UInt64, _ effect: String) throws {
     let sequence = try #require(sequences.first { $0.seed == seed })
-    let evidence = try #require(LifecycleOutcome.of(sequence.plan).evidence.first)
+    let evidence = try #require(sequence.outcome().evidence.first)
     for (id, session) in evidence.sessions {
       #expect(session.strikes.contains { $0.effect == effect } == (id == sequence.session), "\(id)")
     }
@@ -199,7 +212,7 @@ private struct OtherEvidence: Sendable, CustomTestStringConvertible {
   /// The record that the sequence's failure matches before and after the change.
   func known() throws -> (before: LifecycleKnownFailure?, after: LifecycleKnownFailure?) {
     let sequence = try #require(sequence)
-    let outcome = try LifecycleOutcome.of(sequence.plan)
+    let outcome = try sequence.outcome()
     let i = try #require(outcome.violations.firstIndex { $0.session == sequence.session && $0.token == sequence.token })
     var evidence = outcome.evidence[i]
     let before = evidence.known(outcome.violations[i])

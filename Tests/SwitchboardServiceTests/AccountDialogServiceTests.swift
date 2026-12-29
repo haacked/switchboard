@@ -22,10 +22,7 @@ import Testing
   }
 
   /// The screen of claude's empty prompt box.
-  static let promptScreen: String = {
-    let rule = String(repeating: "─", count: 60)
-    return ["⏺ Done: first", rule, "❯\u{A0}", rule, "  ? for shortcuts"].joined(separator: "\n")
-  }()
+  static let promptScreen = promptBoxScreen()
 
   /// Adds a session that sbd moved to another account and resumed without a prompt, whose claude reported
   /// SessionStart. It returns the launch.

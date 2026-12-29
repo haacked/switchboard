@@ -25,6 +25,9 @@ struct LifecycleShrinker {
   private(set) var best: LifecycleFailure
   /// How many more plans it may run.
   private(set) var budget: Int
+  /// The plans that did not fail the same way. `best` only moves to patterns with the same causes or fewer, so they
+  /// don't match a later one either.
+  private var rejected: [LifecyclePlan] = []
 
   init(_ failure: LifecycleFailure, budget: Int = 400, run: @escaping Run = LifecycleShrinker.simulate) {
     best = failure
@@ -39,14 +42,17 @@ struct LifecycleShrinker {
 
   /// Keeps the plan when it fails the same way.
   private mutating func keeps(_ plan: LifecyclePlan) throws -> Bool {
-    guard budget > 0, plan != best.plan else { return false }
+    guard budget > 0, plan != best.plan, !rejected.contains(plan) else { return false }
     budget -= 1
     guard
       let same = try run(plan).first(where: {
         LifecycleViolation.same($0.violation, best.violation) && best.pattern.covers($0.pattern)
           && $0.known == best.known
       })
-    else { return false }
+    else {
+      rejected.append(plan)
+      return false
+    }
     best = same
     return true
   }
@@ -111,7 +117,8 @@ struct LifecycleShrinker {
     return false
   }
 
-  /// The violation, its cause, the short plan, how to run the seed again, and what to do when an unknown failure does not come back.
+  /// The violation, its cause, the short plan, and how to run the seed again. For an unknown failure, it also says what to
+  /// do when the failure does not come back.
   func report(of original: LifecycleFailure) -> String {
     let report = """
       FAILURE seed \(original.plan.seed): \(original.violation)
@@ -134,7 +141,7 @@ struct LifecycleShrinker {
 extension LifecyclePlan {
   /// Leaves a run without faults, restarts, and lost links.
   mutating func clear() {
-    for i in steps.indices where steps[i].isSuspect { steps[i].clear() }
+    for i in steps.indices { steps[i].clear() }
   }
 }
 

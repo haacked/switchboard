@@ -334,10 +334,10 @@ final class HostLink: @unchecked Sendable {
   /// sends it SIGTERM a second after it closes its stdin.
   private func waitForExit(_ shell: any HostShell) throws {
     shell.close()
-    let deadline = Date().addingTimeInterval(Self.exitSeconds)
+    let deadline = work.now().addingTimeInterval(Self.exitSeconds)
     while shell.isRunning {
-      if Date() >= deadline { throw APIError("the last ssh process, pid \(shell.pid), has not exited") }
-      Thread.sleep(forTimeInterval: 0.02)
+      if work.now() >= deadline { throw APIError("the last ssh process, pid \(shell.pid), has not exited") }
+      work.sleep(microseconds: 20_000)
     }
   }
 

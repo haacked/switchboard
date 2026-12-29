@@ -655,7 +655,7 @@ final class TerminalHost {
     switch output.trimmingCharacters(in: .whitespacesAndNewlines) {
     case "typed":
       // Claude Code treats a paste that arrives in the same read as this one as part of it.
-      usleep(300_000)
+      work.sleep(microseconds: 300_000)
       return .typed
     case "changed 1": return .changed
     case let other where other.hasPrefix("changed"): return .cantCompare

@@ -339,7 +339,7 @@ extension Service {
       return
     }
     doneWorktreesRun = true
-    doneWorktreeQueue.async { [self] in takeDoneWorktrees() }
+    work.async(on: doneWorktreeQueue) { [self] in takeDoneWorktrees() }
   }
 
   /// Handles each due record once, oldest mark first. A record that can't be stored would otherwise be due forever.

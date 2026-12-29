@@ -187,7 +187,7 @@ import Testing
           let run = try LifecycleRun.idle(sim)
           defer { run.close() }
           run.perform([
-            LifecycleStep(action: .send, session: 1, token: 2, fault: .crashAtCommand(command, ran: ran))
+            LifecycleStep(.send, 2, .crashAtCommand(command, ran: ran))
           ])
           if run.restarts == 1, run.world.claude("s1")?.entered.isEmpty == false { entered += 1 }
           #expect(run.finish() == [], "command \(command)")
@@ -205,9 +205,8 @@ import Testing
         let run = try LifecycleRun.idle(sim)
         defer { run.close() }
         run.perform([
-          LifecycleStep(action: .tick, session: 1, token: 5),
-          LifecycleStep(action: .typeDraft, session: 1, token: 6, during: waits),
-          LifecycleStep(action: .restart, session: 1, token: 7, during: nests ? 0 : nil),
+          LifecycleStep(.tick), LifecycleStep(.typeDraft, during: waits),
+          LifecycleStep(.restart, during: nests ? 0 : nil),
         ])
         #expect(run.world.claude("s1")?.box == LifecycleRun.draft)
         #expect(run.restarts == 1)

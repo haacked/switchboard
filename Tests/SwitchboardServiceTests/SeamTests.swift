@@ -88,18 +88,10 @@ import os
 
   // MARK: Refused writes
 
-  private func inStore(_ body: (Store) throws -> Void) throws {
-    let folder = try makeShortTempFolder()
-    defer { try? FileManager.default.removeItem(atPath: folder) }
-    try body(try Store(path: "\(folder)/seam.db"))
-  }
-
-  private func event(_ kind: String) -> Event { Event(session: "s1", t: 1, kind: kind) }
-
   private func kinds(_ store: Store) throws -> [String] { try store.events(session: "s1").map(\.kind) }
 
   @Test func theHookRefusesTheSecondWriteAndKeepsTheOthers() throws {
-    try inStore { store in
+    try withStore { store in
       var writes = 0
       store.beforeWrite = { sql, args in
         #expect(sql.hasPrefix("INSERT INTO events"))
@@ -107,15 +99,15 @@ import os
         writes += 1
         if writes == 2 { throw Refused() }
       }
-      _ = try store.append(event("first"))
-      #expect(throws: Refused.self) { try store.append(event("second")) }
-      _ = try store.append(event("third"))
+      _ = try store.append(event("first", 1))
+      #expect(throws: Refused.self) { try store.append(event("second", 1)) }
+      _ = try store.append(event("third", 1))
       #expect(try kinds(store) == ["first", "third"])
     }
   }
 
   @Test(arguments: ["INSERT", "COMMIT"]) func aRefusalInATransactionRollsBackAllOfIt(_ refused: String) throws {
-    try inStore { store in
+    try withStore { store in
       var statements: [String] = []
       var inserts = 0
       store.beforeWrite = { sql, _ in
@@ -125,15 +117,15 @@ import os
       }
       #expect(throws: Refused.self) {
         try store.transaction {
-          _ = try store.append(event("first"))
-          _ = try store.append(event("second"))
+          _ = try store.append(event("first", 1))
+          _ = try store.append(event("second", 1))
         }
       }
       #expect(statements.first == "BEGIN IM")
       #expect(statements.last == "ROLLBACK")
       store.beforeWrite = nil
       #expect(try kinds(store) == [])
-      _ = try store.append(event("after"))
+      _ = try store.append(event("after", 1))
       #expect(try kinds(store) == ["after"])
     }
   }

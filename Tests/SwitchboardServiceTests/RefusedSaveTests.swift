@@ -42,14 +42,12 @@ final class SaveBench {
         esac
       done
       """)
-    let config: JSON = [
+    let ownConfig: [String: JSON] = [
       "claude": .string(claude), "tmux": .string(tmux), "docket": ["path": .string(docket)],
-      "claudeConfigDirs": [.string(account)], "codexHomes": [],
-      "github": ["gh": "/usr/bin/false", "url": "http://127.0.0.1:9", "pollSeconds": 0],
-      "gitlab": ["glab": "/usr/bin/false"], "depot": ["enabled": false], "trunk": ["path": "/usr/bin/false"],
-      "env": ["SHELL": "/bin/sh", "DOCKET_HOME": .string(home.path)],
+      "claudeConfigDirs": [.string(account)], "env": ["SHELL": "/bin/sh", "DOCKET_HOME": .string(home.path)],
     ]
-    try config.text.write(toFile: home.config, atomically: true, encoding: .utf8)
+    try JSON.object(offlineConfig.merging(ownConfig) { $1 }).text.write(
+      toFile: home.config, atomically: true, encoding: .utf8)
     service = try Service(home: home, sbPath: "/usr/bin/true")
   }
 

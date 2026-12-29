@@ -3,6 +3,9 @@ import SwitchboardCore
 
 /// Queues the work that moves a session's messages, and waits for it. sbd uses `DispatchScheduler`. Only tests use
 /// another one.
+///
+/// New work goes through it when its queue or its type already uses it, unless the caller then waits for that work with
+/// `sync`. Another scheduler may not have run it by then.
 protocol WorkScheduler: Sendable {
   func async(on queue: DispatchQueue, _ work: @escaping @Sendable () -> Void)
   func async(on queue: DispatchQueue, after seconds: Double, _ work: @escaping @Sendable () -> Void)

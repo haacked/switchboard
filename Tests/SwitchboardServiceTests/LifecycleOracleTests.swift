@@ -4,6 +4,12 @@ import Testing
 @testable import SwitchboardCore
 @testable import SwitchboardService
 
+extension LifecycleRun {
+  fileprivate func newestSend(_ id: String, queued: [String]) -> Int64 {
+    newestSend(id, queued: queued, in: events(id))
+  }
+}
+
 /// What the checks of a run count as a violation, and what they excuse.
 @Suite(.timeLimit(.minutes(2))) struct LifecycleOracleTests {
   let first = MessageToken.text(1)
@@ -12,8 +18,7 @@ import Testing
   /// A send whose claude reported its start and works on an earlier message, so sbd holds the second one.
   private func holding(_ run: LifecycleRun) {
     run.perform([
-      LifecycleStep(action: .send, session: 1, token: 1), LifecycleStep(action: .reportStart, session: 1, token: 2),
-      LifecycleStep(action: .submit, session: 1, token: 3), LifecycleStep(action: .send, session: 1, token: 4),
+      LifecycleStep(.send, 1), LifecycleStep(.reportStart), LifecycleStep(.submit), LifecycleStep(.send, 4),
     ])
     #expect(run.queued("s1") == ["Do \(MessageToken.text(4))"])
   }
@@ -47,7 +52,7 @@ import Testing
       try Simulation.onItsThread { sim in
         let run = try LifecycleRun.idle(sim)
         defer { run.close() }
-        run.perform([LifecycleStep(action: .waitUntil(seconds: 100_000), session: 1, token: 2)])
+        run.perform([LifecycleStep(.waitUntil(seconds: 100_000), 2)])
         let service = run.service!
         try service.queue.sync {
           let wait = try #require(service.entries["s1"]?.session.waits?.first)
@@ -97,6 +102,25 @@ import Testing
     }
   }
 
+  /// The user presses Enter on the text of a message in the prompt box, and claude submits it. Then claude submits
+  /// the message once more. With `waits`, a third copy waits for claude.
+  private func receivesTwice(_ run: LifecycleRun, changes: Bool, waits: Bool = false) {
+    #expect(run.sendsToFirst(first))
+    run.messages[first] = SimMessage(token: first, session: "s1", reply: .accepted)
+    run.claude("s1") { claude in
+      run.world.reportStart(claude)
+      claude.launchPrompt = nil
+      claude.box = "Do \(first)"
+      if changes { claude.box += LifecycleRun.draft }
+      run.world.pressEnter(claude, byUser: true)
+      run.world.submit(claude)
+      run.world.endTurn(claude)
+      claude.entered.append("Do \(first)")
+      run.world.submit(claude)
+      if waits { claude.entered.append("Do \(first)") }
+    }
+  }
+
   /// docs/sessions.md, for a session on a host: "If you change the text before you press Enter, `sbd` pastes the
   /// original message too."
   @Test func onlyTextThatTheUserChangedOnTheHostMayArriveAgain() throws {
@@ -104,19 +128,7 @@ import Testing
       try Simulation.onItsThread { sim in
         let run = try LifecycleRun(sim, hosted: hosted ? [1] : [])
         defer { run.close() }
-        #expect(run.sendsToFirst(first))
-        run.messages[first] = SimMessage(token: first, session: "s1", reply: .accepted)
-        run.claude("s1") { claude in
-          run.world.reportStart(claude)
-          claude.launchPrompt = nil
-          claude.box = "Do \(first)"
-          if changes { claude.box += LifecycleRun.draft }
-          run.world.pressEnter(claude, byUser: true)
-          run.world.submit(claude)
-          run.world.endTurn(claude)
-          claude.entered.append("Do \(first)")
-          run.world.submit(claude)
-        }
+        receivesTwice(run, changes: changes)
         #expect(run.check().map(\.property) == (hosted && changes ? [] : [.twice]))
         #expect(run.tally["text that the user changed"] == (hosted && changes ? 1 : nil))
       }
@@ -128,19 +140,7 @@ import Testing
       try Simulation.onItsThread { sim in
         let run = try LifecycleRun(sim, hosted: [1])
         defer { run.close() }
-        #expect(run.sendsToFirst(first))
-        run.messages[first] = SimMessage(token: first, session: "s1", reply: .accepted)
-        run.claude("s1") { claude in
-          run.world.reportStart(claude)
-          claude.launchPrompt = nil
-          claude.box = "Do \(first)" + LifecycleRun.draft
-          run.world.pressEnter(claude, byUser: true)
-          run.world.submit(claude)
-          run.world.endTurn(claude)
-          claude.entered.append("Do \(first)")
-          run.world.submit(claude)
-          if waits { claude.entered.append("Do \(first)") }
-        }
+        receivesTwice(run, changes: true, waits: waits)
         #expect(run.check().map(\.property) == (waits ? [.twice] : []))
       }
     }
@@ -205,7 +205,7 @@ import Testing
       #expect(run.check().map(\.property) == [.stuck])
       run.paused["s1"] = .yes
       #expect(run.check().map(\.property) == [.stuck])
-      run.perform([LifecycleStep(action: .pause(message: false), session: 1, token: 5)])
+      run.perform([LifecycleStep(.pause(message: false))])
       #expect(run.check() == [])
     }
   }
@@ -213,7 +213,7 @@ import Testing
   /// An idle claude whose prompt box holds a message that sbd recorded as delivered, as after a paste without its Enter.
   private func leftInTheBox(_ sim: Simulation) throws -> LifecycleRun {
     let run = try LifecycleRun.idle(sim)
-    run.perform([LifecycleStep(action: .send, session: 1, token: 2)])
+    run.perform([LifecycleStep(.send, 2)])
     run.advance(seconds: 1)
     let claude = run.world.claude("s1")!
     #expect(claude.entered == ["Do \(second)"])
@@ -227,8 +227,7 @@ import Testing
       let run = try leftInTheBox(sim)
       defer { run.close() }
       run.perform([
-        LifecycleStep(action: .advance(milliseconds: 60_000), session: 1, token: 3),
-        LifecycleStep(action: .send, session: 1, token: 4),
+        LifecycleStep(.advance(milliseconds: 60_000)), LifecycleStep(.send, 4),
       ])
       let found = run.finish()
       #expect(found.map(\.property) == [.lost, .stuck])
@@ -258,9 +257,7 @@ import Testing
       let run = try LifecycleRun.idle(sim)
       defer { run.close() }
       run.perform([
-        LifecycleStep(action: .send, session: 1, token: 2, fault: .failTmux(6)),
-        LifecycleStep(action: .send, session: 1, token: 3),
-        LifecycleStep(action: .advance(milliseconds: 5000), session: 1, token: 4),
+        LifecycleStep(.send, 2, .failTmux(6)), LifecycleStep(.send, 3), LifecycleStep(.advance(milliseconds: 5000)),
       ])
       #expect(run.events("s1").contains { $0.kind == "requeued" })
       #expect(run.world.claude("s1")?.box == "Do \(second)")
@@ -275,9 +272,8 @@ import Testing
       let run = try LifecycleRun.idle(sim)
       defer { run.close() }
       run.perform([
-        LifecycleStep(action: .typeDraft, session: 1, token: 2), LifecycleStep(action: .send, session: 1, token: 3),
-        LifecycleStep(action: .send, session: 1, token: 4),
-        LifecycleStep(action: .advance(milliseconds: 5000), session: 1, token: 5),
+        LifecycleStep(.typeDraft), LifecycleStep(.send, 3), LifecycleStep(.send, 4),
+        LifecycleStep(.advance(milliseconds: 5000)),
       ])
       #expect(run.queued("s1").count == 2)
       #expect(run.check() == [])
@@ -293,15 +289,12 @@ import Testing
       let run = try LifecycleRun(sim)
       defer { run.close() }
       run.perform([
-        LifecycleStep(action: .show(.trust), session: 1, token: 1), LifecycleStep(action: .send, session: 1, token: 2),
-        LifecycleStep(action: .tick, session: 1, token: 3),
-        LifecycleStep(action: .advance(milliseconds: 5000), session: 1, token: 4),
-        LifecycleStep(action: .tick, session: 1, token: 5),
+        LifecycleStep(.show(.trust)), LifecycleStep(.send, 2), LifecycleStep(.tick),
+        LifecycleStep(.advance(milliseconds: 5000)), LifecycleStep(.tick),
       ])
       #expect(run.world.history["s1"]?.launches[0].trustRead == true)
       run.perform([
-        LifecycleStep(action: .exit(reports: false), session: 1, token: 6),
-        LifecycleStep(action: .tick, session: 1, token: 7),
+        LifecycleStep(.exit(reports: false)), LifecycleStep(.tick),
       ])
       #expect(run.finish() == [])
       #expect(run.queued("s1") == ["Do \(second)"])
@@ -348,19 +341,16 @@ import Testing
 
   /// The harness's view of the pause after a resume with the fault, and what the resume answered.
   private func resumeAPause(
-    _ fault: LifecycleFault, _ check: @escaping @Sendable (LifecycleRun, _ refusals: [String]) -> Void
+    _ fault: LifecycleFault, _ check: @escaping @Sendable (LifecycleRun) -> Void
   ) throws {
     try Simulation.onItsThread { sim in
       let run = try LifecycleRun.idle(sim)
       defer { run.close() }
       run.perform([
-        LifecycleStep(action: .exit(reports: true), session: 1, token: 3),
-        LifecycleStep(action: .tick, session: 1, token: 4),
-        LifecycleStep(action: .pause(message: false), session: 1, token: 5),
-        LifecycleStep(action: .send, session: 1, token: 6),
-        LifecycleStep(action: .resume(message: true), session: 1, token: 7, fault: fault),
+        LifecycleStep(.exit(reports: true)), LifecycleStep(.tick), LifecycleStep(.pause(message: false)),
+        LifecycleStep(.send, 6), LifecycleStep(.resume(message: true), 7, fault),
       ])
-      check(run, run.world.faults.refused)
+      check(run)
       #expect(sim.harnessErrors == [])
     }
   }
@@ -372,7 +362,7 @@ import Testing
   @Test func aResumeWhoseStartFailsEndsThePauseAndKeepsItsMessage() throws {
     nonisolated(unsafe) var failed = 0
     for command in 1...16 {
-      try resumeAPause(.failTmux(command)) { run, _ in
+      try resumeAPause(.failTmux(command)) { run in
         #expect(run.paused["s1"] == .no)
         #expect(run.messages[MessageToken.text(7)]?.reply == .accepted)
         if run.world.claude("s1") == nil { failed += 1 }
@@ -387,8 +377,8 @@ import Testing
   @Test func aResumeWhoseMessageTheStoreRefusesKeepsThePause() throws {
     nonisolated(unsafe) var kept = 0
     for write in 1...8 {
-      try resumeAPause(.refuseWrites(first: write, count: 8)) { run, refusals in
-        let canKeep = refusals.contains(where: SimFaults.canKeepPause)
+      try resumeAPause(.refuseWrites(first: write, count: 8)) { run in
+        let canKeep = run.world.faults.refused.contains(where: SimFaults.canKeepPause)
         let shows = showsPause(run)
         if shows {
           kept += 1
@@ -408,8 +398,8 @@ import Testing
       let run = try LifecycleRun.idle(sim)
       defer { run.close() }
       run.perform([
-        LifecycleStep(action: .pause(message: true), session: 1, token: 2),
-        LifecycleStep(action: .resume(message: false), session: 1, token: 3),
+        LifecycleStep(.pause(message: true), 2),
+        LifecycleStep(.resume(message: false)),
       ])
       #expect(run.messages[second]?.reply == .accepted)
       #expect(run.finish() == [])
@@ -423,7 +413,7 @@ import Testing
   private func endedAtStart(_ sim: Simulation, _ screen: SimScreen = .unknown) throws -> LifecycleRun {
     let run = try LifecycleRun(sim)
     run.perform([
-      LifecycleStep(action: .show(screen), session: 1, token: 1), LifecycleStep(action: .open, session: 1, token: 2),
+      LifecycleStep(.show(screen)), LifecycleStep(.open),
     ])
     #expect(run.world.claude("s1")?.screen == screen)
     return run
@@ -446,7 +436,7 @@ import Testing
       run.tick()
       let asked = sim.now
       #expect(run.world.history["s1"]!.launches[0].endSeen == nil)
-      run.perform([LifecycleStep(action: .stop, session: 1, token: 3)])
+      run.perform([LifecycleStep(.stop)])
       #expect(run.world.history["s1"]!.launches[0].endSeen! >= asked)
     }
   }
@@ -455,11 +445,11 @@ import Testing
     try Simulation.onItsThread { sim in
       let run = try endedAtStart(sim)
       defer { run.close() }
-      run.perform([LifecycleStep(action: .send, session: 1, token: 3)])
+      run.perform([LifecycleStep(.send, 3)])
       let sent = run.events("s1").last { $0.kind == "sent" }!.t
       #expect(run.newestSend("s1", queued: []) == sent)
       run.perform([
-        LifecycleStep(action: .send, session: 1, token: 4, fault: .refuseWrites(first: 1, count: 50))
+        LifecycleStep(.send, 4, .refuseWrites(first: 1, count: 50))
       ])
       #expect(run.messages[MessageToken.text(4)]?.reply == .refused)
       #expect(run.newestSend("s1", queued: []) == sent)
@@ -497,9 +487,9 @@ import Testing
       try Simulation.onItsThread { sim in
         let run = try LifecycleRun(sim)
         defer { run.close() }
-        run.perform([LifecycleStep(action: .send, session: 1, token: 1)])
-        if reported { run.perform([LifecycleStep(action: .reportStart, session: 1, token: 2)]) }
-        run.perform([LifecycleStep(action: .exit(reports: false), session: 1, token: 3)])
+        run.perform([LifecycleStep(.send, 1)])
+        if reported { run.perform([LifecycleStep(.reportStart)]) }
+        run.perform([LifecycleStep(.exit(reports: false))])
         #expect(run.finish().map(\.property) == (reported ? [.lost] : []))
         #expect(run.documentedLosses == (reported ? [] : [first]))
       }
@@ -512,18 +502,15 @@ import Testing
       let run = try LifecycleRun(sim)
       defer { run.close() }
       run.perform([
-        LifecycleStep(action: .send, session: 1, token: 1), LifecycleStep(action: .tick, session: 1, token: 2),
-        LifecycleStep(action: .pause(message: false), session: 1, token: 3),
-        LifecycleStep(action: .advance(milliseconds: 5000), session: 1, token: 4),
-        LifecycleStep(action: .tick, session: 1, token: 5),
-        LifecycleStep(action: .advance(milliseconds: 5000), session: 1, token: 6),
+        LifecycleStep(.send, 1), LifecycleStep(.tick), LifecycleStep(.pause(message: false)),
+        LifecycleStep(.advance(milliseconds: 5000)), LifecycleStep(.tick), LifecycleStep(.advance(milliseconds: 5000)),
       ])
       let launch = run.world.history["s1"]!.launches[0]
       let stop = run.events("s1").first { $0.kind == "stopped" }
       #expect(stop?.data["reason"]?.string == "paused")
       #expect(stop?.data["pid"]?.int == launch.pid)
       #expect(run.queued("s1") == ["Do \(first)"])
-      run.perform([LifecycleStep(action: .resume(message: false), session: 1, token: 7)])
+      run.perform([LifecycleStep(.resume(message: false))])
       #expect(run.finish() == [])
       #expect(run.documentedLosses == [])
       #expect(run.world.history["s1"]?.received == [first])
@@ -582,8 +569,7 @@ import Testing
         let run = try LifecycleRun(sim, sessions: 2, liveCap: 1)
         defer { run.close() }
         run.perform([
-          LifecycleStep(action: .show(screen), session: 1, token: 1),
-          LifecycleStep(action: .open, session: 1, token: 2), LifecycleStep(action: .send, session: 2, token: 3),
+          LifecycleStep(.show(screen)), LifecycleStep(.open), LifecycleStep(action: .send, session: 2, token: 3),
         ])
         #expect(run.queued("s2").count == 1)
         #expect(run.check().map(\.property) == (screen == .trust ? [] : [.stuck]))
@@ -659,11 +645,9 @@ import Testing
     let plan = LifecyclePlan(
       sessions: 1, pace: ClaudePace(seed: 15_723_564_293_789_449_900),
       steps: [
-        LifecycleStep(action: .send, session: 1, token: 1), LifecycleStep(action: .show(first), session: 1, token: 2),
-        LifecycleStep(action: .advance(milliseconds: 1032), session: 1, token: 3),
-        LifecycleStep(action: .show(.blank), session: 1, token: 4),
-        LifecycleStep(action: .stop, session: 1, token: 5, gap: 3000),
-        LifecycleStep(action: .done, session: 1, token: 6),
+        LifecycleStep(.send, 1), LifecycleStep(.show(first)), LifecycleStep(.advance(milliseconds: 1032)),
+        LifecycleStep(.show(.blank)), LifecycleStep(action: .stop, session: 1, token: 5, gap: 3000),
+        LifecycleStep(.done),
       ])
     let outcome = try LifecycleOutcome.of(plan)
     #expect(outcome.harnessErrors == [])
@@ -676,10 +660,8 @@ import Testing
     let plan = LifecyclePlan(
       sessions: 1, pace: ClaudePace(seed: 1),
       steps: [
-        LifecycleStep(action: .show(.unknown), session: 1, token: 1),
-        LifecycleStep(action: .open, session: 1, token: 2, gap: shown),
-        LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 3, gap: 2000),
-        LifecycleStep(action: .show(.blank), session: 1, token: 4),
+        LifecycleStep(.show(.unknown)), LifecycleStep(action: .open, session: 1, token: 2, gap: shown),
+        LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 3, gap: 2000), LifecycleStep(.show(.blank)),
         LifecycleStep(action: .stop, session: 1, token: 5, gap: 3000),
       ])
     let outcome = try LifecycleOutcome.of(plan)
@@ -710,8 +692,7 @@ import Testing
       LifecycleStep(
         action: .advance(milliseconds: 0), session: 2, token: 18,
         fault: .loseAnswer(1, ran: false, .silence(milliseconds: 8187)), command: "screen read"),
-      LifecycleStep(action: .undone, session: 1, token: 35),
-      LifecycleStep(action: .waitUntil(seconds: 1), session: 3, token: 36, gap: 4016),
+      LifecycleStep(.undone), LifecycleStep(action: .waitUntil(seconds: 1), session: 3, token: 36, gap: 4016),
       LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 45, gap: 3245),
     ])
 
@@ -876,7 +857,7 @@ import Testing
       let run = try LifecycleRun(sim, sessions: 3, hosted: [2, 3], liveCap: 1)
       defer { run.close() }
       run.perform([
-        LifecycleStep(action: .show(.trust), session: 1, token: 1), LifecycleStep(action: .open, session: 1, token: 1),
+        LifecycleStep(.show(.trust)), LifecycleStep(.open),
         LifecycleStep(action: .send, session: 2, token: 2), LifecycleStep(action: .send, session: 3, token: 3),
       ])
       #expect(run.world.claude("s1") != nil)

@@ -15,7 +15,7 @@ final class TokenReader: @unchecked Sendable {
   /// Whether a read of every transcript has finished since sbd started.
   var hasReadAll: Bool { caughtUp.withLock { $0 } }
 
-  init(database: String, machine: any Machine, work: any WorkScheduler = DispatchScheduler()) {
+  init(database: String, machine: any Machine, work: any WorkScheduler) {
     self.database = database
     self.machine = machine
     self.work = work
@@ -38,7 +38,7 @@ final class TokenReader: @unchecked Sendable {
   /// Queues a read of every recorded transcript. It first records the transcripts of `sessions`, in order, from
   /// their events. A session with a recorded transcript already has them all.
   func readAll(recording sessions: [String] = []) {
-    queue.async { [self] in
+    work.async(on: queue) { [self] in
       for id in sessions {
         logFailure("can't record the transcripts of \(id)") { try connection().recordTranscripts(session: id) }
       }
@@ -50,7 +50,7 @@ final class TokenReader: @unchecked Sendable {
   /// Whether the reads that were queued before this call finished within `seconds`.
   func wait(seconds: Double) -> Bool {
     let done = DispatchSemaphore(value: 0)
-    queue.async { done.signal() }
+    work.async(on: queue) { done.signal() }
     return done.wait(timeout: .now() + seconds) == .success
   }
 

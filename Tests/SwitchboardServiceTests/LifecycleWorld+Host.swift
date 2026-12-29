@@ -1,4 +1,3 @@
-import CryptoKit
 import Dispatch
 import Foundation
 
@@ -143,10 +142,12 @@ final class SimShell: HostShell, @unchecked Sendable {
     let isTmux = argv[0] == world.host.tmuxPath
     world.noteSent(argv[0], Array(argv.dropFirst()), to: world.host)
     let name = LifecycleWorld.name(argv)
+    // `RemoteSite.prepare` holds the lock of the site's setup while it sends these.
+    let inSetup = ["setup", "hook setup"].contains(name)
     if let failed = try world.faults.beforeCommand(name, isTmux: isTmux, for: world.session(in: argv), of: sbd) {
       return Self.result(failed)
     }
-    if LifecycleWorld.isSetup(argv) { world.link.setupTried = sim.now }
+    if inSetup { world.link.setupTried = sim.now }
     let loss = world.faults.nextMissedAnswer(name, for: world.session(in: argv))
     var answer = loss?.ran == false ? nil : world.runOnHost(argv, input: input)
     var showAnswer = world.takeSightings()
@@ -165,7 +166,7 @@ final class SimShell: HostShell, @unchecked Sendable {
       flight.ends += min(silence, patience)
     }
     flights.append(flight)
-    sbd.pass(flight.ends - sim.microseconds, inSetup: LifecycleWorld.isSetup(argv))
+    sbd.pass(flight.ends - sim.microseconds, inSetup: inSetup)
     flights.removeLast()
 
     if sbd.dead { throw SimSbd.Died() }
@@ -183,8 +184,8 @@ final class SimShell: HostShell, @unchecked Sendable {
       showAnswer = world.takeSightings()
     }
     showAnswer(true)
-    if argv.count > 2, argv[2] == Service.spoolReadScript { gaveSpool = true }
-    if argv.count > 2, argv[2] == RemoteSite.readScript, gaveSpool { gavePanes = true }
+    if name == "spool read" { gaveSpool = true }
+    if name == "pane read", gaveSpool { gavePanes = true }
     return Self.result(answer!)
   }
 
@@ -249,11 +250,6 @@ extension LifecycleWorld {
   private var hostHome: String { (host.sbFolder as NSString).deletingLastPathComponent }
   private var spoolPath: String { "\(host.sbFolder)/spool.jsonl" }
   private var hostClockMs: Int64 { sim.now - host.clockOffsetMs }
-
-  /// Whether `RemoteSite.prepare` sends the command. It holds the lock of the site's setup then.
-  static func isSetup(_ argv: [String]) -> Bool {
-    argv.count > 2 && [RemoteSite.setupScript, RemoteSite.hookScript].contains(argv[2])
-  }
 
   /// The names that a fault can be drawn for.
   static let tmuxCommands = [
@@ -371,8 +367,7 @@ extension LifecycleWorld {
   private func cutSpool(_ args: [String], input: Data?) -> CommandResult {
     guard args.count == 2, input == nil, let count = Int(args[0]) else { return unknown("sb-shim", args) }
     let spool = FileManager.default.contents(atPath: spoolPath) ?? Data()
-    let digest = SHA256.hash(data: spool.prefix(count)).map { String(format: "%02x", $0) }.joined()
-    guard spool.count >= count, digest == args[1] else { return refuse("the spool changed") }
+    guard spool.count >= count, sha256Hex(spool.prefix(count)) == args[1] else { return refuse("the spool changed") }
     return write { try Data(spool.dropFirst(count)).write(to: URL(fileURLWithPath: spoolPath)) }
   }
 }

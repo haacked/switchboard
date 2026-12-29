@@ -34,11 +34,7 @@ private final class PasteHost {
     self.service = service
   }
 
-  static let config: [String: JSON] = [
-    "pasteSettleSeconds": 0, "claudeConfigDirs": [], "codexHomes": [],
-    "github": ["gh": "/usr/bin/false", "url": "http://127.0.0.1:9", "pollSeconds": 0],
-    "gitlab": ["glab": "/usr/bin/false"], "depot": ["enabled": false], "trunk": ["path": "/usr/bin/false"],
-  ]
+  static let config = offlineConfig.merging(["pasteSettleSeconds": 0, "claudeConfigDirs": []]) { $1 }
 
   static func install(in folder: String) throws {
     let script = """
@@ -85,10 +81,8 @@ private final class PasteHost {
 
       """
     try writeStub("\(folder)/tmux", script)
-    let rule = String(repeating: "─", count: 60)
     for (name, typed) in [("empty", ""), ("typed", "some text")] {
-      let screen = ["⏺ Done: first", rule, "❯\u{A0}\(typed)", rule, "  ? for shortcuts"].joined(separator: "\n")
-      try Data(screen.utf8).write(to: URL(fileURLWithPath: "\(folder)/\(name)"))
+      try Data(promptBoxScreen(typed).utf8).write(to: URL(fileURLWithPath: "\(folder)/\(name)"))
     }
   }
 

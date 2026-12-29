@@ -80,8 +80,11 @@ final class Simulation: @unchecked Sendable {
       microseconds = max(microseconds, job.due)
       run(job)
     }
-    microseconds = max(microseconds, end)
+    advanceClockOnly(to: end)
   }
+
+  /// Moves the clock without running the jobs that become due, as while the only free thread is blocked.
+  func advanceClockOnly(to end: Int64) { microseconds = max(microseconds, end) }
 
   /// Runs no job of the queue during `body`, as while the calling thread holds the queue or a lock that its jobs need.
   func holding(_ queue: DispatchQueue, _ body: () -> Void) {
@@ -111,8 +114,8 @@ final class Simulation: @unchecked Sendable {
   }
 }
 
-/// One process of sbd: its scheduler, its view of the machine, and its store hook. Once it dies, its commands, its queued
-/// work, and the writes of `Service.store` do nothing. The files that sbd writes itself, such as `claude.sh`, and the
+/// One process of sbd: its scheduler, its view of the machine, and its store hook. Once it dies, its commands, its
+/// queued work, and the writes of `Service.store` do nothing. The files that sbd writes itself, such as `claude.sh`, and the
 /// token reader's own connection to the database get no faults and no such check.
 final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
   struct Died: Error, CustomStringConvertible { var description: String { "sbd died" } }
@@ -194,7 +197,7 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
         others()
       }
     }
-    if sim.microseconds < end { sim.advanceClockOnly(to: end) }
+    sim.advanceClockOnly(to: end)
   }
 
   /// The queue that the host's reconcile runs on, or nil in a run without a host.
@@ -269,9 +272,4 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
     world.signal(pid, signal, on: world.mac)
     world.takeSightings()(true)
   }
-}
-
-extension Simulation {
-  /// Moves the clock without running the jobs that become due, as while the only free thread is blocked.
-  func advanceClockOnly(to end: Int64) { microseconds = max(microseconds, end) }
 }

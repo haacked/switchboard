@@ -72,15 +72,17 @@ final class SimClaude {
     screen == .box ? [] : ([launchPrompt].compactMap { $0 } + entered).flatMap(MessageToken.all)
   }
 
+  /// The shortest line that sbd takes for a rule. sbd's search for the prompt box takes much longer on a wide one.
+  private static let ruleWidth = 10
+
   var text: String {
-    let rule = String(repeating: "─", count: 60)
     switch screen {
-    case .box: return ["⏺ Done: first", rule, "❯\u{A0}\(box)", rule, "  ? for shortcuts"].joined(separator: "\n")
+    case .box: return promptBoxScreen(box, ruleWidth: Self.ruleWidth)
     case .blank: return ""
     case .unknown: return "Try the new renderer?\n\n  y/n"
     case .trust:
       return [
-        rule, " Trust this folder?", "", " /tmp/work", "",
+        String(repeating: "─", count: Self.ruleWidth), " Trust this folder?", "", " /tmp/work", "",
         " Files here can run code without asking. Learn more", "", " ❯ No, exit", "   Yes, I trust this folder", "",
         " enter to confirm · esc to cancel",
       ].joined(separator: "\n")
@@ -164,8 +166,6 @@ struct SimHistory {
     /// Whether sbd sent the first command of a paste to its pane that puts text there. The command can have failed.
     var pasteBegan = false
     var reported = false
-    /// Whether sbd stopped it.
-    var stopped = false
     /// When claude ended, or nil while it runs.
     var ended: Int64?
     /// What it showed when it ended.
@@ -180,6 +180,7 @@ struct SimHistory {
     var began: Int64 = 0
     /// When sbd sent its SIGTERM or closed its pane.
     var stoppedAt: Int64?
+    var stopped: Bool { stoppedAt != nil }
     /// When sbd first read the prompt box after the trust dialog, or after the start.
     var boxRead: Int64?
     var pastes: [Paste] = []
@@ -215,21 +216,6 @@ struct SimHistory {
   var cleared: Set<String> = []
   var trace: [(t: Int64, line: String)] = []
   var hooks: [Hook] = []
-
-  /// The last launch that had the token as its prompt, when sbd lost it the way that `Service.noteEarlyExit` documents:
-  /// each claude that had it ended before its SessionStart, and sbd pasted it into none. sbd doesn't send such a prompt
-  /// again, because claude may have read it. The screen says otherwise when sbd read a trust dialog there, so that
-  /// launch is no such loss. Neither is one whose claude sbd stopped for a pause, because `Service.enforcePause` first
-  /// puts the prompt back unless it can't read the screen. `stoppedForPause` holds the pids of those claudes.
-  func unreadPrompt(_ token: String, stoppedForPause: Set<Int>) -> Launch? {
-    let had = launches.filter { $0.prompt.contains(token) }
-    guard had.allSatisfy({ $0.ended != nil && !$0.reported }), let last = had.last,
-      !(last.trustRead && last.endScreen == .trust),
-      last.endScreen == .unknown || !stoppedForPause.contains(last.pid),
-      !launches.contains(where: { $0.pasted.contains(token) })
-    else { return nil }
-    return last
-  }
 }
 
 /// The computers that the sessions run on: tmux, the claude processes, git, and the time. It fails the run on a command
@@ -264,7 +250,7 @@ final class LifecycleWorld: @unchecked Sendable {
   /// What sbd learns once it gets the answer of the command that runs.
   private var sightings: [() -> Void] = []
 
-  init(_ sim: Simulation, liveCap: Int? = nil, hosted: Set<String> = []) throws {
+  init(_ sim: Simulation, liveCap: Int?, hosted: Set<String>) throws {
     self.sim = sim
     self.hosted = hosted
     home = Home(path: try makeShortTempFolder())
@@ -282,19 +268,17 @@ final class LifecycleWorld: @unchecked Sendable {
     try "{}".write(toFile: "\(mac.account)/.claude.json", atomically: true, encoding: .utf8)
     // sbd checks that these files exist and can run. Nothing runs them, and they fail if something does.
     for path in [mac.tmuxPath, mac.claudePath, sshPath] {
-      try "#!/bin/sh\nexit 97\n".write(toFile: path, atomically: true, encoding: .utf8)
-      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+      try writeStub(path, "exit 97")
     }
-    var config: [String: JSON] = [
+    let ownConfig: [String: JSON] = [
       "claude": .string(mac.claudePath), "tmux": .string(mac.tmuxPath), "shell": "/bin/sh",
-      "claudeConfigDirs": [.string(mac.account)], "codexHomes": [],
+      "claudeConfigDirs": [.string(mac.account)],
       "env": ["CLAUDE_CONFIG_DIR": .string(mac.account), "SHELL": "/bin/sh"],
-      "github": ["gh": "/usr/bin/false", "url": "http://127.0.0.1:9", "pollSeconds": 0],
-      "gitlab": ["glab": "/usr/bin/false"], "depot": ["enabled": false], "trunk": ["path": "/usr/bin/false"],
       "triage": ["enabled": false], "sessionNames": ["enabled": false],
       "usage": ["pollSeconds": 0, "keychain": false], "docket": ["pollSeconds": 0], "slack": ["pollSeconds": 0],
       "snapshotEvery": 0, "hostWaitSeconds": 0, "stopWaitSeconds": 0,
     ]
+    var config = offlineConfig.merging(ownConfig) { $1 }
     if let liveCap { config["liveCap"] = .number(Double(liveCap)) }
     if !hosted.isEmpty {
       config["ssh"] = .string(sshPath)
@@ -448,7 +432,7 @@ final class LifecycleWorld: @unchecked Sendable {
     guard !claude.reported, !claude.ending, claude.screen == .box else { return }
     claude.reported = true
     claude.steps += 1
-    history[claude.session]!.launches[claude.launch - 1].reported = true
+    note(claude) { $0.reported = true }
     note(claude.session, "SessionStart")
     let resumed = FileManager.default.fileExists(atPath: transcript(claude))
     run(payload(claude, "SessionStart", ["source": resumed ? "resume" : "startup"]), of: claude)
@@ -489,9 +473,7 @@ final class LifecycleWorld: @unchecked Sendable {
     ]
     let old = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
     do {
-      try FileManager.default.createDirectory(
-        atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-      try (old + line.text + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+      try SwitchboardTestSupport.write(old + line.text + "\n", to: path)
     } catch {
       sim.fail("can't write a transcript: \(error)")
     }
@@ -564,14 +546,12 @@ final class LifecycleWorld: @unchecked Sendable {
 
   /// Notes that sbd ends the claude. A claude that sbd ends twice was stopped the first time.
   private func noteStop(_ claude: SimClaude) {
-    note(claude) { ($0.stopped, $0.stoppedAt) = (true, $0.stoppedAt ?? sim.now) }
+    note(claude) { $0.stoppedAt = $0.stoppedAt ?? sim.now }
     sightings.append { [self] in noteEndSeen(claude.session, claude.launch - 1) }
   }
 
   private func noteEnd(_ claude: SimClaude) {
-    history[claude.session]!.launches[claude.launch - 1].ended = sim.now
-    history[claude.session]!.launches[claude.launch - 1].endScreen = claude.screen
-    history[claude.session]!.launches[claude.launch - 1].unsubmitted = claude.unsubmitted
+    note(claude) { ($0.ended, $0.endScreen, $0.unsubmitted) = (sim.now, claude.screen, claude.unsubmitted) }
     note(claude.session, "exit at \(claude.screen) reported=\(claude.reported)")
   }
 
@@ -609,7 +589,7 @@ final class LifecycleWorld: @unchecked Sendable {
     guard executable == computer.tmuxPath, args.count > 6, args[4] == "load-buffer",
       let claude = computer.panes[String(args[6].dropFirst("sb-".count))]?.claude
     else { return }
-    history[claude.session]!.launches[claude.launch - 1].pasteBegan = true
+    note(claude) { $0.pasteBegan = true }
   }
 
   func run(_ executable: String, _ args: [String], input: Data?, on computer: SimComputer) -> CommandResult {
@@ -713,7 +693,7 @@ final class LifecycleWorld: @unchecked Sendable {
         return refuse("can't find pane: \(name ?? "")")
       }
       if let claude = pane.claude, !pane.dead {
-        history[claude.session]!.launches[claude.launch - 1].pasted += MessageToken.all(in: text)
+        note(claude) { $0.pasted += MessageToken.all(in: text) }
         note(claude.session, "paste \(MessageToken.all(in: text).joined(separator: ","))")
         if claude.screen == .box {
           claude.box += text
