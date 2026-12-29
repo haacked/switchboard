@@ -477,6 +477,8 @@ extension Service {
     switch mergeAdmission(subject) {
     case .busy: return .hold(reason: "the session is merging #\(pr.number) or being deleted")
     case .notReady: return .rearm
+    case .jobsUnread:
+      return .hold(reason: "sbd has not counted the background jobs on the session's host since its turn ended")
     case .ready(let entry, let v): (e, verdict) = (entry, v)
     }
     guard e.facts.pr?.headSha == pr.headSha else {

@@ -151,6 +151,37 @@ extension Service {
   /// The claude process in the session's Claude pane.
   func claudePid(_ id: String) -> Int? { snapshot(of: id)?.claudePids[id] }
 
+  /// The processes at the session's site and when their read began, or nil when the site has no snapshot.
+  func processRead(of id: String) -> (began: Int64, processes: ProcessTable)? {
+    snapshot(of: id).map { ($0.readAt, $0.processes) }
+  }
+
+  /// The background jobs of a session on a host that the host's last read proves, or nil when it proves none. The read
+  /// must have begun after `jobsUnreadSince`. A matched claude gives its count while claude may run and no turn runs.
+  /// A dead or missing pane gives 0. So does a live pane whose process has no child, because a child can be a claude
+  /// that sbd does not match.
+  private func provenHostJobs(_ id: String) -> Int? {
+    guard entries[id]?.session.host != nil, let read = snapshot(of: id),
+      read.readAt > entries[id]?.jobsUnreadSince ?? 0
+    else { return nil }
+    guard let pane = read.panes[paneName(id, .claude)], !pane.dead else { return 0 }
+    if let pid = read.claudePids[id] {
+      let counts = mayRunClaude(id) && entries[id]?.facts.turnRunning == false
+      return counts ? backgroundJobs(pid, in: read.processes) : nil
+    }
+    // A launch marks the pane alive with pid 0, which no read lists.
+    let alone = read.processes.row(pane.pid) != nil && read.processes.children(of: pane.pid).isEmpty
+    return alone ? 0 : nil
+  }
+
+  /// Records the jobs that the last read of the session's host proves, and ends the wait for a read. It does nothing
+  /// for a session on this Mac.
+  func countHostJobs(_ id: String) {
+    guard let jobs = provenHostJobs(id) else { return }
+    recordJobs(id, jobs)
+    entries[id]?.jobsUnreadSince = nil
+  }
+
   /// The processes at the session's site. The table is empty when the site has no snapshot.
   func processes(of id: String) -> ProcessTable { snapshot(of: id)?.processes ?? ProcessTable() }
 
@@ -293,6 +324,9 @@ extension Service {
     let launched = e.facts.lastLaunch.map { $0 > (e.facts.lastStart ?? 0) && $0 > (e.facts.lastExit ?? 0) } ?? false
     return e.facts.claudeRuns || launched
   }
+
+  /// `mayRunClaude` of the session `id`, or false when sbd has no such session.
+  func mayRunClaude(_ id: String) -> Bool { entries[id].map(mayRunClaude) ?? false }
 
   /// Connects each host that a session needs and whose link is disconnected. It records `link_down` for the
   /// sessions of each host that sbd has not read on the link's current connection. For a connected host, it
