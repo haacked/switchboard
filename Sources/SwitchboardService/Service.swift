@@ -163,7 +163,7 @@ public final class Service {
     var mcpRelaunch: MCPRelaunch?
     /// Whether sbd stopped the claude of the paused session. A stop that failed leaves it false.
     var pauseStopIssued = false
-    /// When sbd last tried to stop the claude of the paused session, whether or not the stop failed.
+    /// When sbd's last try to stop the claude of the paused session ended, whether or not the stop failed.
     var pauseStopTriedAt: Int64?
     /// Whether `facts` hold every call of the running claude, as `Service.showsEveryCall` decides. This run of sbd
     /// launched it, or it reported a `startup` SessionStart since this run started, or a main Stop that listed no

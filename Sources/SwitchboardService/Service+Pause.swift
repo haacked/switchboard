@@ -434,10 +434,11 @@ extension Service {
 
   /// Stops the paused session's running claude once `StopPolicy.pauseStopDue` finds it at a stopping point and
   /// `toolResultMs` have passed since its last call ended. Once a stop was issued for the pause, it stops a claude that
-  /// outlasts that stop without another check. A stop that failed doesn't count as issued. It tries a stop at most
-  /// once every `pauseStopMs`. A claude that reported SessionEnd is already exiting, so it gets no second stop. A claude
-  /// that has sent no hook since its launch never read its launch prompt, so the prompt goes to the front of the held
-  /// messages before the stop. The prompt of a launch whose startup screen sbd can't read stays out.
+  /// outlasts that stop without another check. A stop that failed doesn't count as issued. It tries the next stop at
+  /// least `pauseStopMs` after the last try ended. A claude that reported SessionEnd is already exiting, so it gets no
+  /// second stop. A claude that has sent no hook since its launch never read its launch prompt, so the prompt goes to
+  /// the front of the held messages before the stop. The prompt of a launch whose startup screen sbd can't read stays
+  /// out.
   func enforcePause(_ id: String, now: Int64) {
     guard let e = entries[id], !e.facts.exiting else { return }
     if let tried = e.pauseStopTriedAt, now - tried < Service.pauseStopMs { return }
@@ -449,12 +450,13 @@ extension Service {
           e.facts, gate: gate, confirmed: e.callsConfirmed, sinceStart: startedAt, lastHook: e.lastHook, now: now)
       else { return }
     }
-    entries[id]?.pauseStopTriedAt = now
     holdUnreadLaunchPrompt(id, e)
     do {
       try stop(id, reason: "paused")
       entries[id]?.pauseStopIssued = true
     } catch { logLine("can't stop paused \(id): \(error)") }
+    // The tick reads `now` before its other work, so the stop can come long after it.
+    entries[id]?.pauseStopTriedAt = nowMs()
   }
 
   /// The deny of a PreToolUse of a paused session whose claude waits on sbd's answer, or nil for any other. It
