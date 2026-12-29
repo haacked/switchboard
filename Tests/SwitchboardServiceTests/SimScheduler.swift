@@ -28,6 +28,10 @@ final class Simulation: @unchecked Sendable {
 
   var now: Int64 { microseconds / 1000 }
 
+  /// When the store last took a write, or something last happened in the world.
+  private(set) var lastActivity = start
+  func noteActivity() { lastActivity = now }
+
   /// What went wrong in the simulation itself. A run with one says nothing about sbd.
   var harnessErrors: [String] { errors.withLock { $0 } }
 
@@ -212,6 +216,7 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
     if dead { throw Died() }
     if sql.hasPrefix("BEGIN") || sql.hasPrefix("PRAGMA") { return }
     sim.takeOneMillisecond()
+    sim.noteActivity()
     try world.faults.beforeWrite(sql, args, of: self)
   }
 
@@ -226,12 +231,13 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
     if dead { throw Died() }
     sim.takeOneMillisecond()
     world.noteSent(executable, args, to: world.mac)
-    if let refused = try world.faults.beforeCommand(isTmux: executable == world.mac.tmuxPath, of: self) {
+    let name = LifecycleWorld.name([executable] + args)
+    if let refused = try world.faults.beforeCommand(name, isTmux: executable == world.mac.tmuxPath, of: self) {
       return refused
     }
     let result = world.run(executable, args, input: input, on: world.mac)
     let showAnswer = world.takeSightings()
-    world.faults.afterCommand(of: self)
+    world.faults.afterCommand(name, of: self)
     showAnswer(!dead)
     pass(0)
     if dead { throw Died() }

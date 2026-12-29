@@ -33,6 +33,25 @@ final class SimClaude {
   var reported = false
   var inTurn = false
   var ending = false
+  /// How many steps it took, by itself or not.
+  var steps = 0
+  /// What it does next by itself, and the number of the timer that does it.
+  var next: (step: OwnStep, timer: Int)?
+  /// The tokens that the user cleared from the box since the last paste.
+  var cleared: [String] = []
+  /// The prompts that the user submitted with their own draft in the text.
+  var edited: Set<String> = []
+
+  enum OwnStep { case draw, start, submit, endTurn }
+
+  /// What it can do next, or nil when it waits for the user or for a prompt.
+  var ownStep: OwnStep? {
+    if ending { return nil }
+    // A blank screen is one that claude has not drawn yet.
+    if !reported { return screen == .box ? .start : screen == .blank ? .draw : nil }
+    if inTurn { return .endTurn }
+    return launchPrompt != nil || !entered.isEmpty ? .submit : nil
+  }
 
   init(pid: Int, session: String, conversation: String, launch: Int, screen: SimScreen, launchPrompt: String?) {
     self.pid = pid
@@ -143,6 +162,8 @@ struct SimHistory {
     /// Whether sbd sent the first command of a paste to its pane that puts text there. The command can have failed.
     var pasteBegan = false
     var reported = false
+    /// Whether sbd stopped it.
+    var stopped = false
     /// When claude ended, or nil while it runs.
     var ended: Int64?
     /// What it showed when it ended.
@@ -158,7 +179,11 @@ struct SimHistory {
   var launches: [Launch] = []
   /// The tokens that a claude submitted, in order.
   var received: [String] = []
-  var trace: [String] = []
+  /// The tokens that arrived in a prompt whose text the user had changed.
+  var receivedEdited: [String] = []
+  /// The tokens whose text the user cleared from the box while sbd was about to press Enter on it.
+  var cleared: Set<String> = []
+  var trace: [(t: Int64, line: String)] = []
 
   /// The last launch that had the token as its prompt, when sbd lost it the way that `Service.noteEarlyExit` documents:
   /// each claude that had it ended before its SessionStart, and sbd pasted it into none. sbd doesn't send such a prompt
@@ -193,9 +218,15 @@ final class LifecycleWorld: @unchecked Sendable {
   private(set) var history: [String: SimHistory] = [:]
   /// What the next claude of the session shows.
   var nextScreen: [String: SimScreen] = [:]
-  /// Whether each claude goes on by itself, as a real one does: it starts, submits what it has, and ends its turns.
-  var claudesWork = false {
-    didSet { if claudesWork { for claude in claudes { workSoon(claude) } } }
+  /// How each claude goes on by itself: it starts, submits what it has, and ends its turns. When it is nil, only the
+  /// run's steps move the claudes.
+  var pace: ClaudePace? {
+    didSet {
+      for claude in claudes {
+        claude.next = nil
+        workSoon(claude)
+      }
+    }
   }
   /// Takes each hook that a claude runs.
   var hook: (SimHook) -> Void = { _ in }
@@ -263,7 +294,10 @@ final class LifecycleWorld: @unchecked Sendable {
     return nextNumber
   }
 
-  func note(_ session: String, _ line: String) { history[session, default: SimHistory()].trace.append(line) }
+  func note(_ session: String, _ line: String) {
+    sim.noteActivity()
+    history[session, default: SimHistory()].trace.append((sim.now, line))
+  }
 
   // MARK: Processes
 
@@ -285,6 +319,7 @@ final class LifecycleWorld: @unchecked Sendable {
     guard let claude = computer.claudes.first(where: { $0.pid == pid }) else { return }
     guard !claude.ending else { return }
     claude.ending = true
+    history[claude.session]!.launches[claude.launch - 1].stopped = true
     sightings.append { [self] in noteEndSeen(claude.session, claude.launch - 1) }
     note(claude.session, "SIGTERM")
     sim.send(on: .global(), after: 0.02, owner: nil) { [self] in end(claude, reports: true) }
@@ -309,8 +344,8 @@ final class LifecycleWorld: @unchecked Sendable {
     pane.claude = SimClaude(
       pid: pid, session: session, conversation: words[flag + 1], launch: launch,
       screen: nextScreen.removeValue(forKey: session) ?? .box, launchPrompt: prompt)
-    workSoon(pane.claude!)
     note(session, "launch \(launch) \(words[flag]) \(MessageToken.all(in: prompt ?? "").joined(separator: ","))")
+    workSoon(pane.claude!)
   }
 
   /// The words of a line that `shellQuote` wrote.
@@ -358,9 +393,13 @@ final class LifecycleWorld: @unchecked Sendable {
 
   /// Runs the claude's hook. The shim on the host first writes the hook to the spool.
   private func run(_ payload: JSON, of claude: SimClaude) {
-    hook(
-      computer(of: claude.session).isHost
-        ? spool(payload, of: claude) : SimHook(session: claude.session, payload: payload))
+    guard computer(of: claude.session).isHost else {
+      return hook(SimHook(session: claude.session, payload: payload))
+    }
+    let spooled = spool(payload, of: claude)
+    let delay = pace?.hookDelay(claude) ?? 0
+    if delay == 0 { return hook(spooled) }
+    sim.send(on: .global(), after: delay, owner: nil) { [self] in hook(spooled) }
   }
 
   func modified(_ path: String) -> Date {
@@ -370,10 +409,12 @@ final class LifecycleWorld: @unchecked Sendable {
   func reportStart(_ claude: SimClaude) {
     guard !claude.reported, !claude.ending, claude.screen == .box else { return }
     claude.reported = true
+    claude.steps += 1
     history[claude.session]!.launches[claude.launch - 1].reported = true
     note(claude.session, "SessionStart")
     let resumed = FileManager.default.fileExists(atPath: transcript(claude))
     run(payload(claude, "SessionStart", ["source": resumed ? "resume" : "startup"]), of: claude)
+    workSoon(claude)
   }
 
   /// Submits the launch's prompt, or else the oldest text that Enter sent.
@@ -389,11 +430,14 @@ final class LifecycleWorld: @unchecked Sendable {
       return
     }
     claude.inTurn = true
+    claude.steps += 1
     let tokens = MessageToken.all(in: prompt)
     history[claude.session]!.received += tokens
+    if claude.edited.contains(prompt) { history[claude.session]!.receivedEdited += tokens }
     note(claude.session, "submit \(tokens.joined(separator: ","))")
     appendTranscript(claude, prompt)
     run(payload(claude, "UserPromptSubmit", ["prompt": .string(prompt)]), of: claude)
+    workSoon(claude)
   }
 
   private func appendTranscript(_ claude: SimClaude, _ prompt: String) {
@@ -415,22 +459,53 @@ final class LifecycleWorld: @unchecked Sendable {
     written[path] = clock
   }
 
-  private func workSoon(_ claude: SimClaude) {
-    guard claudesWork else { return }
-    sim.send(on: .global(), after: 0.5, owner: nil) { [self] in
-      guard self.claude(claude.session) === claude else { return }
-      let before = (claude.reported, claude.inTurn)
-      reportStart(claude)
-      if claude.inTurn { endTurn(claude) } else { submit(claude) }
-      if before != (claude.reported, claude.inTurn) { workSoon(claude) }
+  /// Sets the timer of the claude's next own step, unless it runs already. A claude that doesn't take the step hangs
+  /// until something else changes what it can do next.
+  func workSoon(_ claude: SimClaude) {
+    guard let pace, claude.next?.step != claude.ownStep else { return }
+    guard let step = claude.ownStep else {
+      claude.next = nil
+      return
+    }
+    let (delay, happens) = pace.next(step, claude)
+    let timer = number()
+    claude.next = (step, timer)
+    guard happens else { return }
+    sim.send(on: .global(), after: delay, owner: nil) { [self] in
+      guard self.claude(claude.session) === claude, claude.next?.timer == timer else { return }
+      switch step {
+      case .draw:
+        claude.screen = .box
+        claude.steps += 1
+        workSoon(claude)
+      case .start: reportStart(claude)
+      case .submit: submit(claude)
+      case .endTurn: endTurn(claude)
+      }
     }
   }
 
   func endTurn(_ claude: SimClaude) {
     guard claude.inTurn, !claude.ending else { return }
     claude.inTurn = false
+    claude.steps += 1
     note(claude.session, "Stop")
     run(payload(claude, "Stop", ["last_assistant_message": "Done."]), of: claude)
+    workSoon(claude)
+    promptIdleLater(claude)
+  }
+
+  /// Claude Code runs this hook once it has been idle for 60 seconds after a turn (see `IntegrationTests/ClaudeTests`).
+  private func promptIdleLater(_ claude: SimClaude) {
+    guard pace != nil else { return }
+    let steps = claude.steps
+    sim.send(on: .global(), after: 60, owner: nil) { [self] in
+      guard self.claude(claude.session) === claude, claude.steps == steps, !claude.ending, claude.entered.isEmpty else {
+        return
+      }
+      note(claude.session, "idle")
+      run(payload(claude, "Notification", ["notification_type": "idle_prompt"]), of: claude)
+    }
   }
 
   /// Ends the process. With `reports`, a claude that reported its start runs its SessionEnd hook first.
@@ -586,7 +661,10 @@ final class LifecycleWorld: @unchecked Sendable {
       if let claude = pane.claude, !pane.dead {
         history[claude.session]!.launches[claude.launch - 1].pasted += MessageToken.all(in: text)
         note(claude.session, "paste \(MessageToken.all(in: text).joined(separator: ","))")
-        if claude.screen == .box { claude.box += text }
+        if claude.screen == .box {
+          claude.box += text
+          claude.cleared = []
+        }
       }
       return answer()
     case "send-keys" where args.last == "Enter":
@@ -606,17 +684,27 @@ final class LifecycleWorld: @unchecked Sendable {
     }
   }
 
-  func pressEnter(_ claude: SimClaude) {
+  func pressEnter(_ claude: SimClaude, byUser: Bool = false) {
     switch claude.screen {
     case .box:
+      if byUser, claude.box.contains(LifecycleRun.draft) { claude.edited.insert(claude.box) }
       if !claude.box.isEmpty { claude.entered.append(claude.box) }
+      // The text of this paste was gone when its own Enter came.
+      if !byUser { history[claude.session]!.cleared.formUnion(claude.cleared) }
       claude.box = ""
+      claude.cleared = []
       workSoon(claude)
     case .trust:
       end(claude, reports: false)
     case .blank, .unknown:
       break
     }
+  }
+
+  func clearBox(_ claude: SimClaude) {
+    guard claude.screen == .box else { return }
+    claude.cleared += MessageToken.all(in: claude.box)
+    claude.box = ""
   }
 
   private static func sessionName(_ target: String) -> String {

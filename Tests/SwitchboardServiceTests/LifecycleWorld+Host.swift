@@ -28,8 +28,8 @@ enum MissedAnswer: Equatable, Sendable {
 /// The network to the host. It stays the same when sbd restarts.
 final class SimLink {
   private let sim: Simulation
-  /// Whether every connection fails.
-  private(set) var isDown = false
+  /// Until when every connection fails, in the simulation's microseconds.
+  private var downUntil: Int64 = 0
   /// When the host's silence ends, in the simulation's microseconds.
   fileprivate(set) var silentUntil: Int64 = 0
   fileprivate(set) var shell: SimShell?
@@ -37,6 +37,8 @@ final class SimLink {
   fileprivate(set) var missed = 0
 
   init(_ sim: Simulation) { self.sim = sim }
+
+  var isDown: Bool { downUntil > sim.microseconds }
 
   var isSilent: Bool { silentUntil > sim.microseconds }
 
@@ -53,13 +55,13 @@ final class SimLink {
     self.shell = nil
   }
 
-  func drop() {
-    isDown = true
+  func drop(milliseconds: Int = 3_600_000) {
+    downUntil = max(downUntil, sim.microseconds + Int64(milliseconds) * 1000)
     shell?.end("Connection to sim closed by remote host.")
   }
 
   func restore() {
-    isDown = false
+    downUntil = 0
     silentUntil = min(silentUntil, sim.microseconds)
   }
 }
@@ -134,11 +136,13 @@ final class SimShell: HostShell, @unchecked Sendable {
     sim.takeOneMillisecond()
     let isTmux = argv[0] == world.host.tmuxPath
     world.noteSent(argv[0], Array(argv.dropFirst()), to: world.host)
-    if let failed = try world.faults.beforeCommand(isTmux: isTmux, of: sbd) { return Self.result(failed) }
+    if let failed = try world.faults.beforeCommand(LifecycleWorld.name(argv), isTmux: isTmux, of: sbd) {
+      return Self.result(failed)
+    }
     let loss = world.faults.nextMissedAnswer(LifecycleWorld.name(argv))
     var answer = loss?.ran == false ? nil : world.runOnHost(argv, input: input)
     var showAnswer = world.takeSightings()
-    world.faults.afterCommand(of: sbd)
+    world.faults.afterCommand(LifecycleWorld.name(argv), of: sbd)
 
     let patience = deadline.map(Self.microseconds) ?? .max
     var flight = Flight(ends: sim.microseconds, breaks: false)
@@ -242,6 +246,16 @@ extension LifecycleWorld {
   static func isSetup(_ argv: [String]) -> Bool {
     argv.count > 2 && [RemoteSite.setupScript, RemoteSite.hookScript].contains(argv[2])
   }
+
+  /// The names that a fault can be drawn for.
+  static let tmuxCommands = [
+    "set-environment", "show-environment", "show-options", "set-option", "list-panes", "new-session", "kill-session",
+    "load-buffer", "paste-buffer", "send-keys", "capture-pane", "display-message",
+  ]
+  static let hostCommands = [
+    "setup", "hook setup", "pane read", "kill", "alive", "screen read", "launcher", "spool read", "spool cut",
+    "file or agents",
+  ]
 
   /// The tmux command, the script, or the program that sbd sends.
   static func name(_ argv: [String]) -> String {

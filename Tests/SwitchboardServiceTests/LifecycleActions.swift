@@ -17,21 +17,26 @@ enum LifecycleAction: Equatable, Sendable {
   case show(SimScreen)
   case reportStart, submit, endTurn
   case exit(reports: Bool)
-  case typeDraft, clearDraft
+  /// The user types into claude's prompt box, clears all of it, or presses Enter there.
+  case typeDraft, clearBox, pressEnter
   // The environment.
   /// `newestFirst` changes the order of a host's hooks only.
   case deliverHooks(newestFirst: Bool)
   case tick, restart
-  case dropLink, restoreLink
+  /// The network to the host is gone for this long, or until `restoreLink`.
+  case dropLink(milliseconds: Int = 3_600_000)
+  case restoreLink
   case advance(milliseconds: Int)
 
+  /// The kinds that a plan picks from. Most of claude's own steps, of the keys that the user types into its terminal,
+  /// and of the changes of the link do nothing at a random moment, so the ones of a group share one kind.
   enum Kind: CaseIterable, Sendable {
     case send, waitUntil, resolveWait, pause, resume, done, undone, open, stop
-    case show, reportStart, submit, endTurn, exit, typeDraft, clearDraft
-    case deliverHooks, tick, restart, dropLink, restoreLink, advance
+    case show, answerScreen, stepOfClaude, keys, deliverHooks, restart, link, time
 
     static let messages: Set<Kind> = [.send, .waitUntil, .pause, .resume]
-    static let needHost: Set<Kind> = [.dropLink, .restoreLink]
+    /// What can undo a kind that holds a session back. A plan with the first one also has the second.
+    static let undoneBy: [(Kind, Kind)] = [(.pause, .resume), (.done, .undone), (.show, .answerScreen)]
   }
 }
 
@@ -42,10 +47,53 @@ struct LifecycleStep: Equatable, Sendable {
   /// The number of the token of the message that the step sends.
   var token: Int
   var fault: LifecycleFault?
+  /// The only command that the fault strikes. The fault then waits for it, also after the step, because sbd reads the
+  /// panes all the time and a fault at any command rarely strikes another one.
+  var command: String?
   /// Starts the step inside the step before it, after this many of sbd's waits there.
   var during: Int?
   /// Leaves the claude's hook in the outbox.
   var delaysHook = false
+  /// How much time passes after the action. The step's fault can still strike then.
+  var gap = 0
+}
+
+/// How the claudes of a run work by themselves. Each draw depends only on the claude and its step, so a plan without
+/// one of its steps keeps the behavior of the other claudes.
+struct ClaudePace: Equatable, Sendable {
+  var seed: UInt64 = 0
+  /// About how long a claude takes to draw its screen and to report its start, to submit a prompt, and to finish a turn.
+  var startMs = 500
+  var submitMs = 500
+  var turnMs = 500
+  /// The chance that a claude takes its next step by itself. Otherwise it hangs until something else moves it.
+  var reliability = 1.0
+  /// The longest time that a hook takes from the host to sbd.
+  var hookMs = 0
+
+  func next(_ kind: SimClaude.OwnStep, _ claude: SimClaude) -> (after: Double, happens: Bool) {
+    var random = draws(claude, salt: 1)
+    let usual = [.draw: startMs, .start: startMs, .submit: submitMs, .endTurn: turnMs][kind]!
+    return (
+      Double(usual) * pow(2, Double.random(in: -1...1, using: &random)) / 1000,
+      Double.random(in: 0..<1, using: &random) < reliability
+    )
+  }
+
+  func hookDelay(_ claude: SimClaude) -> Double {
+    var random = draws(claude, salt: 2)
+    return Double(hookMs) * pow(Double.random(in: 0...1, using: &random), 3) / 1000
+  }
+
+  private func draws(_ claude: SimClaude, salt: UInt64) -> SeededGenerator {
+    let session = UInt64(claude.session.dropFirst()) ?? 0
+    var state = seed
+    for part in [session, UInt64(claude.launch), UInt64(claude.steps), salt] {
+      var mix = SeededGenerator(state: state ^ part)
+      state = mix.next()
+    }
+    return SeededGenerator(state: state)
+  }
 }
 
 /// The plain data of one run. The seed only names it: `steps` says all that happens.
@@ -55,70 +103,98 @@ struct LifecyclePlan: Equatable, Sendable, CustomStringConvertible {
   /// The numbers of the sessions on the host.
   var hosted: Set<Int> = []
   var liveCap: Int?
+  /// Nil in a plan written by hand, whose steps then place every tick and every act of claude.
+  var pace: ClaudePace?
   var steps: [LifecycleStep]
 
   var description: String {
     let lines = steps.enumerated().map { i, step in
       let extra = [
-        step.fault.map { "fault \($0)" }, step.during.map { "during the step before, after \($0) waits" },
-        step.delaysHook ? "delays its hook" : nil,
+        step.fault.map { "fault \($0)\(step.command.map { " of \($0)" } ?? "")" },
+        step.during.map { "during the step before, after \($0) waits" },
+        step.delaysHook ? "delays its hook" : nil, step.gap > 0 ? "then \(step.gap) ms pass" : nil,
       ].compactMap { $0 }
       return "  \(i). s\(step.session) \(step.action) \(MessageToken.text(step.token))"
         + (extra.isEmpty ? "" : " [\(extra.joined(separator: "; "))]")
     }
     return
-      "seed \(seed), \(sessions) sessions, on the host \(hosted.sorted()), live cap \(liveCap.map(String.init) ?? "none")\n"
+      "seed \(seed), \(sessions) sessions, on the host \(hosted.sorted()), live cap \(liveCap.map(String.init) ?? "none"), "
+      + (pace.map { "\($0)" } ?? "claudes that wait for the steps") + "\n"
       + lines.joined(separator: "\n")
   }
 
   /// Turns on a random half of the actions and of the faults, and then picks each step evenly from what is on. A
-  /// sequence that needs a few kinds of actions many times is rare when every kind is always on.
-  init(seed: UInt64, steps count: Int = 20) {
+  /// sequence that needs a few kinds of actions many times is rare when every kind is always on. The user of each plan
+  /// is quick or slow, and so are its claudes.
+  init(seed: UInt64, steps count: Int = 50) {
     var random = SeededGenerator(state: seed)
     self.seed = seed
     sessions = Int.random(in: 1...3, using: &random)
     hosted = Set((1...sessions).filter { _ in Bool.random(using: &random) })
     let usesHost = !hosted.isEmpty
     liveCap = [nil, 1, 2].randomElement(using: &random)!
+    pace = ClaudePace(
+      seed: random.next(), startMs: Self.logUniform(500...30_000, &random),
+      submitMs: Self.logUniform(50...1000, &random), turnMs: Self.logUniform(500...300_000, &random),
+      reliability: Double.random(in: 0.8...1, using: &random), hookMs: Self.logUniform(20...30_000, &random))
     var kinds: [LifecycleAction.Kind] = []
     // A run without a message checks nothing.
     while LifecycleAction.Kind.messages.isDisjoint(with: kinds) {
       kinds = LifecycleAction.Kind.allCases.filter { _ in Bool.random(using: &random) }
-      if !usesHost { kinds.removeAll(where: LifecycleAction.Kind.needHost.contains) }
+      for (action, undo) in LifecycleAction.Kind.undoneBy where kinds.contains(action) && !kinds.contains(undo) {
+        kinds.append(undo)
+      }
+      if !usesHost { kinds.removeAll { $0 == .link } }
     }
-    let faults = FaultKind.allCases.filter {
+    let faults = LifecycleFault.Kind.allCases.filter {
       Bool.random(using: &random) && ($0 != .loseAnswer || usesHost)
     }
     let overlaps = Bool.random(using: &random)
     let delays = Bool.random(using: &random)
+    let longestGap = Self.logUniform(10_000...1_000_000, &random)
     steps = []
     for i in 0..<count {
       let action = Self.action(kinds.randomElement(using: &random)!, &random)
       var step = LifecycleStep(action: action, session: Int.random(in: 1...sessions, using: &random), token: i + 1)
+      step.gap = Self.logUniform(300...longestGap, &random)
       if !faults.isEmpty, Int.random(in: 0..<8, using: &random) == 0 {
-        step.fault = Self.fault(faults.randomElement(using: &random)!, &random)
+        let kind = faults.randomElement(using: &random)!
+        if Bool.random(using: &random) {
+          step.command = Self.commands(for: kind, usesHost: usesHost).randomElement(using: &random)
+        }
+        step.fault = Self.fault(kind, means: step.command == nil ? 2...32 : 2...2, &random)
       }
       if overlaps, i > 0, Int.random(in: 0..<8, using: &random) == 0 {
-        step.during = Int.random(in: 0..<6, using: &random)
+        step.during = Self.position(&random) - 1
       }
       if delays { step.delaysHook = Int.random(in: 0..<4, using: &random) == 0 }
       steps.append(step)
     }
   }
 
-  init(sessions: Int, hosted: Set<Int> = [], liveCap: Int? = nil, steps: [LifecycleStep]) {
+  init(
+    sessions: Int, hosted: Set<Int> = [], liveCap: Int? = nil, pace: ClaudePace? = nil, steps: [LifecycleStep]
+  ) {
     seed = 0
     self.sessions = sessions
     self.hosted = hosted
     self.liveCap = liveCap
+    self.pace = pace
     self.steps = steps
   }
 
-  private enum FaultKind: CaseIterable { case refuseWrites, crashAtWrite, crashAtCommand, failTmux, loseAnswer }
+  /// Evenly spread over the powers of ten, since sbd's own delays run from 0.2 s to 300 s.
+  private static func logUniform(_ range: ClosedRange<Int>, _ random: inout SeededGenerator) -> Int {
+    Int(exp(Double.random(in: log(Double(range.lowerBound))...log(Double(range.upperBound)), using: &random)))
+  }
 
-  /// Evenly spread over the powers of ten from 0.3 s to 1000 s, since sbd's own delays run from 0.5 s to 300 s.
-  private static func milliseconds(_ random: inout SeededGenerator) -> Int {
-    Int(300 * pow(10, Double.random(in: 0...3.5, using: &random)))
+  private static func milliseconds(_ random: inout SeededGenerator) -> Int { logUniform(300...1_000_000, &random) }
+
+  /// Where in a step something happens, from 1 on. The draw is geometric, and its mean is drawn first, because a
+  /// request makes a few commands and the ticks of a long gap make many.
+  private static func position(_ random: inout SeededGenerator, means: ClosedRange<Int> = 2...32) -> Int {
+    let mean = Double(logUniform(means, &random))
+    return 1 + Int(log(1 - Double.random(in: 0..<1, using: &random)) / log(1 - 1 / mean))
   }
 
   private static func action(_ kind: LifecycleAction.Kind, _ random: inout SeededGenerator) -> LifecycleAction {
@@ -132,32 +208,38 @@ struct LifecyclePlan: Equatable, Sendable, CustomStringConvertible {
     case .undone: .undone
     case .open: .open
     case .stop: .stop
-    case .show: .show(SimScreen.allCases.randomElement(using: &random)!)
-    case .reportStart: .reportStart
-    case .submit: .submit
-    case .endTurn: .endTurn
-    case .exit: .exit(reports: Bool.random(using: &random))
-    case .typeDraft: .typeDraft
-    case .clearDraft: .clearDraft
+    case .show: .show([.blank, .unknown, .trust].randomElement(using: &random)!)
+    case .answerScreen: .show(.box)
+    case .stepOfClaude:
+      [.reportStart, .submit, .endTurn, .exit(reports: Bool.random(using: &random))].randomElement(using: &random)!
+    case .keys: [.typeDraft, .clearBox, .pressEnter].randomElement(using: &random)!
     case .deliverHooks: .deliverHooks(newestFirst: Bool.random(using: &random))
-    case .tick: .tick
     case .restart: .restart
-    case .dropLink: .dropLink
-    case .restoreLink: .restoreLink
-    case .advance: .advance(milliseconds: milliseconds(&random))
+    case .link: [.dropLink(milliseconds: milliseconds(&random)), .restoreLink].randomElement(using: &random)!
+    case .time: [.tick, .advance(milliseconds: milliseconds(&random))].randomElement(using: &random)!
     }
   }
 
-  private static func fault(_ kind: FaultKind, _ random: inout SeededGenerator) -> LifecycleFault {
+  private static func commands(for kind: LifecycleFault.Kind, usesHost: Bool) -> [String] {
     switch kind {
-    case .refuseWrites:
-      .refuseWrites(first: Int.random(in: 1...8, using: &random), count: Int.random(in: 1...4, using: &random))
-    case .crashAtWrite: .crashAtWrite(Int.random(in: 1...8, using: &random))
-    case .crashAtCommand:
-      .crashAtCommand(Int.random(in: 1...16, using: &random), ran: Bool.random(using: &random))
-    case .failTmux: .failTmux(Int.random(in: 1...16, using: &random))
-    case .loseAnswer:
-      .loseAnswer(Int.random(in: 1...16, using: &random), ran: Bool.random(using: &random), lost(&random))
+    case .refuseWrites, .crashAtWrite: []
+    case .failTmux: LifecycleWorld.tmuxCommands
+    case .crashAtCommand, .loseAnswer: LifecycleWorld.tmuxCommands + (usesHost ? LifecycleWorld.hostCommands : [])
+    }
+  }
+
+  private static func fault(
+    _ kind: LifecycleFault.Kind, means: ClosedRange<Int>, _ random: inout SeededGenerator
+  ) -> LifecycleFault {
+    let isWrite = kind == .refuseWrites || kind == .crashAtWrite
+    // A step that writes at all makes about 3 writes. One that runs commands makes about 18.
+    let place = position(&random, means: isWrite ? 2...6 : means)
+    return switch kind {
+    case .refuseWrites: .refuseWrites(first: place, count: position(&random, means: 2...2))
+    case .crashAtWrite: .crashAtWrite(place)
+    case .crashAtCommand: .crashAtCommand(place, ran: Bool.random(using: &random))
+    case .failTmux: .failTmux(place)
+    case .loseAnswer: .loseAnswer(place, ran: Bool.random(using: &random), lost(&random))
     }
   }
 
@@ -208,9 +290,11 @@ extension LifecycleRun {
 
   private func perform(_ step: LifecycleStep, nested: Bool) {
     let id = "s\(step.session)"
-    world.faults.during(step.fault) {
+    world.faults.during(step.fault, on: step.command, step: step.token) {
       act(step, on: id, nested: nested)
       sim.runDue()
+      // The time after a nested step is that of the step around it.
+      if step.gap > 0, !nested { advance(seconds: Double(step.gap) / 1000) }
     }
   }
 
@@ -239,6 +323,7 @@ extension LifecycleRun {
     case .show(let screen):
       if let claude = world.claude(id), !claude.reported, !claude.ending {
         claude.screen = screen
+        world.workSoon(claude)
       } else {
         world.nextScreen[id] = screen
       }
@@ -247,12 +332,17 @@ extension LifecycleRun {
     case .endTurn: claude(id, delaysHooks: step.delaysHook) { world.endTurn($0) }
     case .exit(let reports): claude(id, delaysHooks: step.delaysHook) { world.end($0, reports: reports) }
     case .typeDraft: claude(id) { if $0.screen == .box { $0.box += Self.draft } }
-    case .clearDraft: claude(id) { if $0.box == Self.draft { $0.box = "" } }
+    case .clearBox: claude(id) { world.clearBox($0) }
+    case .pressEnter: claude(id) { world.pressEnter($0, byUser: true) }
     case .deliverHooks(let newestFirst): deliverHooks(of: id, newestFirst: newestFirst)
     case .tick: tick()
-    case .dropLink: world.link.drop()
+    case .dropLink(let milliseconds):
+      world.faults.noteEnvironment("link lost")
+      world.link.drop(milliseconds: milliseconds)
     case .restoreLink: world.link.restore()
-    case .restart: if nested { sbd?.die() } else { restart() }
+    case .restart:
+      world.faults.noteEnvironment("restart")
+      if nested { sbd?.die() } else { restart() }
     case .advance(let milliseconds): advance(seconds: Double(milliseconds) / 1000)
     }
   }

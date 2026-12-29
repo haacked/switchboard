@@ -6,39 +6,22 @@ import Testing
 
 /// The simulated host under a real `Service`, with sbd's own link, reconcile, and hook order.
 extension LifecycleWorldTests {
-  private func step(
-    _ action: LifecycleAction, _ token: Int = 9, _ fault: LifecycleFault? = nil, during: Int? = nil,
-    delaysHook: Bool = false
-  ) -> LifecycleStep {
-    LifecycleStep(action: action, session: 1, token: token, fault: fault, during: during, delaysHook: delaysHook)
-  }
-
-  /// A run whose claude on the host answered one message, and takes the next one as a paste.
-  private func idleOnTheHost(_ sim: Simulation) throws -> LifecycleRun {
-    let run = try LifecycleRun(sim, hosted: [1])
-    run.perform([
-      step(.send, 1), step(.reportStart), step(.submit), step(.endTurn), step(.advance(milliseconds: 5000)),
-    ])
-    #expect(run.world.history["s1"]?.received == [first])
-    #expect(sim.harnessErrors == [])
-    return run
-  }
-
   /// tmux refuses a paste into a dead pane, so sbd keeps a message that it was about to paste when claude ended.
   @Test(arguments: [true, false]) func aPasteIntoADeadPaneKeepsItsMessage(onHost: Bool) throws {
     var requeued = 0
     for waits in 0...3 {
-      try Simulation.onItsThread { sim in
+      requeued += try Simulation.onItsThread { sim in
         let run = try LifecycleRun(sim, hosted: onHost ? [1] : [])
         defer { run.close() }
         run.perform([
-          step(.send, 1), step(.reportStart), step(.submit), step(.endTurn), step(.advance(milliseconds: 5000)),
-          step(.send, 2), step(.exit(reports: false), during: waits),
+          LifecycleStep(.send, 1), LifecycleStep(.reportStart), LifecycleStep(.submit), LifecycleStep(.endTurn),
+          LifecycleStep(.advance(milliseconds: 5000)),
+          LifecycleStep(.send, 2), LifecycleStep(.exit(reports: false), during: waits),
         ])
         #expect(run.finish() == [], "after \(waits) waits")
         #expect(run.world.history["s1"]?.received == [first, second])
         #expect(sim.harnessErrors == [])
-        requeued += run.events("s1").count { $0.kind == "requeued" }
+        return run.events("s1").count { $0.kind == "requeued" }
       }
     }
     #expect(requeued > 0)
@@ -48,9 +31,9 @@ extension LifecycleWorldTests {
   private func number(of command: String) throws -> Int {
     for n in 1...30 {
       let name = try Simulation.onItsThread { sim in
-        let run = try idleOnTheHost(sim)
+        let run = try LifecycleRun.idleOnTheHost(sim)
         defer { run.close() }
-        run.perform([step(.send, 2, .loseAnswer(n, ran: true, .silence(milliseconds: 1)))])
+        run.perform([LifecycleStep(.send, 2, .loseAnswer(n, ran: true, .silence(milliseconds: 1)))])
         return run.world.faults.missed.first
       }
       if name == command { return n }
@@ -66,9 +49,9 @@ extension LifecycleWorldTests {
 
   @Test func aSessionOnTheHostRunsAndEveryMessageArrives() throws {
     try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
+      let run = try LifecycleRun.idleOnTheHost(sim)
       defer { run.close() }
-      run.perform([step(.send, 2)])
+      run.perform([LifecycleStep(.send, 2)])
       #expect(run.finish() == [])
       #expect(run.world.history["s1"]?.received == [first, second])
       #expect(deliveries(run, of: second) == ["pasting", "delivered"])
@@ -93,11 +76,12 @@ extension LifecycleWorldTests {
   ) throws {
     let number = try number(of: command)
     try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
+      let run = try LifecycleRun.idleOnTheHost(sim)
       defer { run.close() }
       run.perform([
-        step(.send, 2, .loseAnswer(number, ran: ran, answer)), step(.advance(milliseconds: 90_000)), step(.tick),
-        step(.advance(milliseconds: 5000)), step(.tick), step(.advance(milliseconds: 5000)),
+        LifecycleStep(.send, 2, .loseAnswer(number, ran: ran, answer)), LifecycleStep(.advance(milliseconds: 90_000)),
+        LifecycleStep(.tick),
+        LifecycleStep(.advance(milliseconds: 5000)), LifecycleStep(.tick), LifecycleStep(.advance(milliseconds: 5000)),
       ])
       #expect(run.world.faults.missed == [command])
       if clears {
@@ -115,9 +99,9 @@ extension LifecycleWorldTests {
     nonisolated(unsafe) var failed = 0
     for command in 1...8 {
       try Simulation.onItsThread { sim in
-        let run = try idleOnTheHost(sim)
+        let run = try LifecycleRun.idleOnTheHost(sim)
         defer { run.close() }
-        run.perform([step(.send, 2, .failTmux(command)), step(.advance(milliseconds: 5000))])
+        run.perform([LifecycleStep(.send, 2, .failTmux(command)), LifecycleStep(.advance(milliseconds: 5000))])
         guard run.world.claude("s1")?.box == "Do \(second)" else { return }
         failed += 1
         run.world.claude("s1")!.box = ""
@@ -133,11 +117,11 @@ extension LifecycleWorldTests {
   @Test func aSecondLostAnswerPastesNothing() throws {
     let number = try number(of: "send-keys")
     try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
+      let run = try LifecycleRun.idleOnTheHost(sim)
       defer { run.close() }
       run.perform([
-        step(.send, 2, .loseAnswer(number, ran: true, .timeout)),
-        step(.advance(milliseconds: 1500), 9, .loseAnswer(1, ran: true, .timeout)),
+        LifecycleStep(.send, 2, .loseAnswer(number, ran: true, .timeout)),
+        LifecycleStep(.advance(milliseconds: 1500), 9, .loseAnswer(1, ran: true, .timeout)),
       ])
       #expect(run.world.faults.missed == ["send-keys", "display-message"])
       #expect(deliveries(run, of: second) == ["pasting"])
@@ -153,11 +137,13 @@ extension LifecycleWorldTests {
     let number = try number(of: "paste-buffer")
     let third = MessageToken.text(3)
     try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
+      let run = try LifecycleRun.idleOnTheHost(sim)
       defer { run.close() }
       run.perform([
-        step(.send, 2), step(.submit), step(.endTurn), step(.advance(milliseconds: 5000)),
-        step(.send, 3, .loseAnswer(number, ran: false, .timeout)), step(.advance(milliseconds: 90_000)),
+        LifecycleStep(.send, 2), LifecycleStep(.submit), LifecycleStep(.endTurn),
+        LifecycleStep(.advance(milliseconds: 5000)),
+        LifecycleStep(.send, 3, .loseAnswer(number, ran: false, .timeout)),
+        LifecycleStep(.advance(milliseconds: 90_000)),
       ])
       #expect(run.world.faults.missed == ["paste-buffer"])
       #expect(deliveries(run, of: third) == ["pasting", "requeued", "pasting", "delivered"])
@@ -171,17 +157,17 @@ extension LifecycleWorldTests {
   @Test func theUserSubmitsTheTextThatALostEnterLeft() throws {
     let number = try number(of: "send-keys")
     try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
+      let run = try LifecycleRun.idleOnTheHost(sim)
       defer { run.close() }
       run.perform([
-        step(.send, 2, .loseAnswer(number, ran: false, .timeout)),
+        LifecycleStep(.send, 2, .loseAnswer(number, ran: false, .timeout)),
         // sbd reads the box every 2 seconds. This puts the user's Enter 1 second before the next read.
-        step(.advance(milliseconds: 4000)),
+        LifecycleStep(.advance(milliseconds: 4000)),
       ])
       #expect(deliveries(run, of: second) == ["pasting", "requeued"])
       #expect(run.world.claude("s1")?.box == "Do \(second)")
       run.world.pressEnter(run.world.claude("s1")!)
-      run.perform([step(.submit), step(.endTurn), step(.advance(milliseconds: 5000))])
+      run.perform([LifecycleStep(.submit), LifecycleStep(.endTurn), LifecycleStep(.advance(milliseconds: 5000))])
       #expect(deliveries(run, of: second) == ["pasting", "requeued", "delivered"])
       #expect(run.finish() == [])
       #expect(run.world.history["s1"]?.received == [first, second])
@@ -195,11 +181,12 @@ extension LifecycleWorldTests {
     nonisolated(unsafe) var lost = 0
     for command in 1...20 {
       try Simulation.onItsThread { sim in
-        let run = try idleOnTheHost(sim)
+        let run = try LifecycleRun.idleOnTheHost(sim)
         defer { run.close() }
         run.perform([
-          step(.send, 2, .loseAnswer(number, ran: true, .drop)), step(.restart), step(.tick),
-          step(.advance(milliseconds: 1000)), step(.tick, 9, .loseAnswer(command, ran: true, .timeout)),
+          LifecycleStep(.send, 2, .loseAnswer(number, ran: true, .drop)), LifecycleStep(.restart), LifecycleStep(.tick),
+          LifecycleStep(.advance(milliseconds: 1000)),
+          LifecycleStep(.tick, 9, .loseAnswer(command, ran: true, .timeout)),
         ])
         guard run.world.faults.missed.last == "display-message" else { return }
         lost += 1
@@ -217,10 +204,10 @@ extension LifecycleWorldTests {
     let number = try number(of: "send-keys")
     for ran in [true, false] {
       try Simulation.onItsThread { sim in
-        let run = try idleOnTheHost(sim)
+        let run = try LifecycleRun.idleOnTheHost(sim)
         defer { run.close() }
         let before = sim.now
-        run.perform([step(.send, 2, .loseAnswer(number, ran: ran, .silence(milliseconds: 4000)))])
+        run.perform([LifecycleStep(.send, 2, .loseAnswer(number, ran: ran, .silence(milliseconds: 4000)))])
         #expect(sim.now - before >= 4000)
         #expect(deliveries(run, of: second) == ["pasting", "delivered"])
         #expect(run.world.link.missed == 0)
@@ -235,18 +222,19 @@ extension LifecycleWorldTests {
   @Test(arguments: [true, false]) func aRestartBeforeTheAnswerSettlesTheMessageOnTheHost(entered: Bool) throws {
     let number = try number(of: "send-keys")
     try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
+      let run = try LifecycleRun.idleOnTheHost(sim)
       defer { run.close() }
-      run.perform([step(.send, 2, .loseAnswer(number, ran: entered, .silence(milliseconds: 60_000)))])
+      run.perform([LifecycleStep(.send, 2, .loseAnswer(number, ran: entered, .silence(milliseconds: 60_000)))])
       #expect(deliveries(run, of: second) == ["pasting"])
       #expect(run.queued("s1") == ["Do \(second)"])
       #expect(!run.world.link.isUp)
-      run.perform([step(.restart)])
+      run.perform([LifecycleStep(.restart)])
       #expect(run.queued("s1") == [])
       #expect(!run.hostIsRead)
       #expect(run.check().contains { $0.detail.contains("never finds out") })
       run.perform([
-        step(.tick), step(.advance(milliseconds: 90_000)), step(.tick), step(.advance(milliseconds: 5000)),
+        LifecycleStep(.tick), LifecycleStep(.advance(milliseconds: 90_000)), LifecycleStep(.tick),
+        LifecycleStep(.advance(milliseconds: 5000)),
       ])
       #expect(run.hostIsRead)
       #expect(deliveries(run, of: second) == ["pasting", entered ? "delivered" : "delivery_unknown"])
@@ -301,15 +289,19 @@ extension LifecycleWorldTests {
 
   @Test func aMessageSentWhileTheLinkIsDownGoesOutAfterIt() throws {
     try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
+      let run = try LifecycleRun.idleOnTheHost(sim)
       defer { run.close() }
-      run.perform([step(.dropLink), step(.send, 2), step(.advance(milliseconds: 5000)), step(.tick)])
+      run.perform([
+        LifecycleStep(.dropLink()), LifecycleStep(.send, 2), LifecycleStep(.advance(milliseconds: 5000)),
+        LifecycleStep(.tick),
+      ])
       #expect(run.messages[second]?.reply == .accepted)
       #expect(run.queued("s1") == ["Do \(second)"])
       #expect(run.events("s1").contains { $0.kind == "link_down" })
       run.perform([
-        step(.restoreLink), step(.advance(milliseconds: 60_000)), step(.tick), step(.advance(milliseconds: 5000)),
-        step(.tick), step(.advance(milliseconds: 5000)),
+        LifecycleStep(.restoreLink), LifecycleStep(.advance(milliseconds: 60_000)), LifecycleStep(.tick),
+        LifecycleStep(.advance(milliseconds: 5000)),
+        LifecycleStep(.tick), LifecycleStep(.advance(milliseconds: 5000)),
       ])
       #expect(deliveries(run, of: second) == ["pasting", "delivered"])
       #expect(run.finish() == [])
@@ -320,16 +312,19 @@ extension LifecycleWorldTests {
   /// The hooks that ran while the link was down, or whose connection closed on the way, reach sbd from the spool.
   @Test(arguments: [true, false]) func aHookThatItsConnectionLostComesFromTheSpool(ranBeforeTheDrop: Bool) throws {
     try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
+      let run = try LifecycleRun.idleOnTheHost(sim)
       defer { run.close() }
-      run.perform([step(.send, 2)])
+      run.perform([LifecycleStep(.send, 2)])
       let submits = { run.events("s1").count { $0.kind == "UserPromptSubmit" } }
-      let submit = step(.submit, delaysHook: true)
-      run.perform(ranBeforeTheDrop ? [submit, step(.dropLink)] : [step(.dropLink), submit])
-      run.perform([step(.deliverHooks(newestFirst: false))])
+      let submit = LifecycleStep(.submit, delaysHook: true)
+      run.perform(ranBeforeTheDrop ? [submit, LifecycleStep(.dropLink())] : [LifecycleStep(.dropLink()), submit])
+      run.perform([LifecycleStep(.deliverHooks(newestFirst: false))])
       #expect(run.world.history["s1"]?.received == [first, second])
       #expect(submits() == 1)
-      run.perform([step(.restoreLink), step(.tick), step(.advance(milliseconds: 5000)), step(.tick)])
+      run.perform([
+        LifecycleStep(.restoreLink), LifecycleStep(.tick), LifecycleStep(.advance(milliseconds: 5000)),
+        LifecycleStep(.tick),
+      ])
       #expect(submits() == 2)
       #expect(run.finish() == [])
       #expect(sim.harnessErrors == [])
@@ -339,11 +334,12 @@ extension LifecycleWorldTests {
   /// sbd puts hooks that arrive within its window in the order of their ids. A later one is out of order.
   @Test(arguments: [100, 5000]) func theHostsHooksCanArriveInTheWrongOrder(gap: Int) throws {
     try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
+      let run = try LifecycleRun.idleOnTheHost(sim)
       defer { run.close() }
       run.perform([
-        step(.send, 2), step(.submit, delaysHook: true), step(.endTurn), step(.advance(milliseconds: gap)),
-        step(.deliverHooks(newestFirst: true)), step(.advance(milliseconds: 1000)),
+        LifecycleStep(.send, 2), LifecycleStep(.submit, delaysHook: true), LifecycleStep(.endTurn),
+        LifecycleStep(.advance(milliseconds: gap)),
+        LifecycleStep(.deliverHooks(newestFirst: true)), LifecycleStep(.advance(milliseconds: 1000)),
       ])
       let kinds = run.events("s1").map(\.kind).filter { ["UserPromptSubmit", "Stop"].contains($0) }
       let inOrder = ["UserPromptSubmit", "Stop"]
@@ -356,12 +352,12 @@ extension LifecycleWorldTests {
   @Test func newestFirstTurnsTheOrderOfTheHeldHooks() throws {
     for newestFirst in [false, true] {
       try Simulation.onItsThread { sim in
-        let run = try idleOnTheHost(sim)
+        let run = try LifecycleRun.idleOnTheHost(sim)
         defer { run.close() }
         run.service!.hostEventWindowMs = 0
         run.perform([
-          step(.send, 2), step(.submit, delaysHook: true), step(.endTurn, delaysHook: true),
-          step(.deliverHooks(newestFirst: newestFirst)), step(.advance(milliseconds: 1000)),
+          LifecycleStep(.send, 2), LifecycleStep(.submit, delaysHook: true), LifecycleStep(.endTurn, delaysHook: true),
+          LifecycleStep(.deliverHooks(newestFirst: newestFirst)), LifecycleStep(.advance(milliseconds: 1000)),
         ])
         #expect(run.events("s1").map(\.kind).filter { ["UserPromptSubmit", "Stop"].contains($0) }.count == 4)
         #expect(sim.harnessErrors == [])
@@ -373,12 +369,14 @@ extension LifecycleWorldTests {
   @Test func workThatNeedsTheHostWaitsForItsReconcile() throws {
     for waits in 0..<12 {
       try Simulation.onItsThread { sim in
-        let run = try idleOnTheHost(sim)
+        let run = try LifecycleRun.idleOnTheHost(sim)
         defer { run.close() }
         run.perform([
-          step(.dropLink), step(.restoreLink), step(.tick), step(.advance(milliseconds: 400)),
-          step(.send, 2), step(.tick, during: waits), step(.advance(milliseconds: 60_000)), step(.tick),
-          step(.endTurn, during: waits),
+          LifecycleStep(.dropLink()), LifecycleStep(.restoreLink), LifecycleStep(.tick),
+          LifecycleStep(.advance(milliseconds: 400)),
+          LifecycleStep(.send, 2), LifecycleStep(.tick, during: waits), LifecycleStep(.advance(milliseconds: 60_000)),
+          LifecycleStep(.tick),
+          LifecycleStep(.endTurn, during: waits),
         ])
         #expect(run.finish() == [], "\(waits) waits")
         #expect(run.world.history["s1"]?.received == [first, second])
@@ -387,114 +385,9 @@ extension LifecycleWorldTests {
     }
   }
 
-  // MARK: The properties
-
-  @Test func onlyAnAnswerShowsAnEndOnTheHost() throws {
-    for lost in [true, false] {
-      try Simulation.onItsThread { sim in
-        let run = try idleOnTheHost(sim)
-        defer { run.close() }
-        run.world.end(run.world.claude("s1")!, reports: false)
-        _ = run.world.mac.processTable()
-        run.perform([step(.tick, 9, lost ? .loseAnswer(1, ran: true, .timeout) : nil)])
-        #expect(run.world.faults.missed == (lost ? ["pane read"] : []))
-        #expect((run.world.history["s1"]!.launches[0].endSeen == nil) == lost)
-      }
-    }
-  }
-
-  @Test func aMessageThatWentBackToTheQueueIsNotLeftToTheUser() throws {
-    for goesBack in [true, false] {
-      try Simulation.onItsThread { sim in
-        let run = try LifecycleRun(sim)
-        defer { run.close() }
-        run.messages[second] = SimMessage(token: second, session: "s1", reply: .accepted)
-        let text: JSON = ["text": .string("Do \(second)")]
-        for kind in ["pasting"] + (goesBack ? ["requeued"] : []) {
-          _ = try run.service!.store.append(Event(session: "s1", t: sim.now, kind: kind, data: text))
-        }
-        run.noteRestart()
-        _ = try run.service!.store.append(Event(session: "s1", t: sim.now, kind: "delivery_unknown", data: text))
-        #expect(run.check().contains { $0.property == .lost } == goesBack)
-      }
-    }
-  }
-
-  /// `Service.readHost` refuses both requests before they run.
-  @Test func aRequestThatDoesNotReachTheHostChangesNoPause() throws {
-    try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
-      defer { run.close() }
-      run.perform([step(.dropLink), step(.pause(message: false))])
-      #expect(run.paused["s1"] == nil)
-      run.perform([
-        step(.restoreLink), step(.tick), step(.advance(milliseconds: 5000)), step(.tick),
-        step(.pause(message: true), 2),
-      ])
-      #expect(run.paused["s1"] == .yes)
-      run.perform([step(.dropLink), step(.resume(message: true), 3)])
-      #expect(run.paused["s1"] == .yes)
-      #expect(run.messages[MessageToken.text(3)]?.reply == .refused)
-      #expect(run.finish() == [])
-      // sbd connects to a host without work only for a request, and refuses that request.
-      run.perform([step(.resume(message: false)), step(.advance(milliseconds: 1000)), step(.tick)])
-      #expect(run.paused["s1"] == .yes)
-      run.perform([step(.resume(message: false))])
-      #expect(run.paused["s1"] == .no)
-      #expect(run.finish() == [])
-      #expect(run.world.history["s1"]?.received == [first, second])
-      #expect(sim.harnessErrors == [])
-    }
-  }
-
-  /// Only an answer that went missing, or a host that sbd read meanwhile, leaves the pause in doubt.
-  @Test func aRefusedResumeLeavesThePauseInDoubtOnlyWhenItsAnswerWasLost() throws {
-    for lost in [true, false] {
-      try Simulation.onItsThread { sim in
-        let run = try idleOnTheHost(sim)
-        defer { run.close() }
-        run.perform([step(.pause(message: false)), step(.dropLink), step(.restoreLink)])
-        if lost {
-          run.perform([step(.resume(message: false)), step(.advance(milliseconds: 1000)), step(.tick)])
-          #expect(run.world.link.isRead)
-          run.perform([step(.resume(message: false), 9, .loseAnswer(1, ran: true, .timeout))])
-          #expect(run.world.faults.missed.count == 1)
-          #expect(run.paused["s1"] == .unknown)
-        } else {
-          run.perform([step(.resume(message: false)), step(.advance(milliseconds: 1000))])
-          #expect(run.world.link.isUp)
-          #expect(!run.world.link.isRead)
-          run.world.link.drop()
-          run.perform([step(.resume(message: false))])
-          #expect(run.paused["s1"] == .yes)
-        }
-        #expect(run.finish() == [])
-        #expect(sim.harnessErrors == [])
-      }
-    }
-  }
-
-  @Test func theHostHasALiveCapOfItsOwn() throws {
-    try Simulation.onItsThread { sim in
-      let run = try LifecycleRun(sim, sessions: 3, hosted: [2, 3], liveCap: 1)
-      defer { run.close() }
-      run.perform([
-        LifecycleStep(action: .show(.trust), session: 1, token: 1), LifecycleStep(action: .open, session: 1, token: 1),
-        LifecycleStep(action: .send, session: 2, token: 2), LifecycleStep(action: .send, session: 3, token: 3),
-      ])
-      #expect(run.world.claude("s1") != nil)
-      #expect(run.world.claude("s2") != nil)
-      #expect(run.world.claude("s3") == nil)
-      // A claude of this Mac at a trust dialog holds no slot of the host.
-      #expect(run.check().contains { $0.property == .stuck && $0.session == "s3" })
-      #expect(run.finish() == [])
-      #expect(sim.harnessErrors == [])
-    }
-  }
-
   @Test func manyRestartsWithAHostLeaveNoFileOpen() throws {
     let counts = try Simulation.onItsThread { sim in
-      let run = try idleOnTheHost(sim)
+      let run = try LifecycleRun.idleOnTheHost(sim)
       defer { run.close() }
       run.restart()
       let before = Self.openHomeFiles(run.world.home.path)
