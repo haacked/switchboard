@@ -140,7 +140,9 @@ final class UsageReader: @unchecked Sendable {
   /// The account's access token. A token that expires within a minute is
   /// refreshed first, through claude.
   private func accessToken(_ account: ClaudeAccount) throws -> String {
-    let login = Self.loginCommand(account, claude: service.config.claude, configured: service.config.env)
+    let login = Self.loginCommand(
+      account, claude: service.config.claude, base: ProcessInfo.processInfo.environment,
+      configured: service.config.env)
     guard var creds = try credentials(account) else { throw SignedOut(login: login) }
     if expiresSoon(creds.expiresAt) {
       refresh(account)
@@ -231,13 +233,15 @@ final class UsageReader: @unchecked Sendable {
     Self.claudeEnvironment(account, base: ProcessInfo.processInfo.environment, configured: service.config.env)
   }
 
-  /// The command line that signs `account` in, for the user to copy. It sets the USER of `configured`, which is
-  /// config.env, as `claudeEnvironment` does. The user's terminal can have another USER, and claude stores the login
-  /// in the keychain item of the USER it gets.
-  static func loginCommand(_ account: ClaudeAccount, claude: String, configured: [String: String]) -> String {
+  /// The command line that signs `account` in, for the user to copy. It sets the USER that `claudeEnvironment` gives
+  /// the keychain read. The user's terminal can have another USER or none, and claude stores the login in the keychain
+  /// item of the USER it gets. `base` is sbd's environment, which always has a USER.
+  static func loginCommand(
+    _ account: ClaudeAccount, claude: String, base: [String: String], configured: [String: String]
+  ) -> String {
     let command = account.command(claude)
-    guard let user = configured["USER"] else { return command }
-    return "USER=\(shellQuote(user.expandingTilde)) \(command)"
+    guard let user = claudeEnvironment(account, base: base, configured: configured)["USER"] else { return command }
+    return "USER=\(shellQuote(user)) \(command)"
   }
 
   /// The environment of the claude that refreshes `account`: `base`, then the USER of `configured`, which is

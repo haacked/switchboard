@@ -379,40 +379,66 @@ import Testing
   }
 }
 
-/// The sign-in command that sbd prints sets the USER that picks the Keychain item, when config.env has one.
+/// The sign-in command that sbd prints sets the USER that picks the Keychain item, from config.env or from sbd.
 @Suite struct UsageReaderLoginCommand {
+  /// sbd's own USER is `alex` in each row but the last two.
   @Test(arguments: [
-    (folder: "/accounts/A", configured: nil as String?, expected: "CLAUDE_CONFIG_DIR='/accounts/A' claude"),
-    (folder: "/accounts/A", configured: "zoe", expected: "USER='zoe' CLAUDE_CONFIG_DIR='/accounts/A' claude"),
-    (folder: "~/.claude", configured: nil, expected: "claude"),
-    (folder: "~/.claude", configured: "zoe", expected: "USER='zoe' claude"),
-    (folder: "/accounts/A", configured: "", expected: "USER='' CLAUDE_CONFIG_DIR='/accounts/A' claude"),
-    (folder: "/accounts/A", configured: "z o'e", expected: #"USER='z o'\''e' CLAUDE_CONFIG_DIR='/accounts/A' claude"#),
     (
-      folder: "/accounts/A", configured: "zoe/",
+      folder: "/accounts/A", base: "alex" as String?, configured: nil as String?,
+      expected: "USER='alex' CLAUDE_CONFIG_DIR='/accounts/A' claude"
+    ),
+    (
+      folder: "/accounts/A", base: "alex", configured: "zoe",
+      expected: "USER='zoe' CLAUDE_CONFIG_DIR='/accounts/A' claude"
+    ),
+    (folder: "~/.claude", base: "alex", configured: nil, expected: "USER='alex' claude"),
+    (folder: "~/.claude", base: "alex", configured: "zoe", expected: "USER='zoe' claude"),
+    (
+      folder: "/accounts/A", base: "alex", configured: "",
+      expected: "USER='' CLAUDE_CONFIG_DIR='/accounts/A' claude"
+    ),
+    (
+      folder: "/accounts/A", base: "alex", configured: "z o'e",
+      expected: #"USER='z o'\''e' CLAUDE_CONFIG_DIR='/accounts/A' claude"#
+    ),
+    (
+      folder: "/accounts/A", base: "alex", configured: "zoe/",
       expected: "USER=\(shellQuote("zoe/".expandingTilde)) CLAUDE_CONFIG_DIR='/accounts/A' claude"
     ),
     (
-      folder: "/accounts/A", configured: "~/zoe",
+      folder: "/accounts/A", base: "alex", configured: "~/zoe",
       expected: "USER=\(shellQuote("~/zoe".expandingTilde)) CLAUDE_CONFIG_DIR='/accounts/A' claude"
     ),
+    (
+      folder: "/accounts/A", base: "a l'ex", configured: nil,
+      expected: #"USER='a l'\''ex' CLAUDE_CONFIG_DIR='/accounts/A' claude"#
+    ),
+    (
+      folder: "/accounts/A", base: nil, configured: "zoe",
+      expected: "USER='zoe' CLAUDE_CONFIG_DIR='/accounts/A' claude"
+    ),
+    (folder: "/accounts/A", base: nil, configured: nil, expected: "CLAUDE_CONFIG_DIR='/accounts/A' claude"),
   ])
-  func theCommandSetsTheUSEROfConfigEnv(folder: String, configured: String?, expected: String) {
+  func theCommandSetsTheUSEROfTheKeychainRead(
+    folder: String, base: String?, configured: String?, expected: String
+  ) {
     let command = UsageReader.loginCommand(
       ClaudeAccount(folder: folder), claude: "claude",
+      base: base.map { ["USER": $0, "HOME": "/home"] } ?? ["HOME": "/home"],
       configured: configured.map { ["USER": $0, "PATH": "/config/bin"] } ?? ["PATH": "/config/bin"])
 
     #expect(command == expected)
   }
 
   /// The printed USER is the one that the Keychain read and the refresh use.
-  @Test(arguments: ["zoe", "", "zoe/", "~/zoe", "z o'e"])
-  func theCommandNamesTheUSEROfTheKeychainRead(_ configured: String) {
+  @Test(arguments: [nil, "zoe", "", "zoe/", "~/zoe", "z o'e"] as [String?])
+  func theCommandNamesTheUSEROfTheKeychainRead(_ configured: String?) {
     let account = ClaudeAccount(folder: "/accounts/A")
-    let user = UsageReader.claudeEnvironment(account, base: ["USER": "sbd"], configured: ["USER": configured])["USER"]!
+    let configured = configured.map { ["USER": $0] } ?? [:]
+    let user = UsageReader.claudeEnvironment(account, base: ["USER": "sbd"], configured: configured)["USER"]!
 
     #expect(
-      UsageReader.loginCommand(account, claude: "claude", configured: ["USER": configured]).hasPrefix(
+      UsageReader.loginCommand(account, claude: "claude", base: ["USER": "sbd"], configured: configured).hasPrefix(
         "USER=\(shellQuote(user)) "))
   }
 }

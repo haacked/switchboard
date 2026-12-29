@@ -197,6 +197,18 @@ import Testing
     #expect(out.contains("USER='zoe' CLAUDE_CONFIG_DIR="), "\(out)")
   }
 
+  /// Without a USER in config.env, sbd reads the item of its own USER, which the terminal can lack.
+  @Test func addPrintsAClaudeLoginLineThatSetsTheUSEROfSbd() throws {
+    let sbd = try Instance.discovering()
+    sbd.stopSbd()
+    sbd.sbdEnvironment["USER"] = "zoe"
+    try sbd.startSbd()
+
+    let out = try sbd.sb(["account", "add", "work", "--agent", "claude"], env: sbd.userHomeEnvironment)
+
+    #expect(out.contains("USER='zoe' CLAUDE_CONFIG_DIR="), "\(out)")
+  }
+
   /// A name becomes part of a folder name in the home. `add` refuses a name
   /// that would escape `~/.codex-<name>` or `~/.claude-<name>`, or that `sb`
   /// could read as a flag, both from the CLI and in the raw request.
