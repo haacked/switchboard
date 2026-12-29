@@ -162,6 +162,10 @@ private func setting(_ path: ArraySlice<String>, of json: JSON, to value: JSON?)
         "one check fixed and another failed, with the same counts",
         commit(suites: [suite(1, updatedAt: later), suite(2, conclusion: "FAILURE", updatedAt: later)])
       ),
+      (
+        "the failure moves to another suite with no newer time",
+        commit(suites: [suite(1), suite(2, conclusion: "FAILURE")])
+      ),
       ("a rerun with the same result", commit(suites: [suite(1, conclusion: "FAILURE", updatedAt: later), suite(2)])),
       (
         "a suite that starts again and has no check run yet",

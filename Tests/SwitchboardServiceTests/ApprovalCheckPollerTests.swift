@@ -48,9 +48,9 @@ private final class FailedChecksReads {
   }
 
   /// Puts a read of the failed checks from `read` in the poller's cache.
-  func cache(read: Int64, _ value: FailedChecks, mark: CheckMark? = nil) {
+  func cache(read: Int64, _ value: FailedChecks, mark: CheckMark? = nil, verdicts: [Review] = []) {
     poller.failedChecks["PR_7"] = CachedFailedChecks(
-      head: "head1", checks: "FAILURE", read: read, value: value, mark: mark)
+      head: "head1", checks: "FAILURE", read: read, value: value, mark: mark, verdicts: verdicts)
   }
 
   /// Caches a status read of the PR, whose rollup still fails.
@@ -278,25 +278,56 @@ private final class FailedChecksReads {
     #expect(r.count == requests, "\(label)")
   }
 
-  /// One of two owners approved. The approval check still fails, and it changes the owners in its text a little later,
-  /// which no mark shows.
+  /// The approval check still fails after one of two owners approves or an approval is dismissed. It changes the owners
+  /// in its text a little later, which no mark shows.
   @Test(
     arguments: [
-      ("a verdict after the failed checks read", "2026-10-20T08:00:30Z", 1),
-      ("a verdict just before it", "2026-10-20T07:58:01Z", 1),
-      ("an old verdict", "2026-10-20T07:58:00Z", 0), ("a verdict without a time", nil, 1),
-    ] as [(String, String?, Int)])
-  func aReadSoonAfterAVerdictIsReadAgain(_ label: String, _ submittedAt: String?, _ requests: Int) throws {
-    let read = try #require(Transcript.milliseconds("2026-10-20T08:00:00Z"))
-    let r = try FailedChecksReads(polled: read, answer: FailedChecksReads.answer())
-    r.cache(read: read, FailedChecksReads.failed("SUCCESS"), mark: Self.mark)
-    let verdict = Review(author: "alice", state: "APPROVED", submittedAt: submittedAt)
-    r.readStatus(at: read + 30_000, mark: Self.mark, verdicts: [verdict])
+      ("the same old approval", [approval], [approval], 0), ("a new approval", [], [approval], 1),
+      ("a dismissed approval that GitHub drops", [approval], [], 1),
+      ("a dismissed approval that GitHub keeps", [approval], [dismissal], 1),
+    ] as [(String, [Review], [Review], Int)])
+  func aChangedVerdictTakesAReadDespiteEqualMarks(
+    _ label: String, _ before: [Review], _ after: [Review], _ requests: Int
+  ) throws {
+    let r = try FailedChecksReads(polled: 4, answer: FailedChecksReads.answer())
+    r.cache(read: 4, FailedChecksReads.failed("SUCCESS"), mark: Self.mark, verdicts: before)
+    r.readStatus(at: 5, mark: Self.mark, verdicts: after)
 
-    r.poll(now: read + 30_000)
+    r.poll(now: 5)
 
     #expect(r.count == requests, "\(label)")
   }
+
+  static let approval = Review(author: "alice", state: "APPROVED", submittedAt: "2026-10-20T08:00:00Z")
+  static let dismissal = Review(author: "alice", state: "DISMISSED", submittedAt: "2026-10-20T08:00:00Z")
+
+  /// The answer's text can still be from before the dismissal, so reads go on for 2 minutes after the first one.
+  @Test func readsGoOnUntilTheApprovalChecksTextSettles() throws {
+    let suites = FailedChecksReads.updated([FailedChecksReads.signOffSuite])
+    let r = try FailedChecksReads(polled: 1_000, answer: FailedChecksReads.answer(suites: suites))
+    r.cache(read: 1_000, FailedChecksReads.failed("SUCCESS"), mark: Self.mark, verdicts: [Self.approval])
+    func poll(at now: Int64) {
+      r.readStatus(at: now, mark: Self.mark)
+      r.poll(now: now)
+    }
+
+    for now: Int64 in [31_000, 61_000, 150_999, 151_000] { poll(at: now) }
+    #expect(r.count == 4)
+    poll(at: 181_000)
+    #expect(r.count == 4)
+  }
+
+  @Test(
+    arguments: [
+      ("no verdict", [], 0), ("a verdict", [approval], 120_000), ("a verdict without a time", [undated], 180_000),
+    ] as [(String, [Review], Int64)])
+  func theFirstReadCountsFromTheNewestVerdict(_ label: String, _ verdicts: [Review], _ settles: Int64) throws {
+    let approved = try #require(Transcript.milliseconds("2026-10-20T08:00:00Z"))
+    let found = CachedFailedChecks.textSettles(verdicts, after: nil, now: approved + 60_000)
+    #expect(found == (verdicts.isEmpty ? 0 : approved + settles), "\(label)")
+  }
+
+  static let undated = Review(author: "bob", state: "APPROVED")
 
   /// GitHub would answer a request with a 502, which would leave the gap marked as old.
   @Test func equalMarksKeepTheGapCurrent() throws {
@@ -681,7 +712,8 @@ private final class MarkedPolls {
     for pr in prs {
       h.poller.store(pr, comments: [], polled: polled)
       h.poller.failedChecks[pr.id] = CachedFailedChecks(
-        head: pr.headSha, checks: pr.checks, read: polled, value: FailedChecksReads.failed("SUCCESS"), mark: mark)
+        head: pr.headSha, checks: pr.checks, read: polled, value: FailedChecksReads.failed("SUCCESS"), mark: mark,
+        verdicts: pr.verdicts)
     }
   }
 }
