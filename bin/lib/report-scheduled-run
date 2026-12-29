@@ -10,10 +10,10 @@
 # has the result cancelled.
 #
 # It closes the open issue when every job succeeded, or when the run skipped
-# its jobs and bin/lib/full-run-passed finds a full run that passed at the
-# commit. The issue stays open when a later scheduled run exists, because a
-# rerun of an old run says nothing about main now. A failed lookup closes
-# nothing. Exits 2 on a bad argument.
+# its jobs and the changes job's output `passed` says that a full run already
+# passed at the commit. The issue stays open when a later scheduled run exists,
+# because a rerun of an old run says nothing about main now. A failed lookup
+# closes nothing. Exits 2 on a bad argument.
 set -euo pipefail
 usage() { echo 'usage: bin/lib/report-scheduled-run <owner/repo> <run-id> <sha> <<<"$needs"' >&2; exit 2; }
 [ $# -eq 3 ] || usage
@@ -39,8 +39,8 @@ fi
 [ -n "$issue" ] || { echo "No issue is open"; exit; }
 result="$link passed at $sha."
 if ! jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$needs" >/dev/null; then
-  if ! "$(dirname "$0")/full-run-passed" "$repo" "$sha"; then
-    echo "The run skipped a job and no full run passed at $sha, so #$issue stays open"
+  if ! jq -e '.changes | .result == "success" and .outputs.passed == "true"' <<<"$needs" >/dev/null; then
+    echo "The run skipped a job without a full run that passed at $sha, so #$issue stays open"
     exit
   fi
   result="$link skipped its jobs, because a full run already passed at $sha."

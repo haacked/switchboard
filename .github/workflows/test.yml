@@ -61,6 +61,9 @@ jobs:
       parts: ${{ steps.jobs.outputs.parts }}
       gui: ${{ steps.jobs.outputs.gui }}
       linux: ${{ steps.jobs.outputs.linux }}
+      # True when a scheduled run skips its jobs because a full run already
+      # passed at its commit.
+      passed: ${{ steps.jobs.outputs.passed }}
     steps:
       - uses: actions/checkout@v4
       - id: jobs
@@ -87,7 +90,10 @@ jobs:
             if bin/lib/later-pr-run "$REPO" "$PR" "$HEAD_SHA" "$RUN_ID"; then skip='a later run tests this commit'; fi
           elif [ "$EVENT" = schedule ]; then
             # A failed lookup runs the jobs.
-            if bin/lib/full-run-passed "$REPO" "$SHA"; then skip="a full run already passed at $SHA"; fi
+            if bin/lib/full-run-passed "$REPO" "$SHA"; then
+              skip="a full run already passed at $SHA"
+              echo passed=true >>"$GITHUB_OUTPUT"
+            fi
           fi
           if [ -n "$live" ] && [ "${live#* }" != "$HEAD_SHA" ]; then
             skip="the PR's head moved to ${live#* }, and its own run tests it"
