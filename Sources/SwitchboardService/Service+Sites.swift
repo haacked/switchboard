@@ -151,6 +151,11 @@ extension Service {
   /// The claude process in the session's Claude pane.
   func claudePid(_ id: String) -> Int? { snapshot(of: id)?.claudePids[id] }
 
+  /// The processes at the session's site and when their read began, or nil when the site has no snapshot.
+  func processRead(of id: String) -> (began: Int64, processes: ProcessTable)? {
+    snapshot(of: id).map { ($0.readAt, $0.processes) }
+  }
+
   /// The processes at the session's site. The table is empty when the site has no snapshot.
   func processes(of id: String) -> ProcessTable { snapshot(of: id)?.processes ?? ProcessTable() }
 

@@ -80,10 +80,36 @@ private let claude = BackgroundJobCountTests.claude
       return try #require(unreadSince)
     }
 
-    func sendStop(_ listed: Listed) throws {
+    /// Sends a Stop, which is a subagent's when `agent` is set.
+    func sendStop(_ listed: Listed, agent: String? = nil) throws {
       var fields: [String: JSON] = ["last_assistant_message": "Done."]
       fields["background_tasks"] = listed.tasks
+      fields["agent_id"] = agent.map(JSON.string)
       try hook("Stop", fields)
+    }
+
+    func record(_ kind: String, _ data: JSON = [:]) { service.queue.sync { _ = service.record(id, kind, data) } }
+
+    /// Ends the turn the way `end` names, with no Stop.
+    func endTurn(_ end: TurnEnd) throws {
+      switch end {
+      case .stopFailure: try hook("StopFailure", ["error": "server_error"])
+      case .idle: record("idle")
+      case .idlePrompt: record("Notification", ["notification_type": "idle_prompt"])
+      case .blockedPrompt: record("skill_blocked", ["skill": "go", "via": "prompt"])
+      case .denied, .interrupted:
+        record("PermissionRequest", ["tool_name": "Bash", "tool_input": ["command": "make test"]])
+        let card = try #require(service.queue.sync { service.entries[id]?.facts.cards.last?.id })
+        let answer: JSON = end == .denied ? ["behavior": "deny"] : ["interrupted": true]
+        record("answered", .object((answer.object ?? [:]).merging(["card": .number(Double(card))]) { $1 }))
+      }
+    }
+
+    /// Builds the session from the store as a start of sbd does.
+    func restart() throws {
+      service.queue.sync { service.entries = [:] }
+      try onLargeStack { try service.load() }
+      service.queue.sync {}
     }
 
     func tick() throws { try service.tickKeepingPanes() }
@@ -132,6 +158,11 @@ private let claude = BackgroundJobCountTests.claude
     }
   }
 
+  /// How a turn ends without a Stop.
+  enum TurnEnd: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case stopFailure, idle, idlePrompt, blockedPrompt, denied, interrupted
+  }
+
   private static func hostSession(_ id: String) -> Session {
     var s = Session(id: id, name: id, cwd: "/srv/repo", claudeSessionId: "u-\(id)", created: 5)
     s.host = "mini"
@@ -139,17 +170,22 @@ private let claude = BackgroundJobCountTests.claude
     return s
   }
 
-  /// Starts a turn of the session, whose open PR is ready to merge.
-  private static func startTurn(_ service: Service) throws {
+  /// Starts a turn of the session, whose open PR is ready to merge. With `started` false, sbd launched claude and its
+  /// SessionStart never arrived.
+  private static func startTurn(_ service: Service, started: Bool = true) throws {
     let pr = try JSON(encoding: readyPR())
     service.queue.sync {
-      service.record(id, "SessionStart", ["source": "startup"])
+      if started {
+        service.record(id, "SessionStart", ["source": "startup"])
+      } else {
+        service.record(id, "started")
+      }
       service.record(id, "UserPromptSubmit", ["prompt": "Fix it."])
       service.record(id, "pr", ["pr": pr, "comments": []])
     }
   }
 
-  private func withHostTurn(_ body: (Bench) throws -> Void) throws {
+  private func withHostTurn(started: Bool = true, _ body: (Bench) throws -> Void) throws {
     // No gh, so a merge that a broken guard admits reaches no network.
     let noGitHub: [String: JSON] = ["github": ["gh": "/usr/bin/false", "url": "http://127.0.0.1:9", "pollSeconds": 0]]
     try withReadyService(host: ["liveCap": 1], config: noGitHub) { _, service, facts in
@@ -160,7 +196,7 @@ private let claude = BackgroundJobCountTests.claude
         // The tick starts no read of its own while one runs, so only `read` changes the snapshot.
         service.siteStates[mini]?.reading = true
       }
-      try Self.startTurn(service)
+      try Self.startTurn(service, started: started)
       try body(Bench(service: service, epoch: facts.epoch))
     }
   }
@@ -248,6 +284,160 @@ private let claude = BackgroundJobCountTests.claude
       #expect(b.jobs == 1)
       #expect(b.unreadSince == nil)
       #expect(b.admission == .notReady)
+    }
+  }
+
+  /// Each end of a turn starts the wait for a read, whichever event ends it.
+  @Test(arguments: TurnEnd.allCases)
+  func eachEndOfATurnWaitsForALaterRead(_ end: TurnEnd) throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+
+      try b.endTurn(end)
+      let since = try #require(b.unreadSince)
+      b.read(.oneJob, at: since)
+      try b.tick()
+
+      #expect(b.jobs == 0)
+      #expect(b.unreadSince == since)
+
+      b.read(.oneJob, at: since + 1)
+      try b.tick()
+
+      #expect(b.jobs == 1)
+      #expect(b.unreadSince == nil)
+    }
+  }
+
+  @Test(arguments: [("PostToolUse", nil), ("Stop", "a1")] as [(String, String?)])
+  func anEventThatEndsNoTurnStartsNoWaitForARead(_ kind: String, _ agent: String?) throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+
+      var fields: [String: JSON] = ["tool_name": "Bash"]
+      fields["agent_id"] = agent.map(JSON.string)
+      try b.hook(kind, fields)
+
+      #expect(b.unreadSince == nil)
+    }
+  }
+
+  // MARK: A subagent's Stop
+
+  /// The first list is the main Stop's and the second is the subagent's.
+  @Test(arguments: [(Listed.shell, Listed.nothing, 1), (.nothing, .shell, 0), (.noList, .noList, 0)])
+  func aSubagentsStopChangesNoCount(_ main: Listed, _ subagent: Listed, _ jobs: Int) throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      let since = try b.stop(main)
+      #expect(waitUntil(seconds: 5) { nowMs() > since })
+
+      try b.sendStop(subagent, agent: "a1")
+
+      #expect(b.jobs == jobs)
+      #expect(b.unreadSince == since)
+    }
+  }
+
+  // MARK: A claude whose SessionStart never arrived
+
+  @Test(arguments: [(Listed.shell, 1), (.nothing, 0), (.noList, 0)])
+  func aStopOfAClaudeThatReportedNoStartRecordsItsJobsAndWaitsForARead(_ listed: Listed, _ jobs: Int) throws {
+    try withHostTurn(started: false) { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+
+      let since = try b.stop(listed)
+
+      #expect(b.jobs == jobs)
+
+      // The tick records no count for a claude that is not live yet, so the wait goes on.
+      b.read(.noJob, at: since + 1)
+      try b.tick()
+
+      #expect(b.jobs == jobs)
+      #expect(b.unreadSince == since)
+    }
+  }
+
+  /// No exit is on record for a claude that reported no start, so the read itself ends the wait.
+  @Test(arguments: [true, false])
+  func aLaterReadWithoutClaudeEndsTheJobsAndTheWait(_ started: Bool) throws {
+    try withHostTurn(started: started) { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      let since = try b.stop(.shell)
+
+      b.read(.claudeGone, at: since + 1)
+      try b.tick()
+
+      #expect(b.jobs == 0)
+      #expect(b.unreadSince == nil)
+    }
+  }
+
+  @Test func anOlderReadWithoutClaudeKeepsTheJobsOfAClaudeThatReportedNoStart() throws {
+    try withHostTurn(started: false) { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      let since = try b.stop(.shell)
+
+      b.read(.claudeGone, at: since)
+      try b.tick()
+
+      #expect(b.jobs == 1)
+      #expect(b.unreadSince == since)
+    }
+  }
+
+  /// Between the two hooks of `/clear`, claude runs and is not live. Its SessionStart can get lost.
+  @Test func aClaudeBetweenTheHooksOfClearIsCounted() throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      try b.hook("SessionEnd", ["reason": "clear"])
+      let since = try #require(b.unreadSince)
+
+      b.read(.oneJob, at: since + 1)
+      try b.tick()
+
+      #expect(b.jobs == 1)
+      #expect(b.unreadSince == nil)
+
+      b.read(.noJob, at: since + 2)
+      try b.tick()
+
+      #expect(b.jobs == 0)
+    }
+  }
+
+  // MARK: A restart of sbd
+
+  @Test(arguments: [Listed.noList, .shell])
+  func aRestartAdmitsNoMergeUntilALaterRead(_ listed: Listed) throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      try b.stop(listed)
+
+      try b.restart()
+
+      let since = try #require(b.unreadSince)
+      #expect(b.admission == (listed == .shell ? .notReady : .jobsUnread))
+
+      b.read(.noJob, at: since + 1)
+      try b.tick()
+
+      #expect(b.jobs == 0)
+      #expect(b.unreadSince == nil)
+    }
+  }
+
+  @Test func aRestartWaitsForNoReadOnceClaudeEnded() throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      try b.stop(.noList)
+      try b.hook("SessionEnd", ["reason": "other"])
+
+      try b.restart()
+
+      #expect(b.unreadSince == nil)
+      #expect(b.admission == .ready)
     }
   }
 
@@ -363,6 +553,42 @@ private let claude = BackgroundJobCountTests.claude
     }
   }
 
+  /// The tick records no count while a turn runs, so the wait for a read goes on.
+  @Test func aLaterReadDuringTheNextTurnDoesNotEndTheWait() throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      let since = try b.stop(.noList)
+      b.record("UserPromptSubmit", ["prompt": "And this."])
+
+      b.read(.oneJob, at: since + 1)
+      try b.tick()
+
+      #expect(b.jobs == 0)
+      #expect(b.unreadSince == since)
+    }
+  }
+
+  /// The Mac's clock can go back between a read and the end of a turn. That read then carries a later time.
+  @Test func aReadFromBeforeTheStopWithALaterTimeDoesNotEndTheWait() throws {
+    try withHostTurn { b in
+      let ahead = nowMs() + 60_000
+      b.read(.noJob, at: ahead)
+
+      let since = try b.stop(.noList)
+      try b.tick()
+
+      #expect(since >= ahead)
+      #expect(b.unreadSince == since)
+      #expect(b.admission == .jobsUnread)
+
+      b.read(.oneJob, at: since + 1)
+      try b.tick()
+
+      #expect(b.jobs == 1)
+      #expect(b.unreadSince == nil)
+    }
+  }
+
   @Test func theNextStopNeedsAReadOfItsOwn() throws {
     try withHostTurn { b in
       b.read(.noJob, at: nowMs() - 5_000)
@@ -391,6 +617,15 @@ private let claude = BackgroundJobCountTests.claude
 
       #expect(b.jobs == jobs)
       #expect(b.admission == (jobs == 0 ? .jobsUnread : .notReady))
+    }
+  }
+
+  /// The link can drop between the tick's check of claude and its count. No snapshot gives no count.
+  @Test func anUnreadHostGivesNoCount() throws {
+    try withHostTurn { b in
+      try #require(b.unreadSince == nil)
+
+      #expect(b.service.queue.sync { b.service.jobCount(id, claude) } == nil)
     }
   }
 
@@ -510,6 +745,19 @@ private let claude = BackgroundJobCountTests.claude
         #expect(e.facts.jobs == 1)
         #expect(e.jobsUnreadSince == nil)
         #expect(Admission(b.service) == .notReady)
+      }
+    }
+  }
+
+  @Test func aRestartOnThisMacWaitsForNoRead() throws {
+    try withSleepingChild { child in
+      try withMacTurn(claude: Int(child.processIdentifier)) { b in
+        try stopOnThisMac(b.service, .noList)
+
+        let restarted = try Service(home: b.home, sbPath: "/usr/bin/true")
+        try onLargeStack { try restarted.load() }
+
+        #expect(restarted.queue.sync { restarted.entries[id]?.jobsUnreadSince } == .some(nil))
       }
     }
   }
