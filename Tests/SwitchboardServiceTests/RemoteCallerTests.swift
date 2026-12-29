@@ -1627,6 +1627,8 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
 
       #expect(!FileManager.default.fileExists(atPath: launcher(facts)))
       #expect(service.queue.sync { service.entries["s1"]?.queuedSince } == 1_000)
+      #expect(service.queue.sync { service.entries["s1"]?.unansweredStart?.mayRun } == false)
+      #expect(service.queue.sync { service.liveCount(onHost: "mini") } == 0, "sbd sent no command that starts claude")
     }
   }
 }
@@ -1675,8 +1677,12 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
     try #require(service.queue.sync { service.entries["s1"] })
   }
 
-  private func launches(_ service: Service) throws -> Int {
-    try service.queue.sync { try service.store.events(session: "s1").filter { $0.kind == "started" }.count }
+  private func launches(_ service: Service, of id: String = "s1") throws -> Int {
+    try service.queue.sync { try service.store.events(session: id).filter { $0.kind == "started" }.count }
+  }
+
+  private func recordedStarts(_ service: Service) throws -> [Int64] {
+    try service.queue.sync { try service.store.sessionStarts(since: 0, kind: .work) }
   }
 
   /// A status of 143 is what the host's timeout gives.
@@ -1689,6 +1695,7 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
       #expect(e.queuedSince == 1_000)
       #expect(e.queuedTrigger == .open)
       #expect(e.jumpedAt == 2_000)
+      #expect(e.unansweredStart?.mayRun == true)
       #expect(try launches(service) == 0)
       #expect(service.queue.sync { service.claudeState("s1") } == .unknown, "sbd would try again on the same read")
     }
@@ -1849,6 +1856,138 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
       let e = try entry(service)
       #expect(e.queuedSince == nil && e.queuedTrigger == nil && e.jumpedAt == nil)
       #expect(try launches(service) == 0)
+    }
+  }
+
+  /// What sbd knew before a read showed the session's claude running.
+  enum Before: CaseIterable {
+    case unansweredTry, openOfUnreadHost, directLaunch, alreadyStarted
+  }
+
+  /// The answer to the start and claude's SessionStart can both get lost. The next launch then has to resume.
+  @Test(.timeLimit(.minutes(1)), arguments: Before.allCases)
+  func aReadThatShowsClaudeRunningSavesTheSessionAsStarted(before: Before) throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      var queued = try entry(service)
+      queued.session.started = before == .alreadyStarted
+      if before == .unansweredTry {
+        queued.unansweredStart = Service.UnansweredStart(
+          at: 5_000, connection: facts.epoch, delayMs: Service.relaunchRetryMs, mayRun: true)
+      }
+      if before == .directLaunch { queued.queuedSince = nil }
+      var read = Service.Snapshot()
+      read.panes = ["s1-claude": live(4_242)]
+      read.claudePids = ["s1": 4_243]
+      let began = nowMs()
+      hold(queued, in: service, facts, snapshot: read)
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil && e.unansweredStart == nil)
+      #expect(e.session.started)
+      let starts = try recordedStarts(service)
+      switch before {
+      case .unansweredTry: #expect(starts == [5_000])
+      case .openOfUnreadHost, .directLaunch: #expect(starts.count == 1 && starts[0] >= began, "\(starts)")
+      case .alreadyStarted: #expect(starts.isEmpty)
+      }
+    }
+  }
+
+  /// A hook that the host kept while the link was down arrives with the time at which claude started.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aSessionStartHookSavesTheStartAtTheHooksTime(replayed: Bool) throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, _ in
+      // A later event of the session raises the time of the replayed one.
+      let later = nowMs() - 1_000
+      let id = try #require(HostEventID(String(format: "%020lld", 5_000) + "-1-abcd"))
+      let payload: JSON = ["hook_event_name": "SessionStart", "session_id": "u-s1"]
+      let began = nowMs()
+
+      let recorded = try service.queue.sync {
+        try service.hook(
+          ["session": "s1", "payload": payload],
+          stamp: replayed ? HostEventStamp(id: id, site: .host("mini"), t: later, raisedFrom: 5_000) : nil)
+      }
+
+      #expect(recorded != nil)
+      #expect(try entry(service).session.started)
+      let starts = try recordedStarts(service)
+      if replayed {
+        #expect(starts == [5_000])
+      } else {
+        #expect(starts.count == 1 && starts[0] >= began, "\(starts)")
+      }
+    }
+  }
+
+  /// s1 is first in the plan, because the user opened it. sbd sends no command to a start whose site an earlier
+  /// start of the same run left unread, so that start has no try to wait after.
+  @Test(.timeLimit(.minutes(1)), arguments: ["s1", "s2"])
+  func onlyTheStartThatGotNoAnswerWaitsBeforeItsNextTry(silent: String) throws {
+    let script = "case \"$*\" in *\(silent)-claude*) exit 143 ;; esac"
+    try withQueuedStart(.missing, script: script) { service, facts in
+      let cwd = "\(facts.home)/other"
+      try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+      var second = Service.Entry(session: remoteSession("s2", cwd: cwd))
+      second.session.started = false
+      second.queuedSince = 3_000
+      second.queuedTrigger = .send
+      hold(second, in: service, facts)
+      #expect(service.queue.sync { service.livePlan(onHost: "mini", now: nowMs()).starts } == ["s1", "s2"])
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let entries = service.queue.sync { service.entries }
+      let unanswered = try #require(entries[silent])
+      #expect(unanswered.queuedSince != nil && unanswered.unansweredStart != nil)
+      #expect(try launches(service, of: silent) == 0)
+      if silent == "s1" {
+        let other = try #require(entries["s2"])
+        #expect(other.queuedSince == 3_000 && other.queuedTrigger == .send)
+        #expect(other.unansweredStart == nil, "sbd sent s2's start no command")
+        #expect(try launches(service, of: "s2") == 0)
+        let planned = service.queue.sync {
+          var read = Service.Snapshot()
+          read.taken = nowMs() + 1_000
+          read.connection = facts.epoch
+          service.install(read, onSite: .host("mini"))
+          return service.livePlan(onHost: "mini", now: nowMs()).starts
+        }
+        #expect(planned == ["s2"])
+      } else {
+        #expect(entries["s1"]?.queuedSince == nil)
+        #expect(try launches(service, of: "s1") == 1)
+      }
+    }
+  }
+
+  /// What sbd knows of a session whose queued start it may have tried.
+  enum Slot: CaseIterable {
+    case unansweredAndUnread, untriedAndUnread, unansweredAndReadStopped, neverSentAndUnread
+
+    var unanswered: Bool { self != .untriedAndUnread }
+    var mayRun: Bool { self != .neverSentAndUnread }
+    var unread: Bool { self != .unansweredAndReadStopped }
+    var held: Int { self == .unansweredAndUnread ? 1 : 0 }
+  }
+
+  /// Claude may run after a start that got no answer. Boxes of one host share its cap, so another box's start
+  /// must not take the slot before a read of this one.
+  @Test(.timeLimit(.minutes(1)), arguments: Slot.allCases)
+  func aStartThatGotNoAnswerHoldsASlotUntilTheNextRead(slot: Slot) throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      let held = service.queue.sync {
+        if slot.unanswered {
+          service.entries["s1"]?.unansweredStart = Service.UnansweredStart(
+            at: nowMs(), connection: facts.epoch, delayMs: Service.relaunchRetryMs, mayRun: slot.mayRun)
+        }
+        if slot.unread { service.install(nil, onSite: .host("mini")) }
+        return service.liveCount(onHost: "mini")
+      }
+
+      #expect(held == slot.held)
     }
   }
 }

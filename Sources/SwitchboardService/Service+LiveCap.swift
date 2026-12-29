@@ -10,13 +10,13 @@ extension Service {
   }
 
   /// The sessions at the site that `host` names whose claude runs or is starting. A session whose host sbd
-  /// can't read holds its slot while its claude may run there.
+  /// can't read holds its slot while its claude may run there, as after a queued start whose tmux command got no answer.
   func liveEntries(onHost host: String?) -> [Entry] {
     entries.values.filter { e in
       guard e.session.host == host else { return false }
       switch claudeState(e.session.id) {
       case .stopped: return false
-      case .unknown: return e.facts.unread != nil || mayRunClaude(e)
+      case .unknown: return e.facts.unread != nil || mayRunClaude(e) || e.unansweredStart?.mayRun == true
       case .running, .starting: return true
       }
     }
@@ -177,6 +177,9 @@ extension Service {
       let reason = "the live cap\(cap)\(host.map { " on \($0)" } ?? "") needs the slot"
       for id in plan.stops { try? stop(id, reason: reason) }
       for id in plan.starts {
+        // An earlier start of this call got no answer, which left the site unread. A try of this start would send
+        // no command and still make the start wait before its next try.
+        if isUnread(id) { continue }
         // No launch ran this for a start that queued while sbd couldn't read the host.
         settleExitedLaunch(id)
         let since = entries[id]?.queuedSince
@@ -195,7 +198,8 @@ extension Service {
           let connection = entries[id].flatMap(linkConnection)
           let again = unanswered.flatMap { $0.connection == connection ? $0.delayMs * 2 : nil }
           entries[id]?.unansweredStart = UnansweredStart(
-            at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs))
+            at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs),
+            mayRun: error.mayHaveStarted)
           // Each further try on the last read could hold the state queue until another timeout.
           if let key = entries[id]?.session.siteKey {
             install(nil, onSite: key)

@@ -231,6 +231,8 @@ public final class Service {
     var connection: Int?
     /// How long the live plan waits before it tries again on the same connection.
     var delayMs: Int64
+    /// Whether claude may run since the try, which is false when the host stopped answering before the pane's start.
+    var mayRun: Bool
   }
 
   /// A message on its way to claude.
@@ -1671,7 +1673,7 @@ public final class Service {
     case "SessionStart":
       // The answer to the launch can get lost while claude runs. Without this record, the next launch passes
       // `--session-id`, which claude refuses for a conversation that exists.
-      noteStarted(id)
+      noteStarted(id, at: event.ranAt)
       // `/clear` and `/resume` in the pane start another conversation, which
       // the next resume has to open.
       let current = payload["session_id"]?.string ?? session.claudeSessionId
@@ -2671,17 +2673,17 @@ public final class Service {
       }
     }
     markStarting(name)
-    noteStarted(id)
+    noteStarted(id, at: nowMs())
     return (local, resume, start.mode)
   }
 
-  /// Saves that claude started the session's conversation, unless sbd already knows. It throws nothing, because
+  /// Saves that claude started the session's conversation at `t`, unless sbd already knows. It throws nothing, because
   /// claude can have the prompt already and a throw would make the caller send it again.
-  private func noteStarted(_ id: String) {
+  func noteStarted(_ id: String, at t: Int64) {
     guard let session = entries[id]?.session, !session.started else { return }
     logFailure("can't save that \(id) started") { try update(id, keepUnsaved: true) { $0.started = true } }
     do {
-      try store.recordSessionStart(id: id, t: nowMs(), kind: session.kind)
+      try store.recordSessionStart(id: id, t: t, kind: session.kind)
     } catch {
       logLine("can't record the start of \(id): \(error)")
     }

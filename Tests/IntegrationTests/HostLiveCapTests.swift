@@ -310,7 +310,8 @@ private struct OnHost {
   }
 
   /// Puts a tmux on the box that ends the link once, at a start of a pane. The home's `start-drop` file holds the pid
-  /// of the ssh master to kill, and whether to kill it before or after the real tmux ran.
+  /// of the ssh master to kill, and whether to kill it before or after the real tmux ran. The `start-status` file
+  /// then holds the real tmux's exit status, or `skipped`.
   private func installDroppingTmux(_ sbd: Instance) throws {
     let tmux = try #require(findExecutable("tmux"))
     try sbd.writeBoxProgram(
@@ -323,7 +324,9 @@ private struct OnHost {
         if [ -e "$home/start-drop" ]; then
           read -r when master <"$home/start-drop"
           mv "$home/start-drop" "$home/start-dropped"
-          [ "$when" = before ] || '\(tmux)' "$@"
+          status=skipped
+          [ "$when" = before ] || { '\(tmux)' "$@"; status=$?; }
+          echo "$status" >"$home/start-status"
           kill -KILL "$master"
           exit 0
         fi
@@ -357,6 +360,9 @@ private struct OnHost {
     }
     try sbd.waitForHost("mini", "mini's link to be unreachable") { $0.link == .unreachable }
     #expect(ids(try hostRow(sbd), "queued") == [b.id])
+    // The after case needs a pane that tmux started before the link dropped.
+    let status = try String(contentsOfFile: "\(sbd.home.path)/start-status", encoding: .utf8)
+    #expect(status == (drop == .beforeTmuxRan ? "skipped\n" : "0\n"))
 
     try sbd.restoreLink()
     try sbd.waitFor(b.id, "b's claude after the reconnect", timeout: 60) {

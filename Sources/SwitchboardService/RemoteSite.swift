@@ -655,7 +655,12 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     do {
       try body(terminals(for: facts, on: RemoteSite.timed(link, check: check, tap: tap)))
     } catch {
-      try requireAnswered("the start of the pane", check: check, epoch: facts.epoch)
+      do {
+        try requireAnswered("the start of the pane", check: check, epoch: facts.epoch)
+      } catch var unread as HostUnread {
+        unread.mayHaveStarted = true
+        throw unread
+      }
       throw error
     }
   }
