@@ -15,7 +15,7 @@ final class InlineDiagrams {
     case drawn
     /// The user asked for the source of a diagram that could be drawn.
     case showsSource
-    /// The render hasn't finished or failed, or the drawing would be too small.
+    /// The render is still running or failed, or the drawing would be too small.
     case undrawable
   }
 
@@ -33,7 +33,10 @@ final class InlineDiagrams {
 
   /// Draws a source in the dark or light theme. Tests replace it.
   var draw: (String, Bool) async -> NSImage? = { await MermaidRenderer.shared.image($0, dark: $1) }
-  /// Runs when a render ends.
+  /// How long after a failed render each new try comes. A timeout can pass. The renderer answers from its cache for a
+  /// source that Mermaid rejects.
+  var retryDelays: [Duration] = [.seconds(10), .seconds(60)]
+  /// Runs when a source has its image, or when its last try failed.
   var onDrawn: () -> Void = {}
   private(set) var views: [InlineDiagramView] = []
 
@@ -109,7 +112,12 @@ final class InlineDiagrams {
     guard drawings[key] == nil else { return }
     drawings[key] = .running
     Task { @MainActor [weak self, draw] in
-      let image = await draw(key.source, key.dark)
+      var image = await draw(key.source, key.dark)
+      for delay in self?.retryDelays ?? [] where image == nil {
+        try? await Task.sleep(for: delay)
+        guard self != nil else { return }
+        image = await draw(key.source, key.dark)
+      }
       self?.drawings[key] = .done(image)
       self?.onDrawn()
     }

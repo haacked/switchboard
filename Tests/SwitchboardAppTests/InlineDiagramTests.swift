@@ -11,6 +11,11 @@ private let reply = "Flow:\n\n```mermaid\n\(chart)\n```\n\nFinished."
 /// The chart's block is rows 2 to 4, with a blank row on each side.
 private let chartRows = ["\u{23FA} Flow:", "", "  mermaid", "  graph LR", "    X --> Y", "", "  Finished."]
 
+/// The chart after Claude added a section below a blank line. Its first lines are the whole old chart.
+private let longerChart = chart + "\n\n  Y --> Z"
+private let longerReply = "Flow:\n\n```mermaid\n\(longerChart)\n```\n\nFinished."
+private let longerRows = Array(chartRows.dropLast()) + ["    Y --> Z", "", "  Extended."]
+
 private let clearScreen = "\u{1B}[2J\u{1B}[H"
 
 extension HoveredPane {
@@ -120,7 +125,7 @@ extension HoveredPane {
     #expect(pane.drawings.count == (size.draws ? 1 : 0))
   }
 
-  @Test func aDiagramThatFailsToRenderIsAskedForOnce() async {
+  @Test func aDiagramThatFailsToRenderIsNotAskedForOnEachRedraw() async {
     let diagrams = FakeDiagrams(size: nil)
     let pane = await showPane(diagrams)
     defer { pane.view.showCopyButtons(nil) }
@@ -129,6 +134,39 @@ extension HoveredPane {
     for tick in 1...3 { await pane.show(chartRows + ["", "  Tick \(tick)"], last: "Tick \(tick)") }
 
     #expect(diagrams.requests.count == 1)
+    #expect(pane.drawings.isEmpty)
+  }
+
+  @Test func aDiagramWhoseFirstRenderFailsDrawsOnALaterTry() async throws {
+    let diagrams = FakeDiagrams(size: nil)
+    diagrams.holds = true
+    let pane = await showPane(diagrams)
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    overlay.drawingRetryDelays = [.milliseconds(300), .milliseconds(300)]
+    diagrams.holds = false
+    await settle { diagrams.answered == 1 }
+    #expect(pane.drawings.isEmpty)
+
+    diagrams.size = small
+    await settle { !pane.drawings.isEmpty }
+
+    #expect(pane.drawsChart(label: 2))
+  }
+
+  @Test func aDiagramThatNeverRendersIsTriedOncePerDelay() async throws {
+    let diagrams = FakeDiagrams(size: nil)
+    diagrams.holds = true
+    let pane = await showPane(diagrams)
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    overlay.drawingRetryDelays = [.milliseconds(10), .milliseconds(10)]
+    diagrams.holds = false
+    await settle { diagrams.answered == 3 }
+
+    for tick in 1...2 { await pane.show(chartRows + ["", "  Tick \(tick)"], last: "Tick \(tick)") }
+
+    #expect(diagrams.requests.count == 3)
     #expect(pane.drawings.isEmpty)
   }
 
@@ -142,9 +180,67 @@ extension HoveredPane {
 
     await pane.show(["  Another reply."], last: "Another")
     diagrams.holds = false
+    await settle { diagrams.answered == 1 }
     await pane.refresh()
 
+    #expect(diagrams.answered == 1)
     #expect(pane.drawings.isEmpty)
+  }
+
+  // MARK: - Dialogs
+
+  /// A command that holds the chart's lines, with the parts of a permission dialog that can be on screen around it.
+  nonisolated private static let command = [
+    "  echo start", "", "  mermaid", "  graph LR", "    X --> Y", "", "  echo done",
+  ]
+  nonisolated private static let rule = String(repeating: "\u{254C}", count: 90)
+  nonisolated private static let dialogs: [(rows: [String], last: String)] = [
+    ([rule] + command + [rule, "  Do you want to proceed?", "", "  Esc to cancel"], "Esc to cancel"),
+    ([rule] + command, "echo done"),
+    (command + ["", "  Esc to cancel"], "Esc to cancel"),
+  ]
+
+  /// A drawing would hide a comment line of the source, which a shell can still run.
+  @Test(arguments: dialogs)
+  func aDrawingNeverCoversTheCommandOfADialog(_ dialog: (rows: [String], last: String)) async throws {
+    let pane = try await drawnPane(FakeDiagrams(size: small))
+    defer { pane.view.showCopyButtons(nil) }
+
+    await pane.show(dialog.rows, last: dialog.last)
+    #expect(pane.drawings.isEmpty)
+
+    // The same rows outside a dialog draw.
+    await pane.show(Self.command + ["", "  After."], last: "After.")
+    await settle { !pane.drawings.isEmpty }
+    #expect(pane.drawsChart(label: 2))
+  }
+
+  /// The rows show no part of the dialog, as when the user scrolls through a command that is taller than the pane.
+  @Test func nothingDrawsWhileTheSessionWaitsOnADialog() async throws {
+    let pane = try await drawnPane(FakeDiagrams(size: small))
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    overlay.mouseEntered(with: try pane.event(.mouseEntered, onRow: 3.5))
+
+    overlay.showsDialog = true
+    #expect(pane.drawings.isEmpty)
+    #expect(overlay.sourceButton.isHidden)
+
+    overlay.showsDialog = false
+    #expect(pane.drawsChart(label: 2))
+  }
+
+  @Test func aSessionShowsADialogForAPromptOrACardThatHasOne() throws {
+    var prompt = needsItem("a")
+    prompt.cards = []
+    prompt.openPrompt = false
+    #expect(!SessionView.showsDialog(prompt))
+    prompt.openPrompt = true
+    #expect(SessionView.showsDialog(prompt))
+
+    var card = try needsItem("b", waitingOn: .permission)
+    card.openPrompt = false
+    #expect(SessionView.showsDialog(card))
   }
 
   // MARK: - Output
@@ -221,6 +317,84 @@ extension HoveredPane {
     #expect(reads.value == 2)
   }
 
+  /// A pane whose chart draws after one read. Read `replyRead` is the first that gives the longer chart.
+  private func readPane(_ reads: Counter, replyRead: Int) async throws -> HoveredPane {
+    let pane = await HoveredPane(rows: chartRows, last: "Finished.", diagrams: FakeDiagrams(size: small)) { done in
+      done(BlockSources(messages: [reads.increment() < replyRead ? reply : longerReply]))
+    }
+    await pane.refresh()
+    await settle { !pane.drawings.isEmpty }
+    try #require(pane.drawsChart(label: 2))
+    try #require(reads.value == 1)
+    pane.view.copyOverlay?.feed.fetchInterval = .milliseconds(50)
+    return pane
+  }
+
+  private func drawsLongerChart(_ pane: HoveredPane) -> Bool {
+    pane.drawings.count == 1 && pane.drawings[0].accessibilityLabel()?.contains(longerChart) == true
+  }
+
+  /// The old chart matches the longer one's first rows, so no block on screen is unknown. The first read after the
+  /// change can come before the transcript has the reply.
+  @Test(arguments: [2, 3])
+  func aLongerDiagramReplacesTheOldOneOnceTheTranscriptChanges(replyRead: Int) async throws {
+    let reads = Counter()
+    let pane = try await readPane(reads, replyRead: replyRead)
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    await pane.show(longerRows, last: "Extended.")
+    #expect(reads.value == 1)
+
+    overlay.transcriptKey = "next"
+    await settle { drawsLongerChart(pane) && reads.value == 3 }
+
+    #expect(drawsLongerChart(pane))
+    // One change causes two reads and no more.
+    await pane.refresh()
+    #expect(reads.value == 3)
+  }
+
+  @Test func aTranscriptChangeCausesAReadOnceAMermaidBlockShows() async throws {
+    let reads = Counter()
+    let pane = try await readPane(reads, replyRead: 2)
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    await pane.show(["  Another reply."], last: "Another")
+
+    overlay.transcriptKey = "next"
+    await pane.refresh()
+    #expect(reads.value == 1)
+
+    await pane.show(longerRows, last: "Extended.")
+    await settle { drawsLongerChart(pane) }
+    #expect(drawsLongerChart(pane))
+  }
+
+  @Test func readsForAnUnknownDiagramStopAndATranscriptChangeStartsThemAgain() async throws {
+    let reads = Counter()
+    var messages: [String] = []
+    let pane = await HoveredPane(rows: ["Starting."], last: "Starting.", diagrams: FakeDiagrams(size: small)) { done in
+      reads.increment()
+      done(BlockSources(messages: messages))
+    }
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    overlay.feed.fetchInterval = .milliseconds(20)
+    overlay.feed.settleInterval = .milliseconds(20)
+    overlay.feed.unknownFetchIntervals = Array(repeating: .milliseconds(20), count: 3)
+
+    await pane.show(chartRows, last: "Finished.")
+    await settle { reads.value == 3 }
+    await pane.refresh()
+    #expect(reads.value == 3)
+    #expect(pane.drawings.isEmpty)
+
+    messages = [reply]
+    overlay.transcriptKey = "next"
+    await settle { !pane.drawings.isEmpty }
+    #expect(pane.drawsChart(label: 2))
+  }
+
   // MARK: - The source
 
   @Test func theSourceButtonSwitchesBetweenTheDrawingAndItsText() async throws {
@@ -248,6 +422,24 @@ extension HoveredPane {
     await settle { !pane.drawings.isEmpty }
     #expect(pane.drawsChart(label: 3))
     #expect(source.title == "Source")
+  }
+
+  @Test func theSourceButtonLeavesOtherDrawingsAlone() async throws {
+    let otherChart = "graph TD\n  P --> Q"
+    let rows = chartRows + ["", "  mermaid", "  graph TD", "    P --> Q", "", "  Ended."]
+    let pane = await showPane(
+      FakeDiagrams(size: small), rows: rows, messages: [reply + "\n\n```mermaid\n\(otherChart)\n```\n\nEnded."])
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    await settle { pane.drawings.count == 2 }
+    try #require(pane.drawings.count == 2)
+
+    overlay.mouseEntered(with: try pane.event(.mouseEntered, onRow: 3.5))
+    overlay.sourceButton.performClick(nil)
+    await settle { pane.drawings.count == 1 }
+
+    #expect(pane.drawings.count == 1)
+    #expect(pane.drawings.first?.accessibilityLabel()?.contains(otherChart) == true)
   }
 
   @Test func aDrawingLeavesClicksToTheTerminalAndTheButtonsOnTop() async throws {
@@ -288,12 +480,13 @@ extension HoveredPane {
     let pane = try await drawnPane(FakeDiagrams(size: small))
     defer { pane.view.showCopyButtons(nil) }
 
+    // Neither change comes with output or a drag.
     pane.view.terminal.selectAll()
-    await pane.refresh()
+    await settle { pane.drawings.isEmpty }
     #expect(pane.drawings.isEmpty)
 
     pane.view.terminal.selectNone()
-    await pane.refresh()
+    await settle { !pane.drawings.isEmpty }
     #expect(pane.drawsChart(label: 2))
   }
 

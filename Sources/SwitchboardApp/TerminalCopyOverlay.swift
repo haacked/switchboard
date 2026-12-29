@@ -16,7 +16,7 @@ final class TerminalCopyOverlay: NSResponder {
   static let drawnRefreshDelay: Duration = .milliseconds(16)
 
   private unowned let host: PaddedTerminalView
-  private let feed: BlockSourcesFeed
+  let feed: BlockSourcesFeed
   let button = NSButton()
   let diagramButton = NSButton()
   /// Switches a drawable Mermaid block between its drawing and its source.
@@ -31,9 +31,19 @@ final class TerminalCopyOverlay: NSResponder {
     get { inline.draw }
     set { inline.draw = newValue }
   }
+  /// The waits before each new try of a render that failed. Tests shorten them.
+  var drawingRetryDelays: [Duration] {
+    get { inline.retryDelays }
+    set { inline.retryDelays = newValue }
+  }
   /// Changes when the transcript can hold a new reply.
   var transcriptKey = "" {
-    didSet { if transcriptKey != oldValue { feed.retryUnknown() } }
+    didSet { if transcriptKey != oldValue { feed.transcriptChanged() } }
+  }
+  /// Whether the session waits on a dialog in its terminal, as sbd reports. The rows can't show that when the user
+  /// scrolled the dialog's edges off the screen.
+  var showsDialog = false {
+    didSet { if showsDialog != oldValue { place() } }
   }
   /// The drawings on screen.
   var inlineViews: [InlineDiagramView] { inline.views }
@@ -54,6 +64,8 @@ final class TerminalCopyOverlay: NSResponder {
   private var refreshPending = false
   private var rows: [String] = []
   private var blocks: [TerminalBlock] = []
+  /// Whether the rows show a Mermaid block and part of a dialog.
+  private var rowsShowDialog = false
   private var shown: TerminalBlock?
   private var copiedUntil: ContinuousClock.Instant?
 
@@ -178,9 +190,12 @@ final class TerminalCopyOverlay: NSResponder {
 
   /// Without a pointer in the pane, only a Mermaid block needs a match.
   private func rematch() {
-    let needsMatch = pointer != nil || !TerminalBlocks.unknownMermaid(rows: rows, blocks: []).isEmpty
-    blocks = needsMatch ? TerminalBlocks.find(rows: rows, sources: feed.sources) : []
-    feed.show(unknown: TerminalBlocks.unknownMermaid(rows: rows, blocks: blocks))
+    let showsMermaid = !TerminalBlocks.unknownMermaid(rows: rows, blocks: []).isEmpty
+    rowsShowDialog = showsMermaid && TerminalBlocks.showsDialog(rows: rows)
+    blocks = pointer != nil || showsMermaid ? TerminalBlocks.find(rows: rows, sources: feed.sources) : []
+    feed.show(
+      unknown: showsMermaid ? TerminalBlocks.unknownMermaid(rows: rows, blocks: blocks) : [],
+      showsMermaid: showsMermaid)
   }
 
   private func place() {
@@ -197,9 +212,11 @@ final class TerminalCopyOverlay: NSResponder {
   }
 
   /// The source of a block that can show its drawing, and the block's rows with half of the blank row on each side.
+  /// No block can while a dialog is open. The matching rows can be part of a command that the user is about to approve,
+  /// and a drawing leaves out the source's comments.
   private func drawable(_ block: TerminalBlock) -> InlineDiagrams.Block? {
-    guard block.isMermaid, block.isWhole, case .text(let source) = block.copy, let cellHeight,
-      let area = area(of: block)
+    guard !showsDialog, !rowsShowDialog, block.isMermaid, block.isWhole, case .text(let source) = block.copy,
+      let cellHeight, let area = area(of: block)
     else { return nil }
     let terminal = host.convert(host.terminal.bounds, from: host.terminal)
     return InlineDiagrams.Block(

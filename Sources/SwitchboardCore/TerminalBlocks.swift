@@ -173,6 +173,13 @@ public enum TerminalBlocks {
       .map { Array(rows[$0...].prefix { !$0.isEmpty }) }
   }
 
+  /// Whether `rows` show an open dialog, or a dashed rule, which a permission dialog draws around the command or the
+  /// change that it asks about.
+  public static func showsDialog(rows: [String]) -> Bool {
+    let rows = screenRows(rows).map { String($0.reversed().drop(while: \.isWhitespace).reversed()) }
+    return rows.contains(where: ClaudeScreen.isDashedRule) || ClaudeScreen.dialog(rows.joined(separator: "\n")) != nil
+  }
+
   /// The copy text of a screen quote that has no rich copy. `rows` are the quote's rows as the screen shows them.
   static func screenQuoteText(_ rows: [String]) -> String {
     var paragraphs: [String] = []

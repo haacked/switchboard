@@ -50,7 +50,9 @@ struct FittedDiagramView: View, Equatable {
 
   /// The height of the buttons above the diagram and the space under them.
   private static let buttonRowHeight: CGFloat = 28
+  /// Keeps the popover of a small diagram from getting too narrow.
   private static let minWidth: CGFloat = 288
+  /// The width of the source text, which shows while no drawing does.
   private static let sourceWidth: CGFloat = 688
 
   /// `MermaidDiagramView` compares its source the same way.

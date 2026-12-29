@@ -258,6 +258,7 @@ struct SessionView: View {
             model.loadBlockSources(id, kind: kind, then: done)
           },
           transcriptKey: BoardModel.conversationLogKey(session),
+          showsDialog: Self.showsDialog(session),
           stopped: session.showsStoppedClaude,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,
@@ -349,6 +350,12 @@ struct SessionView: View {
   /// Whether the Claude pane holds what the user types while the session is stopped. sbd can't read codex's prompt, so
   /// it would refuse the held text.
   static func canHoldInput(_ session: SessionSummary) -> Bool { session.runningAgent == .claude }
+
+  /// Whether the Claude terminal shows a dialog that waits for the user. A subagent's prompt can have a card without
+  /// `openPrompt`.
+  static func showsDialog(_ session: SessionSummary) -> Bool {
+    session.openPrompt || session.cards.contains(where: \.showsTerminalDialog)
+  }
 
   /// Whether a pane attaches again after its process exited: the link is up, and sbd's terminals are still the ones
   /// that the pane attached to. Terminals from a new connection of the link made new panes already.
