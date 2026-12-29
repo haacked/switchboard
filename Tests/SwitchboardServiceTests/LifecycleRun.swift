@@ -14,6 +14,8 @@ enum LifecycleFault: Equatable, Sendable {
   case crashAtCommand(Int, ran: Bool)
   /// The tmux command does nothing and fails.
   case failTmux(Int)
+  /// sbd misses the answer of the command to the host, which ran or did not run.
+  case loseAnswer(Int, ran: Bool, MissedAnswer)
 }
 
 /// Counts the writes and the commands of the current step, and applies its fault.
@@ -23,6 +25,7 @@ final class SimFaults {
     var writes = 0
     var commands = 0
     var tmuxCommands = 0
+    var hostCommands = 0
   }
 
   static let refusal = APIError("database or disk is full (simulated)")
@@ -80,6 +83,18 @@ final class SimFaults {
     }
   }
 
+  /// The commands to the host whose answer a fault took, by name.
+  private(set) var missed: [String] = []
+
+  /// Counts a command to the host, and returns how its answer gets lost, or nil when sbd gets it.
+  func nextMissedAnswer(_ command: @autoclosure () -> String) -> (ran: Bool, answer: MissedAnswer)? {
+    scopes[scopes.count - 1].hostCommands += 1
+    let scope = scopes.last!
+    guard case .loseAnswer(scope.hostCommands, let ran, let answer) = scope.fault else { return nil }
+    missed.append(command())
+    return (ran, answer)
+  }
+
   func afterCommand(of sbd: SimSbd) {
     if case .crashAtCommand(scopes.last!.commands, ran: true) = scopes.last!.fault { sbd.die() }
   }
@@ -114,18 +129,25 @@ final class LifecycleRun {
   var documentedLosses: Set<String> = []
   var tally: [String: Int] = [:]
   /// The hooks that claude ran and that have not reached sbd, by session.
-  private var outbox: [String: [JSON]] = [:]
+  private var outbox: [String: [SimHook]] = [:]
   /// Whether the claude event that runs now leaves its hook in the outbox.
   private var delaysHooks = false
 
-  init(_ sim: Simulation, sessions: Int = 1, liveCap: Int? = nil) throws {
+  /// `hosted` holds the numbers of the sessions on the host. The link to it is up when this returns.
+  init(_ sim: Simulation, sessions: Int = 1, hosted: Set<Int> = [], liveCap: Int? = nil) throws {
     self.sim = sim
     self.liveCap = liveCap
     self.sessions = (1...sessions).map { "s\($0)" }
-    world = try LifecycleWorld(sim, liveCap: liveCap)
-    world.hook = { [unowned self] session, payload in
-      outbox[session, default: []].append(payload)
-      if !delaysHooks { deliverHooks(of: session) }
+    world = try LifecycleWorld(sim, liveCap: liveCap, hosted: Set(hosted.map { "s\($0)" }))
+    world.hook = { [unowned self] hook in
+      if delaysHooks {
+        outbox[hook.session, default: []].append(hook)
+      } else if hook.id == nil {
+        outbox[hook.session, default: []].append(hook)
+        deliverHooks(of: hook.session)
+      } else {
+        deliver(hook)
+      }
     }
     start()
     guard let service else { throw APIError("sbd did not start: \(sim.harnessErrors)") }
@@ -138,6 +160,19 @@ final class LifecycleRun {
       }
     }
     sim.runDue()
+    if !hosted.isEmpty {
+      service.sites.site(LifecycleWorld.hostKey)?.openLink()
+      advance(seconds: 1)
+      tick()
+      advance(seconds: 1)
+      if !hostIsRead { sim.fail("the host did not connect") }
+    }
+  }
+
+  /// Whether sbd finished a reconcile on the link's connection.
+  var hostIsRead: Bool {
+    guard let service, let site = service.sites.site(LifecycleWorld.hostKey) else { return false }
+    return service.queue.sync { service.isReconciled(LifecycleWorld.hostKey, on: site.facts?.epoch) }
   }
 
   /// Ends the simulated sbd and deletes the home.
@@ -188,9 +223,9 @@ final class LifecycleRun {
 
   // MARK: Requests
 
-  func request(_ op: String, _ args: [String: JSON]) -> Reply {
+  func request(_ op: String, _ args: [String: JSON], origin: RequestOrigin = .mac) -> Reply {
     guard let sbd, !sbd.dead, let service else { return .lost }
-    let response = service.handle(Request(op: op, args: .object(args)))
+    let response = service.handle(Request(op: op, args: .object(args)), origin: origin)
     if sbd.dead { return .lost }
     return response.ok ? .ok(response.result ?? .null) : .refused(response.error ?? "")
   }
@@ -209,22 +244,41 @@ final class LifecycleRun {
 
   // MARK: Claude
 
-  /// Runs `event` on the session's claude. A claude waits for its last hook before it goes on.
+  /// Runs `event` on the session's claude. A claude on this Mac waits for its last hook before it goes on. The shim on
+  /// a host only waits for the forward's socket, so a later hook can reach sbd first.
   func claude(_ session: String, delaysHooks: Bool = false, _ event: (SimClaude) -> Void) {
-    deliverHooks(of: session)
+    if !world.computer(of: session).isHost { deliverHooks(of: session) }
     guard let claude = world.claude(session) else { return }
     self.delaysHooks = delaysHooks
     event(claude)
     self.delaysHooks = false
   }
 
-  func deliverHooks(of session: String) {
-    while let payload = outbox[session]?.first {
-      outbox[session]!.removeFirst()
-      // `sb hook` ignores a call that fails, so a hook is lost while sbd is down.
-      if case .refused(let why) = request("hook", ["session": .string(session), "payload": payload]) {
-        world.note(session, "hook refused: \(why)")
+  /// `newestFirst` changes the order of a host's hooks only.
+  func deliverHooks(of session: String, newestFirst: Bool = false) {
+    while var hooks = outbox[session], !hooks.isEmpty {
+      let hook = newestFirst && hooks[0].id != nil ? hooks.removeLast() : hooks.removeFirst()
+      outbox[session] = hooks
+      deliver(hook)
+    }
+  }
+
+  private func deliver(_ hook: SimHook) {
+    var args: [String: JSON] = ["session": .string(hook.session), "payload": hook.payload]
+    var origin = RequestOrigin.mac
+    if let id = hook.id {
+      // The hook stays in the spool, and its copy on the closed connection is lost.
+      guard let shell = hook.shell, shell.forwards else { return }
+      if world.link.isSilent || sbd?.holdsHost == true {
+        let wait = max(50_000, world.link.silentUntil - sim.microseconds)
+        return sim.send(on: .global(), after: Double(wait) / 1_000_000, owner: nil) { [self] in deliver(hook) }
       }
+      args["id"] = .string(id)
+      origin = .remote(LifecycleWorld.hostKey)
+    }
+    // `sb hook` ignores a call that fails, so a hook of this Mac is lost while sbd is down.
+    if case .refused(let why) = request("hook", args, origin: origin) {
+      world.note(hook.session, "hook refused: \(why)")
     }
   }
 

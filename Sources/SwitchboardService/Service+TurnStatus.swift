@@ -35,7 +35,7 @@ extension Service {
     // Without this Mac's claude, only the sessions on a host can be checked.
     let due = all.filter { claude != nil || $0.site is RemoteSite }
     guard !due.isEmpty else { return }
-    let answers = concurrentMap(due) { group in
+    let answers = work.mapAtOnce(due) { group in
       (
         group.account, group.checks,
         Result { () throws -> [ClaudeSession] in

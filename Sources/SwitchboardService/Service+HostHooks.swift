@@ -46,9 +46,6 @@ struct HostEventBuffer {
 /// The hooks that arrive on a remote host's socket. Everything here runs for a request whose origin is that
 /// host, so each step checks the session against the host again and takes nothing about it from the request.
 extension Service {
-  /// A clock that `sb clock` does not move, in ms. The order window is real time.
-  private static func uptimeMs() -> Int64 { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
-
   /// The session that a request from site `key` names. It throws unless sbd holds a session with exactly that
   /// id and the session's site key is `key`. A name, an id prefix, a local session, and a session of another
   /// site all throw. It runs on the state queue.
@@ -99,10 +96,11 @@ extension Service {
       if buffer.order.isLate(id) {
         logLine("host \(host): the hook event \(id) of \(session.id) is late. sbd applied a later one first")
       }
-      buffer.add(id, payload, at: Service.uptimeMs())
+      // The order window is real time, which `sb clock` does not move.
+      buffer.add(id, payload, at: work.uptimeMs())
       guard HostHook.waits(payload) else {
         hostEvents[session.id] = buffer
-        queue.asyncAfter(deadline: .now() + .milliseconds(Int(buffer.order.windowMs) + 1)) { [self] in
+        work.async(on: queue, after: Double(buffer.order.windowMs + 1) / 1000) { [self] in
           releaseHostEvents(session.id)
         }
         return ([:], nil)
@@ -127,7 +125,7 @@ extension Service {
   /// Applies the session's waiting events that are due, lowest id first. It runs on the state queue.
   private func releaseHostEvents(_ session: String) {
     guard var buffer = hostEvents[session] else { return }
-    let due = buffer.due(now: Service.uptimeMs())
+    let due = buffer.due(now: work.uptimeMs())
     hostEvents[session] = buffer
     for (id, payload) in due { applyWaitingHostEvent(session, id, payload) }
   }
@@ -180,7 +178,7 @@ extension Service {
   func pruneHostEvents(now: Int64) {
     guard hostEventsPruned == 0 || now - hostEventsPruned >= 3_600_000 else { return }
     hostEventsPruned = now
-    let clock = UInt64(max(0, Date().timeIntervalSince1970) * 1_000_000_000)
+    let clock = UInt64(max(0, work.now().timeIntervalSince1970) * 1_000_000_000)
     // A recorded id may be forgotten only when a read of the host's spool showed that its line is gone. sbd
     // knows what the spool holds only for a host whose spool a reconcile of this sbd read.
     for (key, floor) in siteStates.compactMapValues(\.spoolFloor) {

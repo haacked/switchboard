@@ -6,8 +6,8 @@ import Testing
 
 /// The simulated machine under a real `Service`, and the checks that a run makes on the simulation itself.
 @Suite(.timeLimit(.minutes(2))) struct LifecycleWorldTests {
-  private let first = MessageToken.text(1)
-  private let second = MessageToken.text(2)
+  let first = MessageToken.text(1)
+  let second = MessageToken.text(2)
 
   private func send(_ token: String, _ run: LifecycleRun) -> Bool {
     if case .ok = run.request("send", ["session": "s1", "text": .string("Do \(token)")]) { return true }
@@ -186,7 +186,7 @@ import Testing
       let run = try idle(sim)
       defer { run.close() }
       // The paste's own wait comes after its text and before its Enter.
-      sim.atWait = { if run.world.history["s1"]!.launches[0].pasteBegan { run.sbd?.die() } }
+      sim.atWait = { if !run.world.history["s1"]!.launches[0].pasted.isEmpty { run.sbd?.die() } }
       #expect(send(second, run))
       run.advance(seconds: 1)
       sim.atWait = nil
@@ -547,7 +547,7 @@ import Testing
       defer { run.close() }
       let seen = { run.world.history["s1"]!.launches[0].endSeen }
       run.world.end(run.world.claude("s1")!, reports: false)
-      _ = run.world.processTable()
+      _ = run.world.mac.processTable()
       #expect(seen() == nil)
       run.tick()
       #expect(seen() != nil)
@@ -721,33 +721,40 @@ import Testing
 
   // MARK: Random runs
 
-  /// Runs seeds 1 to `SB_FAULT_SEEDS`, and only `SB_FAULT_SEED` when it is set. It prints what the properties found,
+  /// Runs `SB_FAULT_SEEDS` seeds from `SB_FAULT_FIRST` on, or only `SB_FAULT_SEED` when it is set. It prints what the properties found,
   /// and fails only for an error of the simulation.
   @Test func randomRunsStayInsideTheSimulation() throws {
     let settings = ProcessInfo.processInfo.environment
     let only = settings["SB_FAULT_SEED"].flatMap(UInt64.init)
-    let seeds = only.map { $0...$0 } ?? 1...max(1, settings["SB_FAULT_SEEDS"].flatMap(UInt64.init) ?? 20)
-    var walls: [Double] = []
+    let first = settings["SB_FAULT_FIRST"].flatMap(UInt64.init) ?? 20_000
+    let count = max(1, settings["SB_FAULT_SEEDS"].flatMap(UInt64.init) ?? 20)
+    let seeds = only.map { $0...$0 } ?? first...(first + count - 1)
+    var walls: [String: [Double]] = [:]
     var tally: [String: Int] = [:]
     var documentedLosses = 0
     for seed in seeds {
       let start = Date()
-      let outcome = try LifecycleOutcome.of(LifecyclePlan(seed: seed))
+      let plan = LifecyclePlan(seed: seed)
+      let place = plan.hosted.isEmpty ? "local" : "host"
+      let outcome = try LifecycleOutcome.of(plan)
       let wall = Date().timeIntervalSince(start) * 1000
-      walls.append(wall)
+      walls[place, default: []].append(wall)
       tally.merge(outcome.tally, uniquingKeysWith: +)
       documentedLosses += outcome.documentedLosses
-      #expect(outcome.harnessErrors == [], "seed \(seed)")
+      #expect(outcome.harnessErrors == [], "seed \(seed): \(outcome.harnessErrors)")
       print(
-        "LIFECYCLE seed \(seed) ms \(Int(wall)) traces \(outcome.traces.map(Self.digest)) "
+        "LIFECYCLE seed \(seed) \(place) ms \(Int(wall)) traces \(outcome.traces.map(Self.digest)) "
           + "violations \(outcome.violations.map { "\($0)" }) harness \(outcome.harnessErrors.count) "
-          + "refused \(outcome.refused.count) restarts \(outcome.restarts)")
+          + "refused \(outcome.refused.count) missed \(outcome.missed) restarts \(outcome.restarts)")
       if only != nil || (settings["SB_FAULT_SEEDS"] != nil && !outcome.violations.isEmpty) { print(outcome.report) }
     }
-    walls.sort()
     print("LIFECYCLE checks \(tally.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" })")
     print("LIFECYCLE documented losses \(documentedLosses)")
-    print("LIFECYCLE median \(Int(walls[walls.count / 2])) ms, p95 \(Int(walls[walls.count * 95 / 100])) ms")
+    for (place, walls) in walls.mapValues({ $0.sorted() }).sorted(by: { $0.key < $1.key }) {
+      print(
+        "LIFECYCLE \(place) \(walls.count) seeds, median \(Int(walls[walls.count / 2])) ms, "
+          + "p95 \(Int(walls[walls.count * 95 / 100])) ms")
+    }
   }
 
   /// The same in every process, unlike `hashValue`.
@@ -759,8 +766,8 @@ import Testing
   }
 
   @Test func aSeedGivesTheSameRunTwice() throws {
-    #expect(LifecyclePlan(seed: 7) == LifecyclePlan(seed: 7))
-    let plan = LifecyclePlan(seed: 7)
+    #expect(LifecyclePlan(seed: 20_007) == LifecyclePlan(seed: 20_007))
+    let plan = LifecyclePlan(seed: 20_007)
     let runs = try (0..<2).map { _ in try LifecycleOutcome.of(plan) }
     #expect(runs[0].traces == runs[1].traces)
     #expect(runs[0].violations == runs[1].violations)
@@ -785,7 +792,7 @@ import Testing
   }
 
   /// Other suites open files in this process at the same time, so it counts only the files of the run's home.
-  private static func openHomeFiles(_ home: String) -> Int {
+  static func openHomeFiles(_ home: String) -> Int {
     let name = (home as NSString).lastPathComponent
     return (0..<getdtablesize()).count { fd in
       var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))

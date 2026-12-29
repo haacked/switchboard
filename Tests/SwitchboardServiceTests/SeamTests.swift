@@ -49,6 +49,9 @@ import os
     let before = Date()
     work.sleep(microseconds: 20_000)
     #expect(work.now().timeIntervalSince(before) >= 0.02)
+    let uptime = Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000)
+    #expect((uptime...(uptime + 5000)).contains(work.uptimeMs()))
+    #expect(work.mapAtOnce(Array(0..<50)) { $0 * 2 } == (0..<50).map { $0 * 2 })
     #expect(abs(work.now().timeIntervalSinceNow) < 5)
   }
 
@@ -57,6 +60,7 @@ import os
     let own = Int(getpid())
     #expect(runtime.machine is LocalMachine)
     #expect(runtime.work is DispatchScheduler)
+    #expect(runtime.ssh is SSHProcess)
     #expect(runtime.processes().row(own) != nil)
     #expect(runtime.processExists(own))
     #expect(!runtime.processExists(0))

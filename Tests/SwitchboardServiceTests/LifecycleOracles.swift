@@ -104,6 +104,7 @@ extension LifecycleRun {
   /// and a screen that sbd can't read stay, because only the user clears them.
   func settle() {
     world.faults.stop()
+    world.link.restore()
     world.nextScreen = [:]
     for id in sessions {
       deliverHooks(of: id)
@@ -136,6 +137,14 @@ extension LifecycleRun {
       let state = claude.map { "\($0.screen) \($0.reported) \($0.inTurn) \($0.entered) \($0.box)" } ?? "none"
       return "\(id) launches \(history.launches.count) received \(history.received.count) claude \(state) "
         + "queue \(queued(id))"
+    } + ["host connected \(world.link.isUp) read \(hostIsRead) unsettled \(unsettled)"]
+  }
+
+  /// The sessions with a paste whose outcome sbd still has to find out.
+  private var unsettled: [String] {
+    guard let service else { return [] }
+    return service.queue.sync {
+      sessions.filter { service.unsettled[$0] != nil || service.entries[$0]?.awaitsPasteOutcome == true }
     }
   }
 
@@ -196,13 +205,15 @@ extension LifecycleRun {
   }
 
   /// The tokens of the messages that sbd left to the user. docs/sessions.md allows that only after a restart, and only
-  /// for a message whose paste had started.
+  /// for a message whose paste had started without an outcome in the log. On a host, "If `sbd` restarts before the
+  /// host's first answer", it also comes only from a paste without an outcome.
   private func leftToTheUser(_ log: [Event]) -> Set<String> {
     var pasting: [String: Int64] = [:]
     var left: Set<String> = []
     for event in log {
       for token in MessageToken.all(in: event.data.text) {
         if event.kind == "pasting" { pasting[token] = event.t }
+        if event.kind == "requeued" || event.kind == "delivered" { pasting[token] = nil }
         guard event.kind == "delivery_unknown", let began = pasting[token] else { continue }
         if restartTimes.contains(where: { began <= $0 && $0 <= event.t }) { left.insert(token) }
       }
@@ -220,7 +231,8 @@ extension LifecycleRun {
   private func checkQueue(_ id: String) -> [LifecycleViolation] {
     let queued = self.queued(id)
     guard !queued.isEmpty else { return [] }
-    let blocked = sessions.compactMap(world.claude).count { $0.screen != .box }
+    let site = world.computer(of: id)
+    let blocked = site.claudes.count { $0.screen != .box }
     let newest = newestSend(id, queued: queued)
     let waiting = leftToTheUser(events(id)).union(queued.flatMap(MessageToken.all))
     return queued.flatMap { text -> [LifecycleViolation] in
@@ -284,12 +296,16 @@ extension LifecycleRun {
         if live.session.pause == nil, paused[id] ?? .no != .no {
           count("no pause where the user's requests left \(paused[id]!), pending \(live.session.pendingPause != nil)")
         }
+        // A paste without an outcome has no event, so the replay lists its message apart from the queue.
+        let open = live.pending.filter(\.awaitsPasteOutcome).map(\.text) + (service.unsettled[id] ?? []).map(\.text)
+        let waiting = live.pending.filter { !$0.awaitsPasteOutcome }
         let replay = SessionReplay.replaying(try service.store.events(session: id), session: stored)
         let differences = [
+          settled && !open.isEmpty ? "sbd never finds out whether claude got \(open)" : nil,
           Self.difference(
-            "queue", live.pending.map { "\($0.sent?.id ?? 0) \($0.text)" },
+            "queue", waiting.map { "\($0.sent?.id ?? 0) \($0.text)" },
             replay.pending.map { "\($0.sent ?? 0) \($0.text)" }),
-          Self.difference("messages of an open paste", [], replay.uncertain.map(\.text)),
+          Self.difference("messages of an open paste", open, replay.uncertain.map(\.text)),
           Self.difference("waits", live.session.waits?.map(\.id) ?? [], stored.waits?.map(\.id) ?? []),
           Self.difference("pause", live.session.pause, stored.pause),
           Self.difference("done", live.session.done, stored.done),
@@ -315,6 +331,8 @@ struct LifecycleOutcome: Sendable {
   var violations: [LifecycleViolation]
   var harnessErrors: [String]
   var refused: [String]
+  /// The commands to the host whose answer a fault took.
+  var missed: [String]
   var restarts: Int
   var documentedLosses: Int
   /// How often the checks met each state and each excuse.
@@ -324,19 +342,20 @@ struct LifecycleOutcome: Sendable {
   /// The plan, what failed, and what happened, for a person to read.
   var report: String {
     ([plan.description] + violations.map { "VIOLATION \($0)" } + harnessErrors.map { "HARNESS \($0)" }
-      + ["refused writes: \(refused)", "documented losses: \(documentedLosses)"]
+      + ["refused writes: \(refused)", "missed answers: \(missed)", "documented losses: \(documentedLosses)"]
       + traces.enumerated().map { i, lines in "s\(i + 1):\n    " + lines.joined(separator: "\n    ") })
       .joined(separator: "\n")
   }
 
   static func of(_ plan: LifecyclePlan) throws -> LifecycleOutcome {
     try Simulation.onItsThread { sim in
-      let run = try LifecycleRun(sim, sessions: plan.sessions, liveCap: plan.liveCap)
+      let run = try LifecycleRun(sim, sessions: plan.sessions, hosted: plan.hosted, liveCap: plan.liveCap)
       defer { run.close() }
       run.perform(plan.steps)
       let violations = run.finish()
       return LifecycleOutcome(
         plan: plan, violations: violations, harnessErrors: sim.harnessErrors, refused: run.world.faults.refused,
+        missed: run.world.faults.missed,
         restarts: run.restarts, documentedLosses: run.documentedLosses.count, tally: run.tally,
         traces: run.sessions.map(run.trace))
     }

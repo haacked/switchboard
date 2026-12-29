@@ -1,6 +1,41 @@
 import Foundation
 import SwitchboardCore
 
+/// The shell on a host at the end of one ssh connection. sbd uses `RemoteShell`. Only tests use another one.
+protocol HostShell: AnyObject, Sendable {
+  var pid: Int32 { get }
+  var isRunning: Bool { get }
+  var ready: RemoteShellProtocol.Ready? { get }
+  func run(_ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?) throws
+    -> RemoteResult
+  func close()
+}
+
+extension RemoteShell: HostShell {}
+
+/// Runs the ssh program at the path `ssh`. sbd uses `SSHProcess`. Only tests use another one.
+protocol SSHRunner: Sendable {
+  func run(_ ssh: String, _ args: [String], env: [String: String]?, timeout: Double) throws -> CommandResult
+  /// Starts the ssh whose session is the host's shell. `onReady` and `onClose` are those of `RemoteShell.init`.
+  func open(
+    _ ssh: String, _ args: [String], env: [String: String]?,
+    onReady: @escaping @Sendable (RemoteShellProtocol.Ready) -> Void, onClose: @escaping @Sendable (String) -> Void
+  ) throws -> any HostShell
+}
+
+struct SSHProcess: SSHRunner {
+  func run(_ ssh: String, _ args: [String], env: [String: String]?, timeout: Double) throws -> CommandResult {
+    try runCommand(ssh, args, env: env, timeout: timeout)
+  }
+
+  func open(
+    _ ssh: String, _ args: [String], env: [String: String]?,
+    onReady: @escaping @Sendable (RemoteShellProtocol.Ready) -> Void, onClose: @escaping @Sendable (String) -> Void
+  ) throws -> any HostShell {
+    try RemoteShell(executable: ssh, arguments: args, environment: env, onReady: onReady, onClose: onClose)
+  }
+}
+
 /// The one ssh connection to a remote host: an `ssh -M` master whose own session is the host's
 /// `RemoteShell`. Nothing opens it until `connect()`. While it is wanted, it tries again after
 /// each failure, on the schedule of `retryDelayMs`.
@@ -45,6 +80,8 @@ final class HostLink: @unchecked Sendable {
   /// The environment of every ssh that the link runs, or nil for sbd's own.
   private let environment: [String: String]?
   private let now: @Sendable () -> Int64
+  private let work: any WorkScheduler
+  private let runner: any SSHRunner
 
   /// Guards `current`, `generation`, and `open`.
   private let lock = NSLock()
@@ -53,13 +90,13 @@ final class HostLink: @unchecked Sendable {
   /// but the one to `connected` raises it, so a result from an older attempt is dropped.
   private var generation = 0
   /// The shell of the current attempt or connection.
-  private var open: RemoteShell?
+  private var open: (any HostShell)?
 
   /// Runs the attempts one at a time, so the state lock never waits for ssh.
   private let queue: DispatchQueue
   /// The shell that the last attempt started, and its control path. Only `queue` reads and
   /// writes them.
-  private var started: RemoteShell?
+  private var started: (any HostShell)?
   private var controlPath: String?
   /// The control path of the current connection. The lock guards it.
   private var connectedControlPath: String?
@@ -69,7 +106,8 @@ final class HostLink: @unchecked Sendable {
 
   init(
     config: HostConfig, destination: String, ssh: String, home: Home, environment: [String: String]? = nil,
-    now: @escaping @Sendable () -> Int64
+    now: @escaping @Sendable () -> Int64, work: any WorkScheduler = DispatchScheduler(),
+    runner: any SSHRunner = SSHProcess()
   ) {
     self.config = config
     self.destination = destination
@@ -77,6 +115,8 @@ final class HostLink: @unchecked Sendable {
     self.home = home
     self.environment = environment
     self.now = now
+    self.work = work
+    self.runner = runner
     current = Status(state: .disconnected, since: now(), failures: 0)
     queue = DispatchQueue(label: "HostLink.\(config.name)")
   }
@@ -125,7 +165,7 @@ final class HostLink: @unchecked Sendable {
     for end in [remote, local] where end.contains(":") || !end.hasPrefix("/") {
       throw APIError("ssh can't forward the socket \(end): its path must be absolute and hold no colon")
     }
-    let r = try runCommand(
+    let r = try runner.run(
       ssh,
       ["-T", "-O", command, "-R", "\(remote):\(local)", "-o", SSHOptions.controlPath(path), "--", destination],
       env: environment, timeout: HostTimeouts.sshHelperSeconds)
@@ -133,7 +173,7 @@ final class HostLink: @unchecked Sendable {
   }
 
   /// The open shell. It throws unless the link is `connected`.
-  func shell() throws -> RemoteShell {
+  func shell() throws -> any HostShell {
     try lock.withLock {
       guard current.state == .connected, let open else {
         throw APIError("\(config.name) is not connected: its link is \(current.state.rawValue)")
@@ -157,7 +197,7 @@ final class HostLink: @unchecked Sendable {
 
   /// Ends ssh, fails a command in flight, and drops the retry.
   func disconnect() {
-    let shell: RemoteShell? = lock.withLock {
+    let shell: (any HostShell)? = lock.withLock {
       guard current.state != .disconnected else { return nil }
       generation += 1
       current = Status(state: .disconnected, since: now(), failures: 0, connection: current.connection)
@@ -170,7 +210,7 @@ final class HostLink: @unchecked Sendable {
   /// Starts the next attempt when its time has come, and fails an attempt that is late.
   func poll(now: Int64) {
     var timedOut = false
-    let shell: RemoteShell? = lock.withLock {
+    let shell: (any HostShell)? = lock.withLock {
       switch current.state {
       case .unreachable:
         if let retryAt = current.retryAt, now >= retryAt { begin(at: now) }
@@ -194,12 +234,12 @@ final class HostLink: @unchecked Sendable {
     current.retryAt = nil
     current.error = nil
     let attempt = generation
-    queue.async { self.run(attempt) }
+    work.async(on: queue) { self.run(attempt) }
   }
 
   /// Moves the link to `unreachable` and returns the shell to close. The caller holds the lock
   /// and closes the shell after it unlocks, because `close()` reports back to the link.
-  private func failed(_ reason: String, at time: Int64) -> RemoteShell? {
+  private func failed(_ reason: String, at time: Int64) -> (any HostShell)? {
     let stayedUp = current.state == .connected && time - current.since >= Self.stableMs
     current.failures = stayedUp ? 1 : current.failures + 1
     current.state = .unreachable
@@ -215,7 +255,7 @@ final class HostLink: @unchecked Sendable {
   /// Fails the attempt or connection, unless the link has moved on from it.
   private func fail(_ attempt: Int, _ reason: String) {
     var current = false
-    let shell: RemoteShell? = lock.withLock {
+    let shell: (any HostShell)? = lock.withLock {
       current = attempt == generation
       return current ? failed(reason, at: now()) : nil
     }
@@ -243,12 +283,15 @@ final class HostLink: @unchecked Sendable {
       guard isCurrent(attempt) else { return }
       let path = "\(home.sshFolder)/\(socket)"
       try Self.removeStaleSocket(socket, inFolder: folder, path: path)
-      let shell = try RemoteShell(
-        executable: ssh,
-        arguments: ["-M", "-T", "-o", SSHOptions.controlPath(path)] + Self.options.flatMap { ["-o", $0] }
+      let shell = try runner.open(
+        ssh,
+        ["-M", "-T", "-o", SSHOptions.controlPath(path)] + Self.options.flatMap { ["-o", $0] }
           + ["--", destination, "exec", "/bin/sh"],
-        environment: environment,
-        onReady: { [weak self] _ in self?.queue.async { [weak self] in self?.checkControlSocket(attempt) } },
+        env: environment,
+        onReady: { [weak self] _ in
+          guard let self else { return }
+          work.async(on: queue) { [weak self] in self?.checkControlSocket(attempt) }
+        },
         onClose: { [weak self] reason in self?.fail(attempt, reason) })
       started = shell
       controlPath = path
@@ -267,7 +310,7 @@ final class HostLink: @unchecked Sendable {
   private func checkControlSocket(_ attempt: Int) {
     guard isCurrent(attempt), let controlPath else { return }
     do {
-      let r = try runCommand(
+      let r = try runner.run(
         ssh, ["-T", "-O", "check", "-o", SSHOptions.controlPath(controlPath), "--", destination],
         env: environment, timeout: HostTimeouts.sshHelperSeconds)
       guard r.status == 0 else { throw Self.failure("the control socket check", r) }
@@ -289,7 +332,7 @@ final class HostLink: @unchecked Sendable {
   /// An ssh master removes its control socket when it exits. A master that still runs could
   /// therefore remove the socket of the next one, so the next attempt waits for it. `close()`
   /// sends it SIGTERM a second after it closes its stdin.
-  private func waitForExit(_ shell: RemoteShell) throws {
+  private func waitForExit(_ shell: any HostShell) throws {
     shell.close()
     let deadline = Date().addingTimeInterval(Self.exitSeconds)
     while shell.isRunning {
@@ -317,7 +360,7 @@ final class HostLink: @unchecked Sendable {
   /// The name of the destination's control socket in the open `$SB_HOME/ssh`, from `ssh -G`.
   private func resolveControlPath(inFolder descriptor: Int32) throws -> String {
     let folder = home.sshFolder
-    let r = try runCommand(
+    let r = try runner.run(
       ssh, ["-T", "-G", "-o", SSHOptions.controlPath("\(folder)/%C"), "--", destination], env: environment,
       timeout: HostTimeouts.sshHelperSeconds)
     guard r.status == 0 else { throw Self.failure("ssh -G", r) }

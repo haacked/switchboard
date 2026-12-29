@@ -771,7 +771,7 @@ final class TerminalHost {
 
   /// Prints the exit status of the command in `$@` and its output, with a NUL after each. An `x` ends the
   /// output, so the shell keeps the newlines at the end of a screen.
-  private static let answeredScript = #"out=$("$@" 2>&1; s=$?; printf x; exit $s); printf '%s\0%s\0' "$?" "$out""#
+  static let answeredScript = #"out=$("$@" 2>&1; s=$?; printf x; exit $s); printf '%s\0%s\0' "$?" "$out""#
 
   /// The visible screen, read through `machine` in a form that shows tmux answered: tmux's exit status and
   /// the screen, each ended by a NUL. `start` adds scrollback from that line, as `-S` reads it. It throws for any

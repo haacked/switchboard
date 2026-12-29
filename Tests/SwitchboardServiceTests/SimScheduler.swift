@@ -77,6 +77,15 @@ final class Simulation: @unchecked Sendable {
     microseconds = max(microseconds, end)
   }
 
+  /// Runs no job of the queue during `body`, as while the calling thread holds the queue or a lock that its jobs need.
+  func holding(_ queue: DispatchQueue, _ body: () -> Void) {
+    let new = busy.insert(ObjectIdentifier(queue)).inserted
+    body()
+    if new { busy.remove(ObjectIdentifier(queue)) }
+  }
+
+  func isBusy(_ queue: DispatchQueue) -> Bool { busy.contains(ObjectIdentifier(queue)) }
+
   func runDue() { while let i = nextJob(by: microseconds) { run(jobs.remove(at: i)) } }
 
   private func nextJob(by end: Int64) -> Int? {
@@ -100,6 +109,7 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
   struct Died: Error, CustomStringConvertible { var description: String { "sbd died" } }
 
   private static let onStateQueue = DispatchSpecificKey<Bool>()
+  private static let onHostQueue = DispatchSpecificKey<Bool>()
   let world: LifecycleWorld
   private(set) var service: Service!
   private(set) var dead = false
@@ -113,8 +123,10 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
       home: world.home, sbPath: "/usr/bin/true",
       runtime: ServiceRuntime(
         work: self, machine: self,
-        processes: { [world] in world.sim.checkThread("a process read") ? world.processTable() : ProcessTable() },
-        processExists: { [world] in world.sim.checkThread("a process check") && world.runs(pid: $0) }))
+        processes: { [world] in world.sim.checkThread("a process read") ? world.mac.processTable() : ProcessTable() },
+        processExists: { [world] in world.sim.checkThread("a process check") && world.runs(pid: $0) },
+        ssh: self))
+    hostQueue?.setSpecific(key: Self.onHostQueue, value: true)
     service.queue.setSpecific(key: Self.onStateQueue, value: true)
     service.store.beforeWrite = { [unowned self] in try willWrite($0, $1) }
     do {
@@ -134,6 +146,8 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
   func die() {
     dead = true
     sim.drop(jobsOf: self)
+    // The end of sbd ends its ssh.
+    world.link.end(of: self)
   }
 
   /// Breaks the reference cycle with the service, so that its SQLite connections close.
@@ -153,15 +167,38 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
 
   func sleep(microseconds: UInt32) {
     guard sim.checkThread("sleep") else { return }
-    let end = sim.microseconds + Int64(microseconds)
+    pass(Int64(microseconds))
+  }
+
+  /// Lets the time pass for the calling thread, and runs what other threads would do meanwhile. `inSetup` says that the
+  /// caller holds the setup lock of the host's site, which the jobs of the host's queue need.
+  func pass(_ microseconds: Int64, inSetup: Bool = false) {
+    let end = sim.microseconds + microseconds
     if mayWait {
-      sim.atWait?()
-      if !dead { sim.advance(to: end) }
+      let others = { [self] in
+        sim.atWait?()
+        if !dead { sim.advance(to: end) }
+      }
+      if let hostQueue, inSetup || DispatchQueue.getSpecific(key: Self.onHostQueue) == true {
+        sim.holding(hostQueue, others)
+      } else {
+        others()
+      }
     }
     if sim.microseconds < end { sim.advanceClockOnly(to: end) }
   }
 
+  /// The queue that the host's reconcile runs on, or nil in a run without a host.
+  private var hostQueue: DispatchQueue? { service?.sites.queue(LifecycleWorld.hostKey) }
+
+  /// Whether a request that needs the host would wait for a thread that this one runs inside.
+  var holdsHost: Bool { hostQueue.map(sim.isBusy) ?? false }
+
   func now() -> Date { Date(timeIntervalSince1970: Double(sim.microseconds) / 1_000_000) }
+
+  func uptimeMs() -> Int64 { sim.now }
+
+  func mapAtOnce<T, U>(_ items: [T], _ transform: (T) -> U) -> [U] { items.map(transform) }
 
   /// Whether sbd holds no state queue, so another thread of the real sbd could run now.
   private var mayWait: Bool { loaded && !dead && DispatchQueue.getSpecific(key: Self.onStateQueue) == nil }
@@ -188,13 +225,15 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
     guard sim.checkThread("the command \(args.prefix(6))") else { throw Died() }
     if dead { throw Died() }
     sim.takeOneMillisecond()
-    if let refused = try world.faults.beforeCommand(isTmux: executable == world.tmuxPath, of: self) { return refused }
-    let result = world.run(executable, args, input: input)
-    world.faults.afterCommand(of: self)
-    if mayWait {
-      sim.atWait?()
-      if !dead { sim.runDue() }
+    world.noteSent(executable, args, to: world.mac)
+    if let refused = try world.faults.beforeCommand(isTmux: executable == world.mac.tmuxPath, of: self) {
+      return refused
     }
+    let result = world.run(executable, args, input: input, on: world.mac)
+    let showAnswer = world.takeSightings()
+    world.faults.afterCommand(of: self)
+    showAnswer(!dead)
+    pass(0)
     if dead { throw Died() }
     return result
   }
@@ -213,7 +252,11 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
     guard reads else { throw Died() }
     try files.createFolder(path)
   }
-  func signal(_ pid: Int, _ signal: Int32) { if reads { world.signal(pid, signal) } }
+  func signal(_ pid: Int, _ signal: Int32) {
+    guard reads else { return }
+    world.signal(pid, signal, on: world.mac)
+    world.takeSightings()(true)
+  }
 }
 
 extension Simulation {

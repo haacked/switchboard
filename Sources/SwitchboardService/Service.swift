@@ -726,7 +726,8 @@ public final class Service {
     self.removeDoneAfterDays = config.removeDoneAfterDays
     self.managerModel = config.manager.model
     self.issueSettings = config.issues
-    self.sites = SiteRegistry(ssh: findExecutable(config.ssh) ?? config.ssh, home: home, coderList: coderList)
+    self.sites = SiteRegistry(
+      ssh: findExecutable(config.ssh) ?? config.ssh, home: home, coderList: coderList, runtime: runtime)
     for (name, host) in config.hosts {
       guard let destination = host.sshDestination else { continue }
       sites.add(key: .host(name), config: host, destination: destination)

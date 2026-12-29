@@ -19,15 +19,19 @@ enum LifecycleAction: Equatable, Sendable {
   case exit(reports: Bool)
   case typeDraft, clearDraft
   // The environment.
-  case deliverHooks, tick, restart
+  /// `newestFirst` changes the order of a host's hooks only.
+  case deliverHooks(newestFirst: Bool)
+  case tick, restart
+  case dropLink, restoreLink
   case advance(milliseconds: Int)
 
   enum Kind: CaseIterable, Sendable {
     case send, waitUntil, resolveWait, pause, resume, done, undone, open, stop
     case show, reportStart, submit, endTurn, exit, typeDraft, clearDraft
-    case deliverHooks, tick, restart, advance
+    case deliverHooks, tick, restart, dropLink, restoreLink, advance
 
     static let messages: Set<Kind> = [.send, .waitUntil, .pause, .resume]
+    static let needHost: Set<Kind> = [.dropLink, .restoreLink]
   }
 }
 
@@ -48,6 +52,8 @@ struct LifecycleStep: Equatable, Sendable {
 struct LifecyclePlan: Equatable, Sendable, CustomStringConvertible {
   var seed: UInt64
   var sessions: Int
+  /// The numbers of the sessions on the host.
+  var hosted: Set<Int> = []
   var liveCap: Int?
   var steps: [LifecycleStep]
 
@@ -60,7 +66,8 @@ struct LifecyclePlan: Equatable, Sendable, CustomStringConvertible {
       return "  \(i). s\(step.session) \(step.action) \(MessageToken.text(step.token))"
         + (extra.isEmpty ? "" : " [\(extra.joined(separator: "; "))]")
     }
-    return "seed \(seed), \(sessions) sessions, live cap \(liveCap.map(String.init) ?? "none")\n"
+    return
+      "seed \(seed), \(sessions) sessions, on the host \(hosted.sorted()), live cap \(liveCap.map(String.init) ?? "none")\n"
       + lines.joined(separator: "\n")
   }
 
@@ -70,13 +77,18 @@ struct LifecyclePlan: Equatable, Sendable, CustomStringConvertible {
     var random = SeededGenerator(state: seed)
     self.seed = seed
     sessions = Int.random(in: 1...3, using: &random)
+    hosted = Set((1...sessions).filter { _ in Bool.random(using: &random) })
+    let usesHost = !hosted.isEmpty
     liveCap = [nil, 1, 2].randomElement(using: &random)!
     var kinds: [LifecycleAction.Kind] = []
     // A run without a message checks nothing.
     while LifecycleAction.Kind.messages.isDisjoint(with: kinds) {
       kinds = LifecycleAction.Kind.allCases.filter { _ in Bool.random(using: &random) }
+      if !usesHost { kinds.removeAll(where: LifecycleAction.Kind.needHost.contains) }
     }
-    let faults = FaultKind.allCases.filter { _ in Bool.random(using: &random) }
+    let faults = FaultKind.allCases.filter {
+      Bool.random(using: &random) && ($0 != .loseAnswer || usesHost)
+    }
     let overlaps = Bool.random(using: &random)
     let delays = Bool.random(using: &random)
     steps = []
@@ -94,14 +106,15 @@ struct LifecyclePlan: Equatable, Sendable, CustomStringConvertible {
     }
   }
 
-  init(sessions: Int, liveCap: Int? = nil, steps: [LifecycleStep]) {
+  init(sessions: Int, hosted: Set<Int> = [], liveCap: Int? = nil, steps: [LifecycleStep]) {
     seed = 0
     self.sessions = sessions
+    self.hosted = hosted
     self.liveCap = liveCap
     self.steps = steps
   }
 
-  private enum FaultKind: CaseIterable { case refuseWrites, crashAtWrite, crashAtCommand, failTmux }
+  private enum FaultKind: CaseIterable { case refuseWrites, crashAtWrite, crashAtCommand, failTmux, loseAnswer }
 
   /// Evenly spread over the powers of ten from 0.3 s to 1000 s, since sbd's own delays run from 0.5 s to 300 s.
   private static func milliseconds(_ random: inout SeededGenerator) -> Int {
@@ -126,9 +139,11 @@ struct LifecyclePlan: Equatable, Sendable, CustomStringConvertible {
     case .exit: .exit(reports: Bool.random(using: &random))
     case .typeDraft: .typeDraft
     case .clearDraft: .clearDraft
-    case .deliverHooks: .deliverHooks
+    case .deliverHooks: .deliverHooks(newestFirst: Bool.random(using: &random))
     case .tick: .tick
     case .restart: .restart
+    case .dropLink: .dropLink
+    case .restoreLink: .restoreLink
     case .advance: .advance(milliseconds: milliseconds(&random))
     }
   }
@@ -141,7 +156,13 @@ struct LifecyclePlan: Equatable, Sendable, CustomStringConvertible {
     case .crashAtCommand:
       .crashAtCommand(Int.random(in: 1...16, using: &random), ran: Bool.random(using: &random))
     case .failTmux: .failTmux(Int.random(in: 1...16, using: &random))
+    case .loseAnswer:
+      .loseAnswer(Int.random(in: 1...16, using: &random), ran: Bool.random(using: &random), lost(&random))
     }
+  }
+
+  private static func lost(_ random: inout SeededGenerator) -> MissedAnswer {
+    [.timeout, .silence(milliseconds: milliseconds(&random)), .drop].randomElement(using: &random)!
   }
 }
 
@@ -160,7 +181,7 @@ extension LifecycleRun {
         var waits = during
         sim.atWait = { [unowned self] in
           defer { waits -= 1 }
-          guard waits <= 0, canNest(next.action) else { return }
+          guard waits <= 0, canNest(next) else { return }
           nested = true
           sim.atWait = nil
           perform(next, nested: true)
@@ -173,11 +194,14 @@ extension LifecycleRun {
     }
   }
 
-  /// A tick never runs inside another, and sbd's timers cannot fire while the clock itself moves.
-  private func canNest(_ action: LifecycleAction) -> Bool {
-    switch action {
+  /// A tick never runs inside another, and sbd's timers cannot fire while the clock itself moves. A request that needs
+  /// the host waits while another thread prepares or reads it, so it runs after the step.
+  private func canNest(_ step: LifecycleStep) -> Bool {
+    switch step.action {
     case .tick: !ticking
     case .advance: false
+    case .send, .pause, .resume, .open, .stop:
+      !(sbd?.holdsHost == true && world.hosted.contains("s\(step.session)"))
     default: true
     }
   }
@@ -224,8 +248,10 @@ extension LifecycleRun {
     case .exit(let reports): claude(id, delaysHooks: step.delaysHook) { world.end($0, reports: reports) }
     case .typeDraft: claude(id) { if $0.screen == .box { $0.box += Self.draft } }
     case .clearDraft: claude(id) { if $0.box == Self.draft { $0.box = "" } }
-    case .deliverHooks: deliverHooks(of: id)
+    case .deliverHooks(let newestFirst): deliverHooks(of: id, newestFirst: newestFirst)
     case .tick: tick()
+    case .dropLink: world.link.drop()
+    case .restoreLink: world.link.restore()
     case .restart: if nested { sbd?.die() } else { restart() }
     case .advance(let milliseconds): advance(seconds: Double(milliseconds) / 1000)
     }
@@ -234,6 +260,7 @@ extension LifecycleRun {
   private func pause(_ id: String, _ token: String?, _ args: [String: JSON]) {
     pauseRequests[id, default: 0] += 1
     let number = pauseRequests[id]
+    let missed = world.link.missed
     let reply = request("pause", args)
     // Another request ran inside this one, so the replies don't say which of the two sbd did last.
     guard pauseRequests[id] == number else { return overlapped(id) }
@@ -241,8 +268,8 @@ extension LifecycleRun {
     case .ok:
       paused[id] = .yes
       pauseMessage[id] = token
-    // sbd changes nothing when it refuses a pause.
-    case .refused: break
+    // sbd changes nothing when it refuses a pause, unless the host's answer got lost on the way.
+    case .refused: if world.link.missed != missed, paused[id] != .yes { paused[id] = .unknown }
     case .lost:
       // A second pause replaces the first one's message.
       if paused[id] != .yes { paused[id] = .unknown }
@@ -256,6 +283,9 @@ extension LifecycleRun {
     pauseRequests[id, default: 0] += 1
     let number = pauseRequests[id]
     let refusedWrites = world.faults.refused.count
+    let missed = world.link.missed
+    let isHosted = world.hosted.contains(id)
+    let wasRead = world.link.isRead
     let reply = token.map { send($0, to: id, "resume", args) } ?? request("resume", args)
     guard pauseRequests[id] == number else { return overlapped(id) }
     let before = paused[id] ?? .no
@@ -263,6 +293,14 @@ extension LifecycleRun {
     case .ok: break
     case .refused:
       guard before != .no else { return }
+      if isHosted {
+        // `Service.requireRead` refuses a resume on a host that sbd has not read, before it ends the pause.
+        if !wasRead, !world.link.isRead { return }
+        if !wasRead || world.link.missed != missed {
+          paused[id] = .unknown
+          return
+        }
+      }
       if world.faults.refused[refusedWrites...].contains(where: SimFaults.canKeepPause) {
         paused[id] = .unknown
         return

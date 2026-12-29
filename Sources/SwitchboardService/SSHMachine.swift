@@ -32,14 +32,14 @@ struct SSHMachine: Machine {
   /// The statuses that a shell gives a program that SIGKILL or SIGTERM ended.
   private static let signalStatuses: Set<Int32> = [137, 143]
 
-  private let shell: @Sendable () throws -> RemoteShell
+  private let shell: @Sendable () throws -> any HostShell
   private let deadlineSlack: Double
   private let check: AnswerCheck?
 
   /// `shell` returns the host's open shell, and throws when the host is not connected. `check` gets the error
   /// of each command that got no answer from the host.
   init(
-    shell: @escaping @Sendable () throws -> RemoteShell, deadlineSlack: Double = SSHMachine.defaultDeadlineSlack,
+    shell: @escaping @Sendable () throws -> any HostShell, deadlineSlack: Double = SSHMachine.defaultDeadlineSlack,
     check: AnswerCheck? = nil
   ) {
     self.shell = shell

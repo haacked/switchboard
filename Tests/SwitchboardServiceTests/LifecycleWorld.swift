@@ -76,11 +76,59 @@ final class SimPane {
   var dead = false
   var exitStatus = 0
   var lastText = ""
+  /// The mark that the last paste saved with its Enter. A restart of the pane keeps it.
+  var entered = ""
 
   init(id: Int, pid: Int, env: [String: String]) {
     self.id = id
     self.pid = pid
     self.env = env
+  }
+}
+
+/// A computer with a tmux server, its claudes, and their files: this Mac or the host.
+final class SimComputer {
+  let isHost: Bool
+  /// The folder that the sessions run in, and the account of their claudes.
+  let folder: String
+  let account: String
+  let tmuxPath: String
+  let claudePath: String
+  /// The folder of `tmux.sock`, `tmux.conf`, and `sessions`.
+  let sbFolder: String
+  /// The simulation's clock minus the computer's.
+  let clockOffsetMs: Int64
+  var panes: [String: SimPane] = [:]
+  var buffers: [String: String] = [:]
+
+  init(isHost: Bool, home: String, sbFolder: String, account: String, clockOffsetMs: Int64) {
+    self.isHost = isHost
+    self.sbFolder = sbFolder
+    self.account = account
+    self.clockOffsetMs = clockOffsetMs
+    folder = "\(home)/work"
+    tmuxPath = "\(home)/sim-tmux"
+    claudePath = "\(home)/sim-claude"
+  }
+
+  var claudes: [SimClaude] { panes.keys.sorted().compactMap { panes[$0]!.dead ? nil : panes[$0]!.claude } }
+
+  func transcript(_ conversation: String) -> String {
+    "\(account)/projects/\(ClaudeFolder.name(folder))/\(conversation).jsonl"
+  }
+
+  func processTable() -> ProcessTable { .parse(processRows) }
+
+  /// What `ps -o pid=,ppid=,pgid=,args=` prints.
+  var processRows: String {
+    var rows: [String] = []
+    for name in panes.keys.sorted() {
+      let pane = panes[name]!
+      guard !pane.dead else { continue }
+      rows.append("\(pane.pid) 999999 \(pane.pid) /bin/sh -l -i")
+      if let claude = pane.claude { rows.append("\(claude.pid) \(pane.pid) \(pane.pid) \(claudePath) --settings x") }
+    }
+    return rows.joined(separator: "\n")
   }
 }
 
@@ -92,6 +140,7 @@ struct SimHistory {
     var pid = 0
     /// The tokens that sbd pasted into it.
     var pasted: [String] = []
+    /// Whether sbd sent the first command of a paste to its pane that puts text there. The command can have failed.
     var pasteBegan = false
     var reported = false
     /// When claude ended, or nil while it runs.
@@ -127,18 +176,18 @@ struct SimHistory {
   }
 }
 
-/// The machine that the sessions run on: tmux, the claude processes, git, and the time. It fails the run on a command
+/// The computers that the sessions run on: tmux, the claude processes, git, and the time. It fails the run on a command
 /// that it doesn't model.
 final class LifecycleWorld: @unchecked Sendable {
   let sim: Simulation
   let home: Home
-  let folder: String
-  let account: String
-  let tmuxPath: String
-  let claudePath: String
+  let mac: SimComputer
+  let host: SimComputer
+  /// The connection to the host.
+  let link: SimLink
+  /// The ids of the sessions on the host.
+  let hosted: Set<String>
   let faults: SimFaults
-  private var panes: [String: SimPane] = [:]
-  private var buffers: [String: String] = [:]
   private var nextNumber = 1
   private var written: [String: Int64] = [:]
   private(set) var history: [String: SimHistory] = [:]
@@ -149,29 +198,35 @@ final class LifecycleWorld: @unchecked Sendable {
     didSet { if claudesWork { for claude in claudes { workSoon(claude) } } }
   }
   /// Takes each hook that a claude runs.
-  var hook: (_ session: String, _ payload: JSON) -> Void = { _, _ in }
+  var hook: (SimHook) -> Void = { _ in }
+  /// What sbd learns once it gets the answer of the command that runs.
+  private var sightings: [() -> Void] = []
 
-  init(_ sim: Simulation, liveCap: Int? = nil) throws {
+  init(_ sim: Simulation, liveCap: Int? = nil, hosted: Set<String> = []) throws {
     self.sim = sim
+    self.hosted = hosted
     home = Home(path: try makeShortTempFolder())
     faults = SimFaults()
-    account = "\(home.path)/account"
-    folder = "\(home.path)/work"
-    tmuxPath = "\(home.path)/sim-tmux"
-    claudePath = "\(home.path)/sim-claude"
-    for path in [account, folder] {
+    link = SimLink(sim)
+    mac = SimComputer(
+      isHost: false, home: home.path, sbFolder: home.path, account: "\(home.path)/account", clockOffsetMs: 0)
+    let hostHome = "\(home.path)/host"
+    host = SimComputer(
+      isHost: true, home: hostHome, sbFolder: "\(hostHome)/.sb", account: "\(hostHome)/.claude",
+      clockOffsetMs: 90_000)
+    for path in [mac.account, mac.folder] + (hosted.isEmpty ? [] : [host.account, host.folder]) {
       try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
     }
-    try "{}".write(toFile: "\(account)/.claude.json", atomically: true, encoding: .utf8)
-    // `findExecutable` needs the files. Nothing runs them, and they fail if something does.
-    for path in [tmuxPath, claudePath] {
+    try "{}".write(toFile: "\(mac.account)/.claude.json", atomically: true, encoding: .utf8)
+    // sbd checks that these files exist and can run. Nothing runs them, and they fail if something does.
+    for path in [mac.tmuxPath, mac.claudePath, sshPath] {
       try "#!/bin/sh\nexit 97\n".write(toFile: path, atomically: true, encoding: .utf8)
       try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
     }
     var config: [String: JSON] = [
-      "claude": .string(claudePath), "tmux": .string(tmuxPath), "shell": "/bin/sh",
-      "claudeConfigDirs": [.string(account)], "codexHomes": [],
-      "env": ["CLAUDE_CONFIG_DIR": .string(account), "SHELL": "/bin/sh"],
+      "claude": .string(mac.claudePath), "tmux": .string(mac.tmuxPath), "shell": "/bin/sh",
+      "claudeConfigDirs": [.string(mac.account)], "codexHomes": [],
+      "env": ["CLAUDE_CONFIG_DIR": .string(mac.account), "SHELL": "/bin/sh"],
       "github": ["gh": "/usr/bin/false", "url": "http://127.0.0.1:9", "pollSeconds": 0],
       "gitlab": ["glab": "/usr/bin/false"], "depot": ["enabled": false], "trunk": ["path": "/usr/bin/false"],
       "triage": ["enabled": false], "sessionNames": ["enabled": false],
@@ -179,18 +234,31 @@ final class LifecycleWorld: @unchecked Sendable {
       "snapshotEvery": 0, "hostWaitSeconds": 0, "stopWaitSeconds": 0,
     ]
     if let liveCap { config["liveCap"] = .number(Double(liveCap)) }
+    if !hosted.isEmpty {
+      config["ssh"] = .string(sshPath)
+      config["hosts"] = [
+        Self.hostName: [
+          "kind": "ssh", "destination": "sim", "tmux": .string(host.tmuxPath), "claude": .string(host.claudePath),
+          "shell": "/bin/sh",
+        ]
+      ]
+    }
     try JSON.object(config).text.write(toFile: home.config, atomically: true, encoding: .utf8)
   }
 
   func delete() { try? FileManager.default.removeItem(atPath: home.path) }
 
   func session(_ id: String) -> Session {
-    var s = Session(id: id, name: "work-\(id)", cwd: folder, claudeSessionId: "c-\(id)", created: Simulation.start)
-    s.claudeConfigDir = account
+    let computer = computer(of: id)
+    var s = Session(
+      id: id, name: "work-\(id)", cwd: computer.folder, claudeSessionId: "c-\(id)", created: Simulation.start)
+    if computer.isHost { s.host = Self.hostName } else { s.claudeConfigDir = computer.account }
     return s
   }
 
-  private func number() -> Int {
+  func computer(of session: String) -> SimComputer { hosted.contains(session) ? host : mac }
+
+  func number() -> Int {
     defer { nextNumber += 1 }
     return nextNumber
   }
@@ -202,42 +270,36 @@ final class LifecycleWorld: @unchecked Sendable {
   /// Above every pid that macOS gives, so a call that escapes the simulation finds no process.
   private func pid() -> Int { 1_000_000 + number() }
 
-  private var claudes: [SimClaude] { panes.keys.sorted().compactMap { panes[$0]!.dead ? nil : panes[$0]!.claude } }
+  private var claudes: [SimClaude] { mac.claudes + host.claudes }
 
   func claude(_ session: String) -> SimClaude? {
-    guard let pane = panes["\(session)-claude"], !pane.dead else { return nil }
+    guard let pane = computer(of: session).panes["\(session)-claude"], !pane.dead else { return nil }
     return pane.claude
   }
 
-  func runs(pid: Int) -> Bool { panes.values.contains { !$0.dead && ($0.pid == pid || $0.claude?.pid == pid) } }
+  /// Whether a process of this Mac runs.
+  func runs(pid: Int) -> Bool { mac.panes.values.contains { !$0.dead && ($0.pid == pid || $0.claude?.pid == pid) } }
 
-  func processTable() -> ProcessTable {
-    var rows: [String] = []
-    for name in panes.keys.sorted() {
-      let pane = panes[name]!
-      guard !pane.dead else { continue }
-      rows.append("\(pane.pid) 999999 \(pane.pid) /bin/sh -l -i")
-      if let claude = pane.claude { rows.append("\(claude.pid) \(pane.pid) \(pane.pid) \(claudePath) --settings x") }
-    }
-    return .parse(rows.joined(separator: "\n"))
-  }
-
-  func signal(_ pid: Int, _ signal: Int32) {
+  func signal(_ pid: Int, _ signal: Int32, on computer: SimComputer) {
     guard signal == SIGTERM else { return sim.fail("signal \(signal) to \(pid)") }
-    guard let claude = claudes.first(where: { $0.pid == pid }) else { return }
+    guard let claude = computer.claudes.first(where: { $0.pid == pid }) else { return }
     guard !claude.ending else { return }
     claude.ending = true
-    history[claude.session]!.launches[claude.launch - 1].endSeen = sim.now
+    sightings.append { [self] in noteEndSeen(claude.session, claude.launch - 1) }
     note(claude.session, "SIGTERM")
     sim.send(on: .global(), after: 0.02, owner: nil) { [self] in end(claude, reports: true) }
   }
 
   // MARK: Claude
 
-  private func startClaude(_ session: String, in pane: SimPane) {
-    let launcher = (try? String(contentsOfFile: "\(home.sessionFolder(session))/claude.sh", encoding: .utf8)) ?? ""
-    let words = Self.words(launcher.split(separator: "\n").dropFirst().joined(separator: "\n"))
-    guard words.first == claudePath, let flag = words.firstIndex(where: { ["--resume", "--session-id"].contains($0) })
+  private func startClaude(_ session: String, in pane: SimPane, on computer: SimComputer) {
+    let path = "\(computer.sbFolder)/sessions/\(session)/claude.sh"
+    let launcher = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+    // On a host, lines for the shell come before the comment that says who wrote the file.
+    let lines = launcher.split(separator: "\n").drop { !$0.hasPrefix("# Written by sbd") }
+    let words = Self.words(lines.dropFirst().joined(separator: "\n"))
+    guard words.first == computer.claudePath,
+      let flag = words.firstIndex(where: { ["--resume", "--session-id"].contains($0) })
     else { return sim.fail("can't read the launcher of \(session): \(launcher)") }
     let prompt = words.firstIndex(of: "--").map { words[($0 + 1)...].joined(separator: " ") }
     let pid = pid()
@@ -283,15 +345,22 @@ final class LifecycleWorld: @unchecked Sendable {
 
   func payload(_ claude: SimClaude, _ event: String, _ more: [String: JSON] = [:]) -> JSON {
     var payload: [String: JSON] = [
-      "hook_event_name": .string(event), "session_id": .string(claude.conversation), "cwd": .string(folder),
-      "transcript_path": .string(transcript(claude.conversation)),
+      "hook_event_name": .string(event), "session_id": .string(claude.conversation),
+      "cwd": .string(computer(of: claude.session).folder), "transcript_path": .string(transcript(claude)),
     ]
     payload.merge(more) { $1 }
     return .object(payload)
   }
 
-  private func transcript(_ conversation: String) -> String {
-    "\(account)/projects/\(ClaudeFolder.name(folder))/\(conversation).jsonl"
+  private func transcript(_ claude: SimClaude) -> String {
+    computer(of: claude.session).transcript(claude.conversation)
+  }
+
+  /// Runs the claude's hook. The shim on the host first writes the hook to the spool.
+  private func run(_ payload: JSON, of claude: SimClaude) {
+    hook(
+      computer(of: claude.session).isHost
+        ? spool(payload, of: claude) : SimHook(session: claude.session, payload: payload))
   }
 
   func modified(_ path: String) -> Date {
@@ -303,8 +372,8 @@ final class LifecycleWorld: @unchecked Sendable {
     claude.reported = true
     history[claude.session]!.launches[claude.launch - 1].reported = true
     note(claude.session, "SessionStart")
-    let resumed = FileManager.default.fileExists(atPath: transcript(claude.conversation))
-    hook(claude.session, payload(claude, "SessionStart", ["source": resumed ? "resume" : "startup"]))
+    let resumed = FileManager.default.fileExists(atPath: transcript(claude))
+    run(payload(claude, "SessionStart", ["source": resumed ? "resume" : "startup"]), of: claude)
   }
 
   /// Submits the launch's prompt, or else the oldest text that Enter sent.
@@ -324,14 +393,15 @@ final class LifecycleWorld: @unchecked Sendable {
     history[claude.session]!.received += tokens
     note(claude.session, "submit \(tokens.joined(separator: ","))")
     appendTranscript(claude, prompt)
-    hook(claude.session, payload(claude, "UserPromptSubmit", ["prompt": .string(prompt)]))
+    run(payload(claude, "UserPromptSubmit", ["prompt": .string(prompt)]), of: claude)
   }
 
   private func appendTranscript(_ claude: SimClaude, _ prompt: String) {
-    let path = transcript(claude.conversation)
+    let path = transcript(claude)
+    let clock = sim.now - computer(of: claude.session).clockOffsetMs
     let line: JSON = [
       "type": "user", "isSidechain": false,
-      "timestamp": .string(Date(timeIntervalSince1970: Double(sim.now) / 1000).ISO8601Format()),
+      "timestamp": .string(Date(timeIntervalSince1970: Double(clock) / 1000).ISO8601Format()),
       "message": ["role": "user", "content": .string(prompt)],
     ]
     let old = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
@@ -342,7 +412,7 @@ final class LifecycleWorld: @unchecked Sendable {
     } catch {
       sim.fail("can't write a transcript: \(error)")
     }
-    written[path] = sim.now
+    written[path] = clock
   }
 
   private func workSoon(_ claude: SimClaude) {
@@ -360,17 +430,18 @@ final class LifecycleWorld: @unchecked Sendable {
     guard claude.inTurn, !claude.ending else { return }
     claude.inTurn = false
     note(claude.session, "Stop")
-    hook(claude.session, payload(claude, "Stop", ["last_assistant_message": "Done."]))
+    run(payload(claude, "Stop", ["last_assistant_message": "Done."]), of: claude)
   }
 
   /// Ends the process. With `reports`, a claude that reported its start runs its SessionEnd hook first.
   func end(_ claude: SimClaude, reports: Bool) {
     let name = "\(claude.session)-claude"
-    guard let pane = panes[name], pane.claude === claude, !pane.dead else { return }
+    let computer = computer(of: claude.session)
+    guard let pane = computer.panes[name], pane.claude === claude, !pane.dead else { return }
     claude.ending = true
-    if reports, claude.reported { hook(claude.session, payload(claude, "SessionEnd", ["reason": "other"])) }
+    if reports, claude.reported { run(payload(claude, "SessionEnd", ["reason": "other"]), of: claude) }
     // The hook lets sbd run, and sbd can close the pane.
-    guard panes[name] === pane, pane.claude === claude, !pane.dead else { return }
+    guard computer.panes[name] === pane, pane.claude === claude, !pane.dead else { return }
     pane.lastText = claude.text
     pane.dead = true
     pane.exitStatus = reports ? 0 : 1
@@ -384,64 +455,85 @@ final class LifecycleWorld: @unchecked Sendable {
     note(claude.session, "exit at \(claude.screen) reported=\(claude.reported)")
   }
 
-  /// sbd listed the panes, so it could see each end that came before.
-  private func noteRead() {
-    for id in history.keys {
+  /// sbd lists the panes, so its answer shows each end that came before.
+  private func noteRead(of computer: SimComputer) {
+    for id in history.keys where self.computer(of: id) === computer {
       for i in history[id]!.launches.indices where history[id]!.launches[i].ended != nil {
-        if history[id]!.launches[i].endSeen == nil { history[id]!.launches[i].endSeen = sim.now }
+        sightings.append { [self] in noteEndSeen(id, i) }
       }
     }
   }
 
+  private func noteEndSeen(_ session: String, _ launch: Int) {
+    if history[session]!.launches[launch].endSeen == nil { history[session]!.launches[launch].endSeen = sim.now }
+  }
+
+  /// Takes what the commands since the last call showed. `apply` applies it, because sbd got the answer.
+  func takeSightings() -> (_ apply: Bool) -> Void {
+    let seen = sightings
+    sightings = []
+    return { if $0 { for sighting in seen { sighting() } } }
+  }
+
   // MARK: Commands
 
-  func run(_ executable: String, _ args: [String], input: Data?) -> CommandResult {
-    switch (executable as NSString).lastPathComponent {
-    case "sim-tmux" where args.starts(with: ["-S", home.tmuxSocket, "-f", home.tmuxConfig]):
-      return tmux(Array(args.dropFirst(4)), input: input)
-    case "sim-claude" where args == ["agents", "--json"]:
-      let rows = claudes.map { claude -> JSON in
+  /// Notes what sbd asks tmux for, whether or not the command then runs. `Service.noteEarlyExit` holds a queue "once
+  /// sbd began a paste during the launch", and a paste begins before sbd knows whether its commands work.
+  func noteSent(_ executable: String, _ args: [String], to computer: SimComputer) {
+    guard executable == computer.tmuxPath, args.count > 6, args[4] == "load-buffer",
+      let claude = computer.panes[String(args[6].dropFirst("sb-".count))]?.claude
+    else { return }
+    history[claude.session]!.launches[claude.launch - 1].pasteBegan = true
+  }
+
+  func run(_ executable: String, _ args: [String], input: Data?, on computer: SimComputer) -> CommandResult {
+    switch executable {
+    case computer.tmuxPath
+    where args.starts(with: ["-S", "\(computer.sbFolder)/tmux.sock", "-f", "\(computer.sbFolder)/tmux.conf"]):
+      return tmux(Array(args.dropFirst(4)), input: input, on: computer)
+    case computer.claudePath where args == ["agents", "--json"]:
+      let rows = computer.claudes.map { claude -> JSON in
         [
-          "sessionId": .string(claude.conversation), "cwd": .string(folder), "pid": .number(Double(claude.pid)),
-          "status": claude.inTurn ? "busy" : "idle",
+          "sessionId": .string(claude.conversation), "cwd": .string(computer.folder),
+          "pid": .number(Double(claude.pid)), "status": claude.inTurn ? "busy" : "idle",
         ]
       }
       return answer(JSON.array(rows).text)
-    case "git":
+    case let path where ["git", "sim-git"].contains((path as NSString).lastPathComponent):
       return refuse("fatal: not a git repository (or any of the parent directories): .git", status: 128)
     default:
       return unknown(executable, args)
     }
   }
 
-  private func answer(_ text: String = "") -> CommandResult { CommandResult(status: 0, stdout: text, stderr: "") }
+  func answer(_ text: String = "") -> CommandResult { CommandResult(status: 0, stdout: text, stderr: "") }
 
-  private func refuse(_ text: String, status: Int32 = 1) -> CommandResult {
+  func refuse(_ text: String, status: Int32 = 1) -> CommandResult {
     CommandResult(status: status, stdout: "", stderr: "\(text)\n")
   }
 
-  private func unknown(_ executable: String, _ args: [String]) -> CommandResult {
+  func unknown(_ executable: String, _ args: [String]) -> CommandResult {
     sim.fail("the world does not model the command \(executable) \(args)")
     return refuse("unknown command", status: 97)
   }
 
   /// Runs the commands that `;` separates until one fails, as tmux does.
-  private func tmux(_ args: [String], input: Data?) -> CommandResult {
+  private func tmux(_ args: [String], input: Data?, on computer: SimComputer) -> CommandResult {
     var output = ""
     for command in args.split(separator: ";").map(Array.init) {
-      let one = tmuxCommand(command, input: input)
+      let one = tmuxCommand(command, input: input, on: computer)
       output += one.stdout
       guard one.status == 0 else { return CommandResult(status: one.status, stdout: output, stderr: one.stderr) }
     }
     return answer(output)
   }
 
-  private func tmuxCommand(_ args: [String], input: Data?) -> CommandResult {
+  private func tmuxCommand(_ args: [String], input: Data?, on computer: SimComputer) -> CommandResult {
     let target = args.firstIndex(of: "-t").map { args[$0 + 1] }
     let name = target.map(Self.sessionName)
-    let pane = name.flatMap { panes[$0] }
-    if panes.isEmpty, !["set-environment", "show-options", "set-option", "new-session"].contains(args[0]) {
-      return refuse("no server running on \(home.tmuxSocket)")
+    let pane = name.flatMap { computer.panes[$0] }
+    if computer.panes.isEmpty, !["set-environment", "show-options", "set-option", "new-session"].contains(args[0]) {
+      return refuse("no server running on \(computer.sbFolder)/tmux.sock")
     }
     switch args[0] {
     case "set-environment":
@@ -457,38 +549,41 @@ final class LifecycleWorld: @unchecked Sendable {
       // A tmux whose update-environment is empty copies no variable of an attached terminal.
       return args.last == "update-environment" ? answer() : unknown("tmux", args)
     case "set-option":
-      // The panes read none of the options that sbd sets.
+      // The panes read none of the other options that sbd sets.
+      if args.count == 5, args[3] == "@sb-entered" { pane?.entered = args[4] }
       return name == nil || pane != nil ? answer() : refuse("can't find pane: \(name!)")
     case "list-panes":
       guard args == ["list-panes", "-a", "-F", TerminalHost.paneFormat] else { return unknown("tmux", args) }
-      noteRead()
+      noteRead(of: computer)
       return answer(
-        panes.keys.sorted().map { "\($0)\t\(panes[$0]!.pid)\t\(panes[$0]!.dead ? 1 : 0)\t0\t999999\t\n" }.joined())
+        computer.panes.sorted { $0.key < $1.key }
+          .map { "\($0.key)\t\($0.value.pid)\t\($0.value.dead ? 1 : 0)\t0\t999999\t\n" }.joined())
     case "new-session":
-      return newSession(args)
+      return newSession(args, on: computer)
     case "respawn-pane":
       guard let pane, let name else { return refuse("can't find pane: \(name ?? "")") }
       guard pane.dead else { return refuse("respawn pane \(name):0.0 failed: pane \(name):0.0 still active") }
       pane.dead = false
       pane.pid = pid()
       pane.claude = nil
-      start(args, name: name, in: pane)
+      start(args, name: name, in: pane, on: computer)
       return answer()
     case "kill-session":
       guard let pane, let name else { return refuse("can't find session: \(name ?? "")") }
       if !pane.dead, let claude = pane.claude { noteEnd(claude) }
-      panes[name] = nil
+      computer.panes[name] = nil
       return answer()
     case "load-buffer":
       guard args.count == 4, args[1] == "-b", args[3] == "-", let input else { return unknown("tmux", args) }
-      buffers[args[2]] = String(decoding: input, as: UTF8.self)
+      computer.buffers[args[2]] = String(decoding: input, as: UTF8.self)
       return answer()
     case "paste-buffer":
-      guard let pane, let i = args.firstIndex(of: "-b"), let text = buffers.removeValue(forKey: args[i + 1]) else {
+      if pane?.dead == true { return refuse("target pane has exited") }
+      guard let pane, let i = args.firstIndex(of: "-b"), let text = computer.buffers.removeValue(forKey: args[i + 1])
+      else {
         return refuse("can't find pane: \(name ?? "")")
       }
       if let claude = pane.claude, !pane.dead {
-        history[claude.session]!.launches[claude.launch - 1].pasteBegan = true
         history[claude.session]!.launches[claude.launch - 1].pasted += MessageToken.all(in: text)
         note(claude.session, "paste \(MessageToken.all(in: text).joined(separator: ","))")
         if claude.screen == .box { claude.box += text }
@@ -501,7 +596,7 @@ final class LifecycleWorld: @unchecked Sendable {
     case "capture-pane":
       guard let pane else { return refuse("can't find pane: \(name ?? "")") }
       if let claude = pane.claude, !pane.dead, claude.screen == .trust {
-        history[claude.session]!.launches[claude.launch - 1].trustRead = true
+        sightings.append { [self] in history[claude.session]!.launches[claude.launch - 1].trustRead = true }
       }
       return answer(text(of: pane) + "\n")
     case "display-message":
@@ -511,7 +606,7 @@ final class LifecycleWorld: @unchecked Sendable {
     }
   }
 
-  private func pressEnter(_ claude: SimClaude) {
+  func pressEnter(_ claude: SimClaude) {
     switch claude.screen {
     case .box:
       if !claude.box.isEmpty { claude.entered.append(claude.box) }
@@ -535,6 +630,10 @@ final class LifecycleWorld: @unchecked Sendable {
   private func display(_ args: [String], _ pane: SimPane?) -> CommandResult {
     guard args.count == 5, args[1] == "-p", args[2] == "-t" else { return unknown("tmux", args) }
     let format = args[4]
+    if format == "session#{session_name} entered#{@sb-entered}" {
+      // tmux prints empty names for a session that is gone.
+      return answer(pane.map { "session\(Self.sessionName(args[3])) entered\($0.entered)\n" } ?? "session entered\n")
+    }
     let dead = pane.map { $0.dead ? "1" : "0" } ?? ""
     if format == "#{pane_in_mode}" { return answer(pane == nil ? "\n" : "0\n") }
     if format == TerminalHost.cursorFormat {
@@ -554,18 +653,18 @@ final class LifecycleWorld: @unchecked Sendable {
     return answer("\(pane.map { "%\($0.id)" } ?? ""):\(value)\n")
   }
 
-  private func newSession(_ args: [String]) -> CommandResult {
+  private func newSession(_ args: [String], on computer: SimComputer) -> CommandResult {
     guard let s = args.firstIndex(of: "-s") else { return unknown("tmux", args) }
     let name = args[s + 1]
-    guard panes[name] == nil else { return refuse("duplicate session: \(name)") }
+    guard computer.panes[name] == nil else { return refuse("duplicate session: \(name)") }
     let pane = SimPane(id: number(), pid: pid(), env: [:])
-    panes[name] = pane
-    start(args, name: name, in: pane)
+    computer.panes[name] = pane
+    start(args, name: name, in: pane, on: computer)
     return answer()
   }
 
   /// Starts the command of `new-session` or `respawn-pane` in the pane, with the variables that its `-e` options set.
-  private func start(_ args: [String], name: String, in pane: SimPane) {
+  private func start(_ args: [String], name: String, in pane: SimPane, on computer: SimComputer) {
     for (flag, value) in zip(args, args.dropFirst()) where flag == "-e" {
       let parts = value.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
       pane.env[String(parts[0])] = String(parts[1])
@@ -574,7 +673,7 @@ final class LifecycleWorld: @unchecked Sendable {
       guard let session = pane.env["SB_SESSION_ID"], name == "\(session)-claude" else {
         return sim.fail("\(name) starts claude for \(pane.env["SB_SESSION_ID"] ?? "no session")")
       }
-      startClaude(session, in: pane)
+      startClaude(session, in: pane, on: computer)
     } else if args.suffix(2) == ["/usr/bin/env", "true"] {
       pane.dead = true
     }
