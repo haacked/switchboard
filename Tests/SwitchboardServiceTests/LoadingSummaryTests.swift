@@ -36,7 +36,7 @@ import Testing
   }
 
   /// Text that sbd reads after a summary attempt can come from the middle of a turn whose hooks it missed.
-  @Test(arguments: [("", true), ("\n", false), ("Opened #42.", false)])
+  @Test(arguments: [("", true), ("\n", true), ("Opened #42.", false)])
   func onlyTheTextOfAStopWithoutTextGetsASummaryAttempt(_ stopped: String, _ attempted: Bool) throws {
     try withService { service, _ in
       try service.addLive("s1", name: "s1")

@@ -93,7 +93,7 @@ public enum InboxAudit {
     // Only a kind whose Inbox shows every item gets the reply in a rule item or the reply's own item.
     if item.source == .rule, s.kind.inboxItems == .all {
       // A prompt answered the reply, so the rule's item leaves it out.
-      if !(s.lastReply ?? "").isEmpty, s.replyAnswered != true,
+      if s.lastReply?.nonBlank != nil, s.replyAnswered != true,
         normalized(item.summary).hasPrefix(normalized(item.title))
       {
         out.append(Finding(.summaryRepeatsTitle, "the summary of \"\(item.title)\" says nothing about its last reply"))

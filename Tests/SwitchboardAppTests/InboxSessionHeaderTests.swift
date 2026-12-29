@@ -125,7 +125,16 @@ private struct HostedDetail {
     #expect(pane.insetBy(dx: -0.5, dy: -0.5).contains(frame), "The branch is at \(frame) in \(pane)")
   }
 
-  /// The brief card can take the place of the link's tooltip, so the link itself shows the whole status line.
+  /// The link has only its tooltip, also in this pane, which has no side panel.
+  @Test(arguments: DetailWidth.all)
+  func thePRsLinkHasItsTooltipAndNoHoverCard(width: CGFloat) throws {
+    let detail = HostedDetail(try factSession(), width: width)
+    let link = try #require(detail.hosted.prLinks.first)
+
+    #expect(link.help == "\(repo): Show the header")
+    #expect(detail.hosted.window.contentView?.firstDescendant(HoverCardAnchorView.self) == nil)
+  }
+
   @Test(arguments: DetailWidth.all, ["SUCCESS", longChecks])
   func thePRsStatusLineShowsWhole(width: CGFloat, checks: String) throws {
     var session = try factSession()

@@ -793,17 +793,37 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
   /// Appends an assistant line with a timestamp to the session's transcript on the box. Claude Code stamps each
   /// transcript line, and the stub does not.
   private func appendReply(_ sbd: Instance, _ s: Remote, _ reply: String) throws {
-    let stamp = ISO8601DateFormatter()
-    stamp.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    let line: JSON = [
-      "type": "assistant", "timestamp": .string(stamp.string(from: Date())),
-      "message": ["role": "assistant", "content": [["type": "text", "text": .string(reply)]]],
-    ]
+    try appendLine(sbd, s, role: "assistant", reply)
+  }
+
+  private func appendLine(_ sbd: Instance, _ s: Remote, role: String, _ text: String) throws {
+    let line = transcriptLine(role, text, at: nowMs())
     let transcript = try #require(sbd.boxTranscripts(s.claudeSessionId).first)
     let handle = try #require(FileHandle(forWritingAtPath: transcript))
     defer { try? handle.close() }
     try handle.seekToEnd()
     try handle.write(contentsOf: Data((line.text + "\n").utf8))
+  }
+
+  /// The box ran a whole turn whose hooks never reached the spool. Its question takes the place of the card that the
+  /// session wrote in the turn before it (#1202).
+  @Test func aQuestionOfATurnWhoseHooksWereLostReplacesTheCardOfTheTurnBefore() throws {
+    let sbd = try Instance.remote()
+    let s = try idle(sbd)
+    let card: JSON = ["title": "Look at the plan", "kind": "info", "summary": "It wrote a plan.", "options": []]
+    try sbd.setSummary(s.id, card.text)
+    try sbd.waitFor(s.id, "the card") { $0.triage?.source == .session }
+    let mark = try sbd.lastEventId(s.id)
+    try drop(sbd, s, after: mark)
+    let question = "I read the plan. Which database should I use?"
+    try appendLine(sbd, s, role: "user", "go on")
+    try appendReply(sbd, s, question)
+
+    try reconnect(sbd, s, after: mark)
+
+    let after = try sbd.waitFor(s.id, "the question's item") { $0.lastReply == question }
+    #expect(after.triage?.source != .session, "\(String(describing: after.triage))")
+    #expect(after.triage?.ref.hasPrefix("stop:") == true)
   }
 
   // MARK: The prune of recorded ids

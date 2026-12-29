@@ -125,7 +125,11 @@ private let toolUseBlock: JSON = ["type": "tool_use", "id": "t1", "name": "Bash"
 
     let tail = Transcript.tail(path)
 
-    #expect(tail == TranscriptTail(lastReply: "Want me to push?", lastActivity: 1_792_922_405_250, hasReplies: true))
+    #expect(
+      tail
+        == TranscriptTail(
+          lastReply: "Want me to push?", lastReplyAt: 1_792_922_404_000, lastActivity: 1_792_922_405_250,
+          hasReplies: true))
   }
 
   @Test func tailReadsAReplyWhoseContentIsAStringAndAWholeSecondTimestamp() throws {
@@ -136,7 +140,11 @@ private let toolUseBlock: JSON = ["type": "tool_use", "id": "t1", "name": "Bash"
 
     let tail = Transcript.tail(path)
 
-    #expect(tail == TranscriptTail(lastReply: "Want me to push?", lastActivity: 1_792_922_405_000, hasReplies: true))
+    #expect(
+      tail
+        == TranscriptTail(
+          lastReply: "Want me to push?", lastReplyAt: 1_792_922_405_000, lastActivity: 1_792_922_405_000,
+          hasReplies: true))
   }
 
   @Test func tailKeepsTwoLinesApartWhenAReadStartsAtTheNewlineBetweenThem() throws {
@@ -214,7 +222,11 @@ private let toolUseBlock: JSON = ["type": "tool_use", "id": "t1", "name": "Bash"
 
     let tail = Transcript.tail(path)
 
-    #expect(tail == TranscriptTail(lastReply: "I'll run the tests.", lastActivity: 1_792_922_402_000, hasReplies: true))
+    #expect(
+      tail
+        == TranscriptTail(
+          lastReply: "I'll run the tests.", lastReplyAt: 1_792_922_401_000, lastActivity: 1_792_922_402_000,
+          hasReplies: true))
   }
 
   @Test func tailCountsAToolCallWithoutTextAsAReply() throws {

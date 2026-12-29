@@ -310,7 +310,7 @@ func undoSession(_ id: String, _ state: Removal.State = .queued, notBefore: Int6
     #expect(!sent.ops.contains("rm-cancel"))
   }
 
-  /// The header's `rm --worktree` can hold `worker` for minutes, and Undo must reach sbd before `notBefore`.
+  /// An action that waits for a slow one can hold `worker` for minutes, and Undo must reach sbd before `notBefore`.
   @Test func undoIsSentWhileWorkerIsBusy() async {
     let sent = SentRequests()
     let model = undoModel(sent)
