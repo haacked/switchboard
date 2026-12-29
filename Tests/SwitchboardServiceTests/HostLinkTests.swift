@@ -36,23 +36,23 @@ struct StubRun {
   var afterDashes: [String] { argv.firstIndex(of: "--").map { Array(argv[($0 + 1)...]) } ?? [] }
 }
 
-/// A command that runs on another thread, so that the test can end its link meanwhile.
+/// A command that runs on another thread, so that the test can go on meanwhile.
 final class Flight: Sendable {
   private let outcome = OSAllocatedUnfairLock<Result<CommandResult, Error>?>(initialState: nil)
 
-  init(_ machine: SSHMachine, _ executable: String, _ args: [String]) {
+  init(_ machine: any Machine, _ executable: String, _ args: [String] = [], timeout: Double? = nil) {
     Thread.detachNewThread {
-      let result = Result { try machine.run(executable, args) }
+      let result = Result { try machine.run(executable, args, env: nil, input: nil, timeout: timeout) }
       self.outcome.withLock { $0 = result }
     }
   }
 
-  var result: Result<CommandResult, Error>? { outcome.withLock { $0 } }
+  var isRunning: Bool { outcome.withLock { $0 == nil } }
 
-  /// The outcome, or nil when the command still runs after `seconds`.
-  func wait(seconds: Double = 10) -> Result<CommandResult, Error>? {
-    _ = waitUntil(seconds: seconds) { result != nil }
-    return result
+  /// The outcome. It throws when the command still runs after `seconds`.
+  func wait(seconds: Double = 10) throws -> Result<CommandResult, Error> {
+    _ = waitUntil(seconds: seconds) { !isRunning }
+    return try #require(outcome.withLock { $0 }, "the command did not return")
   }
 }
 
@@ -84,7 +84,10 @@ final class LinkBench {
 
   /// With `folder`, the home is the folder of that name in the temporary folder. With `ssh`,
   /// the link runs that `/bin/sh` script in place of the stub.
-  init(folder: String? = nil, ssh script: ((Layout) throws -> String)? = nil) throws {
+  init(
+    folder: String? = nil, channelSeconds: Double = HostTimeouts.sshHelperSeconds,
+    ssh script: ((Layout) throws -> String)? = nil
+  ) throws {
     let parsed = HostConfig.parse(["mini": ["kind": "ssh", "destination": .string(LinkBench.destination)]])
     let config = try #require(parsed.valid["mini"], "\(parsed.invalid)")
     let root = try makeShortTempFolder()
@@ -107,7 +110,9 @@ final class LinkBench {
       throw error
     }
     let clock = clock
-    link = HostLink(config: config, destination: LinkBench.destination, ssh: ssh, home: home, now: { clock.now })
+    link = HostLink(
+      config: config, destination: LinkBench.destination, ssh: ssh, home: home, channelSeconds: channelSeconds,
+      now: { clock.now })
   }
 
   /// Ends the link and every process that the stub started, then removes the home.
@@ -425,7 +430,6 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
   func anAttemptRunsTheDocumentedSshCommands() throws {
     let bench = try LinkBench()
     defer { bench.close() }
-    let pattern = "ControlPath=\(bench.home.path)/ssh/%C"
 
     try bench.connect()
 
@@ -435,13 +439,14 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     let check = try #require(runs.firstIndex { $0.argv.contains("-O") })
     #expect(resolve < master)
     #expect(master < check)
-    #expect(runs[resolve].argv == ["-T", "-G", "-o", pattern, "--", LinkBench.destination])
+    #expect(
+      runs[resolve].argv == ["-T", "-G", "-o", "ControlPath=\(bench.home.path)/ssh/%C", "--", LinkBench.destination])
     #expect(
       runs[check].argv == ["-T", "-O", "check", "-o", "ControlPath=\(bench.controlPath)", "--", LinkBench.destination])
     #expect(Array(runs[master].argv.prefix(2)) == ["-M", "-T"])
     var options = runs[master].options
     let controlPath = options.removeValue(forKey: "ControlPath")
-    #expect(controlPath == "\(bench.home.path)/ssh/%C" || controlPath == bench.controlPath)
+    #expect(controlPath == bench.controlPath)
     #expect(
       options == [
         "ControlPersist": "no", "ServerAliveInterval": "10", "ServerAliveCountMax": "6", "ForwardAgent": "yes",
@@ -707,7 +712,7 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     let flight = try bench.startSleeper()
 
     bench.drop(first)
-    let outcome = try #require(flight.wait(), "the command did not return")
+    let outcome = try flight.wait()
     let down = try bench.waitFor(.unreachable)
     bench.tick(retryDelayMs(failuresInARow: down.failures))
     try bench.waitFor(.connected)
@@ -859,7 +864,7 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     let flight = try bench.startSleeper()
 
     bench.link.disconnect()
-    let outcome = try #require(flight.wait(), "the command did not return")
+    let outcome = try flight.wait()
 
     #expect(throws: (any Error).self) { try outcome.get() }
     #expect(bench.link.status.state == .disconnected)
@@ -1103,6 +1108,218 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     #expect(second.pid != first.pid)
     #expect(r.stdout == "again\n")
     #expect(!bench.logText.contains("multiplexing disabled"))
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aSecondDestinationForOneBoxIsRefusedWhileTheFirstIsConnected() throws {
+    let bench = try LinkBench { sameHashWrapper($0) }
+    defer { bench.close() }
+    try bench.connect()
+    let other = bench.anotherLink(to: "me@\(LinkBench.destination)")
+    defer { other.disconnect() }
+
+    other.connect()
+    try bench.wait("the other link to settle") { ![.connecting, .disconnected].contains(other.status.state) }
+
+    #expect(other.status.state == .unreachable)
+    #expect(other.status.error?.contains("the connection of \(bench.link.config.name) has the control socket") == true)
+    #expect(bench.masters().count == 1)
+    #expect(try bench.echo("mine") == "mine\n")
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func onlyOneOfTwoDestinationsForOneBoxConnectsWhenBothStartAtOnce() throws {
+    let bench = try LinkBench { sameHashWrapper($0) }
+    defer { bench.close() }
+    let other = bench.anotherLink(to: "me@\(LinkBench.destination)")
+    defer { other.disconnect() }
+
+    bench.link.connect()
+    other.connect()
+    try bench.wait("both links to settle") {
+      [bench.link, other].allSatisfy { ![.connecting, .disconnected].contains($0.status.state) }
+    }
+
+    let states = [bench.link.status.state, other.status.state]
+    #expect(states.filter { $0 == .connected }.count == 1, "\(states)")
+    #expect(bench.masters().count == 1)
+  }
+
+  /// A link learns late that its master ended, so its state counts even when no ssh of the claim runs.
+  @Test(.timeLimit(.minutes(1)))
+  func aControlPathStaysClaimedWhileItsLinkCountsAsConnected() throws {
+    let bench = try LinkBench()
+    defer { bench.close() }
+    try bench.connect()
+    let other = bench.anotherLink(to: "other")
+    try ControlPathClaim.take(bench.controlPath, for: bench.link).endStart()
+
+    #expect(throws: APIError.self) { try ControlPathClaim.take(bench.controlPath, for: other) }
+    bench.link.disconnect()
+    try ControlPathClaim.take(bench.controlPath, for: other).endStart()
+  }
+
+  /// The link's next path can be another one, and no ssh of the link uses the old one.
+  @Test(.timeLimit(.minutes(1)))
+  func aLinkThatStillReadsItsNextControlPathDoesNotHoldItsOldOne() throws {
+    let bench = try LinkBench { layout in
+      let hold = shellQuote("\(layout.home)/hold")
+      return sshWrapper(layout, onG: "while [ -e \(hold) ]; do sleep 0.05; done; exec \"$stub\" \"$@\"")
+    }
+    defer { bench.close() }
+    let hold = "\(bench.home.path)/hold"
+    defer { try? FileManager.default.removeItem(atPath: hold) }
+    try bench.connect()
+    let shell = try bench.link.shell()
+    bench.link.disconnect()
+    try bench.wait("the first ssh to exit") { !shell.isRunning }
+    try Data().write(to: URL(fileURLWithPath: hold))
+    let other = bench.anotherLink(to: "other")
+
+    bench.link.connect()
+
+    #expect(bench.link.status.state == .connecting)
+    try ControlPathClaim.take(bench.controlPath, for: other).endStart()
+  }
+
+  @Test func aClaimThatNothingHoldsIsForgottenAtTheNextOne() throws {
+    let bench = try LinkBench()
+    defer { bench.close() }
+    let old = "\(bench.home.sshFolder)/old"
+    try ControlPathClaim.take(old, for: bench.anotherLink(to: "removed")).endStart()
+
+    try ControlPathClaim.take("\(bench.home.sshFolder)/new", for: bench.link).endStart()
+
+    #expect(!ControlPathClaim.paths.contains(old))
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aSecondDestinationForOneBoxConnectsAfterTheFirstDisconnects() throws {
+    let bench = try LinkBench { sameHashWrapper($0) }
+    defer { bench.close() }
+    try bench.connect()
+    let shell = try bench.link.shell()
+    bench.link.disconnect()
+    try bench.wait("the first ssh to exit") { !shell.isRunning }
+    let other = bench.anotherLink(to: "me@\(LinkBench.destination)")
+    defer { other.disconnect() }
+
+    other.connect()
+
+    try bench.wait("the other link to connect") { other.status.state == .connected }
+  }
+
+  /// The script answers `ssh -G` as ssh does, and then uses one path for every host.
+  @Test(.timeLimit(.minutes(1)))
+  func onlyOneHostConnectsThroughAnSshThatUsesOnePathForEveryHost() throws {
+    let bench = try LinkBench { layout in
+      """
+      #!/bin/sh
+      case " $* " in
+      *" -G "*) exec \(shellQuote(layout.stub)) "$@" ;;
+      esac
+      for a; do
+        shift
+        case "$a" in ControlPath=*) a="ControlPath="\(shellQuote("\(layout.home)/ssh/shared")) ;; esac
+        set -- "$@" "$a"
+      done
+      exec \(shellQuote(layout.stub)) "$@"
+
+      """
+    }
+    defer { bench.close() }
+
+    try bench.connect()
+    let other = bench.anotherLink(to: "other")
+    defer { other.disconnect() }
+
+    other.connect()
+    try bench.wait("the other link to settle") { ![.connecting, .disconnected].contains(other.status.state) }
+
+    #expect(other.status.error?.contains("which this link started, answers at") == true, "\(other.status)")
+    #expect(other.route == nil)
+    #expect(bench.link.status.state == .connected)
+  }
+
+  /// A killed sbd can leave an ssh that binds the path after the link looked for a stale socket.
+  @Test(.timeLimit(.minutes(1)))
+  func aLinkWhoseControlPathAMasterOutsideSbdTookDoesNotConnect() throws {
+    let bench = try LinkBench { layout in
+      let path = shellQuote(layout.controlPath)
+      return sshWrapper(
+        layout,
+        beforeMaster: """
+          "$stub" -M -T -o ControlPath=\(path) -- outsider /bin/sleep 30 </dev/null >/dev/null 2>&1 &
+          i=0; while [ ! -S \(path) ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
+          """)
+    }
+    defer { bench.close() }
+
+    bench.link.connect()
+    let status = try bench.waitFor(.unreachable)
+
+    #expect(bench.logText.contains("multiplexing disabled"))
+    #expect(status.error?.contains("answers at \(bench.controlPath)") == true, "\(status)")
+    #expect(bench.link.route == nil)
+  }
+
+  @Test(arguments: [
+    CheckOutput("Master running (pid=4242)\r\n", 4242),
+    CheckOutput("\nMaster running (pid=1)", 1),
+    CheckOutput("debug: Master running (pid=5)\nMaster running (pid=77)\r\n", 77),
+    CheckOutput("Master running (pid=5)\nMaster running (pid=77)\r\n", 77),
+    CheckOutput("probeMaster running (pid=4242)\r\n", 4242),
+    CheckOutput("", nil),
+    CheckOutput("Master running", nil),
+    CheckOutput("Master running (pid=)", nil),
+    CheckOutput("Master running (pid=abc)", nil),
+    CheckOutput("Master running (pid=12", nil),
+    CheckOutput("Master running (pid=99999999999999)", nil),
+  ])
+  func theCheckNamesTheMastersPid(row: CheckOutput) {
+    #expect(HostLink.masterPid(inCheck: row.text) == row.pid)
+  }
+
+  /// The user can change a host's `HostName` in the ssh config while sbd runs.
+  @Test(.timeLimit(.minutes(1)))
+  func aLinkThatMovesToAnotherControlPathGivesUpTheOldOne() throws {
+    let bench = try LinkBench { layout in
+      let folder = shellQuote(layout.home)
+      return sshWrapper(layout, onG: "echo \"controlpath \"\(folder)\"/ssh/$(cat \(folder)/name)\"")
+    }
+    defer { bench.close() }
+    let name = URL(fileURLWithPath: "\(bench.home.path)/name")
+    let other = bench.anotherLink(to: "other")
+    try Data("old".utf8).write(to: name)
+    try bench.connect()
+    bench.link.disconnect()
+    try Data("new".utf8).write(to: name)
+    try bench.connect()
+
+    #expect(throws: APIError.self) { try ControlPathClaim.take("\(bench.home.sshFolder)/new", for: other) }
+    try ControlPathClaim.take("\(bench.home.sshFolder)/old", for: other).endStart()
+  }
+
+  /// An ssh that has not made its socket yet can still make it after its link disconnects.
+  @Test(.timeLimit(.minutes(1)))
+  func aControlPathStaysClaimedUntilTheSshOfADisconnectedLinkExits() throws {
+    let bench = try LinkBench { sshWrapper($0, beforeMaster: "trap '' TERM") }
+    defer { bench.close() }
+    try bench.set("hang")
+    bench.link.connect()
+    try bench.waitForMasters(1)
+    let master = try #require(bench.masters().first)
+    let other = bench.anotherLink(to: "other")
+
+    bench.link.disconnect()
+
+    // The attempt itself holds the path until it returns, which is long before this.
+    Thread.sleep(forTimeInterval: 0.5)
+    #expect(throws: APIError.self) { try ControlPathClaim.take(bench.controlPath, for: other) }
+    kill(master.pid, SIGKILL)
+    try bench.wait("the path to be free") {
+      (try? ControlPathClaim.take(bench.controlPath, for: other))?.endStart() != nil
+    }
   }
 }
 
@@ -1654,4 +1871,35 @@ private func withHostService(_ body: (Service, Home) throws -> Void) throws {
 private final class ProbeResult<T>: @unchecked Sendable {
   var value: T
   init(_ value: T) { self.value = value }
+}
+
+/// What `ssh -O check` printed, and the pid that it names.
+struct CheckOutput: Sendable, CustomTestStringConvertible {
+  var text: String
+  var pid: Int32?
+
+  init(_ text: String, _ pid: Int32?) {
+    self.text = text
+    self.pid = pid
+  }
+
+  var testDescription: String { text.debugDescription }
+}
+
+/// An ssh whose `%C` is the same for every destination.
+private func sameHashWrapper(_ layout: LinkBench.Layout) -> String {
+  sshWrapper(layout, onG: "echo \(shellQuote("controlpath \(layout.home)/ssh/0a1b"))")
+}
+
+extension LinkBench {
+  /// A second link in the bench's home, through the bench's ssh script.
+  fileprivate func anotherLink(to destination: String) -> HostLink {
+    let clock = clock
+    return HostLink(
+      config: link.config, destination: destination, ssh: "\(home.path)/ssh-wrapper", home: home, now: { clock.now })
+  }
+
+  fileprivate func echo(_ text: String) throws -> String {
+    try link.machine.run("/bin/echo", [text]).stdout
+  }
 }

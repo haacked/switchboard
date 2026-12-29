@@ -420,7 +420,7 @@ final class SiteBench {
     site = RemoteSite(key: .host(host.name), link: bench.link, config: host, home: bench.home, tap: { sent.wrap($0) })
   }
 
-  private static func write(_ script: String, to path: String) throws {
+  static func write(_ script: String, to path: String) throws {
     try Data(script.utf8).write(to: URL(fileURLWithPath: path))
     chmod(path, 0o755)
   }
@@ -2278,8 +2278,8 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
     }
   }
 
-  /// A command waits for the host's shell while a long one runs, as the tick's reads wait behind a `git worktree
-  /// remove`. Its deadline passes before it is sent, so it got no answer, and the link stays on its connection.
+  /// A command waits for the host's shell while a long one runs, as the tick's reads wait behind a slow `git status`.
+  /// Its deadline passes before it is sent, so it got no answer, and the link stays on its connection.
   @Test(.timeLimit(.minutes(1)))
   func aCommandWhoseDeadlinePassesBehindALongOneThrowsHostUnreadAndKeepsTheConnection() throws {
     try withSite { b in
