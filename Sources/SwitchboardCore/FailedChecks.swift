@@ -62,12 +62,25 @@ extension GitHub {
   /// The commit status states that make GitHub's rollup fail.
   static let failingStatuses = ["ERROR", "FAILURE"]
 
+  /// The states of a list such as `checkRunCountsByState` with a count above 0. nil when `json` is not a list of
+  /// counts.
+  static func checkCounts(_ json: JSON?) -> [String: Int]? {
+    guard let list = json?.array else { return nil }
+    var out: [String: Int] = [:]
+    for item in list {
+      guard let state = item["state"]?.string, let count = item["count"]?.int else { return nil }
+      if count > 0 { out[state, default: 0] += count }
+    }
+    return out
+  }
+
   private static let suiteNodes = """
     nodes {
       databaseId @include(if: $approval)
       app @include(if: $approval) { databaseId }
       status @include(if: $approval)
       conclusion @include(if: $approval)
+      updatedAt @include(if: $approval)
       workflowRun @include(if: $approval) { event workflow { databaseId } }
       all: checkRuns(first: 100) @include(if: $approval) {
         pageInfo { hasNextPage }
@@ -128,11 +141,12 @@ extension GitHub {
     return ApprovalGap.failures(commit, suites, approvalChecks) != nil
   }
 
-  /// One node of a failed checks response: the head commit and rollup state that the read saw, and the checks. nil
-  /// when the node isn't a PR or lacks the counts. `approvalChecks` names the repo's approval checks.
+  /// One node of a failed checks response: the head commit and rollup state that the read saw, the checks, and the
+  /// commit's mark, which only a response with `$approval` can have. nil when the node isn't a PR or lacks the counts.
+  /// `approvalChecks` names the repo's approval checks.
   public static func parseFailedChecks(
     _ node: JSON, approvalChecks: [String] = []
-  ) -> (head: String, checks: String?, read: FailedChecks)? {
+  ) -> (head: String, checks: String?, read: FailedChecks, mark: CheckMark?)? {
     guard node["id"]?.string != nil, let commit = nodes(node["commits"]).first?["commit"],
       let head = commit["oid"]?.string, let contexts = commit["statusCheckRollup"]?["contexts"],
       let runs = contexts["checkRunCountsByState"]?.array, let statuses = contexts["statusContextCountsByState"]?.array
@@ -151,7 +165,7 @@ extension GitHub {
     let approval = ApprovalGap(commit, suites: suites, approvalChecks: approvalChecks)
     return (
       head, commit["statusCheckRollup"]?["state"]?.string,
-      FailedChecks(failed: failed, onlyCancelled: onlyCancelled, approval: approval)
+      FailedChecks(failed: failed, onlyCancelled: onlyCancelled, approval: approval), CheckMark(commit: commit)
     )
   }
 
@@ -207,8 +221,8 @@ extension ApprovalGap {
     let names = failed.compactMap { $0["context"]?.string }
     guard ChecksRollup(commit["statusCheckRollup"]?["state"]?.string) == .failed,
       let contexts = commit["statusCheckRollup"]?["contexts"],
-      let runs = counts(contexts["checkRunCountsByState"]),
-      let statuses = counts(contexts["statusContextCountsByState"]),
+      let runs = GitHub.checkCounts(contexts["checkRunCountsByState"]),
+      let statuses = GitHub.checkCounts(contexts["statusContextCountsByState"]),
       total(runs, GitHub.failingConclusions) + total(statuses, GitHub.failingStatuses) > 0,
       suites.flatMap(\.failures).allSatisfy({
         missingConclusions.contains($0.conclusion ?? "") && approvalChecks.contains($0.name)
@@ -221,17 +235,6 @@ extension ApprovalGap {
 
   private static func total(_ counts: [String: Int], _ states: [String]) -> Int {
     states.reduce(0) { $0 + counts[$1, default: 0] }
-  }
-
-  /// The states with a count above 0, or nil when `json` is not a list of counts.
-  private static func counts(_ json: JSON?) -> [String: Int]? {
-    guard let list = json?.array else { return nil }
-    var out: [String: Int] = [:]
-    for item in list {
-      guard let state = item["state"]?.string, let count = item["count"]?.int else { return nil }
-      if count > 0 { out[state, default: 0] += count }
-    }
-    return out
   }
 
   /// A check suite of the commit.

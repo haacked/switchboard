@@ -6,8 +6,8 @@ import Testing
 /// Which PRs a poll reads, at the rates that a policy gives each PR.
 @Suite struct DueReadsTests {
   static let now: Int64 = 1_000_000_000
-  static let rates = PollRates(pendingMs: 30_000, idleMs: 300_000)
-  static let slow = PollRates(pendingMs: 600_000, idleMs: 1_800_000)
+  static let rates = PollRates(pendingMs: 30_000, reviewMs: 120_000, idleMs: 300_000)
+  static let slow = PollRates(pendingMs: 600_000, reviewMs: 1_200_000, idleMs: 1_800_000)
 
   static let pending = samplePR(checks: "PENDING")
   static let settled = samplePR(reviewDecision: .approved, checks: "SUCCESS", reviewDecisionRead: true)
@@ -31,7 +31,8 @@ import Testing
     var settings = GitHubSettings()
     settings.pollSeconds = 20
     settings.idlePollSeconds = 200
-    let expected = PollRates(pendingMs: settings.pendingMs, idleMs: settings.idleMs)
+    let expected = PollRates(
+      pendingMs: settings.pendingMs, reviewMs: settings.reviewMs, idleMs: settings.idleMs)
     for pr in [nil, Self.pending, Self.inRepo(Self.settled, "haacked/switchboard")] as [PullRequest?] {
       for needs in [[], Wait.Kind.ci.needs, .all] as [ChangeSignals] {
         #expect(settings.pollPolicy().rates(pr, needs) == expected)
@@ -39,7 +40,8 @@ import Testing
     }
   }
 
-  /// With one rate for every PR, a PR is due exactly when `readTrigger` says so at those rates.
+  /// With one policy for every PR, a PR that does more than await a review is due exactly when `readTrigger` says so
+  /// at those rates.
   @Test(
     arguments: [nil, DueReadsTests.pending, DueReadsTests.settled] as [PullRequest?],
     [nil, 0, 29_999, 30_000, 299_999, 300_000] as [Int64?])
@@ -102,7 +104,109 @@ import Testing
   }
 }
 
-/// Which PRs poll at the pending rate only because they await a review, which stage 5's slower rates would serve.
+/// The slower rate of the PRs that only await a review.
+@Suite struct ReviewRateTests {
+  static let now: Int64 = 1_000_000_000
+  static let rates = DueReadsTests.rates
+  static let window: Int64 = 15 * 60_000
+
+  static let awaiting = samplePR(reviewDecision: .reviewRequired, checks: "SUCCESS", reviewDecisionRead: true)
+  static let approved = samplePR(reviewDecision: .approved, checks: "SUCCESS", reviewDecisionRead: true)
+
+  func trigger(
+    _ pr: PullRequest, polledAgo: Int64, waitedAgo: Int64? = nil, requested: ReadTrigger? = nil,
+    needs: ChangeSignals = [], all: Bool = false
+  ) -> ReadTrigger? {
+    let c = ReadCandidate(
+      pr: pr, lastPolled: Self.now - polledAgo, waitedAt: waitedAgo.map { Self.now - $0 }, requested: requested,
+      needs: needs)
+    return GitHub.dueReads(["PR_42": c], all: all, now: Self.now, policy: .uniform(Self.rates))["PR_42"]
+  }
+
+  // MARK: The interval
+
+  @Test(
+    arguments: [
+      ("the default intervals", 30, 300, 105_000), ("a short poll interval", 10, 300, 35_000),
+      ("four poll intervals are longer than the idle interval", 120, 300, 240_000), ("no timer", 0, 300, 0),
+    ] as [(String, Double, Double, Int64)])
+  func theReviewIntervalIsFourPollIntervalsAndAtMostTheIdleInterval(
+    _ label: String, _ pollSeconds: Double, _ idlePollSeconds: Double, _ reviewMs: Int64
+  ) {
+    var settings = GitHubSettings()
+    settings.pollSeconds = pollSeconds
+    settings.idlePollSeconds = idlePollSeconds
+
+    #expect(settings.reviewMs == reviewMs, "\(label)")
+    #expect(settings.reviewMs <= settings.idleMs, "\(label)")
+  }
+
+  @Test(arguments: [(30_000, nil), (119_999, nil), (120_000, .review)] as [(Int64, ReadTrigger?)])
+  func aPRThatOnlyAwaitsReviewIsDueAfterTheReviewInterval(_ polledAgo: Int64, _ expected: ReadTrigger?) {
+    #expect(trigger(Self.awaiting, polledAgo: polledAgo) == expected)
+  }
+
+  /// A merge can follow at once when the PR no longer awaits a review.
+  @Test(
+    arguments: [
+      ("awaits review, no wait", awaiting, [], .review),
+      ("awaits review, review wait", awaiting, [.reviews], .review),
+      ("awaits review, merge wait", awaiting, [.state], .review),
+      ("awaits review, review and merge waits", awaiting, [.reviews, .state], .review),
+      ("approved, review wait", approved, [.reviews], .review),
+      ("approved, merge wait", approved, [.state], .pending),
+      ("approved, review and merge waits", approved, [.reviews, .state], .pending),
+      ("awaits review, ci wait", awaiting, Wait.Kind.ci.needs, .pending),
+      ("awaits review, queued by Trunk", awaiting, .trunkQueue, .pending),
+      ("approved draft with a merge wait", samplePR(draft: true, reviewDecision: .approved), [.state], .pending),
+      (
+        "running checks", samplePR(reviewDecision: .reviewRequired, checks: "PENDING", reviewDecisionRead: true), [],
+        .pending
+      ),
+      (
+        "unknown mergeability",
+        samplePR(mergeable: .unknown, reviewDecision: .reviewRequired, reviewDecisionRead: true), [.reviews], .pending
+      ),
+    ] as [(String, PullRequest, ChangeSignals, ReadTrigger)])
+  func aPRPollsAtTheReviewRateOnlyWhileNothingElseCanChange(
+    _ label: String, _ pr: PullRequest, _ needs: ChangeSignals, _ rate: ReadTrigger
+  ) {
+    let interval = rate == .review ? Self.rates.reviewMs : Self.rates.pendingMs
+
+    #expect(trigger(pr, polledAgo: interval - 1, needs: needs) == nil, "\(label)")
+    #expect(trigger(pr, polledAgo: interval, needs: needs) == rate, "\(label)")
+  }
+
+  // MARK: The 15 minutes after something new
+
+  @Test(
+    arguments: [
+      ("just inside", window - 1, 30_000, .pending), ("inside, before the pending interval", window - 1, 29_999, nil),
+      ("just outside", window + 1, 30_000, nil), ("outside, at the review interval", window + 1, 120_000, .review),
+    ] as [(String, Int64, Int64, ReadTrigger?)])
+  func aPRKeepsThePendingRateFor15MinutesAfterANewWait(
+    _ label: String, _ waitedAgo: Int64, _ polledAgo: Int64, _ expected: ReadTrigger?
+  ) {
+    #expect(trigger(Self.awaiting, polledAgo: polledAgo, waitedAgo: waitedAgo) == expected, "\(label)")
+  }
+
+  // MARK: Reads that the review rate must not delay
+
+  @Test func aNewerWaitStillReadsAtOnce() {
+    #expect(trigger(Self.awaiting, polledAgo: 10, waitedAgo: 5, needs: [.reviews]) == .wait)
+  }
+
+  @Test func sbPollAllStillReadsAtOnce() {
+    #expect(trigger(Self.awaiting, polledAgo: 10, all: true) == .poll)
+  }
+
+  @Test(arguments: ReadTrigger.allCases, [10, 120_000] as [Int64])
+  func aRequestedReadKeepsItsTrigger(_ requested: ReadTrigger, _ polledAgo: Int64) {
+    #expect(trigger(Self.awaiting, polledAgo: polledAgo, requested: requested) == requested)
+  }
+}
+
+/// Which PRs poll faster than the idle rate only because they await a review.
 @Suite struct OnlyAwaitsReviewTests {
   static let awaiting = samplePR(reviewDecision: .reviewRequired, reviewDecisionRead: true)
   static let approved = samplePR(reviewDecision: .approved, checks: "SUCCESS", reviewDecisionRead: true)

@@ -48,8 +48,17 @@ private final class FailedChecksReads {
   }
 
   /// Puts a read of the failed checks from `read` in the poller's cache.
-  func cache(read: Int64, _ value: FailedChecks) {
-    poller.failedChecks["PR_7"] = CachedFailedChecks(head: "head1", checks: "FAILURE", read: read, value: value)
+  func cache(read: Int64, _ value: FailedChecks, mark: CheckMark? = nil) {
+    poller.failedChecks["PR_7"] = CachedFailedChecks(
+      head: "head1", checks: "FAILURE", read: read, value: value, mark: mark)
+  }
+
+  /// Caches a status read of the PR, whose rollup still fails.
+  func readStatus(at polled: Int64, mark: CheckMark?, head: String = "head1") {
+    var pr = cachePR()
+    pr.headSha = head
+    pr.checks = "FAILURE"
+    poller.store(pr, comments: [], polled: polled, checkMark: mark)
   }
 
   /// The failed checks part of a poll at `now`.
@@ -88,6 +97,18 @@ private final class FailedChecksReads {
       "all": ["pageInfo": ["hasNextPage": false], "nodes": nodes(runs)],
       "checkRuns": ["nodes": nodes(runs.filter { $0.conclusion == "FAILURE" })],
     ]
+  }
+
+  /// The suites as GitHub gives them to a query that asks for `updatedAt`.
+  static func updated(_ suites: [JSON], at time: String = "2026-10-20T08:00:00Z") -> [JSON] {
+    suites.map { .object(($0.object ?? [:]).merging(["updatedAt": .string(time)]) { $1 }) }
+  }
+
+  static func commit(_ node: JSON) -> JSON { node["commits"]?["nodes"]?.array?.first?["commit"] ?? .null }
+
+  /// The mark of the commit whose suites are `signOffSuite`, last updated at `time`.
+  static func mark(at time: String = "2026-10-20T08:00:00Z") -> CheckMark? {
+    CheckMark(commit: commit(answer(suites: updated([signOffSuite], at: time))))
   }
 
   static let signOffSuite = suite(1, [(signOff, "FAILURE"), ("Lint", "SUCCESS")])
@@ -230,6 +251,134 @@ private final class FailedChecksReads {
     r.poll(now: 5)
 
     #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
+  }
+
+  // MARK: Check marks
+
+  static let mark = FailedChecksReads.mark()
+  static let rerunMark = FailedChecksReads.mark(at: "2026-10-20T09:00:00Z")
+
+  @Test(
+    arguments: [
+      ("equal marks", mark, mark, 0), ("different marks", mark, rerunMark, 1),
+      ("no mark in the failed checks read", nil, mark, 1), ("no mark in the status read", mark, nil, 1),
+      ("no mark in either", nil, nil, 1),
+    ] as [(String, CheckMark?, CheckMark?, Int)])
+  func onlyEqualMarksSaveTheReadAfterAStatusRead(
+    _ label: String, _ cached: CheckMark?, _ status: CheckMark?, _ requests: Int
+  ) throws {
+    try #require(Self.mark != nil && Self.rerunMark != nil && Self.mark != Self.rerunMark)
+    let r = try FailedChecksReads(polled: 4, answer: FailedChecksReads.answer())
+    r.cache(read: 4, FailedChecksReads.failed("SUCCESS"), mark: cached)
+    r.readStatus(at: 5, mark: status)
+
+    r.poll(now: 5)
+
+    #expect(r.count == requests, "\(label)")
+  }
+
+  /// GitHub would answer a request with a 502, which would leave the gap marked as old.
+  @Test func equalMarksKeepTheGapCurrent() throws {
+    let r = try FailedChecksReads(polled: 4)
+    r.cache(read: 4, FailedChecksReads.failed("SUCCESS"), mark: Self.mark)
+    r.readStatus(at: 5, mark: Self.mark)
+
+    r.poll(now: 5)
+
+    #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
+    #expect(r.poller.prs["PR_7"]?.pr.ciChecks == "SUCCESS")
+  }
+
+  @Test(arguments: [("equal marks", mark, false), ("no marks", nil, true)] as [(String, CheckMark?, Bool)])
+  func onlyEqualMarksShowThatTheKnownFailureStillHolds(
+    _ label: String, _ mark: CheckMark?, _ mayBeApproval: Bool
+  ) throws {
+    let r = try FailedChecksReads(polled: 4)
+    r.cache(read: 4, FailedChecksReads.lintFailed, mark: mark)
+    r.readStatus(at: 5, mark: mark)
+
+    r.poll(now: 5)
+
+    #expect(try r.mayFailOnlyOnApproval() == mayBeApproval, "\(label)")
+  }
+
+  /// Two commits can have checks that look the same.
+  @Test func equalMarksOfAnotherHeadStillTakeARead() throws {
+    let r = try FailedChecksReads(polled: 4, answer: FailedChecksReads.answer(head: "head2"))
+    r.cache(read: 4, FailedChecksReads.lintFailed, mark: Self.mark)
+    r.readStatus(at: 5, mark: Self.mark, head: "head2")
+
+    r.poll(now: 5)
+
+    #expect(r.count == 1)
+    #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
+  }
+
+  @Test(arguments: [("a changed mark", rerunMark), ("no mark", nil)] as [(String, CheckMark?)])
+  func aStatusReadAfterAVerifiedOneCanStillTakeARead(_ label: String, _ mark: CheckMark?) throws {
+    let r = try FailedChecksReads(polled: 4, answer: FailedChecksReads.answer())
+    r.cache(read: 4, FailedChecksReads.lintFailed, mark: Self.mark)
+    r.readStatus(at: 5, mark: Self.mark)
+    r.poll(now: 5)
+    try #require(r.count == 0)
+
+    r.readStatus(at: 6, mark: mark)
+    r.poll(now: 6)
+
+    #expect(r.count == 1, "\(label)")
+    #expect(r.shown == FailedChecksReads.failed("SUCCESS"), "\(label)")
+  }
+
+  /// Two check runs that an app posts can cancel out, so equal marks alone never keep a read past the idle interval.
+  @Test func repeatedEqualMarksStillTakeAReadOnceEachIdleInterval() throws {
+    let r = try FailedChecksReads(
+      polled: 1_000,
+      answer: FailedChecksReads.answer(suites: FailedChecksReads.updated([FailedChecksReads.signOffSuite])))
+    let idleMs = r.poller.settings.idleMs
+    r.cache(read: 1_000, FailedChecksReads.lintFailed, mark: Self.mark)
+    func poll(at now: Int64) {
+      r.readStatus(at: now, mark: Self.mark)
+      r.poll(now: now)
+    }
+
+    for now in [1_000 + idleMs / 3, 1_000 + idleMs / 3 * 2, 1_000 + idleMs - 1] { poll(at: now) }
+    #expect(r.count == 0)
+    poll(at: 1_000 + idleMs)
+    #expect(r.count == 1)
+    #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
+    poll(at: 1_000 + idleMs * 2 - 1)
+    #expect(r.count == 1)
+  }
+
+  /// The mark comes from the same response as the failed checks, so the next status read can match it.
+  @Test func aReadKeepsTheMarkOfItsOwnResponse() throws {
+    let r = try FailedChecksReads(
+      polled: 5, answer: FailedChecksReads.answer(suites: FailedChecksReads.updated([FailedChecksReads.signOffSuite])))
+    r.poll(now: 5)
+    try #require(r.count == 1)
+
+    r.readStatus(at: 6, mark: Self.mark)
+    r.poll(now: 6)
+
+    #expect(r.count == 1)
+    #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
+  }
+
+  /// A status read lists 100 suites, so it can't show whether another suite changed.
+  @Test func aCommitWithMoreThan100SuitesIsReadAfterEachStatusRead() throws {
+    func response(bothEnds: Bool) -> JSON {
+      let suites = Self.large.map { FailedChecksReads.suite($0, workflow: 1000 + $0, [("Unit tests", "SUCCESS")]) }
+      let changed = FailedChecksReads.updated([FailedChecksReads.signOffSuite] + suites.dropFirst())
+      return FailedChecksReads.large(Self.large, bothEnds: bothEnds, changed: changed)
+    }
+    let r = try FailedChecksReads(polled: 5, answer: response(bothEnds: false), bothEnds: response(bothEnds: true))
+    r.poll(now: 5)
+    try #require(r.requests == [false, true])
+
+    r.readStatus(at: 6, mark: CheckMark(commit: FailedChecksReads.commit(response(bothEnds: false))))
+    r.poll(now: 6)
+
+    #expect(r.requests == [false, true, false, true])
   }
 
   // MARK: Commits with more than 100 suites
@@ -438,5 +587,163 @@ private final class FailedChecksReads {
 
     try #require(r.count == 1)
     #expect(r.poller.queue.sync { r.poller.readRequests.nextPoll }.isEmpty, "\(label)")
+  }
+}
+
+/// A poller that runs whole polls. Each session names one PR, and GitHub answers a status read with `statusNode` of
+/// each PR and a failed checks read with `failedChecks`. It answers any other request with a 502.
+private final class MarkedPolls {
+  struct StatusRead {
+    var ids: [String]
+    var asksForMarks: Bool
+  }
+
+  let h: PollerHarness
+  private let statusLog = OSAllocatedUnfairLock(initialState: [StatusRead]())
+  private let failedLog = OSAllocatedUnfairLock(initialState: 0)
+
+  init(
+    _ prs: [PullRequest], waits: [Wait] = [], failedChecks: JSON? = nil,
+    statusNode: @escaping @Sendable (_ id: String, _ read: Int, _ asksForMarks: Bool) -> JSON = { _, _, _ in .null }
+  ) throws {
+    h = try PollerHarness(approvalChecks: ["acme/widgets": [signOff]])
+    h.service.queue.sync {
+      for pr in prs {
+        let id = "s-\(pr.id)"
+        var s = Session(id: id, name: id, cwd: h.home.path, claudeSessionId: "uuid-\(id)", created: 0)
+        s.started = true
+        s.waits = waits
+        var entry = Service.Entry(session: s)
+        entry.facts.pr = pr
+        h.service.entries[id] = entry
+      }
+    }
+    h.poller.client.transport = { [statusLog, failedLog] req in
+      let body = JSON.parse(String(decoding: req.httpBody ?? Data(), as: UTF8.self))
+      var nodes: [JSON]?
+      if body?["query"]?.string == GitHub.statusQuery {
+        let ids = body?["variables"]?["ids"]?.array?.compactMap(\.string) ?? []
+        let marks = body?["variables"]?["checkMarks"]?.bool == true
+        let read = statusLog.withLock {
+          $0.append(StatusRead(ids: ids, asksForMarks: marks))
+          return $0.count
+        }
+        nodes = ids.map { statusNode($0, read, marks) }
+      } else if body?["query"]?.string == GitHub.failedChecksQuery {
+        failedLog.withLock { $0 += 1 }
+        nodes = failedChecks.map { [$0] }
+      }
+      guard let nodes else { return (502, [:], Data(#"{"message":"bad gateway"}"#.utf8)) }
+      let response: JSON = ["data": ["rateLimit": ["cost": 1], "nodes": .array(nodes)]]
+      return (200, [:], Data(response.text.utf8))
+    }
+  }
+
+  var statusReads: [StatusRead] { statusLog.withLock { $0 } }
+  var failedReads: Int { failedLog.withLock { $0 } }
+
+  static func pr(
+    _ id: String, repo: String = "acme/widgets", checks: String? = "FAILURE", state: PRState = .open
+  ) -> PullRequest {
+    var pr = cachePR()
+    pr.id = id
+    pr.repo = repo
+    pr.checks = checks
+    pr.state = state
+    return pr
+  }
+
+  /// Caches a status read of each PR from a second ago, and a read of its failed checks, which has a mark when `marked`.
+  func readBefore(_ prs: [PullRequest], marked: Bool = true) throws {
+    let mark = marked ? try #require(FailedChecksReads.mark()) : nil
+    let polled = nowMs() - 1_000
+    for pr in prs {
+      h.poller.store(pr, comments: [], polled: polled)
+      h.poller.failedChecks[pr.id] = CachedFailedChecks(
+        head: pr.headSha, checks: pr.checks, read: polled, value: FailedChecksReads.failed("SUCCESS"), mark: mark)
+    }
+  }
+}
+
+/// Which status reads ask for check marks, and what a poll does with them.
+@Suite struct CheckMarkPollTests {
+  @Test(
+    arguments: [
+      ("a failed rollup in a repo with approval checks", MarkedPolls.pr("PR_7"), true),
+      ("a passing rollup", MarkedPolls.pr("PR_7", checks: "SUCCESS"), false),
+      ("a running rollup", MarkedPolls.pr("PR_7", checks: "PENDING"), false),
+      ("a repo without approval checks", MarkedPolls.pr("PR_7", repo: "acme/gadgets"), false),
+      ("a closed PR", MarkedPolls.pr("PR_7", state: .closed), false),
+    ] as [(String, PullRequest, Bool)])
+  func aStatusReadAsksForMarksOnlyWhenAPRNeedsOne(_ label: String, _ pr: PullRequest, _ asks: Bool) throws {
+    let p = try MarkedPolls([pr])
+    try p.readBefore([pr])
+
+    _ = p.h.poller.poll(all: true)
+
+    #expect(p.statusReads.map(\.asksForMarks) == [asks], "\(label)")
+  }
+
+  /// A check still ran at the last read of the failed checks, so a mark would have nothing to match.
+  @Test func aStatusReadAsksForNoMarksWhenTheLastFailedChecksReadHasNone() throws {
+    let pr = MarkedPolls.pr("PR_7")
+    let p = try MarkedPolls([pr])
+    try p.readBefore([pr], marked: false)
+
+    _ = p.h.poller.poll(all: true)
+
+    #expect(p.statusReads.map(\.asksForMarks) == [false])
+  }
+
+  /// The PR that needs a mark sorts last by id. A chunk holds 20 PRs.
+  @Test func thePRsThatNeedAMarkShareTheFirstChunk() throws {
+    let others = (10..<35).map { MarkedPolls.pr("PR_\($0)", checks: "SUCCESS") }
+    let prs = others + [MarkedPolls.pr("PR_99")]
+    let p = try MarkedPolls(prs)
+    try p.readBefore(prs)
+
+    _ = p.h.poller.poll(all: true)
+
+    try #require(p.statusReads.count == 2)
+    #expect(p.statusReads.map(\.asksForMarks) == [true, false])
+    #expect(p.statusReads[0].ids.contains("PR_99"))
+    #expect(p.statusReads.flatMap(\.ids).sorted() == prs.map(\.id).sorted())
+  }
+
+  /// Lint failed, so the approval check is not the only failure. The wait needs two reads that agree, and each needs a
+  /// failed checks read as new as itself.
+  @Test(
+    arguments: [
+      ("nothing changed", "2026-10-20T08:00:00Z", 1), ("a suite ran again", "2026-10-20T09:00:00Z", 2),
+    ] as [(String, String, Int)])
+  func aCIWaitSettlesFromAVerifiedRead(_ label: String, _ secondUpdate: String, _ failedReads: Int) throws {
+    let suites = [
+      FailedChecksReads.signOffSuite, FailedChecksReads.suite(2, workflow: 2, [("Lint", "FAILURE")]),
+    ]
+    let answer = FailedChecksReads.answer(suites: FailedChecksReads.updated(suites))
+    let wait = Wait(id: "w1", kind: .ci, headSha: "head1", created: nowMs() - 2_000, then: .notify)
+    let p = try MarkedPolls(
+      [MarkedPolls.pr("PR_7")], waits: [wait], failedChecks: answer
+    ) { id, read, asksForMarks in
+      let time = read == 1 ? "2026-10-20T08:00:00Z" : secondUpdate
+      let marked = FailedChecksReads.commit(
+        FailedChecksReads.answer(suites: FailedChecksReads.updated(suites, at: time)))
+      let commit: JSON = asksForMarks ? marked : ["statusCheckRollup": ["state": "FAILURE"]]
+      return [
+        "id": .string(id), "number": 7, "state": "OPEN", "headRefName": "feature", "headRefOid": "head1",
+        "baseRefName": "main", "body": "", "mergeCommit": .null,
+        "repository": ["nameWithOwner": "acme/widgets", "defaultBranchRef": ["name": "main"]],
+        "commits": ["totalCount": 1, "nodes": [["commit": commit]]],
+      ]
+    }
+
+    let first = p.h.poller.poll(all: false)
+    Thread.sleep(forTimeInterval: 0.01)
+    let second = p.h.poller.poll(all: false)
+
+    #expect(p.statusReads.map(\.asksForMarks) == [false, true], "\(label)")
+    #expect(p.failedReads == failedReads, "\(label)")
+    #expect(first["resolved"]?.int == 0, "\(label)")
+    #expect(second["resolved"]?.int == 1, "\(label)")
   }
 }

@@ -5,6 +5,8 @@ public struct PollRates: Equatable, Sendable {
   /// The wait while the PR's checks or review are pending, or while a wait or Trunk's queue needs the PR read at
   /// the pending rate.
   public var pendingMs: Int64
+  /// The wait while the PR only awaits a review and nothing about it is new, as `GitHub.pollsAtReviewRate` decides.
+  public var reviewMs: Int64
   /// The wait otherwise.
   public var idleMs: Int64
 }
@@ -32,10 +34,10 @@ public struct PollPolicy: Sendable {
 }
 
 extension GitHubSettings {
-  /// The rates from `pendingMs` and `idleMs`, given the signals of the source of PR changes that covers each PR,
-  /// by node id.
+  /// The rates from `pendingMs`, `reviewMs`, and `idleMs`, given the signals of the source of PR changes that
+  /// covers each PR, by node id.
   public func pollPolicy(covered: [String: ChangeSignals] = [:]) -> PollPolicy {
-    let base = PollRates(pendingMs: pendingMs, idleMs: idleMs)
+    let base = PollRates(pendingMs: pendingMs, reviewMs: reviewMs, idleMs: idleMs)
     return PollPolicy { pr, needs in .of(pr, needs: needs, signals: pr.flatMap { covered[$0.id] }, base: base) }
   }
 }
@@ -50,7 +52,7 @@ public struct ReadCandidate: Sendable {
   /// Why the PR's read was requested, when a request reads it whether or not it is due.
   public var requested: ReadTrigger?
   /// The changes that the PR's open waits and queue need the poller to see. A PR with any need polls at the
-  /// pending rate whatever its state.
+  /// pending or review rate whatever its state.
   public var needs: ChangeSignals
 
   public init(
@@ -65,12 +67,27 @@ public struct ReadCandidate: Sendable {
 }
 
 extension GitHub {
-  /// Whether an open PR polls at the pending rate only because it awaits a review: no check runs, GitHub knows
+  /// Whether an open PR polls faster than the idle rate only because it awaits a review: no check runs, GitHub knows
   /// whether it merges, the changes that its waits need are reviews and state at most, and it awaits a review or a
-  /// wait needs it. A source that reports reviews and state could slow these reads. False before the PR's first read.
+  /// wait needs it. False before the PR's first read.
   public static func onlyAwaitsReview(_ pr: PullRequest?, needs: ChangeSignals) -> Bool {
     guard let pr, pr.state == .open, !pr.isPending, needs.isSubset(of: [.reviews, .state]) else { return false }
     return pr.awaitsReview || !needs.isEmpty
+  }
+
+  /// How long a PR keeps the pending rate after a new wait, a finished turn, or an expired acknowledgment, in ms. Bots
+  /// mostly answer a review request in that time.
+  static let reviewSettlesMs: Int64 = 15 * 60_000
+
+  /// Whether the PR polls at the review rate once nothing about it is new. A wait for the merge of a PR that passed
+  /// review keeps the pending rate, because the merge can come at any moment.
+  static func mayPollAtReviewRate(_ pr: PullRequest?, needs: ChangeSignals) -> Bool {
+    onlyAwaitsReview(pr, needs: needs) && (!needs.contains(.state) || pr?.awaitsReview == true)
+  }
+
+  /// Whether the PR polls at the review rate at `now`.
+  static func pollsAtReviewRate(_ c: ReadCandidate, now: Int64) -> Bool {
+    mayPollAtReviewRate(c.pr, needs: c.needs) && now - (c.waitedAt ?? 0) >= reviewSettlesMs
   }
 
   /// Why a poll at `now` reads each due PR, by id. A PR that isn't due is left out. Each PR's intervals come from
@@ -80,9 +97,12 @@ extension GitHub {
   {
     candidates.compactMapValues { c in
       let rates = policy.rates(c.pr, c.needs)
-      return readTrigger(
+      let review = pollsAtReviewRate(c, now: now)
+      let trigger = readTrigger(
         c.pr, lastPolled: c.lastPolled, waitedAt: c.waitedAt, requested: c.requested, all: all,
-        pendingRate: !c.needs.isEmpty, now: now, pendingMs: rates.pendingMs, idleMs: rates.idleMs)
+        pendingRate: !c.needs.isEmpty, now: now, pendingMs: review ? rates.reviewMs : rates.pendingMs,
+        idleMs: rates.idleMs)
+      return review && c.requested == nil && trigger == .pending ? .review : trigger
     }
   }
 }

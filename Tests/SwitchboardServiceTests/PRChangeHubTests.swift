@@ -644,7 +644,8 @@ private let t0 = HubHarness.t0
     settings.idlePollSeconds = 300
     let now = h.now
     let covered = h.covered
-    let uniform = PollPolicy.uniform(PollRates(pendingMs: settings.pendingMs, idleMs: settings.idleMs))
+    let uniform = PollPolicy.uniform(
+      PollRates(pendingMs: settings.pendingMs, reviewMs: settings.reviewMs, idleMs: settings.idleMs))
 
     #expect(covered.isEmpty)
     for pr in [nil, Self.pending, Self.settled] as [PullRequest?] {
@@ -759,6 +760,18 @@ private final class HubPoller {
         #expect(policy.rates(pr, needs) == settings.rates(pr, needs))
       }
     }
+  }
+
+  /// `sb sources` counts a read at the review rate among the pending reads, and as one that only awaits a review.
+  @Test func aReadAtTheReviewRateCountsAsAPendingReadThatOnlyAwaitsReview() throws {
+    let p = try HubPoller()
+
+    _ = p.poller.poll(all: false)
+
+    try #require(p.poller.usageReport()["reads"]?["review"]?["acme"] != nil)
+    let sources = p.poller.sources()
+    #expect(sources.pendingReads == 1)
+    #expect(sources.reviewOnlyReads == 1)
   }
 
   /// The poller's own hub has no provider and reports no sources, with the poll interval that the row shows.

@@ -1,14 +1,19 @@
 import Foundation
 import SwitchboardCore
 
-/// Prints `sb poll --stats`: the totals, then one line for each trigger and owner of the PR reads, then when the last
-/// poll finished and what keeps the poll from keeping up.
+/// Prints `sb poll --stats`: the totals, then one line for each query, then one for each trigger and owner of the PR
+/// reads, then when the last poll finished and what keeps the poll from keeping up.
 func printPollStats(_ result: JSON) {
   let report = decode(result, as: GitHubUsage.Report.self)
   func rate(_ value: Double) -> String { String(format: "%.1f", value) }
   print(
     "\(report.requests) requests and \(report.points) points in \(rate(report.hours)) h"
       + " (\(rate(report.requestsPerHour)) requests and \(rate(report.pointsPerHour)) points an hour)")
+  for (name, q) in report.rankedQueries {
+    print(
+      "  query \(name): \(q.requests) requests, \(rate(q.requestsPerHour)) requests"
+        + " and \(rate(q.pointsPerHour)) points an hour")
+  }
   for trigger in ReadTrigger.allCases {
     for (owner, r) in (report.reads[trigger.rawValue] ?? [:]).sorted(by: { $0.key < $1.key }) {
       print(

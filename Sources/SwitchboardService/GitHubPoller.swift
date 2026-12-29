@@ -91,11 +91,10 @@ final class GitHubPoller {
   /// `queue`.
   let polledAt = OSAllocatedUnfairLock(initialState: [String: PolledPR]())
 
-  /// When the poller last read a PR from GitHub, in ms, and whether a wait or Trunk's queue needed it read at the
-  /// pending rate.
+  /// When the poller last read a PR from GitHub, in ms, and the changes that its open waits and Trunk's queue need.
   struct PolledPR: Sendable {
     var at: Int64
-    var needed: Bool
+    var needs: ChangeSignals
   }
 
   /// Each session's `Tracked.divergence` count, which the summaries read off the poller's queue.
@@ -143,6 +142,8 @@ final class GitHubPoller {
     var comments: [PRComment]
     /// When the poller last read the PR from GitHub, in ms.
     var polled: Int64
+    /// The mark of the head commit's checks in that read, when the read asked for it.
+    var checkMark: CheckMark?
     /// When sbd last applied a fact about the PR that came without a GitHub read, in ms. Nothing sets it yet.
     var factAt: Int64?
   }
@@ -150,12 +151,13 @@ final class GitHubPoller {
   /// Caches a status read of a PR. The status query reads neither the merged base nor the Depot run. The PR
   /// therefore keeps the cached merged base while its base branch stays the same. It also keeps the cached Depot
   /// run, or else the one that the event log held.
-  func store(_ pr: PullRequest, comments: [PRComment], polled: Int64) {
+  func store(_ pr: PullRequest, comments: [PRComment], polled: Int64, checkMark: CheckMark? = nil) {
     var pr = pr
     let last = prs[pr.id]
     if let last, last.pr.base == pr.base { pr.mergedBase = last.pr.mergedBase }
     pr.depot = last?.pr.depot ?? recordedDepot.removeValue(forKey: pr.id)
-    prs[pr.id] = CachedPR(pr: pr, comments: comments, polled: polled, factAt: last?.factAt)
+    prs[pr.id] = CachedPR(
+      pr: pr, comments: comments, polled: polled, checkMark: checkMark, factAt: last?.factAt)
   }
 
   /// What the poller knows about one session.
@@ -560,7 +562,7 @@ final class GitHubPoller {
     let (waited, queued) = (waitedOn(interest), queuedPRs())
     let published = Dictionary(
       uniqueKeysWithValues: prs.map { id, read in
-        (id, PolledPR(at: read.polled, needed: !waited.needs(of: id, queued: queued).isEmpty))
+        (id, PolledPR(at: read.polled, needs: waited.needs(of: id, queued: queued)))
       })
     polledAt.withLock { $0 = published }
     recordedDepot = recordedDepot.filter { kept.contains($0.key) }
@@ -1038,11 +1040,13 @@ final class GitHubPoller {
         needs: waited.needs(of: id, queued: queued))
     }
     let triggers = GitHub.dueReads(candidates, all: all, now: now, policy: pollPolicy())
-    let ids = triggers.keys.sorted()
+    // Only a chunk with a PR that wants its check mark asks for marks, so those PRs share the first chunks.
+    let marked = Set(triggers.keys.filter { prs[$0].map(wantsCheckMark) ?? false })
+    let ids = marked.sorted() + triggers.keys.filter { !marked.contains($0) }.sorted()
     let gitlabIDs = ids.filter(GitLab.isMR)
     let githubIDs = readGitHub ? ids.filter { !GitLab.isMR($0) } : []
     if readGitHub, !hub.providers.isEmpty {
-      let pending = ids.filter { triggers[$0] == .pending && !GitLab.isMR($0) }
+      let pending = ids.filter { [.pending, .review].contains(triggers[$0]) && !GitLab.isMR($0) }
       hub.countPendingReads(
         total: pending.count,
         reviewOnly: pending.count { GitHub.onlyAwaitsReview(prs[$0]?.pr, needs: candidates[$0]?.needs ?? []) })
@@ -1067,12 +1071,16 @@ final class GitHubPoller {
       // A request that throws still cost what `send` counted, so the split keeps it.
       defer { count(chunk, from: before, to: stats, countsReads: parsed) }
       do {
-        let (read, notFound) = GitHub.parseStatus(
-          try client.request(GitHub.statusQuery, idsVariable(chunk), stats: &stats), chunk)
+        let more: [String: JSON] = marked.isDisjoint(with: chunk) ? [:] : ["checkMarks": true]
+        let response = try client.request(GitHub.statusQuery, idsVariable(chunk, with: more), stats: &stats)
+        let (read, notFound) = GitHub.parseStatus(response, chunk)
+        let marks = GitHub.parseCheckMarks(response)
         gone.formUnion(notFound)
         for (pr, comments) in read {
           // A PR whose base query fails keeps the merged base that `store` carried over.
-          store(pr, comments: comments.filter { GitHub.bodyAuthors.contains($0.author) }, polled: now)
+          store(
+            pr, comments: comments.filter { GitHub.bodyAuthors.contains($0.author) }, polled: now,
+            checkMark: marks[pr.id])
           if pr.base != pr.defaultBranch { stacked.append(pr.id) }
         }
         stats.polled += read.count

@@ -7,24 +7,32 @@ struct CachedFailedChecks {
   var checks: String?
   var read: Int64
   var value: FailedChecks
+  /// The mark of the checks in the response that `value` came from.
+  var mark: CheckMark?
 
   /// Whether the read belongs to `pr`'s head commit and rollup state.
   func matches(_ pr: PullRequest) -> Bool { head == pr.headSha && checks == pr.checks }
 
-  /// Whether the poller read the PR's status after this.
-  func isOlder(than status: GitHubPoller.CachedPR) -> Bool { read < status.polled }
+  /// Whether the poller read the PR's status after this, and that read doesn't show that the same checks fail.
+  func isOlder(than status: GitHubPoller.CachedPR) -> Bool { read < status.polled && !showsSameChecks(status) }
+
+  /// Whether the mark of `status` shows that the same checks still fail. A missing mark shows nothing.
+  private func showsSameChecks(_ status: GitHubPoller.CachedPR) -> Bool {
+    guard matches(status.pr), let mark, let seen = status.checkMark else { return false }
+    return mark == seen
+  }
 }
 
 extension GitHubPoller {
   /// Reads the failed checks of each open PR whose rollup failed, when no read matches the PR's head and rollup
   /// state, or once per idle interval besides. A read that saw a newer head than the status read waits for the next
   /// status read. A rerun at the same head can change which checks fail without moving the head or the rollup. In a
-  /// repo with approval checks, a PR gets a read after each status read. An old read there could hide a new failure, or
-  /// show one that a rerun fixed. `all` reads every such PR. A request reads one PR, because `isRequired` needs the PR.
-  /// A commit with 101 to 200 suites takes a second request, for the suites at both ends of its list, while only an
-  /// approval check may fail. That response replaces the first. In a repo with approval checks, a response with errors
-  /// is a failed read, because a field that an error left null could hide a check. A failed read keeps the last one.
-  /// Returns the first failure.
+  /// repo with approval checks, a PR gets a read after each status read whose `CheckMark` doesn't show that the same
+  /// checks fail. An old read there could hide a new failure, or show one that a rerun fixed. `all` reads every
+  /// such PR. A request reads one PR, because `isRequired` needs the PR. A commit with 101 to 200 suites takes a second
+  /// request, for the suites at both ends of its list, while only an approval check may fail. That response replaces
+  /// the first. In a repo with approval checks, a response with errors is a failed read, because a field that an error
+  /// left null could hide a check. A failed read keeps the last one. Returns the first failure.
   func readFailedChecks(all: Bool, now: Int64, stats: inout Stats) -> String? {
     let due = prs.filter { id, read in
       guard read.pr.state == .open, ChecksRollup(read.pr.checks) == .failed else { return false }
@@ -49,11 +57,11 @@ extension GitHubPoller {
           node = response["data"]?["nodes"]?.array?.first ?? .null
         }
         guard !hasErrors(response),
-          let (head, checks, value) = GitHub.parseFailedChecks(node, approvalChecks: approvalChecks)
+          let (head, checks, value, mark) = GitHub.parseFailedChecks(node, approvalChecks: approvalChecks)
         else {
           throw APIError("GitHub failed to read the failed checks of \(id): \(GitHub.message(response))")
         }
-        let cached = CachedFailedChecks(head: head, checks: checks, read: now, value: value)
+        let cached = CachedFailedChecks(head: head, checks: checks, read: now, value: value, mark: mark)
         failedChecks[id] = cached
         // The checks moved after the status read. Until the next status read, the PR shows a failure that may be the
         // approval check's alone.
@@ -65,9 +73,22 @@ extension GitHubPoller {
     return failure
   }
 
+  /// Whether the PR's rollup failed and an approval check may be the cause. sbd reads no failed checks of a merge
+  /// request.
+  private func mayFailOnApproval(_ pr: PullRequest) -> Bool {
+    pr.state == .open && ChecksRollup(pr.checks) == .failed && !GitLab.isMR(pr.id)
+      && !settings.approvalChecks(of: pr.repo).isEmpty
+  }
+
+  /// Whether the next status read of the PR should ask for its `CheckMark`. Without a mark in the last read of the
+  /// failed checks, there is nothing to compare it with.
+  func wantsCheckMark(_ read: CachedPR) -> Bool {
+    mayFailOnApproval(read.pr) && failedChecks[read.pr.id]?.mark != nil
+  }
+
   /// Sets each PR's failed checks from the read that matches it. A status read rebuilds the PR without them. A read
-  /// from before the PR's last status read can't show that the other checks still pass, so the approval gap is marked as old.
-  /// A PR that ended keeps its last read, because sbd reads the failed checks of open PRs only.
+  /// that is older than the PR's last status read can't show that the other checks still pass, so the approval gap is
+  /// marked as old. A PR that ended keeps its last read, because sbd reads the failed checks of open PRs only.
   func applyFailedChecks() {
     for (id, read) in prs {
       guard let cached = failedChecks[id], cached.matches(read.pr) else { continue }
@@ -78,12 +99,10 @@ extension GitHubPoller {
   }
 
   /// Whether `read` shows a failed rollup that an approval check may fail alone, because no failed checks read is as
-  /// new as `read`. A failed Depot job is a failure of its own, and sbd reads no failed checks of a merge request.
+  /// new as `read`. A failed Depot job is a failure of its own.
   func mayFailOnlyOnApproval(_ read: CachedPR) -> Bool {
     let pr = read.pr
-    guard pr.state == .open, ChecksRollup(pr.checks) == .failed, pr.depotFailure == nil, !GitLab.isMR(pr.id),
-      !settings.approvalChecks(of: pr.repo).isEmpty
-    else { return false }
+    guard mayFailOnApproval(pr), pr.depotFailure == nil else { return false }
     guard let cached = failedChecks[pr.id], cached.matches(pr) else { return true }
     return cached.isOlder(than: read)
   }

@@ -7,8 +7,9 @@ extension GitHub {
   /// a full page can leave out a reviewer's verdict.
   static let verdictsRead = 20
 
+  /// `$checkMarks` adds the fields of each PR's `CheckMark`. A read of 20 large PRs then costs 2 points and not 1.
   public static let statusQuery = """
-    query Status($ids: [ID!]!) {
+    query Status($ids: [ID!]!, $checkMarks: Boolean = false) {
       rateLimit { cost }
       nodes(ids: $ids) {
         ... on PullRequest {
@@ -26,7 +27,25 @@ extension GitHub {
           }
           latestOpinionatedReviews(first: \(verdictsRead)) { nodes { author { __typename login } state submittedAt commit { oid } } }
           reviews(last: 20) { nodes { author { __typename login } state submittedAt } }
-          commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state } } } }
+          commits(last: 1) {
+            totalCount
+            nodes {
+              commit {
+                statusCheckRollup {
+                  state
+                  contexts(first: 1) @include(if: $checkMarks) {
+                    checkRunCountsByState { state count }
+                    statusContextCountsByState { state count }
+                  }
+                }
+                status @include(if: $checkMarks) { contexts { context state } }
+                checkSuites(first: 100) @include(if: $checkMarks) {
+                  totalCount
+                  nodes { databaseId status conclusion updatedAt }
+                }
+              }
+            }
+          }
           firstComments: comments(first: 5) { nodes { ...comment } }
           lastComments: comments(last: 20) { nodes { ...comment } }
         }
@@ -276,6 +295,18 @@ extension GitHub {
       requests.append("@" + name)
     }
     return requests
+  }
+
+  /// The `CheckMark` of each PR in a response with `$checkMarks`, by id. A response with errors gives none, because a
+  /// field that an error left null could hide a check.
+  public static func parseCheckMarks(_ response: JSON) -> [String: CheckMark] {
+    guard response["errors"]?.array?.isEmpty != false else { return [:] }
+    var marks: [String: CheckMark] = [:]
+    for node in response["data"]?["nodes"]?.array ?? [] {
+      guard let id = node["id"]?.string, let commit = nodes(node["commits"]).first?["commit"] else { continue }
+      marks[id] = CheckMark(commit: commit)
+    }
+    return marks
   }
 
   /// The PRs of a status response, and the ids that GitHub reports

@@ -131,17 +131,21 @@ private func commentNode(_ id: String, _ author: String?, _ createdAt: String) -
   }
 
   /// The comment fragment also reads `createdAt`, so only the PR's own fields count. `updatedAt` stays out: it
-  /// changes on every comment, and each change would record a `pr` event.
+  /// changes on every comment, and each change would record a `pr` event. The check suites' `updatedAt` is a field of
+  /// `CheckMark`, which no `pr` event holds.
   @Test func theStatusQueryReadsThePRsCreationTimeAndNotItsUpdateTime() {
     let prFields = GitHub.statusQuery.components(separatedBy: "fragment comment")[0]
-    let words = prFields.split(whereSeparator: { $0.isWhitespace || "{}()".contains($0) })
+    let words = prFields.replacing("nodes { databaseId status conclusion updatedAt }", with: "")
+      .split(whereSeparator: { $0.isWhitespace || "{}()".contains($0) })
 
     #expect(words.contains("createdAt"))
     #expect(!words.contains("updatedAt"))
   }
 
   @Test func theStatusQueryReadsThePRsCommitCount() {
-    #expect(GitHub.statusQuery.contains("commits(last: 1) { totalCount"))
+    let query = collapsingWhitespace(GitHub.statusQuery)
+
+    #expect(query.contains("commits(last: 1) { totalCount"))
   }
 
   /// GitHub answers a field it couldn't resolve, such as for a token without
