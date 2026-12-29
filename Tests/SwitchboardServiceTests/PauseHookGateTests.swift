@@ -213,6 +213,34 @@ import Testing
     }
   }
 
+  /// The tick reads its time before its other work, so a slow tick stops claude seconds after that time.
+  @Test(.timeLimit(.minutes(1)))
+  func theNextStopWaitsFiveSecondsFromTheEndOfTheLastTry() throws {
+    try withService { service, _ in
+      try Self.add(service, paused: true)
+      try service.queue.sync {
+        // Without this event, sbd reads the claude as exiting and tries no stop.
+        _ = service.record("s1", "running")
+        service.entries["s1"]?.pauseStopIssued = true
+        // No claude runs here, so each stop fails. `pauseStopTriedAt` shows the try.
+        let tried = { (now: Int64) in
+          service.enforcePause("s1", now: now)
+          return service.entries["s1"]?.pauseStopTriedAt
+        }
+        let before = nowMs()
+
+        let first = try #require(tried(before - 3_000))
+        #expect(first >= before)
+        #expect(tried(before + Service.pauseStopMs - 1) == first)
+
+        let old = before - 60_000
+        service.entries["s1"]?.pauseStopTriedAt = old
+        #expect(tried(old + Service.pauseStopMs - 1) == old)
+        #expect(try #require(tried(old + Service.pauseStopMs)) >= before)
+      }
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func eachHookMovesTheClaudesLastHook() throws {
     try withService { service, _ in
