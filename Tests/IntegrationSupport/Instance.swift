@@ -1139,11 +1139,11 @@ extension Instance {
   /// `boxBin` before any other, because the stub's remote shell inherits sbd's PATH.
   static func remote(
     host extra: [String: JSON] = [:], hosts more: [String: JSON] = [:], config settings: [String: JSON] = [:],
-    accounts: [String] = [], codexAccounts: [String] = [], boxBin: Bool = false
+    accounts: [String] = [], codexAccounts: [String] = [], boxBin: Bool = false, startingSbd: Bool = true
   ) throws -> Instance {
     let sbd = try unstartedRemote(
       host: extra, hosts: more, config: settings, accounts: accounts, codexAccounts: codexAccounts, boxBin: boxBin)
-    try sbd.startSbd()
+    if startingSbd { try sbd.startSbd() }
     return sbd
   }
 

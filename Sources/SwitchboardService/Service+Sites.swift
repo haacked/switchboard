@@ -170,14 +170,20 @@ extension Service {
   /// Marks a pane that sbd just started as alive until the next snapshot, so
   /// a second request can't start it again. A snapshot that began before
   /// this can no longer replace it.
-  func markStarting(_ name: String) {
+  func markStarting(_ name: String) { markPane(name, dead: false) }
+
+  /// Marks a pane that `createIdle` just made as dead until the next snapshot, so that a start uses the pane. A
+  /// snapshot that began before this can no longer replace it.
+  func markIdle(_ name: String) { markPane(name, dead: true) }
+
+  private func markPane(_ name: String, dead: Bool) {
     if let key = siteKey(ofPane: name) {
       let clients = siteStates[key]?.snapshot?.panes[name]?.clients ?? 0
-      siteStates[key]?.snapshot?.panes[name] = PaneRow(pid: 0, dead: false, clients: clients)
+      siteStates[key]?.snapshot?.panes[name] = PaneRow(pid: 0, dead: dead, clients: clients)
       siteStates[key, default: SiteState()].paneChangedAt = nowMs()
       return
     }
-    mac.snapshot.panes[name] = PaneRow(pid: 0, dead: false, clients: mac.snapshot.panes[name]?.clients ?? 0)
+    mac.snapshot.panes[name] = PaneRow(pid: 0, dead: dead, clients: mac.snapshot.panes[name]?.clients ?? 0)
     mac.snapshot.taken = nowMs()
   }
 
