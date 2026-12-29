@@ -76,10 +76,14 @@ private let claude = BackgroundJobCountTests.claude
     /// Ends the turn, and returns the time from which sbd holds the count as unread.
     @discardableResult
     func stop(_ listed: Listed) throws -> Int64 {
+      try sendStop(listed)
+      return try #require(unreadSince)
+    }
+
+    func sendStop(_ listed: Listed) throws {
       var fields: [String: JSON] = ["last_assistant_message": "Done."]
       fields["background_tasks"] = listed.tasks
       try hook("Stop", fields)
-      return try #require(unreadSince)
     }
 
     func tick() throws { try service.tickKeepingPanes() }
@@ -99,14 +103,15 @@ private let claude = BackgroundJobCountTests.claude
       }
     }
 
-    /// The claudes that sbd would stop for the queued start of another session on mini. The host's live cap is 1.
-    func stopsForAnotherStart() -> [String] {
+    /// The claudes that sbd would stop, `ms` from now, for the queued start of another session on mini. The host's
+    /// live cap is 1. The default is past the time in which claude may still report a job that ended.
+    func stopsForAnotherStart(in ms: Int64 = 60_000) -> [String] {
       service.queue.sync {
         var other = Service.Entry(session: hostSession("s2"))
         other.queuedSince = nowMs()
         service.entries["s2"] = other
         defer { service.entries["s2"] = nil }
-        return service.livePlan(onHost: "mini", now: nowMs() + 60_000).stops
+        return service.livePlan(onHost: "mini", now: nowMs() + ms).stops
       }
     }
   }
@@ -214,7 +219,50 @@ private let claude = BackgroundJobCountTests.claude
 
       #expect(!reply.ok)
       #expect(reply.error?.contains("background job") == true, "\(reply)")
+      #expect(reply.error?.contains("in a few seconds") == true, "\(reply)")
       #expect(try b.service.queue.sync { try b.service.store.events(session: id, kinds: ["merge"]) }.isEmpty)
+    }
+  }
+
+  // MARK: Turns that end without a Stop
+
+  @Test(arguments: ["StopFailure", "idle"])
+  func aTurnThatEndsWithoutAStopAdmitsNoMergeUntilALaterRead(_ kind: String) throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+
+      if kind == "idle" {
+        b.service.queue.sync { _ = b.service.record(id, kind) }
+      } else {
+        try b.hook(kind, ["error": "server_error"])
+      }
+      let since = try #require(b.unreadSince)
+      b.read(.noJob, at: since)
+      try b.tick()
+
+      #expect(b.admission == .jobsUnread)
+
+      b.read(.oneJob, at: since + 1)
+      try b.tick()
+
+      #expect(b.jobs == 1)
+      #expect(b.unreadSince == nil)
+      #expect(b.admission == .notReady)
+    }
+  }
+
+  /// No read may follow the end of claude, because sbd can close the link of a host where no claude runs.
+  @Test(arguments: ["SessionEnd", "stopped", "exited"])
+  func theEndOfClaudeEndsTheWaitForARead(_ kind: String) throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      try b.stop(.shell)
+
+      b.service.queue.sync { _ = b.service.record(id, kind, ["reason": "other"]) }
+
+      #expect(b.unreadSince == nil)
+      #expect(b.jobs == 0)
+      #expect(b.admission == .ready)
     }
   }
 
@@ -265,6 +313,8 @@ private let claude = BackgroundJobCountTests.claude
       b.read(.noJob, at: since + 1)
       try b.tick()
 
+      // claude may still report the listed job that ended.
+      #expect(b.stopsForAnotherStart(in: 0) == (listed == .shell ? [] : [id]))
       #expect(b.stopsForAnotherStart() == [id])
     }
   }
@@ -344,6 +394,17 @@ private let claude = BackgroundJobCountTests.claude
     }
   }
 
+  @Test func theMergeRequestOnAnUnreadHostPromisesNoReadInAFewSeconds() throws {
+    try withHostTurn { b in
+      try b.stop(.noList)
+
+      let reply = b.service.handleOnLargeStack(Request(op: "merge", args: ["session": .string(id)]))
+
+      #expect(!reply.ok)
+      #expect(reply.error?.contains("once it is connected") == true, "\(reply)")
+    }
+  }
+
   @Test(arguments: [Listed.shell, .noList])
   func theFirstReadOfAnUnreadHostCountsOnlyWhenItBeganAfterTheStop(_ listed: Listed) throws {
     try withHostTurn { b in
@@ -366,28 +427,14 @@ private let claude = BackgroundJobCountTests.claude
 
   // MARK: A Stop that arrives after the SessionEnd
 
-  /// No later read clears a job of a claude that ended.
-  @Test(arguments: [Read.noJob, .claudeGone])
-  func theListOfAStopAfterTheSessionEndCountsNoJob(_ last: Read) throws {
+  /// No read may follow the end of claude, so nothing would clear a job or the wait for a read.
+  @Test(arguments: Read.allCases)
+  func aLateStopCountsNoJobAndWaitsForNoRead(_ last: Read) throws {
     try withHostTurn { b in
       b.read(last, at: nowMs() - 5_000)
       try b.hook("SessionEnd", ["reason": "other"])
 
-      try b.stop(.shell)
-
-      #expect(b.jobs == 0)
-    }
-  }
-
-  @Test(arguments: [Read.noJob, .oneJob, .claudeGone])
-  func aReadThatShowsClaudeGoneLeavesNoJobAfterALateStop(_ last: Read) throws {
-    try withHostTurn { b in
-      b.read(last, at: nowMs() - 5_000)
-      try b.hook("SessionEnd", ["reason": "other"])
-      let since = try b.stop(.shell)
-
-      b.read(.claudeGone, at: since + 1)
-      try b.tick()
+      try b.sendStop(.shell)
 
       #expect(b.jobs == 0)
       #expect(b.unreadSince == nil)

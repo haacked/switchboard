@@ -112,8 +112,9 @@ public final class Service {
     /// When the tick last saw a background job under claude. A job sends no
     /// hooks while it runs, so the idle wait counts from here too.
     var lastJobSeen: Int64 = 0
-    /// When sbd handled the last Stop of a session on a host, until the tick counts the jobs of a read that began
-    /// later. An older read can miss a job that the turn started.
+    /// When sbd handled the last end of a turn of a session on a host, until the tick counts the jobs of a read that
+    /// began later. An older read can miss a job that the turn started. `fold` sets it, and clears it once claude
+    /// ends. sbd refuses a merge and stops no idle claude while it is set.
     var jobsUnreadSince: Int64?
     /// What sbd read of a hookless Codex session's rollouts.
     var codexFollow: CodexFollow?
@@ -1821,6 +1822,9 @@ public final class Service {
       if e.facts.openCalls.count < calls { e.lastCallEnd = nowMs() }
       // The bypass lets through the Skill calls of a run-here message until its turn ends.
       if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }
+      // The end of claude ends its jobs. No read may follow it, because sbd can close the link of a host where no
+      // claude runs.
+      if e.session.host != nil, event.endsTurn { e.jobsUnreadSince = e.facts.claudeRuns ? nowMs() : nil }
       let verdict = track(e.session, &e.facts, now: event.t)
       e.events += 1
       if event.id != 0, e.facts.lastReplyEvent == event.id {
@@ -4619,7 +4623,6 @@ public final class Service {
   /// the host's last answered read when that has more. A process read here would hold the state queue for a round
   /// trip. A Stop that arrives after claude ended records none, because no later read would clear them.
   private func recordHostJobs(_ id: String, _ payload: JSON) {
-    entries[id]?.jobsUnreadSince = nowMs()
     guard entries[id]?.facts.live == true else { return }
     let listed = Event.listedJobs(payload)
     if case .running(let pid) = claudeState(id) {

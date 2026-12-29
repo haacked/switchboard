@@ -88,10 +88,13 @@ extension Service {
     let verdict = evaluate(e.session, e.facts, now: nowMs())
     guard verdict.state == .readyToMerge else { return .notReady(verdict) }
     if e.jobsUnreadSince != nil {
+      let retry =
+        isUnread(id)
+        ? "sbd can't read the host now. Try again once it is connected" : "Try again in a few seconds"
       return .jobsUnread(
         APIError(
           "\(e.session.name) can't merge yet: sbd has not read the processes on its host since "
-            + "the turn ended, so a background job may still run. Try again in a few seconds"))
+            + "the turn ended, so a background job may still run. \(retry)"))
     }
     return .ready(e, verdict)
   }
