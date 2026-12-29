@@ -9,8 +9,8 @@ public struct StopPolicy: Sendable {
     public var facts: SessionFacts
     /// When the tick last saw a background job under claude.
     public var lastJobSeen: Int64
-    /// The background jobs under claude now.
-    public var jobs: Int
+    /// The background jobs under claude now, or nil while sbd has not counted them since the last turn ended.
+    public var jobs: Int?
     /// Whether a message is queued for the session or on its way.
     public var messageWaiting: Bool
     /// Whether a terminal shows the session's Claude pane.
@@ -27,7 +27,7 @@ public struct StopPolicy: Sendable {
     public var startupScreenPending = false
 
     public init(
-      session: Session, facts: SessionFacts, lastJobSeen: Int64 = 0, jobs: Int = 0, messageWaiting: Bool = false,
+      session: Session, facts: SessionFacts, lastJobSeen: Int64 = 0, jobs: Int? = 0, messageWaiting: Bool = false,
       attached: Bool = false
     ) {
       self.session = session
@@ -59,7 +59,7 @@ public struct StopPolicy: Sendable {
 
   /// Whether claude sits idle with nothing that a stop would lose: no turn, prompt, startup dialog, startup screen
   /// that sbd can't read or has yet to record, queued or in-flight message, or background job, and no terminal on
-  /// screen. The idle stop and the live cap both need it.
+  /// screen. A claude whose jobs sbd has not counted is not quiet. The idle stop and the live cap both need it.
   public func isQuiet(_ c: Claude) -> Bool {
     let f = c.facts
     return f.live && !f.turnRunning && f.openPermission == nil && f.openQuestion == nil

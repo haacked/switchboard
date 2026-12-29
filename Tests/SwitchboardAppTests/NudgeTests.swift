@@ -1090,5 +1090,33 @@ extension NudgeTests {
         Nudge.text(for: s, now: now)
           == "Could someone from @PostHog/team-feature-flags review #1234 (Cache flag reads)? \(url1234)")
     }
+
+    /// GitHub approved the PR, and the approval check that alone fails waits for @acme/platform.
+    @Test(
+      arguments: [
+        (
+          ["insights", "platform"],
+          "@acme/platform and @insights, could one of you review #42? It needs code-owner approval from @acme/platform."
+        ),
+        (
+          ["insights"],
+          "@acme/platform and @insights, could one of you review #42? It needs code-owner approval from @acme/platform."
+        ),
+        (
+          [],
+          "Could someone from @acme/platform review #42? It needs a code-owner approval from your team."
+        ),
+      ] as [([String], String)])
+    func anApprovalChecksOwnerIsAskedAsTheCodeOwner(_ requests: [String], _ expected: String) {
+      let pr = withApprovalGap(
+        samplePR(
+          reviewDecision: .approved, verdicts: [sampleVerdict("alice", "APPROVED")], reviewRequests: requests,
+          reviewDecisionRead: true),
+        owners: [CodeOwnerGroup(owners: ["@acme/platform"], approved: false)])
+
+      let text = Nudge.text(for: boardSession(pr), now: now)
+
+      #expect(text == "\(expected) https://github.com/acme/widgets/pull/42")
+    }
   }
 }

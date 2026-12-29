@@ -104,6 +104,7 @@ private struct Bench {
     let script = """
       #!/bin/sh
       export DYLD_INSERT_LIBRARIES='\(library)' SB_FORK_FAILURES='\(dir)/failures' SB_FORK_ERRNO='\(error.number)'
+      export PATH='\(dir)/hold':"$PATH"
       exec '\(real)' "$@"
 
       """
@@ -154,10 +155,11 @@ private struct Bench {
       try host.run(["show-options", "-pqv", "-t", "=a:", "@sb-starting"]).isEmpty, sourceLocation: sourceLocation)
   }
 
-  /// Whether the pane would read as broken if tmux printed no pid for it. tmux 3.8 prints none while a program exits,
-  /// and for a program that closed its terminal.
+  /// Whether the pane would read as broken if tmux printed no pid for it and reported it as running. tmux 3.8 does
+  /// both for a broken pane, while a program exits, and for a program that closed its terminal.
   func readsAsBrokenWithoutAPid() throws -> Bool {
     let format = TerminalHost.brokenFormat.replacingOccurrences(of: "#{pane_pid}", with: "")
+      .replacingOccurrences(of: "#{pane_dead}", with: "0")
     return try host.run(["display-message", "-p", "-t", "=a:", format]) == "1\n"
   }
 
@@ -174,6 +176,30 @@ private struct Bench {
     let read = { try host.run(["display-message", "-p", "-t", "=a:", $0]).trimmingCharacters(in: .newlines) }
     try #require(waitUntil(seconds: 10) { (try? read("#{pane_current_command}")) == "sleep" })
     return try read("#{pane_tty}")
+  }
+
+  /// Runs `create`, whose pane must run `/usr/bin/env true`, and keeps that `true` running until `stop`.
+  func createHeldPane(_ create: (TerminalHost) throws -> Void) throws {
+    let script = """
+      #!/bin/sh
+      : >'\(dir)/waiting'
+      while [ -e '\(dir)/hold/true' ]; do /bin/sleep 0.05; done
+
+      """
+    try write(script, to: "\(dir)/hold/true")
+    chmod("\(dir)/hold/true", 0o755)
+    try create(host)
+    try #require(waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: "\(dir)/waiting") })
+    try expectTmuxReportsRunning()
+  }
+
+  func createHeldPlaceholder() throws {
+    try createHeldPane { host in try #expect(host.createIdle("a", cwd: "/tmp", env: [:], message: "waiting")) }
+  }
+
+  func expectTmuxReportsRunning(sourceLocation: SourceLocation = #_sourceLocation) throws {
+    try #require(
+      try host.run(["display-message", "-p", "-t", "=a:", "#{pane_dead}"]) == "0\n", sourceLocation: sourceLocation)
   }
 
   func createExitedPane(env: [String: String] = [:], deadMessage: String? = "stopped") throws {
@@ -356,12 +382,10 @@ struct RefusedTerminalTests {
     #expect(try bench.pane()?.dead == true)
   }
 
-  @Test(
-    arguments: [
-      Named<Start>(
-        "respawn", { try $0.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60") }),
-      Named<Start>("create", { try $0.create("a", cwd: "/tmp", env: [:], command: "sleep 60") }),
-    ])
+  static let create = Named<Start>("create", { try $0.create("a", cwd: "/tmp", env: [:], command: "sleep 60") })
+  static let respawn = Named<Start>("respawn", { try $0.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60") })
+
+  @Test(arguments: [respawn, create])
   func aBrokenPaneStartsAgain(_ start: Named<Start>) throws {
     let bench = try Bench(ForkError.refused[0])
     defer { bench.stop() }
@@ -373,17 +397,149 @@ struct RefusedTerminalTests {
     try bench.expectServerSurvived()
   }
 
+  @Test func aPlaceholderThatStillRunsReadsAsDead() throws {
+    let bench = try Bench(ForkError.refused[0])
+    defer { bench.stop() }
+    try bench.createHeldPlaceholder()
+
+    #expect(bench.host.isDead("a") == true)
+    #expect(bench.host.isDead("a", paneId: try bench.paneId()) == true)
+    #expect(try bench.pane()?.dead == true)
+    try bench.expectTmuxReportsRunning()
+  }
+
+  @Test(arguments: [respawn, create], [(ForkError.refused[0], 0)] + ForkError.refused.map { ($0, 1) })
+  private func aStartReplacesAPlaceholderThatStillRuns(_ start: Named<Start>, refusal: (error: ForkError, count: Int))
+    throws
+  {
+    let bench = try Bench(refusal.error)
+    defer { bench.stop() }
+    try bench.createHeldPlaceholder()
+    let placeholder = try #require(try bench.pane()).pid
+    try bench.refuse(refusal.count)
+    var broken: Bool?
+    bench.machine.after = { ran in if ran.contains("respawn-pane") { broken = try? bench.readsAsBrokenWithoutAPid() } }
+
+    try start.value(bench.host)
+
+    #expect(broken == (refusal.count > 0))
+    #expect(try bench.refusalsLeft() == 0)
+    try bench.expectRunning()
+    #expect(try bench.pane()?.pid != placeholder)
+    let command = try bench.host.run(["display-message", "-p", "-t", "=a:", "#{pane_start_command}"])
+    #expect(command.contains("sleep 60"), "\(command)")
+    try bench.expectStartingOptionCleared()
+    try bench.expectServerSurvived()
+  }
+
+  /// Each row is a placeholder that sbd read, what another tmux client did to the pane before sbd's respawn, and the
+  /// command of the start. `runs` is a program that still runs, `exited` is one that exited, and `broken` is a respawn
+  /// that got no terminal. tmux starts a pane's last command again when a respawn gives none, so the rows without a
+  /// command and without a running program are absent: that respawn ends no program.
+  @Test(
+    arguments: [
+      (live: true, raced: "nothing", command: "sleep 60", starts: true),
+      (live: false, raced: "nothing", command: "sleep 60", starts: true),
+      (live: true, raced: "runs", command: "sleep 60", starts: false),
+      (live: false, raced: "runs", command: "sleep 60", starts: false),
+      (live: true, raced: "exited", command: "sleep 60", starts: true),
+      (live: false, raced: "exited", command: "sleep 60", starts: true),
+      (live: true, raced: "broken", command: "sleep 60", starts: false),
+      (live: false, raced: "broken", command: "sleep 60", starts: false),
+      (live: true, raced: "nothing", command: nil, starts: false),
+      (live: true, raced: "runs", command: nil, starts: false),
+      (live: false, raced: "runs", command: nil, starts: false),
+    ] as [(live: Bool, raced: String, command: String?, starts: Bool)])
+  func respawnEndsOnlyAPlaceholderAndOnlyForACommand(
+    _ row: (live: Bool, raced: String, command: String?, starts: Bool)
+  ) throws {
+    let bench = try Bench(ForkError.refused[0])
+    defer { bench.stop() }
+    let host = bench.host
+    try bench.createHeldPlaceholder()
+    if !row.live {
+      try FileManager.default.removeItem(atPath: "\(bench.dir)/hold/true")
+      try #require(waitUntil(seconds: 10) { host.hasExited("a") })
+    }
+    try host.run(["set-option", "-p", "-t", "=a:", "remain-on-exit", "on"])
+    var read = false
+    var pid: Int?
+    bench.machine.after = { ran in
+      guard ran.first == "display-message", !read else { return }
+      read = true
+      let respawn = ["respawn-pane", "-k", "-t", "=a:"]
+      switch row.raced {
+      case "runs": _ = try? host.run(respawn + ["/bin/sleep", "25"])
+      case "exited":
+        _ = try? host.run(respawn + ["/bin/sh", "-c", "exit 0"])
+        _ = waitUntil(seconds: 10) { host.hasExited("a") }
+      case "broken":
+        try? bench.refuse(1)
+        // tmux 3.8 shows that the pane is broken only when this option is set.
+        _ = try? host.run(["set-option", "-p", "-t", "=a:", TerminalHost.startingOption, "1", ";"] + respawn)
+      default: break
+      }
+      pid = host.panePid("a")
+    }
+    let start = { try host.respawn("a", cwd: "/tmp", env: [:], command: row.command) }
+
+    if row.starts { try start() } else { #expect(throws: APIError.self) { try start() } }
+
+    #expect(read)
+    try bench.expectServerSurvived()
+    #expect((host.panePid("a") != pid) == row.starts)
+    let command = try host.run(["display-message", "-p", "-t", "=a:", "#{pane_start_command}"])
+    #expect(command.contains("sleep 60") == row.starts, "\(command)")
+    if row.raced == "broken" {
+      #expect(try bench.refusalsLeft() == 0)
+      #expect(try host.run(["display-message", "-p", "-t", "=a:", TerminalHost.brokenFormat]) == "1\n")
+    } else {
+      // tmux 3.5 reports a broken pane as dead, and later versions report it as running.
+      try bench.expectTmuxReportsRunning()
+      #expect(try bench.readsAsBrokenWithoutAPid() == false)
+    }
+    #expect(try host.run(["show-options", "-p", "-t", "=a:"]).contains("remain-on-exit on"))
+  }
+
+  /// tmux runs a command of one word in a shell, so this pane isn't a placeholder.
+  @Test func aShellCommandThatReadsLikeThePlaceholderKeepsRunning() throws {
+    let bench = try Bench(ForkError.refused[0])
+    defer { bench.stop() }
+    try bench.createHeldPane { try $0.create("a", cwd: "/tmp", env: [:], command: "/usr/bin/env true") }
+    let pid = try #require(try bench.pane()).pid
+
+    #expect(throws: APIError.self) { try Self.respawn.value(bench.host) }
+    try Self.create.value(bench.host)
+
+    try bench.expectRunning()
+    #expect(try bench.pane()?.pid == pid)
+    try bench.expectServerSurvived()
+  }
+
+  @Test func createIdleLeavesARunningProgramRunning() throws {
+    let bench = try Bench(ForkError.refused[0])
+    defer { bench.stop() }
+    try bench.host.create("a", cwd: "/tmp", env: [:], command: "sleep 60")
+    let pid = try #require(try bench.pane()).pid
+
+    #expect(try bench.host.createIdle("a", cwd: "/tmp", env: [:], message: "waiting") == false)
+
+    try bench.expectRunning()
+    #expect(try bench.pane()?.pid == pid)
+  }
+
   static let paneCommands = [
-    Named<Start>("respawn", { try $0.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60") }),
+    respawn,
     Named<Start>("clearScreen", { try $0.clearScreen("a") }),
   ]
 
   /// A remote command that times out can exit 0 and print nothing.
   @Test(
-    arguments: [false, true].flatMap { broken in paneCommands.map { (broken, $0) } },
+    arguments: [false, true].flatMap { broken in (paneCommands + [create]).map { (broken, $0) } },
     [
       Named("tmux fails", CommandResult(status: 1, stdout: "", stderr: "lost connection")),
       Named("tmux prints nothing", CommandResult(status: 0, stdout: "", stderr: "")),
+      Named("tmux prints no value", CommandResult(status: 0, stdout: "%0:\n", stderr: "")),
     ])
   func aPaneThatSbdCannotReadGetsNoCommand(_ pane: (broken: Bool, command: Named<Start>), read: Named<CommandResult>)
     throws

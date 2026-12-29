@@ -20,6 +20,12 @@ extension Instance {
   func signIn(
     _ account: String, token: String, expiresAt: Int64 = 4_102_444_800_000, file: String = ".credentials.json"
   ) throws {
+    try Instance.login(token: token, expiresAt: expiresAt).write(
+      toFile: "\(self.account(account))/\(file)", atomically: true, encoding: .utf8)
+  }
+
+  /// The JSON of an OAuth login, as claude keeps it in the keychain and in .credentials.json.
+  static func login(token: String, expiresAt: Int64 = 4_102_444_800_000) -> String {
     let credentials: JSON = [
       "claudeAiOauth": [
         "accessToken": .string(token), "refreshToken": .string("refresh-\(token)"),
@@ -27,7 +33,7 @@ extension Instance {
         "scopes": ["user:inference"],
       ]
     ]
-    try credentials.text.write(toFile: "\(self.account(account))/\(file)", atomically: true, encoding: .utf8)
+    return credentials.text
   }
 
   /// Runs `sb usage --json`, which reads every account first.

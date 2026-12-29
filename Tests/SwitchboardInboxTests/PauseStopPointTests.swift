@@ -195,6 +195,31 @@ enum PauseStopPointTests {
           == 5)
     }
 
+    static let running: JSON = ["status": "running", "type": "shell"]
+
+    /// The `background_tasks` of a Stop's payload, or nil for a payload without them, and the jobs that they list.
+    static let jobLists: [(JSON?, Int?)] = [
+      (nil, nil),
+      (.null, nil),
+      ("shell", nil),
+      ([], 0),
+      ([running], 1),
+      ([["status": "running", "type": "monitor"]], 1),
+      ([running, ["status": "running", "type": "monitor"], ["status": "running", "type": "subagent"]], 2),
+      ([["status": "running", "type": "subagent"]], 0),
+      ([["status": "running"]], 0),
+      ([["status": "completed", "type": "shell"], running], 1),
+      ([["type": "shell"]], 0),
+    ]
+
+    @Test(arguments: jobLists)
+    func listedJobsCountsTheRunningShellsAndMonitors(_ tasks: JSON?, _ jobs: Int?) {
+      var payload: [String: JSON] = ["hook_event_name": "Stop", "last_assistant_message": "ok"]
+      payload["background_tasks"] = tasks
+
+      #expect(Event.listedJobs(.object(payload)) == jobs)
+    }
+
     @Test func aSubagentsStopLeavesCallerListedAtUnset() {
       let task: JSON = ["id": "agent-2", "status": "running", "type": "subagent"]
       let stop = event("Stop", 5, ["agent_id": "agent-1", "last_assistant_message": "ok", "background_tasks": [task]])

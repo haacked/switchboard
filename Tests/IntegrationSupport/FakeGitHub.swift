@@ -535,10 +535,12 @@ final class FakeGitHub {
   /// Sets the checks of the PR's head commit that a failed checks query reads: the runs in `failed`, by name,
   /// conclusion, and whether the base branch requires them, `cancelled` more runs that were cancelled, `passed` and
   /// `running` more runs, and the commit `statuses`. Each run in `replaced` was cancelled in an earlier suite of the
-  /// same workflow and passed in the later one. The rollup state stays as the status query reads it.
+  /// same workflow and passed in the later one. `text` gives failed runs a title and a summary by name. The rollup state
+  /// stays as the status query reads it.
   func checkRuns(
     _ number: Int, failed: [(name: String, conclusion: String, required: Bool)], cancelled: Int = 0, passed: Int = 0,
-    running: Int = 0, replaced: [String] = [], statuses: [(context: String, state: String)] = []
+    running: Int = 0, replaced: [String] = [], statuses: [(context: String, state: String)] = [],
+    text: [String: (title: String, summary: String)] = [:]
   ) {
     func counts(_ states: [String: Int]) -> JSON {
       .array(states.sorted { $0.key < $1.key }.map { ["state": .string($0.key), "count": .number(Double($0.value))] })
@@ -546,14 +548,19 @@ final class FakeGitHub {
     func runs(_ prefix: String, _ count: Int, _ conclusion: JSON) -> [JSON] {
       (0..<count).map { ["name": .string("\(prefix) \($0)"), "conclusion": conclusion] }
     }
-    func suite(_ id: Int, _ all: [JSON], failed: [JSON] = []) -> JSON {
+    func suite(_ id: Int, _ all: [JSON], failed: [JSON] = [], status: JSON = "COMPLETED") -> JSON {
       [
         "databaseId": .number(Double(id)), "app": ["databaseId": 1], "workflowRun": ["workflow": ["databaseId": 1]],
-        "all": ["nodes": .array(all)], "checkRuns": ["nodes": .array(failed)],
+        "status": status, "all": ["pageInfo": ["hasNextPage": false], "nodes": .array(all)],
+        "checkRuns": ["nodes": .array(failed)],
       ]
     }
     let failedRuns = failed.map { run -> JSON in
-      ["name": .string(run.name), "conclusion": .string(run.conclusion), "isRequired": .bool(run.required)]
+      [
+        "name": .string(run.name), "conclusion": .string(run.conclusion), "isRequired": .bool(run.required),
+        "title": text[run.name].map { .string($0.title) } ?? .null,
+        "summary": text[run.name].map { .string($0.summary) } ?? .null,
+      ]
     }
     let earlier = replaced.map { name -> JSON in ["name": .string(name), "conclusion": "CANCELLED"] }
     let later = replaced.map { name -> JSON in ["name": .string(name), "conclusion": "SUCCESS"] }
@@ -577,7 +584,12 @@ final class FakeGitHub {
       commit["status"] = statuses.isEmpty ? .null : ["contexts": .array(contexts)]
       commit["oid"] = commit["oid"] ?? pr["headRefOid"] ?? .null
       commit["checkSuites"] = [
-        "nodes": [suite(1, earlier), suite(2, failedRuns + others + later, failed: failedRuns)]
+        "totalCount": 2,
+        "nodes": [
+          suite(1, earlier),
+          suite(
+            2, failedRuns + others + later, failed: failedRuns, status: running > 0 ? "IN_PROGRESS" : "COMPLETED"),
+        ],
       ]
       pr["commits"] = ["nodes": [["commit": .object(commit)]]]
     }

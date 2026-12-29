@@ -21,7 +21,10 @@ extension GitHubPoller {
   /// status read. A rerun at the same head can change which checks fail without moving the head or the rollup. In a
   /// repo with approval checks, a PR gets a read after each status read. An old read there could hide a new failure, or
   /// show one that a rerun fixed. `all` reads every such PR. A request reads one PR, because `isRequired` needs the PR.
-  /// A failed read keeps the last one. Returns the first failure.
+  /// A commit with 101 to 200 suites takes a second request, for the suites at both ends of its list, while only an
+  /// approval check may fail. That response replaces the first. In a repo with approval checks, a response with errors
+  /// is a failed read, because a field that an error left null could hide a check. A failed read keeps the last one.
+  /// Returns the first failure.
   func readFailedChecks(all: Bool, now: Int64, stats: inout Stats) -> String? {
     let due = prs.filter { id, read in
       guard read.pr.state == .open, ChecksRollup(read.pr.checks) == .failed else { return false }
@@ -33,12 +36,21 @@ extension GitHubPoller {
     var failure: String?
     for id in due.keys.sorted() {
       let approvalChecks = settings.approvalChecks(of: due[id]!.pr.repo)
+      let variables: [String: JSON] = ["id": .string(id), "approval": .bool(!approvalChecks.isEmpty)]
       readNodes(
-        [id], GitHub.failedChecksQuery,
-        with: ["id": .string(id), "approval": .bool(!approvalChecks.isEmpty)], what: "failed checks", stats: &stats,
-        failure: &failure
-      ) { id, node, response, _ in
-        guard let (head, checks, value) = GitHub.parseFailedChecks(node, approvalChecks: approvalChecks) else {
+        [id], GitHub.failedChecksQuery, with: variables, what: "failed checks", stats: &stats, failure: &failure
+      ) { id, node, response, stats in
+        let hasErrors = { (response: JSON) in !approvalChecks.isEmpty && response["errors"]?.array?.isEmpty == false }
+        var node = node
+        var response = response
+        if !hasErrors(response), GitHub.needsBothEnds(node, approvalChecks: approvalChecks) {
+          let bothEnds = variables.merging(["bothEnds": true]) { $1 }
+          response = try client.request(GitHub.failedChecksQuery, idsVariable([id], with: bothEnds), stats: &stats)
+          node = response["data"]?["nodes"]?.array?.first ?? .null
+        }
+        guard !hasErrors(response),
+          let (head, checks, value) = GitHub.parseFailedChecks(node, approvalChecks: approvalChecks)
+        else {
           throw APIError("GitHub failed to read the failed checks of \(id): \(GitHub.message(response))")
         }
         let cached = CachedFailedChecks(head: head, checks: checks, read: now, value: value)

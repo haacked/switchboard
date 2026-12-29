@@ -52,6 +52,10 @@ if flock(lockFile, LOCK_EX | LOCK_NB) != 0 {
   fail("can't lock \(home.lock): \(UnixSocket.errnoText())")
 }
 
+// A claude without USER keeps its login in the keychain under the account "unknown", apart from the user's own login.
+// The programs that sbd starts on this machine inherit this USER. The env of config.json can replace it.
+if (ProcessInfo.processInfo.environment["USER"] ?? "").isEmpty { setenv("USER", NSUserName(), 1) }
+
 // A client that disconnects mid-reply raises SIGPIPE, which would end sbd. A host's shim does that for most
 // hooks, and the hosts' sockets take requests from the moment they listen.
 signal(SIGPIPE, SIG_IGN)

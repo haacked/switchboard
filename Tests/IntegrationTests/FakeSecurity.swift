@@ -54,6 +54,12 @@ struct FakeSecurity {
       toFile: "\(state)/fail.sh", atomically: true, encoding: .utf8)
   }
 
+  /// Makes every run print the text and exit 0 while a child keeps stdout open for 14 s, past sbd's 10 s limit.
+  func stall(stdout: String) throws {
+    try "printf '%s' '\(stdout)'\nsleep 14 &\nexit 0\n".write(
+      toFile: "\(state)/fail.sh", atomically: true, encoding: .utf8)
+  }
+
   func write(_ mode: WriteMode) throws {
     try mode.rawValue.write(toFile: "\(state)/write-mode", atomically: true, encoding: .utf8)
   }
