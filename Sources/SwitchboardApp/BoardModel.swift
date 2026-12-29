@@ -251,7 +251,7 @@ final class BoardModel: ObservableObject {
   @Published var recentEvents: [String: [Event]] = [:]
   /// The transcript steps that lead up to each session's Inbox item, by session id.
   @Published var itemContexts: [String: ItemContext] = [:]
-  /// Each Manager conversation's last messages, by session id, read while its status strip shows.
+  /// The last messages of each Manager conversation and project chat, by session id, read while its session view shows.
   @Published var chatLogs: [String: [ChatMessage]] = [:]
   /// The `operator-tasks` read: whether one has not answered yet, and whether another was asked for meanwhile.
   var operatorTasksRead = (running: false, wantedAgain: false)
@@ -2366,25 +2366,31 @@ final class BoardModel: ObservableObject {
 
   private static func clearingWaitKey(_ session: String, _ wait: String) -> String { "\(session)/\(wait)" }
 
-  /// Reads the blocks of the session's recent assistant messages for the copy buttons in its Claude terminal.
+  /// Reads the blocks of the session's recent assistant messages for the buttons over blocks in its Claude terminal.
   /// A failed read gives no blocks, so a quote's button copies the screen's text.
-  func loadBlockSources(_ session: String, then done: @escaping @MainActor @Sendable (BlockSources) -> Void) {
+  func loadBlockSources(
+    _ session: String, kind: SessionKind, then done: @escaping @MainActor @Sendable (BlockSources) -> Void
+  ) {
     let send = send
+    let limit = Self.blockSourceMessageCount(kind)
     poller.async {
       let messages = Self.chatMessages(
         send,
         [
           "session": .string(session), "role": .string(ChatMessage.Role.assistant.rawValue),
-          "limit": .number(Double(Self.blockSourceMessageCount)),
+          "limit": .number(Double(limit)),
         ])
       let sources = BlockSources(messages: (messages ?? []).reversed().map(\.text))
       Task { @MainActor in done(sources) }
     }
   }
 
-  /// The transcript messages that the copy buttons match against. The count includes user messages, so fewer
-  /// assistant messages come back.
-  nonisolated static let blockSourceMessageCount = 20
+  /// The transcript messages that the buttons over blocks match against. The count includes user messages, so fewer
+  /// assistant messages come back. A conversation reaches as far back as its chat log. In other sessions 50 messages
+  /// can span 20 MB of transcript, and a hover can read them every `TerminalCopyOverlay.fetchInterval`.
+  nonisolated static func blockSourceMessageCount(_ kind: SessionKind) -> Int {
+    kind.isUserConversation ? ChatMessage.defaultLogLimit : 20
+  }
 
   func messageDraft(for session: SessionSummary) -> MessageField.Draft {
     messageDrafts.draft(for: MessageDrafts.key(for: session))

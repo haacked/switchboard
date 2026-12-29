@@ -99,7 +99,7 @@ extension Service {
       let id = try chatTarget(args, op: "chat-log", anyKind: assistantOnly)
       return (id, transcriptFinder(id, within: readLimit), try sent.flatMap { try sentMark($0, of: id) })
     }
-    let limit = args["limit"]?.int ?? 50
+    let limit = args["limit"]?.int ?? ChatMessage.defaultLogLimit
     let messages = try readLimit.run("the read of \(id)'s transcript") { () -> [ChatMessage] in
       guard let transcript = findTranscript() else { return [] }
       // A `/clear` or a reset starts another conversation, so a mark from an earlier one names another file.

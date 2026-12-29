@@ -200,6 +200,120 @@ struct TranscriptQuoteCopy: CustomTestStringConvertible, Sendable {
   ]
 }
 
+/// The rows that Claude Code v2.1.358 drew in an 80-column tmux pane for `diagramMarkdown`, as `tmux capture-pane -e`
+/// printed them.
+private let diagramRows = [
+  "\u{1B}[38;5;231m\u{1B}[49m⏺ \u{1B}[39mFlow:",
+  "",
+  "  \u{1B}[38;5;248mmermaid\u{1B}[39m",
+  "  graph TD",
+  "    A[Start here] --> B{Is it a long label that wraps past the edge of the pane\u{1B}[2m…",
+  "",
+  "\u{1B}[0m    B --> C[End]",
+  "",
+  "",
+  "  Listed:",
+  "",
+  "  - item",
+  "",
+  "  \u{1B}[38;5;248mmermaid\u{1B}[39m",
+  "\u{1B}[38;5;248m  \u{1B}[39mgraph LR",
+  "    X --> Y",
+  "",
+  "  \u{1B}[94mlet \u{1B}[39mx = \u{1B}[32m1\u{1B}[39m",
+  "",
+  "  \u{1B}[38;5;153mplain text\u{1B}[39m",
+  "",
+  "  Finished.",
+]
+
+private let longDiagram = """
+  graph TD
+    A[Start here] --> B{Is it a long label that wraps past the edge of the pane when drawn?}
+
+    B --> C[End]
+  """
+
+private let diagramMarkdown = """
+  Flow:
+
+  ```mermaid
+  \(longDiagram)
+  ```
+
+  Listed:
+
+  - item
+
+    ```mermaid
+    graph LR
+      X --> Y
+    ```
+
+  ```swift
+  let x = 1
+  ```
+
+  ```
+  plain text
+  ```
+
+  Finished.
+  """
+
+/// A popover that says it is open until `close`, without a window.
+private final class OpenPopover: NSPopover {
+  private(set) var closed = false
+  override var isShown: Bool { !closed }
+  override func close() { closed = true }
+}
+
+/// A pane in a window that shows `rows`, with the buttons over its blocks.
+@MainActor
+private final class HoveredPane {
+  let window: NSWindow
+  let view = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
+
+  /// `last` is text in the last row. SwiftTerm parses fed bytes on another thread, so this waits until it shows.
+  init(rows: [String], last: String, loadBlockSources: @escaping BlockSourcesLoader) async {
+    window = NSWindow(
+      contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = view
+    // The font of the Claude pane. The captured rows need 90 columns, or SwiftTerm wraps them.
+    view.terminal.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+    view.showCopyButtons(loadBlockSources)
+    let rowCount = view.terminal.terminalDimensions.rows
+    view.terminal.feed(text: rows.joined(separator: "\r\n"))
+    await settle { view.terminal.visibleRowsText(0..<rowCount).contains { $0.contains(last) } }
+  }
+
+  var cellHeight: CGFloat {
+    view.terminal.getOptimalFrameSize().height / CGFloat(view.terminal.terminalDimensions.rows)
+  }
+
+  /// The top edge of `row` in the pane's coordinates. The terminal is not flipped, and SwiftTerm draws row 0 at the
+  /// top of its bounds.
+  func top(ofRow row: CGFloat) -> CGFloat {
+    view.terminal.convert(NSPoint(x: 0, y: view.terminal.bounds.height - row * cellHeight), to: view).y
+  }
+
+  func event(_ type: NSEvent.EventType, onRow row: CGFloat) throws -> NSEvent {
+    let terminal = view.terminal
+    let location = terminal.convert(NSPoint(x: 50, y: terminal.bounds.height - row * cellHeight), to: nil)
+    if type == .mouseMoved {
+      return try #require(
+        NSEvent.mouseEvent(
+          with: type, location: location, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+    }
+    return try #require(
+      NSEvent.enterExitEvent(
+        with: type, location: location, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+        context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+  }
+}
+
 @MainActor
 @Suite struct TerminalCopyOverlayTests {
   /// SwiftTerm parses fed bytes on another thread, so this waits until the last row shows.
@@ -287,50 +401,21 @@ struct TranscriptQuoteCopy: CustomTestStringConvertible, Sendable {
   @Test func hoveringABlockShowsTheButtonOnItsFirstRowAndClickingCopiesIt() async throws {
     let board = NSPasteboard(name: NSPasteboard.Name("terminal-copy-test-\(UUID().uuidString)"))
     defer { board.releaseGlobally() }
-    let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 900, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
-    let view = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
-    window.contentView = view
-    // The font of the Claude pane. The captured rows need 90 columns, or SwiftTerm wraps them.
-    view.terminal.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     // The service answers after the overlay has read the screen, so the test holds the answer until then.
     var deliver: (@MainActor @Sendable (BlockSources) -> Void)?
-    view.showCopyButtons { done in deliver = done }
+    let pane = await HoveredPane(rows: claudeRows, last: "indented line") { done in deliver = done }
+    let view = pane.view
     let overlay = try #require(view.copyOverlay)
     overlay.pasteboard = board
-    let terminal = view.terminal
-    let rowCount = terminal.terminalDimensions.rows
-    terminal.feed(text: claudeRows.joined(separator: "\r\n"))
-    for _ in 0..<200 where !terminal.visibleRowsText(0..<rowCount).contains(where: { $0.contains("indented line") }) {
-      try? await Task.sleep(for: .milliseconds(10))
-    }
-    let cellHeight = terminal.getOptimalFrameSize().height / CGFloat(rowCount)
-    // The terminal is not flipped, and SwiftTerm draws row 0 at the top of its bounds.
-    func onRow(_ row: CGFloat) -> NSPoint {
-      terminal.convert(NSPoint(x: 50, y: terminal.bounds.height - row * cellHeight), to: nil)
-    }
-    func event(_ type: NSEvent.EventType, onRow row: CGFloat) throws -> NSEvent {
-      if type == .mouseMoved {
-        return try #require(
-          NSEvent.mouseEvent(
-            with: type, location: onRow(row), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
-      }
-      return try #require(
-        NSEvent.enterExitEvent(
-          with: type, location: onRow(row), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-          context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
-    }
 
-    overlay.mouseEntered(with: try event(.mouseEntered, onRow: 10.5))
+    overlay.mouseEntered(with: try pane.event(.mouseEntered, onRow: 10.5))
     try #require(deliver != nil)
     deliver?(BlockSources(messages: [markdown]))
 
     let button = overlay.button
     #expect(!button.isHidden)
-    let quoteTop = terminal.convert(NSPoint(x: 0, y: terminal.bounds.height - 9 * cellHeight), to: view).y
-    #expect(abs(button.frame.maxY - quoteTop) < 0.5)
-    #expect(button.frame.maxX <= terminal.convert(terminal.bounds, to: view).maxX)
+    #expect(abs(button.frame.maxY - pane.top(ofRow: 9)) < 0.5)
+    #expect(button.frame.maxX <= view.terminal.convert(view.terminal.bounds, to: view).maxX)
 
     button.performClick(nil)
 
@@ -340,21 +425,95 @@ struct TranscriptQuoteCopy: CustomTestStringConvertible, Sendable {
     #expect(board.string(forType: .html) == MarkdownCopy.html(quote))
     #expect(button.title == "Copied")
 
-    overlay.mouseMoved(with: try event(.mouseMoved, onRow: 7.5))
+    overlay.mouseMoved(with: try pane.event(.mouseMoved, onRow: 7.5))
     #expect(button.isHidden)
-    overlay.mouseMoved(with: try event(.mouseMoved, onRow: 10.5))
+    overlay.mouseMoved(with: try pane.event(.mouseMoved, onRow: 10.5))
     #expect(!button.isHidden)
 
     // A code block copies its exact text without rich text.
-    overlay.mouseMoved(with: try event(.mouseMoved, onRow: 14.5))
+    overlay.mouseMoved(with: try pane.event(.mouseMoved, onRow: 14.5))
     #expect(!button.isHidden)
     button.performClick(nil)
     #expect(board.string(forType: .string) == "plain block\n  indented line")
     #expect(board.string(forType: .html) == nil)
 
-    overlay.mouseExited(with: try event(.mouseExited, onRow: 10.5))
+    overlay.mouseExited(with: try pane.event(.mouseExited, onRow: 10.5))
     #expect(button.isHidden)
     view.showCopyButtons(nil)
+  }
+
+  @Test func findsLabelledAndCutBlocksInWhatSwiftTermDrewForClaudeCode() async {
+    let pane = await HoveredPane(rows: diagramRows, last: "Finished.") { _ in }
+    let rows = pane.view.terminal.visibleRowsText(0..<pane.view.terminal.terminalDimensions.rows)
+
+    let blocks = TerminalBlocks.find(rows: rows, sources: BlockSources(messages: ["A newer reply.", diagramMarkdown]))
+
+    #expect(
+      blocks == [
+        TerminalBlock(kind: .code, rows: 2...6, copy: .text(longDiagram), isMermaid: true),
+        TerminalBlock(kind: .code, rows: 13...15, copy: .text("graph LR\n  X --> Y"), isMermaid: true),
+        TerminalBlock(kind: .code, rows: 17...17, copy: .text("let x = 1")),
+        TerminalBlock(kind: .code, rows: 19...19, copy: .text("plain text")),
+      ])
+    pane.view.showCopyButtons(nil)
+  }
+
+  @Test func hoveringAMermaidBlockShowsAButtonThatOpensItsDiagramAtTheBlock() async throws {
+    let board = NSPasteboard(name: NSPasteboard.Name("terminal-copy-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    let pane = await HoveredPane(rows: diagramRows, last: "Finished.") { done in
+      done(BlockSources(messages: ["A newer reply.", diagramMarkdown]))
+    }
+    let overlay = try #require(pane.view.copyOverlay)
+    overlay.pasteboard = board
+    var opened: [(source: String, rect: NSRect)] = []
+    // A real popover's animation stops the test process's run loop, and the process then exits with status 0.
+    overlay.showDiagram = { opened.append(($0, $1)) }
+    let (copy, diagram) = (overlay.button, overlay.diagramButton)
+
+    overlay.mouseEntered(with: try pane.event(.mouseEntered, onRow: 4.5))
+
+    #expect(!copy.isHidden && !diagram.isHidden)
+    #expect(diagram.frame.maxX < copy.frame.minX)
+    #expect(abs(diagram.frame.maxY - pane.top(ofRow: 2)) < 0.5)
+    diagram.performClick(nil)
+    #expect(opened.map(\.source) == [longDiagram])
+    let rect = try #require(opened.first?.rect)
+    #expect(abs(rect.maxY - pane.top(ofRow: 2)) < 0.5)
+    #expect(abs(rect.minY - pane.top(ofRow: 7)) < 0.5)
+
+    copy.performClick(nil)
+    #expect(board.string(forType: .string) == longDiagram)
+    overlay.mouseMoved(with: try pane.event(.mouseMoved, onRow: 5.5))
+    #expect(copy.title == "Copied")
+    #expect(diagram.frame.maxX < copy.frame.minX)
+
+    overlay.mouseMoved(with: try pane.event(.mouseMoved, onRow: 17.5))
+    #expect(!copy.isHidden && diagram.isHidden)
+
+    overlay.mouseMoved(with: try pane.event(.mouseMoved, onRow: 13.5))
+    #expect(!diagram.isHidden)
+    overlay.mouseExited(with: try pane.event(.mouseExited, onRow: 13.5))
+    #expect(copy.isHidden && diagram.isHidden)
+    pane.view.showCopyButtons(nil)
+    #expect(diagram.superview == nil)
+  }
+
+  @Test func escapeClosesAnOpenDiagramAndOnlyThatEscapeStaysFromTheTerminal() async throws {
+    let pane = await HoveredPane(rows: ["Finished."], last: "Finished.") { _ in }
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    #expect(pane.view.monitorsInput)
+    let escape = try #require(NSEvent.key(.keyDown, "\u{1B}", code: TerminalWake.escapeCode, in: pane.window))
+    let popover = OpenPopover()
+    overlay.popover = popover
+
+    let letter = try #require(NSEvent.key(.keyDown, "j", code: 38, in: pane.window))
+    #expect(pane.view.handleMonitored(letter) === letter)
+    #expect(!popover.closed)
+    #expect(pane.view.handleMonitored(escape) == nil)
+    #expect(popover.closed)
+    #expect(pane.view.handleMonitored(escape) === escape)
   }
 
   @Test func showingTheButtonsAgainKeepsTheRunningOverlay() throws {
@@ -365,7 +524,7 @@ struct TranscriptQuoteCopy: CustomTestStringConvertible, Sendable {
     view.showCopyButtons { done in done(BlockSources(messages: ["other"])) }
 
     #expect(view.copyOverlay === first)
-    #expect(view.subviews.filter { $0 is NSButton }.count == 1)
+    #expect(view.subviews.filter { $0 is NSButton }.count == 2)
     view.showCopyButtons(nil)
   }
 
@@ -382,10 +541,10 @@ struct TranscriptQuoteCopy: CustomTestStringConvertible, Sendable {
     #expect(button.superview == nil)
   }
 
-  @Test func theButtonSitsOnTheBlocksFirstRowAtTheRightEdge() {
+  @Test func aBlocksRectangleCoversItsRowsAcrossTheTerminal() {
     #expect(
-      TerminalCopyOverlay.topRight(row: 3, cellHeight: 15, size: NSSize(width: 600, height: 310))
-        == NSPoint(x: 596, y: 265))
+      TerminalCopyOverlay.rect(rows: 3...5, cellHeight: 15, size: NSSize(width: 600, height: 310))
+        == NSRect(x: 0, y: 220, width: 600, height: 45))
   }
 
   @Test func rowsCountDownFromTheTopOfTheTerminal() {

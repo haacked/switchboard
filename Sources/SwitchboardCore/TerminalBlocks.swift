@@ -6,6 +6,8 @@ public struct SourceBlock: Equatable, Sendable {
   public var kind: Kind
   /// A code block's content, or a quote's Markdown without one level of `>`.
   public var text: String
+  /// The language of a code block's fence, or nil for a quote and for a code block that names none.
+  public var language: String?
   /// A quote's blocks and alert, as `MarkdownBlock.parse` reads them in the message. `blocks` is nil for a code
   /// block, and for a quote that the parser's depth limit turns into text in whole or in part.
   public var blocks: [MarkdownBlock]?
@@ -27,6 +29,15 @@ public struct TerminalBlock: Equatable, Sendable {
   /// Visible rows, 0 being the top of the screen.
   public var rows: ClosedRange<Int>
   public var copy: Copy
+  /// Whether `copy` holds the source of the one Mermaid diagram that the rows can show, one source line on each row.
+  public var isMermaid: Bool
+
+  public init(kind: SourceBlock.Kind, rows: ClosedRange<Int>, copy: Copy, isMermaid: Bool = false) {
+    self.kind = kind
+    self.rows = rows
+    self.copy = copy
+    self.isMermaid = isMermaid
+  }
 }
 
 /// The quotes and code blocks of a session's recent assistant messages, with the keys that matching compares.
@@ -36,20 +47,63 @@ public struct BlockSources: Equatable, Sendable {
     var block: SourceBlock
     var key: String
   }
+  /// A code block without its white space.
+  struct Code: Equatable, Sendable {
+    var block: SourceBlock
+    /// The lines from the first to the last one that has text.
+    var lines: [Line] = []
+    /// The text of all the lines.
+    var key: [Character]
+    /// Where each of `lines` ends in `key`.
+    var lineEnds: [Int] = []
+    /// The row that Claude Code draws above the code when its highlighter doesn't know the language. Empty when the
+    /// fence names no language.
+    var label: [Character]
+    /// How many blank lines the code starts with.
+    var leadingBlanks = 0
+
+    /// The other properties come from `block`.
+    static func == (a: Self, b: Self) -> Bool { a.block == b.block }
+
+    init?(_ block: SourceBlock) {
+      self.block = block
+      label = Array(ClaudeScreen.squeezed(block.language ?? ""))
+      // Only these characters end a line of a fence. A row can show a line that holds another line separator.
+      let all = block.text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
+      func hasText(_ line: Substring) -> Bool { line.contains { !$0.isWhitespace } }
+      guard let first = all.firstIndex(where: hasText), let last = all.lastIndex(where: hasText) else { return nil }
+      leadingBlanks = first
+      lines = all[first...last].map(Line.init)
+      key = lines.flatMap(\.key)
+      for line in lines {
+        lineEnds.append((lineEnds.last ?? 0) + line.key.count)
+      }
+    }
+  }
+  /// A line of a code block without its white space.
+  struct Line: Equatable, Sendable {
+    /// Empty for a blank line.
+    var key: [Character] = []
+    var endsInWhiteSpace: Bool
+
+    init(_ text: Substring) {
+      key = Array(ClaudeScreen.squeezed(String(text)))
+      endsInWhiteSpace = text.last?.isWhitespace == true
+    }
+  }
   var quotes: [Keyed]
-  var codes: [Keyed]
+  var codes: [Code]
 
   /// `messages` are assistant message texts, newest first.
   public init(messages: [String]) {
     var quotes: [Keyed] = []
-    var codes: [Keyed] = []
+    var codes: [Code] = []
     for block in messages.flatMap(MarkdownBlock.sourceBlocks) {
       switch block.kind {
       case .quote:
         quotes.append(Keyed(block: block, key: TerminalBlocks.quoteKey(block.text)))
       case .code:
-        let key = ClaudeScreen.squeezed(block.text)
-        if !key.isEmpty { codes.append(Keyed(block: block, key: key)) }
+        if let code = Code(block) { codes.append(code) }
       }
     }
     self.quotes = quotes
@@ -61,10 +115,14 @@ public struct BlockSources: Equatable, Sendable {
 ///
 /// Claude Code draws a quote as rows that start with `▎` after the message's margin, and hard-wraps every
 /// paragraph to the pane's width. It draws a fenced code block as colored text with no frame, so only the
-/// transcript can show where a code block is.
+/// transcript can show where a code block is. A row with the fence's language comes first when the highlighter doesn't
+/// know the language, as with Mermaid. In fullscreen, Claude Code 2.1.358 cuts a code line at the pane's width and ends
+/// it with `…`. Older versions wrap it, as does `CLAUDE_CODE_HORIZONTAL_SCROLL=0`.
 public enum TerminalBlocks {
-  /// A visible part of a block at the screen's edge has at least this many compared characters.
+  /// A match shows at least this many compared characters when the screen's edge cuts the block, or when a row of a
+  /// code block ends in the `…` that hides the rest of its line.
   static let minimumPartial = 12
+  private static let maximumCompared = 20_000
 
   /// The blocks on the screen, ordered by their first row. `messages` are assistant message texts, newest first.
   static func find(rows: [String], messages: [String]) -> [TerminalBlock] {
@@ -87,11 +145,11 @@ public enum TerminalBlocks {
       for row in run { taken[row] = true }
     }
 
-    let keys = rows.map(ClaudeScreen.squeezed)
+    let screen = Screen(rows, taken: taken)
     var start = 0
     while start < rows.count {
-      if let match = matchCode(at: start, keys: keys, taken: taken, codes: sources.codes) {
-        found.append(TerminalBlock(kind: .code, rows: match.rows, copy: .text(match.text)))
+      if let match = matchCode(at: start, screen: screen, codes: sources.codes) {
+        if let block = match.block { found.append(block) }
         start = match.rows.upperBound + 1
       } else {
         start += 1
@@ -217,43 +275,225 @@ public enum TerminalBlocks {
     return .quote(blocks, alert: first.alert)
   }
 
-  /// The code block whose text the rows from `start` show. A whole block has a blank row or the screen's edge
-  /// above and below it, because Claude Code puts a blank line around a fenced block. A block cut by the top of
-  /// the screen starts at row 0 and shows the block's end. A block cut by the bottom ends at the last row and
-  /// shows the block's start.
-  private static func matchCode(
-    at start: Int, keys: [String], taken: [Bool], codes: [BlockSources.Keyed]
-  ) -> (rows: ClosedRange<Int>, text: String)? {
-    guard !taken[start], !keys[start].isEmpty, start == 0 || keys[start - 1].isEmpty else { return nil }
-    let last = keys.count - 1
-    func endsBlock(_ row: Int) -> Bool { !keys[row].isEmpty && (row == last || keys[row + 1].isEmpty) }
+  /// The rows of a screen, as matching code blocks reads them.
+  private struct Screen {
+    /// The rows without white space.
+    var keys: [[Character]]
+    /// The rows that show a quote.
+    var taken: [Bool]
+    var last: Int { keys.count - 1 }
 
-    var candidates: [(rows: ClosedRange<Int>, text: String, whole: Bool)] = []
+    init(_ rows: [String], taken: [Bool]) {
+      keys = rows.map { Array(ClaudeScreen.squeezed($0)) }
+      self.taken = taken
+    }
+
+    /// Whether a block that ends at `row` has a blank row or the screen's edge below it.
+    func canEnd(at row: Int) -> Bool { !keys[row].isEmpty && (row == last || keys[row + 1].isEmpty) }
+  }
+
+  /// Rows that can show `code`.
+  private struct CodeMatch {
+    var code: SourceBlock
+    var rows: ClosedRange<Int>
+    /// Whether the rows show the block's first and last line.
+    var whole: Bool
+    /// Whether a row ends in the `…` that stands for the rest of its line.
+    var cut: Bool
+    /// Whether the rows show enough of the block to pick it: all of it without a cut row, or `minimumPartial`
+    /// compared characters.
+    var enough: Bool
+    /// Whether the rows are read as those of a pane that wraps lines. The rows don't say how wide the pane was, so they
+    /// can't tell a wrapped line from two lines, or white space that wrapped from a blank line.
+    var isWrapped = false
+    /// Whether a blank row has no blank line in the block, or a blank line has no blank row.
+    var isGuess = false
+  }
+
+  /// The rows that code blocks can show from `start` on, and their block. A whole block has a blank row or the
+  /// screen's edge above and below it, because Claude Code puts a blank line around a fenced block. A block cut by the
+  /// top of the screen starts at row 0 and shows the block's end. A block cut by the bottom ends at the last row and
+  /// shows the block's start.
+  ///
+  /// Different blocks can match the same rows. A `…` can hide the part that differs. Then the rows have no block, and
+  /// no other block can match inside them. When the screen's edge hides the part that differs, the copy is a block that
+  /// shows whole, or else the newest one, and `isMermaid` is false because the drawn diagram could be another one than
+  /// the screen shows. A guess counts there too, and it is the copy only when no lines match one by one.
+  /// A wrapped block gets no diagram, because its rows can also be other lines.
+  private static func matchCode(
+    at start: Int, screen: Screen, codes: [BlockSources.Code]
+  ) -> (rows: ClosedRange<Int>, block: TerminalBlock?)? {
+    let keys = screen.keys
+    guard !screen.taken[start], !keys[start].isEmpty, start == 0 || keys[start - 1].isEmpty else { return nil }
+    let candidates = codes.flatMap { codeMatches($0, at: start, screen: screen) }
+    let all = candidates.filter(\.enough)
+    let enough = all.contains { !$0.isWrapped } ? all.filter { !$0.isGuess } : all
+    // A longer block that starts with a shorter block's text is the one the rows show.
+    let wholes = enough.filter(\.whole)
+    let pool = wholes.isEmpty ? enough : wholes
+    // Of equal matches, one line by line wins over a wrapped one, and then the newest wins.
+    guard let best = pool.max(by: { ($0.rows.count, $0.isWrapped ? 0 : 1) < ($1.rows.count, $1.isWrapped ? 0 : 1) })
+    else { return nil }
+    // The screen's edge can cut a longer block just where a whole shorter one ends, so every candidate that covers the
+    // rows counts here, also one that shows too little to be picked.
+    let fits = candidates.filter { $0.rows.count >= best.rows.count }
+    // String equality calls two spellings of a letter equal, and Mermaid can draw them differently.
+    func isBest(_ code: SourceBlock) -> Bool { code.text.unicodeScalars.elementsEqual(best.code.text.unicodeScalars) }
+    let agree = fits.allSatisfy { isBest($0.code) }
+    guard agree || !fits.contains(where: { $0.cut && $0.enough }) else {
+      return (start...fits.map(\.rows.upperBound).max()!, nil)
+    }
+    let isMermaid =
+      !best.isWrapped && agree && fits.contains { MarkdownBlock.isMermaid($0.code.language) }
+      && !canBeInside(codes.filter { !isBest($0.block) }, best.rows, screen: screen)
+    return (
+      best.rows, TerminalBlock(kind: .code, rows: best.rows, copy: .text(best.code.text), isMermaid: isMermaid)
+    )
+  }
+
+  /// Whether `rows` can be lines inside one of `codes`, with every other visible line of that code on the rows around
+  /// them. This also finds a block that is no match, such as one that both edges of the screen cut. Lines that repeat
+  /// make the search slow, so after `maximumCompared` rows that matched in vain, the answer is true.
+  private static func canBeInside(_ codes: [BlockSources.Code], _ rows: ClosedRange<Int>, screen: Screen) -> Bool {
+    var compared = 0
     for code in codes {
-      var shown = ""
-      for row in start...last {
-        if taken[row] { break }
-        shown += keys[row]
-        // Only rows from the top of the screen can show a block's end without its start.
-        let prefix = code.key.hasPrefix(shown)
-        if !prefix, start != 0 || shown.utf8.count > code.key.utf8.count { break }
-        if shown == code.key, endsBlock(row) {
-          candidates.append((start...row, code.block.text, true))
-          break
-        }
-        if start == 0, shown.count >= minimumPartial, code.key.hasSuffix(shown), endsBlock(row) {
-          candidates.append((start...row, code.block.text, false))
-        }
-        if row == last, prefix, shown.count >= minimumPartial {
-          candidates.append((start...row, code.block.text, false))
-        }
+      for line in code.lines.indices.dropLast(rows.count - 1) {
+        let offset = line - rows.lowerBound
+        let visible = max(0, -offset)...min(screen.last, code.lines.count - 1 - offset)
+        let run = visible.prefix { shownCount(of: code.lines[$0 + offset], in: screen.keys[$0]) != nil }.count
+        compared += run
+        if run == visible.count || compared > maximumCompared { return true }
       }
     }
-    // A longer block that starts with a shorter block's text is the one the rows show.
-    let wholes = candidates.filter(\.whole)
-    guard let best = (wholes.isEmpty ? candidates : wholes).max(by: { $0.rows.count < $1.rows.count }) else {
-      return nil
+    return false
+  }
+
+  /// The matches of `code` whose first row is `start`, which shows its label or its code.
+  private static func codeMatches(_ code: BlockSources.Code, at start: Int, screen: Screen) -> [CodeMatch] {
+    func matches(at first: Int) -> [CodeMatch] {
+      lineMatches(code, at: first, screen: screen) + wrappedMatches(code, at: first, screen: screen)
     }
-    return (best.rows, best.text)
+    var found = matches(at: start)
+    // Claude Code draws the label directly above the code. Only the blank lines that the code starts with can come
+    // between them.
+    guard screen.keys[start] == code.label else { return found }
+    let below = screen.keys[(start + 1)...]
+    if let first = below.prefix(code.leadingBlanks + 1).firstIndex(where: { !$0.isEmpty }) {
+      for var match in matches(at: first) {
+        match.rows = start...match.rows.upperBound
+        found.append(match)
+      }
+    } else if below.count <= code.leadingBlanks {
+      // The bottom of the screen hides all of the code, so the rows show too little to pick the block.
+      found.append(CodeMatch(code: code.block, rows: start...screen.last, whole: false, cut: false, enough: false))
+    }
+    return found
+  }
+
+  /// The matches where each row from `start` on shows one line of `code`, whole or cut at the pane's edge.
+  private static func lineMatches(
+    _ code: BlockSources.Code, at start: Int, screen: Screen
+  ) -> [CodeMatch] {
+    var origins = [0]
+    // Only rows from the top of the screen can show a block's end without its start.
+    if start == 0 { origins += code.lines.indices.dropFirst().suffix(screen.keys.count) }
+    return origins.compactMap { origin in
+      var compared = 0
+      var cut = false
+      for (row, line) in zip(start...screen.last, code.lines[origin...]) {
+        guard !screen.taken[row], let shown = shownCount(of: line, in: screen.keys[row]) else {
+          return nil
+        }
+        compared += shown.count
+        cut = cut || shown.cut
+      }
+      let end = start + code.lines.count - origin - 1
+      let atEnd = end <= screen.last
+      // Rows that miss the block's start can't also miss its end.
+      guard atEnd ? screen.canEnd(at: end) : origin == 0 else { return nil }
+      let whole = atEnd && origin == 0
+      return CodeMatch(
+        code: code.block, rows: start...min(end, screen.last), whole: whole, cut: cut,
+        enough: whole && !cut || compared >= minimumPartial)
+    }
+  }
+
+  /// How many characters of `line` the row shows, and whether the pane cut the line there. Nil when the row shows
+  /// other text.
+  private static func shownCount(
+    of line: BlockSources.Line, in row: [Character]
+  ) -> (count: Int, cut: Bool)? {
+    if row == line.key { return (row.count, false) }
+    // A cut adds one `…`, or two when a wide character meets the pane's edge. It can hide only the white space at the
+    // line's end.
+    for added in 1...2 where row.count > added && row.suffix(added).allSatisfy({ $0 == "…" }) {
+      let shown = row.dropLast(added)
+      if line.key.starts(with: shown) {
+        guard shown.count < line.key.count || line.endsInWhiteSpace else { continue }
+        return (shown.count, true)
+      }
+      // The cut can fall between two regional indicators, which are one character in the key.
+      if line.key.lazy.flatMap(\.unicodeScalars).starts(with: shown.lazy.flatMap(\.unicodeScalars)) {
+        return (shown.count, true)
+      }
+    }
+    return nil
+  }
+
+  /// The matches where the rows from `start` on show the lines of `code`, each wrapped to one or more rows. White space
+  /// can wrap to a row of its own, so the blank rows say nothing about the blank lines.
+  private static func wrappedMatches(
+    _ code: BlockSources.Code, at start: Int, screen: Screen
+  ) -> [CodeMatch] {
+    var origins = [0]
+    if start == 0 {
+      // The rows down to the block's end show its last characters.
+      var shown = 0
+      for row in screen.keys.indices {
+        shown += screen.keys[row].count
+        if screen.taken[row] || shown >= code.key.count { break }
+        if screen.canEnd(at: row) { origins.append(code.key.count - shown) }
+      }
+    }
+    return origins.compactMap { wrappedMatch(code, from: $0, at: start, screen: screen) }
+  }
+
+  /// The match whose text starts at `origin` in the key of `code`.
+  private static func wrappedMatch(
+    _ code: BlockSources.Code, from origin: Int, at start: Int, screen: Screen
+  ) -> CodeMatch? {
+    var position = origin
+    var line = origin == 0 ? 0 : (code.lineEnds.lastIndex { $0 <= origin } ?? -1) + 1
+    var blankRows = 0
+    var isGuess = false
+    func match(to row: Int, atEnd: Bool) -> CodeMatch {
+      let whole = atEnd && origin == 0
+      return CodeMatch(
+        code: code.block, rows: start...row, whole: whole, cut: false,
+        enough: whole || position - origin >= minimumPartial, isWrapped: true, isGuess: isGuess)
+    }
+    for row in start...screen.last {
+      let text = screen.keys[row]
+      if screen.taken[row] { return nil }
+      if text.isEmpty {
+        blankRows += 1
+        continue
+      }
+      var blankLines = 0
+      while code.lineEnds[line] <= position {
+        line += 1
+        if code.lines[line].key.isEmpty { blankLines += 1 }
+      }
+      isGuess = isGuess || blankRows != blankLines
+      blankRows = 0
+      // A row shows text of one line.
+      guard position + text.count <= code.lineEnds[line], code.key[position...].starts(with: text) else { return nil }
+      position += text.count
+      if position == code.key.count { return screen.canEnd(at: row) ? match(to: row, atEnd: true) : nil }
+    }
+    let blankLines = code.lines[(line + 1)...].prefix { $0.key.isEmpty }.count
+    isGuess = isGuess || blankRows > (code.lineEnds[line] == position ? blankLines : 0)
+    // Rows that miss the block's start can't also miss its end.
+    return origin == 0 ? match(to: screen.last, atEnd: false) : nil
   }
 }
