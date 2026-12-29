@@ -16,10 +16,22 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
     var name: String?
     /// nil while the run hasn't ended.
     var conclusion: String?
+    /// The check's own text, which only the list of failed runs has.
+    var title: String?
+    var summary: String?
 
-    init(_ name: String?, _ conclusion: String?) {
+    init(_ name: String?, _ conclusion: String?, title: String? = nil, summary: String? = nil) {
       self.name = name
       self.conclusion = conclusion
+      self.title = title
+      self.summary = summary
+    }
+
+    /// A failed run that reports that it waits for `owner`.
+    static func waiting(for owner: String, name: String = signOff) -> Run {
+      Run(
+        name, "FAILURE", title: "Needs approval from \(owner) (required in owners.yaml)",
+        summary: ownerSummary([OwnerRow(owner)]))
     }
   }
 
@@ -69,7 +81,10 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       let all = runs.map { run -> JSON in ["name": text(run.name), "conclusion": text(run.conclusion)] }
       let failed = (runs + unread).filter { GitHub.failingConclusions.contains($0.conclusion ?? "") }.map {
         run -> JSON in
-        ["name": text(run.name), "conclusion": text(run.conclusion), "isRequired": true]
+        [
+          "name": text(run.name), "conclusion": text(run.conclusion), "isRequired": true, "title": text(run.title),
+          "summary": text(run.summary),
+        ]
       }
       return [
         "databaseId": number(id), "app": app, "status": .string(status), "conclusion": text(conclusion),
@@ -847,6 +862,100 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
     #expect(try Self.read(commit, configured).approval == nil)
   }
 
+  // MARK: The owners that the failed runs report
+
+  static let platformRun = Run.waiting(for: "@acme/platform")
+  static let dataRun = Run.waiting(for: "@acme/data")
+  /// A failed run whose table is valid and whose title gives no owners.
+  static let unreadableRun = Run(
+    signOff, "FAILURE", title: "Cannot check the required approvals: the request timed out",
+    summary: ownerSummary([OwnerRow("@acme/platform")]))
+
+  /// Each commit has a gap, and `ownerLines` of the gap's owners.
+  static let reported: [(Commit, [String]?)] = [
+    (
+      Commit(testDescription: "one failed run", suites: [passingSuite, CheckSuite(1, [platformRun])]),
+      ["@acme/platform: waiting"]
+    ),
+    (
+      Commit(
+        testDescription: "two failed runs, of which the later one counts",
+        suites: [CheckSuite(1, [platformRun]), CheckSuite(2, [dataRun])]),
+      ["@acme/data: waiting"]
+    ),
+    (
+      Commit(
+        testDescription: "two failed runs, with the later one first in the response",
+        suites: [CheckSuite(2, [dataRun]), CheckSuite(1, [platformRun])]),
+      ["@acme/data: waiting"]
+    ),
+    (
+      Commit(
+        testDescription: "a run that failed again after a pass",
+        suites: [CheckSuite(1, [platformRun]), CheckSuite(2, [Run(signOff, "SUCCESS")]), CheckSuite(3, [dataRun])]),
+      ["@acme/data: waiting"]
+    ),
+    (
+      Commit(
+        testDescription: "a later run that has not ended",
+        suites: [CheckSuite(1, [platformRun]), CheckSuite(2, [Run(signOff, nil)])]),
+      ["@acme/platform: waiting"]
+    ),
+    (
+      Commit(
+        testDescription: "a failed run that only the list of failed runs names",
+        suites: [CheckSuite(1, [Run("Build", "SUCCESS")], unread: [platformRun])]),
+      ["@acme/platform: waiting"]
+    ),
+    (
+      Commit(
+        testDescription: "two approval checks",
+        suites: [CheckSuite(1, [platformRun, .waiting(for: "@acme/data", name: securitySignOff)])]),
+      ["@acme/data: waiting", "@acme/platform: waiting"]
+    ),
+    (
+      Commit(
+        testDescription: "two approval checks, of which one passed again",
+        suites: [
+          CheckSuite(1, [platformRun, .waiting(for: "@acme/data", name: securitySignOff)]),
+          CheckSuite(2, [Run(signOff, "SUCCESS")]),
+        ]),
+      ["@acme/data: waiting"]
+    ),
+    (
+      Commit(
+        testDescription: "a later run that gives no owners, after one that does",
+        suites: [CheckSuite(1, [platformRun]), CheckSuite(2, [unreadableRun])]), nil
+    ),
+    (
+      Commit(
+        testDescription: "two approval checks, of which one gives no owners",
+        suites: [CheckSuite(1, [unreadableRun, .waiting(for: "@acme/data", name: securitySignOff)])]),
+      ["@acme/data: waiting"]
+    ),
+    (
+      Commit(
+        testDescription: "a later suite whose run list is cut, beside a failed status",
+        suites: [CheckSuite(1, [platformRun]), CheckSuite(2, [Run("Build", "SUCCESS")], isCut: true)],
+        statuses: [(signOff, "FAILURE")]), nil
+    ),
+    (Commit(testDescription: "a run without a title or summary", suites: [signOffSuite]), nil),
+    (Commit(testDescription: "a failed status", suites: [passingSuite], statuses: [(signOff, "FAILURE")]), nil),
+    (
+      Commit(
+        testDescription: "a failed status whose check passed again",
+        suites: [CheckSuite(1, [platformRun]), CheckSuite(2, [Run(signOff, "SUCCESS")])],
+        statuses: [(signOff, "FAILURE")]), nil
+    ),
+  ]
+
+  @Test(arguments: ApprovalGapTests.reported)
+  func theGapHasTheOwnersOfTheChecksThatStillFail(_ commit: Commit, _ owners: [String]?) throws {
+    let gap = try #require(try Self.read(commit, configured).approval)
+
+    #expect(ownerLines(gap.owners) == owners)
+  }
+
   // MARK: Suites that the response does not place
 
   /// A response without errors has these ids. sbd checks them once, so that no later rule compares a missing id.
@@ -927,6 +1036,7 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
       "status @include(if: $approval) conclusion @include(if: $approval)",
       "workflowRun @include(if: $approval) { event workflow { databaseId } }",
       "all: checkRuns(first: 100) @include(if: $approval) { pageInfo { hasNextPage } nodes { name conclusion } }",
+      "title @include(if: $approval)", "summary @include(if: $approval)",
     ] {
       #expect(query.contains(field), "\(field)")
     }
@@ -937,6 +1047,7 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
   static let all: [Commit] = [
     classified, refused, cutRuns, unsafeCutRuns, bothEnds, unplaced, withoutASource, replaced, notReplaced,
     replacedBySuite, afterAReplacement, notReplacedBySuite, stillFailed, passedAgain,
+    reported.map(\.0),
   ].flatMap { $0 }
 
   /// The Trunk rule reads `failed`, so a failed status in it would change repos without the setting.
@@ -969,11 +1080,19 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
     #expect(read.failed.map(\.name) == ["Lint"])
   }
 
+  @Test func aGapRecordedBeforeItsOwnersHasNone() throws {
+    let gap = try JSONCoding.decode(ApprovalGap.self, from: #"{"checks": ["Team sign-off"], "others": "SUCCESS"}"#)
+
+    #expect(gap == ApprovalGap(checks: [signOff], others: "SUCCESS"))
+    #expect(gap.owners == nil)
+  }
+
   @Test(arguments: ["SUCCESS", "PENDING", nil] as [String?])
   func aGapSurvivesARoundTrip(_ others: String?) throws {
     let read = FailedChecks(
       failed: [FailedCheck(name: signOff, conclusion: "FAILURE", required: true)], onlyCancelled: false,
-      approval: ApprovalGap(checks: [signOff], others: others))
+      approval: ApprovalGap(
+        checks: [signOff], others: others, owners: [CodeOwnerGroup(owners: ["@acme/platform"], approved: false)]))
 
     #expect(try JSONCoding.convert(read, to: FailedChecks.self) == read)
   }
