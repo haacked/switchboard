@@ -1705,9 +1705,58 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
       service.queue.sync { service.superviseSites(now: nowMs()) }
       #expect(waitUntil(seconds: 10) { service.queue.sync { service.claudeState("s1") } == .stopped })
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+      #expect(try launches(service) == 0, "the start didn't wait before its next try on the same connection")
+      service.queue.sync { service.runQueuedStarts(now: nowMs() + Service.relaunchRetryMs) }
 
       #expect(try entry(service).queuedSince == nil)
       #expect(try launches(service) == 1)
+    }
+  }
+
+  /// A try can hold the state queue until its command times out.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartThatGotNoAnswerWaitsLongerBeforeEachTryOnTheSameConnection() throws {
+    try withQueuedStart(.missing, script: "exit 143") { service, facts in
+      func planned(at now: Int64, _ change: (inout Service.Entry) -> Void = { _ in }) throws -> [String] {
+        try service.queue.sync {
+          var read = Service.Snapshot()
+          read.taken = nowMs() + 1_000
+          read.connection = facts.epoch
+          service.install(read, onSite: .host("mini"))
+          let before = try #require(service.entries["s1"])
+          defer { service.entries["s1"] = before }
+          change(&service.entries["s1"]!)
+          return service.livePlan(onHost: "mini", now: now).starts
+        }
+      }
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+      let first = try #require(try entry(service).unansweredStart)
+      let connection = try #require(first.connection)
+
+      #expect(first.delayMs == Service.relaunchRetryMs)
+      #expect(try planned(at: first.at + first.delayMs - 1) == [])
+      #expect(try planned(at: first.at + first.delayMs) == ["s1"])
+      #expect(try planned(at: first.at + 2) { $0.jumpedAt = first.at + 1 } == ["s1"], "the user asked again")
+      #expect(try planned(at: first.at + 1) { $0.unansweredStart?.connection = connection + 1 } == ["s1"])
+
+      service.queue.sync { service.runQueuedStarts(now: first.at + first.delayMs) }
+      #expect(try entry(service).unansweredStart?.delayMs == 2 * Service.relaunchRetryMs)
+    }
+  }
+
+  /// A start that only waits for a slot needs no read of its host each second.
+  @Test(.timeLimit(.minutes(1)))
+  func onlyAQueuedStartWithAnUnknownStateMakesSbdReadTheHost() throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, _ in
+      func reads() -> Bool {
+        service.queue.sync {
+          service.superviseSites(now: nowMs())
+          return service.siteStates[.host("mini")]?.reading == true
+        }
+      }
+      #expect(!reads())
+      service.queue.sync { service.install(nil, onSite: .host("mini")) }
+      #expect(reads())
     }
   }
 

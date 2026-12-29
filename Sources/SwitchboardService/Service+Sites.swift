@@ -332,8 +332,8 @@ extension Service {
   /// Connects each host that a session needs and whose link is disconnected. It records `link_down` for the
   /// sessions of each host that sbd has not read on the link's current connection. For a connected host, it
   /// starts the reconcile when the connection has none, and otherwise reads the panes and processes when the
-  /// host has a started session or a queued start. Both run off the state queue, one at a time per host. `tick` and
-  /// `load` call it.
+  /// host has a started session, or a queued start whose claude sbd can't tell to be stopped. Both run off the state
+  /// queue, one at a time per host. `tick` and `load` call it.
   func superviseSites(now: Int64) {
     var atSites: [SiteKey: [Entry]] = [:]
     for e in entries.values {
@@ -386,10 +386,10 @@ extension Service {
         }
         continue
       }
-      // A box's creation runs its commands on the same shell. A read that times out behind one discards the snapshot
-      // that the creation's queued start needs.
-      let startWaits = !creationOwns(key) && sessions.contains { $0.queuedSince != nil }
-      guard startWaits || sessions.contains(where: { $0.session.started }) else { continue }
+      // The commands of a box's creation run on the same shell, and no session can start there until it ends.
+      guard !creationOwns(key), sessions.contains(where: { $0.session.started || queuedStartNeedsRead($0) }) else {
+        continue
+      }
       siteStates[key, default: SiteState()].reading = true
       DispatchQueue.global().async { [self] in
         var snapshot: Snapshot?

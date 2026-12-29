@@ -156,6 +156,8 @@ public final class Service {
     /// When the user opened the stopped session, which starts it ahead of
     /// every queued start. A start of claude clears it.
     var jumpedAt: Int64?
+    /// The last try of the queued start that got no answer from the host. It is cleared with `queuedSince`.
+    var unansweredStart: UnansweredStart?
     /// Set when a running claude's MCP servers changed. `applyMCPChanges`
     /// relaunches claude once it can take the change.
     var mcpRelaunch: MCPRelaunch?
@@ -219,6 +221,15 @@ public final class Service {
     var launch: Int64?
     var error: String
     /// How long the tick waits before it tries again.
+    var delayMs: Int64
+  }
+
+  /// A try of a queued start to which the host gave no answer.
+  struct UnansweredStart {
+    var at: Int64
+    /// The connection of the host's link at the try. A new connection tries again without the delay.
+    var connection: Int?
+    /// How long the live plan waits before it tries again on the same connection.
     var delayMs: Int64
   }
 
