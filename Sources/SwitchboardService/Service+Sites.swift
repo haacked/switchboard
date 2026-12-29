@@ -17,7 +17,8 @@ struct SiteState {
   var idleRead = false
   /// The last answered snapshot. A session reads it only on the connection that answered it.
   var snapshot: Service.Snapshot?
-  /// When sbd last started or killed a pane at the site. An older snapshot can't replace the site's.
+  /// When sbd last started or killed a pane at the site, or got no answer to a queued start there. An older snapshot
+  /// can't replace the site's.
   var paneChangedAt: Int64?
   /// The site's reconcile or snapshot read runs off the state queue.
   var reading = false
@@ -265,12 +266,15 @@ extension Service {
     if wasUnread, currentSnapshot(onSite: key) != nil { deliverPending(onSite: key) }
   }
 
-  /// Notes the read's time for each session of the site whose claude it shows. `Snapshot.taken` can't say that later,
+  /// Notes the read's time for each session of the site whose claude it shows, and saves that its conversation started.
+  /// `Snapshot.taken` can't say that later,
   /// because `markStarting` and `markKilled` move it without a read.
   func noteSeenRunning(_ s: Snapshot, onSite key: SiteKey?) {
     for id in s.claudePids.keys
     where entries[id]?.session.siteKey == key && s.panes[paneName(id, .claude)]?.dead == false {
       entries[id]?.seenRunning = s.taken
+      // The answer to the start and claude's SessionStart can both be lost.
+      noteStarted(id, at: entries[id]?.unansweredStart?.at ?? s.taken)
     }
   }
 
@@ -331,7 +335,8 @@ extension Service {
   /// Connects each host that a session needs and whose link is disconnected. It records `link_down` for the
   /// sessions of each host that sbd has not read on the link's current connection. For a connected host, it
   /// starts the reconcile when the connection has none, and otherwise reads the panes and processes when the
-  /// host has a started session. Both run off the state queue, one at a time per host. `tick` and `load` call it.
+  /// host has a started session, or a queued start whose claude sbd can't tell to be stopped. Both run off the state
+  /// queue, one at a time per host. `tick` and `load` call it.
   func superviseSites(now: Int64) {
     var atSites: [SiteKey: [Entry]] = [:]
     for e in entries.values {
@@ -384,7 +389,10 @@ extension Service {
         }
         continue
       }
-      guard sessions.contains(where: { $0.session.started }) else { continue }
+      // The commands of a box's creation run on the same shell, and no session can start there until it ends.
+      guard !creationOwns(key), sessions.contains(where: { $0.session.started || queuedStartNeedsRead($0) }) else {
+        continue
+      }
       siteStates[key, default: SiteState()].reading = true
       DispatchQueue.global().async { [self] in
         var snapshot: Snapshot?

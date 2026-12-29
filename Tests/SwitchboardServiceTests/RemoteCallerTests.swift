@@ -1631,6 +1631,336 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
   }
 }
 
+/// A start that the live cap queued on a host, whose tmux command that starts the pane gets no answer.
+@Suite struct RemoteQueuedStartTests {
+  /// Whether the session has a Claude pane, which decides the tmux command that starts claude.
+  enum Pane: CaseIterable {
+    case missing, dead
+
+    var command: String { self == .missing ? "new-session" : "respawn-pane" }
+  }
+
+  /// A site whose tmux runs `script` for the command of `pane` that starts claude, with s1's start queued there.
+  private func withQueuedStart(
+    _ pane: Pane, script: String, config: [String: JSON] = [:], _ body: (Service, BoxFacts) throws -> Void
+  ) throws {
+    let folder = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let tmux = """
+      case " $* " in
+      *" \(pane.command) "*)
+        \(script)
+        ;;
+      *" display-message "*) echo '%1:00' ;;
+      esac
+      exit 0
+      """
+    try writeStub("\(folder)/tmux", tmux)
+    try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: config) { _, service, facts in
+      let cwd = "\(facts.home)/work"
+      try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+      var entry = Service.Entry(session: remoteSession("s1", cwd: cwd))
+      entry.session.started = false
+      entry.queuedSince = 1_000
+      entry.queuedTrigger = .open
+      entry.jumpedAt = 2_000
+      var read = Service.Snapshot()
+      if pane == .dead { read.panes["s1-claude"] = PaneRow(pid: 0, dead: true, clients: 0) }
+      hold(entry, in: service, facts, snapshot: read)
+      try body(service, facts)
+    }
+  }
+
+  private func entry(_ service: Service) throws -> Service.Entry {
+    try #require(service.queue.sync { service.entries["s1"] })
+  }
+
+  private func launches(_ service: Service, of id: String = "s1") throws -> Int {
+    try service.queue.sync { try service.store.events(session: id).filter { $0.kind == "started" }.count }
+  }
+
+  private func recordedStarts(_ service: Service) throws -> [Int64] {
+    try service.queue.sync { try service.store.sessionStarts(since: 0, kind: .work) }
+  }
+
+  /// A status of 143 is what the host's timeout gives.
+  @Test(.timeLimit(.minutes(1)), arguments: Pane.allCases)
+  func aStartWhoseTmuxCommandGotNoAnswerKeepsItsPlace(pane: Pane) throws {
+    try withQueuedStart(pane, script: "exit 143") { service, _ in
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == 1_000)
+      #expect(e.queuedTrigger == .open)
+      #expect(e.jumpedAt == 2_000)
+      #expect(try launches(service) == 0)
+      #expect(service.queue.sync { service.claudeState("s1") } == .unknown, "sbd would try again on the same read")
+    }
+  }
+
+  /// The link stays up and no session of the site has started, so only the queued start makes sbd read the host.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhoseAnswerGotLostRunsAfterTheNextReadOnTheSameConnection() throws {
+    try withQueuedStart(.missing, script: "[ -e \"$0.answers\" ] || exit 143") { service, facts in
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+      #expect(try launches(service) == 0)
+
+      try Data().write(to: URL(fileURLWithPath: "\(facts.tmux).answers"))
+      service.queue.sync { service.superviseSites(now: nowMs()) }
+      #expect(waitUntil(seconds: 10) { service.queue.sync { service.claudeState("s1") } == .stopped })
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+      #expect(try launches(service) == 0, "the start didn't wait before its next try on the same connection")
+      service.queue.sync { service.runQueuedStarts(now: nowMs() + Service.relaunchRetryMs) }
+
+      #expect(try entry(service).queuedSince == nil)
+      #expect(try launches(service) == 1)
+    }
+  }
+
+  /// A try can hold the state queue until its command times out.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartThatGotNoAnswerWaitsLongerBeforeEachTryOnTheSameConnection() throws {
+    try withQueuedStart(.missing, script: "exit 143") { service, facts in
+      func planned(at now: Int64, _ change: (inout Service.Entry) -> Void = { _ in }) throws -> [String] {
+        try service.queue.sync {
+          var read = Service.Snapshot()
+          read.taken = nowMs() + 1_000
+          read.connection = facts.epoch
+          service.install(read, onSite: .host("mini"))
+          let before = try #require(service.entries["s1"])
+          defer { service.entries["s1"] = before }
+          change(&service.entries["s1"]!)
+          return service.livePlan(onHost: "mini", now: now).starts
+        }
+      }
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+      let first = try #require(try entry(service).unansweredStart)
+      let connection = try #require(first.connection)
+
+      #expect(first.delayMs == Service.relaunchRetryMs)
+      #expect(try planned(at: first.at + first.delayMs - 1) == [])
+      #expect(try planned(at: first.at + first.delayMs) == ["s1"])
+      #expect(try planned(at: first.at + 2) { $0.jumpedAt = first.at + 1 } == ["s1"], "the user asked again")
+      #expect(try planned(at: first.at + 1) { $0.unansweredStart?.connection = connection + 1 } == ["s1"])
+
+      service.queue.sync { service.runQueuedStarts(now: first.at + first.delayMs) }
+      #expect(try entry(service).unansweredStart?.delayMs == 2 * Service.relaunchRetryMs)
+    }
+  }
+
+  /// A start that only waits for a slot needs no read of its host each second.
+  @Test(.timeLimit(.minutes(1)))
+  func onlyAQueuedStartWithAnUnknownStateMakesSbdReadTheHost() throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, _ in
+      func reads() -> Bool {
+        service.queue.sync {
+          service.superviseSites(now: nowMs())
+          return service.siteStates[.host("mini")]?.reading == true
+        }
+      }
+      #expect(!reads())
+      service.queue.sync { service.install(nil, onSite: .host("mini")) }
+      #expect(reads())
+    }
+  }
+
+  /// The tick starts a read of the host just before it runs the queued starts.
+  @Test(.timeLimit(.minutes(1)))
+  func aReadThatBeganBeforeTheLostAnswerDecidesNothing() throws {
+    try withQueuedStart(.missing, script: "exit 143") { service, facts in
+      var early = Service.Snapshot()
+      early.taken = nowMs()
+      early.connection = facts.epoch
+      service.queue.sync {
+        service.runQueuedStarts(now: nowMs())
+        service.install(early, onSite: .host("mini"))
+      }
+
+      #expect(service.queue.sync { service.claudeState("s1") } == .unknown)
+    }
+  }
+
+  /// A start that fails before tmux runs must not lend its jump to a later automatic start.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhoseFolderIsGoneLeavesTheQueueWithItsJump() throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      try FileManager.default.removeItem(atPath: "\(facts.home)/work")
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil && e.queuedTrigger == nil && e.jumpedAt == nil)
+      #expect(try launches(service) == 0)
+    }
+  }
+
+  /// tmux answered, so another try would fail the same way.
+  @Test(.timeLimit(.minutes(1)), arguments: Pane.allCases)
+  func aStartThatTmuxRefusedLeavesTheQueue(pane: Pane) throws {
+    try withQueuedStart(pane, script: "echo 'no space for a pane' >&2; exit 1") { service, _ in
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil)
+      #expect(try launches(service) == 0)
+    }
+  }
+
+  /// Claude runs once tmux answered the start. A later command of the start that gets no answer changes nothing.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartThatTmuxAnsweredCountsWhenALaterCommandGetsNoAnswer() throws {
+    try withQueuedStart(.missing, script: "exit 0 ;;\n  *\" update-environment \"*) exit 143") { service, _ in
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil)
+      #expect(try launches(service) == 1)
+    }
+  }
+
+  /// The first read after a lost answer can show the pane before claude's process. The session then holds its own
+  /// slot, so its start neither runs again nor takes a slot from another session.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhosePaneIsStartingWaitsAndTakesNoOtherSlot() throws {
+    try withQueuedStart(.missing, script: "exit 0", config: ["liveCap": 2]) { service, facts in
+      var read = Service.Snapshot()
+      read.panes = ["s1-claude": live(4_242), "s2-claude": live(4_243)]
+      read.claudePids = ["s2": 4_244]
+      // The cap could stop s2 for another start, because s2 is live and idle.
+      var idle = Service.Entry(session: remoteSession("s2", cwd: "\(facts.home)/work"))
+      idle.facts.live = true
+      hold(idle, in: service, facts, snapshot: read)
+
+      let plan = service.queue.sync { service.livePlan(onHost: "mini", now: nowMs()) }
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      #expect(plan.starts.isEmpty && plan.stops.isEmpty)
+      let e = try entry(service)
+      #expect(e.queuedSince == 1_000)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhoseClaudeRunsLeavesTheQueueWithItsJump() throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      var read = Service.Snapshot()
+      read.panes = ["s1-claude": live(4_242)]
+      read.claudePids = ["s1": 4_243]
+      hold(try entry(service), in: service, facts, snapshot: read)
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil && e.queuedTrigger == nil && e.jumpedAt == nil)
+      #expect(try launches(service) == 0)
+    }
+  }
+
+  /// What sbd knew before a read showed the session's claude running.
+  enum Before: CaseIterable {
+    case unansweredTry, openOfUnreadHost, directLaunch, alreadyStarted
+  }
+
+  /// The answer to the start and claude's SessionStart can both get lost. The next launch then has to resume.
+  @Test(.timeLimit(.minutes(1)), arguments: Before.allCases)
+  func aReadThatShowsClaudeRunningSavesTheSessionAsStarted(before: Before) throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      var queued = try entry(service)
+      queued.session.started = before == .alreadyStarted
+      if before == .unansweredTry {
+        queued.unansweredStart = Service.UnansweredStart(
+          at: 5_000, connection: facts.epoch, delayMs: Service.relaunchRetryMs)
+      }
+      if before == .directLaunch { queued.queuedSince = nil }
+      var read = Service.Snapshot()
+      read.panes = ["s1-claude": live(4_242)]
+      read.claudePids = ["s1": 4_243]
+      let began = nowMs()
+      hold(queued, in: service, facts, snapshot: read)
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let e = try entry(service)
+      #expect(e.queuedSince == nil && e.unansweredStart == nil)
+      #expect(e.session.started)
+      let starts = try recordedStarts(service)
+      switch before {
+      case .unansweredTry: #expect(starts == [5_000])
+      case .openOfUnreadHost, .directLaunch: #expect(starts.count == 1 && starts[0] >= began, "\(starts)")
+      case .alreadyStarted: #expect(starts.isEmpty)
+      }
+    }
+  }
+
+  /// A hook that the host kept while the link was down arrives with the time at which claude started.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aSessionStartHookSavesTheStartAtTheHooksTime(replayed: Bool) throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, _ in
+      // A later event of the session raises the time of the replayed one.
+      let later = nowMs() - 1_000
+      let id = try #require(HostEventID(String(format: "%020lld", 5_000) + "-1-abcd"))
+      let payload: JSON = ["hook_event_name": "SessionStart", "session_id": "u-s1"]
+      let began = nowMs()
+
+      let recorded = try service.queue.sync {
+        try service.hook(
+          ["session": "s1", "payload": payload],
+          stamp: replayed ? HostEventStamp(id: id, site: .host("mini"), t: later, raisedFrom: 5_000) : nil)
+      }
+
+      #expect(recorded != nil)
+      #expect(try entry(service).session.started)
+      let starts = try recordedStarts(service)
+      if replayed {
+        #expect(starts == [5_000])
+      } else {
+        #expect(starts.count == 1 && starts[0] >= began, "\(starts)")
+      }
+    }
+  }
+
+  /// s1 is first in the plan, because the user opened it. sbd sends no command to a start whose site an earlier
+  /// start of the same run left unread, so that start has no try to wait after.
+  @Test(.timeLimit(.minutes(1)), arguments: ["s1", "s2"])
+  func onlyTheStartThatGotNoAnswerWaitsBeforeItsNextTry(silent: String) throws {
+    let script = "case \"$*\" in *\(silent)-claude*) exit 143 ;; esac"
+    try withQueuedStart(.missing, script: script) { service, facts in
+      let cwd = "\(facts.home)/other"
+      try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+      var second = Service.Entry(session: remoteSession("s2", cwd: cwd))
+      second.session.started = false
+      second.queuedSince = 3_000
+      second.queuedTrigger = .send
+      hold(second, in: service, facts)
+      #expect(service.queue.sync { service.livePlan(onHost: "mini", now: nowMs()).starts } == ["s1", "s2"])
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      let entries = service.queue.sync { service.entries }
+      let unanswered = try #require(entries[silent])
+      #expect(unanswered.queuedSince != nil && unanswered.unansweredStart != nil)
+      #expect(try launches(service, of: silent) == 0)
+      if silent == "s1" {
+        let other = try #require(entries["s2"])
+        #expect(other.queuedSince == 3_000 && other.queuedTrigger == .send)
+        #expect(other.unansweredStart == nil, "sbd sent s2's start no command")
+        #expect(try launches(service, of: "s2") == 0)
+        let planned = service.queue.sync {
+          var read = Service.Snapshot()
+          read.taken = nowMs() + 1_000
+          read.connection = facts.epoch
+          service.install(read, onSite: .host("mini"))
+          return service.livePlan(onHost: "mini", now: nowMs()).starts
+        }
+        #expect(planned == ["s2"])
+      } else {
+        #expect(entries["s1"]?.queuedSince == nil)
+        #expect(try launches(service, of: "s1") == 1)
+      }
+    }
+  }
+}
+
 /// A link at the box's folder, its `sessions`, or a launcher folder would lead the write of claude.sh into the
 /// folder that it leads to.
 @Suite struct RemoteLauncherLinkTests {

@@ -303,6 +303,88 @@ private struct OnHost {
     #expect(try !sbd.capStops(a.id).isEmpty)
   }
 
+  /// When the link drops during the tmux command that starts a queued session's pane.
+  enum Drop: String, CaseIterable {
+    case beforeTmuxRan = "before"
+    case afterTmuxRan = "after"
+  }
+
+  /// Puts a tmux on the box that ends the link once, at a start of a pane. The home's `start-drop` file holds the pid
+  /// of the ssh master to kill, and whether to kill it before or after the real tmux ran. The `start-status` file
+  /// then holds the real tmux's exit status, or `skipped`.
+  private func installDroppingTmux(_ sbd: Instance) throws {
+    let tmux = try #require(findExecutable("tmux"))
+    try sbd.writeBoxProgram(
+      "tmux",
+      """
+      #!/bin/sh
+      home='\(sbd.home.path)'
+      case " $* " in
+      *" new-session "* | *" respawn-pane "*)
+        if [ -e "$home/start-drop" ]; then
+          read -r when master <"$home/start-drop"
+          mv "$home/start-drop" "$home/start-dropped"
+          status=skipped
+          [ "$when" = before ] || { '\(tmux)' "$@"; status=$?; }
+          echo "$status" >"$home/start-status"
+          kill -KILL "$master"
+          exit 0
+        fi
+        ;;
+      esac
+      exec '\(tmux)' "$@"
+
+      """)
+  }
+
+  /// The answer to the start never arrives, so sbd can't tell whether claude runs until it reads the host again.
+  @Test(arguments: Drop.allCases, [nil, "hello"])
+  func aQueuedStartWhoseLinkDropsPartwayRunsOnceAfterTheReconnect(drop: Drop, prompt: String?) throws {
+    let sbd = try Instance.remote(host: ["liveCap": 1], boxBin: true, startingSbd: false)
+    try installDroppingTmux(sbd)
+    try sbd.startSbd()
+    let a = try busyOnHost(sbd, "a", seconds: 120)
+    try sbd.makeBoxFolder("b")
+    let summary = try sbd.newOnHost("~/b", "--name", "b")
+    let b = OnHost(id: try sbd.id(of: summary), claudeSessionId: try #require(summary["claudeSessionId"]?.string))
+    try waitForQueued(sbd, b.id)
+    if let prompt { try sbd.sb("send", b.id, prompt) }
+
+    let master = try #require(try sbd.sshStubPid(Instance.boxDestination))
+    try sbd.setSSHStub("refuse", refusal + "\n")
+    try "\(drop.rawValue) \(master)\n".write(
+      toFile: "\(sbd.home.path)/start-drop", atomically: true, encoding: .utf8)
+    try sbd.sb("stop", a.id)
+    try sbd.waitFor("the link to drop during b's start", timeout: 30) {
+      FileManager.default.fileExists(atPath: "\(sbd.home.path)/start-dropped")
+    }
+    try sbd.waitForHost("mini", "mini's link to be unreachable") { $0.link == .unreachable }
+    #expect(ids(try hostRow(sbd), "queued") == [b.id])
+    // The after case needs a pane that tmux started before the link dropped.
+    let status = try String(contentsOfFile: "\(sbd.home.path)/start-status", encoding: .utf8)
+    #expect(status == (drop == .beforeTmuxRan ? "skipped\n" : "0\n"))
+
+    try sbd.restoreLink()
+    try sbd.waitFor(b.id, "b's claude after the reconnect", timeout: 60) {
+      $0.claudePid != nil && (prompt == nil || $0.lastReply == "Done: hello")
+    }
+    try sbd.waitFor("b's start to leave the queue") { ids(try hostRow(sbd), "queued").isEmpty }
+    if prompt == nil {
+      try sbd.sb("send", b.id, "hello")
+      try sbd.waitFor(b.id, "b's first reply", timeout: 30) { $0.lastReply == "Done: hello" }
+    }
+    func runs() -> [String] { sbd.boxStubArgs().filter { $0.contains(b.claudeSessionId) } }
+    #expect(runs().count == 1, "\(runs())")
+    #expect(try sbd.events(b.id).filter { $0.kind == "UserPromptSubmit" }.count == 1)
+
+    // A conversation that sbd doesn't know as started would get `--session-id`, which claude refuses here.
+    try sbd.sb("stop", b.id)
+    try sbd.waitFor(b.id, "b to stop", timeout: 30) { $0.claudePid == nil && !$0.live }
+    try sbd.sb("send", b.id, "again")
+    try sbd.waitFor(b.id, "b's reply after the resume", timeout: 30) { $0.lastReply == "Done: again" }
+    #expect(runs().last?.hasPrefix("--resume \(b.claudeSessionId)") == true, "\(runs())")
+  }
+
   /// Sessions on a host that sbd can't read once held a slot of this Mac's cap each.
   @Test(arguments: [false, true])
   func sessionsOnADisconnectedHostDoNotHoldTheMacsSlots(running: Bool) throws {

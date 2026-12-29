@@ -156,6 +156,8 @@ public final class Service {
     /// When the user opened the stopped session, which starts it ahead of
     /// every queued start. A start of claude clears it.
     var jumpedAt: Int64?
+    /// The last try of the queued start that got no answer from the host. It is cleared with `queuedSince`.
+    var unansweredStart: UnansweredStart?
     /// Set when a running claude's MCP servers changed. `applyMCPChanges`
     /// relaunches claude once it can take the change.
     var mcpRelaunch: MCPRelaunch?
@@ -219,6 +221,15 @@ public final class Service {
     var launch: Int64?
     var error: String
     /// How long the tick waits before it tries again.
+    var delayMs: Int64
+  }
+
+  /// A try of a queued start to which the host gave no answer.
+  struct UnansweredStart {
+    var at: Int64
+    /// The connection of the host's link at the try. A new connection tries again without the delay.
+    var connection: Int?
+    /// How long the live plan waits before it tries again on the same connection.
     var delayMs: Int64
   }
 
@@ -1658,6 +1669,9 @@ public final class Service {
     var answer: JSON = [:]
     switch kind {
     case "SessionStart":
+      // The answer to the launch can get lost while claude runs. Without this record, the next launch passes
+      // `--session-id`, which claude refuses for a conversation that exists.
+      noteStarted(id, at: event.ranAt)
       // `/clear` and `/resume` in the pane start another conversation, which
       // the next resume has to open.
       let current = payload["session_id"]?.string ?? session.claudeSessionId
@@ -2645,25 +2659,32 @@ public final class Service {
     let command =
       "\(terminals.shell) \(Service.claudeShellFlags.joined(separator: " ")) 'source \"$SB_HOME/sessions/$SB_SESSION_ID/claude.sh\"'"
     let name = paneName(id, .claude)
-    if paneRow(id, .claude) != nil {
-      // The pane can hold the line of the queued start. tmux writes the line when claude exits.
-      refreshClaudeDeadMessage(id)
-      try terminals.respawn(name, cwd: session.cwd, env: spec.env, command: command)
-    } else {
-      try terminals.create(
-        name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
-    }
-    markStarting(name)
-    if !session.started {
-      // Claude has the prompt now, so a throw would make the caller send it again.
-      logFailure("can't save that \(id) started") { try update(id, keepUnsaved: true) { $0.started = true } }
-      do {
-        try store.recordSessionStart(id: id, t: nowMs(), kind: session.kind)
-      } catch {
-        logLine("can't record the start of \(id): \(error)")
+    let exists = paneRow(id, .claude) != nil
+    // The pane can hold the line of the queued start. tmux writes the line when claude exits.
+    if exists { refreshClaudeDeadMessage(id) }
+    try site.startPane {
+      if exists {
+        try $0.respawn(name, cwd: session.cwd, env: spec.env, command: command)
+      } else {
+        try $0.create(
+          name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
       }
     }
+    markStarting(name)
+    noteStarted(id, at: nowMs())
     return (local, resume, start.mode)
+  }
+
+  /// Saves that claude started the session's conversation at `t`, unless sbd already knows. It throws nothing, because
+  /// claude can have the prompt already and a throw would make the caller send it again.
+  func noteStarted(_ id: String, at t: Int64) {
+    guard let session = entries[id]?.session, !session.started else { return }
+    logFailure("can't save that \(id) started") { try update(id, keepUnsaved: true) { $0.started = true } }
+    do {
+      try store.recordSessionStart(id: id, t: t, kind: session.kind)
+    } catch {
+      logLine("can't record the start of \(id): \(error)")
+    }
   }
 
   /// The id of the `sent` event of the last launch's prompt, which a running sbd keeps until the next launch. It is
