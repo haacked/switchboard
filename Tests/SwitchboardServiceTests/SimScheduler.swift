@@ -21,6 +21,8 @@ final class Simulation: @unchecked Sendable {
   private var jobs: [Job] = []
   private var sent = 0
   private var busy: Set<ObjectIdentifier> = []
+  /// The job that runs now, and when it was due in milliseconds. A job that runs inside another one's wait hides it.
+  private(set) var running: (number: Int, due: Int64)?
   private let thread = pthread_self()
   private let errors = OSAllocatedUnfairLock<[String]>(initialState: [])
   /// Runs at each point where sbd waits outside its state queue.
@@ -101,7 +103,10 @@ final class Simulation: @unchecked Sendable {
     let queue = ObjectIdentifier(job.queue)
     let serial = job.queue !== DispatchQueue.global()
     if serial { busy.insert(queue) }
+    let outer = running
+    running = (job.order, job.due / 1000)
     job.queue.sync(execute: job.body)
+    running = outer
     if serial { busy.remove(queue) }
   }
 }
@@ -232,7 +237,8 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
     sim.takeOneMillisecond()
     world.noteSent(executable, args, to: world.mac)
     let name = LifecycleWorld.name([executable] + args)
-    if let refused = try world.faults.beforeCommand(name, isTmux: executable == world.mac.tmuxPath, of: self) {
+    let isTmux = executable == world.mac.tmuxPath
+    if let refused = try world.faults.beforeCommand(name, isTmux: isTmux, for: world.session(in: args), of: self) {
       return refused
     }
     let result = world.run(executable, args, input: input, on: world.mac)

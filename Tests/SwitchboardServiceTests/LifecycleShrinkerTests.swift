@@ -52,8 +52,13 @@ import Testing
     #expect(report.contains("50 steps shortened to 2:"))
     #expect(report.contains("fault crashAtWrite(2)"))
     #expect(
-      report.contains("replay: SWIFT_DETERMINISTIC_HASHING=1 SB_FAULT_SEED=30001 bin/test --filter LifecycleFaultTests")
-    )
+      report.contains("replay: SWIFT_DETERMINISTIC_HASHING=1 SB_FAULT_SEED=30001 bin/test --filter replayOfOneSeed"))
+    #expect(report.contains("\nUNKNOWN: matches no record in LifecycleKnownFailures.swift\n"))
+    #expect(report.contains("If the replay does not fail, the failure depends on the order of sbd's dictionaries"))
+    var known = original
+    known.known = .localPause
+    #expect(shrinker.report(of: known).contains("\nKNOWN as #1249: "))
+    #expect(!shrinker.report(of: known).contains("If the replay does not fail"))
   }
 
   @Test func theCauseIsWhatTheViolationNeeds() throws {
@@ -67,7 +72,9 @@ import Testing
   }
 
   /// A shorter plan that fails for another reason would name the wrong cause.
-  @Test(arguments: ["effect", "last", "session", "property"]) func anotherFailureIsNotKept(_ what: String) throws {
+  @Test(arguments: ["effect", "last", "session", "property", "known"]) func anotherFailureIsNotKept(_ what: String)
+    throws
+  {
     let original = plant(long)[0]
     var shrinker = LifecycleShrinker(
       original,
@@ -79,6 +86,7 @@ import Testing
           other.violation = LifecycleViolation(property: .lost, session: "s2", token: violation.token, detail: "")
         }
         if what == "property" { other.pattern.property = .stuck }
+        if what == "known" { other.known = .localPause }
         return [other]
       })
     try shrinker.shrink()

@@ -8,10 +8,15 @@ struct LifecycleFailure: Sendable {
   var plan: LifecyclePlan
   var violation: LifecycleViolation
   var pattern: CausalPattern
+  var known: LifecycleKnownFailure?
+
+  var verdict: String {
+    known.map { "KNOWN as \($0.rawValue)" } ?? "UNKNOWN: matches no record in LifecycleKnownFailures.swift"
+  }
 }
 
 /// Looks for a shorter plan that fails like a long one: the same property, session, and message, after the same last
-/// events, with no fault that the long one didn't have.
+/// events, with no fault that the long one didn't have, and the same known failure or none.
 struct LifecycleShrinker {
   /// The failures of one run of the plan.
   typealias Run = (LifecyclePlan) throws -> [LifecycleFailure]
@@ -39,6 +44,7 @@ struct LifecycleShrinker {
     guard
       let same = try run(plan).first(where: {
         LifecycleViolation.same($0.violation, best.violation) && best.pattern.covers($0.pattern)
+          && $0.known == best.known
       })
     else { return false }
     best = same
@@ -105,15 +111,23 @@ struct LifecycleShrinker {
     return false
   }
 
-  /// The violation, its cause, the short plan, and how to run the seed again.
+  /// The violation, its cause, the short plan, how to run the seed again, and what to do when an unknown failure does not come back.
   func report(of original: LifecycleFailure) -> String {
-    """
-    FAILURE seed \(original.plan.seed): \(original.violation)
-    cause: \(best.pattern)
-    \(original.plan.steps.count) steps shortened to \(best.plan.steps.count):
-    \(best.plan)
-    replay: SWIFT_DETERMINISTIC_HASHING=1 SB_FAULT_SEED=\(original.plan.seed) bin/test --filter LifecycleFaultTests
-    """
+    let report = """
+      FAILURE seed \(original.plan.seed): \(original.violation)
+      \(original.verdict)
+      cause: \(best.pattern)
+      \(original.plan.steps.count) steps shortened to \(best.plan.steps.count):
+      \(best.plan)
+      replay: SWIFT_DETERMINISTIC_HASHING=1 SB_FAULT_SEED=\(original.plan.seed) bin/test --filter replayOfOneSeed
+      """
+    // The replay passes when a record matches each failure.
+    guard original.known == nil else { return report }
+    return report + """
+
+      If the replay does not fail, the failure depends on the order of sbd's dictionaries, which differs in each \
+      process. Run the same command several times without SWIFT_DETERMINISTIC_HASHING.
+      """
   }
 }
 

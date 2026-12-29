@@ -140,7 +140,14 @@ struct HostUnread: Error, CustomStringConvertible {
   var description: String { "\(hostName) is not connected: \(why)" }
 }
 
-/// This Mac. It is the only code that builds this Mac's machine and calls the local process and path functions.
+extension ServiceRuntime {
+  init() {
+    self.init(
+      machine: LocalMachine(), processes: { ProcessTable.readLocal() }, processExists: { Processes.exists($0) })
+  }
+}
+
+/// This Mac. Only this file builds this Mac's machine and calls the local process and path functions.
 final class MacSite: SessionSite {
   let hostName: String? = nil
   let machine: any Machine

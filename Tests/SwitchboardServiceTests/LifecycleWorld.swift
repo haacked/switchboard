@@ -41,6 +41,8 @@ final class SimClaude {
   var cleared: [String] = []
   /// The prompts that the user submitted with their own draft in the text.
   var edited: Set<String> = []
+  /// The number of the job that last read its prompt box while the box was empty.
+  var emptyBoxReader: Int?
 
   enum OwnStep { case draw, start, submit, endTurn }
 
@@ -175,6 +177,34 @@ struct SimHistory {
     /// When sbd stopped it, or else first listed the panes after its end, and so could record the end. A list of the
     /// processes alone doesn't show an end, because sbd then takes claude for one that starts.
     var endSeen: Int64?
+    var began: Int64 = 0
+    /// When sbd sent its SIGTERM or closed its pane.
+    var stoppedAt: Int64?
+    /// When sbd first read the prompt box after the trust dialog, or after the start.
+    var boxRead: Int64?
+    var pastes: [Paste] = []
+    var submits: [(t: Int64, text: String)] = []
+  }
+  /// A text that sbd put into a prompt box.
+  struct Paste {
+    var t: Int64
+    var text: String
+    /// When sbd took the message from its queue. The paste can wait behind those of other sessions.
+    var decided: Int64
+    /// Whether sbd had just read the box and found it empty.
+    var readEmpty: Bool
+    /// When an Enter took it out of the box, and whether the user pressed it.
+    var entered: (t: Int64, byUser: Bool)?
+    /// Whether sbd pressed Enter only after claude had ended with the text in its box. tmux takes keys for a dead pane.
+    var enteredTooLate = false
+  }
+  /// One run of a claude's hook command.
+  struct Hook {
+    var t: Int64
+    var name: String
+    var launch: Int
+    /// Whether sbd was down or could not store it, and nothing sends it again.
+    var isLost = false
   }
   var launches: [Launch] = []
   /// The tokens that a claude submitted, in order.
@@ -184,6 +214,7 @@ struct SimHistory {
   /// The tokens whose text the user cleared from the box while sbd was about to press Enter on it.
   var cleared: Set<String> = []
   var trace: [(t: Int64, line: String)] = []
+  var hooks: [Hook] = []
 
   /// The last launch that had the token as its prompt, when sbd lost it the way that `Service.noteEarlyExit` documents:
   /// each claude that had it ended before its SessionStart, and sbd pasted it into none. sbd doesn't send such a prompt
@@ -237,7 +268,7 @@ final class LifecycleWorld: @unchecked Sendable {
     self.sim = sim
     self.hosted = hosted
     home = Home(path: try makeShortTempFolder())
-    faults = SimFaults()
+    faults = SimFaults(sim)
     link = SimLink(sim)
     mac = SimComputer(
       isHost: false, home: home.path, sbFolder: home.path, account: "\(home.path)/account", clockOffsetMs: 0)
@@ -299,6 +330,11 @@ final class LifecycleWorld: @unchecked Sendable {
     history[session, default: SimHistory()].trace.append((sim.now, line))
   }
 
+  /// Changes the record of the claude's launch. It is no activity, so sbd's ticks come as before.
+  private func note(_ claude: SimClaude, _ change: (inout SimHistory.Launch) -> Void) {
+    change(&history[claude.session]!.launches[claude.launch - 1])
+  }
+
   // MARK: Processes
 
   /// Above every pid that macOS gives, so a call that escapes the simulation finds no process.
@@ -319,8 +355,7 @@ final class LifecycleWorld: @unchecked Sendable {
     guard let claude = computer.claudes.first(where: { $0.pid == pid }) else { return }
     guard !claude.ending else { return }
     claude.ending = true
-    history[claude.session]!.launches[claude.launch - 1].stopped = true
-    sightings.append { [self] in noteEndSeen(claude.session, claude.launch - 1) }
+    noteStop(claude)
     note(claude.session, "SIGTERM")
     sim.send(on: .global(), after: 0.02, owner: nil) { [self] in end(claude, reports: true) }
   }
@@ -339,7 +374,7 @@ final class LifecycleWorld: @unchecked Sendable {
     let prompt = words.firstIndex(of: "--").map { words[($0 + 1)...].joined(separator: " ") }
     let pid = pid()
     history[session, default: SimHistory()].launches.append(
-      SimHistory.Launch(prompt: MessageToken.all(in: prompt ?? ""), pid: pid))
+      SimHistory.Launch(prompt: MessageToken.all(in: prompt ?? ""), pid: pid, began: sim.now))
     let launch = history[session]!.launches.count
     pane.claude = SimClaude(
       pid: pid, session: session, conversation: words[flag + 1], launch: launch,
@@ -393,10 +428,13 @@ final class LifecycleWorld: @unchecked Sendable {
 
   /// Runs the claude's hook. The shim on the host first writes the hook to the spool.
   private func run(_ payload: JSON, of claude: SimClaude) {
+    let number = history[claude.session]!.hooks.count
+    history[claude.session]!.hooks.append(
+      SimHistory.Hook(t: sim.now, name: payload["hook_event_name"]?.string ?? "", launch: claude.launch))
     guard computer(of: claude.session).isHost else {
-      return hook(SimHook(session: claude.session, payload: payload))
+      return hook(SimHook(session: claude.session, payload: payload, number: number))
     }
-    let spooled = spool(payload, of: claude)
+    let spooled = spool(payload, of: claude, number: number)
     let delay = pace?.hookDelay(claude) ?? 0
     if delay == 0 { return hook(spooled) }
     sim.send(on: .global(), after: delay, owner: nil) { [self] in hook(spooled) }
@@ -434,6 +472,7 @@ final class LifecycleWorld: @unchecked Sendable {
     let tokens = MessageToken.all(in: prompt)
     history[claude.session]!.received += tokens
     if claude.edited.contains(prompt) { history[claude.session]!.receivedEdited += tokens }
+    note(claude) { $0.submits.append((sim.now, prompt)) }
     note(claude.session, "submit \(tokens.joined(separator: ","))")
     appendTranscript(claude, prompt)
     run(payload(claude, "UserPromptSubmit", ["prompt": .string(prompt)]), of: claude)
@@ -523,6 +562,12 @@ final class LifecycleWorld: @unchecked Sendable {
     noteEnd(claude)
   }
 
+  /// Notes that sbd ends the claude. A claude that sbd ends twice was stopped the first time.
+  private func noteStop(_ claude: SimClaude) {
+    note(claude) { ($0.stopped, $0.stoppedAt) = (true, $0.stoppedAt ?? sim.now) }
+    sightings.append { [self] in noteEndSeen(claude.session, claude.launch - 1) }
+  }
+
   private func noteEnd(_ claude: SimClaude) {
     history[claude.session]!.launches[claude.launch - 1].ended = sim.now
     history[claude.session]!.launches[claude.launch - 1].endScreen = claude.screen
@@ -551,6 +596,12 @@ final class LifecycleWorld: @unchecked Sendable {
   }
 
   // MARK: Commands
+
+  /// The session that the command names by its tmux session, its folder, or its claude's pid, or nil when it names none.
+  func session(in words: [String]) -> String? {
+    let named = words.lazy.compactMap { $0.wholeMatch(of: #/(?:=|sb-|.*\/)?(s\d)(?:-claude:?)?/#)?.output.1 }.first
+    return named.map(String.init) ?? claudes.first { words.contains("\($0.pid)") }?.session
+  }
 
   /// Notes what sbd asks tmux for, whether or not the command then runs. `Service.noteEarlyExit` holds a queue "once
   /// sbd began a paste during the launch", and a paste begins before sbd knows whether its commands work.
@@ -645,7 +696,10 @@ final class LifecycleWorld: @unchecked Sendable {
       return answer()
     case "kill-session":
       guard let pane, let name else { return refuse("can't find session: \(name ?? "")") }
-      if !pane.dead, let claude = pane.claude { noteEnd(claude) }
+      if !pane.dead, let claude = pane.claude {
+        noteStop(claude)
+        noteEnd(claude)
+      }
       computer.panes[name] = nil
       return answer()
     case "load-buffer":
@@ -664,17 +718,35 @@ final class LifecycleWorld: @unchecked Sendable {
         if claude.screen == .box {
           claude.box += text
           claude.cleared = []
+          let paste = SimHistory.Paste(
+            t: sim.now, text: text, decided: sim.running?.due ?? sim.now,
+            readEmpty: claude.emptyBoxReader != nil && claude.emptyBoxReader == sim.running?.number)
+          note(claude) { $0.pastes.append(paste) }
         }
       }
       return answer()
     case "send-keys" where args.last == "Enter":
       guard let pane else { return refuse("can't find pane: \(name ?? "")") }
-      if let claude = pane.claude, !pane.dead { pressEnter(claude) }
+      guard let claude = pane.claude else { return answer() }
+      if pane.dead {
+        note(claude) {
+          for i in $0.pastes.indices where $0.pastes[i].entered == nil { $0.pastes[i].enteredTooLate = true }
+        }
+      } else {
+        pressEnter(claude)
+      }
       return answer()
     case "capture-pane":
       guard let pane else { return refuse("can't find pane: \(name ?? "")") }
-      if let claude = pane.claude, !pane.dead, claude.screen == .trust {
-        sightings.append { [self] in history[claude.session]!.launches[claude.launch - 1].trustRead = true }
+      if let claude = pane.claude, !pane.dead {
+        let screen = claude.screen
+        if screen == .box, claude.box.isEmpty { claude.emptyBoxReader = sim.running?.number }
+        sightings.append { [self] in
+          note(claude) {
+            if screen == .trust { ($0.trustRead, $0.boxRead) = (true, nil) }
+            if screen == .box, $0.boxRead == nil { $0.boxRead = sim.now }
+          }
+        }
       }
       return answer(text(of: pane) + "\n")
     case "display-message":
@@ -689,6 +761,12 @@ final class LifecycleWorld: @unchecked Sendable {
     case .box:
       if byUser, claude.box.contains(LifecycleRun.draft) { claude.edited.insert(claude.box) }
       if !claude.box.isEmpty { claude.entered.append(claude.box) }
+      note(claude) { launch in
+        for i in launch.pastes.indices
+        where launch.pastes[i].entered == nil && claude.box.contains(launch.pastes[i].text) {
+          launch.pastes[i].entered = (sim.now, byUser)
+        }
+      }
       // The text of this paste was gone when its own Enter came.
       if !byUser { history[claude.session]!.cleared.formUnion(claude.cleared) }
       claude.box = ""
@@ -700,6 +778,9 @@ final class LifecycleWorld: @unchecked Sendable {
       break
     }
   }
+
+  /// Notes that sbd never gets the hook.
+  func noteLost(_ hook: SimHook) { history[hook.session]!.hooks[hook.number].isLost = true }
 
   func clearBox(_ claude: SimClaude) {
     guard claude.screen == .box else { return }

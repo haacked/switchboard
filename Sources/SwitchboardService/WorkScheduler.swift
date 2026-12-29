@@ -31,15 +31,15 @@ struct DispatchScheduler: WorkScheduler {
   func mapAtOnce<T, U>(_ items: [T], _ transform: (T) -> U) -> [U] { concurrentMap(items, transform) }
 }
 
-/// What `Service` runs on. Only tests change a field.
+/// What `Service` runs on. `SessionSite.swift` holds the one that sbd uses. Only tests make another one.
 struct ServiceRuntime: Sendable {
   var work: any WorkScheduler = DispatchScheduler()
   /// Runs this Mac's programs and reads its files.
-  var machine: any Machine = LocalMachine()
+  var machine: any Machine
   /// Reads this Mac's processes for its site.
-  var processes: @Sendable () -> ProcessTable = { ProcessTable.readLocal() }
+  var processes: @Sendable () -> ProcessTable
   /// Whether a process of this Mac runs.
-  var processExists: @Sendable (Int) -> Bool = { Processes.exists($0) }
+  var processExists: @Sendable (Int) -> Bool
   /// Runs ssh for the links to the hosts.
   var ssh: any SSHRunner = SSHProcess()
 }

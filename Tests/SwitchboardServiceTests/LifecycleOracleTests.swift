@@ -58,6 +58,27 @@ import Testing
     }
   }
 
+  /// A start of the wait that failed leaves a `sent` event, and the wait stays open.
+  @Test func onlyAnOpenWaitOfADoneSessionOwesNoMessage() throws {
+    for (done, closes) in [(true, false), (false, false), (true, true)] {
+      try Simulation.onItsThread { sim in
+        let run = try LifecycleRun.idle(sim)
+        defer { run.close() }
+        run.perform([LifecycleStep(.waitUntil(seconds: 100_000), 2)] + (done ? [LifecycleStep(.done)] : []))
+        let service = run.service!
+        try service.queue.sync {
+          let wait = try #require(service.entries["s1"]?.session.waits?.first)
+          if closes { try service.closeWait("s1", wait, acted: true, extra: [:]) }
+          _ = try service.store.append(
+            Event(session: "s1", t: sim.now, kind: "sent", data: ["text": .string("Your note: \(second)")]))
+        }
+        let isExcused = done && !closes
+        #expect(run.check().contains { $0.property == .lost } == !isExcused)
+        #expect(run.tally["wait that a done session keeps"] == (isExcused ? 1 : nil))
+      }
+    }
+  }
+
   /// A refused write leaves an event only in memory on purpose, so only the outcomes count then.
   @Test func aRefusedWriteEndsTheComparisonWithTheReplay() throws {
     for refuses in [false, true] {
@@ -458,6 +479,17 @@ import Testing
     }
   }
 
+  @Test func thePromptOfAResumeWasSentBeforeItsLaunch() throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim)
+      defer { run.close() }
+      run.perform([LifecycleStep(.resume(message: true), 1)])
+      #expect(!run.events("s1").contains { $0.kind == "sent" })
+      #expect(run.newestSend("s1", queued: ["Go on \(first)"]) == 0)
+      #expect(run.newestSend("s1", queued: ["Go on \(second)"]) == .max)
+    }
+  }
+
   // MARK: The documented loss
 
   @Test func aPromptOfAClaudeThatEndedBeforeItsStartIsADocumentedLoss() throws {
@@ -497,6 +529,25 @@ import Testing
       #expect(run.world.history["s1"]?.received == [first])
       #expect(sim.harnessErrors == [])
     }
+  }
+
+  /// docs/sessions.md: sbd reports a screen that it can't read after 30 seconds, and "a pause that stops claude there
+  /// doesn't hold that prompt for the resume".
+  @Test(arguments: [("aReportedScreen", 45_000, 0), ("tooEarly", 5000, 0), ("readAgain", 45_000, 5000)])
+  func onlyAPauseAtAScreenThatSbdReportedLosesThePrompt(_ name: String, _ shown: Int, _ box: Int) throws {
+    var plan = LifecyclePlan(
+      sessions: 1, pace: ClaudePace(seed: 1, startMs: 100_000),
+      steps: [
+        LifecycleStep(.pause(message: false)), LifecycleStep(.show(.unknown)), LifecycleStep(.resume(message: true), 1),
+        LifecycleStep(.advance(milliseconds: shown)), LifecycleStep(.show(.box)),
+        LifecycleStep(.advance(milliseconds: box)), LifecycleStep(.pause(message: true), 2),
+        LifecycleStep(.resume(message: false)),
+      ])
+    plan.steps[6].gap = 1000
+    let outcome = try LifecycleOutcome.of(plan)
+    #expect(outcome.harnessErrors == [])
+    #expect(outcome.violations == [], "\(outcome.report)")
+    #expect(outcome.documentedLosses == (name == "aReportedScreen" ? 1 : 0), "\(outcome.report)")
   }
 
   @Test func onlyAPromptThatNoOtherClaudeGotIsADocumentedLoss() {
@@ -548,12 +599,152 @@ import Testing
 
   private func excused(
     _ launches: [SimHistory.Launch], message: String = "Do it", pause: SimPause = .no, showsPause: Bool = true,
-    live: SimClaude? = nil, newest: Int64 = 50, capIsStuck: Bool = false,
-    waiting: Set<String> = []
+    exitedAtTrust: Bool = false, reportedUnreadable: Bool = false, setupFailed: Bool = false,
+    live: SimClaude? = nil, newest: Int64 = 50, capIsStuck: Bool = false, waiting: Set<String> = []
   ) -> Bool {
     LifecycleExcuse.of(
-      message, pause: pause, showsPause: showsPause, history: SimHistory(launches: launches), live: live,
-      newest: newest, capIsStuck: capIsStuck, waiting: waiting) != nil
+      message, pause: pause, showsPause: showsPause, exitedAtTrust: exitedAtTrust,
+      reportedUnreadable: reportedUnreadable, setupFailed: setupFailed,
+      history: SimHistory(launches: launches), live: live, newest: newest, capIsStuck: capIsStuck, waiting: waiting)
+      != nil
+  }
+
+  @Test func anExitRightAfterTheTrustDialogExcusesAQueueWhileSbdKnowsOfIt() {
+    var claude = launch(at: .blank)
+    claude.ended = 5000
+    claude.endSeen = 5010
+    #expect(!excused([claude], exitedAtTrust: true))
+    claude.trustRead = true
+    #expect(excused([claude], exitedAtTrust: true))
+    #expect(!excused([claude], exitedAtTrust: false))
+    #expect(!excused([claude], exitedAtTrust: true, newest: 5011))
+    claude.boxRead = 4000
+    #expect(excused([claude], exitedAtTrust: true))
+    claude.boxRead = 3999
+    #expect(!excused([claude], exitedAtTrust: true))
+    claude.boxRead = nil
+    claude.reported = true
+    #expect(!excused([claude], exitedAtTrust: true))
+  }
+
+  /// docs/waits-and-notes.md: "It leaves the start to you when claude exited at the trust, MCP servers, or account
+  /// dialog". The message that comes later starts claude.
+  @Test func aQueueWaitsForTheUserAfterAnExitAtTheTrustDialog() throws {
+    for later in [false, true] {
+      let steps: [(LifecycleAction, Int, Int)] = [
+        (.send, 1, 0), (.show(.trust), 2, 1032), (.show(.blank), 3, 0), (.stop, 4, 3000),
+      ]
+      var plan = LifecyclePlan(sessions: 1, pace: ClaudePace(seed: 15_723_564_293_789_449_900), steps: [])
+      for (action, token, gap) in steps + (later ? [(.show(.box), 5, 0), (.send, 6, 0)] : []) {
+        plan.steps.append(LifecycleStep(action: action, session: 1, token: token, gap: gap))
+      }
+      let outcome = try LifecycleOutcome.of(plan)
+      #expect(outcome.harnessErrors == [])
+      #expect(outcome.violations == [], "\(outcome.report)")
+      #expect((outcome.tally["queue trustExit"] ?? 0 > 0) == !later, "\(outcome.report)")
+    }
+  }
+
+  @Test func onlyASessionMarkedDoneMayLeaveOutItsTrustExit() {
+    let shown = "claude exited at the folder trust prompt. Open the session to answer it again"
+    #expect(LifecycleRun.tellsTrustExit(state: .needsYou, reason: shown, isKnown: true))
+    #expect(LifecycleRun.tellsTrustExit(state: .done, reason: "marked done", isKnown: true))
+    #expect(!LifecycleRun.tellsTrustExit(state: .needsYou, reason: "give it a first prompt", isKnown: true))
+    #expect(!LifecycleRun.tellsTrustExit(state: .done, reason: "marked done", isKnown: false))
+  }
+
+  /// A session marked done shows "marked done" and not the exit.
+  @Test(arguments: [SimScreen.trust, .blank]) func aDoneSessionKeepsTheExcuseOfItsTrustDialog(_ first: SimScreen) throws
+  {
+    let plan = LifecyclePlan(
+      sessions: 1, pace: ClaudePace(seed: 15_723_564_293_789_449_900),
+      steps: [
+        LifecycleStep(action: .send, session: 1, token: 1), LifecycleStep(action: .show(first), session: 1, token: 2),
+        LifecycleStep(action: .advance(milliseconds: 1032), session: 1, token: 3),
+        LifecycleStep(action: .show(.blank), session: 1, token: 4),
+        LifecycleStep(action: .stop, session: 1, token: 5, gap: 3000),
+        LifecycleStep(action: .done, session: 1, token: 6),
+      ])
+    let outcome = try LifecycleOutcome.of(plan)
+    #expect(outcome.harnessErrors == [])
+    #expect(outcome.violations == [], "\(outcome.report)")
+    #expect((outcome.tally["queue trustExit"] ?? 0 > 0) == (first == .trust), "\(outcome.report)")
+  }
+
+  /// sbd reports a screen that it can't read after 30 seconds. A blank screen after that takes nothing back.
+  @Test(arguments: [35_000, 5000]) func anExitAfterAReportOfAnUnreadableScreenExcusesAQueue(_ shown: Int) throws {
+    let plan = LifecyclePlan(
+      sessions: 1, pace: ClaudePace(seed: 1),
+      steps: [
+        LifecycleStep(action: .show(.unknown), session: 1, token: 1),
+        LifecycleStep(action: .open, session: 1, token: 2, gap: shown),
+        LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 3, gap: 2000),
+        LifecycleStep(action: .show(.blank), session: 1, token: 4),
+        LifecycleStep(action: .stop, session: 1, token: 5, gap: 3000),
+      ])
+    let outcome = try LifecycleOutcome.of(plan)
+    #expect(outcome.harnessErrors == [])
+    #expect(outcome.violations == [], "\(outcome.report)")
+    #expect((outcome.tally["queue startupExit"] ?? 0 > 0) == (shown > 30_000), "\(outcome.report)")
+  }
+
+  /// The queue goes on after the next restart, whose connection sets the host up again. So the check after it still
+  /// finds each queue that has another cause.
+  @Test func aFailedSetupOfTheHostExcusesAQueueUntilTheNextConnection() throws {
+    #expect(excused([], setupFailed: true))
+    #expect(!excused([], setupFailed: false))
+    let outcome = try LifecycleOutcome.of(failedSetup)
+    #expect(outcome.harnessErrors == [])
+    #expect(outcome.violations == [], "\(outcome.report)")
+    #expect(outcome.tally["queue hostSetup"] == 1, "\(outcome.report)")
+  }
+
+  private let failedSetup = LifecyclePlan(
+    sessions: 3, hosted: [1, 3],
+    pace: ClaudePace(
+      seed: 7_928_961_909_571_872_335, startMs: 9520, submitMs: 74, turnMs: 191_693, reliability: 0.8889591303757355,
+      hookMs: 5901),
+    steps: [
+      LifecycleStep(
+        action: .done, session: 1, token: 16, fault: .loseAnswer(1, ran: true, .timeout), command: "hook setup"),
+      LifecycleStep(
+        action: .advance(milliseconds: 0), session: 2, token: 18,
+        fault: .loseAnswer(1, ran: false, .silence(milliseconds: 8187)), command: "screen read"),
+      LifecycleStep(action: .undone, session: 1, token: 35),
+      LifecycleStep(action: .waitUntil(seconds: 1), session: 3, token: 36, gap: 4016),
+      LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 45, gap: 3245),
+    ])
+
+  /// "The next request" sets the host up again. When that setup fails too, the queue waits for the request after it.
+  @Test(arguments: [false, true]) func aLaterMessageToTheHostNeedsTheExcuseOnlyWhenItsOwnSetupFails(_ fails: Bool)
+    throws
+  {
+    var plan = failedSetup
+    let fault: LifecycleFault? = fails ? .loseAnswer(1, ran: true, .timeout) : nil
+    plan.steps.append(
+      LifecycleStep(action: .send, session: 1, token: 46, fault: fault, command: fails ? "hook setup" : nil))
+    let outcome = try LifecycleOutcome.of(plan)
+    #expect(outcome.harnessErrors == [])
+    #expect(outcome.violations == [], "\(outcome.report)")
+    #expect((outcome.tally["queue hostSetup"] != nil) == fails, "\(outcome.report)")
+  }
+
+  /// An sbd that does not try the setup again at a request leaves its queues stuck.
+  @Test(arguments: [("s1", true), ("s2", false)])
+  func aMessageToTheHostThatTriesNoSetupEndsTheExcuse(_ session: String, _ ends: Bool) throws {
+    let plan = failedSetup
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim, sessions: plan.sessions, hosted: plan.hosted)
+      defer { run.close() }
+      run.world.pace = plan.pace
+      run.ticksByItself = true
+      run.perform(plan.steps)
+      run.settle()
+      #expect(run.check() == [])
+      #expect(run.tally["queue hostSetup"] == 1)
+      run.messages[second] = SimMessage(token: second, session: session, reply: .accepted)
+      #expect(run.check().contains { $0.property == .stuck } == ends)
+    }
   }
 
   @Test func aPasteExcusesAQueueOnlyInTheLatestLaunch() {
@@ -567,6 +758,8 @@ import Testing
     let holds = screen == .trust || screen == .unknown
     #expect(excused([launch(at: screen)]) == holds)
     #expect(!excused([launch(at: screen)], newest: 101))
+    #expect(excused([launch(at: screen)], reportedUnreadable: true) == (screen != .box))
+    #expect(!excused([launch(at: screen)], reportedUnreadable: true, newest: 101))
   }
 
   @Test func theOtherExcusesNeedTheirCause() {

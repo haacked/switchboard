@@ -31,6 +31,15 @@ enum LifecycleFault: Equatable, Sendable {
   case loseAnswer(Int, ran: Bool, MissedAnswer)
 }
 
+/// What a fault or the environment did to sbd.
+struct SimStrike: Sendable {
+  var t: Int64
+  /// It names no session, so that the effects of two runs compare.
+  var effect: String
+  /// The session whose write or command it struck, or nil when it struck sbd, the link, or a whole computer's command.
+  var session: String?
+}
+
 /// Counts the writes and the commands of the current step, and applies its fault.
 final class SimFaults {
   private final class Scope {
@@ -61,8 +70,13 @@ final class SimFaults {
   private var waiting: [Scope] = []
   /// The tokens of the steps whose fault struck.
   private(set) var struck: Set<Int> = []
-  /// What each fault did, in words that don't depend on the session.
-  private(set) var effects: [String] = []
+  private(set) var strikes: [SimStrike] = []
+  /// The session of the last write, which a commit belongs to.
+  private var written: String?
+  var effects: [String] { strikes.map(\.effect) }
+  private let sim: Simulation
+
+  init(_ sim: Simulation) { self.sim = sim }
 
   /// A fault ends with the body, except that one on a named command waits for it.
   func during(_ fault: LifecycleFault?, on command: String? = nil, step: Int? = nil, _ body: () -> Void) {
@@ -73,11 +87,11 @@ final class SimFaults {
   }
 
   /// Notes a step that changes what sbd runs in, as a cause beside the faults.
-  func noteEnvironment(_ effect: String) { effects.append(effect) }
+  func noteEnvironment(_ effect: String) { strikes.append(SimStrike(t: sim.now, effect: effect)) }
 
-  private func strike(_ effect: String, by scope: Scope) {
+  private func strike(_ effect: String, on session: String? = nil, by scope: Scope) {
     if let step = scope.step { struck.insert(step) }
-    effects.append(effect)
+    strikes.append(SimStrike(t: sim.now, effect: effect, session: session))
     // A refusal of several writes goes on until its last one.
     guard scope.command != nil else { return }
     scope.fault = nil
@@ -90,6 +104,9 @@ final class SimFaults {
   }
 
   func beforeWrite(_ sql: String, _ args: [Any], of sbd: SimSbd) throws {
+    if !sql.hasPrefix("COMMIT") {
+      written = args.lazy.compactMap { $0 as? String }.first { $0.wholeMatch(of: #/s\d/#) != nil }
+    }
     let scope = scopes.last!
     scope.writes += 1
     switch scope.fault {
@@ -99,7 +116,7 @@ final class SimFaults {
       throw SimSbd.Died()
     case .refuseWrites(let first, let count) where scope.writes >= first && scope.writes - first < count:
       refused.append(Self.name(sql, args))
-      strike("refused \(Self.kind(sql, args))", by: scope)
+      strike("refused \(Self.kind(sql, args))", on: written, by: scope)
       throw Self.refusal
     default:
       break
@@ -125,7 +142,9 @@ final class SimFaults {
   private func scopes(of name: String) -> [Scope] { ([scopes.last!] + waiting).filter { $0.counts(name) } }
 
   /// The answer of a command that the fault makes fail, or nil when the command runs.
-  func beforeCommand(_ name: String, isTmux: Bool, of sbd: SimSbd) throws -> CommandResult? {
+  func beforeCommand(
+    _ name: String, isTmux: Bool, for session: @autoclosure () -> String?, of sbd: SimSbd
+  ) throws -> CommandResult? {
     let scopes = scopes(of: name)
     for scope in scopes {
       scope.commands += 1
@@ -138,7 +157,7 @@ final class SimFaults {
         sbd.die()
         throw SimSbd.Died()
       case .failTmux(scope.tmuxCommands) where isTmux:
-        strike("tmux failed \(name)", by: scope)
+        strike("tmux failed \(name)", on: session(), by: scope)
         return CommandResult(status: 1, stdout: "", stderr: "server exited unexpectedly\n")
       default: break
       }
@@ -150,13 +169,13 @@ final class SimFaults {
   private(set) var missed: [String] = []
 
   /// Counts a command to the host, and returns how its answer gets lost, or nil when sbd gets it.
-  func nextMissedAnswer(_ name: String) -> (ran: Bool, answer: MissedAnswer)? {
+  func nextMissedAnswer(_ name: String, for session: @autoclosure () -> String?) -> (ran: Bool, answer: MissedAnswer)? {
     let scopes = scopes(of: name)
     for scope in scopes { scope.hostCommands += 1 }
     for scope in scopes {
       guard case .loseAnswer(scope.hostCommands, let ran, let answer) = scope.fault else { continue }
       missed.append(name)
-      strike("lost answer of \(name) that \(ran ? "ran" : "did not run")", by: scope)
+      strike("lost answer of \(name) that \(ran ? "ran" : "did not run")", on: session(), by: scope)
       return (ran, answer)
     }
     return nil
@@ -207,9 +226,13 @@ final class LifecycleRun {
   var pauseRequests: [String: Int] = [:]
   /// When each sbd after the first one started.
   private(set) var restartTimes: [Int64] = []
+  /// The id of the newest event that each sbd left in the log, by the time of the restart that followed.
+  private(set) var newestEvents: [Int64: Int64] = [:]
   /// The accepted messages that sbd lost in the way that it documents.
   var documentedLosses: Set<String> = []
   var tally: [String: Int] = [:]
+  /// What each violation rests on, taken when a check found it.
+  var evidence: [LifecycleViolation: LifecycleEvidence] = [:]
   /// The hooks that claude ran and that have not reached sbd, by session.
   private var outbox: [String: [SimHook]] = [:]
   /// The session whose claude event runs now and leaves its hook in the outbox.
@@ -287,11 +310,13 @@ final class LifecycleRun {
   /// Starts sbd again when it died. Every call of the old sbd has returned.
   func revive(afterCrash: Bool = true) {
     while sbd?.dead != false, sim.harnessErrors.isEmpty {
+      let newest = sessions.compactMap { try? sbd?.service.store.events(session: $0, limit: 1, newest: true).last?.id }
       sbd?.discard()
       sbd = nil
       restarts += 1
       sim.advance(to: sim.microseconds + (afterCrash ? downtime : Self.loadTime))
       noteRestart()
+      newestEvents[sim.now] = newest.max() ?? 0
       start()
       for id in sessions {
         world.note(id, "restart")
@@ -386,7 +411,15 @@ final class LifecycleRun {
     }
     // `sb hook` ignores a call that fails, so a hook of this Mac is lost while sbd is down.
     // The reason can name the run's temporary folder, so the trace leaves it out.
-    if case .refused = request("hook", args, origin: origin) { world.note(hook.session, "hook refused") }
+    let struck = world.faults.strikes.count
+    let reply = request("hook", args, origin: origin)
+    if case .refused = reply { world.note(hook.session, "hook refused") }
+    // A hook of the host stays in the spool, where the next reconcile reads it.
+    guard hook.id == nil else { return }
+    if case .ok = reply, !world.faults.strikes[struck...].contains(where: { $0.effect == "refused \(hook.name)" }) {
+      return
+    }
+    world.noteLost(hook)
   }
 
   // MARK: What it left

@@ -2,8 +2,9 @@ import Foundation
 import Testing
 import os
 
-/// The long random runs, which start only when the environment asks for them:
-/// - `SB_FAULT_SEED=<n>` replays one seed and shortens its failures.
+/// The random runs. `theseSeedsFailOnlyInKnownWays` always runs. The long runs start only when the environment asks for
+/// them:
+/// - `SB_FAULT_SEED=<n>` replays one seed, shortens its failures, and fails when one of them matches no record.
 /// - `SB_FAULT_SEEDS=<count>` runs that many seeds, or fewer when the time ends first.
 /// - `SB_FAULT_SECONDS=<n>` limits the time, which is 600 seconds without it. Seeds take three quarters of it. Work that
 ///   has started then still ends, which can take minutes on a busy Mac.
@@ -11,7 +12,7 @@ import os
 ///
 /// Set `SWIFT_DETERMINISTIC_HASHING=1` too. sbd loops over dictionaries of sessions, and without it about one seed in
 /// several hundred gives another run in another process.
-@Suite(.timeLimit(.minutes(30))) struct LifecycleFaultTests {
+@Suite(.serialized, .timeLimit(.minutes(30))) struct LifecycleFaultTests {
   private static let hashing = ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"]
 
   /// What one seed gave, without its traces.
@@ -20,8 +21,10 @@ import os
     var place: String
     var milliseconds: Double
     var digest: UInt64
-    /// Each failure of the seed, and what it needs of the plan's faults and restarts.
-    var failures: [(whole: LifecycleFailure, cause: CausalPattern)]
+    /// Each failure of the seed that matches a record.
+    var known: [LifecycleKnownFailure]
+    /// Each other failure, and what it needs of the plan's faults and restarts.
+    var unknown: [(whole: LifecycleFailure, cause: CausalPattern)]
     var harnessErrors: [String]
     var documentedLosses: Int
     var restarts: Int
@@ -44,6 +47,23 @@ import os
     print(outcome.report)
     #expect(outcome.harnessErrors == [])
     for failure in outcome.failures { print(try Self.shortened(failure)) }
+    let unknown = outcome.failures.filter { $0.known == nil }
+    print("seed \(seed): \(outcome.failures.count) failures, \(unknown.count) of them match no record")
+    #expect(unknown.map { "\($0.violation)" } == [])
+  }
+
+  /// It runs on one thread, because timed tests run beside it on CI's 3 CPUs. sbd loops over dictionaries, whose order
+  /// differs in each process. These seeds run the same in each one, so leave out any that doesn't.
+  @Test func theseSeedsFailOnlyInKnownWays() throws {
+    var unknown: [LifecycleFailure] = []
+    for seed in UInt64(1)...100 {
+      let outcome = try LifecycleOutcome.of(LifecyclePlan(seed: seed))
+      #expect(outcome.harnessErrors == [], "seed \(seed)")
+      unknown += outcome.failures.filter { $0.known == nil }
+    }
+    // Shortening one failure can take minutes on CI.
+    for failure in unknown.prefix(3) { Issue.record("\(try Self.shortened(failure))") }
+    #expect(unknown.map { "seed \($0.plan.seed): \($0.violation)" } == [])
   }
 
   @Test func randomSeeds() throws {
@@ -61,16 +81,25 @@ import os
     }.sorted { $0.seed < $1.seed }
     let seedsWall = Date().timeIntervalSince(start)
 
-    let groups = Dictionary(grouping: records.flatMap(\.failures), by: \.cause)
+    let groups = Dictionary(grouping: records.flatMap(\.unknown), by: \.cause)
       .sorted { ($1.value.count, $0.value[0].whole.plan.seed) < ($0.value.count, $1.value[0].whole.plan.seed) }
     var lines = [Self.summary(records, wall: seedsWall)]
     if let count, records.count < count { lines.append("the time ended after \(records.count) of \(count) seeds") }
     lines.append(
-      "violations: \(groups.map(\.value.count).reduce(0, +)) in \(records.count { !$0.failures.isEmpty }) seeds, "
-        + "in \(groups.count) groups by property and cause:")
+      "violations that match no known failure: \(groups.map(\.value.count).reduce(0, +)) in "
+        + "\(records.count { !$0.unknown.isEmpty }) seeds, in \(groups.count) groups by property and cause:")
     lines += groups.map { group in
       let seeds = Set(group.value.map(\.whole.plan.seed)).sorted().prefix(10).map(String.init)
       return "  \(group.value.count) from seeds \(seeds.joined(separator: " ")): \(group.key)"
+    }
+    lines.append(
+      "known failures: \(records.map(\.known.count).reduce(0, +)) in \(records.count { !$0.known.isEmpty }) seeds:")
+    lines += LifecycleKnownFailure.allCases.compactMap { failure in
+      let seeds = records.filter { $0.known.contains(failure) }
+      let count = seeds.flatMap(\.known).count { $0 == failure }
+      return count == 0
+        ? nil
+        : "  \(count) from seeds \(seeds.prefix(10).map { String($0.seed) }.joined(separator: " ")): \(failure.rawValue)"
     }
     Self.printNow(lines.joined(separator: "\n"))
 
@@ -120,14 +149,17 @@ import os
     let plan = LifecyclePlan(seed: seed)
     let outcome = try LifecycleOutcome.of(plan)
     let wall = Date().timeIntervalSince(start) * 1000
-    let failures = try outcome.failures.map { failure -> (whole: LifecycleFailure, cause: CausalPattern) in
+    let all = outcome.failures
+    let unknown = try all.filter { $0.known == nil }.map {
+      failure -> (whole: LifecycleFailure, cause: CausalPattern) in
       var shrinker = LifecycleShrinker(failure)
       try shrinker.findCause()
       return (failure, shrinker.best.pattern)
     }
     return Record(
       seed: seed, place: plan.hosted.isEmpty ? "local" : "with a host", milliseconds: wall,
-      digest: digest(outcome.traces.joined()), failures: failures, harnessErrors: outcome.harnessErrors,
+      digest: digest(outcome.traces.joined()), known: all.compactMap(\.known),
+      unknown: unknown, harnessErrors: outcome.harnessErrors,
       documentedLosses: outcome.documentedLosses, restarts: outcome.restarts,
       effects: outcome.effects.reduce(into: [:]) { $0[$1, default: 0] += 1 }, tally: outcome.tally,
       reach: outcome.reach)

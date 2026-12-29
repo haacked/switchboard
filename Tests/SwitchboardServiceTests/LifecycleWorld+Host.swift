@@ -9,10 +9,14 @@ import Foundation
 struct SimHook {
   let session: String
   let payload: JSON
+  /// Its place in the session's `SimHistory.hooks`.
+  let number: Int
   /// The id that the shim on the host made, or nil for a hook on this Mac.
   var id: String?
   /// The connection whose forward took the hook, or nil when the host had none.
   var shell: SimShell?
+
+  var name: String { payload["hook_event_name"]?.string ?? "" }
 }
 
 /// How sbd misses the answer of a command to the host.
@@ -33,6 +37,8 @@ final class SimLink {
   /// When the host's silence ends, in the simulation's microseconds.
   fileprivate(set) var silentUntil: Int64 = 0
   fileprivate(set) var shell: SimShell?
+  /// When sbd last sent a command of the host's setup.
+  fileprivate(set) var setupTried: Int64 = 0
   /// How many answers sbd missed.
   fileprivate(set) var missed = 0
 
@@ -136,13 +142,15 @@ final class SimShell: HostShell, @unchecked Sendable {
     sim.takeOneMillisecond()
     let isTmux = argv[0] == world.host.tmuxPath
     world.noteSent(argv[0], Array(argv.dropFirst()), to: world.host)
-    if let failed = try world.faults.beforeCommand(LifecycleWorld.name(argv), isTmux: isTmux, of: sbd) {
+    let name = LifecycleWorld.name(argv)
+    if let failed = try world.faults.beforeCommand(name, isTmux: isTmux, for: world.session(in: argv), of: sbd) {
       return Self.result(failed)
     }
-    let loss = world.faults.nextMissedAnswer(LifecycleWorld.name(argv))
+    if LifecycleWorld.isSetup(argv) { world.link.setupTried = sim.now }
+    let loss = world.faults.nextMissedAnswer(name, for: world.session(in: argv))
     var answer = loss?.ran == false ? nil : world.runOnHost(argv, input: input)
     var showAnswer = world.takeSightings()
-    world.faults.afterCommand(LifecycleWorld.name(argv), of: sbd)
+    world.faults.afterCommand(name, of: sbd)
 
     let patience = deadline.map(Self.microseconds) ?? .max
     var flight = Flight(ends: sim.microseconds, breaks: false)
@@ -350,14 +358,14 @@ extension LifecycleWorld {
   // MARK: Hooks
 
   /// The shim writes each hook to the spool, and then sends it when the forward is up.
-  func spool(_ payload: JSON, of claude: SimClaude) -> SimHook {
+  func spool(_ payload: JSON, of claude: SimClaude, number place: Int) -> SimHook {
     let clock = String(hostClockMs * 1_000_000 + Int64(number()))
     let id = String(repeating: "0", count: 20 - clock.count) + clock + "-\(claude.pid)-a1b2"
     let line: JSON = ["v": 1, "id": .string(id), "session": .string(claude.session), "payload": payload]
     let old = FileManager.default.contents(atPath: spoolPath) ?? Data()
     _ = write { try (old + Data("\(line.text)\n".utf8)).write(to: URL(fileURLWithPath: spoolPath)) }
     let shell = link.shell.flatMap { $0.forwards ? $0 : nil }
-    return SimHook(session: claude.session, payload: payload, id: id, shell: shell)
+    return SimHook(session: claude.session, payload: payload, number: place, id: id, shell: shell)
   }
 
   private func cutSpool(_ args: [String], input: Data?) -> CommandResult {
