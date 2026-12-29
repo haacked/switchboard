@@ -546,10 +546,11 @@ final class FakeGitHub {
     func runs(_ prefix: String, _ count: Int, _ conclusion: JSON) -> [JSON] {
       (0..<count).map { ["name": .string("\(prefix) \($0)"), "conclusion": conclusion] }
     }
-    func suite(_ id: Int, _ all: [JSON], failed: [JSON] = []) -> JSON {
+    func suite(_ id: Int, _ all: [JSON], failed: [JSON] = [], status: JSON = "COMPLETED") -> JSON {
       [
         "databaseId": .number(Double(id)), "app": ["databaseId": 1], "workflowRun": ["workflow": ["databaseId": 1]],
-        "all": ["pageInfo": ["hasNextPage": false], "nodes": .array(all)], "checkRuns": ["nodes": .array(failed)],
+        "status": status, "all": ["pageInfo": ["hasNextPage": false], "nodes": .array(all)],
+        "checkRuns": ["nodes": .array(failed)],
       ]
     }
     let failedRuns = failed.map { run -> JSON in
@@ -578,7 +579,11 @@ final class FakeGitHub {
       commit["oid"] = commit["oid"] ?? pr["headRefOid"] ?? .null
       commit["checkSuites"] = [
         "pageInfo": ["hasNextPage": false],
-        "nodes": [suite(1, earlier), suite(2, failedRuns + others + later, failed: failedRuns)],
+        "nodes": [
+          suite(1, earlier),
+          suite(
+            2, failedRuns + others + later, failed: failedRuns, status: running > 0 ? "IN_PROGRESS" : "COMPLETED"),
+        ],
       ]
       pr["commits"] = ["nodes": [["commit": .object(commit)]]]
     }

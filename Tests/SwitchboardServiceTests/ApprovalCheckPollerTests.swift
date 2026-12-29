@@ -359,6 +359,10 @@ private final class FailedChecksReads {
         ]
       ),
       ("no suites, after a field error", ["page2": FailedChecksReads.answer(suites: nil)]),
+      (
+        "another number of suites",
+        ["page2": FailedChecksReads.answer(suites: [FailedChecksReads.passingSuite], suiteCount: 2)]
+      ),
     ] as [(String, [String: JSON])])
   func aNextPageThatCannotBeUsedKeepsTheLastRead(_ label: String, _ laterPages: [String: JSON]) throws {
     let r = try FailedChecksReads(
