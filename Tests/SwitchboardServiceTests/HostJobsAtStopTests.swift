@@ -97,12 +97,16 @@ private let claude = BackgroundJobCountTests.claude
       case .idle: record("idle")
       case .idlePrompt: record("Notification", ["notification_type": "idle_prompt"])
       case .blockedPrompt: record("skill_blocked", ["skill": "go", "via": "prompt"])
-      case .denied, .interrupted:
-        record("PermissionRequest", ["tool_name": "Bash", "tool_input": ["command": "make test"]])
-        let card = try #require(service.queue.sync { service.entries[id]?.facts.cards.last?.id })
-        let answer: JSON = end == .denied ? ["behavior": "deny"] : ["interrupted": true]
-        record("answered", .object((answer.object ?? [:]).merging(["card": .number(Double(card))]) { $1 }))
+      case .denied: try answerPermissionCard(["behavior": "deny"])
+      case .interrupted: try answerPermissionCard(["interrupted": true])
       }
+    }
+
+    /// Opens a permission card and answers it with `answer`.
+    func answerPermissionCard(_ answer: [String: JSON]) throws {
+      record("PermissionRequest", ["tool_name": "Bash", "tool_input": ["command": "make test"]])
+      let card = try #require(service.queue.sync { service.entries[id]?.facts.cards.last?.id })
+      record("answered", .object(answer.merging(["card": .number(Double(card))]) { $1 }))
     }
 
     /// Builds the session from the store as a start of sbd does.
@@ -322,6 +326,29 @@ private let claude = BackgroundJobCountTests.claude
     }
   }
 
+  /// sbd can miss the hooks that start a turn. The facts then show no turn when the turn's permission card opens.
+  @Test(
+    arguments: [
+      (["behavior": "deny"], true), (["interrupted": true], true),
+      (["behavior": "deny", "message": "Run make."], false), (["behavior": "deny", "continues": true], false),
+      (["behavior": "allow"], false),
+    ] as [([String: JSON], Bool)])
+  func anAnswerInATurnWhoseStartSbdMissedWaitsForALaterReadWhenItEndsTheTurn(
+    _ answer: [String: JSON], _ endsTurn: Bool
+  ) throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      let stopped = try b.stop(.noList)
+      b.read(.noJob, at: stopped + 1)
+      try b.tick()
+      try #require(b.unreadSince == nil)
+
+      try b.answerPermissionCard(answer)
+
+      #expect((b.unreadSince != nil) == endsTurn)
+    }
+  }
+
   // MARK: A subagent's Stop
 
   /// The first list is the main Stop's and the second is the subagent's.
@@ -341,32 +368,43 @@ private let claude = BackgroundJobCountTests.claude
 
   // MARK: A claude whose SessionStart never arrived
 
-  @Test(arguments: [(Listed.shell, 1), (.nothing, 0), (.noList, 0)])
-  func aStopOfAClaudeThatReportedNoStartRecordsItsJobsAndWaitsForARead(_ listed: Listed, _ jobs: Int) throws {
+  /// The Stop records the listed jobs, a read that began at the Stop changes nothing, and a later read replaces them.
+  @Test(arguments: [(Listed.shell, 1, Read.noJob), (.nothing, 0, .oneJob), (.noList, 0, .noJob), (.shell, 1, .oneJob)])
+  func aStopOfAClaudeThatReportedNoStartRecordsItsJobsUntilALaterRead(_ listed: Listed, _ jobs: Int, _ later: Read)
+    throws
+  {
     try withHostTurn(started: false) { b in
       b.read(.noJob, at: nowMs() - 5_000)
 
       let since = try b.stop(listed)
-
-      #expect(b.jobs == jobs)
-
-      // The tick records no count for a claude that is not live yet, so the wait goes on.
-      b.read(.noJob, at: since + 1)
+      b.read(later, at: since)
       try b.tick()
 
       #expect(b.jobs == jobs)
       #expect(b.unreadSince == since)
+
+      b.read(later, at: since + 1)
+      try b.tick()
+
+      #expect(b.jobs == (later == .oneJob ? 1 : 0))
+      #expect(b.unreadSince == nil)
     }
   }
 
   /// No exit is on record for a claude that reported no start, so the read itself ends the wait.
-  @Test(arguments: [true, false])
-  func aLaterReadWithoutClaudeEndsTheJobsAndTheWait(_ started: Bool) throws {
+  /// With `counted`, the tick counts a job in a read between the Stop and the read without claude, which ends the wait.
+  @Test(arguments: [true, false], [false, true])
+  func aLaterReadWithoutClaudeEndsTheJobsAndTheWait(_ started: Bool, _ counted: Bool) throws {
     try withHostTurn(started: started) { b in
       b.read(.noJob, at: nowMs() - 5_000)
       let since = try b.stop(.shell)
+      if counted {
+        b.read(.oneJob, at: since + 1)
+        try b.tick()
+        try #require(b.jobs == 1 && b.unreadSince == nil)
+      }
 
-      b.read(.claudeGone, at: since + 1)
+      b.read(.claudeGone, at: since + 2)
       try b.tick()
 
       #expect(b.jobs == 0)

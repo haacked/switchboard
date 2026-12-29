@@ -1820,13 +1820,15 @@ public final class Service {
         }
       }
       let turnRan = e.facts.turnRunning
+      let answerEndsTurn = e.facts.answerEndsTurn(event)
       // A host's event carries the host's clock.
       e.unconfirmedPastes.apply(event, with: &e.facts, now: nowMs())
       if e.facts.openCalls.count < calls { e.lastCallEnd = nowMs() }
       // The bypass lets through the Skill calls of a run-here message until its turn ends.
       if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }
-      // `Event.endsTurn` is false for some events that end a turn, such as the denial of a permission prompt.
-      if e.session.host != nil, event.endsTurn || (turnRan && !e.facts.turnRunning) {
+      // `Event.endsTurn` is false for some events that end a turn. sbd can miss the start of a turn, so an answer
+      // that ends one counts when the facts showed no turn too.
+      if e.session.host != nil, event.endsTurn || answerEndsTurn || (turnRan && !e.facts.turnRunning) {
         // The end of claude ends its jobs. No read may follow it, because sbd can close the link of a host where no
         // claude runs. The Mac's clock can go back, so the time is never before the start of the read that sbd holds.
         e.jobsUnreadSince = mayRunClaude(e) ? max(nowMs(), snapshotReadAt(id) ?? 0) : nil
@@ -4625,13 +4627,13 @@ public final class Service {
   /// or the jobs in the host's last answered read when that has more. A process read here would hold the state queue
   /// for a round trip. A Stop that arrives after claude ended records none, because no later read would clear them.
   private func recordHostJobs(_ id: String, _ payload: JSON) {
-    guard payload["agent_id"]?.string == nil, entries[id].map(mayRunClaude) == true else { return }
-    let listed = Event.listedJobs(payload)
-    if case .running(let pid) = claudeState(id) {
-      recordJobs(id, max(listed ?? 0, backgroundJobs(pid, in: processes(of: id))))
-    } else if let listed {
-      recordJobs(id, listed)
+    guard payload["agent_id"]?.string == nil, mayRunClaude(id) else { return }
+    var count = Event.listedJobs(payload)
+    // The link can drop after `claudeState` answers. The site then has no read, and an empty table would count 0.
+    if case .running(let pid) = claudeState(id), let read = processRead(of: id) {
+      count = max(count ?? 0, backgroundJobs(pid, in: read.processes))
     }
+    if let count { recordJobs(id, count) }
   }
 
   /// Records the job count when it differs from the one in the session's facts.
@@ -4726,8 +4728,9 @@ public final class Service {
       let jobs = jobCount(id, pid)
       if jobs ?? entries[id]?.facts.jobs ?? 0 > 0 { entries[id]?.lastJobSeen = now }
       // A running turn outranks the job rule. The tick records the count after the turn ends.
-      // On a host, the Stop of a claude between the two hooks of `/clear` records its jobs, so the tick counts them too.
-      let counts = live || (entries[id]?.session.host != nil && entries[id]?.facts.claudeRuns == true)
+      // On a host, the Stop of a claude that is not live records its jobs when claude may run, so the tick counts them
+      // too.
+      let counts = live || (entries[id]?.session.host != nil && mayRunClaude(id))
       if counts, let jobs, entries[id]?.facts.turnRunning == false {
         recordJobs(id, jobs)
         entries[id]?.jobsUnreadSince = nil
@@ -4743,8 +4746,11 @@ public final class Service {
     case .stopped:
       entries[id]?.unreportedSince = nil
       noteExit(id, now: now)
-      // `noteExit` records no exit for a claude that never reported its start.
-      if let since = entries[id]?.jobsUnreadSince, let readAt = snapshotReadAt(id), readAt > since {
+      // `noteExit` records no exit for a claude that never reported its start. The tick can have counted its jobs
+      // and ended the wait before this read.
+      if entries[id]?.session.host != nil, let readAt = snapshotReadAt(id),
+        readAt > entries[id]?.jobsUnreadSince ?? 0
+      {
         entries[id]?.jobsUnreadSince = nil
         recordJobs(id, 0)
       }

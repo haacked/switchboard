@@ -293,6 +293,9 @@ extension Service {
     return e.facts.claudeRuns || launched
   }
 
+  /// `mayRunClaude` of the session `id`, or false when sbd has no such session.
+  func mayRunClaude(_ id: String) -> Bool { entries[id].map(mayRunClaude) ?? false }
+
   /// Connects each host that a session needs and whose link is disconnected. It records `link_down` for the
   /// sessions of each host that sbd has not read on the link's current connection. For a connected host, it
   /// starts the reconcile when the connection has none, and otherwise reads the panes and processes when the
