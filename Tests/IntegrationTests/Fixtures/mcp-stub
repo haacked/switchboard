@@ -9,6 +9,7 @@ and then waits until <file> doesn't exist before it listens.
 """
 import http.server
 import os
+import socketserver
 import sys
 import time
 
@@ -40,6 +41,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+class Server(http.server.ThreadingHTTPServer):
+    # HTTPServer's own server_bind looks up the address's host name before the server listens, which can be slow.
+    server_bind = socketserver.TCPServer.server_bind
+
+
+server = Server(("127.0.0.1", port), Handler)
 print(f"{name} listens on 127.0.0.1:{port}", flush=True)
 server.serve_forever()
