@@ -415,7 +415,9 @@ final class TerminalHost {
 
   /// Starts a dead pane again, with the command or the login shell. tmux
   /// refuses when the pane's program still runs, unless `createIdle` made the
-  /// pane. This then ends the idle command. The new program gets the
+  /// pane and the start has a command. This then ends the idle command. A
+  /// respawn without a command runs the pane's last one again, which would be
+  /// the idle command. The new program gets the
   /// variables that the pane's tmux session holds, and the server's value of
   /// each one that the session lacks. This unsets each one that `env` lacks,
   /// except a value that tmux copied from a terminal, such as a forwarded
@@ -448,7 +450,7 @@ final class TerminalHost {
       return try replaceBrokenPane(pane.target, in: name, launch: launch, attempts: Self.terminalAttempts)
     }
     do {
-      try run(Self.respawnArgs(pane.target, launch, replacing: pane.idle))
+      try run(Self.respawnArgs(pane.target, launch, replacing: pane.idle && !arguments.isEmpty))
     } catch {
       // Only a fork error leaves the pane broken.
       guard "\(error)".contains("fork failed:") else { throw error }
@@ -461,11 +463,17 @@ final class TerminalHost {
     }
   }
 
-  /// With `replacing`, tmux ends the program that still runs in the pane instead of refusing, so a failure always
-  /// leaves the pane without a terminal.
+  /// With `replacing`, tmux ends the program that still runs in the pane instead of refusing, so a fork that fails
+  /// always leaves the pane without a terminal. Another tmux client can start a program in the pane after sbd read it.
+  /// So the call first sets `remain-on-exit`, to a value that tmux refuses unless the pane still matches `idleFormat`,
+  /// and tmux skips the rest of a call that fails. The pane then drops the value and follows the server's again.
   static func respawnArgs(_ target: String, _ launch: [String], replacing: Bool = false) -> [String] {
     let pane = ["-t", target]
-    return ["set-option", "-Fp"] + pane
+    let check = "#{?\(idleFormat),on,the pane runs another program}"
+    let idleCheck =
+      ["set-option", "-Fp"] + pane + ["remain-on-exit", check, ";", "set-option", "-pu"] + pane
+      + ["remain-on-exit", ";"]
+    return (replacing ? idleCheck : []) + ["set-option", "-Fp"] + pane
       + [startingOption, replacing ? "1" : startingFormat, ";", "respawn-pane"] + (replacing ? ["-k"] : [])
       + pane + launch
       + [";"] + ownerArgs(target) + [";", "set-option", "-pu"] + pane + [startingOption]

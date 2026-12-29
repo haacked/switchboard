@@ -431,6 +431,52 @@ struct RefusedTerminalTests {
     try bench.expectServerSurvived()
   }
 
+  /// Each row is a placeholder that sbd read, what another tmux client did before sbd's respawn, and the command of
+  /// the start. tmux starts a pane's last command again when a respawn gives none, so the row of an exited
+  /// placeholder without a command is absent: that respawn ends no program.
+  @Test(
+    arguments: [
+      (live: true, raced: false, command: "sleep 60", starts: true),
+      (live: false, raced: false, command: "sleep 60", starts: true),
+      (live: true, raced: true, command: "sleep 60", starts: false),
+      (live: false, raced: true, command: "sleep 60", starts: false),
+      (live: true, raced: false, command: nil, starts: false),
+      (live: true, raced: true, command: nil, starts: false),
+      (live: false, raced: true, command: nil, starts: false),
+    ] as [(live: Bool, raced: Bool, command: String?, starts: Bool)])
+  func respawnEndsOnlyAPlaceholderAndOnlyForACommand(
+    _ row: (live: Bool, raced: Bool, command: String?, starts: Bool)
+  ) throws {
+    let bench = try Bench(ForkError.refused[0])
+    defer { bench.stop() }
+    let host = bench.host
+    try bench.createHeldPlaceholder()
+    if !row.live {
+      try FileManager.default.removeItem(atPath: "\(bench.dir)/hold/true")
+      try #require(waitUntil(seconds: 10) { host.hasExited("a") })
+    }
+    var read = false
+    var pid: Int?
+    bench.machine.after = { ran in
+      guard ran.first == "display-message", !read else { return }
+      read = true
+      if row.raced { _ = try? host.run(["respawn-pane", "-k", "-t", "=a:", "/bin/sleep", "25"]) }
+      pid = host.panePid("a")
+    }
+    let start = { try host.respawn("a", cwd: "/tmp", env: [:], command: row.command) }
+
+    if row.starts { try start() } else { #expect(throws: APIError.self) { try start() } }
+
+    #expect(read)
+    try bench.expectTmuxReportsRunning()
+    #expect((host.panePid("a") != pid) == row.starts)
+    let command = try host.run(["display-message", "-p", "-t", "=a:", "#{pane_start_command}"])
+    #expect(command.contains("sleep 60") == row.starts, "\(command)")
+    #expect(try bench.readsAsBrokenWithoutAPid() == false)
+    #expect(try host.run(["show-options", "-p", "-t", "=a:"]).contains("remain-on-exit ") == false)
+    try bench.expectServerSurvived()
+  }
+
   /// tmux runs a command of one word in a shell, so this pane isn't a placeholder.
   @Test func aShellCommandThatReadsLikeThePlaceholderKeepsRunning() throws {
     let bench = try Bench(ForkError.refused[0])
