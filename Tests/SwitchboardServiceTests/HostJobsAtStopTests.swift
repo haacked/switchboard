@@ -64,9 +64,9 @@ private let claude = BackgroundJobCountTests.claude
       }
     }
 
-    /// Applies a hook that the host's shim sent.
-    func hook(_ kind: String, _ fields: [String: JSON] = [:]) throws {
-      let digits = String(nowMs() * 1_000_000)
+    /// Applies a hook that the host's shim sent when the host's clock read `clock`.
+    func hook(_ kind: String, _ fields: [String: JSON] = [:], clock: Int64 = nowMs()) throws {
+      let digits = String(clock * 1_000_000)
       let hookId = try #require(
         HostEventID(
           "\(String(repeating: "0", count: 20 - digits.count))\(digits)-77-\(kind == "Stop" ? "a1b2" : "c3d4")")
@@ -162,6 +162,19 @@ private let claude = BackgroundJobCountTests.claude
     }
 
     func tick() throws { try service.tickKeepingPanes() }
+
+    var live: Bool { service.queue.sync { service.entries[id]?.facts.live == true } }
+
+    /// How many times sbd recorded that claude exited.
+    func exits() throws -> Int {
+      try service.queue.sync { try service.store.events(session: id, kinds: ["exited"]).count }
+    }
+
+    /// Starts a turn of a claude that something other than sbd started in the pane.
+    func startOnHost(clock: Int64 = nowMs()) throws {
+      try hook("SessionStart", ["source": "resume"], clock: clock)
+      record("UserPromptSubmit", ["prompt": "Run it."])
+    }
 
     var admission: Admission { Admission(service) }
 
@@ -824,6 +837,88 @@ private let claude = BackgroundJobCountTests.claude
 
       #expect(b.jobs == 0)
       #expect(b.unreadSince == nil)
+    }
+  }
+
+  // MARK: A claude that something other than sbd started
+
+  private static let goneReads: [Read] = [.paneDead, .claudeGone]
+
+  /// Someone respawns the pane on the host, and the new claude's hooks arrive before the next read (#1246).
+  @Test(arguments: goneReads, [Listed.shell, .noList])
+  func aReadFromBeforeAStartOnTheHostRecordsNoExit(_ gone: Read, _ listed: Listed) throws {
+    try withHostTurn { b in
+      b.read(gone, at: nowMs() - 5_000)
+      try b.tick()
+      try #require(try b.exits() == 1)
+
+      try b.startOnHost()
+      // A send or an open launches claude only in a stopped pane.
+      #expect(b.service.queue.sync { b.service.claudeState(id) } == .starting)
+      try b.stop(listed)
+      try b.tick()
+
+      #expect(try b.exits() == 1)
+      #expect(b.live)
+      #expect(b.jobs == (listed == .shell ? 1 : 0))
+      #expect(b.admission == (listed == .shell ? .notReady : .jobsUnread))
+    }
+  }
+
+  /// The read began before the start and its answer arrives after it. The SessionStart carries a
+  /// time from a host's clock that is `behind` ms slow. sbd raises it to the time of the session's last event, which is
+  /// no later than the read.
+  @Test(arguments: goneReads, [Int64(0), 60_000])
+  func aReadThatWasUnderWayAtAStartOnTheHostRecordsNoExit(_ gone: Read, behind: Int64) throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      let began = nowMs()
+      try #require(waitUntil(seconds: 5) { nowMs() > began })
+      try b.startOnHost(clock: nowMs() - behind)
+      try b.stop(.shell)
+
+      b.read(gone, at: began)
+      try b.tick()
+
+      #expect(try b.exits() == 0)
+      #expect(b.live)
+      #expect(b.jobs == 1)
+      #expect(b.admission == .notReady)
+    }
+  }
+
+  @Test(arguments: goneReads)
+  func aReadFromAfterAStartOnTheHostRecordsTheExit(_ gone: Read) throws {
+    try withHostTurn { b in
+      b.read(gone, at: nowMs() - 5_000)
+      try b.tick()
+      try b.startOnHost()
+      let since = try b.stop(.shell)
+
+      b.read(gone, at: since + 1)
+      try b.tick()
+
+      #expect(try b.exits() == 2)
+      #expect(!b.live)
+      #expect(b.jobs == 0)
+      #expect(b.unreadSince == nil)
+    }
+  }
+
+  /// `/clear` and a compaction send a SessionStart from the claude that sbd already sees. sbd still installs a read
+  /// that was under way then, because the read also shows the host's other sessions.
+  @Test func aSessionStartOfAClaudeThatTheReadShowsDropsNoRead() throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      let began = nowMs() - 1_000
+
+      try b.hook("SessionStart", ["source": "compact"])
+      #expect(b.service.queue.sync { b.service.claudeState(id) } == .running(claude))
+      b.read(.oneJob, at: began)
+
+      #expect(b.service.queue.sync { b.service.snapshotReadAt(id) } == began)
+      #expect(b.service.queue.sync { b.service.paneRow(id, .claude)?.pid } == 100)
+      #expect(b.service.queue.sync { b.service.claudeState(id) } == .running(claude))
     }
   }
 

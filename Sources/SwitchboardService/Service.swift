@@ -117,6 +117,9 @@ public final class Service {
     /// can miss that job. It is set only while claude may run, as `mayRunClaude` says. sbd refuses a merge and stops no
     /// idle claude while it is set.
     var jobsUnreadSince: Int64?
+    /// When sbd last took a SessionStart of a session on a host. A read that began earlier can show the pane from before
+    /// that claude started.
+    var startReportedAt: Int64?
     /// What sbd read of a hookless Codex session's rollouts.
     var codexFollow: CodexFollow?
     /// The branch that sbd shows: the folder's checked-out branch once the poller reads one.
@@ -731,6 +734,14 @@ public final class Service {
     var readAt: Int64 = 0
     /// The connection of the host's link that answered the read. Nil for this Mac.
     var connection: Int?
+
+    /// Shows the session's Claude pane as alive with no claude found yet when the read shows it dead or missing.
+    mutating func showStarted(_ id: String) {
+      let name = Service.paneName(id, .claude)
+      guard panes[name]?.dead != false else { return }
+      panes[name] = PaneRow(pid: 0, dead: false, clients: panes[name]?.clients ?? 0)
+      claudePids[id] = nil
+    }
   }
 
   /// Where a session's claude is, from the snapshot.
@@ -1660,6 +1671,7 @@ public final class Service {
       guard let stored else { return nil }
       dropUnstoredReplies(id)
       lowerSpoolFloors(stamp.id, site: stamp.site)
+      if kind == "SessionStart" { noteStartOnHost(id) }
       event = fold(stored)
     } else {
       event = record(id, kind, payload)
