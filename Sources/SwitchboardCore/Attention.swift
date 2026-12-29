@@ -871,8 +871,19 @@ extension Event {
   /// carries no list. A shell or monitor task makes none. A task of any other type, or of no type, can.
   public var listsRunningCaller: Bool? {
     guard let tasks = data["background_tasks"]?.array else { return nil }
-    return tasks.contains { $0["status"]?.string == "running" && !["shell", "monitor"].contains($0["type"]?.string) }
+    return tasks.contains { $0["status"]?.string == "running" && !Event.jobTypes.contains($0["type"]?.string) }
   }
+
+  /// How many running background jobs the `background_tasks` of a Stop's payload lists, or nil when the payload has no
+  /// list. A subagent is no job.
+  public static func listedJobs(_ payload: JSON) -> Int? {
+    payload["background_tasks"]?.array?.count {
+      $0["status"]?.string == "running" && jobTypes.contains($0["type"]?.string)
+    }
+  }
+
+  /// The types of the tasks that run a command and make no tool calls.
+  private static let jobTypes: Set<String?> = ["shell", "monitor"]
 }
 
 extension SessionFacts {

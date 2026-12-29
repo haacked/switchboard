@@ -112,6 +112,9 @@ public final class Service {
     /// When the tick last saw a background job under claude. A job sends no
     /// hooks while it runs, so the idle wait counts from here too.
     var lastJobSeen: Int64 = 0
+    /// When sbd handled the last Stop of a session on a host, until the tick counts the jobs of a read that began
+    /// later. An older read can miss a job that the turn started.
+    var jobsUnreadSince: Int64?
     /// What sbd read of a hookless Codex session's rollouts.
     var codexFollow: CodexFollow?
     /// The branch that sbd shows: the folder's checked-out branch once the poller reads one.
@@ -1625,14 +1628,12 @@ public final class Service {
     // A job starts inside a turn, and the tick skips a running turn. The count
     // is recorded before the Stop, so the session never shows Needs you
     // between the Stop and the next tick.
-    if kind == "Stop", case .running(let pid) = claudeState(id) {
-      // A session on a host counts from the host's last answered read. A process read here would hold the
-      // state queue for a round trip, and a read with no answer would count no jobs.
-      let table =
-        session.host == nil
-        ? (try? site(for: session).processes()) ?? ProcessTable()
-        : processes(of: id)
-      recordJobs(id, backgroundJobs(pid, in: table))
+    if kind == "Stop" {
+      if session.host != nil {
+        recordHostJobs(id, payload)
+      } else if case .running(let pid) = claudeState(id) {
+        recordJobs(id, backgroundJobs(pid, in: (try? site(for: session).processes()) ?? ProcessTable()))
+      }
     }
     let event: Event
     if let stamp {
@@ -4601,6 +4602,33 @@ public final class Service {
     #"core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref --format='%(objectname)'; }; f"#
     .split(separator: " ")
 
+  /// The number of background jobs of the session's claude `pid`, from the last read of its site. It is nil while
+  /// `jobsUnreadSince` is set, because that read can miss a job.
+  func jobCount(_ id: String, _ pid: Int) -> Int? {
+    entries[id]?.jobsUnreadSince == nil ? backgroundJobs(pid, in: processes(of: id)) : nil
+  }
+
+  /// Clears `jobsUnreadSince` once the session's snapshot comes from a read that began later. The caller then records
+  /// that snapshot's count before it leaves the state queue.
+  private func endJobsUnread(_ id: String) {
+    guard let since = entries[id]?.jobsUnreadSince, let readAt = snapshotReadAt(id), readAt > since else { return }
+    entries[id]?.jobsUnreadSince = nil
+  }
+
+  /// Records the jobs of a session on a host at its Stop: the jobs that claude lists in the payload, or the jobs in
+  /// the host's last answered read when that has more. A process read here would hold the state queue for a round
+  /// trip. A Stop that arrives after claude ended records none, because no later read would clear them.
+  private func recordHostJobs(_ id: String, _ payload: JSON) {
+    entries[id]?.jobsUnreadSince = nowMs()
+    guard entries[id]?.facts.live == true else { return }
+    let listed = Event.listedJobs(payload)
+    if case .running(let pid) = claudeState(id) {
+      recordJobs(id, max(listed ?? 0, backgroundJobs(pid, in: processes(of: id))))
+    } else if let listed {
+      recordJobs(id, listed)
+    }
+  }
+
   /// Records the job count when it differs from the one in the session's facts.
   func recordJobs(_ id: String, _ count: Int) {
     if count != entries[id]?.facts.jobs { record(id, "job", ["count": .number(Double(count))]) }
@@ -4669,6 +4697,7 @@ public final class Service {
   /// frame would stay on the state queue's 512 KB stack while a due schedule launches claude.
   private func superviseSession(_ id: String, now: Int64) {
     storeUnstoredReplies(id)
+    endJobsUnread(id)
     let live = entries[id]?.facts.live ?? false
     switch claudeState(id) {
     case .running(let pid):
@@ -4690,10 +4719,10 @@ public final class Service {
       } else {
         entries[id]?.unreportedSince = now
       }
-      let jobs = backgroundJobs(pid, in: processes(of: id))
-      if jobs > 0 { entries[id]?.lastJobSeen = now }
+      let jobs = jobCount(id, pid)
+      if jobs ?? entries[id]?.facts.jobs ?? 0 > 0 { entries[id]?.lastJobSeen = now }
       // A running turn outranks the job rule. The tick records the count after the turn ends.
-      if live, entries[id]?.facts.turnRunning == false { recordJobs(id, jobs) }
+      if live, let jobs, entries[id]?.facts.turnRunning == false { recordJobs(id, jobs) }
       applyAtTurnEnd(id, now: now)
       if let e = entries[id] {
         if Pause.blocker(e.session) != nil {
@@ -4732,7 +4761,7 @@ public final class Service {
   }
 
   /// The session's running claude, as the stop rules see it.
-  func stopInput(_ e: Entry, jobs: Int, now: Int64) -> StopPolicy.Claude {
+  func stopInput(_ e: Entry, jobs: Int?, now: Int64) -> StopPolicy.Claude {
     var c = StopPolicy.Claude(
       session: e.session, facts: e.facts, lastJobSeen: e.lastJobSeen, jobs: jobs,
       messageWaiting: messageWaiting(e, now: now), attached: attached(e.session.id))
