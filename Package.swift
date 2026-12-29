@@ -7,8 +7,9 @@ let swift5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
 // variable for a part.
 let testTargets = Context.environment["SB_TEST_TARGETS"] ?? ""
 
-// The test targets of CI's last part. The part before it runs the other unit test targets. The four targets that test
-// only SwitchboardCore are here so that the two jobs take about the same time. bin/lib/shard-plan names them too.
+// The test targets of CI's last part. The part before it runs the other unit test targets. Four of the seven targets
+// that test only SwitchboardCore are here so that the two jobs take about the same time. bin/lib/shard-plan names those
+// four too.
 let lastPartTests = [
   "SwitchboardAppTests", "MacOnlyTests", "SwitchboardAgentTests", "SwitchboardDataTests", "SwitchboardForgeTests",
   "SwitchboardWaitsTests",

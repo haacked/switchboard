@@ -177,7 +177,7 @@ private let measureFilter = "^(MacOnlyTests\\.MeasureTests)/"
   @Test func onePartRunsEveryProcessInPartOne() throws {
     let tests = [
       "IntegrationTests.FxATests/a()", "IntegrationTests.FxBTests/b()", "MacOnlyTests.FxMacTests/m()",
-      "SwitchboardCoreTests.FxU/u()", "SwitchboardServiceTests.FxS/s()", measure,
+      "SwitchboardAgentTests.FxG/g()", "SwitchboardCoreTests.FxU/u()", "SwitchboardServiceTests.FxS/s()", measure,
     ]
 
     let r = try plan(
@@ -190,7 +190,9 @@ private let measureFilter = "^(MacOnlyTests\\.MeasureTests)/"
       lines(r) == [
         PlanLine(part: 1, slot: 0, filter: filter("FxATests")),
         PlanLine(part: 1, slot: 1, filter: "^(IntegrationTests\\.FxBTests|MacOnlyTests\\.FxMacTests)/"),
-        PlanLine(part: 1, slot: 2, filter: "^(SwitchboardCoreTests\\.FxU|SwitchboardServiceTests\\.FxS)/"),
+        PlanLine(
+          part: 1, slot: 2,
+          filter: "^(SwitchboardAgentTests\\.FxG|SwitchboardCoreTests\\.FxU|SwitchboardServiceTests\\.FxS)/"),
         PlanLine(part: 1, slot: 3, filter: measureFilter),
       ])
   }

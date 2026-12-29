@@ -98,8 +98,8 @@ private final class ShardRig {
       if [ "$id" = list ]; then
         case "${SB_TEST_TARGETS-}" in
         integration) grep '^IntegrationTests[.]' "$FAKE_SWIFT_TESTS" ;;
-        core) grep -Ev '^(IntegrationTests|MacOnlyTests|Switchboard(App|Agent|Data|Forge|Waits)Tests)[.]' "$FAKE_SWIFT_TESTS" ;;
-        app) grep -E '^(MacOnlyTests|Switchboard(App|Agent|Data|Forge|Waits)Tests)[.]' "$FAKE_SWIFT_TESTS" ;;
+        core) grep '^SwitchboardCoreTests[.]' "$FAKE_SWIFT_TESTS" ;;
+        app) grep '^MacOnlyTests[.]' "$FAKE_SWIFT_TESTS" ;;
         *) cat "$FAKE_SWIFT_TESTS" ;;
         esac
         exit 0
