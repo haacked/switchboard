@@ -16,8 +16,8 @@
 # more than one part, the last part builds and runs SwitchboardAppTests,
 # MacOnlyTests, and some of the SwitchboardCore test targets, the part before it
 # the other unit tests, and the parts before those two only IntegrationTests
-# (bin/lib/shard-plan). --shards is for CI. It
-# prints a warning elsewhere unless --force-shards follows the count.
+# (bin/lib/shard-plan). --shards is for CI. It prints a warning elsewhere unless
+# --force-shards follows the count.
 # bin/lib/swift-testing.sh sets the flags that swift needs to find Swift
 # Testing.
 # A run without --shards holds one machine-wide build slot (bin/lib/build-slot)

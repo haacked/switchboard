@@ -13,10 +13,10 @@
 #   to <shards>-1. A part gets no line when the suites fill fewer shards than
 #   those parts hold.
 # - The part before the last runs every test target that no other part runs. The
-#   suites of SwitchboardServiceTests, which wait on sockets and child
-#   processes, share slots 0 and 1, or slot 0 with one shard. Slot <shards> runs
-#   the rest. A CI runner has 3 CPUs. With more processes, the tests that limit
-#   their own time fail.
+#   suites of SwitchboardServiceTests, which wait on sockets and child processes,
+#   share slots 0 and 1, or slot 0 with one shard. Slot <shards> runs the rest. A
+#   CI runner has 3 CPUs. With more processes, the tests that limit their own
+#   time fail.
 # - The last part runs SwitchboardAppTests, MacOnlyTests, and four targets that
 #   test only SwitchboardCore (use_part_targets in bin/lib/swift-testing.sh says
 #   why). Slot 0 runs MacOnlyTests except MeasureTests, slot <shards> runs
