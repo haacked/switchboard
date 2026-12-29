@@ -198,7 +198,9 @@ final class HostLink: @unchecked Sendable {
     }
     guard kept else { throw dropped }
     let settledInTime = settled.wait(timeout: .now() + channelSeconds) == .success
-    guard isCurrent(attempt) else { throw dropped }
+    // The link learns of its master's end up to a second late, and another host's master can take the control path then.
+    // The channel went through this link's master when that one still runs.
+    guard isCurrent(attempt), shared.isRunning else { throw dropped }
     guard settledInTime else {
       throw APIError("\(config.name) opened no second session within \(Int(channelSeconds)) s")
     }
@@ -366,12 +368,13 @@ final class HostLink: @unchecked Sendable {
     }
   }
 
-  /// The pid in the last `Master running (pid=N)` line of `ssh -O check`. ssh can print other text before that line.
+  /// The pid in the last `Master running (pid=N)` of `ssh -O check`. Other text can come right before it, such as what a
+  /// `Match exec` command prints with no newline at its end.
   static func masterPid(inCheck output: String) -> Int32? {
-    let prefix = "Master running (pid="
-    let line = output.split(whereSeparator: \.isNewline).last { $0.hasPrefix(prefix) }
-    guard let line, line.hasSuffix(")") else { return nil }
-    return Int32(line.dropFirst(prefix.count).dropLast())
+    guard let start = output.range(of: "Master running (pid=", options: .backwards) else { return nil }
+    let rest = output[start.upperBound...]
+    guard let end = rest.firstIndex(of: ")") else { return nil }
+    return Int32(rest[..<end])
   }
 
   /// An ssh master removes its control socket when it exits. A master that still runs could
@@ -546,26 +549,29 @@ final class ControlPathClaim: @unchecked Sendable {
   }
 
   /// Claims `path` for `link`. It throws while another link starts or runs a master there. It also throws while that
-  /// link still connects or counts as connected, because a link learns late that its master ended.
-  /// It ends the link's earlier claims, so the link's last ssh must have exited.
+  /// link still counts as connected, because a link learns late that its master ended. It ends the link's earlier
+  /// claims, so the link's last ssh must have exited.
   static func take(_ path: String, for link: HostLink) throws -> ControlPathClaim {
     try lock.withLock {
       if let last = claims[path], last.link !== link, last.isHeld {
         let advice = last.host == link.config.name ? "" : ". List each box only once in config.json"
         throw APIError("the connection of \(last.host) has the control socket \(path)\(advice)")
       }
-      claims = claims.filter { $0.value.link !== link }
+      claims = claims.filter { $0.value.link !== link && $0.value.isHeld }
       let claim = ControlPathClaim(link: link)
       claims[path] = claim
       return claim
     }
   }
 
+  /// The paths with a claim that may still be held.
+  static var paths: [String] { lock.withLock { Array(claims.keys) } }
+
   func started(_ shell: RemoteShell) { Self.lock.withLock { self.shell = shell } }
 
   func endStart() { Self.lock.withLock { starting = false } }
 
   private var isHeld: Bool {
-    starting || shell?.isRunning == true || [.connecting, .connected].contains(link?.status.state)
+    starting || shell?.isRunning == true || link?.status.state == .connected
   }
 }

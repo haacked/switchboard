@@ -1146,25 +1146,52 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
   }
 
   /// A link learns late that its master ended, so its state counts even when no ssh of the claim runs.
-  @Test(.timeLimit(.minutes(1)), arguments: [LinkState.connecting, .connected])
-  func aControlPathStaysClaimedWhileItsLinkStillCountsAs(state: LinkState) throws {
+  @Test(.timeLimit(.minutes(1)))
+  func aControlPathStaysClaimedWhileItsLinkCountsAsConnected() throws {
     let bench = try LinkBench()
     defer { bench.close() }
-    if state == .connecting {
-      try bench.set("hang")
-      bench.link.connect()
-      try bench.waitForMasters(1)
-    } else {
-      try bench.connect()
-    }
-    let path = bench.controlPath
+    try bench.connect()
     let other = bench.anotherLink(to: "other")
-    try ControlPathClaim.take(path, for: bench.link).endStart()
+    try ControlPathClaim.take(bench.controlPath, for: bench.link).endStart()
 
-    #expect(bench.link.status.state == state)
-    #expect(throws: APIError.self) { try ControlPathClaim.take(path, for: other) }
+    #expect(throws: APIError.self) { try ControlPathClaim.take(bench.controlPath, for: other) }
     bench.link.disconnect()
-    try ControlPathClaim.take(path, for: other).endStart()
+    try ControlPathClaim.take(bench.controlPath, for: other).endStart()
+  }
+
+  /// The link's next path can be another one, and no ssh of the link uses the old one.
+  @Test(.timeLimit(.minutes(1)))
+  func aLinkThatStillReadsItsNextControlPathDoesNotHoldItsOldOne() throws {
+    let bench = try LinkBench { layout in
+      let hold = shellQuote("\(layout.home)/hold")
+      return sshWrapper(layout, onG: "while [ -e \(hold) ]; do sleep 0.05; done; exec \"$stub\" \"$@\"")
+    }
+    defer { bench.close() }
+    let hold = "\(bench.home.path)/hold"
+    defer { try? FileManager.default.removeItem(atPath: hold) }
+    try bench.connect()
+    let shell = try bench.link.shell()
+    bench.link.disconnect()
+    try bench.wait("the first ssh to exit") { !shell.isRunning }
+    try Data().write(to: URL(fileURLWithPath: hold))
+    let other = bench.anotherLink(to: "other")
+
+    bench.link.connect()
+
+    #expect(bench.link.status.state == .connecting)
+    try ControlPathClaim.take(bench.controlPath, for: other).endStart()
+  }
+
+  @Test func aClaimThatNothingHoldsIsForgottenAtTheNextOne() throws {
+    let bench = try LinkBench()
+    defer { bench.close() }
+    let old = "\(bench.home.sshFolder)/old"
+    try ControlPathClaim.take(old, for: bench.anotherLink(to: "removed")).endStart()
+    #expect(ControlPathClaim.paths.contains(old))
+
+    try ControlPathClaim.take("\(bench.home.sshFolder)/new", for: bench.link).endStart()
+
+    #expect(!ControlPathClaim.paths.contains(old))
   }
 
   @Test(.timeLimit(.minutes(1)))
@@ -1242,7 +1269,7 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     CheckOutput("\nMaster running (pid=1)", 1),
     CheckOutput("debug: Master running (pid=5)\nMaster running (pid=77)\r\n", 77),
     CheckOutput("Master running (pid=5)\nMaster running (pid=77)\r\n", 77),
-    CheckOutput("debug: Master running (pid=5)", nil),
+    CheckOutput("probeMaster running (pid=4242)\r\n", 4242),
     CheckOutput("", nil),
     CheckOutput("Master running", nil),
     CheckOutput("Master running (pid=)", nil),

@@ -330,6 +330,27 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
     }
   }
 
+  /// A child of the master keeps its stderr open, so the link stays `connected` for a second after the master's end.
+  /// The new client reaches a shell then, as it does when another host's master has taken the control path.
+  @Test(.timeLimit(.minutes(1)))
+  func aCommandWhoseMasterEndedBeforeItsChannelOpenedNeverRuns() throws {
+    let bench = try LinkBench(ssh: { sshWrapper($0, beforeMaster: "/bin/sleep 5 </dev/null >/dev/null &") })
+    defer { bench.close() }
+    defer { bench.endStrays() }
+    let master = try bench.connect()
+    let shared = try bench.link.shell()
+    let ran = "\(bench.home.path)/ran"
+    try bench.interceptChannels("exec /bin/sh")
+
+    bench.drop(master)
+    try bench.wait("the master to exit") { !shared.isRunning }
+    let long = Flight(bench.link.machine, "/bin/sh", countedCommand(ran), timeout: 600)
+    let outcome = try long.wait()
+
+    #expect(throws: (any Error).self) { try outcome.get() }
+    #expect(pids(in: ran).isEmpty)
+  }
+
   // MARK: A channel that never opens
 
   @Test(.timeLimit(.minutes(1)))
