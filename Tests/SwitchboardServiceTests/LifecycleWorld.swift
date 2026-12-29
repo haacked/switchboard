@@ -94,19 +94,25 @@ final class SimClaude {
 final class SimPane {
   let id: Int
   var pid: Int
-  var env: [String: String]
+  var env: [String: String] = [:]
+  /// The words of the command that tmux last started in it, or none for the login shell.
+  var command: [String] = []
   var claude: SimClaude?
-  var dead = false
+  /// When its program ended or ends by itself, or nil when it runs on.
+  var ends: Int64?
   var exitStatus = 0
   var lastText = ""
-  /// The mark that the last paste saved with its Enter. A restart of the pane keeps it.
-  var entered = ""
+  /// The options that sbd set on the pane or on its session. A restart of the pane keeps them.
+  var options: [String: String] = [:]
+  private let sim: Simulation
 
-  init(id: Int, pid: Int, env: [String: String]) {
+  init(id: Int, pid: Int, _ sim: Simulation) {
     self.id = id
     self.pid = pid
-    self.env = env
+    self.sim = sim
   }
+
+  var dead: Bool { ends.map { $0 <= sim.now } ?? false }
 }
 
 /// A computer with a tmux server, its claudes, and their files: this Mac or the host.
@@ -231,6 +237,8 @@ final class LifecycleWorld: @unchecked Sendable {
   let hosted: Set<String>
   let faults: SimFaults
   private var nextNumber = 1
+  /// Each format that sbd used, by its text.
+  private var formats: [String: SimFormat] = [:]
   private var written: [String: Int64] = [:]
   private(set) var history: [String: SimHistory] = [:]
   /// What the next claude of the session shows.
@@ -539,7 +547,7 @@ final class LifecycleWorld: @unchecked Sendable {
     // The hook lets sbd run, and sbd can close the pane.
     guard computer.panes[name] === pane, pane.claude === claude, !pane.dead else { return }
     pane.lastText = claude.text
-    pane.dead = true
+    pane.ends = sim.now
     pane.exitStatus = reports ? 0 : 1
     noteEnd(claude)
   }
@@ -579,7 +587,9 @@ final class LifecycleWorld: @unchecked Sendable {
 
   /// The session that the command names by its tmux session, its folder, or its claude's pid, or nil when it names none.
   func session(in words: [String]) -> String? {
-    let named = words.lazy.compactMap { $0.wholeMatch(of: #/(?:=|sb-|.*\/)?(s\d)(?:-claude:?)?/#)?.output.1 }.first
+    let named = words.lazy.compactMap {
+      $0.wholeMatch(of: #/(?:=|sb-|.*\/)?(s\d)(?:-claude(?::(?:\.%\d+)?)?)?/#)?.output.1
+    }.first
     return named.map(String.init) ?? claudes.first { words.contains("\($0.pid)") }?.session
   }
 
@@ -635,9 +645,11 @@ final class LifecycleWorld: @unchecked Sendable {
   }
 
   private func tmuxCommand(_ args: [String], input: Data?, on computer: SimComputer) -> CommandResult {
-    let target = args.firstIndex(of: "-t").map { args[$0 + 1] }
-    let name = target.map(Self.sessionName)
-    let pane = name.flatMap { computer.panes[$0] }
+    let target = args.firstIndex(of: "-t").map { args[$0 + 1] } ?? ""
+    let name = args.contains("-t") ? Self.sessionName(target) : nil
+    // A target can name the id of the session's pane.
+    let paneId = target.firstIndex(of: "%").map { target[$0...] }
+    let pane = name.flatMap { computer.panes[$0] }.flatMap { paneId == nil || paneId! == "%\($0.id)" ? $0 : nil }
     if computer.panes.isEmpty, !["set-environment", "show-options", "set-option", "new-session"].contains(args[0]) {
       return refuse("no server running on \(computer.sbFolder)/tmux.sock")
     }
@@ -655,31 +667,32 @@ final class LifecycleWorld: @unchecked Sendable {
       // A tmux whose update-environment is empty copies no variable of an attached terminal.
       return args.last == "update-environment" ? answer() : unknown("tmux", args)
     case "set-option":
-      // The panes read none of the other options that sbd sets.
-      if args.count == 5, args[3] == "@sb-entered" { pane?.entered = args[4] }
-      return name == nil || pane != nil ? answer() : refuse("can't find pane: \(name!)")
+      return setOption(args, target, pane)
     case "list-panes":
       guard args == ["list-panes", "-a", "-F", TerminalHost.paneFormat] else { return unknown("tmux", args) }
       noteRead(of: computer)
-      return answer(
-        computer.panes.sorted { $0.key < $1.key }
-          .map { "\($0.key)\t\($0.value.pid)\t\($0.value.dead ? 1 : 0)\t0\t999999\t\n" }.joined())
+      var lines = ""
+      for (name, pane) in computer.panes.sorted(by: { $0.key < $1.key }) {
+        guard let line = expand(args[3], of: pane, in: name) else { return unknown("tmux", args) }
+        lines += "\(line)\n"
+      }
+      return answer(lines)
     case "new-session":
       return newSession(args, on: computer)
     case "respawn-pane":
-      guard let pane, let name else { return refuse("can't find pane: \(name ?? "")") }
-      guard pane.dead else { return refuse("respawn pane \(name):0.0 failed: pane \(name):0.0 still active") }
-      pane.dead = false
+      guard let pane, let name else { return refuse("can't find pane: \(paneId.map(String.init) ?? target)") }
+      guard pane.dead || args.contains("-k") else {
+        return refuse("respawn pane failed: pane \(name):0.0 still active")
+      }
+      endByForce(pane)
+      pane.ends = nil
       pane.pid = pid()
       pane.claude = nil
       start(args, name: name, in: pane, on: computer)
       return answer()
     case "kill-session":
       guard let pane, let name else { return refuse("can't find session: \(name ?? "")") }
-      if !pane.dead, let claude = pane.claude {
-        noteStop(claude)
-        noteEnd(claude)
-      }
+      endByForce(pane)
       computer.panes[name] = nil
       return answer()
     case "load-buffer":
@@ -730,10 +743,33 @@ final class LifecycleWorld: @unchecked Sendable {
       }
       return answer(text(of: pane) + "\n")
     case "display-message":
-      return display(args, pane)
+      guard args.count == 5, args[1] == "-p", args[2] == "-t", let line = expand(args[4], of: pane, in: name ?? "")
+      else { return unknown("tmux", args) }
+      return answer("\(line)\n")
     default:
       return unknown("tmux", args)
     }
+  }
+
+  /// tmux ends the pane's program without a SIGTERM from sbd.
+  private func endByForce(_ pane: SimPane) {
+    guard !pane.dead, let claude = pane.claude else { return }
+    noteStop(claude)
+    noteEnd(claude)
+  }
+
+  /// tmux expands the name of the option as a format, and with `-F` the value too.
+  private func setOption(_ args: [String], _ target: String, _ pane: SimPane?) -> CommandResult {
+    let flags = args[1] == "-t" ? "" : args[1]
+    let words = args.dropFirst(flags.isEmpty ? 3 : 4)
+    guard ["", "-p", "-Fp", "-pu"].contains(flags), args.contains("-t"), words.count == (flags == "-pu" ? 1 : 2),
+      let name = expand(words.first!, of: pane, in: Self.sessionName(target)),
+      let value = flags == "-Fp" ? expand(words.last!, of: pane, in: Self.sessionName(target)) : words.last
+    else { return unknown("tmux", args) }
+    guard let pane else { return refuse("no such \(flags.isEmpty ? "session" : "pane"): \(target)") }
+    guard name.hasPrefix("@") || name == "remain-on-exit-format" else { return refuse("invalid option: \(name)") }
+    pane.options[name] = flags == "-pu" ? nil : value
+    return answer()
   }
 
   func pressEnter(_ claude: SimClaude, byUser: Bool = false) {
@@ -776,37 +812,45 @@ final class LifecycleWorld: @unchecked Sendable {
     pane.dead ? pane.lastText + "\nPane is dead (status \(pane.exitStatus))" : pane.claude?.text ?? "$ "
   }
 
-  private func display(_ args: [String], _ pane: SimPane?) -> CommandResult {
-    guard args.count == 5, args[1] == "-p", args[2] == "-t" else { return unknown("tmux", args) }
-    let format = args[4]
-    if format == "session#{session_name} entered#{@sb-entered}" {
-      // tmux prints empty names for a session that is gone.
-      return answer(pane.map { "session\(Self.sessionName(args[3])) entered\($0.entered)\n" } ?? "session entered\n")
+  /// The format's value for the pane, or nil when the world doesn't know a part of it. tmux prints a missing pane's
+  /// variables empty, apart from its own pid.
+  private func expand(_ format: String, of pane: SimPane?, in session: String) -> String? {
+    do {
+      let known = try formats[format] ?? SimFormat(format)
+      formats[format] = known
+      return try known.expand { name in
+        let value = Self.value(name, of: pane ?? SimPane(id: 0, pid: 0, sim), in: session)
+        return pane == nil && value != nil && name != "pid" ? "" : value
+      }
+    } catch {
+      return nil
     }
-    let dead = pane.map { $0.dead ? "1" : "0" } ?? ""
-    if format == "#{pane_in_mode}" { return answer(pane == nil ? "\n" : "0\n") }
-    if format == TerminalHost.cursorFormat {
-      guard let pane else { return answer("cursor     paste  pid dead mode off x own1\n") }
-      return answer("cursor 1 2 1 1 paste1 %\(pane.id) pid\(pane.pid) dead\(dead) mode0 off0 x2 own1\n")
+  }
+
+  private static func value(_ variable: String, of pane: SimPane, in session: String) -> String? {
+    switch variable {
+    case "session_name": session
+    case "pane_id": "%\(pane.id)"
+    case "pane_pid": "\(pane.pid)"
+    case "pane_dead": pane.dead ? "1" : "0"
+    // Every program in the world ends by itself, or handles the SIGTERM.
+    case "pane_dead_signal": ""
+    case "pane_dead_status": pane.dead ? "\(pane.exitStatus)" : ""
+    case "pane_start_command": pane.command.map { $0.contains(" ") ? "\"\($0)\"" : $0 }.joined(separator: " ")
+    case "pid": "999999"
+    case "pane_title": ""
+    case "session_attached", "pane_in_mode", "pane_input_off": "0"
+    case "cursor_flag", "session_windows", "window_panes", "bracket_paste_flag": "1"
+    case "cursor_x", "cursor_y": "2"
+    default: variable.hasPrefix("@") ? pane.options[variable] ?? "" : nil
     }
-    let prefix = "#{pane_id}:"
-    guard format.hasPrefix(prefix) else { return unknown("tmux", args) }
-    let value: String
-    switch String(format.dropFirst(prefix.count)) {
-    case TerminalHost.brokenFormat: value = pane == nil ? "" : "0"
-    case let f where f.hasPrefix("#{||:#{pane_dead},"): value = dead
-    case let f where f.contains("pane_dead_signal"): value = "status \(pane.map { "\($0.exitStatus)" } ?? "")"
-    case "#{pane_pid}": value = pane.map { "\($0.pid)" } ?? ""
-    default: return unknown("tmux", args)
-    }
-    return answer("\(pane.map { "%\($0.id)" } ?? ""):\(value)\n")
   }
 
   private func newSession(_ args: [String], on computer: SimComputer) -> CommandResult {
     guard let s = args.firstIndex(of: "-s") else { return unknown("tmux", args) }
     let name = args[s + 1]
     guard computer.panes[name] == nil else { return refuse("duplicate session: \(name)") }
-    let pane = SimPane(id: number(), pid: pid(), env: [:])
+    let pane = SimPane(id: number(), pid: pid(), sim)
     computer.panes[name] = pane
     start(args, name: name, in: pane, on: computer)
     return answer()
@@ -818,13 +862,29 @@ final class LifecycleWorld: @unchecked Sendable {
       let parts = value.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
       pane.env[String(parts[0])] = String(parts[1])
     }
-    if args.last?.contains("claude.sh") == true {
+    // A restart without a command runs the last one again.
+    let command = Self.command(of: args)
+    if !command.isEmpty { pane.command = command }
+    if pane.command.last?.contains("claude.sh") == true {
       guard let session = pane.env["SB_SESSION_ID"], name == "\(session)-claude" else {
         return sim.fail("\(name) starts claude for \(pane.env["SB_SESSION_ID"] ?? "no session")")
       }
       startClaude(session, in: pane, on: computer)
-    } else if args.suffix(2) == ["/usr/bin/env", "true"] {
-      pane.dead = true
+    } else if pane.command == ["/usr/bin/env", "true"] {
+      pane.ends = sim.now + Self.idleCommandMs
+      pane.exitStatus = 0
     }
+  }
+
+  /// About how long `/usr/bin/env true` runs. sbd can start claude in the pane before it ends.
+  static let idleCommandMs: Int64 = 20
+
+  /// The words after the options of `new-session` or `respawn-pane`.
+  private static func command(of args: [String]) -> [String] {
+    var words = args.dropFirst()
+    while let flag = words.first, flag.hasPrefix("-") {
+      words = words.dropFirst(["-d", "-E", "-k"].contains(flag) ? 1 : 2)
+    }
+    return Array(words)
   }
 }

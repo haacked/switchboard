@@ -65,7 +65,8 @@ extension LifecycleEvidence {
         : $0.kind == "UserPromptSubmit" || Self.turnEnds.contains($0.kind)
     }
     guard let last, last.kind == "UserPromptSubmit" else { return false }
-    return !isOnlyInMemory(Self.turnEnds, from: last.t, to: t, s)
+    // sbd tries to store a refused `Stop` of an earlier turn again just before it stores the prompt.
+    return !isOnlyInMemory(Self.turnEnds, from: last.t + 1, to: t, s)
   }
 
   /// Whether claude runs, and reported its start 1.5 seconds before `t` or earlier.

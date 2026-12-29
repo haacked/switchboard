@@ -7,8 +7,7 @@ import Foundation
 /// that lead to the failure and not only its symptom, so another cause of the same symptom matches none.
 ///
 /// The violation's property, whether claude reported its start, who ended it, and the last event that says whether
-/// claude runs tell the records apart. The order matters twice. `lost` looks for a paste that sbd never settled before
-/// it looks at claude's end, because sbd can stop that claude later. `twice` looks for the event that sent the message
+/// claude runs tell the records apart. The order matters in `twice`, which looks for the event that sent the message
 /// again before it looks for the user's Enter, because the user can press Enter in the same run.
 ///
 /// The times and the kinds of hooks here are literals. A constant of sbd would change together with sbd, and the record
@@ -26,7 +25,6 @@ enum LifecycleKnownFailure: String, CaseIterable, Sendable {
   case trustReadPrompt = "#1251: the end of a trust card queues a prompt that claude read"
   case unrecordedLaunch = "#1252: sbd died before it recorded a launch, and never finds that claude"
   case refusedLaunch = "#1252: the store refused a launch's event, and a restart never finds that claude"
-  case unrecordedLaunchPaste = "#1252: sbd never settles a paste into such a claude on a host"
   case resumeBeforeStart = "#1253: sbd died between a resume's message and the start"
   case userStop = "#1254: the user's stop drops a message that claude has not submitted"
   case ownExit = "#1254: claude exits with a message that it has not submitted"
@@ -71,15 +69,11 @@ struct LifecycleEvidence: Sendable {
 
   func known(_ v: LifecycleViolation) -> LifecycleKnownFailure? {
     guard let s = sessions[v.session] else { return nil }
-    if v.property == .stuck { return stuck(v.session, s) }
-    guard let token = v.token ?? MessageToken.all(in: v.detail).first else { return nil }
     switch v.property {
-    case .stuck: return nil
-    case .lost: return lost(token, s)
-    case .twice: return twice(token, s)
-    case .restart:
-      return v.detail.hasPrefix(LifecycleViolation.openPaste) && hasUnsettledPaste(token, s)
-        ? .unrecordedLaunchPaste : nil
+    case .stuck: return stuck(v.session, s)
+    case .lost: return v.token.flatMap { lost($0, s) }
+    case .twice: return v.token.flatMap { twice($0, s) }
+    case .restart: return nil
     }
   }
 
@@ -98,10 +92,9 @@ struct LifecycleEvidence: Sendable {
 
   /// Why sbd neither pastes into the session's last claude nor starts another one.
   private func blocked(_ s: SessionState) -> LifecycleKnownFailure? {
-    guard let launch = s.history.launches.last, launch.reported else { return nil }
-    let missing = unrecorded(launch, s)
-    guard launch.ended == nil else { return s.isHosted && missing == .unrecordedLaunch ? missing : nil }
-    guard s.screen == .box else { return nil }
+    guard let launch = s.history.launches.last, launch.reported, launch.ended == nil, s.screen == .box else {
+      return nil
+    }
     if !s.box.isEmpty {
       return !s.queued.isEmpty && s.box == launch.pastes.filter { isLeft($0, s) }.map(\.text).joined()
         ? .leftInBox : nil
@@ -112,7 +105,7 @@ struct LifecycleEvidence: Sendable {
       return events.contains { $0.kind == "pasting" && $0.t >= missed } ? nil : .lostStart
     }
     if let end = events.last(where: { $0.kind == "SessionEnd" }) { return isLate(end, s) ? .lateEnd : nil }
-    return missedStart(s, events) == nil ? nil : missing
+    return missedStart(s, events) == nil ? nil : unrecorded(launch, s)
   }
 
   /// `Service.noteEarlyExit` starts no claude again "once sbd began a paste during the launch".
@@ -141,7 +134,6 @@ struct LifecycleEvidence: Sendable {
   // MARK: A message that is gone
 
   private func lost(_ token: String, _ s: SessionState) -> LifecycleKnownFailure? {
-    if hasUnsettledPaste(token, s) { return .unrecordedLaunchPaste }
     guard let i = s.history.launches.lastIndex(where: { $0.unsubmitted.contains(token) }) else {
       return isResumeBeforeStart(token, s) ? .resumeBeforeStart : nil
     }
@@ -244,17 +236,20 @@ struct LifecycleEvidence: Sendable {
   private func lostBeforeStart(
     _ token: String, _ launch: SimHistory.Launch, _ s: SessionState, _ events: ArraySlice<Event>, stop: Event?
   ) -> LifecycleKnownFailure? {
+    let reason = stop?.data["reason"]?.string
+    if stop == nil || reason == "asked",
+      let pasting = events.firstIndex(where: { $0.kind == "pasting" && $0.data.text.contains(token) })
+    {
+      return events[..<pasting].contains { $0.kind == "SessionStart" && isLate($0, s) } ? .lateStart : nil
+    }
     if let stop {
-      guard stop.data["reason"]?.string == "paused", launch.prompt.contains(token) else { return nil }
+      guard reason == "paused", launch.prompt.contains(token) else { return nil }
       if events.contains(where: { $0.id < stop.id && isLate($0, s) }) { return .lateHookBeforePause }
       let card = events.filter { ["trust_dialog", "trust_closed"].contains($0.kind) }
       guard launch.trustRead, launch.endScreen == .box, let opened = card.last(where: { $0.id < stop.id }),
         opened.kind == "trust_dialog", let closed = card.first(where: { $0.id > stop.id })
       else { return nil }
       return closed.data["left"]?.bool == true ? .pauseAtLeftTrustDialog : nil
-    }
-    if let pasting = events.firstIndex(where: { $0.kind == "pasting" && $0.data.text.contains(token) }) {
-      return events[..<pasting].contains { $0.kind == "SessionStart" && isLate($0, s) } ? .lateStart : nil
     }
     return launch.prompt.contains(token) && !launch.stopped && launch.trustRead && launch.endScreen == .trust
       && events.last { ["trust_dialog", "trust_closed"].contains($0.kind) }?.data["left"]?.bool == true
@@ -382,23 +377,13 @@ struct LifecycleEvidence: Sendable {
   private static let turnMs: Int64 = 20
 
   /// Whether sbd died in the work that it did at `t`.
-  private func crashes(after t: Int64, within ms: Int64 = Self.turnMs, _ s: SessionState) -> Bool {
-    s.strikes.contains { $0.t >= t && $0.t <= t + ms && $0.effect.hasPrefix("crash ") }
+  private func crashes(after t: Int64, _ s: SessionState) -> Bool {
+    s.strikes.contains { $0.t >= t && $0.t <= t + Self.turnMs && $0.effect.hasPrefix("crash ") }
   }
 
   /// Whether the store refused an event of the kind that follows `t` within a second.
   private func refuses(_ kind: String, after t: Int64, _ s: SessionState) -> Bool {
     s.strikes.contains { $0.t >= t && $0.t <= t + 1000 && $0.effect == "refused \(kind)" }
-  }
-
-  private func hasUnsettledPaste(_ token: String, _ s: SessionState) -> Bool {
-    guard s.isHosted, let launch = s.history.launches.last(where: { $0.pasted.contains(token) }),
-      unrecorded(launch, s) == .unrecordedLaunch,
-      let last = s.log.last(where: {
-        ["pasting", "requeued", "delivered", "delivery_unknown"].contains($0.kind) && $0.data.text.contains(token)
-      })
-    else { return false }
-    return last.kind == "pasting" && crashes(after: last.t, within: Self.enterMs, s)
   }
 
   /// Whether the paste's text still waits for an Enter that sbd did not get to press.
@@ -432,10 +417,6 @@ struct LifecycleEvidence: Sendable {
     else { return false }
     return s.history.launches.dropFirst(hook.launch).contains { $0.began <= event.t }
   }
-}
-
-extension LifecycleViolation {
-  static let openPaste = "sbd never finds out whether claude got"
 }
 
 extension LifecycleEvidence {

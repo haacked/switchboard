@@ -95,8 +95,8 @@ enum LifecycleExcuse: String, Sendable {
     guard let last = history.launches.last, last.ended != nil, !last.reported else { return nil }
     // Until sbd reads the end, no message counts as sent after it.
     if let seen = last.endSeen, newest > seen { return nil }
-    // docs/waits-and-notes.md, line 9: "or at a startup screen that sbd had reported as one it can't read". A blank
-    // screen after that report changes nothing.
+    // docs/waits-and-notes.md, line 9: "exited at a startup screen that sbd had reported as one it can't read". A
+    // blank screen after that report changes nothing.
     if last.endScreen == .trust || last.endScreen == .unknown || (reportedUnreadable && last.endScreen == .blank) {
       return .startupExit
     }
@@ -439,7 +439,7 @@ extension LifecycleRun {
         let waiting = live.pending.filter { !$0.awaitsPasteOutcome }
         let replay = SessionReplay.replaying(try service.store.events(session: id), session: stored)
         let differences = [
-          settled && !open.isEmpty ? "\(LifecycleViolation.openPaste) \(open)" : nil,
+          settled && !open.isEmpty ? "sbd never finds out whether claude got \(open)" : nil,
           Self.difference(
             "queue", waiting.map { "\($0.sent?.id ?? 0) \($0.text)" },
             replay.pending.map { "\($0.sent ?? 0) \($0.text)" }),
