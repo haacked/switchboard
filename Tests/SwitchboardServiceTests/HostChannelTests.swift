@@ -217,6 +217,9 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
         (git, ["-C", "/tmp", "worktree", "add", "/tmp/x"], 600, true),
         (git, ["-C", "/tmp", "worktree", "remove", "/tmp/x"], 600, true),
         (git, ["-C", "/tmp", "switch", "x"], 600, true),
+        (git, ["--no-pager", "-C", "/tmp", "fetch", "origin"], 30, true),
+        (git, ["-C", "/tmp", "branch", "--", "worktree", "add"], 30, false),
+        ("/usr/bin/true", ["worktree", "add"], 30, false),
       ]
 
       for row in rows {
@@ -286,9 +289,10 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
     }
   }
 
-  /// The channel's ssh ignores SIGTERM, so its refusal arrives after the next connection is up.
+  /// The link closes the channel when the connection ends, so the command fails then, before the next connection. The
+  /// channel's ssh ignores SIGTERM, so its refusal arrives once the next connection is up, where nothing waits for it.
   @Test(.timeLimit(.minutes(1)))
-  func aCommandWhoseChannelIsRefusedAfterAReconnectNeverRuns() throws {
+  func aDropFailsACommandThatWaitsForItsChannelAndTheLateRefusalRunsNothing() throws {
     try withLink { bench in
       try bench.connect()
       let ran = "\(bench.home.path)/ran"
@@ -306,17 +310,45 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
 
       bench.drop(try #require(bench.masters().last))
       let down = try bench.waitFor(.unreachable)
-      bench.tick(retryDelayMs(failuresInARow: down.failures))
-      try bench.waitFor(.connected)
-      try Data().write(to: URL(fileURLWithPath: release))
+      // Only a tick starts the next attempt, so this outcome arrives while the link is unreachable.
       let outcome = try long.wait()
+      let stateAtOutcome = bench.link.status.state
+      bench.tick(retryDelayMs(failuresInARow: down.failures))
+      let up = try bench.waitFor(.connected)
+      try Data().write(to: URL(fileURLWithPath: release))
       try bench.waitForExit(channel)
       let next = try bench.echo("next")
 
-      #expect(throws: (any Error).self) { try outcome.get() }
+      #expect {
+        try outcome.get()
+      } throws: { "\($0)".contains("link dropped before the command was sent") }
+      #expect(stateAtOutcome == .unreachable)
       #expect(next == "next\n")
       #expect(pids(in: ran).isEmpty)
+      #expect(bench.link.status.state == .connected)
+      #expect(bench.link.status.connection == up.connection)
     }
+  }
+
+  /// A child of the master keeps its stderr open, so the link stays `connected` for a second after the master's end.
+  /// The new client reaches a shell then, as it does when another host's master has taken the control path.
+  @Test(.timeLimit(.minutes(1)))
+  func aCommandWhoseMasterEndedBeforeItsChannelOpenedNeverRuns() throws {
+    let bench = try LinkBench(ssh: { sshWrapper($0, beforeMaster: "/bin/sleep 5 </dev/null >/dev/null &") })
+    defer { bench.close() }
+    defer { bench.endStrays() }
+    let master = try bench.connect()
+    let shared = try bench.link.shell()
+    let ran = "\(bench.home.path)/ran"
+    try bench.interceptChannels("exec /bin/sh")
+
+    bench.drop(master)
+    try bench.wait("the master to exit") { !shared.isRunning }
+    let long = Flight(bench.link.machine, "/bin/sh", countedCommand(ran), timeout: 600)
+    let outcome = try long.wait()
+
+    #expect(throws: (any Error).self) { try outcome.get() }
+    #expect(pids(in: ran).isEmpty)
   }
 
   // MARK: A channel that never opens
@@ -401,7 +433,12 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       let master = try bench.connect()
       let connection = bench.link.status.connection
       let silent = "\(bench.home.path)/silent-host"
-      try SiteBench.write(FakeShell.script(then: FakeShell.awaitRequest + "cat >/dev/null"), to: silent)
+      let asked = "\(bench.home.path)/asked"
+      try SiteBench.write(
+        FakeShell.script(
+          then:
+            "while IFS= read -r l; do case $l in *sb_run*) : >\(shellQuote(asked)); break;; esac; done\ncat >/dev/null"),
+        to: silent)
       try bench.interceptChannels("exec /bin/sh \(shellQuote(silent))")
       let git = "\(bench.home.path)/git"
       let ran = "\(bench.home.path)/ran"
@@ -413,7 +450,10 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       let outcome = try long.wait(seconds: 20)
       let next = try bench.echo("next")
 
-      #expect(throws: (any Error).self) { try outcome.get() }
+      #expect {
+        try outcome.get()
+      } throws: { "\($0)".contains("the host did not answer command") }
+      #expect(FileManager.default.fileExists(atPath: asked), "the channel's host never got the command")
       #expect(next == "next\n")
       #expect(bench.intercepted.count == 1)
       #expect(pids(in: ran).isEmpty, "a command that went to a channel ran again on the shared shell")

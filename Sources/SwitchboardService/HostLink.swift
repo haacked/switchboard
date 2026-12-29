@@ -198,7 +198,9 @@ final class HostLink: @unchecked Sendable {
     }
     guard kept else { throw dropped }
     let settledInTime = settled.wait(timeout: .now() + channelSeconds) == .success
-    guard isCurrent(attempt) else { throw dropped }
+    // The link learns of its master's end up to a second late, and another host's master can take the control path then.
+    // No link takes the path of a master that still runs, so the channel went through this one.
+    guard isCurrent(attempt), shared.isRunning else { throw dropped }
     guard settledInTime else {
       throw APIError("\(config.name) opened no second session within \(Int(channelSeconds)) s")
     }
@@ -333,15 +335,27 @@ final class HostLink: @unchecked Sendable {
     }
   }
 
-  /// The last step of an attempt, on `queue`, after the handshake. A master that found its
-  /// control path taken runs without a control socket, and this refuses it.
+  /// The last step of an attempt, on `queue`, after the handshake. A master that found its control path taken runs
+  /// without a control socket, and the master that took the path then answers the check. `%C` leaves the
+  /// `ProxyCommand` out, so that master can reach another host. The link connects only when the check names the ssh
+  /// process that this attempt started.
   private func checkControlSocket(_ attempt: Int) {
-    guard isCurrent(attempt), let controlPath else { return }
+    guard isCurrent(attempt), let controlPath, let started else { return }
     do {
       let r = try runCommand(
         ssh, ["-T", "-O", "check", "-o", SSHOptions.controlPath(controlPath), "--", destination],
         env: environment, timeout: HostTimeouts.sshHelperSeconds)
       guard r.status == 0 else { throw Self.failure("the control socket check", r) }
+      let answer = r.stdout + r.stderr
+      guard let master = Self.masterPid(inCheck: answer) else {
+        throw APIError(
+          "the control socket check named no ssh master: \(answer.trimmingCharacters(in: .whitespacesAndNewlines))")
+      }
+      guard master == started.pid else {
+        throw APIError(
+          "the ssh master at \(controlPath) is pid \(master), and this link started pid \(started.pid), "
+            + "so another connection has that control socket, or \(ssh) is a script that starts ssh without exec")
+      }
     } catch {
       fail(attempt, "\(error)")
       return
@@ -355,6 +369,14 @@ final class HostLink: @unchecked Sendable {
       connectionId = UUID().uuidString
       connectedControlPath = controlPath
     }
+  }
+
+  /// The pid in the `Master running (pid=N)` line of `ssh -O check`, which OpenSSH prints to stderr.
+  static func masterPid(inCheck output: String) -> Int32? {
+    guard let start = output.range(of: "Master running (pid=") else { return nil }
+    let rest = output[start.upperBound...]
+    guard let end = rest.firstIndex(of: ")") else { return nil }
+    return Int32(rest[..<end])
   }
 
   /// An ssh master removes its control socket when it exits. A master that still runs could

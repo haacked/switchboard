@@ -73,11 +73,6 @@ struct TimedMachine: WrappingMachine {
   /// `git worktree add` checks out a whole repo, and `git worktree remove` deletes one.
   static let worktreeChangeSeconds = 600.0
 
-  /// Whether the words of a git command are a `worktree add` or a `worktree remove`.
-  static func changesWorktree(_ args: [String]) -> Bool {
-    zip(args, args.dropFirst()).contains { $0 == "worktree" && ($1 == "add" || $1 == "remove") }
-  }
-
   let base: any Machine
   private let fallback: Double
 
@@ -91,7 +86,7 @@ struct TimedMachine: WrappingMachine {
   ) throws -> CommandResult {
     try base.run(
       executable, args, env: env, input: input,
-      timeout: timeout ?? (Self.changesWorktree(args) ? Self.worktreeChangeSeconds : fallback))
+      timeout: timeout ?? (GitWords.changesWorktree([executable] + args) ? Self.worktreeChangeSeconds : fallback))
   }
 }
 

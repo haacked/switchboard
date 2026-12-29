@@ -1,6 +1,30 @@
 import Foundation
 import SwitchboardCore
 
+/// Reads the words of a git command. Both the shell that a command runs in and its timeout follow from them.
+enum GitWords {
+  /// The global options of git whose value is the next word.
+  private static let valued: Set<String> = [
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--super-prefix",
+    "--shallow-file",
+  ]
+
+  /// The words of `command` from git's subcommand on, or nil when its program is not git. Before the subcommand, a
+  /// word after one of `valued` is that option's value, and each other word that starts with `-` is an option.
+  static func fromSubcommand(_ command: [String]) -> ArraySlice<String>? {
+    guard let program = command.first, (program as NSString).lastPathComponent == "git" else { return nil }
+    var words = command.dropFirst()
+    while let word = words.first, word.hasPrefix("-") { words = words.dropFirst(valued.contains(word) ? 2 : 1) }
+    return words
+  }
+
+  /// Whether `command` is git's `worktree add` or `worktree remove`.
+  static func changesWorktree(_ command: [String]) -> Bool {
+    guard let words = fromSubcommand(command), words.first == "worktree" else { return false }
+    return words.dropFirst().first.map { $0 == "add" || $0 == "remove" } == true
+  }
+}
+
 /// A host that sbd reaches over one connection. Each member runs as one framed command of a `RemoteShell`.
 /// Paths go to the host as given, so `~` is not expanded.
 ///
@@ -64,12 +88,8 @@ struct SSHMachine: Machine {
   /// Whether the command can keep a shell busy for long. The timeout decides for any program but git. sbd's git reads
   /// have a long timeout and answer at once in most repos, so the subcommand decides for git.
   static func mayRunLong(_ command: [String], timeout: Double?) -> Bool {
-    guard let program = command.first, (program as NSString).lastPathComponent == "git" else {
-      return timeout.map { $0 > sharedSeconds } ?? false
-    }
-    var words = command.dropFirst()
-    while let word = words.first, word == "-C" || word == "-c" { words = words.dropFirst(2) }
-    return words.first.map(longGit.contains) == true || TimedMachine.changesWorktree(Array(words))
+    guard let words = GitWords.fromSubcommand(command) else { return timeout.map { $0 > sharedSeconds } ?? false }
+    return words.first.map(longGit.contains) == true || GitWords.changesWorktree(command)
   }
 
   /// Sends one command. An error means that the host gave no answer.
