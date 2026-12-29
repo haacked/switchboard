@@ -36,6 +36,7 @@ struct LifecycleViolation: Equatable, Hashable, CustomStringConvertible, Sendabl
     case twice = "a message was received twice"
     case stuck = "nothing will start claude for a queued message"
     case restart = "a restart changes the state"
+    case misrouted = "a message reached another session"
   }
   let property: Property
   let session: String
@@ -113,7 +114,7 @@ extension SimHistory {
   /// puts the prompt back unless it can't read the screen. `stoppedForPause` holds the pids of those claudes.
   func unreadPrompt(_ token: String, stoppedForPause: Set<Int>) -> Launch? {
     let had = launches.filter { $0.prompt.contains(token) }
-    guard had.allSatisfy({ $0.ended != nil && !$0.reported }), let last = had.last,
+    guard had.allSatisfy({ $0.ended != nil && !$0.reported }), let last = had.last, !last.refused,
       !(last.trustRead && last.endScreen == .trust),
       last.endScreen == .unknown || !stoppedForPause.contains(last.pid),
       !launches.contains(where: { $0.pasted.contains(token) })
@@ -122,26 +123,90 @@ extension SimHistory {
   }
 }
 
+/// The violations of one run, one for each property, session, and token, and what each rests on.
+struct LifecycleFindings {
+  private(set) var violations: [LifecycleViolation] = []
+  /// The evidence of the check that first found each violation. The ending goes on and can repair what caused it.
+  private(set) var evidence: [LifecycleViolation: LifecycleEvidence] = [:]
+
+  /// `fresh` is the evidence at the check that found `new`. A violation that an earlier check found is not added again.
+  /// When the two checks' evidence matches different records, or only one matches a record, both stay and match none.
+  mutating func add(_ new: [LifecycleViolation], _ fresh: @autoclosure () -> LifecycleEvidence) {
+    guard !new.isEmpty else { return }
+    let fresh = fresh()
+    for v in new {
+      guard let first = violations.first(where: { LifecycleViolation.same($0, v) }) else {
+        violations.append(v)
+        evidence[v] = fresh
+        continue
+      }
+      guard !evidence[first]!.isContested, evidence[first]!.known(first) != fresh.known(v) else { continue }
+      let again = LifecycleViolation(
+        property: v.property, session: v.session, token: v.token,
+        detail: v.detail + "; a later check gives it another cause")
+      violations.append(again)
+      evidence[first]!.isContested = true
+      evidence[again] = fresh
+      evidence[again]!.isContested = true
+    }
+  }
+}
+
+/// What the user set on a session and a restart must keep.
+struct KeptState: Equatable {
+  var waits: [Wait]
+  var pause: Pause?
+  var done: Bool
+}
+
 extension LifecycleRun {
   /// Ends every run the same way, whatever its seed, and returns one violation for each property and token.
   func finish() -> [LifecycleViolation] {
     world.faults.stop()
+    var found = LifecycleFindings()
     // Most queues are empty once the run settles, so the replay is also compared here.
-    var found: [LifecycleViolation] = []
-    let add = { [self] (violations: [LifecycleViolation]) in
-      for v in violations where !found.contains(where: { LifecycleViolation.same($0, v) }) {
-        found.append(v)
-        // The ending goes on and can repair what caused the violation.
-        evidence[v] = LifecycleEvidence(self)
-      }
-    }
-    add(sessions.flatMap { checkReplay($0, settled: false) })
+    found.add(sessions.flatMap { checkReplay($0, settled: false) }, LifecycleEvidence(self))
     settle()
-    add(check())
+    found.add(check(), LifecycleEvidence(self))
+    let kept = keptState()
     restart()
+    found.add(restartChanges(since: kept), LifecycleEvidence(self))
     settle()
-    add(check())
-    return found
+    found.add(check(), LifecycleEvidence(self))
+    evidence = found.evidence
+    return found.violations
+  }
+
+  /// The waits, the pause, and the done flag of each session, or nil after a refused write. sbd then holds more in
+  /// memory than in the store on purpose, and a restart drops it.
+  func keptState() -> [String: KeptState]? {
+    guard world.faults.refused.isEmpty, let service else { return nil }
+    return service.queue.sync {
+      Dictionary(
+        uniqueKeysWithValues: sessions.compactMap { id in
+          service.entries[id].map {
+            (id, KeptState(waits: $0.session.waits ?? [], pause: $0.session.pause, done: $0.session.done))
+          }
+        })
+    }
+  }
+
+  /// Compares the sbd that a restart just loaded with `before`, the settled state of the sbd before it. `checkReplay`
+  /// can't see a load that changes a session and saves the change. The queue is left out, because a new sbd may start
+  /// claude for a queued message as soon as it has loaded. The checks after the restart cover each message.
+  func restartChanges(since before: [String: KeptState]?) -> [LifecycleViolation] {
+    guard let before, let after = keptState() else { return [] }
+    return sessions.flatMap { id -> [LifecycleViolation] in
+      guard let was = before[id] else { return [] }
+      guard let now = after[id] else {
+        return [LifecycleViolation(property: .restart, session: id, token: nil, detail: "the session is gone")]
+      }
+      return [
+        Self.difference("waits", was.waits, now.waits, "before the restart", "after it"),
+        Self.difference("pause", was.pause, now.pause, "before the restart", "after it"),
+        Self.difference("done", was.done, now.done, "before the restart", "after it"),
+      ].compactMap { $0 }.map { LifecycleViolation(property: .restart, session: id, token: nil, detail: $0) }
+    }
   }
 
   /// Ends the faults, lets every claude work as it should, and moves time on until nothing changes. A trust dialog
@@ -206,8 +271,19 @@ extension LifecycleRun {
     guard sim.harnessErrors.isEmpty else { return [] }
     return sessions.flatMap { id in
       let log = events(id)
-      return checkMessages(id, log) + checkQueue(id, log) + checkReplay(id, settled: true)
+      return checkMessages(id, log) + checkRouting(id) + checkQueue(id, log) + checkReplay(id, settled: true)
     }
+  }
+
+  /// A token that a claude of this session submitted belongs to a message of this session. `checkMessages` counts the
+  /// receipts of a message only in its own session.
+  private func checkRouting(_ id: String) -> [LifecycleViolation] {
+    let received = Set(world.history[id]?.received ?? [])
+    return messages.values.filter { $0.session != id && received.contains($0.token) }.sorted { $0.token < $1.token }
+      .map {
+        LifecycleViolation(
+          property: .misrouted, session: id, token: $0.token, detail: "it was sent to \($0.session)")
+      }
   }
 
   private func checkMessages(_ id: String, _ log: [Event]) -> [LifecycleViolation] {
@@ -226,6 +302,15 @@ extension LifecycleRun {
       // docs/sessions.md, on a session on a host: "If you change the text before you press Enter, `sbd` pastes the
       // original message too."
       let waitsAgain = queued.contains(m.token) || unsubmitted.contains(m.token)
+      // sbd pastes only into an empty box, so two copies in one prompt are sbd's, whatever the user added.
+      if let most = history.launches.flatMap(\.submits).map({ submit in
+        MessageToken.all(in: submit.text).count { $0 == m.token }
+      }).max(), most > 1 {
+        return [
+          LifecycleViolation(
+            property: .twice, session: id, token: m.token, detail: "one prompt held it \(most) times")
+        ]
+      }
       if edited > 0, times - edited + (waitsAgain ? 1 : 0) <= 1 {
         count("text that the user changed")
         return []
@@ -438,7 +523,7 @@ extension LifecycleRun {
             "queue", waiting.map { "\($0.sent?.id ?? 0) \($0.text)" },
             replay.pending.map { "\($0.sent ?? 0) \($0.text)" }),
           Self.difference("messages of an open paste", open, replay.uncertain.map(\.text)),
-          Self.difference("waits", live.session.waits?.map(\.id) ?? [], stored.waits?.map(\.id) ?? []),
+          Self.difference("waits", live.session.waits ?? [], stored.waits ?? []),
           Self.difference("pause", live.session.pause, stored.pause),
           Self.difference("done", live.session.done, stored.done),
         ].compactMap { $0 }
@@ -452,7 +537,9 @@ extension LifecycleRun {
 
   private func count(_ what: String) { tally[what, default: 0] += 1 }
 
-  private static func difference<T: Equatable>(_ name: String, _ live: T, _ replayed: T) -> String? {
-    live == replayed ? nil : "\(name): \(live) live, \(replayed) replayed"
+  private static func difference<T: Equatable>(
+    _ name: String, _ one: T, _ other: T, _ first: String = "live", _ second: String = "replayed"
+  ) -> String? {
+    one == other ? nil : "\(name): \(one) \(first), \(other) \(second)"
   }
 }

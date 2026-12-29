@@ -68,6 +68,7 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
     let outcome = try sequence.outcome()
     #expect(outcome.harnessErrors == [])
     expectKnownIssue(sequence, outcome)
+    expectOnlyKnownFailures(outcome)
 
     let changes = evidenceChanges(for: sequence)
     #expect(changes.count > 1)
@@ -104,12 +105,165 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
     withKnownIssue("the known issue was not recorded") { expectKnownIssue(sequence, fixed) }
   }
 
+  /// The run of a recorded sequence has no failure besides the known ones, as the seeds of CI must have none.
+  private func expectOnlyKnownFailures(_ outcome: LifecycleOutcome) {
+    #expect(outcome.failures.filter { $0.known == nil }.map { "\($0.violation)" } == [], "\(outcome.report)")
+  }
+
+  /// Another failure in the run of a recorded sequence, beside the one that its record names.
+  @Test(arguments: ["none", "a restart difference", "another token", "another session"])
+  func aSequenceWithAnotherFailureFailsItsTest(_ extra: String) throws {
+    let sequence = sequences[0]
+    var outcome = try sequence.outcome()
+    let i = try #require(outcome.violations.firstIndex { $0.session == sequence.session && $0.token == sequence.token })
+    let added: LifecycleViolation? =
+      switch extra {
+      case "a restart difference":
+        LifecycleViolation(property: .restart, session: sequence.session, token: nil, detail: "done: true, false")
+      case "another token":
+        LifecycleViolation(property: .lost, session: sequence.session, token: "tok99999", detail: "no claude had it")
+      case "another session":
+        LifecycleViolation(property: .lost, session: "s9", token: sequence.token, detail: "no claude had it")
+      default: nil
+      }
+    guard let added else { return expectOnlyKnownFailures(outcome) }
+    outcome.violations.append(added)
+    outcome.patterns.append(outcome.patterns[i])
+    outcome.evidence.append(outcome.evidence[i])
+    withKnownIssue("the other failure was not reported") { expectOnlyKnownFailures(outcome) }
+  }
+
+  /// A violation that two checks of a run find matches a record only when the evidence of both checks matches it.
+  @Test(arguments: ["once", "same", "known then unknown", "unknown then known", "two records", "only later"])
+  func twoChecksMustGiveAViolationTheSameRecord(_ row: String) throws {
+    // Two sequences lose the same session's message with the same token in different ways.
+    let sequence = try #require(sequences.first { $0.known == .trustAgain })
+    let other = try #require(
+      sequences.first { $0.known == .localPause && $0.session == sequence.session && $0.token == sequence.token })
+    let part = { (sequence: KnownSequence) throws -> (LifecycleViolation, LifecycleEvidence) in
+      let outcome = try sequence.outcome()
+      let i = try #require(sequence.violations(in: outcome).first.flatMap(outcome.violations.firstIndex))
+      return (outcome.violations[i], outcome.evidence[i])
+    }
+    let (violation, known) = try part(sequence)
+    let (second, later) = try part(other)
+    var unknown = known
+    evidenceChanges(for: sequence)[0].apply(&unknown)
+    try #require(known.known(violation) == .trustAgain && unknown.known(violation) == nil)
+    try #require(LifecycleViolation.same(violation, second) && later.known(second) == .localPause)
+
+    var found = LifecycleFindings()
+    switch row {
+    case "once":
+      found.add([violation], known)
+      found.add([], unknown)
+    case "same":
+      found.add([violation], known)
+      found.add([violation], known)
+    case "known then unknown":
+      found.add([violation], known)
+      found.add([violation], unknown)
+    case "unknown then known":
+      found.add([violation], unknown)
+      found.add([violation], known)
+    case "two records":
+      found.add([violation], known)
+      found.add([second], later)
+    default:
+      found.add([], unknown)
+      found.add([violation], known)
+    }
+    let records = found.violations.map { found.evidence[$0]!.known($0) }
+    switch row {
+    case "once", "same", "only later": #expect(records == [.trustAgain])
+    default:
+      #expect(records == [nil, nil])
+      #expect(found.violations.allSatisfy { LifecycleViolation.same($0, violation) })
+      #expect(Set(found.violations).count == 2)
+    }
+  }
+
+  /// A record explains one copy of the message for each time that its cause happened. `extra` adds one more.
+  @Test(
+    arguments: sequences.filter { twiceRecords.contains($0.known) },
+    [
+      "nothing", "a receipt", "a queued copy", "a copy that claude holds", "a second copy in one prompt",
+      "a receipt that the user changed",
+    ])
+  private func aRecordExplainsNoCopyBeyondItsCause(_ sequence: KnownSequence, extra: String) throws {
+    let outcome = try sequence.outcome()
+    let i = try #require(outcome.violations.firstIndex { $0.session == sequence.session && $0.token == sequence.token })
+    var evidence = outcome.evidence[i]
+    let (id, token) = (sequence.session, sequence.token)
+    let state = evidence.sessions[id]!
+    // One copy that waits counts once, however many places hold it.
+    let waits = state.queued.contains { $0.contains(token) } || state.unsubmitted.contains(token)
+    switch extra {
+    case "a receipt": evidence.sessions[id]!.history.received.append(token)
+    case "a queued copy": evidence.sessions[id]!.queued.append("Do \(token)")
+    case "a copy that claude holds": evidence.sessions[id]!.unsubmitted.append(token)
+    case "a second copy in one prompt":
+      let last = evidence.sessions[id]!.history.launches.count - 1
+      evidence.sessions[id]!.history.launches[last].submits.append((0, "Do \(token)Do \(token)"))
+    case "a receipt that the user changed":
+      // Only a host's session may get the changed text beside the original.
+      evidence.sessions[id]!.history.received.append(token)
+      evidence.sessions[id]!.history.receivedEdited.append(token)
+    default: break
+    }
+    let keeps =
+      extra == "nothing" || (extra == "a receipt that the user changed" && state.isHosted)
+      || (waits && ["a queued copy", "a copy that claude holds"].contains(extra))
+    #expect(evidence.known(outcome.violations[i]) == (keeps ? sequence.known : nil))
+  }
+
+  /// The store also refuses to close a wait for the sequence's message, so sbd sends it again after a restart. Each
+  /// cause explains one copy. In the sequence of the read prompt, the wait's second `sent` event is the one that puts
+  /// the prompt back, so both causes explain the same copy. `extra` adds receipts that no cause explains.
+  @Test(arguments: [LifecycleKnownFailure.enteredByUser, .heldReadPrompt], [0, 1])
+  private func theCausesOfTwoRecordsAddUp(_ known: LifecycleKnownFailure, extra: Int) throws {
+    let sequence = try #require(sequences.first { $0.known == known })
+    let outcome = try sequence.outcome()
+    let i = try #require(outcome.violations.firstIndex { $0.session == sequence.session && $0.token == sequence.token })
+    var evidence = outcome.evidence[i]
+    let (id, token) = (sequence.session, sequence.token)
+    var s = evidence.sessions[id]!
+    let sent = try #require(s.log.first { $0.kind == "sent" && $0.data.text.contains(token) })
+    try #require(s.log.count { $0.kind == "sent" && $0.data.text.contains(token) } == 1)
+    let shares = known == .heldReadPrompt
+    try #require((sent.data["held"]?.bool == true) == shares)
+    // The wait's first `sent` event is the sequence's own, or one from before the sequence's log.
+    var first = sent
+    var again = sent.t
+    if shares {
+      first = Event(id: 0, session: "", t: s.log[0].t - 10, kind: "sent", data: ["text": .string("Do \(token)")])
+      s.log.insert(first, at: 0)
+    } else {
+      again = (s.log.map(\.t).max() ?? 0) + 10
+      s.log.append(Event(id: (s.log.map(\.id).max() ?? 0) + 1, session: "", t: again, kind: "sent", data: sent.data))
+      s.history.received.append(token)
+    }
+    s.log.insert(s.event("wait", first.t, id: first.id, ["wait": ["note": .string(token)]]), at: 0)
+    s.strikes.append(SimStrike(t: first.t, effect: "refused INSERT OR REPLACE INTO sessions"))
+    s.history.received += Array(repeating: token, count: extra)
+    evidence.sessions[id] = s
+    evidence.restarts = (evidence.restarts + [again]).sorted()
+    #expect(evidence.known(outcome.violations[i]) == (extra == 0 ? .waitSaveRefused : nil))
+  }
+
   private func expectKnownIssue(_ sequence: KnownSequence, _ outcome: LifecycleOutcome) {
     withKnownIssue("\(sequence.known.rawValue)") { #expect(sequence.violations(in: outcome) == []) }
   }
 
   /// Another bug of sbd would leave this evidence. It differs from that of the recorded sequence in one fact.
   @Test(arguments: otherBugs) private func aLossFromAnotherBugMatchesNoRecord(_ bug: OtherEvidence) throws {
+    let (before, after) = try bug.known()
+    #expect(before == bug.sequence?.known)
+    #expect(after == nil)
+  }
+
+  /// sbd pastes 1.5 seconds after the newest start that it knows, into a claude that it takes for running.
+  @Test(arguments: otherStarts) private func aPasteBeforeClaudeSettledMatchesNoRecord(_ bug: OtherEvidence) throws {
     let (before, after) = try bug.known()
     #expect(before == bug.sequence?.known)
     #expect(after == nil)
@@ -235,6 +389,12 @@ private struct OtherEvidence: Sendable, CustomTestStringConvertible {
 }
 
 private let otherBugs = [
+  OtherEvidence(testDescription: "sbd picked --session-id, and the store had refused nothing", seed: 2_000_397) {
+    $0.each { $0.strikes.removeAll { $0.effect.hasPrefix("refused ") } }
+  },
+  OtherEvidence(testDescription: "sbd picked --session-id after a refused save and no restart", seed: 2_000_397) {
+    $0.restarts = []
+  },
   OtherEvidence(testDescription: "delivered without an Enter, then the live cap", seed: 1_000_113) {
     $0.eachLaunch { for i in $0.pastes.indices { $0.pastes[i].entered = nil } }
   },
@@ -417,6 +577,15 @@ private let otherTraces = [
       s.strikes.append(SimStrike(t: s.decided - 1500, effect: "refused SessionStart"))
     }
   },
+  OtherEvidence(testDescription: "a start that the store refused and sbd still knows", seed: 1_000_448) {
+    $0.each { _ = $0.refuseStart() }
+  },
+  OtherEvidence(testDescription: "a claude whose `running` the store refused after its end", seed: 1_000_448) {
+    $0.each { s in
+      s.insert("SessionEnd", at: s.decided - 10, before: "pasting")
+      s.strikes.append(SimStrike(t: s.decided - 5, effect: "refused running"))
+    }
+  },
   OtherEvidence(testDescription: "a claude that sbd found running after its end", seed: 1_000_448) {
     $0.each { s in
       s.insert("SessionEnd", at: s.decided, before: "pasting")
@@ -440,6 +609,43 @@ private let otherTraces = [
       $0.insert("requeued", ["sent": 0], before: "stopped")
       $0.insert("pasting", ["sent": 0], before: "stopped")
     }
+  },
+]
+
+/// The records of a message that arrives twice.
+private let twiceRecords: Set<LifecycleKnownFailure> = [
+  .waitSaveRefused, .waitSaveCrash, .heldReadPrompt, .trustReadPrompt, .lostStartAnswer, .enteredByUser,
+]
+
+private let otherStarts = [
+  OtherEvidence(testDescription: "a start that the store refused 1 ms before the paste", seed: 1_000_448) {
+    $0.each { s in
+      s.log.removeAll { $0.kind == "SessionStart" }
+      s.strikes.append(SimStrike(t: s.decided - 1, effect: "refused SessionStart"))
+    }
+  },
+  OtherEvidence(testDescription: "a start that the store refused 1499 ms before the paste", seed: 1_000_448) {
+    $0.each { s in
+      s.log.removeAll { $0.kind == "SessionStart" }
+      s.strikes.append(SimStrike(t: s.decided - 1499, effect: "refused SessionStart"))
+    }
+  },
+  OtherEvidence(testDescription: "a refused `running` and no start", seed: 1_000_448) {
+    $0.each { s in
+      s.log.removeAll { $0.kind == "SessionStart" }
+      s.strikes.append(SimStrike(t: s.decided - 1500, effect: "refused running"))
+    }
+  },
+  OtherEvidence(testDescription: "an end after the start that the store refused", seed: 1_000_448) {
+    $0.each { s in
+      let start = s.refuseStart()
+      s.insert("exited", at: start + 1, before: "pasting")
+    }
+  },
+  OtherEvidence(testDescription: "a refused start that a restart dropped", seed: 1_000_448) {
+    var start: Int64 = 0
+    $0.each { start = $0.refuseStart() }
+    $0.restarts.append(start + 1)
   },
 ]
 
@@ -606,6 +812,20 @@ private func evidenceChanges(for sequence: KnownSequence) -> [Change] {
       ("sbd read no dialog", { $0.eachLaunch { $0.trustRead = false } }),
       ("sbd saw no way past it", { $0.set("trust_closed", "left", false) }),
     ]
+  case .unsavedStart:
+    return [
+      noFault, laterFault, noRestart, ("a claude that took its flag", { $0.eachLaunch { $0.refused = false } }),
+      ("a resume without a transcript", { $0.eachLaunch { $0.flag = "--resume" } }),
+      ("a restart before the refused save only", { $0.restarts = [0] }),
+      (
+        "a restart after the launch only",
+        { e in e.restarts = [(e.sessions.values.flatMap(\.history.launches).map(\.began).max() ?? 0) + 1] }
+      ),
+      (
+        "another write that the store refused",
+        { $0.each { for i in $0.strikes.indices { $0.strikes[i].effect = "refused INSERT INTO events" } } }
+      ),
+    ]
   }
 }
 
@@ -659,6 +879,14 @@ extension LifecycleEvidence.SessionState {
   /// Adds an event right before each one of another kind, and at its time when `t` is nil.
   fileprivate mutating func insert(_ kind: String, _ data: JSON = [:], at t: Int64? = nil, before next: String) {
     log = log.flatMap { $0.kind == next ? [event(kind, t ?? $0.t, id: $0.id - 1, data), $0] : [$0] }
+  }
+
+  /// Makes the store refuse the session's last SessionStart, and returns the time of that event.
+  fileprivate mutating func refuseStart() -> Int64 {
+    let start = log.last { $0.kind == "SessionStart" }!.t
+    log.removeAll { $0.kind == "SessionStart" }
+    strikes.append(SimStrike(t: start, effect: "refused SessionStart"))
+    return start
   }
 
   fileprivate mutating func move(_ kind: String, to t: Int64) {
@@ -1258,5 +1486,18 @@ private let sequences: [KnownSequence] = [
         LifecycleStep(action: .open, session: 1, token: 44, gap: 1529),
         LifecycleStep(action: .resume(message: false), session: 1, token: 45, gap: 515),
         LifecycleStep(action: .pause(message: true), session: 1, token: 46),
+      ])),
+  KnownSequence(
+    .unsavedStart, seed: 2_000_397, session: 2, token: 36, cause: .fault(0),
+    plan: LifecyclePlan(
+      sessions: 2,
+      pace: ClaudePace(
+        seed: 17_319_334_396_648_448_870, startMs: 500, submitMs: 500, turnMs: 500, reliability: 1.0, hookMs: 0),
+      steps: [
+        LifecycleStep(action: .send, session: 2, token: 2, fault: .refuseWrites(first: 2, count: 1)),
+        LifecycleStep(action: .send, session: 2, token: 16, gap: 6000),
+        LifecycleStep(action: .stop, session: 2, token: 24),
+        LifecycleStep(action: .send, session: 2, token: 30, fault: .crashAtCommand(1, ran: false)),
+        LifecycleStep(action: .send, session: 2, token: 36),
       ])),
 ]

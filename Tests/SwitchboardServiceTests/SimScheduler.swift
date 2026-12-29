@@ -102,6 +102,14 @@ final class Simulation: @unchecked Sendable {
       .min { (jobs[$0].due, jobs[$0].order) < (jobs[$1].due, jobs[$1].order) }
   }
 
+  /// Runs `body` as the job that began the work that `body` finishes, although another job runs now.
+  func run(as job: (number: Int, due: Int64)?, _ body: () -> Void) {
+    let outer = running
+    running = job
+    body()
+    running = outer
+  }
+
   private func run(_ job: Job) {
     let queue = ObjectIdentifier(job.queue)
     let serial = job.queue !== DispatchQueue.global()

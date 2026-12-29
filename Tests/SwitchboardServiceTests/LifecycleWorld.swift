@@ -166,12 +166,16 @@ struct SimHistory {
   struct Launch {
     /// The tokens in its arguments.
     var prompt: [String] = []
+    /// `--session-id` or `--resume`.
+    var flag = ""
     var pid = 0
     /// The tokens that sbd pasted into it.
     var pasted: [String] = []
     /// Whether sbd sent the first command of a paste to its pane that puts text there. The command can have failed.
     var pasteBegan = false
     var reported = false
+    /// Whether claude refused its flag and exited. It then read nothing of its prompt.
+    var refused = false
     /// When claude ended, or nil while it runs.
     var ended: Int64?
     /// What it showed when it ended.
@@ -366,12 +370,25 @@ final class LifecycleWorld: @unchecked Sendable {
     let prompt = words.firstIndex(of: "--").map { words[($0 + 1)...].joined(separator: " ") }
     let pid = pid()
     history[session, default: SimHistory()].launches.append(
-      SimHistory.Launch(prompt: MessageToken.all(in: prompt ?? ""), pid: pid, began: sim.now))
+      SimHistory.Launch(prompt: MessageToken.all(in: prompt ?? ""), flag: words[flag], pid: pid, began: sim.now))
     let launch = history[session]!.launches.count
+    // claude refuses `--resume` without a transcript and `--session-id` with one, as
+    // `IntegrationTests/Fixtures/claude-stub` does. It prints one line and exits before it draws a screen or runs a hook.
+    let hasTranscript = FileManager.default.fileExists(atPath: computer.transcript(words[flag + 1]))
+    let starts = (words[flag] == "--resume") == hasTranscript
     pane.claude = SimClaude(
       pid: pid, session: session, conversation: words[flag + 1], launch: launch,
-      screen: nextScreen.removeValue(forKey: session) ?? .box, launchPrompt: prompt)
+      screen: starts ? nextScreen.removeValue(forKey: session) ?? .box : .blank, launchPrompt: prompt)
     note(session, "launch \(launch) \(words[flag]) \(MessageToken.all(in: prompt ?? "").joined(separator: ","))")
+    guard starts else {
+      note(pane.claude!) { $0.refused = true }
+      end(pane.claude!, reports: false)
+      pane.lastText =
+        hasTranscript
+        ? "Error: Session ID \(words[flag + 1]) is already in use."
+        : "No conversation found with session ID: \(words[flag + 1])"
+      return
+    }
     workSoon(pane.claude!)
   }
 

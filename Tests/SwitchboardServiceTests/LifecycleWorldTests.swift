@@ -158,6 +158,65 @@ import Testing
     }
   }
 
+  /// claude refuses a flag that doesn't fit its conversation, as `IntegrationTests/Fixtures/claude-stub` does.
+  @Test(arguments: [
+    ("--session-id", false, true, true), ("--resume", false, true, false), ("--session-id", true, true, false),
+    ("--resume", true, true, true), ("--resume", false, false, false), ("--session-id", true, false, false),
+  ])
+  func aClaudeStartsOnlyWithTheFlagThatFitsItsTranscript(
+    _ flag: String, hasTranscript: Bool, prompt: Bool, starts: Bool
+  ) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim)
+      defer { run.close() }
+      #expect(run.sendsToFirst(first))
+      if hasTranscript {
+        run.claude("s1") { claude in
+          run.world.reportStart(claude)
+          run.world.submit(claude)
+          run.world.endTurn(claude)
+        }
+      }
+      let mac = run.world.mac
+      let path = "\(mac.sbFolder)/sessions/s1/claude.sh"
+      var launcher = try String(contentsOfFile: path, encoding: .utf8)
+      try #require(launcher.contains(" '--session-id' ") && launcher.contains(" '--' "))
+      launcher = launcher.replacingOccurrences(of: " '--session-id' ", with: " '\(flag)' ")
+      // The launch gets a message of its own, which no earlier claude had.
+      try #require(launcher.contains(first))
+      launcher = launcher.replacingOccurrences(of: first, with: second)
+      run.messages[second] = SimMessage(token: second, session: "s1", reply: .accepted)
+      if !prompt { launcher = String(launcher[..<launcher.range(of: " '--' ")!.lowerBound]) + "\n" }
+      try launcher.write(toFile: path, atomically: true, encoding: .utf8)
+      run.world.nextScreen["s1"] = .trust
+      let server = ["-S", "\(mac.sbFolder)/tmux.sock", "-f", "\(mac.sbFolder)/tmux.conf"]
+      let respawn = run.world.run(
+        mac.tmuxPath, server + ["respawn-pane", "-k", "-t", "s1-claude"], input: nil, on: mac)
+      #expect(respawn.status == 0)
+      let launch = try #require(run.world.history["s1"]?.launches.last)
+      #expect(run.world.history["s1"]?.launches.count == 2)
+      #expect((run.world.claude("s1") != nil) == starts)
+      #expect((launch.ended == nil) == starts)
+      #expect(!launch.reported)
+      #expect(launch.refused == !starts)
+      #expect(launch.prompt == (prompt ? [second] : []))
+      // A claude that refused its flag read nothing, so its prompt is no loss that the docs excuse.
+      let history = try #require(run.world.history["s1"])
+      #expect(history.unreadPrompt(second, stoppedForPause: []) == nil)
+      if !starts {
+        let lost = run.check().filter { $0.token == second }
+        #expect(lost.map(\.property) == [.lost])
+        #expect(lost.allSatisfy { $0.detail.contains(prompt ? "claude 2 had it and ended" : "no claude had it") })
+      }
+      // A claude that refuses its flag shows no screen, so the next one still shows the screen that waits.
+      #expect((run.world.nextScreen["s1"] == nil) == starts)
+      let screen = run.world.run(mac.tmuxPath, server + ["capture-pane", "-p", "-t", "s1-claude"], input: nil, on: mac)
+      let refusal = hasTranscript ? "is already in use" : "No conversation found"
+      #expect(screen.stdout.contains(refusal) == !starts)
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
   // MARK: Work that overlaps
 
   @Test func aCrashInThePasteLeavesTheMessageToTheUser() throws {

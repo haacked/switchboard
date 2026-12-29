@@ -39,6 +39,7 @@ enum LifecycleKnownFailure: String, CaseIterable, Sendable {
   case pauseAtLeftTrustDialog = "#1256: a pause stops claude after the trust dialog, while the dialog's card is open"
   case lostStartAnswer = "#1257: a host's answer to a start got lost, and sbd sends the launch's prompt again"
   case trustAgain = "#955: claude exits at a trust dialog that showed again before sbd read it"
+  case unsavedStart = "#1279: the store refused to save that a session started, and a restart starts it anew"
 }
 
 /// What the world, the faults, and sbd's log say at the check that found a violation.
@@ -58,6 +59,8 @@ struct LifecycleEvidence: Sendable {
     var hasStart = false
     /// Whether sbd counts the session toward the live cap.
     var holdsSlot = false
+    /// The tokens that the claude that runs has and has not submitted.
+    var unsubmitted: [String] = []
   }
 
   var sessions: [String: SessionState]
@@ -66,14 +69,16 @@ struct LifecycleEvidence: Sendable {
   var restarts: [Int64]
   /// The id of the log's newest event at each restart, by the time of the restart.
   var newestEvents: [Int64: Int64]
+  /// Whether the evidence of another check gives the same violation another record or none.
+  var isContested = false
 
   func known(_ v: LifecycleViolation) -> LifecycleKnownFailure? {
-    guard let s = sessions[v.session] else { return nil }
+    guard !isContested, let s = sessions[v.session] else { return nil }
     switch v.property {
     case .stuck: return stuck(v.session, s)
     case .lost: return v.token.flatMap { lost($0, s) }
     case .twice: return v.token.flatMap { twice($0, s) }
-    case .restart: return nil
+    case .restart, .misrouted: return nil
     }
   }
 
@@ -108,6 +113,21 @@ struct LifecycleEvidence: Sendable {
     return missedStart(s, events) == nil ? nil : unrecorded(launch, s)
   }
 
+  /// `Service.noteStarted` keeps `started` in memory when the store refuses the save, and never saves it again. A new
+  /// sbd then loads a session that never started, and `Service.launch` gives its conversation's id to `--session-id`.
+  /// The simulated claude refuses that flag only when the conversation has a transcript.
+  private func isStartUnsaved(before launch: SimHistory.Launch, _ s: SessionState) -> Bool {
+    guard launch.flag == "--session-id" else { return false }
+    return s.history.launches.contains { earlier in
+      earlier.began < launch.began
+        && s.strikes.contains { strike in
+          strike.effect == "refused INSERT OR REPLACE INTO sessions"
+            && strike.t >= earlier.began && strike.t <= earlier.began + Self.turnMs
+            && restarts.contains { $0 > strike.t && $0 <= launch.began }
+        }
+    }
+  }
+
   /// `Service.noteEarlyExit` starts no claude again "once sbd began a paste during the launch".
   private func isLostStartAfterPaste(_ s: SessionState) -> Bool {
     guard let launch = s.history.launches.last, let ended = launch.ended, launch.reported, !s.hasStart else {
@@ -134,6 +154,10 @@ struct LifecycleEvidence: Sendable {
   // MARK: A message that is gone
 
   private func lost(_ token: String, _ s: SessionState) -> LifecycleKnownFailure? {
+    // A claude that refused its flag read nothing, so only the choice of the flag can explain the loss.
+    if let refused = s.history.launches.last(where: { $0.prompt.contains(token) }), refused.refused {
+      return isStartUnsaved(before: refused, s) ? .unsavedStart : nil
+    }
     guard let i = s.history.launches.lastIndex(where: { $0.unsubmitted.contains(token) }) else {
       return isResumeBeforeStart(token, s) ? .resumeBeforeStart : nil
     }
@@ -266,26 +290,46 @@ struct LifecycleEvidence: Sendable {
 
   // MARK: A message that arrives twice
 
+  /// A record explains one copy of the message for each time that its cause happened, besides the one that sbd owes.
+  /// The causes of several records add up, and the first record names the failure. More copies than that have another
+  /// cause.
   private func twice(_ token: String, _ s: SessionState) -> LifecycleKnownFailure? {
-    waitAgain(token, s) ?? readPrompt(token, s) ?? (isStartAnswerLost(token, s) ? .lostStartAnswer : nil)
-      ?? (isEnteredByUser(token, s) ? .enteredByUser : nil)
+    // docs/sessions.md lets a prompt that the user changed on a host arrive beside the original.
+    let changed = s.isHosted ? s.history.receivedEdited.count { $0 == token } : 0
+    let waits = s.queued.contains { $0.contains(token) } || s.unsubmitted.contains(token)
+    let copies = s.history.received.count { $0 == token } - changed + (waits ? 1 : 0)
+    // No record has sbd paste a message onto its own text.
+    let inOnePrompt = s.history.launches.flatMap(\.submits).contains { submit in
+      MessageToken.all(in: submit.text).count { $0 == token } > 1
+    }
+    let again = waitAgain(token, s)
+    let read = readPrompt(token, s)
+    let records: [(LifecycleKnownFailure, copies: Int)] = [
+      again.map { ($0.record, 1 + $0.sent.count) }, read.map { ($0.record, 1 + $0.launches) },
+      (.lostStartAnswer, 1 + startAnswersLost(token, s)), (.enteredByUser, 1 + entersByUser(token, s)),
+    ].compactMap { $0 }.filter { $0.copies > 1 }
+    // A `sent` event that puts a read prompt back is no second closing of a wait.
+    let countedTwice = Set(again?.sent ?? []).intersection(read?.sent ?? []).count
+    let explained = 1 + records.reduce(0) { $0 + $1.copies - 1 } - countedTwice
+    guard !inOnePrompt, let record = records.first?.0 else { return nil }
+    return copies <= explained ? record : nil
   }
 
-  /// sbd takes a start whose answer it missed as failed, so it records no launch and queues the prompt again.
-  private func isStartAnswerLost(_ token: String, _ s: SessionState) -> Bool {
-    s.isHosted
-      && s.history.launches.contains { launch in
-        launch.prompt.contains(token) && !log(of: launch, s).contains(where: isLaunch)
-          && s.strikes.contains { $0.t == launch.began && Self.losesStart.contains($0.effect) }
-      }
+  /// How often sbd took a start whose answer it missed as failed. It then records no launch and queues the prompt again.
+  private func startAnswersLost(_ token: String, _ s: SessionState) -> Int {
+    guard s.isHosted else { return 0 }
+    return s.history.launches.count { launch in
+      launch.prompt.contains(token) && !log(of: launch, s).contains(where: isLaunch)
+        && s.strikes.contains { $0.t == launch.began && Self.losesStart.contains($0.effect) }
+    }
   }
 
   /// The one command that starts claude in a pane that exists begins with `set-option`.
   private static let losesStart = ["lost answer of new-session that ran", "lost answer of set-option that ran"]
 
   /// Each `sent` event of a wait after the first one comes after a restart, because the store still had the wait. sbd
-  /// saves the session without the wait in the same turn as the `sent` event.
-  private func waitAgain(_ token: String, _ s: SessionState) -> LifecycleKnownFailure? {
+  /// saves the session without the wait in the same turn as the `sent` event. Each `sent` event explains one copy.
+  private func waitAgain(_ token: String, _ s: SessionState) -> (record: LifecycleKnownFailure, sent: [Int64])? {
     let sent = s.log.filter { $0.kind == "sent" && $0.data["resends"] == nil && $0.data.text.contains(token) }
     let noted = s.log.filter { $0.data["wait"]?["note"]?.string == token }
     let closed = noted.filter { $0.kind == "wait-resolved" }
@@ -302,13 +346,18 @@ struct LifecycleEvidence: Sendable {
         return nil
       }
     }
-    return isRefused ? .waitSaveRefused : .waitSaveCrash
+    return (isRefused ? .waitSaveRefused : .waitSaveCrash, sent.dropFirst().map(\.id))
   }
 
   private static let refusesSave = ["refused INSERT OR REPLACE INTO sessions", "refused COMMIT"]
 
   /// sbd puts a launch's prompt back because it saw no hook since the launch, although claude submitted that prompt.
-  private func readPrompt(_ token: String, _ s: SessionState) -> LifecycleKnownFailure? {
+  /// Each launch where it does explains one more copy.
+  private func readPrompt(
+    _ token: String, _ s: SessionState
+  ) -> (record: LifecycleKnownFailure, launches: Int, sent: [Int64])? {
+    var records: [LifecycleKnownFailure] = []
+    var sent: [Int64] = []
     for launch in s.history.launches where launch.prompt.contains(token) {
       guard let read = launch.submits.first(where: { $0.text.contains(token) })?.t,
         let recorded = log(of: launch, s).firstIndex(where: isLaunch)
@@ -320,7 +369,8 @@ struct LifecycleEvidence: Sendable {
       if events.prefix(while: { $0.kind != "SessionStart" }).contains(where: {
         $0.kind == "trust_closed" && $0.data["left"] == nil && isPutBack($0)
       }) {
-        return .trustReadPrompt
+        records.append(.trustReadPrompt)
+        continue
       }
       let unseen = events.prefix { !Self.hookKinds.contains($0.kind) }
       if let held = unseen.first(where: {
@@ -330,14 +380,16 @@ struct LifecycleEvidence: Sendable {
           $0.id > held.id && $0.kind == "stopped" && $0.data["reason"]?.string == "paused"
         })
       {
-        return .heldReadPrompt
+        records.append(.heldReadPrompt)
+        sent.append(held.id)
       }
     }
-    return nil
+    return records.first.map { ($0, records.count, sent) }
   }
 
-  private func isEnteredByUser(_ token: String, _ s: SessionState) -> Bool {
-    s.history.launches.flatMap(\.pastes).contains { paste in
+  /// How often the user pressed Enter on a paste that sbd could not finish, and sbd pasted the message again.
+  private func entersByUser(_ token: String, _ s: SessionState) -> Int {
+    s.history.launches.flatMap(\.pastes).count { paste in
       guard paste.text.contains(token), paste.entered?.byUser == true, isCutOff(paste, s),
         let requeued = s.log.first(where: {
           $0.kind == "requeued" && $0.t >= paste.t && $0.data.text.contains(token)
@@ -434,7 +486,9 @@ extension LifecycleEvidence.SessionState {
     queued = run.queued(id)
     let isOnHost = isHosted
     strikes = run.world.faults.strikes.filter { ($0.session ?? id) == id && (isOnHost || $0.effect != "link lost") }
-    if let claude = run.world.claude(id) { (screen, box) = (claude.screen, claude.box) }
+    if let claude = run.world.claude(id) {
+      (screen, box, unsubmitted) = (claude.screen, claude.box, claude.unsubmitted)
+    }
     guard let service = run.service else { return }
     service.queue.sync {
       guard let entry = service.entries[id] else { return }

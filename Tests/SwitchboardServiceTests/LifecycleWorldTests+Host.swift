@@ -275,6 +275,86 @@ extension LifecycleWorldTests {
     }
   }
 
+  /// sbd sends a write whose answer a silence takes, and during the silence a read of what it wrote. `ran` says whether
+  /// the write reached the host before the silence. `read` is what the second command returns, or nil when it throws,
+  /// and `written` says whether the host has the write in the end.
+  @Test(arguments: [
+    (false, 2000, 8.0, false, "mark" as String?, true), (true, 2000, 8.0, false, "mark", true),
+    (false, 5000, 1.0, false, nil, true), (false, 9000, 20.0, false, nil, false),
+    (true, 9000, 20.0, false, nil, true), (false, 2000, 8.0, true, nil, false),
+  ])
+  func theHostRunsCommandsInTheOrderThatSbdSentThem(
+    ran: Bool, silence: Int, limit: Double, dies: Bool, read: String?, written: Bool
+  ) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idleOnTheHost(sim)
+      defer { run.close() }
+      let host = run.world.host
+      let shell = run.world.link.shell!
+      let tmux = [host.tmuxPath, "-S", "\(host.sbFolder)/tmux.sock", "-f", "\(host.sbFolder)/tmux.conf"]
+      let write = tmux + ["set-option", "-p", "-t", "s1-claude", "@sb-entered", "mark"]
+      let show = tmux + ["display-message", "-p", "-t", "s1-claude", "#{@sb-entered}"]
+      nonisolated(unsafe) var second: String?
+      sim.atWait = {
+        sim.atWait = nil
+        if dies { run.sbd?.die() }
+        second = (try? shell.run(show, env: nil, input: nil, timeout: 5, deadline: limit)).map {
+          String(decoding: $0.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+        }
+      }
+      run.world.faults.during(.loseAnswer(1, ran: ran, .silence(milliseconds: silence))) {
+        _ = try? shell.run(write, env: nil, input: nil, timeout: 5, deadline: 8)
+      }
+      #expect(second == read)
+      #expect((host.panes["s1-claude"]?.options["@sb-entered"] == "mark") == written)
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// One job of sbd reads the prompt box and pastes. A silence takes the answer of `held` before the host ran it, and a
+  /// later job sends a command during the silence. The host then runs `held` first, and the world notes it for the job
+  /// that sent it.
+  @Test(arguments: ["capture-pane", "paste-buffer"])
+  func aCommandThatASilenceHeldBackRunsAsTheJobThatSentIt(_ held: String) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idleOnTheHost(sim)
+      defer { run.close() }
+      let host = run.world.host
+      let shell = run.world.link.shell!
+      let tmux = [host.tmuxPath, "-S", "\(host.sbFolder)/tmux.sock", "-f", "\(host.sbFolder)/tmux.conf"]
+      let send = { (args: [String], input: Data?) in
+        _ = try? shell.run(tmux + args, env: nil, input: input, timeout: 5, deadline: 8)
+      }
+      nonisolated(unsafe) var due: Int64?
+      nonisolated(unsafe) var others: [Int64?] = []
+      sim.send(on: .global(), after: 0.1, owner: run.sbd) {
+        due = sim.running?.due
+        send(["load-buffer", "-b", "sb-s1", "-"], Data("typed".utf8))
+        for command in [
+          ["capture-pane", "-p", "-t", "s1-claude"], ["paste-buffer", "-b", "sb-s1", "-t", "=s1-claude:"],
+        ] {
+          guard command[0] == held else {
+            send(command, nil)
+            continue
+          }
+          run.world.faults.during(.loseAnswer(1, ran: false, .silence(milliseconds: 2000))) { send(command, nil) }
+        }
+      }
+      sim.send(on: .global(), after: 1, owner: run.sbd) {
+        others.append(sim.running?.due)
+        send(["display-message", "-p", "-t", "s1-claude", "#{@sb-entered}"], nil)
+      }
+      sim.advance(to: sim.microseconds + 5_000_000)
+      let paste = try #require(run.world.history["s1"]?.launches.last?.pastes.last)
+      #expect(run.world.faults.missed == [held])
+      #expect(others.count == 1 && others[0] != due)
+      #expect(paste.readEmpty)
+      #expect(paste.decided == due)
+      #expect(paste.t >= (others[0] ?? .max))
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
   @Test func aScriptThatTheHostDoesNotModelFailsTheRun() throws {
     try Simulation.onItsThread { sim in
       let run = try LifecycleRun(sim, hosted: [1])

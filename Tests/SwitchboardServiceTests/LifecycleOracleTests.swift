@@ -870,6 +870,196 @@ extension LifecycleRun {
     }
   }
 
+  // MARK: A restart
+
+  /// What a load of sbd changes on the session, in the table of `aRestartKeepsWhatTheUserSet`.
+  enum LoadChange: String, CaseIterable, Sendable {
+    case nothing, done, pause, waitGone, waitTime, waitAction
+
+    func apply(_ s: inout Session) {
+      switch self {
+      case .nothing: break
+      case .done: s.done.toggle()
+      case .pause: s.pause = nil
+      case .waitGone: s.waits = nil
+      case .waitTime: s.waits![0].until! += 1000
+      case .waitAction: s.waits![0].then = .notify
+      }
+    }
+  }
+
+  /// A paused session with one open wait, which nothing changes by itself.
+  private func pausedWithAWait(_ run: LifecycleRun) throws {
+    run.perform([LifecycleStep(.waitUntil(seconds: 500_000), 3), LifecycleStep(.pause(message: false))])
+    let kept = try #require(run.keptState()?["s1"])
+    try #require(kept.waits.count == 1 && kept.pause != nil && !kept.done)
+  }
+
+  /// `saves` says whether the load also stores its change. With `refuses`, the store refused a write before the
+  /// restart, and the check then compares nothing.
+  @Test(arguments: LoadChange.allCases, [true, false])
+  func aRestartKeepsWhatTheUserSet(_ change: LoadChange, saves: Bool) throws {
+    for refuses in [false, true] {
+      try Simulation.onItsThread { sim in
+        let run = try LifecycleRun(sim)
+        defer { run.close() }
+        try pausedWithAWait(run)
+        if refuses {
+          run.world.faults.during(.refuseWrites(first: 1, count: 1)) {
+            #expect(!run.sendsToFirst(MessageToken.text(5)))
+          }
+        }
+        let before = run.keptState()
+        #expect((before == nil) == refuses)
+        if saves {
+          let old = run.service!
+          try old.queue.sync {
+            var session = old.entries["s1"]!.session
+            change.apply(&session)
+            try old.store.save(session)
+          }
+        }
+        run.restart()
+        if !saves {
+          let service = run.service!
+          service.queue.sync { change.apply(&service.entries["s1"]!.session) }
+        }
+        let found = run.restartChanges(since: before)
+        #expect(found.map(\.property) == (change == .nothing || refuses ? [] : [.restart]), "\(found)")
+        #expect(found.allSatisfy { $0.session == "s1" && $0.token == nil })
+        #expect(sim.harnessErrors == [])
+      }
+    }
+  }
+
+  @Test func theWholeEndingKeepsWhatTheUserSet() throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim)
+      defer { run.close() }
+      try pausedWithAWait(run)
+      #expect(run.finish() == [])
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// A load that changes a session and stores the change leaves memory and store equal, so only the comparison across
+  /// the restart finds it. The job changes the store while the ending's restart has no sbd.
+  @Test func theEndingFindsWhatItsRestartChanged() throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim)
+      defer { run.close() }
+      try pausedWithAWait(run)
+      let store = run.service!.store
+      nonisolated(unsafe) var watch: () -> Void = {}
+      watch = {
+        guard run.sbd == nil else { return sim.send(on: .global(), after: 0.05, owner: nil, watch) }
+        do {
+          // The hook of the store belongs to the sbd that died.
+          store.beforeWrite = nil
+          var session = try #require(try store.sessions().first { $0.id == "s1" })
+          LoadChange.done.apply(&session)
+          try store.save(session)
+        } catch {
+          Issue.record("\(error)")
+        }
+      }
+      watch()
+      let found = run.finish()
+      #expect(found.map(\.property) == [.restart], "\(found)")
+      #expect(found.first?.detail == "done: false before the restart, true after it")
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// The wait in memory against the stored one.
+  @Test(arguments: LoadChange.allCases, [false, true])
+  func aWaitInMemoryEqualsTheStoredOne(_ change: LoadChange, refuses: Bool) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim)
+      defer { run.close() }
+      try pausedWithAWait(run)
+      if refuses {
+        run.world.faults.during(.refuseWrites(first: 1, count: 1)) { #expect(!run.sendsToFirst(MessageToken.text(5))) }
+      }
+      let service = run.service!
+      service.queue.sync { change.apply(&service.entries["s1"]!.session) }
+      let found = run.check().filter { $0.property == .restart }
+      #expect(found.isEmpty == (change == .nothing || refuses), "\(found)")
+    }
+  }
+
+  // MARK: The session that a message reaches
+
+  /// Which claudes submit the message that the user sent to s1.
+  @Test(arguments: [
+    ([1], SimMessage.Reply.accepted, [String]()), ([2], .accepted, ["s1 lost", "s2 misrouted"]),
+    ([1, 2], .accepted, ["s2 misrouted"]), ([2, 3], .accepted, ["s1 lost", "s2 misrouted", "s3 misrouted"]),
+    ([1, 2], .refused, ["s2 misrouted"]), ([2], .unknown, ["s2 misrouted"]),
+  ])
+  func aMessageReachesOnlyItsOwnSession(_ receivers: [Int], reply: SimMessage.Reply, expected: [String]) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim, sessions: 3)
+      defer { run.close() }
+      let text = "Do \(first)"
+      // Each claude starts with a message of its own, which it submits.
+      run.perform((1...3).flatMap { [LifecycleStep(action: .send, session: $0, token: 10 + $0)] })
+      for n in 1...3 {
+        run.claude("s\(n)") { claude in
+          run.world.reportStart(claude)
+          run.world.submit(claude)
+          run.world.endTurn(claude)
+          if receivers.contains(n) {
+            claude.entered.append(text)
+            run.world.submit(claude)
+            run.world.endTurn(claude)
+          }
+        }
+      }
+      run.messages[first] = SimMessage(token: first, session: "s1", reply: reply)
+      if reply == .accepted { run.messages[first]!.accept(at: sim.now) }
+      let found = run.check().filter { $0.token == first }.map { "\($0.session) \($0.property)" }
+      #expect(found == expected)
+      let evidence = LifecycleEvidence(run)
+      #expect(run.check().filter { $0.property == .misrouted }.allSatisfy { evidence.known($0) == nil })
+    }
+  }
+
+  // MARK: Copies in one prompt
+
+  /// sbd's text is `copies` times in the box. With `drafts`, the user adds a draft. The user presses Enter, and with
+  /// `again` claude then submits the original once more.
+  @Test(arguments: [
+    (1, false, false, true, false), (1, true, false, true, false), (1, true, true, true, false),
+    (2, false, false, true, true), (2, true, false, true, true), (2, true, true, true, true),
+    (3, true, false, true, true), (2, true, false, false, true), (1, true, true, false, true),
+  ])
+  func onePromptHoldsAMessageOnce(_ copies: Int, drafts: Bool, again: Bool, hosted: Bool, violates: Bool) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim, hosted: hosted ? [1] : [])
+      defer { run.close() }
+      #expect(run.sendsToFirst(first))
+      run.messages[first] = SimMessage(token: first, session: "s1", reply: .accepted)
+      run.claude("s1") { claude in
+        run.world.reportStart(claude)
+        claude.launchPrompt = nil
+        claude.box = String(repeating: "Do \(first)", count: copies) + (drafts ? LifecycleRun.draft : "")
+        run.world.pressEnter(claude, byUser: true)
+        run.world.submit(claude)
+        run.world.endTurn(claude)
+        if again {
+          claude.entered.append("Do \(first)")
+          run.world.submit(claude)
+        }
+      }
+      let found = run.check().filter { $0.token == first }
+      #expect(found.map(\.property) == (violates ? [.twice] : []))
+      // The row with one copy has a second receipt, which the user did not change.
+      #expect(
+        found.map(\.detail)
+          == (violates ? [copies > 1 ? "one prompt held it \(copies) times" : "received 2 times"] : []))
+    }
+  }
+
   /// Holds for these seeds. Others also fail when a host's hooks arrive late or a startup dialog is answered.
   /// sbd counts a message as delivered once it pressed Enter. A claude that ends or gets stopped before it submits the
   /// message, such as during a long turn, takes the message with it.

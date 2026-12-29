@@ -74,11 +74,20 @@ final class SimLink {
 /// The host's shell at the end of one connection. Like `RemoteShell`, it runs one command at a time.
 final class SimShell: HostShell, @unchecked Sendable {
   /// A command that waits for its answer.
-  private struct Flight {
+  private final class Flight {
     /// When its caller goes on.
     var ends: Int64
     /// Whether the connection closes then.
-    var breaks: Bool
+    var breaks = false
+    /// Runs a command that the silence held back. The host runs it before any command that sbd sent later.
+    var late: (() -> Void)?
+
+    init(ends: Int64) { self.ends = ends }
+
+    func runLate() {
+      late?()
+      late = nil
+    }
   }
 
   let pid: Int32 = 0
@@ -154,7 +163,7 @@ final class SimShell: HostShell, @unchecked Sendable {
     world.faults.afterCommand(name, of: sbd)
 
     let patience = deadline.map(Self.microseconds) ?? .max
-    var flight = Flight(ends: sim.microseconds, breaks: false)
+    let flight = Flight(ends: sim.microseconds)
     switch loss?.answer {
     case nil: break
     case .timeout: flight.ends += Self.microseconds(timeout ?? RemoteSite.fallbackSeconds)
@@ -164,6 +173,16 @@ final class SimShell: HostShell, @unchecked Sendable {
       world.link.silentUntil = sim.microseconds + silence
       flight.breaks = silence >= patience
       flight.ends += min(silence, patience)
+    }
+    if answer == nil, !flight.breaks, loss?.answer != .timeout {
+      // The world notes which job read a prompt box and which one pasted. Another job's command can run this one.
+      let sender = sim.running
+      flight.late = { [world, sim] in
+        sim.run(as: sender) {
+          answer = world.runOnHost(argv, input: input)
+          showAnswer = world.takeSightings()
+        }
+      }
     }
     flights.append(flight)
     sbd.pass(flight.ends - sim.microseconds, inSetup: inSetup)
@@ -178,11 +197,7 @@ final class SimShell: HostShell, @unchecked Sendable {
       throw APIError(reason)
     }
     if loss?.answer == .timeout { return RemoteResult(status: 143, stdout: Data(), stderr: Data()) }
-    // A command that the silence held back runs once the silence ends.
-    if answer == nil {
-      answer = world.runOnHost(argv, input: input)
-      showAnswer = world.takeSightings()
-    }
+    flight.runLate()
     showAnswer(true)
     if name == "spool read" { gaveSpool = true }
     if name == "pane read", gaveSpool { gavePanes = true }
@@ -202,6 +217,7 @@ final class SimShell: HostShell, @unchecked Sendable {
     if sbd.dead { throw SimSbd.Died() }
     try requireOpen()
     if flight.breaks { throw APIError("the host's shell is closed") }
+    flight.runLate()
   }
 
   private func requireOpen() throws { if ready == nil { throw APIError("the host's shell is closed") } }

@@ -69,15 +69,24 @@ extension LifecycleEvidence {
     return !isOnlyInMemory(Self.turnEnds, from: last.t + 1, to: t, s)
   }
 
-  /// Whether claude runs, and reported its start 1.5 seconds before `t` or earlier.
+  /// Whether sbd took claude for running, and had its start from 1.5 seconds before `t` or earlier. sbd counts from the
+  /// newest SessionStart that it knows, and a `running` event only says that claude runs. An event that the store
+  /// refused counts like a stored one while sbd has it in memory.
   private func isSettled(
     _ launch: SimHistory.Launch, _ events: [Event], at t: Int64, _ s: SessionState
   ) -> Bool {
-    if isOnlyInMemory(["SessionStart", "running"], from: launch.began, to: t, s) { return true }
     let folded = events.filter { $0.t <= t }
-    guard let start = folded.last(where: { $0.kind == "SessionStart" }), t - start.t >= 1500 else { return false }
-    return folded.last { ["SessionStart", "running", "SessionEnd", "stopped", "exited"].contains($0.kind) }
-      .map { ["SessionStart", "running"].contains($0.kind) } ?? false
+    let starts = [
+      folded.last { $0.kind == "SessionStart" }?.t, memoryTime(["SessionStart"], from: launch.began, to: t, s),
+    ].compactMap { $0 }
+    guard let start = starts.max(), t - start >= 1500 else { return false }
+    let last = folded.last { ["SessionStart", "running", "SessionEnd", "stopped", "exited"].contains($0.kind) }
+    if let refused = memoryTime(["SessionStart", "running"], from: launch.began, to: t, s),
+      last.map({ $0.t <= refused }) ?? true
+    {
+      return true
+    }
+    return last.map { ["SessionStart", "running"].contains($0.kind) } ?? false
   }
 
   /// Whether another message was on its way to claude for less than 10 seconds.
@@ -118,13 +127,18 @@ extension LifecycleEvidence {
     return !queue.isEmpty
   }
 
-  /// Whether the store refused an event of these kinds, and sbd still knew it at `end`. sbd forgets it at a restart. A
-  /// refused hook of a host stays in the spool, and sbd doesn't take it in.
+  /// Whether the store refused an event of these kinds, and sbd still knew it at `end`.
   private func isOnlyInMemory(_ kinds: [String], from start: Int64, to end: Int64, _ s: SessionState) -> Bool {
+    memoryTime(kinds, from: start, to: end, s) != nil
+  }
+
+  /// When the store last refused an event of these kinds that sbd still knew at `end`. sbd forgets it at a restart. A
+  /// refused hook of a host stays in the spool, and sbd doesn't take it in.
+  private func memoryTime(_ kinds: [String], from start: Int64, to end: Int64, _ s: SessionState) -> Int64? {
     let effects = kinds.filter { !s.isHosted || !Self.hookKinds.contains($0) }.map { "refused \($0)" }
-    return s.strikes.contains { strike in
+    return s.strikes.last { strike in
       strike.t >= start && strike.t <= end && effects.contains(strike.effect)
         && !restarts.contains { $0 >= strike.t && $0 <= end }
-    }
+    }?.t
   }
 }
