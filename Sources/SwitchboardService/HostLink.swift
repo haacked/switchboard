@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import SwitchboardCore
 import os
@@ -337,8 +336,8 @@ final class HostLink: @unchecked Sendable {
     }
   }
 
-  /// The last step of an attempt, on `queue`, after the handshake. A master that found its
-  /// control path taken runs without a control socket, and this refuses it.
+  /// The last step of an attempt, on `queue`, after the handshake. It refuses a master
+  /// that has no control socket at the claimed path.
   private func checkControlSocket(_ attempt: Int) {
     guard isCurrent(attempt), let controlPath else { return }
     do {
@@ -346,6 +345,12 @@ final class HostLink: @unchecked Sendable {
         ssh, ["-T", "-O", "check", "-o", SSHOptions.controlPath(controlPath), "--", destination],
         env: environment, timeout: HostTimeouts.sshHelperSeconds)
       guard r.status == 0 else { throw Self.failure("the control socket check", r) }
+      // The check can't show which master answers. The attempt removed any old file at its path, and the claim keeps
+      // sbd's other masters away, so a socket there is its own master's. A script that stands in for ssh can use another path than `ssh -G` prints.
+      var info = stat()
+      guard lstat(controlPath, &info) == 0, info.st_mode & S_IFMT == S_IFSOCK else {
+        throw APIError("\(ssh) made no control socket at \(controlPath)")
+      }
     } catch {
       fail(attempt, "\(error)")
       return
@@ -389,58 +394,19 @@ final class HostLink: @unchecked Sendable {
     return descriptor
   }
 
-  /// The name of the host's control socket in the open `$SB_HOME/ssh`. It throws when ssh uses another path than the
-  /// one it gets, because two hosts could then share a socket.
+  /// The name of the destination's control socket in the open `$SB_HOME/ssh`, from `ssh -G`.
   private func resolveControlPath(inFolder descriptor: Int32) throws -> String {
-    let (connection, config) = try reportedSocketName(asking: "%C", inFolder: descriptor)
-    let name = Self.socketName(connection: connection, config: config)
-    let used = try reportedSocketName(asking: name, inFolder: descriptor).name
-    guard used == name else {
-      throw APIError(
-        "\(ssh) uses the control path \(home.sshFolder)/\(used) and not \(home.sshFolder)/\(name), which Switchboard "
-          + "gave it. A script that stands in for ssh must not set ControlPath")
-    }
-    return name
-  }
-
-  /// The socket name that `ssh -G` prints when it gets the control path `asked` in the open `$SB_HOME/ssh`, and all that
-  /// it prints.
-  private func reportedSocketName(asking asked: String, inFolder descriptor: Int32) throws -> (
-    name: String, config: String
-  ) {
     let folder = home.sshFolder
     let r = try runCommand(
-      ssh, ["-T", "-G", "-o", SSHOptions.controlPath("\(folder)/\(asked)"), "--", destination], env: environment,
+      ssh, ["-T", "-G", "-o", SSHOptions.controlPath("\(folder)/%C"), "--", destination], env: environment,
       timeout: HostTimeouts.sshHelperSeconds)
     guard r.status == 0 else { throw Self.failure("ssh -G", r) }
-    let name = try Self.controlSocketName(inConfig: r.stdout, sshFolder: folder) { parent in
+    return try Self.controlSocketName(inConfig: r.stdout, sshFolder: folder) { parent in
       var opened = stat()
       var named = stat()
       return fstat(descriptor, &opened) == 0 && lstat(parent, &named) == 0 && opened.st_dev == named.st_dev
         && opened.st_ino == named.st_ino
     }
-    return (name, r.stdout)
-  }
-
-  /// The settings that can lead two hosts with one `%C` to different boxes.
-  private static let routeSettings: Set<Substring> = [
-    "proxycommand", "proxyjump", "addressfamily", "bindaddress", "bindinterface", "hostkeyalias",
-  ]
-
-  /// The name of the socket of a host with the `%C` hash `connection` and the output `config` of `ssh -G`. Hosts that
-  /// can reach different boxes get different names. Two destinations for one box, such as `box` and `me@box`, get one
-  /// name, so the second link refuses the socket of the first. Otherwise both would forward the box's `sbd.sock`.
-  static func socketName(connection: String, config: String) -> String {
-    let lines = config.split(whereSeparator: \.isNewline)
-    func setting(_ line: Substring) -> Substring { line.prefix { $0 != " " } }
-    var route = lines.filter { routeSettings.contains(setting($0)) }
-    if route.isEmpty { return connection }
-    // `%n` in a ProxyCommand is the host as the destination gives it, which `%C` leaves out.
-    if route.contains(where: { setting($0) == "proxycommand" && $0.contains("%n") }) {
-      route += lines.filter { setting($0) == "host" }
-    }
-    let text = ([Substring(connection)] + route).joined(separator: "\n")
-    return Insecure.SHA1.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
   }
 
   /// The file name of the control path that `ssh -G` printed. It throws unless the output has
@@ -553,34 +519,33 @@ final class HostLink: @unchecked Sendable {
   }
 }
 
-/// A link's hold on its control path. Two links of this process never use one path at once, so a command for one host
-/// can't go through the master of another.
+/// A link's hold on its control path. Two hosts can have one path, because `%C` leaves out settings such as the
+/// `ProxyCommand`. Two links of this process never use one path at once, so a command for one host can't go through the
+/// master of another.
 final class ControlPathClaim: @unchecked Sendable {
   private static let lock = NSLock()
   /// The last claim on each path. The lock guards it and every claim's state.
   nonisolated(unsafe) private static var claims: [String: ControlPathClaim] = [:]
 
-  private let path: String
   private weak var link: HostLink?
   private let host: String
   private var starting = true
   private weak var shell: RemoteShell?
 
-  private init(path: String, link: HostLink) {
-    self.path = path
+  private init(link: HostLink) {
     self.link = link
     host = link.config.name
   }
 
   /// Claims `path` for `link`. It throws while another link starts or runs a master there. It also throws while that
-  /// link still counts as connected, because a link learns late that its master ended.
+  /// link still connects or counts as connected, because a link learns late that its master ended.
   static func take(_ path: String, for link: HostLink) throws -> ControlPathClaim {
     try lock.withLock {
       if let last = claims[path], last.link !== link, last.isHeld {
         let advice = last.host == link.config.name ? "" : ". List each box only once in config.json"
         throw APIError("the connection of \(last.host) has the control socket \(path)\(advice)")
       }
-      let claim = ControlPathClaim(path: path, link: link)
+      let claim = ControlPathClaim(link: link)
       claims[path] = claim
       return claim
     }
@@ -590,5 +555,8 @@ final class ControlPathClaim: @unchecked Sendable {
 
   func endStart() { Self.lock.withLock { starting = false } }
 
-  private var isHeld: Bool { starting || shell?.isRunning == true || link?.resolvedControlPath == path }
+  private var isHeld: Bool {
+    if starting || shell?.isRunning == true { return true }
+    return [.connecting, .connected].contains(link?.status.state)
+  }
 }
