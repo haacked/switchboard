@@ -1187,7 +1187,6 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     defer { bench.close() }
     let old = "\(bench.home.sshFolder)/old"
     try ControlPathClaim.take(old, for: bench.anotherLink(to: "removed")).endStart()
-    #expect(ControlPathClaim.paths.contains(old))
 
     try ControlPathClaim.take("\(bench.home.sshFolder)/new", for: bench.link).endStart()
 

@@ -340,11 +340,14 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
     let master = try bench.connect()
     let shared = try bench.link.shell()
     let ran = "\(bench.home.path)/ran"
-    try bench.interceptChannels("exec /bin/sh")
+    let open = "\(bench.home.path)/open"
+    try bench.interceptChannels("while [ ! -e \(shellQuote(open)) ]; do sleep 0.02; done\nexec /bin/sh")
 
+    let long = Flight(bench.link.machine, "/bin/sh", countedCommand(ran), timeout: 600)
+    try bench.wait("the new client to start") { !bench.intercepted.isEmpty }
     bench.drop(master)
     try bench.wait("the master to exit") { !shared.isRunning }
-    let long = Flight(bench.link.machine, "/bin/sh", countedCommand(ran), timeout: 600)
+    try Data().write(to: URL(fileURLWithPath: open))
     let outcome = try long.wait()
 
     #expect(throws: (any Error).self) { try outcome.get() }
