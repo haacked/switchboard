@@ -183,12 +183,15 @@ jobs:
     uses: ./.github/workflows/linux-integration.yml
 
   # Nobody watches a scheduled run, so a failed one opens an issue, or comments
-  # on the issue that is still open. A run whose jobs all pass closes it.
+  # on the issue that is still open. A run whose jobs all pass closes it. A
+  # failed report doesn't fail the run, because bin/lib/full-run-passed counts
+  # only successful runs.
   report:
     needs: [changes, swift-test, gui-test]
     if: ${{ !cancelled() && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    continue-on-error: true
     permissions:
       actions: read
       contents: read

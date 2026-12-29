@@ -101,9 +101,10 @@ private let link = "[The scheduled run](https://github.com/o/r/actions/runs/100)
   }
 
   @Test func aFailedLookupOfTheFullRunLeavesTheIssueOpen() throws {
-    let (_, calls) = try report(
+    let (result, calls) = try report(
       skipped, issues: openIssue, passedAtCommit: ["schedule"], failing: "*head_sha*")
 
+    #expect(result.status == 0, "\(result.stderr)")
     #expect(calls.isEmpty)
   }
 
