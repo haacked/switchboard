@@ -160,16 +160,24 @@ final class UsageReader: @unchecked Sendable {
     return expiresAt < nowMs() + Self.refreshMarginMs
   }
 
-  /// The credentials from the login keychain, else from .credentials.json,
-  /// or nil when neither holds a login. It throws when the keychain read
-  /// fails for a reason other than a missing item and the file holds no
+  /// The credentials that claude itself uses, or nil when it has none. They
+  /// come from the login keychain, else from .credentials.json. The keychain
+  /// can hold items of the same service under other accounts, so the lookup
+  /// names claude's. When that item holds JSON other than null, claude ignores
+  /// the file, even when the item has no login. It throws when the keychain
+  /// read fails for a reason other than a missing item and the file holds no
   /// login, because a locked keychain does not mean the account signed out.
   private func credentials(_ account: ClaudeAccount) throws -> (token: String, expiresAt: Int64?)? {
     var keychainFailure: String?
     if settings.keychain {
-      switch Keychain.genericPassword(service: account.keychainService).read {
+      let user = ClaudeAccount.keychainAccount(environment: claudeEnvironment(account))
+      switch Keychain.genericPassword(service: account.keychainService, account: user, security: settings.security).read
+      {
       case .found(let stdout):
-        if let creds = Usage.credentials(from: Data(stdout.utf8)) { return creds }
+        let data = Data(stdout.utf8)
+        if let item = try? JSONCoding.decoder.decode(JSON.self, from: data), item != .null {
+          return Usage.credentials(from: data)
+        }
       case .notFound:
         break
       case .failed(let reason, _):
@@ -197,9 +205,24 @@ final class UsageReader: @unchecked Sendable {
   /// claude.ai connectors. The server name does not need to exist.
   private func refresh(_ account: ClaudeAccount) {
     guard let claude = findExecutable(service.config.claude) else { return }
-    var env = ProcessInfo.processInfo.environment
+    _ = try? runCommand(
+      claude, ["mcp", "get", "switchboard-usage-refresh"], env: claudeEnvironment(account), timeout: 30)
+  }
+
+  private func claudeEnvironment(_ account: ClaudeAccount) -> [String: String] {
+    Self.claudeEnvironment(account, base: ProcessInfo.processInfo.environment, configured: service.config.env)
+  }
+
+  /// The environment of the claude that refreshes `account`: `base`, then the USER of `configured`, which is
+  /// config.env, then the account's folder. USER picks claude's keychain item. This expands it as `paneEnv` does, so
+  /// the refresh, the keychain read, and the panes use the same item.
+  static func claudeEnvironment(
+    _ account: ClaudeAccount, base: [String: String], configured: [String: String]
+  ) -> [String: String] {
+    var env = base
+    if let user = configured["USER"] { env["USER"] = user.expandingTilde }
     account.apply(to: &env)
-    _ = try? runCommand(claude, ["mcp", "get", "switchboard-usage-refresh"], env: env, timeout: 30)
+    return env
   }
 
   /// After `codex login status` says the account is signed in, the limits

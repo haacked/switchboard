@@ -293,3 +293,38 @@ import Testing
     #expect(env["CODEX_HOME"] == "/accounts/cx")
   }
 }
+
+/// The environment of the claude that refreshes an account's token. The Keychain read takes USER from it too.
+@Suite struct UsageReaderClaudeEnvironment {
+  static let account = ClaudeAccount(folder: "/accounts/A")
+
+  /// `Service.paneEnv` runs `expandingTilde` on every value, which also drops a trailing slash.
+  @Test(arguments: [
+    (base: "sbd" as String?, configured: nil as String?, expected: "sbd" as String?),
+    (base: nil, configured: "zoe", expected: "zoe"),
+    (base: "sbd", configured: "zoe", expected: "zoe"),
+    (base: nil, configured: nil, expected: nil),
+    (base: "sbd", configured: "", expected: ""),
+    (base: "", configured: nil, expected: ""),
+    (base: "sbd", configured: "~/zoe", expected: "~/zoe".expandingTilde),
+    (base: "sbd", configured: "zoe/", expected: "zoe/".expandingTilde),
+  ])
+  func userComesFromConfigEnvThenFromSbd(base: String?, configured: String?, expected: String?) {
+    let env = UsageReader.claudeEnvironment(
+      Self.account, base: base.map { ["USER": $0] } ?? [:], configured: configured.map { ["USER": $0] } ?? [:])
+
+    #expect(env["USER"] == expected)
+  }
+
+  @Test func onlyUSERComesFromConfigEnvAndTheAccountPicksTheFolder() {
+    let env = UsageReader.claudeEnvironment(
+      Self.account, base: ["PATH": "/sbd/bin", "HOME": "/sbd", "CLAUDE_CONFIG_DIR": "/sbd/B"],
+      configured: [
+        "USER": "zoe", "PATH": "/config/bin", "HTTPS_PROXY": "http://config", "LOGNAME": "config",
+        "CLAUDE_CONFIG_DIR": "/config/B",
+      ])
+
+    #expect(
+      env == ["PATH": "/sbd/bin", "HOME": "/sbd", "USER": "zoe", "CLAUDE_CONFIG_DIR": "/accounts/A"])
+  }
+}

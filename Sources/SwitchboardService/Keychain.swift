@@ -20,7 +20,7 @@ enum Keychain {
 
   /// Runs `<security> find-generic-password -s <service> [-a <account>] -w`, which prints the item's password.
   /// `timedOut` is true when the run outlasted its 10 s limit, which can cut stdout short whatever the status.
-  static func genericPassword(service: String, account: String? = nil, security: String = "/usr/bin/security") -> (
+  static func genericPassword(service: String, account: String?, security: String) -> (
     read: Read, timedOut: Bool
   ) {
     let r: CommandResult

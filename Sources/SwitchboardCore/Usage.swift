@@ -13,6 +13,8 @@ public struct UsageSettings: Codable, Equatable, Sendable {
   /// account's .credentials.json. Tests turn it off, so they never read the
   /// user's logins.
   public var keychain = true
+  /// The `security` program that reads claude's login from the login keychain. A test points it at a stub.
+  public var security = "/usr/bin/security"
 
   public init() {}
 
@@ -22,6 +24,7 @@ public struct UsageSettings: Codable, Equatable, Sendable {
     url = try c.decodeIfPresent(String.self, forKey: .url) ?? d.url
     pollSeconds = try c.decodeIfPresent(Double.self, forKey: .pollSeconds) ?? d.pollSeconds
     keychain = try c.decodeIfPresent(Bool.self, forKey: .keychain) ?? d.keychain
+    security = try c.decodeIfPresent(String.self, forKey: .security) ?? d.security
   }
 }
 
@@ -329,6 +332,15 @@ extension ClaudeAccount {
     apply(to: &env)
     guard let dir = env["CLAUDE_CONFIG_DIR"] else { return base }
     return base + "-" + SHA256.hash(data: Data(dir.utf8)).map { String(format: "%02x", $0) }.joined().prefix(8)
+  }
+
+  /// The keychain account under which a claude with this environment keeps its credentials, as claude 2.1.358 picks
+  /// it. claude takes USER when USER is one or more ASCII letters, digits, dots, underscores, and dashes. It ignores
+  /// LOGNAME.
+  public static func keychainAccount(environment: [String: String]) -> String {
+    guard let user = environment["USER"] else { return "unknown" }
+    let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-".utf8)
+    return !user.isEmpty && user.utf8.allSatisfy(allowed.contains) ? user : "claude-code-user"
   }
 
   /// The .credentials.json that claude writes when it has no keychain.
