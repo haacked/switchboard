@@ -155,8 +155,8 @@ final class GitHubPoller {
     static func verdictsSettled(_ verdicts: [Review], after last: CachedPR?, polled: Int64) -> Int64 {
       let settleMs: Int64 = 120_000
       guard let last else {
-        return verdicts.map { $0.submittedAt.flatMap(Transcript.milliseconds) ?? polled }.max().map { $0 + settleMs }
-          ?? 0
+        let times = verdicts.map { $0.submittedAt.flatMap(SwitchboardCore.Transcript.milliseconds) ?? polled }
+        return times.max().map { $0 + settleMs } ?? 0
       }
       // The status query doesn't read the teams. `applyCodeOwners` adds them later.
       func withoutTeams(_ reviews: [Review]) -> [Review] {
