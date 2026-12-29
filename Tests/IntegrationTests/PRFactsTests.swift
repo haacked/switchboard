@@ -116,6 +116,34 @@ import Testing
     try sbd.waitFor(s.id, "the merge") { $0.state == .readyToMerge }
   }
 
+  /// GitHub approved #18303, and the approval check waits for a team that GitHub does not request.
+  @Test func anApprovalCheckThatNamesItsOwnersShowsThemAsCodeOwners() throws {
+    let github = try FakeGitHub()
+    let sbd = try Instance.withGitHub(github, approvalChecks: [MergeTests.charts: [Self.signOff]])
+    requestTeamReview(github)
+    let summary = """
+      | Owner | Approval | Why |
+      | --- | --- | --- |
+      | `@acme/platform` | Required, waiting | `owners.yaml` marks `src/a.py` as needing this owner's approval. |
+      | `@acme/security` | Required, approved by `@alice` | Owns the sensitive path `src/b.py`. |
+
+      Every required owner must approve.
+      """
+    github.checkRuns(
+      MergeTests.number, failed: [(Self.signOff, "FAILURE", true)], passed: 1,
+      text: [Self.signOff: ("Needs approval from @acme/platform (required in owners.yaml)", summary)])
+    let s = try sbd.session(in: MergeTests.charts, branch: MergeTests.branch)
+
+    try sbd.poll()
+
+    let inReview = try sbd.waitFor(s.id, "the missing review") { $0.pr?.failedChecks?.approval != nil }
+    #expect(inReview.pr?.reviewDecision == .approved)
+    #expect(
+      inReview.pr?.codeOwners?.text(separator: "; ")
+        == "Code owner review required (1 of 2 approved); @acme/platform: waiting; @acme/security: approved")
+    #expect(inReview.board?.line == "waits on @acme/platform and team-widgets")
+  }
+
   @Test func aPRWhoseApprovalCheckPassesReachesReadyToMerge() throws {
     let github = try FakeGitHub()
     let sbd = try Instance.withGitHub(github, approvalChecks: [MergeTests.charts: [Self.signOff]])

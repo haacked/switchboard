@@ -147,7 +147,8 @@ public struct CodeOwnerRequirement: Codable, Equatable, Sendable {
   public var groups: [[String]]
 }
 
-/// One owner group and whether one of its owners approved the PR's head.
+/// One owner group and whether it approved the PR's head: one of its owners
+/// did, or the approval check that requires the group says that it did.
 public struct CodeOwnerGroup: Codable, Equatable, Sendable {
   public var owners: [String]
   public var approved: Bool
@@ -164,7 +165,17 @@ public struct CodeOwnerStatus: Codable, Equatable, Sendable {
     self.groups = groups
   }
 
-  /// The status of an open PR with a requirement. A group is approved by an
+  /// The status of an open PR with a requirement, or nil when sbd knows none.
+  /// Its groups come from CODEOWNERS and from the approval checks that alone
+  /// fail the PR. Each source shows when sbd can't read the other.
+  public init?(_ pr: PullRequest) {
+    guard pr.state == .open else { return nil }
+    let groups = CodeOwners.merged((Self.fileGroups(pr) ?? []) + (pr.approvalGap?.owners ?? []))
+    guard !groups.isEmpty else { return nil }
+    self.init(satisfied: groups.allSatisfy(\.approved), groups: groups)
+  }
+
+  /// The groups that CODEOWNERS gives the PR. A group is approved by an
   /// APPROVED last verdict on the head commit from someone other than the
   /// PR's author. A user owner approves by their login. A team owner
   /// approves through a team that the review was on behalf of. nil when sbd
@@ -174,8 +185,8 @@ public struct CodeOwnerStatus: Codable, Equatable, Sendable {
   /// that no group names, and when the poll did not read the author or every
   /// code owner request. GitHub keeps an older commit's approval on a base
   /// that keeps stale reviews, and sbd does not read that setting.
-  public init?(_ pr: PullRequest) {
-    guard pr.state == .open, let requirement = pr.codeOwners, !requirement.groups.isEmpty,
+  private static func fileGroups(_ pr: PullRequest) -> [CodeOwnerGroup]? {
+    guard let requirement = pr.codeOwners, !requirement.groups.isEmpty,
       let author = pr.author?.lowercased(), let requests = pr.codeOwnerRequests
     else { return nil }
     let approvals = pr.verdicts.filter { $0.isApproval && $0.author.lowercased() != author }
@@ -185,18 +196,17 @@ public struct CodeOwnerStatus: Codable, Equatable, Sendable {
     }
     let current = approvers(approvals.filter { $0.commit == pr.headSha })
     let older = approvers(approvals.filter { $0.commit != pr.headSha })
-    let groups = requirement.groups.sorted(by: CodeOwners.order).map { owners in
+    let groups = requirement.groups.map { owners in
       CodeOwnerGroup(owners: owners, approved: owners.contains { current.contains($0.lowercased()) })
     }
-    let satisfied = groups.allSatisfy(\.approved)
     let named = Set(groups.flatMap(\.owners).map { $0.lowercased() })
     let olderApprovalWaits = groups.contains { group in
       !group.approved && group.owners.contains { older.contains($0.lowercased()) }
     }
-    guard pr.reviewDecision != .approved || satisfied, !olderApprovalWaits,
+    guard pr.reviewDecision != .approved || groups.allSatisfy(\.approved), !olderApprovalWaits,
       requests.allSatisfy({ named.contains($0.lowercased()) })
     else { return nil }
-    self.init(satisfied: satisfied, groups: groups)
+    return groups
   }
 
   /// The status in words. `separator` joins its lines. One group takes one
@@ -237,6 +247,14 @@ public enum CodeOwners {
       groups.append(owners)
     }
     return groups.isEmpty ? nil : CodeOwnerRequirement(groups: groups.sorted(by: order))
+  }
+
+  /// `groups` in order, with one group for each set of owners. Two sources can
+  /// require the same owners. The group is then approved only when both say so.
+  static func merged(_ groups: [CodeOwnerGroup]) -> [CodeOwnerGroup] {
+    Dictionary(grouping: groups) { Set($0.owners.map { $0.lowercased() }) }.values
+      .map { CodeOwnerGroup(owners: $0[0].owners, approved: $0.allSatisfy(\.approved)) }
+      .sorted { order($0.owners, $1.owners) }
   }
 
   /// Groups in order of their owners, compared case-insensitively.

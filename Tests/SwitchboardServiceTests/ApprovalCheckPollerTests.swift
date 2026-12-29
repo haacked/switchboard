@@ -54,8 +54,9 @@ private final class FailedChecksReads {
   }
 
   /// Caches a status read of the PR, whose rollup still fails.
-  func readStatus(at polled: Int64, mark: CheckMark?, head: String = "head1") {
+  func readStatus(at polled: Int64, mark: CheckMark?, head: String = "head1", verdicts: [Review] = []) {
     var pr = cachePR()
+    pr.verdicts = verdicts
     pr.headSha = head
     pr.checks = "FAILURE"
     poller.store(pr, comments: [], polled: polled, checkMark: mark)
@@ -273,6 +274,26 @@ private final class FailedChecksReads {
     r.readStatus(at: 5, mark: status)
 
     r.poll(now: 5)
+
+    #expect(r.count == requests, "\(label)")
+  }
+
+  /// One of two owners approved. The approval check still fails, and it changes the owners in its text a little later,
+  /// which no mark shows.
+  @Test(
+    arguments: [
+      ("a verdict after the failed checks read", "2026-10-20T08:00:30Z", 1),
+      ("a verdict just before it", "2026-10-20T07:58:01Z", 1),
+      ("an old verdict", "2026-10-20T07:58:00Z", 0), ("a verdict without a time", nil, 1),
+    ] as [(String, String?, Int)])
+  func aReadSoonAfterAVerdictIsReadAgain(_ label: String, _ submittedAt: String?, _ requests: Int) throws {
+    let read = try #require(Transcript.milliseconds("2026-10-20T08:00:00Z"))
+    let r = try FailedChecksReads(polled: read, answer: FailedChecksReads.answer())
+    r.cache(read: read, FailedChecksReads.failed("SUCCESS"), mark: Self.mark)
+    let verdict = Review(author: "alice", state: "APPROVED", submittedAt: submittedAt)
+    r.readStatus(at: read + 30_000, mark: Self.mark, verdicts: [verdict])
+
+    r.poll(now: read + 30_000)
 
     #expect(r.count == requests, "\(label)")
   }

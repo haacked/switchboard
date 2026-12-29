@@ -16,10 +16,17 @@ struct CachedFailedChecks {
   /// Whether the poller read the PR's status after this, and that read doesn't show that the same checks fail.
   func isOlder(than status: GitHubPoller.CachedPR) -> Bool { read < status.polled && !showsSameChecks(status) }
 
-  /// Whether the mark of `status` shows that the same checks still fail. A missing mark shows nothing.
+  /// How long after a review verdict an approval check can still change the owners in its text, in ms.
+  private static let textSettlesMs: Int64 = 120_000
+
+  /// Whether `status` shows that the same checks still fail with the same text. A missing mark shows nothing. A mark
+  /// does not show the text of a check, which names the owners that approved. A read soon after a verdict can
+  /// therefore hold the text from before it.
   private func showsSameChecks(_ status: GitHubPoller.CachedPR) -> Bool {
-    guard matches(status.pr), let mark, let seen = status.checkMark else { return false }
-    return mark == seen
+    guard matches(status.pr), let mark, let seen = status.checkMark, mark == seen else { return false }
+    return status.pr.verdicts.allSatisfy { verdict in
+      verdict.submittedAt.flatMap(Transcript.milliseconds).map { read - $0 >= Self.textSettlesMs } ?? false
+    }
   }
 }
 
