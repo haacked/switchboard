@@ -137,7 +137,8 @@ enum PostHogKey {
   static func read(security: String) throws -> String {
     let noKey = SelfDrivingError(
       code: .noKey, message: "The login Keychain has no PostHog key (item \(SelfDriving.keychainService))")
-    let (read, timedOut) = Keychain.genericPassword(service: SelfDriving.keychainService, security: security)
+    let (read, timedOut) = Keychain.genericPassword(
+      service: SelfDriving.keychainService, account: nil, security: security)
     if timedOut { throw SelfDrivingError(code: .other, message: "\(security) did not answer within 10 s") }
     switch read {
     case .cannotRun(let error):

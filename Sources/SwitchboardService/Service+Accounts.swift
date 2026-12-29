@@ -383,7 +383,9 @@ extension Service {
     switch agent {
     case .claude:
       let claude = ClaudeAccount(folder: "\(NSHomeDirectory())/.claude-\(name)")
-      (account, login) = (.claude(claude), "\(claude.command(config.claude)), then /login")
+      let command = UsageReader.loginCommand(
+        claude, claude: config.claude, base: ProcessInfo.processInfo.environment, configured: config.env)
+      (account, login) = (.claude(claude), "\(command), then /login")
     case .codex:
       let codex = CodexAccount(folder: "\(NSHomeDirectory())/.codex-\(name)")
       (account, login) = (.codex(codex), codex.loginCommand)
