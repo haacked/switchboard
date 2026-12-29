@@ -112,9 +112,10 @@ public final class Service {
     /// When the tick last saw a background job under claude. A job sends no
     /// hooks while it runs, so the idle wait counts from here too.
     var lastJobSeen: Int64 = 0
-    /// When sbd handled the last end of a turn of a session on a host, or loaded the session, until the tick counts the
-    /// jobs of a read that began later. An older read can miss a job that the turn started. It is set only while
-    /// claude may run, as `mayRunClaude` says. sbd refuses a merge and stops no idle claude while it is set.
+    /// When sbd last handled an event after which claude of a session on a host could have started a job outside a
+    /// running turn, or loaded the session, until the tick counts the jobs of a read that began later. An older read
+    /// can miss that job. It is set only while claude may run, as `mayRunClaude` says. sbd refuses a merge and stops no
+    /// idle claude while it is set.
     var jobsUnreadSince: Int64?
     /// What sbd read of a hookless Codex session's rollouts.
     var codexFollow: CodexFollow?
@@ -1819,16 +1820,17 @@ public final class Service {
           e.keysLostEnd = UUID()
         }
       }
-      let turnRan = e.facts.turnRunning
-      let answerEndsTurn = e.facts.answerEndsTurn(event)
+      let wasActive = e.facts.turnRunning || e.facts.hasBlockingPrompt
       // A host's event carries the host's clock.
       e.unconfirmedPastes.apply(event, with: &e.facts, now: nowMs())
       if e.facts.openCalls.count < calls { e.lastCallEnd = nowMs() }
       // The bypass lets through the Skill calls of a run-here message until its turn ends.
       if e.skillBypass == .turn, event.endsTurn { e.skillBypass = nil }
-      // `Event.endsTurn` is false for some events that end a turn. sbd can miss the start of a turn, so an answer
-      // that ends one counts when the facts showed no turn too.
-      if e.session.host != nil, event.endsTurn || answerEndsTurn || (turnRan && !e.facts.turnRunning) {
+      // sbd can miss the start of a turn. A hook of the main claude or the end of a card then shows that claude ran.
+      // A subagent's hooks could keep the time ahead of every read, and a SessionStart starts no job.
+      let claudeActed =
+        HostHook.agentKinds.contains(event.kind) && !event.fromSubagent && event.kind != "SessionStart"
+      if e.session.host != nil, !e.facts.turnRunning, wasActive || event.endsTurn || claudeActed {
         // The end of claude ends its jobs. No read may follow it, because sbd can close the link of a host where no
         // claude runs. The Mac's clock can go back, so the time is never before the start of the read that sbd holds.
         e.jobsUnreadSince = mayRunClaude(e) ? max(nowMs(), snapshotReadAt(id) ?? 0) : nil
@@ -4728,12 +4730,10 @@ public final class Service {
       let jobs = jobCount(id, pid)
       if jobs ?? entries[id]?.facts.jobs ?? 0 > 0 { entries[id]?.lastJobSeen = now }
       // A running turn outranks the job rule. The tick records the count after the turn ends.
-      // On a host, the Stop of a claude that is not live records its jobs when claude may run, so the tick counts them
-      // too.
-      let counts = live || (entries[id]?.session.host != nil && mayRunClaude(id))
-      if counts, let jobs, entries[id]?.facts.turnRunning == false {
+      if entries[id]?.session.host != nil {
+        countHostJobs(id)
+      } else if live, let jobs, entries[id]?.facts.turnRunning == false {
         recordJobs(id, jobs)
-        entries[id]?.jobsUnreadSince = nil
       }
       applyAtTurnEnd(id, now: now)
       if let e = entries[id] {
@@ -4746,14 +4746,8 @@ public final class Service {
     case .stopped:
       entries[id]?.unreportedSince = nil
       noteExit(id, now: now)
-      // `noteExit` records no exit for a claude that never reported its start. The tick can have counted its jobs
-      // and ended the wait before this read.
-      if entries[id]?.session.host != nil, let readAt = snapshotReadAt(id),
-        readAt > entries[id]?.jobsUnreadSince ?? 0
-      {
-        entries[id]?.jobsUnreadSince = nil
-        recordJobs(id, 0)
-      }
+      // `noteExit` records no exit for a claude that never reported its start.
+      countHostJobs(id)
       // Once claude is gone, a queued start's message waits for the next launch. The hold ends here.
       entries[id]?.startedFromQueue = nil
       // A relaunch for a held message would start the turn that the pause holds back.
@@ -4762,6 +4756,7 @@ public final class Service {
       relaunchIfDue(id, now: now)
     case .starting:
       entries[id]?.unreportedSince = nil
+      countHostJobs(id)
     case .unknown:
       break
     }

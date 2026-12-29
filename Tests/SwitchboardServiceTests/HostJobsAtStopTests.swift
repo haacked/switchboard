@@ -14,12 +14,16 @@ private let claude = BackgroundJobCountTests.claude
 
   /// A process read of a host.
   enum Read: String, CaseIterable, Sendable, CustomTestStringConvertible {
-    case noJob, oneJob, claudeGone
+    case noJob, oneJob, claudeGone, paneDead
+    /// The pane is alive and sbd matches no claude. The pane's shell has no child, or one child.
+    case shellAlone, shellWithChild
 
     var processes: ProcessTable {
-      self == .oneJob
-        ? BackgroundJobCountTests.table([(400, claude, 400, BackgroundJobCountTests.untilLoop)])
-        : BackgroundJobCountTests.table([])
+      switch self {
+      case .oneJob: BackgroundJobCountTests.table([(400, claude, 400, BackgroundJobCountTests.untilLoop)])
+      case .shellAlone: ProcessTable.parse("100 1 100 -zsh\n")
+      case .noJob, .claudeGone, .paneDead, .shellWithChild: BackgroundJobCountTests.table([])
+      }
     }
   }
 
@@ -53,9 +57,9 @@ private let claude = BackgroundJobCountTests.claude
         s.connection = epoch
         s.processes = read.processes
         if read != .claudeGone {
-          s.panes[service.paneName(id, .claude)] = live(100)
-          s.claudePids[id] = claude
+          s.panes[service.paneName(id, .claude)] = PaneRow(pid: 100, dead: read == .paneDead, clients: 0)
         }
+        if read == .noJob || read == .oneJob { s.claudePids[id] = claude }
         service.install(s, onSite: mini)
       }
     }
@@ -104,9 +108,50 @@ private let claude = BackgroundJobCountTests.claude
 
     /// Opens a permission card and answers it with `answer`.
     func answerPermissionCard(_ answer: [String: JSON]) throws {
+      record("answered", .object(answer.merging(["card": try openPermissionCard()]) { $1 }))
+    }
+
+    /// Opens a permission card and returns its id.
+    func openPermissionCard() throws -> JSON {
       record("PermissionRequest", ["tool_name": "Bash", "tool_input": ["command": "make test"]])
-      let card = try #require(service.queue.sync { service.entries[id]?.facts.cards.last?.id })
-      record("answered", .object(answer.merging(["card": .number(Double(card))]) { $1 }))
+      return .number(Double(try #require(service.queue.sync { service.entries[id]?.facts.cards.last?.id })))
+    }
+
+    /// Counts a read that began after `since`, which ends the wait for a read.
+    func countLaterRead(_ later: Read, after since: Int64) throws {
+      read(later, at: since + 1)
+      try tick()
+      try #require(unreadSince == nil)
+    }
+
+    /// Applies `event` with no turn on record, as when sbd missed the hooks that start the turn. It returns the time
+    /// from which sbd held the count as unread before the event, or 0. While a card is open, any other event of the
+    /// session moves that time, so the caller compares with it.
+    @discardableResult
+    func apply(_ event: Late) throws -> Int64 {
+      var card: JSON = .null
+      if event.atCard {
+        card = try openPermissionCard()
+        // The PermissionRequest starts a wait of its own.
+        read(.noJob, at: (unreadSince ?? nowMs()) + 1)
+        try tick()
+      }
+      let before = unreadSince ?? 0
+      #expect(waitUntil(seconds: 5) { nowMs() > before })
+      switch event {
+      case .idlePrompt, .idlePromptAtCard: record("Notification", ["notification_type": "idle_prompt"])
+      case .idle: record("idle")
+      case .postToolUse: try hook("PostToolUse", ["tool_name": "Bash"])
+      case .subagentPostToolUse: try hook("PostToolUse", ["tool_name": "Bash", "agent_id": "a1"])
+      case .sessionStart: try hook("SessionStart", ["source": "resume"])
+      case .dialogAllowed: record("dialog_closed", ["card": card, "allowed": true])
+      case .allow: record("answered", ["card": card, "behavior": "allow"])
+      case .deny: record("answered", ["card": card, "behavior": "deny"])
+      case .denyWithMessage: record("answered", ["card": card, "behavior": "deny", "message": "Run make."])
+      case .denyThatContinues: record("answered", ["card": card, "behavior": "deny", "continues": true])
+      case .interrupted: record("answered", ["card": card, "interrupted": true])
+      }
+      return before
     }
 
     /// Builds the session from the store as a start of sbd does.
@@ -167,6 +212,20 @@ private let claude = BackgroundJobCountTests.claude
     case stopFailure, idle, idlePrompt, blockedPrompt, denied, interrupted
   }
 
+  /// An event that arrives while the facts show no turn.
+  enum Late: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case idlePrompt, idle, postToolUse, idlePromptAtCard, dialogAllowed
+    case allow, deny, denyWithMessage, denyThatContinues, interrupted
+    case subagentPostToolUse, sessionStart
+
+    /// A subagent's hooks could keep the wait ahead of every read. A SessionStart starts no job.
+    var startsWait: Bool { self != .subagentPostToolUse && self != .sessionStart }
+    /// Whether the event arrives while a permission card is open.
+    var atCard: Bool {
+      ![.idlePrompt, .idle, .postToolUse, .subagentPostToolUse, .sessionStart].contains(self)
+    }
+  }
+
   private static func hostSession(_ id: String) -> Session {
     var s = Session(id: id, name: id, cwd: "/srv/repo", claudeSessionId: "u-\(id)", created: 5)
     s.host = "mini"
@@ -190,9 +249,12 @@ private let claude = BackgroundJobCountTests.claude
   }
 
   private func withHostTurn(started: Bool = true, _ body: (Bench) throws -> Void) throws {
-    // No gh, so a merge that a broken guard admits reaches no network.
-    let noGitHub: [String: JSON] = ["github": ["gh": "/usr/bin/false", "url": "http://127.0.0.1:9", "pollSeconds": 0]]
-    try withReadyService(host: ["liveCap": 1], config: noGitHub) { _, service, facts in
+    // No gh, so a merge that a broken guard admits reaches no network. No summary, because its late write to the store
+    // would run at the same time as the load in `restart`.
+    let config: [String: JSON] = [
+      "github": ["gh": "/usr/bin/false", "url": "http://127.0.0.1:9", "pollSeconds": 0], "triage": ["enabled": false],
+    ]
+    try withReadyService(host: ["liveCap": 1], config: config) { _, service, facts in
       let s = Self.hostSession(id)
       try service.queue.sync {
         try service.addEntry(s)
@@ -326,26 +388,32 @@ private let claude = BackgroundJobCountTests.claude
     }
   }
 
-  /// sbd can miss the hooks that start a turn. The facts then show no turn when the turn's permission card opens.
-  @Test(
-    arguments: [
-      (["behavior": "deny"], true), (["interrupted": true], true),
-      (["behavior": "deny", "message": "Run make."], false), (["behavior": "deny", "continues": true], false),
-      (["behavior": "allow"], false),
-    ] as [([String: JSON], Bool)])
-  func anAnswerInATurnWhoseStartSbdMissedWaitsForALaterReadWhenItEndsTheTurn(
-    _ answer: [String: JSON], _ endsTurn: Bool
-  ) throws {
+  /// sbd can miss the hooks that start a turn. An event of the main claude, or the end of a card, then shows that
+  /// claude ran and could have started a job.
+  @Test(arguments: Late.allCases)
+  func anEventInATurnWhoseStartSbdMissedWaitsForALaterRead(_ event: Late) throws {
     try withHostTurn { b in
       b.read(.noJob, at: nowMs() - 5_000)
-      let stopped = try b.stop(.noList)
-      b.read(.noJob, at: stopped + 1)
-      try b.tick()
-      try #require(b.unreadSince == nil)
+      try b.countLaterRead(.noJob, after: try b.stop(.noList))
 
-      try b.answerPermissionCard(answer)
+      let before = try b.apply(event)
 
-      #expect((b.unreadSince != nil) == endsTurn)
+      #expect(((b.unreadSince ?? 0) > before) == event.startsWait)
+    }
+  }
+
+  /// The allowed command can start a job after the answer.
+  @Test func aJobOfACommandAllowedInAMissedTurnKeepsTheMergeBack() throws {
+    try withHostTurn { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      try b.countLaterRead(.noJob, after: try b.stop(.noList))
+      try b.apply(.allow)
+      #expect(b.admission == .jobsUnread)
+
+      try b.countLaterRead(.oneJob, after: try #require(b.unreadSince))
+
+      #expect(b.jobs == 1)
+      #expect(b.admission == .notReady)
     }
   }
 
@@ -393,8 +461,8 @@ private let claude = BackgroundJobCountTests.claude
 
   /// No exit is on record for a claude that reported no start, so the read itself ends the wait.
   /// With `counted`, the tick counts a job in a read between the Stop and the read without claude, which ends the wait.
-  @Test(arguments: [true, false], [false, true])
-  func aLaterReadWithoutClaudeEndsTheJobsAndTheWait(_ started: Bool, _ counted: Bool) throws {
+  @Test(arguments: [(true, false, Read.claudeGone), (false, true, .claudeGone), (false, false, .paneDead)])
+  func aLaterReadWithoutClaudeEndsTheJobsAndTheWait(_ started: Bool, _ counted: Bool, _ gone: Read) throws {
     try withHostTurn(started: started) { b in
       b.read(.noJob, at: nowMs() - 5_000)
       let since = try b.stop(.shell)
@@ -404,11 +472,55 @@ private let claude = BackgroundJobCountTests.claude
         try #require(b.jobs == 1 && b.unreadSince == nil)
       }
 
-      b.read(.claudeGone, at: since + 2)
+      b.read(gone, at: since + 2)
       try b.tick()
 
       #expect(b.jobs == 0)
       #expect(b.unreadSince == nil)
+      // The `exited` of a claude that reported its start ends the jobs, so no job report holds the merge back.
+      if started { #expect(b.admission == .ready) }
+    }
+  }
+
+  /// A live pane with no claude that sbd matches. A child of the pane's shell can be a claude that sbd does not match,
+  /// so only a shell with no child shows that no job runs. With `counted`, the tick counted the Stop's job first.
+  @Test(
+    arguments: [
+      (Read.shellAlone, 1, false, 0), (.shellAlone, 1, true, 0), (.shellAlone, 0, false, 1),
+      (.shellWithChild, 1, false, 1), (.shellWithChild, 1, true, 1),
+    ] as [(Read, Int64, Bool, Int)])
+  func aReadOfALivePaneWithoutClaudeEndsTheJobsOnlyWhenItsShellHasNoChild(
+    _ later: Read, _ after: Int64, _ counted: Bool, _ jobs: Int
+  ) throws {
+    try withHostTurn(started: false) { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      var since = try b.stop(.shell)
+      if counted {
+        try b.countLaterRead(.oneJob, after: since)
+        since += 1
+      }
+
+      b.read(later, at: since + after)
+      try b.tick()
+
+      #expect(b.jobs == jobs)
+      #expect(b.unreadSince == (counted || jobs == 0 ? nil : since))
+    }
+  }
+
+  /// A launch marks the pane alive with no process, and no read has shown the new pane yet.
+  @Test func aPaneThatALaunchMarkedAliveEndsNoJobs() throws {
+    try withHostTurn(started: false) { b in
+      b.read(.noJob, at: nowMs() - 5_000)
+      try b.countLaterRead(.oneJob, after: try b.stop(.shell))
+
+      b.service.queue.sync {
+        b.service.forgetClaudePid(id)
+        b.service.markStarting(b.service.paneName(id, .claude))
+      }
+      try b.tick()
+
+      #expect(b.jobs == 1)
     }
   }
 
@@ -708,6 +820,7 @@ private let claude = BackgroundJobCountTests.claude
       try b.hook("SessionEnd", ["reason": "other"])
 
       try b.sendStop(.shell)
+      try b.tick()
 
       #expect(b.jobs == 0)
       #expect(b.unreadSince == nil)
@@ -796,6 +909,26 @@ private let claude = BackgroundJobCountTests.claude
         try onLargeStack { try restarted.load() }
 
         #expect(restarted.queue.sync { restarted.entries[id]?.jobsUnreadSince } == .some(nil))
+      }
+    }
+  }
+
+  @Test func aLivePaneWithoutClaudeOnThisMacEndsNoJobs() throws {
+    try withShellThatRunsAJob { pid in
+      try withMacTurn(claude: pid) { b in
+        try stopOnThisMac(b.service, .shell)
+        b.service.queue.sync {
+          var s = Service.Snapshot()
+          s.taken = nowMs()
+          s.readAt = s.taken
+          s.panes[b.service.paneName(id, .claude)] = live(100)
+          s.processes = Read.shellAlone.processes
+          b.service.install(s)
+        }
+
+        try b.tick()
+
+        #expect(b.service.queue.sync { b.service.entries[id]?.facts.jobs } == 1)
       }
     }
   }
