@@ -488,10 +488,9 @@ private func placeholders(_ text: String, id: String, cwd: String, repo: String)
     #expect(try sbd.removedHostSessions() == [s.id])
   }
 
-  /// The box's `git worktree remove` runs longer than the deadline of a command that waits behind it on the host's
-  /// shell, here a read of another session's screen. That command fails unsent, and the removal's later steps run
-  /// on the same connection.
-  @Test func aSlowWorktreeRemovalFinishesItsLaterStepsOnTheSameConnection() throws {
+  /// The box answers a read of another session's screen while its `git worktree remove` runs, and the removal's later
+  /// steps run on the same connection.
+  @Test func aSlowWorktreeRemovalDelaysNoOtherCommandAndFinishesOnTheSameConnection() throws {
     let github = try FakeGitHub()
     let sbd = try Instance.remoteForRemoval(host: Instance.listsPostHog, config: Instance.gitHubConfig(github))
     let (s, _) = try cleanWorktree(sbd, branch: Instance.mergedBranch)
@@ -507,8 +506,9 @@ private func placeholders(_ text: String, id: String, cwd: String, repo: String)
     try sbd.waitFor("the worktree removal to reach the box's git", timeout: 60) { sbd.boxGitHeld }
     let screen = try BackgroundSb(sbd, ["screen", other.id])
     #expect(screen.exits(within: 20), "the screen read waited for the worktree removal")
+    #expect(rm.isRunning)
     try sbd.releaseBoxGit()
-    #expect(screen.result().status != 0)
+    #expect(screen.result().status == 0)
     let r = rm.result()
 
     #expect(r.status == 0, "\(r.stderr)")
@@ -517,7 +517,6 @@ private func placeholders(_ text: String, id: String, cwd: String, repo: String)
     #expect(!FileManager.default.fileExists(atPath: sbd.boxSessionFolder(s.id)))
     #expect(try sbd.removedHostSessions() == [s.id])
     #expect(try sbd.sshStubPid(Instance.boxDestination) == master)
-    // The tick's reads of the box also missed their deadlines during the hold. None of them reads as an exit.
     #expect(sbd.runs(other.pid))
     #expect(try sbd.events(other.id, kind: "exited").isEmpty)
     #expect(try sbd.events(other.id, kind: "stopped").isEmpty)
