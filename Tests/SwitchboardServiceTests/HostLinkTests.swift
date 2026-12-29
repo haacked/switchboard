@@ -430,17 +430,20 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
   func anAttemptRunsTheDocumentedSshCommands() throws {
     let bench = try LinkBench()
     defer { bench.close() }
-    let path = "ControlPath=\(bench.controlPath)"
 
     try bench.connect()
 
     let runs = bench.runs()
-    let resolve = try #require(runs.firstIndex { $0.argv.contains("-G") })
+    let resolves = runs.indices.filter { runs[$0].argv.contains("-G") }
     let master = try #require(runs.firstIndex { $0.isMaster })
     let check = try #require(runs.firstIndex { $0.argv.contains("-O") })
-    #expect(resolve < master)
+    #expect(resolves.allSatisfy { $0 < master })
     #expect(master < check)
-    #expect(runs[resolve].argv == ["-T", "-G", "-o", path, "--", LinkBench.destination])
+    #expect(
+      resolves.map { runs[$0].argv }
+        == ["\(bench.home.path)/ssh/%C", bench.controlPath].map {
+          ["-T", "-G", "-o", "ControlPath=\($0)", "--", LinkBench.destination]
+        })
     #expect(
       runs[check].argv == ["-T", "-O", "check", "-o", "ControlPath=\(bench.controlPath)", "--", LinkBench.destination])
     #expect(Array(runs[master].argv.prefix(2)) == ["-M", "-T"])
@@ -982,7 +985,8 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     #expect(status.error?.contains("has not exited") == true, "\(status)")
     #expect(status.failures == 1)
     #expect(starts() == "start\n".count)
-    #expect(bench.runs().filter { $0.argv.contains("-G") }.count == 1)
+    // One attempt asks twice.
+    #expect(bench.runs().filter { $0.argv.contains("-G") }.count == 2)
   }
 
   @Test(.timeLimit(.minutes(1)))
@@ -1110,28 +1114,12 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     #expect(!bench.logText.contains("multiplexing disabled"))
   }
 
-  /// ssh's `%C` can be the same for two hosts, as when only their `ProxyCommand` differs. This ssh gives every host the
-  /// same `%C`.
+  /// ssh's `%C` can be the same for two hosts, as when only their `ProxyCommand` differs.
   @Test(.timeLimit(.minutes(1)))
-  func twoHostsWithTheSameHashOfTheConnectionHaveTheirOwnSockets() throws {
-    let bench = try LinkBench { layout in
-      """
-      #!/bin/sh
-      n=$#
-      while [ $n -gt 0 ]; do
-        set -- "$@" "$(printf '%s' "$1" | /usr/bin/sed 's/%C/same/')"
-        shift
-        n=$((n - 1))
-      done
-      exec \(shellQuote(layout.stub)) "$@"
-
-      """
-    }
+  func twoHostsWithOneConnectionHashAndTwoRoutesHaveTheirOwnSockets() throws {
+    let bench = try LinkBench { sameHashWrapper($0, printing: "proxycommand nc $destination") }
     defer { bench.close() }
-    let clock = bench.clock
-    let other = HostLink(
-      config: bench.link.config, destination: "other.\(LinkBench.destination)", ssh: "\(bench.home.path)/ssh-wrapper",
-      home: bench.home, now: { clock.now })
+    let other = bench.anotherLink(to: "other.\(LinkBench.destination)")
     defer { other.disconnect() }
 
     bench.link.connect()
@@ -1143,12 +1131,122 @@ private func fakeHost(then: String, in layout: LinkBench.Layout) throws -> Strin
     let otherPath = try #require(other.route?.controlPath)
     #expect(path != otherPath)
     #expect(!bench.logText.contains("multiplexing disabled"))
-    bench.drop(try #require(bench.masters().first { $0.pid == (try? bench.link.shell().pid) }))
+    let pid = try bench.link.shell().pid
+    bench.drop(try #require(bench.masters().first { $0.pid == pid }))
     try bench.waitFor(.unreachable)
-    let answer = try other.withChannel {
-      try $0.run(["/bin/echo", "other"], env: nil, input: nil, timeout: 5, deadline: 10)
+    let shared = try other.shell()
+    let ranApart = try other.withChannel {
+      let r = try $0.run(["/bin/echo", "other"], env: nil, input: nil, timeout: 5, deadline: 10)
+      return $0 !== shared && r.status == 0
     }
-    #expect(String(decoding: answer.stdout, as: UTF8.self) == "other\n")
+    #expect(ranApart, "the command ran in the other link's shared shell")
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aSecondDestinationForOneBoxIsRefusedWhileTheFirstIsConnected() throws {
+    let bench = try LinkBench { sameHashWrapper($0) }
+    defer { bench.close() }
+    try bench.connect()
+    let other = bench.anotherLink(to: "me@\(LinkBench.destination)")
+    defer { other.disconnect() }
+
+    other.connect()
+    try bench.wait("the other link to settle") { ![.connecting, .disconnected].contains(other.status.state) }
+
+    #expect(other.status.state == .unreachable)
+    #expect(other.status.error?.contains("the connection of \(bench.link.config.name) has the control socket") == true)
+    #expect(bench.masters().count == 1)
+    #expect(try bench.echo("mine") == "mine\n")
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func onlyOneOfTwoDestinationsForOneBoxConnectsWhenBothStartAtOnce() throws {
+    let bench = try LinkBench { sameHashWrapper($0) }
+    defer { bench.close() }
+    let other = bench.anotherLink(to: "me@\(LinkBench.destination)")
+    defer { other.disconnect() }
+
+    bench.link.connect()
+    other.connect()
+    try bench.wait("both links to settle") {
+      [bench.link, other].allSatisfy { ![.connecting, .disconnected].contains($0.status.state) }
+    }
+
+    let states = [bench.link.status.state, other.status.state]
+    #expect(states.filter { $0 == .connected }.count == 1, "\(states)")
+    #expect(bench.masters().count == 1)
+  }
+
+  /// A link learns late that its master ended, so its state counts even when no ssh of the claim runs.
+  @Test(.timeLimit(.minutes(1)))
+  func aControlPathStaysClaimedWhileItsLinkStillCountsAsConnected() throws {
+    let bench = try LinkBench()
+    defer { bench.close() }
+    try bench.connect()
+    let path = try #require(bench.link.resolvedControlPath)
+    let other = bench.anotherLink(to: "other")
+    try ControlPathClaim.take(path, for: bench.link).endStart()
+
+    #expect(throws: APIError.self) { try ControlPathClaim.take(path, for: other) }
+    bench.link.disconnect()
+    try ControlPathClaim.take(path, for: other).endStart()
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aSecondDestinationForOneBoxConnectsAfterTheFirstDisconnects() throws {
+    let bench = try LinkBench { sameHashWrapper($0) }
+    defer { bench.close() }
+    try bench.connect()
+    let shell = try bench.link.shell()
+    bench.link.disconnect()
+    try bench.wait("the first ssh to exit") { !shell.isRunning }
+    let other = bench.anotherLink(to: "me@\(LinkBench.destination)")
+    defer { other.disconnect() }
+
+    other.connect()
+
+    try bench.wait("the other link to connect") { other.status.state == .connected }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: ["shared", "shared.sbd"])
+  func anSshThatSetsItsOwnControlPathNeverStartsAMaster(name: String) throws {
+    let bench = try LinkBench { layout in
+      sshWrapper(layout, onG: "echo \(shellQuote("controlpath \(layout.home)/ssh/\(name)")); echo addressfamily any")
+    }
+    defer { bench.close() }
+
+    bench.link.connect()
+    let status = try bench.waitFor(.unreachable)
+
+    #expect(status.error?.contains("must not set ControlPath") == true, "\(status)")
+    #expect(bench.masters().isEmpty)
+  }
+
+  @Test(arguments: [
+    RoutePair("host box\nuser me", "host box\nuser me", same: true),
+    RoutePair("host box\nidentityfile a", "host alias\nidentityfile b", same: true),
+    RoutePair("host a\nproxycommand nc a %p", "host b\nproxycommand nc b %p", same: false),
+    RoutePair("host a\nproxycommand nc a %p", "host a", same: false),
+    RoutePair("host a\nproxycommand nc %h %p", "host b\nproxycommand nc %h %p", same: true),
+    RoutePair("host a\nproxycommand nc %n %p", "host b\nproxycommand nc %n %p", same: false),
+    RoutePair("host a\nproxycommand nc %n %p", "host a\nproxycommand nc %n %p", same: true),
+    RoutePair("host a\nproxyjump j", "host a\nproxyjump k", same: false),
+    RoutePair("host a\nbindinterface en0", "host a\nbindinterface en1", same: false),
+    RoutePair("host a\nbindaddress 10.0.0.1", "host a\nbindaddress 10.0.0.2", same: false),
+    RoutePair("host a\naddressfamily inet", "host a\naddressfamily inet6", same: false),
+    RoutePair("host a\nhostkeyalias a", "host a\nhostkeyalias b", same: false),
+    RoutePair("host a\nproxyusefdpass no", "host a\nproxyusefdpass yes", same: true),
+  ])
+  func hostsShareASocketNameOnlyWhenTheirRoutesMatch(pair: RoutePair) {
+    let names = [pair.a, pair.b].map { HostLink.socketName(connection: "0a1b", config: $0) }
+    #expect((names[0] == names[1]) == pair.same, "\(names)")
+  }
+
+  @Test func theConnectionHashDecidesTheSocketNameToo() {
+    for config in ["host a\n", "host a\nproxycommand nc a %p\n"] {
+      #expect(
+        HostLink.socketName(connection: "0a", config: config) != HostLink.socketName(connection: "0b", config: config))
+    }
   }
 }
 
@@ -1700,4 +1798,50 @@ private func withHostService(_ body: (Service, Home) throws -> Void) throws {
 private final class ProbeResult<T>: @unchecked Sendable {
   var value: T
   init(_ value: T) { self.value = value }
+}
+
+/// Two outputs of `ssh -G` with one `%C`, and whether their hosts must share a socket.
+struct RoutePair: Sendable, CustomTestStringConvertible {
+  var a: String
+  var b: String
+  var same: Bool
+
+  init(_ a: String, _ b: String, same: Bool) {
+    self.a = a
+    self.b = b
+    self.same = same
+  }
+
+  var testDescription: String { "\(a) / \(b)".replacingOccurrences(of: "\n", with: ", ") }
+}
+
+/// An ssh whose `%C` is the same for every destination. `-G` with `%C` prints it and the line `setting`, in which
+/// `$destination` is the destination.
+private func sameHashWrapper(_ layout: LinkBench.Layout, printing setting: String = "") -> String {
+  """
+  #!/bin/sh
+  case " $* " in
+  *" -G "*%C*)
+    for destination; do :; done
+    echo "controlpath "\(shellQuote("\(layout.home)/ssh/0a1b"))
+    echo "\(setting)"
+    exit 0
+    ;;
+  esac
+  exec \(shellQuote(layout.stub)) "$@"
+
+  """
+}
+
+extension LinkBench {
+  /// A second link in the bench's home, through the bench's ssh script.
+  fileprivate func anotherLink(to destination: String) -> HostLink {
+    let clock = clock
+    return HostLink(
+      config: link.config, destination: destination, ssh: "\(home.path)/ssh-wrapper", home: home, now: { clock.now })
+  }
+
+  fileprivate func echo(_ text: String) throws -> String {
+    try link.machine.run("/bin/echo", [text]).stdout
+  }
 }
