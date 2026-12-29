@@ -865,8 +865,9 @@ private let claude = BackgroundJobCountTests.claude
     }
   }
 
-  /// The read began before the start and its answer arrives after it. The host's clock is `behind` ms slow. sbd raises
-  /// the SessionStart of a slow host to the time of the session's last event, which is no later than the read.
+  /// The read began before the start and its answer arrives after it. The SessionStart carries a
+  /// time from a host's clock that is `behind` ms slow. sbd raises it to the time of the session's last event, which is
+  /// no later than the read.
   @Test(arguments: goneReads, [Int64(0), 60_000])
   func aReadThatWasUnderWayAtAStartOnTheHostRecordsNoExit(_ gone: Read, behind: Int64) throws {
     try withHostTurn { b in
