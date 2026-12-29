@@ -10,7 +10,7 @@ protocol WorkScheduler: Sendable {
   func async(on queue: DispatchQueue, _ work: @escaping @Sendable () -> Void)
   func async(on queue: DispatchQueue, after seconds: Double, _ work: @escaping @Sendable () -> Void)
   func sleep(microseconds: UInt32)
-  /// The time that ends a wait. `sb clock` does not move it.
+  /// The system's wall clock. `sb clock` does not move it.
   func now() -> Date
   /// A clock that neither `sb clock` nor a change of the system's time moves, in ms.
   func uptimeMs() -> Int64

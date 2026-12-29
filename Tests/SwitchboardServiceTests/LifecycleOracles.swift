@@ -60,7 +60,7 @@ enum LifecycleExcuse: String, Sendable {
   case fullCap
   /// `SessionFacts.startupExitHoldsLaunch`: claude ended at a screen that only the user clears.
   case startupExit
-  /// docs/waits-and-notes.md, line 9: "It leaves the start to you when claude exited at the trust, MCP servers, or
+  /// docs/waits-and-notes.md: "It leaves the start to you when claude exited at the trust, MCP servers, or
   /// account dialog". sbd read the trust dialog, and claude ended before the next check, a second after sbd first read
   /// the prompt box. So sbd can't know that claude got past the dialog.
   case trustExit
@@ -95,7 +95,7 @@ enum LifecycleExcuse: String, Sendable {
     guard let last = history.launches.last, last.ended != nil, !last.reported else { return nil }
     // Until sbd reads the end, no message counts as sent after it.
     if let seen = last.endSeen, newest > seen { return nil }
-    // docs/waits-and-notes.md, line 9: "exited at a startup screen that sbd had reported as one it can't read". A
+    // docs/waits-and-notes.md: "exited at a startup screen that sbd had reported as one it can't read". A
     // blank screen after that report changes nothing.
     if last.endScreen == .trust || last.endScreen == .unknown || (reportedUnreadable && last.endScreen == .blank) {
       return .startupExit
@@ -272,18 +272,12 @@ extension LifecycleRun {
   /// others "a pause that stops claude there doesn't hold that prompt for the resume", also when sbd has not read the
   /// screen again since it reported it.
   private func stoppedForPause(_ log: [Event]) -> Set<Int> {
-    var isUnread = false
-    var pids: Set<Int> = []
-    for event in log {
-      switch event.kind {
-      case "started", "resumed": isUnread = false
-      case "startup_screen": isUnread = event.data["known"]?.bool == false
-      case "stopped" where event.data["reason"]?.string == "paused" && !isUnread:
-        if let pid = event.data["pid"]?.int { pids.insert(pid) }
-      default: break
-      }
-    }
-    return pids
+    Set(
+      log.indices.compactMap { i -> Int? in
+        guard log[i].kind == "stopped", log[i].data["reason"]?.string == "paused", !reportedUnreadable(log[..<i])
+        else { return nil }
+        return log[i].data["pid"]?.int
+      })
   }
 
   /// Tells whether sbd accepted a message. The doc comment of `Service.resolve` says that sbd "Sends the message of a
@@ -390,7 +384,7 @@ extension LifecycleRun {
     isKnown && (state == .done || reason.hasPrefix("claude exited at the folder trust prompt"))
   }
 
-  private func reportedUnreadable(_ log: [Event]) -> Bool {
+  private func reportedUnreadable(_ log: some BidirectionalCollection<Event>) -> Bool {
     let last = log.last { ["started", "resumed", "startup_screen"].contains($0.kind) }
     return last?.kind == "startup_screen" && last?.data["known"]?.bool == false
   }

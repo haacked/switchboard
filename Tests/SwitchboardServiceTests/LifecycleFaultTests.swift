@@ -10,6 +10,9 @@ import os
 ///   has started then still ends, which can take minutes on a busy Mac.
 /// - `SB_FAULT_FIRST=<n>` sets the first seed. Without it, the run starts at a random one.
 ///
+/// A long run fails only for an error of the simulation. Its summary lists the failures that match no record, because
+/// some seeds match none on purpose.
+///
 /// Set `SWIFT_DETERMINISTIC_HASHING=1` too. sbd loops over dictionaries of sessions, and without it about one seed in
 /// several hundred gives another run in another process.
 @Suite(.serialized, .timeLimit(.minutes(30))) struct LifecycleFaultTests {
@@ -38,7 +41,10 @@ import os
   private static let workers = 3
 
   private static func setting<T: LosslessStringConvertible>(_ name: String) -> T? {
-    ProcessInfo.processInfo.environment["SB_FAULT_\(name)"].flatMap(T.init)
+    guard let text = ProcessInfo.processInfo.environment["SB_FAULT_\(name)"] else { return nil }
+    let value = T(text)
+    if value == nil { Issue.record("can't read SB_FAULT_\(name)=\(text)") }
+    return value
   }
 
   @Test func replayOfOneSeed() throws {
@@ -56,10 +62,16 @@ import os
   /// differs in each process. These seeds run the same in each one, so leave out any that doesn't.
   @Test func theseSeedsFailOnlyInKnownWays() throws {
     var unknown: [LifecycleFailure] = []
+    var reach: [String: Int] = [:]
     for seed in UInt64(1)...100 {
       let outcome = try LifecycleOutcome.of(LifecyclePlan(seed: seed))
       #expect(outcome.harnessErrors == [], "seed \(seed)")
+      reach.merge(outcome.reach, uniquingKeysWith: +)
       unknown += outcome.failures.filter { $0.known == nil }
+    }
+    // A run of 3,000 other seeds had 140 to 175 of each for every 100 seeds.
+    for what in ["local received", "local pastes", "host received", "host pastes"] {
+      #expect(reach[what] ?? 0 >= 50, "too few to check much: \(what)")
     }
     // Shortening one failure can take minutes on CI.
     for failure in unknown.prefix(3) { Issue.record("\(try Self.shortened(failure))") }

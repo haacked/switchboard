@@ -349,17 +349,17 @@ extension LifecycleWorldTests {
     }
   }
 
-  @Test func newestFirstTurnsTheOrderOfTheHeldHooks() throws {
+  @Test func sbdPutsHooksThatArriveTogetherInTheOrderOfTheirIds() throws {
     for newestFirst in [false, true] {
       try Simulation.onItsThread { sim in
         let run = try LifecycleRun.idleOnTheHost(sim)
         defer { run.close() }
-        run.service!.hostEventWindowMs = 0
         run.perform([
           LifecycleStep(.send, 2), LifecycleStep(.submit, delaysHook: true), LifecycleStep(.endTurn, delaysHook: true),
           LifecycleStep(.deliverHooks(newestFirst: newestFirst)), LifecycleStep(.advance(milliseconds: 1000)),
         ])
-        #expect(run.events("s1").map(\.kind).filter { ["UserPromptSubmit", "Stop"].contains($0) }.count == 4)
+        let inOrder = ["UserPromptSubmit", "Stop"]
+        #expect(run.events("s1").map(\.kind).filter { inOrder.contains($0) } == inOrder + inOrder)
         #expect(sim.harnessErrors == [])
       }
     }

@@ -190,7 +190,8 @@ final class LifecycleRun {
   // MARK: Claude
 
   /// Runs `event` on the session's claude. A claude on this Mac waits for its last hook before it goes on. The shim on
-  /// a host only waits for the forward's socket, so a later hook can reach sbd first.
+  /// a host only waits for the forward's socket, so a later hook can reach sbd first. In a plan with a pace,
+  /// `delaysHooks` does not hold a host's hook, because the pace runs the hook after this returns.
   func claude(_ session: String, delaysHooks: Bool = false, _ event: (SimClaude) -> Void) {
     if !world.computer(of: session).isHost { deliverHooks(of: session) }
     guard let claude = world.claude(session) else { return }

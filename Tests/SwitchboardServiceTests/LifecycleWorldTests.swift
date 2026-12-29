@@ -236,15 +236,6 @@ import Testing
 
   // MARK: Random runs
 
-  /// It fails only for an error of the simulation. `LifecycleFaultTests` holds the long runs.
-  @Test func randomRunsStayInsideTheSimulation() throws {
-    for seed in UInt64(30_000)..<30_020 {
-      let outcome = try LifecycleOutcome.of(LifecyclePlan(seed: seed))
-      #expect(outcome.harnessErrors == [], "seed \(seed)")
-      for v in outcome.violations { print("LIFECYCLE seed \(seed): \(v)") }
-    }
-  }
-
   @Test func aSeedGivesTheSameRunTwice() throws {
     #expect(LifecyclePlan(seed: 30_007) == LifecyclePlan(seed: 30_007))
     let plan = LifecyclePlan(seed: 30_007)
