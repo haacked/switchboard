@@ -46,7 +46,8 @@ enum OwnerCheck {
   /// The required owners in the summary's one table. nil when a row does not read as expected or the table can lack
   /// rows. The "Why" cell is not read, because it can quote a path that the PR chose.
   private static func rows(_ summary: String) -> [(owner: String, approval: Approval)]? {
-    let lines = summary.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+    // `isNewline` also matches U+2028 and others that a path in a "Why" cell can hold, which would split its row.
+    let lines = summary.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" }.map(String.init)
     let starts = lines.indices.filter { lines[$0] == header }
     guard starts.count == 1, let start = starts.first, lines.dropFirst(start + 1).first == divider,
       !summary.hasSuffix(cutNote)

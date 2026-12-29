@@ -108,6 +108,14 @@ func ownerLines(_ groups: [CodeOwnerGroup]?) -> [String]? {
       [OwnerRow("@acme/platform", why: "Marks `a | b` for `@acme/data` | Required, waiting")],
       groups: ["@acme/platform: waiting"]),
     Report(
+      "a Why cell with a pipe and a line separator, before an owner that waits", title: "@acme/data requested changes",
+      [
+        OwnerRow(
+          "@acme/data", "Required, changes requested by `@bob`", why: "Owns the sensitive path `a|b\u{2028}c`."),
+        platform,
+      ],
+      groups: ["@acme/data: waiting", "@acme/platform: waiting"]),
+    Report(
       "a later table", title: platformTitle,
       summary: ownerSummary([platform])
         + "\n\n| Path | Reason |\n| --- | --- |\n| `@acme/data` | Required, waiting |\n",

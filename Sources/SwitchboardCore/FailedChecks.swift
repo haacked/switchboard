@@ -43,8 +43,9 @@ public struct ApprovalGap: Codable, Equatable, Sendable {
   public var others: String?
   /// true when sbd read the open PR's status after this, so the other checks can have changed since. nil otherwise.
   public var isOld: Bool?
-  /// The owners that the checks require, from the text of their check runs. At least one waits. nil when sbd can't read
-  /// any owner from that text, and in events that an older sbd recorded.
+  /// The owners that the checks require, from the text of their check runs. At least one waits. The list lacks the
+  /// owners of a check whose text sbd can't read. nil when sbd can't read any owner, and in events that an older sbd
+  /// recorded.
   public var owners: [CodeOwnerGroup]?
 
   public init(checks: [String], others: String?, isOld: Bool? = nil, owners: [CodeOwnerGroup]? = nil) {
@@ -94,7 +95,8 @@ extension GitHub {
   /// runs, up to 100 in each suite. A PostHog/posthog commit has about 60 to 100 suites and about 300 check runs.
   /// `$approval` adds what `ApprovalGap` needs: the failed statuses' names, the number of suites, up to 100 runs
   /// of any conclusion in each suite with the suite's workflow, and the failed runs' text, which can name owners.
-  /// `$bothEnds` adds the last 100 suites, for a commit with more than 100. A request costs 2 points with `$approval`, and 4 with `$bothEnds`.
+  /// `$bothEnds` adds the last 100 suites, for a commit with more than 100. A request costs 2 points with `$approval`,
+  /// and 4 with `$bothEnds`.
   public static let failedChecksQuery = """
     query FailedChecks($ids: [ID!]!, $id: ID!, $approval: Boolean!, $bothEnds: Boolean = false) {
       rateLimit { cost }
@@ -374,9 +376,9 @@ extension ApprovalGap {
     return unsure.isSubset(of: standing) ? standing : nil
   }
 
-  /// The owners that the newest failed run of each approval check requires, or nil when no run names any. A run that a
-  /// later suite passed or failed again names none. Neither does one that a later suite could have run again among the
-  /// runs that the response leaves out.
+  /// The owners that the newest failed run of each approval check requires, or nil when no run names any. Skips a
+  /// run that a later suite passed or failed again, and one that a later suite could have run again among the runs that
+  /// the response leaves out.
   private static func owners(_ suites: [Suite]) -> [CodeOwnerGroup]? {
     let groups = suites.filter { !$0.failures.isEmpty }.flatMap { suite -> [CodeOwnerGroup] in
       let later = suite.later(in: suites)

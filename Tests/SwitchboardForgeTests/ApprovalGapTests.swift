@@ -927,6 +927,18 @@ private func text(_ value: String?) -> JSON { value.map(JSON.string) ?? .null }
         testDescription: "a later run that gives no owners, after one that does",
         suites: [CheckSuite(1, [platformRun]), CheckSuite(2, [unreadableRun])]), nil
     ),
+    (
+      Commit(
+        testDescription: "two approval checks, of which one gives no owners",
+        suites: [CheckSuite(1, [unreadableRun, .waiting(for: "@acme/data", name: securitySignOff)])]),
+      ["@acme/data: waiting"]
+    ),
+    (
+      Commit(
+        testDescription: "a later suite whose run list is cut, beside a failed status",
+        suites: [CheckSuite(1, [platformRun]), CheckSuite(2, [Run("Build", "SUCCESS")], isCut: true)],
+        statuses: [(signOff, "FAILURE")]), nil
+    ),
     (Commit(testDescription: "a run without a title or summary", suites: [signOffSuite]), nil),
     (Commit(testDescription: "a failed status", suites: [passingSuite], statuses: [(signOff, "FAILURE")]), nil),
     (
