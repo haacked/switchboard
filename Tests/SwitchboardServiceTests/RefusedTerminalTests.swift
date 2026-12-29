@@ -155,10 +155,11 @@ private struct Bench {
       try host.run(["show-options", "-pqv", "-t", "=a:", "@sb-starting"]).isEmpty, sourceLocation: sourceLocation)
   }
 
-  /// Whether the pane would read as broken if tmux printed no pid for it. tmux 3.8 prints none while a program exits,
-  /// and for a program that closed its terminal.
+  /// Whether the pane would read as broken if tmux printed no pid for it and reported it as running. tmux 3.8 does
+  /// both for a broken pane, while a program exits, and for a program that closed its terminal.
   func readsAsBrokenWithoutAPid() throws -> Bool {
     let format = TerminalHost.brokenFormat.replacingOccurrences(of: "#{pane_pid}", with: "")
+      .replacingOccurrences(of: "#{pane_dead}", with: "0")
     return try host.run(["display-message", "-p", "-t", "=a:", format]) == "1\n"
   }
 
@@ -486,14 +487,15 @@ struct RefusedTerminalTests {
 
     #expect(read)
     try bench.expectServerSurvived()
-    try bench.expectTmuxReportsRunning()
     #expect((host.panePid("a") != pid) == row.starts)
     let command = try host.run(["display-message", "-p", "-t", "=a:", "#{pane_start_command}"])
     #expect(command.contains("sleep 60") == row.starts, "\(command)")
     if row.raced == "broken" {
       #expect(try bench.refusalsLeft() == 0)
-      #expect(host.isDead("a") == true)
+      #expect(try host.run(["display-message", "-p", "-t", "=a:", TerminalHost.brokenFormat]) == "1\n")
     } else {
+      // tmux 3.5 reports a broken pane as dead, and later versions report it as running.
+      try bench.expectTmuxReportsRunning()
       #expect(try bench.readsAsBrokenWithoutAPid() == false)
     }
     #expect(try host.run(["show-options", "-p", "-t", "=a:"]).contains("remain-on-exit on"))
