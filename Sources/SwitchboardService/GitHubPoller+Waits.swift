@@ -86,9 +86,6 @@ extension GitHubPoller {
     func needs(of id: String, queued: Set<String>) -> ChangeSignals {
       needs[id, default: []].union(queued.contains(id) ? .trunkQueue : [])
     }
-
-    /// The PR's newest wait, turn end, or expired acknowledgment.
-    func changedAt(of id: String) -> Int64? { [created[id], turnEnded[id]].compactMap { $0 }.max() }
   }
 
   /// `waitedOn(interest)` with what the sessions add for their own PRs. A request's hold ends `readMs` after a turn

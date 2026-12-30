@@ -40,24 +40,21 @@ public struct GitHubSettings: Codable, Equatable, Sendable {
   public var idleMs: Int64 { Int64(idlePollSeconds * 1000) - slackMs }
   public var deployMs: Int64 { Int64(deployPollSeconds * 1000) - slackMs }
 
-  /// `readAt` when it is more than three of the intervals that `pr` polls at before `now`, or else nil. `needs`
-  /// holds the changes that its open waits and Trunk's queue need. `changedAt` is its newest wait, turn end, or
-  /// expired acknowledgment. A PR that isn't open, and every PR while the timer is off, has no late read, because no
-  /// poll is due for it.
-  public func lateRead(
-    of pr: PullRequest, readAt: Int64, needs: ChangeSignals, changedAt: Int64? = nil, now: Int64
-  ) -> Int64? {
+  /// The seconds between two reads of the PR at `now`, as `GitHub.dueReads` schedules them. Each poll tries a PR that
+  /// was never read, or that has a wait, finished turn, or expired acknowledgment newer than its last read.
+  public func pollSeconds(of c: ReadCandidate, now: Int64) -> Double {
+    guard let pr = c.pr, (c.waitedAt ?? 0) <= (c.lastPolled ?? 0) else { return pollSeconds }
+    if GitHub.pollsAtReviewRate(c, now: now) { return reviewPollSeconds }
+    return pr.pollsAtPendingRate(needed: !c.needs.isEmpty) ? pollSeconds : idlePollSeconds
+  }
+
+  /// `readAt` when it is more than three of the intervals that `pr` polls at before `now`, or else nil. `seconds` is
+  /// that interval as the poller gave it with its last read of the PR. It is nil for a PR that the poller has not
+  /// read, which each poll tries. The timer polls no PR more often than every `pollSeconds`. A PR that isn't open,
+  /// and every PR while the timer is off, has no late read, because no poll is due for it.
+  public func lateRead(of pr: PullRequest, readAt: Int64, every seconds: Double?, now: Int64) -> Int64? {
     guard pollSeconds > 0, pr.state == .open else { return nil }
-    let seconds =
-      if GitHub.pollsAtReviewRate(pr, needs: needs, changedAt: changedAt, now: now) {
-        reviewPollSeconds
-      } else if pr.pollsAtPendingRate(needed: !needs.isEmpty) {
-        pollSeconds
-      } else {
-        idlePollSeconds
-      }
-    // The timer polls no PR more often than every `pollSeconds`, whatever the PR's interval is.
-    return now - readAt > Int64(max(seconds, pollSeconds) * 3000) ? readAt : nil
+    return now - readAt > Int64(max(seconds ?? pollSeconds, pollSeconds) * 3000) ? readAt : nil
   }
 
   public init() {}

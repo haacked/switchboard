@@ -693,7 +693,8 @@ private final class HubPoller {
   let poller: GitHubPoller
   let provider = FakeProvider()
 
-  init() throws {
+  /// The session's PR is `pr`. `partial` says that GitHub answered its last read with an error.
+  init(pr: PullRequest = cachePR(), partial: Bool = false) throws {
     h = try PollerHarness()
     poller = GitHubPoller(
       service: h.service, settings: h.service.config.github, depot: h.service.config.depot,
@@ -703,10 +704,10 @@ private final class HubPoller {
       var s = Session(id: "s1", name: "s1", cwd: h.home.path, claudeSessionId: "uuid-s1", created: 0)
       s.started = true
       var entry = Service.Entry(session: s)
-      entry.facts.pr = cachePR()
+      entry.facts.pr = pr
       h.service.entries["s1"] = entry
     }
-    poller.store(cachePR(), comments: [], polled: nowMs() - 1_000)
+    poller.store(pr, comments: [], polled: nowMs() - 1_000, partial: partial)
     poller.client.transport = { _ in (502, [:], Data(#"{"message":"bad gateway"}"#.utf8)) }
     poller.scheduleWake = { _ in }
     poller.start()
@@ -762,16 +763,26 @@ private final class HubPoller {
     }
   }
 
-  /// `sb sources` counts a read at the review rate among the pending reads, and as one that only awaits a review.
-  @Test func aReadAtTheReviewRateCountsAsAPendingReadThatOnlyAwaitsReview() throws {
-    let p = try HubPoller()
+  /// `sb sources` counts a read at the review rate among the pending reads, and as one that only awaits a review. A
+  /// failed rollup can hide a running check, and a read with an error shows no checks, so neither read counts as one.
+  @Test(
+    arguments: [
+      ("a PR that only awaits a review", nil, false, "review", 1), ("a failed rollup", "FAILURE", false, "pending", 0),
+      ("a read with an error", nil, true, "pending", 0),
+    ] as [(String, String?, Bool, String, Int)])
+  func aReadAtTheReviewRateCountsAsAPendingReadThatOnlyAwaitsReview(
+    _ label: String, _ checks: String?, _ partial: Bool, _ trigger: String, _ reviewOnly: Int
+  ) throws {
+    var pr = cachePR()
+    pr.checks = checks
+    let p = try HubPoller(pr: pr, partial: partial)
 
     _ = p.poller.poll(all: false)
 
-    try #require(p.poller.usageReport()["reads"]?["review"]?["acme"] != nil)
+    try #require(p.poller.usageReport()["reads"]?[trigger]?["acme"] != nil, "\(label)")
     let sources = p.poller.sources()
-    #expect(sources.pendingReads == 1)
-    #expect(sources.reviewOnlyReads == 1)
+    #expect(sources.pendingReads == 1, "\(label)")
+    #expect(sources.reviewOnlyReads == reviewOnly, "\(label)")
   }
 
   /// The poller's own hub has no provider and reports no sources, with the poll interval that the row shows.

@@ -91,12 +91,11 @@ final class GitHubPoller {
   /// `queue`.
   let polledAt = OSAllocatedUnfairLock(initialState: [String: PolledPR]())
 
-  /// When the poller last read a PR from GitHub, in ms, the changes that its open waits and Trunk's queue need, and
-  /// the time of its newest wait, turn end, or expired acknowledgment.
+  /// When the poller last read a PR from GitHub, in ms, and the seconds between two reads of it as the poll that
+  /// published this scheduled them.
   struct PolledPR: Sendable {
     var at: Int64
-    var needs: ChangeSignals
-    var changedAt: Int64?
+    var pollSeconds: Double
   }
 
   /// Each session's `Tracked.divergence` count, which the summaries read off the poller's queue.
@@ -149,14 +148,17 @@ final class GitHubPoller {
     /// The time from which an approval check's text names the owners that `pr.verdicts` approve for, in ms. The check
     /// updates its text a little after a review.
     var verdictsSettled: Int64
+    /// Whether GitHub reported an error for the PR in that read. A field that the error left null reads as empty, so
+    /// the read shows neither the PR's checks nor its verdicts.
+    var partial = false
     /// When sbd last applied a fact about the PR that came without a GitHub read, in ms. Nothing sets it yet.
     var factAt: Int64?
 
     /// The `verdictsSettled` of a read of `pr` at `polled` that follows `last`. The verdicts count as changed at
     /// `polled` unless the read shows that they are the ones that `last` saw. A first read shows nothing, because
     /// GitHub gives no time for a dismissed review. A full page of verdicts shows nothing, because it can leave out
-    /// the verdict that changed.
-    static func verdictsSettled(_ pr: PullRequest, after last: CachedPR?, polled: Int64) -> Int64 {
+    /// the verdict that changed. A `partial` read shows nothing, and neither does a read that follows one.
+    static func verdictsSettled(_ pr: PullRequest, partial: Bool, after last: CachedPR?, polled: Int64) -> Int64 {
       // The status query doesn't read the teams. `applyCodeOwners` adds them later.
       func withoutTeams(_ reviews: [Review]) -> [Review] {
         reviews.map {
@@ -165,9 +167,9 @@ final class GitHubPoller {
           return review
         }
       }
-      guard let last, !pr.verdictsPageIsFull, withoutTeams(pr.verdicts) == withoutTeams(last.pr.verdicts) else {
-        return polled + 120_000
-      }
+      guard !partial, let last, !last.partial, !pr.verdictsPageIsFull,
+        withoutTeams(pr.verdicts) == withoutTeams(last.pr.verdicts)
+      else { return polled + 120_000 }
       return last.verdictsSettled
     }
   }
@@ -175,14 +177,17 @@ final class GitHubPoller {
   /// Caches a status read of a PR. The status query reads neither the merged base nor the Depot run. The PR
   /// therefore keeps the cached merged base while its base branch stays the same. It also keeps the cached Depot
   /// run, or else the one that the event log held.
-  func store(_ pr: PullRequest, comments: [PRComment], polled: Int64, checkMark: CheckMark? = nil) {
+  func store(
+    _ pr: PullRequest, comments: [PRComment], polled: Int64, checkMark: CheckMark? = nil, partial: Bool = false
+  ) {
     var pr = pr
     let last = prs[pr.id]
     if let last, last.pr.base == pr.base { pr.mergedBase = last.pr.mergedBase }
     pr.depot = last?.pr.depot ?? recordedDepot.removeValue(forKey: pr.id)
     prs[pr.id] = CachedPR(
       pr: pr, comments: comments, polled: polled, checkMark: checkMark,
-      verdictsSettled: CachedPR.verdictsSettled(pr, after: last, polled: polled), factAt: last?.factAt)
+      verdictsSettled: CachedPR.verdictsSettled(pr, partial: partial, after: last, polled: polled), partial: partial,
+      factAt: last?.factAt)
   }
 
   /// What the poller knows about one session.
@@ -570,12 +575,14 @@ final class GitHubPoller {
     let kept = namedPRIds
     prs = prs.filter { kept.contains($0.key) }
     gitlabNotesUnread.formIntersection(kept)
-    // The needs come after `resolveWaits`, so a wait that this poll resolved no longer counts.
-    let (waited, queued) = (waitedOn(interest, sessions, now: now), queuedPRs())
+    // The waits are read again, so a wait that this poll resolved no longer counts.
+    var open = interest
+    open.waits = service.openWaits(GitHubPoller.waitKinds)
+    let (waited, queued) = (waitedOn(open, sessions, now: now), queuedPRs())
     let published = Dictionary(
       uniqueKeysWithValues: prs.map { id, read in
-        let needs = waited.needs(of: id, queued: queued)
-        return (id, PolledPR(at: read.polled, needs: needs, changedAt: waited.changedAt(of: id)))
+        let seconds = settings.pollSeconds(of: candidate(id, waited: waited, queued: queued), now: now)
+        return (id, PolledPR(at: read.polled, pollSeconds: seconds))
       })
     polledAt.withLock { $0 = published }
     recordedDepot = recordedDepot.filter { kept.contains($0.key) }
@@ -1033,6 +1040,16 @@ final class GitHubPoller {
     if let githubError { throw githubError }
   }
 
+  /// What `GitHub.dueReads` needs to know about the PR, from its last read and its waits.
+  private func candidate(
+    _ id: String, waited: Waited, queued: Set<String>, requested: ReadTrigger? = nil
+  ) -> ReadCandidate {
+    ReadCandidate(
+      pr: prs[id]?.pr, lastPolled: prs[id]?.polled, waitedAt: waited.created[id], requested: requested,
+      needs: waited.needs(of: id, queued: queued), turnEndedAt: waited.turnEnded[id],
+      partial: prs[id]?.partial ?? false)
+  }
+
   /// Reads the due PRs in chunks, one request after another, then the
   /// merged base of those whose base isn't the default branch, then the
   /// bodies of the new or edited comments from `GitHub.bodyAuthors`. A PR
@@ -1049,9 +1066,7 @@ final class GitHubPoller {
     // edge that `recordDependencies` kept, is read at once.
     var candidates: [String: ReadCandidate] = [:]
     for id in namedPRIds {
-      candidates[id] = ReadCandidate(
-        pr: prs[id]?.pr, lastPolled: prs[id]?.polled, waitedAt: waited.created[id], requested: requested[id],
-        needs: waited.needs(of: id, queued: queued), turnEndedAt: waited.turnEnded[id])
+      candidates[id] = candidate(id, waited: waited, queued: queued, requested: requested[id])
     }
     let triggers = GitHub.dueReads(candidates, all: all, now: now, policy: pollPolicy())
     // Only a chunk with a PR that wants its check mark asks for marks, so those PRs share the first chunks.
@@ -1063,7 +1078,7 @@ final class GitHubPoller {
       let pending = ids.filter { [.pending, .review].contains(triggers[$0]) && !GitLab.isMR($0) }
       hub.countPendingReads(
         total: pending.count,
-        reviewOnly: pending.count { GitHub.onlyAwaitsReview(prs[$0]?.pr, needs: candidates[$0]?.needs ?? []) })
+        reviewOnly: pending.count { candidates[$0]?.onlyAwaitsReview ?? false })
     }
     // A request's cost goes to its PRs after the request returns, because a PR's repo is known only after its first read.
     func count(_ prIds: [String], from before: Stats, to after: Stats, countsReads: Bool) {
@@ -1088,13 +1103,13 @@ final class GitHubPoller {
         let more: [String: JSON] = marked.isDisjoint(with: chunk) ? [:] : ["checkMarks": true]
         let response = try client.request(GitHub.statusQuery, idsVariable(chunk, with: more), stats: &stats)
         let (read, notFound) = GitHub.parseStatus(response, chunk)
-        let marks = GitHub.parseCheckMarks(response)
+        let (marks, partial) = (GitHub.parseCheckMarks(response), GitHub.partialReads(response))
         gone.formUnion(notFound)
         for (pr, comments) in read {
           // A PR whose base query fails keeps the merged base that `store` carried over.
           store(
             pr, comments: comments.filter { GitHub.bodyAuthors.contains($0.author) }, polled: now,
-            checkMark: marks[pr.id])
+            checkMark: marks[pr.id], partial: partial.contains(pr.id))
           if pr.base != pr.defaultBranch { stacked.append(pr.id) }
         }
         stats.polled += read.count

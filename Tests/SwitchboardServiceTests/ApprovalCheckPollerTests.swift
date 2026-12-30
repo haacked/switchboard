@@ -58,13 +58,14 @@ private final class FailedChecksReads {
 
   /// Caches a status read of the PR, whose rollup still fails.
   func readStatus(
-    at polled: Int64, mark: CheckMark?, head: String = "head1", verdicts: [Review] = [], base: String = "main"
+    at polled: Int64, mark: CheckMark?, head: String = "head1", verdicts: [Review] = [], base: String = "main",
+    partial: Bool = false
   ) {
     var pr = cachePR(base: base)
     pr.verdicts = verdicts
     pr.headSha = head
     pr.checks = "FAILURE"
-    poller.store(pr, comments: [], polled: polled, checkMark: mark)
+    poller.store(pr, comments: [], polled: polled, checkMark: mark, partial: partial)
   }
 
   /// The failed checks part of a poll at `now`.
@@ -361,7 +362,34 @@ private final class FailedChecksReads {
       return GitHubPoller.CachedPR(pr: pr, comments: [], polled: 1_000, verdictsSettled: 61_000)
     }
 
-    #expect(GitHubPoller.CachedPR.verdictsSettled(pr, after: last, polled: 31_000) == settled, "\(label)")
+    let found = GitHubPoller.CachedPR.verdictsSettled(pr, partial: false, after: last, polled: 31_000)
+    #expect(found == settled, "\(label)")
+  }
+
+  /// GitHub answered a read with an error for the PR. A verdict list that the error left null reads as empty, so it
+  /// equals the empty list of the other read.
+  @Test(arguments: [(false, false, 61_000), (true, false, 151_000), (false, true, 151_000)] as [(Bool, Bool, Int64)])
+  func aReadWithAnErrorNeverKeepsTheSettledTime(_ partial: Bool, _ lastPartial: Bool, _ settled: Int64) {
+    let last = GitHubPoller.CachedPR(
+      pr: cachePR(), comments: [], polled: 1_000, verdictsSettled: 61_000, partial: lastPartial)
+
+    let found = GitHubPoller.CachedPR.verdictsSettled(cachePR(), partial: partial, after: last, polled: 31_000)
+
+    #expect(found == settled)
+  }
+
+  /// The status read at 121 s had an error, so its empty verdict list can hide an approval. The approval check's text
+  /// named that owner in the read that followed. A dismissal before the read at 151 s leaves a real empty list.
+  @Test func aReadAfterAStatusReadWithAnErrorTakesAReadDespiteEqualMarks() throws {
+    let suites = FailedChecksReads.updated([FailedChecksReads.signOffSuite])
+    let r = try FailedChecksReads(polled: 1_000, answer: FailedChecksReads.answer(suites: suites))
+    r.readStatus(at: 121_000, mark: nil, partial: true)
+    r.poll(now: 121_000)
+    try #require(r.count == 1)
+
+    r.pollWithStatus(at: 151_000, mark: Self.mark)
+
+    #expect(r.count == 2)
   }
 
   /// sbd can start just after a dismissal, when the approval check's text still names the reviewer.
@@ -739,6 +767,61 @@ private final class FailedChecksReads {
     #expect(r.poller.queue.sync { r.poller.readRequests.nextPoll } == ["PR_7": .pending])
   }
 
+  /// The PR was retargeted between the status read and the failed checks read. The read holds what GitHub shows now,
+  /// and the next status read shows the new base branch.
+  @Test(arguments: [true, false])
+  func aReadAgainstAnotherBaseBranchShowsAndRequestsThePRAtTheNextPoll(_ configured: Bool) throws {
+    let r = try FailedChecksReads(
+      configured: configured, polled: 5, answer: FailedChecksReads.answer(base: "stack-1"))
+
+    r.poll(now: 5)
+
+    try #require(r.count == 1)
+    #expect(r.shown?.failed.map(\.name) == [signOff])
+    #expect(r.poller.queue.sync { r.poller.readRequests.nextPoll } == ["PR_7": .pending])
+  }
+
+  /// A retarget does not change which runs failed or were cancelled. GitHub answers the read against the new base
+  /// branch with a 502, and sbd takes no such read of a PR that ended. The `ci` wait reads this value.
+  @Test(arguments: [PRState.open, .merged, .closed])
+  func aReadFromBeforeARetargetStaysUntilANewOne(_ state: PRState) throws {
+    let r = try FailedChecksReads(configured: false, polled: 5)
+    r.poller.prs["PR_7"]?.pr.state = state
+    let cancelled = FailedChecks(failed: [], onlyCancelled: true)
+    r.cache(read: 4, cancelled, base: "stack-1")
+
+    r.poll(now: 5)
+    r.poller.pruneFailedChecks(keeping: [])
+    r.poller.applyFailedChecks()
+
+    #expect((r.count > 0) == (state == .open))
+    #expect(r.poller.failedChecks["PR_7"]?.value == cancelled)
+    #expect(r.shown == cancelled)
+  }
+
+  /// The status read shows another base branch than the cached read's, in a repo without approval checks too.
+  @Test(arguments: [true, false])
+  func aStatusReadWithAnotherBaseBranchTakesARead(_ configured: Bool) throws {
+    let r = try FailedChecksReads(configured: configured, polled: 5, answer: FailedChecksReads.answer())
+    r.cache(read: 4, FailedChecksReads.lintFailed, base: "stack-1")
+
+    r.poll(now: 5)
+
+    #expect(r.count == 1)
+    #expect(r.shown?.failed.map(\.name) == [signOff])
+  }
+
+  /// The event log holds no base branch, and its read still shows on the PR.
+  @Test func aReadWithoutABaseBranchStillShowsOnThePR() throws {
+    let r = try FailedChecksReads(configured: false, polled: 5)
+    r.cache(read: 5, FailedChecksReads.lintFailed, base: nil)
+
+    r.poll(now: 5)
+
+    #expect(r.count == 0)
+    #expect(r.shown == FailedChecksReads.lintFailed)
+  }
+
   @Test(arguments: [
     ("a read that matches", true, "head1"), ("a repo without approval checks", false, "head2"),
   ])
@@ -767,6 +850,7 @@ private final class MarkedPolls {
 
   init(
     _ prs: [PullRequest], waits: [Wait] = [], pollSeconds: Double = 0, failedChecks: JSON? = nil,
+    statusErrors: JSON? = nil,
     statusNode: @escaping @Sendable (_ id: String, _ read: Int, _ asksForMarks: Bool) -> JSON = { _, _, _ in .null }
   ) throws {
     h = try PollerHarness(pollSeconds: pollSeconds, approvalChecks: ["acme/widgets": [signOff]])
@@ -797,13 +881,37 @@ private final class MarkedPolls {
         nodes = failedChecks.map { [$0] }
       }
       guard let nodes else { return (502, [:], Data(#"{"message":"bad gateway"}"#.utf8)) }
-      let response: JSON = ["data": ["rateLimit": ["cost": 1], "nodes": .array(nodes)]]
-      return (200, [:], Data(response.text.utf8))
+      var response: [String: JSON] = ["data": ["rateLimit": ["cost": 1], "nodes": .array(nodes)]]
+      if let statusErrors, body?["query"]?.string == GitHub.statusQuery { response["errors"] = statusErrors }
+      return (200, [:], Data(JSON.object(response).text.utf8))
     }
   }
 
   var statusReads: [StatusRead] { statusLog.withLock { $0 } }
   var failedReads: Int { failedLog.withLock { $0 } }
+  /// The seconds between two reads of the PR that the last poll gave the audit.
+  func publishedSeconds(_ id: String = "PR_7") -> Double? { h.poller.polledAt.withLock { $0[id]?.pollSeconds } }
+
+  /// A status node of acme/widgets#7 at head1 that awaits a review and has passed its checks, with `fields` besides.
+  static func statusNode(_ fields: [String: JSON] = [:]) -> JSON {
+    let node: [String: JSON] = [
+      "id": "PR_7", "number": 7, "state": "OPEN", "headRefName": "feature", "headRefOid": "head1",
+      "baseRefName": "main", "body": "", "mergeCommit": .null, "mergeable": "MERGEABLE",
+      "reviewDecision": "REVIEW_REQUIRED",
+      "repository": ["nameWithOwner": "acme/widgets", "defaultBranchRef": ["name": "main"]],
+      "commits": ["totalCount": 1, "nodes": [["commit": ["statusCheckRollup": ["state": "SUCCESS"]]]]],
+    ]
+    return .object(node.merging(fields) { $1 })
+  }
+
+  /// acme/widgets#7 as `statusNode()` gives it.
+  static var awaiting: PullRequest {
+    var pr = MarkedPolls.pr("PR_7", checks: "SUCCESS")
+    pr.reviewDecision = .reviewRequired
+    pr.reviewDecisionRead = true
+    pr.mergeable = .mergeable
+    return pr
+  }
 
   static func pr(
     _ id: String, repo: String = "acme/widgets", checks: String? = "FAILURE", state: PRState = .open
@@ -848,7 +956,68 @@ private final class MarkedPolls {
     _ = p.h.poller.poll(all: false)
 
     #expect(p.statusReads.count == reads)
-    #expect(p.h.poller.polledAt.withLock { $0["PR_7"]?.changedAt } == endedAgo.map { now - $0 })
+    #expect(p.publishedSeconds() == (reads == 1 ? 30 : 120))
+  }
+}
+
+/// The interval that a poll gives the audit for each PR, which `Service.summary` compares the read's age with.
+@Suite struct PublishedIntervalTests {
+  /// The poller schedules its reads from the status read as GitHub gave it. The session's PR can show the
+  /// mergeability of an earlier read.
+  @Test(
+    arguments: [
+      ("a PR that only awaits a review", .mergeable, "SUCCESS", false, 120),
+      ("unknown mergeability", .unknown, "SUCCESS", false, 30), ("a failed rollup", .mergeable, "FAILURE", false, 30),
+      ("a read with an error", .mergeable, "SUCCESS", true, 30),
+    ] as [(String, Mergeable, String, Bool, Double)])
+  func aPollGivesTheIntervalOfThePRAsItReadIt(
+    _ label: String, _ mergeable: Mergeable, _ checks: String, _ partial: Bool, _ seconds: Double
+  ) throws {
+    var pr = MarkedPolls.awaiting
+    pr.mergeable = mergeable
+    pr.checks = checks
+    let p = try MarkedPolls([MarkedPolls.awaiting], pollSeconds: 30)
+    p.h.poller.store(pr, comments: [], polled: nowMs() - 1_000, partial: partial)
+
+    _ = p.h.poller.poll(all: false)
+
+    try #require(p.statusReads.isEmpty)
+    #expect(p.publishedSeconds() == seconds, "\(label)")
+  }
+
+  /// GitHub answers with the PR and an error on one of its fields, which reads as no checks.
+  @Test(
+    arguments: [
+      ("no error", nil, false, 120), ("an error under the commits", ["nodes", 0, "commits"], true, 30),
+      ("an unreadable trunkConfig", ["nodes", 0, "repository", "trunkConfig"], false, 120),
+    ] as [(String, JSON?, Bool, Double)])
+  func aStatusReadWithAnErrorForThePRIsPartial(
+    _ label: String, _ path: JSON?, _ partial: Bool, _ seconds: Double
+  ) throws {
+    let errors: JSON? = path.map { [["message": "Something went wrong", "path": $0]] }
+    let p = try MarkedPolls([MarkedPolls.awaiting], pollSeconds: 30, statusErrors: errors) { _, _, _ in
+      MarkedPolls.statusNode()
+    }
+
+    _ = p.h.poller.poll(all: true)
+
+    try #require(p.statusReads.count == 1)
+    #expect(p.h.poller.prs["PR_7"]?.partial == partial, "\(label)")
+    #expect(p.publishedSeconds() == seconds, "\(label)")
+  }
+
+  /// The poll resolves the PR's only wait, so the approved PR has nothing left that needs a read every 30 s.
+  @Test func aWaitThatThePollResolvedNoLongerCounts() throws {
+    let wait = Wait(id: "w1", kind: .approval, created: nowMs() - 60_000, then: .notify)
+    let p = try MarkedPolls([MarkedPolls.awaiting], waits: [wait], pollSeconds: 30) { _, _, _ in
+      MarkedPolls.statusNode(["reviewDecision": "APPROVED"])
+    }
+    p.h.poller.store(MarkedPolls.awaiting, comments: [], polled: nowMs() - 45_000)
+
+    let poll = p.h.poller.poll(all: false)
+
+    try #require(poll["resolved"]?.int == 1)
+    #expect(p.publishedSeconds() == 300)
   }
 }
 

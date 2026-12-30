@@ -133,11 +133,11 @@ import Testing
 
   func trigger(
     _ pr: PullRequest, polledAgo: Int64, waitedAgo: Int64? = nil, requested: ReadTrigger? = nil,
-    needs: ChangeSignals = [], turnEndedAgo: Int64? = nil, all: Bool = false
+    needs: ChangeSignals = [], turnEndedAgo: Int64? = nil, partial: Bool = false, all: Bool = false
   ) -> ReadTrigger? {
     let c = ReadCandidate(
       pr: pr, lastPolled: Self.now - polledAgo, waitedAt: waitedAgo.map { Self.now - $0 }, requested: requested,
-      needs: needs, turnEndedAt: turnEndedAgo.map { Self.now - $0 })
+      needs: needs, turnEndedAt: turnEndedAgo.map { Self.now - $0 }, partial: partial)
     return GitHub.dueReads(["PR_42": c], all: all, now: Self.now, policy: .uniform(Self.rates))["PR_42"]
   }
 
@@ -211,6 +211,73 @@ import Testing
     #expect(trigger(pr, polledAgo: interval, needs: needs) == rate, "\(label)")
   }
 
+  /// GitHub answered the PR's last read with an error. A field that it left null reads as no checks.
+  @Test(
+    arguments: [
+      ("awaits a review, no checks read", samplePR(reviewDecision: .reviewRequired, reviewDecisionRead: true), []),
+      ("awaits a review", awaiting, []), ("approved with a review wait", approved, [.reviews]),
+    ] as [(String, PullRequest, ChangeSignals)])
+  func aReadWithAnErrorKeepsThePendingRate(_ label: String, _ pr: PullRequest, _ needs: ChangeSignals) {
+    #expect(trigger(pr, polledAgo: Self.rates.pendingMs - 1, needs: needs, partial: true) == nil, "\(label)")
+    #expect(trigger(pr, polledAgo: Self.rates.pendingMs, needs: needs, partial: true) == .pending, "\(label)")
+    #expect(trigger(pr, polledAgo: Self.rates.reviewMs, needs: needs) == .review, "\(label)")
+  }
+
+  // MARK: The interval that the audit compares a read's age with
+
+  /// The poller gives the audit `pollSeconds(of:now:)`, so it must be the interval that `dueReads` waits.
+  @Test(
+    arguments: [
+      ("never read", nil, [], nil, false, 30), ("awaits a review", awaiting, [], nil, false, 120),
+      ("awaits a review, with a merge wait", awaiting, [.state], nil, false, 120),
+      ("approved with a review wait", approved, [.reviews], nil, false, 120),
+      ("approved with a merge wait", approved, [.state], nil, false, 30),
+      ("awaits a review, with a ci wait", awaiting, Wait.Kind.ci.needs, nil, false, 30),
+      ("a turn that ended a minute ago", awaiting, [], 60_000, false, 30),
+      ("a turn that ended just under 15 minutes ago", awaiting, [], window - 1, false, 30),
+      ("a turn that ended 15 minutes ago", awaiting, [], window, false, 120),
+      ("a failed rollup", failing(), [], nil, false, 30),
+      ("only approval checks fail", failing(gap: gap(others: "SUCCESS")), [], nil, false, 120),
+      ("awaits a review, read with an error", awaiting, [], nil, true, 30),
+      (
+        "unknown mergeability",
+        samplePR(mergeable: .unknown, reviewDecision: .reviewRequired, checks: "SUCCESS", reviewDecisionRead: true),
+        [], nil, false, 30
+      ),
+      ("running checks", DueReadsTests.pending, [], nil, false, 30),
+      ("approved without a wait", approved, [], nil, false, 300),
+      ("approved without a wait, read with an error", approved, [], nil, true, 300),
+    ] as [(String, PullRequest?, ChangeSignals, Int64?, Bool, Double)])
+  func theIntervalForTheAuditIsTheOneThatDueReadsWaits(
+    _ label: String, _ pr: PullRequest?, _ needs: ChangeSignals, _ turnEndedAgo: Int64?, _ partial: Bool,
+    _ seconds: Double
+  ) {
+    let settings = GitHubSettings()
+    func candidate(polledAgo: Int64?) -> ReadCandidate {
+      ReadCandidate(
+        pr: pr, lastPolled: polledAgo.map { Self.now - $0 }, waitedAt: nil, needs: needs,
+        turnEndedAt: turnEndedAgo.map { Self.now - $0 }, partial: partial)
+    }
+    func isDue(_ c: ReadCandidate) -> Bool {
+      GitHub.dueReads(["PR_42": c], all: false, now: Self.now, policy: settings.pollPolicy())["PR_42"] != nil
+    }
+
+    #expect(settings.pollSeconds(of: candidate(polledAgo: 0), now: Self.now) == seconds, "\(label)")
+    let waits = Int64(seconds * 1000) - settings.slackMs
+    #expect(isDue(candidate(polledAgo: waits)), "\(label)")
+    #expect(isDue(candidate(polledAgo: waits - 1)) == (pr == nil), "\(label)")
+  }
+
+  /// Each poll tries such a PR until a read succeeds, whatever its state.
+  @Test func aPRWithAnExpiredAcknowledgmentSinceItsReadHasThePollInterval() {
+    func candidate(waitedAgo: Int64) -> ReadCandidate {
+      ReadCandidate(pr: Self.approved, lastPolled: Self.now - 1_000, waitedAt: Self.now - waitedAgo, needs: [])
+    }
+
+    #expect(GitHubSettings().pollSeconds(of: candidate(waitedAgo: 500), now: Self.now) == 30)
+    #expect(GitHubSettings().pollSeconds(of: candidate(waitedAgo: 1_500), now: Self.now) == 300)
+  }
+
   // MARK: The 15 minutes after something new
 
   @Test(
@@ -268,9 +335,34 @@ import Testing
     #expect(GitHub.onlyAwaitsReview(Self.awaiting, needs: needs))
   }
 
-  @Test(arguments: [nil, "SUCCESS", "FAILURE", "ERROR"] as [String?])
+  @Test(arguments: [nil, "SUCCESS"] as [String?])
   func aPRWhoseChecksAreNotRunningOnlyAwaitsReview(_ checks: String?) {
     #expect(GitHub.onlyAwaitsReview(samplePR(reviewDecision: .reviewRequired, checks: checks), needs: []))
+  }
+
+  /// GitHub reports a failed rollup while other checks still run.
+  @Test(
+    arguments: [
+      ("a failed rollup", ReviewRateTests.failing(), false),
+      ("an ERROR rollup", ReviewRateTests.failing("ERROR"), false),
+      ("only approval checks fail", ReviewRateTests.failing(gap: ReviewRateTests.gap(others: "SUCCESS")), true),
+      (
+        "only approval checks fail and the others run",
+        ReviewRateTests.failing(gap: ReviewRateTests.gap(others: "PENDING")), false
+      ),
+    ] as [(String, PullRequest, Bool)])
+  func aPRWithAFailedRollupOnlyAwaitsReviewWhenApprovalChecksAloneFail(
+    _ label: String, _ pr: PullRequest, _ expected: Bool
+  ) {
+    #expect(GitHub.onlyAwaitsReview(pr, needs: []) == expected, "\(label)")
+  }
+
+  /// GitHub answered the PR's last read with an error, so the read does not show whether a check runs.
+  @Test(arguments: [(false, true), (true, false)])
+  func aPRWhoseLastReadHadAnErrorDoesNotOnlyAwaitReview(_ partial: Bool, _ expected: Bool) {
+    let c = ReadCandidate(pr: Self.awaiting, lastPolled: 1, waitedAt: nil, needs: [], partial: partial)
+
+    #expect(c.onlyAwaitsReview == expected)
   }
 
   /// An approved PR that a `merge` or `review` wait reads at the pending rate only awaits that review or merge.

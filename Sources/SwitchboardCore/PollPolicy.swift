@@ -58,10 +58,13 @@ public struct ReadCandidate: Sendable {
   /// When a turn of one of the PR's sessions last ended. It keeps the pending rate for `GitHub.reviewSettlesMs`, and
   /// it does not make the PR due.
   public var turnEndedAt: Int64?
+  /// Whether GitHub reported an error for the PR in its last read. A field that the error left null reads as empty,
+  /// so that read does not show whether a check runs.
+  public var partial: Bool
 
   public init(
     pr: PullRequest?, lastPolled: Int64?, waitedAt: Int64?, requested: ReadTrigger? = nil, needs: ChangeSignals,
-    turnEndedAt: Int64? = nil
+    turnEndedAt: Int64? = nil, partial: Bool = false
   ) {
     self.pr = pr
     self.lastPolled = lastPolled
@@ -69,18 +72,26 @@ public struct ReadCandidate: Sendable {
     self.requested = requested
     self.needs = needs
     self.turnEndedAt = turnEndedAt
+    self.partial = partial
   }
 
   /// The newest of `waitedAt` and `turnEndedAt`.
   var changedAt: Int64? { [waitedAt, turnEndedAt].compactMap { $0 }.max() }
+
+  /// Whether the PR's last read shows all of `GitHub.onlyAwaitsReview`.
+  public var onlyAwaitsReview: Bool { !partial && GitHub.onlyAwaitsReview(pr, needs: needs) }
 }
 
 extension GitHub {
   /// Whether an open PR polls faster than the idle rate only because it awaits a review: no check runs, GitHub knows
   /// whether it merges, the changes that its waits need are reviews and state at most, and it awaits a review or a
-  /// wait needs it. False before the PR's first read.
+  /// wait needs it. GitHub reports a failed rollup while other checks still run, so a PR with one does more than
+  /// await a review. A rollup that only approval checks fail is not failed in `ciChecks`. False before the PR's
+  /// first read.
   public static func onlyAwaitsReview(_ pr: PullRequest?, needs: ChangeSignals) -> Bool {
-    guard let pr, pr.state == .open, !pr.isPending, needs.isSubset(of: [.reviews, .state]) else { return false }
+    guard let pr, pr.state == .open, !pr.isPending, ChecksRollup(pr.ciChecks) != .failed,
+      needs.isSubset(of: [.reviews, .state])
+    else { return false }
     return pr.awaitsReview || !needs.isEmpty
   }
 
@@ -88,19 +99,12 @@ extension GitHub {
   /// mostly answer a review request in that time.
   static let reviewSettlesMs: Int64 = 15 * 60_000
 
-  /// Whether the PR polls at the review rate once `reviewSettlesMs` has passed. A failed rollup keeps the pending
-  /// rate, because GitHub reports it while other checks still run. A rollup that only approval checks fail is not
-  /// failed in `ciChecks`. A wait for the merge of a PR that passed review keeps the pending rate, because the merge
-  /// can come at any moment.
-  static func mayPollAtReviewRate(_ pr: PullRequest?, needs: ChangeSignals) -> Bool {
-    onlyAwaitsReview(pr, needs: needs) && ChecksRollup(pr?.ciChecks) != .failed
-      && (!needs.contains(.state) || pr?.awaitsReview == true)
-  }
-
-  /// Whether the PR polls at the review rate at `now`. `changedAt` is its newest wait, turn end, or expired
-  /// acknowledgment. A PR without one does so at once.
-  static func pollsAtReviewRate(_ pr: PullRequest?, needs: ChangeSignals, changedAt: Int64?, now: Int64) -> Bool {
-    mayPollAtReviewRate(pr, needs: needs) && now - (changedAt ?? 0) >= reviewSettlesMs
+  /// Whether the PR polls at the review rate at `now`: it only awaits a review, and `reviewSettlesMs` has passed
+  /// since its newest wait, turn end, or expired acknowledgment. A wait for the merge of a PR that passed review
+  /// keeps the pending rate, because the merge can come at any moment.
+  static func pollsAtReviewRate(_ c: ReadCandidate, now: Int64) -> Bool {
+    c.onlyAwaitsReview && (!c.needs.contains(.state) || c.pr?.awaitsReview == true)
+      && now - (c.changedAt ?? 0) >= reviewSettlesMs
   }
 
   /// Why a poll at `now` reads each due PR, by id. A PR that isn't due is left out. Each PR's intervals come from
@@ -110,7 +114,7 @@ extension GitHub {
   {
     candidates.compactMapValues { c in
       let rates = policy.rates(c.pr, c.needs)
-      let review = pollsAtReviewRate(c.pr, needs: c.needs, changedAt: c.changedAt, now: now)
+      let review = pollsAtReviewRate(c, now: now)
       let trigger = readTrigger(
         c.pr, lastPolled: c.lastPolled, waitedAt: c.waitedAt, requested: c.requested, all: all,
         pendingRate: !c.needs.isEmpty, now: now, pendingMs: review ? rates.reviewMs : rates.pendingMs,

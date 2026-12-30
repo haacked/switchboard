@@ -297,14 +297,23 @@ extension GitHub {
     return requests
   }
 
-  /// The `CheckMark` of each PR in a response with `$checkMarks`, by id. A PR with an error gets none, because a field
-  /// that the error left null could hide a check or a verdict. An error under its `repository`, such as the one for a
-  /// `trunkConfig` that the token can't read, hides neither.
-  public static func parseCheckMarks(_ response: JSON) -> [String: CheckMark] {
+  /// The ids of the PRs in a status response that GitHub reported an error for. A field that the error left null
+  /// reads as empty, so the read shows neither the PR's checks nor its verdicts. An error under its `repository`,
+  /// such as the one for a `trunkConfig` that the token can't read, hides neither.
+  public static func partialReads(_ response: JSON) -> Set<String> {
     let unread = nodeErrors(response) { $0 != "repository" }
+    let nodes = (response["data"]?["nodes"]?.array ?? []).enumerated()
+    return Set(nodes.compactMap { i, node in unread(i) ? node["id"]?.string : nil })
+  }
+
+  /// The `CheckMark` of each PR in a response with `$checkMarks`, by id. A PR in `partialReads` gets none.
+  public static func parseCheckMarks(_ response: JSON) -> [String: CheckMark] {
+    let partial = partialReads(response)
     var marks: [String: CheckMark] = [:]
-    for (i, node) in (response["data"]?["nodes"]?.array ?? []).enumerated() where !unread(i) {
-      guard let id = node["id"]?.string, let commit = nodes(node["commits"]).first?["commit"] else { continue }
+    for node in response["data"]?["nodes"]?.array ?? [] {
+      guard let id = node["id"]?.string, !partial.contains(id),
+        let commit = nodes(node["commits"]).first?["commit"]
+      else { continue }
       marks[id] = CheckMark(commit: commit)
     }
     return marks
