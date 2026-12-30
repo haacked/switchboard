@@ -1330,7 +1330,7 @@ public final class Service {
       return (id, key)
     }
     guard let (id, key) = found else { return nil }
-    let limit = HostReadLimit(seconds: config.hostReadSeconds)
+    let limit = HostReadLimit(seconds: config.hostReadSeconds, work: work)
     let readsPanes = request.op != "screen"
     let settles = Service.settles.contains(request.op)
     do {

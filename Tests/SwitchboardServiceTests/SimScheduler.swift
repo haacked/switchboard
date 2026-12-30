@@ -234,6 +234,12 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
 
   func uptimeMs() -> Int64 { sim.now }
 
+  func uptime() -> DispatchTime { DispatchTime(uptimeNanoseconds: UInt64(sim.microseconds) * 1000) }
+
+  /// The caller waits until `body` returns, also past the deadline. The real caller goes on at the deadline while `body`
+  /// still runs, which one thread can't do.
+  func run<T: Sendable>(until deadline: DispatchTime, _ body: @escaping @Sendable () -> T) -> T? { body() }
+
   func mapAtOnce<T, U>(_ items: [T], _ transform: (T) -> U) -> [U] { items.map(transform) }
 
   /// Whether sbd holds no state queue, so another thread of the real sbd could run now.

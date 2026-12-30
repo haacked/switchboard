@@ -864,14 +864,15 @@ extension LifecycleRun {
     }
   }
 
-  /// The SessionStart of a host's earlier claude arrives while a request waits between its read of the panes and the
-  /// install. sbd then shows the claude that ended as running until its next read, and the end counts from that read.
+  /// The SessionStart of a host's earlier claude arrives while the answer to a request's read of the panes is on its
+  /// way. sbd then shows the claude that ended as running until its next read, and the end counts from that read.
   @Test(arguments: [false, true]) func aLateStartBeforeTheInstallShowsNoEnd(arrives: Bool) throws {
     try Simulation.onItsThread { sim in
       let run = try LifecycleRun(sim, sessions: 2, hosted: [1, 2])
       defer { run.close() }
       run.perform([
-        LifecycleStep(action: .send, session: 2, token: 2), LifecycleStep(action: .send, session: 1, token: 1),
+        LifecycleStep(action: .send, session: 2, token: 2), LifecycleStep(action: .reportStart, session: 2, token: 9),
+        LifecycleStep(action: .submit, session: 2, token: 9), LifecycleStep(action: .send, session: 1, token: 1),
         LifecycleStep(action: .reportStart, session: 1, token: 9, delaysHook: true),
         LifecycleStep(action: .exit(reports: false), session: 1, token: 9),
         LifecycleStep(action: .tick, session: 1, token: 9, gap: 1000),
@@ -887,14 +888,15 @@ extension LifecycleRun {
         }
       }
       try #require(run.world.history["s1"]?.launches.count == 2)
-      // The send to a claude that has not reported waits up to 5 seconds before it installs its read. The read's own
-      // answer takes no time, so a wait one second later is that one.
+      // The second session is in a turn, so the read of the panes is the send's first command and its only read.
       let asked = sim.now
       nonisolated(unsafe) var waited = false
       sim.atWait = {
-        guard !waited, sim.now - asked >= 1000 else { return }
+        guard !waited else { return }
         waited = true
         if arrives { run.deliverHooks(of: "s1") }
+        // sbd holds a host's hook for a moment to put it in order, so the answer takes longer than that.
+        run.sbd?.sleep(microseconds: 1_000_000)
       }
       run.perform([LifecycleStep(action: .send, session: 2, token: 4)])
       #expect(waited)
@@ -968,8 +970,9 @@ extension LifecycleRun {
             LifecycleStep(.resume(message: false)), LifecycleStep(.advance(milliseconds: 1000)), LifecycleStep(.tick),
           ])
           #expect(run.world.link.isRead)
-          run.perform([LifecycleStep(.resume(message: false), 9, .loseAnswer(1, ran: true, .timeout))])
-          #expect(run.world.faults.missed.count == 1)
+          // The first command asks whether the pane is dead, and sbd goes on without its answer.
+          run.perform([LifecycleStep(.resume(message: false), 9, .loseAnswer(2, ran: true, .timeout))])
+          #expect(run.world.faults.missed == ["pane read"])
           #expect(run.paused["s1"] == .unknown)
         } else {
           run.perform([LifecycleStep(.resume(message: false)), LifecycleStep(.advance(milliseconds: 1000))])

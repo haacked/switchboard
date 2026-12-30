@@ -53,6 +53,17 @@ import os
     #expect((uptime...(uptime + 5000)).contains(work.uptimeMs()))
     #expect(work.mapAtOnce(Array(0..<50)) { $0 * 2 } == (0..<50).map { $0 * 2 })
     #expect(abs(work.now().timeIntervalSinceNow) < 5)
+    #expect(work.uptime() <= .now())
+  }
+
+  @Test func theDefaultSchedulerRunsALimitedReadOnItsOwnThreadUntilTheDeadline() {
+    let work = DispatchScheduler()
+    let caller = UInt(bitPattern: pthread_self().hashValue)
+    let ran = work.run(until: work.uptime() + 30) { UInt(bitPattern: pthread_self().hashValue) }
+    #expect(ran != nil && ran != caller)
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    #expect(work.run(until: work.uptime() + 0.05) { release.wait() } == nil)
   }
 
   @Test func theDefaultRuntimeReadsThisMac() {

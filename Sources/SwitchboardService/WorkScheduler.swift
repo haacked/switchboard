@@ -14,6 +14,10 @@ protocol WorkScheduler: Sendable {
   func now() -> Date
   /// A clock that neither `sb clock` nor a change of the system's time moves, in ms.
   func uptimeMs() -> Int64
+  /// The same clock for a deadline, in ns.
+  func uptime() -> DispatchTime
+  /// Runs `body` on a thread of its own and returns its result, or nil when it has not returned by `deadline`.
+  func run<T: Sendable>(until deadline: DispatchTime, _ body: @escaping @Sendable () -> T) -> T?
   /// Maps the items on concurrent threads and keeps their order.
   func mapAtOnce<T, U>(_ items: [T], _ transform: (T) -> U) -> [U]
 }
@@ -30,6 +34,12 @@ struct DispatchScheduler: WorkScheduler {
   func now() -> Date { Date() }
 
   func uptimeMs() -> Int64 { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
+
+  func uptime() -> DispatchTime { .now() }
+
+  func run<T: Sendable>(until deadline: DispatchTime, _ body: @escaping @Sendable () -> T) -> T? {
+    LargeStackThread.run(until: deadline, body)
+  }
 
   func mapAtOnce<T, U>(_ items: [T], _ transform: (T) -> U) -> [U] { concurrentMap(items, transform) }
 }
