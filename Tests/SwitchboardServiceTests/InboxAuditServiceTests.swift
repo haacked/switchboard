@@ -62,8 +62,8 @@ private func waitingOnAQuestion(acknowledged: Bool = false) -> SessionSummary {
       h.service.entries["s1"]!.facts.apply(
         Event(session: "s1", t: now, kind: "pr", data: ["pr": (try? JSON(encoding: pr)) ?? .null, "comments": []]))
     }
-    let read = now - 400_000
-    h.poller.polledAt.withLock { $0[pr.id] = GitHubPoller.PolledPR(at: read, needed: needed) }
+    let (id, read) = (pr.id, now - 400_000)
+    h.poller.polledAt.withLock { $0[id] = GitHubPoller.PolledPR(at: read, needed: needed) }
 
     #expect(h.service.queue.sync { h.service.summary("s1").pr?.lateRead } == (needed ? read : nil))
   }
