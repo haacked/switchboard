@@ -32,6 +32,21 @@ private let longName = "abcdefghijklmnopqrstuvwxyz0123456789"
     #expect(sessionNameColumn([session("fix\n\n\ncache"), session("docs")]) == ["fix cache", "docs     "])
   }
 
+  /// A terminal draws a common emoji in two columns, and the emoji is two UTF-16 units.
+  @Test(arguments: [("🚀", "🚀  "), ("❤️", "❤️  "), ("🚀 a", "🚀 a"), ("🚀🚀🚀🚀", "🚀🚀🚀🚀")])
+  func anEmojiNameTakesTheColumnsThatATerminalDraws(_ name: String, _ cell: String) {
+    let width = max(4, cell.utf16.count)
+
+    #expect(
+      sessionNameColumn([session(name), session("docs")])
+        == [cell, "docs" + String(repeating: " ", count: width - 4)])
+  }
+
+  @Test func aLocalNameThatLooksRemoteIsPrintedAsItIs() {
+    #expect(
+      sessionNameColumn([session("deploy @mini"), session("a", host: "mini")]) == ["deploy @mini", "a @mini     "])
+  }
+
   // MARK: Remote sessions
 
   @Test func aRemoteNameIsFollowedByItsHost() {
@@ -48,13 +63,14 @@ private let longName = "abcdefghijklmnopqrstuvwxyz0123456789"
     #expect(sessionNameColumn([session(longName, host: host)]) == ["abcdefghijk… @\(host)"])
   }
 
-  /// Each of these emoji is one `Character` and several UTF-16 units, so a width counted in UTF-16 units differs.
+  /// Each of these emoji is one `Character` and five UTF-16 units, so padding to a width in characters would cut the
+  /// host.
   @Test func aRemoteEmojiNameThatSetsTheWidthKeepsItsWholeMarker() {
     let name = String(repeating: "👩‍💻", count: 10)
 
     let cells = sessionNameColumn([session(name, host: "devbox"), session("docs")])
 
-    #expect(cells == ["\(name) @devbox", "docs" + String(repeating: " ", count: 14)])
+    #expect(cells == ["\(name) @devbox", "docs" + String(repeating: " ", count: 54)])
   }
 
   // MARK: Lists
@@ -70,7 +86,7 @@ private let longName = "abcdefghijklmnopqrstuvwxyz0123456789"
 
     let labels = ["zeta", "api @mini", "abcdefghijk… @\(host)", "👩‍💻 pairing", "abcdefghijklmnopqrstuvwxyz0…"]
     #expect(cells.map { $0.trimmingCharacters(in: .whitespaces) } == labels)
-    #expect(cells.map(\.count) == Array(repeating: 46, count: sessions.count))
+    #expect(cells.map(\.utf16.count) == Array(repeating: 46, count: sessions.count))
   }
 
   @Test func anEmptyListGivesNoCells() {
