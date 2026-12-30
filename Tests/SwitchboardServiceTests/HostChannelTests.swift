@@ -1165,26 +1165,41 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
     }
   }
 
-  /// A deadline that comes before the limit of the handshake says nothing about the host, so the next command tries
-  /// again.
-  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-  func aGitCommandWhoseShellShakesNoHandsInTimeFailsAndTheNextRunsWhereTheHostAllows(deadlineFirst: Bool) throws {
-    try withLink(channelSeconds: deadlineFirst ? HostTimeouts.sshHelperSeconds : 1) { bench in
+  /// What ended the wait for the handshake of a git shell that the host never answers.
+  enum Cut: String, CaseIterable, Sendable {
+    case theHandshakeLimit, itsDeadline, itsDeadlineAfterAWaitForASession
+  }
+
+  /// A command that waited for a session can have too little time left for any host to answer, so the next command
+  /// tries again.
+  @Test(.timeLimit(.minutes(1)), arguments: Cut.allCases)
+  func aGitCommandWhoseShellShakesNoHandsInTimeFailsAndTheNextRunsWhereTheHostAllows(cut: Cut) throws {
+    try withLink(channelSeconds: cut == .theHandshakeLimit ? 1 : HostTimeouts.sshHelperSeconds) { bench in
       let master = try bench.connect()
       let git = try CountedProgram("git", in: bench)
+      let held = cut == .itsDeadlineAfterAWaitForASession ? try fill(.read, in: bench) : []
       let used = shellQuote("\(bench.home.path)/used")
       try bench.interceptChannels("if mkdir \(used) 2>/dev/null; then /bin/cat >/dev/null; exit; fi\n\(bench.passOn)")
 
-      let machine = deadlineFirst ? bench.link.machine(slack: 1, check: nil) : bench.link.machine
-      let outcome = try Flight(machine, git.path, ["status"], timeout: deadlineFirst ? 0.5 : 30).wait()
+      let machine = cut == .theHandshakeLimit ? bench.link.machine : bench.link.machine(slack: 1, check: nil)
+      let flight = Flight(machine, git.path, ["status"], timeout: cut == .theHandshakeLimit ? 30 : 0.5)
+      var waited = true
+      if let first = held.first {
+        waited = git.waits(flight)
+        // A git shell that ended leaves no idle shell, so the waiting command opens one.
+        kill(try #require(first.program.shells.first), SIGKILL)
+      }
+      let outcome = try flight.wait()
       let ranBefore = git.shells
       try git.run("status")
+      for (program, _) in held { try program.release() }
 
+      #expect(waited)
       #expect {
         try outcome.get()
       } throws: { "\($0)".contains("opened no second session") }
       #expect(ranBefore.isEmpty)
-      if deadlineFirst {
+      if cut == .itsDeadlineAfterAWaitForASession {
         #expect(bench.intercepted.count == 2)
         #expect(git.shells == [try #require(bench.intercepted.last)])
       } else {

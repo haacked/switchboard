@@ -46,8 +46,8 @@ final class HostChannels: @unchecked Sendable {
     case shared
     /// An open shell that no other command uses.
     case idle(any HostShell)
-    /// The command may open one shell.
-    case new
+    /// The command may open one shell. `waited` says whether it first waited for a session.
+    case new(waited: Bool)
   }
 
   private let host: String
@@ -79,8 +79,9 @@ final class HostChannels: @unchecked Sendable {
   /// the sessions of `use` are at their limit. It runs `body` with `shared`, the shell of the connection's ssh master,
   /// when the new shell does not start or ends before its handshake. It throws, and does not run `body`, when the
   /// connection ends first, when `deadline` passes before a session of `use` is free, and when no handshake comes
-  /// within `handshakeSeconds` or by `deadline`, whichever is first. After the host refused a git shell, or let the
-  /// whole `handshakeSeconds` pass, git commands run with `shared` for `retryMs`, unless a git shell is idle.
+  /// within `handshakeSeconds` or by `deadline`, whichever is first. After the host refused a git shell, or gave no
+  /// handshake in the whole `handshakeSeconds` or by the deadline of a command that did not wait for a session, git
+  /// commands run with `shared` for `retryMs`, unless a git shell is idle.
   func withShell<T>(
     for use: HostChannelUse, until deadline: Date?, shared: any HostShell, start: Start,
     _ body: (any HostShell) throws -> T
@@ -89,9 +90,9 @@ final class HostChannels: @unchecked Sendable {
     switch try place(for: use, until: deadline) {
     case .shared: return try body(shared)
     case .idle(let idle): shell = idle
-    case .new:
+    case .new(let waited):
       do {
-        shell = try openShell(for: use, beside: shared, until: deadline, start: start)
+        shell = try openShell(for: use, beside: shared, until: deadline, afterWait: waited, start: start)
       } catch {
         if error is HostShellRefused { backOff(use) }
         state.withLock { endUse(use) }
@@ -108,7 +109,7 @@ final class HostChannels: @unchecked Sendable {
   /// Starts a shell and waits for its handshake. It throws `HostShellRefused` when the shell does not start or ends
   /// first.
   private func openShell(
-    for use: HostChannelUse, beside shared: any HostShell, until deadline: Date?, start: Start
+    for use: HostChannelUse, beside shared: any HostShell, until deadline: Date?, afterWait waited: Bool, start: Start
   ) throws -> any HostShell {
     let settled = DispatchSemaphore(value: 0)
     let closeReason = OSAllocatedUnfairLock(initialState: "")
@@ -131,8 +132,8 @@ final class HostChannels: @unchecked Sendable {
       // then. The shell went through this link's master when that one still runs.
       guard !state.withLock({ ended }), shared.isRunning else { throw dropped }
       guard settledInTime else {
-        // A deadline that cut the wait short says nothing about the host.
-        if seconds >= handshakeSeconds { backOff(use) }
+        // A command that waited for a session can have too little time left for any host to answer.
+        if seconds >= handshakeSeconds || !waited { backOff(use) }
         throw APIError("\(host) opened no second session within \(Int(seconds)) s")
       }
       guard shell.ready != nil else { throw HostShellRefused(reason: closeReason.withLock { $0 }) }
@@ -148,6 +149,7 @@ final class HostChannels: @unchecked Sendable {
     defer { dead.forEach { $0.close() } }
     state.lock()
     defer { state.unlock() }
+    var waited = false
     while true {
       if ended { throw dropped }
       if let deadline, Date() >= deadline {
@@ -162,10 +164,11 @@ final class HostChannels: @unchecked Sendable {
       closing.removeAll { !$0.shell.isRunning }
       if running[use, default: 0] + closing.filter({ $0.use == use }).count < use.limit {
         running[use, default: 0] += 1
-        return .new
+        return .new(waited: waited)
       }
       // Nothing reports the end of a closed shell's process, so the wait looks again every 50 ms while one runs.
       let wake = closing.isEmpty ? Date.distantFuture : Date().addingTimeInterval(0.05)
+      waited = true
       _ = state.wait(until: min(deadline ?? .distantFuture, wake))
     }
   }
