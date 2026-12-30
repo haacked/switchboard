@@ -4368,8 +4368,8 @@ public final class Service {
   /// Deletes the branch's ref at the checked tip, so git refuses when a commit landed after the check.
   func deleteBranchRef(_ repo: String, _ branch: (name: String, tip: String), at site: any SessionSite) throws {
     _ = try gitOutput(repo, ["update-ref", "-d", "refs/heads/\(branch.name)", branch.tip], at: site, limit: .unlimited)
-    // `update-ref` leaves the upstream settings that `branch -D` removes. A later branch of the same name would track the old one.
-    _ = try? gitOutput(repo, ["config", "--remove-section", "branch.\(branch.name)"], at: site, limit: .unlimited)
+    // `update-ref` leaves the upstream settings that `branch -D` removes.
+    removeBranchConfig(repo, branch.name, at: site)
   }
 
   /// Another session that runs in the session's folder, or in a folder inside it, at the session's site, as

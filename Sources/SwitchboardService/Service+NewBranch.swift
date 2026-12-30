@@ -37,7 +37,7 @@ extension Service {
   /// delete the base.
   func makeBranch(_ branch: String, base: String?, in repo: String, at site: any SessionSite) throws {
     guard base == nil, let remote = try remoteHolding(branch, of: repo, at: site) else {
-      _ = try gitOutput(repo, ["branch", "--", branch, base ?? "HEAD"], at: site, limit: .unlimited)
+      try createBranch(branch, from: base ?? "HEAD", in: repo, at: site)
       return
     }
     let tracking = "refs/remotes/\(remote)/\(branch)"
@@ -49,19 +49,37 @@ extension Service {
     _ = try gitOutput(repo, ["branch", "--no-track", "--", branch, tracking], at: site, limit: .unlimited)
     do {
       let track = ["branch", "--set-upstream-to=\(tracking)", "--", branch]
-      guard try runGit(repo, track, at: site, limit: .unlimited).status != 0 else { return }
+      let tracked = try writeGitConfig(repo, track, at: site)
+      guard tracked.status != 0 else { return }
+      guard !Self.configLocked(tracked) else { throw Self.gitFailure(track, tracked) }
       // git tracks only a branch that the remote's fetch refspec maps, and a single-branch clone maps only one.
-      _ = try gitOutput(repo, ["remote", "set-branches", "--add", remote, branch], at: site, limit: .unlimited)
-      _ = try gitOutput(repo, track, at: site, limit: .unlimited)
+      for args in [["remote", "set-branches", "--add", remote, branch], track] {
+        let r = try writeGitConfig(repo, args, at: site)
+        guard r.status == 0 else { throw Self.gitFailure(args, r) }
+      }
     } catch {
       deleteNewBranch(branch, in: repo, at: site)
       throw error
     }
   }
 
+  /// Makes the local branch at `start`. git gives it an upstream when `start` is a remote-tracking branch.
+  private func createBranch(_ branch: String, from start: String, in repo: String, at site: any SessionSite) throws {
+    let args = ["branch", "--", branch, start]
+    // When the config is locked, git makes the branch and then fails to write its upstream, so only `--force` can
+    // run again.
+    let made = try writeGitConfig(repo, args, retry: ["branch", "--force", "--", branch, start], at: site)
+    guard made.status != 0 else { return }
+    if Self.configLocked(made) { deleteNewBranch(branch, in: repo, at: site) }
+    throw Self.gitFailure(args, made)
+  }
+
   /// Deletes a branch that this start made. git refuses when a worktree has it checked out.
   func deleteNewBranch(_ branch: String, in repo: String, at site: any SessionSite) {
-    _ = try? gitOutput(repo, ["branch", "-D", "--", branch], at: site, limit: .unlimited)
+    guard let deleted = try? runGit(repo, ["branch", "-D", "--", branch], at: site, limit: .unlimited),
+      deleted.status == 0, Self.configLocked(deleted)
+    else { return }
+    removeBranchConfig(repo, branch, at: site)
   }
 
   private func unknownStart(_ branch: String, _ reason: String) -> APIError {

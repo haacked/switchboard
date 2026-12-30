@@ -62,8 +62,15 @@ extension Service {
       let restored = try runGit(
         repo, ["update-ref", "refs/heads/\(kept.name)", kept.tip, ""], at: site, limit: .unlimited)
       if restored.status == 0 {
-        for (key, value) in kept.config {
-          _ = try? gitOutput(repo, ["config", "--local", "--add", key, value], at: site, limit: .unlimited)
+        // Supacode's `git branch -D` leaves the settings in a locked config, and `--add` would repeat them.
+        if removeBranchConfig(repo, kept.name, at: site) {
+          for (key, value) in kept.config {
+            let added = try? writeGitConfig(repo, ["config", "--local", "--add", key, value], at: site)
+            if let added, Self.configLocked(added) {
+              logLine("sbd couldn't restore the settings of \(kept.name) in \(repo): \(added.problem)")
+              break
+            }
+          }
         }
       } else if try !branchExists(repo, kept.name, at: site) {
         throw APIError("sbd couldn't restore \(kept.name) at \(kept.tip): \(restored.problem)")
