@@ -1248,16 +1248,11 @@ public final class Service {
   /// Takes the steps that `request` needs before it acts, then runs `body`
   /// on the state queue.
   func prepared<T>(_ request: Request, origin: RequestOrigin, _ body: () throws -> T) throws -> T {
-    let limit = HostReadLimit(seconds: config.hostReadSeconds)
-    let hostRead = try readHost(for: request, within: limit)
-    if Service.settles.contains(request.op), let id = try? queue.sync(execute: { try messaged(request) }) {
-      if hostRead == nil {
-        settle(id)
-      } else if hostRead?.snapshot != nil {
-        // Each check of the pane runs a command on the host. A claude that is still starting gets its message later,
-        // and so does one whose host gave no answer.
-        try? limit.run("the wait for claude") { [self] in settle(id) }
-      }
+    let hostRead = try readHost(for: request)
+    if hostRead == nil, Service.settles.contains(request.op),
+      let id = try? queue.sync(execute: { try messaged(request) })
+    {
+      settle(id)
     }
     // The app sends `open` with `terminals` to show a session, which must not wait.
     if request.op == "open", request.args["terminals"]?.bool != true { awaitExit(request.args) }
@@ -1312,29 +1307,30 @@ public final class Service {
     return try openWait(id, waitId).holder
   }
 
-  /// For a request that acts on a session on a host: waits for the host, then reads its panes and processes.
-  /// It throws the reason when the host is not ready or the read got no answer. A `send` does not fail then,
-  /// because it queues its message: its snapshot is nil, so the session reads `.unknown`. Nor does an `open` on a
-  /// hogli site whose link is not connected, which queues its start until the box runs. A `screen` reads no
-  /// snapshot, so it only waits for the host and returns nil. It returns nil for any other request. The wait and the
-  /// read together count as unanswered once `limit` passed, and a reconcile that already began runs on. It runs off the
-  /// state queue.
-  private func readHost(
-    for request: Request, within limit: HostReadLimit
-  ) throws -> (site: SiteKey, snapshot: Snapshot?)? {
+  /// For a request that acts on a session on a host: waits for the host and for a starting claude that the request can
+  /// message, then reads the host's panes and processes. It throws the reason when the host is not ready or the read
+  /// got no answer. A `send` does not fail then, because it queues its message: its snapshot is nil, so the session
+  /// reads `.unknown`. Nor does an `open` on a hogli site whose link is not connected, which queues its start until the
+  /// box runs. A `screen` reads no snapshot, so it only waits for the host and returns nil. It returns nil for any
+  /// other request. The waits and the read together count as unanswered after `Config.hostReadSeconds`, and a reconcile
+  /// that already began runs on. It runs off the state queue.
+  private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
     guard Service.needsHost.contains(request.op) else { return nil }
     let found: (id: String, key: SiteKey)? = queue.sync {
       guard let id = try? lookup(request.args), let key = entries[id]?.session.siteKey else { return nil }
       return (id, key)
     }
     guard let (id, key) = found else { return nil }
+    let limit = HostReadLimit(seconds: config.hostReadSeconds)
     let readsPanes = request.op != "screen"
+    let settles = Service.settles.contains(request.op)
     do {
       let read = try limit.run("the read of \(key.host)'s sessions") { [self] () -> Snapshot? in
         let site = try queue.sync { try site(of: id) }
         return try withSiteUse(site) {
           try awaitSite(site, within: limit)
           guard readsPanes else { return nil }
+          if settles { settle(id, within: limit) }
           try limit.requireTime()
           return try readSnapshot(onSite: key)
         }
@@ -4582,11 +4578,14 @@ public final class Service {
   }
 
   /// Returns once the session's claude is live, or its Claude pane is dead
-  /// or missing, or after 5 s. It checks one pane, without a snapshot.
-  private func settle(_ id: String) {
+  /// or missing, or after 5 s. It checks one pane, without a snapshot. Once `limit` passed, it starts no check.
+  private func settle(_ id: String, within limit: HostReadLimit? = nil) {
     let name = paneName(id, .claude)
     guard let terminals = queue.sync(execute: { try? site(of: id).terminals() }) else { return }
-    poll(seconds: 5) { queue.sync(execute: { entries[id]?.facts.live ?? true }) || terminals.isDead(name) != false }
+    poll(seconds: 5) {
+      queue.sync(execute: { entries[id]?.facts.live ?? true }) || limit?.hasPassed == true
+        || terminals.isDead(name) != false
+    }
   }
 
   /// Returns once the Claude pane of a session whose claude is exiting is dead, or after `stopWaitSeconds`. `open`

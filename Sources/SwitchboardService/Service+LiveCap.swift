@@ -160,6 +160,9 @@ extension Service {
   /// Whether sbd has to read the site before it can run or drop the session's queued start.
   func queuedStartNeedsRead(_ e: Entry) -> Bool { e.queuedSince != nil && claudeState(e.session.id) != .stopped }
 
+  /// Whether sbd has to read the site before it can deliver the session's waiting message or start claude for it.
+  func pendingNeedsRead(_ e: Entry) -> Bool { !e.pending.isEmpty && claudeState(e.session.id) != .stopped }
+
   /// Runs each site's live plan: it starts the queued starts that have a slot
   /// and stops the idle sessions that make room for the rest. The tick calls
   /// it after it reads the processes.

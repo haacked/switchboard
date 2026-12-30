@@ -30,8 +30,9 @@ struct HostReadLimit: Sendable {
   /// Runs `body` on its own thread and returns its result or throws its error. It throws an error that names `what`
   /// when `body` does not end by the deadline, and does not start `body` once the deadline passed.
   func run<T: Sendable>(_ what: String, _ body: @escaping @Sendable () throws -> T) throws -> T {
-    if hasPassed { throw missed(what) }
     let read = LargeStackThread.run(until: deadline) { [self] () -> Result<T, any Error>? in
+      // The thread can begin after the deadline.
+      if hasPassed { return nil }
       let value = Result { try body() }
       // A gated machine answers nil, false, or none after the deadline, so a late result can be cut short.
       return hasPassed ? nil : value

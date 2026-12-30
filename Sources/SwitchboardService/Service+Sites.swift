@@ -354,8 +354,8 @@ extension Service {
   /// Connects each host that a session needs and whose link is disconnected. It records `link_down` for the
   /// sessions of each host that sbd has not read on the link's current connection. For a connected host, it
   /// starts the reconcile when the connection has none, and otherwise reads the panes and processes when the
-  /// host has a started session, a queued start whose claude sbd can't tell to be stopped, or a waiting message of a
-  /// session that sbd can't read. Both run off the state queue, one at a time per host. `tick` and `load` call it.
+  /// host has a started session, or a queued start or a waiting message whose claude sbd can't tell to be stopped.
+  /// Both run off the state queue, one at a time per host. `tick` and `load` call it.
   func superviseSites(now: Int64) {
     var atSites: [SiteKey: [Entry]] = [:]
     for e in entries.values {
@@ -411,7 +411,7 @@ extension Service {
       // The commands of a box's creation run on the same shell, and no session can start there until it ends.
       guard !creationOwns(key),
         sessions.contains(where: {
-          $0.session.started || queuedStartNeedsRead($0) || (!$0.pending.isEmpty && isUnread($0.session.id))
+          $0.session.started || queuedStartNeedsRead($0) || pendingNeedsRead($0)
         })
       else {
         continue
