@@ -58,13 +58,6 @@ private func watched(
     facts: facts)
 }
 
-private func remoteSession(_ id: String, cwd: String = "/srv/repo", host: String? = "mini") -> Session {
-  var s = Session(id: id, name: id, cwd: cwd, claudeSessionId: "u-\(id)", created: 5)
-  s.host = host
-  s.started = true
-  return s
-}
-
 private func withBench(scripts: Bool = true, _ body: (SiteBench) throws -> Void) throws {
   let b = try SiteBench(scripts: scripts)
   defer { b.close() }

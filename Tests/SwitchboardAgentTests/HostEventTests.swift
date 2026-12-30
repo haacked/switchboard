@@ -187,6 +187,19 @@ private let clock: UInt64 = 1_794_355_200_000_000_000
     #expect(order.flush().isEmpty)
   }
 
+  /// The lowest id arrives second, at 1,050. A `dueAt` of nil stands for a caller that does not wait for the window.
+  @Test(arguments: [(nil, [0, 1, 2]), (1_260, []), (1_300, [0, 1]), (1_350, [0, 1, 2])] as [(Int64?, [Int])])
+  func releaseLowestReleasesOneEventAtATimeInIdOrder(dueAt: Int64?, released: [Int]) throws {
+    var order = HostEventOrder()
+    let ids = try ([0, 10_000_000, 20_000_000] as [UInt64]).map { try eventId(clock + $0) }
+    for (index, at) in [(1, 1_000), (0, 1_050), (2, 1_100)] as [(Int, Int64)] { order.add(ids[index], at: at) }
+
+    let left = (0..<3).compactMap { _ in order.releaseLowest(dueAt: dueAt) }
+
+    #expect(left == released.map { ids[$0] })
+    #expect(order.lowest == (released.count < 3 ? ids[released.count] : nil))
+  }
+
   @Test func eventsThatArriveInReverseOrderLeaveInIdOrder() throws {
     var order = HostEventOrder()
     let a = try eventId(clock)

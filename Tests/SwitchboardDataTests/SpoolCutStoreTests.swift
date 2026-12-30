@@ -40,15 +40,16 @@ private func stop(_ session: String) -> Event { Event(session: session, t: 1_000
     }
   }
 
-  @Test func aRemovedSessionIsListedOnlyForItsHost() throws {
+  @Test func aRemovedSessionIsKnownOnlyForItsHost() throws {
     try withStore { store in
       try store.recordRemovedHostSession("gone", host: "mini")
       try store.recordRemovedHostSession("gone", host: "mini")
       try store.recordRemovedHostSession("left", host: "other")
 
-      #expect(try store.removedHostSessions(host: "mini") == ["gone"])
-      #expect(try store.removedHostSessions(host: "other") == ["left"])
-      #expect(try store.removedHostSessions(host: "third").isEmpty)
+      #expect(try store.isRemovedHostSession("gone", host: "mini"))
+      #expect(try !store.isRemovedHostSession("left", host: "mini"))
+      #expect(try store.isRemovedHostSession("left", host: "other"))
+      #expect(try !store.isRemovedHostSession("gone", host: "other"))
     }
   }
 
@@ -57,7 +58,7 @@ private func stop(_ session: String) -> Event { Event(session: session, t: 1_000
     defer { try? FileManager.default.removeItem(atPath: dir) }
     try Store(path: "\(dir)/sb.db").recordRemovedHostSession("gone", host: "mini")
 
-    #expect(try Store(path: "\(dir)/sb.db").removedHostSessions(host: "mini") == ["gone"])
+    #expect(try Store(path: "\(dir)/sb.db").isRemovedHostSession("gone", host: "mini"))
   }
 
   /// A recorded line that stays in the spool is read again on each reconnect. Its id must stay recorded, however
