@@ -76,7 +76,10 @@ extension Service {
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     try requireRead(id)
     try requireFolder(session)
-    guard claudeState(id) == .stopped else { throw APIError("\(id) is already running") }
+    let state = claudeState(id)
+    // The link can drop after the checks above. Only `HostUnread` makes a queued start keep its place.
+    if state == .unknown { try requireRead(id) }
+    guard state == .stopped else { throw APIError("\(id) is already running") }
     try requireResumedFolder(session)
     let check = launchCheck(id)
     if let refusal = check.refusal { throw APIError("\(mention(id)) can't start: \(refusal)") }
