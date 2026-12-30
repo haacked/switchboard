@@ -70,12 +70,12 @@ extension Service {
     try withSiteUse(site) {
       try awaitSiteToStart(site)
       // A read of this Mac's panes that failed gives nil. The panes that sbd holds are then older than this request.
-      guard let snapshot = try freshSnapshot(of: session) else {
+      guard let read = try freshSnapshot(of: session) else {
         throw APIError("sbd couldn't read the panes of this Mac")
       }
       if session.host == nil { awaitMCPServers() }
       try queue.sync {
-        install(snapshot, of: session)
+        install(read, of: session)
         // The read can show the claude of a start whose answer got lost. The session can have changed during the read.
         guard let current = try sessionToStart(id, args.prompt) else { return }
         switch claudeState(id) {
@@ -84,7 +84,7 @@ extension Service {
         case .stopped, .unknown: break
         }
         // `install` drops the read when sbd started another pane at the site since it began.
-        let pane = paneRow(id, .claude) ?? snapshot.panes[Service.paneName(id, .claude)]
+        let pane = paneRow(id, .claude) ?? read.panes[Service.paneName(id, .claude)]
         if pane != nil, args.prompt?.isEmpty == false {
           throw APIError("its claude already started or ended, and may have had the first prompt")
         }
