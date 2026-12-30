@@ -176,11 +176,11 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
       #!/bin/sh
       case " $* " in
       *" new-session "*"-claude "*)
-        : >'\(reached)'
-        while [ -e '\(gate)' ]; do /bin/sleep 0.05; done
+        : >\(shellQuote(reached))
+        while [ -e \(shellQuote(gate)) ]; do /bin/sleep 0.05; done
         ;;
       esac
-      exec '\(tmux)' "$@"
+      exec \(shellQuote(tmux)) "$@"
 
       """)
     try sbd.startSbd()
@@ -206,13 +206,14 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
       FileManager.default.fileExists(atPath: reached)
     }
     // The held tmux blocks sbd's state queue, so a request to sbd here would wait until the start times out.
-    let answered = lost.answered
     lost.close()
+    // The close ends the read, so an answer here is one that the client read before the close.
+    let answer = lost.wait(5)
     try sbd.release("claude-start-gate")
     let made = try sbd.client.sessions().map(\.id)
     let again = try sbd.boxSb(command + ["--request-id", id])
 
-    #expect(!answered, "sbd answered the first new before its connection closed")
+    #expect(answer == nil, "sbd answered the first new before its connection closed: \(answer?.text ?? "")")
     #expect(made.count == 1, "\(made)")
     #expect(again.status == 0, "\(text(again))")
     #expect(JSON.parse(again.stdout)?["id"]?.string == made.first, "\(again.stdout)")
