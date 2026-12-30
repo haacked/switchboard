@@ -255,7 +255,7 @@ func statsAnswer(to query: String, merged: (Int) -> Int, reviewed: (Int) -> Int)
 
     let query = StatsBuckets.query(period, buckets: buckets, timeZone: StatsClock.losAngeles)
 
-    #expect(query.firstMatch(of: #/^\s*query\s+(\w+)/#).map { String($0.1) } == "UserStats", "\(query)")
+    #expect(GitHubUsage.queryName(query) == "UserStats", "\(query)")
   }
 
   @Test(arguments: StatsPeriod.allCases)

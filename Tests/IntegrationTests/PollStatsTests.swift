@@ -192,6 +192,25 @@ extension FakeGitHub {
     #expect(total(try sbd.pollStats(), "requests") - total(before, "requests") == seen.graphQL.count + seen.rest)
   }
 
+  /// Each GraphQL query has a row of its own, REST requests share one, and the rows add up to the totals.
+  @Test func theQueriesCountEveryRequestGitHubSaw() throws {
+    let github = try FakeGitHub()
+    let sbd = try withoutEvents(github)
+    _ = try sbd.session(in: StatsPR.charts.repo, branch: StatsPR.charts.branch)
+
+    try sbd.poll(all: true)
+
+    let seen = github.seen(since: (0, 0))
+    let stats = try sbd.pollStats()
+    let queries = try #require(stats["queries"]?.object)
+    var expected = Dictionary(
+      seen.graphQL.map { (GitHubUsage.queryName($0.query) ?? "no name", 1) }, uniquingKeysWith: +)
+    if seen.rest > 0 { expected["REST"] = seen.rest }
+    try #require(expected["Status"] != nil)
+    #expect(queries.mapValues { total($0, "requests") } == expected)
+    #expect(queries.values.map { total($0, "points") }.reduce(0, +) == total(stats, "points"))
+  }
+
   @Test func theTotalsMatchWhatEachPollReported() throws {
     let github = try FakeGitHub()
     let sbd = try withoutEvents(github)
@@ -305,7 +324,8 @@ extension FakeGitHub {
     for (trigger, owners) in stats["reads"]?.object ?? [:] {
       for (owner, s) in owners.object ?? [:] { rates.append(("\(trigger)/\(owner)", s)) }
     }
-    #expect(rates.count > 1)
+    for (name, q) in stats["queries"]?.object ?? [:] { rates.append(("query \(name)", q)) }
+    #expect(rates.count > 2)
     for (name, s) in rates {
       for key in ["requestsPerHour", "pointsPerHour"] {
         let rate = try #require(s[key]?.double, "\(name) has no \(key)")
@@ -335,5 +355,22 @@ extension FakeGitHub {
     let text = try sbd.sb("poll", "--stats")
 
     #expect(text.contains("poll haacked: 1 reads"))
+  }
+
+  @Test func statsWithoutJSONPrintEachQueryWithTheMostPointsFirst() throws {
+    let github = try FakeGitHub()
+    let sbd = try withoutEvents(github)
+    _ = try sbd.session(in: StatsPR.charts.repo, branch: StatsPR.charts.branch)
+    try sbd.poll(all: true)
+    try sbd.poll(all: true)
+    let ranked = try JSONCoding.convert(try sbd.pollStats(), to: GitHubUsage.Report.self).rankedQueries
+    try #require(ranked.count > 1)
+
+    let lines = try sbd.sb("poll", "--stats").split(separator: "\n").filter { $0.hasPrefix("  query ") }
+
+    #expect(
+      lines.map { line in String(line.prefix { $0 != "," }) }
+        == ranked.map { "  query \($0.name): \($0.rates.requests) requests" })
+    #expect(lines.allSatisfy { $0.contains(#/, \d+\.\d requests and \d+\.\d points an hour$/#) }, "\(lines)")
   }
 }

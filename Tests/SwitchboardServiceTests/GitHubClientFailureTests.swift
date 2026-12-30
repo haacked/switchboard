@@ -192,6 +192,102 @@ import Testing
     #expect(c.failure?.error == "bad github url https://[invalid")
   }
 
+  // MARK: The usage of each query
+
+  /// What `sb poll --stats` shows for each query, without the rates.
+  private func costs(_ c: GitHubClient) -> [String: GitHubUsage.Cost] {
+    (c.usageReport().queries ?? [:]).mapValues { GitHubUsage.Cost(requests: $0.requests, points: $0.points) }
+  }
+
+  private static let statusQuery = "query Status($ids: [ID!]!) { rateLimit { cost } }"
+  private static let answer = Data(#"{"data":{"rateLimit":{"cost":3}}}"#.utf8)
+
+  private func ask(_ c: GitHubClient, _ query: String = Self.statusQuery) {
+    var stats = GitHubPoller.Stats()
+    _ = try? c.request(query, [:], stats: &stats)
+  }
+
+  @Test func aGraphQLRequestCountsUnderItsQuery() throws {
+    let c = try client(gh: "echo token")
+    c.transport = { _ in (200, [:], Self.answer) }
+
+    ask(c)
+
+    #expect(costs(c) == ["Status": GitHubUsage.Cost(requests: 1, points: 3)])
+  }
+
+  @Test func theRetryAfterA401CountsUnderTheSameQuery() throws {
+    let c = try client(gh: "echo token")
+    var statuses = [401, 200]
+    c.transport = { _ in (statuses.removeFirst(), [:], Self.answer) }
+
+    ask(c)
+
+    #expect(costs(c) == ["Status": GitHubUsage.Cost(requests: 2, points: 3)])
+  }
+
+  @Test(arguments: [true, false])
+  func aFailedRequestCountsWithoutPoints(_ reachesGitHub: Bool) throws {
+    let c = try client(gh: "echo token")
+    c.transport = { _ in
+      guard reachesGitHub else { throw URLError(.notConnectedToInternet) }
+      return (502, [:], Data(#"{"message":"bad gateway"}"#.utf8))
+    }
+
+    ask(c)
+
+    #expect(costs(c) == ["Status": GitHubUsage.Cost(requests: 1, points: 0)])
+  }
+
+  /// sbd sends nothing while the quota is paused, so nothing counts.
+  @Test func aRequestDuringAPauseDoesNotCount() throws {
+    let c = try signedIn(headers: ["retry-after": "60"], message: "slow down") { 429 }
+
+    ask(c)
+    ask(c)
+
+    #expect(costs(c) == ["Status": GitHubUsage.Cost(requests: 1, points: 0)])
+  }
+
+  /// A REST read of a file named graphql is not a GraphQL query.
+  @Test(arguments: ["repos/acme/widgets", "repos/acme/widgets/contents/docs/graphql"])
+  func aRESTRequestCountsUnderREST(_ path: String) throws {
+    let c = try signedIn { 200 }
+    var stats = GitHubPoller.Stats()
+
+    _ = try c.send(try c.apiRequest(path), stats: &stats)
+
+    #expect(costs(c) == ["REST": GitHubUsage.Cost(requests: 1, points: 0)])
+  }
+
+  @Test func anEventStreamCountsUnderREST() throws {
+    let c = try signedIn { 200 }
+
+    _ = try c.streamRequest("events", idleTimeout: 60)
+
+    #expect(costs(c) == ["REST": GitHubUsage.Cost(requests: 1, points: 0)])
+  }
+
+  /// The totals and the rows count the same requests, whatever GitHub answered and whether the query has a name.
+  @Test func theQueriesAddUpToTheTotals() throws {
+    let c = try client(gh: "echo token")
+    var statuses = [200, 401, 200, 502, 200, 200]
+    c.transport = { _ in (statuses.removeFirst(), [:], Self.answer) }
+
+    for query in [Self.statusQuery, "query Base { x }", "query Viewer { x }", "query { viewer { login } }"] {
+      ask(c, query)
+    }
+    send(c)
+
+    try #require(statuses.isEmpty)
+    let report = c.usageReport()
+    let rows = costs(c).values
+    #expect(report.requests == 6)
+    #expect(report.points == 9)
+    #expect(rows.map(\.requests).reduce(0, +) == report.requests)
+    #expect(rows.map(\.points).reduce(0, +) == report.points)
+  }
+
   /// GitHub refuses a repo that the token can't read, while it answers the others.
   @Test(arguments: [403, 404]) func aRefusalOfOneRepoClearsTheFailure(status: Int) throws {
     var answer = 502
