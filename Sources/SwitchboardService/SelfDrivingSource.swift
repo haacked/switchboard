@@ -63,44 +63,19 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     let pass = LinkPass()
     let client = try SelfDrivingPoller.client(
       url: s.url, projectId: s.projectId, key: pass.key { try PostHogKey.read(security: s.security) })
-    func held(_ holder: ReportClaim) -> SelfDrivingStart {
-      Self.heldBy(Self.holder(holder, isYou: isKeyOwner(holder, client, s) == true))
-    }
     var detail = try SelfDrivingPoller.detail(client, id: id, s)
     guard detail.report.id.lowercased() == id else {
       throw APIError("PostHog answered report \(detail.report.id) for \(id), so sbd started nothing")
     }
     detail.report.posthogURL = SelfDriving.reportPage(detail.report, appURL: s.appURL, projectId: s.projectId)
     // The holder comes before the checkout, so a report that someone holds answers `heldBy` even without a checkout.
-    var takenFrom: WorkItemHolder?
-    if let takeover {
-      guard let holder = detail.holder else {
-        throw APIError("no one holds the report any more, so sbd took nothing over. Start it again")
-      }
-      guard holder.claimId == takeover else { return held(holder) }
-      switch isKeyOwner(holder, client, s) {
-      case true?:
-        return Self.heldBy(Self.holder(holder, isYou: true))
-      case nil:
-        throw APIError(
-          "sbd can't tell whether you hold this report, because PostHog doesn't name the key's owner among the organization's members, so it took nothing over"
-        )
-      case false?:
-        takenFrom = Self.holder(holder, isYou: false)
-      }
-    } else if detail.workState != "unclaimed" {
-      if let holder = detail.holder { return held(holder) }
-      throw SelfDrivingError(
-        code: .other,
-        message: "PostHog says the report is \(detail.workState ?? "in no known state"), so sbd didn't start a session")
+    let takenFrom: WorkItemHolder?
+    switch try claimable(detail, takeover: takeover, client, s) {
+    case .free: takenFrom = nil
+    case .takeOver(let holder): takenFrom = holder
+    case .held(let holder): return Self.heldBy(holder)
     }
-    let branch = SelfDriving.branch(for: detail.report, prefix: service.config.branchPrefix)
-    let repo = try service.worktreeCheckout(of: detail.report.validRepoSlug, path: path, branch: branch)
-    let request = NewSession(
-      path: repo, branch: branch, name: SelfDriving.sessionName(for: detail.report), worktree: true,
-      prompt: SelfDriving.sessionPrompt(detail, preset: preset), group: groupId, manualMode: true)
-    // `newSession` makes the same check, but only after the claim, which a takeover takes from its holder.
-    _ = try service.queue.sync { try service.codexFolderForNew(request) }
+    let request = try localRequest(detail, path: path, group: groupId, preset: preset)
     var link = ItemLink(
       source: SelfDriving.sourceId, itemId: id, server: s.url, state: .starting, createdMs: nowMs())
     link.project = s.projectId
@@ -133,10 +108,62 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
       if (error as? SelfDrivingError)?.isClaimConflict == true,
         let holder = try SelfDrivingPoller.detail(client, id: id, s).holder
       {
-        return held(holder)
+        return Self.heldBy(Self.holder(holder, isYou: isKeyOwner(holder, client, s) == true))
       }
       throw error
     }
+  }
+
+  /// What a start may do with the report's claim.
+  private enum Claimable {
+    case free
+    case takeOver(WorkItemHolder)
+    case held(WorkItemHolder)
+  }
+
+  /// Decides from the report's holder whether the start may claim the report. `takeover` is the id of the claim that a
+  /// takeover replaces, which must be the active claim of someone other than the key's owner.
+  private func claimable(
+    _ detail: InboxReportDetail, takeover: String?, _ client: PostHogClient, _ s: SelfDrivingSettings
+  ) throws -> Claimable {
+    func held(_ holder: ReportClaim) -> Claimable {
+      .held(Self.holder(holder, isYou: isKeyOwner(holder, client, s) == true))
+    }
+    guard let takeover else {
+      if detail.workState == "unclaimed" { return .free }
+      if let holder = detail.holder { return held(holder) }
+      throw SelfDrivingError(
+        code: .other,
+        message: "PostHog says the report is \(detail.workState ?? "in no known state"), so sbd didn't start a session")
+    }
+    guard let holder = detail.holder else {
+      throw APIError("no one holds the report any more, so sbd took nothing over. Start it again")
+    }
+    guard holder.claimId == takeover else { return held(holder) }
+    switch isKeyOwner(holder, client, s) {
+    case true?:
+      return .held(Self.holder(holder, isYou: true))
+    case nil:
+      throw APIError(
+        "sbd can't tell whether you hold this report, because PostHog doesn't name the key's owner among the organization's members, so it took nothing over"
+      )
+    case false?:
+      return .takeOver(Self.holder(holder, isYou: false))
+    }
+  }
+
+  /// The request for a session on this Mac, whose checkout can take the report's branch.
+  private func localRequest(_ detail: InboxReportDetail, path: String?, group: String?, preset: IssuePreset) throws
+    -> NewSession
+  {
+    let branch = SelfDriving.branch(for: detail.report, prefix: service.config.branchPrefix)
+    let repo = try service.worktreeCheckout(of: detail.report.validRepoSlug, path: path, branch: branch)
+    let request = NewSession(
+      path: repo, branch: branch, name: SelfDriving.sessionName(for: detail.report), worktree: true,
+      prompt: SelfDriving.sessionPrompt(detail, preset: preset), group: group, manualMode: true)
+    // `newSession` makes the same check, but only after the claim, which a takeover takes from its holder.
+    _ = try service.queue.sync { try service.codexFolderForNew(request) }
+    return request
   }
 
   private static func holder(_ holder: ReportClaim, isYou: Bool) -> WorkItemHolder {
