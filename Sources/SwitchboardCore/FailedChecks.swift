@@ -41,7 +41,8 @@ public struct ApprovalGap: Codable, Equatable, Sendable {
   public var checks: [String]
   /// The rollup state of the other checks: SUCCESS or PENDING. nil when the commit has no other check.
   public var others: String?
-  /// true when sbd read the open PR's status after this, so the other checks can have changed since. nil otherwise.
+  /// true when sbd read the open PR's status after this and that read doesn't show that the same checks fail, so the
+  /// other checks can have changed since. nil otherwise.
   public var isOld: Bool?
   /// The owners that the checks require, from the text of their check runs. At least one waits. The list lacks the
   /// owners of a check whose text sbd can't read. nil when sbd can't read any owner, and in events that an older sbd
@@ -67,12 +68,25 @@ extension GitHub {
   /// The commit status states that make GitHub's rollup fail.
   static let failingStatuses = ["ERROR", "FAILURE"]
 
+  /// The states of a list such as `checkRunCountsByState` with a count above 0. nil when `json` is not a list of
+  /// counts.
+  static func checkCounts(_ json: JSON?) -> [String: Int]? {
+    guard let list = json?.array else { return nil }
+    var out: [String: Int] = [:]
+    for item in list {
+      guard let state = item["state"]?.string, let count = item["count"]?.int else { return nil }
+      if count > 0 { out[state, default: 0] += count }
+    }
+    return out
+  }
+
   private static let suiteNodes = """
     nodes {
       databaseId @include(if: $approval)
       app @include(if: $approval) { databaseId }
       status @include(if: $approval)
       conclusion @include(if: $approval)
+      updatedAt @include(if: $approval)
       workflowRun @include(if: $approval) { event workflow { databaseId } }
       all: checkRuns(first: 100) @include(if: $approval) {
         pageInfo { hasNextPage }
@@ -103,6 +117,7 @@ extension GitHub {
       nodes(ids: $ids) {
         ... on PullRequest {
           id
+          baseRefName
           commits(last: 1) {
             nodes {
               commit {
@@ -140,11 +155,13 @@ extension GitHub {
     return ApprovalGap.failures(commit, suites, approvalChecks) != nil
   }
 
-  /// One node of a failed checks response: the head commit and rollup state that the read saw, and the checks. nil
-  /// when the node isn't a PR or lacks the counts. `approvalChecks` names the repo's approval checks.
+  /// One node of a failed checks response: the head commit, rollup state, and base branch that the read saw, the
+  /// checks, and the commit's mark, which only a response with `$approval` can have. GitHub decides each check's
+  /// `required` against the base branch. nil when the node isn't a PR or lacks the counts. `approvalChecks` names the
+  /// repo's approval checks.
   public static func parseFailedChecks(
     _ node: JSON, approvalChecks: [String] = []
-  ) -> (head: String, checks: String?, read: FailedChecks)? {
+  ) -> (head: String, checks: String?, base: String?, read: FailedChecks, mark: CheckMark?)? {
     guard node["id"]?.string != nil, let commit = nodes(node["commits"]).first?["commit"],
       let head = commit["oid"]?.string, let contexts = commit["statusCheckRollup"]?["contexts"],
       let runs = contexts["checkRunCountsByState"]?.array, let statuses = contexts["statusContextCountsByState"]?.array
@@ -162,8 +179,8 @@ extension GitHub {
       && count(statuses, failingStatuses) == 0
     let approval = ApprovalGap(commit, suites: suites, approvalChecks: approvalChecks)
     return (
-      head, commit["statusCheckRollup"]?["state"]?.string,
-      FailedChecks(failed: failed, onlyCancelled: onlyCancelled, approval: approval)
+      head, commit["statusCheckRollup"]?["state"]?.string, node["baseRefName"]?.string,
+      FailedChecks(failed: failed, onlyCancelled: onlyCancelled, approval: approval), CheckMark(commit: commit)
     )
   }
 
@@ -221,8 +238,8 @@ extension ApprovalGap {
     let names = failed.compactMap { $0["context"]?.string }
     guard ChecksRollup(commit["statusCheckRollup"]?["state"]?.string) == .failed,
       let contexts = commit["statusCheckRollup"]?["contexts"],
-      let runs = counts(contexts["checkRunCountsByState"]),
-      let statuses = counts(contexts["statusContextCountsByState"]),
+      let runs = GitHub.checkCounts(contexts["checkRunCountsByState"]),
+      let statuses = GitHub.checkCounts(contexts["statusContextCountsByState"]),
       total(runs, GitHub.failingConclusions) + total(statuses, GitHub.failingStatuses) > 0,
       suites.flatMap(\.failures).allSatisfy({
         missingConclusions.contains($0.conclusion ?? "") && approvalChecks.contains($0.name)
@@ -235,17 +252,6 @@ extension ApprovalGap {
 
   private static func total(_ counts: [String: Int], _ states: [String]) -> Int {
     states.reduce(0) { $0 + counts[$1, default: 0] }
-  }
-
-  /// The states with a count above 0, or nil when `json` is not a list of counts.
-  private static func counts(_ json: JSON?) -> [String: Int]? {
-    guard let list = json?.array else { return nil }
-    var out: [String: Int] = [:]
-    for item in list {
-      guard let state = item["state"]?.string, let count = item["count"]?.int else { return nil }
-      if count > 0 { out[state, default: 0] += count }
-    }
-    return out
   }
 
   /// A check suite of the commit.

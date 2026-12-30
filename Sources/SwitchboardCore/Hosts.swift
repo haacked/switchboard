@@ -252,12 +252,12 @@ public struct HostCheck: Codable, Equatable, Sendable {
     2 * HostTimeouts.coderSeconds + 2 * HostTimeouts.checkSeconds + HostTimeouts.slackSeconds
 
   /// How long `sb host setup` waits for sbd's answer. Setup runs doctor's steps, and before them a `coder list`, the
-  /// box's start and the wait for its link, the search for tmux and its install, and the two scripts and the socket
-  /// forward of the automatic setup.
+  /// box's start and the wait for its link, the search for tmux, the ssh session for its install and the install, and
+  /// the two scripts and the socket forward of the automatic setup.
   public static func setupSeconds(hostWaitSeconds: Double) -> Double {
     let t = HostTimeouts.self
     return doctorSeconds + t.coderSeconds + t.boxStartSeconds + hostWaitSeconds + t.checkSeconds
-      + t.tmuxInstallSeconds + 2 * t.setupScriptSeconds + t.sshHelperSeconds
+      + t.tmuxInstallSeconds + 2 * t.setupScriptSeconds + 2 * t.sshHelperSeconds
   }
 
   public init(_ check: String, _ result: Result, _ detail: String) {
@@ -279,7 +279,8 @@ public enum HostTimeouts {
   public static let boxStartSeconds = 1200.0
   /// Each of the two scripts of the automatic setup on the host.
   public static let setupScriptSeconds = 20.0
-  /// `ssh -G`, `ssh -O check`, and the `ssh -O forward` of the automatic setup.
+  /// `ssh -G`, `ssh -O check`, the `ssh -O forward` of the automatic setup, and the handshake of an ssh
+  /// session beside the shared shell.
   public static let sshHelperSeconds = 30.0
   /// Each check that setup and doctor run over the link.
   public static let checkSeconds = 30.0

@@ -337,6 +337,24 @@ private struct OnHost {
       """)
   }
 
+  /// Makes the next start of a pane on the box end the link, which then refuses to connect until `restoreLink`.
+  private func dropLinkAtNextStart(_ sbd: Instance, _ drop: Drop) throws {
+    let master = try #require(try sbd.sshStubPid(Instance.boxDestination))
+    try sbd.setSSHStub("refuse", refusal + "\n")
+    try "\(drop.rawValue) \(master)\n".write(
+      toFile: "\(sbd.home.path)/start-drop", atomically: true, encoding: .utf8)
+  }
+
+  private func expectDropped(_ sbd: Instance, _ drop: Drop) throws {
+    try sbd.waitFor("the link to drop during the start", timeout: 30) {
+      FileManager.default.fileExists(atPath: "\(sbd.home.path)/start-dropped")
+    }
+    try sbd.waitForHost("mini", "mini's link to be unreachable") { $0.link == .unreachable }
+    // The after case needs a pane that tmux started before the link dropped.
+    let status = try String(contentsOfFile: "\(sbd.home.path)/start-status", encoding: .utf8)
+    #expect(status == (drop == .beforeTmuxRan ? "skipped\n" : "0\n"))
+  }
+
   /// The answer to the start never arrives, so sbd can't tell whether claude runs until it reads the host again.
   @Test(arguments: Drop.allCases, [nil, "hello"])
   func aQueuedStartWhoseLinkDropsPartwayRunsOnceAfterTheReconnect(drop: Drop, prompt: String?) throws {
@@ -350,19 +368,10 @@ private struct OnHost {
     try waitForQueued(sbd, b.id)
     if let prompt { try sbd.sb("send", b.id, prompt) }
 
-    let master = try #require(try sbd.sshStubPid(Instance.boxDestination))
-    try sbd.setSSHStub("refuse", refusal + "\n")
-    try "\(drop.rawValue) \(master)\n".write(
-      toFile: "\(sbd.home.path)/start-drop", atomically: true, encoding: .utf8)
+    try dropLinkAtNextStart(sbd, drop)
     try sbd.sb("stop", a.id)
-    try sbd.waitFor("the link to drop during b's start", timeout: 30) {
-      FileManager.default.fileExists(atPath: "\(sbd.home.path)/start-dropped")
-    }
-    try sbd.waitForHost("mini", "mini's link to be unreachable") { $0.link == .unreachable }
+    try expectDropped(sbd, drop)
     #expect(ids(try hostRow(sbd), "queued") == [b.id])
-    // The after case needs a pane that tmux started before the link dropped.
-    let status = try String(contentsOfFile: "\(sbd.home.path)/start-status", encoding: .utf8)
-    #expect(status == (drop == .beforeTmuxRan ? "skipped\n" : "0\n"))
 
     try sbd.restoreLink()
     try sbd.waitFor(b.id, "b's claude after the reconnect", timeout: 60) {
@@ -383,6 +392,33 @@ private struct OnHost {
     try sbd.sb("send", b.id, "again")
     try sbd.waitFor(b.id, "b's reply after the resume", timeout: 30) { $0.lastReply == "Done: again" }
     #expect(runs().last?.hasPrefix("--resume \(b.claudeSessionId)") == true, "\(runs())")
+  }
+
+  /// The resume reports an error, because sbd can't tell whether claude runs. It keeps its message, which reaches claude
+  /// once.
+  @Test(arguments: Drop.allCases)
+  func aResumeWhoseLinkDropsPartwaySendsItsMessageOnceAfterTheReconnect(drop: Drop) throws {
+    let sbd = try Instance.remote(boxBin: true, startingSbd: false)
+    try installDroppingTmux(sbd)
+    try sbd.startSbd()
+    let a = try idleOnHost(sbd, "a")
+    try sbd.sb("pause", a.id)
+    try sbd.waitFor(a.id, "a to stop", timeout: 30) { $0.claudePid == nil && !$0.live }
+
+    try dropLinkAtNextStart(sbd, drop)
+    let resumed = try sbd.run("resume", a.id, "--message", "go on")
+    #expect(resumed.status == 1, "\(resumed.stdout)")
+    try expectDropped(sbd, drop)
+
+    try sbd.restoreLink()
+    try sbd.waitFor(a.id, "the reply to the resume's message", timeout: 60) { $0.lastReply == "Done: go on" }
+    try sbd.sb("send", a.id, "again")
+    try sbd.waitFor(a.id, "the next reply", timeout: 30) { $0.lastReply == "Done: again" }
+
+    let prompts = try sbd.events(a.id, kind: "UserPromptSubmit").map { $0.data["prompt"]?.string }
+    #expect(prompts.filter { $0 == "go on" }.count == 1, "\(prompts)")
+    let runs = sbd.boxStubArgs().filter { $0.contains(a.claudeSessionId) }
+    #expect(runs.count == 2, "\(runs)")
   }
 
   /// Sessions on a host that sbd can't read once held a slot of this Mac's cap each.

@@ -90,8 +90,7 @@ import Testing
   /// A session on #18303's branch that is Ready to merge, with no wait that merges it.
   func readyToMerge(_ sbd: Instance) throws -> SessionSummary {
     let s = try actions.readyTarget(sbd)
-    try #require(s.repository == Self.charts, "the repository is \(String(describing: s.repository))")
-    return s
+    return try sbd.waitFor(s.id, "sbd's read of the repository") { $0.repository == Self.charts }
   }
 
   /// A private sbd whose poller asks `github`, with no `operator.mergeRepos`, as on the live Mac today.

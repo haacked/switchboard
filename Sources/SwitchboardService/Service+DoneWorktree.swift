@@ -325,7 +325,7 @@ extension Service {
   /// removals. `load` calls it on the state queue.
   func resumeDoneWorktrees() {
     doneWorktreesRun = true
-    doneWorktreeQueue.async { [self] in
+    work.async(on: doneWorktreeQueue) { [self] in
       waitAtGate("hold-done-worktree-recovery")
       for id in queue.sync(execute: { doneWorktreeHeld.sorted() }) { recoverDoneWorktree(id) }
       takeDoneWorktrees()
@@ -339,7 +339,7 @@ extension Service {
       return
     }
     doneWorktreesRun = true
-    doneWorktreeQueue.async { [self] in takeDoneWorktrees() }
+    work.async(on: doneWorktreeQueue) { [self] in takeDoneWorktrees() }
   }
 
   /// Handles each due record once, oldest mark first. A record that can't be stored would otherwise be due forever.

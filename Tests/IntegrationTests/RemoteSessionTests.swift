@@ -71,6 +71,8 @@ private struct Lifecycle {
     #expect(listed["host"] == "mini")
     #expect(listed["link"] == "connected")
     #expect(try sbd.summaryJSON(try sbd.id(of: summary))["host"] == "mini")
+    let table = try sbd.sb("ls")
+    #expect(table.contains(" @mini"), "\(table)")
   }
 
   /// The record lives on this Mac, so this Mac's sbd names an unnamed host session the way it names a local one.

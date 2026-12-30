@@ -42,6 +42,10 @@ public struct SessionRemoval: Equatable, Sendable {
 /// the rows of the old `groups` table into `projects`.
 public final class Store {
   private var db: OpaquePointer?
+  /// Gets the text and the arguments of each statement that `exec` and `run` pass to SQLite, before SQLite runs it.
+  /// SQLite does not run a statement that it throws for. `query` does not call it, and `deleteLinks` writes through
+  /// `query`. Only tests set it.
+  var beforeWrite: ((String, [Any]) throws -> Void)?
 
   public init(path: String) throws {
     guard sqlite3_open(path, &db) == SQLITE_OK else {
@@ -574,9 +578,9 @@ public final class Store {
     try run("INSERT OR IGNORE INTO removed_host_sessions (id, host) VALUES (?, ?)", [id, host])
   }
 
-  /// The ids of the sessions of `host` that sbd removed.
-  public func removedHostSessions(host: String) throws -> Set<String> {
-    Set(try query("SELECT id FROM removed_host_sessions WHERE host = ?", [host]) { $0.text(0) })
+  /// Whether sbd removed the session `id` of `host`.
+  public func isRemovedHostSession(_ id: String, host: String) throws -> Bool {
+    !(try query("SELECT 1 FROM removed_host_sessions WHERE id = ? AND host = ?", [id, host]) { $0.int(0) }).isEmpty
   }
 
   /// Deletes the recorded ids and the removed sessions of `host`, in one transaction. sbd calls it once nothing
@@ -1023,10 +1027,12 @@ public final class Store {
   }
 
   private func exec(_ sql: String) throws {
+    try beforeWrite?(sql, [])
     guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw error(sql) }
   }
 
   private func run(_ sql: String, _ args: [Any]) throws {
+    try beforeWrite?(sql, args)
     let statement = try prepare(sql, args)
     defer { sqlite3_finalize(statement) }
     guard sqlite3_step(statement) == SQLITE_DONE else { throw error(sql) }

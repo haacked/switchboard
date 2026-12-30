@@ -11,6 +11,14 @@ private func read(_ trigger: ReadTrigger, _ owner: String) -> GitHubUsage.Read {
   GitHubUsage.Read(trigger: trigger, owner: owner)
 }
 
+/// A usage whose totals are `requests` and `points`, all of the status query.
+private func spent(requests: Int, points: Int) -> GitHubUsage {
+  var usage = GitHubUsage(since: start)
+  for _ in 0..<requests { usage.countRequest("Status") }
+  usage.countPoints(points, of: "Status")
+  return usage
+}
+
 @Suite struct GitHubUsageTests {
   // MARK: Sharing
 
@@ -19,6 +27,7 @@ private func read(_ trigger: ReadTrigger, _ owner: String) -> GitHubUsage.Read {
 
     #expect(usage.requests == 0)
     #expect(usage.points == 0)
+    #expect(usage.queries.isEmpty)
     #expect(usage.reads.isEmpty)
   }
 
@@ -88,11 +97,9 @@ private func read(_ trigger: ReadTrigger, _ owner: String) -> GitHubUsage.Read {
     #expect(usage.reads.isEmpty)
   }
 
-  /// `send` and `request` count the totals. A share only splits them among the PR reads.
+  /// `countRequest` and `countPoints` count the totals. A share only splits them among the PR reads.
   @Test func sharingLeavesTheTotalsAlone() {
-    var usage = GitHubUsage(since: start)
-    usage.requests = 5
-    usage.points = 7
+    var usage = spent(requests: 5, points: 7)
 
     usage.share(requests: 1, points: 1, among: [read(.first, "haacked")], countsReads: true)
 
@@ -100,7 +107,81 @@ private func read(_ trigger: ReadTrigger, _ owner: String) -> GitHubUsage.Read {
     #expect(usage.points == 7)
   }
 
+  // MARK: Queries
+
+  @Test func aRequestAndItsPointsCountUnderItsQueryAndInTheTotals() {
+    var usage = GitHubUsage(since: start)
+
+    usage.countRequest("FailedChecks")
+    usage.countPoints(2, of: "FailedChecks")
+
+    #expect(usage.queries == ["FailedChecks": GitHubUsage.Cost(requests: 1, points: 2)])
+    #expect(usage.requests == 1)
+    #expect(usage.points == 2)
+  }
+
+  /// Every query that sbd's client sends has a name, so its points show up in a row of their own.
+  @Test(arguments: [
+    (GitHub.statusQuery, "Status"), (GitHub.bodyQuery, "Bodies"), (GitHub.baseQuery, "Base"),
+    (GitHub.actionsQuery, "Actions"), (GitHub.failedChecksQuery, "FailedChecks"),
+    (GitHub.codeOwnersConfigQuery, "CodeOwnersConfig"), (GitHub.mergeDetailsQuery, "MergeDetails"),
+    (GitHub.lookupQuery([.number(repo: "acme/widgets", number: 7)]).0, "Lookup"),
+    ("query Viewer {\n  viewer { login }\n}", "Viewer"), ("\n  query  Issues($r0: String!) { x }", "Issues"),
+  ])
+  func aQueryIsNamedByItsOperation(_ query: String, _ name: String) {
+    #expect(GitHubUsage.queryName(query) == name)
+  }
+
+  @Test(arguments: [
+    "query { viewer { login } }", "query($id: ID!) { node(id: $id) { id } }", "{ viewer { login } }", "",
+  ])
+  func aQueryWithoutAnOperationNameHasNoName(_ query: String) {
+    #expect(GitHubUsage.queryName(query) == nil)
+  }
+
   // MARK: Report
+
+  @Test func theReportGivesEachQuerysCostAndItsRatesAnHour() throws {
+    var usage = spent(requests: 3, points: 5)
+    usage.countRequest("REST")
+
+    let queries = try #require(usage.report(now: start + 2 * hour).queries)
+
+    #expect(
+      queries == [
+        "Status": GitHubUsage.Report.QueryRates(requests: 3, points: 5, requestsPerHour: 1.5, pointsPerHour: 2.5),
+        "REST": GitHubUsage.Report.QueryRates(requests: 1, points: 0, requestsPerHour: 0.5, pointsPerHour: 0),
+      ])
+  }
+
+  /// `sb poll --stats` prints the queries in this order.
+  @Test func theQueriesRankByPointsThenRequestsThenName() {
+    var usage = GitHubUsage(since: start)
+    for (name, requests, points) in [
+      ("Base", 1, 1), ("REST", 9, 0), ("Actions", 1, 1), ("Status", 2, 1), ("FailedChecks", 1, 6),
+    ] {
+      for _ in 0..<requests { usage.countRequest(name) }
+      usage.countPoints(points, of: name)
+    }
+
+    let report = usage.report(now: start + hour)
+
+    #expect(report.rankedQueries.map(\.name) == ["FailedChecks", "Status", "Actions", "Base", "REST"])
+  }
+
+  /// A new `sb` can read the report of an sbd from before it counted the queries.
+  @Test func aReportWithoutQueriesStillDecodes() throws {
+    var json = try #require(try JSON(encoding: spent(requests: 4, points: 2).report(now: start + hour)).object)
+    try #require(json["queries"] != nil)
+    json["queries"] = nil
+
+    let report = try JSONCoding.convert(JSON.object(json), to: GitHubUsage.Report.self)
+
+    #expect(report.queries == nil)
+    #expect(report.rankedQueries.isEmpty)
+    #expect(report.requests == 4)
+    #expect(report.points == 2)
+  }
 
   @Test func theReportGivesTheTimeSinceCountingStarted() {
     let usage = GitHubUsage(since: start)
@@ -122,9 +203,7 @@ private func read(_ trigger: ReadTrigger, _ owner: String) -> GitHubUsage.Read {
   func theReportGivesTheTotalsAndTheirRatesAnHour(
     _ elapsed: Int64, _ requests: Int, _ points: Int, _ requestsPerHour: Double, _ pointsPerHour: Double
   ) {
-    var usage = GitHubUsage(since: start)
-    usage.requests = requests
-    usage.points = points
+    let usage = spent(requests: requests, points: points)
 
     let report = usage.report(now: start + elapsed)
 
@@ -168,15 +247,13 @@ private func read(_ trigger: ReadTrigger, _ owner: String) -> GitHubUsage.Read {
 
   @Test func theTriggersHaveTheirDecidedNames() {
     #expect(
-      Set(ReadTrigger.allCases.map(\.rawValue)).isSuperset(of: ["poll", "wait", "first", "pending", "idle"]))
+      Set(ReadTrigger.allCases.map(\.rawValue)).isSuperset(of: ["poll", "wait", "first", "pending", "review", "idle"]))
   }
 
   /// A Double division by zero gives inf or NaN, which JSONEncoder refuses.
   @Test(arguments: [Int64(0), -1, -hour])
   func aReportWithNoElapsedTimeEncodesToJSON(_ elapsed: Int64) throws {
-    var usage = GitHubUsage(since: start)
-    usage.requests = 4
-    usage.points = 2
+    var usage = spent(requests: 4, points: 2)
     usage.share(requests: 4, points: 2, among: [read(.poll, "haacked")], countsReads: true)
 
     let data = try JSONEncoder().encode(usage.report(now: start + elapsed))
@@ -186,9 +263,7 @@ private func read(_ trigger: ReadTrigger, _ owner: String) -> GitHubUsage.Read {
 
   @Test(arguments: [Int64(0), -1, -hour])
   func aReportWithNoElapsedTimeGivesZeroHoursAndRates(_ elapsed: Int64) {
-    var usage = GitHubUsage(since: start)
-    usage.requests = 4
-    usage.points = 2
+    var usage = spent(requests: 4, points: 2)
     usage.share(requests: 4, points: 2, among: [read(.poll, "haacked")], countsReads: true)
 
     let report = usage.report(now: start + elapsed)
@@ -198,13 +273,13 @@ private func read(_ trigger: ReadTrigger, _ owner: String) -> GitHubUsage.Read {
     #expect(report.pointsPerHour == 0)
     #expect(report.reads["poll"]?["haacked"]?.requestsPerHour == 0)
     #expect(report.reads["poll"]?["haacked"]?.pointsPerHour == 0)
+    #expect(report.queries?["Status"]?.requestsPerHour == 0)
+    #expect(report.queries?["Status"]?.pointsPerHour == 0)
   }
 
   @Test(arguments: [Int64(0), -1, -hour])
   func aReportWithNoElapsedTimeKeepsTheCounts(_ elapsed: Int64) {
-    var usage = GitHubUsage(since: start)
-    usage.requests = 4
-    usage.points = 2
+    var usage = spent(requests: 4, points: 2)
     usage.share(requests: 4, points: 2, among: [read(.poll, "haacked")], countsReads: true)
 
     let report = usage.report(now: start + elapsed)

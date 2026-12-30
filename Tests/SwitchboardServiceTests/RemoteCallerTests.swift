@@ -58,13 +58,6 @@ private func watched(
     facts: facts)
 }
 
-private func remoteSession(_ id: String, cwd: String = "/srv/repo", host: String? = "mini") -> Session {
-  var s = Session(id: id, name: id, cwd: cwd, claudeSessionId: "u-\(id)", created: 5)
-  s.host = host
-  s.started = true
-  return s
-}
-
 private func withBench(scripts: Bool = true, _ body: (SiteBench) throws -> Void) throws {
   let b = try SiteBench(scripts: scripts)
   defer { b.close() }
@@ -763,6 +756,168 @@ func withReadyService(
       #expect(waitUntil(seconds: 10) { link.status.state == .connected }, "\(link.status)")
       let facts = try #require(service.sites.site(.host("mini"))).prepare()
       try body(b, service, facts)
+    }
+  }
+}
+
+@Suite struct RemoteSiteWaitTests {
+  /// A request that gave up while the host's queue was busy starts no reconcile when its turn comes. A wait without a
+  /// limit runs it.
+  @Test(.timeLimit(.minutes(1)))
+  func aWaitWhoseLimitPassedStartsNoReconcile() throws {
+    try withReadyService { _, service, facts in
+      let key = SiteKey.host("mini")
+      let site = try #require(service.sites.site(key))
+      let reconciled = { service.queue.sync { service.isReconciled(key, on: facts.epoch) } }
+
+      let error = #expect(throws: APIError.self) {
+        try onLargeStack { try service.awaitSite(site, within: HostReadLimit(seconds: -1)) }
+      }
+
+      #expect(error.map { "\($0)" }?.contains("did not finish within") == true)
+      #expect(!reconciled())
+
+      try onLargeStack { try service.awaitSite(site) }
+
+      #expect(reconciled())
+    }
+  }
+
+  /// The host's queue stays busy, as during another reconcile, past the time that a request waits. The request asks the
+  /// host about no pane after that, and it starts no reconcile once the queue is free.
+  @Test(.timeLimit(.minutes(1)), arguments: ["stop", "screen", "send"])
+  func aRequestAnswersWhileTheHostsQueueIsBusy(op: String) throws {
+    try withReadyService(config: ["hostReadSeconds": 1]) { b, service, facts in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let tmuxLog = "\(b.home)/tmux.log"
+      try SiteBench.write("#!/bin/sh\necho \"$*\" >>'\(tmuxLog)'\n", to: "\(b.home)/fake-tmux")
+      let reconciles = try #require(service.sites.queue(.host("mini")))
+      let release = DispatchSemaphore(value: 0)
+      defer { release.signal() }
+      reconciles.async { release.wait() }
+
+      let started = Date()
+      let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "text": "hi"]))
+
+      #expect(Date().timeIntervalSince(started) < 20)
+      if op == "send" {
+        #expect(response.ok, "\(response.error ?? "")")
+        #expect(service.queue.sync { service.entries["s1"]?.pending.map(\.text) } == ["hi"])
+      } else {
+        #expect(response.error == "the read of mini's sessions did not finish within 1 s")
+      }
+      let tmuxCalls = (try? String(contentsOfFile: tmuxLog, encoding: .utf8)) ?? ""
+      #expect(!tmuxCalls.contains("display-message"), "\(tmuxCalls)")
+
+      release.signal()
+      // The request that gave up joined this queue first, so its turn has ended.
+      reconciles.sync {}
+      #expect(!service.queue.sync { service.isReconciled(.host("mini"), on: facts.epoch) })
+    }
+  }
+
+  /// The host is reconciled, and its tmux doesn't answer the read of the panes within the time that a request waits.
+  @Test(.timeLimit(.minutes(1)))
+  func aStopAnswersWhileTheReadOfThePanesHangs() throws {
+    try withReadyService(config: ["hostReadSeconds": 1]) { b, service, _ in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let site = try #require(service.sites.site(.host("mini")))
+      try onLargeStack { try service.awaitSite(site) }
+      let gate = "\(b.home)/tmux-gate"
+      try b.set("tmux-gate", "")
+      defer { try? FileManager.default.removeItem(atPath: gate) }
+      try SiteBench.write(
+        "#!/bin/sh\nwhile [ -e '\(gate)' ]; do /bin/sleep 0.02; done\n", to: "\(b.home)/fake-tmux")
+
+      let started = Date()
+      let response = service.handleOnLargeStack(Request(op: "stop", args: ["session": "s1"]))
+
+      // The pane read has a timeout of its own after 5 s.
+      #expect(Date().timeIntervalSince(started) < 4)
+      #expect(response.error == "the read of mini's sessions did not finish within 1 s")
+    }
+  }
+
+  /// The wait for a starting claude shares the request's limit with the wait for the host. The host's queue is busy for
+  /// 2 s of the 5 s, and then the check of the pane gets no answer. The request acts on nothing, although claude is
+  /// stopped, and it sends the host no further check.
+  @Test(.timeLimit(.minutes(1)), arguments: ["send", "resume", "answer"])
+  func aRequestAnswersWhileTheCheckOfAStartingClaudeHangs(op: String) throws {
+    try withReadyService(config: ["hostReadSeconds": 5]) { b, service, facts in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let key = SiteKey.host("mini")
+      let site = try #require(service.sites.site(key))
+      try onLargeStack { try service.awaitSite(site) }
+      let (gate, tmuxLog) = ("\(b.home)/tmux-gate", "\(b.home)/tmux.log")
+      try b.set("tmux-gate", "")
+      defer { try? FileManager.default.removeItem(atPath: gate) }
+      let tmux = try String(contentsOfFile: "\(b.home)/fake-tmux", encoding: .utf8)
+      let hang =
+        "case \" $* \" in *display-message*) while [ -e '\(gate)' ]; do /bin/sleep 0.02; done; echo %1:0; exit 0;; esac"
+      try SiteBench.write(
+        "#!/bin/sh\necho \"$*\" >>'\(tmuxLog)'\n\(hang)\n\(tmux)", to: "\(b.home)/fake-tmux")
+      let checks = {
+        ((try? String(contentsOfFile: tmuxLog, encoding: .utf8)) ?? "").split(separator: "\n")
+          .filter { $0.contains("display-message") }.count
+      }
+      // The host reads as not reconciled until the queue is free, so the request waits for the queue and then runs no
+      // reconcile, whose length would vary.
+      let reconciles = try #require(service.sites.queue(key))
+      service.queue.sync { service.siteStates[key]?.reconciledOn = nil }
+      nonisolated(unsafe) var checksWhileBusy: Int?
+      reconciles.async {
+        Thread.sleep(forTimeInterval: 2)
+        checksWhileBusy = checks()
+        service.queue.sync { service.siteStates[key]?.reconciledOn = facts.epoch }
+      }
+
+      let started = Date()
+      let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "text": "hi"]))
+
+      // A check outside the limit would end after 7 s, because it has a timeout of its own after 5 s.
+      #expect(Date().timeIntervalSince(started) < 6.8)
+      reconciles.sync {}
+      #expect(checksWhileBusy == 0)
+      #expect(checks() == 1)
+      if op == "send" {
+        #expect(response.ok, "\(response.error ?? "")")
+        #expect(service.queue.sync { service.entries["s1"]?.pending.map(\.text) } == ["hi"])
+      } else {
+        #expect(response.error == "the read of mini's sessions did not finish within 5 s")
+      }
+      #expect(service.queue.sync { service.entries["s1"]?.facts.lastLaunch } == nil)
+
+      try FileManager.default.removeItem(atPath: gate)
+      Thread.sleep(forTimeInterval: 1)
+      #expect(checks() == 1)
+    }
+  }
+
+  /// The tick reads the host for a waiting message, although no session of the host ever started, until it finds claude
+  /// stopped and can start it.
+  @Test(.timeLimit(.minutes(1)), arguments: ["unread", "starting"])
+  func theTickReadsTheHostOfAWaitingMessage(state: String) throws {
+    try withReadyService { b, service, _ in
+      var session = remoteSession("s1")
+      session.started = false
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: session) }
+      let site = try #require(service.sites.site(.host("mini")))
+      if state == "starting" {
+        // A live pane without a claude below it reads as a claude that is starting.
+        try b.setPanes([(name: "s1-claude", pid: 999_999, dead: false)])
+      }
+      try onLargeStack { try service.awaitSite(site) }
+      try b.setPanes([])
+      try service.queue.sync {
+        let sent = try service.recordSent("s1", "hi", .queued, by: .you, from: nil)
+        service.entries["s1"]?.pending = [Service.QueuedMessage(text: "hi", sent: sent)]
+        if state == "unread" { service.install(nil, onSite: .host("mini")) }
+        #expect(service.claudeState("s1") == (state == "unread" ? .unknown : .starting))
+      }
+
+      service.queue.sync { service.superviseSites(now: nowMs()) }
+
+      #expect(waitUntil(seconds: 10) { service.queue.sync { service.claudeState("s1") == .stopped } })
     }
   }
 }
@@ -1631,48 +1786,84 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
   }
 }
 
+/// Whether a session on the box has a Claude pane, which decides the tmux command that starts claude.
+enum ClaudePane: CaseIterable {
+  case missing, dead
+
+  var command: String { self == .missing ? "new-session" : "respawn-pane" }
+
+  var snapshot: Service.Snapshot {
+    var read = Service.Snapshot()
+    if self == .dead { read.panes["s1-claude"] = PaneRow(pid: 0, dead: true, clients: 0) }
+    return read
+  }
+}
+
+/// What a read of the host shows once s1's claude runs.
+private var shownRunning: Service.Snapshot {
+  var read = Service.Snapshot()
+  read.panes = ["s1-claude": live(4_242)]
+  read.claudePids = ["s1": 4_243]
+  return read
+}
+
+private func entry(_ service: Service) throws -> Service.Entry {
+  try #require(service.queue.sync { service.entries["s1"] })
+}
+
+/// Whether the tick makes sbd read the host.
+private func startsRead(_ service: Service) -> Bool {
+  service.queue.sync {
+    service.superviseSites(now: nowMs())
+    return service.siteStates[.host("mini")]?.reading == true
+  }
+}
+
+/// A site whose tmux runs `script` for the command of `pane` that starts claude, with the stopped session s1 there.
+/// The tmux notes each command that starts claude, of either kind, in `<tmux>.starts`.
+private func withStartingPane(
+  _ pane: ClaudePane, script: String, config: [String: JSON] = [:], _ change: (inout Service.Entry) -> Void,
+  _ body: (Service, BoxFacts) throws -> Void
+) throws {
+  let folder = try makeShortTempFolder()
+  defer { try? FileManager.default.removeItem(atPath: folder) }
+  let tmux = """
+    case " $* " in
+    *" new-session "*|*" respawn-pane "*) echo >> "$0.starts" ;;
+    esac
+    case " $* " in
+    *" \(pane.command) "*)
+      \(script)
+      ;;
+    *" display-message "*) echo '%1:00' ;;
+    esac
+    exit 0
+    """
+  try writeStub("\(folder)/tmux", tmux)
+  try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: config) { _, service, facts in
+    let cwd = "\(facts.home)/work"
+    try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+    var entry = Service.Entry(session: remoteSession("s1", cwd: cwd))
+    change(&entry)
+    hold(entry, in: service, facts, snapshot: pane.snapshot)
+    try body(service, facts)
+  }
+}
+
 /// A start that the live cap queued on a host, whose tmux command that starts the pane gets no answer.
 @Suite struct RemoteQueuedStartTests {
-  /// Whether the session has a Claude pane, which decides the tmux command that starts claude.
-  enum Pane: CaseIterable {
-    case missing, dead
-
-    var command: String { self == .missing ? "new-session" : "respawn-pane" }
-  }
-
   /// A site whose tmux runs `script` for the command of `pane` that starts claude, with s1's start queued there.
   private func withQueuedStart(
-    _ pane: Pane, script: String, config: [String: JSON] = [:], _ body: (Service, BoxFacts) throws -> Void
+    _ pane: ClaudePane, script: String, config: [String: JSON] = [:], _ body: (Service, BoxFacts) throws -> Void
   ) throws {
-    let folder = try makeShortTempFolder()
-    defer { try? FileManager.default.removeItem(atPath: folder) }
-    let tmux = """
-      case " $* " in
-      *" \(pane.command) "*)
-        \(script)
-        ;;
-      *" display-message "*) echo '%1:00' ;;
-      esac
-      exit 0
-      """
-    try writeStub("\(folder)/tmux", tmux)
-    try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: config) { _, service, facts in
-      let cwd = "\(facts.home)/work"
-      try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
-      var entry = Service.Entry(session: remoteSession("s1", cwd: cwd))
-      entry.session.started = false
-      entry.queuedSince = 1_000
-      entry.queuedTrigger = .open
-      entry.jumpedAt = 2_000
-      var read = Service.Snapshot()
-      if pane == .dead { read.panes["s1-claude"] = PaneRow(pid: 0, dead: true, clients: 0) }
-      hold(entry, in: service, facts, snapshot: read)
-      try body(service, facts)
-    }
-  }
-
-  private func entry(_ service: Service) throws -> Service.Entry {
-    try #require(service.queue.sync { service.entries["s1"] })
+    try withStartingPane(
+      pane, script: script, config: config,
+      {
+        $0.session.started = false
+        $0.queuedSince = 1_000
+        $0.queuedTrigger = .open
+        $0.jumpedAt = 2_000
+      }, body)
   }
 
   private func launches(_ service: Service, of id: String = "s1") throws -> Int {
@@ -1684,8 +1875,8 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
   }
 
   /// A status of 143 is what the host's timeout gives.
-  @Test(.timeLimit(.minutes(1)), arguments: Pane.allCases)
-  func aStartWhoseTmuxCommandGotNoAnswerKeepsItsPlace(pane: Pane) throws {
+  @Test(.timeLimit(.minutes(1)), arguments: ClaudePane.allCases)
+  func aStartWhoseTmuxCommandGotNoAnswerKeepsItsPlace(pane: ClaudePane) throws {
     try withQueuedStart(pane, script: "exit 143") { service, _ in
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
 
@@ -1750,17 +1941,11 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
 
   /// A start that only waits for a slot needs no read of its host each second.
   @Test(.timeLimit(.minutes(1)))
-  func onlyAQueuedStartWithAnUnknownStateMakesSbdReadTheHost() throws {
+  func aQueuedStartMakesSbdReadTheHostOnlyWhileItsStateIsUnknown() throws {
     try withQueuedStart(.missing, script: "exit 0") { service, _ in
-      func reads() -> Bool {
-        service.queue.sync {
-          service.superviseSites(now: nowMs())
-          return service.siteStates[.host("mini")]?.reading == true
-        }
-      }
-      #expect(!reads())
+      #expect(!startsRead(service))
       service.queue.sync { service.install(nil, onSite: .host("mini")) }
-      #expect(reads())
+      #expect(startsRead(service))
     }
   }
 
@@ -1795,8 +1980,8 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
   }
 
   /// tmux answered, so another try would fail the same way.
-  @Test(.timeLimit(.minutes(1)), arguments: Pane.allCases)
-  func aStartThatTmuxRefusedLeavesTheQueue(pane: Pane) throws {
+  @Test(.timeLimit(.minutes(1)), arguments: ClaudePane.allCases)
+  func aStartThatTmuxRefusedLeavesTheQueue(pane: ClaudePane) throws {
     try withQueuedStart(pane, script: "echo 'no space for a pane' >&2; exit 1") { service, _ in
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
 
@@ -1843,10 +2028,7 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
   @Test(.timeLimit(.minutes(1)))
   func aStartWhoseClaudeRunsLeavesTheQueueWithItsJump() throws {
     try withQueuedStart(.missing, script: "exit 0") { service, facts in
-      var read = Service.Snapshot()
-      read.panes = ["s1-claude": live(4_242)]
-      read.claudePids = ["s1": 4_243]
-      hold(try entry(service), in: service, facts, snapshot: read)
+      hold(try entry(service), in: service, facts, snapshot: shownRunning)
 
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
 
@@ -1872,11 +2054,8 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
           at: 5_000, connection: facts.epoch, delayMs: Service.relaunchRetryMs)
       }
       if before == .directLaunch { queued.queuedSince = nil }
-      var read = Service.Snapshot()
-      read.panes = ["s1-claude": live(4_242)]
-      read.claudePids = ["s1": 4_243]
       let began = nowMs()
-      hold(queued, in: service, facts, snapshot: read)
+      hold(queued, in: service, facts, snapshot: shownRunning)
 
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
 
@@ -1957,6 +2136,274 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
         #expect(entries["s1"]?.queuedSince == nil)
         #expect(try launches(service, of: "s1") == 1)
       }
+    }
+  }
+}
+
+/// The host can start claude and lose the answer. A caller then sends its message again, so claude must not have the
+/// message already (#1257).
+@Suite struct RemoteLostStartAnswerTests {
+  private static let message = "check the deploy"
+  /// tmux gives no answer until the test calls `answer`. A status of 143 is what the host's timeout gives.
+  private static let noAnswer = "[ -e \"$0.answers\" ] || exit 143"
+
+  private func answer(_ facts: BoxFacts) throws {
+    try Data().write(to: URL(fileURLWithPath: "\(facts.tmux).answers"))
+  }
+
+  private func withStopped(
+    _ pane: ClaudePane = .missing, _ change: (inout Service.Entry) -> Void = { _ in },
+    _ body: (Service, BoxFacts) throws -> Void
+  ) throws {
+    try withStartingPane(pane, script: Self.noAnswer, change) { service, facts in
+      try service.queue.sync { try service.store.save(service.entries["s1"]!.session) }
+      try body(service, facts)
+    }
+  }
+
+  /// How many commands that start claude sbd sent to tmux, answered or not.
+  private func startCommands(_ facts: BoxFacts) -> Int {
+    let noted = try? String(contentsOfFile: "\(facts.tmux).starts", encoding: .utf8)
+    return noted?.split(separator: "\n", omittingEmptySubsequences: false).dropLast().count ?? 0
+  }
+
+  private func events(_ service: Service, _ kinds: [String]) throws -> [Event] {
+    try service.queue.sync { try service.store.events(session: "s1", kinds: kinds) }
+  }
+
+  private func launcherPath(_ facts: BoxFacts) -> String { "\(facts.folder)/sessions/s1/claude.sh" }
+
+  private func launcher(_ facts: BoxFacts) throws -> String {
+    try String(contentsOfFile: launcherPath(facts), encoding: .utf8)
+  }
+
+  /// Gives sbd a read of the host that began at `taken`, which is just now by default.
+  private func read(
+    _ service: Service, _ facts: BoxFacts, _ snapshot: Service.Snapshot, taken: Int64 = nowMs() + 1
+  ) {
+    service.queue.sync {
+      var read = snapshot
+      read.taken = taken
+      read.connection = facts.epoch
+      service.install(read, onSite: .host("mini"))
+    }
+  }
+
+  /// Runs the tick on the read that the test gave. A read of its own would show what the stub tmux lists, which is
+  /// no pane.
+  private func tick(_ service: Service) throws {
+    service.queue.sync { service.siteStates[.host("mini")]?.reading = true }
+    try service.tickKeepingPanes()
+  }
+
+  private func relaunch(_ service: Service) throws {
+    try onQueue(service) { service.relaunchIfDue("s1", now: nowMs() + 2 * Service.relaunchRetryMs) }
+  }
+
+  private func resumePaused(_ service: Service) throws {
+    try onQueue(service) {
+      try service.unpause("s1", outcome: nil, message: Self.message, trigger: .resume, by: .you, from: nil)
+    }
+  }
+
+  private func expectQueuedOnce(_ service: Service, _ facts: BoxFacts) throws {
+    #expect(try !launcher(facts).contains(Self.message), "claude may have the message as its prompt")
+    let sent = try events(service, ["sent"])
+    #expect(sent.map { $0.data["text"]?.string } == [Self.message])
+    #expect(sent.map { $0.data["delivery"]?.string } == ["queued"])
+    #expect(try entry(service).pending.map(\.text) == [Self.message])
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: ClaudePane.allCases, [true, false])
+  fileprivate func aResumeKeepsItsMessageOnceAndStartsNoSecondClaude(pane: ClaudePane, ran: Bool) throws {
+    try withStopped(pane, { $0.session.pause = Pause(by: .you, since: 1) }) { service, facts in
+      #expect(throws: HostUnread.self) { try resumePaused(service) }
+
+      try expectQueuedOnce(service, facts)
+      #expect(try entry(service).session.pause == nil)
+      #expect(service.queue.sync { service.claudeState("s1") } == .unknown, "sbd would start claude on the old read")
+
+      #expect(startCommands(facts) == 1)
+
+      try answer(facts)
+      read(service, facts, ran ? shownRunning : pane.snapshot)
+      try tick(service)
+
+      #expect(service.queue.sync { service.claudeState("s1") } == (ran ? .running(4_243) : .starting))
+      #expect(startCommands(facts) == (ran ? 1 : 2))
+      #expect(try events(service, ["started", "resumed"]).count == (ran ? 0 : 1))
+      try expectQueuedOnce(service, facts)
+    }
+  }
+
+  /// Claude must not run while the pause comes back, so the message goes into the queue before the start.
+  @Test(.timeLimit(.minutes(1)))
+  func aResumeWhoseMessageTheStoreRefusesStartsNoClaude() throws {
+    let pause = Pause(by: .you, since: 1)
+    try withStopped(.missing, { $0.session.pause = pause }) { service, facts in
+      try answer(facts)
+      try refuseEvents("sent", service.home)
+
+      #expect(throws: (any Error).self) { try resumePaused(service) }
+
+      #expect(try entry(service).session.pause == pause)
+      #expect(try entry(service).pending.isEmpty)
+      #expect(!FileManager.default.fileExists(atPath: launcherPath(facts)))
+      #expect(try events(service, ["started", "resumed"]).isEmpty)
+    }
+  }
+
+  /// The tick's own start can lose its answer too.
+  @Test(.timeLimit(.minutes(1)))
+  func aRetryWhoseAnswerIsLostAlsoWaitsForARead() throws {
+    try withStopped(.missing, { $0.session.pause = Pause(by: .you, since: 1) }) { service, facts in
+      #expect(throws: HostUnread.self) { try resumePaused(service) }
+      read(service, facts, .init())
+
+      try relaunch(service)
+
+      #expect(service.queue.sync { service.claudeState("s1") } == .unknown)
+      #expect(try entry(service).relaunchFailure != nil)
+      try expectQueuedOnce(service, facts)
+    }
+  }
+
+  enum Sender: CaseIterable { case send, resumeOfAnUnpausedSession }
+
+  /// The sender gets the error and can send the message again.
+  @Test(.timeLimit(.minutes(1)), arguments: ClaudePane.allCases, Sender.allCases)
+  fileprivate func aSendThatFailsLeavesClaudeWithoutTheMessage(pane: ClaudePane, sender: Sender) throws {
+    try withStopped(pane) { service, facts in
+      func send() throws {
+        try onQueue(service) {
+          switch sender {
+          case .send: _ = try service.deliver("s1", Self.message, by: .you, trigger: .send)
+          case .resumeOfAnUnpausedSession: try service.launch("s1", prompt: Self.message, trigger: .resume)
+          }
+        }
+      }
+      #expect(throws: HostUnread.self) { try send() }
+
+      #expect(try !launcher(facts).contains(Self.message))
+      #expect(try events(service, ["sent"]).isEmpty)
+      #expect(try entry(service).pending.isEmpty)
+
+      try answer(facts)
+      read(service, facts, pane.snapshot)
+      try send()
+      try expectQueuedOnce(service, facts)
+    }
+  }
+
+  /// A send that fails leaves the wait open, so sbd resolves it again.
+  @Test(.timeLimit(.minutes(1)))
+  func aMetWaitSendsItsMessageOnce() throws {
+    let wait = Wait(id: "w1", kind: .date, until: 1, created: 0)
+    try withStopped(.missing, { $0.session.waits = [wait] }) { service, facts in
+      func settle() throws { try onQueue(service) { service.resolveDueWaits(now: nowMs()) } }
+      try settle()
+
+      #expect(try entry(service).session.waits?.count == 1)
+      #expect(try events(service, ["sent"]).isEmpty)
+      let launched = try launcher(facts)
+
+      try answer(facts)
+      read(service, facts, .init())
+      try settle()
+
+      #expect(try entry(service).session.waits?.isEmpty != false)
+      let sent = try events(service, ["sent"])
+      #expect(sent.count == 1)
+      let text = try #require(sent.first?.data["text"]?.string)
+      #expect(!launched.contains(text) && !launched.contains("Switchboard:"))
+    }
+  }
+
+  /// What sbd's last read of the host shows of the pane that the lost start may have made.
+  enum Shown: CaseIterable { case noRead, starting, running, stopped }
+  enum Waiting: CaseIterable { case nothing, message, resume, queuedStart }
+
+  private var shownStarting: Service.Snapshot {
+    var read = Service.Snapshot()
+    read.panes = ["s1-claude": live(4_242)]
+    return read
+  }
+
+  private func loseTheFirstStart(_ service: Service) {
+    #expect(throws: HostUnread.self) {
+      try onQueue(service) { try service.launch("s1", prompt: nil, trigger: .open) }
+    }
+  }
+
+  /// No other session makes sbd read the host. Without a read, sbd would refuse every later start there, and it would
+  /// miss the exit of a pane that started without claude's report.
+  @Test(.timeLimit(.minutes(1)), arguments: Shown.allCases, Waiting.allCases)
+  func aSessionThatNeverStartedGetsItsHostReadUntilItsPaneIsStopped(shown: Shown, waiting: Waiting) throws {
+    try withStopped(.missing, { $0.session.started = false }) { service, facts in
+      loseTheFirstStart(service)
+      if shown != .noRead { read(service, facts, shownStarting) }
+      try onQueue(service) {
+        switch waiting {
+        case .nothing: break
+        case .message: _ = try service.deliver("s1", Self.message, by: .you, trigger: .send)
+        case .resume: service.entries["s1"]?.resumeLaunch = .resume
+        case .queuedStart: service.queueStart("s1", trigger: .open)
+        }
+      }
+      if shown == .running { read(service, facts, shownRunning) }
+      if shown == .stopped { read(service, facts, .init()) }
+
+      #expect(startsRead(service) == (shown != .stopped))
+    }
+  }
+
+  /// The pane of the lost start can exit before claude reports its start. The tick then starts claude for the message.
+  @Test(.timeLimit(.minutes(1)))
+  func aMessageSentWhileTheLostStartsPaneStartsGetsAnotherStart() throws {
+    try withStopped(.missing, { $0.session.started = false }) { service, facts in
+      loseTheFirstStart(service)
+      read(service, facts, shownStarting)
+      let delivery = try onQueue(service) {
+        try service.deliver("s1", Self.message, by: .you, trigger: .send).delivery
+      }
+      #expect(delivery == .queued)
+
+      try answer(facts)
+      read(service, facts, .init())
+      try tick(service)
+
+      #expect(startCommands(facts) == 2)
+      #expect(try events(service, ["started", "resumed"]).count == 1)
+      try expectQueuedOnce(service, facts)
+    }
+  }
+
+  /// sbd refuses this start before it runs tmux, so a read that began earlier still shows whether claude runs.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartRefusedOnAnUnreadHostKeepsTheReadInProgress() throws {
+    try withStopped { service, facts in
+      let early = nowMs() - 1_000
+      service.queue.sync { service.install(nil, onSite: .host("mini")) }
+
+      #expect(throws: HostUnread.self) {
+        try onQueue(service) { try service.launch("s1", prompt: nil, trigger: .resume) }
+      }
+
+      read(service, facts, .init(), taken: early)
+      #expect(service.queue.sync { service.claudeState("s1") } == .stopped)
+    }
+  }
+
+  /// Nothing sends the first prompt of a new session again, so claude can't get it twice.
+  @Test(.timeLimit(.minutes(1)))
+  func aNewSessionStillStartsWithItsPrompt() throws {
+    try withStopped(.missing, { $0.session.started = false }) { service, facts in
+      try answer(facts)
+
+      try onQueue(service) { try service.launch("s1", prompt: Self.message, trigger: .create) }
+
+      #expect(try launcher(facts).contains(Self.message))
+      #expect(try entry(service).pending.isEmpty)
     }
   }
 }

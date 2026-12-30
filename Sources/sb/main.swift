@@ -25,7 +25,7 @@ let usage = """
                                   first, with the name each had
     new <folder> [--branch B | --worktree] [--base REF] [--name N] [--prompt P]
         [--model M] [--account A] [--project P] [--no-auto] [--plan-mode]
-        [--host H]
+        [--host H] [--request-id ID]
                                   start a session in the folder, or in a new
                                   worktree of its repo with --branch or
                                   --worktree. --worktree names the branch from
@@ -46,6 +46,11 @@ let usage = """
                                   config.json, in a folder there that is
                                   absolute or starts with ~. --host local
                                   runs it on this Mac
+                                  --request-id repeats a start that failed or
+                                  got no answer: it returns the session that an
+                                  earlier try with the same ID made. sb prints
+                                  the ID when a start on a host fails, or when
+                                  sbd gives no answer
     spawn --repo R --branch B --prompt P [--followup [--after pr:N]] [--name N]
         [--base REF] [--model M] [--account A] [--no-auto] [--plan-mode]
         [--wait STATE] [--host H]
@@ -800,8 +805,9 @@ let usage = """
     poll [--all]                  ask GitHub and Depot about the sessions' PRs
                                   now; --all reads every PR, not only those due
     poll --stats                  show the GitHub requests and points since sbd
-                                  started, by why each PR was read, without
-                                  polling
+                                  started, by query and by why each PR was
+                                  read, without polling. It leaves out what sbd
+                                  asks through the gh command
     sources [--json] [--recheck]  list the sources of PR changes that sbd reads
                                   besides polling, with their state and counts.
                                   --recheck first asks each unavailable source
@@ -944,7 +950,7 @@ struct Args {
       "--preset", "--label", "--person", "--backlog", "--steps",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
       "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again", "--view",
-      "--search", "--show", "--forget", "--from",
+      "--search", "--show", "--forget", "--from", "--request-id",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
@@ -1017,12 +1023,34 @@ let client = Client()
 let cliHost = ProcessInfo.processInfo.environment["SB_CLI_HOST"]
 /// The folder on the host that the host's `sb` ran in, or nil when this `sb` runs on this Mac.
 let cliCwd = cliHost == nil ? nil : ProcessInfo.processInfo.environment["SB_CLI_CWD"] ?? "/"
+/// The request id that the host's `sb` picked for `sb new`. The host's `sb` prints it when this `sb`'s output doesn't
+/// reach the host.
+let cliRequestId = cliHost == nil ? nil : ProcessInfo.processInfo.environment["SB_CLI_REQUEST_ID"]
 
 /// A nil `timeout` waits 60 s.
 func call(_ op: String, _ args: [String: JSON] = [:], timeout: TimeInterval? = nil) -> JSON {
   do {
     return try client.call(op, args, timeout: timeout ?? 60)
   } catch {
+    die("\(error)")
+  }
+}
+
+/// Sends `new`. A start that failed on a host, or that got no answer from sbd, can still make its session, so the
+/// error names the flag that makes a repeat return that session. An error that sbd answered for a start on this Mac
+/// names the session that the start made. A command that has the flag gets only the error.
+func startSession(_ args: NewSession, repeating id: String?) -> JSON {
+  var args = args
+  let sent = id ?? cliRequestId ?? UUID().uuidString
+  args.requestId = sent
+  do {
+    return try client.call("new", JSON(encoding: args).object ?? [:], timeout: 300)
+  } catch {
+    if id == nil, !(error is APIError) || cliHost != nil || SessionHost.namesRemote(args.host) {
+      warn("\(error)")
+      die(
+        "the session may exist. To try again without making a second one, add --request-id \(sent) to the same command")
+    }
     die("\(error)")
   }
 }
@@ -1067,22 +1095,20 @@ func printTable(_ sessions: [SessionSummary]) {
     return
   }
   let idWidth = max(2, sessions.map(\.id.count).max() ?? 0)
-  let nameWidth = min(28, max(4, sessions.map(\.name.count).max() ?? 0))
   var lastState: AttentionState?
-  for s in sessions {
+  for (s, name) in zip(sessions, sessionNameColumn(sessions)) {
     if s.state != lastState {
       if lastState != nil { print("") }
       print(s.state.title)
       lastState = s.state
     }
     let live = s.live ? "●" : "○"
-    let name = oneLine(s.name, max: nameWidth)
     let todos = s.openTodos.count
     var marker = todos == 0 ? "" : "  [\(todos) to-do\(todos == 1 ? "" : "s")]"
     if let start = s.startBranch { marker += "  [switched from \(start)]" }
     let lead = s.isHighlighted ? "* " : "  "
     print(
-      "\(lead)\(live) \(s.id.padding(toLength: idWidth, withPad: " ", startingAt: 0))  \(name.padding(toLength: nameWidth, withPad: " ", startingAt: 0))  \(ago(s.since).padding(toLength: 4, withPad: " ", startingAt: 0))  \(s.reasonLine)\(marker)"
+      "\(lead)\(live) \(s.id.padding(toLength: idWidth, withPad: " ", startingAt: 0))  \(name)  \(ago(s.since).padding(toLength: 4, withPad: " ", startingAt: 0))  \(s.reasonLine)\(marker)"
         .printable
     )
   }
@@ -1503,7 +1529,7 @@ case "new":
     parent: author == .claude ? ProcessInfo.processInfo.environment["SB_SESSION_ID"] : nil,
     account: a.values["--account"], group: a.values["--project"],
     autoMode: a.switches.contains("--no-auto") ? false : nil, planMode: planMode(a), host: host)
-  printSessionAnswer(a, call("new", (try? JSON(encoding: args).object) ?? [:], timeout: 300))
+  printSessionAnswer(a, startSession(args, repeating: a.values["--request-id"]))
 case "spawn":
   spawn(a)
 case "account", "accounts":

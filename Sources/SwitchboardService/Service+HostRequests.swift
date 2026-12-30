@@ -51,7 +51,7 @@ extension Service {
       host: host, client: HostCLIClient(site: key, place: request.place), profile: profile, argv: request.argv,
       environment: HostCLI.environment(
         hostHome: hostHome, host: host, cwd: request.cwd, session: request.session, claudecode: request.claudecode,
-        promptsFolder: prompts),
+        promptsFolder: prompts, requestId: request.requestId),
       cwd: hostHome, stdin: request.stdin, cancelled: cancelled
     ) { output in
       reply(

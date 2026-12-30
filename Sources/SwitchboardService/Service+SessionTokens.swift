@@ -7,6 +7,7 @@ import os
 final class TokenReader: @unchecked Sendable {
   private let database: String
   private let machine: any Machine
+  private let work: any WorkScheduler
   private let queue = DispatchQueue(label: "sbd.tokens", qos: .utility)
   /// Only `queue` uses it.
   private var store: Store?
@@ -14,19 +15,20 @@ final class TokenReader: @unchecked Sendable {
   /// Whether a read of every transcript has finished since sbd started.
   var hasReadAll: Bool { caughtUp.withLock { $0 } }
 
-  init(database: String, machine: any Machine) {
+  init(database: String, machine: any Machine, work: any WorkScheduler) {
     self.database = database
     self.machine = machine
+    self.work = work
   }
 
   /// Queues a read of what the session's transcripts gained.
   func read(session: String) {
-    queue.async { [self] in readTranscripts(session) }
+    work.async(on: queue) { [self] in readTranscripts(session) }
   }
 
   /// Queues the record of a transcript that the session's event names.
   func record(_ transcript: String, of session: String) {
-    queue.async { [self] in
+    work.async(on: queue) { [self] in
       logFailure("can't record the transcript of \(session)") {
         try connection().recordTranscripts(session: session, path: transcript)
       }
@@ -36,7 +38,7 @@ final class TokenReader: @unchecked Sendable {
   /// Queues a read of every recorded transcript. It first records the transcripts of `sessions`, in order, from
   /// their events. A session with a recorded transcript already has them all.
   func readAll(recording sessions: [String] = []) {
-    queue.async { [self] in
+    work.async(on: queue) { [self] in
       for id in sessions {
         logFailure("can't record the transcripts of \(id)") { try connection().recordTranscripts(session: id) }
       }
@@ -48,7 +50,7 @@ final class TokenReader: @unchecked Sendable {
   /// Whether the reads that were queued before this call finished within `seconds`.
   func wait(seconds: Double) -> Bool {
     let done = DispatchSemaphore(value: 0)
-    queue.async { done.signal() }
+    work.async(on: queue) { done.signal() }
     return done.wait(timeout: .now() + seconds) == .success
   }
 

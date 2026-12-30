@@ -61,12 +61,13 @@ final class TerminalHost {
   private let timeout: Double?
   /// The machine that the tmux server and its panes run on.
   private let machine: any Machine
+  private let work: any WorkScheduler
 
   /// A tmux server on `machine`. Every path and the base environment name things on that machine. It writes no
   /// config file and reads nothing from sbd's environment.
   init(
     tmux: String, socket: String, conf: String, shell: String, baseEnv: [String: String], timeout: Double?,
-    machine: any Machine
+    machine: any Machine, work: any WorkScheduler = DispatchScheduler()
   ) {
     self.tmux = tmux
     self.socket = socket
@@ -75,10 +76,13 @@ final class TerminalHost {
     self.baseEnv = baseEnv
     self.timeout = timeout
     self.machine = machine
+    self.work = work
   }
 
   /// This Mac's tmux server. The tmux program's path, tmux.conf, and the panes' base environment come from this Mac.
-  convenience init(home: Home, config: Config, machine: any Machine) throws {
+  convenience init(
+    home: Home, config: Config, machine: any Machine, work: any WorkScheduler = DispatchScheduler()
+  ) throws {
     guard let tmux = findExecutable(config.tmux ?? "tmux") else {
       throw APIError("can't find tmux. Install it with `brew install tmux`, or set \"tmux\" in \(home.config)")
     }
@@ -94,7 +98,7 @@ final class TerminalHost {
     base["LANG"] = base["LANG"] ?? "en_US.UTF-8"
     self.init(
       tmux: tmux, socket: home.tmuxSocket, conf: home.tmuxConfig, shell: shell, baseEnv: base, timeout: nil,
-      machine: machine)
+      machine: machine, work: work)
     try TerminalHost.configText.write(toFile: conf, atomically: true, encoding: .utf8)
     syncServer()
   }
@@ -586,7 +590,7 @@ final class TerminalHost {
       try type(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target], reportsNoAnswer: mark != nil)
       // Claude Code treats an Enter or a paste that arrives in the same read
       // as the paste as part of the pasted text.
-      usleep(300_000)
+      work.sleep(microseconds: 300_000)
     }
     // The option is the session's. A pane's option is lost when `replaceBrokenPane` replaces the pane.
     let save = mark.map { [";", "set-option", "-t", target, Self.enteredOption, $0] } ?? []
@@ -685,7 +689,7 @@ final class TerminalHost {
     switch output.trimmingCharacters(in: .whitespacesAndNewlines) {
     case "typed":
       // Claude Code treats a paste that arrives in the same read as this one as part of it.
-      usleep(300_000)
+      work.sleep(microseconds: 300_000)
       return .typed
     case "changed 1": return .changed
     case let other where other.hasPrefix("changed"): return .cantCompare
@@ -801,7 +805,7 @@ final class TerminalHost {
 
   /// Prints the exit status of the command in `$@` and its output, with a NUL after each. An `x` ends the
   /// output, so the shell keeps the newlines at the end of a screen.
-  private static let answeredScript = #"out=$("$@" 2>&1; s=$?; printf x; exit $s); printf '%s\0%s\0' "$?" "$out""#
+  static let answeredScript = #"out=$("$@" 2>&1; s=$?; printf x; exit $s); printf '%s\0%s\0' "$?" "$out""#
 
   /// The visible screen, read through `machine` in a form that shows tmux answered: tmux's exit status and
   /// the screen, each ended by a NUL. `start` adds scrollback from that line, as `-S` reads it. It throws for any

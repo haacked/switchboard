@@ -293,7 +293,7 @@ import Testing
   /// `dueReads` reads a requested candidate under the trigger that `readTrigger` gives it.
   @Test(arguments: [false, true])
   func dueReadsCountsARequestedCandidateUnderItsTrigger(_ all: Bool) {
-    let rates = PollRates(pendingMs: Self.pendingMs, idleMs: Self.idleMs)
+    let rates = PollRates(pendingMs: Self.pendingMs, reviewMs: 120_000, idleMs: Self.idleMs)
     let candidates = [
       "requested": ReadCandidate(
         pr: Self.settled, lastPolled: Self.now - 10, waitedAt: nil, requested: .catchup, needs: []),

@@ -1,8 +1,35 @@
 import Foundation
 import SwitchboardCore
 
-/// A host that sbd reaches through one `RemoteShell`. Each member runs as one framed command.
+/// Reads the words of a git command. Both the shell that a command runs in and its timeout follow from them.
+enum GitWords {
+  /// The global options of git whose value is the next word.
+  private static let valued: Set<String> = [
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--super-prefix",
+    "--shallow-file",
+  ]
+
+  /// The words of `command` from git's subcommand on, or nil when its program is not git. Before the subcommand, a
+  /// word after one of `valued` is that option's value, and each other word that starts with `-` is an option.
+  static func fromSubcommand(_ command: [String]) -> ArraySlice<String>? {
+    guard let program = command.first, (program as NSString).lastPathComponent == "git" else { return nil }
+    var words = command.dropFirst()
+    while let word = words.first, word.hasPrefix("-") { words = words.dropFirst(valued.contains(word) ? 2 : 1) }
+    return words
+  }
+
+  /// Whether `command` is git's `worktree add` or `worktree remove`.
+  static func changesWorktree(_ command: [String]) -> Bool {
+    guard let words = fromSubcommand(command), words.first == "worktree" else { return false }
+    return words.dropFirst().first.map { $0 == "add" || $0 == "remove" } == true
+  }
+}
+
+/// A host that sbd reaches over one connection. Each member runs as one framed command of a `RemoteShell`.
 /// Paths go to the host as given, so `~` is not expanded.
+///
+/// The connection's shell runs one command at a time. A command with a `channelUse` runs beside it, so the others do
+/// not wait for it.
 ///
 /// When the host is not connected, `run` and `createFolder` throw, and the other members return
 /// nil, false, or none. So a nil, false, or empty result is a fact about the host only when the
@@ -19,9 +46,12 @@ import SwitchboardCore
 /// SIGKILL, where `LocalMachine` returns 15. Under a set `env`, the program may also see `PWD`,
 /// `SHLVL`, and `_`. `read` and `size` return nil for anything but a regular file.
 struct SSHMachine: Machine {
-  private static let fileTimeout = 30.0
+  private static let fileTimeout = sharedSeconds
   /// A local deadline this long after a command's timeout leaves the host time to answer.
   static let defaultDeadlineSlack = 15.0
+
+  /// A command other than git with a longer timeout runs in a shell of its own.
+  static let sharedSeconds = 30.0
 
   /// Signal numbers differ between macOS and Linux, so the host gets a name and never a number.
   private static let signalNames: [Int32: String] = [
@@ -32,28 +62,54 @@ struct SSHMachine: Machine {
   /// The statuses that a shell gives a program that SIGKILL or SIGTERM ended.
   private static let signalStatuses: Set<Int32> = [137, 143]
 
-  private let shell: @Sendable () throws -> RemoteShell
+  /// Runs its last argument with a shell beside the connection's shell, as `HostLink.withChannel` does. The date is
+  /// when the command's time to start ends.
+  typealias Channel = @Sendable (HostChannelUse, Date?, (any HostShell) throws -> RemoteResult) throws -> RemoteResult
+
+  private let shell: @Sendable () throws -> any HostShell
+  private let channel: Channel
   private let deadlineSlack: Double
   private let check: AnswerCheck?
 
-  /// `shell` returns the host's open shell, and throws when the host is not connected. `check` gets the error
-  /// of each command that got no answer from the host.
+  /// `shell` returns the host's open shell, and throws when the host is not connected. Without a `channel`, every
+  /// command runs in that shell. `check` gets the error of each command that got no answer from the host.
   init(
-    shell: @escaping @Sendable () throws -> RemoteShell, deadlineSlack: Double = SSHMachine.defaultDeadlineSlack,
-    check: AnswerCheck? = nil
+    shell: @escaping @Sendable () throws -> any HostShell, channel: Channel? = nil,
+    deadlineSlack: Double = SSHMachine.defaultDeadlineSlack, check: AnswerCheck? = nil
   ) {
     self.shell = shell
+    self.channel = channel ?? { try $2(shell()) }
     self.deadlineSlack = deadlineSlack
     self.check = check
+  }
+
+  /// The git commands that wait for a remote or check out a whole tree.
+  private static let longGit: Set<String> = ["fetch", "ls-remote", "push", "switch"]
+
+  /// Where the command runs beside the connection's shell, or nil when it runs in that shell. The timeout decides for
+  /// any program but git. sbd's git reads have a long timeout and answer at once in most repos, so the subcommand
+  /// decides for git. A git read can still take long in a big repo, so it runs beside the connection's shell unless the
+  /// host opens no other session.
+  static func channelUse(_ command: [String], timeout: Double?) -> HostChannelUse? {
+    guard let words = GitWords.fromSubcommand(command) else {
+      return timeout.map { $0 > sharedSeconds } == true ? .long : nil
+    }
+    return words.first.map(longGit.contains) == true || GitWords.changesWorktree(command) ? .long : .git
   }
 
   /// Sends one command. An error means that the host gave no answer.
   private func send(
     _ command: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> RemoteResult {
+    let deadline = timeout.map { $0 + deadlineSlack }
+    // The wait for a session, its handshake, and the shell's earlier command all take from this one time.
+    let sendBy = deadline.map { Date().addingTimeInterval($0) }
+    func run(in shell: any HostShell) throws -> RemoteResult {
+      try shell.run(command, env: env, input: input, timeout: timeout, deadline: deadline, sendBy: sendBy)
+    }
     do {
-      return try shell().run(
-        command, env: env, input: input, timeout: timeout, deadline: timeout.map { $0 + deadlineSlack })
+      guard let use = Self.channelUse(command, timeout: timeout) else { return try run(in: shell()) }
+      return try channel(use, sendBy, run)
     } catch {
       check?.missed(error)
       throw error

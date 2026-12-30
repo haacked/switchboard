@@ -15,13 +15,15 @@ final class SiteRegistry: @unchecked Sendable {
   private let home: Home
   /// The read of `coder list` that each hogli site's link checks before it connects.
   private let coderList: CoderList
+  private let runtime: ServiceRuntime
   private let lock = NSLock()
   private var slots: [SiteKey: Slot] = [:]
 
-  init(ssh: String, home: Home, coderList: CoderList) {
+  init(ssh: String, home: Home, coderList: CoderList, runtime: ServiceRuntime) {
     self.ssh = ssh
     self.home = home
     self.coderList = coderList
+    self.runtime = runtime
   }
 
   var keys: [SiteKey] { lock.withLock { Array(slots.keys) } }
@@ -46,9 +48,10 @@ final class SiteRegistry: @unchecked Sendable {
       config.kind == .hogli
       ? ProcessInfo.processInfo.environment.merging(["CODER_SSH_DISABLE_AUTOSTART": "true"]) { $1 } : nil
     let link = HostLink(
-      config: config, destination: destination, ssh: ssh, home: home, environment: environment, now: { nowMs() })
+      config: config, destination: destination, ssh: ssh, home: home, environment: environment, now: { nowMs() },
+      work: runtime.work, runner: runtime.ssh)
     let made = Slot(
-      site: RemoteSite(key: key, link: link, config: config, home: home, coderList: coderList),
+      site: RemoteSite(key: key, link: link, config: config, home: home, coderList: coderList, work: runtime.work),
       queue: DispatchQueue(label: "sbd.host.\(key.folder)"), listener: nil)
     return lock.withLock {
       if let held = slots[key] { return held.site }

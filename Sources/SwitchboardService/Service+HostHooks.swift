@@ -30,6 +30,11 @@ struct HostEventBuffer {
     if payloads[id] == nil { payloads[id] = payload }
   }
 
+  /// Releases the lowest held event, as `HostEventOrder.releaseLowest` does, with its payload.
+  mutating func releaseLowest(dueAt now: Int64? = nil) -> (HostEventID, JSON)? {
+    order.releaseLowest(dueAt: now).flatMap { id in payloads.removeValue(forKey: id).map { (id, $0) } }
+  }
+
   /// Releases every held event, lowest id first, and drops every payload.
   mutating func flush() -> [(HostEventID, JSON)] {
     let due = order.flush().compactMap { id in payloads[id].map { (id, $0) } }
@@ -43,12 +48,47 @@ struct HostEventBuffer {
   }
 }
 
+/// A hook that waits for an answer and arrived while sbd recorded its site's spool. Its event waits in the session's
+/// buffer, and its request waits off the state queue until the event is applied or the recording ends.
+final class HostAsk {
+  /// The host makes the event ids, so two sessions can have the same one.
+  struct Key: Hashable {
+    var session: String
+    var event: HostEventID
+  }
+
+  typealias Taken = (answer: JSON, opened: (card: Int64, request: HeldRequest)?)
+
+  let session: String
+  let site: SiteKey
+  let hookGone: () -> Bool
+  /// Only sbd's state queue sets it.
+  private var taken: Result<Taken, Error>?
+  private let applied = DispatchSemaphore(value: 0)
+
+  init(session: String, site: SiteKey, hookGone: @escaping () -> Bool) {
+    self.session = session
+    self.site = site
+    self.hookGone = hookGone
+  }
+
+  /// Sets the result once. A later call changes nothing.
+  func finish(_ result: Result<Taken, Error>) {
+    guard taken == nil else { return }
+    taken = result
+    applied.signal()
+  }
+
+  /// Waits for the result: what the hook answers and the request that sbd holds for it, or the error of the event.
+  func wait() throws -> Taken {
+    applied.wait()
+    return try taken!.get()
+  }
+}
+
 /// The hooks that arrive on a remote host's socket. Everything here runs for a request whose origin is that
 /// host, so each step checks the session against the host again and takes nothing about it from the request.
 extension Service {
-  /// A clock that `sb clock` does not move, in ms. The order window is real time.
-  private static func uptimeMs() -> Int64 { Int64(DispatchTime.now().uptimeNanoseconds / 1_000_000) }
-
   /// The session that a request from site `key` names. It throws unless sbd holds a session with exactly that
   /// id and the session's site key is `key`. A name, an id prefix, a local session, and a session of another
   /// site all throw. It runs on the state queue.
@@ -63,8 +103,9 @@ extension Service {
   /// that connection, the hook waits for the reconcile. An event whose id sbd holds or recorded is answered
   /// and skipped.
   /// A hook that waits for an answer is applied at once, after the session's waiting events with lower ids,
-  /// and holds its request when it opened a card. Any other hook waits `hostEventWindowMs` for events with
-  /// lower ids and is answered at once.
+  /// and holds its request when it opened a card. While sbd records the host's spool, such a hook waits in the
+  /// session's buffer instead, and the recorder applies it in the order of its id. Any other hook waits
+  /// `hostEventWindowMs` for events with lower ids and is answered at once.
   func handleHostHook(_ args: JSON, from key: SiteKey, hookGone: @escaping @Sendable () -> Bool) throws -> Response {
     let host = key.host
     // The forward is up from the end of setup, before the reconcile has read the spool. A hook that arrives
@@ -87,7 +128,8 @@ extension Service {
       try reconciles.sync { try reconcile(key) }
     }
     let connection = sites.site(key)?.facts?.epoch
-    let (answer, opened): (JSON, (card: Int64, request: HeldRequest)?) = try queue.sync {
+    var ask: HostAsk?
+    let taken: HostAsk.Taken = try queue.sync {
       let session = try hostSession(args, on: key)
       guard let payload = args["payload"], payload.object != nil else { throw APIError("a hook needs a payload") }
       guard HostHook.kind(payload) != nil else { throw Service.notAClaudeHook(host) }
@@ -99,10 +141,20 @@ extension Service {
       if buffer.order.isLate(id) {
         logLine("host \(host): the hook event \(id) of \(session.id) is late. sbd applied a later one first")
       }
-      buffer.add(id, payload, at: Service.uptimeMs())
+      // The order window is real time, which `sb clock` does not move.
+      buffer.add(id, payload, at: work.uptimeMs())
+      // The link dropped after the spool's read, or a new connection's reconcile began after the check above.
+      if HostHook.waits(payload), siteStates[key]?.recordsSpool == true {
+        hostEvents[session.id] = buffer
+        let new = HostAsk(session: session.id, site: key, hookGone: hookGone)
+        // A session that sbd removed and holds again has a new buffer, but its earlier hook can still wait.
+        hostAsks.updateValue(new, forKey: HostAsk.Key(session: session.id, event: id))?.finish(.success(([:], nil)))
+        ask = new
+        return ([:], nil)
+      }
       guard HostHook.waits(payload) else {
         hostEvents[session.id] = buffer
-        queue.asyncAfter(deadline: .now() + .milliseconds(Int(buffer.order.windowMs) + 1)) { [self] in
+        work.async(on: queue, after: Double(buffer.order.windowMs + 1) / 1000) { [self] in
           releaseHostEvents(session.id)
         }
         return ([:], nil)
@@ -120,21 +172,38 @@ extension Service {
       guard let asked else { return ([:], nil) }
       return (asked.answer, hold(asked.event, hookGone: hookGone))
     }
+    let hook = try ask?.wait() ?? taken
     return .success(
-      awaitAnswer(opened, else: answer) { [self] in hookClosedByClaude(key, since: connection) })
+      awaitAnswer(hook.opened, else: hook.answer) { [self] in hookClosedByClaude(key, since: connection) })
   }
 
-  /// Applies the session's waiting events that are due, lowest id first. It runs on the state queue.
-  private func releaseHostEvents(_ session: String) {
-    guard var buffer = hostEvents[session] else { return }
-    let due = buffer.due(now: Service.uptimeMs())
+  /// Applies the session's waiting events that are due, lowest id first. It releases nothing while sbd records the
+  /// spool of the session's site, because the recorder releases them. It runs on the state queue.
+  func releaseHostEvents(_ session: String) {
+    guard var buffer = hostEvents[session], !recordsSpool(of: session) else { return }
+    let due = buffer.due(now: work.uptimeMs())
     hostEvents[session] = buffer
     for (id, payload) in due { applyWaitingHostEvent(session, id, payload) }
   }
 
-  /// Applies an event that no hook waits on. A failure is logged. The event stays in the host's spool.
-  private func applyWaitingHostEvent(_ session: String, _ id: HostEventID, _ payload: JSON) {
-    logFailure("can't record the hook event \(id) of \(session)") { _ = try applyHostEvent(session, id, payload) }
+  /// Applies an event that left the session's buffer. A failure is logged. The event stays in the host's spool.
+  func applyWaitingHostEvent(_ session: String, _ id: HostEventID, _ payload: JSON) {
+    logFailure("can't record the hook event \(id) of \(session)") { try applyReleasedHostEvent(session, id, payload) }
+  }
+
+  /// Applies an event that left the session's buffer. When a hook waits for the event's answer, the hook gets the
+  /// answer and the request that `hold` holds for it, or the error that this throws. It runs on the state queue.
+  func applyReleasedHostEvent(_ session: String, _ id: HostEventID, _ payload: JSON) throws {
+    guard let ask = hostAsks.removeValue(forKey: HostAsk.Key(session: session, event: id)) else {
+      _ = try applyHostEvent(session, id, payload)
+      return
+    }
+    let result = Result<HostAsk.Taken, Error> {
+      guard let asked = try applyHostEvent(session, id, payload) else { return ([:], nil) }
+      return (asked.answer, hold(asked.event, hookGone: ask.hookGone))
+    }
+    ask.finish(result)
+    _ = try result.get()
   }
 
   private static func notAClaudeHook(_ host: String) -> APIError {
@@ -180,7 +249,7 @@ extension Service {
   func pruneHostEvents(now: Int64) {
     guard hostEventsPruned == 0 || now - hostEventsPruned >= 3_600_000 else { return }
     hostEventsPruned = now
-    let clock = UInt64(max(0, Date().timeIntervalSince1970) * 1_000_000_000)
+    let clock = UInt64(max(0, work.now().timeIntervalSince1970) * 1_000_000_000)
     // A recorded id may be forgotten only when a read of the host's spool showed that its line is gone. sbd
     // knows what the spool holds only for a host whose spool a reconcile of this sbd read.
     for (key, floor) in siteStates.compactMapValues(\.spoolFloor) {

@@ -34,6 +34,10 @@ struct SiteState {
   /// Set while a reconcile reads the spool: the lowest id recorded since the read began, or nil when sbd recorded
   /// none. The read may not hold the lines of these ids.
   var spoolReadFloor: HostEventID??
+  /// Set while a reconcile records the lines of the site's spool, one block of the state queue for each event. The
+  /// site's live hooks then wait in their sessions' buffers, so that none of them goes ahead of a line with a lower
+  /// id. The recorder applies them.
+  var recordsSpool = false
   /// When the spool was last cut, by the reconcile or the tick.
   var spoolCutAt: Int64?
 }
@@ -54,6 +58,19 @@ extension Service {
     return site(for: session)
   }
 
+  /// Writes stdin to `claude.sh` in the launcher folder `$1`, as `writeLauncher` says.
+  static let launcherScript = #"""
+    s=${1%/*}
+    for d in "${s%/*}" "$s" "$1"; do
+      if [ -L "$d" ]; then
+        printf '%s is a link, so sbd wrote no claude.sh\n' "$d" >&2
+        exit 4
+      fi
+    done
+    umask 077
+    mkdir -p "$1" && rm -f "$1/claude.sh.new" && cat >"$1/claude.sh.new" && mv "$1/claude.sh.new" "$1/claude.sh"
+    """#
+
   /// Writes the session's `claude.sh` in its launcher folder at the site. For a site that names a host, the
   /// write runs on the host, and nothing is written on this Mac. There it refuses, and writes nothing, when
   /// `.sb`, `.sb/sessions`, or the launcher folder is a link.
@@ -65,18 +82,8 @@ extension Service {
       return
     }
     try site.confirmed("the write of claude.sh") { machine in
-      let write = #"""
-        s=${1%/*}
-        for d in "${s%/*}" "$s" "$1"; do
-          if [ -L "$d" ]; then
-            printf '%s is a link, so sbd wrote no claude.sh\n' "$d" >&2
-            exit 4
-          fi
-        done
-        umask 077
-        mkdir -p "$1" && rm -f "$1/claude.sh.new" && cat >"$1/claude.sh.new" && mv "$1/claude.sh.new" "$1/claude.sh"
-        """#
-      let r = try machine.run("/bin/sh", ["-c", write, "sb", dir], env: nil, input: Data(script.utf8), timeout: nil)
+      let r = try machine.run(
+        "/bin/sh", ["-c", Self.launcherScript, "sb", dir], env: nil, input: Data(script.utf8), timeout: nil)
       guard r.status == 0 else { throw APIError("can't write \(dir)/claude.sh: \(r.problem)") }
     }
   }
@@ -280,6 +287,13 @@ extension Service {
     if wasUnread, currentSnapshot(onSite: key) != nil { deliverPending(onSite: key) }
   }
 
+  /// Drops what sbd knows about the site's panes after a start there got no answer, because claude may run. No start
+  /// runs until a read that begins after this.
+  func forgetPanes(onSite key: SiteKey) {
+    install(nil, onSite: key)
+    siteStates[key, default: SiteState()].paneChangedAt = nowMs()
+  }
+
   /// Notes the read's time for each session of the site whose claude it shows, and saves that its conversation started.
   /// `Snapshot.taken` can't say that later,
   /// because `markStarting` and `markKilled` move it without a read.
@@ -297,20 +311,22 @@ extension Service {
   /// Connects the session's host, waits up to `Config.hostWaitSeconds` for its site to be ready, and then runs
   /// the reconcile unless it finished on this connection. It throws the reason when the host is still not ready
   /// or the reconcile did not finish, and does nothing for a session on this Mac. A hogli site whose box is not
-  /// running throws the box's reason at once and does not start the box. It runs off the state queue.
-  func awaitSite(_ site: any SessionSite) throws {
+  /// running throws the box's reason at once and does not start the box. Once `limit` passed, it starts no
+  /// reconcile. It runs off the state queue.
+  func awaitSite(_ site: any SessionSite, within limit: HostReadLimit? = nil) throws {
     if let remote = site as? RemoteSite {
       if let why = queue.sync(execute: { boxCreationRefusal(remote.key) }) {
         throw HostUnread(hostName: remote.config.name, why: why)
       }
-      try awaitRemoteSite(remote)
+      try awaitRemoteSite(remote, within: limit)
     } else {
       try site.requireReady()
     }
   }
 
-  /// `awaitSite` for a remote site, which the creation of a per-session box also calls. It runs off the state queue.
-  func awaitRemoteSite(_ remote: RemoteSite) throws {
+  /// `awaitSite` for a remote site, which the creation of a per-session box also calls. Once `limit` passed, it leaves
+  /// the reconcile to the tick, which waits `reconcileRetryMs` after a failure. It runs off the state queue.
+  func awaitRemoteSite(_ remote: RemoteSite, within limit: HostReadLimit? = nil) throws {
     if let hold = try boxHold(remote, starts: false) {
       let session: String? = if case .box(_, let id) = remote.key { id } else { nil }
       throw HostUnread(
@@ -321,7 +337,10 @@ extension Service {
     if let reconciles = sites.queue(remote.key),
       !queue.sync(execute: { isReconciled(remote.key, on: remote.facts?.epoch) })
     {
-      try reconciles.sync { try reconcile(remote.key) }
+      try reconciles.sync {
+        try limit?.requireTime()
+        try reconcile(remote.key)
+      }
     }
   }
 
@@ -349,8 +368,8 @@ extension Service {
   /// Connects each host that a session needs and whose link is disconnected. It records `link_down` for the
   /// sessions of each host that sbd has not read on the link's current connection. For a connected host, it
   /// starts the reconcile when the connection has none, and otherwise reads the panes and processes when the
-  /// host has a started session, or a queued start whose claude sbd can't tell to be stopped. Both run off the state
-  /// queue, one at a time per host. `tick` and `load` call it.
+  /// host has a started session or one that `startNeedsRead` names. Both run off the state queue, one at a time per
+  /// host. `tick` and `load` call it.
   func superviseSites(now: Int64) {
     var atSites: [SiteKey: [Entry]] = [:]
     for e in entries.values {
@@ -370,7 +389,9 @@ extension Service {
       }
       // One read of the status decides both, so the reason below is the one of the state that was judged.
       let read = status.state == .connected && isReconciled(key, on: status.connection)
-      if !read {
+      // A `link_down` in the middle of the spool would move the times of the lines behind it to now, and would keep the
+      // state that the lines before it gave.
+      if !read, siteStates[key]?.recordsSpool != true {
         let waits =
           status.state == .connected ? "sbd has not read it since it connected" : "its link is \(status.state.rawValue)"
         recordLinkDown(
@@ -384,9 +405,9 @@ extension Service {
         // A failed setup waits for the next request or the next connection.
         guard site.setupError == nil, !reconcileFailedLately(key, now: now) else { continue }
         siteStates[key, default: SiteState()].reading = true
-        reconciles.async { [self] in
+        work.async(on: reconciles) { [self] in
           try? reconcile(key)
-          queue.async { [self] in siteStates[key]?.reading = false }
+          work.async(on: queue) { [self] in siteStates[key]?.reading = false }
         }
         continue
       }
@@ -395,27 +416,27 @@ extension Service {
       {
         siteStates[key, default: SiteState()].spoolCutAt = now
         siteStates[key, default: SiteState()].reading = true
-        reconciles.async { [self] in
+        work.async(on: reconciles) { [self] in
           do { try reconcileSpool(key, site, facts, recording: false) } catch {
             logLine("host \(key.folder): \(error)")
           }
-          queue.async { [self] in siteStates[key]?.reading = false }
+          work.async(on: queue) { [self] in siteStates[key]?.reading = false }
         }
         continue
       }
       // The commands of a box's creation run on the same shell, and no session can start there until it ends.
-      guard !creationOwns(key), sessions.contains(where: { $0.session.started || queuedStartNeedsRead($0) }) else {
+      guard !creationOwns(key), sessions.contains(where: { $0.session.started || startNeedsRead($0) }) else {
         continue
       }
       siteStates[key, default: SiteState()].reading = true
-      DispatchQueue.global().async { [self] in
+      work.async(on: .global()) { [self] in
         var snapshot: Snapshot?
         do {
           snapshot = try readSnapshot(onSite: key)
         } catch {
           if !(error is HostUnread) { logLine("host \(key.folder): \(error)") }
         }
-        queue.async { [self, snapshot] in
+        work.async(on: queue) { [self, snapshot] in
           siteStates[key]?.reading = false
           install(snapshot, onSite: key)
         }

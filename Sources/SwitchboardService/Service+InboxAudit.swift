@@ -17,7 +17,7 @@ extension Service {
     audited = now
     // `summary` takes about 190 KB of stack in a debug build, and the tick's thread has 512 KB. A state-queue
     // thread runs the block with nothing else on its stack.
-    queue.async { [self] in runAudit(summaries(), now: now) }
+    work.async(on: queue) { [self] in runAudit(summaries(), now: now) }
   }
 
   /// Logs each finding in `sessions` that the last audit didn't log, with the session's summary saved as JSON under

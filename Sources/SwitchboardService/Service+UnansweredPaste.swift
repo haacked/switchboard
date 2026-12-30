@@ -49,7 +49,7 @@ extension Service {
   /// `pending` meanwhile. It runs on the state queue.
   func checkPasteOutcome(_ id: String, _ message: QueuedMessage) {
     guard let paste = message.unanswered else { return }
-    pasteQueue.async { [self] in
+    work.async(on: pasteQueue) { [self] in
       // Each `deliverPending` during a check queues another one.
       guard queue.sync(execute: { pendingIndex(id, paste).map { entries[id]!.pending[$0].awaitsPasteOutcome } }) == true
       else { return }

@@ -8,6 +8,7 @@ sb new ~/dev/myrepo --branch haacked/fix-thing --base HEAD   # starts a new bran
 sb new ~/dev/myrepo --worktree --name "Fix the flaky test"   # names the branch itself
 sb new ~/dev/myrepo --worktree --prompt "Fix the login redirect"  # a model renames it, e.g. to fix-login-redirect, once it answers
 sb new '~/dev/myrepo' --host devbox --branch haacked/fix-thing  # runs it on the remote host devbox of config.json; the quotes keep ~ for the host
+sb new '~/dev/myrepo' --host devbox --branch haacked/fix-thing --request-id <id>  # tries a failed start again without making a second session; the failed sb new prints the id
 sb new '~/posthog' --host boxes --branch haacked/fix-thing --prompt "Fix it."  # on a perSession hogli host, creates the session's own devbox and returns at once; the folder is a value of the host's repos as typed
 sb spawn --repo PostHog/posthog --branch haacked/flag-cache --prompt "Cache flag lookups."
 sb spawn --repo PostHog/posthog --host devbox --branch haacked/flag-cache --prompt "Cache flag lookups."  # on devbox, in a worktree of the checkout that devbox's repos name
@@ -135,7 +136,9 @@ With `--json` and without `--yes`, `add <id>` and `update <id>` ask nothing: the
 
 ## Naming a session
 
-A session is an id, a unique id prefix, or a unique name. A session id looks like `swb_eb4ec`, and sessions made before that form have ids like `seb4ec`. Both forms work wherever an id does. `sb send` pastes into a live idle session, queues the message while a turn runs, and resumes a stopped session with the message as its first prompt. The paste also submits anything you typed but didn't send in that session's Claude terminal.
+A session is an id, a unique id prefix, or a unique name. A session id looks like `swb_eb4ec`, and sessions made before that form have ids like `seb4ec`. Both forms work wherever an id does. `sb send` pastes into a live idle session, queues the message while a turn runs, and resumes a stopped session with the message as its first prompt. For a stopped session on a host, it starts Claude first and then pastes the message. The paste also submits anything you typed but didn't send in that session's Claude terminal.
+
+The `sb ls` table shows `@<host>` after the name of a session on a remote host, such as `devbox-smoke-test @devbox`. The host isn't part of the name, so leave it out when you name the session in a command. The table cuts a long name to make room, and never cuts the host.
 
 ## Brief output
 

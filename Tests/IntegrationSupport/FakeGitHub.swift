@@ -592,6 +592,8 @@ final class FakeGitHub {
         ],
       ]
       pr["commits"] = ["nodes": [["commit": .object(commit)]]]
+      // A status query with `$checkMarks` reads the PR's newest review or dismissal. This PR has neither.
+      pr["reviewChanges"] = pr["reviewChanges"] ?? ["nodes": []]
     }
   }
 
@@ -1007,7 +1009,7 @@ final class FakeGitHub {
 
   private func answer(_ request: JSON, authorization: String?) -> Reply {
     let query = request["query"]?.string ?? ""
-    let operation = query.firstMatch(of: #/^\s*query\s+(\w+)/#).map { String($0.1) }
+    let operation = GitHubUsage.queryName(query)
     let variables = request["variables"]?.object ?? [:]
     let (reply, after): (Reply, (() -> Void)?) = lock.withLock {
       var data: [String: JSON] = ["rateLimit": ["cost": 1]]

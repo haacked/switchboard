@@ -1057,6 +1057,42 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     #expect(up < delivered, "sbd pasted before the reconcile ended: \(after)")
   }
 
+  /// The box holds the spool read, so the reconcile outlasts the time that a request waits for the host. A stop and a
+  /// screen fail, a send queues its message, and the reconcile then finishes and delivers it.
+  @Test func requestsDuringALongReconcileAnswerInTimeAndTheReconcileDeliversTheMessage() throws {
+    let sbd = try Instance.remoteWithGates(config: ["hostReadSeconds": 2])
+    let s = try idle(sbd)
+    let mark = try sbd.lastEventId(s.id)
+    try drop(sbd, s, after: mark)
+    try sbd.holdBoxGate(.spoolRead)
+    try sbd.restoreLink()
+    try sbd.waitFor("the spool read to reach the box", timeout: 45) { sbd.boxGateReached(.spoolRead) }
+
+    let started = Date()
+    let refused = try ["stop", "screen"].map { try sbd.run([$0, s.id]) }
+    let printed = try sbd.sb("send", s.id, "after the reconcile")
+    let took = Date().timeIntervalSince(started)
+    let whileHeld = try kinds(sbd, s.id, after: mark)
+    let pastedWhileHeld = sbd.boxStubInput().contains { $0.contains("after the reconcile") }
+    try sbd.releaseBoxGate(.spoolRead)
+    try sbd.waitFor(s.id, "the reply to the queued message", timeout: 45) {
+      $0.lastReply == "Done: after the reconcile"
+    }
+
+    for result in refused {
+      #expect(result.status != 0)
+      #expect(result.stderr.contains("the read of mini's sessions did not finish within 2 s"), "\(result.stderr)")
+    }
+    #expect(printed == "queued\n")
+    #expect(took < 30, "the three requests took \(took) s")
+    #expect(!whileHeld.contains("link_up"), "\(whileHeld)")
+    #expect(!pastedWhileHeld)
+    #expect(sbd.runs(s.pid), "the refused stop ended claude")
+    #expect(try prompts(sbd, s.id, "after the reconcile") == 1)
+    #expect(try kinds(sbd, s.id, after: mark).filter { $0 == "link_up" }.count == 1)
+    #expect(sbd.boxStubArgs().count == 1, "\(sbd.boxStubArgs())")
+  }
+
   /// tmux on the box ran the Enter of a paste, and the link dropped before its answer reached sbd (#1150).
   @Test func aMessageWhoseEnterLostItsAnswerReachesClaudeOnce() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("sb-tmux-\(UUID().uuidString)").path

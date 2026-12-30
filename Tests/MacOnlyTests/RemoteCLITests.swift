@@ -98,6 +98,34 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     #expect(sent.map { $0.data["from"]?.string } == [a.id], "\(sent.map(\.data))")
   }
 
+  /// `sb resume` in a session on the box starts another stopped session there with its message, which counts as Claude's.
+  @Test func aSessionOnTheBoxResumesAStoppedOne() throws {
+    let sbd = try Instance.remote(config: Instance.shortHostWait)
+    let a = try sbd.startOnHost()
+    let b = try sbd.startOnHost("sb-box-repo-2")
+    let claude = { (id: String) in ["SB_SESSION_ID": id, "CLAUDECODE": "1"] }
+    let authors = { (text: String) in
+      try sbd.events(b.id, kind: "sent").filter { $0.data["text"]?.string == text }.map { $0.data["by"]?.string }
+    }
+    try sbd.stop(b.id)
+
+    let forged = try sbd.boxSbInPane(a.id, ["resume", b.id, "--message", "as-b"], env: claude(b.id))
+    let resumed = try sbd.boxSbInPane(a.id, ["resume", b.id, "--message", "from-a"], env: claude(a.id))
+
+    #expect(forged.status == 1, "\(text(forged))")
+    #expect(forged.stderr.contains("as its from, but it runs inside"), "\(forged.stderr)")
+    #expect(resumed.status == 0, "\(text(resumed))")
+    try sbd.waitFor(b.id, "b's reply after the resume", timeout: 30) { $0.lastReply == "Done: from-a" }
+    #expect(try authors("from-a") == ["claude"])
+
+    // Without `CLAUDECODE`, the box's `sb` says that the user runs the command.
+    try sbd.stop(b.id)
+    let outside = try sbd.boxSb(["resume", b.id, "--message", "outside"], env: ["SB_SESSION_ID": a.id])
+    #expect(outside.status == 0, "\(text(outside))")
+    try sbd.waitFor(b.id, "b's reply to the outside resume", timeout: 30) { $0.lastReply == "Done: outside" }
+    #expect(try authors("outside") == ["claude"])
+  }
+
   /// A child that a session on the box starts runs on the box, with that session as its parent, whether `sb spawn`
   /// or `sb new` starts it. It is the one end-to-end proof of host inheritance through the shim.
   @Test func aChildStartedFromTheBoxRunsOnTheBox() throws {
@@ -132,6 +160,64 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     #expect(relativeCwd.map(real) == real("\(sbd.boxHome)/repo3"), "\(relativeCwd ?? "")")
     #expect(toMac.status == 1, "\(text(toMac))")
     #expect(toMac.stderr.contains("a session on mini can start sessions only on mini"), "\(toMac.stderr)")
+  }
+
+  /// The first `sb new` loses its connection after sbd made the session and before sbd answers. The box's tmux holds
+  /// the start of the Claude pane, which comes after sbd saved the session, so no answer exists when the connection
+  /// closes. The same command with its id returns that session.
+  @Test func aRepeatOfAHostsNewWhoseAnswerWasLostReturnsTheSameSession() throws {
+    let sbd = try Instance.remote(boxBin: true, startingSbd: false)
+    let tmux = try #require(findExecutable("tmux"))
+    let reached = sbd.gate("claude-start-reached")
+    let gate = sbd.gate("claude-start-gate")
+    try sbd.writeBoxProgram(
+      "tmux",
+      """
+      #!/bin/sh
+      case " $* " in
+      *" new-session "*"-claude "*)
+        : >\(shellQuote(reached))
+        while [ -e \(shellQuote(gate)) ]; do /bin/sleep 0.05; done
+        ;;
+      esac
+      exec \(shellQuote(tmux)) "$@"
+
+      """)
+    try sbd.startSbd()
+    try sbd.makeBoxFolder()
+    try sbd.connectHost()
+    try sbd.waitFor("the box's sb and its socket") {
+      FileManager.default.isExecutableFile(atPath: "\(sbd.boxSB)/bin/sb")
+        && FileManager.default.fileExists(atPath: sbd.boxSocket)
+    }
+    let id = "0123456789abcdef0123456789abcdef"
+    let command = ["new", "~/sb-box-repo", "--json"]
+    sbd.hold("claude-start-gate")
+    defer { try? sbd.release("claude-start-gate") }
+
+    let lost = try HeldLine(
+      Instance.requestLine(
+        "cli",
+        [
+          "argv": .array(command.map(JSON.string)), "cwd": .string(real(sbd.boxHome)), "requestId": .string(id),
+        ]),
+      to: sbd.boxSocket)
+    try sbd.waitFor("the start of the Claude pane on the box", timeout: 30) {
+      FileManager.default.fileExists(atPath: reached)
+    }
+    // The held tmux blocks sbd's state queue, so a request to sbd here would wait until the start times out.
+    lost.close()
+    // The close ends the read, so an answer here is one that the client read before the close.
+    let answer = lost.wait(5)
+    try sbd.release("claude-start-gate")
+    let made = try sbd.client.sessions().map(\.id)
+    let again = try sbd.boxSb(command + ["--request-id", id])
+
+    #expect(answer == nil, "sbd answered the first new before its connection closed: \(answer?.text ?? "")")
+    #expect(made.count == 1, "\(made)")
+    #expect(again.status == 0, "\(text(again))")
+    #expect(JSON.parse(again.stdout)?["id"]?.string == made.first, "\(again.stdout)")
+    #expect(try sbd.client.sessions().map(\.id) == made)
   }
 
   /// ssh's mux answers a forward that the master already holds and binds nothing. Setup on a connection where it

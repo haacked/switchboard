@@ -158,6 +158,18 @@ func writeStub(_ path: String, _ text: String) throws {
   try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
 }
 
+/// The config that keeps a `Service` off the network and away from the user's tools and Codex accounts.
+let offlineConfig: [String: JSON] = [
+  "codexHomes": [], "github": ["gh": "/usr/bin/false", "url": "http://127.0.0.1:9", "pollSeconds": 0],
+  "gitlab": ["glab": "/usr/bin/false"], "depot": ["enabled": false], "trunk": ["path": "/usr/bin/false"],
+]
+
+/// The screen of an idle claude with the text in its prompt box.
+func promptBoxScreen(_ typed: String = "", ruleWidth: Int = 60) -> String {
+  let rule = String(repeating: "─", count: ruleWidth)
+  return ["⏺ Done: first", rule, "❯\u{A0}\(typed)", rule, "  ? for shortcuts"].joined(separator: "\n")
+}
+
 /// The trimmed output of git in the folder. It commits as `t`.
 @discardableResult
 func git(_ folder: String, _ args: String...) throws -> String {
@@ -335,6 +347,14 @@ private let nextPort = OSAllocatedUnfairLock(initialState: Int.random(in: 10_000
 func addOfflineOrigin(_ repository: String) -> String {
   "git init -q --bare .git/origin.git && git remote add origin \"$PWD/.git/origin.git\""
     + " && git remote set-url --push origin https://github.com/\(repository).git"
+}
+
+/// A started session on the host mini, unless `host` names another.
+func remoteSession(_ id: String, cwd: String = "/srv/repo", host: String? = "mini") -> Session {
+  var s = Session(id: id, name: id, cwd: cwd, claudeSessionId: "u-\(id)", created: 5)
+  s.host = host
+  s.started = true
+  return s
 }
 
 /// Records whether the terminal of session `s1` shows Claude's prompt box.
