@@ -61,6 +61,8 @@ struct LifecycleEvidence: Sendable {
     var holdsSlot = false
     /// The tokens that the claude that runs has and has not submitted.
     var unsubmitted: [String] = []
+    /// The restarts at which the store said that claude never started the session's conversation.
+    var unstartedAt: Set<Int64> = []
   }
 
   var sessions: [String: SessionState]
@@ -115,16 +117,19 @@ struct LifecycleEvidence: Sendable {
 
   /// `Service.noteStarted` keeps `started` in memory when the store refuses the save, and never saves it again. A new
   /// sbd then loads a session that never started, and `Service.launch` gives its conversation's id to `--session-id`.
-  /// The simulated claude refuses that flag only when the conversation has a transcript.
+  /// The simulated claude refuses that flag only when the conversation has a transcript. Any later save of the session
+  /// stores the start, and the new sbd's first launch notes it again, so the store must have lacked it at the restart
+  /// and no launch may lie between.
   private func isStartUnsaved(before launch: SimHistory.Launch, _ s: SessionState) -> Bool {
-    guard launch.flag == "--session-id" else { return false }
+    guard launch.flag == "--session-id", let restart = restarts.last(where: { $0 <= launch.began }),
+      s.unstartedAt.contains(restart),
+      !s.history.launches.contains(where: { $0.began > restart && $0.began < launch.began })
+    else { return false }
     return s.history.launches.contains { earlier in
-      earlier.began < launch.began
-        && s.strikes.contains { strike in
-          strike.effect == "refused INSERT OR REPLACE INTO sessions"
-            && strike.t >= earlier.began && strike.t <= earlier.began + Self.turnMs
-            && restarts.contains { $0 > strike.t && $0 <= launch.began }
-        }
+      s.strikes.contains { strike in
+        strike.effect == "refused INSERT OR REPLACE INTO sessions" && strike.t < restart
+          && strike.t >= earlier.began && strike.t <= earlier.began + Self.turnMs
+      }
     }
   }
 
@@ -154,10 +159,6 @@ struct LifecycleEvidence: Sendable {
   // MARK: A message that is gone
 
   private func lost(_ token: String, _ s: SessionState) -> LifecycleKnownFailure? {
-    // A claude that refused its flag read nothing, so only the choice of the flag can explain the loss.
-    if let refused = s.history.launches.last(where: { $0.prompt.contains(token) }), refused.refused {
-      return isStartUnsaved(before: refused, s) ? .unsavedStart : nil
-    }
     guard let i = s.history.launches.lastIndex(where: { $0.unsubmitted.contains(token) }) else {
       return isResumeBeforeStart(token, s) ? .resumeBeforeStart : nil
     }
@@ -169,6 +170,8 @@ struct LifecycleEvidence: Sendable {
     guard paste.map({ allowsPaste($0, of: token, launch, s) }) ?? allowsLaunch(launch, with: token, s),
       stop.map({ allowsStop($0, of: launch, with: token, s) }) ?? true
     else { return nil }
+    // A claude that refused its flag read nothing, so only the choice of the flag can explain the loss.
+    if launch.refused { return isStartUnsaved(before: launch, s) ? .unsavedStart : nil }
     guard launch.reported else { return lostBeforeStart(token, launch, s, events, stop: stop) }
 
     let had: Int64
@@ -248,13 +251,13 @@ struct LifecycleEvidence: Sendable {
 
   /// Whether the last pause before the event had not ended. `Service.endPause` saves the session without the pause and
   /// then records `unpaused`, so a pause whose `unpaused` event is missing has ended too when a fault struck that write.
+  /// `Service.applyPause` saves the pause before it records `paused`, so a pause whose event the store refused holds
+  /// too, also after a restart. The newest of the stored event and these faults decides.
   func isPaused(before event: Event, _ s: SessionState) -> Bool {
-    guard let last = s.log.last(where: { $0.id < event.id && ["paused", "unpaused"].contains($0.kind) }),
-      last.kind == "paused"
-    else { return false }
-    return !s.strikes.contains {
-      last.t...event.t ~= $0.t && ["crash at the write of unpaused", "refused unpaused"].contains($0.effect)
-    }
+    let last = s.log.last { $0.id < event.id && ["paused", "unpaused"].contains($0.kind) }
+    let effects = ["crash at the write of unpaused", "refused unpaused", "refused paused"]
+    let struck = s.strikes.last { $0.t >= last?.t ?? 0 && $0.t <= event.t && effects.contains($0.effect) }
+    return struck.map { $0.effect == "refused paused" } ?? (last?.kind == "paused")
   }
 
   private func lostBeforeStart(
@@ -292,12 +295,10 @@ struct LifecycleEvidence: Sendable {
 
   /// A record explains one copy of the message for each time that its cause happened, besides the one that sbd owes.
   /// The causes of several records add up, and the first record names the failure. More copies than that have another
-  /// cause.
+  /// cause. A cause counts only when claude submitted what the cause handed it, because it explains that copy.
   private func twice(_ token: String, _ s: SessionState) -> LifecycleKnownFailure? {
-    // docs/sessions.md lets a prompt that the user changed on a host arrive beside the original.
-    let changed = s.isHosted ? s.history.receivedEdited.count { $0 == token } : 0
     let waits = s.queued.contains { $0.contains(token) } || s.unsubmitted.contains(token)
-    let copies = s.history.received.count { $0 == token } - changed + (waits ? 1 : 0)
+    let copies = s.history.copies(of: token, onHost: s.isHosted, waits: waits)
     // No record has sbd paste a message onto its own text.
     let inOnePrompt = s.history.launches.flatMap(\.submits).contains { submit in
       MessageToken.all(in: submit.text).count { $0 == token } > 1
@@ -319,7 +320,8 @@ struct LifecycleEvidence: Sendable {
   private func startAnswersLost(_ token: String, _ s: SessionState) -> Int {
     guard s.isHosted else { return 0 }
     return s.history.launches.count { launch in
-      launch.prompt.contains(token) && !log(of: launch, s).contains(where: isLaunch)
+      launch.prompt.contains(token) && launch.submits.contains { $0.text.contains(token) }
+        && !log(of: launch, s).contains(where: isLaunch)
         && s.strikes.contains { $0.t == launch.began && Self.losesStart.contains($0.effect) }
     }
   }
@@ -387,17 +389,20 @@ struct LifecycleEvidence: Sendable {
     return records.first.map { ($0, records.count, sent) }
   }
 
-  /// How often the user pressed Enter on a paste that sbd could not finish, and sbd pasted the message again.
+  /// How often the user pressed Enter on a paste that sbd could not finish, and sbd pasted the message again. On a
+  /// host, `SimHistory.copies` already leaves out a prompt that the user changed, so its Enter explains no other copy.
   private func entersByUser(_ token: String, _ s: SessionState) -> Int {
-    s.history.launches.flatMap(\.pastes).count { paste in
-      guard paste.text.contains(token), paste.entered?.byUser == true, isCutOff(paste, s),
-        let requeued = s.log.first(where: {
-          $0.kind == "requeued" && $0.t >= paste.t && $0.data.text.contains(token)
-        }), let sent = requeued.data["sent"]?.int
-      else { return false }
-      return s.queued.contains(paste.text)
-        || s.log.contains { $0.kind == "pasting" && $0.id > requeued.id && $0.data["sent"]?.int == sent }
-    }
+    s.history.launches.flatMap { launch in launch.pastes.filter { isSubmitted($0, by: launch) } }
+      .count { paste in
+        guard paste.text.contains(token), paste.entered?.byUser == true,
+          !(s.isHosted && paste.changed), isCutOff(paste, s),
+          let requeued = s.log.first(where: {
+            $0.kind == "requeued" && $0.t >= paste.t && $0.data.text.contains(token)
+          }), let sent = requeued.data["sent"]?.int
+        else { return false }
+        return s.queued.contains(paste.text)
+          || s.log.contains { $0.kind == "pasting" && $0.id > requeued.id && $0.data["sent"]?.int == sent }
+      }
   }
 
   // MARK: The parts of the records
@@ -436,6 +441,12 @@ struct LifecycleEvidence: Sendable {
   /// Whether the store refused an event of the kind that follows `t` within a second.
   private func refuses(_ kind: String, after t: Int64, _ s: SessionState) -> Bool {
     s.strikes.contains { $0.t >= t && $0.t <= t + 1000 && $0.effect == "refused \(kind)" }
+  }
+
+  /// Whether claude submitted the prompt that an Enter made of the paste.
+  private func isSubmitted(_ paste: SimHistory.Paste, by launch: SimHistory.Launch) -> Bool {
+    guard let entered = paste.entered?.t else { return false }
+    return launch.submits.contains { $0.t >= entered && $0.text.contains(paste.text) }
   }
 
   /// Whether the paste's text still waits for an Enter that sbd did not get to press.
@@ -484,6 +495,7 @@ extension LifecycleEvidence.SessionState {
     history = run.world.history[id] ?? SimHistory()
     log = run.events(id)
     queued = run.queued(id)
+    unstartedAt = Set(run.unstarted.filter { $0.value.contains(id) }.keys)
     let isOnHost = isHosted
     strikes = run.world.faults.strikes.filter { ($0.session ?? id) == id && (isOnHost || $0.effect != "link lost") }
     if let claude = run.world.claude(id) {

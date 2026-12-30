@@ -1024,6 +1024,47 @@ extension LifecycleRun {
     }
   }
 
+  /// Each letter is one prompt with the message that claude submitted, in order: `C` with the user's draft after the
+  /// user's Enter, and `O` the original. With `waits`, one more copy waits for claude. sbd pastes the original again
+  /// after a `C` on a host, and the user can change that text too.
+  @Test(arguments: [
+    ("C", true, false, false), ("CO", true, false, false), ("CCO", true, false, false), ("C", true, true, false),
+    ("CC", true, true, false), ("O", true, false, false), ("CC", true, false, false), ("CCC", true, false, false),
+    ("OC", true, false, true), ("COC", true, false, true), ("COO", true, false, true), ("OCO", true, false, true),
+    ("O", true, true, true), ("CO", true, true, true), ("OC", true, true, true),
+    ("C", false, false, false), ("CO", false, false, true), ("OC", false, false, true), ("C", false, true, true),
+    ("CC", false, false, true),
+  ])
+  func aChangedPromptIsNoCopyBeforeAnotherPromptOfItsMessage(
+    _ prompts: String, hosted: Bool, waits: Bool, violates: Bool
+  ) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim, hosted: hosted ? [1] : [])
+      defer { run.close() }
+      #expect(run.sendsToFirst(first))
+      run.messages[first] = SimMessage(token: first, session: "s1", reply: .accepted)
+      run.claude("s1") { claude in
+        run.world.reportStart(claude)
+        claude.launchPrompt = nil
+        for prompt in prompts {
+          if prompt == "C" {
+            claude.box = "Do \(first)" + LifecycleRun.draft
+            run.world.pressEnter(claude, byUser: true)
+          } else {
+            claude.entered.append("Do \(first)")
+          }
+          run.world.submit(claude)
+          run.world.endTurn(claude)
+        }
+        if waits { claude.entered.append("Do \(first)") }
+      }
+      let history = try #require(run.world.history["s1"])
+      #expect(history.received.count == prompts.count)
+      #expect(history.changed == Set(prompts.enumerated().filter { $0.element == "C" }.map(\.offset)))
+      #expect(run.check().filter { $0.token == first }.map(\.property) == (violates ? [.twice] : []))
+    }
+  }
+
   // MARK: Copies in one prompt
 
   /// sbd's text is `copies` times in the box. With `drafts`, the user adds a draft. The user presses Enter, and with

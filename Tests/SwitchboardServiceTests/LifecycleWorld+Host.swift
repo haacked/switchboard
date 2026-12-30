@@ -75,19 +75,16 @@ final class SimLink {
 final class SimShell: HostShell, @unchecked Sendable {
   /// A command that waits for its answer.
   private final class Flight {
-    /// When its caller goes on.
+    /// When the answer reaches sbd. Its caller goes on then, or later when another job runs meanwhile.
     var ends: Int64
     /// Whether the connection closes then.
     var breaks = false
     /// Runs a command that the silence held back. The host runs it before any command that sbd sent later.
     var late: (() -> Void)?
+    /// Whether the shell was open when the flight ended, or nil while it has not ended.
+    var answered: Bool?
 
     init(ends: Int64) { self.ends = ends }
-
-    func runLate() {
-      late?()
-      late = nil
-    }
   }
 
   let pid: Int32 = 0
@@ -123,6 +120,8 @@ final class SimShell: HostShell, @unchecked Sendable {
 
   /// Ends it as the end of its sbd does, which nobody hears of.
   func kill() {
+    // The clock alone can have passed the end of a flight, and its answer came before this end.
+    for flight in flights { land(flight) }
     isRunning = false
     ready = nil
     forwards = false
@@ -185,19 +184,22 @@ final class SimShell: HostShell, @unchecked Sendable {
       }
     }
     flights.append(flight)
+    // Another job can move the clock past the flight's end before this caller goes on.
+    sim.send(on: .global(), at: flight.ends, owner: sbd) { [self] in land(flight) }
     sbd.pass(flight.ends - sim.microseconds, inSetup: inSetup)
     flights.removeLast()
 
     if sbd.dead { throw SimSbd.Died() }
-    if !isRunning || flight.breaks || loss?.answer == .timeout { world.link.missed += 1 }
-    try requireOpen()
+    land(flight)
+    // sbd refuses what it asked the host once the connection is gone, also when this answer came before.
+    if !isRunning || flight.answered != true || flight.breaks || loss?.answer == .timeout { world.link.missed += 1 }
+    guard flight.answered == true else { throw Self.closed }
     if flight.breaks {
       let reason = "the host did not answer the command (\(argv[0])), so it may or may not have run"
       end(reason)
       throw APIError(reason)
     }
     if loss?.answer == .timeout { return RemoteResult(status: 143, stdout: Data(), stderr: Data()) }
-    flight.runLate()
     showAnswer(true)
     if name == "spool read" { gaveSpool = true }
     if name == "pane read", gaveSpool { gavePanes = true }
@@ -215,12 +217,23 @@ final class SimShell: HostShell, @unchecked Sendable {
     }
     sbd.pass(max(0, wait))
     if sbd.dead { throw SimSbd.Died() }
+    land(flight)
     try requireOpen()
-    if flight.breaks { throw APIError("the host's shell is closed") }
-    flight.runLate()
+    if flight.breaks { throw Self.closed }
   }
 
-  private func requireOpen() throws { if ready == nil { throw APIError("the host's shell is closed") } }
+  /// Ends the flight once, at the first moment that anything finds the clock at its end. `RemoteShell` gives the caller
+  /// the answer then, so what closes the shell later does not take it back. The host runs a command that the silence
+  /// held back unless the connection closed first.
+  private func land(_ flight: Flight) {
+    guard flight.answered == nil, sim.microseconds >= flight.ends else { return }
+    flight.answered = ready != nil
+    if ready != nil { flight.late?() }
+  }
+
+  private static let closed = APIError("the host's shell is closed")
+
+  private func requireOpen() throws { if ready == nil { throw Self.closed } }
 
   private static func microseconds(_ seconds: Double) -> Int64 { Int64(seconds * 1_000_000) }
 

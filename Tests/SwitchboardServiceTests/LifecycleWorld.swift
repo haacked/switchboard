@@ -166,6 +166,8 @@ struct SimHistory {
   struct Launch {
     /// The tokens in its arguments.
     var prompt: [String] = []
+    /// Whether its arguments held a prompt, with or without a token.
+    var hasPrompt = false
     /// `--session-id` or `--resume`.
     var flag = ""
     var pid = 0
@@ -206,6 +208,8 @@ struct SimHistory {
     var readEmpty: Bool
     /// When an Enter took it out of the box, and whether the user pressed it.
     var entered: (t: Int64, byUser: Bool)?
+    /// Whether the user pressed that Enter on text that they had changed.
+    var changed = false
     /// Whether sbd pressed Enter only after claude had ended with the text in its box. tmux takes keys for a dead pane.
     var enteredTooLate = false
   }
@@ -220,8 +224,8 @@ struct SimHistory {
   var launches: [Launch] = []
   /// The tokens that a claude submitted, in order.
   var received: [String] = []
-  /// The tokens that arrived in a prompt whose text the user had changed.
-  var receivedEdited: [String] = []
+  /// The places in `received` of the tokens that arrived in a prompt whose text the user had changed.
+  var changed: Set<Int> = []
   /// The tokens whose text the user cleared from the box while sbd was about to press Enter on it.
   var cleared: Set<String> = []
   var trace: [(t: Int64, line: String)] = []
@@ -370,7 +374,9 @@ final class LifecycleWorld: @unchecked Sendable {
     let prompt = words.firstIndex(of: "--").map { words[($0 + 1)...].joined(separator: " ") }
     let pid = pid()
     history[session, default: SimHistory()].launches.append(
-      SimHistory.Launch(prompt: MessageToken.all(in: prompt ?? ""), flag: words[flag], pid: pid, began: sim.now))
+      SimHistory.Launch(
+        prompt: MessageToken.all(in: prompt ?? ""), hasPrompt: prompt?.isEmpty == false, flag: words[flag], pid: pid,
+        began: sim.now))
     let launch = history[session]!.launches.count
     // claude refuses `--resume` without a transcript and `--session-id` with one, as
     // `IntegrationTests/Fixtures/claude-stub` does. It prints one line and exits before it draws a screen or runs a hook.
@@ -479,8 +485,11 @@ final class LifecycleWorld: @unchecked Sendable {
     claude.inTurn = true
     claude.steps += 1
     let tokens = MessageToken.all(in: prompt)
+    let place = history[claude.session]!.received.count
     history[claude.session]!.received += tokens
-    if claude.edited.contains(prompt) { history[claude.session]!.receivedEdited += tokens }
+    if claude.edited.contains(prompt) {
+      history[claude.session]!.changed.formUnion(place..<place + tokens.count)
+    }
     note(claude) { $0.submits.append((sim.now, prompt)) }
     note(claude.session, "submit \(tokens.joined(separator: ","))")
     appendTranscript(claude, prompt)
@@ -792,12 +801,13 @@ final class LifecycleWorld: @unchecked Sendable {
   func pressEnter(_ claude: SimClaude, byUser: Bool = false) {
     switch claude.screen {
     case .box:
-      if byUser, claude.box.contains(LifecycleRun.draft) { claude.edited.insert(claude.box) }
+      let changes = byUser && claude.box.contains(LifecycleRun.draft)
+      if changes { claude.edited.insert(claude.box) }
       if !claude.box.isEmpty { claude.entered.append(claude.box) }
       note(claude) { launch in
         for i in launch.pastes.indices
         where launch.pastes[i].entered == nil && claude.box.contains(launch.pastes[i].text) {
-          launch.pastes[i].entered = (sim.now, byUser)
+          (launch.pastes[i].entered, launch.pastes[i].changed) = ((sim.now, byUser), changes)
         }
       }
       // The text of this paste was gone when its own Enter came.

@@ -107,6 +107,18 @@ enum LifecycleExcuse: String, Sendable {
 }
 
 extension SimHistory {
+  /// How many copies of the message claude got, and one more when `waits` says that sbd or a claude still holds one.
+  /// docs/sessions.md, on a session on a host: "If you change the text before you press Enter, `sbd` pastes the
+  /// original message too." So a prompt that the user changed there is no copy when the message arrives or waits after
+  /// it. That later prompt can be changed too, when the user changes the text of the second paste. The last prompt is a
+  /// copy, changed or not.
+  func copies(of token: String, onHost: Bool, waits: Bool) -> Int {
+    let mine = received.indices.filter { received[$0] == token }
+    let last = waits ? Int.max : mine.last ?? -1
+    let excused = onHost ? mine.count { changed.contains($0) && $0 < last } : 0
+    return mine.count - excused + (waits ? 1 : 0)
+  }
+
   /// The last launch that had the token as its prompt, when sbd lost it the way that `Service.noteEarlyExit` documents:
   /// each claude that had it ended before its SessionStart, and sbd pasted it into none. sbd doesn't send such a prompt
   /// again, because claude may have read it. The screen says otherwise when sbd read a trust dialog there, so that
@@ -298,10 +310,8 @@ extension LifecycleRun {
     return messages.values.filter { $0.session == id }.sorted { $0.token < $1.token }.flatMap {
       m -> [LifecycleViolation] in
       let times = history.received.count { $0 == m.token }
-      let edited = world.hosted.contains(id) ? history.receivedEdited.count { $0 == m.token } : 0
-      // docs/sessions.md, on a session on a host: "If you change the text before you press Enter, `sbd` pastes the
-      // original message too."
       let waitsAgain = queued.contains(m.token) || unsubmitted.contains(m.token)
+      let copies = history.copies(of: m.token, onHost: world.hosted.contains(id), waits: waitsAgain)
       // sbd pastes only into an empty box, so two copies in one prompt are sbd's, whatever the user added.
       if let most = history.launches.flatMap(\.submits).map({ submit in
         MessageToken.all(in: submit.text).count { $0 == m.token }
@@ -311,15 +321,13 @@ extension LifecycleRun {
             property: .twice, session: id, token: m.token, detail: "one prompt held it \(most) times")
         ]
       }
-      if edited > 0, times - edited + (waitsAgain ? 1 : 0) <= 1 {
+      if copies > 1 {
+        let detail = times > 1 ? "received \(times) times" : "received, and sent again"
+        return [LifecycleViolation(property: .twice, session: id, token: m.token, detail: detail)]
+      }
+      if copies < times + (waitsAgain ? 1 : 0) {
         count("text that the user changed")
         return []
-      }
-      if times > 1 {
-        return [LifecycleViolation(property: .twice, session: id, token: m.token, detail: "received \(times) times")]
-      }
-      if times == 1, waitsAgain {
-        return [LifecycleViolation(property: .twice, session: id, token: m.token, detail: "received, and sent again")]
       }
       guard accepted(m), times == 0, !queued.contains(m.token), !held.contains(m.token), !given.contains(m.token) else {
         return []

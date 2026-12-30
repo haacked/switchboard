@@ -311,6 +311,136 @@ extension LifecycleWorldTests {
     }
   }
 
+  /// sbd sends a write whose answer a silence of 2 seconds takes. `ran` says whether the write reached the host before
+  /// the silence. `mover` moves the clock during the caller's wait, for `seconds`, and then `after` happens. `answered`
+  /// says whether the caller gets the write's answer, and `written` whether the host has the write in the end.
+  /// `missed` is how many answers the link counts as missed. It counts one that came before the shell closed too,
+  /// because sbd refuses what it asked the host once the connection is gone.
+  @Test(arguments: [
+    (false, "a later command", 0.0, "the shell closes", true, true, 1),
+    (true, "a later command", 0.0, "the shell closes", true, true, 1),
+    (false, "a later command from the state queue", 0.0, "nothing", true, true, 0),
+    (false, "a job that sleeps", 3.0, "sbd dies", false, true, 0),
+    (false, "a job that sleeps", 3.0, "the shell closes", true, true, 1),
+    (true, "a job that sleeps", 3.0, "the shell closes", true, true, 1),
+    (false, "a job that sleeps", 3.0, "nothing", true, true, 0),
+    (false, "a job that sleeps", 1.0, "sbd dies", false, false, 0),
+    (false, "a job that sleeps", 1.0, "the shell closes", false, false, 1),
+    (true, "a job that sleeps", 1.0, "the shell closes", false, true, 1),
+    (false, "the clock alone", 0.0, "nothing", true, true, 0),
+    (false, "the clock alone in a job of the state queue", 3.0, "sbd dies", false, true, 0),
+    (false, "the clock alone in a job of the state queue", 3.0, "the shell closes", true, true, 1),
+    (false, "the clock alone in a job of the state queue", 1.0, "sbd dies", false, false, 0),
+    (false, "the clock alone in a job of the state queue", 1.0, "the shell closes", false, false, 1),
+  ])
+  func aCommandGetsTheAnswerThatItsFlightEndedWith(
+    ran: Bool, mover: String, seconds: Double, after: String, answered: Bool, written: Bool, missed: Int
+  ) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idleOnTheHost(sim)
+      defer { run.close() }
+      let host = run.world.host
+      let shell = run.world.link.shell!
+      let service = run.service!
+      let tmux = [host.tmuxPath, "-S", "\(host.sbFolder)/tmux.sock", "-f", "\(host.sbFolder)/tmux.conf"]
+      let write = tmux + ["set-option", "-p", "-t", "s1-claude", "@sb-entered", "mark"]
+      let show = tmux + ["display-message", "-p", "-t", "s1-claude", "#{@sb-entered}"]
+      nonisolated(unsafe) var read: String?
+      let reads = {
+        read = (try? shell.run(show, env: nil, input: nil, timeout: 5, deadline: 8)).map {
+          String(decoding: $0.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+        }
+      }
+      sim.atWait = {
+        sim.atWait = nil
+        let ends = {
+          if after == "the shell closes" { shell.close() }
+          if after == "sbd dies" { run.sbd?.die() }
+        }
+        switch mover {
+        case "a later command": reads()
+        case "a later command from the state queue": service.queue.sync(execute: reads)
+        case "a job that sleeps": run.sbd?.sleep(microseconds: UInt32(seconds * 1_000_000))
+        case "the clock alone in a job of the state queue":
+          // No other job runs between the sleep and the end, so nothing but the end can find the clock past the flight.
+          return service.queue.sync {
+            run.sbd?.sleep(microseconds: UInt32(seconds * 1_000_000))
+            ends()
+          }
+        default: break
+        }
+        ends()
+      }
+      nonisolated(unsafe) var answer: RemoteResult?
+      let sends = { answer = try? shell.run(write, env: nil, input: nil, timeout: 5, deadline: 8) }
+      run.world.faults.during(.loseAnswer(1, ran: ran, .silence(milliseconds: 2000))) {
+        if mover == "the clock alone" { service.queue.sync(execute: sends) } else { sends() }
+      }
+      #expect((answer?.status == 0) == answered)
+      #expect(run.world.link.missed == missed)
+      if mover.hasPrefix("a later command") { #expect(read == "mark") }
+      #expect((host.panes["s1-claude"]?.options["@sb-entered"] == "mark") == written)
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// The world notes whether the user pressed Enter on sbd's text with a draft of their own beside it. On a host, sbd
+  /// then pastes the original too.
+  @Test(arguments: [true, false]) func aPasteTellsWhetherTheUserChangedItsText(drafts: Bool) throws {
+    let number = try number(of: "send-keys")
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idleOnTheHost(sim)
+      defer { run.close() }
+      run.perform([
+        LifecycleStep(.send, 2, .loseAnswer(number, ran: false, .timeout)), LifecycleStep(.advance(milliseconds: 4000)),
+      ])
+      let claude = try #require(run.world.claude("s1"))
+      #expect(claude.box == "Do \(second)")
+      if drafts { claude.box += LifecycleRun.draft }
+      run.world.pressEnter(claude, byUser: true)
+      run.perform([LifecycleStep(.submit), LifecycleStep(.endTurn), LifecycleStep(.advance(milliseconds: 5000))])
+      let history = try #require(run.world.history["s1"])
+      #expect(history.launches.last?.pastes.first?.changed == drafts)
+      #expect(history.changed == (drafts ? [1] : []))
+      #expect(run.finish() == [])
+      #expect(run.world.history["s1"]?.received == (drafts ? [first, second, second] : [first, second]))
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// On a host, sbd pastes the original again after the user's Enter on text that they changed. That paste loses its
+  /// Enter too, and sbd restarts, so it pastes no more. The user changes this text too and presses Enter. Claude then
+  /// has two prompts with the message, both changed, and docs/sessions.md allows each step.
+  @Test func twoPromptsThatTheUserChangedAreOneMessage() throws {
+    let number = try number(of: "send-keys")
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idleOnTheHost(sim)
+      defer { run.close() }
+      run.perform([
+        LifecycleStep(.send, 2, .loseAnswer(number, ran: false, .timeout)), LifecycleStep(.advance(milliseconds: 4000)),
+      ])
+      let claude = try #require(run.world.claude("s1"))
+      claude.box += LifecycleRun.draft
+      run.world.pressEnter(claude, byUser: true)
+      run.perform([
+        LifecycleStep(.submit),
+        LifecycleStep(
+          action: .endTurn, session: 1, token: 9, fault: .loseAnswer(1, ran: false, .timeout), command: "send-keys"),
+        LifecycleStep(.advance(milliseconds: 5000)), LifecycleStep(.restart),
+        LifecycleStep(.advance(milliseconds: 5000)),
+      ])
+      #expect(claude.box == "Do \(second)")
+      claude.box += LifecycleRun.draft
+      run.world.pressEnter(claude, byUser: true)
+      run.perform([LifecycleStep(.submit), LifecycleStep(.endTurn), LifecycleStep(.advance(milliseconds: 20_000))])
+      let history = try #require(run.world.history["s1"])
+      #expect(history.received == [first, second, second])
+      #expect(history.changed == [1, 2])
+      #expect(run.finish() == [])
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
   /// One job of sbd reads the prompt box and pastes. A silence takes the answer of `held` before the host ran it, and a
   /// later job sends a command during the silence. The host then runs `held` first, and the world notes it for the job
   /// that sent it.

@@ -66,8 +66,12 @@ final class Simulation: @unchecked Sendable {
   func takeOneMillisecond() { microseconds += 1000 }
 
   func send(on queue: DispatchQueue, after seconds: Double = 0, owner: SimSbd?, _ body: @escaping () -> Void) {
+    send(on: queue, at: microseconds + Int64(max(0, seconds) * 1_000_000), owner: owner, body)
+  }
+
+  /// `due` is a time of this clock in microseconds, which a count of seconds can miss by one.
+  func send(on queue: DispatchQueue, at due: Int64, owner: SimSbd?, _ body: @escaping () -> Void) {
     sent += 1
-    let due = microseconds + Int64(max(0, seconds) * 1_000_000)
     jobs.append(Job(due: due, order: sent, queue: queue, owner: owner, body: body))
   }
 

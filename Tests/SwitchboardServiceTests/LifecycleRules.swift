@@ -64,14 +64,15 @@ extension LifecycleEvidence {
         ? $0.data["notification_type"]?.string == "idle_prompt"
         : $0.kind == "UserPromptSubmit" || Self.turnEnds.contains($0.kind)
     }
-    guard let last, last.kind == "UserPromptSubmit" else { return false }
     // sbd tries to store a refused `Stop` of an earlier turn again just before it stores the prompt.
-    return !isOnlyInMemory(Self.turnEnds, from: last.t + 1, to: t, s)
+    return newestKnown(["UserPromptSubmit"] + Self.turnEnds, after: last, since: 0, to: t, s) == "UserPromptSubmit"
   }
 
+  private static let claudeRuns = ["SessionStart", "running"]
+  private static let claudeEnds = ["SessionEnd", "stopped", "exited"]
+
   /// Whether sbd took claude for running, and had its start from 1.5 seconds before `t` or earlier. sbd counts from the
-  /// newest SessionStart that it knows, and a `running` event only says that claude runs. An event that the store
-  /// refused counts like a stored one while sbd has it in memory.
+  /// newest SessionStart that it knows, and a `running` event only says that claude runs.
   private func isSettled(
     _ launch: SimHistory.Launch, _ events: [Event], at t: Int64, _ s: SessionState
   ) -> Bool {
@@ -80,20 +81,28 @@ extension LifecycleEvidence {
       folded.last { $0.kind == "SessionStart" }?.t, memoryTime(["SessionStart"], from: launch.began, to: t, s),
     ].compactMap { $0 }
     guard let start = starts.max(), t - start >= 1500 else { return false }
-    let last = folded.last { ["SessionStart", "running", "SessionEnd", "stopped", "exited"].contains($0.kind) }
-    if let refused = memoryTime(["SessionStart", "running"], from: launch.began, to: t, s),
-      last.map({ $0.t <= refused }) ?? true
-    {
-      return true
-    }
-    return last.map { ["SessionStart", "running"].contains($0.kind) } ?? false
+    let kinds = Self.claudeRuns + Self.claudeEnds
+    let last = folded.last { kinds.contains($0.kind) }
+    return Self.claudeRuns.contains(newestKnown(kinds, after: last, since: launch.began, to: t, s) ?? "")
+  }
+
+  /// The kind of the newest of these events that sbd knew at `t`: `stored`, the last one in its log, or one that the
+  /// store refused after it. sbd folds a refused event in like a stored one, and has it until it restarts.
+  private func newestKnown(
+    _ kinds: [String], after stored: Event?, since start: Int64, to t: Int64, _ s: SessionState
+  ) -> String? {
+    let from = max(start, (stored?.t ?? -1) + 1)
+    let refused = kinds.compactMap { kind in memoryTime([kind], from: from, to: t, s).map { (kind: kind, t: $0) } }
+    return refused.max { $0.t < $1.t }?.kind ?? stored?.kind
   }
 
   /// Whether another message was on its way to claude for less than 10 seconds.
   private func hasFlight(
     _ launch: SimHistory.Launch, _ events: [Event], at t: Int64, _ s: SessionState
   ) -> Bool {
-    var since: Int64?
+    // `Service.noteLaunch` starts the flight of the launch's prompt before the store takes the launch's event.
+    let isStored = events.contains(where: isLaunch)
+    var since = isStored || !launch.hasPrompt ? nil : memoryTime(["started", "resumed"], from: launch.began, to: t, s)
     for event in events where event.t <= t || event.kind == "pasting" {
       switch event.kind {
       case "started", "resumed": since = event.data["prompt"]?.string?.isEmpty == false ? event.t : nil
@@ -107,6 +116,9 @@ extension LifecycleEvidence {
       default: break
       }
     }
+    // sbd moves the mark to a SessionStart that the store refused too.
+    let start = memoryTime(["SessionStart"], from: launch.began, to: t, s)
+    since = since.map { max($0, start ?? $0) }
     guard let since, t - since < 10_000 else { return false }
     return !isOnlyInMemory(["UserPromptSubmit", "requeued"], from: since, to: t, s)
   }
@@ -124,7 +136,11 @@ extension LifecycleEvidence {
       default: break
       }
     }
-    return !queue.isEmpty
+    // sbd holds the message of its last paste when the store refused its `requeued` event, until it restarts.
+    let moved = s.log.last { $0.id < event.id && ["pasting", "delivered", "delivery_unknown"].contains($0.kind) }
+    let isOther = moved.map { $0.kind == "pasting" && !$0.data.text.contains(token) } ?? false
+    let again = memoryTime(["requeued"], from: moved?.t ?? 0, to: event.t, s)
+    return !queue.isEmpty || (isOther && again != nil)
   }
 
   /// Whether the store refused an event of these kinds, and sbd still knew it at `end`.
