@@ -137,7 +137,7 @@ With `--json` and without `--yes`, `add <id>` and `update <id>` ask nothing: the
 
 A session is an id, a unique id prefix, or a unique name. A session id looks like `swb_eb4ec`, and sessions made before that form have ids like `seb4ec`. Both forms work wherever an id does. `sb send` pastes into a live idle session, queues the message while a turn runs, and resumes a stopped session with the message as its first prompt. For a stopped session on a host, it starts Claude first and then pastes the message. The paste also submits anything you typed but didn't send in that session's Claude terminal.
 
-The `sb ls` table adds `@<host>` to the name of a session on a remote host, such as `devbox-smoke-test @devbox`. It cuts a long name to make room, and never cuts the host.
+The `sb ls` table shows `@<host>` after the name of a session on a remote host, such as `devbox-smoke-test @devbox`. The host isn't part of the name, so leave it out when you name the session in a command. The table cuts a long name to make room, and never cuts the host.
 
 ## Brief output
 
