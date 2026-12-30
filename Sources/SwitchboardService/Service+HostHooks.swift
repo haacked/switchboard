@@ -55,17 +55,6 @@ final class HostAsk {
   struct Key: Hashable {
     var session: String
     var event: HostEventID
-
-    init(session: String, event: HostEventID) {
-      self.session = session
-      self.event = event
-    }
-
-    /// The key of a hook's request. It is nil when `args` hold no event id.
-    init?(session: String, _ args: JSON) {
-      guard let id = args["id"]?.string.flatMap(HostEventID.init) else { return nil }
-      self.init(session: session, event: id)
-    }
   }
 
   typealias Taken = (answer: JSON, opened: (card: Int64, request: HeldRequest)?)
@@ -94,6 +83,14 @@ final class HostAsk {
   func wait() throws -> Taken {
     applied.wait()
     return try taken!.get()
+  }
+}
+
+extension HostAsk.Key {
+  /// The key of a hook's request. It is nil when `args` hold no event id.
+  init?(session: String, _ args: JSON) {
+    guard let id = args["id"]?.string.flatMap(HostEventID.init) else { return nil }
+    self.init(session: session, event: id)
   }
 }
 
@@ -136,15 +133,7 @@ extension Service {
       )
     }
     // The reconcile can fail after it recorded the hook's line, so its error is thrown only once no card is found.
-    var unread: Error?
-    if waits {
-      if !failed, let reconciles = sites.queue(key) {
-        do { try reconciles.sync { try reconcile(key) } } catch { unread = error }
-      } else {
-        unread = HostUnread(
-          hostName: host, why: sites.site(key)?.reconcileError ?? "sbd has not read it since it connected")
-      }
-    }
+    let unread = waits ? reconcileForHook(key, failedLately: failed) : nil
     var ask: HostAsk?
     let taken: HostAsk.Taken = try queue.sync {
       let session = try hostSession(args, on: key)
@@ -194,6 +183,17 @@ extension Service {
     let hook = try ask?.wait() ?? taken
     return .success(
       awaitAnswer(hook.opened, else: hook.answer) { [self] in hookClosedByClaude(key, since: connection) })
+  }
+
+  /// Reconciles the host for a hook that waits. It returns why sbd has not read the host, or nil when the reconcile
+  /// finished. It runs no reconcile when one failed lately. It runs off the state queue.
+  private func reconcileForHook(_ key: SiteKey, failedLately: Bool) -> Error? {
+    guard !failedLately, let reconciles = sites.queue(key) else {
+      return HostUnread(
+        hostName: key.host, why: sites.site(key)?.reconcileError ?? "sbd has not read it since it connected")
+    }
+    do { try reconciles.sync { try reconcile(key) } } catch { return error }
+    return nil
   }
 
   /// Holds a live hook's request when sbd recorded its event from the spool and the event's card is still open. It holds

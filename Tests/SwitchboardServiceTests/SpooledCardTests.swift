@@ -85,6 +85,13 @@ private struct LiveHook {
         let connection = try #require(service.sites.link(mini)?.status.connection)
         service.queue.sync { service.siteStates[mini]?.reconcileFailure = (connection, nowMs()) }
       }
+      // A hook whose card is open must not wait for the host's reconcile, so none can run here.
+      let gate = Gate()
+      defer { gate.open() }
+      if arrival == .afterItsLine {
+        try #require(service.sites.queue(mini)).async { try? gate.pass() }
+        try gate.waitForEntry()
+      }
 
       let request = LiveHook(service, hook)
       _ = waitUntil(seconds: 10) { cards(service).contains { isHeld(service, $0) } }
