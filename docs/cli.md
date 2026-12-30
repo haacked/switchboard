@@ -137,6 +137,8 @@ With `--json` and without `--yes`, `add <id>` and `update <id>` ask nothing: the
 
 A session is an id, a unique id prefix, or a unique name. A session id looks like `swb_eb4ec`, and sessions made before that form have ids like `seb4ec`. Both forms work wherever an id does. `sb send` pastes into a live idle session, queues the message while a turn runs, and resumes a stopped session with the message as its first prompt. For a stopped session on a host, it starts Claude first and then pastes the message. The paste also submits anything you typed but didn't send in that session's Claude terminal.
 
+The `sb ls` table adds `@<host>` to the name of a session on a remote host, such as `devbox-smoke-test @devbox`. It cuts a long name to make room, and never cuts the host.
+
 ## Brief output
 
 `sb get --brief` and `sb ls --brief` show only what a caller needs to decide whether to act on a session, for a few hundred bytes per session where the full form takes 2 to 13 KB. The text form is one line per session. With `--json`, each session is an object with `id`, `name`, `url`, `state`, and `reason`, plus `acknowledged` when set, `paused` (always `true`) while the session is paused, `pr` with the PR's `number`, `repo`, `state`, `status`, and `checks` when the session has a PR, and `waitLine` when it has open waits. `reason` is the reason on one line, cut at 200 characters. `waitLine` names what each open wait waits on, joined with `; `, and stops at 200 characters with a count of the waits left out. The MCP `list_sessions` and `get_session` tools return this form unless they are called with `full: true`. Plain `sb get` and `sb ls` don't change.
