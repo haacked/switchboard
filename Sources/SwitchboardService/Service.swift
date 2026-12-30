@@ -2602,8 +2602,11 @@ public final class Service {
   /// pasted. So any other claude gets `launch_ended`, and the tick records its `exited`.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued, unless sbd couldn't read
   /// the host then.
-  func settleExitedLaunch(_ id: String) {
-    guard claudeState(id) == .stopped else { return }
+  ///
+  /// `claude` is the state that the caller already read, for a caller whose host can become unread since. The read of
+  /// the pane then waits for the tick.
+  func settleExitedLaunch(_ id: String, claude: ClaudeState? = nil) {
+    guard (claude ?? claudeState(id)) == .stopped else { return }
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     if entries[id]?.facts.claudeRuns == true { record(id, "exited") }
     if let f = entries[id]?.facts, f.lastLaunch != nil, f.launchEnd == nil {

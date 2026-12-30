@@ -647,8 +647,8 @@ extension Service {
     if let from { data["from"] = .string(from) }
     record(id, "unpaused", .object(data))
     // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
-    // This comes before the next line, because the host can become unread when that line sends it a command.
-    settleExitedLaunch(id)
+    // The link can close at any time off the state queue, so this takes the state that was read above.
+    settleExitedLaunch(id, claude: claudeWas)
     refreshClaudeDeadMessage(id)
     return ended
   }

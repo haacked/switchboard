@@ -2374,9 +2374,17 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
+  /// When the host becomes unread during a resume.
+  enum Drop: CaseIterable {
+    case never
+    /// The link closes off the state queue, while sbd records `unpaused`. sbd sends the host no command then.
+    case afterThePauseIsCleared
+    case whileThePaneLineIsSet
+  }
+
   /// Claude exited at the trust dialog with a launch prompt that it never read, and the dialog's card is still open.
-  @Test(.timeLimit(.minutes(1)), arguments: [false, true], [nil, message])
-  func aResumeMessageGoesAheadOfAnUnreadLaunchPrompt(hostDrops: Bool, message: String?) throws {
+  @Test(.timeLimit(.minutes(1)), arguments: Drop.allCases, [nil, message])
+  func aResumeMessageGoesAheadOfAnUnreadLaunchPrompt(drop: Drop, message: String?) throws {
     let ssh = AnswerHookSSH()
     let prompt = "the first prompt"
     try withStopped(.dead, runtime: ssh.runtime, pauseAfterEarlyExit) { service, facts in
@@ -2386,16 +2394,27 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       }
       try #require(try entry(service).facts.startupDialogCard != nil)
       try answer(facts)
-      if hostDrops { dropAfterThePauseEnds(ssh, service) }
+      if drop == .whileThePaneLineIsSet { dropAfterThePauseEnds(ssh, service) }
+      nonisolated(unsafe) let held = service
+      // sbd reads the clock for the `unpaused` event, on the state queue, right after it cleared the pause.
+      let clock: @Sendable () -> Int64 = {
+        if drop == .afterThePauseIsCleared, held.entries["s1"]?.session.pause == nil { makeUnread(held) }
+        return Int64(Date().timeIntervalSince1970 * 1000)
+      }
 
-      try resumePaused(service, message: message)
+      // The clock reaches only the thread that sets it, so the state queue's block sets it.
+      try onQueue(service) {
+        try Clock.$source.withValue(clock) {
+          try service.unpause("s1", outcome: nil, message: message, trigger: .resume, by: .you, from: nil)
+        }
+      }
 
-      #expect(ssh.ran == hostDrops)
+      #expect(ssh.ran == (drop == .whileThePaneLineIsSet))
       let text = pause.resumeText(outcome: nil, override: message)
       #expect(try events(service, ["trust_closed", "sent"]).map(\.kind) == ["trust_closed", "sent"])
       #expect(try entry(service).pending.map(\.text) == [text, prompt])
-      #expect(startCommands(facts) == (hostDrops ? 0 : 1))
-      guard hostDrops else { return }
+      #expect(startCommands(facts) == (drop == .never ? 1 : 0))
+      guard drop != .never else { return }
 
       reconcile(service, facts, ClaudePane.dead.snapshot)
       try tick(service)
