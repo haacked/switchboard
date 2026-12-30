@@ -836,9 +836,63 @@ func withReadyService(
       try SiteBench.write(
         "#!/bin/sh\nwhile [ -e '\(gate)' ]; do /bin/sleep 0.02; done\n", to: "\(b.home)/fake-tmux")
 
+      let started = Date()
       let response = service.handleOnLargeStack(Request(op: "stop", args: ["session": "s1"]))
 
+      // The pane read has a timeout of its own after 5 s.
+      #expect(Date().timeIntervalSince(started) < 4)
       #expect(response.error == "the read of mini's sessions did not finish within 1 s")
+    }
+  }
+
+  /// The host answers the read of the panes, and claude is still starting there. The send then checks the pane, and
+  /// that check gets no answer in time.
+  @Test(.timeLimit(.minutes(1)))
+  func aSendAnswersWhileTheCheckOfAStartingClaudeHangs() throws {
+    try withReadyService(config: ["hostReadSeconds": 2]) { b, service, _ in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      // A live pane without a claude below it reads as a claude that is starting.
+      try b.setPanes([(name: "s1-claude", pid: 999_999, dead: false)])
+      let site = try #require(service.sites.site(.host("mini")))
+      try onLargeStack { try service.awaitSite(site) }
+      let (gate, reached) = ("\(b.home)/tmux-gate", "\(b.home)/tmux-reached")
+      try b.set("tmux-gate", "")
+      defer { try? FileManager.default.removeItem(atPath: gate) }
+      let tmux = try String(contentsOfFile: "\(b.home)/fake-tmux", encoding: .utf8)
+      let hang =
+        "case \" $* \" in *display-message*) : >'\(reached)'; while [ -e '\(gate)' ]; do /bin/sleep 0.02; done;; esac"
+      try SiteBench.write("#!/bin/sh\n\(hang)\n\(tmux)", to: "\(b.home)/fake-tmux")
+
+      let started = Date()
+      let response = service.handleOnLargeStack(Request(op: "send", args: ["session": "s1", "text": "hi"]))
+
+      // The check of the pane has a timeout of its own after 5 s.
+      #expect(Date().timeIntervalSince(started) < 5)
+      #expect(FileManager.default.fileExists(atPath: reached))
+      #expect(response.ok, "\(response.error ?? "")")
+    }
+  }
+
+  /// A send that gave up leaves the site without a read. The tick reads it again for the waiting message, although no
+  /// session of the host ever started.
+  @Test(.timeLimit(.minutes(1)))
+  func theTickReadsTheHostOfAWaitingMessage() throws {
+    try withReadyService { _, service, _ in
+      var session = remoteSession("s1")
+      session.started = false
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: session) }
+      let site = try #require(service.sites.site(.host("mini")))
+      try onLargeStack { try service.awaitSite(site) }
+      try service.queue.sync {
+        let sent = try service.recordSent("s1", "hi", .queued, by: .you, from: nil)
+        service.entries["s1"]?.pending = [Service.QueuedMessage(text: "hi", sent: sent)]
+        service.install(nil, onSite: .host("mini"))
+        #expect(service.isUnread("s1"))
+      }
+
+      service.queue.sync { service.superviseSites(now: nowMs()) }
+
+      #expect(waitUntil(seconds: 10) { service.queue.sync { !service.isUnread("s1") } })
     }
   }
 }

@@ -1248,13 +1248,16 @@ public final class Service {
   /// Takes the steps that `request` needs before it acts, then runs `body`
   /// on the state queue.
   func prepared<T>(_ request: Request, origin: RequestOrigin, _ body: () throws -> T) throws -> T {
-    let hostRead = try readHost(for: request)
-    // When the host gave no answer, a `send` queues its message whatever the pane shows.
-    let hostAnswered = hostRead.map { $0.snapshot != nil } ?? true
-    if hostAnswered, Service.settles.contains(request.op),
-      let id = try? queue.sync(execute: { try messaged(request) })
-    {
-      settle(id)
+    let limit = HostReadLimit(seconds: config.hostReadSeconds)
+    let hostRead = try readHost(for: request, within: limit)
+    if Service.settles.contains(request.op), let id = try? queue.sync(execute: { try messaged(request) }) {
+      if hostRead == nil {
+        settle(id)
+      } else if hostRead?.snapshot != nil {
+        // Each check of the pane runs a command on the host. A claude that is still starting gets its message later,
+        // and so does one whose host gave no answer.
+        try? limit.run("the wait for claude") { [self] in settle(id) }
+      }
     }
     // The app sends `open` with `terminals` to show a session, which must not wait.
     if request.op == "open", request.args["terminals"]?.bool != true { awaitExit(request.args) }
@@ -1314,16 +1317,17 @@ public final class Service {
   /// because it queues its message: its snapshot is nil, so the session reads `.unknown`. Nor does an `open` on a
   /// hogli site whose link is not connected, which queues its start until the box runs. A `screen` reads no
   /// snapshot, so it only waits for the host and returns nil. It returns nil for any other request. The wait and the
-  /// read together count as unanswered after `Config.hostReadSeconds`, and a reconcile that already began runs on. It
-  /// runs off the state queue.
-  private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
+  /// read together count as unanswered once `limit` passed, and a reconcile that already began runs on. It runs off the
+  /// state queue.
+  private func readHost(
+    for request: Request, within limit: HostReadLimit
+  ) throws -> (site: SiteKey, snapshot: Snapshot?)? {
     guard Service.needsHost.contains(request.op) else { return nil }
     let found: (id: String, key: SiteKey)? = queue.sync {
       guard let id = try? lookup(request.args), let key = entries[id]?.session.siteKey else { return nil }
       return (id, key)
     }
     guard let (id, key) = found else { return nil }
-    let limit = HostReadLimit(seconds: config.hostReadSeconds)
     let readsPanes = request.op != "screen"
     do {
       let read = try limit.run("the read of \(key.host)'s sessions") { [self] () -> Snapshot? in
