@@ -38,12 +38,12 @@ func copySleep(to path: String) throws {
 /// stops no tmux server, so a real one would outlive the test.
 func makeService(
   home: Home, config: [String: JSON] = [:], sbPath: String = "/usr/bin/true",
-  boxTools: (Config) -> BoxTools = { _ in .refusing }
+  boxTools: (Config) -> BoxTools = { _ in .refusing }, runtime: ServiceRuntime = ServiceRuntime()
 ) throws -> Service {
   let standIns: [String: JSON] = ["claude": "/usr/bin/false", "tmux": "/usr/bin/true"]
   try JSON.object(standIns.merging(config) { $1 }).text
     .write(toFile: home.config, atomically: true, encoding: .utf8)
-  return try Service(home: home, sbPath: sbPath, boxTools: boxTools)
+  return try Service(home: home, sbPath: sbPath, boxTools: boxTools, runtime: runtime)
 }
 
 /// A `Service` in a temporary home, with `config` as `makeService` reads it.

@@ -58,13 +58,6 @@ private func watched(
     facts: facts)
 }
 
-private func remoteSession(_ id: String, cwd: String = "/srv/repo", host: String? = "mini") -> Session {
-  var s = Session(id: id, name: id, cwd: cwd, claudeSessionId: "u-\(id)", created: 5)
-  s.host = host
-  s.started = true
-  return s
-}
-
 private func withBench(scripts: Bool = true, _ body: (SiteBench) throws -> Void) throws {
   let b = try SiteBench(scripts: scripts)
   defer { b.close() }
@@ -746,7 +739,7 @@ private let listedPR = FakeGraphQL.PR(id: "PR_77", repo: "secret/listed", number
 
 /// A `Service` whose host mini runs through the bench's ssh wrapper, with setup done.
 func withReadyService(
-  host extra: [String: JSON] = [:], config: [String: JSON] = [:],
+  host extra: [String: JSON] = [:], config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
   _ body: (SiteBench, Service, BoxFacts) throws -> Void
 ) throws {
   try withBench { b in
@@ -755,7 +748,9 @@ func withReadyService(
       "claude": "/usr/bin/true",
     ]
     host.merge(extra) { $1 }
-    try withHostService(hosts: ["mini": .object(host)], ssh: "\(b.home)/ssh-wrapper", config: config) { service, home in
+    try withHostService(hosts: ["mini": .object(host)], ssh: "\(b.home)/ssh-wrapper", config: config, runtime: runtime)
+    {
+      service, home in
       try FileManager.default.createDirectory(
         atPath: "\(home.path)/ssh-stub/home", withIntermediateDirectories: true)
       let link = try #require(service.sites.link(.host("mini")))
@@ -1829,7 +1824,8 @@ private func startsRead(_ service: Service) -> Bool {
 /// A site whose tmux runs `script` for the command of `pane` that starts claude, with the stopped session s1 there.
 /// The tmux notes each command that starts claude, of either kind, in `<tmux>.starts`.
 private func withStartingPane(
-  _ pane: ClaudePane, script: String, config: [String: JSON] = [:], _ change: (inout Service.Entry) -> Void,
+  _ pane: ClaudePane, script: String, config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
+  _ change: (inout Service.Entry) -> Void,
   _ body: (Service, BoxFacts) throws -> Void
 ) throws {
   let folder = try makeShortTempFolder()
@@ -1847,7 +1843,8 @@ private func withStartingPane(
     exit 0
     """
   try writeStub("\(folder)/tmux", tmux)
-  try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: config) { _, service, facts in
+  try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: config, runtime: runtime) {
+    _, service, facts in
     let cwd = "\(facts.home)/work"
     try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
     var entry = Service.Entry(session: remoteSession("s1", cwd: cwd))
@@ -1857,14 +1854,21 @@ private func withStartingPane(
   }
 }
 
+/// How many commands that start claude sbd sent to tmux, answered or not.
+private func startCommands(_ facts: BoxFacts) -> Int {
+  let noted = try? String(contentsOfFile: "\(facts.tmux).starts", encoding: .utf8)
+  return noted?.split(separator: "\n", omittingEmptySubsequences: false).dropLast().count ?? 0
+}
+
 /// A start that the live cap queued on a host, whose tmux command that starts the pane gets no answer.
 @Suite struct RemoteQueuedStartTests {
   /// A site whose tmux runs `script` for the command of `pane` that starts claude, with s1's start queued there.
   private func withQueuedStart(
-    _ pane: ClaudePane, script: String, config: [String: JSON] = [:], _ body: (Service, BoxFacts) throws -> Void
+    _ pane: ClaudePane, script: String, config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
+    _ body: (Service, BoxFacts) throws -> Void
   ) throws {
     try withStartingPane(
-      pane, script: script, config: config,
+      pane, script: script, config: config, runtime: runtime,
       {
         $0.session.started = false
         $0.queuedSince = 1_000
@@ -2045,6 +2049,69 @@ private func withStartingPane(
     }
   }
 
+  /// The host answers the check of the session's folder. The session is unread when sbd next looks at its claude.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhoseHostBecomesUnreadAfterTheFolderCheckKeepsItsPlace() throws {
+    let ssh = AnswerHookSSH()
+    try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
+      ssh.afterAnswer(to: RemoteShellProtocol.exists("\(facts.home)/work")) {
+        service.siteStates[.host("mini")]?.reconciledOn = nil
+      }
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      try #require(ssh.ran, "the hook never ran, because the check of the session's folder did not pass")
+      let e = try entry(service)
+      #expect(e.queuedSince == 1_000)
+      #expect(e.queuedTrigger == .open)
+      #expect(e.jumpedAt == 2_000)
+      #expect(try launches(service) == 0)
+      #expect(startCommands(facts) == 0)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aClaudeThatRunsOrStartsIsAlreadyRunning(hasProcess: Bool) throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      var read = shownRunning
+      if !hasProcess { read.claudePids = [:] }
+      hold(try entry(service), in: service, facts, snapshot: read)
+
+      let error = #expect(throws: APIError.self) {
+        try service.queue.sync { _ = try service.requireStartable("s1") }
+      }
+
+      #expect(error.map { "\($0)" } == "s1 is already running")
+    }
+  }
+
+  /// What happens once the host answered the check of the session's folder.
+  enum AfterFolderCheck: CaseIterable {
+    case hostBecomesUnread, linkDrops
+  }
+
+  /// Only the guard on the claude's state gives this reason. A link that drops makes the folder check throw first.
+  @Test(.timeLimit(.minutes(1)), arguments: AfterFolderCheck.allCases)
+  func aHostThatIsUnreadAfterTheFolderCheckRefusesTheStartAsUnread(change: AfterFolderCheck) throws {
+    let ssh = AnswerHookSSH()
+    try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
+      ssh.afterAnswer(to: RemoteShellProtocol.exists("\(facts.home)/work")) {
+        switch change {
+        case .hostBecomesUnread: service.siteStates[.host("mini")]?.reconciledOn = nil
+        case .linkDrops: service.sites.link(.host("mini"))?.disconnect()
+        }
+      }
+
+      let error = #expect(throws: HostUnread.self) {
+        try service.queue.sync { _ = try service.requireStartable("s1") }
+      }
+
+      try #require(ssh.ran, "the hook never ran, because the check of the session's folder did not pass")
+      let fromGuard = error?.why == "sbd lost its read of the host after the check of the folder of s1"
+      #expect(fromGuard == (change == .hostBecomesUnread), "\(String(describing: error))")
+    }
+  }
+
   /// What sbd knew before a read showed the session's claude running.
   enum Before: CaseIterable {
     case unansweredTry, openOfUnreadHost, directLaunch, alreadyStarted
@@ -2166,12 +2233,6 @@ private func withStartingPane(
       try service.queue.sync { try service.store.save(service.entries["s1"]!.session) }
       try body(service, facts)
     }
-  }
-
-  /// How many commands that start claude sbd sent to tmux, answered or not.
-  private func startCommands(_ facts: BoxFacts) -> Int {
-    let noted = try? String(contentsOfFile: "\(facts.tmux).starts", encoding: .utf8)
-    return noted?.split(separator: "\n", omittingEmptySubsequences: false).dropLast().count ?? 0
   }
 
   private func events(_ service: Service, _ kinds: [String]) throws -> [Event] {

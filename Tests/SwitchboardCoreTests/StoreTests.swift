@@ -443,7 +443,7 @@ import Testing
     try store.delete(session: SessionRemoval(id: Self.id, name: Self.name, host: "mini"))
 
     #expect(try store.removedSessions().map(\.id) == [Self.id])
-    #expect(try store.removedHostSessions(host: "mini") == [Self.id])
+    #expect(try store.isRemovedHostSession(Self.id, host: "mini"))
   }
 
   @Test func deleteThatResolvesToDosRecordsTheRemovalAndTheToDos() throws {
