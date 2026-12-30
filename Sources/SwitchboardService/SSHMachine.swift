@@ -88,7 +88,8 @@ struct SSHMachine: Machine {
 
   /// Where the command runs beside the connection's shell, or nil when it runs in that shell. The timeout decides for
   /// any program but git. sbd's git reads have a long timeout and answer at once in most repos, so the subcommand
-  /// decides for git. A git read can still take long in a big repo, so none runs in the connection's shell.
+  /// decides for git. A git read can still take long in a big repo, so it runs beside the connection's shell unless the
+  /// host opens no other session.
   static func channelUse(_ command: [String], timeout: Double?) -> HostChannelUse? {
     guard let words = GitWords.fromSubcommand(command) else {
       return timeout.map { $0 > sharedSeconds } == true ? .long : nil

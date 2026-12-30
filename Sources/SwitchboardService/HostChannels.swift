@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import os
 
 /// The commands that run beside a host's shared shell.
 enum HostChannelUse: Sendable {
@@ -23,7 +24,7 @@ enum HostChannelUse: Sendable {
 }
 
 /// The end of a shell before its handshake, so no command went there.
-struct HostShellRefused: Error {
+private struct HostShellRefused: Error {
   var reason: String
 }
 
@@ -33,6 +34,11 @@ final class HostChannels: @unchecked Sendable {
   /// How long git commands go to the shared shell after a shell for one did not open. Each try costs a round trip, or
   /// the whole wait for the handshake.
   static let retryMs: Int64 = 60_000
+
+  /// Starts ssh for one shell. Its arguments are the `onReady` and `onClose` of `RemoteShell.init`.
+  typealias Start = (
+    _ onReady: @escaping @Sendable (RemoteShellProtocol.Ready) -> Void, _ onClose: @escaping @Sendable (String) -> Void
+  ) throws -> any HostShell
 
   private enum Place {
     /// The connection's shared shell.
@@ -44,6 +50,8 @@ final class HostChannels: @unchecked Sendable {
   }
 
   private let host: String
+  /// How long a new shell has for its handshake.
+  private let handshakeSeconds: Double
   private let now: @Sendable () -> Int64
   /// Guards every `var` below it. A change that can let a waiting command go on wakes them all.
   private let state = NSCondition()
@@ -55,22 +63,21 @@ final class HostChannels: @unchecked Sendable {
   private var retryAt: Int64?
   private var ended = false
 
-  init(host: String, now: @escaping @Sendable () -> Int64) {
+  init(host: String, handshakeSeconds: Double, now: @escaping @Sendable () -> Int64) {
     self.host = host
+    self.handshakeSeconds = handshakeSeconds
     self.now = now
   }
 
-  /// Whether the connection ended.
-  var hasEnded: Bool { state.withLock { ended } }
+  private var dropped: APIError { APIError("\(host)'s link dropped before the command was sent") }
 
-  var dropped: APIError { APIError("\(host)'s link dropped before the command was sent") }
-
-  /// Runs `body` with a shell that an earlier command left open, or with the one that `open` opens. It waits while
-  /// `use` is at its limit. It runs `body` with `shared` when `open` throws `HostShellRefused`, and for `retryMs`
-  /// after a git shell did not open. It throws, and does not run `body`, when `open` throws another error, when the
-  /// connection ends first, and when `seconds` pass before another command ends.
+  /// Runs `body` with a shell that an earlier command left open, or with a new one that `start` starts. It waits while
+  /// `use` is at its limit. It runs `body` with `shared`, the shell of the connection's ssh master, when the new shell
+  /// does not start or ends before its handshake, and for `retryMs` after a git shell did not open. It throws, and does
+  /// not run `body`, when the connection ends first, when `seconds` pass before another command ends, and when no
+  /// handshake comes within `handshakeSeconds` or `seconds`, whichever is shorter.
   func withShell<T>(
-    for use: HostChannelUse, within seconds: Double?, shared: any HostShell, open: () throws -> any HostShell,
+    for use: HostChannelUse, within seconds: Double?, shared: any HostShell, start: Start,
     _ body: (any HostShell) throws -> T
   ) throws -> T {
     let shell: any HostShell
@@ -79,7 +86,7 @@ final class HostChannels: @unchecked Sendable {
     case .idle(let idle): shell = idle
     case .new:
       do {
-        shell = try open()
+        shell = try openShell(beside: shared, within: seconds, start: start)
       } catch {
         openFailed(use)
         guard let refusal = error as? HostShellRefused else { throw error }
@@ -90,6 +97,38 @@ final class HostChannels: @unchecked Sendable {
     }
     defer { giveBack(shell, from: use) }
     return try body(shell)
+  }
+
+  /// Starts a shell and waits for its handshake. It throws `HostShellRefused` when the shell does not start or ends
+  /// first.
+  private func openShell(beside shared: any HostShell, within deadline: Double?, start: Start) throws -> any HostShell {
+    let settled = DispatchSemaphore(value: 0)
+    let closeReason = OSAllocatedUnfairLock(initialState: "")
+    let shell: any HostShell
+    do {
+      shell = try start(
+        { _ in settled.signal() },
+        { reason in
+          closeReason.withLock { $0 = reason }
+          settled.signal()
+        })
+    } catch {
+      throw HostShellRefused(reason: "\(error)")
+    }
+    let seconds = min(handshakeSeconds, deadline ?? handshakeSeconds)
+    do {
+      try add(shell)
+      let settledInTime = settled.wait(timeout: .now() + seconds) == .success
+      // The link learns of its master's end up to a second late, and another host's master can take the control path
+      // then. The shell went through this link's master when that one still runs.
+      guard !state.withLock({ ended }), shared.isRunning else { throw dropped }
+      guard settledInTime else { throw APIError("\(host) opened no second session within \(Int(seconds)) s") }
+      guard shell.ready != nil else { throw HostShellRefused(reason: closeReason.withLock { $0 }) }
+      return shell
+    } catch {
+      close(shell)
+      throw error
+    }
   }
 
   private func place(for use: HostChannelUse, within seconds: Double?) throws -> Place {
@@ -126,7 +165,7 @@ final class HostChannels: @unchecked Sendable {
   }
 
   /// Adds a new shell, which `end` returns while it is open. It throws once the connection ended.
-  func add(_ shell: any HostShell) throws {
+  private func add(_ shell: any HostShell) throws {
     try state.withLock {
       if ended { throw dropped }
       open.append(shell)
@@ -144,7 +183,7 @@ final class HostChannels: @unchecked Sendable {
   }
 
   /// Closes a shell that never got a command.
-  func close(_ shell: any HostShell) {
+  private func close(_ shell: any HostShell) {
     state.withLock { open.removeAll { $0 === shell } }
     shell.close()
   }

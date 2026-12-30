@@ -1025,14 +1025,16 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
     }
   }
 
-  @Test(.timeLimit(.minutes(1)))
-  func aGitCommandWhoseShellNeverShakesHandsFailsAndTheNextUsesTheSharedShell() throws {
-    try withLink(channelSeconds: 1) { bench in
+  /// The command's own deadline ends the wait when it comes before the limit of the handshake.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func aGitCommandWhoseShellNeverShakesHandsFailsAndTheNextUsesTheSharedShell(deadlineFirst: Bool) throws {
+    try withLink(channelSeconds: deadlineFirst ? HostTimeouts.sshHelperSeconds : 1) { bench in
       let master = try bench.connect()
       let git = try CountedProgram("git", in: bench)
       try bench.interceptChannels("/bin/cat >/dev/null")
 
-      let outcome = try Flight(bench.link.machine, git.path, ["status"], timeout: 30).wait()
+      let machine = deadlineFirst ? bench.link.machine(slack: 1, check: nil) : bench.link.machine
+      let outcome = try Flight(machine, git.path, ["status"], timeout: deadlineFirst ? 0.5 : 30).wait()
       let ranBefore = git.shells
       try git.run("status")
 
@@ -1061,6 +1063,25 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
 
       let shell = try #require(bench.intercepted.last)
       #expect(git.shells == [master.pid, shell, shell])
+      #expect(bench.intercepted.count == 2)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: Kind.allCases)
+  func aRefusalOfOneKindLeavesTheOtherKindItsOwnShell(refused: Kind) throws {
+    try withLink { bench in
+      let master = try bench.connect()
+      let git = try CountedProgram("git", in: bench)
+      let other: Kind = refused == .read ? .long : .read
+      let allow = "\(bench.home.path)/allow"
+      try bench.interceptChannels("if [ -e \(shellQuote(allow)) ]; then \(bench.passOn); fi\n\(LinkBench.refuse)")
+      try git.run(refused.subcommand)
+
+      try Data().write(to: URL(fileURLWithPath: allow))
+      try git.run(other.subcommand)
+
+      let shell = try #require(bench.intercepted.last)
+      #expect(git.shells == [master.pid, shell])
       #expect(bench.intercepted.count == 2)
     }
   }
