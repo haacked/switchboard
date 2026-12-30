@@ -104,8 +104,10 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     let a = try sbd.startOnHost()
     let b = try sbd.startOnHost("sb-box-repo-2")
     let claude = { (id: String) in ["SB_SESSION_ID": id, "CLAUDECODE": "1"] }
-    try sbd.sb("stop", b.id)
-    try sbd.waitFor(b.id, "b to stop", timeout: 30) { $0.claudePid == nil && !$0.live }
+    let authors = { (text: String) in
+      try sbd.events(b.id, kind: "sent").filter { $0.data["text"]?.string == text }.map { $0.data["by"]?.string }
+    }
+    try sbd.stop(b.id)
 
     let forged = try sbd.boxSbInPane(a.id, ["resume", b.id, "--message", "as-b"], env: claude(b.id))
     let resumed = try sbd.boxSbInPane(a.id, ["resume", b.id, "--message", "from-a"], env: claude(a.id))
@@ -114,15 +116,14 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     #expect(forged.stderr.contains("as its from, but it runs inside"), "\(forged.stderr)")
     #expect(resumed.status == 0, "\(text(resumed))")
     try sbd.waitFor(b.id, "b's reply after the resume", timeout: 30) { $0.lastReply == "Done: from-a" }
-    let authors = try sbd.events(b.id).filter { $0.data["prompt"] == "from-a" || $0.data["text"] == "from-a" }
-      .compactMap { ($0.data["by"] ?? $0.data["promptBy"])?.string }
-    #expect(!authors.isEmpty && authors.allSatisfy { $0 == "claude" }, "\(authors)")
+    #expect(try authors("from-a") == ["claude"])
 
-    try sbd.sb("stop", b.id)
-    try sbd.waitFor(b.id, "b to stop again", timeout: 30) { $0.claudePid == nil && !$0.live }
-    let outside = try sbd.boxSb(["resume", b.id], env: ["SB_SESSION_ID": a.id])
+    // Without `CLAUDECODE`, the box's `sb` says that the user runs the command.
+    try sbd.stop(b.id)
+    let outside = try sbd.boxSb(["resume", b.id, "--message", "outside"], env: ["SB_SESSION_ID": a.id])
     #expect(outside.status == 0, "\(text(outside))")
-    _ = try sbd.waitForClaudePid(b.id)
+    try sbd.waitFor(b.id, "b's reply to the outside resume", timeout: 30) { $0.lastReply == "Done: outside" }
+    #expect(try authors("outside") == ["claude"])
   }
 
   /// A child that a session on the box starts runs on the box, with that session as its parent, whether `sb spawn`

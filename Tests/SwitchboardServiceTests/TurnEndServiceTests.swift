@@ -544,6 +544,25 @@ extension Service {
     }
   }
 
+  /// The pause was made on this Mac, so a host can't end it.
+  @Test func aHostCanNotEndAPause() throws {
+    try withService(config: slackPollConfig) { service, _ in
+      try service.addStarted(nil)
+      let pause = Pause(by: .you, since: 5)
+      service.queue.sync { service.entries["s1"]?.session.pause = pause }
+
+      let error = #expect(throws: APIError.self) {
+        try service.queue.sync {
+          _ = try service.resumeRequest(["session": "s1"], origin: .remote(.host("mini")), gone: nil)
+        }
+      }
+
+      #expect(
+        error?.description.contains("is paused, and mini can't resume it") == true, "\(String(describing: error))")
+      #expect(try service.entry().session.pause == pause)
+    }
+  }
+
   // MARK: Load
 
   @Test func loadClearsAnActionThatItCanNotReadAndKeepsAPause() throws {
