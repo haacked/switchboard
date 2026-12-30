@@ -453,6 +453,8 @@ private let otherDestination = "haacked@other.local"
     add("stop", ["session": l], scope)
     add("stop", ["session": o], scope)
     add("resume", ["session": l], scope)
+    add("resume", ["session": s, "from": l], scope)
+    add("resume", ["group": "g"], "group")
     add("open", ["session": o], scope)
     add("done", ["session": l], scope)
     add("done", ["session": .string(b.local.name)], scope)

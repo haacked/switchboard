@@ -98,6 +98,34 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     #expect(sent.map { $0.data["from"]?.string } == [a.id], "\(sent.map(\.data))")
   }
 
+  /// `sb resume` in a session on the box starts another stopped session there with its message, which counts as Claude's.
+  @Test func aSessionOnTheBoxResumesAStoppedOne() throws {
+    let sbd = try Instance.remote(config: Instance.shortHostWait)
+    let a = try sbd.startOnHost()
+    let b = try sbd.startOnHost("sb-box-repo-2")
+    let claude = { (id: String) in ["SB_SESSION_ID": id, "CLAUDECODE": "1"] }
+    let authors = { (text: String) in
+      try sbd.events(b.id, kind: "sent").filter { $0.data["text"]?.string == text }.map { $0.data["by"]?.string }
+    }
+    try sbd.stop(b.id)
+
+    let forged = try sbd.boxSbInPane(a.id, ["resume", b.id, "--message", "as-b"], env: claude(b.id))
+    let resumed = try sbd.boxSbInPane(a.id, ["resume", b.id, "--message", "from-a"], env: claude(a.id))
+
+    #expect(forged.status == 1, "\(text(forged))")
+    #expect(forged.stderr.contains("as its from, but it runs inside"), "\(forged.stderr)")
+    #expect(resumed.status == 0, "\(text(resumed))")
+    try sbd.waitFor(b.id, "b's reply after the resume", timeout: 30) { $0.lastReply == "Done: from-a" }
+    #expect(try authors("from-a") == ["claude"])
+
+    // Without `CLAUDECODE`, the box's `sb` says that the user runs the command.
+    try sbd.stop(b.id)
+    let outside = try sbd.boxSb(["resume", b.id, "--message", "outside"], env: ["SB_SESSION_ID": a.id])
+    #expect(outside.status == 0, "\(text(outside))")
+    try sbd.waitFor(b.id, "b's reply to the outside resume", timeout: 30) { $0.lastReply == "Done: outside" }
+    #expect(try authors("outside") == ["claude"])
+  }
+
   /// A child that a session on the box starts runs on the box, with that session as its parent, whether `sb spawn`
   /// or `sb new` starts it. It is the one end-to-end proof of host inheritance through the shim.
   @Test func aChildStartedFromTheBoxRunsOnTheBox() throws {

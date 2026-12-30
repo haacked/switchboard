@@ -91,6 +91,10 @@ private let senderCases = [
     op: "send", args: ["session": "m1", "text": "hi", "from": "m2"],
     refusal: "the request names m2 as its from, but it runs inside"),
   SenderCase(
+    testDescription: "a run can't resume a session as another session",
+    op: "resume", args: ["session": "m1", "from": "m2", "by": "claude", "insideClaude": true],
+    refusal: "the request names m2 as its from, but it runs inside"),
+  SenderCase(
     testDescription: "a run that exits after sbd found its session lists the host's sessions",
     exits: .afterSbdFoundTheSender, op: "ls", args: [:]),
   SenderCase(
@@ -604,7 +608,7 @@ private let ownHostRequests: [(op: String, args: [String: JSON])] = [
   ("send", ["session": "m1", "text": "hello"]),
   ("stop", ["session": "m1"]), ("screen", ["session": "m1", "pane": "claude"]), ("terminals", ["session": "m1"]),
   ("shell", ["session": "m1", "open": false]), ("open", ["session": "m1"]),
-  ("resume", ["session": "m1", "prompt": "go on"]),
+  ("resume", ["session": "m1", "prompt": "go on"]), ("resume", ["session": "m1", "message": "go on"]),
 ]
 
 private func expectLinksDisconnected(_ service: Service) {
@@ -1051,12 +1055,13 @@ private func ids(_ answer: Response) -> [String] {
   }
 
   /// The recheck covers every session that the request names, not only `session`, and the `from` that sbd writes for
-  /// a `send` from a run that it placed in `m2`. mini's `m2` leaves and a local session takes its id after `authorize`
-  /// checked it.
+  /// a `send` or a `resume` from a run that it placed in `m2`. mini's `m2` leaves and a local session takes its id
+  /// after `authorize` checked it.
   @Test(
     .timeLimit(.minutes(2)),
     arguments: [
-      ("send", ["session": "m1", "text": "hello"]), ("events", ["sessions": ["m1", "m2"]]),
+      ("send", ["session": "m1", "text": "hello"]), ("resume", ["session": "m1", "message": "go on"]),
+      ("events", ["sessions": ["m1", "m2"]]),
       ("wait", ["session": "m1", "kind": "session", "target": "m2", "state": "idle"]),
     ] as [(String, [String: JSON])])
   func anOpWhoseOtherSessionLeftTheHostAfterTheCheckFailsAndChangesNothing(op: String, args: [String: JSON]) throws {
@@ -1068,7 +1073,8 @@ private func ids(_ answer: Response) -> [String] {
       let before = try service.logged()
 
       let pid = Int(getpid())
-      let caller: Caller = op == "send" ? .client(pid: pid, auditToken: try ownAuditToken()) : .inProcess
+      let caller: Caller =
+        ["send", "resume"].contains(op) ? .client(pid: pid, auditToken: try ownAuditToken()) : .inProcess
       let answer = try Self.whileRunning(Self.placed(on: .host("mini"), in: "m2"), pid: pid, in: service) {
         service.handleOnLargeStack(
           Request(op: op, args: .object(args)), origin: .remote(.host("mini")), caller: caller)
