@@ -140,6 +140,19 @@ private struct StartBench {
     try #require(!opened.ok)
   }
 
+  /// Runs the body while mini gives no answer to the script that writes a launcher, and answers every other script. The
+  /// script ends with `mv`, so it exits with the status that the host's timeout gives.
+  func losingTheLauncherWrite<T>(_ body: () throws -> T) throws -> T {
+    let move = "\(bench.home)/box-bin/mv"
+    let lost = "\(bench.home)/launcher-lost"
+    try writeStub(
+      move, "case $* in *claude.sh.new*) : > \(shellQuote(lost)); exit 143 ;; esac\nexec /bin/mv \"$@\"")
+    defer { try? FileManager.default.removeItem(atPath: move) }
+    let result = try body()
+    try #require(FileManager.default.fileExists(atPath: lost), "sbd wrote no launcher")
+    return result
+  }
+
   /// Reads mini's panes, as the reconcile does after a start that got no answer.
   func readPanes() throws {
     let read = try service.readSnapshot(onSite: .host("mini"))
@@ -239,7 +252,6 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
         echo "$1" >> "$d/starts"
         if [ "$(cat "$d/lose" 2>/dev/null)" = "$1" ]; then rm "$d/lose"; exit 143; fi
         if [ "$1" = claude ] && [ -e "$d/fail-claude" ]; then echo "no space for a new pane" >&2; exit 1; fi
-        if [ -e "$d/lose-launcher" ]; then rm "$d/lose-launcher"; printf 143 > "$d/script-status"; fi
       }
       case " $* " in
       *" list-panes "*)
@@ -468,9 +480,7 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
   @Test(.timeLimit(.minutes(2)))
   func aRepeatAfterALostLauncherWriteIsRefusedWhenClaudeRuns() throws {
     try withStartBench { b in
-      try b.bench.set("lose-launcher", "")
-      let error = try failure(new(b.service, b.args()))
-      try FileManager.default.removeItem(atPath: "\(b.bench.home)/script-status")
+      let error = try b.losingTheLauncherWrite { try failure(new(b.service, b.args())) }
       let made = try #require(try savedIds(b.service).first)
       #expect(error.contains(made), "\(error)")
       try #require(b.claudeStarts() == 0)
