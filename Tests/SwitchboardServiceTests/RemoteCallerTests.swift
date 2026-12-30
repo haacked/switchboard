@@ -790,14 +790,18 @@ func withReadyService(
     }
   }
 
-  /// The host's queue stays busy, as during another reconcile, past the time that a request waits.
+  /// The host's queue stays busy, as during another reconcile, past the time that a request waits. The request asks the
+  /// host about no pane after that, and it starts no reconcile once the queue is free.
   @Test(.timeLimit(.minutes(1)), arguments: ["stop", "screen", "send"])
   func aRequestAnswersWhileTheHostsQueueIsBusy(op: String) throws {
-    try withReadyService(config: ["hostReadSeconds": 1]) { _, service, _ in
+    try withReadyService(config: ["hostReadSeconds": 1]) { b, service, facts in
       service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let tmuxLog = "\(b.home)/tmux.log"
+      try SiteBench.write("#!/bin/sh\necho \"$*\" >>'\(tmuxLog)'\n", to: "\(b.home)/fake-tmux")
+      let reconciles = try #require(service.sites.queue(.host("mini")))
       let release = DispatchSemaphore(value: 0)
       defer { release.signal() }
-      try #require(service.sites.queue(.host("mini"))).async { release.wait() }
+      reconciles.async { release.wait() }
 
       let started = Date()
       let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "text": "hi"]))
@@ -809,6 +813,32 @@ func withReadyService(
       } else {
         #expect(response.error == "the read of mini's sessions did not finish within 1 s")
       }
+      let tmuxCalls = (try? String(contentsOfFile: tmuxLog, encoding: .utf8)) ?? ""
+      #expect(!tmuxCalls.contains("display-message"), "\(tmuxCalls)")
+
+      release.signal()
+      // The request that gave up joined this queue first, so its turn has ended.
+      reconciles.sync {}
+      #expect(!service.queue.sync { service.isReconciled(.host("mini"), on: facts.epoch) })
+    }
+  }
+
+  /// The host is reconciled, and its tmux doesn't answer the read of the panes within the time that a request waits.
+  @Test(.timeLimit(.minutes(1)))
+  func aStopAnswersWhileTheReadOfThePanesHangs() throws {
+    try withReadyService(config: ["hostReadSeconds": 1]) { b, service, _ in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let site = try #require(service.sites.site(.host("mini")))
+      try onLargeStack { try service.awaitSite(site) }
+      let gate = "\(b.home)/tmux-gate"
+      try b.set("tmux-gate", "")
+      defer { try? FileManager.default.removeItem(atPath: gate) }
+      try SiteBench.write(
+        "#!/bin/sh\nwhile [ -e '\(gate)' ]; do /bin/sleep 0.02; done\n", to: "\(b.home)/fake-tmux")
+
+      let response = service.handleOnLargeStack(Request(op: "stop", args: ["session": "s1"]))
+
+      #expect(response.error == "the read of mini's sessions did not finish within 1 s")
     }
   }
 }

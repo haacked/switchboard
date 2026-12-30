@@ -1249,7 +1249,11 @@ public final class Service {
   /// on the state queue.
   func prepared<T>(_ request: Request, origin: RequestOrigin, _ body: () throws -> T) throws -> T {
     let hostRead = try readHost(for: request)
-    if Service.settles.contains(request.op), let id = try? queue.sync(execute: { try messaged(request) }) {
+    // When the host gave no answer, a `send` queues its message whatever the pane shows.
+    let hostAnswered = hostRead.map { $0.snapshot != nil } ?? true
+    if hostAnswered, Service.settles.contains(request.op),
+      let id = try? queue.sync(execute: { try messaged(request) })
+    {
       settle(id)
     }
     // The app sends `open` with `terminals` to show a session, which must not wait.
