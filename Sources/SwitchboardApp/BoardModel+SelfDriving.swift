@@ -53,6 +53,35 @@ enum ReportAction: Equatable {
 enum ReportTarget: Equatable {
   /// This Mac, in a worktree of the checkout in `folder`. Without a folder, sbd finds the repository's checkout.
   case mac(folder: String?)
+  /// The devbox of the host with this name, in the checkout that the host's `repos` name.
+  case devbox(host: String)
+}
+
+/// A devbox that a report's Start menu offers.
+struct ReportDevbox: Equatable {
+  let host: String
+  let title: String
+  /// Why the report can't start there, or nil when it can.
+  let refusal: String?
+
+  /// One choice for each hogli host that its sessions share. A perSession host makes the devbox during the start, so
+  /// sbd can't check it before it claims the report.
+  static func choices(for report: InboxReport, hosts: [HostStatus]) -> [ReportDevbox] {
+    let shared = NewSessionView.Form.usable(hosts).filter {
+      $0.kind == HostKind.hogli.rawValue && $0.layout == HostLayout.shared.rawValue
+    }
+    return shared.sorted { $0.name < $1.name }.map { host in
+      ReportDevbox(
+        host: host.name, title: shared.count == 1 ? "Start on Devbox" : "Start on \(host.name)",
+        refusal: refusal(report, on: host))
+    }
+  }
+
+  private static func refusal(_ report: InboxReport, on host: HostStatus) -> String? {
+    guard let repository = report.validRepoSlug else { return "The report names no repository." }
+    guard host.repos?.keys.contains(where: { Dependencies.sameRepo($0, repository) }) != true else { return nil }
+    return "\(host.name) has no checkout of \(repository). Add it to its repos in config.json."
+  }
 }
 
 extension BoardModel {
@@ -248,18 +277,23 @@ extension BoardModel {
   /// names when the detail says that someone works on the report.
   func reportHolderLine(for id: String, now: Int64) -> String? {
     if case .held(let holder) = reportActions[id] { return SelfDrivingView.holderLine(holder, now: now) }
+    return detailHolder(of: id).map { SelfDrivingView.holderLine($0, now: now) }
+  }
+
+  /// The person whose claim the loaded detail names when the detail says that someone works on the report.
+  private func detailHolder(of id: String) -> ReportHolder? {
     guard case .success(let detail) = reportDetails[id], detail.workState != "unclaimed",
       let claim = detail.holder, let name = claim.person
     else { return nil }
-    return SelfDrivingView.holderLine(name: name, sinceMs: claim.claimedAtMs, now: now)
+    return ReportHolder(name: name, since: claim.claimedAt, claimId: claim.claimId, isYou: false)
   }
 
-  /// The confirmation's Take Over button: takes the report over from the holder that the pane shows. A report that
-  /// names no repository asks `chooseFolder` for the folder when no earlier start of it sent one, because sbd needs
-  /// it for every start.
+  /// The confirmation's Take Over button: takes the report over from the holder that the pane shows. It goes
+  /// where the report's last start went. A report that names no repository asks `chooseFolder` for the folder when no
+  /// earlier start of it named a target, because sbd needs it for every start on this Mac.
   func confirmTakeover(of report: InboxReport, chooseFolder: () -> String?) {
     confirmingTakeover = nil
-    guard let claim = offeredTakeover(for: report.id) else { return }
+    guard let claim = takeoverHolder(for: report.id)?.claimId else { return }
     var target: ReportTarget?
     if reportNeedsFolder(report), reportTargets[report.id] == nil {
       guard let chosen = chooseFolder() else { return }
@@ -271,22 +305,28 @@ extension BoardModel {
   /// The confirmation's Cancel button, which sends nothing.
   func cancelTakeover() { confirmingTakeover = nil }
 
-  /// Whether the pane offers Take Over: sbd answered that another person holds the report, and PostHog named the
-  /// claim, which a takeover must send.
-  func showsTakeOver(for id: String) -> Bool { offeredTakeover(for: id) != nil }
-
-  /// The claim id that Take Over sends, or nil when the pane doesn't offer it.
-  private func offeredTakeover(for id: String) -> String? {
-    guard case .held(let holder) = reportActions[id], !holder.isYou, let claim = holder.claimId, !claim.isEmpty
-    else { return nil }
-    return claim
+  /// The person that Take Over takes the report from, or nil when the pane doesn't offer it. sbd answered that this
+  /// person holds the report, and PostHog named the claim, which a takeover must send. After a refused takeover, a
+  /// fresh read must still name the same claim. A missing checkout offers Clone and Choose Folder instead.
+  func takeoverHolder(for id: String) -> ReportHolder? {
+    switch reportActions[id] {
+    case .held(let holder):
+      return !holder.isYou && holder.claimId?.isEmpty == false ? holder : nil
+    case .failed(.takeover(let refused), _):
+      guard failedTakeover(of: id) == nil, reportSession(for: id) == nil, !loadingReports.contains(id),
+        let holder = detailHolder(of: id), holder.claimId == refused
+      else { return nil }
+      return holder
+    default:
+      return nil
+    }
   }
 
   /// The claim id of a takeover that sbd refused for a missing checkout, which Clone and Choose Folder send again
   /// with the folder. A read that says no one holds the report turns the refusal into a refused start.
   func failedTakeover(of id: String) -> String? {
-    guard reportSession(for: id) == nil, case .failed(.takeover(let claim), let reason) = reportActions[id],
-      reason.contains(Followup.missingCheckout)
+    guard reportSession(for: id) == nil, startsOnMac(id),
+      case .failed(.takeover(let claim), let reason) = reportActions[id], reason.contains(Followup.missingCheckout)
     else { return nil }
     return claim
   }
@@ -295,16 +335,22 @@ extension BoardModel {
   /// takeover, because the repository's checkout is missing.
   func offersCheckout(for id: String) -> Bool {
     if failedTakeover(of: id) != nil { return true }
-    guard case .failed(.start, let reason) = reportActions[id] else { return false }
+    guard startsOnMac(id), case .failed(.start, let reason) = reportActions[id] else { return false }
     return reason.contains(Followup.missingCheckout) && showsStart(for: id)
   }
 
-  /// Starts a local session on the report through sbd, which claims the report in PostHog first. The app sends only
-  /// the id, the target's folder, the project (`group`, else `reportGroup`), and `takeoverClaimId`, because sbd builds
-  /// the prompt from its own read. Without `takeoverClaimId`, it sends only when the pane offers Start. With it, it sends
-  /// only when the pane shows another person's claim with that id, or when sbd refused the takeover of that claim
-  /// for a missing checkout. A takeover without `target` goes where the report's last start went, because
-  /// sbd resolves the checkout again. A report that needs a folder sends nothing without one.
+  /// Whether the report's last start went to this Mac, where Clone and Choose Folder can help.
+  private func startsOnMac(_ id: String) -> Bool {
+    if case .devbox = reportTargets[id] { false } else { true }
+  }
+
+  /// Starts a session on the report through sbd, on this Mac unless the target is a devbox. sbd claims the report in
+  /// PostHog first. The app sends only the id, the target's folder or host, the project (`group`, else `reportGroup`),
+  /// and `takeoverClaimId`, because sbd builds the prompt from its own read. Without `takeoverClaimId`, it sends only
+  /// when the pane offers Start. With it, it sends only when the pane shows another person's claim with that id, or
+  /// when sbd refused the takeover of that claim for a missing checkout. A takeover without `target` goes where the
+  /// report's last start went, because sbd resolves the checkout again. On this Mac, a report that needs a folder sends
+  /// nothing without one.
   func startReportSession(
     _ report: InboxReport, on target: ReportTarget? = nil, group: String? = nil, takeoverClaimId: String? = nil
   ) {
@@ -312,7 +358,7 @@ extension BoardModel {
     let target = target ?? (takeoverClaimId == nil ? nil : reportTargets[id]) ?? .mac(folder: nil)
     guard reportSession(for: id) == nil, canStart(report, on: target) else { return }
     if let takeoverClaimId {
-      guard [offeredTakeover(for: id), failedTakeover(of: id)].contains(takeoverClaimId) else { return }
+      guard [takeoverHolder(for: id)?.claimId, failedTakeover(of: id)].contains(takeoverClaimId) else { return }
     } else {
       guard showsStart(for: id) else { return }
     }
@@ -324,6 +370,8 @@ extension BoardModel {
   private func canStart(_ report: InboxReport, on target: ReportTarget) -> Bool {
     switch target {
     case .mac(let folder): folder?.isEmpty == false || !reportNeedsFolder(report)
+    // sbd finds the checkout in the host's `repos`, and says why when it can't.
+    case .devbox: true
     }
   }
 
@@ -365,7 +413,10 @@ extension BoardModel {
       args["path"] = .string(folder)
       reportTargets[id] = target
     case .mac(nil):
-      break
+      if !startsOnMac(id) { reportTargets[id] = nil }
+    case .devbox(let host):
+      args["host"] = .string(host)
+      reportTargets[id] = target
     }
     if let group = group ?? reportGroup(report) { args["group"] = .string(group) }
     if let takeoverClaimId { args["takeoverClaimId"] = .string(takeoverClaimId) }

@@ -139,8 +139,8 @@ final class BoardModel: ObservableObject {
   @Published var showingImport = false
   /// The repositories that the New Session sheet offers, most recently used first. It is nil until sbd answers.
   @Published var knownRepos: [KnownRepo]?
-  /// The hosts in config.json, as `sb host ls` lists them, for the New Session sheet's Run on picker. It is empty
-  /// until sbd answers.
+  /// The hosts in config.json, as `sb host ls` lists them, for the New Session sheet's Run on picker and a
+  /// report's Start menu. It is empty until sbd answers.
   @Published var hosts: [HostStatus] = []
   @Published var showingSearch = false
   /// The text in the sidebar's search field. The sidebar lists only the work sessions that it matches.
@@ -451,8 +451,8 @@ final class BoardModel: ObservableObject {
   /// The project that the user picked for a report's Start, by report id. nil inside picks No Group. A report with no
   /// entry starts in `reportGroup`'s default.
   @Published var reportGroupPicks: [String: String?] = [:]
-  /// Where the last start of each report went, by report id. A takeover goes there again. A start on this Mac that names
-  /// no folder leaves the entry as it is.
+  /// Where the last start of each report went, by report id. A takeover goes there again. A start on this Mac that
+  /// names no folder keeps an earlier folder and drops a devbox.
   var reportTargets: [String: ReportTarget] = [:]
   /// The report whose Take Over confirmation is on screen.
   @Published var confirmingTakeover: InboxReport?
