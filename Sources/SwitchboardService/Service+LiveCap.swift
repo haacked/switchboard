@@ -78,12 +78,20 @@ extension Service {
     try requireFolder(session)
     let state = claudeState(id)
     // The link can drop after the checks above. Only `HostUnread` makes a queued start keep its place.
-    if state == .unknown { try requireRead(id) }
+    if state == .unknown, let host = session.host { try refuseUnread(id, onHost: host) }
     guard state == .stopped else { throw APIError("\(id) is already running") }
     try requireResumedFolder(session)
     let check = launchCheck(id)
     if let refusal = check.refusal { throw APIError("\(mention(id)) can't start: \(refusal)") }
     return (session, check.codexProject)
+  }
+
+  /// Throws why sbd can't say where the claude of a session on `host` is, for a caller that found no snapshot of the
+  /// session. It throws `HostUnread` also when the host has a snapshot by now. Setup runs off the state queue, so it
+  /// can finish between the caller's lookup and this one.
+  func refuseUnread(_ id: String, onHost host: String) throws -> Never {
+    try requireRead(id)
+    throw HostUnread(hostName: host, why: "its setup had not finished when sbd looked for the claude of \(id)")
   }
 
   /// Starts claude when the live cap of the session's site has room.

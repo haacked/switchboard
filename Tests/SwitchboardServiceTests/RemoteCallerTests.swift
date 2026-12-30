@@ -2061,11 +2061,13 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   func aStartWhoseHostBecomesUnreadAfterTheFolderCheckKeepsItsPlace() throws {
     let ssh = AnswerHookSSH()
     try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
-      ssh.afterAnswer(to: "\(facts.home)/work") { service.siteStates[.host("mini")]?.reconciledOn = nil }
+      ssh.afterAnswer(to: RemoteShellProtocol.exists("\(facts.home)/work")) {
+        service.siteStates[.host("mini")]?.reconciledOn = nil
+      }
 
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
 
-      try #require(ssh.ran, "the hook never ran, because no answered command named the session's folder")
+      try #require(ssh.ran, "the hook never ran, because the check of the session's folder did not pass")
       let e = try entry(service)
       #expect(e.queuedSince == 1_000)
       #expect(e.queuedTrigger == .open)
@@ -2087,6 +2089,27 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       }
 
       #expect(error.map { "\($0)" } == "s1 is already running")
+    }
+  }
+
+  /// Setup can finish off the state queue after `requireStartable` found no snapshot. The host then has one when
+  /// `refuseUnread` looks. No test can put that between the two lookups, so `read` stands for the second one.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aSessionFoundUnreadIsRefusedAsUnread(read: Bool) throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, _ in
+      let error = #expect(throws: HostUnread.self) {
+        try service.queue.sync {
+          if !read { service.siteStates[.host("mini")]?.reconciledOn = nil }
+          #expect(service.isUnread("s1") != read)
+          try service.refuseUnread("s1", onHost: "mini")
+        }
+      }
+
+      let why =
+        read
+        ? "its setup had not finished when sbd looked for the claude of s1"
+        : "it has not answered a read of its panes yet"
+      #expect(error?.why == why)
     }
   }
 

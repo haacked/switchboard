@@ -7,7 +7,7 @@ import Foundation
 final class AnswerHookSSH: SSHRunner, @unchecked Sendable {
   private let base = SSHProcess()
   private let lock = NSLock()
-  private var armed: (argument: String, action: () -> Void)?
+  private var armed: (command: [String], action: () -> Void)?
   private var fired = false
 
   var ran: Bool { lock.withLock { fired } }
@@ -18,15 +18,15 @@ final class AnswerHookSSH: SSHRunner, @unchecked Sendable {
     return runtime
   }
 
-  /// Runs `action` once, after the next answered command that has `argument`. It runs on the thread that sent the
+  /// Runs `action` once, after the host next answers `command` with status 0. It runs on the thread that sent the
   /// command. A command that the state queue sends therefore runs it on the state queue.
-  func afterAnswer(to argument: String, _ action: @escaping () -> Void) {
-    lock.withLock { armed = (argument, action) }
+  func afterAnswer(to command: [String], _ action: @escaping () -> Void) {
+    lock.withLock { armed = (command, action) }
   }
 
-  fileprivate func answered(_ argv: [String]) {
+  fileprivate func answered(_ argv: [String], status: Int32) {
     let action: (() -> Void)? = lock.withLock {
-      guard let hook = armed, argv.contains(hook.argument) else { return nil }
+      guard let hook = armed, argv == hook.command, status == 0 else { return nil }
       armed = nil
       fired = true
       return hook.action
@@ -46,7 +46,7 @@ final class AnswerHookSSH: SSHRunner, @unchecked Sendable {
   }
 }
 
-private final class AnswerHookShell: HostShell {
+final class AnswerHookShell: HostShell {
   private let base: any HostShell
   private let hook: AnswerHookSSH
 
@@ -64,7 +64,7 @@ private final class AnswerHookShell: HostShell {
     _ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?, sendBy: Date?
   ) throws -> RemoteResult {
     let result = try base.run(argv, env: env, input: input, timeout: timeout, deadline: deadline, sendBy: sendBy)
-    hook.answered(argv)
+    hook.answered(argv, status: result.status)
     return result
   }
 
