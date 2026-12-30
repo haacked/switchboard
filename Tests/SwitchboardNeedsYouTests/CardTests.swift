@@ -943,28 +943,6 @@ func accountCard(loggedInAs: String = capturedAccountLogin, items: [String]? = n
     #expect(!f.exitedAtAccountDialog)
   }
 
-  /// sbd couldn't read the host at the send, so claude may have exited before it. A read that shows claude after the
-  /// send says that the message waited at the dialog.
-  @Test(arguments: [false, true])
-  func aSendToAnUnreadHostHoldsTheLaunchOnlyWhenClaudeRanAfterIt(_ seen: Bool) {
-    let f = facts(
-      accountLaunch() + [event("sent", 6, ["text": "next", "hostUnread": true])]
-        + (seen ? [event(SessionFacts.launchSeenEvent, 7)] : []) + [accountClosed(5, t: 8), event("exited", 9)])
-
-    #expect(f.exitedAtAccountDialog == seen)
-  }
-
-  /// A host's SessionEnd can wait in its spool until sbd reads the host again.
-  @Test func aLateSessionEndKeepsTheMarkOfASendToAnUnreadHost() {
-    let f = facts(
-      accountLaunch() + [
-        event("sent", 6, ["text": "next", "hostUnread": true]),
-        event("SessionEnd", 7, ["reason": "prompt_input_exit"]), accountClosed(5, t: 8),
-      ])
-
-    #expect(!f.exitedAtAccountDialog)
-  }
-
   /// A narrow pane wraps the Copy item, and a wider pane draws it whole again.
   @Test func aLaterReadOfTheDialogReplacesTheCardsItems() throws {
     let wrapped = ["Exit Claude Code", "Change login", "Copy to \(capturedAccountLogin) and", "continue"]

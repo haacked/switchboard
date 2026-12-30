@@ -275,6 +275,8 @@ extension Service {
       return
     }
     guard s.taken >= siteStates[key]?.paneChangedAt ?? 0, s.taken >= siteStates[key]?.snapshot?.taken ?? 0 else {
+      // A read that sbd doesn't keep still shows which claudes ran when it began.
+      for id in sessionsShownRunning(s, onSite: key) { noteSeenAfterUnreadSend(id, readAt: s.taken) }
       return
     }
     for id in entries.keys
@@ -298,21 +300,29 @@ extension Service {
   /// `Snapshot.taken` can't say that later, because `markStarting` and `markKilled` move it without a read. It also
   /// records that claude still ran after a message that sbd stored while the host was unread.
   func noteSeenRunning(_ s: Snapshot, onSite key: SiteKey?) {
-    for id in s.claudePids.keys
-    where entries[id]?.session.siteKey == key && s.panes[paneName(id, .claude)]?.dead == false {
+    for id in sessionsShownRunning(s, onSite: key) {
       entries[id]?.seenRunning = s.taken
       // The answer to the start and claude's SessionStart can both be lost.
       noteStarted(id, at: entries[id]?.unansweredStart?.at ?? s.taken)
-      if entries[id]?.facts.launchEnd == .sentUnread, s.taken > lastUnreadSend(id) {
-        record(id, SessionFacts.launchSeenEvent)
-      }
+      noteSeenAfterUnreadSend(id, readAt: s.taken)
     }
   }
 
-  /// When sbd stored the last queued message that came while it couldn't read the session's host, or 0 for none.
-  private func lastUnreadSend(_ id: String) -> Int64 {
-    let sent = entries[id]?.pending.compactMap(\.sent) ?? []
-    return sent.filter { $0.data[Card.hostUnreadKey]?.bool == true }.map(\.t).max() ?? 0
+  /// The sessions of the site whose claude the read shows running.
+  private func sessionsShownRunning(_ s: Snapshot, onSite key: SiteKey?) -> [String] {
+    s.claudePids.keys.filter { entries[$0]?.session.siteKey == key && s.panes[paneName($0, .claude)]?.dead == false }
+  }
+
+  /// Records `launch_seen` for a read that began at `readAt` and shows the session's claude running, when the read
+  /// began after each message that this run of sbd stored while it couldn't read the host. A read of this run began
+  /// after every message that an earlier run stored.
+  private func noteSeenAfterUnreadSend(_ id: String, readAt: Int64) {
+    guard entries[id]?.facts.launchEnd == .sentUnread, readAt > entries[id]?.unreadSendAt ?? 0 else { return }
+    // `record` would fold an event that the store refused, and a replay of the log would then decide differently.
+    // The mark stays without the event, so the next read records it.
+    do { try recordStored(id, SessionFacts.launchSeenEvent) } catch {
+      logLine("can't store \(SessionFacts.launchSeenEvent) for \(id): \(error)")
+    }
   }
 
   // MARK: Hosts
