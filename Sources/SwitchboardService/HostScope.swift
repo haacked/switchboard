@@ -73,7 +73,7 @@ enum HostScope {
     "new": Rule(
       keys: [
         "path", "branch", "base", "name", "worktree", "prompt", "model", "parent", "autoMode", "planMode", "manualMode",
-        "host", "issue",
+        "host", "issue", "requestId",
       ],
       refs: ["parent"], creates: true),
     // No `account`, `group`, `followup`, or `after`.

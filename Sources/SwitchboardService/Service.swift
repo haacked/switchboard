@@ -447,6 +447,9 @@ public final class Service {
   var removedNames: [String: String] = [:]
   /// The follow-ups that `followup start` is starting and the sessions in `recreating`.
   var starting: Set<String> = []
+  /// The `new` requests with a `requestId` that run now. A repeat waits on the group. Only the state queue reads and
+  /// writes it.
+  var startsRunning: [StartKey: DispatchGroup] = [:]
   /// The sessions whose PR `merge` or a merge action is merging.
   var merging: Set<String> = []
   /// The merge waits, as `holder wait`, whose CI reader runs on `ciReaderQueue`. Only the state queue reads and
@@ -1003,7 +1006,7 @@ public final class Service {
       }
       return try .success(
         JSON(
-          encoding: newSession(
+          encoding: startOnce(
             JSONCoding.convert(request.args, to: NewSession.self), origin: origin,
             promptBy: Self.promptAuthor(request.args))))
     case "spawn":
@@ -2941,7 +2944,7 @@ public final class Service {
   /// Whether a launch of the session's claude may pass a message as claude's prompt. A message that already waits goes
   /// first, as a paste. On a host, the answer to the start can get lost after claude got the prompt. The start then
   /// fails, and a caller that sends the message again would send it twice. A paste can find out later whether it ran.
-  /// Nothing sends the first prompt of a new session again.
+  /// The first prompt of a new session goes out again only from `finishStart`, after a read showed no Claude pane.
   func launchTakesPrompt(_ id: String, trigger: LaunchTrigger) -> Bool {
     guard let e = entries[id], e.pending.isEmpty else { return false }
     return e.session.host == nil || trigger == .create

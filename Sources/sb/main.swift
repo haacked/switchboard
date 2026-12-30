@@ -25,7 +25,7 @@ let usage = """
                                   first, with the name each had
     new <folder> [--branch B | --worktree] [--base REF] [--name N] [--prompt P]
         [--model M] [--account A] [--project P] [--no-auto] [--plan-mode]
-        [--host H]
+        [--host H] [--request-id ID]
                                   start a session in the folder, or in a new
                                   worktree of its repo with --branch or
                                   --worktree. --worktree names the branch from
@@ -46,6 +46,10 @@ let usage = """
                                   config.json, in a folder there that is
                                   absolute or starts with ~. --host local
                                   runs it on this Mac
+                                  --request-id repeats a start that failed or
+                                  got no answer: it returns the session that an
+                                  earlier try with the same ID made. sb prints
+                                  the ID when a start on a host fails
     spawn --repo R --branch B --prompt P [--followup [--after pr:N]] [--name N]
         [--base REF] [--model M] [--account A] [--no-auto] [--plan-mode]
         [--wait STATE] [--host H]
@@ -945,7 +949,7 @@ struct Args {
       "--preset", "--label", "--person", "--backlog", "--steps",
       "--reason", "--message", "--drop", "--end", "--template-file", "--rubric-file", "--input", "--agent", "--run",
       "--mcp", "--project", "--reviewer", "--tag", "--remind-after", "--remind-again", "--view",
-      "--search", "--show", "--forget", "--from",
+      "--search", "--show", "--forget", "--from", "--request-id",
     ]).union(waitFlags.keys)
     var rest = argv
     while let typed = rest.popFirst() {
@@ -1024,6 +1028,24 @@ func call(_ op: String, _ args: [String: JSON] = [:], timeout: TimeInterval? = n
   do {
     return try client.call(op, args, timeout: timeout ?? 60)
   } catch {
+    die("\(error)")
+  }
+}
+
+/// Sends `new`. A start that failed on a host, or that sbd didn't answer, can still make its session, so the error
+/// names the flag that makes a repeat return that session. A command that has the flag gets only the error.
+func startSession(_ args: NewSession, repeating id: String?) -> JSON {
+  var args = args
+  let sent = id ?? UUID().uuidString
+  args.requestId = sent
+  do {
+    return try client.call("new", JSON(encoding: args).object ?? [:], timeout: 300)
+  } catch {
+    if id == nil, error is SbdUnanswered || cliHost != nil || SessionHost.namesRemote(args.host) {
+      warn("\(error)")
+      die(
+        "the session may exist. To try again without making a second one, add --request-id \(sent) to the same command")
+    }
     die("\(error)")
   }
 }
@@ -1502,7 +1524,7 @@ case "new":
     parent: author == .claude ? ProcessInfo.processInfo.environment["SB_SESSION_ID"] : nil,
     account: a.values["--account"], group: a.values["--project"],
     autoMode: a.switches.contains("--no-auto") ? false : nil, planMode: planMode(a), host: host)
-  printSessionAnswer(a, call("new", (try? JSON(encoding: args).object) ?? [:], timeout: 300))
+  printSessionAnswer(a, startSession(args, repeating: a.values["--request-id"]))
 case "spawn":
   spawn(a)
 case "account", "accounts":
