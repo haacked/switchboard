@@ -598,12 +598,6 @@ private let otherBugs = [
   OtherEvidence(testDescription: "a paste after a pause that nothing ended", seed: 2_001_393) {
     $0.each { $0.strikes = [] }
   },
-  OtherEvidence(testDescription: "a paste during the pause that then failed", seed: 261) {
-    $0.each { s in
-      let i = s.log.lastIndex { $0.kind == "pasting" }!
-      s.log.insert(s.event("paused", s.log[i].t, id: s.log[i].id - 1), at: i)
-    }
-  },
   OtherEvidence(testDescription: "a pause on this Mac 10 seconds after a restart", seed: 1_000_388) {
     $0.restarts = [$0.stopTime - 10_000]
   },
@@ -703,8 +697,12 @@ private let otherBugs = [
     $0.eachLaunch { $0.pasteOpen = true }
   },
   OtherEvidence(testDescription: "a pause's stop without a pause", seed: 1_000_388) { $0.remove("paused") },
-  OtherEvidence(testDescription: "a pause's stop during a turn on a host", seed: 1_001_204) {
-    $0.each { $0.insert("UserPromptSubmit", before: "stopped") }
+  OtherEvidence(testDescription: "a pause's stop during a turn on a host", seed: 929) {
+    $0.each { s in
+      let t = s.log.last { $0.kind == "stopped" }!.t
+      s.insert("UserPromptSubmit", before: "stopped")
+      s.history.launches[s.history.launches.count - 1].submits.append((t, "Do another thing"))
+    }
   },
   OtherEvidence(testDescription: "an idle stop during the pause", seed: 1_000_362) {
     $0.each { $0.insert("paused", before: "stopped") }
@@ -728,14 +726,14 @@ private let otherBugs = [
   OtherEvidence(testDescription: "a stop for the live cap 10 seconds after a restart", seed: 1_000_113) {
     $0.restarts = $0.sessions["s3"]!.history.launches.compactMap(\.stoppedAt).map { $0 - 10_000 }
   },
-  OtherEvidence(testDescription: "a lost answer of a command after the one that started claude", seed: 1489) {
-    $0.each { for i in $0.strikes.indices { $0.strikes[i].t += 1 } }
-  },
   OtherEvidence(testDescription: "a SessionEnd that no earlier claude ran within 5 ms", seed: 1573) {
     $0.each { for i in $0.history.hooks.indices { $0.history.hooks[i].t += 6 } }
   },
-  OtherEvidence(testDescription: "a pause on a host after a restart that forgot claude's start", seed: 1_001_204) {
-    $0.restartAfterStart(in: "s2", foldedBefore: true)
+  OtherEvidence(testDescription: "a UserPromptSubmit that claude did not run within 5 ms", seed: 2_000_949) {
+    $0.eachLaunch { for i in $0.submits.indices { $0.submits[i].t += 6 } }
+  },
+  OtherEvidence(testDescription: "a pause on a host after a restart that forgot claude's start", seed: 2_000_949) {
+    $0.restartAfterStart(in: "s1", foldedBefore: true)
   },
 ]
 
@@ -743,29 +741,15 @@ private let otherBugs = [
 private let otherCopies = [
   OtherEvidence(testDescription: "a third copy after the user's Enter on text that they changed", seed: 1_000_788) {
     $0.each { s in
-      guard let first = s.history.received.firstIndex(of: MessageToken.text(29)) else { return }
+      guard let first = s.history.received.firstIndex(of: MessageToken.text(35)) else { return }
       s.changeTheUsersEnter(at: first)
-      s.history.received.append(MessageToken.text(29))
+      s.history.received.append(MessageToken.text(35))
     }
   },
   OtherEvidence(testDescription: "the user's Enter on text that claude never submitted", seed: 1_000_788) {
     $0.eachLaunch { launch in
       launch.submits = []
       for i in launch.pastes.indices { launch.pastes[i].submitted = false }
-    }
-  },
-  OtherEvidence(testDescription: "a lost start answer of a claude that refused its flag", seed: 1489) {
-    $0.each { s in
-      for i in s.history.launches.indices where s.strikes.contains(where: { $0.t == s.history.launches[i].began }) {
-        (s.history.launches[i].refused, s.history.launches[i].submits) = (true, [])
-      }
-    }
-  },
-  OtherEvidence(testDescription: "a lost start answer of a claude that ended before it submitted", seed: 1_002_148) {
-    $0.each { s in
-      for i in s.history.launches.indices where s.strikes.contains(where: { $0.t == s.history.launches[i].began }) {
-        s.history.launches[i].submits = []
-      }
     }
   },
 ]
@@ -854,8 +838,8 @@ private let otherTraces = [
     $0.eachLaunch { $0.stoppedAt = nil }
   },
   // Seed 2002663: sbd reads the SessionStart from the host's spool after the restart.
-  OtherEvidence(testDescription: "a pause on a host after a restart that then learned of the start", seed: 1_001_204) {
-    $0.restartAfterStart(in: "s2", foldedBefore: false)
+  OtherEvidence(testDescription: "a pause on a host after a restart that then learned of the start", seed: 2_000_949) {
+    $0.restartAfterStart(in: "s1", foldedBefore: false)
   },
   // Seed 1495: the host's `Stop` stays in its spool, and then the store refuses sbd's own `idle`.
   OtherEvidence(testDescription: "a turn on a host whose `idle` the store refused", seed: 1_000_448) {
@@ -971,7 +955,7 @@ private let otherTraces = [
 
 /// The records of a message that arrives twice.
 private let twiceRecords: Set<LifecycleKnownFailure> = [
-  .waitSaveRefused, .waitSaveCrash, .heldReadPrompt, .trustReadPrompt, .lostStartAnswer, .enteredByUser,
+  .waitSaveRefused, .waitSaveCrash, .heldReadPrompt, .trustReadPrompt, .enteredByUser,
 ]
 
 /// The store refused a write of the session, so its log is no longer what sbd knew, and a match checks no rule of the
@@ -1127,18 +1111,14 @@ private let refusedWrites: [OtherEvidence] =
       evidence.restarts = [began - 3]
     },
     OtherEvidence(
-      testDescription: "a pause's stop during a turn on a host after a refused write", seed: 1_001_204
+      testDescription: "a pause's stop during a turn on a host after a refused write", seed: 929
     ) {
       $0.each { s in
-        guard let stop = s.log.first(where: { $0.kind == "stopped" }) else { return }
+        guard let stop = s.log.last(where: { $0.kind == "stopped" }) else { return }
         s.insert("UserPromptSubmit", before: "stopped")
-        s.strikes.append(SimStrike(t: stop.t - 1, effect: "refused Stop"))
-      }
-    },
-    OtherEvidence(testDescription: "a failed paste after a pause that the store refused", seed: 261) {
-      $0.each { s in
-        guard let failed = s.log.last(where: { $0.kind == "pasting" }) else { return }
-        s.strikes.append(SimStrike(t: failed.t - 1, effect: "refused paused"))
+        s.history.launches[s.history.launches.count - 1].submits.append((stop.t, "Do another thing"))
+        let decided = s.history.launches.last?.stops.last ?? stop.t
+        s.strikes.append(SimStrike(t: decided - 1, effect: "refused Stop"))
       }
     },
   ]
@@ -1212,8 +1192,6 @@ private func evidenceChanges(for sequence: KnownSequence) -> [Change] {
     ]
   case .hostPauseBehindAnother:
     return [notHeld, otherReason, noSubmit, ("sbd never saw the paste", { $0.remove("delivered") })]
-  case .hostPauseBehindFailedPaste:
-    return [notHeld, otherReason, noFault, laterFault, ("no failed paste", { $0.remove("requeued") })]
   case .hostPauseAfterRestart:
     return [
       notHeld, otherReason, noRestart,
@@ -1268,7 +1246,6 @@ private func evidenceChanges(for sequence: KnownSequence) -> [Change] {
   case .idleStop, .capStop: return [notHeld, otherReason, heldBriefly]
   case .unrecordedStop: return [notHeld, noFault, laterFault]
   case .lateEnd: return [currentHook, onThisMac]
-  case .lateHookBeforePause: return [currentHook, onThisMac, otherReason]
   case .lateStart: return [currentHook, onThisMac, otherReason, ("no paste", { $0.remove("pasting") })]
   case .waitSaveRefused, .waitSaveCrash:
     return [
@@ -1300,7 +1277,6 @@ private func evidenceChanges(for sequence: KnownSequence) -> [Change] {
       ("sbd read no dialog", { $0.eachLaunch { $0.trustRead = false } }),
       ("sbd saw no way past it", { $0.set("trust_closed", "left", false) }),
     ]
-  case .lostStartAnswer: return [noFault, laterFault, onThisMac, recordedLaunch, notHeld]
   case .trustAgain:
     return [
       notHeld, ("another screen", { $0.eachLaunch { $0.endScreen = .box } }),
@@ -1623,18 +1599,42 @@ private let sequences: [KnownSequence] = [
         LifecycleStep(action: .show(.blank), session: 1, token: 26),
       ])),
   KnownSequence(
-    .hostPauseBehindAnother, seed: 1_001_204, session: 2, token: 17, cause: .step(4),
+    .hostPauseBehindAnother, seed: 929, session: 1, token: 22, cause: .step(10),
     plan: LifecyclePlan(
-      sessions: 2, hosted: [2],
+      sessions: 1, hosted: [1],
       pace: ClaudePace(
-        seed: 9_464_276_417_173_238_791, startMs: 1678, submitMs: 845, turnMs: 24582, reliability: 0.8597198313407248,
-        hookMs: 239),
+        seed: 16_188_402_065_907_413_090, startMs: 548, submitMs: 172, turnMs: 67096, reliability: 0.8667556751994665,
+        hookMs: 6087),
       steps: [
-        LifecycleStep(action: .pause(message: true), session: 2, token: 4),
-        LifecycleStep(action: .resume(message: false), session: 2, token: 13),
-        LifecycleStep(action: .waitUntil(seconds: 1), session: 2, token: 17),
-        LifecycleStep(action: .done, session: 1, token: 19, gap: 21292),
-        LifecycleStep(action: .pause(message: false), session: 2, token: 20),
+        LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 6),
+        LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 11),
+        LifecycleStep(action: .pressEnter, session: 1, token: 14, gap: 1808),
+        LifecycleStep(action: .pause(message: true), session: 1, token: 15),
+        LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 22),
+        LifecycleStep(action: .resume(message: true), session: 1, token: 28),
+        LifecycleStep(action: .stop, session: 1, token: 30, gap: 31089),
+        LifecycleStep(action: .stop, session: 1, token: 32, gap: 360),
+        LifecycleStep(action: .send, session: 1, token: 35, gap: 165_129),
+        LifecycleStep(action: .send, session: 1, token: 36, gap: 214),
+        LifecycleStep(action: .pause(message: true), session: 1, token: 46),
+      ])),
+  KnownSequence(
+    .hostPauseBehindAnother, seed: 2_000_949, session: 1, token: 22, cause: .step(7),
+    plan: LifecyclePlan(
+      sessions: 1, hosted: [1],
+      pace: ClaudePace(
+        seed: 1_921_835_872_461_572_866, startMs: 1203, submitMs: 438, turnMs: 10736, reliability: 0.8080118935326451,
+        hookMs: 2842),
+      steps: [
+        LifecycleStep(action: .pause(message: true), session: 1, token: 3),
+        LifecycleStep(action: .resume(message: false), session: 1, token: 17, gap: 6009),
+        LifecycleStep(
+          action: .resume(message: true), session: 1, token: 19, fault: .refuseWrites(first: 3, count: 1), gap: 457),
+        LifecycleStep(action: .pause(message: false), session: 1, token: 21, gap: 9273),
+        LifecycleStep(action: .resume(message: true), session: 1, token: 22),
+        LifecycleStep(action: .dropLink(milliseconds: 1), session: 1, token: 37),
+        LifecycleStep(action: .restoreLink, session: 1, token: 44, gap: 2001),
+        LifecycleStep(action: .pause(message: false), session: 1, token: 48),
       ])),
   KnownSequence(
     .hostPauseAfterRestart, seed: 1_000_866, session: 3, token: 22, cause: .fault(2),
@@ -1712,26 +1712,19 @@ private let sequences: [KnownSequence] = [
         LifecycleStep(action: .pressEnter, session: 1, token: 19),
       ])),
   KnownSequence(
-    .enteredByUser, seed: 1_000_788, session: 2, token: 29, cause: .fault(1),
+    .enteredByUser, seed: 1_000_788, session: 2, token: 35, cause: .fault(1),
     plan: LifecyclePlan(
       sessions: 3, hosted: [2],
       pace: ClaudePace(
         seed: 14_538_220_610_065_397_127, startMs: 855, submitMs: 141, turnMs: 928, reliability: 0.9246252163398174,
         hookMs: 15320),
       steps: [
-        LifecycleStep(action: .send, session: 2, token: 1, gap: 56964),
+        LifecycleStep(action: .send, session: 2, token: 1),
         LifecycleStep(
-          action: .undone, session: 3, token: 2, fault: .loseAnswer(1, ran: false, .drop), command: "send-keys",
-          gap: 195444),
-        LifecycleStep(action: .send, session: 3, token: 3, gap: 200093),
-        LifecycleStep(action: .pause(message: true), session: 3, token: 6, gap: 51731),
-        LifecycleStep(action: .done, session: 3, token: 7, gap: 280755),
-        LifecycleStep(action: .deliverHooks(newestFirst: false), session: 1, token: 11, gap: 143272),
-        LifecycleStep(action: .restart, session: 3, token: 27),
-        LifecycleStep(action: .send, session: 2, token: 29),
-        LifecycleStep(action: .pause(message: true), session: 3, token: 30, gap: 7968),
-        LifecycleStep(action: .done, session: 2, token: 34, gap: 13683),
-        LifecycleStep(action: .pressEnter, session: 2, token: 36),
+          action: .undone, session: 3, token: 2, fault: .loseAnswer(1, ran: false, .drop), command: "send-keys"),
+        LifecycleStep(action: .pause(message: true), session: 2, token: 23),
+        LifecycleStep(action: .resume(message: true), session: 2, token: 35, gap: 8356),
+        LifecycleStep(action: .pressEnter, session: 2, token: 36, gap: 198),
       ])),
   KnownSequence(
     .heldReadPrompt, seed: 1_004_479, session: 2, token: 6, cause: .fault(1),
@@ -1761,18 +1754,6 @@ private let sequences: [KnownSequence] = [
         LifecycleStep(action: .show(.box), session: 1, token: 7, fault: .crashAtCommand(1, ran: false), gap: 993),
         LifecycleStep(action: .stop, session: 1, token: 9),
         LifecycleStep(action: .send, session: 1, token: 25),
-      ])),
-  KnownSequence(
-    .trustReadPrompt, seed: 1_009_597, session: 1, token: 12, cause: .fault(2),
-    plan: LifecyclePlan(
-      sessions: 1, hosted: [1],
-      pace: ClaudePace(seed: 17_056_623_089_906_866_700),
-      steps: [
-        LifecycleStep(action: .show(.trust), session: 1, token: 6),
-        LifecycleStep(action: .resume(message: true), session: 1, token: 12, gap: 42018),
-        LifecycleStep(action: .show(.box), session: 1, token: 13, fault: .refuseWrites(first: 1, count: 1), gap: 1300),
-        LifecycleStep(action: .stop, session: 1, token: 19, gap: 18),
-        LifecycleStep(action: .resume(message: true), session: 1, token: 20),
       ])),
   KnownSequence(
     .unrecordedLaunch, seed: 1_000_339, session: 1, token: 50, cause: .fault(3),
@@ -1901,7 +1882,7 @@ private let sequences: [KnownSequence] = [
         LifecycleStep(action: .restart, session: 2, token: 12),
         LifecycleStep(action: .undone, session: 2, token: 17, gap: 119618),
         LifecycleStep(action: .deliverHooks(newestFirst: true), session: 1, token: 18, gap: 198893),
-        LifecycleStep(action: .pause(message: true), session: 2, token: 24, gap: 6885),
+        LifecycleStep(action: .pause(message: true), session: 2, token: 24, gap: 13770),
       ])),
   KnownSequence(
     .lateEnd, seed: 1573, session: 1, token: 37, cause: .step(2),
@@ -1914,33 +1895,6 @@ private let sequences: [KnownSequence] = [
         LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 29, gap: 8198),
         LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 37, gap: 880),
         LifecycleStep(action: .stop, session: 1, token: 50, gap: 204),
-      ])),
-  KnownSequence(
-    .lateHookBeforePause, seed: 1_007_040, session: 1, token: 40, cause: .fault(11),
-    plan: LifecyclePlan(
-      sessions: 2, hosted: [1, 2],
-      pace: ClaudePace(
-        seed: 2_454_453_571_184_643_765, startMs: 20984, submitMs: 824, turnMs: 1469, reliability: 0.9570596640168991,
-        hookMs: 5534),
-      steps: [
-        LifecycleStep(action: .resume(message: true), session: 1, token: 18),
-        LifecycleStep(action: .send, session: 1, token: 19, gap: 830),
-        LifecycleStep(action: .send, session: 1, token: 20, gap: 1206),
-        LifecycleStep(action: .pause(message: false), session: 1, token: 22, gap: 3212),
-        LifecycleStep(action: .resume(message: true), session: 1, token: 23, gap: 2313),
-        LifecycleStep(action: .restoreLink, session: 2, token: 24, gap: 1205),
-        LifecycleStep(action: .clearBox, session: 2, token: 25, gap: 3146),
-        LifecycleStep(action: .advance(milliseconds: 1559), session: 2, token: 26, gap: 4070),
-        LifecycleStep(action: .advance(milliseconds: 0), session: 1, token: 27, gap: 2102),
-        LifecycleStep(action: .send, session: 2, token: 28, fault: .crashAtCommand(1, ran: true), gap: 3338),
-        LifecycleStep(action: .restoreLink, session: 1, token: 29, gap: 5768),
-        LifecycleStep(action: .clearBox, session: 1, token: 30, fault: .refuseWrites(first: 5, count: 2), gap: 11101),
-        LifecycleStep(action: .tick, session: 2, token: 32, gap: 1827),
-        LifecycleStep(action: .resume(message: false), session: 1, token: 35, gap: 2186),
-        LifecycleStep(action: .pause(message: false), session: 1, token: 36, gap: 3951),
-        LifecycleStep(action: .resume(message: true), session: 1, token: 40, gap: 326),
-        LifecycleStep(action: .clearBox, session: 1, token: 42, fault: .loseAnswer(1, ran: false, .drop), gap: 2451),
-        LifecycleStep(action: .pause(message: true), session: 1, token: 44),
       ])),
   KnownSequence(
     .lateStart, seed: 1557, session: 1, token: 3, cause: .step(5),
@@ -1972,12 +1926,13 @@ private let sequences: [KnownSequence] = [
         LifecycleStep(action: .restart, session: 2, token: 50),
       ])),
   KnownSequence(
-    .waitSaveCrash, seed: 1_000_632, session: 1, token: 32, cause: .fault(1),
+    .waitSaveCrash, seed: 1_000_632, session: 1, token: 32, cause: .fault(2),
     plan: LifecyclePlan(
-      sessions: 1, hosted: [1],
+      sessions: 1,
       pace: ClaudePace(seed: 16_228_422_472_584_097_800),
       steps: [
-        LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 32),
+        LifecycleStep(action: .waitUntil(seconds: 4), session: 1, token: 32),
+        LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 48, gap: 3055),
         LifecycleStep(action: .resolveWait(0), session: 1, token: 49, fault: .crashAtWrite(2)),
       ])),
   KnownSequence(
@@ -1995,24 +1950,6 @@ private let sequences: [KnownSequence] = [
         LifecycleStep(action: .clearBox, session: 1, token: 43, gap: 2303),
         LifecycleStep(action: .show(.trust), session: 1, token: 44),
         LifecycleStep(action: .pressEnter, session: 1, token: 45),
-      ])),
-  KnownSequence(
-    .hostPauseBehindFailedPaste, seed: 261, session: 1, token: 11, cause: .step(5),
-    plan: LifecyclePlan(
-      sessions: 1, hosted: [1],
-      pace: ClaudePace(
-        seed: 2_390_832_692_732_781_792, startMs: 762, submitMs: 64, turnMs: 932, reliability: 0.8758004057663493,
-        hookMs: 588),
-      steps: [
-        LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 2),
-        LifecycleStep(action: .deliverHooks(newestFirst: true), session: 1, token: 3, gap: 1752),
-        LifecycleStep(
-          action: .pause(message: false), session: 1, token: 5, fault: .failTmux(2), command: "send-keys", gap: 1142),
-        LifecycleStep(action: .resume(message: true), session: 1, token: 10),
-        LifecycleStep(action: .waitUntil(seconds: 1), session: 1, token: 11, gap: 5266),
-        LifecycleStep(action: .pause(message: true), session: 1, token: 14),
-        LifecycleStep(action: .resume(message: false), session: 1, token: 15, gap: 12026),
-        LifecycleStep(action: .pause(message: true), session: 1, token: 16),
       ])),
   KnownSequence(
     .refusedLaunch, seed: 1_008_660, session: 3, token: 37, cause: .step(0),
@@ -2036,28 +1973,6 @@ private let sequences: [KnownSequence] = [
         LifecycleStep(action: .send, session: 1, token: 12, during: 1),
         LifecycleStep(action: .show(.box), session: 1, token: 22, gap: 895),
         LifecycleStep(action: .pause(message: false), session: 1, token: 24),
-      ])),
-  KnownSequence(
-    .lostStartAnswer, seed: 1_002_148, session: 1, token: 39, cause: .fault(0),
-    plan: LifecyclePlan(
-      sessions: 1, hosted: [1],
-      pace: ClaudePace(seed: 17_618_023_947_007_980_379),
-      steps: [
-        LifecycleStep(
-          action: .pause(message: true), session: 1, token: 38,
-          fault: .loseAnswer(1, ran: true, .silence(milliseconds: 11099)), command: "new-session"),
-        LifecycleStep(action: .resume(message: true), session: 1, token: 39),
-      ])),
-  KnownSequence(
-    .lostStartAnswer, seed: 1489, session: 1, token: 3, cause: .fault(2),
-    plan: LifecyclePlan(
-      sessions: 1, hosted: [1], pace: ClaudePace(seed: 1),
-      steps: [
-        LifecycleStep(action: .open, session: 1, token: 1, gap: 3000),
-        LifecycleStep(action: .pause(message: false), session: 1, token: 2, gap: 3000),
-        LifecycleStep(
-          action: .resume(message: true), session: 1, token: 3, fault: .loseAnswer(3, ran: true, .timeout),
-          command: "set-option", gap: 1000),
       ])),
   KnownSequence(
     .localPause, seed: 2_001_393, session: 1, token: 36, cause: .step(2),

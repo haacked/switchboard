@@ -18,7 +18,6 @@ enum LifecycleKnownFailure: String, CaseIterable, Sendable {
   case lostStartAfterPaste = "#1248: such a claude stopped after a paste, and nothing starts it again"
   case localPause = "#1249: a pause stops a claude on this Mac that has not submitted its message"
   case hostPauseBehindAnother = "#1249: a pause on a host sees only that claude submitted another message"
-  case hostPauseBehindFailedPaste = "#1249: a pause on a host sees only that the paste of another message failed"
   case hostPauseAfterRestart = "#1249: a pause on a host stops a claude 5 minutes after a restart of sbd"
   case leftInBox = "#1250: sbd's own text stays in the prompt box and blocks the queue"
   case enteredByUser = "#1250: the user presses Enter on sbd's text, and sbd pastes it again"
@@ -33,12 +32,10 @@ enum LifecycleKnownFailure: String, CaseIterable, Sendable {
   case capStop = "#1254: the live cap drops a message that claude has held for over 10 seconds"
   case unrecordedStop = "#1254: sbd stopped claude and could not record why"
   case lateEnd = "#1206: the SessionEnd of a host's earlier claude hides the one that runs"
-  case lateHookBeforePause = "#1206: a late hook makes a pause take the launch's prompt for read"
   case lateStart = "#1206: a late SessionStart lets sbd paste before claude's own start"
   case waitSaveRefused = "#1145: the store refused to close a wait, so it resolves again after a restart"
   case waitSaveCrash = "#1145: sbd died before it closed a wait, so it resolves again"
   case pauseAtLeftTrustDialog = "#1256: a pause stops claude after the trust dialog, while the dialog's card is open"
-  case lostStartAnswer = "#1257: a host's answer to a start got lost, and sbd sends the launch's prompt again"
   case trustAgain = "#955: claude exits at a trust dialog that showed again before sbd read it"
   case unsavedStart = "#1279: the store refused to save that a session started, and a restart starts it anew"
 }
@@ -197,7 +194,7 @@ struct LifecycleEvidence: Sendable {
     let since = paste == nil ? had : (turnEnds + restarts.filter { $0 <= stopped }).reduce(had, max)
     let heldLong = stopped - since > 10_000
     switch reason {
-    case "paused": return pause(launch, s, events, had: had, stop: stop)
+    case "paused": return pause(launch, s, events, stop: stop)
     case "asked": return .userStop
     case _ where reason.hasPrefix("idle for "):
       let activity = events.last { $0.id < stop.id && (Self.hookKinds + ["sent"]).contains($0.kind) }?.t
@@ -210,7 +207,7 @@ struct LifecycleEvidence: Sendable {
   /// `StopPolicy.pauseStopDue` has one rule for this Mac, one for a host's claude that sbd confirmed, and one for a
   /// claude that sent no hook since sbd's start.
   private func pause(
-    _ launch: SimHistory.Launch, _ s: SessionState, _ events: ArraySlice<Event>, had: Int64, stop: Event
+    _ launch: SimHistory.Launch, _ s: SessionState, _ events: ArraySlice<Event>, stop: Event
   ) -> LifecycleKnownFailure? {
     let hooks = events.filter { $0.id < stop.id && Self.hookKinds.contains($0.kind) }
     // sbd can read a hook of a host from the spool after the restart, and the hook then keeps its older time.
@@ -226,20 +223,9 @@ struct LifecycleEvidence: Sendable {
     guard s.isHosted else { return .localPause }
     // sbd keeps one mark for all messages on their way. `pasting` sets it, and the other two clear it.
     let last = events.last { $0.id < stop.id && ["pasting", "UserPromptSubmit", "requeued"].contains($0.kind) }
-    switch last?.kind {
-    case "UserPromptSubmit":
-      return launch.submits.contains { $0.t >= had && $0.t <= stop.t } ? .hostPauseBehindAnother : nil
-    case "requeued":
-      let text = last?.data["text"]
-      let failed = events.last {
-        $0.id < last?.id ?? 0 && $0.kind == "pasting" && $0.t >= had && $0.data["text"] == text
-      }
-      guard let failed, isPaused(s.log.filter { $0.id < failed.id }, at: failed.t, s) != true,
-        failsPaste(at: failed.t, s)
-      else { return nil }
-      return .hostPauseBehindFailedPaste
-    default: return nil
-    }
+    guard let last, last.kind == "UserPromptSubmit" else { return nil }
+    // The hook of an earlier submit can reach sbd after the paste.
+    return launch.submits.contains { abs($0.t - last.ranAt) <= 5 } ? .hostPauseBehindAnother : nil
   }
 
   /// Whether the claudes on the session's computer filled the live cap.
@@ -262,7 +248,6 @@ struct LifecycleEvidence: Sendable {
     }
     if let stop {
       guard reason == "paused", launch.prompt.contains(token) else { return nil }
-      if events.contains(where: { $0.id < stop.id && isLate($0, s) }) { return .lateHookBeforePause }
       let card = events.filter { ["trust_dialog", "trust_closed"].contains($0.kind) }
       guard launch.trustRead, launch.endScreen == .box, let opened = card.last(where: { $0.id < stop.id }),
         opened.kind == "trust_dialog", let closed = card.first(where: { $0.id > stop.id })
@@ -298,7 +283,7 @@ struct LifecycleEvidence: Sendable {
     let read = readPrompt(token, s)
     let records: [(LifecycleKnownFailure, copies: Int)] = [
       again.map { ($0.record, 1 + $0.sent.count) }, read.map { ($0.record, 1 + $0.launches) },
-      (.lostStartAnswer, 1 + startAnswersLost(token, s)), (.enteredByUser, 1 + entersByUser(token, s)),
+      (.enteredByUser, 1 + entersByUser(token, s)),
     ].compactMap { $0 }.filter { $0.copies > 1 }
     // A `sent` event that puts a read prompt back is no second closing of a wait.
     let countedTwice = Set(again?.sent ?? []).intersection(read?.sent ?? []).count
@@ -306,19 +291,6 @@ struct LifecycleEvidence: Sendable {
     guard !inOnePrompt, let record = records.first?.0 else { return nil }
     return copies <= explained ? record : nil
   }
-
-  /// How often sbd took a start whose answer it missed as failed. It then records no launch and queues the prompt again.
-  private func startAnswersLost(_ token: String, _ s: SessionState) -> Int {
-    guard s.isHosted else { return 0 }
-    return s.history.launches.count { launch in
-      launch.prompt.contains(token) && launch.submits.contains { $0.text.contains(token) }
-        && !log(of: launch, s).contains(where: isLaunch)
-        && s.strikes.contains { $0.t == launch.began && Self.losesStart.contains($0.effect) }
-    }
-  }
-
-  /// The one command that starts claude in a pane that exists begins with `set-option`.
-  private static let losesStart = ["lost answer of new-session that ran", "lost answer of set-option that ran"]
 
   /// Each `sent` event of a wait after the first one comes after a restart, because the store still had the wait. sbd
   /// saves the session without the wait in the same turn as the `sent` event. Each `sent` event explains one copy.

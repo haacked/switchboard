@@ -14,8 +14,8 @@ extension LifecycleWorldTests {
         let run = try LifecycleRun(sim, hosted: onHost ? [1] : [])
         defer { run.close() }
         run.perform([
-          LifecycleStep(.send, 1), LifecycleStep(.reportStart), LifecycleStep(.submit), LifecycleStep(.endTurn),
-          LifecycleStep(.advance(milliseconds: 5000)),
+          LifecycleStep(.send, 1), LifecycleStep(.reportStart), LifecycleStep(.advance(milliseconds: 5000)),
+          LifecycleStep(.submit), LifecycleStep(.endTurn), LifecycleStep(.advance(milliseconds: 5000)),
           LifecycleStep(.send, 2), LifecycleStep(.exit(reports: false), during: waits),
         ])
         #expect(run.finish() == [], "after \(waits) waits")
@@ -88,7 +88,7 @@ extension LifecycleWorldTests {
         run.world.clearBox(run.world.claude("s1")!)
         run.advance(seconds: 5)
         // The user took the first paste out of the box, so no Enter of sbd did.
-        #expect(run.world.history["s1"]?.launches.last?.pastes.map { $0.entered != nil } == [false, true])
+        #expect(run.world.history["s1"]?.launches.last?.pastes.map { $0.entered != nil } == [true, false, true])
       }
       #expect(deliveries(run, of: second) == kinds)
       #expect(run.finish() == [])
@@ -108,7 +108,7 @@ extension LifecycleWorldTests {
         failed += 1
         run.world.clearBox(run.world.claude("s1")!)
         run.advance(seconds: 5)
-        #expect(run.world.history["s1"]?.launches.last?.pastes.map { $0.entered != nil } == [false, true])
+        #expect(run.world.history["s1"]?.launches.last?.pastes.map { $0.entered != nil } == [true, false, true])
         #expect(deliveries(run, of: second) == ["pasting", "requeued", "pasting", "delivered"])
         #expect(run.finish() == [])
         #expect(sim.harnessErrors == [])
@@ -403,7 +403,7 @@ extension LifecycleWorldTests {
       run.world.pressEnter(claude, byUser: true)
       run.perform([LifecycleStep(.submit), LifecycleStep(.endTurn), LifecycleStep(.advance(milliseconds: 5000))])
       let history = try #require(run.world.history["s1"])
-      #expect(history.launches.last?.pastes.first?.changed == drafts)
+      #expect(history.launches.last?.pastes.dropFirst().first?.changed == drafts)
       #expect(history.changed == (drafts ? [1] : []))
       #expect(run.finish() == [])
       #expect(run.world.history["s1"]?.received == (drafts ? [first, second, second] : [first, second]))
@@ -426,7 +426,7 @@ extension LifecycleWorldTests {
       ])
       let claude = try #require(run.world.claude("s1"))
       try #require(claude.box == "Do \(second)")
-      let pastes = { run.world.history["s1"]?.launches.last?.pastes ?? [] }
+      let pastes = { run.world.history["s1"]?.launches.last?.pastes.filter { $0.text.contains(second) } ?? [] }
       #expect(pastes().map(\.inBox) == [false, true])
       run.world.pressEnter(claude, byUser: true)
       #expect(pastes().map { $0.entered?.byUser } == [nil, true])

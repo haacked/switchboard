@@ -291,12 +291,12 @@ extension LifecycleRun {
     return run
   }
 
-  /// The same on the host.
+  /// The same on the host, where sbd pastes the message once claude reported its start.
   static func idleOnTheHost(_ sim: Simulation) throws -> LifecycleRun {
     let run = try LifecycleRun(sim, hosted: [1])
     run.perform([
-      LifecycleStep(.send, 1), LifecycleStep(.reportStart), LifecycleStep(.submit), LifecycleStep(.endTurn),
-      LifecycleStep(.advance(milliseconds: 5000)),
+      LifecycleStep(.send, 1), LifecycleStep(.reportStart), LifecycleStep(.advance(milliseconds: 5000)),
+      LifecycleStep(.submit), LifecycleStep(.endTurn), LifecycleStep(.advance(milliseconds: 5000)),
     ])
     #expect(run.world.history["s1"]?.received == [MessageToken.text(1)])
     #expect(sim.harnessErrors == [])

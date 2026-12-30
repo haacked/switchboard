@@ -105,11 +105,10 @@ extension LifecycleRun {
   /// The user presses Enter on the text of a message in the prompt box, and claude submits it. Then claude submits
   /// the message once more. With `waits`, a third copy waits for claude.
   private func receivesTwice(_ run: LifecycleRun, changes: Bool, waits: Bool = false) {
-    #expect(run.sendsToFirst(first))
+    run.perform([LifecycleStep(.open)])
     run.messages[first] = SimMessage(token: first, session: "s1", reply: .accepted)
     run.claude("s1") { claude in
       run.world.reportStart(claude)
-      claude.launchPrompt = nil
       claude.box = "Do \(first)"
       if changes { claude.box += LifecycleRun.draft }
       run.world.pressEnter(claude, byUser: true)
@@ -678,7 +677,7 @@ extension LifecycleRun {
     let outcome = try LifecycleOutcome.of(failedSetup)
     #expect(outcome.harnessErrors == [])
     #expect(outcome.violations == [], "\(outcome.report)")
-    #expect(outcome.tally["queue hostSetup"] == 1, "\(outcome.report)")
+    #expect(outcome.tally["queue hostSetup"] == 2, "\(outcome.report)")
   }
 
   private let failedSetup = LifecyclePlan(
@@ -722,7 +721,8 @@ extension LifecycleRun {
       run.perform(plan.steps)
       run.settle()
       #expect(run.check() == [])
-      #expect(run.tally["queue hostSetup"] == 1)
+      #expect(["s1", "s3"].map { run.queued($0).count } == [1, 1])
+      #expect(run.tally["queue hostSetup"] == 2)
       run.messages[second] = SimMessage(token: second, session: session, reply: .accepted)
       #expect(run.check().contains { $0.property == .stuck } == ends)
     }
@@ -1179,11 +1179,10 @@ extension LifecycleRun {
     try Simulation.onItsThread { sim in
       let run = try LifecycleRun(sim, hosted: hosted ? [1] : [])
       defer { run.close() }
-      #expect(run.sendsToFirst(first))
+      run.perform([LifecycleStep(.open)])
       run.messages[first] = SimMessage(token: first, session: "s1", reply: .accepted)
       run.claude("s1") { claude in
         run.world.reportStart(claude)
-        claude.launchPrompt = nil
         for prompt in prompts {
           if prompt != "O" {
             claude.box = "Do \(first)" + LifecycleRun.draft
@@ -1216,11 +1215,10 @@ extension LifecycleRun {
     try Simulation.onItsThread { sim in
       let run = try LifecycleRun(sim, hosted: hosted ? [1] : [])
       defer { run.close() }
-      #expect(run.sendsToFirst(first))
+      run.perform([LifecycleStep(.open)])
       run.messages[first] = SimMessage(token: first, session: "s1", reply: .accepted)
       run.claude("s1") { claude in
         run.world.reportStart(claude)
-        claude.launchPrompt = nil
         claude.box = String(repeating: "Do \(first)", count: copies) + (drafts ? LifecycleRun.draft : "")
         run.world.pressEnter(claude, byUser: true)
         run.world.submit(claude)
