@@ -91,21 +91,27 @@ extension Service {
     guard let host = site.hostName else {
       return (try checkout(of: repository, hint: "Pass its folder as --repo"), repository)
     }
-    let path = try hostCheckout(
-      of: repository, in: repos, onHost: host, at: site,
-      hint: "Pass its folder on \(host) as --repo, or add it to those repos")
-    return (path, repository)
+    let configured = try configuredCheckout(
+      of: repository, in: repos, onHost: host, hint: "Pass its folder on \(host) as --repo, or add it to those repos")
+    return (try hostCheckout(configured, of: repository, onHost: host, at: site), repository)
   }
 
-  /// The top folder of the checkout that the host's `repos` set for `repository`. `hint` ends the error for a
-  /// repository that `repos` lack. Run it inside `site.scoped`, because a command that got no answer otherwise reads as
-  /// a missing folder or remote.
-  func hostCheckout(
-    of repository: String, in repos: [String: String], onHost host: String, at site: any SessionSite, hint: String
+  /// The folder that the host's `repos` set for `repository`, as typed. `hint` ends the error for a repository that
+  /// `repos` lack.
+  func configuredCheckout(
+    of repository: String, in repos: [String: String], onHost host: String, hint: String
   ) throws -> String {
     guard let configured = Self.configuredCheckout(repository, in: repos) else {
       throw APIError("the repos of \(host) in \(home.config) have no \(repository). \(hint)")
     }
+    return configured
+  }
+
+  /// The top folder of `repository`'s checkout on the host, from the folder that the host's `repos` set for it. Run it
+  /// inside `site.scoped`, because a command that got no answer otherwise reads as a missing folder or remote.
+  func hostCheckout(
+    _ configured: String, of repository: String, onHost host: String, at site: any SessionSite
+  ) throws -> String {
     let path = try expand(configured, at: site)
     guard site.machine.isFolder(path) else {
       throw APIError("the repos of \(host) set \(repository) to \(configured), which isn't a folder on \(host)")

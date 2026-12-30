@@ -43,7 +43,6 @@ private struct SelfDrivingHarness {
     autoMode: Bool = false, claudeArgs: [String] = [], codex: Bool = false, tmux: String? = nil
   ) throws {
     fake = try FakePostHog()
-    try #require(fake.url.hasPrefix("http://127.0.0.1:"))
     repos = try Repos()
     checkout = try repos.make(posthogRepo)
     self.github = github
@@ -52,7 +51,48 @@ private struct SelfDrivingHarness {
     sbd = try Instance(
       accounts: codex ? ["A"] : [], codexAccounts: codex ? [".codex-work"] : [], inheriting: codex ? .unset : .scratch,
       config: config, startingSbd: false)
-    security = try FakeSecurity(in: sbd.home.path, key: fakeKey)
+    security = try Self.configure(
+      sbd, fake, repos, enabled: enabled, reviewers: reviewers, pollSeconds: pollSeconds, autoMode: autoMode,
+      claudeArgs: claudeArgs)
+    try sbd.startSbd()
+    if codex { try sbd.sb("account", "use", "A") }
+  }
+
+  /// The harness with the shared hogli host `devbox`, whose workspace the stubs list as `box`. The host's `repos` list
+  /// PostHog/posthog at `boxCheckout`. This Mac has a checkout of it too, so a start that drops its host goes through
+  /// here and claims the report. `extra` holds more keys of the host, `more` holds more hosts, and `settings` holds
+  /// more keys of config.json. `prepare` runs before sbd starts. With `connecting`, the host's link is up when this
+  /// returns. With `codex`, there is a Codex account.
+  init(
+    devbox box: JSON?, host extra: [String: JSON] = [:], hosts more: [String: JSON] = [:],
+    config settings: [String: JSON] = [:], pollSeconds: Double = 0, github: FakeGitHub? = nil, autoMode: Bool = false,
+    claudeArgs: [String] = [], codex: Bool = false, connecting: Bool = true,
+    prepare: (Instance) throws -> Void = { _ in }
+  ) throws {
+    fake = try FakePostHog()
+    repos = try Repos()
+    checkout = try repos.make(posthogRepo)
+    self.github = github
+    sbd = try Instance.remoteHogli(
+      workspace: Instance.hogliWorkspace, box: box, host: Instance.listsPostHog.merging(extra) { $1 }, hosts: more,
+      config: (github.map(Instance.gitHubConfig) ?? [:]).merging(settings) { $1 }, accounts: codex ? ["A"] : [],
+      codexAccounts: codex ? [".codex-work"] : [], boxBin: true, startingSbd: false)
+    try Repos.create("\(sbd.boxHome)/sb-box-repo", origin: Instance.posthogURL)
+    security = try Self.configure(
+      sbd, fake, repos, enabled: true, reviewers: [reviewer], pollSeconds: pollSeconds, autoMode: autoMode,
+      claudeArgs: claudeArgs)
+    try prepare(sbd)
+    try sbd.startSbd()
+    if connecting { try sbd.connectHost(Instance.hogliHostName) }
+  }
+
+  /// Writes the settings of a harness's sbd, which has not started yet, and returns the Keychain stand-in.
+  private static func configure(
+    _ sbd: Instance, _ fake: FakePostHog, _ repos: Repos, enabled: Bool, reviewers: [String], pollSeconds: Double,
+    autoMode: Bool, claudeArgs: [String]
+  ) throws -> FakeSecurity {
+    try #require(fake.url.hasPrefix("http://127.0.0.1:"))
+    let security = try FakeSecurity(in: sbd.home.path, key: fakeKey)
     try sbd.set("repoRoots", to: [.string(repos.root)])
     try sbd.set("branchPrefix", to: "robin/")
     try sbd.set("autoMode", to: .bool(autoMode))
@@ -64,8 +104,7 @@ private struct SelfDrivingHarness {
         "url": .string(fake.url), "appURL": .string(fake.appURL), "security": .string(security.path),
         "pollSeconds": .number(pollSeconds),
       ])
-    try sbd.startSbd()
-    if codex { try sbd.sb("account", "use", "A") }
+    return security
   }
 
   /// `sb self-driving --json`, which reads sbd's cached list.
@@ -1711,11 +1750,7 @@ private final class BackgroundCall: Sendable {
   private func crashBeforeTheSession(_ holder: (String) -> JSON) throws -> SelfDrivingHarness {
     let h = try SelfDrivingHarness()
     let gate = "hold-selfdriving-session"
-    h.sbd.hold(gate)
-    let call = BackgroundCall(h.sbd, "selfdriving-start", ["id": .string(reportId)])
-    try h.sbd.waitFor("the claim") {
-      ((try? String(contentsOfFile: h.sbd.home.log, encoding: .utf8)) ?? "").contains("self-driving: claimed report")
-    }
+    let call = try h.claimedAndHeld(at: gate)
     h.sbd.killSbd()
     _ = call.wait(30)
     try h.sbd.release(gate)
@@ -2275,5 +2310,476 @@ private final class BackgroundCall: Sendable {
 
     #expect(out.contains("1 claim waits to be released"), "\(out)")
     #expect(out.contains(SelfDriving.offHint), "\(out)")
+  }
+}
+
+// MARK: - Start on a devbox
+
+/// The workspace of the harness's devbox while it runs.
+private let running = Instance.coderWorkspace("running")
+private let onDevbox: [String: JSON] = ["host": .string(Instance.hogliHostName)]
+private let takesOver: [String: JSON] = ["takeoverClaimId": .string(otherClaimId)]
+
+extension SelfDrivingHarness {
+  var boxCheckout: String { "\(sbd.boxHome)/sb-box-repo" }
+
+  /// The folder of the report's worktree on the box.
+  var boxWorktree: String { "\(sbd.boxHome)/worktrees/sb-box-repo/\(reportBranch)" }
+
+  /// Sends a start that sbd must refuse before it claims anything, and returns the refusal. With `takeover`,
+  /// Grace holds the report and the start names her claim. `what` names the case in a failure.
+  func refusal(
+    _ extra: [String: JSON], takeover: Bool, _ what: String, sourceLocation: SourceLocation = #_sourceLocation
+  ) throws -> String {
+    let holder: JSON? = takeover ? graceClaim : nil
+    let label = Comment(rawValue: "\(what), \(takeover ? "takeover" : "plain start")")
+    fake.setHolder(reportId, holder)
+    let args = extra.merging(takeover ? takesOver : [:]) { $1 }.merging(["id": .string(reportId)]) { $1 }
+
+    let text = outcome("selfdriving-start", args)
+
+    #expect(text.hasPrefix("failed"), "\(what): \(text)", sourceLocation: sourceLocation)
+    #expect(fake.claimCalls.map(\.args) == [], label, sourceLocation: sourceLocation)
+    #expect(fake.holder(of: reportId) == holder, label, sourceLocation: sourceLocation)
+    #expect(try sessions().map(\.id) == [], label, sourceLocation: sourceLocation)
+    #expect(try list().claimsToRelease == 0, label, sourceLocation: sourceLocation)
+    return text
+  }
+
+  /// The refusals of a plain start and then of a takeover, on one sbd.
+  func refusals(
+    _ extra: [String: JSON], _ what: String, sourceLocation: SourceLocation = #_sourceLocation
+  ) throws -> [String] {
+    try [false, true].map { try refusal(extra, takeover: $0, what, sourceLocation: sourceLocation) }
+  }
+
+  /// Gives a start of the box that a request asked for time to run hogli, which runs after sbd answered.
+  func passBoxTicks() throws {
+    for _ in 0..<3 { try sbd.advanceClock(31_000) }
+    Thread.sleep(forTimeInterval: Instance.timeoutScale)
+  }
+
+  /// Starts the report with `extra` and returns the call once sbd holds the claim and waits before the session.
+  /// The caller releases `gate`.
+  func claimedAndHeld(at gate: String, _ extra: [String: JSON] = [:]) throws -> BackgroundCall {
+    sbd.hold(gate)
+    let call = BackgroundCall(sbd, "selfdriving-start", extra.merging(["id": .string(reportId)]) { $1 })
+    try sbd.waitFor("the claim", timeout: 30) {
+      ((try? String(contentsOfFile: sbd.home.log, encoding: .utf8)) ?? "").contains("self-driving: claimed report")
+    }
+    return call
+  }
+}
+
+/// `selfdriving-start` with a `host`: the checks of the devbox that run before the claim, the session on the devbox,
+/// and what becomes of the claim when the start fails after it. A test that only refuses sends all its requests to
+/// one sbd, because each start of an sbd with a box takes seconds.
+@Suite(.blocking(timeLimit: .seconds(300))) struct SelfDrivingDevboxTests {
+  // MARK: A start on the devbox
+
+  @Test func theSessionRunsOnTheDevboxAndNamesTheReport() throws {
+    let h = try SelfDrivingHarness(devbox: running)
+
+    let s = try h.started(reportId, onDevbox)
+
+    #expect(try h.sessions().map(\.id) == [s.id])
+    #expect(s.host == Instance.hogliHostName)
+    #expect(s.branch == reportBranch)
+    #expect(real(s.cwd) == real(h.boxWorktree), "\(s.cwd)")
+    #expect(
+      real(try h.sbd.git(s.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+        == real("\(h.boxCheckout)/.git"))
+    let onMac = (try? FileManager.default.contentsOfDirectory(atPath: "\(h.sbd.home.path)/worktrees")) ?? []
+    #expect(onMac.isEmpty, "this Mac's worktree root holds \(onMac)")
+    #expect(h.fake.claimCalls.map(\.args) == [["id": .string(reportId)]])
+    let shown = try h.sbd.get(s.id)
+    #expect(shown.links?.contains { $0.url == reportURL } == true)
+    #expect(shown.selfDrivingReport?.reportId == reportId)
+    #expect(h.fake.holder(of: reportId)?["agent"] == "Switchboard")
+    #expect(try h.list().claimsToRelease == 0)
+  }
+
+  @Test func theDevboxSessionStartsInManualModeWithTheReportsPrompt() throws {
+    let h = try SelfDrivingHarness(
+      devbox: running, autoMode: true, claudeArgs: ["--dangerously-skip-permissions"])
+
+    let s = try h.started(reportId, onDevbox)
+
+    #expect(try h.sbd.launchMode(s) == "default")
+    #expect(try !h.sbd.launch(s).contains("--dangerously-skip-permissions"))
+    let prompt = try h.sbd.firstPrompt(s)
+    #expect(prompt.contains(claimSentence))
+    #expect(prompt.contains(reportNote))
+    #expect(!prompt.contains(h.checkout), "\(prompt)")
+  }
+
+  @Test func theDevboxSessionsPRIsAttachedAndItsRemovalReleasesTheClaim() throws {
+    let h = try SelfDrivingHarness(devbox: running, pollSeconds: 1, github: try FakeGitHub())
+    let s = try h.started(reportId, onDevbox)
+    let claimId = try h.claimId()
+    let url = try h.givePR(s)
+
+    try h.advance(until: "the attach") { !h.fake.claimCalls(.attach).isEmpty }
+    #expect(h.fake.pullRequests(of: reportId) == [url])
+    #expect(h.fake.claimCalls(.release).isEmpty)
+    try h.sbd.sb("rm", s.id)
+    try h.sbd.waitFor("the release") { try h.list().claimsToRelease == 0 && h.fake.holder(of: reportId) == nil }
+
+    #expect(h.fake.claimCalls(.release).map { $0.args?["claim_id"] } == [.string(claimId)])
+    #expect(h.fake.holder(of: reportId) == nil)
+    #expect(try h.list().claimsToRelease == 0)
+  }
+
+  @Test func aTakeoverWithTheDevboxSendsOneTakeoverAndStartsThere() throws {
+    let h = try SelfDrivingHarness(devbox: running)
+    h.fake.setHolder(reportId, graceClaim)
+
+    let s = try h.started(reportId, onDevbox.merging(takesOver) { $1 })
+
+    #expect(s.host == Instance.hogliHostName)
+    #expect(
+      h.fake.claimCalls.map(\.args) == [
+        ["id": .string(reportId), "takeover": true, "takeover_claim_id": .string(otherClaimId)]
+      ])
+    #expect(h.fake.holder(of: reportId)?["agent"] == "Switchboard")
+  }
+
+  /// An ssh host passes the same checks, so sbd takes it although the app doesn't offer it.
+  @Test func aStartOnAnSshHostRunsThere() throws {
+    let h = try SelfDrivingHarness(
+      devbox: running, hosts: ["mini": Instance.remoteHost(Instance.boxDestination, Instance.listsPostHog)],
+      connecting: false)
+    try h.sbd.connectHost("mini")
+
+    let s = try h.started(reportId, ["host": "mini"])
+
+    #expect(s.host == "mini")
+    #expect(h.fake.claimCalls.count == 1)
+  }
+
+  /// `local` names this Mac, as it does for `sb new`, and it takes a folder.
+  @Test func aStartWithLocalAsItsHostRunsOnThisMac() throws {
+    let h = try SelfDrivingHarness(devbox: running, connecting: false)
+
+    let s = try h.started(reportId, ["host": "local", "path": .string(h.checkout)])
+
+    #expect(s.host == nil)
+    #expect(s.cwd == "\(h.sbd.home.path)/worktrees/posthog/\(reportBranch)")
+    #expect(h.sbd.sshStubMasters().isEmpty)
+  }
+
+  // MARK: The box doesn't run
+
+  /// The refused start asks hogli to start the box, so the same request goes through once the box runs.
+  @Test(arguments: [("stopped", false), ("stopped", true), ("failed", false), ("canceled", true)])
+  func aBoxThatDoesNotRunIsStartedAndTheReportIsClaimedOnlyByTheNextRequest(_ status: String, takeover: Bool) throws {
+    let h = try SelfDrivingHarness(devbox: Instance.coderWorkspace(status, build: 2), connecting: false)
+
+    let text = try h.refusal(onDevbox, takeover: takeover, status)
+    #expect(text.contains("\(Instance.hogliWorkspace) is starting"), "\(text)")
+    try h.sbd.waitForLink(Instance.hogliHostName, .connected)
+    #expect(h.fake.claimCalls.isEmpty, "sbd claimed the report once the box ran")
+
+    let s = try h.started(reportId, onDevbox.merging(takeover ? takesOver : [:]) { $1 })
+
+    #expect(s.host == Instance.hogliHostName)
+    #expect(h.sbd.hogliLog().count == 1)
+    #expect(h.fake.claimCalls.count == 1)
+    #expect(h.fake.claimCalls(takeover ? .takeover : .claim).count == 1)
+  }
+
+  @Test func aStoppedBoxWithAutoStartOffStaysStoppedAndSendsNoClaim() throws {
+    let h = try SelfDrivingHarness(
+      devbox: Instance.coderWorkspace("stopped", build: 2), host: ["autoStart": false], connecting: false)
+
+    let texts = try h.refusals(onDevbox, "autoStart off")
+    try h.passBoxTicks()
+
+    for text in texts { #expect(text.contains("sb host connect \(Instance.hogliHostName)"), "\(text)") }
+    #expect(h.sbd.hogliLog().isEmpty)
+    #expect(h.sbd.coderStatus(Instance.hogliWorkspace) == "stopped")
+    #expect(h.fake.claimCalls.isEmpty)
+  }
+
+  /// sbd starts none of these boxes, so one sbd goes through them all. Each change moves the clock past the 30 s that
+  /// sbd keeps a read of `coder list`.
+  @Test func aBoxThatSbdCantStartSendsNoClaim() throws {
+    let h = try SelfDrivingHarness(devbox: nil, connecting: false)
+
+    for status in ["absent", "starting", "pending", "stopping", "canceling", "deleting", "deleted"] {
+      try h.sbd.setCoderWorkspace(
+        Instance.hogliWorkspace, status == "absent" ? nil : Instance.coderWorkspace(status, build: 2))
+      try h.sbd.advanceClock(31_000)
+      _ = try h.refusals(onDevbox, "a box that is \(status)")
+    }
+
+    #expect(h.sbd.hogliLog().isEmpty)
+    #expect(h.sbd.sshStubMasters().isEmpty)
+  }
+
+  @Test(arguments: ["list.error", "list.garbage"])
+  func aFailedReadOfCoderListSendsNoClaim(_ fault: String) throws {
+    let h = try SelfDrivingHarness(devbox: running, connecting: false) {
+      try $0.setBoxTool(fault, "error: query workspaces: dial tcp: i/o timeout\n")
+    }
+
+    _ = try h.refusals(onDevbox, fault)
+
+    #expect(h.sbd.hogliLog().isEmpty)
+    #expect(h.sbd.sshStubMasters().isEmpty)
+  }
+
+  // MARK: The box gives no answer
+
+  @Test func aBoxThatRefusesTheLinkSendsNoClaim() throws {
+    let h = try SelfDrivingHarness(devbox: running, config: Instance.shortHostWait, connecting: false) {
+      try $0.setSSHStub("refuse", "ssh: connect to host devbox port 22: Connection refused\n")
+    }
+
+    _ = try h.refusals(onDevbox, "a refused link")
+  }
+
+  /// A git on the box that its timeout ended prints nothing, which must read neither as the right remote nor as a free
+  /// branch. sbd stops reading a repository whose git timed out, so each command gets its own sbd.
+  @Test(arguments: ["remote -v", "rev-parse --verify --quiet", "worktree list"])
+  func aCheckThatTimesOutSendsNoClaim(_ command: String) throws {
+    let h = try SelfDrivingHarness(devbox: running) { try $0.installBoxGit() }
+    try h.sbd.endBoxGit(command)
+
+    _ = try h.refusals(onDevbox, "no answer to git \(command)")
+
+    #expect(h.sbd.boxGitEnded, "no git \(command) ran on the box")
+  }
+
+  /// The box still runs, so a start that went on after the drop would connect again and claim the report.
+  @Test(arguments: [false, true])
+  func aLinkThatDropsDuringTheCheckSendsNoClaim(takeover: Bool) throws {
+    let h = try SelfDrivingHarness(devbox: running) { try $0.installBoxGit() }
+    if takeover { h.fake.setHolder(reportId, graceClaim) }
+    try h.sbd.holdBoxGit("remote -v")
+    defer { try? h.sbd.releaseBoxGit() }
+    let args = onDevbox.merging(takeover ? takesOver : [:]) { $1 }.merging(["id": .string(reportId)]) { $1 }
+    let call = BackgroundCall(h.sbd, "selfdriving-start", args)
+    try h.sbd.waitFor("the check of the checkout's remote", timeout: 30) { h.sbd.boxGitHeld }
+
+    try h.sbd.dropLink(Instance.hogliHostName)
+    try h.sbd.releaseBoxGit()
+    let outcome = try #require(call.wait(60))
+
+    #expect(outcome.hasPrefix("failed"), "\(outcome)")
+    #expect(h.fake.claimCalls.isEmpty)
+    #expect(h.fake.holder(of: reportId) == (takeover ? graceClaim : nil))
+    #expect(try h.sessions().isEmpty)
+  }
+
+  // MARK: The devbox has no usable checkout
+
+  /// This Mac has a checkout of each repository, so only the devbox's checkout can refuse. The refusals must not hold
+  /// the text for which the app offers Clone and Choose Folder, which work on this Mac only.
+  @Test func aRepositoryWithoutAUsableCheckoutOnTheDevboxSendsNoClaim() throws {
+    let h = try SelfDrivingHarness(
+      devbox: running,
+      host: [
+        "repos": ["PostHog/posthog": "~/sb-box-repo", "acme/gone": "~/gone", "acme/other": "~/other"]
+      ])
+    try Repos.create("\(h.sbd.boxHome)/other", origin: "https://github.com/acme/flagship.git")
+    let cases = [
+      ("acme/unlisted", "have no acme/unlisted"), ("acme/gone", "isn't a folder"),
+      ("acme/other", "has no remote on github.com for acme/other"),
+    ]
+
+    for (repository, reason) in cases {
+      try h.repos.make(repository)
+      try h.setRepoSlug(repository)
+      for text in try h.refusals(onDevbox, repository) {
+        #expect(text.contains(reason), "\(text)")
+        #expect(!text.contains(Followup.missingCheckout), "\(text)")
+      }
+    }
+  }
+
+  @Test func aReportWithoutAUsableRepositorySendsNoClaim() throws {
+    let h = try SelfDrivingHarness(devbox: running, connecting: false)
+
+    for slug in [nil, "", "../../etc", "PostHog/posthog/.."] as [String?] {
+      try h.setRepoSlug(slug)
+      _ = try h.refusals(onDevbox, "the slug \(slug ?? "nil")")
+    }
+  }
+
+  @Test func aBranchOrAWorktreeFolderOnTheDevboxSendsNoClaim() throws {
+    let h = try SelfDrivingHarness(devbox: running)
+
+    try Repos.git(h.boxCheckout, "branch", reportBranch)
+    for text in try h.refusals(onDevbox, "a taken branch") { #expect(text.contains(reportBranch), "\(text)") }
+    try Repos.git(h.boxCheckout, "branch", "-D", reportBranch)
+    try FileManager.default.createDirectory(atPath: h.boxWorktree, withIntermediateDirectories: true)
+    _ = try h.refusals(onDevbox, "a taken worktree folder")
+  }
+
+  /// The devbox's checkout decides whether the branch is free, and this Mac's doesn't.
+  @Test func aBranchThatOnlyThisMacHasStartsOnTheDevbox() throws {
+    let h = try SelfDrivingHarness(devbox: running)
+    try Repos.git(h.checkout, "branch", reportBranch)
+
+    let s = try h.started(reportId, onDevbox)
+
+    #expect(s.host == Instance.hogliHostName)
+    #expect(h.fake.claimCalls.count == 1)
+  }
+
+  // MARK: The request
+
+  @Test func aTargetThatSbdCantUseSendsNoClaim() throws {
+    let h = try SelfDrivingHarness(
+      devbox: running, hosts: ["boxes": Instance.perSessionHost(), "typo": ["kind": "hogli"]], connecting: false)
+    let cases: [(args: [String: JSON], reason: String)] = [
+      (["host": "nowhere"], "no host named nowhere"), (["host": "typo"], "typo is not usable"),
+      (["host": "boxes"], "makes a new devbox for each session"), (["host": 7], ""), (["host": true], ""),
+      (["host": ["devbox"]], ""), (["host": ""], ""), (onDevbox.merging(["path": .string(h.checkout)]) { $1 }, ""),
+    ]
+
+    for (args, reason) in cases {
+      for text in try h.refusals(args, JSON.object(args).text) where !reason.isEmpty {
+        #expect(text.contains(reason), "\(text)")
+      }
+    }
+
+    #expect(h.sbd.hogliLog().isEmpty)
+  }
+
+  /// The project's check runs before the check that starts the box. The control is the same start outside the project,
+  /// which starts the box.
+  @Test func aProjectOnACodexAccountSendsNoClaimAndStartsNoBox() throws {
+    let h = try SelfDrivingHarness(
+      devbox: Instance.coderWorkspace("stopped", build: 2), codex: true, connecting: false)
+    let project = try h.sbd.codexProject()
+
+    let texts = try h.refusals(onDevbox.merging(["group": .string(project.id)]) { $1 }, "a Codex project")
+    try h.passBoxTicks()
+
+    for text in texts { #expect(text.contains(project.name) && !text.contains("is starting"), "\(text)") }
+    #expect(h.sbd.hogliLog().isEmpty)
+    #expect(h.sbd.coderStatus(Instance.hogliWorkspace) == "stopped")
+    _ = try h.refusal(onDevbox, takeover: false, "the control")
+    try h.sbd.waitForHogliRuns(1)
+  }
+
+  /// The holder comes before the devbox, so a report that someone holds starts no box.
+  @Test func aHeldReportAnswersTheHolderAndStartsNoBox() throws {
+    let h = try SelfDrivingHarness(devbox: Instance.coderWorkspace("stopped", build: 2), connecting: false)
+    h.fake.setHolder(reportId, graceClaim)
+
+    let plain = try h.start(reportId, onDevbox)
+    let stale = try h.start(
+      reportId, onDevbox.merging(["takeoverClaimId": "9f000000-0000-4000-8000-0000000000cc"]) { $1 })
+    try h.passBoxTicks()
+
+    for answer in [plain, stale] {
+      #expect(answer.started == nil)
+      #expect(answer.heldBy?.name == "Grace Hopper")
+      #expect(answer.heldBy?.claimId == otherClaimId)
+    }
+    #expect(h.fake.claimCalls.isEmpty)
+    #expect(h.fake.holder(of: reportId) == graceClaim)
+    #expect(h.sbd.hogliLog().isEmpty)
+    #expect(h.sbd.coderStatus(Instance.hogliWorkspace) == "stopped")
+  }
+
+  // MARK: Failures after the claim
+
+  enum Lost: String, CaseIterable, Sendable {
+    case stoppedBox, refusedLink
+  }
+
+  /// Nothing started on the box yet, so sbd releases the claim.
+  @Test(arguments: Lost.allCases)
+  func aDevboxThatGoesAfterTheClaimReleasesIt(_ lost: Lost) throws {
+    let h = try SelfDrivingHarness(devbox: running, config: Instance.shortHostWait)
+    let gate = "hold-selfdriving-session"
+    let call = try h.claimedAndHeld(at: gate, onDevbox)
+    let claimId = try h.claimId()
+
+    switch lost {
+    case .stoppedBox: try h.sbd.stopTheBox()
+    case .refusedLink:
+      try h.sbd.dropLinkAndRefuse(
+        "ssh: connect to host devbox port 22: Connection refused", host: Instance.hogliHostName)
+    }
+    try h.sbd.release(gate)
+    let outcome = try #require(call.wait(60))
+
+    #expect(outcome.hasPrefix("failed"), "\(outcome)")
+    #expect(h.fake.claimCalls(.release).map { $0.args?["claim_id"] } == [.string(claimId)])
+    #expect(h.fake.holder(of: reportId) == nil)
+    #expect(try h.sessions().isEmpty)
+    #expect(try h.list().claimsToRelease == 0)
+  }
+
+  /// The start uses the devbox from its check on, so an idle time that passes before the session doesn't close the
+  /// link. The first idle time, which nothing uses, shows that the link does close.
+  @Test func theLinkStaysOpenBetweenTheCheckAndTheSession() throws {
+    let h = try SelfDrivingHarness(devbox: running, host: ["linkIdleSeconds": 60])
+    try h.sbd.advanceClock(61_000)
+    try h.sbd.waitForLink(Instance.hogliHostName, .disconnected)
+    try h.sbd.connectHost(Instance.hogliHostName)
+    let masters = h.sbd.sshStubMasters().count
+    let gate = "hold-selfdriving-session"
+    let call = try h.claimedAndHeld(at: gate, onDevbox)
+
+    for _ in 0..<3 {
+      try h.sbd.advanceClock(61_000)
+      try stays("the link up", for: Instance.timeoutScale) { try h.sbd.hostLink() == .connected }
+    }
+    try h.sbd.release(gate)
+
+    let outcome = try #require(call.wait(60))
+    #expect(outcome.hasPrefix("ok"), "\(outcome)")
+    #expect(h.sbd.sshStubMasters().count == masters)
+  }
+
+  /// Claude may run with the report's prompt, so sbd keeps the claim until the session is removed.
+  @Test func aLostAnswerToClaudesStartKeepsTheClaimForTheSession() throws {
+    let h = try SelfDrivingHarness(devbox: running, pollSeconds: 1, prepare: { try $0.installBoxTmuxGates() })
+    h.sbd.hold("lose-claude")
+
+    let text = h.outcome("selfdriving-start", onDevbox.merging(["id": .string(reportId)]) { $1 })
+
+    #expect(
+      !FileManager.default.fileExists(atPath: h.sbd.gate("lose-claude")),
+      "no start of a Claude pane reached the box's tmux")
+    let s = try #require(try h.sessions().first)
+    #expect(try h.sessions().count == 1)
+    #expect(try h.sbd.get(s.id).selfDrivingReport?.reportId == reportId)
+    #expect(text.hasPrefix("failed"), "\(text)")
+    #expect(text.contains("keeps the PostHog claim"), "\(text)")
+    #expect(text.contains(s.name), "\(text)")
+    let claimId = try h.claimId()
+    try h.passTimers()
+    #expect(h.fake.claimCalls(.release).isEmpty)
+    #expect(h.fake.holder(of: reportId)?["claim_id"] == .string(claimId))
+    #expect(try h.list().claimsToRelease == 0)
+
+    try h.sbd.sb("rm", s.id)
+    try h.sbd.waitFor("the release") { try h.list().claimsToRelease == 0 && h.fake.holder(of: reportId) == nil }
+
+    #expect(h.fake.claimCalls(.release).map { $0.args?["claim_id"] } == [.string(claimId)])
+    #expect(h.fake.holder(of: reportId) == nil)
+  }
+
+  /// The box answered that no pane started, so no Claude works on the report.
+  @Test func aRefusedStartOfClaudeReleasesTheClaimAndNamesTheSession() throws {
+    let h = try SelfDrivingHarness(devbox: running, prepare: { try $0.installBoxTmuxGates() })
+    h.sbd.hold("refuse-claude")
+
+    let text = h.outcome("selfdriving-start", onDevbox.merging(["id": .string(reportId)]) { $1 })
+
+    #expect(text.contains("sbd released the PostHog claim"), "\(text)")
+    let s = try #require(try h.sessions().first)
+    #expect(text.contains(s.name), "\(text)")
+    #expect(h.fake.claimCalls(.claim).count == 1)
+    #expect(h.fake.claimCalls(.release).count == 1)
+    #expect(h.fake.holder(of: reportId) == nil)
+    #expect(try h.list().claimsToRelease == 0)
   }
 }
