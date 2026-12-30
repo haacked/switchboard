@@ -55,6 +55,17 @@ final class HostAsk {
   struct Key: Hashable {
     var session: String
     var event: HostEventID
+
+    init(session: String, event: HostEventID) {
+      self.session = session
+      self.event = event
+    }
+
+    /// The key of a hook's request. It is nil when `args` hold no event id.
+    init?(session: String, _ args: JSON) {
+      guard let id = args["id"]?.string.flatMap(HostEventID.init) else { return nil }
+      self.init(session: session, event: id)
+    }
   }
 
   typealias Taken = (answer: JSON, opened: (card: Int64, request: HeldRequest)?)
@@ -101,7 +112,8 @@ extension Service {
 
   /// Takes a hook from the socket of `host`. While the link is connected and the reconcile has not finished on
   /// that connection, the hook waits for the reconcile. An event whose id sbd holds or recorded is answered
-  /// and skipped.
+  /// and skipped. When the event came from the spool and its card is still open, `holdForSpooledCard` holds the hook's
+  /// request for that card.
   /// A hook that waits for an answer is applied at once, after the session's waiting events with lower ids,
   /// and holds its request when it opened a card. While sbd records the host's spool, such a hook waits in the
   /// session's buffer instead, and the recorder applies it in the order of its id. Any other hook waits
@@ -112,25 +124,32 @@ extension Service {
     // then would be applied ahead of the earlier events that wait in the spool. So the reconcile runs first.
     // When it fails, the hook is refused, and its event stays in the spool for the next reconcile. A reconcile
     // that failed on this connection is not run again for each hook. The tick runs the next one.
-    let (waits, failed) = try queue.sync { () -> (Bool, Bool) in
-      _ = try hostSession(args, on: key)
+    // A hook whose card its spool line already opened doesn't wait.
+    // `connection` is the one that the hook arrived on. The link can drop and connect again while the hook waits.
+    let (waits, failed, connection) = try queue.sync { () -> (Bool, Bool, Int?) in
+      let session = try hostSession(args, on: key)
       let status = sites.link(key)?.status
       return (
-        status?.state == .connected && siteStates[key]?.reconciledOn != status?.connection,
-        reconcileFailedLately(key, now: nowMs())
+        status?.state == .connected && siteStates[key]?.reconciledOn != status?.connection
+          && HostAsk.Key(session: session.id, args).flatMap { spooledCards[$0] } == nil,
+        reconcileFailedLately(key, now: nowMs()), status?.connection
       )
     }
+    // The reconcile can fail after it recorded the hook's line, so its error is thrown only once no card is found.
+    var unread: Error?
     if waits {
-      guard !failed, let reconciles = sites.queue(key) else {
-        throw HostUnread(
+      if !failed, let reconciles = sites.queue(key) {
+        do { try reconciles.sync { try reconcile(key) } } catch { unread = error }
+      } else {
+        unread = HostUnread(
           hostName: host, why: sites.site(key)?.reconcileError ?? "sbd has not read it since it connected")
       }
-      try reconciles.sync { try reconcile(key) }
     }
-    let connection = sites.site(key)?.facts?.epoch
     var ask: HostAsk?
     let taken: HostAsk.Taken = try queue.sync {
       let session = try hostSession(args, on: key)
+      if let held = holdForSpooledCard(args, of: session.id, hookGone: hookGone) { return ([:], held) }
+      if let unread { throw unread }
       guard let payload = args["payload"], payload.object != nil else { throw APIError("a hook needs a payload") }
       guard HostHook.kind(payload) != nil else { throw Service.notAClaudeHook(host) }
       guard let id = args["id"]?.string.flatMap(HostEventID.init) else {
@@ -177,6 +196,25 @@ extension Service {
       awaitAnswer(hook.opened, else: hook.answer) { [self] in hookClosedByClaude(key, since: connection) })
   }
 
+  /// Holds a live hook's request when sbd recorded its event from the spool and the event's card is still open. It holds
+  /// one request for each event, so a second hook with the id can't replace the first. It runs on the state queue.
+  private func holdForSpooledCard(
+    _ args: JSON, of session: String, hookGone: @escaping () -> Bool
+  ) -> (card: Int64, request: HeldRequest)? {
+    guard let key = HostAsk.Key(session: session, args), let card = spooledCards.removeValue(forKey: key) else {
+      return nil
+    }
+    return hold(card, of: session, hookGone: hookGone)
+  }
+
+  /// Keeps the card that an event from the spool opened, for the event's hook, which has not arrived yet. It also drops
+  /// the kept cards that closed. It runs on the state queue.
+  private func keepSpooledCard(_ event: Event, _ id: HostEventID) {
+    guard isOpen(event.id, of: event.session) else { return }
+    spooledCards = spooledCards.filter { isOpen($0.value, of: $0.key.session) }
+    spooledCards[HostAsk.Key(session: event.session, event: id)] = event.id
+  }
+
   /// Applies the session's waiting events that are due, lowest id first. It releases nothing while sbd records the
   /// spool of the session's site, because the recorder releases them. It runs on the state queue.
   func releaseHostEvents(_ session: String) {
@@ -192,10 +230,13 @@ extension Service {
   }
 
   /// Applies an event that left the session's buffer. When a hook waits for the event's answer, the hook gets the
-  /// answer and the request that `hold` holds for it, or the error that this throws. It runs on the state queue.
+  /// answer and the request that `hold` holds for it, or the error that this throws. When a hook that
+  /// waits for an answer has not arrived yet, sbd keeps the event's card for it. It runs on the state queue.
   func applyReleasedHostEvent(_ session: String, _ id: HostEventID, _ payload: JSON) throws {
     guard let ask = hostAsks.removeValue(forKey: HostAsk.Key(session: session, event: id)) else {
-      _ = try applyHostEvent(session, id, payload)
+      if let asked = try applyHostEvent(session, id, payload), HostHook.waits(payload) {
+        keepSpooledCard(asked.event, id)
+      }
       return
     }
     let result = Result<HostAsk.Taken, Error> {

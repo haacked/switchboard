@@ -354,8 +354,7 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     #expect(try kinds(sbd, s.id).filter { $0 == "link_down" }.isEmpty)
   }
 
-  /// A spooled PermissionRequest that sbd recorded before its live hook arrived would make the live hook dedup
-  /// to an empty answer, so only the reconcile records spool lines.
+  /// The hooks of a reconciled host arrive on its socket, so only the reconcile records spool lines.
   @Test func theCutOnTheIntervalRecordsNoSpoolLine() throws {
     let sbd = try Instance.remote()
     let s = try idle(sbd)
