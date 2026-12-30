@@ -141,8 +141,9 @@ final class SimShell: HostShell, @unchecked Sendable {
     }
   }
 
+  /// The simulation's clock is not the wall clock, so `sendBy` limits nothing here.
   func run(
-    _ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?
+    _ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?, sendBy: Date?
   ) throws -> RemoteResult {
     guard sim.checkThread("the host command \(argv.prefix(6))"), !sbd.dead else { throw SimSbd.Died() }
     try requireOpen()

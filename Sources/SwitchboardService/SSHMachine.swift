@@ -62,9 +62,9 @@ struct SSHMachine: Machine {
   /// The statuses that a shell gives a program that SIGKILL or SIGTERM ended.
   private static let signalStatuses: Set<Int32> = [137, 143]
 
-  /// Runs its last argument with a shell beside the connection's shell, as `HostLink.withChannel` does. The number is
-  /// the command's deadline in seconds.
-  typealias Channel = @Sendable (HostChannelUse, Double?, (any HostShell) throws -> RemoteResult) throws -> RemoteResult
+  /// Runs its last argument with a shell beside the connection's shell, as `HostLink.withChannel` does. The date is
+  /// when the command's time to start ends.
+  typealias Channel = @Sendable (HostChannelUse, Date?, (any HostShell) throws -> RemoteResult) throws -> RemoteResult
 
   private let shell: @Sendable () throws -> any HostShell
   private let channel: Channel
@@ -102,12 +102,14 @@ struct SSHMachine: Machine {
     _ command: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> RemoteResult {
     let deadline = timeout.map { $0 + deadlineSlack }
+    // The wait for a session, its handshake, and the shell's earlier command all take from this one time.
+    let sendBy = deadline.map { Date().addingTimeInterval($0) }
     func run(in shell: any HostShell) throws -> RemoteResult {
-      try shell.run(command, env: env, input: input, timeout: timeout, deadline: deadline)
+      try shell.run(command, env: env, input: input, timeout: timeout, deadline: deadline, sendBy: sendBy)
     }
     do {
       guard let use = Self.channelUse(command, timeout: timeout) else { return try run(in: shell()) }
-      return try channel(use, deadline, run)
+      return try channel(use, sendBy, run)
     } catch {
       check?.missed(error)
       throw error

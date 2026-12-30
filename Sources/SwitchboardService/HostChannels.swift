@@ -10,8 +10,9 @@ enum HostChannelUse: Sendable {
   /// A command that can take long. It has a shell for itself, which closes after it.
   case long
 
-  /// How many of these commands run at once on one connection. The host's sshd limits the sessions of a connection, to
-  /// 10 by default, and the shared shell and each terminal take one too.
+  /// How many ssh sessions one connection has for this use at once. A command that runs in the shared shell takes none
+  /// of them. The host's sshd limits the sessions of a connection, to 10 by default, and the shared shell and each
+  /// terminal take one too.
   var limit: Int {
     switch self {
     case .git: 2
@@ -31,8 +32,8 @@ private struct HostShellRefused: Error {
 /// The shells that run beside the shared shell of one connection of a `HostLink`. Each is a session of its own on the
 /// connection's ssh master. Every connection has a new `HostChannels`, so a command never runs on a later connection.
 final class HostChannels: @unchecked Sendable {
-  /// How long git commands go to the shared shell after a shell for one did not open. Each try costs a round trip, or
-  /// the whole wait for the handshake.
+  /// How long git commands go to the shared shell after the host did not open a shell for one. Each try costs a round
+  /// trip, or the whole wait for the handshake.
   static let retryMs: Int64 = 60_000
 
   /// Starts ssh for one shell. Its arguments are the `onReady` and `onClose` of `RemoteShell.init`.
@@ -60,6 +61,9 @@ final class HostChannels: @unchecked Sendable {
   private var idle: [any HostShell] = []
   /// The commands of each use that have a shell or are opening one.
   private var running: [HostChannelUse: Int] = [:]
+  /// The shells that left `open` and whose ssh process may still run. Each one holds a session of the host until its
+  /// process ends, so it counts toward the limit of its use until then.
+  private var closing: [(shell: any HostShell, use: HostChannelUse)] = []
   private var retryAt: Int64?
   private var ended = false
 
@@ -72,23 +76,25 @@ final class HostChannels: @unchecked Sendable {
   private var dropped: APIError { APIError("\(host)'s link dropped before the command was sent") }
 
   /// Runs `body` with a shell that an earlier command left open, or with a new one that `start` starts. It waits while
-  /// `use` is at its limit. It runs `body` with `shared`, the shell of the connection's ssh master, when the new shell
-  /// does not start or ends before its handshake, and for `retryMs` after a git shell did not open. It throws, and does
-  /// not run `body`, when the connection ends first, when `seconds` pass before another command ends, and when no
-  /// handshake comes within `handshakeSeconds` or `seconds`, whichever is shorter.
+  /// the sessions of `use` are at their limit. It runs `body` with `shared`, the shell of the connection's ssh master,
+  /// when the new shell does not start or ends before its handshake. It throws, and does not run `body`, when the
+  /// connection ends first, when `deadline` passes before a session of `use` is free, and when no handshake comes
+  /// within `handshakeSeconds` or by `deadline`, whichever is first. After the host refused a git shell, or let the
+  /// whole `handshakeSeconds` pass, git commands run with `shared` for `retryMs`, unless a git shell is idle.
   func withShell<T>(
-    for use: HostChannelUse, within seconds: Double?, shared: any HostShell, start: Start,
+    for use: HostChannelUse, until deadline: Date?, shared: any HostShell, start: Start,
     _ body: (any HostShell) throws -> T
   ) throws -> T {
     let shell: any HostShell
-    switch try place(for: use, within: seconds) {
+    switch try place(for: use, until: deadline) {
     case .shared: return try body(shared)
     case .idle(let idle): shell = idle
     case .new:
       do {
-        shell = try openShell(beside: shared, within: seconds, start: start)
+        shell = try openShell(for: use, beside: shared, until: deadline, start: start)
       } catch {
-        openFailed(use)
+        if error is HostShellRefused { backOff(use) }
+        state.withLock { endUse(use) }
         guard let refusal = error as? HostShellRefused else { throw error }
         logLine(
           "host \(host): a \(use) command runs in the connection's shell, as no other one opened: \(refusal.reason)")
@@ -101,7 +107,9 @@ final class HostChannels: @unchecked Sendable {
 
   /// Starts a shell and waits for its handshake. It throws `HostShellRefused` when the shell does not start or ends
   /// first.
-  private func openShell(beside shared: any HostShell, within deadline: Double?, start: Start) throws -> any HostShell {
+  private func openShell(
+    for use: HostChannelUse, beside shared: any HostShell, until deadline: Date?, start: Start
+  ) throws -> any HostShell {
     let settled = DispatchSemaphore(value: 0)
     let closeReason = OSAllocatedUnfairLock(initialState: "")
     let shell: any HostShell
@@ -115,53 +123,69 @@ final class HostChannels: @unchecked Sendable {
     } catch {
       throw HostShellRefused(reason: "\(error)")
     }
-    let seconds = min(handshakeSeconds, deadline ?? handshakeSeconds)
+    let seconds = max(0, min(handshakeSeconds, deadline?.timeIntervalSinceNow ?? handshakeSeconds))
     do {
       try add(shell)
       let settledInTime = settled.wait(timeout: .now() + seconds) == .success
       // The link learns of its master's end up to a second late, and another host's master can take the control path
       // then. The shell went through this link's master when that one still runs.
       guard !state.withLock({ ended }), shared.isRunning else { throw dropped }
-      guard settledInTime else { throw APIError("\(host) opened no second session within \(Int(seconds)) s") }
+      guard settledInTime else {
+        // A deadline that cut the wait short says nothing about the host.
+        if seconds >= handshakeSeconds { backOff(use) }
+        throw APIError("\(host) opened no second session within \(Int(seconds)) s")
+      }
       guard shell.ready != nil else { throw HostShellRefused(reason: closeReason.withLock { $0 }) }
       return shell
     } catch {
-      close(shell)
+      close(shell, of: use)
       throw error
     }
   }
 
-  private func place(for use: HostChannelUse, within seconds: Double?) throws -> Place {
-    let deadline = seconds.map { Date().addingTimeInterval($0) }
+  private func place(for use: HostChannelUse, until deadline: Date?) throws -> Place {
+    var dead: [any HostShell] = []
+    defer { dead.forEach { $0.close() } }
     state.lock()
     defer { state.unlock() }
     while true {
       if ended { throw dropped }
-      if let shell = takeIdle(for: use) {
+      if let deadline, Date() >= deadline {
+        throw APIError(
+          "\(host) had its \(use.limit) \(use) sessions in use until the deadline, so sbd did not send this command")
+      }
+      if let shell = takeIdle(for: use, dropping: &dead) {
         running[use, default: 0] += 1
         return .idle(shell)
       }
       if use.reusesShells, let retryAt, now() < retryAt { return .shared }
-      if running[use, default: 0] < use.limit {
+      closing.removeAll { !$0.shell.isRunning }
+      if running[use, default: 0] + closing.filter({ $0.use == use }).count < use.limit {
         running[use, default: 0] += 1
         return .new
       }
-      if let deadline, Date() >= deadline {
-        throw APIError(
-          "\(host) ran \(use.limit) other \(use) commands until the deadline, so sbd did not send this one")
-      }
-      _ = state.wait(until: deadline ?? .distantFuture)
+      // Nothing reports the end of a closed shell's process, so the wait looks again every 50 ms while one runs.
+      let wake = closing.isEmpty ? Date.distantFuture : Date().addingTimeInterval(0.05)
+      _ = state.wait(until: min(deadline ?? .distantFuture, wake))
     }
   }
 
-  /// The caller holds the lock.
-  private func takeIdle(for use: HostChannelUse) -> (any HostShell)? {
+  /// The caller holds the lock. An idle shell whose ssh process ended is not used, also when a child of that process
+  /// keeps the shell open. Each such shell goes to `dead`, which the caller closes after it unlocks.
+  private func takeIdle(for use: HostChannelUse, dropping dead: inout [any HostShell]) -> (any HostShell)? {
     guard use.reusesShells else { return nil }
     while let shell = idle.popLast() {
-      if shell.isOpen { return shell }
-      open.removeAll { $0 === shell }
+      if shell.isOpen, shell.isRunning { return shell }
+      retire(shell, from: use)
+      dead.append(shell)
     }
     return nil
+  }
+
+  /// The caller holds the lock, and closes the shell after it unlocks.
+  private func retire(_ shell: any HostShell, from use: HostChannelUse) {
+    open.removeAll { $0 === shell }
+    closing.append((shell, use))
   }
 
   /// Adds a new shell, which `end` returns while it is open. It throws once the connection ended.
@@ -175,7 +199,7 @@ final class HostChannels: @unchecked Sendable {
   private func giveBack(_ shell: any HostShell, from use: HostChannelUse) {
     let kept = state.withLock {
       let keeps = use.reusesShells && !ended && shell.isOpen
-      if keeps { idle.append(shell) } else { open.removeAll { $0 === shell } }
+      if keeps { idle.append(shell) } else { retire(shell, from: use) }
       endUse(use)
       return keeps
     }
@@ -183,16 +207,15 @@ final class HostChannels: @unchecked Sendable {
   }
 
   /// Closes a shell that never got a command.
-  private func close(_ shell: any HostShell) {
-    state.withLock { open.removeAll { $0 === shell } }
+  private func close(_ shell: any HostShell, of use: HostChannelUse) {
+    state.withLock { retire(shell, from: use) }
     shell.close()
   }
 
-  private func openFailed(_ use: HostChannelUse) {
-    state.withLock {
-      if use.reusesShells { retryAt = now() + Self.retryMs }
-      endUse(use)
-    }
+  /// Sends git commands to the shared shell for `retryMs`, because the host did not open a shell.
+  private func backOff(_ use: HostChannelUse) {
+    guard use.reusesShells else { return }
+    state.withLock { retryAt = now() + Self.retryMs }
   }
 
   /// The caller holds the lock.

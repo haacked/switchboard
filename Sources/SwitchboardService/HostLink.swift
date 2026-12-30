@@ -8,9 +8,19 @@ protocol HostShell: AnyObject, Sendable {
   /// Whether the shell has not closed. A closed shell runs no command, also while its process still runs.
   var isOpen: Bool { get }
   var ready: RemoteShellProtocol.Ready? { get }
+  /// Runs one command, as `RemoteShell.run` documents.
+  func run(
+    _ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?, sendBy: Date?
+  ) throws -> RemoteResult
+  func close()
+}
+
+extension HostShell {
   func run(_ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?) throws
     -> RemoteResult
-  func close()
+  {
+    try run(argv, env: env, input: input, timeout: timeout, deadline: deadline, sendBy: nil)
+  }
 }
 
 extension RemoteShell: HostShell {}
@@ -140,7 +150,7 @@ final class HostLink: @unchecked Sendable {
   /// command that got no answer to `check`.
   func machine(slack: Double, check: AnswerCheck?) -> SSHMachine {
     SSHMachine(
-      shell: { [self] in try shell() }, channel: { [self] in try withChannel(for: $0, deadline: $1, $2) },
+      shell: { [self] in try shell() }, channel: { [self] in try withChannel(for: $0, sendBy: $1, $2) },
       deadlineSlack: slack, check: check)
   }
 
@@ -205,15 +215,15 @@ final class HostLink: @unchecked Sendable {
   /// as it is, and the end of the connection closes that shell. `HostChannels.withShell` says which shell `body` gets.
   ///
   /// It throws, and does not run `body`, when the link is not `connected`, when it leaves the connection first, when
-  /// `deadline` seconds pass while `use` is at its limit, and when no handshake comes within `channelSeconds` or
-  /// the `deadline`, whichever is shorter.
-  func withChannel<T>(for use: HostChannelUse, deadline: Double?, _ body: (any HostShell) throws -> T) throws -> T {
+  /// `sendBy` passes while the sessions of `use` are at their limit, and when no handshake comes within
+  /// `channelSeconds` or by `sendBy`, whichever is first.
+  func withChannel<T>(for use: HostChannelUse, sendBy: Date?, _ body: (any HostShell) throws -> T) throws -> T {
     let (route, shared, channels) = try lock.withLock {
       guard let currentRoute, let open else { throw notConnected }
       return (currentRoute, open, self.channels)
     }
     return try channels.withShell(
-      for: use, within: deadline, shared: shared,
+      for: use, until: sendBy, shared: shared,
       start: { try runner.open(ssh, route.shellArguments, env: environment, onReady: $0, onClose: $1) }, body)
   }
 

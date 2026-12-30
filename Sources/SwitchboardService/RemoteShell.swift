@@ -104,17 +104,18 @@ final class RemoteShell: @unchecked Sendable {
   var ready: RemoteShellProtocol.Ready? { state.withLock { handshake } }
 
   /// Runs one command. Only one runs at a time. The `deadline` seconds count from the call until the first
-  /// byte of the command is written, so they include the wait for an earlier command. From that first write,
+  /// byte of the command is written, so they include the wait for an earlier command. A `sendBy` replaces the
+  /// end of that time, for a caller that already waited before the call. From that first write,
   /// the rest of the write and the answer get `deadline` seconds of their own. It throws when the shell is
   /// closed, when it has not answered the handshake, when `RemoteShellProtocol.request` refuses the command,
   /// and when the deadline counted from the call passes before the first byte is written. Those throws send
   /// nothing and leave the shell as it was. It also throws when the shell closes before the whole answer
   /// arrives, when the answer breaks the framing, and when the deadline counted from the first write passes
   /// before the whole command is written or the whole answer arrives. Each of those throws also closes the shell.
-  func run(_ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?) throws
-    -> RemoteResult
-  {
-    let limit = deadline.map { Date().addingTimeInterval($0) }
+  func run(
+    _ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?, sendBy: Date?
+  ) throws -> RemoteResult {
+    let limit = sendBy ?? deadline.map { Date().addingTimeInterval($0) }
     do {
       return try holdingCommands(until: limit) {
         try state.withLock {

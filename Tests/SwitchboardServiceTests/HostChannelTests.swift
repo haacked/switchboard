@@ -69,6 +69,17 @@ private func pids(in path: String) -> [Int32] {
   ((try? String(contentsOfFile: path, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Int32($0) }
 }
 
+/// The most lines with `+` that no line with `-` has followed yet, at any point of the file.
+private func mostAtOnce(in log: String) throws -> Int {
+  var running = 0
+  var most = 0
+  for line in try String(contentsOfFile: log, encoding: .utf8).split(separator: "\n") {
+    running += line == "+" ? 1 : -1
+    most = max(most, running)
+  }
+  return most
+}
+
 /// A command that adds the pid of the shell that ran it to the file, then prints `ran`.
 private func countedCommand(_ file: String) -> [String] {
   ["-c", #"echo "$PPID" >>"$1"; echo ran"#, "sb", file]
@@ -711,18 +722,67 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       try Data().write(to: URL(fileURLWithPath: gate))
       let answers = try flights.map { try $0.wait(seconds: 20).get().stdout }
 
-      let steps = try String(contentsOfFile: log, encoding: .utf8).split(separator: "\n").map { $0 == "+" ? 1 : -1 }
-      var running = 0
-      var most = 0
-      for step in steps {
-        running += step
-        most = max(most, running)
-      }
+      let starts = try String(contentsOfFile: log, encoding: .utf8).split(separator: "\n").filter { $0 == "+" }
       #expect(!exceeded)
       #expect(answers == Array(repeating: "ran\n", count: count))
-      #expect(steps.filter { $0 == 1 }.count == count)
-      #expect(most <= kind.limit)
+      #expect(starts.count == count)
+      #expect(try mostAtOnce(in: log) <= kind.limit)
       #expect(bench.intercepted.count == (kind == .read ? kind.limit : count))
+    }
+  }
+
+  /// How sbd comes to close a shell.
+  enum Closing: String, Sendable {
+    case afterItsCommand, afterNoAnswer, beforeItsHandshake
+  }
+
+  /// Each session's ssh ignores SIGTERM and ends 4 s after its shell on the host, as one does that the host still ends.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (Kind.long, Closing.afterItsCommand), (.long, .afterNoAnswer), (.long, .beforeItsHandshake),
+      (.read, .afterNoAnswer), (.read, .beforeItsHandshake),
+    ])
+  func aClosedShellCountsTowardTheLimitUntilItsProcessEnds(kind: Kind, closing: Closing) throws {
+    try withLink(channelSeconds: closing == .beforeItsHandshake ? 0.3 : HostTimeouts.sshHelperSeconds) { bench in
+      try bench.connect()
+      let git = try CountedProgram("git", in: bench)
+      let log = "\(bench.home.path)/sessions"
+      let silent = "\(bench.home.path)/silent-host"
+      try SiteBench.write(FakeShell.script(then: "cat >/dev/null"), to: silent)
+      let session =
+        switch closing {
+        case .afterItsCommand: "\(shellQuote("\(bench.home.path)/ssh-wrapper.real")) \"$@\""
+        case .afterNoAnswer: "/bin/sh \(shellQuote(silent))"
+        case .beforeItsHandshake: "/bin/cat >/dev/null"
+        }
+      try bench.interceptChannels(
+        """
+        trap '' TERM
+        echo + >>\(shellQuote(log))
+        (trap - TERM; \(session))
+        /bin/sleep 4
+        echo - >>\(shellQuote(log))
+        """)
+      let machine = bench.link.machine(slack: closing == .afterNoAnswer ? 0.3 : 3, check: nil)
+
+      var answers: [String?] = []
+      for _ in 0...kind.limit {
+        let timeout = closing == .afterNoAnswer ? 0.3 : 10
+        answers.append(try? machine.run(git.path, [kind.subcommand], env: nil, input: nil, timeout: timeout).stdout)
+        // A git command would otherwise go to the shared shell after a shell that did not open.
+        bench.clock.advance(HostChannels.retryMs + 1_000)
+      }
+
+      let starts = try String(contentsOfFile: log, encoding: .utf8).split(separator: "\n").filter { $0 == "+" }
+      #expect(try mostAtOnce(in: log) <= kind.limit)
+      switch closing {
+      case .afterItsCommand: #expect(answers == Array(repeating: "ran\n", count: kind.limit + 1))
+      case .afterNoAnswer: #expect(answers == Array(repeating: nil, count: kind.limit + 1))
+      case .beforeItsHandshake:
+        #expect(answers == Array(repeating: nil, count: kind.limit + 1))
+        #expect(starts.count == kind.limit + 1, "the last command opened no session once one had ended")
+      }
     }
   }
 
@@ -773,6 +833,80 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
       #expect(queued.shells.isEmpty)
       #expect(bench.link.status.state == .connected)
       #expect(bench.link.status.connection == connection)
+    }
+  }
+
+  /// What a command that waited 1.5 s of its 3 s for a slot needs next before sbd can send it.
+  enum Next: String, Sendable {
+    case anIdleShell, aQuickHandshake, aSlowHandshake, theBusySharedShell
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (Kind.read, Next.anIdleShell), (.read, .aSlowHandshake), (.long, .aQuickHandshake), (.long, .aSlowHandshake),
+      (.long, .theBusySharedShell),
+    ])
+  func aCommandThatWaitedForASlotIsSentOnlyWithinItsDeadline(kind: Kind, next: Next) throws {
+    try withLink { bench in
+      try bench.connect()
+      let held = try fill(kind, in: bench)
+      let queued = try CountedProgram("queued/git", in: bench)
+      let busy = "\(bench.home.path)/busy"
+      switch next {
+      case .anIdleShell, .aQuickHandshake: break
+      case .aSlowHandshake: try bench.interceptChannels("/bin/sleep 2\n\(bench.passOn)")
+      case .theBusySharedShell: try bench.refuseChannels()
+      }
+
+      let flight = Flight(bench.link.machine(slack: 1, check: nil), queued.path, [kind.subcommand], timeout: 2)
+      let waited = queued.waits(flight)
+      Thread.sleep(forTimeInterval: 1)
+      if next == .theBusySharedShell {
+        _ = Flight(bench.link.machine, "/bin/sh", ["-c", #": >"$1"; /bin/sleep 2.2"#, "sb", busy], timeout: 5)
+        try bench.wait("the shared shell's command to start") { FileManager.default.fileExists(atPath: busy) }
+      }
+      // A git shell that ended leaves no idle shell, so the waiting command opens one.
+      if kind == .read, next == .aSlowHandshake {
+        kill(try #require(held[0].program.shells.first), SIGKILL)
+      } else {
+        try held[0].program.release()
+      }
+      let outcome = try flight.wait()
+      for (git, _) in held { try git.release() }
+
+      #expect(waited)
+      switch next {
+      case .anIdleShell, .aQuickHandshake:
+        #expect(try outcome.get().stdout == "ran\n")
+        #expect(queued.shells.count == 1)
+      case .aSlowHandshake:
+        #expect {
+          try outcome.get()
+        } throws: { "\($0)".contains("opened no second session") }
+        #expect(queued.shells.isEmpty)
+      case .theBusySharedShell:
+        #expect {
+          try outcome.get()
+        } throws: { "\($0)".contains("ran another command until the deadline") }
+        #expect(queued.shells.isEmpty)
+      }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: Kind.allCases)
+  func aCommandWhoseDeadlineHasPassedStartsNoSession(kind: Kind) throws {
+    try withLink { bench in
+      try bench.connect()
+      let git = try CountedProgram("git", in: bench)
+
+      let outcome = try Flight(bench.link.machine(slack: 0, check: nil), git.path, [kind.subcommand], timeout: 0).wait()
+
+      let opened = waitUntil(seconds: 1) { !bench.channels.isEmpty }
+
+      #expect(throws: (any Error).self) { try outcome.get() }
+      #expect(git.shells.isEmpty)
+      #expect(!opened)
     }
   }
 
@@ -872,17 +1006,23 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
 
   // MARK: A git shell that ends early
 
-  @Test(.timeLimit(.minutes(1)))
-  func aGitShellKilledWhileIdleIsReplaced() throws {
+  /// A child of the shell's ssh that holds its stdout keeps the shell open after the process ended.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func aGitShellKilledWhileIdleIsReplaced(aChildHoldsStdout: Bool) throws {
     try withLink { bench in
       let master = try bench.connect()
       let connection = bench.link.status.connection
       let git = try CountedProgram("git", in: bench)
+      if aChildHoldsStdout {
+        try bench.interceptChannels("/bin/sleep 20 &\necho $! >>\(shellQuote(pidFile(bench)))\n\(bench.passOn)")
+      }
       try git.run("status")
       let first = try #require(git.shells.first)
 
       kill(first, SIGKILL)
       try bench.wait("sbd to reap the git shell") { kill(first, 0) != 0 }
+      // The shell reports its process as ended a moment after sbd reaped it.
+      Thread.sleep(forTimeInterval: 0.2)
       try git.run("status")
 
       #expect(git.shells.count == 2)
@@ -1025,13 +1165,15 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
     }
   }
 
-  /// The command's own deadline ends the wait when it comes before the limit of the handshake.
+  /// A deadline that comes before the limit of the handshake says nothing about the host, so the next command tries
+  /// again.
   @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-  func aGitCommandWhoseShellNeverShakesHandsFailsAndTheNextUsesTheSharedShell(deadlineFirst: Bool) throws {
+  func aGitCommandWhoseShellShakesNoHandsInTimeFailsAndTheNextRunsWhereTheHostAllows(deadlineFirst: Bool) throws {
     try withLink(channelSeconds: deadlineFirst ? HostTimeouts.sshHelperSeconds : 1) { bench in
       let master = try bench.connect()
       let git = try CountedProgram("git", in: bench)
-      try bench.interceptChannels("/bin/cat >/dev/null")
+      let used = shellQuote("\(bench.home.path)/used")
+      try bench.interceptChannels("if mkdir \(used) 2>/dev/null; then /bin/cat >/dev/null; exit; fi\n\(bench.passOn)")
 
       let machine = deadlineFirst ? bench.link.machine(slack: 1, check: nil) : bench.link.machine
       let outcome = try Flight(machine, git.path, ["status"], timeout: deadlineFirst ? 0.5 : 30).wait()
@@ -1042,8 +1184,13 @@ private func withSite(_ body: (SiteBench) throws -> Void) throws {
         try outcome.get()
       } throws: { "\($0)".contains("opened no second session") }
       #expect(ranBefore.isEmpty)
-      #expect(git.shells == [master.pid])
-      #expect(bench.intercepted.count == 1)
+      if deadlineFirst {
+        #expect(bench.intercepted.count == 2)
+        #expect(git.shells == [try #require(bench.intercepted.last)])
+      } else {
+        #expect(bench.intercepted.count == 1)
+        #expect(git.shells == [master.pid])
+      }
     }
   }
 
