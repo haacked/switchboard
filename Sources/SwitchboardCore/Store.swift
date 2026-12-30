@@ -578,9 +578,9 @@ public final class Store {
     try run("INSERT OR IGNORE INTO removed_host_sessions (id, host) VALUES (?, ?)", [id, host])
   }
 
-  /// The ids of the sessions of `host` that sbd removed.
-  public func removedHostSessions(host: String) throws -> Set<String> {
-    Set(try query("SELECT id FROM removed_host_sessions WHERE host = ?", [host]) { $0.text(0) })
+  /// Whether sbd removed the session `id` of `host`.
+  public func isRemovedHostSession(_ id: String, host: String) throws -> Bool {
+    !(try query("SELECT 1 FROM removed_host_sessions WHERE id = ? AND host = ?", [id, host]) { $0.int(0) }).isEmpty
   }
 
   /// Deletes the recorded ids and the removed sessions of `host`, in one transaction. sbd calls it once nothing

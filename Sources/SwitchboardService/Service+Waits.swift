@@ -294,7 +294,8 @@ extension Service {
   /// Resolves the waits that sbd watches itself: dates, rechecks, other
   /// sessions' states, and Slack replies in the rows that the poll stored.
   /// A reply in the thread of a Slack pause condition sets the pause's answer instead.
-  /// A `session` wait or condition stays open while its target is paused and isn't marked done.
+  /// A `session` wait or condition stays open while its target is paused and isn't marked done, and while sbd records
+  /// the spool of its target's site.
   /// `tick` calls it after it records each session's state.
   func resolveDueWaits(now: Int64) {
     for (session, wait) in waitsToResolve() {
@@ -306,6 +307,8 @@ extension Service {
       if wait.kind == .session, let target = wait.session.flatMap({ entries[$0.id]?.session }), target.isPausedNotDone {
         continue
       }
+      // The spool's later lines can replace the target's state. The next tick after the recording checks the wait.
+      if wait.kind == .session, let target = wait.session, recordsSpool(of: target.id) { continue }
       guard
         let settlement = wait.settlement(now: now, stateOf: lastState)
           ?? wait.settlement(thread: { slackThreads[$0] })
