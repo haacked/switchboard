@@ -2006,15 +2006,19 @@ private func withStartingPane(
     try service.queue.sync { try service.store.events(session: "s1", kinds: kinds) }
   }
 
+  private func launcherPath(_ facts: BoxFacts) -> String { "\(facts.folder)/sessions/s1/claude.sh" }
+
   private func launcher(_ facts: BoxFacts) throws -> String {
-    try String(contentsOfFile: "\(facts.folder)/sessions/s1/claude.sh", encoding: .utf8)
+    try String(contentsOfFile: launcherPath(facts), encoding: .utf8)
   }
 
-  /// Gives sbd a read of the host that began just now.
-  private func read(_ service: Service, _ facts: BoxFacts, _ snapshot: Service.Snapshot) {
+  /// Gives sbd a read of the host that began at `taken`, which is just now by default.
+  private func read(
+    _ service: Service, _ facts: BoxFacts, _ snapshot: Service.Snapshot, taken: Int64 = nowMs() + 1
+  ) {
     service.queue.sync {
       var read = snapshot
-      read.taken = nowMs() + 1
+      read.taken = taken
       read.connection = facts.epoch
       service.install(read, onSite: .host("mini"))
     }
@@ -2073,7 +2077,7 @@ private func withStartingPane(
 
       #expect(try entry(service).session.pause == pause)
       #expect(try entry(service).pending.isEmpty)
-      #expect(!FileManager.default.fileExists(atPath: "\(facts.folder)/sessions/s1/claude.sh"))
+      #expect(!FileManager.default.fileExists(atPath: launcherPath(facts)))
       #expect(try events(service, ["started", "resumed"]).isEmpty)
     }
   }
@@ -2167,16 +2171,14 @@ private func withStartingPane(
   @Test(.timeLimit(.minutes(1)))
   func aStartRefusedOnAnUnreadHostKeepsTheReadInProgress() throws {
     try withStopped { service, facts in
-      var early = Service.Snapshot()
-      early.taken = nowMs() - 1_000
-      early.connection = facts.epoch
+      let early = nowMs() - 1_000
       service.queue.sync { service.install(nil, onSite: .host("mini")) }
 
       #expect(throws: HostUnread.self) {
         try onQueue(service) { try service.launch("s1", prompt: nil, trigger: .resume) }
       }
 
-      service.queue.sync { service.install(early, onSite: .host("mini")) }
+      read(service, facts, .init(), taken: early)
       #expect(service.queue.sync { service.claudeState("s1") } == .stopped)
     }
   }
