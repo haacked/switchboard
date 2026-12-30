@@ -395,9 +395,10 @@ enum BoxShim {
             if request_id is None or isinstance(error, Refused):
                 raise
             # sb on the Mac prints the same advice, which the shim shows only when the answer arrives.
-            raise RuntimeError(
-                "%s\nsb: the session may exist. To try again without making a second one, add --request-id %s to the "
-                "same command" % (message(error), request_id))
+            sys.stderr.write(
+                "sb: %s\nsb: the session may exist. To try again without making a second one, add --request-id %s to "
+                "the same command\n" % (message(error), request_id))
+            return 1
         sys.stdout.buffer.write(stdout)
         sys.stdout.buffer.flush()
         sys.stderr.buffer.write(stderr)
