@@ -452,7 +452,8 @@ final class BoardModel: ObservableObject {
   /// entry starts in `reportGroup`'s default.
   @Published var reportGroupPicks: [String: String?] = [:]
   /// Where the last start of each report went, by report id. A takeover goes there again. A start on this Mac that
-  /// names no folder keeps an earlier folder and drops a devbox.
+  /// names no folder keeps an earlier folder and drops a devbox. Take Over after a refused takeover on this Mac forgets
+  /// the folder.
   var reportTargets: [String: ReportTarget] = [:]
   /// The report whose Take Over confirmation is on screen.
   @Published var confirmingTakeover: InboxReport?

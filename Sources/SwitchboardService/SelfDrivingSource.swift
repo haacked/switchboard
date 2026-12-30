@@ -105,21 +105,9 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     let begun = try links.begin(
       link, takeover: takenFrom, pass: pass,
       make: {
-        do {
-          return try service.newSession(request) {
-            $0.selfDrivingReport = ref
-            _ = try? $0.addLink(url: ref.url, title: "PostHog report", by: .you, found: [], now: nowMs())
-          }
-        } catch let unread as HostUnread {
-          // The host may have started claude with the prompt, so the claim stays with the session that sbd saved.
-          guard
-            let made = service.queue.sync(execute: {
-              service.sessionWorking(onReport: id).map { service.summary($0) }
-            })
-          else { throw unread }
-          unanswered = unread
-          return made
-        }
+        let made = try makeSession(request, for: ref)
+        unanswered = made.unanswered
+        return made.session
       },
       failed: { error, released in
         // A failure after sbd saved the session's record, such as a pane that tmux didn't make, leaves the session.
@@ -148,6 +136,27 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
         return Self.heldBy(Self.holder(holder, isYou: isKeyOwner(holder, client, s) == true))
       }
       throw error
+    }
+  }
+
+  /// Makes the report's session. `unanswered` is set when the host gave no answer after sbd saved the session. Claude
+  /// may then run with the report's prompt, so the claim has to stay.
+  private func makeSession(
+    _ request: NewSession, for ref: SelfDrivingReportRef
+  ) throws -> (session: SessionSummary, unanswered: HostUnread?) {
+    do {
+      let session = try service.newSession(request) {
+        $0.selfDrivingReport = ref
+        _ = try? $0.addLink(url: ref.url, title: "PostHog report", by: .you, found: [], now: nowMs())
+      }
+      return (session, nil)
+    } catch let unread as HostUnread {
+      guard
+        let made = service.queue.sync(execute: {
+          service.sessionWorking(onReport: ref.reportId).map { service.summary($0) }
+        })
+      else { throw unread }
+      return (made, unread)
     }
   }
 

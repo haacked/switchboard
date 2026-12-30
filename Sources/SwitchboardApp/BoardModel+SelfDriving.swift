@@ -290,10 +290,12 @@ extension BoardModel {
 
   /// The confirmation's Take Over button: takes the report over from the holder that the pane shows. It goes
   /// where the report's last start went. A report that names no repository asks `chooseFolder` for the folder when no
-  /// earlier start of it named a target, because sbd needs it for every start on this Mac.
+  /// earlier start of it named a target, because sbd needs it for every start on this Mac. After a refused takeover on
+  /// this Mac, it forgets the folder, which may be what sbd refused.
   func confirmTakeover(of report: InboxReport, chooseFolder: () -> String?) {
     confirmingTakeover = nil
     guard let claim = takeoverHolder(for: report.id)?.claimId else { return }
+    if case .failed(.takeover, _) = reportActions[report.id], startsOnMac(report.id) { reportTargets[report.id] = nil }
     var target: ReportTarget?
     if reportNeedsFolder(report), reportTargets[report.id] == nil {
       guard let chosen = chooseFolder() else { return }

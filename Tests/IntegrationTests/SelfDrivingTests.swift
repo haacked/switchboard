@@ -2598,13 +2598,18 @@ extension SelfDrivingHarness {
     }
   }
 
-  @Test func aReportWithoutAUsableRepositorySendsNoClaim() throws {
-    let h = try SelfDrivingHarness(devbox: running, connecting: false)
+  /// The repository's checks run before the check that starts the box.
+  @Test func aReportWithoutAListedRepositorySendsNoClaimAndStartsNoBox() throws {
+    let h = try SelfDrivingHarness(devbox: Instance.coderWorkspace("stopped", build: 2), connecting: false)
 
-    for slug in [nil, "", "../../etc", "PostHog/posthog/.."] as [String?] {
+    for slug in [nil, "", "../../etc", "PostHog/posthog/..", "acme/unlisted"] as [String?] {
       try h.setRepoSlug(slug)
       _ = try h.refusals(onDevbox, "the slug \(slug ?? "nil")")
     }
+    try h.passBoxTicks()
+
+    #expect(h.sbd.hogliLog().isEmpty)
+    #expect(h.sbd.coderStatus(Instance.hogliWorkspace) == "stopped")
   }
 
   @Test func aBranchOrAWorktreeFolderOnTheDevboxSendsNoClaim() throws {
@@ -2716,16 +2721,15 @@ extension SelfDrivingHarness {
     #expect(try h.list().claimsToRelease == 0)
   }
 
-  /// The start uses the devbox from its check on, so an idle time that passes before the session doesn't close the
-  /// link. The first idle time, which nothing uses, shows that the link does close.
-  @Test func theLinkStaysOpenBetweenTheCheckAndTheSession() throws {
+  /// The first idle time, which nothing uses, closes the link, and the start opens it again. The start uses the devbox
+  /// from its check on, so an idle time that passes before the session doesn't close the link.
+  @Test func aStartOpensAnIdleLinkAndKeepsItOpenUntilTheSession() throws {
     let h = try SelfDrivingHarness(devbox: running, host: ["linkIdleSeconds": 60])
     try h.sbd.advanceClock(61_000)
     try h.sbd.waitForLink(Instance.hogliHostName, .disconnected)
-    try h.sbd.connectHost(Instance.hogliHostName)
-    let masters = h.sbd.sshStubMasters().count
     let gate = "hold-selfdriving-session"
     let call = try h.claimedAndHeld(at: gate, onDevbox)
+    let masters = h.sbd.sshStubMasters().count
 
     for _ in 0..<3 {
       try h.sbd.advanceClock(61_000)

@@ -1472,6 +1472,34 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     #expect(model.takeoverHolder(for: first.id) != nil)
   }
 
+  /// sbd may have refused the folder itself, so the next takeover on this Mac doesn't send it again. A report without a
+  /// repository asks for another folder, and sbd finds the checkout of the others.
+  @Test(arguments: ["PostHog/posthog", nil] as [String?])
+  func aTakeoverRefusedOnThisMacForgetsItsFolder(_ slug: String?) async throws {
+    let sbd = FakeSelfDrivingSbd()
+    let report = slugless(slug)
+    let model = try await runnable(sbd, report)
+    sbd.reply("selfdriving-start", try JSON(encoding: SelfDrivingStart(heldBy: teammate)))
+    sbd.reply(
+      "selfdriving-report",
+      try JSON(encoding: reportDetailFixture(report, workState: "working", assignee: assignee(teammate))))
+    model.startReportSession(report, on: .mac(folder: "/Users/me/dev/wrong"))
+    await settle { model.reportActions[report.id] == .held(teammate) && !model.loadingReports.contains(report.id) }
+    sbd.refuse("selfdriving-start", "/Users/me/dev/wrong isn't in a git repository")
+    model.confirmTakeover(of: report) { nil }
+    await settle { model.reportActions[report.id]?.message != nil && !model.loadingReports.contains(report.id) }
+    try #require(args(sbd, "selfdriving-start").last?["path"] == "/Users/me/dev/wrong")
+    try #require(model.takeoverHolder(for: report.id) != nil)
+
+    model.confirmTakeover(of: report) { "/Users/me/dev/right" }
+    await settle { sbd.count("selfdriving-start") == 3 }
+
+    try #require(sbd.count("selfdriving-start") == 3)
+    let again = try #require(args(sbd, "selfdriving-start").last)
+    #expect(again["path"] == (slug == nil ? "/Users/me/dev/right" : nil))
+    #expect(again["takeoverClaimId"] == teammate.claimId.map(JSON.string))
+  }
+
   // MARK: Clone and Choose Folder after a devbox refusal
 
   /// Clone and Choose Folder start on this Mac, so a refusal of a devbox start offers neither, whatever its text says.
