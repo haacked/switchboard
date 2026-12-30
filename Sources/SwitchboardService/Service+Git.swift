@@ -182,16 +182,14 @@ extension Service {
   private static let configLockTries = 20
   private static let configLockWaitMicroseconds: UInt32 = 250_000
 
-  /// Runs a git command that writes the repo's config, and runs `retry`, or `args` again, while another git process
-  /// holds the config's lock. git itself doesn't wait for that lock. After about 5 s it returns the last result, for
-  /// which `configLocked` is true. It sleeps, so it runs off the state queue.
-  func writeGitConfig(
-    _ repo: String, _ args: [String], retry: [String]? = nil, at site: any SessionSite
-  ) throws -> CommandResult {
+  /// Runs a git command that writes the repo's config, and runs it again while another git process holds the config's
+  /// lock. git itself doesn't wait for that lock. After about 5 s it returns the last result, for which `configLocked`
+  /// is true. It sleeps, so it runs off the state queue.
+  func writeGitConfig(_ repo: String, _ args: [String], at site: any SessionSite) throws -> CommandResult {
     var r = try runGit(repo, args, at: site, limit: .unlimited)
     for _ in 1..<Self.configLockTries where Self.configLocked(r) {
       work.sleep(microseconds: Self.configLockWaitMicroseconds)
-      r = try runGit(repo, retry ?? args, at: site, limit: .unlimited)
+      r = try runGit(repo, args, at: site, limit: .unlimited)
     }
     return r
   }

@@ -66,12 +66,20 @@ extension Service {
   /// Makes the local branch at `start`. git gives it an upstream when `start` is a remote-tracking branch.
   private func createBranch(_ branch: String, from start: String, in repo: String, at site: any SessionSite) throws {
     let args = ["branch", "--", branch, start]
-    // When the config is locked, git makes the branch and then fails to write its upstream, so only `--force` can
-    // run again.
-    let made = try writeGitConfig(repo, args, retry: ["branch", "--force", "--", branch, start], at: site)
-    guard made.status != 0 else { return }
-    if Self.configLocked(made) { deleteNewBranch(branch, in: repo, at: site) }
-    throw Self.gitFailure(args, made)
+    let made = try runGit(repo, args, at: site, limit: .unlimited)
+    guard Self.configLocked(made) else {
+      guard made.status == 0 else { throw Self.gitFailure(args, made) }
+      return
+    }
+    // git made the branch and then failed to write its upstream, so only `--force` can run again.
+    do {
+      let force = ["branch", "--force", "--", branch, start]
+      let forced = try writeGitConfig(repo, force, at: site)
+      guard forced.status == 0 else { throw Self.gitFailure(force, forced) }
+    } catch {
+      deleteNewBranch(branch, in: repo, at: site)
+      throw error
+    }
   }
 
   /// Deletes a branch that this start made. git refuses when a worktree has it checked out.
