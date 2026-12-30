@@ -94,3 +94,29 @@ import Testing
     #expect(!shown(f).queuedTurn)
   }
 }
+
+/// What sbd recorded, and whether the terminal can show text of the agent that `lastReply` lacks.
+private let awaitedReplies: [(name: String, events: [Event], awaits: Bool)] = {
+  let prompt = event("UserPromptSubmit", 0, ["prompt": "go"])
+  let job = event("UserPromptSubmit", 2, ["prompt": "<task-notification>done</task-notification>"])
+  return [
+    ("a finished turn", [prompt, stop(1, 1, "Done.")], false),
+    ("a running turn", [prompt], true),
+    ("a second turn", [prompt, stop(1, 1, "Done."), prompt], true),
+    ("a turn that a background job starts", [prompt, stop(1, 1, "Done."), job], true),
+    ("a turn that the user interrupted", [prompt, stop(1, 1, "Done."), prompt, event("idle", 3)], true),
+    (
+      "a turn that goes on after its reply",
+      [prompt, stop(1, 1, "Done."), event("PreToolUse", 2, tool("Bash", ["command": "ls"]))], true
+    ),
+    ("an agent that has sent no hook since its launch", [], true),
+    ("a claude that just started", [event("SessionStart", 1)], false),
+  ]
+}()
+
+@Suite struct AwaitedReplyTests {
+  @Test(arguments: awaitedReplies)
+  func aSessionAwaitsAReplyFromAPromptUntilItsAnswer(_ row: (name: String, events: [Event], awaits: Bool)) {
+    #expect(facts(row.events).awaitsReply == row.awaits)
+  }
+}

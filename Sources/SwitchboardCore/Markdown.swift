@@ -268,8 +268,7 @@ public enum MarkdownBlock: Equatable, Sendable {
       if event == CMARK_EVENT_EXIT {
         if node == quote { quote = nil }
       } else if quote == nil, kind(node) == "code_block" {
-        sources.found.append(
-          SourceBlock(kind: .code, text: codeText(node), language: fenceLanguage(node), lines: lineRange(node)))
+        sources.found.append(SourceBlock(kind: .code, text: codeText(node), language: fenceLanguage(node)))
       } else if quote == nil, kind(node) == "block_quote" {
         quote = node
         if let source = quoteSource(node, lines: lines) {
@@ -301,7 +300,7 @@ public enum MarkdownBlock: Equatable, Sendable {
     case "code_block":
       let language = fenceLanguage(node)
       let text = codeText(node)
-      sources?.found.append(SourceBlock(kind: .code, text: text, language: language, lines: lineRange(node)))
+      sources?.found.append(SourceBlock(kind: .code, text: text, language: language))
       return .code(language: language, text: text)
     case "block_quote":
       // The quote's own collector finds a container inside the quote that is past the depth limit. Its blocks
@@ -515,15 +514,8 @@ extension MarkdownBlock {
     return body.map { $0.dropFirst(min(indent, $0.count)) }.joined(separator: "\n")
   }
 
-  /// The node's first and last line, counted from 0, or nil when cmark-gfm gives none.
-  private static func lineRange(_ node: Node) -> ClosedRange<Int>? {
-    let first = Int(cmark_node_get_start_line(node)) - 1
-    let last = Int(cmark_node_get_end_line(node)) - 1
-    return first >= 0 && first <= last ? first...last : nil
-  }
-
   /// The lines of `markdown`, in the order cmark-gfm numbers them from 1.
-  static func sourceLines(_ markdown: String) -> [Substring] {
+  private static func sourceLines(_ markdown: String) -> [Substring] {
     // cmark-gfm breaks lines only at LF, CR, and CRLF, not at other newlines such as U+2028 or a form feed. Swift
     // reads CRLF as one character.
     return markdown.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }

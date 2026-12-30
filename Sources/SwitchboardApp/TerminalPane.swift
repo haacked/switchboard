@@ -18,10 +18,8 @@ struct TerminalPane: NSViewRepresentable {
   /// Reads the blocks of the session's recent assistant messages for the drawings over Mermaid blocks and the buttons
   /// over quotes and code blocks. A pane without one shows neither.
   var loadBlockSources: BlockSourcesLoader? = nil
-  /// Changes when the transcript can hold a new reply.
-  var transcriptKey = ""
-  /// Whether the session waits on a dialog in this terminal. No diagram draws over the rows then.
-  var showsDialog = false
+  /// The state of the session's conversation. Diagrams draw over the rows only between turns.
+  var turn = BlockSourcesFeed.Turn()
   /// Whether claude is stopped, so that no program reads the pane's input. Text then goes to `capture`.
   var stopped = false
   /// Runs on a click aimed at this terminal, or on a key that types no text, as `TerminalWake` decides, while the pane
@@ -72,8 +70,7 @@ struct TerminalPane: NSViewRepresentable {
     view.focusWhenInWindow = takesFocus
     view.terminal.newlineOnShiftReturn = newlineOnShiftReturn
     view.showCopyButtons(loadBlockSources)
-    view.copyOverlay?.transcriptKey = transcriptKey
-    view.copyOverlay?.showsDialog = showsDialog
+    view.copyOverlay?.turn = turn
     view.setInsert(insert ?? { nil }, then: onInserted)
   }
 

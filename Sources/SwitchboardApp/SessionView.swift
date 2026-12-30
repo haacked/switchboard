@@ -257,8 +257,7 @@ struct SessionView: View {
           loadBlockSources: { [model, id = session.id, kind = session.kind] done in
             model.loadBlockSources(id, kind: kind, then: done)
           },
-          transcriptKey: BoardModel.conversationLogKey(session),
-          showsDialog: Self.waitsOnDialog(session),
+          turn: Self.turn(session),
           stopped: session.showsStoppedClaude,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,
@@ -351,10 +350,13 @@ struct SessionView: View {
   /// it would refuse the held text.
   static func canHoldInput(_ session: SessionSummary) -> Bool { session.runningAgent == .claude }
 
-  /// Whether the Claude terminal shows a dialog that waits for the user. A subagent's prompt can have a card without
-  /// `openPrompt`.
-  static func waitsOnDialog(_ session: SessionSummary) -> Bool {
-    session.openPrompt || session.cards.contains(where: \.showsTerminalDialog)
+  /// The turn as the Claude terminal's drawings need it. A subagent can show a permission dialog between two turns, and
+  /// a drawing leaves out the comments of a command that the user is about to approve.
+  static func turn(_ session: SessionSummary) -> BlockSourcesFeed.Turn {
+    let showsDialog = session.openPrompt || session.cards.contains(where: \.showsTerminalDialog)
+    return BlockSourcesFeed.Turn(
+      isOver: session.awaitsReply != true && !showsDialog, reply: session.lastReply,
+      conversation: session.claudeSessionId)
   }
 
   /// Whether a pane attaches again after its process exited: the link is up, and sbd's terminals are still the ones

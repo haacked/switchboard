@@ -465,6 +465,10 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// turn too.
   public var hidesTurns: Bool { hooksMissing || !hookSinceLaunch }
 
+  /// Whether the terminal can show text of the agent that `lastReply` lacks: while a turn runs, and after a turn that
+  /// ended without a reply, such as one that the user interrupted. sbd can't tell for an agent that hides its turns.
+  public var awaitsReply: Bool { turnRunning || promptSinceReply || hidesTurns }
+
   private mutating func applyInterventions(_ event: Event) {
     var log = interventions.value
     log.apply(event)

@@ -11,9 +11,10 @@ import os
 /// It owns the padded view's tracking area, so the terminal's own mouse events do not reach it.
 @MainActor
 final class TerminalCopyOverlay: NSResponder {
-  static let refreshDelay: Duration = .milliseconds(100)
+  /// Tests change the two delays.
+  var refreshDelay: Duration = .milliseconds(100)
   /// The delay while a drawing covers rows, which can scroll away under it.
-  static let drawnRefreshDelay: Duration = .milliseconds(16)
+  var drawnRefreshDelay: Duration = .milliseconds(16)
 
   private unowned let host: PaddedTerminalView
   let feed: BlockSourcesFeed
@@ -36,15 +37,14 @@ final class TerminalCopyOverlay: NSResponder {
     get { inline.retryDelays }
     set { inline.retryDelays = newValue }
   }
-  /// Changes when the transcript can hold a new reply. The first key is no change, because the pane reads the transcript
-  /// for the blocks that it opens with.
-  var transcriptKey = "" {
-    didSet { if transcriptKey != oldValue, !oldValue.isEmpty { feed.transcriptChanged() } }
-  }
-  /// Whether the session waits on a dialog in its terminal, as sbd reports. The rows can't show that when the user
-  /// scrolled the dialog's edges off the screen.
-  var showsDialog = false {
-    didSet { if showsDialog != oldValue { refresh() } }
+  /// Diagrams draw only between turns, because the terminal shows a running turn's rows before the transcript has them.
+  var turn: BlockSourcesFeed.Turn {
+    get { feed.turn }
+    set {
+      guard newValue != feed.turn else { return }
+      feed.turn = newValue
+      place()
+    }
   }
   /// The drawings on screen.
   var inlineViews: [InlineDiagramView] { inline.views }
@@ -67,8 +67,8 @@ final class TerminalCopyOverlay: NSResponder {
   private var blocks: [TerminalBlock] = []
   /// Whether the rows show a Mermaid block and part of a dialog.
   private var rowsShowDialog = false
-  /// The rows under the drawings, with the row above and below each block, on which a cell has a background color or is inverse. tmux and Claude
-  /// Code draw a selection of their own that way, and SwiftTerm does not know of it.
+  /// The rows under the drawings, with the row above and below each block, on which a cell has a background color or is
+  /// inverse. tmux and Claude Code draw a selection of their own that way, and SwiftTerm does not know of it.
   private var highlightedRows: Set<Int> = []
   private var shown: TerminalBlock?
   private var copiedUntil: ContinuousClock.Instant?
@@ -169,7 +169,7 @@ final class TerminalCopyOverlay: NSResponder {
   /// a redraw while it holds the terminal lock, which `visibleRowsText` takes, so the read never runs inline.
   func scheduleRefresh() {
     // A drawing that appeared since the pending refresh was scheduled needs an earlier one.
-    let due = ContinuousClock.now + (inline.views.isEmpty ? Self.refreshDelay : Self.drawnRefreshDelay)
+    let due = ContinuousClock.now + (inline.views.isEmpty ? refreshDelay : drawnRefreshDelay)
     if let pendingRefresh, pendingRefresh.due <= due { return }
     pendingRefresh?.task.cancel()
     let task = Task { @MainActor [weak self] in
@@ -196,7 +196,7 @@ final class TerminalCopyOverlay: NSResponder {
   }
 
   private func readHighlightedRows() -> Set<Int> {
-    let rows = Set(blocks.filter(canDraw).flatMap { Self.drawnRows($0) })
+    let rows = Set(blocks.filter(\.canDraw).flatMap { Self.drawnRows($0) })
     guard !rows.isEmpty, let screen = host.terminal.terminalContentSnapshot(region: .viewport)?.rows else { return [] }
     return rows.filter { row in
       screen.indices.contains(row) && screen[row].cells.contains { Self.isHighlighted($0.attribute) }
@@ -212,9 +212,6 @@ final class TerminalCopyOverlay: NSResponder {
     }
   }
 
-  /// Whether the block's rows show the whole source of one diagram, in its message's place.
-  private func canDraw(_ block: TerminalBlock) -> Bool { block.isMermaid && block.isWhole && block.place == .fits }
-
   /// A drawing reaches over half of the row above and below its block.
   private static func drawnRows(_ block: TerminalBlock) -> ClosedRange<Int> {
     block.rows.lowerBound - 1...block.rows.upperBound + 1
@@ -222,12 +219,10 @@ final class TerminalCopyOverlay: NSResponder {
 
   /// Without a pointer in the pane, only a Mermaid block needs a match.
   private func rematch() {
-    let showsMermaid = !TerminalBlocks.unknownMermaid(rows: rows, blocks: []).isEmpty
+    let showsMermaid = TerminalBlocks.showsMermaid(rows: rows)
     rowsShowDialog = showsMermaid && TerminalBlocks.showsDialog(rows: rows)
     blocks = pointer != nil || showsMermaid ? TerminalBlocks.find(rows: rows, sources: feed.sources) : []
-    feed.show(
-      unknown: showsMermaid ? TerminalBlocks.unknownMermaid(rows: rows, blocks: blocks) : [],
-      showsMermaid: showsMermaid)
+    feed.show(mermaid: showsMermaid)
   }
 
   /// Reads the screen first when output arrived since the last refresh.
@@ -252,7 +247,7 @@ final class TerminalCopyOverlay: NSResponder {
   /// No block can while a dialog is open. The matching rows can be part of a command that the user is about to approve,
   /// and a drawing leaves out the source's comments. A drawing would also hide a selection on the block's rows.
   private func drawable(_ block: TerminalBlock) -> InlineDiagrams.Block? {
-    guard !showsDialog, !rowsShowDialog, canDraw(block), highlightedRows.isDisjoint(with: Self.drawnRows(block)),
+    guard feed.isCurrent, !rowsShowDialog, block.canDraw, highlightedRows.isDisjoint(with: Self.drawnRows(block)),
       case .text(let source) = block.copy, let cellHeight, let area = area(of: block)
     else { return nil }
     let terminal = host.convert(host.terminal.bounds, from: host.terminal)

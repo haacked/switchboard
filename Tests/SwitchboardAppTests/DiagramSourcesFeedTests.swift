@@ -4,7 +4,6 @@ import Testing
 @testable import SwitchboardCore
 
 private let reply = "Flow:\n\n```mermaid\ngraph LR\n  X --> Y\n```\n\nFinished."
-private let unknown = [["mermaid", "graphLR", "X-->Y"]]
 
 /// What one transcript read gives the feed.
 enum FeedRead: Sendable {
@@ -19,14 +18,14 @@ enum FeedRead: Sendable {
   }
 }
 
-/// A feed whose reads give `answers` in turn, and then the last of them.
+/// A feed whose reads give `answers` in turn, and then the last of them. Its turn is over.
 @MainActor
 private final class ReadFeed {
   let feed: BlockSourcesFeed
   private let counted: () -> Int
   var readCount: Int { counted() }
 
-  init(_ answers: [FeedRead], unknownIntervals: [Duration]) {
+  init(_ answers: [FeedRead], retries: [Duration] = Array(repeating: .milliseconds(10), count: 3)) {
     var remaining = answers
     var count = 0
     feed = BlockSourcesFeed { done in
@@ -35,23 +34,19 @@ private final class ReadFeed {
       Task { @MainActor in done(answer.sources) }
     }
     feed.fetchInterval = .milliseconds(10)
-    feed.settleInterval = .milliseconds(10)
-    feed.unknownFetchIntervals = unknownIntervals
+    feed.retryIntervals = retries
     counted = { count }
+    feed.turn = BlockSourcesFeed.Turn(isOver: true, reply: reply)
   }
 
-  /// Waits until the feed has read `count` times, and then long enough for a read that should not follow.
-  func settled(at count: Int, unknown rows: [[String]]) async {
-    feed.show(unknown: rows, showsMermaid: true)
+  /// Waits until the feed has read `count` times, and then long enough for a read that should not follow, while the
+  /// screen refreshes as a pane's overlay does.
+  func settled(at count: Int) async {
+    feed.show(mermaid: true)
     await settle { readCount >= count }
-    await wait(.milliseconds(100), unknown: rows)
-  }
-
-  /// Waits `time`, while the screen refreshes with the same rows as a pane's overlay does.
-  func wait(_ time: Duration, unknown rows: [[String]]) async {
-    let end = ContinuousClock.now + time
+    let end = ContinuousClock.now + .milliseconds(100)
     while ContinuousClock.now < end {
-      feed.show(unknown: rows, showsMermaid: true)
+      feed.show(mermaid: true)
       try? await Task.sleep(for: .milliseconds(5))
     }
   }
@@ -63,21 +58,8 @@ private final class Answers {
   var given: [BlockSources?] = []
 }
 
-/// Rows that follow `unknown` on screen, and how many reads the feed has made in all once they settle.
-private let changedRows: [([[String]], Int)] = {
-  let text = unknown[0]
-  let other = ["mermaid", "graphLR", "P-->Q"]
-  return [
-    (unknown, 3), ([text + ["", "Y-->Z"]], 4), ([text + ["", "Fin"]], 4), ([Array(text.dropLast())], 4),
-    ([["mermaid", "graph LR", "X-->Y"]], 4),
-    ([other], 6), ([text, other], 6),
-  ]
-}()
-
 @MainActor
-@Suite(.timeLimit(.minutes(1))) struct DiagramSourcesFeedTests {
-  private static let short = Array(repeating: Duration.milliseconds(10), count: 3)
-
+@Suite(.serialized, .timeLimit(.minutes(1))) struct DiagramSourcesFeedTests {
   /// A message without a code block gives empty blocks. sbd answers without messages for a host that is not connected.
   @Test(arguments: [(String?.some("Finished."), false, false), (nil, false, true), (nil, true, true)])
   func theModelsLoaderGivesNilForAReadWithoutMessages(text: String?, fails: Bool, isNil: Bool) async {
@@ -95,73 +77,127 @@ private let changedRows: [([[String]], Int)] = {
     #expect(answers.given.map { $0 == nil } == [isNil])
   }
 
+  // MARK: - Which sources are current
+
+  /// sbd can report a turn's end before the transcript has the reply.
+  @Test(arguments: [([FeedRead.blocks], 1), ([.noBlocks, .blocks], 2), ([.failure, .failure, .blocks], 3)])
+  func readsGoOnUntilTheTranscriptHasTheReply(answers: [FeedRead], total: Int) async {
+    let reads = ReadFeed(answers)
+    #expect(!reads.feed.isCurrent)
+
+    await reads.settled(at: total)
+
+    #expect(reads.readCount == total)
+    #expect(reads.feed.isCurrent)
+  }
+
+  /// sbd can be down for hours, and each refresh of the screen asks the feed again.
+  @Test(arguments: [FeedRead.failure, .noBlocks])
+  func readsThatNeverGiveTheReplyStop(answer: FeedRead) async {
+    let reads = ReadFeed([answer])
+
+    await reads.settled(at: 4)
+
+    #expect(reads.readCount == 4)
+    #expect(!reads.feed.isCurrent)
+  }
+
+  @Test func aSessionWithoutAReplyNeedsOneReadThatSucceeds() async {
+    let reads = ReadFeed([.failure, .noBlocks])
+    reads.feed.turn = BlockSourcesFeed.Turn(isOver: true)
+
+    await reads.settled(at: 2)
+
+    #expect(reads.readCount == 2)
+    #expect(reads.feed.isCurrent)
+  }
+
+  @Test func aTurnThatRunsNeedsNoReadAndHasNoCurrentSources() async {
+    let reads = ReadFeed([.blocks])
+    await reads.settled(at: 1)
+    #expect(reads.feed.isCurrent)
+
+    reads.feed.turn.isOver = false
+    #expect(!reads.feed.isCurrent)
+    await reads.settled(at: 1)
+    #expect(reads.readCount == 1)
+
+    // The hover buttons read the transcript during a turn too.
+    reads.feed.isHovered = true
+    reads.feed.fetch()
+    await reads.settled(at: 2)
+    #expect(reads.readCount == 2)
+    #expect(!reads.feed.isCurrent)
+  }
+
+  nonisolated private static let nextTurns: [BlockSourcesFeed.Turn] = [
+    .init(isOver: true, reply: "Another reply."), .init(isOver: true, reply: reply, conversation: "next"),
+  ]
+
+  /// The reads for the turn before used up their tries.
+  @Test(arguments: nextTurns)
+  func anotherReplyOrConversationStartsTheReadsAgain(turn: BlockSourcesFeed.Turn) async {
+    let reads = ReadFeed([.noBlocks])
+    await reads.settled(at: 4)
+    #expect(reads.readCount == 4)
+
+    reads.feed.turn = turn
+    await reads.settled(at: 8)
+
+    #expect(reads.readCount == 8)
+  }
+
+  @Test func aReadThatStartedBeforeTheTurnEndedDoesNotCount() async {
+    var answers: [@MainActor @Sendable (BlockSources?) -> Void] = []
+    let feed = BlockSourcesFeed { answers.append($0) }
+    feed.fetchInterval = .milliseconds(10)
+    feed.isHovered = true
+    feed.show(mermaid: true)
+    feed.fetch()
+    #expect(answers.count == 1)
+
+    feed.turn = BlockSourcesFeed.Turn(isOver: true)
+    answers[0](FeedRead.blocks.sources)
+    #expect(!feed.isCurrent)
+
+    await settle { answers.count == 2 }
+    #expect(answers.count == 2)
+    answers.last?(FeedRead.blocks.sources)
+    #expect(feed.isCurrent)
+  }
+
+  // MARK: - When the feed reads
+
   /// The read result, the blocks the feed held before it, and what it holds after.
   @Test(arguments: [
-    ([FeedRead.blocks, .failure], true), ([.blocks, .noBlocks], false), ([.blocks, .blocks], true),
-    ([.noBlocks, .failure], false), ([.noBlocks, .blocks], true),
+    ([FeedRead.blocks, .failure], true), ([.blocks, .noBlocks], false), ([.noBlocks, .failure], false),
+    ([.noBlocks, .blocks], true),
   ])
   func aFailedReadKeepsTheBlocksOfTheLastRead(answers: [FeedRead], holdsBlocks: Bool) async {
-    let reads = ReadFeed(answers, unknownIntervals: Self.short)
+    let reads = ReadFeed(answers, retries: [])
+    await reads.settled(at: 1)
+    #expect(reads.readCount == 1)
 
-    reads.feed.show(unknown: [], showsMermaid: true)
-    reads.feed.fetch()
-    await settle { reads.readCount == 1 }
-    reads.feed.transcriptChanged()
-    await settle { reads.readCount == 2 }
-    try? await Task.sleep(for: .milliseconds(20))
+    reads.feed.turn.conversation = "next"
+    await reads.settled(at: 2)
 
     #expect((reads.feed.sources == FeedRead.blocks.sources) == holdsBlocks)
   }
 
-  /// Three reads count for an unknown block. A failed one is none of them.
-  @Test(arguments: [
-    ([FeedRead.noBlocks], 3), ([.failure, .noBlocks], 4), ([.failure, .failure, .noBlocks], 5),
-    ([.noBlocks, .failure, .noBlocks], 4),
-  ])
-  func aFailedReadDoesNotCountForAnUnknownBlock(answers: [FeedRead], total: Int) async {
-    let reads = ReadFeed(answers, unknownIntervals: Self.short)
+  @Test func eachRetryWaitsLonger() async {
+    let reads = ReadFeed([.failure], retries: [.milliseconds(10), .seconds(30)])
 
-    await reads.settled(at: total, unknown: unknown)
-
-    #expect(reads.readCount == total)
-  }
-
-  @Test func aTranscriptChangeStillGetsItsTwoReadsAfterAFailedOne() async {
-    let reads = ReadFeed([.blocks, .failure, .blocks], unknownIntervals: Self.short)
-    reads.feed.show(unknown: [], showsMermaid: true)
-    reads.feed.fetch()
-    await settle { reads.readCount == 1 }
-
-    reads.feed.transcriptChanged()
-    await reads.settled(at: 4, unknown: [])
-
-    #expect(reads.readCount == 4)
-  }
-
-  /// sbd can be down for hours, and each refresh of the screen asks the feed again.
-  @Test(arguments: [unknown, [[String]]()])
-  func readsThatKeepFailingStop(rows: [[String]]) async {
-    let reads = ReadFeed([.failure], unknownIntervals: Self.short)
-    reads.feed.show(unknown: rows, showsMermaid: true)
-    reads.feed.transcriptChanged()
-
-    await reads.settled(at: 3, unknown: rows)
-
-    #expect(reads.readCount == 3)
-  }
-
-  @Test func eachReadAfterAFailedOneWaitsLonger() async {
-    let reads = ReadFeed([.failure], unknownIntervals: [.milliseconds(10), .seconds(30), .seconds(30)])
-
-    await reads.settled(at: 2, unknown: unknown)
+    await reads.settled(at: 2)
 
     #expect(reads.readCount == 2)
+    let retries = BlockSourcesFeed { _ in }.retryIntervals
+    #expect(zip(retries, retries.dropFirst()).allSatisfy { $0 < $1 })
   }
 
   /// The hover buttons need the blocks at once when sbd is back.
   @Test func aHoverReadsRightAfterAFailedRead() async {
-    let reads = ReadFeed([.failure, .blocks], unknownIntervals: Array(repeating: .seconds(30), count: 3))
-    await reads.settled(at: 1, unknown: unknown)
+    let reads = ReadFeed([.failure, .blocks], retries: [.seconds(30)])
+    await reads.settled(at: 1)
     #expect(reads.readCount == 1)
 
     reads.feed.isHovered = true
@@ -169,18 +205,5 @@ private let changedRows: [([[String]], Int)] = {
     await settle { reads.readCount == 2 }
 
     #expect(reads.readCount == 2)
-  }
-
-  /// Three reads come for the rows at first. Rows below them can be more of the block or the prose of a reply that
-  /// streams, so they add one read. Rows of another block start again.
-  @Test(arguments: changedRows)
-  func newRowsOfAnUnknownBlockAddOneReadAndAnotherBlockStartsAgain(rows: [[String]], total: Int) async {
-    let reads = ReadFeed([.noBlocks], unknownIntervals: Self.short)
-    await reads.settled(at: 3, unknown: unknown)
-    #expect(reads.readCount == 3)
-
-    await reads.settled(at: total, unknown: rows)
-
-    #expect(reads.readCount == total)
   }
 }

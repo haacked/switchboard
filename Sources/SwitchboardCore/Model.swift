@@ -509,6 +509,9 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// True while a terminal shows the session's Claude pane.
   public var attached: Bool
   public var lastReply: String?
+  /// True when `lastReply` can lack text that the agent's terminal shows, as `SessionFacts.awaitsReply` says. Nil
+  /// otherwise.
+  public var awaitsReply: Bool?
   public var waits: [Wait]
   public var notes: [Note]
   /// Nil when the session has none.
