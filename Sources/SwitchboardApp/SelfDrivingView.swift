@@ -322,7 +322,7 @@ private struct ReportFooter: View {
           MissingCheckoutActions(repo: slug) {
             model.cloneAndStartReport(report, takeoverClaimId: takeover)
           } start: {
-            model.startReportSession(report, path: $0, takeoverClaimId: takeover)
+            model.startReportSession(report, on: .mac(folder: $0), takeoverClaimId: takeover)
           }
         }
       }
@@ -393,7 +393,7 @@ private struct ReportFooter: View {
   }
 
   private func startInChosenFolder() {
-    if let path = chooseCheckout() { model.startReportSession(report, path: path) }
+    if let path = chooseCheckout() { model.startReportSession(report, on: .mac(folder: path)) }
   }
 }
 

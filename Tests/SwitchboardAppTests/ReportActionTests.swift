@@ -455,7 +455,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
     let model = try await runnable(sbd)
 
-    model.startReportSession(first, path: "/tmp/posthog", group: "g1")
+    model.startReportSession(first, on: .mac(folder: "/tmp/posthog"), group: "g1")
     await sbd.sent.wait(for: "selfdriving-start")
 
     #expect(args(sbd, "selfdriving-start") == [["id": .string(first.id), "path": "/tmp/posthog", "group": "g1"]])
@@ -484,7 +484,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     await sbd.sent.wait(for: "selfdriving-start")
     #expect(model.reportActions[first.id] == .starting(.start))
     model.startReportSession(first)
-    model.startReportSession(first, path: "/tmp/posthog")
+    model.startReportSession(first, on: .mac(folder: "/tmp/posthog"))
     await grace()
     sbd.startGate?.signal()
     await settle { model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name) }
@@ -797,7 +797,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     await settle { model.reportActions[first.id] == .failed(.start, missingCheckout) }
     sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
 
-    model.startReportSession(first, path: "/Users/me/dev/posthog")
+    model.startReportSession(first, on: .mac(folder: "/Users/me/dev/posthog"))
     await settle { model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name) }
 
     #expect(
@@ -870,7 +870,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let report = slugless(slug)
     let model = try await runnable(sbd, report)
 
-    model.startReportSession(report, path: "/Users/me/dev/chosen")
+    model.startReportSession(report, on: .mac(folder: "/Users/me/dev/chosen"))
     await sbd.sent.wait(for: "selfdriving-start")
 
     #expect(args(sbd, "selfdriving-start") == [["id": .string(report.id), "path": "/Users/me/dev/chosen"]])
@@ -986,9 +986,9 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let report = slugless(nil)
     let model = try await runnable(sbd, report)
     sbd.reply("selfdriving-report", try JSON(encoding: reportDetailFixture(report, workState: "working")))
-    model.startReportSession(report, path: "/Users/me/dev/earlier")
+    model.startReportSession(report, on: .mac(folder: "/Users/me/dev/earlier"))
     await settle { model.reportActions[report.id] == .held(teammate) }
-    model.reportPaths[report.id] = nil
+    model.reportTargets[report.id] = nil
     sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
 
     model.confirmTakeover(of: report) { chosen }
@@ -1121,7 +1121,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     sbd.reply("selfdriving-start", try JSON(encoding: SelfDrivingStart(heldBy: teammate)))
     let model = try await runnable(sbd)
     sbd.reply("selfdriving-report", try JSON(encoding: reportDetailFixture(first, workState: "working")))
-    model.startReportSession(first, path: "/Users/me/dev/posthog")
+    model.startReportSession(first, on: .mac(folder: "/Users/me/dev/posthog"))
     await settle { model.reportActions[first.id] == .held(teammate) }
     sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
 
@@ -1140,7 +1140,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let report = slugless(nil)
     let model = try await runnable(sbd, report)
     sbd.reply("selfdriving-report", try JSON(encoding: reportDetailFixture(report, workState: "working")))
-    model.startReportSession(report, path: "/Users/me/dev/chosen")
+    model.startReportSession(report, on: .mac(folder: "/Users/me/dev/chosen"))
     await settle { model.reportActions[report.id] == .held(teammate) }
 
     model.startReportSession(report, takeoverClaimId: teammate.claimId)
@@ -1154,7 +1154,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let sbd = FakeSelfDrivingSbd()
     sbd.refuse("selfdriving-start", missingCheckout)
     let model = try await runnable(sbd)
-    model.startReportSession(first, path: "/Users/me/dev/posthog")
+    model.startReportSession(first, on: .mac(folder: "/Users/me/dev/posthog"))
     await settle { model.reportActions[first.id] == .failed(.start, missingCheckout) }
 
     model.startReportSession(first)
@@ -1204,7 +1204,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let (model, sbd, claim) = try await takeoverMissingCheckout()
 
     model.cloneAndStartReport(first)
-    model.startReportSession(first, path: "/Users/me/dev/posthog")
+    model.startReportSession(first, on: .mac(folder: "/Users/me/dev/posthog"))
     await grace()
 
     #expect(!model.showsStart(for: first.id))
@@ -1218,7 +1218,8 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let (model, sbd, claim) = try await takeoverMissingCheckout()
     sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
 
-    model.startReportSession(first, path: "/Users/me/dev/posthog", takeoverClaimId: model.failedTakeover(of: first.id))
+    model.startReportSession(
+      first, on: .mac(folder: "/Users/me/dev/posthog"), takeoverClaimId: model.failedTakeover(of: first.id))
     await settle { model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name) }
 
     let retry = try #require(args(sbd, "selfdriving-start").last)

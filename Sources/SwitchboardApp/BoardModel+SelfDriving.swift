@@ -49,6 +49,12 @@ enum ReportAction: Equatable {
   }
 }
 
+/// Where a report's session starts.
+enum ReportTarget: Equatable {
+  /// This Mac, in a worktree of the checkout in `folder`. Without a folder, sbd finds the repository's checkout.
+  case mac(folder: String?)
+}
+
 extension BoardModel {
   /// The shown P0 and P1 reports, which the list header counts in red.
   var urgentReportCount: Int { shownReports.filter { $0.priority == "P0" || $0.priority == "P1" }.count }
@@ -254,12 +260,12 @@ extension BoardModel {
   func confirmTakeover(of report: InboxReport, chooseFolder: () -> String?) {
     confirmingTakeover = nil
     guard let claim = offeredTakeover(for: report.id) else { return }
-    var path: String?
-    if reportNeedsFolder(report), reportPaths[report.id] == nil {
+    var target: ReportTarget?
+    if reportNeedsFolder(report), reportTargets[report.id] == nil {
       guard let chosen = chooseFolder() else { return }
-      path = chosen
+      target = .mac(folder: chosen)
     }
-    startReportSession(report, path: path, takeoverClaimId: claim)
+    startReportSession(report, on: target, takeoverClaimId: claim)
   }
 
   /// The confirmation's Cancel button, which sends nothing.
@@ -294,24 +300,31 @@ extension BoardModel {
   }
 
   /// Starts a local session on the report through sbd, which claims the report in PostHog first. The app sends only
-  /// the id, `path`, the project (`group`, else `reportGroup`), and `takeoverClaimId`, because sbd builds the
-  /// prompt from its own read. Without `takeoverClaimId`, it sends only when the pane offers Start. With it, it sends
+  /// the id, the target's folder, the project (`group`, else `reportGroup`), and `takeoverClaimId`, because sbd builds
+  /// the prompt from its own read. Without `takeoverClaimId`, it sends only when the pane offers Start. With it, it sends
   /// only when the pane shows another person's claim with that id, or when sbd refused the takeover of that claim
-  /// for a missing checkout. A takeover without `path` sends the folder that the report's last start sent, because
-  /// sbd resolves the checkout again. A report that needs a folder sends nothing without a path.
+  /// for a missing checkout. A takeover without `target` goes where the report's last start went, because
+  /// sbd resolves the checkout again. A report that needs a folder sends nothing without one.
   func startReportSession(
-    _ report: InboxReport, path: String? = nil, group: String? = nil, takeoverClaimId: String? = nil
+    _ report: InboxReport, on target: ReportTarget? = nil, group: String? = nil, takeoverClaimId: String? = nil
   ) {
     let id = report.id
-    let path = path ?? (takeoverClaimId == nil ? nil : reportPaths[id])
-    guard reportSession(for: id) == nil, path?.isEmpty == false || !reportNeedsFolder(report) else { return }
+    let target = target ?? (takeoverClaimId == nil ? nil : reportTargets[id]) ?? .mac(folder: nil)
+    guard reportSession(for: id) == nil, canStart(report, on: target) else { return }
     if let takeoverClaimId {
       guard [offeredTakeover(for: id), failedTakeover(of: id)].contains(takeoverClaimId) else { return }
     } else {
       guard showsStart(for: id) else { return }
     }
     begin(Self.startKind(takeoverClaimId), on: report)
-    sendStart(report, path: path, group: group, takeoverClaimId: takeoverClaimId)
+    sendStart(report, on: target, group: group, takeoverClaimId: takeoverClaimId)
+  }
+
+  /// Whether the target names all that sbd needs to find the report's checkout.
+  private func canStart(_ report: InboxReport, on target: ReportTarget) -> Bool {
+    switch target {
+    case .mac(let folder): folder?.isEmpty == false || !reportNeedsFolder(report)
+    }
   }
 
   /// Clones the report's repository with `issues-clone` into the first repo root, then starts the report there in
@@ -334,7 +347,7 @@ extension BoardModel {
           self.reportActions[id] = .failed(kind, "sbd's answer to the clone names no folder")
           return
         }
-        self.sendStart(report, path: path, group: nil, takeoverClaimId: takeoverClaimId)
+        self.sendStart(report, on: .mac(folder: path), group: nil, takeoverClaimId: takeoverClaimId)
       },
       failed: { self.reportActions[id] = .failed(kind, "\($0)") })
   }
@@ -343,13 +356,16 @@ extension BoardModel {
     takeoverClaimId.map(ReportAction.Kind.takeover) ?? .start
   }
 
-  private func sendStart(_ report: InboxReport, path: String?, group: String?, takeoverClaimId: String?) {
+  private func sendStart(_ report: InboxReport, on target: ReportTarget, group: String?, takeoverClaimId: String?) {
     let id = report.id
     let kind = Self.startKind(takeoverClaimId)
     var args: [String: JSON] = ["id": .string(id)]
-    if let path {
-      args["path"] = .string(path)
-      reportPaths[id] = path
+    switch target {
+    case .mac(let folder?):
+      args["path"] = .string(folder)
+      reportTargets[id] = target
+    case .mac(nil):
+      break
     }
     if let group = group ?? reportGroup(report) { args["group"] = .string(group) }
     if let takeoverClaimId { args["takeoverClaimId"] = .string(takeoverClaimId) }

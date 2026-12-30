@@ -451,8 +451,9 @@ final class BoardModel: ObservableObject {
   /// The project that the user picked for a report's Start, by report id. nil inside picks No Group. A report with no
   /// entry starts in `reportGroup`'s default.
   @Published var reportGroupPicks: [String: String?] = [:]
-  /// The folder that the last start of each report sent, by report id. A takeover sends it again.
-  var reportPaths: [String: String] = [:]
+  /// Where the last start of each report went, by report id. A takeover goes there again. A start on this Mac that names
+  /// no folder leaves the entry as it is.
+  var reportTargets: [String: ReportTarget] = [:]
   /// The report whose Take Over confirmation is on screen.
   @Published var confirmingTakeover: InboxReport?
   /// The work item sources, their lists, and what the user picked in their tabs.
