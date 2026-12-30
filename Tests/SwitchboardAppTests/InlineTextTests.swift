@@ -25,7 +25,7 @@ import Testing
     link.link = URL(string: "https://example.com/docs")
     var footnote = AttributedString("1")
     footnote.baselineOffset = 6
-    footnote.font = .caption2
+    footnote.font = TypeScale.sectionLabel.font
     var expected = AttributedString("Read ")
     expected += emphasis
     expected += AttributedString(", run ")

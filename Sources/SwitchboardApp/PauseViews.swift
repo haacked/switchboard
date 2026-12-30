@@ -160,7 +160,7 @@ struct PauseSummary: View {
     if let pause = session.pause {
       Text(pause.line(due: due)).lineLimit(lineLimit).textSelection(.enabled)
       if due == .answer, let url = pause.answer.flatMap({ URL(string: $0.link) }) {
-        Link("View the reply in Slack", destination: url)
+        Link("View the reply in Slack", destination: url).linkText()
       }
       if let held = session.heldMessages, held > 0 {
         Text(held == 1 ? "1 message waits for the resume" : "\(held) messages wait for the resume")

@@ -8,11 +8,11 @@ import Testing
   // The switch has no default, so a new PRStatus case fails to build until it gets a color here.
   func expected(_ status: PRStatus) -> Color {
     switch status {
-    case .approved: .green
-    case .changesRequested: .red
-    case .reviewRequired, .notApproved: .blue
-    case .merged: .purple
-    case .draft, .closed: .gray
+    case .approved: Hue.greenText
+    case .changesRequested: ProblemTone.failed.text
+    case .reviewRequired, .notApproved: Hue.blue
+    case .merged: Hue.purple
+    case .draft, .closed: Hue.gray
     }
   }
 
@@ -31,11 +31,12 @@ import Testing
 @Suite struct QueueBadgeColors {
   // nil is GitHub's merge queue.
   @Test(arguments: [
-    (TrunkQueueState?.some(.submitted), Color.purple), (.pending, .purple), (.testing, .purple), (.queued, .purple),
-    (.merged, .purple), (.unknown, .purple), (nil, .purple), (.passed, .green), (.failing, .red), (.removed, .red),
+    (TrunkQueueState?.some(.submitted), PRStatus.merged), (.pending, .merged), (.testing, .merged), (.queued, .merged),
+    (.merged, .merged), (.unknown, .merged), (nil, .merged), (.passed, .approved), (.failing, .changesRequested),
+    (.removed, .changesRequested),
   ])
-  func tintsTheQueueState(_ queue: TrunkQueueState?, _ color: Color) {
-    #expect(QueueBadge.color(for: queue) == color)
+  func tintsTheQueueState(_ queue: TrunkQueueState?, _ status: PRStatus) {
+    #expect(QueueBadge.color(for: queue) == status.color)
   }
 }
 

@@ -78,14 +78,14 @@ private struct FilterSection<Filter: KeyFilter>: View {
   var help: (FilterEntry) -> String
 
   var body: some View {
-    Text(heading).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+    Text(heading).font(.caption.weight(.semibold)).secondaryText()
       .padding(.horizontal, 8).padding(.vertical, 2)
     row(
       title: Filter.allTitle, count: entries.reduce(0) { $0 + $1.count }, needsYou: 0, checked: filter.isAll,
       help: "Don't filter by \(heading.lowercased())"
     ) { filter = Filter(keys: [String]()) }
     if entries.isEmpty {
-      Text(empty).font(.callout).foregroundStyle(.secondary).padding(8)
+      Text(empty).font(.callout).secondaryText().padding(8)
     }
     ForEach(entries) { entry in
       row(
@@ -104,9 +104,9 @@ private struct FilterSection<Filter: KeyFilter>: View {
         Spacer()
         if needsYou > 0 {
           Text("\(needsYou) need\(needsYou == 1 ? "s" : "") you").captionFont()
-            .foregroundStyle(AttentionState.needsYou.color)
+            .foregroundStyle(AttentionState.needsYou.badgeText)
         }
-        Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
+        Text("\(count)").monospacedDigit().secondaryText()
       }
     }
     .toggleStyle(.checkbox)
@@ -150,7 +150,7 @@ struct FilterBar: View {
           Text(Self.text(hidden: model.hiddenCount, scope: scope))
           if needYou > 0 {
             Text("\(needYou) of them need\(needYou == 1 ? "s" : "") you")
-              .foregroundStyle(AttentionState.needsYou.color)
+              .foregroundStyle(AttentionState.needsYou.badgeText)
           }
         }
         .captionFont()

@@ -13,41 +13,12 @@ extension View {
   }
 }
 
-extension AttentionState {
-  var color: Color {
-    switch self {
-    case .needsYou: .orange
-    case .readyToMerge: .mint
-    case .canContinue: .blue
-    case .readyForReview: .indigo
-    case .waiting: .purple
-    case .working: .green
-    case .done: .gray
-    case .stale: .brown
-    case .notStarted: .teal
-    }
-  }
-}
-
-extension PRStatus {
-  /// Review states are blue, not orange, because orange is the Needs you color on the Board.
-  var color: Color {
-    switch self {
-    case .approved: .green
-    case .changesRequested: .red
-    case .reviewRequired, .notApproved: .blue
-    case .merged: .purple
-    case .draft, .closed: .gray
-    }
-  }
-}
-
 /// The state's title in a capsule of its color.
 struct StateBadge: View {
   let state: AttentionState
 
   var body: some View {
-    Text(state.title).pill(state.color, size: .regular)
+    Text(state.title).pill(state)
   }
 }
 
@@ -211,7 +182,7 @@ struct ContentView: View {
   }
 }
 
-/// An orange strip across the pane with a warning and an optional button at its end.
+/// A yellow strip across the pane with a warning and an optional button at its end.
 struct WarningBanner<Action: View>: View {
   let text: String
   @ViewBuilder let action: () -> Action
@@ -223,13 +194,14 @@ struct WarningBanner<Action: View>: View {
 
   var body: some View {
     HStack {
-      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+      Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ProblemTone.warning.text)
       InlineText(plain: text).lineLimit(2).textSelection(.enabled)
       Spacer()
       action()
     }
     .padding(8)
-    .background(.orange.opacity(0.12))
+    .foregroundStyle(Ink.primary)
+    .background(ProblemTone.warning.background)
   }
 }
 
@@ -250,6 +222,7 @@ struct Sidebar: View {
     let activeAccount = model.activeAccountFolder
     let removableSelection = model.showsMultiSelection ? model.removableSelectionCount : 0
     let groups = model.sidebarGroups
+    let selected = model.sidebarSelection.wrappedValue
     List(selection: model.sidebarSelection) {
       OperatorSection()
       ConversationsSection(activeAccount: activeAccount, removableSelection: removableSelection)
@@ -270,6 +243,7 @@ struct Sidebar: View {
             }
             .highlightRing(row.session.isHighlighted, cornerRadius: 4, outset: 2)
             .padding(.leading, CGFloat(row.depth) * 14).tag(row.id)
+            .sidebarRowChrome(selected: selected.contains(row.id))
             .contextMenu { SessionMenuItems(session: row.session, removableSelection: removableSelection) }
           }
         } header: {
@@ -277,11 +251,13 @@ struct Sidebar: View {
             Text(group.key.title)
             Spacer()
             if group.key == .state(.done) { DeleteAllDoneButton() }
-            Text("\(group.rows.count)").foregroundStyle(.secondary)
+            Text("\(group.rows.count)").monospacedDigit()
           }
+          .sectionLabel()
         }
       }
     }
+    .scrollContentBackground(.hidden)
     .focused($focused)
     .onKeyPress(keys: [.return]) { press in
       guard NavKey.action(press.key, modifiers: press.modifiers) == .open, model.selection != nil else {
@@ -345,7 +321,9 @@ struct Sidebar: View {
         .accessibilityIdentifier("sidebar-new-group")
         RemovalStatusView()
       }
+      .background(Surface.list)
     }
+    .appSurface(Surface.list)
   }
 
   private func expanded(_ key: BoardModel.SidebarGroup.Key) -> Binding<Bool> {
@@ -458,16 +436,11 @@ struct SessionRow: View {
 
   var body: some View {
     HStack(alignment: .top, spacing: 8) {
-      Circle()
-        .fill(session.state.color)
-        .frame(width: 8, height: 8)
-        .opacity(session.live ? 1 : 0.35)
-        .padding(.top, 5)
-        .help(
-          session.waitsToStart
-            ? "not started"
-            : !session.runsClaude
-              ? "docket review" : "\(session.runningAgent.rawValue) is \(session.live ? "running" : "stopped")")
+      StateGlyph(state: session.state, stopped: Self.agentStopped(session))
+        .padding(.top, 2)
+        .help(Self.agentStatus(session))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.agentStatus(session))
       VStack(alignment: .leading, spacing: 2) {
         HStack {
           Text(session.name).fontWeight(.medium).lineLimit(1)
@@ -505,6 +478,15 @@ struct SessionRow: View {
     .padding(.vertical, 2)
     .hoverCard(session, activeAccount: activeAccount, card: hoverCard)
     .highlightAccessibility(session.isHighlighted)
+  }
+
+  /// A follow-up that hasn't started and a docket review have no agent to stop.
+  static func agentStopped(_ s: SessionSummary) -> Bool { !s.live && !s.waitsToStart && s.runsClaude }
+
+  static func agentStatus(_ s: SessionSummary) -> String {
+    if s.waitsToStart { return "not started" }
+    if !s.runsClaude { return "docket review" }
+    return "\(s.runningAgent.rawValue) is \(s.live ? "running" : "stopped")"
   }
 
   /// Text truncates at its end. The reason therefore truncates before the repo does.
@@ -928,7 +910,7 @@ private struct DoneFooter: View {
           HStack {
             HStack {
               Text("Done and merged").fontWeight(.semibold)
-              Text("\(collapsed.count)").foregroundStyle(.secondary).monospacedDigit()
+              Text("\(collapsed.count)").secondaryText().monospacedDigit()
             }
             .accessibilityElement(children: .combine)
             DeleteAllDoneButton()
@@ -1132,7 +1114,7 @@ extension View {
   func capsuleBadge() -> some View {
     lineLimit(1)
       .fixedSize()
-      .pill(.secondary)
+      .grayPill()
   }
 }
 
@@ -1189,7 +1171,7 @@ struct BoardCard: View {
         VStack(alignment: .leading, spacing: 4) {
           HStack {
             if AttentionState.inbox.contains(s.state) {
-              Circle().fill(s.state.color).frame(width: 8, height: 8).help(s.state.title)
+              StateGlyph(state: s.state).help(s.state.title)
             }
             Text(s.name).fontWeight(.medium).lineLimit(1)
             HostBadge(session: s)

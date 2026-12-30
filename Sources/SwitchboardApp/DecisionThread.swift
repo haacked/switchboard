@@ -90,7 +90,7 @@ struct DecisionThread: View {
       if exchange.pending {
         HStack(spacing: 6) {
           ProgressView().controlSize(.small)
-          Text("Claude is answering…").foregroundStyle(.secondary)
+          Text("Claude is answering…").secondaryText()
         }
       } else if let reply = exchange.reply {
         MarkdownView(text: reply).font(.callout)

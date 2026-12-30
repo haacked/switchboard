@@ -65,7 +65,7 @@ struct MergeNote: View {
 
   var body: some View {
     if let error = session.mergeError {
-      CaptionNote(text: error, icon: "exclamationmark.triangle", style: .red)
+      CaptionNote(text: error, icon: "exclamationmark.triangle", style: ProblemTone.failed.text)
     }
   }
 }

@@ -137,6 +137,28 @@ import Testing
     #expect(child.backgroundColor == Self.white)
   }
 
+  /// SwiftUI draws a colored symbol as a template image that the layer multiplies by the color.
+  @MainActor @Test func drawsATemplateImageInItsLayersColorAndPutsItBack() throws {
+    let context = try #require(
+      CGContext(
+        data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+        bitmapInfo: CGImageAlphaInfo.none.rawValue))
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+    let image = try #require(context.makeImage())
+    let symbol = CALayer()
+    symbol.contents = image
+    symbol.setValue(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), forKey: "contentsMultiplyColor")
+
+    let restore = Snapshot.applyVibrancy(symbol)
+
+    let drawn = try #require(symbol.contents) as! CGImage
+    let color = try #require(NSBitmapImageRep(cgImage: drawn).colorAt(x: 0, y: 0))
+    #expect(color.redComponent > 0.9 && color.greenComponent < 0.2 && color.blueComponent < 0.2, "\(color)")
+    restore()
+    #expect(try #require(symbol.contents) as AnyObject === image)
+  }
+
   @MainActor @Test func keepsFilteredContentsThatAreNotATintedImage() throws {
     let context = try #require(
       CGContext(

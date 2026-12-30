@@ -97,7 +97,7 @@ private struct RemovalStatusButton: View {
           Text(status.title)
           Spacer(minLength: 4)
           if status.warning {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(ProblemTone.warning.text)
               .accessibilityLabel("A delete left something behind")
           }
         }

@@ -531,7 +531,10 @@ enum Snapshot {
     let rect = part.convert(visible, from: view).intersection(part.bounds)
     guard !rect.isEmpty, let image = part.bitmapImageRepForCachingDisplay(in: rect) else { return }
     part.cacheDisplay(in: rect, to: image)
-    image.draw(in: unflipped(part.convert(rect, to: view), in: view))
+    // `draw(in:)` copies, so a clear part of the image would erase the surface that the view shows there.
+    image.draw(
+      in: unflipped(part.convert(rect, to: view), in: view), from: .zero, operation: .sourceOver, fraction: 1,
+      respectFlipped: false, hints: nil)
   }
 
   /// A selected row draws its highlight with a visual effect view, which `cacheDisplay` draws black. This draws the
@@ -543,6 +546,8 @@ enum Snapshot {
     for subview in row.subviews where !(subview is NSVisualEffectView) && subview.frame != row.bounds {
       draw(subview, within: visible, in: view)
     }
+    // A `listRowBackground` sits above the highlight and covers it.
+    if row.subviews.contains(where: { String(describing: type(of: $0)).hasPrefix("NSHostingView") }) { return }
     let color: NSColor =
       row.isEmphasized ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor
     let dark = row.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -580,10 +585,16 @@ enum Snapshot {
           layer.borderColor = apply(matrix, to: color)
           restores.append { layer.borderColor = color }
         }
-        if let contents = layer.contents as? NSObject, let image = tinted(contents, through: matrix) {
+        if let contents = layer.contents as? NSObject,
+          let image = tinted(contents, through: matrix)
+        {
           layer.contents = image
           restores.append { layer.contents = contents }
         }
+      } else if let image = multiplied(layer) {
+        let contents = layer.contents
+        layer.contents = image
+        restores.append { layer.contents = contents }
       }
       layer.sublayers?.forEach(visit)
     }
@@ -626,12 +637,27 @@ enum Snapshot {
       let tint = contents.perform(NSSelectorFromString("tint"))?.takeUnretainedValue(),
       CFGetTypeID(tint) == CGColor.typeID
     else { return nil }
-    let template = image as! CGImage
+    return filled(image as! CGImage, with: apply(matrix, to: tint as! CGColor))
+  }
+
+  /// The layer's template image in the color that the window server multiplies it by, or nil for a layer without
+  /// both. SwiftUI draws a colored symbol this way, and `cacheDisplay` leaves the color out.
+  private static func multiplied(_ layer: CALayer) -> CGImage? {
+    guard let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID,
+      let color = layer.value(forKey: "contentsMultiplyColor"), CFGetTypeID(color as CFTypeRef) == CGColor.typeID
+    else { return nil }
+    let image = contents as! CGImage
+    guard image.colorSpace?.model == .monochrome else { return nil }
+    return filled(image, with: color as! CGColor)
+  }
+
+  /// `template` with every pixel in `color` and its own alpha.
+  private static func filled(_ template: CGImage, with color: CGColor) -> CGImage? {
     let rect = CGRect(x: 0, y: 0, width: template.width, height: template.height)
     guard let context = bitmapContext(width: template.width, height: template.height) else { return nil }
     context.draw(template, in: rect)
     context.setBlendMode(.sourceIn)
-    context.setFillColor(apply(matrix, to: tint as! CGColor))
+    context.setFillColor(color)
     context.fill(rect)
     return context.makeImage()
   }

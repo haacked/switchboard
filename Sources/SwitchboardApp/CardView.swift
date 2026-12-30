@@ -299,7 +299,7 @@ struct CardView: View {
           HStack(spacing: 6) {
             if let header = q.header {
               InlineText(plain: header)
-                .pill(AttentionState.needsYou.color, size: .regular, plainText: true)
+                .pill(.needsYou)
             }
             InlineText(plain: q.question).fontWeight(.medium)
             if q.multiSelect { Text("pick any").secondaryCaption() }
@@ -454,7 +454,7 @@ struct ToolInputBox: View {
     VStack(alignment: .leading, spacing: 6) {
       if markdown != nil {
         Button(showsRaw ? "Show formatted" : "Show raw input") { showsRaw.toggle() }
-          .buttonStyle(.link)
+          .linkButton()
           .accessibilityHint(
             showsRaw ? "Draws the call's text as formatted Markdown" : "Shows the call's whole input as JSON")
       }

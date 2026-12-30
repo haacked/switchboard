@@ -42,11 +42,12 @@ struct ConversationListSection: View {
 
   var body: some View {
     let c = Conversations.sidebar(sessions)
+    let selected = model.sidebarSelection.wrappedValue
     Section {
-      ForEach(c.pinned + c.active) { row($0) }
+      ForEach(c.pinned + c.active) { row($0, selected: selected.contains($0.id)) }
       if !c.archived.isEmpty {
         DisclosureGroup(isExpanded: $archive) {
-          ForEach(c.archived) { row($0) }
+          ForEach(c.archived) { row($0, selected: selected.contains($0.id)) }
         } label: {
           CountedTitle(title: "Archive", count: c.archived.count).foregroundStyle(.secondary)
         }
@@ -63,13 +64,15 @@ struct ConversationListSection: View {
         .help(newHelp)
         .accessibilityLabel(newLabel)
       }
+      .sectionLabel()
     }
   }
 
-  private func row(_ s: SessionSummary) -> some View {
+  private func row(_ s: SessionSummary, selected: Bool) -> some View {
     ConversationRow(session: s, title: rowTitle(s), activeAccount: activeAccount, hoverCard: model.hoverCard)
       .clickAnchor(s.id)
       .tag(s.id)
+      .sidebarRowChrome(selected: selected)
       .contextMenu {
         SessionMenuItems(session: s, removableSelection: removableSelection) {
           Button(s.pinned == true ? "Unpin" : "Pin") { model.setPinned(s.id, s.pinned != true) }
@@ -92,12 +95,7 @@ struct ConversationRow: View {
     let unread = (session.activity?.unread ?? 0) > 0
     let pinned = session.pinned == true
     HStack(alignment: .top, spacing: 6) {
-      Circle()
-        .fill(Color.accentColor)
-        .frame(width: 8, height: 8)
-        .opacity(unread ? 1 : 0)
-        .padding(.top, 5)
-        .accessibilityHidden(true)
+      UnreadDot(shown: unread).padding(.top, 5)
       VStack(alignment: .leading, spacing: 2) {
         HStack(spacing: 4) {
           Text(title).fontWeight(unread ? .semibold : .medium).lineLimit(1)

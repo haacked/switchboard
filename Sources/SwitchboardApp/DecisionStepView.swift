@@ -37,7 +37,7 @@ struct DecisionStepView: View {
     VStack(alignment: .leading, spacing: 12) {
       if !list.newer.isEmpty, !finishingFirst { newerBanner() }
       DecisionDots(list: list, current: current) { step = $0 }
-      Divider()
+      Divider().surfaceLine()
       if let decision {
         decisionBody(decision)
       } else {
@@ -109,7 +109,7 @@ struct DecisionStepView: View {
         HStack(alignment: .top, spacing: 0) {
           decisionColumn(decision).frame(maxWidth: .infinity, alignment: .leading)
           HStack(alignment: .top, spacing: 0) {
-            Divider().padding(.horizontal, 12)
+            Divider().surfaceLine().padding(.horizontal, 12)
             thread
           }
           .frame(width: DecisionThread.width, alignment: .leading)
@@ -117,7 +117,7 @@ struct DecisionStepView: View {
       case .under:
         VStack(alignment: .leading, spacing: 12) {
           decisionColumn(decision)
-          Divider()
+          Divider().surfaceLine()
           thread
         }
       }
@@ -128,11 +128,12 @@ struct DecisionStepView: View {
   private func decisionColumn(_ decision: PendingDecision) -> some View {
     let answer = list.answer(decision.number)
     return VStack(alignment: .leading, spacing: 8) {
-      InlineText(plain: decision.header).font(.headline).textSelection(.enabled)
-      InlineText(plain: decision.question).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+      InlineText(plain: decision.header).fontWeight(.semibold).textSelection(.enabled)
+      InlineText(plain: decision.question).font(TypeScale.question.font).textSelection(.enabled).fixedSize(
+        horizontal: false, vertical: true)
       if let context = decision.context, !context.isEmpty {
         DisclosureGroup("More from the reply") {
-          InlineText(plain: context).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+          InlineText(plain: context).font(TypeScale.summary.font).foregroundStyle(.secondary).textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 4)
@@ -234,11 +235,11 @@ struct DecisionStepView: View {
       DecisionList.text(of: $0, for: d, skip: "Not decided", recommended: " (recommended)", period: false)
     }
     return HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text("\(d.number)").monospacedDigit().foregroundStyle(.secondary)
+      Text("\(d.number)").monospacedDigit().secondaryText()
       VStack(alignment: .leading, spacing: 2) {
         InlineText(plain: d.header).fontWeight(.medium)
         InlineText(plain: answer ?? "(unanswered)").font(.callout)
-          .foregroundStyle(answer == nil ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+          .foregroundStyle(answer == nil ? .primary : .secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
       .textSelection(.enabled)
@@ -377,7 +378,7 @@ struct DecisionDots: View {
         .help("Every answer and Submit (R)")
         .accessibilityAddTraits(current == .review ? .isSelected : [])
       if let title {
-        Text(title).font(.callout).foregroundStyle(.secondary).padding(.leading, 4).accessibilityHidden(true)
+        Text(title).font(.callout).secondaryText().padding(.leading, 4).accessibilityHidden(true)
       }
     }
   }
@@ -411,18 +412,19 @@ struct DecisionDots: View {
     } label: {
       ZStack {
         if answer == nil {
-          Circle().strokeBorder(Color.secondary, lineWidth: 1.5)
+          Circle().strokeBorder(Ink.secondary, lineWidth: 1.5)
         } else if answer?.skip == true {
-          Circle().strokeBorder(Color.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
+          Circle().strokeBorder(Ink.secondary, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2]))
         } else {
-          Circle().fill(Color.accentColor)
+          Circle().fill(Surface.accent)
         }
         Text("\(d.number)").captionFont(.bold).monospacedDigit()
-          .foregroundStyle(answer != nil && answer?.skip != true ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+          .foregroundStyle(
+            answer != nil && answer?.skip != true ? AnyShapeStyle(Ink.onAccent) : AnyShapeStyle(.primary))
       }
       .frame(width: Self.size, height: Self.size)
       .padding(3)
-      .overlay(Circle().strokeBorder(here ? Color.accentColor : .clear, lineWidth: 2))
+      .overlay(Circle().strokeBorder(here ? Surface.accent : .clear, lineWidth: 2))
       .overlay(alignment: .topTrailing) { threadMark(mark).offset(x: 4, y: -2) }
       .contentShape(Circle())
     }
@@ -437,7 +439,7 @@ struct DecisionDots: View {
   private func threadMark(_ mark: DecisionThreadMark?) -> some View {
     switch mark {
     case .asked:
-      Image(systemName: "bubble.left.fill").font(.system(size: 9)).foregroundStyle(.secondary)
+      Image(systemName: "bubble.left.fill").font(.system(size: 11)).foregroundStyle(.secondary)
         .padding(1).background(Circle().fill(.background))
     case .answering:
       ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 14, height: 14)

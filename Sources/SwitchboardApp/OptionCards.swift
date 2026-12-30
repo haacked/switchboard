@@ -3,7 +3,7 @@ import SwitchboardCore
 
 /// The box of an option: a rounded rectangle like a callout's, in neutral
 /// colors so that it never reads as a warning or a note. A prominent box is
-/// filled with the accent color. A ticked box has an accent border.
+/// filled with `Surface.accent`. A ticked box has an accent border.
 struct OptionCardChrome<Content: View>: View {
   var prominent = false
   var ticked = false
@@ -19,7 +19,10 @@ struct OptionCardChrome<Content: View>: View {
     content
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .foregroundStyle(prominent ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+      .foregroundStyle(
+        prominent ? Ink.onAccent : Ink.primary, prominent ? Ink.onAccent : Ink.secondary,
+        prominent ? Ink.onAccent : Ink.tertiary
+      )
       // The opaque base keeps the box neutral inside a tinted card, such as a held question's.
       .background(shape.fill(fill).background(shape.fill(.background)))
       .overlay(shape.strokeBorder(border, lineWidth: ticked ? 1.5 : 1))
@@ -31,13 +34,13 @@ struct OptionCardChrome<Content: View>: View {
 
   private var fill: Color {
     let lit = isEnabled && (pressed || hovering)
-    if prominent { return Color.accentColor.opacity(pressed ? 0.75 : lit ? 0.88 : 1) }
+    if prominent { return Surface.accent.opacity(pressed ? 0.75 : lit ? 0.88 : 1) }
     return Color.primary.opacity(pressed ? 0.12 : lit ? 0.08 : 0.04)
   }
 
   private var border: Color {
     if prominent { return .clear }
-    if ticked { return .accentColor }
+    if ticked { return Surface.accent }
     return Color.primary.opacity(isEnabled && hovering ? 0.3 : 0.18)
   }
 }
@@ -109,7 +112,7 @@ struct OptionCardLabel: View {
 
   private func pickMark(_ symbol: String, on: Bool) -> some View {
     Image(systemName: symbol).font(.body).foregroundStyle(
-      on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary)
+      on ? AnyShapeStyle(Surface.accent) : AnyShapeStyle(.secondary)
     )
     .accessibilityHidden(true)
   }

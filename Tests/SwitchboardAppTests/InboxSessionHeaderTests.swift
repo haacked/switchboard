@@ -144,7 +144,7 @@ private struct HostedDetail {
 
     let link = try #require(detail.hosted.prLinks.first?.frame)
     // The header has 12 pt of padding on each side.
-    let whole = NSHostingController(rootView: Text(verbatim: line).font(.caption))
+    let whole = NSHostingController(rootView: Text(verbatim: line).font(TypeScale.secondary.font))
       .sizeThatFits(in: CGSize(width: width - 24, height: .greatestFiniteMagnitude))
     #expect(link.height >= whole.height - 1, "\(link.height) pt of \(whole.height)")
     #expect(link.width >= whole.width - 1, "\(link.width) pt of \(whole.width)")

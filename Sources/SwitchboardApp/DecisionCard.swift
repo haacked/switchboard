@@ -27,28 +27,31 @@ struct DecisionCard: View {
       VStack(alignment: .leading, spacing: 8) {
         SectionTitle(text: "Summary")
         let text = Self.summaryText(item, reply: reply)
-        switch Self.summaryLayout(summary: text, callouts: item.callouts, listOpen: list != nil) {
-        case .firstLine:
-          // The line can cut a quote short. Its button copies the whole quote.
-          if let line = text.split(separator: "\n").first {
-            HStack(alignment: .top, spacing: 8) {
-              MarkdownView(text: String(line))
-              if let quote = MarkdownView.firstQuote(text) { DraftCopyButton.quote(quote.blocks, alert: quote.alert) }
+        Group {
+          switch Self.summaryLayout(summary: text, callouts: item.callouts, listOpen: list != nil) {
+          case .firstLine:
+            // The line can cut a quote short. Its button copies the whole quote.
+            if let line = text.split(separator: "\n").first {
+              HStack(alignment: .top, spacing: 8) {
+                MarkdownView(text: String(line))
+                if let quote = MarkdownView.firstQuote(text) { DraftCopyButton.quote(quote.blocks, alert: quote.alert) }
+              }
             }
+          case .columns:
+            SummaryCalloutColumns {
+              MarkdownView(text: text).environment(\.markdownQuoteCopy, true)
+              callouts
+            }
+          case .stack:
+            if !text.isEmpty { MarkdownView(text: text).environment(\.markdownQuoteCopy, true) }
+            if !item.callouts.isEmpty { callouts }
           }
-        case .columns:
-          SummaryCalloutColumns {
-            MarkdownView(text: text).environment(\.markdownQuoteCopy, true)
-            callouts
+          switch reply.presentation {
+          case .collapsed: ReplyDisclosure(text: reply.text).id(item.ref)
+          case .none, .replacesSummary: EmptyView()
           }
-        case .stack:
-          if !text.isEmpty { MarkdownView(text: text).environment(\.markdownQuoteCopy, true) }
-          if !item.callouts.isEmpty { callouts }
         }
-        switch reply.presentation {
-        case .collapsed: ReplyDisclosure(text: reply.text).id(item.ref)
-        case .none, .replacesSummary: EmptyView()
-        }
+        .font(TypeScale.summary.font)
       }
       if !item.details.overdueWaits.isEmpty,
         let holder = Self.waitPanelSession(item, on: session, sessions: model.allSessions)
@@ -72,7 +75,7 @@ struct DecisionCard: View {
         } else if session.decisionsSent == true, session.decisionsDelivery == .unknown {
           ResendDecisions(session: session)
         } else if session.decisionsSent == true {
-          Text("Sent your answers. The session gets them as its next prompt.").foregroundStyle(.secondary)
+          Text("Sent your answers. The session gets them as its next prompt.").secondaryText()
         }
         actions(reply.presentation)
       }
@@ -176,9 +179,10 @@ struct DecisionCard: View {
   private var header: some View {
     HStack(alignment: .firstTextBaseline, spacing: 8) {
       // A rule title can reach 100 characters, so it wraps.
-      InlineText(plain: session.inboxTitle).font(.title3.bold()).textSelection(.enabled)
+      InlineText(plain: session.inboxTitle)
+        .font((session.stepList == nil ? TypeScale.question : .name).font).textSelection(.enabled)
         .fixedSize(horizontal: false, vertical: true)
-      Text(item.kind.rawValue).pill(session.state.color, size: .regular)
+      Text(item.kind.rawValue).pill(session.state)
         .fixedSize()
         .accessibilityLabel("Kind: \(item.kind.rawValue)")
       NotesButton(session: session).fixedSize()
@@ -265,7 +269,7 @@ struct RefusalLabel: View {
       } icon: {
         Image(systemName: "exclamationmark.triangle.fill")
       }
-      .foregroundStyle(.red).font(.callout)
+      .foregroundStyle(ProblemTone.failed.text).font(.callout)
       .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
     }
@@ -371,9 +375,9 @@ struct CalloutView: View {
 
   static func style(_ kind: Callout.Kind) -> (icon: String, color: Color) {
     switch kind {
-    case .warning: return ("exclamationmark.triangle.fill", .orange)
-    case .decision: return ("arrow.triangle.branch", .purple)
-    case .info: return ("info.circle.fill", .blue)
+    case .warning: return ("exclamationmark.triangle.fill", ProblemTone.warning.text)
+    case .decision: return ("arrow.triangle.branch", Ink.secondary)
+    case .info: return ("info.circle.fill", Hue.blue)
     }
   }
 
@@ -402,7 +406,7 @@ struct SectionTitle: View {
   let text: String
 
   var body: some View {
-    Text(text).font(.headline).accessibilityAddTraits(.isHeader)
+    Text(text).sectionLabel().accessibilityAddTraits(.isHeader)
   }
 }
 
@@ -538,16 +542,16 @@ struct CardDetails: View {
               DisclosureGroup(isExpanded: $latestStepsOpen) {
                 transcript(context, title: nil).padding(.top, 4)
               } label: {
-                Text(Self.latestStepsTitle).captionFont(.bold).foregroundStyle(.secondary)
+                Text(Self.latestStepsTitle).sectionLabel()
               }
             }
           case .pullRequest:
             if let pr = session.pr, let titled = SessionInfo(session: session).titledPR {
               CaptionedSection(caption: "Pull request") {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                  if let url = titled.url { Link(destination: url) { titled.label } } else { titled.label }
+                  if let url = titled.url { Link(destination: url) { titled.label }.linkText() } else { titled.label }
                   TimelineView(.everyMinute) { _ in
-                    if let late = pr.lateReadText() { Text(late).foregroundStyle(.secondary) }
+                    if let late = pr.lateReadText() { Text(late).secondaryText() }
                   }
                 }
               }
@@ -604,10 +608,10 @@ struct CardDetails: View {
   private func transcript(_ context: ItemContext, title: String?) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline) {
-        if let title { Text(title).captionFont(.bold).foregroundStyle(.secondary) }
+        if let title { Text(title).sectionLabel() }
         Spacer()
         if session.transcriptTarget != nil {
-          Button("Open in transcript") { model.openTranscript(session) }.buttonStyle(.link).captionFont()
+          Button("Open in transcript") { model.openTranscript(session) }.linkButton().captionFont()
         }
       }
       if let caption = context.caption {
@@ -619,7 +623,7 @@ struct CardDetails: View {
             steps = Self.nextSteps(after: steps)
             model.loadItemContext(session.id, steps: steps)
           }
-          .buttonStyle(.link).captionFont()
+          .linkButton().captionFont()
         }
         ForEach(Array(Self.shownSteps(context.steps, shownReply: shownReply).enumerated()), id: \.offset) {
           index, step in
@@ -647,7 +651,7 @@ struct CaptionedSection<Content: View>: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(caption).captionFont(.bold).foregroundStyle(.secondary)
+      Text(caption).sectionLabel()
       content
     }
   }
@@ -670,7 +674,7 @@ struct ReplyDisclosure: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       Button(open ? "Hide full reply" : "Read full reply") { open.toggle() }
-        .buttonStyle(.link)
+        .linkButton()
         .accessibilityHint(open ? "Hides the session's last reply" : "Shows the session's last reply here")
       if open { MarkdownView(text: text) }
     }

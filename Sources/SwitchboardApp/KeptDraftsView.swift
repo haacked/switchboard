@@ -156,9 +156,9 @@ struct KeptDraftView: View {
         }
       }
       WrappingRow(spacing: 8) {
-        if let url = MergeReviewPanel.link(draft.url) { Link("Open the thread", destination: url) }
+        if let url = MergeReviewPanel.link(draft.url) { Link("Open the thread", destination: url).linkText() }
         if posting {
-          Text("Posting…").foregroundStyle(.secondary)
+          Text("Posting…").secondaryText()
         } else {
           Button("Discard") { model.discardKeptDraft(draft) }
             .accessibilityLabel(labeled("Discard \(draft.noun)"))

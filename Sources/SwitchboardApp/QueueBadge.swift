@@ -13,7 +13,7 @@ struct QueueBadge: View {
     switch queue {
     case .passed: PRStatus.approved.color
     case .failing, .removed: PRStatus.changesRequested.color
-    case .submitted, .pending, .testing, .queued, .merged, .unknown, nil: AttentionState.waiting.color
+    case .submitted, .pending, .testing, .queued, .merged, .unknown, nil: Hue.purple
     }
   }
 

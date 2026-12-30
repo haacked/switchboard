@@ -1,0 +1,109 @@
+import AppKit
+import SwiftUI
+import SwitchboardCore
+import Testing
+
+@testable import SwitchboardApp
+
+extension RGB {
+  init(hex: Int) {
+    self.init(
+      red: Double(hex >> 16 & 0xff) / 255, green: Double(hex >> 8 & 0xff) / 255, blue: Double(hex & 0xff) / 255)
+  }
+
+  /// The color that `color` draws in `mode`.
+  init(_ color: SwiftUI.Color, in mode: Mode) {
+    var resolved = RGB.black
+    mode.appearance.performAsCurrentDrawingAppearance { resolved = RGB(NSColor(color)) }
+    self = resolved
+  }
+}
+
+struct TextPair: Sendable, CustomTestStringConvertible {
+  let testDescription: String
+  let text: SwiftUI.Color
+  let background: SwiftUI.Color
+
+  init(_ name: String, _ text: SwiftUI.Color, on background: SwiftUI.Color) {
+    testDescription = name
+    self.text = text
+    self.background = background
+  }
+
+  static let surfaces: [TextPair] = [("list", Surface.list), ("detail", Surface.detail)]
+    .flatMap { name, surface in
+      [
+        TextPair("primary on \(name)", Ink.primary, on: surface),
+        TextPair("secondary on \(name)", Ink.secondary, on: surface),
+        TextPair("tertiary on \(name)", Ink.tertiary, on: surface),
+      ]
+    }
+
+  static let chips = [
+    TextPair("primary on chip", Ink.primary, on: Surface.chip),
+    TextPair("secondary on chip", Ink.secondary, on: Surface.chip),
+    TextPair("primary on selection", Ink.primary, on: Surface.selection),
+    TextPair("secondary on selection", Ink.secondary, on: Surface.selection),
+    TextPair("text on accent", Ink.onAccent, on: Surface.accent),
+    TextPair("failed on detail", ProblemTone.failed.text, on: Surface.detail),
+    TextPair("warning on detail", ProblemTone.warning.text, on: Surface.detail),
+    TextPair("failed", ProblemTone.failed.text, on: ProblemTone.failed.background),
+    TextPair("warning", ProblemTone.warning.text, on: ProblemTone.warning.background),
+  ]
+
+  /// A sidebar row draws its PR number in the PR state's color.
+  static let prNumbers = PRStatus.allCases.map { TextPair("\($0.rawValue) PR", $0.color, on: Surface.list) }
+
+  static let badges = AttentionState.allCases.map {
+    TextPair("\($0.title) badge", $0.badgeText, on: $0.badgeBackground)
+  }
+
+  static let all = surfaces + chips + badges + prNumbers
+}
+
+@Suite struct TextContrast {
+  @Test(arguments: TextPair.all, Mode.allCases)
+  func textIsReadableOnItsBackground(pair: TextPair, mode: Mode) {
+    let background = RGB(pair.background, in: mode)
+    let ratio = RGB(pair.text, in: mode).contrast(with: background)
+
+    #expect(ratio >= 4.5, "\(pair.testDescription) in \(mode) has contrast \(ratio)")
+  }
+
+  // RGB blends a translucent color over black, so the ratios above hold only for opaque colors.
+  @Test(arguments: TextPair.all, Mode.allCases)
+  func bothColorsAreOpaque(pair: TextPair, mode: Mode) {
+    mode.appearance.performAsCurrentDrawingAppearance {
+      for color in [pair.text, pair.background] {
+        #expect(NSColor(color).usingColorSpace(.sRGB)?.alphaComponent == 1)
+      }
+    }
+  }
+}
+
+@Suite struct TypeScaleSteps {
+  // The switch has no default, so a new step fails to build until it gets a size here.
+  func expected(_ step: TypeScale) -> CGFloat {
+    switch step {
+    case .question: 20
+    case .name: 17
+    case .goal: 15
+    case .summary: 14
+    case .body: 13
+    case .secondary: 12
+    case .sectionLabel: 11
+    }
+  }
+
+  @Test(arguments: TypeScale.allCases)
+  func hasItsSize(step: TypeScale) {
+    #expect(step.size == expected(step))
+  }
+
+  @Test(arguments: [
+    (TypeScale.question, Font.Weight.semibold), (.name, .semibold), (.goal, .medium), (.sectionLabel, .semibold),
+  ])
+  func hasItsWeight(step: TypeScale, weight: Font.Weight) {
+    #expect(step.weight == weight)
+  }
+}

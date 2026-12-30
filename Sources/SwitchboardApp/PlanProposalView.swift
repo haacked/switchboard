@@ -50,8 +50,8 @@ struct PlanProposalCard: View {
       }
       VStack(alignment: .leading, spacing: 2) {
         ForEach(Array(proposal.edits.enumerated()), id: \.offset) { _, edit in
-          if let old = edit.old { line("- " + old, .red) }
-          line("+ " + edit.new, .green)
+          if let old = edit.old { line("- " + old, ProblemTone.failed.text) }
+          line("+ " + edit.new, Hue.greenText)
         }
       }
     }

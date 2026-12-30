@@ -279,6 +279,19 @@ struct BlendCase: Sendable, CustomTestStringConvertible {
     return canvas
   }
 
+  @Test func aClearScrollViewShowsTheSurfaceBehindIt() throws {
+    let canvas = Canvas(dark: false)
+    canvas.root.addSublayer(solid(canvas.view.bounds, white: 0.4))
+    let scroll = NSScrollView(frame: canvas.view.bounds)
+    scroll.drawsBackground = false
+    scroll.documentView = NSView(frame: canvas.view.bounds)
+    canvas.view.addSubview(scroll)
+
+    let rep = try canvas.cache()
+
+    #expect(matches(try canvas.pixel(rep, x: 60, fromTop: 30), try Canvas.gray(0.4, in: rep)))
+  }
+
   @Test func aPlusLayerInAScrollViewBlendsWhereTheScrollViewShowsIt() throws {
     let canvas = scrolledCanvas()
 

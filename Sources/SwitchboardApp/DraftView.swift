@@ -285,6 +285,7 @@ struct DraftReplyView: View {
       DraftQuote(text: text, plainOnly: DraftView.copiesPlain(draft))
       if let destination = URL(string: url) {
         Link(destination: destination) { Label("Posted to GitHub", systemImage: "checkmark.circle.fill") }
+          .linkText()
           .font(.callout)
       }
     }
@@ -313,7 +314,7 @@ struct DraftReplyView: View {
     author.link = URL(string: target.url)
     var line = AttributedString("Replies to ") + author + AttributedString(" \(target.place)")
     if !target.excerpt.isEmpty { line += AttributedString(": ‘\(target.excerpt)’") }
-    return Text(line).font(.callout).foregroundStyle(.secondary)
+    return Text(line).font(.callout).secondaryText()
       .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
   }
@@ -323,7 +324,7 @@ struct DraftReplyView: View {
       if mode == .posting {
         HStack(spacing: 6) {
           ProgressView().controlSize(.small)
-          Text("Posting…").foregroundStyle(.secondary)
+          Text("Posting…").secondaryText()
         }
         .accessibilityElement(children: .combine)
       }
@@ -342,7 +343,7 @@ struct DraftReplyView: View {
             target == nil ? "Reads the comment on GitHub again" : "Looks for the reply in the thread on GitHub")
       }
       if case .unknown(_, let thread) = mode, let destination = URL(string: thread) {
-        Link("Open the thread", destination: destination)
+        Link("Open the thread", destination: destination).linkText()
       }
       if mode.fieldEditable, field.text != draft.text {
         Button("Use the session's text") { field.text = draft.text }
@@ -356,7 +357,7 @@ struct DraftErrorLabel: View {
   let text: String
 
   var body: some View {
-    Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout)
+    Label(text, systemImage: "exclamationmark.triangle.fill").foregroundStyle(ProblemTone.failed.text).font(.callout)
       .fixedSize(horizontal: false, vertical: true)
       .textSelection(.enabled)
   }

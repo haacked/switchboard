@@ -145,7 +145,7 @@ extension MarkdownText {
     if !intent.isEmpty { part.inlinePresentationIntent = intent }
     if run.style.contains(.footnote) {
       part.baselineOffset = 6
-      part.font = .caption2
+      part.font = TypeScale.sectionLabel.font
     }
     if let link = (run.link ?? run.image).flatMap(URL.init(string:)) { part.link = link }
     return part

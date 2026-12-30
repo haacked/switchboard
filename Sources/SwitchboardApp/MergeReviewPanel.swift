@@ -257,7 +257,7 @@ private struct ApprovalRow: View {
       WrappingRow(spacing: 6) {
         InlineText(plain: approval.author, links: false).fontWeight(.semibold)
         if approval.bot == true { BotTag() }
-        Text(verbatim: approval.place).foregroundStyle(.secondary)
+        Text(verbatim: approval.place).secondaryText()
       }
       .font(.callout)
       if let body = approval.body {
@@ -272,7 +272,7 @@ private struct ApprovalRow: View {
             .lineLimit(1).truncationMode(.middle)
           InlineText(plain: note.excerpt, links: false).font(.callout).lineLimit(2).textSelection(.enabled)
           if let url = MergeReviewPanel.link(note.url) {
-            Link("Open on GitHub", destination: url).captionFont()
+            Link("Open on GitHub", destination: url).linkText().captionFont()
               .accessibilityLabel("Open on GitHub, \(approval.author)'s comment at \(note.place)")
           }
         }
@@ -284,7 +284,7 @@ private struct ApprovalRow: View {
           .secondaryCaption()
       }
       if let url = MergeReviewPanel.link(approval.url) {
-        Link("Open the review on GitHub", destination: url).captionFont()
+        Link("Open the review on GitHub", destination: url).linkText().captionFont()
           .accessibilityLabel("Open the review on GitHub, by \(approval.author)")
       }
     }
@@ -323,14 +323,14 @@ private struct ThreadRow: View {
       WrappingRow(spacing: 6) {
         InlineText(plain: thread.author, links: false)
         if thread.bot == true { BotTag() }
-        Text(verbatim: thread.replyLabel).foregroundStyle(.secondary)
+        Text(verbatim: thread.replyLabel).secondaryText()
       }
       .font(.callout)
       InlineText(plain: thread.excerpt, links: false).font(.callout).foregroundStyle(.secondary)
         .lineLimit(2)
         .textSelection(.enabled)
       if let url = MergeReviewPanel.link(thread.url) {
-        Link("Open on GitHub", destination: url).captionFont()
+        Link("Open on GitHub", destination: url).linkText().captionFont()
           .accessibilityLabel("Open on GitHub, \(thread.author)'s thread at \(thread.place)")
       }
       ForEach(drafts, id: \.number) { DraftEntry(session: session, item: item, draft: $0) }
