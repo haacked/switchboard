@@ -300,7 +300,7 @@ struct BlendCase: Sendable, CustomTestStringConvertible {
     let document = NSView(frame: canvas.view.bounds)
     document.wantsLayer = true
     let half = solid(document.bounds, white: 0)
-    half.backgroundColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.5)
+    half.opacity = 0.5
     document.layer?.addSublayer(half)
     scroll.documentView = document
     canvas.view.addSubview(scroll)

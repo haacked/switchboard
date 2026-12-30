@@ -53,8 +53,7 @@ import Testing
     let link = try #require(hosted.prLinks.first)
     #expect(link.label == PRLink.accessibilityLabel(line))
     // The header has 12 pt of padding on each side. The line wraps when it is wider than the rest.
-    let whole = NSHostingController(rootView: Text(verbatim: line).font(TypeScale.secondary.font))
-      .sizeThatFits(in: CGSize(width: DetailWidth.minimum - 24, height: .greatestFiniteMagnitude))
+    let whole = fittedSize(of: Text(verbatim: line).font(TypeScale.secondary.font), offered: DetailWidth.minimum - 24)
     let shown = try #require(link.frame)
     #expect(shown.width >= whole.width - 1, "\(shown.width) pt of \(whole.width)")
     #expect(shown.height >= whole.height - 1, "\(shown.height) pt of \(whole.height)")

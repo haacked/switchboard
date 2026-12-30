@@ -248,21 +248,17 @@ enum Snapshot {
       .map { content in view.subviews[(content + 1)...].filter { $0.frame == view.bounds }.compactMap(\.layer) } ?? []
     // `applyKnockouts` has already set its masks. A blend under one of them counts as masked.
     let blends = blendedLayers(in: view, overlays: overlays)
-    let showBlends = hide(blends)
+    let showBlends = hide(blends.map(\.layer))
     // `drawContents` draws each document, so a document drawn here too would show through its own translucent parts.
-    let documents = clips.map { clip in
-      let layer = clip.documentView?.layer
-      return (clip: clip, layer: layer, opacity: layer?.opacity ?? 1)
-    }
-    for document in documents { document.layer?.opacity = 0 }
+    let showDocuments = clips.map { hide([$0.documentView?.layer].compactMap { $0 }) }
     view.cacheDisplay(in: view.bounds, to: rep)
     NSGraphicsContext.saveGraphicsState()
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     // Each clip view comes before the ones inside it, whose documents are still hidden while it draws.
-    for document in documents {
-      document.layer?.opacity = document.opacity
-      drawContents(of: document.clip, in: view)
+    for (clip, showDocument) in zip(clips, showDocuments) {
+      showDocument()
+      drawContents(of: clip, in: view)
     }
     showBlends()
     // A blend adds to what is under it, so the background goes in first.
@@ -376,12 +372,12 @@ enum Snapshot {
     return (layer.sublayers ?? []).contains { draws($0, within: rect, root: root) }
   }
 
-  /// Sets each blended layer's opacity to 0, which leaves it out of `cacheDisplay`, and returns a function that puts
+  /// Sets each layer's opacity to 0, which leaves it out of `cacheDisplay`, and returns a function that puts
   /// the opacities back.
-  private static func hide(_ blends: [BlendedLayer]) -> () -> Void {
-    let opacities = blends.map(\.layer.opacity)
-    for blend in blends { blend.layer.opacity = 0 }
-    return { for (blend, opacity) in zip(blends, opacities) { blend.layer.opacity = opacity } }
+  private static func hide(_ layers: [CALayer]) -> () -> Void {
+    let opacities = layers.map(\.opacity)
+    for layer in layers { layer.opacity = 0 }
+    return { for (layer, opacity) in zip(layers, opacities) { layer.opacity = opacity } }
   }
 
   /// Draws `blend` into the current context with its blend mode, inside the part of the view where it shows.
