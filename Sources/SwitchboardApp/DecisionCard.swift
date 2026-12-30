@@ -27,32 +27,30 @@ struct DecisionCard: View {
       VStack(alignment: .leading, spacing: 8) {
         SectionTitle(text: "Summary")
         let text = Self.summaryText(item, reply: reply)
-        Group {
-          switch Self.summaryLayout(summary: text, callouts: item.callouts, listOpen: list != nil) {
-          case .firstLine:
-            // The line can cut a quote short. Its button copies the whole quote.
-            if let line = text.split(separator: "\n").first {
-              HStack(alignment: .top, spacing: 8) {
-                MarkdownView(text: String(line))
-                if let quote = MarkdownView.firstQuote(text) { DraftCopyButton.quote(quote.blocks, alert: quote.alert) }
-              }
+        switch Self.summaryLayout(summary: text, callouts: item.callouts, listOpen: list != nil) {
+        case .firstLine:
+          // The line can cut a quote short. Its button copies the whole quote.
+          if let line = text.split(separator: "\n").first {
+            HStack(alignment: .top, spacing: 8) {
+              MarkdownView(text: String(line))
+              if let quote = MarkdownView.firstQuote(text) { DraftCopyButton.quote(quote.blocks, alert: quote.alert) }
             }
-          case .columns:
-            SummaryCalloutColumns {
-              MarkdownView(text: text).environment(\.markdownQuoteCopy, true)
-              callouts
-            }
-          case .stack:
-            if !text.isEmpty { MarkdownView(text: text).environment(\.markdownQuoteCopy, true) }
-            if !item.callouts.isEmpty { callouts }
           }
-          switch reply.presentation {
-          case .collapsed: ReplyDisclosure(text: reply.text).id(item.ref)
-          case .none, .replacesSummary: EmptyView()
+        case .columns:
+          SummaryCalloutColumns {
+            MarkdownView(text: text).environment(\.markdownQuoteCopy, true)
+            callouts
           }
+        case .stack:
+          if !text.isEmpty { MarkdownView(text: text).environment(\.markdownQuoteCopy, true) }
+          if !item.callouts.isEmpty { callouts }
         }
-        .font(TypeScale.summary.font)
+        switch reply.presentation {
+        case .collapsed: ReplyDisclosure(text: reply.text).id(item.ref)
+        case .none, .replacesSummary: EmptyView()
+        }
       }
+      .font(TypeScale.summary.font)
       if !item.details.overdueWaits.isEmpty,
         let holder = Self.waitPanelSession(item, on: session, sessions: model.allSessions)
       {

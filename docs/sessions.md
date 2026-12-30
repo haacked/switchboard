@@ -6,7 +6,7 @@ In the app, press ⌘N to start a session. Pick a repository from the list of th
 
 ## State colors
 
-A mark before the name of each session shows its state in the sidebar, the Inbox, and session search. A solid dot means that you can act: orange for Needs you, green for Ready to merge, and blue for Claude can continue. A purple open ring means Working. The other states are gray and each has its own shape: a circle with a dot in it for Ready for review, a clock for Waiting, a check mark for Done, a moon for Stale, and a dashed circle for Not started. In the sidebar, a small gray square at the corner of the mark means that the session's agent is stopped, and the mark's tooltip says so. The Board tints each card in the state's color. Red and yellow mark problems.
+A mark before the name of each session shows its state in the sidebar, the Inbox, session search, and Recent Places. A solid dot means that you can act: orange for Needs you, green for Ready to merge, and blue for Claude can continue. A purple open ring means Working. The other states are gray and each has its own shape: a circle with a dot in it for Ready for review, a clock for Waiting, which a paused session also shows until its pause is due, a check mark for Done, a moon for Stale, and a dashed circle for Not started. In the sidebar, a small gray square at the corner of the mark means that the session's agent is stopped, and the mark's tooltip says so. The Board tints each card in the state's color. Red and yellow mark problems.
 
 ## Where a new worktree's branch starts
 

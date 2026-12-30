@@ -108,7 +108,7 @@ private struct HostedDetail {
         continue
       }
       #expect(pane.insetBy(dx: -0.5, dy: -0.5).contains(frame), "The \(fact) is at \(frame) in \(pane)")
-      let readable = min(idealWidth(Text(verbatim: text).font(.caption)), 120)
+      let readable = min(idealWidth(Text(verbatim: text).font(TypeScale.secondary.font)), 120)
       #expect(frame.width >= readable - 1, "The \(fact) is \(frame.width) pt wide")
     }
   }
@@ -119,7 +119,7 @@ private struct HostedDetail {
     session.branch = branch
     let detail = HostedDetail(session, width: DetailWidth.minimum)
     let pane = try detail.pane(width: DetailWidth.minimum)
-    try #require(idealWidth(Text(verbatim: branch).font(.caption)) > pane.width)
+    try #require(idealWidth(Text(verbatim: branch).font(TypeScale.secondary.font)) > pane.width)
 
     let frame = try #require(detail.frame(showing: branch))
     #expect(pane.insetBy(dx: -0.5, dy: -0.5).contains(frame), "The branch is at \(frame) in \(pane)")
@@ -179,7 +179,7 @@ private struct HostedDetail {
     let branch = try #require(session.branch)
     for text in [repo, branch, "↑2 ↓3", session.reason] {
       let frame = try #require(hosted.staticTexts(text).first?.frame, "\(text) does not show")
-      let readable = min(idealWidth(Text(verbatim: text).font(.caption)), 100)
+      let readable = min(idealWidth(Text(verbatim: text).font(TypeScale.secondary.font)), 100)
       #expect(frame.width >= readable - 1, "\(text) is \(frame.width) pt wide")
     }
     if width >= 620 {

@@ -49,6 +49,9 @@ struct TextPair: Sendable, CustomTestStringConvertible {
     TextPair("warning on detail", ProblemTone.warning.text, on: Surface.detail),
     TextPair("failed", ProblemTone.failed.text, on: ProblemTone.failed.background),
     TextPair("warning", ProblemTone.warning.text, on: ProblemTone.warning.background),
+    TextPair("to-do count on list", AttentionState.needsYou.badgeText, on: Surface.list),
+    TextPair("to-do count on selection", AttentionState.needsYou.badgeText, on: Surface.selection),
+    TextPair("to-do count on detail", AttentionState.needsYou.badgeText, on: Surface.detail),
   ]
 
   /// A sidebar row draws its PR number in the PR state's color.
@@ -78,6 +81,16 @@ struct TextPair: Sendable, CustomTestStringConvertible {
         #expect(NSColor(color).usingColorSpace(.sRGB)?.alphaComponent == 1)
       }
     }
+  }
+}
+
+@MainActor
+@Suite struct CaptionFonts {
+  @Test func onlyAnAppSurfaceUsesTheTypeScale() {
+    let text = Text("Waiting for a review")
+
+    #expect(idealWidth(text.captionFont()) == idealWidth(text.font(.caption)))
+    #expect(idealWidth(text.captionFont().appSurface(Surface.list)) == idealWidth(text.font(TypeScale.secondary.font)))
   }
 }
 

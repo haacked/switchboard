@@ -292,6 +292,27 @@ struct BlendCase: Sendable, CustomTestStringConvertible {
     #expect(matches(try canvas.pixel(rep, x: 60, fromTop: 30), try Canvas.gray(0.4, in: rep)))
   }
 
+  @Test func aTranslucentLayerInAScrollViewDrawsOnce() throws {
+    let canvas = Canvas(dark: false)
+    canvas.root.addSublayer(solid(canvas.view.bounds, white: 0.8))
+    let scroll = NSScrollView(frame: canvas.view.bounds)
+    scroll.drawsBackground = false
+    let document = NSView(frame: canvas.view.bounds)
+    document.wantsLayer = true
+    let half = solid(document.bounds, white: 0)
+    half.backgroundColor = CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.5)
+    document.layer?.addSublayer(half)
+    scroll.documentView = document
+    canvas.view.addSubview(scroll)
+    canvas.window.displayIfNeeded()
+
+    let rep = try canvas.cache()
+
+    let once = try Canvas.gray(0.8, in: rep).map { $0 / 2 }
+    #expect(matches(try canvas.pixel(rep, x: 60, fromTop: 30), once))
+    #expect(document.layer?.opacity == 1)
+  }
+
   @Test func aPlusLayerInAScrollViewBlendsWhereTheScrollViewShowsIt() throws {
     let canvas = scrolledCanvas()
 

@@ -26,7 +26,7 @@ enum Surface {
   static let chip = Color(light: 0xdfe3ea, dark: 0x262e3c)
   /// A divider between two parts of a surface.
   static let line = Color(light: 0xdfe3ea, dark: 0x2a3240)
-  /// The selected row of a list. Only `Ink.primary` and `Ink.secondary` are readable on it.
+  /// The selected row of a list. Of the `Ink` colors, only `primary` and `secondary` are readable on it.
   static let selection = Color(light: 0xd3dcec, dark: 0x2b3a55)
   /// A filled control or count, under `Ink.onAccent`.
   static let accent = Color(light: 0x35558c, dark: 0x8fb0e8)
@@ -40,7 +40,7 @@ enum Ink {
   static let onAccent = Color(light: 0xffffff, dark: 0x0e1522)
 }
 
-/// The colors of a problem. Red and yellow have no other use.
+/// The colors of a problem. Yellow has no other use. Red also marks a PR with changes requested and a removed line.
 struct ProblemTone {
   let text: Color
   let background: Color

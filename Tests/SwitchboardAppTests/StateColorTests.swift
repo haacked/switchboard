@@ -32,16 +32,15 @@ import Testing
 
   @Test(arguments: [AttentionState.needsYou, .readyToMerge, .canContinue])
   func aStateToActOnDrawsASolidDot(state: AttentionState) {
-    #expect(state.mark(stopped: false) == .dot)
+    #expect(state.mark == .dot)
   }
 
   @Test func workingDrawsAnOpenRing() {
-    #expect(AttentionState.working.mark(stopped: false) == .ring)
+    #expect(AttentionState.working.mark == .ring)
   }
 
-  @Test(arguments: [true, false])
-  func eachGrayStateDrawsItsOwnGlyph(stopped: Bool) {
-    let marks = Self.grayStates.map { $0.mark(stopped: stopped) }
+  @Test func eachGrayStateDrawsItsOwnGlyph() {
+    let marks = Self.grayStates.map(\.mark)
 
     #expect(Set(marks).count == marks.count)
     #expect(Set(marks).isDisjoint(with: [.dot, .ring]))
@@ -49,15 +48,21 @@ import Testing
 
   @Test(arguments: AttentionState.allCases)
   func itsSymbolExists(state: AttentionState) {
-    guard case .symbol(let name) = state.mark(stopped: false).shape else { return }
+    guard case .symbol(let name) = state.mark else { return }
 
     #expect(NSImage(systemSymbolName: name, accessibilityDescription: nil) != nil, "\(name)")
   }
 
-  // A mark holds only a shape, so the two marks can't differ by opacity alone.
+  @MainActor
   @Test(arguments: AttentionState.allCases)
-  func aStoppedAgentChangesTheShape(state: AttentionState) {
-    #expect(state.mark(stopped: true) != state.mark(stopped: false))
+  func aStoppedAgentChangesWhatTheMarkDraws(state: AttentionState) throws {
+    func picture(stopped: Bool) throws -> Data {
+      let host = NSHostingView(rootView: StateGlyph(state: state, stopped: stopped).padding(4))
+      host.frame.size = host.fittingSize
+      return try host.picture()
+    }
+
+    #expect(try picture(stopped: true) != picture(stopped: false))
   }
 
   @Test func aSessionWithoutAnAgentIsNotStopped() {
@@ -67,16 +72,16 @@ import Testing
     running.live = true
     var docketReview = stopped
     docketReview.cwd = ""
+    var notStarted = stopped
+    notStarted.followup = Followup(prompt: "p")
 
     #expect(SessionRow.agentStopped(stopped))
     #expect(!SessionRow.agentStopped(running))
     #expect(!SessionRow.agentStopped(docketReview))
-  }
-
-  @Test func noStoppedMarkLooksLikeARunningOne() {
-    let running = Set(AttentionState.allCases.map { $0.mark(stopped: false) })
-    let stopped = Set(AttentionState.allCases.map { $0.mark(stopped: true) })
-
-    #expect(running.isDisjoint(with: stopped))
+    #expect(!SessionRow.agentStopped(notStarted))
+    #expect(SessionRow.agentStatus(stopped).hasSuffix("is stopped"))
+    #expect(SessionRow.agentStatus(running).hasSuffix("is running"))
+    #expect(SessionRow.agentStatus(docketReview) == "docket review")
+    #expect(SessionRow.agentStatus(notStarted) == "not started")
   }
 }

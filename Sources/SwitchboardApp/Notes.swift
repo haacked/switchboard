@@ -87,7 +87,7 @@ extension NotesBadge.Tone {
     switch self {
     case .dimmed: AnyShapeStyle(.tertiary)
     case .secondary: AnyShapeStyle(.secondary)
-    case .needsYou: AnyShapeStyle(AttentionState.needsYou.color)
+    case .needsYou: AnyShapeStyle(AttentionState.needsYou.badgeText)
     }
   }
 }

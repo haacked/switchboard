@@ -249,11 +249,21 @@ enum Snapshot {
     // `applyKnockouts` has already set its masks. A blend under one of them counts as masked.
     let blends = blendedLayers(in: view, overlays: overlays)
     let showBlends = hide(blends)
+    // `drawContents` draws each document, so a document drawn here too would show through its own translucent parts.
+    let documents = clips.map { clip in
+      let layer = clip.documentView?.layer
+      return (clip: clip, layer: layer, opacity: layer?.opacity ?? 1)
+    }
+    for document in documents { document.layer?.opacity = 0 }
     view.cacheDisplay(in: view.bounds, to: rep)
     NSGraphicsContext.saveGraphicsState()
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    for clip in clips { drawContents(of: clip, in: view) }
+    // Each clip view comes before the ones inside it, whose documents are still hidden while it draws.
+    for document in documents {
+      document.layer?.opacity = document.opacity
+      drawContents(of: document.clip, in: view)
+    }
     showBlends()
     // A blend adds to what is under it, so the background goes in first.
     fillBackground(view)
@@ -542,12 +552,14 @@ enum Snapshot {
   /// mode, so the text stays readable on the highlight. The cells draw an opaque background, which would cover a fill
   /// drawn first.
   private static func drawSelected(_ row: NSTableRowView, within visible: NSRect, in view: NSView) {
-    // The separator view fills the row and draws over everything under it.
-    for subview in row.subviews where !(subview is NSVisualEffectView) && subview.frame != row.bounds {
+    func isBackground(_ subview: NSView) -> Bool { String(describing: type(of: subview)).hasPrefix("NSHostingView") }
+    // The separator view fills the row and draws over everything under it. A `listRowBackground` fills the row too.
+    for subview in row.subviews
+    where !(subview is NSVisualEffectView) && (subview.frame != row.bounds || isBackground(subview)) {
       draw(subview, within: visible, in: view)
     }
     // A `listRowBackground` sits above the highlight and covers it.
-    if row.subviews.contains(where: { String(describing: type(of: $0)).hasPrefix("NSHostingView") }) { return }
+    if row.subviews.contains(where: isBackground) { return }
     let color: NSColor =
       row.isEmphasized ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor
     let dark = row.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -585,9 +597,7 @@ enum Snapshot {
           layer.borderColor = apply(matrix, to: color)
           restores.append { layer.borderColor = color }
         }
-        if let contents = layer.contents as? NSObject,
-          let image = tinted(contents, through: matrix)
-        {
+        if let contents = layer.contents as? NSObject, let image = tinted(contents, through: matrix) {
           layer.contents = image
           restores.append { layer.contents = contents }
         }
