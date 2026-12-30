@@ -801,13 +801,17 @@ extension LifecycleRun {
     }
   }
 
-  /// A read of the panes that sbd drops shows no end. sbd drops one whose connection closed before the caller went on.
-  /// `Service.install(_:onSite:)` drops one that began before sbd last started a pane on the host or before the read
-  /// that sbd holds, and shows a claude as running whose start sbd heard after the read began.
+  /// A read of the panes shows an end only once sbd holds a snapshot that shows it. sbd drops a read whose connection
+  /// closed before the caller went on. `Service.install(_:onSite:)` drops one that began before sbd last started a pane
+  /// on the host or before the read that sbd holds, and shows a claude as running whose start sbd heard after the read
+  /// began. Each of those can happen while the answer is on its way, and after it while the caller waits to install.
   @Test(arguments: [
-    "nothing", "the shell closes", "sbd starts a pane", "sbd takes a later read", "sbd hears the start",
+    ("nothing", false), ("the shell closes", false), ("the shell closes", true), ("sbd starts a pane", false),
+    ("sbd starts a pane", true),
+    ("sbd takes a later read", false), ("sbd takes a later read", true), ("sbd hears the start", false),
+    ("sbd hears the start", true),
   ])
-  func aReadOfThePanesThatSbdDropsShowsNoEnd(_ during: String) throws {
+  func aReadOfThePanesShowsAnEndOnlyInTheSnapshotThatSbdHolds(_ change: String, afterTheAnswer: Bool) throws {
     try Simulation.onItsThread { sim in
       let run = try LifecycleRun(sim, sessions: 2, hosted: [1, 2])
       defer { run.close() }
@@ -818,17 +822,11 @@ extension LifecycleRun {
         LifecycleStep(action: .tick, session: 1, token: 9, gap: 1000),
       ])
       let service = try #require(run.service)
-      let host = run.world.host
       let shell = try #require(run.world.link.shell)
       run.world.end(try #require(run.world.claude("s1")), reports: false)
-      let read = [
-        "/bin/sh", "-c", RemoteSite.readScript, "sb", host.tmuxPath, "\(host.sbFolder)/tmux.sock",
-        "\(host.sbFolder)/tmux.conf", TerminalHost.paneFormat,
-      ]
-      sim.atWait = {
-        sim.atWait = nil
+      let changes = {
         run.sbd?.sleep(microseconds: 3_000_000)
-        switch during {
+        switch change {
         case "the shell closes": shell.close()
         case "sbd starts a pane": service.queue.sync { service.markStarting(Service.paneName("s2", .claude)) }
         case "sbd takes a later read":
@@ -841,13 +839,72 @@ extension LifecycleRun {
         default: break
         }
       }
-      nonisolated(unsafe) var answer: RemoteResult?
-      run.world.faults.during(.loseAnswer(1, ran: true, .silence(milliseconds: 2000))) {
-        answer = try? shell.run(read, env: nil, input: nil, timeout: 5, deadline: 8)
+      if !afterTheAnswer {
+        sim.atWait = {
+          sim.atWait = nil
+          changes()
+        }
       }
-      #expect(answer?.status == 0)
-      #expect(run.world.link.missed == (during == "the shell closes" ? 1 : 0))
-      #expect((run.world.history["s1"]!.launches[0].endSeen != nil) == (during == "nothing"))
+      nonisolated(unsafe) var read: Service.Snapshot?
+      run.world.faults.during(.loseAnswer(1, ran: true, .silence(milliseconds: 2000))) {
+        read = try? service.readSnapshot(onSite: LifecycleWorld.hostKey)
+      }
+      let isLost = change == "the shell closes" && !afterTheAnswer
+      #expect((read == nil) == isLost)
+      #expect(run.world.link.missed == (isLost ? 1 : 0))
+      if afterTheAnswer { changes() }
+      let seen = { run.world.history["s1"]!.launches[0].endSeen }
+      run.advance(seconds: 1)
+      #expect(seen() == nil)
+      if let read { service.queue.sync { service.install(read, onSite: LifecycleWorld.hostKey) } }
+      let installed = sim.now
+      run.advance(seconds: 1)
+      #expect(seen() == (change == "nothing" ? installed : nil))
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// The SessionStart of a host's earlier claude arrives while a request waits between its read of the panes and the
+  /// install. sbd then shows the claude that ended as running until its next read, and the end counts from that read.
+  @Test(arguments: [false, true]) func aLateStartBeforeTheInstallShowsNoEnd(arrives: Bool) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim, sessions: 2, hosted: [1, 2])
+      defer { run.close() }
+      run.perform([
+        LifecycleStep(action: .send, session: 2, token: 2), LifecycleStep(action: .send, session: 1, token: 1),
+        LifecycleStep(action: .reportStart, session: 1, token: 9, delaysHook: true),
+        LifecycleStep(action: .exit(reports: false), session: 1, token: 9),
+        LifecycleStep(action: .tick, session: 1, token: 9, gap: 1000),
+        LifecycleStep(action: .send, session: 1, token: 3),
+        LifecycleStep(action: .show(.unknown), session: 1, token: 9),
+        LifecycleStep(action: .exit(reports: false), session: 1, token: 9),
+      ])
+      let service = try #require(run.service)
+      let seen = { run.world.history["s1"]?.launches.last?.endSeen }
+      let showsDead = {
+        service.queue.sync {
+          service.siteStates[LifecycleWorld.hostKey]?.snapshot?.panes[Service.paneName("s1", .claude)]?.dead
+        }
+      }
+      try #require(run.world.history["s1"]?.launches.count == 2)
+      // The send to a claude that has not reported waits up to 5 seconds before it installs its read. The read's own
+      // answer takes no time, so a wait one second later is that one.
+      let asked = sim.now
+      nonisolated(unsafe) var waited = false
+      sim.atWait = {
+        guard !waited, sim.now - asked >= 1000 else { return }
+        waited = true
+        if arrives { run.deliverHooks(of: "s1") }
+      }
+      run.perform([LifecycleStep(action: .send, session: 2, token: 4)])
+      #expect(waited)
+      #expect(showsDead() == !arrives)
+      #expect((seen() == nil) == arrives)
+      #expect(seen() ?? asked >= asked)
+      let ticked = sim.now
+      run.perform([LifecycleStep(action: .tick, session: 1, token: 9, gap: 1000)])
+      #expect(showsDead() == true)
+      #expect(seen() ?? 0 >= (arrives ? ticked : asked))
       #expect(sim.harnessErrors == [])
     }
   }

@@ -35,8 +35,12 @@ struct SimStrike: Sendable {
   var t: Int64
   /// It names no session, so that the effects of two runs compare.
   var effect: String
-  /// The session whose write or command it struck, or nil when it struck sbd, the link, or a whole computer's command.
-  var session: String?
+  /// The sessions whose write or command it struck, or nil when it struck sbd, the link, or a whole computer's command.
+  /// A refused write struck the sessions that it names and those that its open transaction wrote before it, because
+  /// the store rolls the transaction back. It struck none when neither names a session.
+  var sessions: Set<String>?
+
+  func struck(_ session: String) -> Bool { sessions?.contains(session) ?? true }
 }
 
 /// Counts the writes and the commands of the current step, and applies its fault.
@@ -70,8 +74,8 @@ final class SimFaults {
   /// The tokens of the steps whose fault struck.
   private(set) var struck: Set<Int> = []
   private(set) var strikes: [SimStrike] = []
-  /// The session of the last write, which a commit belongs to.
-  private var written: String?
+  /// The sessions that the open transaction wrote, or nil outside a transaction.
+  private var transaction: Set<String>?
   var effects: [String] { strikes.map(\.effect) }
   private let sim: Simulation
 
@@ -88,9 +92,9 @@ final class SimFaults {
   /// Notes a step that changes what sbd runs in, as a cause beside the faults.
   func noteEnvironment(_ effect: String) { strikes.append(SimStrike(t: sim.now, effect: effect)) }
 
-  private func strike(_ effect: String, on session: String? = nil, by scope: Scope) {
+  private func strike(_ effect: String, on sessions: Set<String>? = nil, by scope: Scope) {
     if let step = scope.step { struck.insert(step) }
-    strikes.append(SimStrike(t: sim.now, effect: effect, session: session))
+    strikes.append(SimStrike(t: sim.now, effect: effect, sessions: sessions))
     // A refusal of several writes goes on until its last one.
     guard scope.command != nil else { return }
     scope.fault = nil
@@ -102,10 +106,16 @@ final class SimFaults {
     waiting = []
   }
 
+  /// The store opens a transaction, or ends one with a rollback.
+  func noteTransaction(open: Bool) { transaction = open ? [] : nil }
+
+  /// Every statement that writes a session's row, events, snapshot, start or host event names the session in its
+  /// arguments.
   func beforeWrite(_ sql: String, _ args: [Any], of sbd: SimSbd) throws {
-    if !sql.hasPrefix("COMMIT") {
-      written = args.lazy.compactMap { $0 as? String }.first { $0.wholeMatch(of: #/s\d/#) != nil }
-    }
+    let isCommit = sql.hasPrefix("COMMIT")
+    let named = Set(args.compactMap { $0 as? String }.filter { $0.wholeMatch(of: #/s\d/#) != nil })
+    let written = (transaction ?? []).union(named)
+    if isCommit { transaction = nil } else if transaction != nil { transaction = written }
     let scope = scopes.last!
     scope.writes += 1
     switch scope.fault {
@@ -156,7 +166,7 @@ final class SimFaults {
         sbd.die()
         throw SimSbd.Died()
       case .failTmux(scope.tmuxCommands) where isTmux:
-        strike("tmux failed \(name)", on: session(), by: scope)
+        strike("tmux failed \(name)", on: session().map { [$0] }, by: scope)
         return CommandResult(status: 1, stdout: "", stderr: "server exited unexpectedly\n")
       default: break
       }
@@ -174,7 +184,7 @@ final class SimFaults {
     for scope in scopes {
       guard case .loseAnswer(scope.hostCommands, let ran, let answer) = scope.fault else { continue }
       missed.append(name)
-      strike("lost answer of \(name) that \(ran ? "ran" : "did not run")", on: session(), by: scope)
+      strike("lost answer of \(name) that \(ran ? "ran" : "did not run")", on: session().map { [$0] }, by: scope)
       return (ran, answer)
     }
     return nil

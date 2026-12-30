@@ -353,6 +353,86 @@ import Testing
     #expect(Set(steps.compactMap(\.fault?.kind)) == Set(LifecycleFault.Kind.allCases))
   }
 
+  /// A refused write strikes the sessions that it names, and those that its transaction wrote before it, because the
+  /// store rolls those writes back. One that names no session in a transaction that wrote none strikes no session.
+  @Test(arguments: refusedWrites)
+  func aRefusedWriteStrikesTheSessionsOfItsTransaction(_ writes: [String], strikes: Set<String>) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim, sessions: 3)
+      defer { run.close() }
+      let write = try #require(run.service?.store.beforeWrite)
+      // The store counts neither the start of a transaction nor a rollback as a write.
+      let counted = writes.count { !["BEGIN", "ROLLBACK"].contains($0) }
+      run.world.faults.during(.refuseWrites(first: counted, count: 1)) {
+        for (i, name) in writes.enumerated() {
+          let refused: Bool
+          do {
+            switch name {
+            case "host cleanup": try write("DELETE FROM host_events WHERE host = ?", ["mini"])
+            case let name where name.hasPrefix("event "):
+              let args: [Any] = [String(name.dropFirst(6)), Int64(1), "note", "{}"]
+              try write("INSERT INTO events (session, t, kind, data) VALUES (?, ?, ?, ?)", args)
+            default: try write(name, [])
+            }
+            refused = false
+          } catch {
+            refused = true
+          }
+          #expect(refused == (i == writes.count - 1), "\(name)")
+        }
+      }
+      let evidence = LifecycleEvidence(run)
+      let struck = evidence.sessions.filter { $0.value.strikes.contains { $0.effect.hasPrefix("refused ") } }
+      #expect(Set(struck.keys) == strikes)
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// A load that the store refuses throws, and launchd starts sbd again 10 seconds later. The restart is the start of
+  /// the load that finished, so what the store refused during the load that threw came before it.
+  @Test(arguments: [1, 2, 3]) func aRestartIsTheStartOfTheLoadThatFinished(refusing first: Int) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idle(sim)
+      defer { run.close() }
+      let asked = sim.now
+      run.perform([LifecycleStep(.restart, 9, .refuseWrites(first: first, count: 1))])
+      let refused = run.world.faults.strikes.filter { $0.effect.hasPrefix("refused ") }.map(\.t)
+      let restart = try #require(run.restartTimes.last)
+      // The load of an idle run makes two writes.
+      #expect(refused.count == (first < 3 ? 1 : 0))
+      #expect(run.restarts == 1)
+      #expect(run.loadTimes.count == 1 + refused.count)
+      #expect(run.loadTimes.first == asked + 1000)
+      #expect(restart == run.loadTimes.last)
+      #expect(refused.allSatisfy { $0 < restart })
+      #expect(run.newestEvents[restart] != nil)
+      #expect(run.service != nil)
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// A load that throws can have recorded `delivery_unknown` for a paste, so each load counts as a restart for a
+  /// message that sbd left to the user. The times are 10 and 5 ms before the load that threw, 5 and 10 ms after its
+  /// start, and 5 and 10 ms after the start of the load that finished.
+  @Test(arguments: [(1, 2, true), (1, 4, true), (2, 4, true), (0, 1, false), (2, 3, false), (4, 5, false)])
+  func aLoadThatThrewAlsoLeavesAMessageToTheUser(pasting: Int, unknown: Int, left: Bool) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idle(sim)
+      defer { run.close() }
+      run.perform([LifecycleStep(.restart, 9, .refuseWrites(first: 1, count: 1))])
+      try #require(run.loadTimes.count == 2)
+      let (threw, finished) = (run.loadTimes[0], run.loadTimes[1])
+      try #require(finished - threw > 10)
+      let times = [threw - 10, threw - 5, threw + 5, threw + 10, finished + 5, finished + 10]
+      let text = JSON.object(["text": .string("Do \(second)")])
+      let log = [
+        Event(id: 1, session: "s1", t: times[pasting], kind: "pasting", data: text),
+        Event(id: 2, session: "s1", t: times[unknown], kind: "delivery_unknown", data: text),
+      ]
+      #expect(run.leftToTheUser(log) == (left ? [second] : []))
+    }
+  }
+
   @Test func sbdTicksByItselfOnlyWhenAskedTo() throws {
     for ticks in [true, false] {
       try Simulation.onItsThread { sim in
@@ -414,3 +494,12 @@ import Testing
     }
   }
 }
+
+/// The writes of each row, of which the store refuses the last, and the sessions that the refusal strikes.
+private let refusedWrites: [([String], Set<String>)] = [
+  (["event s1"], ["s1"]), (["BEGIN", "event s1", "COMMIT"], ["s1"]),
+  (["BEGIN", "event s1", "host cleanup", "COMMIT"], ["s1"]), (["BEGIN", "event s1", "event s2"], ["s1", "s2"]),
+  (["BEGIN", "event s2", "host cleanup"], ["s2"]), (["host cleanup"], []),
+  (["BEGIN", "host cleanup", "host cleanup", "COMMIT"], []), (["BEGIN", "event s1", "COMMIT", "host cleanup"], []),
+  (["BEGIN", "event s1", "ROLLBACK", "event s2"], ["s2"]), (["BEGIN", "event s1", "COMMIT", "BEGIN", "COMMIT"], []),
+]

@@ -460,6 +460,78 @@ private let otherBugs = [
   OtherEvidence(testDescription: "a launch ahead of a queued message whose claude refused its flag", seed: 2_000_397) {
     $0.each { $0.insert("sent", ["delivery": "queued"], before: "started") }
   },
+  OtherEvidence(
+    testDescription: "a launch ahead of a queued message, when the store refused the start's save", seed: 2_000_397
+  ) {
+    $0.each { s in
+      s.insert("sent", ["delivery": "queued"], before: "started")
+      s.refuseAtTheLastEvent("started", "refused INSERT OR REPLACE INTO sessions")
+    }
+  },
+  OtherEvidence(testDescription: "a launch during the pause, when the store refused the start's save", seed: 2_000_397)
+  {
+    $0.each { s in
+      s.insert("paused", before: "started")
+      s.refuseAtTheLastEvent("started", "refused INSERT OR REPLACE INTO sessions")
+    }
+  },
+  OtherEvidence(
+    testDescription:
+      "a stop for the live cap of a claude with a queued message, when the store refused a write before sbd recorded it",
+    seed: 1_000_113
+  ) {
+    $0.each { s in
+      s.insert("sent", ["delivery": "queued"], before: "stopped")
+      s.recordTheLastStopLate()
+      s.refuseAtTheLastEvent("stopped", "refused INSERT OR REPLACE INTO sessions")
+    }
+  },
+  OtherEvidence(
+    testDescription: "a stop for the live cap during the pause, when the store refused a write before sbd recorded it",
+    seed: 1_000_113
+  ) {
+    $0.each { s in
+      s.insert("paused", before: "stopped")
+      s.recordTheLastStopLate()
+      s.refuseAtTheLastEvent("stopped", "refused INSERT OR REPLACE INTO sessions")
+    }
+  },
+  OtherEvidence(testDescription: "a launch ahead of a prompt that `trust_closed` put back", seed: 2_000_397) {
+    $0.each { $0.insert("trust_closed", ["prompt": "Do another thing", "sent": 0], before: "started") }
+  },
+  OtherEvidence(testDescription: "a launch ahead of a prompt that `account_closed` put back", seed: 2_000_397) {
+    $0.each { $0.insert("account_closed", ["prompt": "Do another thing", "sent": 0], before: "started") }
+  },
+  OtherEvidence(testDescription: "a launch ahead of a prompt that `servers_closed` put back", seed: 2_000_397) {
+    $0.each { $0.insert("servers_closed", ["prompt": "Do another thing", "sent": 0], before: "started") }
+  },
+  OtherEvidence(testDescription: "a launch ahead of a prompt that `code_mode_refused` put back", seed: 2_000_397) {
+    $0.each { $0.insert("code_mode_refused", ["prompt": "Do another thing", "sent": 0], before: "started") }
+  },
+  OtherEvidence(testDescription: "a launch ahead of a prompt without a `sent` event that came back", seed: 2_000_397) {
+    $0.each { $0.insert("trust_closed", ["prompt": "Do another thing"], before: "started") }
+  },
+  OtherEvidence(
+    testDescription: "a launch that left no event, ahead of a prompt that a closed trust card put back", seed: 2_000_397
+  ) {
+    $0.each { s in
+      s.removeTheLastLaunchsEvents()
+      let began = s.history.launches.last?.began ?? 0
+      let data: JSON = ["prompt": "Do another thing", "sent": 0]
+      s.log.append(s.event("trust_closed", began - 1, id: (s.log.map(\.id).max() ?? 0) + 1, data))
+    }
+  },
+  OtherEvidence(testDescription: "a stop for the live cap of a claude with a prompt that came back", seed: 1_000_113) {
+    $0.each { $0.insert("trust_closed", ["prompt": "Do another thing", "sent": 0], before: "stopped") }
+  },
+  OtherEvidence(
+    testDescription: "a launch ahead of a prompt without a `sent` event that came back and whose paste failed",
+    seed: 2_000_397
+  ) { $0.each { $0.insertAPromptWhosePasteFailed(before: "started") } },
+  OtherEvidence(
+    testDescription: "a stop for the live cap of a claude with a prompt without a `sent` event whose paste failed",
+    seed: 1_000_113
+  ) { $0.each { $0.insertAPromptWhosePasteFailed(before: "stopped") } },
   OtherEvidence(testDescription: "delivered without an Enter, then the live cap", seed: 1_000_113) {
     $0.eachLaunch { for i in $0.pastes.indices { $0.pastes[i].entered = nil } }
   },
@@ -638,6 +710,31 @@ private let otherTraces = [
   OtherEvidence(testDescription: "a refused launch that left no event", seed: 2_000_397) {
     $0.each { $0.removeTheLastLaunchsEvents() }
   },
+  OtherEvidence(testDescription: "a launch after a prompt that came back and that sbd then pasted", seed: 2_000_397) {
+    $0.each { s in
+      s.insert("trust_closed", ["prompt": "Do another thing", "sent": 0], before: "started")
+      s.insert("pasting", ["text": "Do another thing", "sent": 0], before: "started")
+    }
+  },
+  OtherEvidence(
+    testDescription: "a launch after a prompt without a `sent` event that came back and that sbd then pasted",
+    seed: 2_000_397
+  ) {
+    $0.each { s in
+      s.insert("trust_closed", ["prompt": "Do another thing"], before: "started")
+      s.insert("delivered", ["text": "Do another thing", "sent": .null], before: "started")
+    }
+  },
+  OtherEvidence(
+    testDescription: "a launch ahead of a queued message, when the store refused a write before tmux started claude",
+    seed: 2_000_397
+  ) {
+    $0.each { s in
+      s.insert("sent", ["delivery": "queued"], before: "started")
+      guard let began = s.history.launches.last?.began else { return }
+      s.strikes.append(SimStrike(t: began, effect: "refused INSERT OR REPLACE INTO sessions"))
+    }
+  },
   OtherEvidence(testDescription: "a paste that the user cleared before the one that is left", seed: 1_001_959) {
     $0.eachLaunch { launch in
       guard var cleared = launch.pastes.last else { return }
@@ -794,8 +891,9 @@ private let otherTraces = [
   },
   OtherEvidence(testDescription: "a queued message that claude got before the stop", seed: 1_000_113) {
     $0.each {
-      $0.insert("requeued", ["sent": 0], before: "stopped")
-      $0.insert("pasting", ["sent": 0], before: "stopped")
+      // `SessionReplay` finds the message of a `pasting` by its text.
+      $0.insert("requeued", ["text": "Do another thing", "sent": 0], before: "stopped")
+      $0.insert("pasting", ["text": "Do another thing", "sent": 0], before: "stopped")
     }
   },
 ]
@@ -916,9 +1014,9 @@ private let refusedWrites: [OtherEvidence] =
     },
     OtherEvidence(testDescription: "a launch ahead of a queued message after a refused write", seed: 1_001_334) {
       $0.each { s in
-        guard let start = s.log.first(where: { $0.kind == "started" }) else { return }
+        guard let began = s.history.launches.last?.began else { return }
         s.insert("sent", ["delivery": "queued"], before: "started")
-        s.strikes.append(SimStrike(t: start.t - 1, effect: "refused Stop"))
+        s.strikes.append(SimStrike(t: began - 1, effect: "refused Stop"))
       }
     },
     OtherEvidence(
@@ -1241,10 +1339,30 @@ extension LifecycleEvidence.SessionState {
     log = log.flatMap { $0.kind == next ? [event(kind, t ?? $0.t, id: $0.id - 1, data), $0] : [$0] }
   }
 
+  /// A launch's prompt without a `sent` event comes back, and its paste fails. `SessionReplay` then holds it again.
+  fileprivate mutating func insertAPromptWhosePasteFailed(before next: String) {
+    insert("trust_closed", ["prompt": "Do another thing"], before: next)
+    insert("pasting", ["text": "Do another thing"], before: next)
+    insert("requeued", ["text": "Do another thing"], before: next)
+  }
+
   /// Takes away every event from the start of the last launch on.
   fileprivate mutating func removeTheLastLaunchsEvents() {
     guard let began = history.launches.last?.began else { return }
     log.removeAll { $0.t >= began }
+  }
+
+  /// Makes the store refuse a write at the time of the session's last event of the kind. sbd had then decided what
+  /// the event records, when the event's time is later than the decision.
+  fileprivate mutating func refuseAtTheLastEvent(_ kind: String, _ effect: String) {
+    guard let t = log.last(where: { $0.kind == kind })?.t else { return }
+    strikes.append(SimStrike(t: t, effect: effect))
+  }
+
+  /// Makes sbd record the session's last stop 5 ms after it ended claude, as when a host answers the signal late.
+  fileprivate mutating func recordTheLastStopLate() {
+    guard let i = log.lastIndex(where: { $0.kind == "stopped" }) else { return }
+    log[i].t += 5
   }
 
   /// Makes the store refuse the session's last SessionStart, and returns the time of that event.

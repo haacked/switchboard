@@ -62,8 +62,15 @@ final class Simulation: @unchecked Sendable {
     return try result.withLock { $0! }.get()
   }
 
+  /// Runs after each job and before the clock moves, so that it can note what happened at the time that the clock
+  /// still shows.
+  var afterEachStep: (() -> Void)?
+
   /// Every machine command and store write takes this long, so no two events share a time.
-  func takeOneMillisecond() { microseconds += 1000 }
+  func takeOneMillisecond() {
+    afterEachStep?()
+    microseconds += 1000
+  }
 
   func send(on queue: DispatchQueue, after seconds: Double = 0, owner: SimSbd?, _ body: @escaping () -> Void) {
     send(on: queue, at: microseconds + Int64(max(0, seconds) * 1_000_000), owner: owner, body)
@@ -81,6 +88,7 @@ final class Simulation: @unchecked Sendable {
   func advance(to end: Int64) {
     while let i = nextJob(by: end) {
       let job = jobs.remove(at: i)
+      afterEachStep?()
       microseconds = max(microseconds, job.due)
       run(job)
     }
@@ -88,7 +96,10 @@ final class Simulation: @unchecked Sendable {
   }
 
   /// Moves the clock without running the jobs that become due, as while the only free thread is blocked.
-  func advanceClockOnly(to end: Int64) { microseconds = max(microseconds, end) }
+  func advanceClockOnly(to end: Int64) {
+    afterEachStep?()
+    microseconds = max(microseconds, end)
+  }
 
   /// Runs no job of the queue during `body`, as while the calling thread holds the queue or a lock that its jobs need.
   func holding(_ queue: DispatchQueue, _ body: () -> Void) {
@@ -123,6 +134,7 @@ final class Simulation: @unchecked Sendable {
     job.queue.sync(execute: job.body)
     running = outer
     if serial { busy.remove(queue) }
+    afterEachStep?()
   }
 }
 
@@ -240,24 +252,15 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
     return service.entries[session]?.session.started
   }
 
-  /// Whether `Service.install(_:onSite:)` keeps what a read of the host's panes that began at `began` shows of the
-  /// session's claude. It drops a read that began before sbd last started or killed a pane on the host, or before the
-  /// read that it holds. It shows a claude as running whose start sbd heard after the read began.
-  func keepsHostRead(from began: Int64, of session: String) -> Bool {
-    guard let service else { return false }
-    let state = service.siteStates[LifecycleWorld.hostKey]
-    return began >= state?.paneChangedAt ?? 0 && began >= state?.snapshot?.taken ?? 0
-      && began >= service.entries[session]?.startReportedAt ?? 0
-  }
-
   // MARK: The store
 
   private func willWrite(_ sql: String, _ args: [Any]) throws {
     guard sim.checkThread("a store write") else { return }
     // A dead sbd that kept its transaction open would lock the next one out of the database.
-    if sql == "ROLLBACK" { return }
+    if sql == "ROLLBACK" { return world.faults.noteTransaction(open: false) }
     if dead { throw Died() }
-    if sql.hasPrefix("BEGIN") || sql.hasPrefix("PRAGMA") { return }
+    if sql.hasPrefix("BEGIN") { return world.faults.noteTransaction(open: true) }
+    if sql.hasPrefix("PRAGMA") { return }
     sim.takeOneMillisecond()
     sim.noteActivity()
     try world.faults.beforeWrite(sql, args, of: self)

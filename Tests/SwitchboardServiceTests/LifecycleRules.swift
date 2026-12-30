@@ -14,6 +14,11 @@ extension LifecycleEvidence {
   // paste, launch or stop, until sbd restarts. For a pause, the check comes back only with the next stored pause or
   // resume.
   //
+  // A refused write is the session's when it, or a write before it in the transaction that the store then rolls back,
+  // names the session. Only a write that the store refused before sbd decided counts. sbd has decided when it takes a
+  // message for a paste, when tmux starts claude, and when it ends claude. A restart is the start of the load that the
+  // running sbd finished, so what the store refused during a load that threw came before it.
+  //
   // What the simulated world says, such as whether sbd found the prompt box empty, is checked always.
 
   /// The checks of `Service.readyForPaste` and `Service.startPaste`, and the read of the prompt box in `Service.paste`.
@@ -30,13 +35,14 @@ extension LifecycleEvidence {
     return !turnRuns(log(before: pasting, s), at: t) && isSettled(events, at: t) && !hasFlight(launch, events, at: t)
   }
 
-  /// The checks of `Service.deliver` and `Service.launch`. The message of a resume goes through `deliver` too. A launch
-  /// without an event is judged at its start, by the log up to there.
+  /// The checks of `Service.deliver` and `Service.launch`. The message of a resume goes through `deliver` too. sbd had
+  /// decided when tmux started claude, so the launch is judged then, also when the log has its event. What the store
+  /// refused after that, such as the save of the start, took nothing from what sbd knew.
   func allowsLaunch(_ launch: SimHistory.Launch, with token: String, _ s: SessionState) -> Bool {
     guard launch.prompt.contains(token) else { return false }
     let start = log(of: launch, s).first(where: isLaunch)
     let before = start.map { log(before: $0, s) } ?? s.log.filter { $0.t < launch.began }
-    let t = start?.t ?? launch.began
+    let t = launch.began
     return isPaused(before, at: t, s) != true && (lacksEvents(at: t, s) || !hasQueue(before, without: token))
   }
 
@@ -45,8 +51,10 @@ extension LifecycleEvidence {
     _ stop: Event, of launch: SimHistory.Launch, with token: String, _ s: SessionState
   ) -> Bool {
     let before = log(before: stop, s)
-    let paused = isPaused(before, at: stop.t, s)
-    let isBehind = lacksEvents(at: stop.t, s)
+    // sbd had decided when it ended claude, which is before it recorded the stop.
+    let t = launch.stops.last { $0 <= stop.t } ?? stop.t
+    let paused = isPaused(before, at: t, s)
+    let isBehind = lacksEvents(at: t, s)
     switch stop.data["reason"]?.string {
     case "asked": return true
     case "paused":
@@ -125,19 +133,11 @@ extension LifecycleEvidence {
     return since.map { t - $0 < 10_000 } ?? false
   }
 
-  /// Whether a message other than the token's waited in the session's queue.
+  /// Whether a message other than the token's waited in the queue that sbd rebuilds from the log. `SessionReplay`
+  /// decides which events put a message in the queue and which take one out. The queue does not depend on the session
+  /// that the replay evaluates.
   private func hasQueue(_ before: [Event], without token: String) -> Bool {
-    var queue: Set<Int> = []
-    for earlier in before {
-      let isOther = !earlier.data.text.contains(token)
-      switch earlier.kind {
-      case "sent" where isOther && ["queued", "pasted"].contains(earlier.data["delivery"]?.string):
-        queue.insert(Int(earlier.id))
-      case "requeued" where isOther: if let sent = earlier.data["sent"]?.int { queue.insert(sent) }
-      case "pasting", "delivered", "delivery_unknown": if let sent = earlier.data["sent"]?.int { queue.remove(sent) }
-      default: break
-      }
-    }
-    return !queue.isEmpty
+    let session = Session(id: "", name: "", cwd: "", claudeSessionId: "", created: 0)
+    return SessionReplay.replaying(before, session: session).pending.contains { !$0.text.contains(token) }
   }
 }

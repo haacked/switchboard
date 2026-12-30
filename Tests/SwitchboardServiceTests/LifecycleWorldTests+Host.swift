@@ -85,8 +85,10 @@ extension LifecycleWorldTests {
       ])
       #expect(run.world.faults.missed == [command])
       if clears {
-        run.world.claude("s1")!.box = ""
+        run.world.clearBox(run.world.claude("s1")!)
         run.advance(seconds: 5)
+        // The user took the first paste out of the box, so no Enter of sbd did.
+        #expect(run.world.history["s1"]?.launches.last?.pastes.map { $0.entered != nil } == [false, true])
       }
       #expect(deliveries(run, of: second) == kinds)
       #expect(run.finish() == [])
@@ -104,8 +106,9 @@ extension LifecycleWorldTests {
         run.perform([LifecycleStep(.send, 2, .failTmux(command)), LifecycleStep(.advance(milliseconds: 5000))])
         guard run.world.claude("s1")?.box == "Do \(second)" else { return }
         failed += 1
-        run.world.claude("s1")!.box = ""
+        run.world.clearBox(run.world.claude("s1")!)
         run.advance(seconds: 5)
+        #expect(run.world.history["s1"]?.launches.last?.pastes.map { $0.entered != nil } == [false, true])
         #expect(deliveries(run, of: second) == ["pasting", "requeued", "pasting", "delivered"])
         #expect(run.finish() == [])
         #expect(sim.harnessErrors == [])
@@ -644,5 +647,54 @@ extension LifecycleWorldTests {
     print("LIFECYCLE host descriptors \(counts)")
     #expect(counts.0 > 0)
     #expect(counts.1 <= counts.0)
+  }
+
+  /// A paste counts as made after a read of an empty prompt box only when sbd used the answer of that read.
+  @Test(arguments: [
+    ("sbd gets the answer", true), ("the read's time limit ends it", false), ("a short silence holds it back", true),
+    ("no read", false), ("a later read by the same job shows the user's text", false),
+    ("a later read by another job shows the user's text", true),
+  ]) func aPasteReadAnEmptyBoxOnlyWhenSbdUsedTheAnswer(_ read: String, readEmpty: Bool) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idleOnTheHost(sim)
+      defer { run.close() }
+      let host = run.world.host
+      let shell = try #require(run.world.link.shell)
+      let tmux = [host.tmuxPath, "-S", "\(host.sbFolder)/tmux.sock", "-f", "\(host.sbFolder)/tmux.conf"]
+      let send = { (args: [String], input: Data?) in
+        (try? shell.run(tmux + args, env: nil, input: input, timeout: 5, deadline: 8))?.status
+      }
+      let capture = ["capture-pane", "-p", "-t", "s1-claude"]
+      let timeout = LifecycleFault.loseAnswer(1, ran: true, .timeout)
+      nonisolated(unsafe) var status: Int32?
+      sim.send(on: .global(), after: 0.1, owner: run.sbd) {
+        switch read {
+        case "the read's time limit ends it": run.world.faults.during(timeout) { status = send(capture, nil) }
+        case "a short silence holds it back":
+          run.world.faults.during(.loseAnswer(1, ran: false, .silence(milliseconds: 2000))) {
+            status = send(capture, nil)
+          }
+        case "no read": break
+        default: status = send(capture, nil)
+        }
+        if read.hasPrefix("a later read") {
+          try? #require(run.world.claude("s1")).box = LifecycleRun.draft
+          if read.contains("the same job") {
+            _ = send(capture, nil)
+          } else {
+            sim.run(as: (number: -1, due: sim.now)) { _ = send(capture, nil) }
+          }
+        }
+        _ = send(["load-buffer", "-b", "sb-s1", "-"], Data("typed".utf8))
+        _ = send(["paste-buffer", "-b", "sb-s1", "-t", "=s1-claude:"], nil)
+      }
+      sim.advance(to: sim.microseconds + 20_000_000)
+      let expected: Int32? = read == "no read" ? nil : read == "the read's time limit ends it" ? 143 : 0
+      #expect(status == expected)
+      let paste = try #require(run.world.history["s1"]?.launches.last?.pastes.last)
+      #expect(paste.text == "typed")
+      #expect(paste.readEmpty == readEmpty)
+      #expect(sim.harnessErrors == [])
+    }
   }
 }

@@ -65,7 +65,7 @@ struct LifecycleEvidence: Sendable {
 
   var sessions: [String: SessionState]
   var liveCap: Int?
-  /// When each sbd after the first one started.
+  /// When each sbd after the first one began the load that it finished.
   var restarts: [Int64]
   /// The id of the log's newest event at each restart, by the time of the restart.
   var newestEvents: [Int64: Int64]
@@ -475,7 +475,7 @@ extension LifecycleEvidence.SessionState {
     log = run.events(id)
     queued = run.queued(id)
     let isOnHost = isHosted
-    strikes = run.world.faults.strikes.filter { ($0.session ?? id) == id && (isOnHost || $0.effect != "link lost") }
+    strikes = run.world.faults.strikes.filter { $0.struck(id) && (isOnHost || $0.effect != "link lost") }
     if let claude = run.world.claude(id) {
       (screen, box, unsubmitted) = (claude.screen, claude.box, claude.unsubmitted)
     }

@@ -282,6 +282,7 @@ extension LifecycleRun {
   func check() -> [LifecycleViolation] {
     if service == nil { sim.fail("no sbd runs at the check") }
     guard sim.harnessErrors.isEmpty else { return [] }
+    world.noteInstalledEnds(in: service)
     return sessions.flatMap { id in
       let log = events(id)
       return checkMessages(id, log) + checkRouting(id) + checkQueue(id, log) + checkReplay(id, settled: true)
@@ -396,7 +397,7 @@ extension LifecycleRun {
   /// The tokens of the messages that sbd left to the user. docs/sessions.md allows that only after a restart, and only
   /// for a message whose paste had started without an outcome in the log. On a host, "If `sbd` restarts before the
   /// host's first answer", it also comes only from a paste without an outcome.
-  private func leftToTheUser(_ log: [Event]) -> Set<String> {
+  func leftToTheUser(_ log: [Event]) -> Set<String> {
     var pasting: [String: Int64] = [:]
     var left: Set<String> = []
     for event in log {
@@ -404,7 +405,7 @@ extension LifecycleRun {
         if event.kind == "pasting" { pasting[token] = event.t }
         if event.kind == "requeued" || event.kind == "delivered" { pasting[token] = nil }
         guard event.kind == "delivery_unknown", let began = pasting[token] else { continue }
-        if restartTimes.contains(where: { began <= $0 && $0 <= event.t }) { left.insert(token) }
+        if loadTimes.contains(where: { began <= $0 && $0 <= event.t }) { left.insert(token) }
       }
     }
     return left

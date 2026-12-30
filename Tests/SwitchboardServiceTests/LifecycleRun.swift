@@ -37,8 +37,10 @@ final class LifecycleRun {
   var pauseMessage: [String: String] = [:]
   /// How many pauses and resumes the user asked for, by session.
   var pauseRequests: [String: Int] = [:]
-  /// When each sbd after the first one started.
+  /// When each sbd after the first one began the load that it finished.
   private(set) var restartTimes: [Int64] = []
+  /// When each load after the first sbd's began, also one that threw. Such a load can record what it settled.
+  private(set) var loadTimes: [Int64] = []
   /// The id of the newest event that each sbd left in the log, by the time of the restart that followed.
   private(set) var newestEvents: [Int64: Int64] = [:]
   /// The accepted messages that sbd lost in the way that it documents.
@@ -57,6 +59,10 @@ final class LifecycleRun {
     self.liveCap = liveCap
     self.sessions = (1...sessions).map { "s\($0)" }
     world = try LifecycleWorld(sim, liveCap: liveCap, hosted: Set(hosted.map { "s\($0)" }))
+    sim.afterEachStep = { [weak self] in
+      guard let self else { return }
+      world.noteInstalledEnds(in: service)
+    }
     world.hook = { [unowned self] hook in
       if delaysHooks == hook.session {
         outbox[hook.session, default: []].append(hook)
@@ -104,20 +110,28 @@ final class LifecycleRun {
 
   // MARK: sbd's process
 
-  private func start() {
+  /// Returns when the sbd that loaded began its load, or nil when none loaded. A load that throws leaves no sbd.
+  @discardableResult
+  private func start(again: Bool = false) -> Int64? {
     for attempt in 1... {
+      let began = sim.now
+      if again { loadTimes.append(began) }
       do {
         sbd = try SimSbd(world)
         startedAt = sim.now
         if ticksByItself { tickLater() }
-        return
+        return began
       } catch {
         // launchd starts sbd again after 10 seconds.
         sim.advance(to: sim.microseconds + 10_000_000)
         if attempt == 5 { world.faults.stop() }
-        if attempt == 10 { return sim.fail("sbd can't start: \(error)") }
+        if attempt == 10 {
+          sim.fail("sbd can't start: \(error)")
+          return nil
+        }
       }
     }
+    return nil
   }
 
   /// Starts sbd again when it died. Every call of the old sbd has returned.
@@ -127,9 +141,10 @@ final class LifecycleRun {
       sbd?.discard()
       sbd = nil
       sim.advance(to: sim.microseconds + (afterCrash ? downtime : Self.loadTime))
-      noteRestart()
-      newestEvents[sim.now] = newest.max() ?? 0
-      start()
+      // The store's refusals during a load that threw came before the sbd that runs read the store.
+      let loaded = start(again: true) ?? sim.now
+      restartTimes.append(loaded)
+      newestEvents[loaded] = newest.max() ?? 0
       for id in sessions {
         world.note(id, "restart")
         if !queued(id).isEmpty { restartsWithQueue[id, default: 0] += 1 }
@@ -143,7 +158,10 @@ final class LifecycleRun {
   /// launchd starts a crashed sbd again at once, but never within 10 seconds of the last start.
   private var downtime: Int64 { max(Self.loadTime, (startedAt + 10_000) * 1000 - sim.microseconds) }
 
-  func noteRestart() { restartTimes.append(sim.now) }
+  func noteRestart() {
+    restartTimes.append(sim.now)
+    loadTimes.append(sim.now)
+  }
 
   func restart() {
     sbd?.die()
@@ -156,6 +174,7 @@ final class LifecycleRun {
     guard let sbd, !sbd.dead, let service else { return .lost }
     let response = service.handle(Request(op: op, args: .object(args)), origin: origin)
     if sbd.dead { return .lost }
+    world.noteInstalledEnds(in: service)
     return response.ok ? .ok(response.result ?? .null) : .refused(response.error ?? "")
   }
 
@@ -166,6 +185,7 @@ final class LifecycleRun {
     ticking = true
     service.tick()
     ticking = false
+    world.noteInstalledEnds(in: self.service)
     return true
   }
 

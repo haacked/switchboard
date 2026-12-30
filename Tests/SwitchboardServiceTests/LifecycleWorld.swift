@@ -48,7 +48,8 @@ final class SimClaude {
   var next: (step: OwnStep, timer: Int)?
   /// The tokens that the user cleared from the box since the last paste.
   var cleared: [String] = []
-  /// The number of the job that last read its prompt box while the box was empty.
+  /// The number of the job that last got an answer from sbd's read of its screen that showed the prompt box empty.
+  /// The same job's next answer that shows anything else clears it.
   var emptyBoxReader: Int?
 
   enum OwnStep { case draw, start, submit, endTurn }
@@ -195,13 +196,16 @@ struct SimHistory {
     var unsubmitted: [String] = []
     /// Whether sbd read its trust dialog while it ran.
     var trustRead = false
-    /// When sbd stopped it, or else first listed the panes after its end, and so could record the end. A list of the
+    /// When sbd stopped it, or else first read a snapshot that shows its pane dead after a list of the panes showed
+    /// its end, and so could record the end. Only a session's last claude gets it from a snapshot. A list of the
     /// processes alone doesn't show an end, because sbd then takes claude for one that starts.
     var endSeen: Int64?
     var began: Int64 = 0
     /// When sbd sent its SIGTERM or closed its pane.
     var stoppedAt: Int64?
     var stopped: Bool { stoppedAt != nil }
+    /// Each time that sbd sent it a SIGTERM or closed its pane.
+    var stops: [Int64] = []
     /// When sbd first read the prompt box after the trust dialog, or after the start.
     var boxRead: Int64?
     var pastes: [Paste] = []
@@ -278,6 +282,8 @@ final class LifecycleWorld: @unchecked Sendable {
   var hook: (SimHook) -> Void = { _ in }
   /// What sbd learns once it gets the answer of the command that runs.
   private var sightings: [(session: String, show: () -> Void)] = []
+  /// The launch whose end a list of the panes showed sbd and that no snapshot of sbd shows yet, by session.
+  private var endsRead: [String: Int] = [:]
   /// The sbd whose command runs and whether it sent the command on its state queue, or nil when a test runs the
   /// command.
   private var sender: (sbd: SimSbd, onStateQueue: Bool)?
@@ -598,7 +604,10 @@ final class LifecycleWorld: @unchecked Sendable {
 
   /// Notes that sbd ends the claude. A claude that sbd ends twice was stopped the first time.
   private func noteStop(_ claude: SimClaude) {
-    note(claude) { $0.stoppedAt = $0.stoppedAt ?? sim.now }
+    note(claude) {
+      $0.stoppedAt = $0.stoppedAt ?? sim.now
+      $0.stops.append(sim.now)
+    }
     sightings.append((claude.session, { [self] in noteEndSeen(claude.session, claude.launch - 1) }))
   }
 
@@ -607,12 +616,29 @@ final class LifecycleWorld: @unchecked Sendable {
     note(claude.session, "exit at \(claude.screen) reported=\(claude.reported)")
   }
 
-  /// sbd lists the panes, so its answer shows each end that came before.
+  /// sbd lists the panes, so its answer shows the end of each session's last claude. sbd sees that end only when it
+  /// installs a snapshot that shows it.
   private func noteRead(of computer: SimComputer) {
     for id in history.keys where self.computer(of: id) === computer {
-      for i in history[id]!.launches.indices where history[id]!.launches[i].ended != nil {
-        sightings.append((id, { [self] in noteEndSeen(id, i) }))
+      guard let last = history[id]!.launches.indices.last, history[id]!.launches[last].ended != nil else { continue }
+      sightings.append((id, { [self] in endsRead[id] = last }))
+    }
+  }
+
+  /// Notes each end that a list of the panes showed sbd, at the first moment that the snapshot that sbd reads shows
+  /// that pane dead. sbd installs a read later than it gets the answer. It then drops a read that began before it
+  /// changed a pane, and it shows a claude as running whose SessionStart it heard after the read began. It reads no
+  /// snapshot of a host from another connection than the link's current one.
+  func noteInstalledEnds(in service: Service?) {
+    guard let service, !endsRead.isEmpty else { return }
+    for (id, launch) in endsRead {
+      guard launch == history[id]!.launches.count - 1 else {
+        endsRead[id] = nil
+        continue
       }
+      guard service.snapshot(of: id)?.panes[Service.paneName(id, .claude)]?.dead == true else { continue }
+      noteEndSeen(id, launch)
+      endsRead[id] = nil
     }
   }
 
@@ -784,11 +810,18 @@ final class LifecycleWorld: @unchecked Sendable {
       guard let pane else { return refuse("can't find pane: \(name ?? "")") }
       if let claude = pane.claude, !pane.dead {
         let screen = claude.screen
-        if screen == .box, claude.box.isEmpty { claude.emptyBoxReader = sim.running?.number }
+        // The job that sent the command reads the answer. A host can run the command inside another job.
+        let reader = sim.running?.number
+        let isEmpty = screen == .box && claude.box.isEmpty
         sightings.append(
           (
             claude.session,
             { [self] in
+              if isEmpty {
+                claude.emptyBoxReader = reader
+              } else if claude.emptyBoxReader == reader {
+                claude.emptyBoxReader = nil
+              }
               note(claude) {
                 if screen == .trust { ($0.trustRead, $0.boxRead) = (true, nil) }
                 if screen == .box, $0.boxRead == nil { $0.boxRead = sim.now }

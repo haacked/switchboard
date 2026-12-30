@@ -144,8 +144,6 @@ final class SimShell: HostShell, @unchecked Sendable {
     _ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?
   ) throws -> RemoteResult {
     guard sim.checkThread("the host command \(argv.prefix(6))"), !sbd.dead else { throw SimSbd.Died() }
-    // `RemoteSite.batchedRead` takes the time of a read before it sends the command.
-    let began = sim.now
     try requireOpen()
     try awaitTurn(deadline.map(Self.microseconds))
     sim.takeOneMillisecond()
@@ -159,10 +157,7 @@ final class SimShell: HostShell, @unchecked Sendable {
     }
     if inSetup { world.link.setupTried = sim.now }
     let loss = world.faults.nextMissedAnswer(name, for: world.session(in: argv))
-    // `RemoteSite.stopClaude` lists the panes on the state queue, and sbd installs no snapshot from that list. Every
-    // read of the panes that sbd installs runs off the state queue.
     let onStateQueue = SimSbd.isOnStateQueue
-    let isPaneRead = name == "pane read"
     let runs = { [world, sbd] in
       world.sent(by: sbd, onStateQueue: onStateQueue) { world.runOnHost(argv, input: input) }
     }
@@ -211,9 +206,7 @@ final class SimShell: HostShell, @unchecked Sendable {
       throw APIError(reason)
     }
     if loss?.answer == .timeout { return RemoteResult(status: 143, stdout: Data(), stderr: Data()) }
-    showAnswer { [sbd] session in
-      used && (!isPaneRead || (!onStateQueue && sbd.keepsHostRead(from: began, of: session)))
-    }
+    showAnswer { _ in used }
     if used, name == "spool read" { gaveSpool = true }
     if used, name == "pane read", gaveSpool { gavePanes = true }
     return Self.result(answer!)
