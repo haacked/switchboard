@@ -1326,7 +1326,7 @@ public final class Service {
     let settles = Service.settles.contains(request.op)
     do {
       let read = try limit.run("the read of \(key.host)'s sessions") { [self] () -> Snapshot? in
-        let site = try queue.sync { try site(of: id) }
+        let site = try queue.sync { try self.site(of: id) }
         return try withSiteUse(site) {
           try awaitSite(site, within: limit)
           guard readsPanes else { return nil }
