@@ -330,6 +330,29 @@ enum BoxShim {
             holder.wait()
 
 
+    def exchange(connection, request):
+        """Sends the request and returns the exit status and the bytes of both streams that sbd answers.
+
+        It raises when no such answer arrives.
+        """
+        connection.settimeout(CLI_ANSWER_SECONDS)
+        connection.sendall(request)
+        line = read_answer(connection)
+        if line is None:
+            raise RuntimeError("Switchboard on the Mac closed the connection before it answered")
+        answer = json.loads(line.decode("utf-8"))
+        if not isinstance(answer, dict) or answer.get("ok") is not True:
+            error = answer.get("error") if isinstance(answer, dict) else None
+            raise RuntimeError(error if isinstance(error, str) else "Switchboard on the Mac failed")
+        result = answer.get("result")
+        status = result.get("status") if isinstance(result, dict) else None
+        if not isinstance(status, int) or isinstance(status, bool):
+            raise RuntimeError("Switchboard on the Mac answered no exit status")
+        stdout = base64.b64decode(result.get("stdout", ""), validate=True)
+        stderr = base64.b64decode(result.get("stderr", ""), validate=True)
+        return status, stdout, stderr
+
+
     def send_cli(argv, place):
         # The shim sits at <home>/bin/sb-shim, as spool-drop finds it.
         home = os.environ.get("SB_HOME") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -349,24 +372,7 @@ enum BoxShim {
         except OSError as error:
             sys.stderr.write("sb: can't reach Switchboard on the Mac: %s\n" % error)
             return 1
-        connection.settimeout(CLI_ANSWER_SECONDS)
-        connection.sendall(request)
-        line = read_answer(connection)
-        if line is None:
-            sys.stderr.write("sb: Switchboard on the Mac closed the connection before it answered\n")
-            return 1
-        answer = json.loads(line.decode("utf-8"))
-        if not isinstance(answer, dict) or answer.get("ok") is not True:
-            error = answer.get("error") if isinstance(answer, dict) else None
-            sys.stderr.write("sb: %s\n" % (error if isinstance(error, str) else "Switchboard on the Mac failed"))
-            return 1
-        result = answer.get("result")
-        status = result.get("status") if isinstance(result, dict) else None
-        if not isinstance(status, int) or isinstance(status, bool):
-            sys.stderr.write("sb: Switchboard on the Mac answered no exit status\n")
-            return 1
-        stdout = base64.b64decode(result.get("stdout", ""), validate=True)
-        stderr = base64.b64decode(result.get("stderr", ""), validate=True)
+        status, stdout, stderr = exchange(connection, request)
         sys.stdout.buffer.write(stdout)
         sys.stdout.buffer.flush()
         sys.stderr.buffer.write(stderr)

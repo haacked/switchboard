@@ -15,7 +15,7 @@ struct HostCLIRequest: Equatable {
   static let maxWords = 1_000
   static let maxArgvBytes = 1024 * 1024
   static let maxCwdBytes = 4_096
-  static let maxSessionBytes = 64
+  static let maxIdBytes = 64
   static let maxClaudecodeBytes = 16
   static let maxStdinBytes = 16 * 1024 * 1024
 
@@ -46,12 +46,7 @@ struct HostCLIRequest: Equatable {
       throw APIError("cli needs cwd, an absolute path on one line of at most \(maxCwdBytes) bytes")
     }
 
-    let session = try optionalString(fields, "session")
-    if let session {
-      guard (1...maxSessionBytes).contains(session.utf8.count),
-        session.utf8.allSatisfy({ $0.isASCIILetterOrDigit || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-") })
-      else { throw APIError("cli's session is 1 to \(maxSessionBytes) letters, digits, _, and -") }
-    }
+    let session = try optionalId(fields, "session")
 
     let claudecode = try optionalString(fields, "claudecode")
     if let claudecode {
@@ -75,6 +70,14 @@ struct HostCLIRequest: Equatable {
     }
     return HostCLIRequest(
       argv: argv, cwd: cwd, session: session, claudecode: claudecode, stdin: stdin, place: place)
+  }
+
+  private static func optionalId(_ fields: [String: JSON], _ key: String) throws -> String? {
+    guard let id = try optionalString(fields, key) else { return nil }
+    guard (1...maxIdBytes).contains(id.utf8.count),
+      id.utf8.allSatisfy({ $0.isASCIILetterOrDigit || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-") })
+    else { throw APIError("cli's \(key) is 1 to \(maxIdBytes) letters, digits, _, and -") }
+    return id
   }
 
   private static func optionalString(_ fields: [String: JSON], _ key: String) throws -> String? {
