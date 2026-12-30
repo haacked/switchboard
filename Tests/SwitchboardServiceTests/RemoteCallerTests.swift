@@ -1665,6 +1665,7 @@ private func startsRead(_ service: Service) -> Bool {
 }
 
 /// A site whose tmux runs `script` for the command of `pane` that starts claude, with the stopped session s1 there.
+/// The tmux notes each command that starts claude, of either kind, in `<tmux>.starts`.
 private func withStartingPane(
   _ pane: ClaudePane, script: String, config: [String: JSON] = [:], _ change: (inout Service.Entry) -> Void,
   _ body: (Service, BoxFacts) throws -> Void
@@ -1672,6 +1673,9 @@ private func withStartingPane(
   let folder = try makeShortTempFolder()
   defer { try? FileManager.default.removeItem(atPath: folder) }
   let tmux = """
+    case " $* " in
+    *" new-session "*|*" respawn-pane "*) echo >> "$0.starts" ;;
+    esac
     case " $* " in
     *" \(pane.command) "*)
       \(script)
@@ -2002,6 +2006,12 @@ private func withStartingPane(
     }
   }
 
+  /// How many commands that start claude sbd sent to tmux, answered or not.
+  private func startCommands(_ facts: BoxFacts) -> Int {
+    let noted = try? String(contentsOfFile: "\(facts.tmux).starts", encoding: .utf8)
+    return noted?.split(separator: "\n", omittingEmptySubsequences: false).dropLast().count ?? 0
+  }
+
   private func events(_ service: Service, _ kinds: [String]) throws -> [Event] {
     try service.queue.sync { try service.store.events(session: "s1", kinds: kinds) }
   }
@@ -2022,6 +2032,13 @@ private func withStartingPane(
       read.connection = facts.epoch
       service.install(read, onSite: .host("mini"))
     }
+  }
+
+  /// Runs the tick on the read that the test gave. A read of its own would show what the stub tmux lists, which is
+  /// no pane.
+  private func tick(_ service: Service) throws {
+    service.queue.sync { service.siteStates[.host("mini")]?.reading = true }
+    try service.tickKeepingPanes()
   }
 
   private func relaunch(_ service: Service) throws {
@@ -2051,15 +2068,14 @@ private func withStartingPane(
       #expect(try entry(service).session.pause == nil)
       #expect(service.queue.sync { service.claudeState("s1") } == .unknown, "sbd would start claude on the old read")
 
+      #expect(startCommands(facts) == 1)
+
       try answer(facts)
       read(service, facts, ran ? shownRunning : pane.snapshot)
-      if ran {
-        #expect(service.queue.sync { service.claudeState("s1") } == .running(4_243))
-      } else {
-        try relaunch(service)
-        #expect(service.queue.sync { service.claudeState("s1") } == .starting)
-      }
+      try tick(service)
 
+      #expect(service.queue.sync { service.claudeState("s1") } == (ran ? .running(4_243) : .starting))
+      #expect(startCommands(facts) == (ran ? 1 : 2))
       #expect(try events(service, ["started", "resumed"]).count == (ran ? 0 : 1))
       try expectQueuedOnce(service, facts)
     }
@@ -2148,22 +2164,62 @@ private func withStartingPane(
     }
   }
 
-  /// No other session makes sbd read the host. Without a read, sbd would refuse every later start there.
-  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-  func aSessionThatNeverStartedStillGetsItsHostRead(paneStarting: Bool) throws {
-    try withStopped(.missing, { $0.session.started = false }) { service, facts in
-      #expect(throws: HostUnread.self) {
-        try onQueue(service) { try service.launch("s1", prompt: nil, trigger: .open) }
-      }
-      if paneStarting {
-        var starting = Service.Snapshot()
-        starting.panes = ["s1-claude": live(4_242)]
-        service.queue.sync { service.entries["s1"]?.resumeLaunch = .resume }
-        read(service, facts, starting)
-        #expect(service.queue.sync { service.claudeState("s1") } == .starting)
-      }
+  /// What sbd's last read of the host shows of the pane that the lost start may have made.
+  enum Shown: CaseIterable { case noRead, starting, running, stopped }
+  enum Waiting: CaseIterable { case nothing, message, resume, queuedStart }
 
-      #expect(startsRead(service))
+  private var shownStarting: Service.Snapshot {
+    var read = Service.Snapshot()
+    read.panes = ["s1-claude": live(4_242)]
+    return read
+  }
+
+  private func loseTheFirstStart(_ service: Service) {
+    #expect(throws: HostUnread.self) {
+      try onQueue(service) { try service.launch("s1", prompt: nil, trigger: .open) }
+    }
+  }
+
+  /// No other session makes sbd read the host. Without a read, sbd would refuse every later start there, and it would
+  /// miss the exit of a pane that started without claude's report.
+  @Test(.timeLimit(.minutes(1)), arguments: Shown.allCases, Waiting.allCases)
+  func aSessionThatNeverStartedGetsItsHostReadUntilItsPaneIsStopped(shown: Shown, waiting: Waiting) throws {
+    try withStopped(.missing, { $0.session.started = false }) { service, facts in
+      loseTheFirstStart(service)
+      if shown != .noRead { read(service, facts, shownStarting) }
+      try onQueue(service) {
+        switch waiting {
+        case .nothing: break
+        case .message: _ = try service.deliver("s1", Self.message, by: .you, trigger: .send)
+        case .resume: service.entries["s1"]?.resumeLaunch = .resume
+        case .queuedStart: service.queueStart("s1", trigger: .open)
+        }
+      }
+      if shown == .running { read(service, facts, shownRunning) }
+      if shown == .stopped { read(service, facts, .init()) }
+
+      #expect(startsRead(service) == (shown != .stopped))
+    }
+  }
+
+  /// The pane of the lost start can exit before claude reports its start. The tick then starts claude for the message.
+  @Test(.timeLimit(.minutes(1)))
+  func aMessageSentWhileTheLostStartsPaneStartsGetsAnotherStart() throws {
+    try withStopped(.missing, { $0.session.started = false }) { service, facts in
+      loseTheFirstStart(service)
+      read(service, facts, shownStarting)
+      let delivery = try onQueue(service) {
+        try service.deliver("s1", Self.message, by: .you, trigger: .send).delivery
+      }
+      #expect(delivery == .queued)
+
+      try answer(facts)
+      read(service, facts, .init())
+      try tick(service)
+
+      #expect(startCommands(facts) == 2)
+      #expect(try events(service, ["started", "resumed"]).count == 1)
+      try expectQueuedOnce(service, facts)
     }
   }
 

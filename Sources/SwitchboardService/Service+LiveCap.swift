@@ -159,10 +159,15 @@ extension Service {
   }
 
   /// Whether sbd has to read the site before the session's claude can start. Without a read, every start is refused.
-  /// A queued start, or one that the tick makes for a waiting message, also needs one until claude runs or is stopped.
+  /// A pane that is alive without a claude can come from a start whose answer got lost. Claude reports no exit before
+  /// its SessionStart, so only a read shows that this pane exited. A queued start, or one that the tick makes for a
+  /// waiting message, also needs a read while claude runs.
   func startNeedsRead(_ e: Entry) -> Bool {
-    let id = e.session.id
-    return isUnread(id) || ((e.queuedSince != nil || e.resumeLaunch != nil) && claudeState(id) != .stopped)
+    switch claudeState(e.session.id) {
+    case .unknown, .starting: true
+    case .running: e.queuedSince != nil || e.resumeLaunch != nil
+    case .stopped: false
+    }
   }
 
   /// Runs each site's live plan: it starts the queued starts that have a slot
