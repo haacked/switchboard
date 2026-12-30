@@ -176,6 +176,8 @@ public struct Session: Codable, Equatable, Sendable {
   /// The agent that runs the session, set once when sbd creates the session from its account's kind and never
   /// changed. Nil means Claude, as in a session that an older sbd stored.
   public var agent: Agent?
+  /// The `new` request that made the session, or nil when that request had no `requestId`.
+  public var startRequest: Box<StartRequest>?
   public var runningAgent: Agent { agent ?? .claude }
 
   public var kind: SessionKind {

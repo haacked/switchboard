@@ -62,7 +62,7 @@ enum PlannedScope {
     "new": Row(
       keys: [
         "path", "branch", "base", "name", "worktree", "prompt", "model", "parent", "autoMode", "planMode", "manualMode",
-        "host", "issue",
+        "host", "issue", "requestId",
       ],
       refs: ["parent"]),
     "spawn": Row(

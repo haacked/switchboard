@@ -162,6 +162,10 @@ public final class Service {
     var jumpedAt: Int64?
     /// The last try of the queued start that got no answer from the host. It is cleared with `queuedSince`.
     var unansweredStart: UnansweredStart?
+    /// The prompt of the last command that started a Claude pane, when that launch had a prompt and the host gave no
+    /// answer to the command. Claude may run with that prompt. A launch that sends no command, or whose command fails with
+    /// an answer, keeps the value. It is nil after a restart of sbd.
+    var unansweredLaunchPrompt: String?
     /// Set when a running claude's MCP servers changed. `applyMCPChanges`
     /// relaunches claude once it can take the change.
     var mcpRelaunch: MCPRelaunch?
@@ -447,6 +451,9 @@ public final class Service {
   var removedNames: [String: String] = [:]
   /// The follow-ups that `followup start` is starting and the sessions in `recreating`.
   var starting: Set<String> = []
+  /// The `new` requests with a `requestId` that run now. A repeat waits on the group. Only the state queue reads and
+  /// writes it.
+  var startsRunning: [String: DispatchGroup] = [:]
   /// The sessions whose PR `merge` or a merge action is merging.
   var merging: Set<String> = []
   /// The merge waits, as `holder wait`, whose CI reader runs on `ciReaderQueue`. Only the state queue reads and
@@ -1003,7 +1010,7 @@ public final class Service {
       }
       return try .success(
         JSON(
-          encoding: newSession(
+          encoding: startOnce(
             JSONCoding.convert(request.args, to: NewSession.self), origin: origin,
             promptBy: Self.promptAuthor(request.args))))
     case "spawn":
@@ -2699,14 +2706,22 @@ public final class Service {
     let exists = paneRow(id, .claude) != nil
     // The pane can hold the line of the queued start. tmux writes the line when claude exits.
     if exists { refreshClaudeDeadMessage(id) }
-    try site.startPane {
-      if exists {
-        try $0.respawn(name, cwd: session.cwd, env: spec.env, command: command)
-      } else {
-        try $0.create(
-          name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
+    let unanswered = entries[id]?.unansweredLaunchPrompt
+    do {
+      try site.startPane {
+        entries[id]?.unansweredLaunchPrompt = prompt
+        if exists {
+          try $0.respawn(name, cwd: session.cwd, env: spec.env, command: command)
+        } else {
+          try $0.create(
+            name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
+        }
       }
+    } catch let error where !(error is HostUnread) {
+      entries[id]?.unansweredLaunchPrompt = unanswered
+      throw error
     }
+    entries[id]?.unansweredLaunchPrompt = nil
     markStarting(name)
     noteStarted(id, at: nowMs())
     return (local, resume, start.mode)
@@ -2941,7 +2956,7 @@ public final class Service {
   /// Whether a launch of the session's claude may pass a message as claude's prompt. A message that already waits goes
   /// first, as a paste. On a host, the answer to the start can get lost after claude got the prompt. The start then
   /// fails, and a caller that sends the message again would send it twice. A paste can find out later whether it ran.
-  /// Nothing sends the first prompt of a new session again.
+  /// The first prompt of a new session goes out again only from `finishStart`, after a read showed no Claude pane.
   func launchTakesPrompt(_ id: String, trigger: LaunchTrigger) -> Bool {
     guard let e = entries[id], e.pending.isEmpty else { return false }
     return e.session.host == nil || trigger == .create
