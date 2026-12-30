@@ -767,6 +767,52 @@ func withReadyService(
   }
 }
 
+@Suite struct RemoteSiteWaitTests {
+  /// A request that gave up while the host's queue was busy starts no reconcile when its turn comes. A wait without a
+  /// limit runs it.
+  @Test(.timeLimit(.minutes(1)))
+  func aWaitWhoseLimitPassedStartsNoReconcile() throws {
+    try withReadyService { _, service, facts in
+      let key = SiteKey.host("mini")
+      let site = try #require(service.sites.site(key))
+      let reconciled = { service.queue.sync { service.isReconciled(key, on: facts.epoch) } }
+
+      let error = #expect(throws: APIError.self) {
+        try onLargeStack { try service.awaitSite(site, within: HostReadLimit(seconds: -1)) }
+      }
+
+      #expect(error.map { "\($0)" }?.contains("did not finish within") == true)
+      #expect(!reconciled())
+
+      try onLargeStack { try service.awaitSite(site) }
+
+      #expect(reconciled())
+    }
+  }
+
+  /// The host's queue stays busy, as during another reconcile, past the time that a request waits.
+  @Test(.timeLimit(.minutes(1)), arguments: ["stop", "screen", "send"])
+  func aRequestAnswersWhileTheHostsQueueIsBusy(op: String) throws {
+    try withReadyService(config: ["hostReadSeconds": 1]) { _, service, _ in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let release = DispatchSemaphore(value: 0)
+      defer { release.signal() }
+      try #require(service.sites.queue(.host("mini"))).async { release.wait() }
+
+      let started = Date()
+      let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "text": "hi"]))
+
+      #expect(Date().timeIntervalSince(started) < 20)
+      if op == "send" {
+        #expect(response.ok, "\(response.error ?? "")")
+        #expect(service.queue.sync { service.entries["s1"]?.pending.map(\.text) } == ["hi"])
+      } else {
+        #expect(response.error == "the read of mini's sessions did not finish within 1 s")
+      }
+    }
+  }
+}
+
 /// `--session-id` on a conversation that exists starts it again. The launch picks it only when the host
 /// answered that the conversation has no transcript.
 @Suite struct RemoteTranscriptLookupTests {

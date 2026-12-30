@@ -1309,28 +1309,34 @@ public final class Service {
   /// It throws the reason when the host is not ready or the read got no answer. A `send` does not fail then,
   /// because it queues its message: its snapshot is nil, so the session reads `.unknown`. Nor does an `open` on a
   /// hogli site whose link is not connected, which queues its start until the box runs. A `screen` reads no
-  /// snapshot, so it only waits for the host and returns nil. It returns nil for any other request. It runs off
-  /// the state queue.
+  /// snapshot, so it only waits for the host and returns nil. It returns nil for any other request. The wait and the
+  /// read together count as unanswered after `Config.hostReadSeconds`, and a reconcile that already began runs on. It
+  /// runs off the state queue.
   private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
     guard Service.needsHost.contains(request.op) else { return nil }
-    let found: (id: String, key: SiteKey, site: any SessionSite)? = queue.sync {
-      guard let id = try? lookup(request.args), let session = entries[id]?.session, let key = session.siteKey else {
-        return nil
-      }
-      return (id, key, site(for: session))
+    let found: (id: String, key: SiteKey)? = queue.sync {
+      guard let id = try? lookup(request.args), let key = entries[id]?.session.siteKey else { return nil }
+      return (id, key)
     }
-    guard let found else { return nil }
-    return try withSiteUse(found.site) {
-      do {
-        try awaitSite(found.site)
-        if request.op == "screen" { return nil }
-        return (found.key, try readSnapshot(onSite: found.key))
-      } catch {
-        let queuesInsteadOfFailing =
-          request.op == "send" || (request.op == "open" && queue.sync { boxHoldsStart(found.id) })
-        guard queuesInsteadOfFailing else { throw error }
-        return (found.key, nil)
+    guard let (id, key) = found else { return nil }
+    let limit = HostReadLimit(seconds: config.hostReadSeconds)
+    let readsPanes = request.op != "screen"
+    do {
+      let read = try limit.run("the read of \(key.host)'s sessions") { [self] () -> Snapshot? in
+        let site = try queue.sync { try site(of: id) }
+        return try withSiteUse(site) {
+          try awaitSite(site, within: limit)
+          guard readsPanes else { return nil }
+          try limit.requireTime()
+          return try readSnapshot(onSite: key)
+        }
       }
+      return read.map { (key, $0) }
+    } catch {
+      let queuesInsteadOfFailing =
+        request.op == "send" || (request.op == "open" && queue.sync { boxHoldsStart(id) })
+      guard queuesInsteadOfFailing else { throw error }
+      return (key, nil)
     }
   }
 
