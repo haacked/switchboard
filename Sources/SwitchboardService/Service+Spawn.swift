@@ -91,10 +91,20 @@ extension Service {
     guard let host = site.hostName else {
       return (try checkout(of: repository, hint: "Pass its folder as --repo"), repository)
     }
+    let path = try hostCheckout(
+      of: repository, in: repos, onHost: host, at: site,
+      hint: "Pass its folder on \(host) as --repo, or add it to those repos")
+    return (path, repository)
+  }
+
+  /// The top folder of the checkout that the host's `repos` set for `repository`. `hint` ends the error for a
+  /// repository that `repos` lack. Run it inside `site.scoped`, because a command that got no answer otherwise reads as
+  /// a missing folder or remote.
+  func hostCheckout(
+    of repository: String, in repos: [String: String], onHost host: String, at site: any SessionSite, hint: String
+  ) throws -> String {
     guard let configured = Self.configuredCheckout(repository, in: repos) else {
-      throw APIError(
-        "the repos of \(host) in \(home.config) have no \(repository). Pass its folder on \(host) as --repo, or add it to those repos"
-      )
+      throw APIError("the repos of \(host) in \(home.config) have no \(repository). \(hint)")
     }
     let path = try expand(configured, at: site)
     guard site.machine.isFolder(path) else {
@@ -103,7 +113,7 @@ extension Service {
     guard hasRemote(path, for: repository, at: site) else {
       throw APIError("\(path) on \(host) has no remote on github.com for \(repository)")
     }
-    return (try gitOutput(path, ["rev-parse", "--show-toplevel"], at: site), repository)
+    return try gitOutput(path, ["rev-parse", "--show-toplevel"], at: site)
   }
 
   /// The checkout that `repos` sets for `repository`, whose key matches it without case.
