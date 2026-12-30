@@ -11,7 +11,8 @@ import Foundation
 /// again before it looks for the user's Enter, because the user can press Enter in the same run.
 ///
 /// The times and the kinds of hooks here are literals. A constant of sbd would change together with sbd, and the record
-/// would then match the loss that the change causes. What a record reads of sbd's own state only takes a match away.
+/// would then match the loss that the change causes. What a record reads of sbd's own state only takes a match away,
+/// apart from the paste that was open at a launch, which `LifecycleRules.swift` explains.
 enum LifecycleKnownFailure: String, CaseIterable, Sendable {
   case lostStart = "#1248: sbd never pastes into a claude whose SessionStart it missed"
   case lostStartAfterPaste = "#1248: such a claude stopped after a paste, and nothing starts it again"

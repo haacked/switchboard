@@ -433,6 +433,51 @@ import Testing
     }
   }
 
+  /// `Service.stop` goes by its snapshot, so sbd can send a second SIGTERM to a claude that it stopped and that has
+  /// not ended yet. A claude that ends by itself is not stopped.
+  @Test(arguments: [
+    ("while the claude that sbd stopped ends", [0, 5]), ("after it ended", [0]),
+    ("a closed pane while it ends", [0, 5]),
+    ("while claude ends by itself", []),
+  ]) func eachStopOfAClaudeIsNoted(_ second: String, after: [Int64]) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idle(sim)
+      defer { run.close() }
+      let (world, mac) = (run.world, run.world.mac)
+      let claude = try #require(world.claude("s1"))
+      let first = sim.now
+      if second == "while claude ends by itself" {
+        claude.ending = true
+      } else {
+        world.signal(claude.pid, SIGTERM, on: mac)
+      }
+      run.advance(seconds: second == "after it ended" ? 1 : 0.005)
+      if second == "a closed pane while it ends" {
+        let server = ["-S", "\(mac.sbFolder)/tmux.sock", "-f", "\(mac.sbFolder)/tmux.conf"]
+        #expect(
+          world.run(mac.tmuxPath, server + ["kill-session", "-t", "=s1-claude"], input: nil, on: mac).status == 0)
+      } else {
+        world.signal(claude.pid, SIGTERM, on: mac)
+      }
+      let launch = try #require(world.history["s1"]?.launches.last)
+      #expect(launch.stops == after.map { first + $0 })
+      #expect(launch.stoppedAt == (after.isEmpty ? nil : first))
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// sbd itself sends that second SIGTERM when the user stops the session twice.
+  @Test func sbdCanStopAClaudeTwice() throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idle(sim)
+      defer { run.close() }
+      run.perform([LifecycleStep(.stop), LifecycleStep(.stop)])
+      #expect(run.world.history["s1"]?.launches.last?.stops.count == 2)
+      #expect(run.events("s1").count { $0.kind == "stopped" } == 2)
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
   @Test func sbdTicksByItselfOnlyWhenAskedTo() throws {
     for ticks in [true, false] {
       try Simulation.onItsThread { sim in

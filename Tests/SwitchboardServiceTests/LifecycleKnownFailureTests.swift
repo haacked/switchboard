@@ -333,6 +333,60 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
     }
   }
 
+  /// `Service.deliverPending` and `Service.deliver` take a message out of the queue when they queue its paste, and the
+  /// log says so only when the paste starts. When claude stops in between, `Service.deliver` launches with the next
+  /// message. The paste job then pastes into the new claude, or puts its message back when it finds no prompt box.
+  @Test(arguments: [false, true]) func aLaunchWhileAPasteHoldsAnotherMessageKeepsItsRecord(putsBack: Bool) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim, sessions: 2)
+      defer { run.close() }
+      let (held, prompt) = (MessageToken.text(3), MessageToken.text(4))
+      for session in [1, 2] {
+        run.perform(
+          [.send, .reportStart, .submit, .endTurn, .advance(milliseconds: 5000)].map {
+            LifecycleStep(action: $0, session: session, token: session)
+          })
+      }
+      // With `putsBack`, the job waits behind the paste of the other session, and the new claude has drawn nothing.
+      let takes = { (events: [Event]) in events.contains { $0.kind == "sent" && $0.data.text.contains(held) } }
+      sim.atWait = {
+        if putsBack {
+          guard run.world.history["s2"]?.launches.last?.pastes.isEmpty == false else { return }
+          sim.atWait = nil
+          run.perform([LifecycleStep(.send, 3)])
+          run.world.nextScreen["s1"] = .blank
+        } else {
+          guard takes(run.events("s1")) else { return }
+          sim.atWait = nil
+        }
+        #expect(!run.events("s1").contains { $0.kind == "pasting" && $0.data.text.contains(held) })
+        run.claude("s1") { run.world.end($0, reports: false) }
+        run.tick()
+        run.perform([LifecycleStep(.send, 4)])
+      }
+      run.perform([LifecycleStep(action: .send, session: putsBack ? 2 : 1, token: putsBack ? 9 : 3)])
+      let launch = try #require(run.world.history["s1"]?.launches.last)
+      #expect(launch.prompt == [prompt])
+      #expect(launch.pasteOpen == true)
+      #expect(launch.pasted == (putsBack ? [] : [held]))
+      run.perform([LifecycleStep(.show(.box)), LifecycleStep(.reportStart)])
+      if putsBack {
+        // The job that put its message back cleared sbd's mark of the launch's prompt, so sbd pastes after the settle
+        // time.
+        run.perform([LifecycleStep(.advance(milliseconds: 2500))])
+        #expect(run.world.history["s1"]?.launches.last?.pasted == [held])
+      }
+      run.perform([LifecycleStep(.stop)])
+      run.advance(seconds: 1)
+      // Without `putsBack`, the paste went into a claude that had not started, which no record covers.
+      for token in putsBack ? [prompt, held] : [prompt] {
+        let lost = try #require(run.check().first { $0.property == .lost && $0.token == token })
+        #expect(LifecycleEvidence(run).known(lost) == .userStop, "\(token) \(run.trace("s1"))")
+      }
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
   /// sbd can die between the save of a wait and its `wait` event, as in seed 592.
   @Test func aWaitNeedsOnlyTheEventOfItsEnd() throws {
     let sequence = try #require(sequences.first { $0.known == .waitSaveCrash })
@@ -638,6 +692,16 @@ private let otherBugs = [
   OtherEvidence(testDescription: "a launch with a message ahead of a queued one", seed: 1_001_334) {
     $0.each { $0.insert("sent", ["delivery": "queued"], before: "started") }
   },
+  OtherEvidence(
+    testDescription: "a launch with a message ahead of a queued one, by a claude that no sbd started", seed: 1_001_334
+  ) {
+    $0.each { $0.insert("sent", ["delivery": "queued"], before: "started") }
+    $0.eachLaunch { $0.pasteOpen = nil }
+  },
+  OtherEvidence(testDescription: "a launch during the pause, while a paste of the session was open", seed: 1_001_334) {
+    $0.each { $0.insert("paused", before: "started") }
+    $0.eachLaunch { $0.pasteOpen = true }
+  },
   OtherEvidence(testDescription: "a pause's stop without a pause", seed: 1_000_388) { $0.remove("paused") },
   OtherEvidence(testDescription: "a pause's stop during a turn on a host", seed: 1_001_204) {
     $0.each { $0.insert("UserPromptSubmit", before: "stopped") }
@@ -734,6 +798,13 @@ private let otherTraces = [
       guard let began = s.history.launches.last?.began else { return }
       s.strikes.append(SimStrike(t: began, effect: "refused INSERT OR REPLACE INTO sessions"))
     }
+  },
+  OtherEvidence(
+    testDescription: "a launch with a message ahead of a queued one, while a paste of the session was open",
+    seed: 1_001_334
+  ) {
+    $0.each { $0.insert("sent", ["delivery": "queued"], before: "started") }
+    $0.eachLaunch { $0.pasteOpen = true }
   },
   OtherEvidence(testDescription: "a paste that the user cleared before the one that is left", seed: 1_001_959) {
     $0.eachLaunch { launch in

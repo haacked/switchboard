@@ -14,6 +14,11 @@ extension LifecycleEvidence {
   // paste, launch or stop, until sbd restarts. For a pause, the check comes back only with the next stored pause or
   // resume.
   //
+  // sbd takes a message out of its queue for a paste before the log says so. So a launch is not checked against the
+  // queue when a paste of the session was open at the moment that tmux started claude. A paste that puts its message
+  // back also clears sbd's mark of a message on its way, and no event says so. So the prompt of such a launch does not
+  // count as on its way.
+  //
   // A refused write is the session's when it, or a write before it in the transaction that the store then rolls back,
   // names the session. Only a write that the store refused before sbd decided counts. sbd has decided when it takes a
   // message for a paste, when tmux starts claude, and when it ends claude. A restart is the start of the load that the
@@ -43,7 +48,8 @@ extension LifecycleEvidence {
     let start = log(of: launch, s).first(where: isLaunch)
     let before = start.map { log(before: $0, s) } ?? s.log.filter { $0.t < launch.began }
     let t = launch.began
-    return isPaused(before, at: t, s) != true && (lacksEvents(at: t, s) || !hasQueue(before, without: token))
+    let isBehind = lacksEvents(at: t, s) || launch.pasteOpen == true
+    return isPaused(before, at: t, s) != true && (isBehind || !hasQueue(before, without: token))
   }
 
   /// The checks of `Service.enforcePause`, `StopPolicy.isQuiet`, and `StopPolicy.capOrder`.
@@ -119,7 +125,9 @@ extension LifecycleEvidence {
     var since: Int64?
     for event in events where event.t <= t || event.kind == "pasting" {
       switch event.kind {
-      case "started", "resumed": since = event.data["prompt"]?.string?.isEmpty == false ? event.t : nil
+      case "started", "resumed":
+        let marks = event.data["prompt"]?.string?.isEmpty == false && launch.pasteOpen != true
+        since = marks ? event.t : nil
       case "SessionStart": since = since.map { _ in event.t }
       case "UserPromptSubmit", "requeued": since = nil
       case "pasting":

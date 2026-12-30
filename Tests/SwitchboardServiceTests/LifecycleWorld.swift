@@ -48,9 +48,8 @@ final class SimClaude {
   var next: (step: OwnStep, timer: Int)?
   /// The tokens that the user cleared from the box since the last paste.
   var cleared: [String] = []
-  /// The number of the job that last got an answer from sbd's read of its screen that showed the prompt box empty.
-  /// The same job's next answer that shows anything else clears it.
-  var emptyBoxReader: Int?
+  /// The numbers of the jobs whose last answer from sbd's read of its screen showed the prompt box empty.
+  var emptyBoxReaders: Set<Int> = []
 
   enum OwnStep { case draw, start, submit, endTurn }
 
@@ -180,6 +179,9 @@ struct SimHistory {
     var flag = ""
     /// Whether the sbd that started it held the session as started at that moment, or nil when no sbd started it.
     var startKnown: Bool?
+    /// Whether that sbd had a paste of the session open at that moment. sbd takes a message out of its queue for a
+    /// paste before its log says so.
+    var pasteOpen: Bool?
     var pid = 0
     /// The tokens that sbd pasted into it.
     var pasted: [String] = []
@@ -375,7 +377,8 @@ final class LifecycleWorld: @unchecked Sendable {
   func signal(_ pid: Int, _ signal: Int32, on computer: SimComputer) {
     guard signal == SIGTERM else { return sim.fail("signal \(signal) to \(pid)") }
     guard let claude = computer.claudes.first(where: { $0.pid == pid }) else { return }
-    guard !claude.ending else { return }
+    // sbd goes by its snapshot. It can signal a claude again that it stopped and that has not ended yet.
+    guard !claude.ending else { return note(claude) { if $0.stopped { $0.stops.append(sim.now) } } }
     claude.ending = true
     noteStop(claude)
     note(claude.session, "SIGTERM")
@@ -395,11 +398,11 @@ final class LifecycleWorld: @unchecked Sendable {
     else { return sim.fail("can't read the launcher of \(session): \(launcher)") }
     let prompt = words.firstIndex(of: "--").map { words[($0 + 1)...].joined(separator: " ") }
     let pid = pid()
+    let held = sender.flatMap { $0.sbd.holds(session, onStateQueue: $0.onStateQueue) }
     history[session, default: SimHistory()].launches.append(
       SimHistory.Launch(
-        prompt: MessageToken.all(in: prompt ?? ""), flag: words[flag],
-        startKnown: sender.flatMap { $0.sbd.holdsAsStarted(session, onStateQueue: $0.onStateQueue) },
-        pid: pid, began: sim.now))
+        prompt: MessageToken.all(in: prompt ?? ""), flag: words[flag], startKnown: held?.session.started,
+        pasteOpen: held.map { $0.pastesOpen > 0 }, pid: pid, began: sim.now))
     let launch = history[session]!.launches.count
     // claude refuses `--resume` without a transcript and `--session-id` with one, as
     // `IntegrationTests/Fixtures/claude-stub` does. It prints one line and exits before it draws a screen or runs a hook.
@@ -792,7 +795,7 @@ final class LifecycleWorld: @unchecked Sendable {
           claude.cleared = []
           let paste = SimHistory.Paste(
             t: sim.now, text: text, decided: sim.running?.due ?? sim.now,
-            readEmpty: claude.emptyBoxReader != nil && claude.emptyBoxReader == sim.running?.number)
+            readEmpty: sim.running.map { claude.emptyBoxReaders.contains($0.number) } ?? false)
           note(claude) { $0.pastes.append(paste) }
         }
       }
@@ -817,10 +820,8 @@ final class LifecycleWorld: @unchecked Sendable {
           (
             claude.session,
             { [self] in
-              if isEmpty {
-                claude.emptyBoxReader = reader
-              } else if claude.emptyBoxReader == reader {
-                claude.emptyBoxReader = nil
+              if let reader {
+                if isEmpty { claude.emptyBoxReaders.insert(reader) } else { claude.emptyBoxReaders.remove(reader) }
               }
               note(claude) {
                 if screen == .trust { ($0.trustRead, $0.boxRead) = (true, nil) }

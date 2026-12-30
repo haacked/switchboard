@@ -654,6 +654,7 @@ extension LifecycleWorldTests {
     ("sbd gets the answer", true), ("the read's time limit ends it", false), ("a short silence holds it back", true),
     ("no read", false), ("a later read by the same job shows the user's text", false),
     ("a later read by another job shows the user's text", true),
+    ("a later read by another job shows the box empty", true),
   ]) func aPasteReadAnEmptyBoxOnlyWhenSbdUsedTheAnswer(_ read: String, readEmpty: Bool) throws {
     try Simulation.onItsThread { sim in
       let run = try LifecycleRun.idleOnTheHost(sim)
@@ -678,7 +679,7 @@ extension LifecycleWorldTests {
         default: status = send(capture, nil)
         }
         if read.hasPrefix("a later read") {
-          try? #require(run.world.claude("s1")).box = LifecycleRun.draft
+          if read.hasSuffix("the user's text") { try? #require(run.world.claude("s1")).box = LifecycleRun.draft }
           if read.contains("the same job") {
             _ = send(capture, nil)
           } else {

@@ -241,15 +241,15 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
 
   static var isOnStateQueue: Bool { DispatchQueue.getSpecific(key: onStateQueue) == true }
 
-  /// Whether sbd holds the session as started, or nil when it is dead. `Service.startClaude` sends tmux's start on the
-  /// state queue and waits there for the answer, so nothing else changes the session meanwhile.
-  func holdsAsStarted(_ session: String, onStateQueue: Bool) -> Bool? {
+  /// What sbd holds of the session, or nil when it is dead. `Service.startClaude` sends tmux's start on the state
+  /// queue and waits there for the answer, so nothing else changes the session meanwhile.
+  func holds(_ session: String, onStateQueue: Bool) -> Service.Entry? {
     guard !dead, let service else { return nil }
     guard onStateQueue else {
       sim.fail("tmux started claude for \(session) off the state queue")
       return nil
     }
-    return service.entries[session]?.session.started
+    return service.entries[session]
   }
 
   // MARK: The store
