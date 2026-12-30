@@ -246,7 +246,8 @@ private func runBoxShim(_ sbd: Instance, session: String, payload: JSON) throws 
     let args = sbd.boxStubArgs()
     try #require(args.count == 2, "\(args)")
     #expect(args[1].hasPrefix("--resume \(s.claudeSessionId)"), "\(args[1])")
-    #expect(args[1].hasSuffix("-- wake up"), "\(args[1])")
+    #expect(!args[1].contains("wake up"), "\(args[1])")
+    #expect(try sbd.events(s.id, kind: "UserPromptSubmit").count == 2)
     #expect(sbd.stubArgs().isEmpty, "a claude ran on this Mac: \(sbd.stubArgs())")
   }
 

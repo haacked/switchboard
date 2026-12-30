@@ -280,6 +280,13 @@ extension Service {
     if wasUnread, currentSnapshot(onSite: key) != nil { deliverPending(onSite: key) }
   }
 
+  /// Drops what sbd knows about the site's panes after a start there got no answer, because claude may run. No start
+  /// runs until a read that begins after this.
+  func forgetPanes(onSite key: SiteKey) {
+    install(nil, onSite: key)
+    siteStates[key, default: SiteState()].paneChangedAt = nowMs()
+  }
+
   /// Notes the read's time for each session of the site whose claude it shows, and saves that its conversation started.
   /// `Snapshot.taken` can't say that later,
   /// because `markStarting` and `markKilled` move it without a read.
@@ -404,7 +411,7 @@ extension Service {
         continue
       }
       // The commands of a box's creation run on the same shell, and no session can start there until it ends.
-      guard !creationOwns(key), sessions.contains(where: { $0.session.started || queuedStartNeedsRead($0) }) else {
+      guard !creationOwns(key), sessions.contains(where: { $0.session.started || startNeedsRead($0) }) else {
         continue
       }
       siteStates[key, default: SiteState()].reading = true
