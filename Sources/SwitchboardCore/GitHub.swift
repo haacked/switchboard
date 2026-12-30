@@ -33,16 +33,23 @@ public struct GitHubSettings: Codable, Equatable, Sendable {
   /// that is due at a tick polls at that tick and not at the next one.
   var slackMs: Int64 { Int64(pollSeconds * 500) }
   public var pendingMs: Int64 { Int64(pollSeconds * 1000) - slackMs }
+  /// The seconds between two reads of a PR that only awaits a review: four poll intervals, or the idle interval when
+  /// that is shorter.
+  var reviewPollSeconds: Double { min(pollSeconds * 4, idlePollSeconds) }
+  public var reviewMs: Int64 { Int64(reviewPollSeconds * 1000) - slackMs }
   public var idleMs: Int64 { Int64(idlePollSeconds * 1000) - slackMs }
   public var deployMs: Int64 { Int64(deployPollSeconds * 1000) - slackMs }
 
-  /// `readAt` when it is more than three of the intervals that `pr` polls at before `now`, or else nil. `needed` says
-  /// that a wait or Trunk's queue needs the PR read at the pending rate. A PR that isn't open, and every PR while the
-  /// timer is off, has no late read, because no poll is due for it.
+  /// `readAt` when it is more than three intervals before `now`, or else nil. The interval is `pollSeconds` while the
+  /// checks of `pr` run or GitHub computes its mergeability, the review interval for any other PR at the pending
+  /// rate, and `idlePollSeconds` otherwise. A PR never polls slower than that, and it can poll faster. sbd can
+  /// therefore report a missed read late, and it reports no PR that isn't due. `needed` says that a wait or Trunk's
+  /// queue needs the PR read at the pending rate. A PR that isn't open, and every PR while the timer is off, has no
+  /// late read, because no poll is due for it.
   public func lateRead(of pr: PullRequest, readAt: Int64, needed: Bool, now: Int64) -> Int64? {
     guard pollSeconds > 0, pr.state == .open else { return nil }
-    let seconds = pr.pollsAtPendingRate(needed: needed) ? pollSeconds : idlePollSeconds
-    return now - readAt > Int64(seconds * 3000) ? readAt : nil
+    let slowest = pr.pollsAtPendingRate(needed: needed) ? reviewPollSeconds : idlePollSeconds
+    return now - readAt > Int64(max(pr.isPending ? pollSeconds : slowest, pollSeconds) * 3000) ? readAt : nil
   }
 
   public init() {}
@@ -267,8 +274,8 @@ public enum GitHub {
   /// Why the poller reads a PR at `now`, or nil when the PR isn't due. `all` reads every PR. `waitedAt` is the
   /// newest wait, finished turn, or expired acknowledgment that needs a read after it. `requested` reads the PR
   /// whether or not it is due, with that trigger. `pendingRate` makes the PR poll at `pendingMs` whatever its state.
-  /// A PR that was never read is due. A pending PR, or one that awaits a review, is due after `pendingMs`, so an
-  /// approval shows within one poll. Any other PR is due after `idleMs`.
+  /// A PR that was never read is due. A pending PR, or one that awaits a review, is due after `pendingMs`. Any
+  /// other PR is due after `idleMs`.
   public static func readTrigger(
     _ pr: PullRequest?, lastPolled: Int64?, waitedAt: Int64?, requested: ReadTrigger? = nil, all: Bool,
     pendingRate: Bool, now: Int64, pendingMs: Int64, idleMs: Int64

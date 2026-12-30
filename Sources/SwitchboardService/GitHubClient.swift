@@ -57,7 +57,8 @@ final class GitHubClient {
     req.httpMethod = "POST"
     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
     req.httpBody = Data(JSON.object(["query": .string(query), "variables": variables]).text.utf8)
-    let (status, _, _, json) = try send(req, stats: &stats)
+    let name = GitHubUsage.queryName(query) ?? "unnamed"
+    let (status, _, _, json) = try send(req, query: name, stats: &stats)
     guard status == 200, let json, let data = json["data"], data != .null else {
       let error = "GitHub answered \(status) \(GitHub.message(json))"
       // `send` already recorded these, with the fix for a 401.
@@ -68,7 +69,7 @@ final class GitHubClient {
     if json["errors"] != nil { logLine("github: \(GitHub.message(json))") }
     let cost = data["rateLimit"]?["cost"]?.int ?? 0
     stats.points += cost
-    usage.withLock { $0.points += cost }
+    usage.withLock { $0.countPoints(cost, of: name) }
     return json
   }
 
@@ -88,13 +89,14 @@ final class GitHubClient {
   /// Sends the request with the token, and returns the status, the headers
   /// with lowercase names, the body, and the body as JSON. A 401 gets a new
   /// token from gh and one retry. A rate limit pauses the requests to the
-  /// same quota, GraphQL or REST, for as long as `GitHub.rateLimit` says.
-  func send(_ request: URLRequest, stats: inout some GitHubCost) throws -> (
+  /// same quota, GraphQL or REST, for as long as `GitHub.rateLimit` says. `query` is the name of a GraphQL
+  /// request's query, and nil for a REST request.
+  func send(_ request: URLRequest, query: String? = nil, stats: inout some GitHubCost) throws -> (
     status: Int, headers: [String: String], body: Data, json: JSON?
   ) {
-    let graphQL = request.url?.absoluteString == "\(settings.url)/graphql"
+    let graphQL = query != nil
     func attempt() throws -> (Int, [String: String], Data) {
-      let req = try authorized(request, graphQL: graphQL)
+      let req = try authorized(request, query: query)
       stats.requests += 1
       do {
         return try transport(req)
@@ -139,18 +141,19 @@ final class GitHubClient {
     var req = try apiRequest(path)
     req.timeoutInterval = idleTimeout
     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-    return try authorized(req, graphQL: false)
+    return try authorized(req, query: nil)
   }
 
   /// The request with the token, counted in the usage. It throws while the request's quota is paused.
-  private func authorized(_ request: URLRequest, graphQL: Bool) throws -> URLRequest {
+  private func authorized(_ request: URLRequest, query: String?) throws -> URLRequest {
+    let graphQL = query != nil
     do {
       if http.withLock({ graphQL ? $0.graphQLPausedUntil : $0.restPausedUntil }) > nowMs() {
         throw APIError("paused after a GitHub \(graphQL ? "GraphQL" : "core") rate limit")
       }
       var req = request
       req.setValue("bearer \(try currentToken())", forHTTPHeaderField: "Authorization")
-      usage.withLock { $0.requests += 1 }
+      usage.withLock { $0.countRequest(query ?? GitHubUsage.rest) }
       return req
     } catch {
       failed("\(error)", fix: (error as? GitHubLoginError)?.fix)

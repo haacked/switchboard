@@ -7,8 +7,9 @@ extension GitHub {
   /// a full page can leave out a reviewer's verdict.
   static let verdictsRead = 20
 
+  /// `$checkMarks` adds the fields of each PR's `StatusMark`. A read of 20 large PRs then costs 2 points and not 1.
   public static let statusQuery = """
-    query Status($ids: [ID!]!) {
+    query Status($ids: [ID!]!, $checkMarks: Boolean = false) {
       rateLimit { cost }
       nodes(ids: $ids) {
         ... on PullRequest {
@@ -26,7 +27,29 @@ extension GitHub {
           }
           latestOpinionatedReviews(first: \(verdictsRead)) { nodes { author { __typename login } state submittedAt commit { oid } } }
           reviews(last: 20) { nodes { author { __typename login } state submittedAt } }
-          commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state } } } }
+          reviewChanges: timelineItems(last: 1, itemTypes: [PULL_REQUEST_REVIEW, REVIEW_DISMISSED_EVENT])
+            @include(if: $checkMarks) {
+            nodes { ... on PullRequestReview { submittedAt } ... on ReviewDismissedEvent { createdAt } }
+          }
+          commits(last: 1) {
+            totalCount
+            nodes {
+              commit {
+                statusCheckRollup {
+                  state
+                  contexts(first: 1) @include(if: $checkMarks) {
+                    checkRunCountsByState { state count }
+                    statusContextCountsByState { state count }
+                  }
+                }
+                status @include(if: $checkMarks) { contexts { context state } }
+                checkSuites(first: 100) @include(if: $checkMarks) {
+                  totalCount
+                  nodes { databaseId status conclusion updatedAt }
+                }
+              }
+            }
+          }
           firstComments: comments(first: 5) { nodes { ...comment } }
           lastComments: comments(last: 20) { nodes { ...comment } }
         }
@@ -278,13 +301,35 @@ extension GitHub {
     return requests
   }
 
+  /// The ids of the PRs in a status response that GitHub reported an error for. A field that the error left null
+  /// reads as empty, so the read shows neither the PR's checks nor its verdicts. An error under its `repository`,
+  /// such as the one for a `trunkConfig` that the token can't read, hides neither.
+  public static func partialReads(_ response: JSON) -> Set<String> {
+    let unread = nodeErrors(response) { $0 != "repository" }
+    let nodes = (response["data"]?["nodes"]?.array ?? []).enumerated()
+    return Set(nodes.compactMap { i, node in unread(i) ? node["id"]?.string : nil })
+  }
+
+  /// The `StatusMark` of each PR in a response with `$checkMarks`, by id. A PR in `partialReads` gets none.
+  public static func parseCheckMarks(_ response: JSON) -> [String: StatusMark] {
+    let partial = partialReads(response)
+    var marks: [String: StatusMark] = [:]
+    for node in response["data"]?["nodes"]?.array ?? [] {
+      guard let id = node["id"]?.string, !partial.contains(id) else { continue }
+      marks[id] = StatusMark(pr: node)
+    }
+    return marks
+  }
+
   /// The PRs of a status response, and the ids that GitHub reports
   /// NOT_FOUND, as for a deleted PR. A node that failed in another way is in
   /// neither.
   public static func parseStatus(_ response: JSON, _ ids: [String]) -> (
     prs: [(pr: PullRequest, comments: [PRComment])], gone: Set<String>
   ) {
-    let unread = trunkConfigErrors(response)
+    // GitHub answers `trunkConfig` with null after an error at or under the repository, which would read as a
+    // repository without a `.trunk` folder.
+    let unread = nodeErrors(response) { $0 == "repository" }
     let prs = (response["data"]?["nodes"]?.array ?? []).enumerated().compactMap { i, node in
       parsePR(node).map { parsed in
         var parsed = parsed
@@ -295,16 +340,14 @@ extension GitHub {
     return (prs, notFoundNodes(response, ids))
   }
 
-  /// Whether GitHub reported an error for node `i` at or under its
-  /// repository. GitHub then answers `trunkConfig` with null, which would
-  /// read as a repository without a `.trunk` folder. An error without a path
-  /// counts for every node.
-  static func trunkConfigErrors(_ response: JSON) -> (Int) -> Bool {
+  /// Whether GitHub reported an error for node `i`, or at or under one of its fields that `counts` accepts. An error
+  /// without a path counts for every node.
+  static func nodeErrors(_ response: JSON, under counts: (String) -> Bool) -> (Int) -> Bool {
     var nodes: Set<Int> = []
     for error in response["errors"]?.array ?? [] {
       guard let path = error["path"]?.array else { return { _ in true } }
       guard path.first?.string == "nodes", let i = path.dropFirst().first?.int else { continue }
-      if path.count == 2 || path[2].string == "repository" { nodes.insert(i) }
+      if path.count == 2 || path[2].string.map(counts) ?? true { nodes.insert(i) }
     }
     return { nodes.contains($0) }
   }

@@ -34,6 +34,14 @@ import Testing
     #expect(error.map { "\($0)" } == "the read did not finish within \(named)")
   }
 
+  @Test func aReadDoesNotStartOnceTheLimitPassed() {
+    let began = DispatchSemaphore(value: 0)
+
+    #expect(throws: APIError.self) { try HostReadLimit(seconds: -1).run("the read") { began.signal() } }
+
+    #expect(began.wait(timeout: .now() + 0.5) == .timedOut)
+  }
+
   @Test func aReadThatFindsNothingInTimeIsNotATimeout() throws {
     let limit = HostReadLimit(seconds: 5)
 

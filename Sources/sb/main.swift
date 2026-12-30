@@ -800,8 +800,9 @@ let usage = """
     poll [--all]                  ask GitHub and Depot about the sessions' PRs
                                   now; --all reads every PR, not only those due
     poll --stats                  show the GitHub requests and points since sbd
-                                  started, by why each PR was read, without
-                                  polling
+                                  started, by query and by why each PR was
+                                  read, without polling. It leaves out what sbd
+                                  asks through the gh command
     sources [--json] [--recheck]  list the sources of PR changes that sbd reads
                                   besides polling, with their state and counts.
                                   --recheck first asks each unavailable source
