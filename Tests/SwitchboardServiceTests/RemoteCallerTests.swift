@@ -846,7 +846,7 @@ func withReadyService(
   }
 
   /// The wait for a starting claude shares the request's limit with the wait for the host. The host's queue is busy for
-  /// 3 s of the 5 s, and then the check of the pane gets no answer. The request acts on nothing, although claude is
+  /// 2 s of the 5 s, and then the check of the pane gets no answer. The request acts on nothing, although claude is
   /// stopped, and it sends the host no further check.
   @Test(.timeLimit(.minutes(1)), arguments: ["send", "resume", "answer"])
   func aRequestAnswersWhileTheCheckOfAStartingClaudeHangs(op: String) throws {
@@ -873,7 +873,7 @@ func withReadyService(
       service.queue.sync { service.siteStates[key]?.reconciledOn = nil }
       nonisolated(unsafe) var checksWhileBusy: Int?
       reconciles.async {
-        Thread.sleep(forTimeInterval: 3)
+        Thread.sleep(forTimeInterval: 2)
         checksWhileBusy = checks()
         service.queue.sync { service.siteStates[key]?.reconciledOn = facts.epoch }
       }
@@ -881,8 +881,8 @@ func withReadyService(
       let started = Date()
       let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "text": "hi"]))
 
-      // A limit of its own for the check would end after 8 s.
-      #expect(Date().timeIntervalSince(started) < 7.5)
+      // A check outside the limit would end after 7 s, because it has a timeout of its own after 5 s.
+      #expect(Date().timeIntervalSince(started) < 6.8)
       reconciles.sync {}
       #expect(checksWhileBusy == 0)
       #expect(checks() == 1)
