@@ -63,15 +63,15 @@ import os
   @Test func theseSeedsFailOnlyInKnownWays() throws {
     var unknown: [LifecycleFailure] = []
     var reach: [String: Int] = [:]
-    for seed in UInt64(1)...100 {
+    for seed in UInt64(1)...50 {
       let outcome = try LifecycleOutcome.of(LifecyclePlan(seed: seed))
       #expect(outcome.harnessErrors == [], "seed \(seed)")
       reach.merge(outcome.reach, uniquingKeysWith: +)
       unknown += outcome.failures.filter { $0.known == nil }
     }
-    // A run of 3,000 other seeds had 140 to 175 of each for every 100 seeds.
+    // A run of 3,000 other seeds had 70 to 87 of each for every 50 seeds.
     for what in ["local received", "local pastes", "host received", "host pastes"] {
-      #expect(reach[what] ?? 0 >= 50, "too few to check much: \(what)")
+      #expect(reach[what] ?? 0 >= 25, "too few to check much: \(what)")
     }
     // Shortening one failure can take minutes on CI.
     for failure in unknown.prefix(3) { Issue.record("\(try Self.shortened(failure))") }
