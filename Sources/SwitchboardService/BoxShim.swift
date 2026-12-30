@@ -344,7 +344,8 @@ enum BoxShim {
         """Sends the request and returns the exit status and the bytes of both streams that sbd answers.
 
         It raises Refused when sbd refuses the request, and another exception when no answer that it can read
-        arrives. The command may have run then.
+        arrives. The command may have run then. It reads only the answer that sbd writes: a status from 0 to 255 and
+        both streams.
         """
         connection.settimeout(CLI_ANSWER_SECONDS)
         connection.sendall(request)
@@ -360,10 +361,12 @@ enum BoxShim {
             raise RuntimeError("Switchboard on the Mac sent an answer that sb can't read")
         result = answer.get("result")
         status = result.get("status") if isinstance(result, dict) else None
-        if not isinstance(status, int) or isinstance(status, bool):
+        if not isinstance(status, int) or isinstance(status, bool) or not 0 <= status <= 255:
             raise RuntimeError("Switchboard on the Mac answered no exit status")
-        stdout = base64.b64decode(result.get("stdout", ""), validate=True)
-        stderr = base64.b64decode(result.get("stderr", ""), validate=True)
+        streams = [result.get(name) for name in ("stdout", "stderr")]
+        if not all(isinstance(stream, str) for stream in streams):
+            raise RuntimeError("Switchboard on the Mac answered without the command's output")
+        stdout, stderr = [base64.b64decode(stream, validate=True) for stream in streams]
         return status, stdout, stderr
 
 
@@ -403,7 +406,7 @@ enum BoxShim {
         sys.stdout.buffer.flush()
         sys.stderr.buffer.write(stderr)
         sys.stderr.buffer.flush()
-        return status & 0xFF
+        return status
 
 
     def run_cli(argv):

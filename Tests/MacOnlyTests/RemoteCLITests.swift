@@ -162,10 +162,28 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     #expect(toMac.stderr.contains("a session on mini can start sessions only on mini"), "\(toMac.stderr)")
   }
 
-  /// The first `sb new` loses its connection after sbd made the session. The same command with its id returns that
-  /// session.
+  /// The first `sb new` loses its connection after sbd made the session and before sbd answers. The box's tmux holds
+  /// the start of the Claude pane, which comes after sbd saved the session, so no answer exists when the connection
+  /// closes. The same command with its id returns that session.
   @Test func aRepeatOfAHostsNewWhoseAnswerWasLostReturnsTheSameSession() throws {
-    let sbd = try Instance.remote()
+    let sbd = try Instance.remote(boxBin: true, startingSbd: false)
+    let tmux = try #require(findExecutable("tmux"))
+    let reached = sbd.gate("claude-start-reached")
+    let gate = sbd.gate("claude-start-gate")
+    try sbd.writeBoxProgram(
+      "tmux",
+      """
+      #!/bin/sh
+      case " $* " in
+      *" new-session "*"-claude "*)
+        : >'\(reached)'
+        while [ -e '\(gate)' ]; do /bin/sleep 0.05; done
+        ;;
+      esac
+      exec '\(tmux)' "$@"
+
+      """)
+    try sbd.startSbd()
     try sbd.makeBoxFolder()
     try sbd.connectHost()
     try sbd.waitFor("the box's sb and its socket") {
@@ -174,6 +192,8 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     }
     let id = "0123456789abcdef0123456789abcdef"
     let command = ["new", "~/sb-box-repo", "--json"]
+    sbd.hold("claude-start-gate")
+    defer { try? sbd.release("claude-start-gate") }
 
     let lost = try HeldLine(
       Instance.requestLine(
@@ -182,15 +202,21 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
           "argv": .array(command.map(JSON.string)), "cwd": .string(real(sbd.boxHome)), "requestId": .string(id),
         ]),
       to: sbd.boxSocket)
-    // sbd stops the Mac's `sb` when the connection closes, so a close before this could come before any `new`.
-    let made = try sbd.waitFor(
-      "the session of the first new", timeout: 30, fetch: { try sbd.client.sessions().first }, until: { _ in true })
+    try sbd.waitFor("the start of the Claude pane on the box", timeout: 30) {
+      FileManager.default.fileExists(atPath: reached)
+    }
+    // The held tmux blocks sbd's state queue, so a request to sbd here would wait until the start times out.
+    let answered = lost.answered
     lost.close()
+    try sbd.release("claude-start-gate")
+    let made = try sbd.client.sessions().map(\.id)
     let again = try sbd.boxSb(command + ["--request-id", id])
 
+    #expect(!answered, "sbd answered the first new before its connection closed")
+    #expect(made.count == 1, "\(made)")
     #expect(again.status == 0, "\(text(again))")
-    #expect(JSON.parse(again.stdout)?["id"]?.string == made.id, "\(again.stdout)")
-    #expect(try sbd.client.sessions().map(\.id) == [made.id])
+    #expect(JSON.parse(again.stdout)?["id"]?.string == made.first, "\(again.stdout)")
+    #expect(try sbd.client.sessions().map(\.id) == made)
   }
 
   /// ssh's mux answers a forward that the master already holds and binds nothing. Setup on a connection where it

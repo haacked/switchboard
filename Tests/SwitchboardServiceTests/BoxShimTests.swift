@@ -607,10 +607,22 @@ private let noStdin: [[String]] = [
 ]
 
 /// What sbd can write before it closes the connection without an answer that the shim can read. None of them shows
-/// that the Mac ran no `sb`.
+/// that the Mac ran no `sb`. sbd's own answer has a status from 0 to 255 and both streams as base64 strings.
 private let lostAnswers: [String] = [
-  "", #"{"ok":true,"result":{"status":0"#, "not json\n", "[]\n", "{}\n", #"{"ok":0,"error":"boom"}\#n"#,
+  "", "\n", #"{"ok":true,"result":{"status":0"#, "not json\n", "[]\n", "{}\n", #"{"ok":0,"error":"boom"}\#n"#,
+  #"{"ok":true,"result":[]}\#n"#,
   #"{"ok":true,"result":{"stdout":"","stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":256,"stdout":"","stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":512,"stdout":"","stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":-1,"stdout":"","stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":1.5,"stdout":"","stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":true,"stdout":"","stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":"0","stdout":"","stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":""}}\#n"#,
+  #"{"ok":true,"result":{"status":0}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":null,"stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":"","stderr":5}}\#n"#,
   #"{"ok":true,"result":{"status":0,"stdout":"not base64!","stderr":""}}\#n"#,
   #"{"ok":true,"result":{"status":0,"stdout":"","stderr":"not base64!"}}\#n"#,
 ]
@@ -877,19 +889,20 @@ private func isRequestId(_ id: String) -> Bool { HostPlacement.isPlace(id) }
     }
   }
 
-  @Test(.timeLimit(.minutes(1)), arguments: ["close", "not json", ""])
-  func anAnswerThatSbdNeverFinishedExits1(reply: String) throws {
+  @Test(.timeLimit(.minutes(1)), arguments: lostAnswers)
+  func anAnswerThatTheShimCantReadExits1(reply: String) throws {
     try withBench { b in
       let run = try b.cli(["ls"])
       let fd = try #require(b.accept())
       _ = try b.request(fd)
 
-      if reply != "close" { try b.answer(fd, reply) }
+      if !reply.isEmpty { try UnixSocket.write(fd, Data(reply.utf8)) }
       close(fd)
       let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after sbd closed the connection")
 
       #expect(result.status == 1, "\(reply)")
       #expect(result.stdout.isEmpty)
+      #expect(!String(decoding: result.stderr, as: UTF8.self).contains("--request-id"))
     }
   }
 
