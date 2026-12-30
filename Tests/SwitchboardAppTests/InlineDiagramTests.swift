@@ -302,12 +302,14 @@ extension HoveredPane {
   nonisolated private static let command = [
     "  echo start", "", "  mermaid", "  graph LR", "    X --> Y", "", "  echo done",
   ]
+  nonisolated private static let inReply = ["\u{23FA} echo start"] + command.dropFirst()
   nonisolated private static let commandReply = "echo start\n\n```mermaid\n\(chart)\n```\n\necho done"
   nonisolated private static let rule = String(repeating: "\u{254C}", count: 90)
   nonisolated private static let dialogs: [(rows: [String], last: String)] = [
     ([rule] + command + [rule, "  Do you want to proceed?", "", "  Esc to cancel"], "Esc to cancel"),
     ([rule] + command, "echo done"),
     (command + ["", "  Esc to cancel"], "Esc to cancel"),
+    (inReply + ["", "  Esc to cancel"], "Esc to cancel"),
   ]
 
   /// A drawing would hide a comment line of the source, which a shell can still run.
@@ -322,7 +324,7 @@ extension HoveredPane {
     #expect(pane.drawings.isEmpty)
 
     // The same rows outside a dialog draw.
-    await pane.show(Self.command + ["", "  After."], last: "After.")
+    await pane.show(Self.inReply + ["", "  After."], last: "After.")
     await settle { !pane.drawings.isEmpty }
     #expect(pane.drawsChart(label: 2))
   }
@@ -413,6 +415,17 @@ extension HoveredPane {
     await pane.show(chartRows + ["", "\u{273B} Worked for 4s"], last: "Worked")
     await settle { !pane.drawings.isEmpty }
     #expect(pane.drawsChart(label: 2))
+  }
+
+  @Test func aPaneWhoseProcessEndedShowsNoDrawing() async throws {
+    let pane = try await drawnPane(FakeDiagrams(size: small))
+    defer { pane.view.showCopyButtons(nil) }
+    let ended = TerminalPane.Coordinator(onExit: nil)
+
+    ended.processTerminated(source: pane.view.terminal, exitCode: 0)
+    await settle { pane.drawings.isEmpty }
+
+    #expect(pane.drawings.isEmpty)
   }
 
   @Test func theButtonsOfAnotherConversationsBlocksHide() async throws {

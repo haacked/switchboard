@@ -858,7 +858,8 @@ private let longRows = [
     let messages = [Self.head, Self.middle, Self.paragraphs].map { message($0) }
     #expect(
       TerminalBlocks.find(rows: screen(Self.paragraphRows), messages: messages) == [
-        code(2...10, Self.paragraphs, isWhole: true)
+        // The last two paragraphs can also be text below the newer first diagram.
+        code(2...10, Self.paragraphs)
       ])
     #expect(
       TerminalBlocks.find(rows: screen(Array(Self.paragraphRows.prefix(3))), messages: messages)
@@ -1070,7 +1071,9 @@ private let longRows = [
   // MARK: - Blocks that show whole
 
   /// The screen's edge can be directly above the label or below the last line.
-  @Test(arguments: [screen(shortRows), screenCutByTop(shortRows), screenCutByBottom(shortRows)])
+  @Test(arguments: [
+    screen(shortRows), screenCutByTop(shortRows + ["", "\u{273B} Worked for 2s"]), screenCutByBottom(shortRows),
+  ])
   func aBlockWithItsLabelAndEveryLineOnARowIsWhole(rows: [String]) {
     #expect(TerminalBlocks.find(rows: rows, messages: [message(shortDiagram)]).map(\.canDraw) == [true])
   }

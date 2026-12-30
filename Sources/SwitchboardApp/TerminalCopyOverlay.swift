@@ -66,6 +66,9 @@ final class TerminalCopyOverlay: NSResponder {
   private var pointer: NSPoint?
   private var dragging = false
   private var stopped = false
+  /// Whether the pane's process ended. The notice that the pane then prints moves the rows, and `rows` does not change
+  /// with it.
+  var isDetached = false { didSet { place() } }
   /// Ends the wait of `returnHold`. Nil when no wait runs.
   private var returnWait: Task<Void, Never>?
   private var pendingRefresh: (task: Task<Void, Never>, due: ContinuousClock.Instant)?
@@ -275,7 +278,7 @@ final class TerminalCopyOverlay: NSResponder {
   /// No block can while a dialog is open. The matching rows can be part of a command that the user is about to approve,
   /// and a drawing leaves out the source's comments. A drawing would also hide a selection on the block's rows.
   private func drawable(_ block: TerminalBlock) -> InlineDiagrams.Block? {
-    guard feed.isCurrent, returnWait == nil, !rowsForbidDrawing, block.canDraw,
+    guard feed.isCurrent, !isDetached, returnWait == nil, !rowsForbidDrawing, block.canDraw,
       highlightedRows.isDisjoint(with: Self.drawnRows(block)),
       case .text(let source) = block.copy, let cellHeight, let area = area(of: block)
     else { return nil }

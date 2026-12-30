@@ -167,6 +167,10 @@ private final class Answers {
     await settle { answers.count == 2 }
     #expect(answers.count == 2)
     answers.last?(FeedRead.blocks.sources)
+    if finishedBefore == nil {
+      await settle { answers.count == 3 }
+      answers.last?(FeedRead.blocks.sources)
+    }
     #expect(feed.isCurrent)
   }
 
@@ -196,6 +200,37 @@ private final class Answers {
     feed.turn.finished = 2
     await settle { answers.count == 4 }
     answers.last?(BlockSources(messages: [reply, reply], newestAt: 200))
+    #expect(feed.isCurrent)
+  }
+
+  /// The pane opened during the turn, so the feed read nothing of the turn before.
+  @Test func theFirstTurnThatEndsNeedsTwoReadsWithTheSameMessage() async {
+    var answers: [@MainActor @Sendable (BlockSources?) -> Void] = []
+    let feed = BlockSourcesFeed { answers.append($0) }
+    feed.fetchInterval = .milliseconds(10)
+    feed.retryIntervals = Array(repeating: .milliseconds(10), count: 4)
+    feed.turn = BlockSourcesFeed.Turn(reply: reply)
+    feed.show(mermaid: true)
+    feed.turn.finished = 2
+
+    for (count, newestAt) in [(1, 100), (2, 200), (3, 200)] {
+      await settle { answers.count == count }
+      #expect(!feed.isCurrent)
+      answers.last?(BlockSources(messages: [reply], newestAt: Int64(newestAt)))
+    }
+    #expect(feed.isCurrent)
+  }
+
+  @Test func aReplyThatSbdStoresLaterStaysCurrent() async {
+    let sources = BlockSources(messages: [reply], newestAt: 100)
+    let feed = BlockSourcesFeed { $0(sources) }
+    feed.fetchInterval = .milliseconds(10)
+    feed.turn = BlockSourcesFeed.Turn(finished: -1, reply: reply)
+    feed.show(mermaid: true)
+    #expect(feed.isCurrent)
+
+    feed.turn.finished = 12
+    await settle { feed.isCurrent }
     #expect(feed.isCurrent)
   }
 

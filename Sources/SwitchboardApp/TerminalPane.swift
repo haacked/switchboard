@@ -96,6 +96,7 @@ struct TerminalPane: NSViewRepresentable {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
       DispatchQueue.main.async {
         if self.removed { return }
+        (source.superview?.superview as? PaddedTerminalView)?.copyOverlay?.isDetached = true
         source.feed(text: "\r\n[detached from Switchboard's terminal]\r\n")
         self.onExit?()
       }

@@ -188,7 +188,8 @@ private final class ShownContent<Content: View> {
     _ = try await render("graph LR\n  E --> last")
     let drawn = sources.filter { MermaidRenderer.shared.cached($0, dark: false) != nil }
     #expect(!drawn.isEmpty)
-    #expect(drawn.count < sources.count)
+    // The space holds two diagrams. A lazy stack also makes the next few.
+    #expect(drawn.count < sources.count / 2)
     #expect(content.contentSize == CGSize(width: 600, height: 150))
   }
 

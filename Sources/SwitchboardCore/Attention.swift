@@ -534,6 +534,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       transcriptPath = nil
     case ConversationReset.event:
       transcriptPath = nil
+      replyEndedTurn = nil
       turnsSinceReset = 0
       conversationStarted = event.t
       acknowledgedReports = []
@@ -683,6 +684,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         openPermission = nil
       }
     case "StopFailure" where !fromSubagent, "idle", "Interrupt":
+      // Claude can go on after a Stop that a hook blocked, and then fail. `lastReply` is the error then.
+      if event.kind == "StopFailure" { replyEndedTurn = nil }
       // An API, login, or usage limit error ends the turn without a Stop. So
       // does Escape, which sbd finds out from `claude agents` and records as
       // idle, and which Codex reports with Interrupt. `applyTurnFailure` keeps the error.

@@ -87,7 +87,8 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
     .init(
       "a longer chart that starts with the lines of an older one", screen(chartRows + ["", "      B --> C"]),
       [reply(longerChart), reply()], [true]),
-    .init("a label on the top row", chartRows + ["", "  Finished."], [reply()], [true]),
+    .init("a label on the top row", chartRows + ["", "  Finished.", "", rule, "\u{276F} "], [reply()], [true]),
+    .init("rows with neither end of their message on screen", chartRows + ["", "  Finished."], [reply()], [false]),
     .init("a last line on the bottom row", ["\u{23FA} Flow:", ""] + chartRows, [reply()], [true]),
     .init(
       "a row that is cut", screen(["  mermaid", "  flowchart LR", "      A --> B[A label that the…"]),
@@ -127,6 +128,20 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
         "Flow:\n\n\(fence(chart))\n\n```\n    B --> C\n```\n\n```\n    C --> D\n```\n\nFinished.",
         reply(longerChart + "\n\n    C --> D"),
       ], [false]),
+    .init(
+      "text below a fence whose rows equal an older chart", screen(chartRows + ["", "  B"]),
+      ["Flow:\n\n\(fence(chart))\n\nB\n\nFinished.", reply(chart + "\n\nB")], [false]),
+    .init(
+      "an older fence that is wrapped and rows that equal a newer chart",
+      screen(chartRows + ["", "      %% \(String(repeating: "x", count: 50))", "      B --> C"]),
+      [
+        reply(
+          longerChart.replacingOccurrences(of: "    B", with: "    %% \(String(repeating: "x", count: 50))\n    B")),
+        "Flow:\n\n\(fence(chart))\n\n```\n    %% \(String(repeating: "x", count: 50)) B --> C\n```\n\nFinished.",
+      ], [false]),
+    .init(
+      "a chart below an earlier version of it in one reply", screen(chartRows + ["", "      B --> C"]),
+      ["Before:\n\n\(fence(chart))\n\n" + reply(longerChart)], [true]),
     .init(
       "a chart whose last lines are another block", screen(chartRows + ["", "      B --> C"]),
       [reply(longerChart), "```\n    B --> C\n```"], [true]),

@@ -56,6 +56,8 @@ public struct BlockSources: Equatable, Sendable {
   /// A code block without its white space.
   struct Code: Equatable, Sendable {
     var block: SourceBlock
+    /// The place of the block's message, 0 being the newest.
+    var message: Int
     /// The lines from the first to the last one that has text.
     var lines: [Line] = []
     /// The text of all the lines.
@@ -68,8 +70,9 @@ public struct BlockSources: Equatable, Sendable {
     /// How many blank lines the code starts with.
     var leadingBlanks = 0
 
-    init?(_ block: SourceBlock) {
+    init?(_ block: SourceBlock, message: Int) {
       self.block = block
+      self.message = message
       label = Array(ClaudeScreen.squeezed(block.language ?? ""))
       // Only these characters end a line of a fence. A row can show a line that holds another line separator.
       let all = block.text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
@@ -105,13 +108,13 @@ public struct BlockSources: Equatable, Sendable {
   public init(messages: [String], newestAt: Int64? = nil) {
     var quotes: [Keyed] = []
     var codes: [Code] = []
-    for message in messages {
+    for (index, message) in messages.enumerated() {
       for block in MarkdownBlock.sourceBlocks(in: message) {
         switch block.kind {
         case .quote:
           quotes.append(Keyed(block: block, key: TerminalBlocks.quoteKey(block.text)))
         case .code:
-          if let code = Code(block) { codes.append(code) }
+          if let code = Code(block, message: index) { codes.append(code) }
         }
       }
     }
@@ -409,6 +412,7 @@ public enum TerminalBlocks {
     let isWhole = best.whole && best.isLabelled && !best.cut
     let canDraw =
       isMermaid && isWhole && isExact(best, screen: screen) && isInReply(best.rows, screen: screen)
+      && !startsWithNewer(codes, best, at: start, screen: screen)
       && !canBeSeveral(codes.filter { !isBest($0.block) }, best.rows, screen: screen)
     return (
       best.rows,
@@ -435,18 +439,31 @@ public enum TerminalBlocks {
 
   /// Whether the block on `rows` can be in a reply. A prompt, an echoed user message, and a rule of the prompt box start
   /// at column 0 without a reply's marker, and `⎿` starts a tool's output. When the screen's top hides where the text
-  /// starts, the next row at column 0 or with `⎿` decides. Another message can follow a tool's output, so its marker rules a drawing
-  /// out. So does the rule that closes the prompt box. The rule above the prompt has `❯` below it, or `!` in Bash mode.
+  /// starts, the next row at column 0 or with `⎿` decides, and no drawing comes without one. Another message can follow
+  /// a tool's output, so its marker rules a drawing out. So does the rule that closes the prompt box. The rule above the prompt has `❯` below it, or `!` in Bash mode.
   private static func isInReply(_ rows: ClosedRange<Int>, screen: Screen) -> Bool {
     for row in screen.shown[...rows.lowerBound].reversed() {
       if startsToolOutput(row) { return false }
       if startsAtColumnZero(row) { return startsMessage(row) }
     }
     let below = screen.shown[(rows.upperBound + 1)...]
-    guard let edge = below.firstIndex(where: { startsAtColumnZero($0) || startsToolOutput($0) }) else { return true }
+    guard let edge = below.firstIndex(where: { startsAtColumnZero($0) || startsToolOutput($0) }) else { return false }
     if startsToolOutput(screen.shown[edge]) { return false }
     guard screen.shown[edge].first == "─" else { return !startsMessage(screen.shown[edge]) }
     return edge < screen.last && ["❯", "!"].contains(screen.shown[edge + 1].first)
+  }
+
+  /// Whether a whole block of a newer message than each one with the code of `best` ends inside its rows. The other rows
+  /// can then be the text below the newer block.
+  private static func startsWithNewer(
+    _ codes: [BlockSources.Code], _ best: CodeMatch, at start: Int, screen: Screen
+  ) -> Bool {
+    let same = codes.first { $0.block.text.unicodeScalars.elementsEqual(best.code.text.unicodeScalars) }
+    return codes.prefix { $0.message < same?.message ?? 0 }
+      .contains { code in
+        codeMatches(code, at: start, screen: screen)
+          .contains { $0.whole && !$0.isWrapped && $0.rows.upperBound < best.rows.upperBound }
+      }
   }
 
   /// Whether `rows` can show two or more of `codes`, one below the other. A blank row between two fences looks like a
@@ -455,7 +472,7 @@ public enum TerminalBlocks {
     /// The rows where a block can start, after the blocks above it.
     var starts: Set<Int> = [rows.lowerBound]
     for row in rows where starts.contains(row) {
-      for match in codes.flatMap({ codeMatches($0, at: row, screen: screen) }) where match.whole && !match.isWrapped {
+      for match in codes.flatMap({ codeMatches($0, at: row, screen: screen) }) where match.whole {
         let end = match.rows.upperBound
         if end == rows.upperBound { return true }
         if end < rows.upperBound, let next = rows.first(where: { $0 > end && !screen.keys[$0].isEmpty }) {
