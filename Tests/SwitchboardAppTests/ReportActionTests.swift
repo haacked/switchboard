@@ -1318,14 +1318,16 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
 
   /// Starts the report on the target, and waits for the `heldBy` answer and the read after it.
   @MainActor
-  private func holdStart(_ model: BoardModel, _ sbd: FakeSelfDrivingSbd, on target: ReportTarget?) async throws {
+  private func holdStart(
+    _ model: BoardModel, _ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first, on target: ReportTarget?
+  ) async throws {
     sbd.reply("selfdriving-start", try JSON(encoding: SelfDrivingStart(heldBy: teammate)))
     sbd.reply(
       "selfdriving-report",
-      try JSON(encoding: reportDetailFixture(first, workState: "working", assignee: assignee(teammate))))
-    model.startReportSession(first, on: target)
-    await settle { model.reportActions[first.id] == .held(teammate) && !model.loadingReports.contains(first.id) }
-    try #require(model.reportActions[first.id] == .held(teammate))
+      try JSON(encoding: reportDetailFixture(report, workState: "working", assignee: assignee(teammate))))
+    model.startReportSession(report, on: target)
+    await settle { model.reportActions[report.id] == .held(teammate) && !model.loadingReports.contains(report.id) }
+    try #require(model.reportActions[report.id] == .held(teammate))
   }
 
   /// A start on the target that sbd refused, while no one holds the report.
@@ -1479,12 +1481,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let sbd = FakeSelfDrivingSbd()
     let report = slugless(slug)
     let model = try await runnable(sbd, report)
-    sbd.reply("selfdriving-start", try JSON(encoding: SelfDrivingStart(heldBy: teammate)))
-    sbd.reply(
-      "selfdriving-report",
-      try JSON(encoding: reportDetailFixture(report, workState: "working", assignee: assignee(teammate))))
-    model.startReportSession(report, on: .mac(folder: "/Users/me/dev/wrong"))
-    await settle { model.reportActions[report.id] == .held(teammate) && !model.loadingReports.contains(report.id) }
+    try await holdStart(model, sbd, report, on: .mac(folder: "/Users/me/dev/wrong"))
     sbd.refuse("selfdriving-start", "/Users/me/dev/wrong isn't in a git repository")
     model.confirmTakeover(of: report) { nil }
     await settle { model.reportActions[report.id]?.message != nil && !model.loadingReports.contains(report.id) }
@@ -1498,6 +1495,23 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let again = try #require(args(sbd, "selfdriving-start").last)
     #expect(again["path"] == (slug == nil ? "/Users/me/dev/right" : nil))
     #expect(again["takeoverClaimId"] == teammate.claimId.map(JSON.string))
+  }
+
+  /// The plain start names no folder, and sbd answers its holder before it looks for a checkout.
+  @Test func aStartRefusedOnThisMacForgetsItsFolderForALaterTakeover() async throws {
+    let sbd = FakeSelfDrivingSbd()
+    let model = try await runnable(sbd)
+    try await refuseStart(
+      model, sbd, on: .mac(folder: "/Users/me/dev/wrong"), "/Users/me/dev/wrong isn't in a git repository")
+    try await holdStart(model, sbd, on: nil)
+
+    model.confirmTakeover(of: first) { nil }
+    await settle { sbd.count("selfdriving-start") == 3 }
+
+    try #require(sbd.count("selfdriving-start") == 3)
+    let takeover = try #require(args(sbd, "selfdriving-start").last)
+    #expect(takeover["path"] == nil)
+    #expect(takeover["takeoverClaimId"] == teammate.claimId.map(JSON.string))
   }
 
   // MARK: Clone and Choose Folder after a devbox refusal
