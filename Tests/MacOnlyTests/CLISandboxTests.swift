@@ -4,20 +4,22 @@ import Testing
 
 @testable import SwitchboardService
 
-/// A listener that the test owns. It answers each connection's first line with the answer for its op, then closes
-/// the connection, and it records every line it read.
+/// A listener that the test owns. It answers each connection's first line with the error or the answer for its op,
+/// then closes the connection, and it records every line it read.
 private final class CannedListener: @unchecked Sendable {
   let path: String
   private let fd: Int32
   private let answers: [String: JSON]
+  private let errors: [String: String]
   private let lock = NSLock()
   private var received: [JSON] = []
   private var stopped = false
   private let done = DispatchSemaphore(value: 0)
 
-  init(_ path: String, answers: [String: JSON]) throws {
+  init(_ path: String, answers: [String: JSON], errors: [String: String] = [:]) throws {
     self.path = path
     self.answers = answers
+    self.errors = errors
     fd = try UnixSocket.listen(path: path)
     Thread.detachNewThread { [self] in serve() }
   }
@@ -33,7 +35,11 @@ private final class CannedListener: @unchecked Sendable {
       var reader = UnixSocket.LineReader(fd: client)
       if let line = try? reader.next(), let request = JSON.parse(String(decoding: line, as: UTF8.self)) {
         lock.withLock { received.append(request) }
-        let answer: JSON = ["ok": true, "result": answers[request["op"]?.string ?? ""] ?? .null]
+        let op = request["op"]?.string ?? ""
+        let answer: JSON =
+          errors[op].map { JSON.object(["ok": false, "error": .string($0)]) } ?? [
+            "ok": true, "result": answers[op] ?? .null,
+          ]
         try? UnixSocket.write(client, Data((answer.text + "\n").utf8))
       }
       close(client)
@@ -75,7 +81,8 @@ private final class SandboxBench {
   let other: CannedListener
   let profile: String
 
-  init() throws {
+  /// mini's socket answers each op in `errors` with that error.
+  init(errors: [String: String] = [:]) throws {
     var template = Array("/tmp/sbt-XXXXXX".utf8CString)
     guard let dir = mkdtemp(&template) else { throw TestError(description: "mkdtemp failed") }
     root = String(cString: dir)
@@ -85,7 +92,7 @@ private final class SandboxBench {
     }
     let answers: [String: JSON] = ["ping": cannedPing, "send": ["delivery": "sent"]]
     sbd = try CannedListener("\(root)/sbd.sock", answers: answers)
-    mini = try CannedListener("\(root)/hosts/mini/sbd.sock", answers: answers)
+    mini = try CannedListener("\(root)/hosts/mini/sbd.sock", answers: answers, errors: errors)
     other = try CannedListener("\(root)/hosts/other/sbd.sock", answers: answers)
     // The listener comes first, because the profile names the socket's real path.
     profile = try HostCLI.profile(sb: sbBinary, socket: mini.path)
@@ -105,9 +112,10 @@ private final class SandboxBench {
   var plist: String { "\(root)/agents/com.haacked.switchboard.sbd.plist" }
 
   /// The environment that sbd gives the subprocess for mini, with nothing of this test process.
-  func environment(session: String? = nil, claudecode: String? = nil) -> [String: String] {
+  func environment(session: String? = nil, claudecode: String? = nil, requestId: String? = nil) -> [String: String] {
     HostCLI.environment(
-      hostHome: hostHome, host: "mini", cwd: "/home/u/worktrees/x", session: session, claudecode: claudecode)
+      hostHome: hostHome, host: "mini", cwd: "/home/u/worktrees/x", session: session, claudecode: claudecode,
+      requestId: requestId)
   }
 
   /// The environment of a `service` case: the recorder in place of launchctl, and the test's folder in place of
@@ -133,8 +141,8 @@ private final class SandboxBench {
   }
 }
 
-private func withSandbox(_ body: (SandboxBench) throws -> Void) throws {
-  let bench = try SandboxBench()
+private func withSandbox(errors: [String: String] = [:], _ body: (SandboxBench) throws -> Void) throws {
+  let bench = try SandboxBench(errors: errors)
   defer { bench.close() }
   try body(bench)
 }
@@ -320,6 +328,43 @@ private func sandboxLog() -> String {
       #expect(b.mini.requests.isEmpty, "sb sent \(b.mini.requests)")
       #expect(!FileManager.default.fileExists(atPath: b.launchctlLog), "launchctl ran")
       #expect(FileManager.default.contents(atPath: b.plist) == Data("mine".utf8), "the plist changed")
+    }
+  }
+
+  // MARK: The request id of `sb new`
+
+  @Test(arguments: [([], "r1"), (["--request-id", "mine"], "mine")] as [([String], String)])
+  func aHostsNewSendsTheRequestsIdUnlessTheUserGaveOne(flag: [String], sent: String) throws {
+    try withSandbox { b in
+      let r = try b.sandboxed(["new", "~/repo", "--json"] + flag, env: b.environment(requestId: "r1"))
+
+      #expect(r.status == 0, "\(text(r))")
+      #expect(b.mini.requests.map { $0["op"] } == ["new"])
+      #expect(b.mini.requests.first?["args"]?["requestId"]?.string == sent, "\(b.mini.requests)")
+    }
+  }
+
+  @Test func anErrorThatSbdAnswersToAHostsNewPrintsTheRequestsId() throws {
+    try withSandbox(errors: ["new": "boom"]) { b in
+      let r = try b.sandboxed(["new", "~/repo"], env: b.environment(requestId: "r1"))
+
+      #expect(r.status == 1, "\(text(r))")
+      #expect(r.stderr.contains("boom"), "\(r.stderr)")
+      #expect(r.stderr.contains("add --request-id r1 to the same command"), "\(r.stderr)")
+    }
+  }
+
+  /// Two plain `sb new` commands on this Mac would otherwise share the id of a variable that the user's shell holds.
+  @Test func withoutAHostTheRequestIdVariableIsIgnored() throws {
+    try withSandbox { b in
+      var env = b.environment(requestId: "r1")
+      env["SB_CLI_HOST"] = nil
+
+      let r = try b.sandboxed(["new", b.hostHome, "--json"], env: env)
+
+      #expect(r.status == 0, "\(text(r))")
+      let sent = try #require(b.mini.requests.first?["args"]?["requestId"]?.string, "\(b.mini.requests)")
+      #expect(UUID(uuidString: sent) != nil, "\(sent)")
     }
   }
 
