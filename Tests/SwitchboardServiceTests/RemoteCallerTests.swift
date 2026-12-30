@@ -767,6 +767,168 @@ func withReadyService(
   }
 }
 
+@Suite struct RemoteSiteWaitTests {
+  /// A request that gave up while the host's queue was busy starts no reconcile when its turn comes. A wait without a
+  /// limit runs it.
+  @Test(.timeLimit(.minutes(1)))
+  func aWaitWhoseLimitPassedStartsNoReconcile() throws {
+    try withReadyService { _, service, facts in
+      let key = SiteKey.host("mini")
+      let site = try #require(service.sites.site(key))
+      let reconciled = { service.queue.sync { service.isReconciled(key, on: facts.epoch) } }
+
+      let error = #expect(throws: APIError.self) {
+        try onLargeStack { try service.awaitSite(site, within: HostReadLimit(seconds: -1)) }
+      }
+
+      #expect(error.map { "\($0)" }?.contains("did not finish within") == true)
+      #expect(!reconciled())
+
+      try onLargeStack { try service.awaitSite(site) }
+
+      #expect(reconciled())
+    }
+  }
+
+  /// The host's queue stays busy, as during another reconcile, past the time that a request waits. The request asks the
+  /// host about no pane after that, and it starts no reconcile once the queue is free.
+  @Test(.timeLimit(.minutes(1)), arguments: ["stop", "screen", "send"])
+  func aRequestAnswersWhileTheHostsQueueIsBusy(op: String) throws {
+    try withReadyService(config: ["hostReadSeconds": 1]) { b, service, facts in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let tmuxLog = "\(b.home)/tmux.log"
+      try SiteBench.write("#!/bin/sh\necho \"$*\" >>'\(tmuxLog)'\n", to: "\(b.home)/fake-tmux")
+      let reconciles = try #require(service.sites.queue(.host("mini")))
+      let release = DispatchSemaphore(value: 0)
+      defer { release.signal() }
+      reconciles.async { release.wait() }
+
+      let started = Date()
+      let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "text": "hi"]))
+
+      #expect(Date().timeIntervalSince(started) < 20)
+      if op == "send" {
+        #expect(response.ok, "\(response.error ?? "")")
+        #expect(service.queue.sync { service.entries["s1"]?.pending.map(\.text) } == ["hi"])
+      } else {
+        #expect(response.error == "the read of mini's sessions did not finish within 1 s")
+      }
+      let tmuxCalls = (try? String(contentsOfFile: tmuxLog, encoding: .utf8)) ?? ""
+      #expect(!tmuxCalls.contains("display-message"), "\(tmuxCalls)")
+
+      release.signal()
+      // The request that gave up joined this queue first, so its turn has ended.
+      reconciles.sync {}
+      #expect(!service.queue.sync { service.isReconciled(.host("mini"), on: facts.epoch) })
+    }
+  }
+
+  /// The host is reconciled, and its tmux doesn't answer the read of the panes within the time that a request waits.
+  @Test(.timeLimit(.minutes(1)))
+  func aStopAnswersWhileTheReadOfThePanesHangs() throws {
+    try withReadyService(config: ["hostReadSeconds": 1]) { b, service, _ in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let site = try #require(service.sites.site(.host("mini")))
+      try onLargeStack { try service.awaitSite(site) }
+      let gate = "\(b.home)/tmux-gate"
+      try b.set("tmux-gate", "")
+      defer { try? FileManager.default.removeItem(atPath: gate) }
+      try SiteBench.write(
+        "#!/bin/sh\nwhile [ -e '\(gate)' ]; do /bin/sleep 0.02; done\n", to: "\(b.home)/fake-tmux")
+
+      let started = Date()
+      let response = service.handleOnLargeStack(Request(op: "stop", args: ["session": "s1"]))
+
+      // The pane read has a timeout of its own after 5 s.
+      #expect(Date().timeIntervalSince(started) < 4)
+      #expect(response.error == "the read of mini's sessions did not finish within 1 s")
+    }
+  }
+
+  /// The wait for a starting claude shares the request's limit with the wait for the host. The host's queue is busy for
+  /// 2 s of the 5 s, and then the check of the pane gets no answer. The request acts on nothing, although claude is
+  /// stopped, and it sends the host no further check.
+  @Test(.timeLimit(.minutes(1)), arguments: ["send", "resume", "answer"])
+  func aRequestAnswersWhileTheCheckOfAStartingClaudeHangs(op: String) throws {
+    try withReadyService(config: ["hostReadSeconds": 5]) { b, service, facts in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let key = SiteKey.host("mini")
+      let site = try #require(service.sites.site(key))
+      try onLargeStack { try service.awaitSite(site) }
+      let (gate, tmuxLog) = ("\(b.home)/tmux-gate", "\(b.home)/tmux.log")
+      try b.set("tmux-gate", "")
+      defer { try? FileManager.default.removeItem(atPath: gate) }
+      let tmux = try String(contentsOfFile: "\(b.home)/fake-tmux", encoding: .utf8)
+      let hang =
+        "case \" $* \" in *display-message*) while [ -e '\(gate)' ]; do /bin/sleep 0.02; done; echo %1:0; exit 0;; esac"
+      try SiteBench.write(
+        "#!/bin/sh\necho \"$*\" >>'\(tmuxLog)'\n\(hang)\n\(tmux)", to: "\(b.home)/fake-tmux")
+      let checks = {
+        ((try? String(contentsOfFile: tmuxLog, encoding: .utf8)) ?? "").split(separator: "\n")
+          .filter { $0.contains("display-message") }.count
+      }
+      // The host reads as not reconciled until the queue is free, so the request waits for the queue and then runs no
+      // reconcile, whose length would vary.
+      let reconciles = try #require(service.sites.queue(key))
+      service.queue.sync { service.siteStates[key]?.reconciledOn = nil }
+      nonisolated(unsafe) var checksWhileBusy: Int?
+      reconciles.async {
+        Thread.sleep(forTimeInterval: 2)
+        checksWhileBusy = checks()
+        service.queue.sync { service.siteStates[key]?.reconciledOn = facts.epoch }
+      }
+
+      let started = Date()
+      let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "text": "hi"]))
+
+      // A check outside the limit would end after 7 s, because it has a timeout of its own after 5 s.
+      #expect(Date().timeIntervalSince(started) < 6.8)
+      reconciles.sync {}
+      #expect(checksWhileBusy == 0)
+      #expect(checks() == 1)
+      if op == "send" {
+        #expect(response.ok, "\(response.error ?? "")")
+        #expect(service.queue.sync { service.entries["s1"]?.pending.map(\.text) } == ["hi"])
+      } else {
+        #expect(response.error == "the read of mini's sessions did not finish within 5 s")
+      }
+      #expect(service.queue.sync { service.entries["s1"]?.facts.lastLaunch } == nil)
+
+      try FileManager.default.removeItem(atPath: gate)
+      Thread.sleep(forTimeInterval: 1)
+      #expect(checks() == 1)
+    }
+  }
+
+  /// The tick reads the host for a waiting message, although no session of the host ever started, until it finds claude
+  /// stopped and can start it.
+  @Test(.timeLimit(.minutes(1)), arguments: ["unread", "starting"])
+  func theTickReadsTheHostOfAWaitingMessage(state: String) throws {
+    try withReadyService { b, service, _ in
+      var session = remoteSession("s1")
+      session.started = false
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: session) }
+      let site = try #require(service.sites.site(.host("mini")))
+      if state == "starting" {
+        // A live pane without a claude below it reads as a claude that is starting.
+        try b.setPanes([(name: "s1-claude", pid: 999_999, dead: false)])
+      }
+      try onLargeStack { try service.awaitSite(site) }
+      try b.setPanes([])
+      try service.queue.sync {
+        let sent = try service.recordSent("s1", "hi", .queued, by: .you, from: nil)
+        service.entries["s1"]?.pending = [Service.QueuedMessage(text: "hi", sent: sent)]
+        if state == "unread" { service.install(nil, onSite: .host("mini")) }
+        #expect(service.claudeState("s1") == (state == "unread" ? .unknown : .starting))
+      }
+
+      service.queue.sync { service.superviseSites(now: nowMs()) }
+
+      #expect(waitUntil(seconds: 10) { service.queue.sync { service.claudeState("s1") == .stopped } })
+    }
+  }
+}
+
 /// `--session-id` on a conversation that exists starts it again. The launch picks it only when the host
 /// answered that the conversation has no transcript.
 @Suite struct RemoteTranscriptLookupTests {
