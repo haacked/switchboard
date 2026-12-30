@@ -127,6 +127,11 @@ private let finishedReplies: [(name: String, events: [Event], finished: Int64?)]
     ),
     ("a turn that went on after its reply and failed", [prompt, done, event("StopFailure", 2, ["error": "x"])], nil),
     ("a turn that ended, and then sbd saw claude idle", [prompt, done, event("idle", 2)], 7),
+    (
+      "a fresh conversation without a reset event",
+      [prompt, done, event("started", 2), event("SessionStart", 3, ["source": "startup"])], nil
+    ),
+    ("an interrupt whose prompt sbd missed", [prompt, done, event("Interrupt", 2)], nil),
     ("a claude that just started", [event("SessionStart", 1)], nil),
     ("a claude that sent no hook since its launch", [prompt, done, event("resumed", 2)], nil),
     (

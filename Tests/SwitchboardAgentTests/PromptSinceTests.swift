@@ -104,6 +104,40 @@ import Testing
     }
   }
 
+  private static let answer =
+    #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Done."}]}}"#
+  private static let toolCall =
+    #"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Bash","input":{}}]}}"#
+
+  /// The lines after the last reply, and whether they start a turn.
+  @Test(
+    arguments: [
+      ([], false),
+      ([(#""go on""#, "")], true),
+      ([(#""Another Claude session sent a message""#, #","isMeta":true"#)], true),
+      ([(#""Stop hook feedback: go on""#, #","isMeta":true"#), (#""<bash-stdout>ok</bash-stdout>""#, "")], true),
+      ([(#""go on""#, #","isSidechain":true"#)], false),
+      ([(#"[{"type":"tool_result","content":"x"}]"#, "")], false),
+      ([(#""This session continues.""#, #","isCompactSummary":true"#)], false),
+      ([(#""<local-command-caveat>x""#, #","isMeta":true"#), (#""<command-name>/model</command-name>""#, "")], false),
+      ([(#""<bash-input>ls</bash-input>""#, "")], false),
+      ([(#""<system-reminder>x</system-reminder>""#, #","isMeta":true"#)], false),
+    ] as [([(String, String)], Bool)])
+  func aPromptAfterTheLastReplyIsFound(_ lines: [(String, String)], _ found: Bool) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let path = "\(dir)/t.jsonl"
+    let later = lines.map { user($0.0, extra: $0.1) }
+    let transcript = ClaudeTranscript(path: path, machine: LocalMachine())
+    for (all, expected) in [
+      ([user(#""hi""#), Self.answer] + later, found), ([Self.answer] + later + [Self.toolCall], found),
+      ([Self.answer] + later + [Self.answer], false),
+    ] {
+      try (all.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+      #expect(transcript.hasPromptAfterReply() == expected)
+    }
+  }
+
   @Test func aCodexPromptCountsFromTheTimeOn() throws {
     let old = #"{"timestamp":"\#(Self.before)","type":"event_msg","payload":{"type":"user_message","message":"go on"}}"#
     let new = #"{"timestamp":"\#(Self.after)","type":"event_msg","payload":{"type":"user_message","message":"go on"}}"#

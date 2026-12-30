@@ -101,11 +101,11 @@ public struct BlockSources: Equatable, Sendable {
   var codes: [Code]
   /// The newest message without the white space around it.
   private var newest: String?
-  /// When the newest message was written, in ms since the epoch.
-  public private(set) var newestAt: Int64?
+  /// Whether the transcript has no prompt after the newest message.
+  private var isAnswered: Bool
 
   /// `messages` are assistant message texts, newest first.
-  public init(messages: [String], newestAt: Int64? = nil) {
+  public init(messages: [String], isAnswered: Bool = true) {
     var quotes: [Keyed] = []
     var codes: [Code] = []
     for (index, message) in messages.enumerated() {
@@ -121,11 +121,15 @@ public struct BlockSources: Equatable, Sendable {
     self.quotes = quotes
     self.codes = codes
     newest = messages.first.map(Self.trimmed)
-    self.newestAt = newestAt
+    self.isAnswered = isAnswered
   }
 
-  /// Whether `reply` is the newest message, apart from the white space around it.
-  public func isNewest(_ reply: String) -> Bool { newest == Self.trimmed(reply) }
+  /// Whether `reply` is the newest message, apart from the white space around it, and no prompt follows it. Two turns
+  /// can end with the same text, and the transcript has the second prompt before it has the second reply. Any newest
+  /// message counts for a nil `reply`.
+  public func isNewest(_ reply: String?) -> Bool {
+    isAnswered && (reply.map { newest == Self.trimmed($0) } ?? true)
+  }
 
   private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
@@ -191,6 +195,12 @@ public enum TerminalBlocks {
 
   /// Starts a message's first row, at column 0. Claude Code draws `⏺` on a Mac and `●` on another system.
   private static func startsMessage(_ row: String) -> Bool { row.first == "⏺" || row.first == "●" }
+
+  /// Whether a row at column 0 can only come after a reply: the user's next message, or the row that Claude Code draws
+  /// when it has finished.
+  private static func endsTurn(_ row: String) -> Bool {
+    row.first == "❯" || row.range(of: "^[·✢✳✶✻✽*] ", options: .regularExpression) != nil
+  }
 
   private static func startsToolOutput(_ row: String) -> Bool { row.drop(while: \.isWhitespace).first == "⎿" }
 
@@ -412,7 +422,7 @@ public enum TerminalBlocks {
     let isWhole = best.whole && best.isLabelled && !best.cut
     let canDraw =
       isMermaid && isWhole && isExact(best, screen: screen) && isInReply(best.rows, screen: screen)
-      && !startsWithNewer(codes, best, at: start, screen: screen)
+      && !holdsNewer(codes, best, screen: screen)
       && !canBeSeveral(codes.filter { !isBest($0.block) }, best.rows, screen: screen)
     return (
       best.rows,
@@ -440,7 +450,7 @@ public enum TerminalBlocks {
   /// Whether the block on `rows` can be in a reply. A prompt, an echoed user message, and a rule of the prompt box start
   /// at column 0 without a reply's marker, and `⎿` starts a tool's output. When the screen's top hides where the text
   /// starts, the next row at column 0 or with `⎿` decides, and no drawing comes without one. Another message can follow
-  /// a tool's output, so its marker rules a drawing out. So does the rule that closes the prompt box. The rule above the prompt has `❯` below it, or `!` in Bash mode.
+  /// a tool's output, so its marker rules a drawing out. So do the rule that closes the prompt box and a row of tmux. The rule above the prompt has `❯` below it, or `!` in Bash mode.
   private static func isInReply(_ rows: ClosedRange<Int>, screen: Screen) -> Bool {
     for row in screen.shown[...rows.lowerBound].reversed() {
       if startsToolOutput(row) { return false }
@@ -449,21 +459,26 @@ public enum TerminalBlocks {
     let below = screen.shown[(rows.upperBound + 1)...]
     guard let edge = below.firstIndex(where: { startsAtColumnZero($0) || startsToolOutput($0) }) else { return false }
     if startsToolOutput(screen.shown[edge]) { return false }
-    guard screen.shown[edge].first == "─" else { return !startsMessage(screen.shown[edge]) }
+    guard screen.shown[edge].first == "─" else { return endsTurn(screen.shown[edge]) }
     return edge < screen.last && ["❯", "!"].contains(screen.shown[edge + 1].first)
   }
 
-  /// Whether a whole block of a newer message than each one with the code of `best` ends inside its rows. The other rows
-  /// can then be the text below the newer block.
-  private static func startsWithNewer(
-    _ codes: [BlockSources.Code], _ best: CodeMatch, at start: Int, screen: Screen
-  ) -> Bool {
-    let same = codes.first { $0.block.text.unicodeScalars.elementsEqual(best.code.text.unicodeScalars) }
-    return codes.prefix { $0.message < same?.message ?? 0 }
-      .contains { code in
-        codeMatches(code, at: start, screen: screen)
-          .contains { $0.whole && !$0.isWrapped && $0.rows.upperBound < best.rows.upperBound }
-      }
+  /// Whether a whole block of a newer message than each one with the diagram of `best` fits in a part of its rows. The
+  /// other rows can then be the text around the newer block.
+  private static func holdsNewer(_ codes: [BlockSources.Code], _ best: CodeMatch, screen: Screen) -> Bool {
+    let same = codes.first {
+      MarkdownBlock.isMermaid($0.block.language)
+        && $0.block.text.unicodeScalars.elementsEqual(best.code.text.unicodeScalars)
+    }
+    let newer = codes.prefix { $0.message < same?.message ?? 0 }
+    return best.rows.contains { row in
+      !screen.keys[row].isEmpty && (row == best.rows.lowerBound || screen.keys[row - 1].isEmpty)
+        && newer.contains { code in
+          codeMatches(code, at: row, screen: screen).contains {
+            $0.whole && $0.rows != best.rows && $0.rows.upperBound <= best.rows.upperBound
+          }
+        }
+    }
   }
 
   /// Whether `rows` can show two or more of `codes`, one below the other. A blank row between two fences looks like a

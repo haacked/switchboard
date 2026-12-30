@@ -140,6 +140,25 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
         "Flow:\n\n\(fence(chart))\n\n```\n    %% \(String(repeating: "x", count: 50)) B --> C\n```\n\nFinished.",
       ], [false]),
     .init(
+      "text below a wrapped fence whose rows equal an older chart",
+      screen(chartRows + ["      %% \(String(repeating: "x", count: 50))", "      B --> C", "", "  B"]),
+      [
+        "Flow:\n\n\(fence(chart + "\n    %% \(String(repeating: "x", count: 50)) B --> C"))\n\nB\n\nFinished.",
+        reply(chart + "\n    %% \(String(repeating: "x", count: 50))\n    B --> C\n\nB"),
+      ], [false]),
+    .init(
+      "text below a fence, and the older chart quoted in a text fence", screen(chartRows + ["", "  B"]),
+      [
+        "Flow:\n\n\(fence(chart))\n\nB\n\nFinished.\n\n```text\n\(chart)\n\nB\n```", reply(chart + "\n\nB"),
+      ], [false]),
+    .init(
+      "an unlabelled fence between two texts whose rows equal an older chart",
+      screen(["  mermaid", ""] + chartRows.dropFirst() + ["", "  B"]),
+      ["Flow:\n\nmermaid\n\n```\n\(chart)\n```\n\nB\n\nFinished.", reply("\n" + chart + "\n\nB")], [false]),
+    .init(
+      "a tool's output above tmux's search prompt", ["  Flow:", ""] + chartRows + ["", "  more", "(search up) "],
+      [reply()], [false]),
+    .init(
       "a chart below an earlier version of it in one reply", screen(chartRows + ["", "      B --> C"]),
       ["Before:\n\n\(fence(chart))\n\n" + reply(longerChart)], [true]),
     .init(

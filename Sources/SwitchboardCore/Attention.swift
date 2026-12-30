@@ -503,8 +503,14 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     let fromSubagent = event.fromSubagent
     let tool = d["tool_name"]?.string ?? ""
     if !fromSubagent, let mode = d["permission_mode"]?.string { permissionMode = mode }
-    // Only `/resume` and `/clear` in the pane start a conversation in a claude that already sent a hook.
-    if event.kind == "SessionStart", hookSinceLaunch, d["source"]?.string != "compact" { replyEndedTurn = nil }
+    if event.kind == "SessionStart" {
+      // In a claude that already sent a hook, `resume` is a `/resume` in the pane.
+      switch d["source"]?.string {
+      case "compact": break
+      case "startup", "clear": replyEndedTurn = nil
+      default: if hookSinceLaunch { replyEndedTurn = nil }
+      }
+    }
     if !fromSubagent, SessionFacts.hookKinds.contains(event.kind) {
       hookSinceLaunch = true
       // A stopped claude can send its SessionEnd after sbd recorded its end at the screen.
@@ -684,8 +690,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         openPermission = nil
       }
     case "StopFailure" where !fromSubagent, "idle", "Interrupt":
-      // Claude can go on after a Stop that a hook blocked, and then fail. `lastReply` is the error then.
-      if event.kind == "StopFailure" { replyEndedTurn = nil }
+      // Claude can go on after a Stop that a hook blocked, and then fail. sbd also records idle after a normal Stop.
+      if event.kind != "idle" { replyEndedTurn = nil }
       // An API, login, or usage limit error ends the turn without a Stop. So
       // does Escape, which sbd finds out from `claude agents` and records as
       // idle, and which Codex reports with Interrupt. `applyTurnFailure` keeps the error.

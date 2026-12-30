@@ -38,7 +38,6 @@ final class BlockSourcesFeed {
       }
       turnReads = 0
       hasReadTurn = false
-      if oldValue != Turn(), oldValue.finished == nil, turn.finished != nil { unconfirmed = used == nil }
       fetchNeeded()
     }
   }
@@ -46,22 +45,9 @@ final class BlockSourcesFeed {
   /// otherwise match the first rows of a newer one.
   var isCurrent: Bool {
     guard turn.finished != nil, hasReadTurn else { return false }
-    // Two turns can end with the same text. The transcript then lacks the second reply until its newest message is
-    // another one. sbd gives a reply that it can't store a negative id, and another id once it is stored.
-    if let used, used.finished >= 0, used.finished != turn.finished, let newestAt = used.newestAt,
-      newestAt == sources.newestAt
-    {
-      return false
-    }
-    guard !unconfirmed else { return false }
-    return turn.reply.map(sources.isNewest) ?? true
+    return sources.isNewest(turn.reply)
   }
 
-  /// The reply that `sources` was last current for, and when its message was written.
-  private var used: (finished: Int64, newestAt: Int64?)?
-  /// Whether a turn ended that no read of the turn before can be compared with. Two reads in a row must then give the
-  /// same newest message.
-  private var unconfirmed = false
   /// Whether a Mermaid block is on screen.
   private var showsMermaid = false
   /// Whether one of them matches no block of `sources`.
@@ -145,10 +131,8 @@ final class BlockSourcesFeed {
       }
       // A failed read says nothing about the transcript, so the blocks of the last one stay.
       if let sources, readTurn.conversation == turn.conversation {
-        if turnReads > 1, sources.newestAt == self.sources.newestAt { unconfirmed = false }
         self.sources = sources
       }
-      if isCurrent, let finished = turn.finished { used = (finished, self.sources.newestAt) }
       if before != (self.sources, isCurrent) { onChange() }
       if fetchRequested {
         fetchRequested = false

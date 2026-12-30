@@ -31,6 +31,8 @@ public protocol Conversation: Sendable {
   /// has no time counts too. A command that only ends the agent and an interrupt are no prompts. It throws when it
   /// can't read the lines up to where it finds the answer, or the whole file when it finds no prompt.
   func hasPrompt(since: Int64, beforeReplyAt: Int64?) throws -> Bool
+  /// Whether a prompt comes after the last reply in the file, so the file does not have the reply to that prompt.
+  func hasPromptAfterReply() -> Bool
   func context(anchor: TranscriptAnchor, steps: Int) -> (steps: [TranscriptStep], anchored: Bool, more: Bool)
   func contextTokens() -> Int?
   /// What one line of the file adds to a `TranscriptText` copy, or nothing for a line that the copy leaves out.
@@ -46,6 +48,8 @@ extension Conversation {
   }
 
   public func isFile(of id: String) -> Bool { Self.isFile(path, of: id) }
+
+  public func hasPromptAfterReply() -> Bool { false }
 
   public var exists: Bool { machine.exists(path) }
 

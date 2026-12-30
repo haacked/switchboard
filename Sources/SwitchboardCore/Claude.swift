@@ -502,6 +502,21 @@ public enum Transcript {
     }
   }
 
+  /// `Conversation.hasPromptAfterReply` for Claude's transcript. A message of another session and the feedback of a Stop
+  /// hook are meta lines that start a turn. A built-in command, a `!` command, and a compaction add lines that start
+  /// none.
+  static func hasPromptAfterReply(_ path: String, on machine: any Machine) -> Bool {
+    let noPrompts = ["<local-command-", "<command-", "<bash-", "<system-reminder>"]
+    var found = false
+    eachLineFromEnd(path, on: machine) { data, _ in
+      guard let line = TranscriptLine(data), !line.isSidechain, !line.text.isEmpty else { return false }
+      if line.type == "assistant" { return true }
+      found = line.type == "user" && !line.isSummary && !noPrompts.contains(where: line.text.hasPrefix)
+      return found
+    }
+    return found
+  }
+
   /// Whether Claude wrote the user line for `/exit`, for the output of a built-in command, or for an interrupt.
   private static func isNoPrompt(_ text: String) -> Bool {
     let starts = ["<local-command-", "[Request interrupted by user"]
@@ -599,6 +614,8 @@ public struct ClaudeTranscript: Conversation {
     try Transcript.hasPrompt(path, since: since, beforeReplyAt: reply, on: machine)
   }
 
+  public func hasPromptAfterReply() -> Bool { Transcript.hasPromptAfterReply(path, on: machine) }
+
   public func hasUserMessage(holding text: String, from offset: UInt64) -> Bool {
     Transcript.hasUserMessage(path, holding: text, from: offset, on: machine)
   }
@@ -658,6 +675,8 @@ struct TranscriptLine {
   /// output. Claude Code writes the summary of a compacted conversation as a
   /// user line that only its transcript view shows.
   let isMainConversation: Bool
+  /// Whether the line holds the summary of a compacted conversation.
+  let isSummary: Bool
   private let rawTimestamp: String?
   /// The message's text, tool_use, and tool_result blocks in order. A string
   /// content is one text block. Other block types, such as thinking, are left
@@ -676,6 +695,7 @@ struct TranscriptLine {
     isMainConversation =
       !isSidechain
       && !["isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"].contains { object[$0]?.bool == true }
+    isSummary = ["isCompactSummary", "isVisibleInTranscriptOnly"].contains { object[$0]?.bool == true }
     rawTimestamp = object["timestamp"]?.string
     model = object["message"]?["model"]?.string
     // A sum of Doubles turns a number too large for Int into nil instead of an overflow.
