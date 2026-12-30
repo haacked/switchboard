@@ -80,7 +80,7 @@ private enum LostPane: String, CaseIterable, CustomTestStringConvertible { case 
 
 /// What starts claude later in a session whose first start got no answer, or keeps it stopped.
 private enum OwnStart: String, CaseIterable, CustomTestStringConvertible {
-  case queuedStart, waitingMessage, pause, box
+  case queuedStart, waitingMessage, pause, pendingPause, box
 }
 
 /// A service with the host mini, whose claude is `sleep`, and a checkout there.
@@ -102,11 +102,13 @@ private struct StartBench {
   /// gives.
   func loseNextStart(of pane: LostPane) throws { try bench.set("lose", pane.rawValue) }
 
-  /// How many commands that start a Claude pane sbd sent to tmux, answered or not.
-  func claudeStarts() -> Int {
+  /// How many commands that start the pane sbd sent to tmux, answered or not.
+  func starts(of pane: LostPane) -> Int {
     let noted = (try? String(contentsOfFile: "\(bench.home)/starts", encoding: .utf8)) ?? ""
-    return noted.split(separator: "\n").filter { $0 == LostPane.claude.rawValue }.count
+    return noted.split(separator: "\n").filter { $0 == pane.rawValue }.count
   }
+
+  func claudeStarts() -> Int { starts(of: .claude) }
 
   func launcherPath(_ id: String) -> String { "\(facts.folder)/sessions/\(id)/claude.sh" }
 
@@ -121,9 +123,9 @@ private struct StartBench {
 
   /// Runs a `new` that saves its session and then gets no answer to the start of the pane. Returns the session's id
   /// and removes the launcher that the start may have written.
-  func failStart(at pane: LostPane) throws -> String {
+  func failStart(at pane: LostPane, _ change: [String: JSON] = [:]) throws -> String {
     try loseNextStart(of: pane)
-    let error = try failure(new(service, args()))
+    let error = try failure(new(service, args(change)))
     let saved = try savedIds(service)
     try #require(saved.count == 1)
     #expect(error.contains(saved[0]), "\(error)")
@@ -257,6 +259,42 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
       #expect(b.claudeStarts() == startsBefore + 1)
       #expect(try b.launcher(made).contains(prompt))
       #expect(try b.launchedPrompts(made) == [prompt])
+      if pane == .shell { #expect(b.starts(of: .shell) == 2) }
+    }
+  }
+
+  /// The open starts claude without the first prompt.
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatAfterAnOpenSucceedsOnlyOnceTheFirstPromptWentOut() throws {
+    try withStartBench { b in
+      let made = try b.failStart(at: .shell)
+      let opened = b.service.handleOnLargeStack(
+        Request(op: "open", args: ["session": .string(made)]), origin: .mac)
+      try #require(opened.ok, "\(opened.error ?? "")")
+      try #require(try b.launchedPrompts(made) == [nil])
+
+      #expect(try failure(new(b.service, b.args())).contains(made))
+      try onQueue(b.service) { _ = try b.service.recordSent(made, "another text", .queued, by: .you, from: nil) }
+      #expect(try failure(new(b.service, b.args())).contains(made))
+      try onQueue(b.service) { _ = try b.service.recordSent(made, prompt, .queued, by: .you, from: nil) }
+      #expect(try id(new(b.service, b.args())) == made)
+
+      #expect(try savedIds(b.service) == [made])
+      #expect(b.claudeStarts() == 1)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatForASessionThatIsBeingDeletedStartsNoShell() throws {
+    try withStartBench { b in
+      let made = try b.failStart(at: .shell)
+      b.service.queue.sync { b.service.removing = [made] }
+
+      let error = try failure(new(b.service, b.args()))
+
+      #expect(error.contains(made), "\(error)")
+      #expect(b.starts(of: .shell) == 1)
+      #expect(b.claudeStarts() == 0)
     }
   }
 
@@ -306,6 +344,33 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
     }
   }
 
+  /// Without a prompt, the dead claude can't have had one.
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatWithoutAPromptWhoseClaudePaneIsDeadStartsClaudeAgain() throws {
+    try withStartBench { b in
+      let made = try b.failStart(at: .claude, ["prompt": .null])
+      try b.bench.setPanes([("\(made)-claude", 4_242, true)])
+
+      #expect(try id(new(b.service, b.args(["prompt": .null]))) == made)
+
+      #expect(try savedIds(b.service) == [made])
+      #expect(b.claudeStarts() == 2)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatOfAStartThatSucceededReturnsTheSessionAfterClaudeEnded() throws {
+    try withStartBench { b in
+      let made = try id(new(b.service, b.args()))
+      try b.bench.setPanes([("\(made)-claude", 4_242, true)])
+
+      #expect(try id(new(b.service, b.args())) == made)
+
+      #expect(b.claudeStarts() == 1)
+    }
+  }
+
+  /// sbd knows only for a box that the first prompt goes out.
   @Test(.timeLimit(.minutes(2)), arguments: OwnStart.allCases)
   fileprivate func aRepeatStartsNothingForASessionThatSomethingElseStartsOrHolds(own: OwnStart) throws {
     try withStartBench { b in
@@ -317,11 +382,18 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
           b.service.entries[made]?.queuedTrigger = .open
         case .waitingMessage: b.service.entries[made]?.pending = [Service.QueuedMessage(text: "a later message")]
         case .pause: b.service.entries[made]?.session.pause = Pause(by: .you, since: 1)
+        case .pendingPause:
+          b.service.entries[made]?.session.atTurnEnd = Box(.pause(Pause(by: .you, since: 1), requested: 1))
         case .box: b.service.entries[made]?.session.box = Box(BoxRecord(workspace: "w"))
         }
       }
 
-      #expect(try id(new(b.service, b.args())) == made)
+      let again = new(b.service, b.args())
+      if own == .box {
+        #expect(try id(again) == made)
+      } else {
+        #expect(try failure(again).contains(made))
+      }
 
       #expect(try savedIds(b.service) == [made])
       #expect(b.claudeStarts() == 1)
@@ -373,6 +445,7 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
       let made = try id(answer)
       #expect(made != local)
       #expect(answer.result?["host"]?.string == "mini")
+      #expect(try id(new(b.service, b.args(["branch": .null]), origin: .remote(.host("mini")))) == made)
       #expect(try Set(savedIds(b.service)) == [local, made])
     }
   }
@@ -403,6 +476,16 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
 
       #expect(error.contains(made), "\(error)")
       #expect(try savedIds(service) == [made])
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [(0, false), (1, true), (100, true), (101, false)])
+  func aRequestIdHas1To100Bytes(bytes: Int, taken: Bool) throws {
+    try withMac { service, _, args in
+      let requestId = String(repeating: "r", count: bytes)
+      let answer = new(service, args.merging(["requestId": .string(requestId)]) { $1 })
+
+      #expect(answer.ok == taken, "\(answer.error ?? "")")
     }
   }
 

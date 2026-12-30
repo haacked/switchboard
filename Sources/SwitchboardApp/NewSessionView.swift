@@ -331,6 +331,7 @@ struct NewSessionView: View {
         }
         if form.startRefused, let error = model.actionError {
           Text(error).secondaryCaption().textSelection(.enabled)
+          Text("Pressing Start again in this sheet doesn't make a second session.").secondaryCaption()
         }
         if form.manualMode {
           Text("Starts in manual mode, because someone outside your team wrote the issue.")

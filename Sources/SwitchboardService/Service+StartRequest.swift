@@ -44,8 +44,9 @@ extension Service {
       }
     } catch {
       guard let left = queue.sync(execute: { session(startedBy: request.id, for: origin) }) else { throw error }
-      throw APIError(
-        "sbd made \(left.mention), but couldn't finish its start: \(error). Open it, or send the same start again")
+      let next =
+        args.prompt?.isEmpty == false ? "and check that claude has the first prompt" : "to continue"
+      throw APIError("sbd made \(left.mention), but couldn't finish its start: \(error). Open that session \(next)")
     }
   }
 
@@ -62,10 +63,15 @@ extension Service {
     entries.values.first { $0.session.startRequest?.id == id && origin.reaches($0.session.siteKey) }?.session
   }
 
-  /// Starts claude with the request's prompt in the session `id` when no claude ever started there. It runs off the
-  /// state queue.
+  /// Starts claude with the request's prompt in the session `id` when no claude ever started there. When claude started
+  /// or something else will start it, this throws unless the prompt went out. It runs off the state queue.
   private func finishStart(_ id: String, _ args: NewSession, promptBy: PromptAuthor) throws {
-    guard let session = queue.sync(execute: { unstarted(id) }) else { return }
+    let found = try queue.sync {
+      let session = unstarted(id)
+      if session == nil { try requirePromptSent(id, args.prompt) }
+      return session
+    }
+    guard let session = found else { return }
     let site = self.site(for: session)
     try withSiteUse(site) {
       try awaitSiteToStart(site)
@@ -74,21 +80,40 @@ extension Service {
       try queue.sync {
         install(snapshot, of: session)
         // The read can show the claude of a start whose answer got lost.
-        guard unstarted(id) != nil else { return }
+        guard unstarted(id) != nil else { return try requirePromptSent(id, args.prompt) }
         switch claudeState(id) {
         case .running, .starting: return
-        // `launch` refuses an unknown state.
+        // `requireStartable` refuses an unknown state.
         case .stopped, .unknown: break
         }
         if paneRow(id, .claude) != nil, args.prompt?.isEmpty == false {
           throw APIError("its claude ended, and may have had the first prompt")
         }
+        // `launch` checks this too, but only after the shell started, such as in a folder that a removal deletes.
+        _ = try requireStartable(id)
         if session.shellClosed != true { try startShell(id) }
         try launch(id, prompt: args.prompt, by: promptBy.by, from: promptBy.from, trigger: .create)
         let named = args.name != nil || !(args.branch ?? "").isEmpty
         queueSessionName(id, prompt: args.prompt, worktree: args.worktree == true, named: named)
       }
     }
+  }
+
+  /// Throws when the request has a prompt that sbd neither launched claude with nor sent, as after an `open` between
+  /// two tries. A box's creation sends the prompt itself. A session that started without a launch event lost the answer
+  /// to its start, and that claude has the prompt. It runs on the state queue.
+  private func requirePromptSent(_ id: String, _ prompt: String?) throws {
+    guard let prompt, !prompt.isEmpty, let session = entries[id]?.session, session.box == nil else { return }
+    let events = try store.events(session: id, kinds: ["started", "resumed", "sent"])
+    let went = events.contains { event in
+      guard event.kind == "sent" else { return event.data["prompt"]?.string == prompt }
+      // A `resumed` message is recorded before the launch that carries it, and that launch can fail.
+      return event.data["text"]?.string == prompt && event.data["delivery"]?.string != Delivery.resumed.rawValue
+    }
+    if went { return }
+    let launch = events.first { $0.kind != "sent" }
+    guard launch?.kind == "started" || !session.started else { return }
+    throw APIError("sbd has no record that it sent claude the first prompt")
   }
 
   /// The session when sbd never saw its claude start and nothing else will start it: no queued start, no waiting
