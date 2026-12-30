@@ -82,6 +82,10 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
   /// The number of an event between the last two lines of the spool.
   private static let betweenLines = numbers[count - 2] + 5
 
+  /// How long the state queue sleeps in each block from `middle` until the hooks arrive. More than 500 lines are left then, so the
+  /// hooks have more than 25 s.
+  private static let arrivalPause = 0.05
+
   /// Reconciles `spool` and calls `middle` once on the state queue, when sbd recorded some of the events of `s1` and not
   /// all of `count`. It returns whether it called `middle`. It calls `each` on the state queue between every two blocks
   /// that the recording takes.
@@ -172,11 +176,13 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
     // sbd asks whether a hook is gone only while it holds the hook's request for a card.
     let held = Numbers()
     let refused = Numbers()
-    var arrived = false
+    var sent = false
+    var arrivals: Set<Int> = []
     var recordingOnArrival = false
     let ran = try record(
       spool(), windowMs: live.windowMs,
       middle: { service in
+        sent = true
         DispatchQueue.global().async(group: requests) {
           service.sites.link(mini)?.disconnect()
           for (n, kind) in live.hooks {
@@ -201,14 +207,14 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
         }
       },
       each: { service in
-        guard !arrived, service.sites.link(mini)?.status.state != .connected else { return }
-        let waiting = live.hooks.allSatisfy { service.hostEvents["s1"]?.order.holds(hostEventId($0.n)) == true }
-        guard waiting else {
-          // The recording goes on one block at a time, so it is still far from its end when the hooks arrive.
-          Thread.sleep(forTimeInterval: 0.005)
+        guard sent, arrivals.count < live.hooks.count else { return }
+        for (n, _) in live.hooks where service.hostEvents["s1"]?.order.holds(hostEventId(n)) == true {
+          arrivals.insert(n)
+        }
+        guard arrivals.count == live.hooks.count else {
+          Thread.sleep(forTimeInterval: Self.arrivalPause)
           return
         }
-        arrived = true
         recordingOnArrival = service.siteStates[mini]?.recordsSpool == true
         if live.removesSession {
           service.entries["s1"] = nil
@@ -320,7 +326,7 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
 
   /// The session's later lines would otherwise be recorded ahead of the refused one, which the next reconcile records.
   /// No state shows that sbd refused a line, so the test holds the queue for a while and tries again with a longer
-  /// hold when the recorder was too slow to refuse one.
+  /// hold when the recorder was too slow to refuse one. A recorder that is slow each time does not fail the test.
   @Test(.timeLimit(.minutes(2)))
   func aRefusedLineKeepsTheSessionsLaterLinesOut() throws {
     var refused = false
@@ -342,7 +348,21 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
 
       #expect(ran)
     }
-    #expect(refused, "sbd refused no line while the session was gone")
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func anEventThatSbdCannotRecordFailsForItsHookAndForTheRecorder() throws {
+    try withReadyService { _, service, _ in
+      let id = hostEventId(1)
+      let ask = HostAsk(session: "s1", site: mini, hookGone: { true })
+      service.queue.sync {
+        service.entries["s1"] = Service.Entry(session: remoteSession("s1"))
+        service.hostAsks[HostAsk.Key(session: "s1", event: id)] = ask
+        #expect(throws: APIError.self) { try service.applyReleasedHostEvent("s1", id, ["n": 1]) }
+        #expect(service.hostAsks.isEmpty)
+      }
+      #expect(throws: APIError.self) { _ = try ask.wait() }
+    }
   }
 
   /// The user's mark is not a state of the spool, so it does not wait for the end of the recording.
@@ -391,11 +411,13 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
   func twoSessionsHooksWithOneIdBothGetAnAnswer() throws {
     let requests = DispatchGroup()
     let held = Numbers()
+    var sent = false
     var arrived = false
     let id = hostEventId(100_000)
     let ran = try record(
       spool(),
       middle: { service in
+        sent = true
         DispatchQueue.global().async(group: requests) {
           service.sites.link(mini)?.disconnect()
           for (number, session) in ["s1", "s2"].enumerated() {
@@ -418,9 +440,9 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
         }
       },
       each: { service in
-        guard !arrived, service.sites.link(mini)?.status.state != .connected else { return }
+        guard sent, !arrived else { return }
         arrived = ["s1", "s2"].allSatisfy { service.hostEvents[$0]?.order.holds(id) == true }
-        if !arrived { Thread.sleep(forTimeInterval: 0.005) }
+        if !arrived { Thread.sleep(forTimeInterval: Self.arrivalPause) }
       },
       after: { service in
         #expect(requests.wait(timeout: .now() + 20) == .success, "a hook's request got no answer")

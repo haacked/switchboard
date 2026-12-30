@@ -192,18 +192,18 @@ extension Service {
   }
 
   /// Applies an event that left the session's buffer. When a hook waits for the event's answer, the hook gets the
-  /// answer and the request that `hold` holds for it, or the error, and this throws nothing. It runs on the state
-  /// queue.
+  /// answer and the request that `hold` holds for it, or the error that this throws. It runs on the state queue.
   func applyReleasedHostEvent(_ session: String, _ id: HostEventID, _ payload: JSON) throws {
     guard let ask = hostAsks.removeValue(forKey: HostAsk.Key(session: session, event: id)) else {
       _ = try applyHostEvent(session, id, payload)
       return
     }
-    ask.finish(
-      Result {
-        guard let asked = try applyHostEvent(session, id, payload) else { return ([:], nil) }
-        return (asked.answer, hold(asked.event, hookGone: ask.hookGone))
-      })
+    let result = Result<HostAsk.Taken, Error> {
+      guard let asked = try applyHostEvent(session, id, payload) else { return ([:], nil) }
+      return (asked.answer, hold(asked.event, hookGone: ask.hookGone))
+    }
+    ask.finish(result)
+    _ = try result.get()
   }
 
   private static func notAClaudeHook(_ host: String) -> APIError {
