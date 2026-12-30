@@ -165,6 +165,17 @@ private final class ShimBench {
     return run
   }
 
+  /// Runs the statements in Python, then `sb-shim cli <argv…>` in the same process.
+  func cli(_ argv: [String], after statements: String) throws -> ShimRun {
+    let script = """
+      \(statements)
+      import runpy, sys
+      sys.argv = sys.argv[1:]
+      runpy.run_path(sys.argv[0], run_name="__main__")
+      """
+    return try start(python, ["-c", script, shim, "cli"] + argv)
+  }
+
   /// Starts a program with the bench's SB_HOME, as a claude on the box starts `~/.sb/bin/sb`.
   func start(_ executable: String, _ arguments: [String], input: Data? = nil) throws -> ShimRun {
     let env = ["PATH": "/usr/bin:/bin", "HOME": home, "SB_HOME": home]
@@ -595,6 +606,28 @@ private let noStdin: [[String]] = [
   ["draft", "post", "s1", "1", "--text", "-"], ["set", "summary"],
 ]
 
+/// What sbd can write before it closes the connection without an answer that the shim can read. None of them shows
+/// that the Mac ran no `sb`.
+private let lostAnswers: [String] = [
+  "", #"{"ok":true,"result":{"status":0"#, "not json\n", "[]\n", "{}\n", #"{"ok":0,"error":"boom"}\#n"#,
+  #"{"ok":true,"result":{"stdout":"","stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":"not base64!","stderr":""}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":"","stderr":"not base64!"}}\#n"#,
+]
+
+/// The id in the retry hint, or nil unless stderr is one line with an error and then the hint.
+private func hintedId(_ stderr: Data) -> String? {
+  let lines = String(decoding: stderr, as: UTF8.self).components(separatedBy: "\n")
+  let start = "sb: the session may exist. To try again without making a second one, add --request-id "
+  let end = " to the same command"
+  guard lines.count == 3, lines[0].hasPrefix("sb: "), lines[0].count > "sb: ".count, lines[1].hasPrefix(start),
+    lines[1].hasSuffix(end), lines[2].isEmpty
+  else { return nil }
+  return String(lines[1].dropFirst(start.count).dropLast(end.count))
+}
+
+private func isRequestId(_ id: String) -> Bool { HostPlacement.isPlace(id) }
+
 /// `sb-shim cli`, which the box's `~/.sb/bin/sb` runs: it sends its argv in one `cli` request to
 /// `$SB_HOME/sbd.sock`, then writes the answer's bytes and exits with its status. Each test runs it with python3
 /// against a socket that the test owns.
@@ -616,7 +649,7 @@ private let noStdin: [[String]] = [
       #expect(Set(request.object?.keys.map { $0 } ?? []) == ["op", "args"])
       #expect(request["op"] == "cli")
       let keys = Set(request["args"]?.object?.keys.map { $0 } ?? [])
-      #expect(keys.isSubset(of: ["argv", "cwd", "session", "claudecode", "stdin", "place"]), "\(keys)")
+      #expect(keys.isSubset(of: ["argv", "cwd", "session", "claudecode", "stdin", "place", "requestId"]), "\(keys)")
       #expect(request["args"]?["argv"] == .array(argv.map(JSON.string)))
       #expect(request["args"]?["cwd"]?.string.map(real) == real(b.work))
       #expect(request["args"]?["session"] == "s1a2b3")
@@ -709,13 +742,8 @@ private let noStdin: [[String]] = [
   func aShimThatCantStartItsChildExits1AndSendsNothing() throws {
     try withBench { b in
       // The limit is set inside Python, because a python3 that a version manager wraps forks before it runs Python.
-      let limited = """
-        import resource, runpy, sys
-        resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))
-        sys.argv = sys.argv[1:]
-        runpy.run_path(sys.argv[0], run_name="__main__")
-        """
-      let run = try b.start(b.python, ["-c", limited, b.shim, "cli", "send", "s2", "hi"])
+      let run = try b.cli(
+        ["send", "s2", "hi"], after: "import resource; resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))")
 
       let result = try #require(run.waitForBytes(10), "the shim still runs")
 
@@ -865,12 +893,154 @@ private let noStdin: [[String]] = [
     }
   }
 
+  // MARK: The retry id of `sb new`
+
+  @Test(.timeLimit(.minutes(1)), arguments: lostAnswers)
+  func aNewWhoseAnswerIsLostPrintsTheIdThatItSent(reply: String) throws {
+    try withBench { b in
+      let run = try b.cli(["new", "~/repo"])
+      let fd = try #require(b.accept())
+      let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
+
+      if !reply.isEmpty { try UnixSocket.write(fd, Data(reply.utf8)) }
+      close(fd)
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after sbd closed the connection")
+
+      #expect(result.status == 1)
+      #expect(result.stdout.isEmpty)
+      #expect(hintedId(result.stderr) == sent, "\(String(decoding: result.stderr, as: UTF8.self))")
+    }
+  }
+
+  /// `sb` reads the flag only as a word of its own, so `--request-id=x` gives it no id. An id that the shim added to
+  /// argv would look like the user's own.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [["new"], ["new", "~/repo", "--json"], ["new", "~/repo", "--request-id=x"]])
+  func aNewWithoutTheFlagSendsAnIdBesideItsArgv(argv: [String]) throws {
+    try withBench { b in
+      let run = try b.cli(argv)
+      let fd = try #require(b.accept())
+      let args = try b.request(fd)["args"]
+      close(fd)
+      let result = try #require(run.waitForBytes(5))
+
+      let sent = try #require(args?["requestId"]?.string)
+      #expect(isRequestId(sent), "\(sent)")
+      #expect(sent != args?["place"]?.string, "the printed id is the request's secret place")
+      #expect(args?["argv"] == .array(argv.map(JSON.string)))
+      #expect(hintedId(result.stderr) == sent, "\(String(decoding: result.stderr, as: UTF8.self))")
+    }
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      ["new", "~/repo", "--request-id", "mine"], ["new", "~/repo", "--prompt", "--request-id"], ["ls"],
+      ["send", "s1", "new"], ["spawn", "--repo", "o/n", "--prompt", "p"],
+    ])
+  func aCommandThatTheShimPicksNoIdForSendsNoneAndPrintsNone(argv: [String]) throws {
+    try withBench { b in
+      let run = try b.cli(argv)
+      let fd = try #require(b.accept())
+      let args = try #require(try b.request(fd)["args"]?.object)
+      close(fd)
+      let result = try #require(run.waitForBytes(5))
+
+      let stderr = String(decoding: result.stderr, as: UTF8.self)
+      #expect(args["requestId"] == nil)
+      #expect(result.status == 1)
+      #expect(stderr.hasPrefix("sb: "), "\(stderr)")
+      #expect(!stderr.contains("--request-id"), "\(stderr)")
+    }
+  }
+
+  /// The request is larger than the socket's buffer, so the shim is still sending when the connection closes.
+  @Test(.timeLimit(.minutes(1)))
+  func aNewWhoseRequestIsCutOffPrintsAnId() throws {
+    try withBench { b in
+      let run = try b.cli(["new", "~/repo", "--prompt", String(repeating: "x", count: 300_000)])
+      close(try #require(b.accept()))
+
+      let result = try #require(run.waitForBytes(5))
+
+      let stderr = String(decoding: result.stderr, as: UTF8.self)
+      #expect(result.status == 1)
+      #expect(hintedId(result.stderr).map(isRequestId) == true, "\(stderr)")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [["new", "~/repo"], ["ls"]])
+  func ctrlCDuringTheWaitNamesTheInterruptAndPrintsTheIdOfANew(argv: [String]) throws {
+    try withBench { b in
+      // Python installs no handler when it inherits an ignored SIGINT, as from a background job.
+      let run = try b.cli(argv, after: "import signal; signal.signal(signal.SIGINT, signal.default_int_handler)")
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let args = try b.request(fd)["args"]
+      let place = try #require(args?["place"]?.string)
+      // The launched python3 can be a launcher, so the shim is the parent of the child that carries the mark.
+      let child = try #require(HostPlacement.carriers(of: place, in: ProcessTable.readLocal()).first)
+
+      try #require(kill(pid_t(child.ppid), SIGINT) == 0)
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after SIGINT")
+
+      let stderr = String(decoding: result.stderr, as: UTF8.self)
+      #expect(result.status == 1)
+      #expect(stderr.hasPrefix("sb: KeyboardInterrupt\n"), "\(stderr)")
+      #expect(hintedId(result.stderr) == args?["requestId"]?.string, "\(stderr)")
+      #expect(stderr.contains("--request-id") == (argv.first == "new"), "\(stderr)")
+    }
+  }
+
+  /// sbd refuses a request only when it ran no `sb`. A decoded answer holds what `sb` printed, with any id in it.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (#"{"ok":false,"error":"boom"}"#, "sb: boom\n"),
+      (cliAnswer(status: 1, stderr: Data("sb: no such folder".utf8)), "sb: no such folder"),
+    ])
+  func aNewThatSbdAnsweredPrintsOnlyThatAnswer(answer: String, printed: String) throws {
+    try withBench { b in
+      let run = try b.cli(["new", "~/repo"])
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+
+      try b.answer(fd, answer)
+      let result = try #require(run.waitForBytes(5))
+
+      #expect(result.status == 1)
+      #expect(result.stderr == Data(printed.utf8), "\(String(decoding: result.stderr, as: UTF8.self))")
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aNewWhoseAnswerCantBeWrittenToStdoutPrintsNoId() throws {
+    try withBench { b in
+      // A write to a descriptor that is open only for reading fails.
+      let run = try b.cli(["new", "~/repo"], after: "import os; os.dup2(os.open(os.devnull, os.O_RDONLY), 1)")
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+
+      try b.answer(fd, cliAnswer(status: 0, stdout: Data("made s1".utf8)))
+      let result = try #require(run.waitForBytes(5))
+
+      let stderr = String(decoding: result.stderr, as: UTF8.self)
+      #expect(result.status == 1)
+      #expect(stderr.hasPrefix("sb: "), "\(stderr)")
+      #expect(!stderr.contains("--request-id"), "\(stderr)")
+    }
+  }
+
   // MARK: No listener
 
-  @Test(.timeLimit(.minutes(1)), arguments: ["missing", "stale"])
-  func withNoListenerTheShimExits1Within3SecondsWithTheMessage(socket: String) throws {
+  /// A command that never reached the Mac started nothing, so a `new` prints no id to repeat it with.
+  @Test(.timeLimit(.minutes(1)), arguments: ["missing", "stale"], [["ls", "--json"], ["new", "~/repo"]])
+  func withNoListenerTheShimExits1Within3SecondsWithOnlyTheMessage(socket: String, argv: [String]) throws {
     try withBench(socket == "missing" ? .missing : .stale) { b in
-      let run = try b.cli(["ls", "--json"], env: ["SB_SESSION_ID": "s1"])
+      let run = try b.cli(argv, env: ["SB_SESSION_ID": "s1"])
 
       let result = try #require(run.waitForBytes(3), "the shim still runs after 3 s with no listener")
 
@@ -878,6 +1048,7 @@ private let noStdin: [[String]] = [
       #expect(result.stdout.isEmpty)
       let stderr = String(decoding: result.stderr, as: UTF8.self)
       #expect(stderr.hasPrefix("sb: can't reach Switchboard on the Mac"), "\(stderr)")
+      #expect(!stderr.contains("--request-id"), "\(stderr)")
       #expect(b.spool.isEmpty, "the shim spooled a cli request")
     }
   }

@@ -2,7 +2,8 @@ import Foundation
 import SwitchboardCore
 
 /// A `cli` request from a host's `sb`: the argv to run this Mac's `sb` with, the folder on the box that `sb` ran
-/// in, the box's `SB_SESSION_ID`, `CLAUDECODE`, and stdin, and the place that `HostPlacement` looks up.
+/// in, the box's `SB_SESSION_ID`, `CLAUDECODE`, and stdin, the place that `HostPlacement` looks up, and the request id
+/// that `sb new` sends when its argv has none.
 struct HostCLIRequest: Equatable {
   var argv: [String]
   var cwd: String
@@ -10,8 +11,9 @@ struct HostCLIRequest: Equatable {
   var claudecode: String?
   var stdin: Data
   var place: String?
+  var requestId: String?
 
-  static let keys: Set<String> = ["argv", "cwd", "session", "claudecode", "stdin", "place"]
+  static let keys: Set<String> = ["argv", "cwd", "session", "claudecode", "stdin", "place", "requestId"]
   static let maxWords = 1_000
   static let maxArgvBytes = 1024 * 1024
   static let maxCwdBytes = 4_096
@@ -21,7 +23,7 @@ struct HostCLIRequest: Equatable {
 
   /// The request in `args`. It throws for a key outside `keys`, an argv that is empty, holds more than
   /// `maxWords` words or more than `maxArgvBytes` bytes, or holds a NUL, a `cwd` that is not absolute, holds a NUL
-  /// or a newline, or passes `maxCwdBytes` bytes, a `session` that is not 1 to 64 of `[A-Za-z0-9_-]`, a
+  /// or a newline, or passes `maxCwdBytes` bytes, a `session` or `requestId` that is not 1 to 64 of `[A-Za-z0-9_-]`, a
   /// `claudecode` over `maxClaudecodeBytes` bytes or with a control character, a `stdin` that is not base64
   /// or decodes to more than `maxStdinBytes` bytes, and a `place` that `HostPlacement.isPlace` refuses.
   static func parse(_ args: JSON) throws -> HostCLIRequest {
@@ -69,7 +71,8 @@ struct HostCLIRequest: Equatable {
       throw APIError("cli's place is \(HostPlacement.placeHexDigits) lowercase hex digits")
     }
     return HostCLIRequest(
-      argv: argv, cwd: cwd, session: session, claudecode: claudecode, stdin: stdin, place: place)
+      argv: argv, cwd: cwd, session: session, claudecode: claudecode, stdin: stdin, place: place,
+      requestId: try optionalId(fields, "requestId"))
   }
 
   private static func optionalId(_ fields: [String: JSON], _ key: String) throws -> String? {
@@ -97,9 +100,11 @@ extension UInt8 {
 /// The environment and the sandbox of the `sb` that sbd runs for a host's `cli` request.
 enum HostCLI {
   /// The subprocess's whole environment. Nothing of sbd's environment is in it. `SB_HOME` makes `sb` a client of
-  /// the host's socket, and `SB_CLI_HOST` puts `sb` in host mode.
+  /// the host's socket, and `SB_CLI_HOST` puts `sb` in host mode. `sb new` sends `SB_CLI_REQUEST_ID` as its request id
+  /// when its argv has none.
   static func environment(
-    hostHome: String, host: String, cwd: String, session: String?, claudecode: String?, promptsFolder: String? = nil
+    hostHome: String, host: String, cwd: String, session: String?, claudecode: String?, promptsFolder: String? = nil,
+    requestId: String? = nil
   ) -> [String: String] {
     var env = [
       "SB_HOME": hostHome, "HOME": hostHome, "SB_CLI_HOST": host, "SB_CLI_CWD": cwd, "PATH": "/usr/bin:/bin",
@@ -107,6 +112,7 @@ enum HostCLI {
     ]
     env["SB_SESSION_ID"] = session
     env["CLAUDECODE"] = claudecode
+    env["SB_CLI_REQUEST_ID"] = requestId
     // The sandbox grants the real path, and it denies reading a link on the way to it.
     env["SB_PROMPTS_DIR"] = promptsFolder.map { resolvedPath($0) ?? $0 }
     return env

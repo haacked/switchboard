@@ -162,6 +162,37 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     #expect(toMac.stderr.contains("a session on mini can start sessions only on mini"), "\(toMac.stderr)")
   }
 
+  /// The first `sb new` loses its connection after sbd made the session. The same command with its id returns that
+  /// session.
+  @Test func aRepeatOfAHostsNewWhoseAnswerWasLostReturnsTheSameSession() throws {
+    let sbd = try Instance.remote()
+    try sbd.makeBoxFolder()
+    try sbd.connectHost()
+    try sbd.waitFor("the box's sb and its socket") {
+      FileManager.default.isExecutableFile(atPath: "\(sbd.boxSB)/bin/sb")
+        && FileManager.default.fileExists(atPath: sbd.boxSocket)
+    }
+    let id = "0123456789abcdef0123456789abcdef"
+    let command = ["new", "~/sb-box-repo", "--json"]
+
+    let lost = try HeldLine(
+      Instance.requestLine(
+        "cli",
+        [
+          "argv": .array(command.map(JSON.string)), "cwd": .string(real(sbd.boxHome)), "requestId": .string(id),
+        ]),
+      to: sbd.boxSocket)
+    // sbd stops the Mac's `sb` when the connection closes, so a close before this could come before any `new`.
+    let made = try sbd.waitFor(
+      "the session of the first new", timeout: 30, fetch: { try sbd.client.sessions().first }, until: { _ in true })
+    lost.close()
+    let again = try sbd.boxSb(command + ["--request-id", id])
+
+    #expect(again.status == 0, "\(text(again))")
+    #expect(JSON.parse(again.stdout)?["id"]?.string == made.id, "\(again.stdout)")
+    #expect(try sbd.client.sessions().map(\.id) == [made.id])
+  }
+
   /// ssh's mux answers a forward that the master already holds and binds nothing. Setup on a connection where it
   /// already ran removes the socket file, so it cancels the forward first, and the box's `sb` still reaches sbd.
   @Test func setupAgainOnTheSameConnectionKeepsTheSocketForward() throws {

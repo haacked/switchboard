@@ -15,8 +15,10 @@ enum BoxShim {
   /// `sb-shim cli <argv…>` sends the argv in one `cli` request to `$SB_HOME/sbd.sock`, writes the bytes of the
   /// answer's two streams, and exits with its status. It reads stdin only for `summary set`, the one command
   /// that reads stdin and runs through a host. It never spools. It exits 1 with the reason on stderr when it
-  /// can't reach sbd or sbd fails the request. Until the answer arrives, a child of the shim runs with
-  /// `HostPlacement.mark` of the request's `place` in its argv, so sbd can find the shim's place on the host.
+  /// can't reach sbd or sbd fails the request. For a `new` without `--request-id` it picks the request id and sends it
+  /// as `requestId`. When it can't read an answer to that request, it prints the id.
+  /// Until the answer arrives, a child of the shim runs with `HostPlacement.mark` of the request's `place` in its argv,
+  /// so sbd can find the shim's place on the host.
   static let source = #"""
     #!/usr/bin/env python3
     # Written by Switchboard's sbd on each connect. Changes here are overwritten.
@@ -330,10 +332,19 @@ enum BoxShim {
             holder.wait()
 
 
+    def message(error):
+        return str(error) or type(error).__name__
+
+
+    class Refused(Exception):
+        """sbd answered that it didn't run the command."""
+
+
     def exchange(connection, request):
         """Sends the request and returns the exit status and the bytes of both streams that sbd answers.
 
-        It raises when no such answer arrives.
+        It raises Refused when sbd refuses the request, and another exception when no answer that it can read
+        arrives. The command may have run then.
         """
         connection.settimeout(CLI_ANSWER_SECONDS)
         connection.sendall(request)
@@ -341,9 +352,12 @@ enum BoxShim {
         if line is None:
             raise RuntimeError("Switchboard on the Mac closed the connection before it answered")
         answer = json.loads(line.decode("utf-8"))
-        if not isinstance(answer, dict) or answer.get("ok") is not True:
-            error = answer.get("error") if isinstance(answer, dict) else None
-            raise RuntimeError(error if isinstance(error, str) else "Switchboard on the Mac failed")
+        ok = answer.get("ok") if isinstance(answer, dict) else None
+        if ok is False:
+            error = answer.get("error")
+            raise Refused(error if isinstance(error, str) else "Switchboard on the Mac failed")
+        if ok is not True:
+            raise RuntimeError("Switchboard on the Mac sent an answer that sb can't read")
         result = answer.get("result")
         status = result.get("status") if isinstance(result, dict) else None
         if not isinstance(status, int) or isinstance(status, bool):
@@ -362,6 +376,9 @@ enum BoxShim {
         # sb on the Mac reads CLAUDECODE as sb on this host would, so it goes as set, even when empty.
         if "CLAUDECODE" in os.environ:
             args["claudecode"] = os.environ["CLAUDECODE"]
+        request_id = None
+        if argv[:1] == ["new"] and "--request-id" not in argv:
+            request_id = args["requestId"] = os.urandom(16).hex()
         if summary_set(argv):
             args["stdin"] = base64.b64encode(sys.stdin.buffer.read()).decode("ascii")
         request = encode({"op": "cli", "args": args}) + b"\n"
@@ -372,7 +389,15 @@ enum BoxShim {
         except OSError as error:
             sys.stderr.write("sb: can't reach Switchboard on the Mac: %s\n" % error)
             return 1
-        status, stdout, stderr = exchange(connection, request)
+        try:
+            status, stdout, stderr = exchange(connection, request)
+        except BaseException as error:
+            if request_id is None or isinstance(error, Refused):
+                raise
+            # sb on the Mac prints the same advice, which the shim shows only when the answer arrives.
+            raise RuntimeError(
+                "%s\nsb: the session may exist. To try again without making a second one, add --request-id %s to the "
+                "same command" % (message(error), request_id))
         sys.stdout.buffer.write(stdout)
         sys.stdout.buffer.flush()
         sys.stderr.buffer.write(stderr)
@@ -385,7 +410,7 @@ enum BoxShim {
             status = cli(argv)
         except BaseException as error:
             try:
-                sys.stderr.write("sb: %s\n" % (error or type(error).__name__))
+                sys.stderr.write("sb: %s\n" % message(error))
             except BaseException:
                 pass
             status = 1
