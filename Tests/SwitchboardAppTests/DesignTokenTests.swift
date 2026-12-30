@@ -114,6 +114,32 @@ struct FillCase: Sendable, CustomTestStringConvertible {
     #expect(ratio >= 4.5, "\(fill.testDescription) in \(mode) has contrast \(ratio)")
   }
 
+  /// The color at the center of a box that holds no label.
+  @MainActor private func drawn(pressed: Bool, on surface: SwiftUI.Color, in mode: Mode) throws -> RGB {
+    let box = OptionCardChrome(prominent: true, pressed: pressed) { Color.clear.frame(width: 40, height: 20) }
+    let host = NSHostingView(rootView: box.appSurface(surface))
+    host.appearance = mode.appearance
+    host.frame = NSRect(x: 0, y: 0, width: 80, height: 40)
+    let bitmap = try #require(NSBitmapImageRep(data: host.picture()))
+    return RGB(try #require(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)), over: .black)
+  }
+
+  /// A test can't hold the pointer over the box, so this leaves that state out.
+  @MainActor @Test(arguments: FillCase.all.filter { $0.pressed || !$0.lit }, Mode.allCases)
+  func theLabelIsReadableOnTheBoxAsItDraws(fill: FillCase, mode: Mode) throws {
+    let ratio = RGB(Ink.onAccent, in: mode).contrast(
+      with: try drawn(pressed: fill.pressed, on: fill.surface, in: mode))
+
+    #expect(ratio >= 4.5, "\(fill.testDescription) in \(mode) has contrast \(ratio)")
+  }
+
+  @MainActor @Test(arguments: Mode.allCases) func aPressChangesTheBox(mode: Mode) throws {
+    let rest = try drawn(pressed: false, on: Surface.detail, in: mode)
+    let pressed = try drawn(pressed: true, on: Surface.detail, in: mode)
+
+    #expect(!rest.isClose(to: pressed))
+  }
+
   @Test func eachStateDrawsADifferentFill() {
     let rest = OptionCardFill.prominentOpacity(pressed: false, lit: false)
     let hover = OptionCardFill.prominentOpacity(pressed: false, lit: true)

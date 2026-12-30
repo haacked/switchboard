@@ -603,8 +603,14 @@ enum Snapshot {
         }
       } else if let image = multiplied(layer) {
         let contents = layer.contents
+        let color = layer.value(forKey: "contentsMultiplyColor")
         layer.contents = image
-        restores.append { layer.contents = contents }
+        // `CALayer.render`, which draws a blended layer, would multiply the image again.
+        layer.setValue(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), forKey: "contentsMultiplyColor")
+        restores.append {
+          layer.contents = contents
+          layer.setValue(color, forKey: "contentsMultiplyColor")
+        }
       }
       layer.sublayers?.forEach(visit)
     }

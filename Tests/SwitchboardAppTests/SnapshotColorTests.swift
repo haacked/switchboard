@@ -229,6 +229,9 @@ struct MultiplyCase: Sendable, CustomTestStringConvertible {
       testDescription: "gray with half transparent red", pixels: gray, multiply: [1, 0, 0, 0.5],
       expected: [[0, 0, 0, 128], [64, 0, 0, 128], [128, 0, 0, 128]]),
     MultiplyCase(
+      testDescription: "gray with light blue", pixels: gray, multiply: [0.5, 0.75, 1, 1],
+      expected: [[0, 0, 0, 255], [64, 96, 128, 255], [128, 191, 255, 255]]),
+    MultiplyCase(
       testDescription: "a template with red", pixels: template, multiply: [1, 0, 0, 1],
       expected: [[255, 0, 0, 255], [0, 0, 0, 0], [128, 0, 0, 128]]),
     MultiplyCase(testDescription: "a color image with red", pixels: color, multiply: [1, 0, 0, 1], expected: nil),
@@ -272,5 +275,36 @@ struct MultiplyCase: Sendable, CustomTestStringConvertible {
     }
     restore()
     #expect(try #require(layer.contents) as AnyObject === image)
+  }
+
+  /// `Snapshot` draws a blended layer with `render(in:)`, which applies the multiply color by itself.
+  @MainActor @Test(arguments: MultiplyCase.all)
+  func aLayerRendersItsColorOnce(_ multiply: MultiplyCase) throws {
+    let image = try MultiplyCase.image(multiply.pixels)
+    let layer = CALayer()
+    layer.frame = CGRect(x: 0, y: 0, width: image.width, height: 1)
+    layer.contents = image
+    layer.magnificationFilter = .nearest
+    if let c = multiply.multiply {
+      layer.setValue(CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: c[3]), forKey: "contentsMultiplyColor")
+    }
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    func rendered() throws -> [UInt8] {
+      let context = try #require(
+        CGContext(
+          data: nil, width: image.width, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      layer.render(in: context)
+      let data = try #require(context.makeImage()?.dataProvider?.data) as Data
+      return Array(data.prefix(image.width * 4))
+    }
+    let original = try rendered()
+
+    let restore = Snapshot.applyVibrancy(layer)
+
+    let changed = try rendered()
+    #expect(zip(original, changed).allSatisfy { abs(Int($0) - Int($1)) <= 2 }, "\(original) became \(changed)")
+    restore()
+    #expect(try rendered() == original)
   }
 }

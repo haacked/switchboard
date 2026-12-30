@@ -46,9 +46,9 @@ struct OptionCardChrome<Content: View>: View {
 }
 
 enum OptionCardFill {
-  /// The opacity of a prominent box's fill. A lower value than 0.8 leaves the label's contrast under 4.5 in light
-  /// mode.
-  static func prominentOpacity(pressed: Bool, lit: Bool) -> Double { pressed ? 0.8 : lit ? 0.88 : 1 }
+  /// The opacity of a prominent box's fill. At 0.8, the label's contrast can be under 4.5 in light mode, because the
+  /// blend depends on the display's color space.
+  static func prominentOpacity(pressed: Bool, lit: Bool) -> Double { pressed ? 0.88 : lit ? 0.94 : 1 }
 }
 
 /// A button drawn as an option's box. The whole box takes the click.
