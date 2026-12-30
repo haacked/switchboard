@@ -49,7 +49,8 @@ let usage = """
                                   --request-id repeats a start that failed or
                                   got no answer: it returns the session that an
                                   earlier try with the same ID made. sb prints
-                                  the ID when a start on a host fails
+                                  the ID when a start on a host fails, or when
+                                  sbd gives no answer
     spawn --repo R --branch B --prompt P [--followup [--after pr:N]] [--name N]
         [--base REF] [--model M] [--account A] [--no-auto] [--plan-mode]
         [--wait STATE] [--host H]
@@ -1032,8 +1033,9 @@ func call(_ op: String, _ args: [String: JSON] = [:], timeout: TimeInterval? = n
   }
 }
 
-/// Sends `new`. A start that failed on a host, or that sbd didn't answer, can still make its session, so the error
-/// names the flag that makes a repeat return that session. A command that has the flag gets only the error.
+/// Sends `new`. A start that failed on a host, or that got no answer from sbd, can still make its session, so the
+/// error names the flag that makes a repeat return that session. An error that sbd answered for a start on this Mac
+/// names the session that the start made. A command that has the flag gets only the error.
 func startSession(_ args: NewSession, repeating id: String?) -> JSON {
   var args = args
   let sent = id ?? UUID().uuidString
@@ -1041,7 +1043,7 @@ func startSession(_ args: NewSession, repeating id: String?) -> JSON {
   do {
     return try client.call("new", JSON(encoding: args).object ?? [:], timeout: 300)
   } catch {
-    if id == nil, error is SbdUnanswered || cliHost != nil || SessionHost.namesRemote(args.host) {
+    if id == nil, !(error is APIError) || cliHost != nil || SessionHost.namesRemote(args.host) {
       warn("\(error)")
       die(
         "the session may exist. To try again without making a second one, add --request-id \(sent) to the same command")

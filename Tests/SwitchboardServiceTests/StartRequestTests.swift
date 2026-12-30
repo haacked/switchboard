@@ -78,6 +78,24 @@ private final class RunningNew: @unchecked Sendable {
 /// A start command whose answer the host loses.
 private enum LostPane: String, CaseIterable, CustomTestStringConvertible { case shell, claude }
 
+/// The launches of claude that got no answer before the Claude pane showed a live program.
+private enum LostLaunch: String, CaseIterable, CustomTestStringConvertible {
+  /// The start's launch, which carried the prompt.
+  case start
+  /// The start's launch, and then a restart of sbd.
+  case startThenReload
+  /// The launch of an `open`, which carries no prompt. The start failed at the shell pane before its launch.
+  case open
+  /// The start's launch, and then the launch of an `open`.
+  case startThenOpen
+  /// The start's launch, and then a launch that sbd refused before it sent a command, because it couldn't read mini.
+  case startThenUnsentLaunch
+  /// The start's launch, and then a launch that sbd refused because claude runs.
+  case startThenRefusedLaunch
+
+  var hadThePrompt: Bool { [.start, .startThenUnsentLaunch, .startThenRefusedLaunch].contains(self) }
+}
+
 /// What starts claude later in a session whose first start got no answer, or keeps it stopped.
 private enum OwnStart: String, CaseIterable, CustomTestStringConvertible {
   case queuedStart, waitingMessage, pause, pendingPause, box
@@ -109,6 +127,29 @@ private struct StartBench {
   }
 
   func claudeStarts() -> Int { starts(of: .claude) }
+
+  /// Sends an `open` whose launch of claude gets no answer.
+  func loseTheLaunchOfAnOpen(_ id: String) throws {
+    try loseNextStart(of: .claude)
+    let opened = service.handleOnLargeStack(Request(op: "open", args: ["session": .string(id)]), origin: .mac)
+    try? FileManager.default.removeItem(atPath: "\(bench.home)/lose")
+    try #require(!opened.ok)
+  }
+
+  /// Reads mini's panes, as the reconcile does after a start that got no answer.
+  func readPanes() throws {
+    let read = try service.readSnapshot(onSite: .host("mini"))
+    service.queue.sync { service.install(read, onSite: .host("mini")) }
+  }
+
+  // MARK: The read of the panes, which a test can hold
+
+  /// Makes each `list-panes` wait until `releasePaneReads`.
+  func holdPaneReads() throws { try bench.set("hold-list", "") }
+
+  func releasePaneReads() { try? FileManager.default.removeItem(atPath: "\(bench.home)/hold-list") }
+
+  var aPaneReadWaits: Bool { FileManager.default.fileExists(atPath: "\(bench.home)/list-waiting") }
 
   func launcherPath(_ id: String) -> String { "\(facts.folder)/sessions/\(id)/claude.sh" }
 
@@ -195,7 +236,9 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
         if [ "$(cat "$d/lose" 2>/dev/null)" = "$1" ]; then rm "$d/lose"; exit 143; fi
       }
       case " $* " in
-      *" list-panes "*) cat "$d/panes" 2>/dev/null ;;
+      *" list-panes "*)
+        while [ -e "$d/hold-list" ]; do : > "$d/list-waiting"; /bin/sleep 0.05; done
+        cat "$d/panes" 2>/dev/null ;;
       *" new-session "*"-shell -x "*) start shell ;;
       *" new-session "*"-claude -x "*|*" respawn-pane "*) start claude ;;
       *" display-message "*) echo '%1:00' ;;
@@ -263,15 +306,18 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
     }
   }
 
-  /// The open starts claude without the first prompt.
-  @Test(.timeLimit(.minutes(2)))
-  func aRepeatAfterAnOpenSucceedsOnlyOnceTheFirstPromptWentOut() throws {
+  /// The open starts claude without the first prompt. After a lost start of the Claude pane, a read shows no pane, so
+  /// the open's launch is the one that runs.
+  @Test(.timeLimit(.minutes(2)), arguments: LostPane.allCases)
+  fileprivate func aRepeatAfterAnOpenSucceedsOnlyOnceTheFirstPromptWentOut(pane: LostPane) throws {
     try withStartBench { b in
-      let made = try b.failStart(at: .shell)
+      let made = try b.failStart(at: pane)
+      if pane == .claude { try b.readPanes() }
       let opened = b.service.handleOnLargeStack(
         Request(op: "open", args: ["session": .string(made)]), origin: .mac)
       try #require(opened.ok, "\(opened.error ?? "")")
       try #require(try b.launchedPrompts(made) == [nil])
+      let starts = b.claudeStarts()
 
       #expect(try failure(new(b.service, b.args())).contains(made))
       try onQueue(b.service) { _ = try b.service.recordSent(made, "another text", .queued, by: .you, from: nil) }
@@ -280,7 +326,7 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
       #expect(try id(new(b.service, b.args())) == made)
 
       #expect(try savedIds(b.service) == [made])
-      #expect(b.claudeStarts() == 1)
+      #expect(b.claudeStarts() == starts)
     }
   }
 
@@ -312,20 +358,67 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
     }
   }
 
-  /// The host ran the start and lost only its answer. The pane's child is mini's claude, or another program, as while
-  /// the pane's shell still loads.
-  @Test(.timeLimit(.minutes(2)), arguments: ["sleep 300", "tail -f /dev/null"])
-  func aRepeatWhoseClaudePaneIsLiveStartsNothingMore(child: String) throws {
+  /// The host ran a launch and lost only its answer, so no saved event says which launch the pane's live program is
+  /// from. The pane's child is mini's claude, or another program, as while the pane's shell still loads. Only the
+  /// start's launch carried the prompt, and sbd knows that no launch followed it only until it restarts.
+  @Test(.timeLimit(.minutes(2)), arguments: LostLaunch.allCases, ["sleep 300", "tail -f /dev/null"])
+  fileprivate func aRepeatWhoseClaudePaneIsLiveReturnsTheSessionOnlyWhenTheLostLaunchHadThePrompt(
+    lost: LostLaunch, child: String
+  ) throws {
     try withStartBench { b in
-      let made = try b.failStart(at: .claude)
+      let made = try b.failStart(at: lost == .open ? .shell : .claude)
+      switch lost {
+      case .start: break
+      case .startThenReload: try b.service.reload(made)
+      case .open:
+        try b.loseTheLaunchOfAnOpen(made)
+      case .startThenOpen:
+        try b.readPanes()
+        try b.loseTheLaunchOfAnOpen(made)
+      case .startThenUnsentLaunch:
+        b.service.queue.sync {
+          _ = #expect(throws: HostUnread.self) { try b.service.startClaude(made, prompt: nil, trigger: .open) }
+        }
+      case .startThenRefusedLaunch: break
+      }
+      let starts = b.claudeStarts()
       try b.bench.setPanes([("\(made)-claude", try b.bench.tree(child).pane, false)])
+      if lost == .startThenRefusedLaunch {
+        try b.readPanes()
+        b.service.queue.sync {
+          _ = #expect(throws: APIError.self) { try b.service.startClaude(made, prompt: nil, trigger: .open) }
+        }
+      }
 
       let again = new(b.service, b.args())
 
-      #expect(try id(again) == made)
+      if lost.hadThePrompt {
+        #expect(try id(again) == made)
+      } else {
+        #expect(try failure(again).contains(made))
+      }
       #expect(try savedIds(b.service) == [made])
-      #expect(b.claudeStarts() == 1)
-      #expect(!FileManager.default.fileExists(atPath: b.launcherPath(made)))
+      #expect(b.claudeStarts() == starts)
+      #expect(try b.launchedPrompts(made).isEmpty)
+    }
+  }
+
+  /// The close ends while the repeat reads the host's panes.
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatLeavesTheShellClosedThatWasClosedDuringItsRead() throws {
+    try withStartBench { b in
+      let made = try b.failStart(at: .shell)
+      try b.holdPaneReads()
+      defer { b.releasePaneReads() }
+
+      let again = RunningNew(b.service, b.args())
+      try #require(waitUntil(seconds: 40) { b.aPaneReadWaits }, "the repeat did not read the panes")
+      b.service.queue.sync { b.service.entries[made]?.session.shellClosed = true }
+      b.releasePaneReads()
+
+      #expect(try id(try #require(again.answer(within: 40))) == made)
+      #expect(b.starts(of: .shell) == 1)
+      #expect(try b.launchedPrompts(made) == [prompt])
     }
   }
 
@@ -370,7 +463,8 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
     }
   }
 
-  /// sbd knows only for a box that the first prompt goes out.
+  /// A box's creation queues the first prompt, so a box whose prompt is queued is the one session that a repeat
+  /// returns.
   @Test(.timeLimit(.minutes(2)), arguments: OwnStart.allCases)
   fileprivate func aRepeatStartsNothingForASessionThatSomethingElseStartsOrHolds(own: OwnStart) throws {
     try withStartBench { b in
@@ -388,11 +482,10 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
         }
       }
 
-      let again = new(b.service, b.args())
+      #expect(try failure(new(b.service, b.args())).contains(made))
       if own == .box {
-        #expect(try id(again) == made)
-      } else {
-        #expect(try failure(again).contains(made))
+        try onQueue(b.service) { _ = try b.service.recordSent(made, prompt, .queued, by: .you, from: nil) }
+        #expect(try id(new(b.service, b.args())) == made)
       }
 
       #expect(try savedIds(b.service) == [made])
@@ -449,17 +542,80 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
       #expect(try Set(savedIds(b.service)) == [local, made])
     }
   }
+
+  /// A host and this Mac used one id. This Mac reaches both sessions, in an order that changes from run to run, so
+  /// the test repeats with several ids. A host's request names that host, so the two never have the same settings.
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatFromThisMacWithAnIdThatAHostAlsoUsedTakesTheSessionWithItsSettings() throws {
+    try withStartBench { b in
+      for n in 0..<6 {
+        let folder = "\(b.root)/w\(n)"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        let onHost = b.args(["path": .string(folder), "branch": .null, "requestId": .string("q\(n)")])
+        let onMac = onHost.merging(["host": "local"]) { $1 }
+        let local = try id(new(b.service, onMac))
+        let hosted = try id(new(b.service, onHost, origin: .remote(.host("mini"))))
+        try #require(hosted != local)
+
+        #expect(try id(new(b.service, onMac)) == local)
+        #expect(try id(new(b.service, onHost)) == hosted)
+        #expect(try id(new(b.service, onHost, origin: .remote(.host("mini")))) == hosted)
+        let edited = try failure(new(b.service, onMac.merging(["prompt": "something else"]) { $1 }))
+        #expect(edited.contains([local, hosted].min()!), "\(edited)")
+      }
+      #expect(try savedIds(b.service).count == 12)
+    }
+  }
 }
 
 /// The parts of the contract that need no host.
 @Suite struct LocalStartRequestTests {
-  private func withMac(_ body: (Service, Home, [String: JSON]) throws -> Void) throws {
+  private func withMac(tmux: String? = nil, _ body: (Service, Home, [String: JSON]) throws -> Void) throws {
     let root = try makeShortTempFolder()
     defer { try? FileManager.default.removeItem(atPath: root) }
     let work = "\(root)/work"
     try FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true)
-    try withService(config: macConfig(root)) { service, home in
+    var config = try macConfig(root)
+    if let tmux {
+      try writeStub("\(root)/tmux", "d=\(shellQuote(root))\n\(tmux)")
+      config["tmux"] = .string("\(root)/tmux")
+    }
+    try withService(config: config) { service, home in
       try body(service, home, ["path": .string(work), "prompt": .string(prompt), "requestId": "r1"])
+    }
+  }
+
+  /// This Mac's tmux fails the first start of a pane, and fails each read of the panes while `no-list` exists.
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aRepeatOnThisMacStartsClaudeOnlyAfterItReadThePanes(readFails: Bool) throws {
+    let tmux = """
+      case " $* " in
+      *" list-panes "*) [ -e "$d/no-list" ] && exit 1 ;;
+      *" new-session "*)
+        echo start >> "$d/starts"
+        [ -e "$d/started" ] || { : > "$d/started"; exit 1; } ;;
+      esac
+      exit 0
+      """
+    try withMac(tmux: tmux) { service, _, args in
+      let root = (try #require(args["path"]?.string) as NSString).deletingLastPathComponent
+      let starts = { ((try? String(contentsOfFile: "\(root)/starts", encoding: .utf8)) ?? "").count }
+      let error = try failure(new(service, args))
+      let made = try #require(try savedIds(service).first)
+      #expect(error.contains(made), "\(error)")
+      let before = starts()
+      if readFails { FileManager.default.createFile(atPath: "\(root)/no-list", contents: nil) }
+
+      let again = new(service, args)
+
+      if readFails {
+        #expect(try failure(again).contains(made))
+        #expect(starts() == before)
+      } else {
+        #expect(try id(again) == made)
+        #expect(starts() > before)
+      }
+      #expect(try savedIds(service) == [made])
     }
   }
 

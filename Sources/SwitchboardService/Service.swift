@@ -162,6 +162,10 @@ public final class Service {
     var jumpedAt: Int64?
     /// The last try of the queued start that got no answer from the host. It is cleared with `queuedSince`.
     var unansweredStart: UnansweredStart?
+    /// The prompt of the last launch of claude that sbd sent, when that launch had a prompt and the host gave no
+    /// answer to it. Claude may run with that prompt. A later launch that succeeds or gets no answer replaces it, and a
+    /// launch that sbd refuses keeps it. It is nil after a restart of sbd.
+    var unansweredLaunchPrompt: String?
     /// Set when a running claude's MCP servers changed. `applyMCPChanges`
     /// relaunches claude once it can take the change.
     var mcpRelaunch: MCPRelaunch?
@@ -2614,9 +2618,14 @@ public final class Service {
     let (local, resume, mode): (Bool, Bool, String?)
     let wasRead = !isUnread(id)
     do { (local, resume, mode) = try openClaudePane(id, prompt: prompt) } catch let error as HostUnread {
-      if wasRead, let key = entries[id]?.session.siteKey { forgetPanes(onSite: key) }
+      // A launch of a session that sbd can't read sends no command.
+      if wasRead, let key = entries[id]?.session.siteKey {
+        entries[id]?.unansweredLaunchPrompt = prompt
+        forgetPanes(onSite: key)
+      }
       throw error
     }
+    entries[id]?.unansweredLaunchPrompt = nil
     noteLaunch(id, prompt: prompt, sent: sent)
     var launched: [String: JSON] = [
       "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],

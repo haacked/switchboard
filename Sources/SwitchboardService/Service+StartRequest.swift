@@ -27,7 +27,7 @@ extension Service {
       done.leave()
     }
 
-    let made = queue.sync { session(startedBy: request.id, for: origin) }
+    let made = queue.sync { session(startedBy: request, for: origin) }
     if let made, made.startRequest?.digest != request.digest {
       throw APIError(
         "an earlier try of this start made \(made.mention) with other settings. Open that session, or remove it and start again"
@@ -43,7 +43,7 @@ extension Service {
         return summary(id, for: origin)
       }
     } catch {
-      guard let left = queue.sync(execute: { session(startedBy: request.id, for: origin) }) else { throw error }
+      guard let left = queue.sync(execute: { session(startedBy: request, for: origin) }) else { throw error }
       let next =
         args.prompt?.isEmpty == false ? "and check that claude has the first prompt" : "to continue"
       throw APIError("sbd made \(left.mention), but couldn't finish its start: \(error). Open that session \(next)")
@@ -58,9 +58,16 @@ extension Service {
     return nil
   }
 
-  /// The session that a try with the id made. A host sees only its own sessions. It runs on the state queue.
-  private func session(startedBy id: String, for origin: RequestOrigin) -> Session? {
-    entries.values.first { $0.session.startRequest?.id == id && origin.reaches($0.session.siteKey) }?.session
+  /// The session that a try of the request made. A host sees only its own sessions, so a host and this Mac can each
+  /// make a session with one id, and this Mac reaches both. The one with the request's settings is then the session.
+  /// A host's request names that host, so two sessions that an origin reaches never have the same id and settings.
+  /// When none has the settings, this returns a session with other settings, which the caller refuses. It runs on the
+  /// state queue.
+  private func session(startedBy request: StartRequest, for origin: RequestOrigin) -> Session? {
+    let made = entries.values.map(\.session)
+      .filter { $0.startRequest?.id == request.id && origin.reaches($0.siteKey) }
+      .sorted { $0.id < $1.id }
+    return made.first { $0.startRequest?.digest == request.digest } ?? made.first
   }
 
   /// Starts claude with the request's prompt in the session `id` when no claude ever started there. When claude started
@@ -70,14 +77,17 @@ extension Service {
     let site = self.site(for: session)
     try withSiteUse(site) {
       try awaitSiteToStart(site)
-      let snapshot = try freshSnapshot(of: session)
+      // A read of this Mac's panes that failed gives nil. The panes that sbd holds are then older than this request.
+      guard let snapshot = try freshSnapshot(of: session) else {
+        throw APIError("sbd couldn't read the panes of this Mac")
+      }
       if session.host == nil { awaitMCPServers() }
       try queue.sync {
         install(snapshot, of: session)
-        // The read can show the claude of a start whose answer got lost.
-        guard try sessionToStart(id, args.prompt) != nil else { return }
+        // The read can show the claude of a start whose answer got lost. The session can have changed during the read.
+        guard let current = try sessionToStart(id, args.prompt) else { return }
         switch claudeState(id) {
-        case .running, .starting: return
+        case .running, .starting: return try requirePromptSent(id, args.prompt, claudeRuns: true)
         // `requireStartable` refuses an unknown state.
         case .stopped, .unknown: break
         }
@@ -86,7 +96,7 @@ extension Service {
         }
         // `launch` checks this too, but only after the shell started, such as in a folder that a removal deletes.
         _ = try requireStartable(id)
-        if session.shellClosed != true { try startShell(id) }
+        if current.shellClosed != true { try startShell(id) }
         try launch(id, prompt: args.prompt, by: promptBy.by, from: promptBy.from, trigger: .create)
         let named = args.name != nil || !(args.branch ?? "").isEmpty
         queueSessionName(id, prompt: args.prompt, worktree: args.worktree == true, named: named)
@@ -101,21 +111,20 @@ extension Service {
     return nil
   }
 
-  /// Throws when the request has a prompt that sbd neither launched claude with nor sent, as after an `open` between
-  /// two tries. A box's creation sends the prompt itself. A session that started without a launch event lost the answer
-  /// to its start, and that claude has the prompt. It runs on the state queue.
-  private func requirePromptSent(_ id: String, _ prompt: String?) throws {
-    guard let prompt, !prompt.isEmpty, let session = entries[id]?.session, session.box == nil else { return }
+  /// Throws when the request has a prompt and sbd can't show that it went out, as after an `open` between two tries.
+  /// A saved event shows it: a launch with the prompt, or a `sent` event, which a box's creation records. So does the
+  /// last launch that sbd tried, when it carried the prompt and got no answer, and claude runs now. `claudeRuns` says
+  /// that a read shows a live Claude pane. It runs on the state queue.
+  private func requirePromptSent(_ id: String, _ prompt: String?, claudeRuns: Bool = false) throws {
+    guard let prompt, !prompt.isEmpty, let e = entries[id] else { return }
+    if e.unansweredLaunchPrompt == prompt, e.session.started || claudeRuns { return }
     let events = try store.events(session: id, kinds: ["started", "resumed", "sent"])
     let went = events.contains { event in
       guard event.kind == "sent" else { return event.data["prompt"]?.string == prompt }
       // A `resumed` message is recorded before the launch that carries it, and that launch can fail.
       return event.data["text"]?.string == prompt && Delivery(of: event) != .resumed
     }
-    if went { return }
-    let launch = events.first { $0.kind != "sent" }
-    guard launch?.kind == "started" || !session.started else { return }
-    throw APIError("sbd has no record that it sent claude the first prompt")
+    if !went { throw APIError("sbd has no record that it sent claude the first prompt") }
   }
 
   /// The session when sbd never saw its claude start and nothing else will start it: no queued start, no waiting
