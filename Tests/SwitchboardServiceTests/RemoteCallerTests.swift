@@ -1813,6 +1813,9 @@ private func entry(_ service: Service) throws -> Service.Entry {
   try #require(service.queue.sync { service.entries["s1"] })
 }
 
+/// Makes sbd treat the host as unread, as before the reconcile of a new connection ends.
+private func makeUnread(_ service: Service) { service.siteStates[.host("mini")]?.reconciledOn = nil }
+
 /// Whether the tick makes sbd read the host.
 private func startsRead(_ service: Service) -> Bool {
   service.queue.sync {
@@ -2055,7 +2058,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     let ssh = AnswerHookSSH()
     try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
       ssh.afterAnswer(to: RemoteShellProtocol.exists("\(facts.home)/work")) {
-        service.siteStates[.host("mini")]?.reconciledOn = nil
+        makeUnread(service)
       }
 
       service.queue.sync { service.runQueuedStarts(now: nowMs()) }
@@ -2097,7 +2100,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
       ssh.afterAnswer(to: RemoteShellProtocol.exists("\(facts.home)/work")) {
         switch change {
-        case .hostBecomesUnread: service.siteStates[.host("mini")]?.reconciledOn = nil
+        case .hostBecomesUnread: makeUnread(service)
         case .linkDrops: service.sites.link(.host("mini"))?.disconnect()
         }
       }
@@ -2226,10 +2229,10 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   }
 
   private func withStopped(
-    _ pane: ClaudePane = .missing, _ change: (inout Service.Entry) -> Void = { _ in },
-    _ body: (Service, BoxFacts) throws -> Void
+    _ pane: ClaudePane = .missing, runtime: ServiceRuntime = ServiceRuntime(),
+    _ change: (inout Service.Entry) -> Void = { _ in }, _ body: (Service, BoxFacts) throws -> Void
   ) throws {
-    try withStartingPane(pane, script: Self.noAnswer, change) { service, facts in
+    try withStartingPane(pane, script: Self.noAnswer, runtime: runtime, change) { service, facts in
       try service.queue.sync { try service.store.save(service.entries["s1"]!.session) }
       try body(service, facts)
     }
@@ -2268,9 +2271,9 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     try onQueue(service) { service.relaunchIfDue("s1", now: nowMs() + 2 * Service.relaunchRetryMs) }
   }
 
-  private func resumePaused(_ service: Service) throws {
+  private func resumePaused(_ service: Service, message: String? = message) throws {
     try onQueue(service) {
-      try service.unpause("s1", outcome: nil, message: Self.message, trigger: .resume, by: .you, from: nil)
+      try service.unpause("s1", outcome: nil, message: message, trigger: .resume, by: .you, from: nil)
     }
   }
 
@@ -2301,6 +2304,96 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       #expect(startCommands(facts) == (ran ? 1 : 2))
       #expect(try events(service, ["started", "resumed"]).count == (ran ? 0 : 1))
       try expectQueuedOnce(service, facts)
+    }
+  }
+
+  private func reconcile(_ service: Service, _ facts: BoxFacts, _ snapshot: Service.Snapshot) {
+    service.queue.sync { service.siteStates[.host("mini")]?.reconciledOn = facts.epoch }
+    read(service, facts, snapshot)
+  }
+
+  /// A paused session whose last claude exited before its SessionStart. Its facts don't show that claude exited, so
+  /// only a read of the host does.
+  private func pauseAfterEarlyExit(_ e: inout Service.Entry) {
+    e.session.pause = Pause(by: .you, since: 1)
+    e.facts.lastLaunch = 1
+  }
+
+  /// The host answers the check of the session's folder, and is unread when sbd next looks at its claude (#1313).
+  @Test(.timeLimit(.minutes(1)), arguments: ClaudePane.allCases)
+  fileprivate func aResumeWhoseHostBecomesUnreadAfterTheFolderCheckKeepsThePause(pane: ClaudePane) throws {
+    let ssh = AnswerHookSSH()
+    try withStopped(pane, runtime: ssh.runtime, pauseAfterEarlyExit) { service, facts in
+      let pause = try #require(try entry(service).session.pause)
+      try answer(facts)
+      ssh.afterAnswer(to: RemoteShellProtocol.exists("\(facts.home)/work")) { makeUnread(service) }
+
+      #expect(throws: HostUnread.self) { try resumePaused(service, message: nil) }
+
+      try #require(ssh.ran, "the hook never ran, because the check of the session's folder did not pass")
+      #expect(try entry(service).session.pause == pause)
+      #expect(try entry(service).pending.isEmpty)
+      #expect(try events(service, ["unpaused", "sent"]).isEmpty)
+      #expect(startCommands(facts) == 0)
+
+      reconcile(service, facts, pane.snapshot)
+      try resumePaused(service, message: nil)
+
+      #expect(try entry(service).session.pause == nil)
+      #expect(try entry(service).pending.map(\.text) == [pause.resumeText(outcome: nil, override: nil)])
+      #expect(startCommands(facts) == 1)
+    }
+  }
+
+  /// Ending the pause sets the line of the dead pane, which sends the host one more command.
+  private func dropAfterThePauseEnds(_ ssh: AnswerHookSSH, _ service: Service) {
+    ssh.afterAnswer(where: { $0.contains("remain-on-exit-format") }) { makeUnread(service) }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [nil, message])
+  func aResumeWhoseHostBecomesUnreadAfterThePauseEndsStartsClaudeLater(message: String?) throws {
+    let ssh = AnswerHookSSH()
+    try withStopped(.dead, runtime: ssh.runtime, pauseAfterEarlyExit) { service, facts in
+      let pause = try #require(try entry(service).session.pause)
+      try answer(facts)
+      dropAfterThePauseEnds(ssh, service)
+
+      try resumePaused(service, message: message)
+
+      try #require(ssh.ran, "the hook never ran, because sbd did not set the pane's line")
+      let text = pause.resumeText(outcome: nil, override: message)
+      #expect(try entry(service).session.pause == nil)
+      #expect(try entry(service).pending.map(\.text) == [text])
+      #expect(startCommands(facts) == 0)
+
+      reconcile(service, facts, ClaudePane.dead.snapshot)
+      try tick(service)
+
+      #expect(startCommands(facts) == 1)
+      #expect(try events(service, ["sent"]).map { $0.data["text"]?.string } == [text])
+    }
+  }
+
+  /// A claude that the pause never stopped goes on with its work, so it needs no text to continue.
+  @Test(.timeLimit(.minutes(1)))
+  func aResumeOfARunningClaudeSendsNoTextWhenItsHostBecomesUnread() throws {
+    let ssh = AnswerHookSSH()
+    func pauseRunning(_ e: inout Service.Entry) {
+      e.session.pause = Pause(by: .you, since: 1)
+      e.facts.live = true
+    }
+    try withStopped(.dead, runtime: ssh.runtime, pauseRunning) { service, facts in
+      read(service, facts, shownRunning)
+      dropAfterThePauseEnds(ssh, service)
+
+      try resumePaused(service, message: nil)
+
+      try #require(ssh.ran, "the hook never ran, because sbd did not set the pane's line")
+      let e = try entry(service)
+      #expect(e.session.pause == nil)
+      #expect(e.pending.isEmpty)
+      #expect(e.resumeLaunch == nil)
+      #expect(startCommands(facts) == 0)
     }
   }
 
