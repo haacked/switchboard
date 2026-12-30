@@ -417,7 +417,7 @@ struct DecisionDots: View {
         } else {
           Circle().fill(Color.accentColor)
         }
-        Text("\(d.number)").font(.caption.bold()).monospacedDigit()
+        Text("\(d.number)").captionFont(.bold).monospacedDigit()
           .foregroundStyle(answer != nil && answer?.skip != true ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
       }
       .frame(width: Self.size, height: Self.size)

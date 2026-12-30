@@ -49,7 +49,7 @@ struct TriageDetail: View {
             case .item(let item):
               if item.source == .report {
                 Label("From background follow-through", systemImage: "gearshape.2")
-                  .font(.caption).foregroundStyle(.secondary)
+                  .secondaryCaption()
               }
               PauseBanner(session: session)
               DecisionCard(session: session, item: item, step: step)

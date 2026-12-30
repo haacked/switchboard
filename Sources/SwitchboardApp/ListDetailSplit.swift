@@ -94,7 +94,7 @@ struct ListSkeleton: View {
       ForEach(0..<6, id: \.self) { _ in
         VStack(alignment: .leading, spacing: Spacing.xSmall) {
           Text(title).fontWeight(.medium)
-          Text(caption).font(.caption)
+          Text(caption).captionFont()
         }
       }
     }
@@ -161,14 +161,14 @@ struct ListSectionHeader: View {
   var body: some View {
     HStack(spacing: 4) {
       if let collapsed {
-        Image(systemName: collapsed ? "chevron.right" : "chevron.down").font(.caption2).accessibilityHidden(true)
+        Image(systemName: collapsed ? "chevron.right" : "chevron.down").captionFont(.small).accessibilityHidden(true)
       }
       CountedTitle(title: title, count: count)
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Self.spoken(title: title, count: count, collapsed: collapsed))
     .accessibilityAddTraits(.isHeader)
-    .font(.caption.bold())
+    .captionFont(.bold)
     .foregroundStyle(.secondary)
     .padding(
       inset ? EdgeInsets(top: 10, leading: Design.listInset, bottom: 4, trailing: Design.listInset) : EdgeInsets())

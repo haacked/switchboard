@@ -114,7 +114,7 @@ private struct RemovalStatusButton: View {
           .accessibilityIdentifier("sidebar-removal-undo")
       }
     }
-    .font(.caption)
+    .captionFont()
     .padding(.horizontal, 10)
     .padding(.vertical, 6)
     .background(.bar)
@@ -134,7 +134,7 @@ private struct RemovalStatusPopover: View {
             HStack {
               Text(s.name).fontWeight(.medium)
               Spacer()
-              Text(s.removal?.state == .running ? "Deleting…" : "Waiting").font(.caption).foregroundStyle(.secondary)
+              Text(s.removal?.state == .running ? "Deleting…" : "Waiting").secondaryCaption()
             }
           }
         }
@@ -144,7 +144,7 @@ private struct RemovalStatusPopover: View {
             HStack(alignment: .top) {
               VStack(alignment: .leading, spacing: 2) {
                 Text(notice.name).fontWeight(.medium)
-                Text(notice.message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(notice.message).secondaryCaption().textSelection(.enabled)
               }
               Spacer()
               Button("Dismiss") { model.dismissRemovalNotice(notice.id) }

@@ -84,7 +84,7 @@ struct OptionCardLabel: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
           InlineText(plain: title, links: false).fontWeight(.semibold)
           if let tag {
-            Text(tag).font(.caption2.bold()).padding(.horizontal, 5).padding(.vertical, 1)
+            Text(tag).captionFont(.smallBold).padding(.horizontal, 5).padding(.vertical, 1)
               .overlay(Capsule().strokeBorder(.secondary))
               .foregroundStyle(.secondary)
           }
@@ -92,13 +92,13 @@ struct OptionCardLabel: View {
         if let description, !description.isEmpty {
           InlineText(plain: description, links: false).font(.callout).foregroundStyle(.secondary)
         }
-        if let note { InlineText(plain: note, links: false).font(.caption).foregroundStyle(.secondary) }
+        if let note { InlineText(plain: note, links: false).secondaryCaption() }
       }
       .multilineTextAlignment(.leading)
       .fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 0)
       if shortcut {
-        Text(AppShortcut.primaryAction.glyphs).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+        Text(AppShortcut.primaryAction.glyphs).secondaryCaption().accessibilityHidden(true)
       }
       if case .go = mark {
         Image(systemName: "chevron.right").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
@@ -219,7 +219,7 @@ struct OptionList: View {
       if owner == .submit { submit }
       if item.options.contains(where: item.holdsAnswer) {
         Text("Your answer is waiting for Claude to take it. To add to it, send a message.")
-          .font(.caption).foregroundStyle(.secondary)
+          .secondaryCaption()
           .fixedSize(horizontal: false, vertical: true)
       }
     }

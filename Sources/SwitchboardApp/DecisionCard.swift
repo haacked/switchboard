@@ -211,7 +211,7 @@ struct DecisionCard: View {
       // A message would only queue behind the open dialog. The Summary says why the prompt has no card.
       OpenTerminalButton().disabled(!session.runsClaude)
     } else if Self.showsMissingSummary(item, reply: reply) {
-      Text("No summary yet. Details shows the reply.").font(.caption).foregroundStyle(.secondary)
+      Text("No summary yet. Details shows the reply.").secondaryCaption()
     }
     // A Ready to merge card offers Acknowledge as one of its options.
     if session.state != .readyToMerge {
@@ -538,7 +538,7 @@ struct CardDetails: View {
               DisclosureGroup(isExpanded: $latestStepsOpen) {
                 transcript(context, title: nil).padding(.top, 4)
               } label: {
-                Text(Self.latestStepsTitle).font(.caption.bold()).foregroundStyle(.secondary)
+                Text(Self.latestStepsTitle).captionFont(.bold).foregroundStyle(.secondary)
               }
             }
           case .pullRequest:
@@ -561,7 +561,7 @@ struct CardDetails: View {
           case .recentEvents:
             CaptionedSection(caption: "Recent events") {
               ForEach(events, id: \.id) { e in
-                Text("\(ago(e.t)) · \(e.kind)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text("\(ago(e.t)) · \(e.kind)").captionFont(.monospaced).foregroundStyle(.secondary)
               }
             }
           }
@@ -604,14 +604,14 @@ struct CardDetails: View {
   private func transcript(_ context: ItemContext, title: String?) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline) {
-        if let title { Text(title).font(.caption.bold()).foregroundStyle(.secondary) }
+        if let title { Text(title).captionFont(.bold).foregroundStyle(.secondary) }
         Spacer()
         if session.transcriptTarget != nil {
-          Button("Open in transcript") { model.openTranscript(session) }.buttonStyle(.link).font(.caption)
+          Button("Open in transcript") { model.openTranscript(session) }.buttonStyle(.link).captionFont()
         }
       }
       if let caption = context.caption {
-        Text(caption).font(.caption).foregroundStyle(.secondary)
+        Text(caption).secondaryCaption()
       }
       VStack(alignment: .leading, spacing: 8) {
         if context.more && steps < ItemContext.maxSteps {
@@ -619,7 +619,7 @@ struct CardDetails: View {
             steps = Self.nextSteps(after: steps)
             model.loadItemContext(session.id, steps: steps)
           }
-          .buttonStyle(.link).font(.caption)
+          .buttonStyle(.link).captionFont()
         }
         ForEach(Array(Self.shownSteps(context.steps, shownReply: shownReply).enumerated()), id: \.offset) {
           index, step in
@@ -647,7 +647,7 @@ struct CaptionedSection<Content: View>: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(caption).font(.caption.bold()).foregroundStyle(.secondary)
+      Text(caption).captionFont(.bold).foregroundStyle(.secondary)
       content
     }
   }
@@ -693,7 +693,7 @@ private struct StepRow: View {
       RoundedRectangle(cornerRadius: 1).fill(isAnchor ? Color.accentColor : .clear).frame(width: 3)
       if step.kind == .tool {
         let line = step.summary ?? ""
-        Text(verbatim: line).font(.caption.monospaced()).lineLimit(1).truncationMode(.tail).help(line)
+        Text(verbatim: line).captionFont(.monospaced).lineLimit(1).truncationMode(.tail).help(line)
           .textSelection(.enabled)
       } else {
         MarkdownView(text: step.text ?? "")

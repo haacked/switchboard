@@ -105,7 +105,7 @@ struct ConversationRow: View {
           Spacer(minLength: 4)
           if let shown = ConversationRow.trailingMark(mark) { ChatMarkView(mark: shown) }
           Text(ago(session.activity?.lastMessageAt ?? session.lastActivity))
-            .font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+            .secondaryCaption().monospacedDigit().fixedSize()
           Button {
             model.setPinned(session.id, !pinned)
           } label: {
@@ -117,7 +117,7 @@ struct ConversationRow: View {
           .accessibilityLabel(pinned ? "Unpin \(title)" : "Pin \(title)")
         }
         if let preview = session.lastReply.flatMap(firstLine) {
-          Text(verbatim: preview).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+          Text(verbatim: preview).secondaryCaption().lineLimit(1).truncationMode(.tail)
         }
       }
     }

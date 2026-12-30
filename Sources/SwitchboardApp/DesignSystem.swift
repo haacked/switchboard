@@ -54,17 +54,34 @@ enum PillSize {
   case regular
 }
 
+/// The fonts of the text under or beside a view's main text.
+enum CaptionStyle {
+  case line, bold, monospaced, small, smallBold
+
+  var font: Font {
+    switch self {
+    case .line: .caption
+    case .bold: .caption.bold()
+    case .monospaced: .caption.monospaced()
+    case .small: .caption2
+    case .smallBold: .caption2.bold()
+    }
+  }
+}
+
 extension View {
+  func captionFont(_ style: CaptionStyle = .line) -> some View { font(style.font) }
+
   /// Caption-size text in the secondary color, for a line under or beside the main text.
   func secondaryCaption() -> some View {
-    font(.caption).foregroundStyle(.secondary)
+    captionFont().foregroundStyle(.secondary)
   }
 
   /// A capsule badge in `color`. A tinted badge draws the color faintly behind text in the color, or behind primary
   /// text when `plainText` is true, because colored text on its own tint is hard to read in a sentence. A filled badge
   /// draws white text on the solid color, for a count that must stand out.
   func pill(_ color: Color, size: PillSize = .small, filled: Bool = false, plainText: Bool = false) -> some View {
-    font(size == .small ? .caption2.bold() : .caption.bold())
+    captionFont(size == .small ? .smallBold : .bold)
       .padding(.horizontal, size == .small ? 5 : 6)
       .padding(.vertical, size == .small ? 1 : 2)
       .background(Capsule().fill(filled ? color : color.opacity(Design.badgeTint)))

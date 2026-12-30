@@ -40,7 +40,7 @@ struct PlanProposalCard: View {
         VStack(alignment: .leading, spacing: 2) {
           Text(proposal.title).fontWeight(.medium)
           Text([groupName, proposal.source.text].compactMap { $0 }.joined(separator: " · "))
-            .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            .secondaryCaption().lineLimit(1).truncationMode(.middle)
         }
         Spacer()
         Button(verbs.apply) { model.applyProposal(proposal.id) }
@@ -66,7 +66,7 @@ struct PlanProposalCard: View {
 
   private func line(_ text: String, _ color: Color) -> some View {
     Text(text)
-      .font(.system(.caption, design: .monospaced))
+      .captionFont(.monospaced)
       .foregroundStyle(color)
       .textSelection(.enabled)
       .frame(maxWidth: .infinity, alignment: .leading)

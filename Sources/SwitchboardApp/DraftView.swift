@@ -133,7 +133,7 @@ struct DraftView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
+      if let label = draft.label { Text(label).captionFont(.bold).foregroundStyle(.secondary) }
       DraftQuote(text: draft.text, plainOnly: Self.copiesPlain(draft))
       if let caption = DraftReplyView.mode(for: draft).caption { DraftCaption(text: caption) }
     }
@@ -281,7 +281,7 @@ struct DraftReplyView: View {
 
   private func posted(text: String, url: String) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
+      if let label = draft.label { Text(label).captionFont(.bold).foregroundStyle(.secondary) }
       DraftQuote(text: text, plainOnly: DraftView.copiesPlain(draft))
       if let destination = URL(string: url) {
         Link(destination: destination) { Label("Posted to GitHub", systemImage: "checkmark.circle.fill") }
@@ -294,7 +294,7 @@ struct DraftReplyView: View {
 
   private func editor(_ mode: Mode) -> some View {
     VStack(alignment: .leading, spacing: 6) {
-      if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
+      if let label = draft.label { Text(label).captionFont(.bold).foregroundStyle(.secondary) }
       if let target { targetLine(target) }
       DraftEditor(
         text: $field.text, editable: mode.fieldEditable, plainOnly: DraftView.copiesPlain(draft),
@@ -366,7 +366,7 @@ struct DraftCaption: View {
   let text: String
 
   var body: some View {
-    Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    Text(text).secondaryCaption().fixedSize(horizontal: false, vertical: true)
   }
 }
 

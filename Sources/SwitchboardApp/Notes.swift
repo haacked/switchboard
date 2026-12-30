@@ -108,7 +108,7 @@ struct NotesButton: View {
       } label: {
         HStack(spacing: 1) {
           Image(systemName: "note.text")
-          if let count = badge?.count { Text("\(count)").font(.caption2.bold()) }
+          if let count = badge?.count { Text("\(count)").captionFont(.smallBold) }
         }
       }
       .buttonStyle(.borderless)
@@ -211,7 +211,7 @@ struct NoteRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
       MarkdownView(text: note.text)
-      Text("\(note.by.rawValue) · \(ago(note.t)) ago").font(.caption).foregroundStyle(.secondary)
+      Text("\(note.by.rawValue) · \(ago(note.t)) ago").secondaryCaption()
     }
   }
 }

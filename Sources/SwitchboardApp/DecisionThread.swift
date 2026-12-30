@@ -72,7 +72,7 @@ struct DecisionThread: View {
       if let reason {
         PendingAskNote(reason: reason, systemImage: list.pendingAsk == nil ? "info.circle" : "hourglass")
       }
-      Text(Self.caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Text(Self.caption).secondaryCaption().fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }

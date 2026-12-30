@@ -132,8 +132,8 @@ struct KeptDraftView: View {
   var body: some View {
     let posting = draft.posting || model.postingDrafts.contains(draft.key)
     VStack(alignment: .leading, spacing: 4) {
-      if let goneSession { Text("For \(goneSession), which is gone").font(.caption).foregroundStyle(.secondary) }
-      if let label = draft.label { Text(label).font(.caption.bold()).foregroundStyle(.secondary) }
+      if let goneSession { Text("For \(goneSession), which is gone").secondaryCaption() }
+      if let label = draft.label { Text(label).captionFont(.bold).foregroundStyle(.secondary) }
       if let question = draft.question {
         InlineText(plain: question).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
       }

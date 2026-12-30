@@ -45,7 +45,7 @@ struct ReviewerPicker: View {
           Toggle(isOn: $picked.contains(s.login)) {
             VStack(alignment: .leading, spacing: 1) {
               Text(s.login).fontWeight(.medium)
-              Text(s.reason).font(.caption).foregroundStyle(.secondary)
+              Text(s.reason).secondaryCaption()
             }
           }
           .toggleStyle(.checkbox)

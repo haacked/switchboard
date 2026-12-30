@@ -19,7 +19,7 @@ struct GroupChatButton: View {
         ChatMarkView(mark: mark)
       }
     }
-    .buttonStyle(.link).font(.caption)
+    .buttonStyle(.link).captionFont()
     .help(text.help)
     .accessibilityLabel(text.label)
     .accessibilityValue(text.value)

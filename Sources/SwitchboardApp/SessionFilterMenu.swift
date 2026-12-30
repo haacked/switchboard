@@ -59,7 +59,7 @@ private struct SessionFilterList: View {
         }
         Divider().padding(.vertical, 4)
         Text("The filter only hides sessions. They keep running.")
-          .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
+          .secondaryCaption().padding(.horizontal, 8)
       }
       .padding(8)
     }
@@ -103,7 +103,7 @@ private struct FilterSection<Filter: KeyFilter>: View {
         Text(title).lineLimit(1)
         Spacer()
         if needsYou > 0 {
-          Text("\(needsYou) need\(needsYou == 1 ? "s" : "") you").font(.caption)
+          Text("\(needsYou) need\(needsYou == 1 ? "s" : "") you").captionFont()
             .foregroundStyle(AttentionState.needsYou.color)
         }
         Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
@@ -153,11 +153,11 @@ struct FilterBar: View {
               .foregroundStyle(AttentionState.needsYou.color)
           }
         }
-        .font(.caption)
+        .captionFont()
         Spacer(minLength: 4)
         Button("Show All") { model.showAll() }
           .buttonStyle(.borderless)
-          .font(.caption)
+          .captionFont()
           .accessibilityIdentifier("filter-show-all")
       }
       .padding(.horizontal, 10)

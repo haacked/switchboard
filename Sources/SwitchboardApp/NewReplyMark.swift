@@ -10,7 +10,7 @@ struct NewReplyMark: View {
 
   var body: some View {
     Image(systemName: Self.symbol)
-      .font(.caption2)
+      .captionFont(.small)
       .foregroundStyle(prominence == .increased ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.accentColor))
       .help(Self.help)
       .accessibilityLabel(Self.label)

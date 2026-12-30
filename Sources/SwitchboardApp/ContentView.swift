@@ -473,7 +473,7 @@ struct SessionRow: View {
           Text(session.name).fontWeight(.medium).lineLimit(1)
           HostBadge(session: session)
           if let pause = session.pause {
-            Image(systemName: "pause.circle").font(.caption).foregroundStyle(.secondary)
+            Image(systemName: "pause.circle").secondaryCaption()
               .help(pause.line(due: session.pauseDue)).accessibilityLabel("Paused")
           }
           Spacer()
@@ -482,7 +482,7 @@ struct SessionRow: View {
           if let pr = session.pr, let url = pr.link {
             HStack(spacing: 3) {
               PRLink(text: pr.numberLabel, url: url)
-                .font(.caption)
+                .captionFont()
                 .fixedSize()
                 .foregroundStyle(prominence == .increased ? AnyShapeStyle(.secondary) : AnyShapeStyle(pr.status.color))
                 .help(pr.tooltip)
@@ -490,7 +490,7 @@ struct SessionRow: View {
               if let owners = pr.codeOwners { CodeOwnerShield(status: owners) }
             }
           }
-          Text(ago(session.since)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+          Text(ago(session.since)).secondaryCaption().monospacedDigit()
         }
         // The sidebar can be too narrow for the badge beside the PR number.
         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -511,7 +511,7 @@ struct SessionRow: View {
   private var subtitle: some View {
     let parts = [repo, session.reason].compactMap { $0 }
     return Text(verbatim: parts.joined(separator: " · "))
-      .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+      .secondaryCaption().lineLimit(2)
       .accessibilityLabel(Text(verbatim: parts.joined(separator: ", ")))
   }
 }
@@ -525,7 +525,7 @@ struct ServiceBanner: View {
       Image(systemName: "bolt.horizontal.circle").foregroundStyle(.red)
       VStack(alignment: .leading) {
         Text("sbd isn't answering").fontWeight(.medium)
-        Text(problem).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        Text(problem).secondaryCaption().lineLimit(2)
       }
       Spacer()
       if BoardModel.sbPath != nil {
@@ -698,7 +698,7 @@ struct BoardView: View {
                   HStack(alignment: .center, spacing: Self.columnSpacing) {
                     ForEach(layout.columns, id: \.self) { column in
                       HStack(spacing: 4) {
-                        Text(column.title.uppercased()).font(.caption.bold()).foregroundStyle(.secondary)
+                        Text(column.title.uppercased()).captionFont(.bold).foregroundStyle(.secondary)
                           .lineLimit(1)
                         if column == .inReview { NudgeAllMenu(sessions: layout.cards) }
                       }
@@ -860,18 +860,18 @@ private struct LaneHeader: View {
           .accessibilityIdentifier("board-new-session-\(group.id)")
         }
         Text(count == 1 ? "1 session" : "\(count) sessions")
-          .font(.caption).foregroundStyle(.secondary)
+          .secondaryCaption()
         if let group {
           let pending = group.pendingApprovals
           if pending > 0 {
             Text(pending == 1 ? "1 change to approve" : "\(pending) changes to approve")
-              .font(.caption).foregroundStyle(.orange)
+              .captionFont().foregroundStyle(.orange)
               .help("Approve each change at the description, under Links, or under Artifacts")
           }
           GroupAccountMenu(group: group)
           GroupChatButton(group: group)
           Button("Delete") { model.requestDeleteGroup(group) }
-            .buttonStyle(.link).font(.caption)
+            .buttonStyle(.link).captionFont()
             .help(
               group.sessions.isEmpty
                 ? "Delete this project" : "Delete this project and move its sessions to \(BoardRows.ungroupedTitle)"
@@ -951,7 +951,7 @@ struct PlanFollowupList: View {
       ForEach(plan.canFollowUp, id: \.text) { row in
         let ref = row.ref ?? row.text
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-          Text(row.label).font(.caption).lineLimit(2).help(row.text)
+          Text(row.label).captionFont().lineLimit(2).help(row.text)
           Spacer(minLength: 0)
           Button("Follow up") { model.followUp(plan: plan.id, row: row) }
             .controlSize(.small)
@@ -978,27 +978,27 @@ struct PlanArtifactList: View {
     ForEach(plans.filter { $0.source.kind == .artifact }) { plan in
       VStack(alignment: .leading, spacing: 4) {
         if let error = plan.error {
-          Text(error).font(.caption).foregroundStyle(.red).lineLimit(3).help(error)
+          Text(error).captionFont().foregroundStyle(.red).lineLimit(3).help(error)
         }
         if plan.copyStale == true {
           Text(plan.read == nil ? "No copy of the artifact yet" : "Copy of the artifact may be old")
-            .font(.caption).foregroundStyle(.orange)
+            .captionFont().foregroundStyle(.orange)
             .help("sb plan artifact read \(plan.id) asks the chat to read it again")
         }
         if let proposal = plan.proposal {
           let diffText = proposal.diff.joined(separator: "\n")
           Text(proposal.rows.isEmpty ? "Status table update" : "Update to \(proposal.rows.count) rows")
-            .font(.caption.bold())
+            .captionFont(.bold)
           Text(diffText)
-            .font(.caption.monospaced()).lineLimit(12).textSelection(.enabled)
+            .captionFont(.monospaced).lineLimit(12).textSelection(.enabled)
           Button("Show changes") { diffShown = plan.id }
-            .buttonStyle(.link).font(.caption)
+            .buttonStyle(.link).captionFont()
             .popover(
               isPresented: Binding(get: { diffShown == plan.id }, set: { if !$0 { diffShown = nil } })
             ) {
               ScrollView([.vertical, .horizontal]) {
                 Text(diffText)
-                  .font(.caption.monospaced()).textSelection(.enabled).fixedSize().padding()
+                  .captionFont(.monospaced).textSelection(.enabled).fixedSize().padding()
               }
               .frame(width: 640, height: 360)
             }
@@ -1009,7 +1009,7 @@ struct PlanArtifactList: View {
             if proposal.state == .pending {
               Button("Apply") { model.answerArtifact(plan: plan.id, apply: true) }
             } else {
-              Text("Publishing").font(.caption).foregroundStyle(.secondary)
+              Text("Publishing").secondaryCaption()
             }
             Button("Reject") { model.answerArtifact(plan: plan.id, apply: false) }
           }
@@ -1074,7 +1074,7 @@ struct GroupSuggestionList: View {
                 .fontWeight(.medium)
               // The ids stay in, so that `InlineText` draws each one as a linked name.
               InlineText(plain: [s.reason, s.staying()].compactMap { $0 }.joined(separator: ". "))
-                .font(.caption).foregroundStyle(.secondary)
+                .secondaryCaption()
             }
             Spacer()
             Button("Accept") { model.acceptSuggestion(s.id) }
@@ -1207,14 +1207,14 @@ struct BoardCard: View {
                       .help(pr.tooltip)
                   }
                 }
-                .font(.caption.bold())
+                .captionFont(.bold)
                 if let owners = pr.codeOwners { CodeOwnerShield(status: owners) }
               }
             }
           }
-          InlineText(plain: s.boardLine, links: false).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+          InlineText(plain: s.boardLine, links: false).secondaryCaption().lineLimit(2)
           if let note = s.backNote {
-            InlineText(plain: note, links: false).font(.caption2).foregroundStyle(.orange).lineLimit(2)
+            InlineText(plain: note, links: false).captionFont(.small).foregroundStyle(.orange).lineLimit(2)
           }
           CleanupNote(session: s)
           DoneWorktreeNote(session: s, isOnCard: true)
@@ -1233,7 +1233,7 @@ struct BoardCard: View {
               Text(statusLine(widestAge: true)).hidden()
               Text(statusLine())
             }
-            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            .captionFont(.small).monospacedDigit().foregroundStyle(.secondary)
           }
         }
         .opacity(s.boardCardOpacity)
@@ -1277,7 +1277,7 @@ struct BoardCard: View {
           GeometryReader { proxy in
             let rect = proxy[bounds]
             PRLink(text: pr.numberLabel, url: url)
-              .font(.caption.bold())
+              .captionFont(.bold)
               .foregroundStyle(pr.status.color)
               .help(pr.tooltip)
               .accessibilityValue(pr.status.rawValue)
