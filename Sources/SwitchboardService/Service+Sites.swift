@@ -34,8 +34,9 @@ struct SiteState {
   /// Set while a reconcile reads the spool: the lowest id recorded since the read began, or nil when sbd recorded
   /// none. The read may not hold the lines of these ids.
   var spoolReadFloor: HostEventID??
-  /// Set while a reconcile records the lines of the site's spool, one block of the state queue for each line. The
-  /// site's live hooks then wait, so that none of them goes ahead of a line with a lower id.
+  /// Set while a reconcile records the lines of the site's spool, one block of the state queue for each event. The
+  /// site's live hooks then wait in their sessions' buffers, so that none of them goes ahead of a line with a lower
+  /// id. The recorder applies them.
   var recordsSpool = false
   /// When the spool was last cut, by the reconcile or the tick.
   var spoolCutAt: Int64?

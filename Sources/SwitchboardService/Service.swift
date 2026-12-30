@@ -581,6 +581,9 @@ public final class Service {
   var held: [Int64: HeldRequest] = [:]
   /// The hook events of each session on a host that wait for their turn in id order, by session id.
   var hostEvents: [String: HostEventBuffer] = [:]
+  /// The hooks that wait for an answer and arrived while sbd recorded their site's spool, by session and event id. Each one
+  /// leaves when its event is applied or the recording ends.
+  var hostAsks: [HostAsk.Key: HostAsk] = [:]
   /// The order window of each new buffer in `hostEvents`. Only tests change it.
   var hostEventWindowMs = HostEventOrder.windowMs
   /// Runs after `handleHostRequest` authorizes a request and before the request runs, off the state queue. Only
@@ -1940,8 +1943,11 @@ public final class Service {
   func afterTrack(_ id: String, _ verdict: Verdict) {
     recordDoneSince(id, verdict)
     // The spool's later lines can replace this state, so sbd starts no model call or lookup for it. The next tick
-    // after the recording calls this again.
-    guard !recordsSpool(of: id) else { return }
+    // after the recording calls this again. No line of a spool changes the user's Done mark.
+    guard !recordsSpool(of: id) else {
+      if entries[id]?.session.done == true { clearHighlightOnDone(id, verdict) }
+      return
+    }
     summarizeTurn(id, verdict)
     briefEndedTurn(id)
     let item = entries[id].flatMap { wokenVerdict($0.session, $0.facts, verdict, now: nowMs()) } ?? verdict

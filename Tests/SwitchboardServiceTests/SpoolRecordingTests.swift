@@ -16,6 +16,8 @@ private func payload(_ n: Int, kind: String = "Notification", _ extra: [String: 
   .object(["hook_event_name": .string(kind), "n": .number(Double(n))].merging(extra) { $1 })
 }
 
+private func hostEventId(_ n: Int) -> HostEventID { HostEventID(eventId(n))! }
+
 private func line(_ n: Int, session: String = "s1", _ payload: JSON? = nil) -> Data {
   let fields: JSON = [
     "v": 1, "id": .string(eventId(n)), "session": .string(session),
@@ -25,7 +27,8 @@ private func line(_ n: Int, session: String = "s1", _ payload: JSON? = nil) -> D
 }
 
 /// Runs `body` on the state queue again and again until it returns true or `stop` is called. The queue runs its blocks in
-/// order, so `body` runs between two blocks of any other work that takes the queue several times.
+/// order, and the next run joins the queue before the current one ends. So `body` runs between every two blocks of any
+/// other work that takes the queue one block after another.
 private final class Probe: @unchecked Sendable {
   private let service: Service
   private let body: () -> Bool
@@ -48,16 +51,43 @@ private final class Probe: @unchecked Sendable {
   func stop() { service.queue.sync { stopped = true } }
 }
 
+/// Numbers that several threads add.
+private final class Numbers: @unchecked Sendable {
+  private let lock = NSLock()
+  private var added: Set<Int> = []
+
+  func add(_ n: Int) { lock.withLock { _ = added.insert(n) } }
+  var all: Set<Int> { lock.withLock { added } }
+}
+
+/// Hooks of `s1` that the host forwarded before its link dropped, in the middle of a recording.
+struct LiveHooks: CustomTestStringConvertible, Sendable {
+  var testDescription: String
+  /// The number and the kind of each hook.
+  var hooks: [(n: Int, kind: String)]
+  /// The order window of the session's buffer.
+  var windowMs: Int64 = 1
+  /// Whether sbd removes `s1` once the hooks wait in its buffer.
+  var removesSession = false
+  /// The hooks that still wait in the buffer after the recording.
+  var stillWaiting: [Int] = []
+}
+
 /// A reconcile that records the spool of the host mini, whose sessions are `s1` and `s2`.
 @Suite struct SpoolRecordingTests {
   private static let count = 600
   /// Every tenth number, so a test can put an event between two lines.
   private static let numbers = (1...count).map { $0 * 10 }
 
+  /// The number of an event between the last two lines of the spool.
+  private static let betweenLines = numbers[count - 2] + 5
+
   /// Reconciles `spool` and calls `middle` once on the state queue, when sbd recorded some of the events of `s1` and not
-  /// all of `count`. It returns whether it called `middle`.
+  /// all of `count`. It returns whether it called `middle`. It calls `each` on the state queue between every two blocks
+  /// that the recording takes.
   private func record(
-    _ spool: Data, config: [String: JSON] = [:], middle: @escaping (Service) -> Void = { _ in },
+    _ spool: Data, config: [String: JSON] = [:], windowMs: Int64 = 1,
+    middle: @escaping (Service) -> Void = { _ in }, each: @escaping (Service) -> Void = { _ in },
     after: (Service) throws -> Void
   ) throws -> Bool {
     var reached = false
@@ -67,15 +97,18 @@ private final class Probe: @unchecked Sendable {
       try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       try spool.write(to: folder.appendingPathComponent("spool.jsonl"))
       service.queue.sync {
-        service.hostEventWindowMs = 1
+        service.hostEventWindowMs = windowMs
         for id in ["s1", "s2"] { service.entries[id] = Service.Entry(session: remoteSession(id)) }
       }
       let site = try #require(service.sites.site(mini))
       let probe = Probe(service) {
-        guard let recorded = service.entries["s1"]?.events, recorded >= 50, recorded < Self.count else { return false }
+        each(service)
+        guard !reached, let recorded = service.entries["s1"]?.events, recorded >= 50, recorded < Self.count else {
+          return false
+        }
         reached = true
         middle(service)
-        return true
+        return false
       }
       // The cut fails when `middle` drops the link. The lines are recorded by then.
       try #require(service.sites.queue(mini)).sync { try? service.reconcileSpool(mini, site, facts) }
@@ -107,41 +140,142 @@ private final class Probe: @unchecked Sendable {
     #expect(ranBetweenLines, "the state queue ran nothing else until the whole spool was recorded")
   }
 
-  /// The link drops after sbd read the spool, so the hooks that arrived on it don't wait for a reconcile.
-  @Test(.timeLimit(.minutes(1)), arguments: ["Notification", "PermissionRequest"])
-  func aHookThatArrivesInTheMiddleIsRecordedInTheOrderOfItsId(kind: String) throws {
-    let hooks = DispatchGroup()
-    // One goes between two lines that are still to come, and one goes behind the spool. sbd applies a hook that waits
-    // for an answer at once, so nothing can put it between two lines.
-    let numbers = kind == "Notification" ? [Self.numbers[Self.count - 2] + 5, 100_000] : [100_000]
+  /// The link drops after sbd read the spool, so the hooks that arrived on it don't wait for a reconcile. Each hook has
+  /// its own request, as on the host's socket.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      LiveHooks(
+        testDescription: "hooks between two lines and behind the spool",
+        hooks: [(betweenLines, "Notification"), (100_000, "Notification")]),
+      LiveHooks(
+        testDescription: "hooks that wait for an answer, between two lines and behind the spool",
+        hooks: [(betweenLines, "PermissionRequest"), (100_000, "PermissionRequest")]),
+      LiveHooks(
+        testDescription: "a hook that waits for an answer, and a later hook",
+        hooks: [(100_000, "PermissionRequest"), (100_001, "Notification")]),
+      LiveHooks(
+        testDescription: "a hook that waits for an answer behind a hook that is not due",
+        hooks: [(100_000, "Notification"), (100_001, "PermissionRequest")], windowMs: 60_000),
+      LiveHooks(
+        testDescription: "a hook that is not due when the recording ends",
+        hooks: [(100_000, "Notification")], windowMs: 60_000, stillWaiting: [100_000]),
+      LiveHooks(
+        testDescription: "a hook that waits for an answer with the id of a later line",
+        hooks: [(numbers[count - 1], "PermissionRequest")]),
+      LiveHooks(
+        testDescription: "a hook that waits for an answer, whose session sbd removes",
+        hooks: [(100_000, "PermissionRequest")], removesSession: true),
+    ])
+  func aHookThatArrivesInTheMiddleIsRecordedInTheOrderOfItsId(_ live: LiveHooks) throws {
+    let requests = DispatchGroup()
+    // sbd asks whether a hook is gone only while it holds the hook's request for a card.
+    let held = Numbers()
+    let refused = Numbers()
+    var arrived = false
+    var recordingOnArrival = false
     let ran = try record(
-      spool(),
+      spool(), windowMs: live.windowMs,
       middle: { service in
-        DispatchQueue.global().async(group: hooks) {
+        DispatchQueue.global().async(group: requests) {
           service.sites.link(mini)?.disconnect()
-          let recording = service.queue.sync { service.siteStates[mini]?.recordsSpool == true }
-          #expect(recording, "the recording ended before the hooks arrived")
-          for n in numbers {
+          for (n, kind) in live.hooks {
             let args: JSON = [
               "session": "s1", "id": .string(eventId(n)),
               "payload": payload(n, kind: kind, ["tool_name": "Bash", "tool_input": ["command": "ls"]]),
             ]
-            do {
-              _ = try onLargeStack { try service.handleHostHook(args, from: mini, hookGone: { true }) }
-            } catch { Issue.record("\(n): \(error)") }
+            DispatchQueue.global().async(group: requests) {
+              do {
+                _ = try onLargeStack {
+                  try service.handleHostHook(args, from: mini) {
+                    held.add(n)
+                    return true
+                  }
+                }
+              } catch {
+                refused.add(n)
+                if !live.removesSession { Issue.record("\(n): \(error)") }
+              }
+            }
           }
         }
       },
+      each: { service in
+        guard !arrived, service.sites.link(mini)?.status.state != .connected else { return }
+        let waiting = live.hooks.allSatisfy { service.hostEvents["s1"]?.order.holds(hostEventId($0.n)) == true }
+        guard waiting else {
+          // The recording goes on one block at a time, so it is still far from its end when the hooks arrive.
+          Thread.sleep(forTimeInterval: 0.005)
+          return
+        }
+        arrived = true
+        recordingOnArrival = service.siteStates[mini]?.recordsSpool == true
+        if live.removesSession {
+          service.entries["s1"] = nil
+          service.hostEvents["s1"] = nil
+        }
+      },
       after: { service in
-        #expect(hooks.wait(timeout: .now() + 20) == .success)
-        let all = (Self.numbers + numbers).sorted()
-        let arrived = waitUntil(seconds: 10) { (try? recorded(service))?.count == all.count }
-        #expect(arrived)
+        #expect(requests.wait(timeout: .now() + 20) == .success, "a hook's request got no answer")
+        guard !live.removesSession else {
+          // sbd refuses a hook of a session that the host no longer has.
+          #expect(refused.all == Set(live.hooks.map(\.n)))
+          let kept = try recorded(service)
+          #expect(kept == Array(Self.numbers.prefix(kept.count)))
+          return
+        }
+        let all = Set(Self.numbers + live.hooks.map(\.n)).subtracting(live.stillWaiting).sorted()
+        let complete = waitUntil(seconds: 10) { (try? recorded(service))?.count == all.count }
+        #expect(complete)
         let events = try recorded(service)
         #expect(events == all)
+        let asked = live.hooks.filter { $0.kind == "PermissionRequest" }.map(\.n)
+        #expect(held.all == Set(asked))
+        let waiting = live.stillWaiting.filter { n in
+          service.queue.sync { service.hostEvents["s1"]?.order.holds(hostEventId(n)) == true }
+        }
+        #expect(waiting == live.stillWaiting)
       })
 
     #expect(ran)
+    #expect(recordingOnArrival, "the hooks did not all wait in the buffer during the recording")
+  }
+
+  /// Hooks that arrived during the recording and wait in the buffer of `s1`, between two lines or behind the spool.
+  @Test(.timeLimit(.minutes(1)), arguments: [Array(1...5).map { betweenLines - 5 + $0 }, Array(100_001...100_040)])
+  func eachWaitingHookTakesItsOwnBlockOfTheQueue(waiting: [Int]) throws {
+    var last = 0
+    var largestStep = 0
+    var waitingAtTheEnd: Int?
+    var aLineWaited = false
+    let ran = try record(
+      spool(),
+      middle: { service in
+        for n in waiting {
+          service.hostEvents["s1", default: HostEventBuffer(windowMs: 1)].add(hostEventId(n), payload(n), at: 0)
+        }
+      },
+      each: { service in
+        let events = service.entries["s1"]?.events ?? 0
+        largestStep = max(largestStep, events - last)
+        last = events
+        if service.hostEvents["s1"]?.order.holds(hostEventId(Self.numbers[Self.count - 1])) == true {
+          aLineWaited = true
+        }
+        if waitingAtTheEnd == nil, events > 0, service.siteStates[mini]?.recordsSpool != true {
+          waitingAtTheEnd = service.hostEvents["s1"]?.payloads.count
+        }
+      },
+      after: { service in
+        let events = try recorded(service)
+        #expect(events == (Self.numbers + waiting).sorted())
+      })
+
+    #expect(ran)
+    #expect(largestStep == 1, "one block of the state queue recorded \(largestStep) events")
+    // A tick in a block between the end of the recording and a due hook would record `link_down` ahead of the hook.
+    #expect(waitingAtTheEnd == 0)
+    #expect(!aLineWaited, "a line of the spool waited in the buffer between two blocks")
   }
 
   /// A `link_down` would move the times of the lines behind it to now.
@@ -185,24 +319,117 @@ private final class Probe: @unchecked Sendable {
   }
 
   /// The session's later lines would otherwise be recorded ahead of the refused one, which the next reconcile records.
-  @Test(.timeLimit(.minutes(1)))
+  /// No state shows that sbd refused a line, so the test holds the queue for a while and tries again with a longer
+  /// hold when the recorder was too slow to refuse one.
+  @Test(.timeLimit(.minutes(2)))
   func aRefusedLineKeepsTheSessionsLaterLinesOut() throws {
+    var refused = false
+    for seconds in [0.2, 1, 5] where !refused {
+      let ran = try record(
+        spool(),
+        middle: { service in
+          let entry = service.entries["s1"]
+          service.entries["s1"] = nil
+          // The next line's block joins the queue during the sleep, so it runs before the session comes back.
+          Thread.sleep(forTimeInterval: seconds)
+          service.queue.async { service.entries["s1"] = entry }
+        },
+        after: { service in
+          let kept = try recorded(service)
+          #expect(kept == Array(Self.numbers.prefix(kept.count)))
+          refused = kept.count < Self.count
+        })
+
+      #expect(ran)
+    }
+    #expect(refused, "sbd refused no line while the session was gone")
+  }
+
+  /// The user's mark is not a state of the spool, so it does not wait for the end of the recording.
+  @Test(.timeLimit(.minutes(1)))
+  func aSessionMarkedDoneInTheMiddleLosesItsHighlight() throws {
     let ran = try record(
       spool(),
       middle: { service in
-        let entry = service.entries["s1"]
-        service.entries["s1"] = nil
-        // The next line's block joins the queue during the sleep, so it runs before the session comes back.
-        Thread.sleep(forTimeInterval: 0.2)
-        service.queue.async { service.entries["s1"] = entry }
+        service.entries["s1"]?.session.highlighted = true
+        service.entries["s1"]?.session.done = true
+        _ = service.record("s1", "done", [:])
+        service.entries["s1"]?.session.done = false
       },
       after: { service in
-        let kept = try recorded(service)
-        #expect(kept.count < Self.count)
-        #expect(kept == Array(Self.numbers.prefix(kept.count)))
+        let kinds = try service.queue.sync { try service.store.events(session: "s1") }.map(\.kind)
+        #expect(kinds.filter { $0 == "unhighlighted" }.count == 1)
+        #expect(service.queue.sync { service.entries["s1"]?.session.highlighted } == nil)
       })
 
     #expect(ran)
+  }
+
+  /// A later line can open a card, which ends the Done of a merged PR.
+  @Test(.timeLimit(.minutes(1)))
+  func aDoneFromTheMiddleOfTheSpoolKeepsTheHighlight() throws {
+    var state: AttentionState?
+    let ran = try record(
+      spool(),
+      middle: { service in
+        service.entries["s1"]?.session.highlighted = true
+        service.entries["s1"]?.facts.pr = PullRequest(
+          id: "pr4", number: 4, url: "https://github.com/o/r/pull/4", repo: "o/r", state: .merged)
+        service.entries["s1"]?.facts.folderGone = true
+      },
+      after: { service in
+        state = service.queue.sync { service.entries["s1"]?.facts.lastState }
+        #expect(service.queue.sync { service.entries["s1"]?.session.highlighted } == true)
+      })
+
+    #expect(ran)
+    #expect(state == .done)
+  }
+
+  /// The host makes the ids, so sbd can't rely on them to differ between sessions.
+  @Test(.timeLimit(.minutes(1)))
+  func twoSessionsHooksWithOneIdBothGetAnAnswer() throws {
+    let requests = DispatchGroup()
+    let held = Numbers()
+    var arrived = false
+    let id = hostEventId(100_000)
+    let ran = try record(
+      spool(),
+      middle: { service in
+        DispatchQueue.global().async(group: requests) {
+          service.sites.link(mini)?.disconnect()
+          for (number, session) in ["s1", "s2"].enumerated() {
+            let args: JSON = [
+              "session": .string(session), "id": .string(eventId(100_000)),
+              "payload": payload(
+                100_000, kind: "PermissionRequest", ["tool_name": "Bash", "tool_input": ["command": "ls"]]),
+            ]
+            DispatchQueue.global().async(group: requests) {
+              do {
+                _ = try onLargeStack {
+                  try service.handleHostHook(args, from: mini) {
+                    held.add(number + 1)
+                    return true
+                  }
+                }
+              } catch { Issue.record("\(session): \(error)") }
+            }
+          }
+        }
+      },
+      each: { service in
+        guard !arrived, service.sites.link(mini)?.status.state != .connected else { return }
+        arrived = ["s1", "s2"].allSatisfy { service.hostEvents[$0]?.order.holds(id) == true }
+        if !arrived { Thread.sleep(forTimeInterval: 0.005) }
+      },
+      after: { service in
+        #expect(requests.wait(timeout: .now() + 20) == .success, "a hook's request got no answer")
+        #expect(held.all == [1])
+        #expect(service.queue.sync { service.hostAsks.isEmpty })
+      })
+
+    #expect(ran)
+    #expect(arrived, "the hooks did not both wait in the buffers during the recording")
   }
 
   @Test(.timeLimit(.minutes(1)))
@@ -254,6 +481,7 @@ private final class Probe: @unchecked Sendable {
       })
 
     #expect(ran)
+    #expect(attempted == 0)
     #expect(stopped != attempted)
     #expect(before == attempted)
   }

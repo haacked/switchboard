@@ -172,11 +172,14 @@ public struct HostEventOrder {
     return out
   }
 
-  /// Releases the held events up to and including `id`, lowest id first.
-  public mutating func release(through id: HostEventID) -> [HostEventID] {
-    let out = held.keys.filter { $0 <= id }.sorted()
-    release(out)
-    return out
+  /// The lowest held id.
+  public var lowest: HostEventID? { held.keys.min() }
+
+  /// Releases the lowest held event. With `dueAt`, it releases the event only when it has waited the window.
+  public mutating func releaseLowest(dueAt now: Int64? = nil) -> HostEventID? {
+    guard let id = lowest, let arrived = held[id], now.map({ $0 - arrived >= windowMs }) ?? true else { return nil }
+    release([id])
+    return id
   }
 
   /// Releases every held event, lowest id first.

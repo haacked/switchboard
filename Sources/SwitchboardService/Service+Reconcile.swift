@@ -175,7 +175,9 @@ extension Service {
   /// Records each line's event, lowest id first within a session, merged with the session's events that
   /// arrived on the socket and still wait for their turn. A line that fails a check of `recordSpoolLine` is logged and
   /// not recorded. When sbd can't tell whether a line is recorded, or the site no longer has the session, the
-  /// session's lines behind it are not recorded either. It runs on the host's queue, off the state queue.
+  /// session's lines behind it are not recorded either. Each event takes its own block of the state queue. The
+  /// recording ends in the block of `releaseAfterSpool` that finds no waiting event to apply. It runs on the host's
+  /// queue, off the state queue.
   private func recordSpool(_ lines: [SpoolLine], from key: SiteKey) {
     queue.sync { siteStates[key, default: SiteState()].recordsSpool = true }
     // A host can fill its spool with lines that sbd refuses, so the log gets their count and the first reason.
@@ -185,7 +187,11 @@ extension Service {
       let lines = unsorted.sorted { $0.id < $1.id }
       for (number, line) in lines.enumerated() {
         do {
-          for error in try queue.sync(execute: { try recordSpoolLine(line, from: key) }) {
+          var done = false
+          while !done {
+            let step = try queue.sync { try recordSpoolLine(line, from: key) }
+            done = step.done
+            guard let error = step.error else { continue }
             refused += 1
             reason = reason ?? error
           }
@@ -196,28 +202,52 @@ extension Service {
         }
       }
     }
-    let waiting = queue.sync {
-      siteStates[key]?.recordsSpool = false
-      return hostEvents.keys.filter { entries[$0]?.session.siteKey == key }
-    }
-    // The timers of these events may have fired during the recording, when they released nothing.
-    for id in waiting { queue.sync { releaseHostEvents(id) } }
+    while queue.sync(execute: { releaseAfterSpool(key) }) {}
     if let reason {
       logLine("host \(key.folder): sbd did not record \(refused) spool lines. The first reason: \(reason)")
     }
   }
 
-  /// Records the line's event after the session's waiting events with lower ids, and returns the error of each event
-  /// that it could not record. The line passes the checks of a hook from the host's socket:
-  /// `hostSession(_:on:)`, which throws, then `applyHostEvent`. It runs on the state queue.
-  private func recordSpoolLine(_ line: SpoolLine, from key: SiteKey) throws -> [Error] {
+  /// Records one event: the session's waiting event with the lowest id when that id is below the line's, else the
+  /// line's event. `done` says whether it was the line's turn, and `error` is set when it could not record the
+  /// event. The line passes the checks of a hook from the host's socket: `hostSession(_:on:)`, which throws, then
+  /// `applyHostEvent`. It runs on the state queue.
+  private func recordSpoolLine(_ line: SpoolLine, from key: SiteKey) throws -> (done: Bool, error: Error?) {
     let session = try hostSession(["session": .string(line.session)], on: key)
-    guard try !store.hasHostEvent(line.id) else { return [] }
-    let due = hostEvents[session.id, default: HostEventBuffer(windowMs: hostEventWindowMs)].take(line.id, line.payload)
-    return due.compactMap { id, payload in
-      do { _ = try applyHostEvent(session.id, id, payload) } catch { return error }
-      return nil
+    guard try !store.hasHostEvent(line.id) else { return (true, nil) }
+    var buffer = hostEvents[session.id] ?? HostEventBuffer(windowMs: hostEventWindowMs)
+    if buffer.order.lowest.map({ $0 > line.id }) ?? true { buffer.add(line.id, line.payload, at: 0) }
+    guard let (id, payload) = buffer.releaseLowest() else { return (true, nil) }
+    hostEvents[session.id] = buffer
+    do { try applyReleasedHostEvent(session.id, id, payload) } catch { return (id == line.id, error) }
+    return (id == line.id, nil)
+  }
+
+  /// Applies one waiting event of the site's sessions: the lowest id of a session, when it is due or a hook that
+  /// waits for an answer has that id or a higher one. When no session has one, it ends the recording in the same
+  /// block, so the tick sees no site that is past its spool with a due event still waiting. A hook that still waits
+  /// then is one whose event left the buffer unapplied. It gets the error of `hostSession` when the site no longer has
+  /// its session, else an empty answer. It returns whether it applied an event. It runs on the state queue.
+  private func releaseAfterSpool(_ key: SiteKey) -> Bool {
+    let now = work.uptimeMs()
+    for session in hostEvents.keys.sorted() where entries[session]?.session.siteKey == key {
+      guard var buffer = hostEvents[session] else { continue }
+      let asked = buffer.payloads.keys.contains { hostAsks[HostAsk.Key(session: session, event: $0)] != nil }
+      guard let (id, payload) = buffer.releaseLowest(dueAt: asked ? nil : now) else { continue }
+      hostEvents[session] = buffer
+      applyWaitingHostEvent(session, id, payload)
+      return true
     }
+    siteStates[key]?.recordsSpool = false
+    for (id, ask) in hostAsks where ask.site == key {
+      hostAsks[id] = nil
+      ask.finish(
+        Result {
+          _ = try hostSession(["session": .string(ask.session)], on: key)
+          return ([:], nil)
+        })
+    }
+    return false
   }
 
   /// Whether sbd records the spool of the session's site now. It runs on the state queue.
