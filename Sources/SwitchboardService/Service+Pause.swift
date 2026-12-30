@@ -662,8 +662,9 @@ extension Service {
 
   /// Sends the resume message of a pause that `endPause` cleared, and starts a stopped claude. With
   /// `folderGone`, it only queues the message, then throws that error.
-  /// When the start fails, the message waits first in the queue, and this throws the start's error. When the store
-  /// can't keep the message, this puts the pause back and throws.
+  /// When the start fails, the message waits first in the queue, and this throws the start's error. When the
+  /// store can't keep the message, this puts the pause back and throws. A message that can't be claude's prompt goes
+  /// into the queue before the start, so claude doesn't run when the pause comes back.
   private func sendResume(
     _ id: String, _ ended: EndedPause, outcome: String?, message: String?, trigger: LaunchTrigger,
     by author: MessageAuthor, from: String?, folderGone: FolderGone?
@@ -700,7 +701,7 @@ extension Service {
       if let failure { throw failure }
       return
     }
-    if failure == nil, claudeState(id) == .stopped, entries[id]!.pending.isEmpty {
+    if failure == nil, claudeState(id) == .stopped, launchTakesPrompt(id, trigger: trigger) {
       do {
         _ = try deliver(
           id, text, by: author, trigger: trigger, from: from,

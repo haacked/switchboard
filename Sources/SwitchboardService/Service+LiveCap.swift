@@ -89,6 +89,8 @@ extension Service {
   /// `livePriority` ranks runs the live plan at once, so it stops an idle
   /// session and starts now. Other starts wait for the tick to find a free slot.
   /// `author` is who wrote the prompt, which the queued message's `sent` event records.
+  /// With `launchTakesPrompt` false, claude starts without the prompt and gets it as a queued message. When that start
+  /// fails, this throws and queues nothing.
   func launch(
     _ id: String, prompt: String?, by author: MessageAuthor = .you, from: String? = nil, trigger: LaunchTrigger
   ) throws {
@@ -108,10 +110,9 @@ extension Service {
     if trigger.userCaused, claudeState(id) == .stopped { try applyRequestedResetBeforeLaunch(id) }
     let host = entries[id]?.session.host
     if hasRoom(onHost: host) {
-      // Queued messages arrive as pastes after SessionStart, so a launch prompt would go ahead of them.
-      let behind = prompt?.isEmpty == false && entries[id]?.pending.isEmpty == false
-      try startClaude(id, prompt: behind ? nil : prompt, by: author, from: from, trigger: trigger)
-      if behind, let prompt { try queueMessage(id, prompt, by: author, from: from) }
+      let queuesPrompt = prompt?.isEmpty == false && !launchTakesPrompt(id, trigger: trigger)
+      try startClaude(id, prompt: queuesPrompt ? nil : prompt, by: author, from: from, trigger: trigger)
+      if queuesPrompt, let prompt { try queueMessage(id, prompt, by: author, from: from) }
       return
     }
     _ = try requireStartable(id)
@@ -157,11 +158,17 @@ extension Service {
     e.session.siteKey.flatMap { sites.site($0)?.link.status.connection }
   }
 
-  /// Whether sbd has to read the site before it can run or drop the session's queued start.
-  func queuedStartNeedsRead(_ e: Entry) -> Bool { e.queuedSince != nil && claudeState(e.session.id) != .stopped }
-
-  /// Whether sbd has to read the site before it can deliver the session's waiting message or start claude for it.
-  func pendingNeedsRead(_ e: Entry) -> Bool { !e.pending.isEmpty && claudeState(e.session.id) != .stopped }
+  /// Whether sbd has to read the site before the session's claude can start. Without a read, every start is refused.
+  /// A pane that is alive without a claude can come from a start whose answer got lost. Claude reports no exit before
+  /// its SessionStart, so only a read shows that this pane exited. A queued start and a waiting message also need a read
+  /// while claude runs.
+  func startNeedsRead(_ e: Entry) -> Bool {
+    switch claudeState(e.session.id) {
+    case .unknown, .starting: true
+    case .running: e.queuedSince != nil || e.resumeLaunch != nil || !e.pending.isEmpty
+    case .stopped: false
+    }
+  }
 
   /// Runs each site's live plan: it starts the queued starts that have a slot
   /// and stops the idle sessions that make room for the rest. The tick calls
@@ -202,12 +209,6 @@ extension Service {
           let again = unanswered.flatMap { $0.connection == connection ? $0.delayMs * 2 : nil }
           entries[id]?.unansweredStart = UnansweredStart(
             at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs))
-          // Each further try on the last read could hold the state queue until another timeout.
-          if let key = entries[id]?.session.siteKey {
-            install(nil, onSite: key)
-            // A read that began before the lost answer can't show whether claude runs.
-            siteStates[key, default: SiteState()].paneChangedAt = nowMs()
-          }
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
           logLine("can't start queued \(id): \(error)")

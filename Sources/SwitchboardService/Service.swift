@@ -2594,11 +2594,17 @@ public final class Service {
   /// next launch. It ignores the live cap. Callers use `launch` unless they
   /// have already found a free slot. `sent` is the `sent` event of the message that `prompt` delivers. `author`
   /// and `from` name who wrote a prompt that has no `sent` event, such as a new session's first prompt.
+  /// It throws `HostUnread` when the session's host didn't answer. Claude may then run, with the prompt.
   func startClaude(
     _ id: String, prompt: String?, sent: Event? = nil, by author: MessageAuthor = .you, from: String? = nil,
     trigger: LaunchTrigger
   ) throws {
-    let (local, resume, mode) = try openClaudePane(id, prompt: prompt)
+    let (local, resume, mode): (Bool, Bool, String?)
+    let wasRead = !isUnread(id)
+    do { (local, resume, mode) = try openClaudePane(id, prompt: prompt) } catch let error as HostUnread {
+      if wasRead, let key = entries[id]?.session.siteKey { forgetPanes(onSite: key) }
+      throw error
+    }
     noteLaunch(id, prompt: prompt, sent: sent)
     var launched: [String: JSON] = [
       "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
@@ -2923,9 +2929,18 @@ public final class Service {
     var sent: Event
   }
 
+  /// Whether a launch of the session's claude may pass a message as claude's prompt. A message that already waits goes
+  /// first, as a paste. On a host, the answer to the start can get lost after claude got the prompt. The start then
+  /// fails, and a caller that sends the message again would send it twice. A paste can find out later whether it ran.
+  /// Nothing sends the first prompt of a new session again.
+  func launchTakesPrompt(_ id: String, trigger: LaunchTrigger) -> Bool {
+    guard let e = entries[id], e.pending.isEmpty else { return false }
+    return e.session.host == nil || trigger == .create
+  }
+
   /// Sends `text` to the session and returns how it handled the message and the `sent` event it stored.
-  /// `by` is who wrote the message, which the `sent` event records. With `launchesWithPrompt` false, a stopped
-  /// claude starts without a prompt and gets the message as a paste, which
+  /// `by` is who wrote the message, which the `sent` event records. With `launchesWithPrompt` or `launchTakesPrompt`
+  /// false, a stopped claude starts without a prompt and gets the message as a paste, which
   /// checks that the log still holds the `sent` event. It throws, and pastes
   /// nothing, when the store can't keep the `sent` event.
   /// `from` is the session that sent the message, which the `sent` event records.
@@ -2961,7 +2976,7 @@ public final class Service {
     // Claude Code does not attach the images of a prompt that starts it, so
     // a message with images waits for a paste.
     let attaches = Attachments.split(text, folder: home.attachmentsFolder(id)) != nil
-    if launchesWithPrompt, claudeState(id) == .stopped, entries[id]!.pending.isEmpty, !attaches,
+    if launchesWithPrompt, claudeState(id) == .stopped, launchTakesPrompt(id, trigger: trigger), !attaches,
       hasRoom(onHost: entries[id]!.session.host)
     {
       // startClaude's checks come before `sent` is stored, so a start that they refuse stores no message.
@@ -2976,9 +2991,9 @@ public final class Service {
       paste(id, QueuedMessage(text: text, sent: sent))
       return SentMessage(delivery: .pasted, sent: sent)
     } else {
-      // A stopped session launches without a prompt when older messages wait,
-      // the message has images, the live cap is full, or another start is
-      // queued. Its messages arrive in order after SessionStart.
+      // A stopped session launches without a prompt when it is on a host, older
+      // messages wait, the message has images, the live cap is full, or another
+      // start is queued. Its messages arrive in order after SessionStart.
       if claudeState(id) == .stopped { try launch(id, prompt: nil, trigger: trigger) }
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
       return SentMessage(delivery: .queued, sent: sent)

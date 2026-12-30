@@ -280,6 +280,13 @@ extension Service {
     if wasUnread, currentSnapshot(onSite: key) != nil { deliverPending(onSite: key) }
   }
 
+  /// Drops what sbd knows about the site's panes after a start there got no answer, because claude may run. No start
+  /// runs until a read that begins after this.
+  func forgetPanes(onSite key: SiteKey) {
+    install(nil, onSite: key)
+    siteStates[key, default: SiteState()].paneChangedAt = nowMs()
+  }
+
   /// Notes the read's time for each session of the site whose claude it shows, and saves that its conversation started.
   /// `Snapshot.taken` can't say that later,
   /// because `markStarting` and `markKilled` move it without a read.
@@ -354,8 +361,8 @@ extension Service {
   /// Connects each host that a session needs and whose link is disconnected. It records `link_down` for the
   /// sessions of each host that sbd has not read on the link's current connection. For a connected host, it
   /// starts the reconcile when the connection has none, and otherwise reads the panes and processes when the
-  /// host has a started session, or a queued start or a waiting message whose claude sbd can't tell to be stopped.
-  /// Both run off the state queue, one at a time per host. `tick` and `load` call it.
+  /// host has a started session or one that `startNeedsRead` names. Both run off the state queue, one at a time per
+  /// host. `tick` and `load` call it.
   func superviseSites(now: Int64) {
     var atSites: [SiteKey: [Entry]] = [:]
     for e in entries.values {
@@ -409,11 +416,7 @@ extension Service {
         continue
       }
       // The commands of a box's creation run on the same shell, and no session can start there until it ends.
-      guard !creationOwns(key),
-        sessions.contains(where: {
-          $0.session.started || queuedStartNeedsRead($0) || pendingNeedsRead($0)
-        })
-      else {
+      guard !creationOwns(key), sessions.contains(where: { $0.session.started || startNeedsRead($0) }) else {
         continue
       }
       siteStates[key, default: SiteState()].reading = true
