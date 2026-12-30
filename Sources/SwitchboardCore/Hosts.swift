@@ -279,8 +279,8 @@ public enum HostTimeouts {
   public static let boxStartSeconds = 1200.0
   /// Each of the two scripts of the automatic setup on the host.
   public static let setupScriptSeconds = 20.0
-  /// `ssh -G`, `ssh -O check`, the `ssh -O forward` of the automatic setup, and the handshake of a long command's own
-  /// ssh session.
+  /// `ssh -G`, `ssh -O check`, the `ssh -O forward` of the automatic setup, and the handshake of an ssh
+  /// session beside the shared shell.
   public static let sshHelperSeconds = 30.0
   /// Each check that setup and doctor run over the link.
   public static let checkSeconds = 30.0

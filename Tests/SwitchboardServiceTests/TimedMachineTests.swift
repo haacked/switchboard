@@ -187,10 +187,11 @@ struct GitRow: Sendable, CustomTestStringConvertible {
   }
 
   @Test(arguments: GitRow.all)
-  func theSubcommandDecidesWhetherAGitCommandGetsAShellOfItsOwn(row: GitRow) {
+  func theSubcommandDecidesWhichShellAGitCommandGets(row: GitRow) {
     for timeout in [nil, 5, 30, 120, 600] as [Double?] {
-      let expected = row.isGit ? row.long : (timeout ?? 0) > SSHMachine.sharedSeconds
-      #expect(SSHMachine.mayRunLong([row.program] + row.args, timeout: timeout) == expected, "timeout \(timeout ?? -1)")
+      let other: HostChannelUse? = (timeout ?? 0) > SSHMachine.sharedSeconds ? .long : nil
+      let expected = row.isGit ? (row.long ? .long : .git) : other
+      #expect(SSHMachine.channelUse([row.program] + row.args, timeout: timeout) == expected, "timeout \(timeout ?? -1)")
     }
   }
 

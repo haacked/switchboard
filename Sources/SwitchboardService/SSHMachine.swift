@@ -28,8 +28,8 @@ enum GitWords {
 /// A host that sbd reaches over one connection. Each member runs as one framed command of a `RemoteShell`.
 /// Paths go to the host as given, so `~` is not expanded.
 ///
-/// The connection's shell runs one command at a time. A command that `mayRunLong` picks runs in a shell of its own, so
-/// the others do not wait for it.
+/// The connection's shell runs one command at a time. A command with a `channelUse` runs beside it, so the others do
+/// not wait for it.
 ///
 /// When the host is not connected, `run` and `createFolder` throw, and the other members return
 /// nil, false, or none. So a nil, false, or empty result is a fact about the host only when the
@@ -62,8 +62,9 @@ struct SSHMachine: Machine {
   /// The statuses that a shell gives a program that SIGKILL or SIGTERM ended.
   private static let signalStatuses: Set<Int32> = [137, 143]
 
-  /// Runs its argument with a shell for a command that can take long, as `HostLink.withChannel` does.
-  typealias Channel = @Sendable ((any HostShell) throws -> RemoteResult) throws -> RemoteResult
+  /// Runs its last argument with a shell beside the connection's shell, as `HostLink.withChannel` does. The date is
+  /// when the command's time to start ends.
+  typealias Channel = @Sendable (HostChannelUse, Date?, (any HostShell) throws -> RemoteResult) throws -> RemoteResult
 
   private let shell: @Sendable () throws -> any HostShell
   private let channel: Channel
@@ -77,7 +78,7 @@ struct SSHMachine: Machine {
     deadlineSlack: Double = SSHMachine.defaultDeadlineSlack, check: AnswerCheck? = nil
   ) {
     self.shell = shell
-    self.channel = channel ?? { try $0(shell()) }
+    self.channel = channel ?? { try $2(shell()) }
     self.deadlineSlack = deadlineSlack
     self.check = check
   }
@@ -85,22 +86,30 @@ struct SSHMachine: Machine {
   /// The git commands that wait for a remote or check out a whole tree.
   private static let longGit: Set<String> = ["fetch", "ls-remote", "push", "switch"]
 
-  /// Whether the command can keep a shell busy for long. The timeout decides for any program but git. sbd's git reads
-  /// have a long timeout and answer at once in most repos, so the subcommand decides for git.
-  static func mayRunLong(_ command: [String], timeout: Double?) -> Bool {
-    guard let words = GitWords.fromSubcommand(command) else { return timeout.map { $0 > sharedSeconds } ?? false }
-    return words.first.map(longGit.contains) == true || GitWords.changesWorktree(command)
+  /// Where the command runs beside the connection's shell, or nil when it runs in that shell. The timeout decides for
+  /// any program but git. sbd's git reads have a long timeout and answer at once in most repos, so the subcommand
+  /// decides for git. A git read can still take long in a big repo, so it runs beside the connection's shell unless the
+  /// host opens no other session.
+  static func channelUse(_ command: [String], timeout: Double?) -> HostChannelUse? {
+    guard let words = GitWords.fromSubcommand(command) else {
+      return timeout.map { $0 > sharedSeconds } == true ? .long : nil
+    }
+    return words.first.map(longGit.contains) == true || GitWords.changesWorktree(command) ? .long : .git
   }
 
   /// Sends one command. An error means that the host gave no answer.
   private func send(
     _ command: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> RemoteResult {
+    let deadline = timeout.map { $0 + deadlineSlack }
+    // The wait for a session, its handshake, and the shell's earlier command all take from this one time.
+    let sendBy = deadline.map { Date().addingTimeInterval($0) }
     func run(in shell: any HostShell) throws -> RemoteResult {
-      try shell.run(command, env: env, input: input, timeout: timeout, deadline: timeout.map { $0 + deadlineSlack })
+      try shell.run(command, env: env, input: input, timeout: timeout, deadline: deadline, sendBy: sendBy)
     }
     do {
-      return Self.mayRunLong(command, timeout: timeout) ? try channel(run) : try run(in: shell())
+      guard let use = Self.channelUse(command, timeout: timeout) else { return try run(in: shell()) }
+      return try channel(use, sendBy, run)
     } catch {
       check?.missed(error)
       throw error
