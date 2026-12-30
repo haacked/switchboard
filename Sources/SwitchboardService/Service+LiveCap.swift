@@ -110,10 +110,9 @@ extension Service {
     if trigger.userCaused, claudeState(id) == .stopped { try applyRequestedResetBeforeLaunch(id) }
     let host = entries[id]?.session.host
     if hasRoom(onHost: host) {
-      // Queued messages arrive as pastes after SessionStart, so a launch prompt would go ahead of them.
-      let behind = prompt?.isEmpty == false && !launchTakesPrompt(id, trigger: trigger)
-      try startClaude(id, prompt: behind ? nil : prompt, by: author, from: from, trigger: trigger)
-      if behind, let prompt { try queueMessage(id, prompt, by: author, from: from) }
+      let queuesPrompt = prompt?.isEmpty == false && !launchTakesPrompt(id, trigger: trigger)
+      try startClaude(id, prompt: queuesPrompt ? nil : prompt, by: author, from: from, trigger: trigger)
+      if queuesPrompt, let prompt { try queueMessage(id, prompt, by: author, from: from) }
       return
     }
     _ = try requireStartable(id)

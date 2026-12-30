@@ -1782,7 +1782,7 @@ private func withStartingPane(
 
   /// A start that only waits for a slot needs no read of its host each second.
   @Test(.timeLimit(.minutes(1)))
-  func onlyAQueuedStartWithAnUnknownStateMakesSbdReadTheHost() throws {
+  func aQueuedStartMakesSbdReadTheHostOnlyWhileItsStateIsUnknown() throws {
     try withQueuedStart(.missing, script: "exit 0") { service, _ in
       #expect(!startsRead(service))
       service.queue.sync { service.install(nil, onSite: .host("mini")) }
@@ -2061,6 +2061,23 @@ private func withStartingPane(
     }
   }
 
+  /// Claude must not run while the pause comes back, so the message goes into the queue before the start.
+  @Test(.timeLimit(.minutes(1)))
+  func aResumeWhoseMessageTheStoreRefusesStartsNoClaude() throws {
+    let pause = Pause(by: .you, since: 1)
+    try withStopped(.missing, { $0.session.pause = pause }) { service, facts in
+      try answer(facts)
+      try refuseEvents("sent", service.home)
+
+      #expect(throws: (any Error).self) { try resumePaused(service) }
+
+      #expect(try entry(service).session.pause == pause)
+      #expect(try entry(service).pending.isEmpty)
+      #expect(!FileManager.default.fileExists(atPath: "\(facts.folder)/sessions/s1/claude.sh"))
+      #expect(try events(service, ["started", "resumed"]).isEmpty)
+    }
+  }
+
   /// The tick's own start can lose its answer too.
   @Test(.timeLimit(.minutes(1)))
   func aRetryWhoseAnswerIsLostAlsoWaitsForARead() throws {
@@ -2143,6 +2160,24 @@ private func withStartingPane(
       }
 
       #expect(startsRead(service))
+    }
+  }
+
+  /// sbd refuses this start before it runs tmux, so a read that began earlier still shows whether claude runs.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartRefusedOnAnUnreadHostKeepsTheReadInProgress() throws {
+    try withStopped { service, facts in
+      var early = Service.Snapshot()
+      early.taken = nowMs() - 1_000
+      early.connection = facts.epoch
+      service.queue.sync { service.install(nil, onSite: .host("mini")) }
+
+      #expect(throws: HostUnread.self) {
+        try onQueue(service) { try service.launch("s1", prompt: nil, trigger: .resume) }
+      }
+
+      service.queue.sync { service.install(early, onSite: .host("mini")) }
+      #expect(service.queue.sync { service.claudeState("s1") } == .stopped)
     }
   }
 
