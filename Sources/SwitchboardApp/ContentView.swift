@@ -1159,6 +1159,11 @@ struct BoardCard: View {
     return parts.compactMap { $0 }.joined(separator: " · ")
   }
 
+  /// The PR state's colors are not readable on the emphasized selection.
+  static func prNumberColor(_ status: PRStatus, emphasized: Bool) -> Color {
+    emphasized ? Ink.onEmphasizedSelection : status.color
+  }
+
   var body: some View {
     let s = session
     let selected = model.multiSelection.contains(s.id)
@@ -1185,7 +1190,7 @@ struct BoardCard: View {
                       .anchorPreference(key: PRLinkBounds.self, value: .bounds) { $0 }
                   } else {
                     Text(verbatim: pr.numberLabel)
-                      .foregroundStyle(pr.status.color)
+                      .foregroundStyle(Self.prNumberColor(pr.status, emphasized: emphasized))
                       .help(pr.tooltip)
                   }
                 }
@@ -1260,7 +1265,7 @@ struct BoardCard: View {
             let rect = proxy[bounds]
             PRLink(text: pr.numberLabel, url: url)
               .captionFont(.bold)
-              .foregroundStyle(pr.status.color)
+              .foregroundStyle(Self.prNumberColor(pr.status, emphasized: emphasized))
               .help(pr.tooltip)
               .accessibilityValue(pr.status.rawValue)
               .opacity(s.boardCardOpacity)

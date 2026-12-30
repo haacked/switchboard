@@ -134,6 +134,16 @@ private struct CaptionFont: ViewModifier {
   func body(content: Content) -> some View { content.font(scaled ? style.scaledFont : style.systemFont) }
 }
 
+/// Sets the font of a sidebar row's text in a view that `appSurface` covers. The app crashes when the list compares
+/// two rows that hold the font themselves, so the row holds this modifier.
+private struct BodyFont: ViewModifier {
+  @Environment(\.usesTypeScale) private var scaled
+
+  func body(content: Content) -> some View {
+    if scaled { content.font(TypeScale.body.font) } else { content }
+  }
+}
+
 extension View {
   /// Draws the view on `surface`, with its captions in `TypeScale` and its text in `Ink`.
   func appSurface(_ surface: Color) -> some View {
@@ -158,9 +168,12 @@ extension View {
   func captionFont(_ style: CaptionStyle = .line) -> some View { modifier(CaptionFont(style: style)) }
 
   /// The background and the text colors of a selected sidebar row. The list's own selection uses the user's accent
-  /// color, on which the state colors are not readable. This background covers it, so it is 1 pt wider.
+  /// color, on which the state colors are not readable. This background covers it, so it is 1 pt wider. The list
+  /// gives its rows a font whose size follows the system's sidebar size setting, so a row on an app surface sets the
+  /// size of its text.
   func sidebarRowChrome(selected: Bool) -> some View {
-    foregroundStyle(Ink.primary, Ink.secondary, selected ? Ink.secondary : Ink.tertiary)
+    modifier(BodyFont())
+      .foregroundStyle(Ink.primary, Ink.secondary, selected ? Ink.secondary : Ink.tertiary)
       .environment(\.backgroundProminence, selected ? .increased : .standard)
       .listRowBackground(
         RoundedRectangle(cornerRadius: Radius.small).fill(selected ? Surface.selection : .clear)

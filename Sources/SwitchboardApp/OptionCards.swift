@@ -34,7 +34,7 @@ struct OptionCardChrome<Content: View>: View {
 
   private var fill: Color {
     let lit = isEnabled && (pressed || hovering)
-    if prominent { return Surface.accent.opacity(pressed ? 0.75 : lit ? 0.88 : 1) }
+    if prominent { return Surface.accent.opacity(OptionCardFill.prominentOpacity(pressed: pressed, lit: lit)) }
     return Color.primary.opacity(pressed ? 0.12 : lit ? 0.08 : 0.04)
   }
 
@@ -43,6 +43,12 @@ struct OptionCardChrome<Content: View>: View {
     if ticked { return Surface.accent }
     return Color.primary.opacity(isEnabled && hovering ? 0.3 : 0.18)
   }
+}
+
+enum OptionCardFill {
+  /// The opacity of a prominent box's fill. A lower value than 0.8 leaves the label's contrast under 4.5 in light
+  /// mode.
+  static func prominentOpacity(pressed: Bool, lit: Bool) -> Double { pressed ? 0.8 : lit ? 0.88 : 1 }
 }
 
 /// A button drawn as an option's box. The whole box takes the click.

@@ -62,10 +62,15 @@ func mergeBatchHeader(_ sessions: [SessionSummary]) -> String {
 /// gh's error from a failed merge, or nothing.
 struct MergeNote: View {
   let session: SessionSummary
+  @Environment(\.backgroundProminence) private var prominence
+
+  /// The failed tone is not readable on the emphasized selection of a Board card.
+  static func color(emphasized: Bool) -> Color { emphasized ? Ink.onEmphasizedSelection : ProblemTone.failed.text }
 
   var body: some View {
     if let error = session.mergeError {
-      CaptionNote(text: error, icon: "exclamationmark.triangle", style: ProblemTone.failed.text)
+      CaptionNote(
+        text: error, icon: "exclamationmark.triangle", style: Self.color(emphasized: prominence == .increased))
     }
   }
 }

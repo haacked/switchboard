@@ -84,8 +84,65 @@ struct TextPair: Sendable, CustomTestStringConvertible {
   }
 }
 
+struct FillCase: Sendable, CustomTestStringConvertible {
+  let testDescription: String
+  let pressed: Bool
+  let lit: Bool
+  let surface: SwiftUI.Color
+
+  static let all: [FillCase] = [("list", Surface.list), ("detail", Surface.detail)].flatMap { name, surface in
+    [
+      FillCase(testDescription: "at rest on \(name)", pressed: false, lit: false, surface: surface),
+      FillCase(testDescription: "under the pointer on \(name)", pressed: false, lit: true, surface: surface),
+      FillCase(testDescription: "pressed on \(name)", pressed: true, lit: true, surface: surface),
+    ]
+  }
+}
+
+@Suite struct ProminentOptionFill {
+  @Test(arguments: FillCase.all, Mode.allCases)
+  func theLabelIsReadableOnTheFillInEachState(fill: FillCase, mode: Mode) {
+    let opacity = OptionCardFill.prominentOpacity(pressed: fill.pressed, lit: fill.lit)
+    let surface = RGB(fill.surface, in: mode)
+    var drawn = RGB.black
+    mode.appearance.performAsCurrentDrawingAppearance {
+      drawn = RGB(NSColor(Surface.accent).withAlphaComponent(opacity), over: surface)
+    }
+
+    let ratio = RGB(Ink.onAccent, in: mode).contrast(with: drawn)
+
+    #expect(ratio >= 4.5, "\(fill.testDescription) in \(mode) has contrast \(ratio)")
+  }
+
+  @Test func eachStateDrawsADifferentFill() {
+    let rest = OptionCardFill.prominentOpacity(pressed: false, lit: false)
+    let hover = OptionCardFill.prominentOpacity(pressed: false, lit: true)
+    let pressed = OptionCardFill.prominentOpacity(pressed: true, lit: true)
+
+    #expect(rest > hover && hover > pressed)
+  }
+}
+
 @MainActor
 @Suite struct CaptionFonts {
+  /// The list of a sidebar gives its rows an 11, 13, or 15 pt font, which the system's sidebar size setting picks.
+  @Test(arguments: [11, 13, 15] as [CGFloat], [false, true])
+  func aSidebarRowOnAnAppSurfaceDrawsItsTextAtTheBodySize(listSize: CGFloat, selected: Bool) {
+    let name = Text("Rate limits for the public API").fontWeight(.medium)
+    let row = name.sidebarRowChrome(selected: selected).font(.system(size: listSize)).appSurface(Surface.list)
+
+    #expect(idealWidth(row) == idealWidth(name.font(TypeScale.body.font)))
+  }
+
+  /// A group chat lists its conversations in the same rows, outside an app surface.
+  @Test(arguments: [11, 13, 15] as [CGFloat], [false, true])
+  func aSidebarRowElsewhereKeepsTheListsFont(listSize: CGFloat, selected: Bool) {
+    let name = Text("Rate limits for the public API").fontWeight(.medium)
+    let row = name.sidebarRowChrome(selected: selected).font(.system(size: listSize))
+
+    #expect(idealWidth(row) == idealWidth(name.font(.system(size: listSize))))
+  }
+
   @Test func onlyAnAppSurfaceUsesTheTypeScale() {
     let text = Text("Waiting for a review")
 

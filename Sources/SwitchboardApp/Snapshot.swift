@@ -249,8 +249,12 @@ enum Snapshot {
     // `applyKnockouts` has already set its masks. A blend under one of them counts as masked.
     let blends = blendedLayers(in: view, overlays: overlays)
     let showBlends = hide(blends.map(\.layer))
-    // `drawContents` draws each document, so a document drawn here too would show through its own translucent parts.
-    let showDocuments = clips.map { hide([$0.documentView?.layer].compactMap { $0 }) }
+    // `drawContents` draws each document, or each row of a table, so one drawn here too would show through its own
+    // translucent parts. What a table draws outside its rows comes only from here.
+    let showDocuments = clips.map { clip in
+      let drawn = clip.documentView.map { $0 is NSTableView ? $0.subviews.filter { $0 is NSTableRowView } : [$0] }
+      return hide((drawn ?? []).compactMap(\.layer))
+    }
     view.cacheDisplay(in: view.bounds, to: rep)
     NSGraphicsContext.saveGraphicsState()
     defer { NSGraphicsContext.restoreGraphicsState() }
@@ -646,15 +650,33 @@ enum Snapshot {
     return filled(image as! CGImage, with: apply(matrix, to: tint as! CGColor))
   }
 
-  /// The layer's template image in the color that the window server multiplies it by, or nil for a layer without
-  /// both. SwiftUI draws a colored symbol this way, and `cacheDisplay` leaves the color out.
+  /// The layer's gray image with each pixel multiplied by the layer's multiply color, as the window server draws it,
+  /// or nil when the color changes nothing. SwiftUI draws a colored symbol as a white image with a multiply color, and
+  /// `cacheDisplay` leaves the color out. A layer without a color of its own has white.
   private static func multiplied(_ layer: CALayer) -> CGImage? {
     guard let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID,
-      let color = layer.value(forKey: "contentsMultiplyColor"), CFGetTypeID(color as CFTypeRef) == CGColor.typeID
+      let color = layer.value(forKey: "contentsMultiplyColor"), CFGetTypeID(color as CFTypeRef) == CGColor.typeID,
+      let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+      let tint = (color as! CGColor).converted(to: srgb, intent: .defaultIntent, options: nil)?.components,
+      tint.count == 4, tint != [1, 1, 1, 1]
     else { return nil }
     let image = contents as! CGImage
-    guard image.colorSpace?.model == .monochrome else { return nil }
-    return filled(image, with: color as! CGColor)
+    guard image.colorSpace?.model == .monochrome,
+      let context = bitmapContext(width: image.width, height: image.height), let data = context.data
+    else { return nil }
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    // The pixels are premultiplied, so the color's alpha scales all four components.
+    let factors = [tint[0] * tint[3], tint[1] * tint[3], tint[2] * tint[3], tint[3]].map { min(max($0, 0), 1) }
+    let pixels = data.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * context.height)
+    for row in 0..<context.height {
+      for column in 0..<context.width {
+        let pixel = row * context.bytesPerRow + column * 4
+        for (component, factor) in factors.enumerated() {
+          pixels[pixel + component] = UInt8((CGFloat(pixels[pixel + component]) * factor).rounded())
+        }
+      }
+    }
+    return context.makeImage()
   }
 
   /// `template` with every pixel in `color` and its own alpha.

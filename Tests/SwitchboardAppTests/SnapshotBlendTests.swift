@@ -313,6 +313,97 @@ struct BlendCase: Sendable, CustomTestStringConvertible {
     #expect(document.layer?.opacity == 1)
   }
 
+  /// A scroll view over a light gray canvas whose document is an empty table. With `nested`, the scroll view is inside
+  /// another scroll view's document.
+  fileprivate func tableCanvas(nested: Bool) -> (canvas: Canvas, table: NSTableView) {
+    let canvas = Canvas(dark: false)
+    canvas.root.addSublayer(solid(canvas.view.bounds, white: 0.8))
+    let scroll = NSScrollView(frame: canvas.view.bounds)
+    scroll.drawsBackground = false
+    let table = NSTableView(frame: canvas.view.bounds)
+    table.backgroundColor = .clear
+    table.wantsLayer = true
+    scroll.documentView = table
+    if nested {
+      let outer = NSScrollView(frame: canvas.view.bounds)
+      outer.drawsBackground = false
+      let document = NSView(frame: canvas.view.bounds)
+      document.wantsLayer = true
+      document.addSubview(scroll)
+      outer.documentView = document
+      canvas.view.addSubview(outer)
+    } else {
+      canvas.view.addSubview(scroll)
+    }
+    // The table takes its own height when the window displays.
+    canvas.window.displayIfNeeded()
+    return (canvas, table)
+  }
+
+  /// The pixel of `rep` that shows the table's point at `x` and its middle height.
+  fileprivate func pixel(_ rep: NSBitmapImageRep, of table: NSTableView, x: CGFloat, in canvas: Canvas) throws
+    -> NSColor
+  {
+    let point = table.convert(CGPoint(x: x, y: table.bounds.midY), to: canvas.view)
+    return try canvas.pixel(rep, x: point.x, fromTop: canvas.view.bounds.height - point.y)
+  }
+
+  /// A table draws row by row, so what its own layer draws must come from the drawing of the whole view.
+  @Test(arguments: [false, true]) func aTablesOwnLayerDraws(nested: Bool) throws {
+    let (canvas, table) = tableCanvas(nested: nested)
+    table.layer?.addSublayer(solid(table.bounds, white: 0.2))
+
+    let rep = try canvas.cache()
+
+    #expect(matches(try pixel(rep, of: table, x: 60, in: canvas), try Canvas.gray(0.2, in: rep)))
+  }
+
+  @Test(arguments: [false, true]) func aTablesTranslucentLayerDrawsOnce(nested: Bool) throws {
+    let (canvas, table) = tableCanvas(nested: nested)
+    let half = solid(table.bounds, white: 0)
+    half.opacity = 0.5
+    table.layer?.addSublayer(half)
+
+    let rep = try canvas.cache()
+
+    let once = try Canvas.gray(0.8, in: rep).map { $0 / 2 }
+    #expect(matches(try pixel(rep, of: table, x: 60, in: canvas), once))
+    #expect(table.layer?.opacity == 1)
+  }
+
+  @Test(arguments: [false, true]) func aTablesRowDrawsOverItsOwnLayer(nested: Bool) throws {
+    let (canvas, table) = tableCanvas(nested: nested)
+    table.layer?.addSublayer(solid(table.bounds, white: 0.2))
+    let row = NSTableRowView(frame: CGRect(x: 0, y: 0, width: 30, height: table.bounds.height))
+    row.wantsLayer = true
+    row.layer?.addSublayer(solid(row.bounds, white: 0.5))
+    table.addSubview(row)
+    canvas.window.displayIfNeeded()
+
+    let rep = try canvas.cache()
+
+    #expect(matches(try pixel(rep, of: table, x: 10, in: canvas), try Canvas.gray(0.5, in: rep)))
+    #expect(matches(try pixel(rep, of: table, x: 60, in: canvas), try Canvas.gray(0.2, in: rep)))
+  }
+
+  /// The drawing of the whole view must leave a row out, because the rows draw again one by one.
+  @Test(arguments: [false, true]) func aTablesTranslucentRowDrawsOnce(nested: Bool) throws {
+    let (canvas, table) = tableCanvas(nested: nested)
+    let row = NSTableRowView(frame: table.bounds)
+    row.wantsLayer = true
+    let half = solid(row.bounds, white: 0)
+    half.opacity = 0.5
+    row.layer?.addSublayer(half)
+    table.addSubview(row)
+    canvas.window.displayIfNeeded()
+
+    let rep = try canvas.cache()
+
+    let once = try Canvas.gray(0.8, in: rep).map { $0 / 2 }
+    #expect(matches(try pixel(rep, of: table, x: 60, in: canvas), once))
+    #expect(row.layer?.opacity == 1)
+  }
+
   @Test func aPlusLayerInAScrollViewBlendsWhereTheScrollViewShowsIt() throws {
     let canvas = scrolledCanvas()
 

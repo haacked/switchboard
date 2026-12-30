@@ -25,7 +25,7 @@ import Testing
     link.link = URL(string: "https://example.com/docs")
     var footnote = AttributedString("1")
     footnote.baselineOffset = 6
-    footnote.font = TypeScale.sectionLabel.font
+    footnote.font = .caption2
     var expected = AttributedString("Read ")
     expected += emphasis
     expected += AttributedString(", run ")
@@ -35,6 +35,33 @@ import Testing
     expected += AttributedString(".")
     expected += footnote
     #expect(result == expected)
+  }
+
+  @Test(arguments: [(false, Font.caption2), (true, TypeScale.sectionLabel.font)])
+  func aFootnoteDrawsInTheTypeScaleOnlyWhereTheViewUsesIt(scaled: Bool, font: Font) {
+    let part = MarkdownText.attributed(MarkdownText.Run("1", .footnote), scaled: scaled)
+
+    #expect(part.font == font)
+    #expect(part.baselineOffset == 6)
+  }
+
+  @Test(arguments: [false, true])
+  func aRunThatIsNotAFootnoteSetsNoFont(scaled: Bool) {
+    #expect(MarkdownText.attributed(MarkdownText.Run("sb ls", .code), scaled: scaled).font == nil)
+  }
+
+  @MainActor
+  @Test(arguments: [(false, Font.caption2), (true, TypeScale.sectionLabel.font)])
+  func theViewPassesWhetherItUsesTheTypeScale(scaled: Bool, font: Font) {
+    let view = InlineText(MarkdownText([MarkdownText.Run("Details"), MarkdownText.Run("1234567890", .footnote)]))
+    var note = AttributedString("1234567890")
+    note.baselineOffset = 6
+    note.font = font
+    let expected = Text(AttributedString("Details") + note)
+
+    let drawn = scaled ? idealWidth(view.appSurface(Surface.list)) : idealWidth(view)
+
+    #expect(drawn == idealWidth(expected))
   }
 
   /// Plain text keeps Markdown syntax as literal characters.

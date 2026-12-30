@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import SwitchboardCore
 import Testing
@@ -25,6 +26,36 @@ import Testing
     for status in PRStatus.allCases {
       #expect(status.color != AttentionState.needsYou.color)
     }
+  }
+}
+
+@Suite struct BoardCardPRNumbers {
+  /// The selection color of the system's default blue accent, in light mode.
+  static let selection = RGB(hex: 0x0064e1)
+
+  @Test(arguments: PRStatus.allCases)
+  func aCardThatIsNotEmphasizedDrawsThePRStatesColor(status: PRStatus) {
+    #expect(BoardCard.prNumberColor(status, emphasized: false) == status.color)
+  }
+
+  @Test(arguments: PRStatus.allCases, Mode.allCases)
+  func anEmphasizedCardDrawsAColorThatIsReadableOnTheSelection(status: PRStatus, mode: Mode) {
+    let ratio = RGB(BoardCard.prNumberColor(status, emphasized: true), in: mode).contrast(with: Self.selection)
+
+    #expect(ratio >= 4.5, "\(status.rawValue) in \(mode) has contrast \(ratio)")
+  }
+}
+
+@Suite struct BoardCardMergeNotes {
+  @Test func aCardThatIsNotEmphasizedDrawsTheFailedTone() {
+    #expect(MergeNote.color(emphasized: false) == ProblemTone.failed.text)
+  }
+
+  @Test(arguments: Mode.allCases)
+  func anEmphasizedCardDrawsAColorThatIsReadableOnTheSelection(mode: Mode) {
+    let ratio = RGB(MergeNote.color(emphasized: true), in: mode).contrast(with: BoardCardPRNumbers.selection)
+
+    #expect(ratio >= 4.5, "in \(mode) the contrast is \(ratio)")
   }
 }
 

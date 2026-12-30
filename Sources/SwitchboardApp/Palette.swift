@@ -38,6 +38,8 @@ enum Ink {
   static let secondary = Color(light: 0x50586a, dark: 0xadb5c4)
   static let tertiary = Color(light: 0x5f6778, dark: 0x929bad)
   static let onAccent = Color(light: 0xffffff, dark: 0x0e1522)
+  /// Text on the system's emphasized selection color, which a selected Board card draws.
+  static let onEmphasizedSelection = Color(nsColor: .alternateSelectedControlTextColor)
 }
 
 /// The colors of a problem. Yellow has no other use. Red also marks a PR with changes requested and a removed line.
