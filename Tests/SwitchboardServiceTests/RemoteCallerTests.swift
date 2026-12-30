@@ -850,28 +850,41 @@ func withReadyService(
   /// stopped, and it sends the host no further check.
   @Test(.timeLimit(.minutes(1)), arguments: ["send", "resume", "answer"])
   func aRequestAnswersWhileTheCheckOfAStartingClaudeHangs(op: String) throws {
-    try withReadyService(config: ["hostReadSeconds": 5]) { b, service, _ in
+    try withReadyService(config: ["hostReadSeconds": 5]) { b, service, facts in
       service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let key = SiteKey.host("mini")
+      let site = try #require(service.sites.site(key))
+      try onLargeStack { try service.awaitSite(site) }
       let (gate, tmuxLog) = ("\(b.home)/tmux-gate", "\(b.home)/tmux.log")
       try b.set("tmux-gate", "")
       defer { try? FileManager.default.removeItem(atPath: gate) }
       let tmux = try String(contentsOfFile: "\(b.home)/fake-tmux", encoding: .utf8)
       let hang =
-        "case \" $* \" in *display-message*) while [ -e '\(gate)' ]; do /bin/sleep 0.02; done; echo 0; exit 0;; esac"
+        "case \" $* \" in *display-message*) while [ -e '\(gate)' ]; do /bin/sleep 0.02; done; echo %1:0; exit 0;; esac"
       try SiteBench.write(
         "#!/bin/sh\necho \"$*\" >>'\(tmuxLog)'\n\(hang)\n\(tmux)", to: "\(b.home)/fake-tmux")
       let checks = {
         ((try? String(contentsOfFile: tmuxLog, encoding: .utf8)) ?? "").split(separator: "\n")
           .filter { $0.contains("display-message") }.count
       }
-      let reconciles = try #require(service.sites.queue(.host("mini")))
-      reconciles.async { Thread.sleep(forTimeInterval: 3) }
+      // The host reads as not reconciled until the queue is free, so the request waits for the queue and then runs no
+      // reconcile, whose length would vary.
+      let reconciles = try #require(service.sites.queue(key))
+      service.queue.sync { service.siteStates[key]?.reconciledOn = nil }
+      nonisolated(unsafe) var checksWhileBusy: Int?
+      reconciles.async {
+        Thread.sleep(forTimeInterval: 3)
+        checksWhileBusy = checks()
+        service.queue.sync { service.siteStates[key]?.reconciledOn = facts.epoch }
+      }
 
       let started = Date()
       let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "text": "hi"]))
 
       // A limit of its own for the check would end after 8 s.
       #expect(Date().timeIntervalSince(started) < 7.5)
+      reconciles.sync {}
+      #expect(checksWhileBusy == 0)
       #expect(checks() == 1)
       if op == "send" {
         #expect(response.ok, "\(response.error ?? "")")
