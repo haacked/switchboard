@@ -118,7 +118,33 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
     .init(
       "a label on row 0 with a count behind it", ["\u{23FA} mermaid [1/2]"] + chartRows.dropFirst(), [reply()], [false]),
 
+    .init(
+      "two fences whose rows equal an older chart", screen(chartRows + ["", "      B --> C"]),
+      ["Flow:\n\n\(fence(chart))\n\n```\n    B --> C\n```\n\nFinished.", reply(longerChart)], [false]),
+    .init(
+      "three fences whose rows equal an older chart", screen(chartRows + ["", "      B --> C", "", "      C --> D"]),
+      [
+        "Flow:\n\n\(fence(chart))\n\n```\n    B --> C\n```\n\n```\n    C --> D\n```\n\nFinished.",
+        reply(longerChart + "\n\n    C --> D"),
+      ], [false]),
+    .init(
+      "a chart whose last lines are another block", screen(chartRows + ["", "      B --> C"]),
+      [reply(longerChart), "```\n    B --> C\n```"], [true]),
+
     // Rows that are not in a reply.
+    .init(
+      "a tool's output with its first row above the screen's top",
+      ["  Flow:", ""] + chartRows + ["", "\u{23FA} Finished."], [reply()], [false]),
+    .init(
+      "an interrupted tool's output with its first row above the screen's top",
+      ["  Flow:", ""] + chartRows + ["", "  \u{23BF}  Interrupted", "", "\u{276F} Go on"], [reply()], [false]),
+    .init(
+      "a reply with its first row above the screen's top",
+      ["  Flow:", ""] + chartRows + ["", "\u{273B} Worked for 2s"],
+      [reply()], [true]),
+    .init(
+      "a reply above the prompt box in Bash mode, with its first row above the screen's top",
+      ["  Flow:", ""] + chartRows + ["", rule, "!\u{A0}ls", rule], [reply()], [true]),
     .init(
       "the prompt box with only its closing rule on screen",
       ["  Flow:", ""] + chartRows + ["", rule, "  ? for shortcuts"], [reply()], [false]),
@@ -153,6 +179,16 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
     #expect(found.first?.isMermaid == true)
   }
 
+  /// Rows that Claude Code 2.1.358 drew.
+  @Test(arguments: [
+    ("\u{2722} Nucleating\u{2026}", true), ("\u{B7} Nucleating\u{2026} (12s · \u{2193} 340 tokens · thinking)", true),
+    ("* Running the tests\u{2026} (1s)", true), ("\u{273B} Worked for 12s · done 1:05 PM", false),
+    ("  \u{B7} Nucleating\u{2026}", false), ("\u{23FA} Waiting six seconds\u{2026}", false),
+  ])
+  func theSpinnerRowShowsThatClaudeWorks(row: String, works: Bool) {
+    #expect(TerminalBlocks.showsWork(rows: screen().dropLast() + [row, rule]) == works)
+  }
+
   /// Claude Code on a Linux host starts a message with another marker.
   @Test func aMessageCanStartWithTheMarkerOfAnotherSystem() {
     let rows = screen().map { $0.replacingOccurrences(of: "\u{23FA}", with: "\u{25CF}") }
@@ -174,7 +210,7 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
     (["  A mermaid chart"], false), (["  Finished."], false),
   ])
   func aRowWithTheLanguageAloneShowsMermaid(rows: [String], shows: Bool) {
-    #expect(TerminalBlocks.showsMermaid(rows: rows) == shows)
+    #expect(!TerminalBlocks.mermaidLabels(rows: rows).isEmpty == shows)
   }
 
   @Test(arguments: [("Finished.", true), ("\n Finished. \n", true), ("Finished", false), ("Older.", false)])

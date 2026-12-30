@@ -98,9 +98,11 @@ public struct BlockSources: Equatable, Sendable {
   var codes: [Code]
   /// The newest message without the white space around it.
   private var newest: String?
+  /// When the newest message was written, in ms since the epoch.
+  public private(set) var newestAt: Int64?
 
   /// `messages` are assistant message texts, newest first.
-  public init(messages: [String]) {
+  public init(messages: [String], newestAt: Int64? = nil) {
     var quotes: [Keyed] = []
     var codes: [Code] = []
     for message in messages {
@@ -116,6 +118,7 @@ public struct BlockSources: Equatable, Sendable {
     self.quotes = quotes
     self.codes = codes
     newest = messages.first.map(Self.trimmed)
+    self.newestAt = newestAt
   }
 
   /// Whether `reply` is the newest message, apart from the white space around it.
@@ -171,13 +174,22 @@ public enum TerminalBlocks {
     return found.sorted { $0.rows.lowerBound < $1.rows.lowerBound }
   }
 
-  /// Whether one of `rows` can be the language row of a Mermaid block.
-  public static func showsMermaid(rows: [String]) -> Bool {
-    screenRows(rows).contains { MarkdownBlock.isMermaid(trimmedEnd($0.drop(while: \.isWhitespace))) }
+  /// The `rows` that can be the language row of a Mermaid block.
+  public static func mermaidLabels(rows: [String]) -> [Int] {
+    let rows = screenRows(rows)
+    return rows.indices.filter { MarkdownBlock.isMermaid(trimmedEnd(rows[$0].drop(while: \.isWhitespace))) }
+  }
+
+  /// Whether `rows` show the row that Claude Code 2.1.358 draws below its messages while it works, such as
+  /// `✢ Nucleating… (3s · ↓ 20 tokens)`. After the turn the row is `✻ Worked for 3s`.
+  public static func showsWork(rows: [String]) -> Bool {
+    rows.contains { $0.range(of: #"^[·✢✳✶✻✽*] \S.*…( \(.*)?\s*$"#, options: .regularExpression) != nil }
   }
 
   /// Starts a message's first row, at column 0. Claude Code draws `⏺` on a Mac and `●` on another system.
   private static func startsMessage(_ row: String) -> Bool { row.first == "⏺" || row.first == "●" }
+
+  private static func startsToolOutput(_ row: String) -> Bool { row.drop(while: \.isWhitespace).first == "⎿" }
 
   /// Claude Code indents every row of a message but the first, which starts with a marker. A prompt, a spinner, and a
   /// rule of the prompt box start at column 0 too.
@@ -397,6 +409,7 @@ public enum TerminalBlocks {
     let isWhole = best.whole && best.isLabelled && !best.cut
     let canDraw =
       isMermaid && isWhole && isExact(best, screen: screen) && isInReply(best.rows, screen: screen)
+      && !canBeSeveral(codes.filter { !isBest($0.block) }, best.rows, screen: screen)
     return (
       best.rows,
       TerminalBlock(
@@ -422,15 +435,35 @@ public enum TerminalBlocks {
 
   /// Whether the block on `rows` can be in a reply. A prompt, an echoed user message, and a rule of the prompt box start
   /// at column 0 without a reply's marker, and `⎿` starts a tool's output. When the screen's top hides where the text
-  /// starts, the rule that closes the prompt box tells the prompt apart. The rule above the prompt has `❯` below it.
+  /// starts, the next row at column 0 or with `⎿` decides. Another message can follow a tool's output, so its marker rules a drawing
+  /// out. So does the rule that closes the prompt box. The rule above the prompt has `❯` below it, or `!` in Bash mode.
   private static func isInReply(_ rows: ClosedRange<Int>, screen: Screen) -> Bool {
     for row in screen.shown[...rows.lowerBound].reversed() {
-      if row.drop(while: \.isWhitespace).first == "⎿" { return false }
+      if startsToolOutput(row) { return false }
       if startsAtColumnZero(row) { return startsMessage(row) }
     }
     let below = screen.shown[(rows.upperBound + 1)...]
-    guard let edge = below.firstIndex(where: startsAtColumnZero), screen.shown[edge].first == "─" else { return true }
-    return edge < screen.last && screen.shown[edge + 1].hasPrefix("❯")
+    guard let edge = below.firstIndex(where: { startsAtColumnZero($0) || startsToolOutput($0) }) else { return true }
+    if startsToolOutput(screen.shown[edge]) { return false }
+    guard screen.shown[edge].first == "─" else { return !startsMessage(screen.shown[edge]) }
+    return edge < screen.last && ["❯", "!"].contains(screen.shown[edge + 1].first)
+  }
+
+  /// Whether `rows` can show two or more of `codes`, one below the other. A blank row between two fences looks like a
+  /// blank line of one block.
+  private static func canBeSeveral(_ codes: [BlockSources.Code], _ rows: ClosedRange<Int>, screen: Screen) -> Bool {
+    /// The rows where a block can start, after the blocks above it.
+    var starts: Set<Int> = [rows.lowerBound]
+    for row in rows where starts.contains(row) {
+      for match in codes.flatMap({ codeMatches($0, at: row, screen: screen) }) where match.whole && !match.isWrapped {
+        let end = match.rows.upperBound
+        if end == rows.upperBound { return true }
+        if end < rows.upperBound, let next = rows.first(where: { $0 > end && !screen.keys[$0].isEmpty }) {
+          starts.insert(next)
+        }
+      }
+    }
+    return false
   }
 
   /// Whether `rows` can be lines inside one of `codes`, with every other visible line of that code on the rows around

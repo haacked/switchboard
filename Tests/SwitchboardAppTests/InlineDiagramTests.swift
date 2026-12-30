@@ -402,6 +402,45 @@ extension HoveredPane {
     #expect(pane.drawsChart(label: 3))
   }
 
+  /// sbd still says that the turn is over, as after a Stop hook that made Claude go on.
+  @Test func aDrawingGivesWayWhileTheScreenShowsThatClaudeWorks() async throws {
+    let pane = try await drawnPane(FakeDiagrams(size: small))
+    defer { pane.view.showCopyButtons(nil) }
+
+    await pane.show(chartRows + ["", "\u{2722} Nucleating\u{2026} (3s)"], last: "Nucleating")
+    #expect(pane.drawings.isEmpty)
+
+    await pane.show(chartRows + ["", "\u{273B} Worked for 4s"], last: "Worked")
+    await settle { !pane.drawings.isEmpty }
+    #expect(pane.drawsChart(label: 2))
+  }
+
+  @Test func theButtonsOfAnotherConversationsBlocksHide() async throws {
+    let pane = try await drawnPane(FakeDiagrams(size: small))
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    overlay.mouseEntered(with: try pane.event(.mouseEntered, onRow: 3.5))
+    #expect(!overlay.button.isHidden)
+
+    overlay.turn.conversation = "next"
+    #expect(overlay.button.isHidden)
+  }
+
+  /// Swift calls the two spellings equal strings.
+  @Test func aRedrawWithAnotherSpellingOfALetterEndsTheDrawing() async throws {
+    let source = "graph LR\n  \u{C5} --> B"
+    let rows = ["\u{23FA} Flow:", "", "  mermaid", "  graph LR", "    \u{C5} --> B", "", "  Finished."]
+    let pane = await showPane(
+      FakeDiagrams(size: small), rows: rows, messages: ["Flow:\n\n```mermaid\n\(source)\n```\n\nFinished."])
+    defer { pane.view.showCopyButtons(nil) }
+    pane.view.copyOverlay?.turn = BlockSourcesFeed.Turn(finished: 1)
+    await settle { !pane.drawings.isEmpty }
+    try #require(!pane.drawings.isEmpty)
+
+    await pane.show(rows.map { $0.replacingOccurrences(of: "\u{C5}", with: "\u{212B}") }, last: "Finished.")
+    #expect(pane.drawings.isEmpty)
+  }
+
   @Test func returnHidesTheDrawingsForAWhile() async throws {
     let pane = try await drawnPane(FakeDiagrams(size: small))
     defer { pane.view.showCopyButtons(nil) }

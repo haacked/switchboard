@@ -503,6 +503,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     let fromSubagent = event.fromSubagent
     let tool = d["tool_name"]?.string ?? ""
     if !fromSubagent, let mode = d["permission_mode"]?.string { permissionMode = mode }
+    // Only `/resume` and `/clear` in the pane start a conversation in a claude that already sent a hook.
+    if event.kind == "SessionStart", hookSinceLaunch, d["source"]?.string != "compact" { replyEndedTurn = nil }
     if !fromSubagent, SessionFacts.hookKinds.contains(event.kind) {
       hookSinceLaunch = true
       // A stopped claude can send its SessionEnd after sbd recorded its end at the screen.

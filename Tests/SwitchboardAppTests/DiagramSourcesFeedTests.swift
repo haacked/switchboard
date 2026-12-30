@@ -41,12 +41,12 @@ private final class ReadFeed {
 
   /// Waits until the feed has read `count` times, and then long enough for a read that should not follow, while the
   /// screen refreshes as a pane's overlay does.
-  func settled(at count: Int) async {
-    feed.show(mermaid: true)
+  func settled(at count: Int, unmatched: Bool = false) async {
+    feed.show(mermaid: true, unmatched: unmatched)
     await settle { readCount >= count }
     let end = ContinuousClock.now + .milliseconds(100)
     while ContinuousClock.now < end {
-      feed.show(mermaid: true)
+      feed.show(mermaid: true, unmatched: unmatched)
       try? await Task.sleep(for: .milliseconds(5))
     }
   }
@@ -170,6 +170,67 @@ private final class Answers {
     #expect(feed.isCurrent)
   }
 
+  /// The transcript can get the second reply after sbd reports it.
+  @Test func aReadThatOnlyHasTheSameReplyOfTheTurnBeforeDoesNotCount() async {
+    var answers: [@MainActor @Sendable (BlockSources?) -> Void] = []
+    let feed = BlockSourcesFeed { answers.append($0) }
+    feed.fetchInterval = .milliseconds(10)
+    feed.retryIntervals = [.milliseconds(10)]
+    feed.turn = BlockSourcesFeed.Turn(finished: 1, reply: reply)
+    feed.show(mermaid: true)
+    answers[0](BlockSources(messages: [reply], newestAt: 100))
+    #expect(feed.isCurrent)
+
+    feed.turn.finished = 2
+    await settle { answers.count == 2 }
+    answers.last?(BlockSources(messages: [reply], newestAt: 100))
+    #expect(!feed.isCurrent)
+
+    await settle { answers.count == 3 }
+    #expect(answers.count == 3)
+    answers.last?(BlockSources(messages: [reply, reply], newestAt: 200))
+    #expect(feed.isCurrent)
+
+    // A dialog that opens and closes leaves the same reply.
+    feed.turn.finished = nil
+    feed.turn.finished = 2
+    await settle { answers.count == 4 }
+    answers.last?(BlockSources(messages: [reply, reply], newestAt: 200))
+    #expect(feed.isCurrent)
+  }
+
+  /// A read can lack messages before the last reply.
+  @Test func aBlockThatMatchesNothingUsesTheTurnsReads() async {
+    let reads = ReadFeed([.blocks])
+
+    await reads.settled(at: 4, unmatched: true)
+
+    #expect(reads.readCount == 4)
+    #expect(reads.feed.isCurrent)
+  }
+
+  @Test func anotherConversationDropsTheBlocks() async {
+    var answers: [@MainActor @Sendable (BlockSources?) -> Void] = []
+    let feed = BlockSourcesFeed { answers.append($0) }
+    feed.isHovered = true
+    feed.fetchInterval = .milliseconds(10)
+    feed.fetch()
+    answers[0](FeedRead.blocks.sources)
+    #expect(feed.sources == FeedRead.blocks.sources)
+    feed.fetch()
+    await settle { answers.count == 2 }
+    #expect(answers.count == 2)
+
+    feed.turn.conversation = "next"
+    #expect(feed.sources == BlockSources(messages: []))
+    answers.last?(FeedRead.blocks.sources)
+    #expect(feed.sources == BlockSources(messages: []))
+
+    // The pointer is still in the pane, so the hover buttons need the new blocks.
+    await settle { answers.count == 3 }
+    #expect(answers.count == 3)
+  }
+
   // MARK: - When the feed reads
 
   /// The read result, the blocks the feed held before it, and what it holds after.
@@ -182,7 +243,7 @@ private final class Answers {
     await reads.settled(at: 1)
     #expect(reads.readCount == 1)
 
-    reads.feed.turn.conversation = "next"
+    reads.feed.turn.finished = 2
     await reads.settled(at: 2)
 
     #expect((reads.feed.sources == FeedRead.blocks.sources) == holdsBlocks)

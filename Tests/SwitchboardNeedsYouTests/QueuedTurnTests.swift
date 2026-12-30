@@ -117,6 +117,10 @@ private let finishedReplies: [(name: String, events: [Event], finished: Int64?)]
       "a turn that goes on after its reply",
       [prompt, done, event("PreToolUse", 2, tool("Bash", ["command": "ls"])), event("idle", 3)], nil
     ),
+    (
+      "another conversation that `/resume` opened", [prompt, done, event("SessionStart", 2, ["source": "resume"])], nil
+    ),
+    ("a conversation that `/compact` shortened", [prompt, done, event("SessionStart", 2, ["source": "compact"])], 7),
     ("a claude that just started", [event("SessionStart", 1)], nil),
     ("a claude that sent no hook since its launch", [prompt, done, event("resumed", 2)], nil),
     (

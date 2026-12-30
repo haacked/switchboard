@@ -45,8 +45,9 @@ final class TerminalCopyOverlay: NSResponder {
     get { feed.turn }
     set {
       guard newValue != feed.turn else { return }
+      let sources = feed.sources
       feed.turn = newValue
-      place()
+      if feed.sources == sources { place() } else { refresh(rematching: true) }
     }
   }
   /// The drawings on screen.
@@ -70,8 +71,9 @@ final class TerminalCopyOverlay: NSResponder {
   private var pendingRefresh: (task: Task<Void, Never>, due: ContinuousClock.Instant)?
   private var rows: [String] = []
   private var blocks: [TerminalBlock] = []
-  /// Whether the rows show a Mermaid block and part of a dialog.
-  private var rowsShowDialog = false
+  /// Whether the rows show a Mermaid block, and part of a dialog or that Claude works. sbd can take a turn for finished
+  /// while it runs, as when a Stop hook made Claude go on or sbd missed the prompt.
+  private var rowsForbidDrawing = false
   /// The rows under the drawings, with the row above and below each block, on which a cell has a background color or is
   /// inverse. tmux and Claude Code draw a selection of their own that way, and SwiftTerm does not know of it.
   private var highlightedRows: Set<Int> = []
@@ -209,7 +211,8 @@ final class TerminalCopyOverlay: NSResponder {
     guard !stopped else { return }
     let terminal = host.terminal
     let screen = terminal.visibleRowsText(0..<terminal.terminalDimensions.rows)
-    let changed = screen != rows
+    // String equality calls two spellings of a letter equal, and Mermaid can draw them differently.
+    let changed = !screen.elementsEqual(rows) { $0.utf8.elementsEqual($1.utf8) }
     rows = screen
     if changed || rematching { rematch() }
     highlightedRows = readHighlightedRows()
@@ -241,10 +244,13 @@ final class TerminalCopyOverlay: NSResponder {
 
   /// Without a pointer in the pane, only a Mermaid block needs a match.
   private func rematch() {
-    let showsMermaid = TerminalBlocks.showsMermaid(rows: rows)
-    rowsShowDialog = showsMermaid && TerminalBlocks.showsDialog(rows: rows)
+    let labels = TerminalBlocks.mermaidLabels(rows: rows)
+    let showsMermaid = !labels.isEmpty
+    rowsForbidDrawing =
+      showsMermaid && (TerminalBlocks.showsWork(rows: rows) || TerminalBlocks.showsDialog(rows: rows))
     blocks = pointer != nil || showsMermaid ? TerminalBlocks.find(rows: rows, sources: feed.sources) : []
-    feed.show(mermaid: showsMermaid)
+    feed.show(
+      mermaid: showsMermaid, unmatched: !labels.allSatisfy { label in blocks.contains { $0.rows.contains(label) } })
   }
 
   /// Reads the screen first when output arrived since the last refresh.
@@ -269,7 +275,7 @@ final class TerminalCopyOverlay: NSResponder {
   /// No block can while a dialog is open. The matching rows can be part of a command that the user is about to approve,
   /// and a drawing leaves out the source's comments. A drawing would also hide a selection on the block's rows.
   private func drawable(_ block: TerminalBlock) -> InlineDiagrams.Block? {
-    guard feed.isCurrent, returnWait == nil, !rowsShowDialog, block.canDraw,
+    guard feed.isCurrent, returnWait == nil, !rowsForbidDrawing, block.canDraw,
       highlightedRows.isDisjoint(with: Self.drawnRows(block)),
       case .text(let source) = block.copy, let cellHeight, let area = area(of: block)
     else { return nil }

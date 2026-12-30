@@ -32,21 +32,33 @@ final class BlockSourcesFeed {
   var turn = Turn() {
     didSet {
       guard turn != oldValue else { return }
+      if turn.conversation != oldValue.conversation {
+        sources = BlockSources(messages: [])
+        if isHovered { fetch() }
+      }
       turnReads = 0
       hasReadTurn = false
       fetchNeeded()
     }
   }
   /// Whether `sources` holds the blocks of the agent's last reply, and no newer text is on screen. An older block could
-  /// otherwise match the first rows of a newer one. After a `/resume`, the last reply is not in the transcript, so this
-  /// is false until the next one.
+  /// otherwise match the first rows of a newer one.
   var isCurrent: Bool {
     guard turn.finished != nil, hasReadTurn else { return false }
+    // Two turns can end with the same text. The transcript then lacks the second reply until its newest message is
+    // another one.
+    if let used, used.finished != turn.finished, let newestAt = used.newestAt, newestAt == sources.newestAt {
+      return false
+    }
     return turn.reply.map(sources.isNewest) ?? true
   }
 
+  /// The reply that `sources` was last current for, and when its message was written.
+  private var used: (finished: Int64?, newestAt: Int64?)?
   /// Whether a Mermaid block is on screen.
   private var showsMermaid = false
+  /// Whether one of them matches no block of `sources`.
+  private var showsUnmatched = false
   /// Whether a read that started after `turn` last changed succeeded.
   private var hasReadTurn = false
   /// How many reads ended since `turn` last changed.
@@ -65,15 +77,17 @@ final class BlockSourcesFeed {
     pending = nil
   }
 
-  func show(mermaid: Bool) {
+  func show(mermaid: Bool, unmatched: Bool = false) {
     showsMermaid = mermaid
+    showsUnmatched = unmatched
     fetchNeeded()
   }
 
-  /// Whether the pane needs a read for a drawing. A block that no reply has, such as one in a file that Claude printed,
-  /// costs no further read once `sources` is current.
+  /// Whether the pane needs a read for a drawing. A read can miss messages although it has the last reply, so a block
+  /// that matches nothing asks for more reads too. One that no reply has, such as a block in a file that Claude printed,
+  /// uses up the turn's reads.
   private var needsRead: Bool {
-    showsMermaid && turn.finished != nil && !isCurrent && turnReads <= retryIntervals.count
+    showsMermaid && turn.finished != nil && (!isCurrent || showsUnmatched) && turnReads <= retryIntervals.count
   }
 
   private func fetchNeeded() {
@@ -123,7 +137,8 @@ final class BlockSourcesFeed {
         hasReadTurn = hasReadTurn || sources != nil
       }
       // A failed read says nothing about the transcript, so the blocks of the last one stay.
-      if let sources { self.sources = sources }
+      if let sources, readTurn.conversation == turn.conversation { self.sources = sources }
+      if isCurrent { used = (turn.finished, self.sources.newestAt) }
       if before != (self.sources, isCurrent) { onChange() }
       if fetchRequested {
         fetchRequested = false

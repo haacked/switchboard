@@ -179,14 +179,16 @@ private final class ShownContent<Content: View> {
   /// A render that never ends stops the web process, so a long list must not render what the user doesn't scroll to.
   @Test func aLongListRendersOnlyTheDiagramsInView() async throws {
     let sources = (1...12).map { "graph LR\n  E\($0) --> F\($0)" }
-    // A diagram that the renderer holds shows at once, so a diagram that doesn't show made no request.
-    for source in sources { _ = try await render(source) }
 
     let content = list(sources, maxSize: CGSize(width: 600, height: 150))
     await content.settled()
 
     #expect(!content.diagrams.isEmpty)
-    #expect(content.diagrams.count < sources.count)
+    // The renderer draws one diagram at a time, so this one ends after each that the list asked for.
+    _ = try await render("graph LR\n  E --> last")
+    let drawn = sources.filter { MermaidRenderer.shared.cached($0, dark: false) != nil }
+    #expect(!drawn.isEmpty)
+    #expect(drawn.count < sources.count)
     #expect(content.contentSize == CGSize(width: 600, height: 150))
   }
 

@@ -2381,7 +2381,9 @@ final class BoardModel: ObservableObject {
           "session": .string(session), "role": .string(ChatMessage.Role.assistant.rawValue),
           "limit": .number(Double(limit)),
         ])
-      let sources = messages.flatMap { $0.isEmpty ? nil : BlockSources(messages: $0.reversed().map(\.text)) }
+      let sources = messages.flatMap { messages in
+        messages.isEmpty ? nil : BlockSources(messages: messages.reversed().map(\.text), newestAt: messages.last?.t)
+      }
       Task { @MainActor in done(sources) }
     }
   }
