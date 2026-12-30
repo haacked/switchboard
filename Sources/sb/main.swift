@@ -1023,6 +1023,9 @@ let client = Client()
 let cliHost = ProcessInfo.processInfo.environment["SB_CLI_HOST"]
 /// The folder on the host that the host's `sb` ran in, or nil when this `sb` runs on this Mac.
 let cliCwd = cliHost == nil ? nil : ProcessInfo.processInfo.environment["SB_CLI_CWD"] ?? "/"
+/// The request id that the host's `sb` picked for `sb new`. The host's `sb` prints it when this `sb`'s output doesn't
+/// reach the host.
+let cliRequestId = cliHost == nil ? nil : ProcessInfo.processInfo.environment["SB_CLI_REQUEST_ID"]
 
 /// A nil `timeout` waits 60 s.
 func call(_ op: String, _ args: [String: JSON] = [:], timeout: TimeInterval? = nil) -> JSON {
@@ -1038,7 +1041,7 @@ func call(_ op: String, _ args: [String: JSON] = [:], timeout: TimeInterval? = n
 /// names the session that the start made. A command that has the flag gets only the error.
 func startSession(_ args: NewSession, repeating id: String?) -> JSON {
   var args = args
-  let sent = id ?? UUID().uuidString
+  let sent = id ?? cliRequestId ?? UUID().uuidString
   args.requestId = sent
   do {
     return try client.call("new", JSON(encoding: args).object ?? [:], timeout: 300)

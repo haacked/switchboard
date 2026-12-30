@@ -94,6 +94,7 @@ private func refusedShape(_ name: String) -> JSON {
   case "a place in uppercase": return cliArgs(["place": .string(String(repeating: "A", count: 32))])
   case "a place with a space": return cliArgs(["place": .string(String(repeating: "a", count: 31) + " ")])
   case "a place that is a number": return cliArgs(["place": 1])
+  case "a request id with a space": return cliArgs(["requestId": "r1 r2"])
   default: fatalError("no shape \(name)")
   }
 }
@@ -111,7 +112,7 @@ private let refusedShapes = [
   "a claudecode of 18 bytes in nine characters", "a claudecode with an escape", "a claudecode with a tab",
   "a claudecode with DEL", "a claudecode with a NUL", "a claudecode that is a number", "stdin that is not base64",
   "stdin that is a number", "stdin of 16 MiB and 1 byte", "a place of 31 hex digits", "a place in uppercase",
-  "a place with a space", "a place that is a number",
+  "a place with a space", "a place that is a number", "a request id with a space",
 ]
 
 /// Each shape at a limit that `HostCLIRequest.parse` takes, by name.
@@ -135,7 +136,8 @@ private let takenShapes = [
 ]
 
 /// What sbd takes from a host's `cli` request: an argv, the box's folder, and the optional session, `CLAUDECODE`,
-/// and stdin. Every other key, and every field outside its limits, fails the request before anything runs.
+/// stdin, place, and request id. Every other key, and every field outside its limits, fails the request before
+/// anything runs.
 @Suite struct HostCLIRequestTests {
   @Test func aRequestWithEveryFieldParsesToThoseFields() throws {
     let stdin = Data([0xFF, 0x00, 0x7B, 0x0A])
@@ -143,7 +145,9 @@ private let takenShapes = [
     let place = "0123456789abcdef0123456789abcdef"
 
     let request = try HostCLIRequest.parse(
-      cliArgs(["session": "s1a2b3", "claudecode": "1", "stdin": base64(stdin), "place": .string(place)]))
+      cliArgs([
+        "session": "s1a2b3", "claudecode": "1", "stdin": base64(stdin), "place": .string(place), "requestId": "r1",
+      ]))
 
     #expect(request.argv == ["ls", "--json"])
     #expect(request.cwd == "/home/u/worktrees/x")
@@ -151,6 +155,7 @@ private let takenShapes = [
     #expect(request.claudecode == "1")
     #expect(request.stdin == stdin)
     #expect(request.place == place)
+    #expect(request.requestId == "r1")
   }
 
   /// A box's shim forwards a set `CLAUDECODE` even when it is empty, and an empty one stays set.
@@ -160,13 +165,14 @@ private let takenShapes = [
     #expect(request.claudecode == "")
   }
 
-  @Test func aRequestWithOnlyArgvAndCwdHasNoSessionNoClaudecodeAndNoStdin() throws {
+  @Test func aRequestWithOnlyArgvAndCwdHasNoOtherField() throws {
     let request = try HostCLIRequest.parse(cliArgs())
 
     #expect(request.session == nil)
     #expect(request.claudecode == nil)
     #expect(request.stdin.isEmpty)
     #expect(request.place == nil)
+    #expect(request.requestId == nil)
   }
 
   /// argv reaches `execve` as words, so a word that a shell would read stays one word, as sent.
@@ -220,6 +226,17 @@ private let takenShapes = [
         "SB_HOME": "/Users/u/.sb/hosts/mini", "HOME": "/Users/u/.sb/hosts/mini", "SB_CLI_HOST": "mini",
         "SB_CLI_CWD": "/home/u/worktrees/x", "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8",
       ])
+  }
+
+  @Test func aRequestIdAddsOnlyItsOwnVariable() {
+    let environment = { (requestId: String?) in
+      HostCLI.environment(
+        hostHome: "/Users/u/.sb/hosts/mini", host: "mini", cwd: "/home/u/worktrees/x", session: "s1a2b3",
+        claudecode: "1", requestId: requestId)
+    }
+
+    #expect(environment("r1") == environment(nil).merging(["SB_CLI_REQUEST_ID": "r1"]) { $1 })
+    #expect(environment(nil)["SB_CLI_REQUEST_ID"] == nil)
   }
 
   /// `sb`'s refusals check only that `CLAUDECODE` is set, so an empty one from the box reaches `sb` set and empty.
