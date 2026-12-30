@@ -211,7 +211,7 @@ extension LifecycleWorldTests {
         #expect(sim.now - before >= 4000)
         #expect(deliveries(run, of: second) == ["pasting", "delivered"])
         #expect(run.world.link.missed == 0)
-        #expect(run.world.claude("s1")?.entered == ["Do \(second)"])
+        #expect(run.world.claude("s1")?.entered.map(\.text) == ["Do \(second)"])
         #expect(run.finish() == [])
         #expect(sim.harnessErrors == [])
       }
@@ -404,6 +404,33 @@ extension LifecycleWorldTests {
       #expect(history.changed == (drafts ? [1] : []))
       #expect(run.finish() == [])
       #expect(run.world.history["s1"]?.received == (drafts ? [first, second, second] : [first, second]))
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// The Enter of a paste gets lost, the user clears the box, and the Enter of the next paste of the message gets lost
+  /// too. The user's Enter then takes only the paste whose text is in the box, and claude submits only that one.
+  @Test func anEnterTakesOnlyThePasteInTheBox() throws {
+    let number = try number(of: "send-keys")
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idleOnTheHost(sim)
+      defer { run.close() }
+      run.perform([
+        LifecycleStep(.send, 2, .loseAnswer(number, ran: false, .timeout)), LifecycleStep(.advance(milliseconds: 4000)),
+        LifecycleStep(
+          action: .clearBox, session: 1, token: 9, fault: .loseAnswer(1, ran: false, .timeout), command: "send-keys",
+          gap: 5000),
+      ])
+      let claude = try #require(run.world.claude("s1"))
+      try #require(claude.box == "Do \(second)")
+      let pastes = { run.world.history["s1"]?.launches.last?.pastes ?? [] }
+      #expect(pastes().map(\.inBox) == [false, true])
+      run.world.pressEnter(claude, byUser: true)
+      #expect(pastes().map { $0.entered?.byUser } == [nil, true])
+      #expect(pastes().map(\.inBox) == [false, false])
+      #expect(pastes().map(\.submitted) == [false, false])
+      run.world.submit(claude)
+      #expect(pastes().map(\.submitted) == [false, true])
       #expect(sim.harnessErrors == [])
     }
   }

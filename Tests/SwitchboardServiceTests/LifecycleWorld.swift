@@ -17,6 +17,15 @@ enum SimScreen: String, CaseIterable, Sendable {
   case box, blank, unknown, trust
 }
 
+/// A prompt that an Enter sent to claude.
+struct SimPrompt: Equatable {
+  var text: String
+  /// Whether the user pressed that Enter on text that held a draft of their own.
+  var changed = false
+  /// The places in the launch's `pastes` of the pastes that the Enter took out of the box.
+  var pastes: [Int] = []
+}
+
 /// One claude process and what it holds.
 final class SimClaude {
   let pid: Int
@@ -29,7 +38,7 @@ final class SimClaude {
   /// The text in its prompt box.
   var box = ""
   /// The prompts that Enter sent and that it has not submitted.
-  var entered: [String] = []
+  var entered: [SimPrompt] = []
   var reported = false
   var inTurn = false
   var ending = false
@@ -39,8 +48,6 @@ final class SimClaude {
   var next: (step: OwnStep, timer: Int)?
   /// The tokens that the user cleared from the box since the last paste.
   var cleared: [String] = []
-  /// The prompts that the user submitted with their own draft in the text.
-  var edited: Set<String> = []
   /// The number of the job that last read its prompt box while the box was empty.
   var emptyBoxReader: Int?
 
@@ -65,11 +72,13 @@ final class SimClaude {
   }
 
   /// The tokens that it has and has not submitted.
-  var unsubmitted: [String] { ([launchPrompt, box].compactMap { $0 } + entered).flatMap(MessageToken.all) }
+  var unsubmitted: [String] {
+    ([launchPrompt, box].compactMap { $0 } + entered.map(\.text)).flatMap(MessageToken.all)
+  }
 
   /// The tokens that it took and submits once the user clears its screen. Text in the box still needs an Enter.
   var awaitsTheUser: [String] {
-    screen == .box ? [] : ([launchPrompt].compactMap { $0 } + entered).flatMap(MessageToken.all)
+    screen == .box ? [] : ([launchPrompt].compactMap { $0 } + entered.map(\.text)).flatMap(MessageToken.all)
   }
 
   /// The shortest line that sbd takes for a rule. sbd's search for the prompt box takes much longer on a wide one.
@@ -166,10 +175,10 @@ struct SimHistory {
   struct Launch {
     /// The tokens in its arguments.
     var prompt: [String] = []
-    /// Whether its arguments held a prompt, with or without a token.
-    var hasPrompt = false
     /// `--session-id` or `--resume`.
     var flag = ""
+    /// Whether the sbd that started it held the session as started at that moment, or nil when no sbd started it.
+    var startKnown: Bool?
     var pid = 0
     /// The tokens that sbd pasted into it.
     var pasted: [String] = []
@@ -206,10 +215,14 @@ struct SimHistory {
     var decided: Int64
     /// Whether sbd had just read the box and found it empty.
     var readEmpty: Bool
+    /// Whether its text is in the prompt box. An Enter takes it out, and so does the user who clears the box.
+    var inBox = true
     /// When an Enter took it out of the box, and whether the user pressed it.
     var entered: (t: Int64, byUser: Bool)?
     /// Whether the user pressed that Enter on text that they had changed.
     var changed = false
+    /// Whether claude submitted the prompt that the Enter made of it.
+    var submitted = false
     /// Whether sbd pressed Enter only after claude had ended with the text in its box. tmux takes keys for a dead pane.
     var enteredTooLate = false
   }
@@ -264,7 +277,10 @@ final class LifecycleWorld: @unchecked Sendable {
   /// Takes each hook that a claude runs.
   var hook: (SimHook) -> Void = { _ in }
   /// What sbd learns once it gets the answer of the command that runs.
-  private var sightings: [() -> Void] = []
+  private var sightings: [(session: String, show: () -> Void)] = []
+  /// The sbd whose command runs and whether it sent the command on its state queue, or nil when a test runs the
+  /// command.
+  private var sender: (sbd: SimSbd, onStateQueue: Bool)?
 
   init(_ sim: Simulation, liveCap: Int?, hosted: Set<String>) throws {
     self.sim = sim
@@ -375,8 +391,9 @@ final class LifecycleWorld: @unchecked Sendable {
     let pid = pid()
     history[session, default: SimHistory()].launches.append(
       SimHistory.Launch(
-        prompt: MessageToken.all(in: prompt ?? ""), hasPrompt: prompt?.isEmpty == false, flag: words[flag], pid: pid,
-        began: sim.now))
+        prompt: MessageToken.all(in: prompt ?? ""), flag: words[flag],
+        startKnown: sender.flatMap { $0.sbd.holdsAsStarted(session, onStateQueue: $0.onStateQueue) },
+        pid: pid, began: sim.now))
     let launch = history[session]!.launches.count
     // claude refuses `--resume` without a transcript and `--session-id` with one, as
     // `IntegrationTests/Fixtures/claude-stub` does. It prints one line and exits before it draws a screen or runs a hook.
@@ -473,9 +490,9 @@ final class LifecycleWorld: @unchecked Sendable {
   /// Submits the launch's prompt, or else the oldest text that Enter sent.
   func submit(_ claude: SimClaude) {
     guard claude.reported, !claude.ending, !claude.inTurn else { return }
-    let prompt: String
+    let prompt: SimPrompt
     if let launch = claude.launchPrompt {
-      prompt = launch
+      prompt = SimPrompt(text: launch)
       claude.launchPrompt = nil
     } else if !claude.entered.isEmpty {
       prompt = claude.entered.removeFirst()
@@ -484,16 +501,17 @@ final class LifecycleWorld: @unchecked Sendable {
     }
     claude.inTurn = true
     claude.steps += 1
-    let tokens = MessageToken.all(in: prompt)
+    let tokens = MessageToken.all(in: prompt.text)
     let place = history[claude.session]!.received.count
     history[claude.session]!.received += tokens
-    if claude.edited.contains(prompt) {
-      history[claude.session]!.changed.formUnion(place..<place + tokens.count)
+    if prompt.changed { history[claude.session]!.changed.formUnion(place..<place + tokens.count) }
+    note(claude) { launch in
+      launch.submits.append((sim.now, prompt.text))
+      for i in prompt.pastes { launch.pastes[i].submitted = true }
     }
-    note(claude) { $0.submits.append((sim.now, prompt)) }
     note(claude.session, "submit \(tokens.joined(separator: ","))")
-    appendTranscript(claude, prompt)
-    run(payload(claude, "UserPromptSubmit", ["prompt": .string(prompt)]), of: claude)
+    appendTranscript(claude, prompt.text)
+    run(payload(claude, "UserPromptSubmit", ["prompt": .string(prompt.text)]), of: claude)
     workSoon(claude)
   }
 
@@ -581,7 +599,7 @@ final class LifecycleWorld: @unchecked Sendable {
   /// Notes that sbd ends the claude. A claude that sbd ends twice was stopped the first time.
   private func noteStop(_ claude: SimClaude) {
     note(claude) { $0.stoppedAt = $0.stoppedAt ?? sim.now }
-    sightings.append { [self] in noteEndSeen(claude.session, claude.launch - 1) }
+    sightings.append((claude.session, { [self] in noteEndSeen(claude.session, claude.launch - 1) }))
   }
 
   private func noteEnd(_ claude: SimClaude) {
@@ -593,7 +611,7 @@ final class LifecycleWorld: @unchecked Sendable {
   private func noteRead(of computer: SimComputer) {
     for id in history.keys where self.computer(of: id) === computer {
       for i in history[id]!.launches.indices where history[id]!.launches[i].ended != nil {
-        sightings.append { [self] in noteEndSeen(id, i) }
+        sightings.append((id, { [self] in noteEndSeen(id, i) }))
       }
     }
   }
@@ -602,11 +620,20 @@ final class LifecycleWorld: @unchecked Sendable {
     if history[session]!.launches[launch].endSeen == nil { history[session]!.launches[launch].endSeen = sim.now }
   }
 
-  /// Takes what the commands since the last call showed. `apply` applies it, because sbd got the answer.
-  func takeSightings() -> (_ apply: Bool) -> Void {
+  /// Takes what the commands since the last call showed. The result applies what `uses` accepts, by the session that
+  /// it is about, because sbd used that part of the answer.
+  func takeSightings() -> (_ uses: (String) -> Bool) -> Void {
     let seen = sightings
     sightings = []
-    return { if $0 { for sighting in seen { sighting() } } }
+    return { uses in for sighting in seen where uses(sighting.session) { sighting.show() } }
+  }
+
+  /// Runs `body`, which runs a command that `sbd` sent. A host can run the command later, while its caller still waits.
+  func sent<T>(by sbd: SimSbd, onStateQueue: Bool, _ body: () -> T) -> T {
+    let outer = sender
+    sender = (sbd, onStateQueue)
+    defer { sender = outer }
+    return body()
   }
 
   // MARK: Commands
@@ -748,9 +775,7 @@ final class LifecycleWorld: @unchecked Sendable {
       guard let pane else { return refuse("can't find pane: \(name ?? "")") }
       guard let claude = pane.claude else { return answer() }
       if pane.dead {
-        note(claude) {
-          for i in $0.pastes.indices where $0.pastes[i].entered == nil { $0.pastes[i].enteredTooLate = true }
-        }
+        note(claude) { for i in $0.pastes.indices where $0.pastes[i].inBox { $0.pastes[i].enteredTooLate = true } }
       } else {
         pressEnter(claude)
       }
@@ -760,12 +785,16 @@ final class LifecycleWorld: @unchecked Sendable {
       if let claude = pane.claude, !pane.dead {
         let screen = claude.screen
         if screen == .box, claude.box.isEmpty { claude.emptyBoxReader = sim.running?.number }
-        sightings.append { [self] in
-          note(claude) {
-            if screen == .trust { ($0.trustRead, $0.boxRead) = (true, nil) }
-            if screen == .box, $0.boxRead == nil { $0.boxRead = sim.now }
-          }
-        }
+        sightings.append(
+          (
+            claude.session,
+            { [self] in
+              note(claude) {
+                if screen == .trust { ($0.trustRead, $0.boxRead) = (true, nil) }
+                if screen == .box, $0.boxRead == nil { $0.boxRead = sim.now }
+              }
+            }
+          ))
       }
       return answer(text(of: pane) + "\n")
     case "display-message":
@@ -802,14 +831,15 @@ final class LifecycleWorld: @unchecked Sendable {
     switch claude.screen {
     case .box:
       let changes = byUser && claude.box.contains(LifecycleRun.draft)
-      if changes { claude.edited.insert(claude.box) }
-      if !claude.box.isEmpty { claude.entered.append(claude.box) }
+      var pastes: [Int] = []
       note(claude) { launch in
-        for i in launch.pastes.indices
-        where launch.pastes[i].entered == nil && claude.box.contains(launch.pastes[i].text) {
+        for i in launch.pastes.indices where launch.pastes[i].inBox {
+          launch.pastes[i].inBox = false
           (launch.pastes[i].entered, launch.pastes[i].changed) = ((sim.now, byUser), changes)
+          pastes.append(i)
         }
       }
+      if !claude.box.isEmpty { claude.entered.append(SimPrompt(text: claude.box, changed: changes, pastes: pastes)) }
       // The text of this paste was gone when its own Enter came.
       if !byUser { history[claude.session]!.cleared.formUnion(claude.cleared) }
       claude.box = ""
@@ -829,6 +859,7 @@ final class LifecycleWorld: @unchecked Sendable {
     guard claude.screen == .box else { return }
     claude.cleared += MessageToken.all(in: claude.box)
     claude.box = ""
+    note(claude) { for i in $0.pastes.indices { $0.pastes[i].inBox = false } }
   }
 
   private static func sessionName(_ target: String) -> String {

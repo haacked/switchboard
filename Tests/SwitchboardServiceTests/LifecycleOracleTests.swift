@@ -115,9 +115,9 @@ extension LifecycleRun {
       run.world.pressEnter(claude, byUser: true)
       run.world.submit(claude)
       run.world.endTurn(claude)
-      claude.entered.append("Do \(first)")
+      claude.entered.append(SimPrompt(text: "Do \(first)"))
       run.world.submit(claude)
-      if waits { claude.entered.append("Do \(first)") }
+      if waits { claude.entered.append(SimPrompt(text: "Do \(first)")) }
     }
   }
 
@@ -188,7 +188,7 @@ extension LifecycleRun {
       run.claude("s1") { claude in
         run.world.reportStart(claude)
         run.world.submit(claude)
-        claude.entered.append("Do \(first)")
+        claude.entered.append(SimPrompt(text: "Do \(first)"))
         run.world.endTurn(claude)
         run.world.submit(claude)
       }
@@ -216,8 +216,8 @@ extension LifecycleRun {
     run.perform([LifecycleStep(.send, 2)])
     run.advance(seconds: 1)
     let claude = run.world.claude("s1")!
-    #expect(claude.entered == ["Do \(second)"])
-    claude.box = claude.entered.removeFirst()
+    #expect(claude.entered.map(\.text) == ["Do \(second)"])
+    claude.box = claude.entered.removeFirst().text
     #expect(run.events("s1").last { $0.kind == "delivered" }?.data["text"]?.string == "Do \(second)")
     return run
   }
@@ -776,6 +776,82 @@ extension LifecycleRun {
     }
   }
 
+  /// `RemoteSite.stopClaude` lists the host's panes before it sends the signal, and sbd installs nothing from that list.
+  @Test func aStopOnTheHostShowsOnlyTheEndOfItsOwnClaude() throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim, sessions: 2, hosted: [1, 2])
+      defer { run.close() }
+      run.perform([
+        LifecycleStep(action: .send, session: 1, token: 1), LifecycleStep(action: .send, session: 2, token: 2),
+        LifecycleStep(action: .reportStart, session: 1, token: 9),
+        LifecycleStep(action: .reportStart, session: 2, token: 9),
+        LifecycleStep(action: .tick, session: 1, token: 9, gap: 1000),
+      ])
+      let service = try #require(run.service)
+      let seen = { (id: String) in run.world.history[id]!.launches[0].endSeen }
+      run.world.end(try #require(run.world.claude("s1")), reports: false)
+      let pid = try #require(run.world.claude("s2")?.pid)
+      try service.queue.sync { try service.stopClaude("s2", pid) }
+      #expect(run.world.faults.missed == [])
+      #expect(seen("s2") != nil)
+      #expect(seen("s1") == nil)
+      run.perform([LifecycleStep(action: .tick, session: 1, token: 9, gap: 1000)])
+      #expect(seen("s1") != nil)
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// A read of the panes that sbd drops shows no end. sbd drops one whose connection closed before the caller went on.
+  /// `Service.install(_:onSite:)` drops one that began before sbd last started a pane on the host or before the read
+  /// that sbd holds, and shows a claude as running whose start sbd heard after the read began.
+  @Test(arguments: [
+    "nothing", "the shell closes", "sbd starts a pane", "sbd takes a later read", "sbd hears the start",
+  ])
+  func aReadOfThePanesThatSbdDropsShowsNoEnd(_ during: String) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun(sim, sessions: 2, hosted: [1, 2])
+      defer { run.close() }
+      run.perform([
+        LifecycleStep(action: .send, session: 1, token: 1), LifecycleStep(action: .send, session: 2, token: 2),
+        LifecycleStep(action: .reportStart, session: 1, token: 9),
+        LifecycleStep(action: .reportStart, session: 2, token: 9),
+        LifecycleStep(action: .tick, session: 1, token: 9, gap: 1000),
+      ])
+      let service = try #require(run.service)
+      let host = run.world.host
+      let shell = try #require(run.world.link.shell)
+      run.world.end(try #require(run.world.claude("s1")), reports: false)
+      let read = [
+        "/bin/sh", "-c", RemoteSite.readScript, "sb", host.tmuxPath, "\(host.sbFolder)/tmux.sock",
+        "\(host.sbFolder)/tmux.conf", TerminalHost.paneFormat,
+      ]
+      sim.atWait = {
+        sim.atWait = nil
+        run.sbd?.sleep(microseconds: 3_000_000)
+        switch during {
+        case "the shell closes": shell.close()
+        case "sbd starts a pane": service.queue.sync { service.markStarting(Service.paneName("s2", .claude)) }
+        case "sbd takes a later read":
+          service.queue.sync {
+            var later = Service.Snapshot()
+            later.taken = sim.now
+            service.install(later, onSite: LifecycleWorld.hostKey)
+          }
+        case "sbd hears the start": service.queue.sync { service.noteStartOnHost("s1") }
+        default: break
+        }
+      }
+      nonisolated(unsafe) var answer: RemoteResult?
+      run.world.faults.during(.loseAnswer(1, ran: true, .silence(milliseconds: 2000))) {
+        answer = try? shell.run(read, env: nil, input: nil, timeout: 5, deadline: 8)
+      }
+      #expect(answer?.status == 0)
+      #expect(run.world.link.missed == (during == "the shell closes" ? 1 : 0))
+      #expect((run.world.history["s1"]!.launches[0].endSeen != nil) == (during == "nothing"))
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
   @Test func aMessageThatWentBackToTheQueueIsNotLeftToTheUser() throws {
     for goesBack in [true, false] {
       try Simulation.onItsThread { sim in
@@ -1009,7 +1085,7 @@ extension LifecycleRun {
           run.world.submit(claude)
           run.world.endTurn(claude)
           if receivers.contains(n) {
-            claude.entered.append(text)
+            claude.entered.append(SimPrompt(text: text))
             run.world.submit(claude)
             run.world.endTurn(claude)
           }
@@ -1025,15 +1101,17 @@ extension LifecycleRun {
   }
 
   /// Each letter is one prompt with the message that claude submitted, in order: `C` with the user's draft after the
-  /// user's Enter, and `O` the original. With `waits`, one more copy waits for claude. sbd pastes the original again
-  /// after a `C` on a host, and the user can change that text too.
+  /// user's Enter, `S` the same text after sbd's Enter, and `O` the original. With `waits`, one more copy waits for
+  /// claude. sbd pastes the original again after a `C` on a host, and the user can change that text too. The user can
+  /// also type the draft before sbd presses Enter on that paste, which gives an `S`.
   @Test(arguments: [
     ("C", true, false, false), ("CO", true, false, false), ("CCO", true, false, false), ("C", true, true, false),
     ("CC", true, true, false), ("O", true, false, false), ("CC", true, false, false), ("CCC", true, false, false),
     ("OC", true, false, true), ("COC", true, false, true), ("COO", true, false, true), ("OCO", true, false, true),
     ("O", true, true, true), ("CO", true, true, true), ("OC", true, true, true),
     ("C", false, false, false), ("CO", false, false, true), ("OC", false, false, true), ("C", false, true, true),
-    ("CC", false, false, true),
+    ("CC", false, false, true), ("CS", true, false, false), ("CSO", true, false, true), ("CSS", true, false, true),
+    ("SC", true, false, true),
   ])
   func aChangedPromptIsNoCopyBeforeAnotherPromptOfItsMessage(
     _ prompts: String, hosted: Bool, waits: Bool, violates: Bool
@@ -1047,16 +1125,16 @@ extension LifecycleRun {
         run.world.reportStart(claude)
         claude.launchPrompt = nil
         for prompt in prompts {
-          if prompt == "C" {
+          if prompt != "O" {
             claude.box = "Do \(first)" + LifecycleRun.draft
-            run.world.pressEnter(claude, byUser: true)
+            run.world.pressEnter(claude, byUser: prompt == "C")
           } else {
-            claude.entered.append("Do \(first)")
+            claude.entered.append(SimPrompt(text: "Do \(first)"))
           }
           run.world.submit(claude)
           run.world.endTurn(claude)
         }
-        if waits { claude.entered.append("Do \(first)") }
+        if waits { claude.entered.append(SimPrompt(text: "Do \(first)")) }
       }
       let history = try #require(run.world.history["s1"])
       #expect(history.received.count == prompts.count)
@@ -1088,7 +1166,7 @@ extension LifecycleRun {
         run.world.submit(claude)
         run.world.endTurn(claude)
         if again {
-          claude.entered.append("Do \(first)")
+          claude.entered.append(SimPrompt(text: "Do \(first)"))
           run.world.submit(claude)
         }
       }

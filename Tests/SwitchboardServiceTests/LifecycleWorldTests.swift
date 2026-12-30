@@ -158,6 +158,44 @@ import Testing
     }
   }
 
+  /// The world notes at each launch whether sbd held the session as started when tmux started claude.
+  @Test func aLaunchTellsWhetherSbdHeldTheSessionAsStarted() throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idle(sim)
+      defer { run.close() }
+      run.perform([LifecycleStep(.stop), LifecycleStep(.advance(milliseconds: 1000)), LifecycleStep(.send, 2)])
+      let mac = run.world.mac
+      let server = ["-S", "\(mac.sbFolder)/tmux.sock", "-f", "\(mac.sbFolder)/tmux.conf"]
+      #expect(
+        run.world.run(mac.tmuxPath, server + ["respawn-pane", "-k", "-t", "s1-claude"], input: nil, on: mac).status == 0
+      )
+      #expect(run.world.history["s1"]?.launches.map(\.startKnown) == [false, true, nil])
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
+  /// tmux takes an Enter for a dead pane. That Enter comes too late only for a paste whose text was still in the box.
+  @Test(arguments: [false, true]) func anEnterForADeadPaneIsTooLateOnlyForAPasteInTheBox(cleared: Bool) throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idle(sim)
+      defer { run.close() }
+      let mac = run.world.mac
+      let server = ["-S", "\(mac.sbFolder)/tmux.sock", "-f", "\(mac.sbFolder)/tmux.conf"]
+      let tmux = { (args: [String], input: Data?) in
+        run.world.run(mac.tmuxPath, server + args, input: input, on: mac).status
+      }
+      let claude = try #require(run.world.claude("s1"))
+      #expect(tmux(["load-buffer", "-b", "sb-s1-claude", "-"], Data("Do \(first)".utf8)) == 0)
+      #expect(tmux(["paste-buffer", "-d", "-p", "-b", "sb-s1-claude", "-t", "=s1-claude:"], nil) == 0)
+      try #require(claude.box == "Do \(first)")
+      if cleared { run.world.clearBox(claude) }
+      run.world.end(claude, reports: false)
+      #expect(tmux(["send-keys", "-t", "=s1-claude:", "Enter"], nil) == 0)
+      #expect(run.world.history["s1"]?.launches[0].pastes.map(\.enteredTooLate) == [!cleared])
+      #expect(sim.harnessErrors == [])
+    }
+  }
+
   /// claude refuses a flag that doesn't fit its conversation, as `IntegrationTests/Fixtures/claude-stub` does.
   @Test(arguments: [
     ("--session-id", false, true, true), ("--resume", false, true, false), ("--session-id", true, true, false),

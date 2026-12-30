@@ -288,11 +288,15 @@ private struct KnownSequence: Sendable, CustomTestStringConvertible {
     #expect(evidence.known(outcome.violations[i]) == nil)
   }
 
-  /// sbd pastes 1.5 seconds after the newest start that it knows, into a claude that it takes for running.
-  @Test(arguments: otherStarts) private func aPasteBeforeClaudeSettledMatchesNoRecord(_ bug: OtherEvidence) throws {
-    let (before, after) = try bug.known()
-    #expect(before == bug.sequence?.known)
-    #expect(after == nil)
+  /// After the store refused a write of a session, a match for that session no longer checks whether sbd was allowed to
+  /// paste, launch or stop, until sbd restarts. For a pause, the check comes back only with the next stored pause or
+  /// resume.
+  @Test(arguments: refusedWrites) private func afterARefusedWriteAMatchChecksNoRuleOfTheLog(
+    _ trace: OtherEvidence
+  ) throws {
+    let (before, after) = try trace.known()
+    #expect(before == trace.sequence?.known)
+    #expect(after == before)
   }
 
   /// sbd without another bug leaves this evidence too, because it knew more or less than its log says.
@@ -421,16 +425,33 @@ private let otherBugs = [
   OtherEvidence(testDescription: "sbd picked --session-id after a refused save and no restart", seed: 2_000_397) {
     $0.restarts = []
   },
-  OtherEvidence(testDescription: "sbd picked --session-id, and the store had the start at the restart", seed: 2_000_397)
-  {
-    $0.each { $0.unstartedAt = [] }
+  OtherEvidence(testDescription: "sbd picked --session-id while it held the session as started", seed: 2_000_397) {
+    $0.eachLaunch { $0.startKnown = true }
   },
-  OtherEvidence(testDescription: "sbd picked --session-id for its second claude since the restart", seed: 2_000_397) {
+  OtherEvidence(testDescription: "a claude with --session-id that no sbd started", seed: 2_000_397) {
+    $0.eachLaunch { $0.startKnown = nil }
+  },
+  OtherEvidence(testDescription: "a claude that still runs holds the message", seed: 2_000_397) {
+    $0.each { $0.unsubmitted = [MessageToken.text(36)] }
+  },
+  OtherEvidence(
+    testDescription: "a launch during the pause that left no event, whose claude refused its flag", seed: 2_000_397
+  ) {
     $0.each { s in
-      guard let refused = s.history.launches.last, refused.refused else { return }
-      var earlier = SimHistory.Launch()
-      earlier.began = refused.began - 1
-      s.history.launches.insert(earlier, at: s.history.launches.count - 1)
+      s.removeTheLastLaunchsEvents()
+      let began = s.history.launches.last?.began ?? 0
+      s.log.append(s.event("paused", began - 1, id: (s.log.map(\.id).max() ?? 0) + 1))
+    }
+  },
+  OtherEvidence(
+    testDescription: "a launch ahead of a queued message that left no event, whose claude refused its flag",
+    seed: 2_000_397
+  ) {
+    $0.each { s in
+      s.removeTheLastLaunchsEvents()
+      let began = s.history.launches.last?.began ?? 0
+      let data: JSON = ["delivery": "queued", "text": "Do another thing"]
+      s.log.append(s.event("sent", began - 1, id: (s.log.map(\.id).max() ?? 0) + 1, data))
     }
   },
   OtherEvidence(testDescription: "a launch during the pause whose claude refused its flag", seed: 2_000_397) {
@@ -477,12 +498,6 @@ private let otherBugs = [
   OtherEvidence(testDescription: "a paste during a turn", seed: 1_000_448) {
     $0.each { $0.insert("UserPromptSubmit", at: $0.decided, before: "pasting") }
   },
-  OtherEvidence(testDescription: "a paste during the turn after one whose `Stop` the store refused", seed: 1_000_448) {
-    $0.each { s in
-      s.insert("UserPromptSubmit", at: s.decided - 2, before: "pasting")
-      s.strikes.append(SimStrike(t: s.decided - 2, effect: "refused Stop"))
-    }
-  },
   OtherEvidence(testDescription: "a paste during a turn whose end sbd forgot at a restart", seed: 1_000_448) {
     $0.each { s in
       s.insert("UserPromptSubmit", at: s.decided - 3, before: "pasting")
@@ -490,19 +505,17 @@ private let otherBugs = [
     }
     $0.restarts = $0.sessions.values.map { $0.decided - 1 }
   },
-  OtherEvidence(testDescription: "a paste during a turn whose end waits in a host's spool", seed: 1_000_448) {
-    $0.each { s in
-      s.isHosted = true
-      s.insert("UserPromptSubmit", at: s.decided - 2, before: "pasting")
-      s.strikes.append(SimStrike(t: s.decided - 1, effect: "refused Stop"))
-    }
-  },
   OtherEvidence(testDescription: "a paste before claude's start", seed: 1_000_448) { $0.remove("SessionStart") },
   OtherEvidence(testDescription: "a paste just under 1.5 seconds after claude's start", seed: 1_000_448) {
     $0.each { s in s.move("SessionStart", to: s.decided - 1499) }
   },
   OtherEvidence(testDescription: "a paste after claude's end", seed: 1_000_448) {
     $0.each { $0.insert("SessionEnd", at: $0.decided, before: "pasting") }
+  },
+  OtherEvidence(testDescription: "a refused start that a restart dropped", seed: 1_000_448) {
+    var start: Int64 = 0
+    $0.each { start = $0.refuseStart() }
+    $0.restarts.append(start + 1)
   },
   OtherEvidence(testDescription: "a paste just under 10 seconds after another", seed: 1_000_448) {
     $0.each { $0.addPaste(decided: 9999, recorded: 9000) }
@@ -521,34 +534,32 @@ private let otherBugs = [
       s.history.launches[0].pastes[0].decided = start + 9999
     }
   },
-  OtherEvidence(testDescription: "a paste after a pause that the store refused", seed: 1_000_448) {
-    $0.each { $0.strikes.append(SimStrike(t: $0.decided - 1, effect: "refused paused")) }
-  },
-  OtherEvidence(testDescription: "a paste after a pause that the store refused and a restart", seed: 1_000_448) {
-    $0.each { $0.strikes.append(SimStrike(t: $0.decided - 10, effect: "refused paused")) }
-    $0.restarts = $0.sessions.values.map { $0.decided - 5 }
-  },
-  OtherEvidence(testDescription: "a paste after a resume and a later pause that the store refused", seed: 1_000_448) {
-    $0.each { s in
-      s.insert("unpaused", at: s.decided - 20, before: "pasting")
-      s.strikes.append(SimStrike(t: s.decided - 10, effect: "refused paused"))
-    }
-  },
-  OtherEvidence(testDescription: "a launch after a pause that the store refused", seed: 1_001_334) {
-    $0.each { s in
-      guard let start = s.log.first(where: { $0.kind == "started" || $0.kind == "resumed" }) else { return }
-      s.strikes.append(SimStrike(t: start.t - 1, effect: "refused paused"))
-    }
-  },
-  OtherEvidence(testDescription: "a paste 5 seconds after a refused start of a prompt's launch", seed: 1_000_448) {
-    $0.pasteAfterAPromptsLaunch(refusedStart: 15_000)
+  OtherEvidence(
+    testDescription: "a paste into a box that sbd did not find empty, after a refused write", seed: 1_000_448
+  ) {
+    $0.eachLaunch { for i in $0.pastes.indices { $0.pastes[i].readEmpty = false } }
+    $0.each { $0.strikes.append(SimStrike(t: $0.decided - 1, effect: "refused Stop")) }
   },
   OtherEvidence(
-    testDescription: "a paste just under 10 seconds after a prompt's launch that the store refused",
-    seed: 1_000_448
-  ) { $0.refuseTheLaunch(withPrompt: true) },
-  OtherEvidence(testDescription: "a stop for the live cap after another message's refused `requeued`", seed: 1_000_113)
-  { $0.pasteBeforeTheStop(of: "Do another thing", requeuedAfter: 1) },
+    testDescription: "a paste during a pause that the store took after one that it refused", seed: 1_000_448
+  ) {
+    $0.each { s in
+      s.strikes.append(SimStrike(t: s.decided - 20, effect: "refused paused"))
+      s.insert("paused", before: "pasting")
+    }
+  },
+  OtherEvidence(
+    testDescription: "a launch ahead of a queued message after a refused write and a restart", seed: 1_001_334
+  ) { evidence in
+    var start: Int64 = 0
+    evidence.each { s in
+      guard let started = s.log.first(where: { $0.kind == "started" }) else { return }
+      start = started.t
+      s.insert("sent", ["delivery": "queued"], before: "started")
+      s.strikes.append(SimStrike(t: start - 10, effect: "refused Stop"))
+    }
+    evidence.restarts = [start - 5]
+  },
   OtherEvidence(testDescription: "a launch during the pause", seed: 1_001_334) {
     $0.each { $0.insert("paused", before: "started") }
   },
@@ -602,7 +613,10 @@ private let otherCopies = [
     }
   },
   OtherEvidence(testDescription: "the user's Enter on text that claude never submitted", seed: 1_000_788) {
-    $0.eachLaunch { $0.submits = [] }
+    $0.eachLaunch { launch in
+      launch.submits = []
+      for i in launch.pastes.indices { launch.pastes[i].submitted = false }
+    }
   },
   OtherEvidence(testDescription: "a lost start answer of a claude that refused its flag", seed: 1489) {
     $0.each { s in
@@ -621,6 +635,16 @@ private let otherCopies = [
 ]
 
 private let otherTraces = [
+  OtherEvidence(testDescription: "a refused launch that left no event", seed: 2_000_397) {
+    $0.each { $0.removeTheLastLaunchsEvents() }
+  },
+  OtherEvidence(testDescription: "a paste that the user cleared before the one that is left", seed: 1_001_959) {
+    $0.eachLaunch { launch in
+      guard var cleared = launch.pastes.last else { return }
+      (cleared.t, cleared.inBox) = (cleared.t - 10, false)
+      launch.pastes.insert(cleared, at: launch.pastes.count - 1)
+    }
+  },
   OtherEvidence(testDescription: "the user's Enter on this Mac on text that they changed", seed: 1_006_262) {
     $0.each { s in
       guard let first = s.history.received.firstIndex(of: MessageToken.text(49)) else { return }
@@ -754,9 +778,6 @@ private let otherTraces = [
     $0.pasteAfterAPromptsLaunch(refusedStart: 15_000)
     $0.restarts = $0.sessions.values.compactMap { s in s.log.first { $0.kind == "SessionStart" }.map { $0.t + 16_000 } }
   },
-  OtherEvidence(testDescription: "a paste after a launch without a prompt that the store refused", seed: 1_000_448) {
-    $0.refuseTheLaunch(withPrompt: false)
-  },
   OtherEvidence(
     testDescription: "a stop for the live cap after a paste that followed a refused `requeued`",
     seed: 1_000_113
@@ -784,13 +805,24 @@ private let twiceRecords: Set<LifecycleKnownFailure> = [
   .waitSaveRefused, .waitSaveCrash, .heldReadPrompt, .trustReadPrompt, .lostStartAnswer, .enteredByUser,
 ]
 
-private let otherStarts =
+/// The store refused a write of the session, so its log is no longer what sbd knew, and a match checks no rule of the
+/// log until sbd restarts. A pause stays in doubt until the next stored `paused` or `unpaused`. Another bug of sbd
+/// that leaves this evidence passes as the known failure. That gap is accepted: the rows of a refused `requeued`
+/// before another message's paste, of a pause and a resume that the store both refused, and of the refused events
+/// around a paste and a launch each need one more bug of sbd to hide anything.
+private let refusedWrites: [OtherEvidence] =
   ["SessionEnd", "stopped", "exited"].map { kind in
-    OtherEvidence(testDescription: "a `\(kind)` that the store refused after the start", seed: 1_000_448) {
+    OtherEvidence(testDescription: "a paste after a `\(kind)` that the store refused", seed: 1_000_448) {
       $0.each { $0.strikes.append(SimStrike(t: $0.decided - 1, effect: "refused \(kind)")) }
     }
+  }
+  + ["refused unpaused", "refused INSERT OR REPLACE INTO sessions", "refused COMMIT"].map { effect in
+    OtherEvidence(testDescription: "a pause's stop without a stored pause, after `\(effect)`", seed: 1_000_388) {
+      $0.remove("paused")
+      $0.each { $0.strikes.append(SimStrike(t: $0.decided, effect: effect)) }
+    }
   } + [
-    OtherEvidence(testDescription: "a prompt that the store refused after the last turn's end", seed: 1_000_448) {
+    OtherEvidence(testDescription: "a paste after a prompt that the store refused", seed: 1_000_448) {
       $0.each { $0.strikes.append(SimStrike(t: $0.decided - 1, effect: "refused UserPromptSubmit")) }
     },
     OtherEvidence(testDescription: "a start that the store refused 1 ms before the paste", seed: 1_000_448) {
@@ -817,10 +849,128 @@ private let otherStarts =
         s.insert("exited", at: start + 1, before: "pasting")
       }
     },
-    OtherEvidence(testDescription: "a refused start that a restart dropped", seed: 1_000_448) {
-      var start: Int64 = 0
-      $0.each { start = $0.refuseStart() }
-      $0.restarts.append(start + 1)
+    OtherEvidence(testDescription: "a paste during the turn after one whose `Stop` the store refused", seed: 1_000_448)
+    {
+      $0.each { s in
+        s.insert("UserPromptSubmit", at: s.decided - 2, before: "pasting")
+        s.strikes.append(SimStrike(t: s.decided - 2, effect: "refused Stop"))
+      }
+    },
+    OtherEvidence(testDescription: "a paste during a turn whose end waits in a host's spool", seed: 1_000_448) {
+      $0.each { s in
+        s.isHosted = true
+        s.insert("UserPromptSubmit", at: s.decided - 2, before: "pasting")
+        s.strikes.append(SimStrike(t: s.decided - 1, effect: "refused Stop"))
+      }
+    },
+    OtherEvidence(testDescription: "a paste after a pause that the store refused", seed: 1_000_448) {
+      $0.each { $0.strikes.append(SimStrike(t: $0.decided - 1, effect: "refused paused")) }
+    },
+    OtherEvidence(testDescription: "a paste after a pause that the store refused and a restart", seed: 1_000_448) {
+      $0.each { $0.strikes.append(SimStrike(t: $0.decided - 10, effect: "refused paused")) }
+      $0.restarts = $0.sessions.values.map { $0.decided - 5 }
+    },
+    OtherEvidence(testDescription: "a paste after a resume and a later pause that the store refused", seed: 1_000_448) {
+      $0.each { s in
+        s.insert("unpaused", at: s.decided - 20, before: "pasting")
+        s.strikes.append(SimStrike(t: s.decided - 10, effect: "refused paused"))
+      }
+    },
+    // `Service.putBack` records `paused` although the store refused the row with the pause, so the new sbd is not paused.
+    OtherEvidence(
+      testDescription: "a paste after a resume whose message, row and `paused` the store refused, and a restart",
+      seed: 1_000_448
+    ) {
+      $0.each { s in
+        s.insert("unpaused", at: s.decided - 30, before: "pasting")
+        s.strikes += [
+          SimStrike(t: s.decided - 29, effect: "refused sent"),
+          SimStrike(t: s.decided - 28, effect: "refused INSERT OR REPLACE INTO sessions"),
+          SimStrike(t: s.decided - 27, effect: "refused paused"),
+        ]
+      }
+      $0.restarts = $0.sessions.values.map { $0.decided - 20 }
+    },
+    OtherEvidence(testDescription: "a paste 5 seconds after a refused start of a prompt's launch", seed: 1_000_448) {
+      $0.pasteAfterAPromptsLaunch(refusedStart: 15_000)
+    },
+    // sbd clears the mark of a message on its way at the `requeued`, and a SessionStart moves only a mark that exists.
+    OtherEvidence(
+      testDescription: "a paste after a refused `requeued` and a refused SessionStart of a prompt's launch",
+      seed: 1_000_448
+    ) {
+      $0.pasteAfterAPromptsLaunch(refusedStart: 15_000)
+      $0.each { s in
+        guard let start = s.log.first(where: { $0.kind == "SessionStart" })?.t else { return }
+        s.strikes.append(SimStrike(t: start + 14_000, effect: "refused requeued"))
+      }
+    },
+    OtherEvidence(
+      testDescription: "a paste just under 10 seconds after a launch that the store refused", seed: 1_000_448
+    ) { $0.refuseTheLaunch() },
+    OtherEvidence(testDescription: "a launch after a pause that the store refused", seed: 1_001_334) {
+      $0.each { s in
+        guard let start = s.log.first(where: { $0.kind == "started" || $0.kind == "resumed" }) else { return }
+        s.strikes.append(SimStrike(t: start.t - 1, effect: "refused paused"))
+      }
+    },
+    OtherEvidence(testDescription: "a launch ahead of a queued message after a refused write", seed: 1_001_334) {
+      $0.each { s in
+        guard let start = s.log.first(where: { $0.kind == "started" }) else { return }
+        s.insert("sent", ["delivery": "queued"], before: "started")
+        s.strikes.append(SimStrike(t: start.t - 1, effect: "refused Stop"))
+      }
+    },
+    OtherEvidence(
+      testDescription: "a stop for the live cap after another message's refused `requeued`", seed: 1_000_113
+    ) { $0.pasteBeforeTheStop(of: "Do another thing", requeuedAfter: 1) },
+    // sbd holds the first message until it restarts, whatever other messages move meanwhile.
+    OtherEvidence(
+      testDescription: "a stop for the live cap after one message's refused `requeued` and the paste of another",
+      seed: 1_000_113
+    ) { evidence in
+      evidence.pasteBeforeTheStop(of: "Do another thing", requeuedAfter: -4)
+      evidence.each { s in
+        s.insert("pasting", ["text": "Do a third thing", "sent": 1], before: "stopped")
+        s.insert("delivered", ["text": "Do a third thing", "sent": 1], before: "stopped")
+      }
+    },
+    // sbd stops claude for a pause only while it is paused.
+    OtherEvidence(
+      testDescription: "a pause's stop after a pause and a resume that the store both refused", seed: 1_000_388
+    ) {
+      $0.remove("paused")
+      $0.each { s in
+        s.strikes += [
+          SimStrike(t: s.decided, effect: "refused paused"), SimStrike(t: s.decided + 1, effect: "refused unpaused"),
+        ]
+      }
+    },
+    OtherEvidence(
+      testDescription: "a pause's stop after a pause that the store refused before a restart", seed: 1_000_388
+    ) { evidence in
+      evidence.remove("paused")
+      var began: Int64 = 0
+      evidence.each { s in
+        began = s.history.launches.last?.began ?? 0
+        s.strikes.append(SimStrike(t: began - 6, effect: "refused paused"))
+      }
+      evidence.restarts = [began - 3]
+    },
+    OtherEvidence(
+      testDescription: "a pause's stop during a turn on a host after a refused write", seed: 1_001_204
+    ) {
+      $0.each { s in
+        guard let stop = s.log.first(where: { $0.kind == "stopped" }) else { return }
+        s.insert("UserPromptSubmit", before: "stopped")
+        s.strikes.append(SimStrike(t: stop.t - 1, effect: "refused Stop"))
+      }
+    },
+    OtherEvidence(testDescription: "a failed paste after a pause that the store refused", seed: 261) {
+      $0.each { s in
+        guard let failed = s.log.last(where: { $0.kind == "pasting" }) else { return }
+        s.strikes.append(SimStrike(t: failed.t - 1, effect: "refused paused"))
+      }
     },
   ]
 
@@ -907,6 +1057,7 @@ private func evidenceChanges(for sequence: KnownSequence) -> [Change] {
     return [
       noFault, laterFault, noQueue, ("other text", { $0.each { $0.box = "typed by the user" } }),
       ("no paste", { $0.eachLaunch { $0.pastes = [] } }),
+      ("a paste that left the box", { $0.eachLaunch { for i in $0.pastes.indices { $0.pastes[i].inBox = false } } }),
     ]
   case .enteredByUser:
     return [
@@ -990,7 +1141,7 @@ private func evidenceChanges(for sequence: KnownSequence) -> [Change] {
   case .unsavedStart:
     return [
       noFault, laterFault, noRestart, ("a claude that took its flag", { $0.eachLaunch { $0.refused = false } }),
-      ("a store that had the start", { $0.each { $0.unstartedAt = [] } }),
+      ("an sbd that held the session as started", { $0.eachLaunch { $0.startKnown = true } }),
       ("a resume without a transcript", { $0.eachLaunch { $0.flag = "--resume" } }),
       ("a restart before the refused save only", { $0.restarts = [0] }),
       (
@@ -1043,11 +1194,10 @@ extension LifecycleEvidence {
   }
 
   /// The store refused the event of the launch, and sbd decided on the paste just under 10 seconds after claude's start.
-  fileprivate mutating func refuseTheLaunch(withPrompt: Bool) {
+  fileprivate mutating func refuseTheLaunch() {
     each { s in
       guard let start = s.log.first(where: { $0.kind == "SessionStart" })?.t else { return }
       s.log.removeAll { $0.kind == "started" }
-      s.history.launches[0].hasPrompt = withPrompt
       s.history.launches[0].pastes[0].decided = start + 9999
       s.strikes.append(SimStrike(t: s.history.launches[0].began, effect: "refused started"))
     }
@@ -1089,6 +1239,12 @@ extension LifecycleEvidence.SessionState {
   /// Adds an event right before each one of another kind, and at its time when `t` is nil.
   fileprivate mutating func insert(_ kind: String, _ data: JSON = [:], at t: Int64? = nil, before next: String) {
     log = log.flatMap { $0.kind == next ? [event(kind, t ?? $0.t, id: $0.id - 1, data), $0] : [$0] }
+  }
+
+  /// Takes away every event from the start of the last launch on.
+  fileprivate mutating func removeTheLastLaunchsEvents() {
+    guard let began = history.launches.last?.began else { return }
+    log.removeAll { $0.t >= began }
   }
 
   /// Makes the store refuse the session's last SessionStart, and returns the time of that event.

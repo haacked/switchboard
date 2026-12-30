@@ -225,7 +225,30 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
   func mapAtOnce<T, U>(_ items: [T], _ transform: (T) -> U) -> [U] { items.map(transform) }
 
   /// Whether sbd holds no state queue, so another thread of the real sbd could run now.
-  private var mayWait: Bool { loaded && !dead && DispatchQueue.getSpecific(key: Self.onStateQueue) == nil }
+  private var mayWait: Bool { loaded && !dead && !Self.isOnStateQueue }
+
+  static var isOnStateQueue: Bool { DispatchQueue.getSpecific(key: onStateQueue) == true }
+
+  /// Whether sbd holds the session as started, or nil when it is dead. `Service.startClaude` sends tmux's start on the
+  /// state queue and waits there for the answer, so nothing else changes the session meanwhile.
+  func holdsAsStarted(_ session: String, onStateQueue: Bool) -> Bool? {
+    guard !dead, let service else { return nil }
+    guard onStateQueue else {
+      sim.fail("tmux started claude for \(session) off the state queue")
+      return nil
+    }
+    return service.entries[session]?.session.started
+  }
+
+  /// Whether `Service.install(_:onSite:)` keeps what a read of the host's panes that began at `began` shows of the
+  /// session's claude. It drops a read that began before sbd last started or killed a pane on the host, or before the
+  /// read that it holds. It shows a claude as running whose start sbd heard after the read began.
+  func keepsHostRead(from began: Int64, of session: String) -> Bool {
+    guard let service else { return false }
+    let state = service.siteStates[LifecycleWorld.hostKey]
+    return began >= state?.paneChangedAt ?? 0 && began >= state?.snapshot?.taken ?? 0
+      && began >= service.entries[session]?.startReportedAt ?? 0
+  }
 
   // MARK: The store
 
@@ -256,10 +279,12 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
     if let refused = try world.faults.beforeCommand(name, isTmux: isTmux, for: world.session(in: args), of: self) {
       return refused
     }
-    let result = world.run(executable, args, input: input, on: world.mac)
+    let result = world.sent(by: self, onStateQueue: Self.isOnStateQueue) {
+      world.run(executable, args, input: input, on: world.mac)
+    }
     let showAnswer = world.takeSightings()
     world.faults.afterCommand(name, of: self)
-    showAnswer(!dead)
+    showAnswer { _ in !dead }
     pass(0)
     if dead { throw Died() }
     return result
@@ -282,6 +307,6 @@ final class SimSbd: WorkScheduler, Machine, @unchecked Sendable {
   func signal(_ pid: Int, _ signal: Int32) {
     guard reads else { return }
     world.signal(pid, signal, on: world.mac)
-    world.takeSightings()(true)
+    world.takeSightings()({ _ in true })
   }
 }

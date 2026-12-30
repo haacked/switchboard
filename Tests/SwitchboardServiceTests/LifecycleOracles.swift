@@ -258,7 +258,8 @@ extension LifecycleRun {
     sessions.map { id in
       let history = world.history[id] ?? SimHistory()
       let claude = world.claude(id)
-      let state = claude.map { "\($0.screen) \($0.reported) \($0.inTurn) \($0.entered) \($0.box)" } ?? "none"
+      let state =
+        claude.map { "\($0.screen) \($0.reported) \($0.inTurn) \($0.entered.map(\.text)) \($0.box)" } ?? "none"
       return "\(id) launches \(history.launches.count) received \(history.received.count) claude \(state) "
         + "queue \(queued(id))"
     } + ["host connected \(world.link.isUp) read \(hostIsRead) unsettled \(unsettled)"]

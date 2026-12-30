@@ -41,8 +41,6 @@ final class LifecycleRun {
   private(set) var restartTimes: [Int64] = []
   /// The id of the newest event that each sbd left in the log, by the time of the restart that followed.
   private(set) var newestEvents: [Int64: Int64] = [:]
-  /// The sessions that the store held as never started by claude at each restart, by the time of the restart.
-  private(set) var unstarted: [Int64: Set<String>] = [:]
   /// The accepted messages that sbd lost in the way that it documents.
   var documentedLosses: Set<String> = []
   var tally: [String: Int] = [:]
@@ -126,13 +124,11 @@ final class LifecycleRun {
   func revive(afterCrash: Bool = true) {
     while sbd?.dead != false, sim.harnessErrors.isEmpty {
       let newest = sessions.compactMap { try? sbd?.service.store.events(session: $0, limit: 1, newest: true).last?.id }
-      let stored = (try? sbd?.service.store.sessions()) ?? []
       sbd?.discard()
       sbd = nil
       sim.advance(to: sim.microseconds + (afterCrash ? downtime : Self.loadTime))
       noteRestart()
       newestEvents[sim.now] = newest.max() ?? 0
-      unstarted[sim.now] = Set(stored.filter { !$0.started }.map(\.id))
       start()
       for id in sessions {
         world.note(id, "restart")

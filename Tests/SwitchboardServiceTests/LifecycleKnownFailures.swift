@@ -61,8 +61,6 @@ struct LifecycleEvidence: Sendable {
     var holdsSlot = false
     /// The tokens that the claude that runs has and has not submitted.
     var unsubmitted: [String] = []
-    /// The restarts at which the store said that claude never started the session's conversation.
-    var unstartedAt: Set<Int64> = []
   }
 
   var sessions: [String: SessionState]
@@ -103,7 +101,7 @@ struct LifecycleEvidence: Sendable {
       return nil
     }
     if !s.box.isEmpty {
-      return !s.queued.isEmpty && s.box == launch.pastes.filter { isLeft($0, s) }.map(\.text).joined()
+      return !s.queued.isEmpty && s.box == launch.pastes.filter { $0.inBox && isCutOff($0, s) }.map(\.text).joined()
         ? .leftInBox : nil
     }
     let events = log(of: launch, s)
@@ -117,13 +115,12 @@ struct LifecycleEvidence: Sendable {
 
   /// `Service.noteStarted` keeps `started` in memory when the store refuses the save, and never saves it again. A new
   /// sbd then loads a session that never started, and `Service.launch` gives its conversation's id to `--session-id`.
-  /// The simulated claude refuses that flag only when the conversation has a transcript. Any later save of the session
-  /// stores the start, and the new sbd's first launch notes it again, so the store must have lacked it at the restart
-  /// and no launch may lie between.
+  /// The simulated claude refuses that flag only when the conversation has a transcript. The new sbd notes the start
+  /// again at its first launch, at a SessionStart, and at a read that shows claude running. So it must have held the
+  /// session as not started when tmux started this claude.
   private func isStartUnsaved(before launch: SimHistory.Launch, _ s: SessionState) -> Bool {
-    guard launch.flag == "--session-id", let restart = restarts.last(where: { $0 <= launch.began }),
-      s.unstartedAt.contains(restart),
-      !s.history.launches.contains(where: { $0.began > restart && $0.began < launch.began })
+    guard launch.flag == "--session-id", launch.startKnown == false,
+      let restart = restarts.last(where: { $0 <= launch.began })
     else { return false }
     return s.history.launches.contains { earlier in
       s.strikes.contains { strike in
@@ -159,6 +156,8 @@ struct LifecycleEvidence: Sendable {
   // MARK: A message that is gone
 
   private func lost(_ token: String, _ s: SessionState) -> LifecycleKnownFailure? {
+    // The claude that last held the message decides its record. No record has one that still runs.
+    if s.unsubmitted.contains(token) { return nil }
     guard let i = s.history.launches.lastIndex(where: { $0.unsubmitted.contains(token) }) else {
       return isResumeBeforeStart(token, s) ? .resumeBeforeStart : nil
     }
@@ -234,7 +233,9 @@ struct LifecycleEvidence: Sendable {
       let failed = events.last {
         $0.id < last?.id ?? 0 && $0.kind == "pasting" && $0.t >= had && $0.data["text"] == text
       }
-      guard let failed, !isPaused(before: failed, s), failsPaste(at: failed.t, s) else { return nil }
+      guard let failed, isPaused(s.log.filter { $0.id < failed.id }, at: failed.t, s) != true,
+        failsPaste(at: failed.t, s)
+      else { return nil }
       return .hostPauseBehindFailedPaste
     default: return nil
     }
@@ -247,17 +248,6 @@ struct LifecycleEvidence: Sendable {
         && other.history.launches.contains { $0.began <= t && $0.ended ?? .max >= t }
     }
     return liveCap.map { running.count >= $0 } ?? false
-  }
-
-  /// Whether the last pause before the event had not ended. `Service.endPause` saves the session without the pause and
-  /// then records `unpaused`, so a pause whose `unpaused` event is missing has ended too when a fault struck that write.
-  /// `Service.applyPause` saves the pause before it records `paused`, so a pause whose event the store refused holds
-  /// too, also after a restart. The newest of the stored event and these faults decides.
-  func isPaused(before event: Event, _ s: SessionState) -> Bool {
-    let last = s.log.last { $0.id < event.id && ["paused", "unpaused"].contains($0.kind) }
-    let effects = ["crash at the write of unpaused", "refused unpaused", "refused paused"]
-    let struck = s.strikes.last { $0.t >= last?.t ?? 0 && $0.t <= event.t && effects.contains($0.effect) }
-    return struck.map { $0.effect == "refused paused" } ?? (last?.kind == "paused")
   }
 
   private func lostBeforeStart(
@@ -392,9 +382,9 @@ struct LifecycleEvidence: Sendable {
   /// How often the user pressed Enter on a paste that sbd could not finish, and sbd pasted the message again. On a
   /// host, `SimHistory.copies` already leaves out a prompt that the user changed, so its Enter explains no other copy.
   private func entersByUser(_ token: String, _ s: SessionState) -> Int {
-    s.history.launches.flatMap { launch in launch.pastes.filter { isSubmitted($0, by: launch) } }
+    s.history.launches.flatMap(\.pastes)
       .count { paste in
-        guard paste.text.contains(token), paste.entered?.byUser == true,
+        guard paste.submitted, paste.text.contains(token), paste.entered?.byUser == true,
           !(s.isHosted && paste.changed), isCutOff(paste, s),
           let requeued = s.log.first(where: {
             $0.kind == "requeued" && $0.t >= paste.t && $0.data.text.contains(token)
@@ -443,17 +433,6 @@ struct LifecycleEvidence: Sendable {
     s.strikes.contains { $0.t >= t && $0.t <= t + 1000 && $0.effect == "refused \(kind)" }
   }
 
-  /// Whether claude submitted the prompt that an Enter made of the paste.
-  private func isSubmitted(_ paste: SimHistory.Paste, by launch: SimHistory.Launch) -> Bool {
-    guard let entered = paste.entered?.t else { return false }
-    return launch.submits.contains { $0.t >= entered && $0.text.contains(paste.text) }
-  }
-
-  /// Whether the paste's text still waits for an Enter that sbd did not get to press.
-  private func isLeft(_ paste: SimHistory.Paste, _ s: SessionState) -> Bool {
-    paste.entered == nil && isCutOff(paste, s)
-  }
-
   /// Whether sbd ended before it pressed Enter, or a fault took that Enter or the answer of the paste.
   private func isCutOff(_ paste: SimHistory.Paste, _ s: SessionState) -> Bool {
     failsPaste(at: paste.t, s)
@@ -495,7 +474,6 @@ extension LifecycleEvidence.SessionState {
     history = run.world.history[id] ?? SimHistory()
     log = run.events(id)
     queued = run.queued(id)
-    unstartedAt = Set(run.unstarted.filter { $0.value.contains(id) }.keys)
     let isOnHost = isHosted
     strikes = run.world.faults.strikes.filter { ($0.session ?? id) == id && (isOnHost || $0.effect != "link lost") }
     if let claude = run.world.claude(id) {
