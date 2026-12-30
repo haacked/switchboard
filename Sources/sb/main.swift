@@ -1068,22 +1068,20 @@ func printTable(_ sessions: [SessionSummary]) {
     return
   }
   let idWidth = max(2, sessions.map(\.id.count).max() ?? 0)
-  let nameWidth = min(28, max(4, sessions.map(\.name.count).max() ?? 0))
   var lastState: AttentionState?
-  for s in sessions {
+  for (s, name) in zip(sessions, sessionNameColumn(sessions)) {
     if s.state != lastState {
       if lastState != nil { print("") }
       print(s.state.title)
       lastState = s.state
     }
     let live = s.live ? "●" : "○"
-    let name = oneLine(s.name, max: nameWidth)
     let todos = s.openTodos.count
     var marker = todos == 0 ? "" : "  [\(todos) to-do\(todos == 1 ? "" : "s")]"
     if let start = s.startBranch { marker += "  [switched from \(start)]" }
     let lead = s.isHighlighted ? "* " : "  "
     print(
-      "\(lead)\(live) \(s.id.padding(toLength: idWidth, withPad: " ", startingAt: 0))  \(name.padding(toLength: nameWidth, withPad: " ", startingAt: 0))  \(ago(s.since).padding(toLength: 4, withPad: " ", startingAt: 0))  \(s.reasonLine)\(marker)"
+      "\(lead)\(live) \(s.id.padding(toLength: idWidth, withPad: " ", startingAt: 0))  \(name)  \(ago(s.since).padding(toLength: 4, withPad: " ", startingAt: 0))  \(s.reasonLine)\(marker)"
         .printable
     )
   }
