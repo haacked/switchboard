@@ -606,6 +606,45 @@ import Testing
     #expect(closed == 1)
   }
 
+  // MARK: The request id
+
+  @Test func everyRequestOfAFormCarriesOneRequestIdAlsoAfterARefusedStartAndAnEdit() throws {
+    let form = NewSessionView.Form()
+    form.host = "devbox"
+    form.prompt = "first"
+    let first = try #require(form.request(worktree: false, groups: [], hosts: Self.hosts))
+    let id = try #require(first.requestId)
+    #expect(!id.isEmpty)
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).requestId == id)
+
+    form.start(first, create: { _, done in done(false) }, close: {})
+    #expect(form.startRefused)
+    form.prompt = "second"
+    form.branch = "me/fix"
+    let edited = try #require(form.request(worktree: true, groups: [], hosts: Self.hosts))
+
+    #expect(edited.prompt == "second")
+    #expect(edited.requestId == id)
+  }
+
+  @Test func aRequestForThisMacCarriesARequestId() throws {
+    let form = NewSessionView.Form()
+    form.pick(Self.alpha)
+
+    #expect(try #require(form.request(worktree: false, groups: [])).requestId?.isEmpty == false)
+  }
+
+  @Test func twoFormsCarryDifferentRequestIds() throws {
+    let ids = try (0..<2).map { _ -> String in
+      let form = NewSessionView.Form()
+      form.pick(Self.alpha)
+      let request = try #require(form.request(worktree: false, groups: []))
+      return try #require(request.requestId)
+    }
+
+    #expect(ids[0] != ids[1])
+  }
+
   /// `sb spawn` resolves a relative `repos` folder in the host's home, and sbd's `new` refuses a folder on a shared
   /// host that is neither absolute nor below `~`.
   @Test func aSharedHostSendsARelativeCheckoutBelowTheHostsHome() throws {

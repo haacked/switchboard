@@ -99,12 +99,15 @@ public struct NewSession: Codable, Sendable {
   /// The work item that the session works on. Only `items-start` sets it, and sbd refuses a `new` request that names
   /// one, because `items-start` checks who asks and that no other session works on the item.
   public var item: WorkItemRef?
+  /// An id that the client picks for one start and sends again when it repeats the request. The repeat returns the
+  /// session that an earlier try made.
+  public var requestId: String?
 
   public init(
     path: String, branch: String? = nil, base: String? = nil, name: String? = nil, worktree: Bool? = nil,
     prompt: String? = nil, model: String? = nil, parent: String? = nil, account: String? = nil, group: String? = nil,
     autoMode: Bool? = nil, planMode: Bool? = nil, manualMode: Bool? = nil, host: String? = nil,
-    issue: IssueRef? = nil, item: WorkItemRef? = nil
+    issue: IssueRef? = nil, item: WorkItemRef? = nil, requestId: String? = nil
   ) {
     self.path = path
     self.branch = branch
@@ -122,6 +125,22 @@ public struct NewSession: Codable, Sendable {
     self.host = host
     self.issue = issue
     self.item = item
+    self.requestId = requestId
+  }
+}
+
+/// The `new` request that made a session.
+public struct StartRequest: Codable, Equatable, Sendable {
+  /// The request's `requestId`.
+  public var id: String
+  /// A hash of the request's other fields, which tells a repeat from another request with the same id.
+  public var digest: String
+
+  public init(id: String, of request: NewSession) throws {
+    var fields = request
+    fields.requestId = nil
+    self.id = id
+    digest = sha256Hex(Data(try JSONCoding.encode(fields).utf8))
   }
 }
 

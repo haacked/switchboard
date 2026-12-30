@@ -56,6 +56,8 @@ struct NewSessionView: View {
     let manualMode: Bool
     /// The id of the conversation that starts the session, or nil for none.
     let parent: String?
+    /// The id of each request that the sheet sends, so a Start after a failed one can't make a second session.
+    private let requestId = UUID().uuidString
     /// The last offer, which a group change selects from again.
     private var offered: (repos: [KnownRepo]?, sessions: [SessionSummary]) = (nil, [])
 
@@ -226,7 +228,8 @@ struct NewSessionView: View {
         path: path, branch: worktree || onOwnBox ? optional(branch) : nil, name: optional(name),
         worktree: onOwnBox ? nil : worktree,
         prompt: optional(prompt), parent: parent, account: sentAccount, group: group, planMode: planMode ? true : nil,
-        manualMode: manualMode ? true : nil, host: sessionHost, issue: issue)
+        manualMode: manualMode ? true : nil, host: sessionHost, issue: issue,
+        requestId: requestId)
     }
 
     /// Sends `request` through `create`, whose callback takes whether sbd made the session. A session on this Mac
@@ -328,6 +331,7 @@ struct NewSessionView: View {
         }
         if form.startRefused, let error = model.actionError {
           Text(error).secondaryCaption().textSelection(.enabled)
+          Text("Pressing Start again in this sheet doesn't make a second session.").secondaryCaption()
         }
         if form.manualMode {
           Text("Starts in manual mode, because someone outside your team wrote the issue.")
