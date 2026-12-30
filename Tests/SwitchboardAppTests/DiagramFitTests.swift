@@ -43,17 +43,20 @@ private final class ShownContent<Content: View> {
 
   private var elements: [HostedElement] { HostedView.elements(under: controller.view) }
 
-  var diagram: HostedElement? { elements.first { $0.label.hasPrefix("Mermaid diagram: ") } }
+  /// The drawn images. Each one's frame is the image's own, also where a scroll view clips it.
+  var diagrams: [HostedElement] { elements.filter { $0.label.hasPrefix("Mermaid diagram: ") } }
+
+  var diagram: HostedElement? { diagrams.first }
 
   /// The buttons other than the one that copies the source.
   var otherButtons: [HostedElement] {
     elements.filter { $0.role == "AXButton" && $0.label != "Copy diagram source" }
   }
 
-  /// Waits until the diagram shows and the content has its size.
-  func settled() async {
+  /// Waits until `count` diagrams show and the content has its size.
+  func settled(diagrams count: Int = 1) async {
     let end = ContinuousClock.now + .seconds(30)
-    while diagram == nil, ContinuousClock.now < end { await step() }
+    while diagrams.count < count, ContinuousClock.now < end { await step() }
     for _ in 0..<10 { await step() }
   }
 
@@ -125,10 +128,81 @@ private final class ShownContent<Content: View> {
 
     let natural = try await render(source)
     let frame = try #require(content.diagram?.frame)
+    // The frame is the image's, so an image that its scroll view cuts off reaches outside the content.
     #expect(content.visible.insetBy(dx: -1, dy: -1).contains(frame))
-    // A diagram that is cut off has another shape.
     #expect(abs(frame.width / frame.height / (natural.width / natural.height) - 1) < 0.1)
     #expect(content.contentSize.height - frame.height < 120)
+  }
+
+  // MARK: - Several diagrams
+
+  private func list(_ sources: [String], maxSize: CGSize) -> ShownContent<some View> {
+    ShownContent(
+      DiagramList(sources: sources, renderer: .shared, maxSize: maxSize).environment(\.colorScheme, .light))
+  }
+
+  /// How much of the content's height the diagrams of `count` charts leave: the buttons above each, the space between
+  /// them, and the padding.
+  private func chrome(_ count: Int) -> CGFloat { CGFloat(count) * 28 + CGFloat(count - 1) * 16 + 32 }
+
+  @Test(arguments: [2, 3])
+  func aPopoverWithSeveralSmallDiagramsIsAsTallAsTheyAre(count: Int) async throws {
+    let sources = (1...count).map { "graph LR\n  A\($0) --> B\($0)" }
+    var heights: CGFloat = 0
+    for source in sources { heights += try await render(source).height }
+    let cap = CGSize(width: 1200, height: 700)
+
+    let content = list(sources, maxSize: cap)
+    await content.settled(diagrams: count)
+
+    let frames = content.diagrams.compactMap(\.frame)
+    try #require(frames.count == count)
+    #expect(abs(content.contentSize.height - (heights + chrome(count))) < 8)
+    #expect(content.contentSize.width < cap.width / 2)
+    for frame in frames { #expect(content.visible.insetBy(dx: -1, dy: -1).contains(frame)) }
+  }
+
+  @Test func aPopoverWithMoreDiagramsThanFitStopsAtItsLargestSize() async throws {
+    let sources = (1...3).map { "graph LR\n  C\($0) --> D\($0)" }
+    var heights: CGFloat = 0
+    for source in sources { heights += try await render(source).height }
+    let cap = CGSize(width: 1200, height: (heights + chrome(3)) / 2)
+
+    let content = list(sources, maxSize: cap)
+    await content.settled(diagrams: 3)
+
+    #expect(abs(content.contentSize.height - cap.height) < 1)
+    let first = try #require(content.diagrams.first?.frame)
+    #expect(content.visible.insetBy(dx: -1, dy: -1).contains(first))
+  }
+
+  /// A render that never ends stops the web process, so a long list must not render what the user doesn't scroll to.
+  @Test func aLongListRendersOnlyTheDiagramsInView() async throws {
+    let sources = (1...12).map { "graph LR\n  E\($0) --> F\($0)" }
+
+    let content = list(sources, maxSize: CGSize(width: 600, height: 150))
+    await content.settled()
+
+    #expect(!content.diagrams.isEmpty)
+    #expect(content.diagrams.count < sources.count)
+    #expect(content.contentSize == CGSize(width: 600, height: 150))
+  }
+
+  @Test func eachOfSeveralLargeDiagramsShowsWhole() async throws {
+    let sources = [wideChart + "\n%% first of two", wideChart + "\n%% second of two"]
+    let natural = try await render(sources[0])
+    _ = try await render(sources[1])
+    let cap = CGSize(width: 760, height: 700)
+
+    let content = list(sources, maxSize: cap)
+    await content.settled(diagrams: 2)
+
+    let frames = content.diagrams.compactMap(\.frame)
+    try #require(frames.count == 2)
+    for frame in frames {
+      #expect(frame.minX >= content.visible.minX - 1 && frame.maxX <= content.visible.maxX + 1)
+      #expect(abs(frame.width / frame.height / (natural.width / natural.height) - 1) < 0.1)
+    }
   }
 
   @Test func aShrunkDiagramHasAButtonThatShowsItAtFullSize() async throws {

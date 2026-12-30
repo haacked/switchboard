@@ -1,7 +1,8 @@
 import SwitchboardCore
 
-/// Reads the blocks of the session's recent assistant messages off the main thread, and calls back on it.
-typealias BlockSourcesLoader = (@escaping @MainActor @Sendable (BlockSources) -> Void) -> Void
+/// Reads the blocks of the session's recent assistant messages off the main thread, and calls back on it, with nil
+/// when the read failed.
+typealias BlockSourcesLoader = (@escaping @MainActor @Sendable (BlockSources?) -> Void) -> Void
 
 /// Decides when a Claude pane reads its session's transcript, and holds the blocks of the last read.
 @MainActor
@@ -42,6 +43,9 @@ final class BlockSourcesFeed {
   private var fetchRequested = false
   private var pending: (task: Task<Void, Never>, due: ContinuousClock.Instant)?
   private var lastFetch: ContinuousClock.Instant?
+  /// How many reads in a row failed. A read that no hover asked for waits longer after each, and none comes after as
+  /// many as `unknownFetchIntervals` has.
+  private var failures = 0
   private var stopped = false
 
   init(load: @escaping BlockSourcesLoader) { self.load = load }
@@ -55,13 +59,28 @@ final class BlockSourcesFeed {
   func show(unknown: [[String]], showsMermaid: Bool) {
     self.showsMermaid = showsMermaid
     if unknown != self.unknown {
+      if false, Self.areSameBlocks(unknown, self.unknown) {
+        // Text below a block changes for as long as a reply streams or the user scrolls, so it adds only one read.
+        unknownFetches = min(unknownFetches, unknownFetchIntervals.count - 1)
+      } else {
+        unknownFetches = 0
+        failures = 0
+      }
       self.unknown = unknown
-      unknownFetches = 0
       // The first read can start at once, because a pane that opens shows finished messages.
       if lastFetch != nil { settledAt = ContinuousClock.now + settleInterval }
       if !isHovered, !needsStaleRead { cancelPending() }
     }
     fetchNeeded()
+  }
+
+  /// Whether each block has the same rows in both, apart from rows that only one of them has at its end.
+  private static func areSameBlocks(_ new: [[String]], _ old: [[String]]) -> Bool {
+    new.count == old.count
+      && zip(new, old).allSatisfy {
+        let (new, old) = ($0.joined(), $1.joined())
+        return new.hasPrefix(old) || old.hasPrefix(new)
+      }
   }
 
   /// Reads the transcript again once a Mermaid block is on screen, because the transcript can hold a new reply.
@@ -73,16 +92,20 @@ final class BlockSourcesFeed {
   /// Starts the reads for the unknown blocks again.
   private func retryUnknown() {
     unknownFetches = 0
+    failures = 0
     fetchNeeded()
   }
 
   /// The transcript gets a block only when Claude finishes the message, which can be long after the block shows.
   private func fetchNeeded() {
+    
+    let retryInterval = fetchInterval
     if !fetching, !unknown.isEmpty, unknownFetches < unknownFetchIntervals.count {
-      fetch(after: unknownFetchIntervals[unknownFetches], notBefore: settledAt)
+      let interval = unknownFetchIntervals[unknownFetches]
+      fetch(after: failures > 0 ? max(interval, retryInterval) : interval, notBefore: settledAt)
     }
     // The fetch above can start a read at once.
-    if !fetching, needsStaleRead { fetch() }
+    if !fetching, needsStaleRead { fetch(after: retryInterval) }
   }
 
   private func cancelPending() {
@@ -119,22 +142,34 @@ final class BlockSourcesFeed {
 
   private func read() {
     fetching = true
+    let staleBefore = staleReads
     staleReads = max(0, staleReads - 1)
     load { [weak self] sources in
       guard let self else { return }
       fetching = false
       lastFetch = ContinuousClock.now
+      guard let sources else {
+        // A failed read says nothing about the transcript, so the blocks stay and the read does not count.
+        staleReads = max(staleReads, staleBefore)
+        failures += 1
+        return fetchNext()
+      }
+      failures = 0
       unknownFetches += 1
       if sources != self.sources {
         self.sources = sources
         onChange()
       }
-      if fetchRequested {
-        fetchRequested = false
-        fetch()
-      } else {
-        fetchNeeded()
-      }
+      fetchNext()
+    }
+  }
+
+  private func fetchNext() {
+    if fetchRequested {
+      fetchRequested = false
+      fetch()
+    } else {
+      fetchNeeded()
     }
   }
 }

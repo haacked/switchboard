@@ -78,11 +78,12 @@ struct FittedDiagramView: View, Equatable {
         if let image, let fit {
           let size = isFullSize ? image.size : fit
           ScrollView([.horizontal, .vertical]) {
+            // The label is on the image, so its accessibility frame is the drawing's and not the scroll view's.
             Image(nsImage: image).resizable().frame(width: size.width, height: size.height)
+              .diagramAccessibility(source)
           }
           .scrollDisabled(!isFullSize)
           .frame(width: min(size.width, room.width), height: min(size.height, room.height))
-          .diagramAccessibility(source)
         } else {
           ScrollView(.vertical) { MarkdownCodeBlock(text: source) }
             .frame(width: min(Self.sourceWidth, room.width))

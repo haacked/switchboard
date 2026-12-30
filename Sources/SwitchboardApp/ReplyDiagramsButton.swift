@@ -1,8 +1,8 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The content of a popover that draws the Mermaid diagrams `sources`. Each diagram shrinks until all of it shows. A
-/// popover with one diagram takes the diagram's size.
+/// The content of a popover that draws the Mermaid diagrams `sources`. Each diagram shrinks until all of it shows. The
+/// popover takes the size of its diagrams, and several diagrams scroll once they are taller than `maxSize`.
 struct DiagramList: View {
   let sources: [String]
   let renderer: MermaidRenderer
@@ -20,6 +20,9 @@ struct DiagramList: View {
     self.maxSize = maxSize
   }
 
+  /// The most diagrams that a popover renders at once to take the size of its content.
+  static let maximumEager = 3
+
   /// The largest popover on a screen, which leaves room for its arrow and the screen's edges.
   static func maxSize(on screen: CGSize?) -> CGSize {
     let screen = screen ?? CGSize(width: 1024, height: 768)
@@ -30,11 +33,16 @@ struct DiagramList: View {
     if sources.count == 1 {
       diagram(sources[0]).padding(Self.padding)
     } else {
-      ScrollView(.vertical) {
-        LazyVStack(alignment: .leading, spacing: 16) { ForEach(sources, id: \.self, content: diagram) }
-          .padding(Self.padding)
+      let diagrams = ForEach(sources, id: \.self, content: diagram)
+      if sources.count <= 99 {
+        ScrollView(.vertical) { VStack(alignment: .leading, spacing: 16) { diagrams }.padding(Self.padding) }
+          .frame(maxHeight: maxSize.height)
+          .fixedSize()
+      } else {
+        // A lazy stack renders only the diagrams that the user scrolls to. It has no size of its own before that.
+        ScrollView(.vertical) { LazyVStack(alignment: .leading, spacing: 16) { diagrams }.padding(Self.padding) }
+          .frame(width: maxSize.width, height: maxSize.height)
       }
-      .frame(width: maxSize.width, height: maxSize.height)
     }
   }
 

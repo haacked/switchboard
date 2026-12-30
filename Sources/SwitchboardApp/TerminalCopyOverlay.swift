@@ -67,6 +67,9 @@ final class TerminalCopyOverlay: NSResponder {
   private var blocks: [TerminalBlock] = []
   /// Whether the rows show a Mermaid block and part of a dialog.
   private var rowsShowDialog = false
+  /// The rows of the blocks that could draw on which a cell has a background color or is inverse. tmux and Claude
+  /// Code draw a selection of their own that way, and SwiftTerm does not know of it.
+  private var highlightedRows: Set<Int> = []
   private var shown: TerminalBlock?
   private var copiedUntil: ContinuousClock.Instant?
 
@@ -88,11 +91,10 @@ final class TerminalCopyOverlay: NSResponder {
     diagramButton.title = "Diagram"
     diagramButton.toolTip = "Show the Mermaid diagram that this block draws"
     diagramButton.sizeToFit()
-    inline.onDrawn = { [weak self] in self?.place() }
-    feed.onChange = { [weak self] in
-      self?.rematch()
-      self?.place()
-    }
+    // The rows can have changed since the last refresh, which waits up to `refreshDelay` after output. Neither
+    // callback runs inside SwiftTerm, so the read can run inline.
+    inline.onDrawn = { [weak self] in self?.refresh() }
+    feed.onChange = { [weak self] in self?.refresh(rematching: true) }
     let area = NSTrackingArea(
       rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
     host.addTrackingArea(area)
@@ -185,9 +187,30 @@ final class TerminalCopyOverlay: NSResponder {
     let changed = screen != rows
     rows = screen
     if changed || rematching { rematch() }
+    highlightedRows = readHighlightedRows()
     if changed, pointer != nil { feed.fetch() }
     place()
   }
+
+  private func readHighlightedRows() -> Set<Int> {
+    let rows = Set(blocks.filter(canDraw).flatMap { Array($0.rows) })
+    guard !rows.isEmpty, let screen = host.terminal.terminalContentSnapshot(region: .viewport)?.rows else { return [] }
+    return rows.filter { row in
+      screen.indices.contains(row) && screen[row].cells.contains { Self.isHighlighted($0.attribute) }
+    }
+  }
+
+  /// SwiftTerm gives a cell without a background color either of the two default colors.
+  private static func isHighlighted(_ attribute: Attribute) -> Bool {
+    if attribute.style.contains(.inverse) { return true }
+    switch attribute.bg {
+    case .ansi256, .trueColor: return true
+    case .defaultColor, .defaultInvertedColor: return false
+    }
+  }
+
+  /// Whether the block's rows show the whole source of one diagram, in its message's place.
+  private func canDraw(_ block: TerminalBlock) -> Bool { block.isMermaid && block.isWhole && block.place == .fits }
 
   /// Without a pointer in the pane, only a Mermaid block needs a match.
   private func rematch() {
@@ -214,10 +237,10 @@ final class TerminalCopyOverlay: NSResponder {
 
   /// The source of a block that can show its drawing, and the block's rows with half of the blank row on each side.
   /// No block can while a dialog is open. The matching rows can be part of a command that the user is about to approve,
-  /// and a drawing leaves out the source's comments.
+  /// and a drawing leaves out the source's comments. A drawing would also hide a selection on the block's rows.
   private func drawable(_ block: TerminalBlock) -> InlineDiagrams.Block? {
-    guard !showsDialog, !rowsShowDialog, block.isMermaid, block.isWhole, case .text(let source) = block.copy,
-      let cellHeight, let area = area(of: block)
+    guard !showsDialog, !rowsShowDialog, canDraw(block), highlightedRows.isDisjoint(with: block.rows),
+      case .text(let source) = block.copy, let cellHeight, let area = area(of: block)
     else { return nil }
     let terminal = host.convert(host.terminal.bounds, from: host.terminal)
     return InlineDiagrams.Block(

@@ -34,8 +34,8 @@ final class InlineDiagrams {
   /// Draws a source in the dark or light theme. Tests replace it.
   var draw: (String, Bool) async -> NSImage? = { await MermaidRenderer.shared.image($0, dark: $1) }
   /// How long after a failed render each new try comes. A timeout can pass. The renderer answers from its cache for a
-  /// source that Mermaid rejects.
-  var retryDelays: [Duration] = [.seconds(10), .seconds(60)]
+  /// source that Mermaid rejects. A render that times out ends the web view's process, so one more try is the limit.
+  var retryDelays: [Duration] = [.seconds(10)]
   /// Runs when a source has its image, or when its last try failed.
   var onDrawn: () -> Void = {}
   private(set) var views: [InlineDiagramView] = []

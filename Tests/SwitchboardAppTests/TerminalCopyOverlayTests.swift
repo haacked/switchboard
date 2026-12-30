@@ -488,7 +488,8 @@ final class HoveredPane {
     #expect(
       blocks == [
         TerminalBlock(kind: .code, rows: 2...6, copy: .text(longDiagram), isMermaid: true),
-        TerminalBlock(kind: .code, rows: 13...15, copy: .text("graph LR\n  X --> Y"), isMermaid: true, isWhole: true),
+        TerminalBlock(
+          kind: .code, rows: 13...15, copy: .text("graph LR\n  X --> Y"), isMermaid: true, isWhole: true, place: .fits),
         TerminalBlock(kind: .code, rows: 17...17, copy: .text("let x = 1")),
         TerminalBlock(kind: .code, rows: 19...19, copy: .text("plain text")),
       ])
