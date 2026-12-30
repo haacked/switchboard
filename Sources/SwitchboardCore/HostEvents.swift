@@ -172,6 +172,13 @@ public struct HostEventOrder {
     return out
   }
 
+  /// Releases the held events up to and including `id`, lowest id first.
+  public mutating func release(through id: HostEventID) -> [HostEventID] {
+    let out = held.keys.filter { $0 <= id }.sorted()
+    release(out)
+    return out
+  }
+
   /// Releases every held event, lowest id first.
   public mutating func flush() -> [HostEventID] {
     let out = held.keys.sorted()

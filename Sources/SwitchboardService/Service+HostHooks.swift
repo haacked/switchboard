@@ -30,6 +30,12 @@ struct HostEventBuffer {
     if payloads[id] == nil { payloads[id] = payload }
   }
 
+  /// Adds the event and releases it after every held event with a lower id.
+  mutating func take(_ id: HostEventID, _ payload: JSON) -> [(HostEventID, JSON)] {
+    add(id, payload, at: 0)
+    return order.release(through: id).compactMap { id in payloads.removeValue(forKey: id).map { (id, $0) } }
+  }
+
   /// Releases every held event, lowest id first, and drops every payload.
   mutating func flush() -> [(HostEventID, JSON)] {
     let due = order.flush().compactMap { id in payloads[id].map { (id, $0) } }
@@ -60,7 +66,8 @@ extension Service {
   /// that connection, the hook waits for the reconcile. An event whose id sbd holds or recorded is answered
   /// and skipped.
   /// A hook that waits for an answer is applied at once, after the session's waiting events with lower ids,
-  /// and holds its request when it opened a card. Any other hook waits `hostEventWindowMs` for events with
+  /// and holds its request when it opened a card. While sbd records the host's spool, such a hook waits for the end of
+  /// the reconcile, and then starts over. Any other hook waits `hostEventWindowMs` for events with
   /// lower ids and is answered at once.
   func handleHostHook(_ args: JSON, from key: SiteKey, hookGone: @escaping @Sendable () -> Bool) throws -> Response {
     let host = key.host
@@ -84,7 +91,7 @@ extension Service {
       try reconciles.sync { try reconcile(key) }
     }
     let connection = sites.site(key)?.facts?.epoch
-    let (answer, opened): (JSON, (card: Int64, request: HeldRequest)?) = try queue.sync {
+    let taken: (answer: JSON, opened: (card: Int64, request: HeldRequest)?)? = try queue.sync {
       let session = try hostSession(args, on: key)
       guard let payload = args["payload"], payload.object != nil else { throw APIError("a hook needs a payload") }
       guard HostHook.kind(payload) != nil else { throw Service.notAClaudeHook(host) }
@@ -93,6 +100,8 @@ extension Service {
       }
       var buffer = hostEvents[session.id] ?? HostEventBuffer(windowMs: hostEventWindowMs)
       if try store.hasHostEvent(id) || buffer.order.holds(id) { return ([:], nil) }
+      // The link dropped after the spool's read, or a new connection's reconcile began after the check above.
+      if HostHook.waits(payload), siteStates[key]?.recordsSpool == true { return nil }
       if buffer.order.isLate(id) {
         logLine("host \(host): the hook event \(id) of \(session.id) is late. sbd applied a later one first")
       }
@@ -118,13 +127,21 @@ extension Service {
       guard let asked else { return ([:], nil) }
       return (asked.answer, hold(asked.event, hookGone: hookGone))
     }
+    guard let (answer, opened) = taken else {
+      guard let reconciles = sites.queue(key) else {
+        throw HostUnread(hostName: host, why: "sbd has not read it since it connected")
+      }
+      reconciles.sync {}
+      return try handleHostHook(args, from: key, hookGone: hookGone)
+    }
     return .success(
       awaitAnswer(opened, else: answer) { [self] in hookClosedByClaude(key, since: connection) })
   }
 
-  /// Applies the session's waiting events that are due, lowest id first. It runs on the state queue.
-  private func releaseHostEvents(_ session: String) {
-    guard var buffer = hostEvents[session] else { return }
+  /// Applies the session's waiting events that are due, lowest id first. It releases nothing while sbd records the
+  /// spool of the session's site, and the end of that recording calls it again. It runs on the state queue.
+  func releaseHostEvents(_ session: String) {
+    guard var buffer = hostEvents[session], !recordsSpool(of: session) else { return }
     let due = buffer.due(now: work.uptimeMs())
     hostEvents[session] = buffer
     for (id, payload) in due { applyWaitingHostEvent(session, id, payload) }
