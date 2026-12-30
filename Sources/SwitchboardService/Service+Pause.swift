@@ -646,6 +646,9 @@ extension Service {
     if let outcome { data["outcome"] = .string(outcome) }
     if let from { data["from"] = .string(from) }
     record(id, "unpaused", .object(data))
+    // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
+    // This comes before the next line, because the host can become unread when that line sends it a command.
+    settleExitedLaunch(id)
     refreshClaudeDeadMessage(id)
     return ended
   }
@@ -693,8 +696,6 @@ extension Service {
     func keepTriggerWhileStopped() {
       if claudeState(id) == .stopped { entries[id]?.resumeLaunch = trigger }
     }
-    // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
-    settleExitedLaunch(id)
     // A claude that the pause never stopped needs no launch. It ends its turn after a denied call, so it needs the
     // default text to continue. Without a denied call it goes on with its work, so it gets only a message that the
     // resume or the pause gives. A session's own pause starts after its turn ended, so that claude has no work to go on

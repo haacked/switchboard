@@ -2374,6 +2374,38 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
+  /// Claude exited at the trust dialog with a launch prompt that it never read, and the dialog's card is still open.
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true], [nil, message])
+  func aResumeMessageGoesAheadOfAnUnreadLaunchPrompt(hostDrops: Bool, message: String?) throws {
+    let ssh = AnswerHookSSH()
+    let prompt = "the first prompt"
+    try withStopped(.dead, runtime: ssh.runtime, pauseAfterEarlyExit) { service, facts in
+      let pause = try #require(try entry(service).session.pause)
+      service.queue.sync {
+        _ = service.record("s1", "trust_dialog", ["folder": "/tmp", "launch": 1, "prompt": .string(prompt)])
+      }
+      try #require(try entry(service).facts.startupDialogCard != nil)
+      try answer(facts)
+      if hostDrops { dropAfterThePauseEnds(ssh, service) }
+
+      try resumePaused(service, message: message)
+
+      #expect(ssh.ran == hostDrops)
+      let text = pause.resumeText(outcome: nil, override: message)
+      #expect(try events(service, ["trust_closed", "sent"]).map(\.kind) == ["trust_closed", "sent"])
+      #expect(try entry(service).pending.map(\.text) == [text, prompt])
+      #expect(startCommands(facts) == (hostDrops ? 0 : 1))
+      guard hostDrops else { return }
+
+      reconcile(service, facts, ClaudePane.dead.snapshot)
+      try tick(service)
+
+      #expect(startCommands(facts) == 1)
+      #expect(try entry(service).pending.map(\.text) == [text, prompt])
+      #expect(try events(service, ["trust_closed", "sent"]).map(\.kind) == ["trust_closed", "sent"])
+    }
+  }
+
   /// A claude that the pause never stopped goes on with its work, so it needs no text to continue.
   @Test(.timeLimit(.minutes(1)))
   func aResumeOfARunningClaudeSendsNoTextWhenItsHostBecomesUnread() throws {
