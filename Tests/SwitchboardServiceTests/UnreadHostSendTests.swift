@@ -118,6 +118,9 @@ import Testing
       try service.queue.sync {
         service.entries["s1"] = Service.Entry(session: s)
         service.record("s1", "started")
+        // The read at offset -1 must begin between the two messages.
+        let earlier = try service.queueMessage("s1", "earlier", by: .you)
+        while nowMs() <= earlier.t + 1 { Thread.sleep(forTimeInterval: 0.001) }
         let sent = try service.queueMessage("s1", "next", by: .you)
         var read = Service.Snapshot()
         read.taken = sent.t + offset
