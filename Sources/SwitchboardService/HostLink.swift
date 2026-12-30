@@ -1,15 +1,26 @@
 import Foundation
 import SwitchboardCore
-import os
 
 /// The shell on a host at the end of one ssh connection. sbd uses `RemoteShell`. Only tests use another one.
 protocol HostShell: AnyObject, Sendable {
   var pid: Int32 { get }
   var isRunning: Bool { get }
+  /// Whether the shell has not closed. A closed shell runs no command, also while its process still runs.
+  var isOpen: Bool { get }
   var ready: RemoteShellProtocol.Ready? { get }
+  /// Runs one command, as `RemoteShell.run` documents.
+  func run(
+    _ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?, sendBy: Date?
+  ) throws -> RemoteResult
+  func close()
+}
+
+extension HostShell {
   func run(_ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?) throws
     -> RemoteResult
-  func close()
+  {
+    try run(argv, env: env, input: input, timeout: timeout, deadline: deadline, sendBy: nil)
+  }
 }
 
 extension RemoteShell: HostShell {}
@@ -48,7 +59,7 @@ struct SSHProcess: SSHRunner {
 /// every one of these checks and the unlink go through that descriptor. In every other case
 /// the attempt fails and deletes nothing.
 ///
-/// `shell()` runs one command at a time. `withChannel` gives a command that can take long a shell of its own.
+/// `shell()` runs one command at a time. `withChannel` runs a git command or a long command beside it.
 final class HostLink: @unchecked Sendable {
   struct Status {
     var state: LinkState
@@ -97,7 +108,7 @@ final class HostLink: @unchecked Sendable {
   /// The shell of the current attempt or connection.
   private var open: (any HostShell)?
   /// The shells of the `withChannel` calls on the current connection.
-  private var channels: [any HostShell] = []
+  private var channels: HostChannels
 
   /// Runs the attempts one at a time, so the state lock never waits for ssh.
   private let queue: DispatchQueue
@@ -126,6 +137,7 @@ final class HostLink: @unchecked Sendable {
     self.work = work
     self.runner = runner
     current = Status(state: .disconnected, since: now(), failures: 0)
+    channels = HostChannels(host: config.name, handshakeSeconds: channelSeconds, now: now)
     queue = DispatchQueue(label: "HostLink.\(config.name)")
   }
 
@@ -138,7 +150,8 @@ final class HostLink: @unchecked Sendable {
   /// command that got no answer to `check`.
   func machine(slack: Double, check: AnswerCheck?) -> SSHMachine {
     SSHMachine(
-      shell: { [self] in try shell() }, channel: { [self] in try withChannel($0) }, deadlineSlack: slack, check: check)
+      shell: { [self] in try shell() }, channel: { [self] in try withChannel(for: $0, sendBy: $1, $2) },
+      deadlineSlack: slack, check: check)
   }
 
   /// The ControlPath of the current connection's ssh master, or nil while the link is not `connected`.
@@ -197,55 +210,21 @@ final class HostLink: @unchecked Sendable {
     APIError("\(config.name) is not connected: its link is \(current.state.rawValue)")
   }
 
-  /// Runs `body` with a shell of its own, which is a second session of the current connection's ssh master, and closes
-  /// that shell. A command there does not wait for the one in `shell()`, and does not delay it. The end of that shell
-  /// leaves the link as it is, and the end of the connection closes that shell.
+  /// Runs `body` with a shell beside `shell()`, which is a second session of the current connection's ssh master. A
+  /// command there does not wait for the one in `shell()`, and does not delay it. The end of that shell leaves the link
+  /// as it is, and the end of the connection closes that shell. `HostChannels.withShell` says which shell `body` gets.
   ///
-  /// When that shell ends before its handshake, as when the host's ssh server allows no further session, nothing was
-  /// sent there, and `body` runs with the connection's `shell()`. It throws, and does not run `body`, when the link is
-  /// not `connected`, when it leaves the connection first, and when no handshake comes within `channelSeconds`.
-  func withChannel<T>(_ body: (any HostShell) throws -> T) throws -> T {
-    let (route, shared, attempt) = try lock.withLock {
+  /// It throws, and does not run `body`, when the link is not `connected`, when it leaves the connection first, when
+  /// `sendBy` passes while the sessions of `use` are at their limit, and when no handshake comes within
+  /// `channelSeconds` or by `sendBy`, whichever is first.
+  func withChannel<T>(for use: HostChannelUse, sendBy: Date?, _ body: (any HostShell) throws -> T) throws -> T {
+    let (route, shared, channels) = try lock.withLock {
       guard let currentRoute, let open else { throw notConnected }
-      return (currentRoute, open, generation)
+      return (currentRoute, open, self.channels)
     }
-    func refused(_ reason: String) throws -> T {
-      logLine("host \(config.name): a long command runs in the connection's shell, as no second one opened: \(reason)")
-      return try body(shared)
-    }
-    let settled = DispatchSemaphore(value: 0)
-    let ended = OSAllocatedUnfairLock(initialState: "")
-    let channel: any HostShell
-    do {
-      channel = try runner.open(
-        ssh, route.shellArguments, env: environment,
-        onReady: { _ in settled.signal() },
-        onClose: { reason in
-          ended.withLock { $0 = reason }
-          settled.signal()
-        })
-    } catch {
-      return try refused("\(error)")
-    }
-    defer {
-      lock.withLock { channels.removeAll { $0 === channel } }
-      channel.close()
-    }
-    let dropped = APIError("\(config.name)'s link dropped before the command was sent")
-    let kept = lock.withLock {
-      if attempt == generation { channels.append(channel) }
-      return attempt == generation
-    }
-    guard kept else { throw dropped }
-    let settledInTime = settled.wait(timeout: .now() + channelSeconds) == .success
-    // The link learns of its master's end up to a second late, and another host's master can take the control path then.
-    // The channel went through this link's master when that one still runs.
-    guard isCurrent(attempt), shared.isRunning else { throw dropped }
-    guard settledInTime else {
-      throw APIError("\(config.name) opened no second session within \(Int(channelSeconds)) s")
-    }
-    guard channel.ready != nil else { return try refused(ended.withLock { $0 }) }
-    return try body(channel)
+    return try channels.withShell(
+      for: use, until: sendBy, shared: shared,
+      start: { try runner.open(ssh, route.shellArguments, env: environment, onReady: $0, onClose: $1) }, body)
   }
 
   /// Marks the link wanted and starts an attempt. It changes nothing on a link that is
@@ -277,9 +256,9 @@ final class HostLink: @unchecked Sendable {
   private func takeShells() -> [any HostShell] {
     defer {
       open = nil
-      channels = []
+      channels = HostChannels(host: config.name, handshakeSeconds: channelSeconds, now: now)
     }
-    return (open.map { [$0] } ?? []) + channels
+    return (open.map { [$0] } ?? []) + channels.end()
   }
 
   /// Starts the next attempt when its time has come, and fails an attempt that is late.

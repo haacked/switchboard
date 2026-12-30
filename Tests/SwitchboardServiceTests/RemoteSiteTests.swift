@@ -2278,7 +2278,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
     }
   }
 
-  /// A command waits for the host's shell while a long one runs, as the tick's reads wait behind a slow `git status`.
+  /// A command waits for the host's shell while another one runs there.
   /// Its deadline passes before it is sent, so it got no answer, and the link stays on its connection.
   @Test(.timeLimit(.minutes(1)))
   func aCommandWhoseDeadlinePassesBehindALongOneThrowsHostUnreadAndKeepsTheConnection() throws {
