@@ -34,7 +34,7 @@ struct DiagramList: View {
       diagram(sources[0]).padding(Self.padding)
     } else {
       let diagrams = ForEach(sources, id: \.self, content: diagram)
-      if sources.count <= 99 {
+      if sources.count <= Self.maximumEager {
         ScrollView(.vertical) { VStack(alignment: .leading, spacing: 16) { diagrams }.padding(Self.padding) }
           .frame(maxHeight: maxSize.height)
           .fixedSize()

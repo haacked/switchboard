@@ -43,7 +43,7 @@ final class BlockSourcesFeed {
   private var fetchRequested = false
   private var pending: (task: Task<Void, Never>, due: ContinuousClock.Instant)?
   private var lastFetch: ContinuousClock.Instant?
-  /// How many reads in a row failed. A read that no hover asked for waits longer after each, and none comes after as
+  /// How many reads in a row failed. The waits for a read that no hover asked for grow with it, and none comes after as
   /// many as `unknownFetchIntervals` has.
   private var failures = 0
   private var stopped = false
@@ -59,7 +59,7 @@ final class BlockSourcesFeed {
   func show(unknown: [[String]], showsMermaid: Bool) {
     self.showsMermaid = showsMermaid
     if unknown != self.unknown {
-      if false, Self.areSameBlocks(unknown, self.unknown) {
+      if Self.areSameBlocks(unknown, self.unknown) {
         // Text below a block changes for as long as a reply streams or the user scrolls, so it adds only one read.
         unknownFetches = min(unknownFetches, unknownFetchIntervals.count - 1)
       } else {
@@ -74,11 +74,12 @@ final class BlockSourcesFeed {
     fetchNeeded()
   }
 
-  /// Whether each block has the same rows in both, apart from rows that only one of them has at its end.
+  /// Whether each block has the same text in both, apart from white space and from text that only one of them has at its
+  /// end. The last row can grow, and its last word can then wrap.
   private static func areSameBlocks(_ new: [[String]], _ old: [[String]]) -> Bool {
     new.count == old.count
       && zip(new, old).allSatisfy {
-        let (new, old) = ($0.joined(), $1.joined())
+        let (new, old) = ($0.joined().filter { !$0.isWhitespace }, $1.joined().filter { !$0.isWhitespace })
         return new.hasPrefix(old) || old.hasPrefix(new)
       }
   }
@@ -98,8 +99,8 @@ final class BlockSourcesFeed {
 
   /// The transcript gets a block only when Claude finishes the message, which can be long after the block shows.
   private func fetchNeeded() {
-    
-    let retryInterval = fetchInterval
+    guard failures < unknownFetchIntervals.count else { return }
+    let retryInterval = failures > 0 ? unknownFetchIntervals[failures - 1] : fetchInterval
     if !fetching, !unknown.isEmpty, unknownFetches < unknownFetchIntervals.count {
       let interval = unknownFetchIntervals[unknownFetches]
       fetch(after: failures > 0 ? max(interval, retryInterval) : interval, notBefore: settledAt)

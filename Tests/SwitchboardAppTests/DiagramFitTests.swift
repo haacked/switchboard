@@ -128,8 +128,8 @@ private final class ShownContent<Content: View> {
 
     let natural = try await render(source)
     let frame = try #require(content.diagram?.frame)
-    // The frame is the image's, so an image that its scroll view cuts off reaches outside the content.
-    #expect(content.visible.insetBy(dx: -1, dy: -1).contains(frame))
+    // The frame is the image's, so an image that its scroll view cuts off reaches into the content's padding.
+    #expect(content.visible.insetBy(dx: 15, dy: 15).contains(frame))
     #expect(abs(frame.width / frame.height / (natural.width / natural.height) - 1) < 0.1)
     #expect(content.contentSize.height - frame.height < 120)
   }
@@ -159,7 +159,7 @@ private final class ShownContent<Content: View> {
     try #require(frames.count == count)
     #expect(abs(content.contentSize.height - (heights + chrome(count))) < 8)
     #expect(content.contentSize.width < cap.width / 2)
-    for frame in frames { #expect(content.visible.insetBy(dx: -1, dy: -1).contains(frame)) }
+    for frame in frames { #expect(content.visible.insetBy(dx: 15, dy: 15).contains(frame)) }
   }
 
   @Test func aPopoverWithMoreDiagramsThanFitStopsAtItsLargestSize() async throws {
@@ -173,12 +173,14 @@ private final class ShownContent<Content: View> {
 
     #expect(abs(content.contentSize.height - cap.height) < 1)
     let first = try #require(content.diagrams.first?.frame)
-    #expect(content.visible.insetBy(dx: -1, dy: -1).contains(first))
+    #expect(content.visible.insetBy(dx: 15, dy: 0).contains(first))
   }
 
   /// A render that never ends stops the web process, so a long list must not render what the user doesn't scroll to.
   @Test func aLongListRendersOnlyTheDiagramsInView() async throws {
     let sources = (1...12).map { "graph LR\n  E\($0) --> F\($0)" }
+    // A diagram that the renderer holds shows at once, so a diagram that doesn't show made no request.
+    for source in sources { _ = try await render(source) }
 
     let content = list(sources, maxSize: CGSize(width: 600, height: 150))
     await content.settled()
@@ -200,7 +202,7 @@ private final class ShownContent<Content: View> {
     let frames = content.diagrams.compactMap(\.frame)
     try #require(frames.count == 2)
     for frame in frames {
-      #expect(frame.minX >= content.visible.minX - 1 && frame.maxX <= content.visible.maxX + 1)
+      #expect(frame.minX >= content.visible.minX + 15 && frame.maxX <= content.visible.maxX - 15)
       #expect(abs(frame.width / frame.height / (natural.width / natural.height) - 1) < 0.1)
     }
   }

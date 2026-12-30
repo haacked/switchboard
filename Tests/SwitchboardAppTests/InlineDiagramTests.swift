@@ -242,6 +242,13 @@ extension HoveredPane {
     ("no selection", chartRows, true),
     ("inverse cells on a row of the block", chartRows(second: "\(inverse)X --> Y\(plain)"), false),
     ("tmux's mode style on a row of the block", chartRows(first: "\(modeStyle)graph LR\(plain)"), false),
+    (
+      "inverse cells on the blank row above, which the drawing reaches",
+      [chartRows[0], "\(inverse)   \(plain)"] + chartRows.dropFirst(2), false
+    ),
+    (
+      "inverse cells on the blank row below", chartRows.dropLast(2) + ["\(inverse)   \(plain)", chartRows[6]], false
+    ),
     ("tmux's mode style on the label row", chartRows(label: "\(modeStyle)mermaid\(plain)"), false),
     (
       "highlighted cells on the rows around the block",
@@ -258,7 +265,7 @@ extension HoveredPane {
     defer { pane.view.showCopyButtons(nil) }
 
     await pane.show(selection.rows, last: "Finished.")
-    await settle { !selection.draws || !pane.drawings.isEmpty }
+    await settle { pane.drawsChart(label: 2) == selection.draws }
     #expect(pane.drawsChart(label: 2) == selection.draws)
 
     // The drawing comes back when the selection ends.
@@ -314,6 +321,18 @@ extension HoveredPane {
     await pane.show(Self.command + ["", "  After."], last: "After.")
     await settle { !pane.drawings.isEmpty }
     #expect(pane.drawsChart(label: 2))
+  }
+
+  @Test func theEndOfADialogDrawsNothingOverNewRows() async throws {
+    let pane = try await drawnPane(FakeDiagrams(size: small))
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    overlay.showsDialog = true
+
+    await feed(pane, ["  Another reply."], last: "Another")
+    overlay.showsDialog = false
+
+    #expect(pane.drawings.isEmpty)
   }
 
   /// The rows show no part of the dialog, as when the user scrolls through a command that is taller than the pane.
@@ -553,6 +572,20 @@ extension HoveredPane {
     await settle { !pane.drawings.isEmpty }
     #expect(pane.drawsChart(label: 3))
     #expect(source.title == "Source")
+  }
+
+  @Test func theDrawButtonDrawsNothingOverNewRows() async throws {
+    let pane = try await drawnPane(FakeDiagrams(size: small))
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    overlay.mouseEntered(with: try pane.event(.mouseEntered, onRow: 3.5))
+    overlay.sourceButton.performClick(nil)
+    await settle { pane.drawings.isEmpty }
+
+    await feed(pane, ["  Another reply."], last: "Another")
+    overlay.sourceButton.performClick(nil)
+
+    #expect(pane.drawings.isEmpty)
   }
 
   @Test func theSourceButtonLeavesOtherDrawingsAlone() async throws {

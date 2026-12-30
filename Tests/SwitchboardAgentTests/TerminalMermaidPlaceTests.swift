@@ -101,8 +101,11 @@ struct PlaceCase: CustomTestStringConvertible, Sendable {
       "the same chart in two messages, with the older one on screen", screen(),
       [reply(before: "Again:", after: "Bye."), reply()], [.fits]),
     .init(
-      "lines that differ from the rows only in their indentation", screen(),
-      [reply("flowchart LR\n  A --> B")], [.fits]),
+      "a block that its message indents further", screen(chartRows.map { "   " + $0 }), [reply()], [.fits]),
+    .init(
+      "a wrapped paragraph of a script without spaces",
+      ["\u{23FA} \u{56FE}\u{8868}", ""] + chartRows + ["", "  \u{5B8C}\u{6210}", "  \u{4E86}"],
+      [reply(before: "\u{56FE}\u{8868}", after: "\u{5B8C}\u{6210}\u{4E86}")], [.fits]),
     .init(
       "a fence below whose language Claude Code knows, drawn without a language row",
       ["\u{23FA} Flow:", ""] + chartRows + ["", "  let x = 1", "", "  Finished."],
@@ -114,6 +117,11 @@ struct PlaceCase: CustomTestStringConvertible, Sendable {
     .init(
       "the longer chart once the transcript has it",
       screen(chartRows + ["", "      B --> C"]), [reply(longerChart), reply()], [.fits]),
+
+    .init(
+      "a word below that is longer than the pane is wide",
+      ["\u{23FA} Flow:", ""] + chartRows + ["", "  https://example.com/lon", "  gpath"],
+      [reply(after: "https://example.com/longpath")], [.fits]),
 
     // The rows go on below a blank line, and the transcript has only the shorter chart.
     .init(
@@ -136,7 +144,34 @@ struct PlaceCase: CustomTestStringConvertible, Sendable {
       "the transcript's message starts with the fence, and the screen's does not",
       ["\u{23FA} Flow:", ""] + chartRows + ["", "  Finished."], [reply(before: "")], [.differs]),
 
-    // White space inside a line.
+    // The letters of a row that is not the message's text start or end that text.
+    .init(
+      "an edge below whose letters start the text after the fence", screen(chartRows + ["", "      B --> C"]),
+      [reply(after: "B connects to the next stage.")], [.differs]),
+    .init(
+      "text above whose letters end the text before the fence",
+      ["\u{23FA} low", ""] + chartRows + ["", "  Finished."], [reply()], [.differs]),
+
+    // A tool's output.
+    .init(
+      "a file that a tool prints",
+      ["\u{23FA} Bash(cat a.txt)", "  \u{23BF}  Flow:", ""] + chartRows + ["", "  Finished."],
+      [reply()], [.differs]),
+    .init(
+      "text of a tool's output between its first row and the block",
+      ["\u{23FA} Bash(cat a.txt)", "  \u{23BF}  First.", "  Flow:", ""] + chartRows + ["", "  Finished."],
+      [reply()], [.differs]),
+
+    // The characters of the label and the lines.
+    .init(
+      "a line that is indented further than the others", screen(["  mermaid", "  flowchart LR", "        A --> B"]),
+      [reply()], [.differs]),
+    .init(
+      "a label row with a space inside", screen(["  mer maid"] + chartRows.dropFirst()), [reply()], [.differs]),
+    .init(
+      "a letter with another spelling in Unicode",
+      screen(["  mermaid", "  flowchart LR", "      E\u{301} --> B"]), [reply("flowchart LR\n    \u{C9} --> B")],
+      [.differs]),
     .init(
       "a label without the space that its line has",
       screen(["  mermaid", "  flowchart LR", "      A[Login] --> B"]), [reply("flowchart LR\n    A[Log in] --> B")],
@@ -188,26 +223,26 @@ struct UnknownCase: CustomTestStringConvertible, Sendable {
     self.unknown = unknown
   }
 
-  private static let text = ["mermaid", "flowchartLR", "A-->B"]
+  private static let text = chartRows
 
   static let all: [UnknownCase] = [
     .init("a block in its place", screen(), messages: [reply()], []),
-    .init("a block that no message has", screen(), [text + ["", "Finished."]]),
+    .init("a block that no message has", screen(), [text + ["", "  Finished."]]),
     .init(
       "a row below a blank line of the block", screen(chartRows + ["", "      B --> C"]),
-      [text + ["", "B-->C", "", "Finished."]]),
+      [text + ["", "      B --> C", "", "  Finished."]]),
     // The older chart matches, and the rows can show a newer one.
     .init(
       "a block that is not in its message's place", screen(chartRows + ["", "      B --> C"]), messages: [reply()],
-      [text + ["", "B-->C", "", "Finished."]]),
+      [text + ["", "      B --> C", "", "  Finished."]]),
     .init(
       "a block with other characters than its line", screen(["  mermaid", "  flowchart LR", "      A[Login] --> B"]),
       messages: [reply("flowchart LR\n    A[Log in] --> B")],
-      [["mermaid", "flowchartLR", "A[Login]-->B", "", "Finished."]]),
+      [["  mermaid", "  flowchart LR", "      A[Login] --> B", "", "  Finished."]]),
     // The rows below the message change all the time while Claude works.
     .init(
       "rows below the message's end", screen() + ["", "\u{23FA} Bash(ls)", "  \u{23BF}  file"],
-      [text + ["", "Finished."]]),
+      [text + ["", "  Finished."]]),
     .init("blank rows below the block", ["\u{23FA} Flow:", ""] + chartRows + ["", "", ""], [text]),
     .init(
       "a block whose neighbours the screen's edge hides", chartRows + ["", "  Finished."], messages: [reply()], []),
@@ -259,8 +294,10 @@ struct UnknownCase: CustomTestStringConvertible, Sendable {
     let codes = BlockSources(messages: [realReply]).codes
 
     #expect(
-      codes.map(\.before) == ["hereisthefirstchartseedocs", "hereisthefirstchartseedocsmermaidflowchartlrabbccdonetwo"])
-    #expect(codes.map(\.after) == ["onetwomermaidflowchartlrxy", ""])
+      codes.map { String($0.before.key) } == [
+        "hereisthefirstchartseedocs", "hereisthefirstchartseedocsmermaidflowchartlrabbccdonetwo",
+      ])
+    #expect(codes.map { String($0.after.key) } == ["onetwomermaidflowchartlrxy", ""])
   }
 
   /// What Claude Code 2.1.358 drew for a reply whose fences have a list, a table, a quote, a rule, and code beside them.

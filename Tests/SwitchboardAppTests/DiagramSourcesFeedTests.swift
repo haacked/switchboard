@@ -69,6 +69,7 @@ private let changedRows: [([[String]], Int)] = {
   let other = ["mermaid", "graphLR", "P-->Q"]
   return [
     (unknown, 3), ([text + ["", "Y-->Z"]], 4), ([text + ["", "Fin"]], 4), ([Array(text.dropLast())], 4),
+    ([["mermaid", "graph LR", "X-->Y"]], 4),
     ([other], 6), ([text, other], 6),
   ]
 }()
