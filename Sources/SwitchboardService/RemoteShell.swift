@@ -98,6 +98,8 @@ final class RemoteShell: @unchecked Sendable {
   /// Whether the process has not exited yet. While it is true, `pid` still names this process.
   var isRunning: Bool { process.isRunning }
 
+  var isOpen: Bool { state.withLock { !closed } }
+
   /// What the shell answered in the handshake, or nil before the handshake.
   var ready: RemoteShellProtocol.Ready? { state.withLock { handshake } }
 

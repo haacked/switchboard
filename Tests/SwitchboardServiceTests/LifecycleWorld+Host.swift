@@ -90,6 +90,7 @@ final class SimShell: HostShell, @unchecked Sendable {
   let pid: Int32 = 0
   private(set) var isRunning = true
   private(set) var ready: RemoteShellProtocol.Ready?
+  var isOpen: Bool { isRunning }
   /// Whether the host's hooks reach sbd through it.
   fileprivate(set) var forwards = false
   private var gaveSpool = false
@@ -255,7 +256,7 @@ extension SimSbd: SSHRunner {
   ) throws -> any HostShell {
     guard world.sim.checkThread("the start of ssh"), !dead else { throw Died() }
     // The host allows one session per connection, as `MaxSessions 1` does in sshd. So `HostLink.withChannel` gets no
-    // shell of its own, and runs its command in the connection's shell.
+    // other shell, and runs its command in the connection's shell.
     guard args.contains("-M") else { throw APIError("the simulated host allows no second session") }
     let shell = SimShell(self, onReady: onReady, onClose: onClose)
     world.link.shell = shell
