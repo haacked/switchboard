@@ -51,3 +51,33 @@ public struct CheckMark: Equatable, Sendable {
   /// The states of a check run that has ended.
   private static let completed = Set(GitHub.failingConclusions + GitHub.passingConclusions + ["CANCELLED"])
 }
+
+/// What a status response with `$checkMarks` shows about a PR: the `CheckMark` of its head commit, and when its newest
+/// review or dismissal happened. A mark does not show the text of an approval check, which names the owners that
+/// approved. The check updates that text a little after a review or a dismissal.
+public struct StatusMark: Equatable, Sendable {
+  public var checks: CheckMark
+  /// The time of the newest review or dismissal in ms, or 0 for a PR that has neither.
+  public var reviewChangedAt: Int64
+
+  public init(checks: CheckMark, reviewChangedAt: Int64) {
+    (self.checks, self.reviewChangedAt) = (checks, reviewChangedAt)
+  }
+
+  /// The mark of `node`, a PR of a status response. nil when the head commit has no `CheckMark`, when the response
+  /// lacks the list of review changes, or when the newest change has no time that sbd can read, as a review that
+  /// nobody submitted yet has none.
+  public init?(pr node: JSON) {
+    guard let commit = GitHub.nodes(node["commits"]).first?["commit"], let checks = CheckMark(commit: commit),
+      let changes = node["reviewChanges"]?["nodes"]?.array
+    else { return nil }
+    var changedAt: Int64 = 0
+    if let newest = changes.last {
+      guard let time = (newest["submittedAt"] ?? newest["createdAt"])?.string,
+        let ms = Transcript.milliseconds(time)
+      else { return nil }
+      changedAt = ms
+    }
+    self.init(checks: checks, reviewChangedAt: changedAt)
+  }
+}

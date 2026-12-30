@@ -40,21 +40,16 @@ public struct GitHubSettings: Codable, Equatable, Sendable {
   public var idleMs: Int64 { Int64(idlePollSeconds * 1000) - slackMs }
   public var deployMs: Int64 { Int64(deployPollSeconds * 1000) - slackMs }
 
-  /// The seconds between two reads of the PR at `now`, as `GitHub.dueReads` schedules them. Each poll tries a PR that
-  /// was never read, or that has a wait, finished turn, or expired acknowledgment newer than its last read.
-  public func pollSeconds(of c: ReadCandidate, now: Int64) -> Double {
-    guard let pr = c.pr, (c.waitedAt ?? 0) <= (c.lastPolled ?? 0) else { return pollSeconds }
-    if GitHub.pollsAtReviewRate(c, now: now) { return reviewPollSeconds }
-    return pr.pollsAtPendingRate(needed: !c.needs.isEmpty) ? pollSeconds : idlePollSeconds
-  }
-
-  /// `readAt` when it is more than three of the intervals that `pr` polls at before `now`, or else nil. `seconds` is
-  /// that interval as the poller gave it with its last read of the PR. It is nil for a PR that the poller has not
-  /// read, which each poll tries. The timer polls no PR more often than every `pollSeconds`. A PR that isn't open,
-  /// and every PR while the timer is off, has no late read, because no poll is due for it.
-  public func lateRead(of pr: PullRequest, readAt: Int64, every seconds: Double?, now: Int64) -> Int64? {
+  /// `readAt` when it is more than three intervals before `now`, or else nil. The interval is `pollSeconds` while the
+  /// checks of `pr` run or GitHub computes its mergeability, the review interval for any other PR at the pending
+  /// rate, and `idlePollSeconds` otherwise. A PR never polls slower than that, and it can poll faster. sbd can
+  /// therefore report a missed read late, and it reports no PR that isn't due. `needed` says that a wait or Trunk's
+  /// queue needs the PR read at the pending rate. A PR that isn't open, and every PR while the timer is off, has no
+  /// late read, because no poll is due for it.
+  public func lateRead(of pr: PullRequest, readAt: Int64, needed: Bool, now: Int64) -> Int64? {
     guard pollSeconds > 0, pr.state == .open else { return nil }
-    return now - readAt > Int64(max(seconds ?? pollSeconds, pollSeconds) * 3000) ? readAt : nil
+    let slowest = pr.pollsAtPendingRate(needed: needed) ? reviewPollSeconds : idlePollSeconds
+    return now - readAt > Int64(max(pr.isPending ? pollSeconds : slowest, pollSeconds) * 3000) ? readAt : nil
   }
 
   public init() {}

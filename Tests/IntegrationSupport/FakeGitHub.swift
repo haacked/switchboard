@@ -592,6 +592,8 @@ final class FakeGitHub {
         ],
       ]
       pr["commits"] = ["nodes": [["commit": .object(commit)]]]
+      // A status query with `$checkMarks` reads the PR's newest review or dismissal. This PR has neither.
+      pr["reviewChanges"] = pr["reviewChanges"] ?? ["nodes": []]
     }
   }
 

@@ -293,43 +293,71 @@ private let prShapes: [PullRequest?] = [
 @Suite struct FreshnessLateRead {
   private let now: Int64 = 10_000_000
 
-  /// The poller gives the interval that it reads the PR at. The timer polls every 30 s, so no PR is read more often.
+  private static let awaiting = samplePR(reviewDecision: .reviewRequired, checks: "SUCCESS", reviewDecisionRead: true)
+  private static let approved = samplePR(reviewDecision: .approved, checks: "SUCCESS", reviewDecisionRead: true)
+
+  /// A read is late after three of an interval that a PR in that state never polls slower than. The poll interval is
+  /// 30 s, the review interval 120 s, and the idle interval 300 s.
   @Test(
     arguments: [
-      ("the pending interval", 30, 90_000), ("the review interval", 120, 360_000),
-      ("the idle interval", 300, 900_000), ("a PR that the poller has not read", nil, 90_000),
-      ("an interval below the poll interval", 10, 90_000),
-    ] as [(String, Double?, Int64)])
-  func aReadIsLateAfterThreeOfTheIntervalsThatThePRPollsAt(_ label: String, _ seconds: Double?, _ limit: Int64) {
+      ("running checks", pendingPR, false, 90_000),
+      (
+        "unknown mergeability", samplePR(mergeable: .unknown, reviewDecision: .approved, checks: "SUCCESS"), false,
+        90_000
+      ),
+      ("awaits a review", awaiting, false, 360_000), ("awaits a review, with a wait", awaiting, true, 360_000),
+      (
+        "awaits a review with a failed rollup",
+        samplePR(reviewDecision: .reviewRequired, checks: "FAILURE", reviewDecisionRead: true), false, 360_000
+      ),
+      ("approved with a wait", approved, true, 360_000), ("approved without a wait", approved, false, 900_000),
+    ] as [(String, PullRequest, Bool, Int64)])
+  func aReadIsLateAfterThreeOfTheSlowestIntervalOfThePRsState(
+    _ label: String, _ pr: PullRequest, _ needed: Bool, _ limit: Int64
+  ) {
     let settings = GitHubSettings()
 
-    #expect(settings.lateRead(of: pendingPR, readAt: now - limit, every: seconds, now: now) == nil, "\(label)")
-    #expect(settings.lateRead(of: pendingPR, readAt: now - limit - 1, every: seconds, now: now) != nil, "\(label)")
+    #expect(settings.lateRead(of: pr, readAt: now - limit, needed: needed, now: now) == nil, "\(label)")
+    #expect(settings.lateRead(of: pr, readAt: now - limit - 1, needed: needed, now: now) != nil, "\(label)")
+  }
+
+  /// The review interval is never above the idle interval, and no interval is below the poll interval.
+  @Test(
+    arguments: [
+      ("awaits a review", awaiting, 60, 180_000), ("awaits a review", awaiting, 10, 90_000),
+      ("approved without a wait", approved, 10, 90_000),
+    ] as [(String, PullRequest, Double, Int64)])
+  func theIntervalsFollowTheIdleSetting(_ label: String, _ pr: PullRequest, _ idleSeconds: Double, _ limit: Int64) {
+    var settings = GitHubSettings()
+    settings.idlePollSeconds = idleSeconds
+
+    #expect(settings.lateRead(of: pr, readAt: now - limit, needed: false, now: now) == nil, "\(label) \(idleSeconds)")
+    #expect(settings.lateRead(of: pr, readAt: now - limit - 1, needed: false, now: now) != nil, "\(label)")
   }
 
   @Test func theLateReadIsTheTimeOfTheRead() {
-    #expect(GitHubSettings().lateRead(of: pendingPR, readAt: now - 600_000, every: 30, now: now) == now - 600_000)
+    #expect(GitHubSettings().lateRead(of: pendingPR, readAt: now - 600_000, needed: false, now: now) == now - 600_000)
   }
 
   @Test func aShorterPollIntervalMakesAReadLateSooner() {
     var settings = GitHubSettings()
     settings.pollSeconds = 10
 
-    #expect(settings.lateRead(of: pendingPR, readAt: now - 31_000, every: 10, now: now) != nil)
+    #expect(settings.lateRead(of: pendingPR, readAt: now - 31_000, needed: false, now: now) != nil)
   }
 
   @Test func noReadIsLateWhileThePollTimerIsOff() {
     var settings = GitHubSettings()
     settings.pollSeconds = 0
 
-    #expect(settings.lateRead(of: pendingPR, readAt: now - 86_400_000, every: 30, now: now) == nil)
+    #expect(settings.lateRead(of: pendingPR, readAt: now - 86_400_000, needed: false, now: now) == nil)
   }
 
   @Test(arguments: [PRState.merged, .closed])
   func aFinishedPRIsNeverLate(_ state: PRState) {
     let pr = samplePR(state: state, reviewDecision: .approved, checks: "SUCCESS")
 
-    #expect(GitHubSettings().lateRead(of: pr, readAt: now - 86_400_000, every: 30, now: now) == nil)
+    #expect(GitHubSettings().lateRead(of: pr, readAt: now - 86_400_000, needed: false, now: now) == nil)
   }
 
   @Test func detailsSaysHowLongAgoSbdReadThePR() throws {

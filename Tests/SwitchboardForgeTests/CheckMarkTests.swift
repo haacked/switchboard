@@ -207,8 +207,32 @@ private func setting(_ path: ArraySlice<String>, of json: JSON, to value: JSON?)
 
   // MARK: The two queries
 
-  private static func node(_ id: String, _ commit: JSON) -> JSON {
-    ["id": .string(id), "commits": ["nodes": [["commit": commit]]]]
+  /// A PR that nobody reviewed, unless `reviewChanges` says otherwise.
+  private static func node(_ id: String, _ commit: JSON, reviewChanges: JSON? = ["nodes": []]) -> JSON {
+    var node: [String: JSON] = ["id": .string(id), "commits": ["nodes": [["commit": commit]]]]
+    node["reviewChanges"] = reviewChanges
+    return .object(node)
+  }
+
+  /// A mark must not take a time that it can't read for the 0 of a PR that nobody reviewed.
+  @Test(
+    arguments: [
+      ("no review or dismissal", ["nodes": []], 0),
+      ("a review", ["nodes": [["submittedAt": "2026-10-20T08:00:00Z"]]], 1_792_483_200_000),
+      ("a dismissal", ["nodes": [["createdAt": "2026-10-20T08:00:00Z"]]], 1_792_483_200_000),
+      ("a review that nobody submitted yet", ["nodes": [["submittedAt": .null]]], nil),
+      ("an item of another type", ["nodes": [[:]]], nil), ("a null item", ["nodes": [.null]], nil),
+      ("a time that sbd can't read", ["nodes": [["submittedAt": "yesterday"]]], nil),
+      ("a list that an error left null", ["nodes": .null], nil), ("a null connection", .null, nil),
+      ("no connection", nil, nil),
+    ] as [(String, JSON?, Int64?)])
+  func aStatusMarkHasTheTimeOfTheNewestReviewChange(_ label: String, _ changes: JSON?, _ time: Int64?) {
+    let node = Self.node("PR_42", commit(), reviewChanges: changes)
+
+    let mark = GitHub.parseCheckMarks(["data": ["nodes": [node]]])["PR_42"]
+
+    #expect(mark?.reviewChangedAt == time, "\(label)")
+    #expect(mark?.checks == (time == nil ? nil : CheckMark(commit: commit())), "\(label)")
   }
 
   /// The poller compares the mark of a status read with the mark of a failed checks read.
@@ -224,7 +248,7 @@ private func setting(_ path: ArraySlice<String>, of json: JSON, to value: JSON?)
     let status = GitHub.parseCheckMarks(["data": ["nodes": [node]]])["PR_42"]
     let failed = try #require(GitHub.parseFailedChecks(node, approvalChecks: ["Team sign-off"])).mark
 
-    #expect(status == failed, "\(label)")
+    #expect(status?.checks == failed, "\(label)")
     #expect((status != nil) == hasMark, "\(label)")
   }
 
@@ -246,7 +270,9 @@ private func setting(_ path: ArraySlice<String>, of json: JSON, to value: JSON?)
       "data": ["nodes": [Self.node("PR_1", commit()), .null, Self.node("PR_2", other), Self.node("PR_3", running)]]
     ])
 
-    #expect(marks == ["PR_1": CheckMark(commit: commit()), "PR_2": CheckMark(commit: other)].compactMapValues { $0 })
+    #expect(
+      marks.mapValues(\.checks)
+        == ["PR_1": CheckMark(commit: commit()), "PR_2": CheckMark(commit: other)].compactMapValues { $0 })
   }
 
   /// An error can leave null in place of a field, such as a commit's `status`, which could hide a check.
@@ -277,6 +303,12 @@ private func setting(_ path: ArraySlice<String>, of json: JSON, to value: JSON?)
     (
       GitHub.statusQuery,
       "checkSuites(first: 100) @include(if: $checkMarks) { totalCount nodes { databaseId status conclusion updatedAt } }"
+    ),
+    (
+      GitHub.statusQuery,
+      "reviewChanges: timelineItems(last: 1, itemTypes: [PULL_REQUEST_REVIEW, REVIEW_DISMISSED_EVENT]) "
+        + "@include(if: $checkMarks) { nodes { ... on PullRequestReview { submittedAt } "
+        + "... on ReviewDismissedEvent { createdAt } } }"
     ),
     (GitHub.failedChecksQuery, "updatedAt @include(if: $approval)"),
   ])

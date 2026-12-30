@@ -16,27 +16,25 @@ struct CachedFailedChecks {
   /// Whether the read belongs to `pr`'s head commit and rollup state.
   func matches(_ pr: PullRequest) -> Bool { head == pr.headSha && checks == pr.checks }
 
-  /// Whether the response named another base branch than `pr` has. Only each check's `required` depends on it.
-  func namesAnotherBase(than pr: PullRequest) -> Bool { base.map { $0 != pr.base } ?? false }
-
   /// Whether the poller read the PR's status after this, and that read doesn't show that the same checks fail.
   func isOutdated(by status: GitHubPoller.CachedPR) -> Bool { read < status.polled && !showsSameChecks(status) }
 
   /// Whether `status` shows that the same checks still fail with the same text. A missing mark shows nothing. A mark
-  /// does not show the text of a check, which names the owners that approved, so the verdicts must have settled too.
-  /// It does not show which checks the base branch requires either, so the base branch must be the same.
+  /// does not show the text of a check, which names the owners that approved, so this read must be 2 minutes newer
+  /// than the PR's last review or dismissal. It does not show which checks the base branch requires either, so the
+  /// base branch must be the same.
   private func showsSameChecks(_ status: GitHubPoller.CachedPR) -> Bool {
     guard matches(status.pr), base == status.pr.base, let mark, let seen = status.checkMark else { return false }
-    return mark == seen && read >= status.verdictsSettled
+    return mark == seen.checks && read >= seen.reviewChangedAt + 120_000
   }
 }
 
 extension GitHubPoller {
-  /// Reads the failed checks of each open PR whose rollup failed, when no read matches the PR's head, rollup state,
-  /// and base branch, or once per idle interval besides. A read that saw a newer head than the status read waits for
-  /// the next status read. A rerun at the same head can change which checks fail without moving the head or the
-  /// rollup. In a repo with approval checks, a PR gets a read after each status read whose `CheckMark`, verdicts, and
-  /// base branch don't show that the same checks fail with the same text. An old read there could hide a new failure,
+  /// Reads the failed checks of each open PR whose rollup failed, when no read matches the PR's head and rollup
+  /// state, or once per idle interval besides. A read that saw a newer head than the status read waits for the next
+  /// status read. A rerun at the same head can change which checks fail without moving the head or the rollup. In a
+  /// repo with approval checks, a PR gets a read after each status read whose `StatusMark` and base branch don't
+  /// show that the same checks fail with the same text. An old read there could hide a new failure,
   /// or show one that a rerun fixed. `all` reads every such PR. A request reads one PR, because `isRequired` needs the
   /// PR. A commit with 101 to 200 suites takes a second request, for the suites at both ends of its list, while only
   /// an approval check may fail. That response replaces the first. In a repo with approval checks, a response with
@@ -46,7 +44,7 @@ extension GitHubPoller {
     let due = prs.filter { id, read in
       guard read.pr.state == .open, ChecksRollup(read.pr.checks) == .failed else { return false }
       guard let cached = failedChecks[id] else { return true }
-      guard cached.matches(read.pr), !cached.namesAnotherBase(than: read.pr) else { return cached.isOutdated(by: read) }
+      guard cached.matches(read.pr) else { return cached.isOutdated(by: read) }
       if cached.isOutdated(by: read), !settings.approvalChecks(of: read.pr.repo).isEmpty { return true }
       return all || GitHub.elapsed(since: cached.read, settings.idleMs, now: now)
     }
@@ -74,10 +72,9 @@ extension GitHubPoller {
         }
         let cached = CachedFailedChecks(head: head, checks: checks, read: now, value: value, mark: mark, base: base)
         failedChecks[id] = cached
-        // The checks or the base branch moved after the status read. Until the next status read, the PR shows a
-        // failure that may be the approval check's alone, or its old base branch.
-        let pr = due[id]!.pr
-        if (!approvalChecks.isEmpty && !cached.matches(pr)) || cached.namesAnotherBase(than: pr) {
+        // The checks moved after the status read. Until the next status read, the PR shows a failure that may be the
+        // approval check's alone.
+        if !approvalChecks.isEmpty, !cached.matches(due[id]!.pr) {
           readRequests.readAtNextPoll([id], trigger: .pending)
         }
       }
@@ -92,11 +89,10 @@ extension GitHubPoller {
       && !settings.approvalChecks(of: pr.repo).isEmpty
   }
 
-  /// Whether the next status read of the PR should ask for its `CheckMark`. The mark is of use only when the last
-  /// read of the failed checks has a mark too and came after the verdicts settled.
+  /// Whether the next status read of the PR should ask for its `StatusMark`. The mark is of use only when the last
+  /// read of the failed checks has a mark too.
   func wantsCheckMark(_ read: CachedPR) -> Bool {
-    guard mayFailOnApproval(read.pr), let cached = failedChecks[read.pr.id] else { return false }
-    return cached.mark != nil && cached.read >= read.verdictsSettled
+    mayFailOnApproval(read.pr) && failedChecks[read.pr.id]?.mark != nil
   }
 
   /// Sets each PR's failed checks from the read that matches it. A status read rebuilds the PR without them. A read

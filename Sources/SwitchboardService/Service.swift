@@ -4858,10 +4858,9 @@ public final class Service {
       out.pr?.source = github.hub.source(of: PRRef(repo: pr.repo, number: pr.number))
       // The poller has no read of a PR until its first poll after a restart, so the PR's last `pr` event stands in.
       // A `pr` event is not always a GitHub read, because a Depot change records one too.
-      // Each poll tries such a PR again, so it has no interval of its own.
       let read = github.polledAt.withLock { $0[pr.id] }
       out.pr?.lateRead = config.github.lateRead(
-        of: pr, readAt: read?.at ?? facts.prRead ?? 0, every: read?.pollSeconds, now: now)
+        of: pr, readAt: read?.at ?? facts.prRead ?? 0, needed: read?.needed ?? false, now: now)
     }
     out.divergence = github?.divergence(of: id, pr: facts.pr)
     // `prNumbers` keeps no repo, so a host could read the number of an earlier PR in a repo that it may not read.

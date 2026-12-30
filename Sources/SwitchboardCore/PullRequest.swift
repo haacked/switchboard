@@ -430,13 +430,9 @@ public struct PullRequest: Codable, Equatable, Sendable, RepoNumbered {
   /// page can leave out a requester who was not asked again.
   var changeRequestersAskedAgain: Bool {
     let requested = changesRequestedOnHead
-    guard !requested.isEmpty, !verdictsPageIsFull, let asked = reviewRequests else { return false }
+    guard !requested.isEmpty, verdicts.count < GitHub.verdictsRead, let asked = reviewRequests else { return false }
     return requested.allSatisfy { r in asked.contains { Wait.sameLogin($0, r) } }
   }
-
-  /// Whether the poll read a full page of verdicts. GitHub gives no total, so the page can leave out a reviewer's
-  /// verdict.
-  public var verdictsPageIsFull: Bool { verdicts.count >= GitHub.verdictsRead }
 
   /// The change requests that the author answered, or nil unless the PR
   /// author replied after each requester's newest review and the PR would be

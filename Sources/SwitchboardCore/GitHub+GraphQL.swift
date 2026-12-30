@@ -7,7 +7,7 @@ extension GitHub {
   /// a full page can leave out a reviewer's verdict.
   static let verdictsRead = 20
 
-  /// `$checkMarks` adds the fields of each PR's `CheckMark`. A read of 20 large PRs then costs 2 points and not 1.
+  /// `$checkMarks` adds the fields of each PR's `StatusMark`. A read of 20 large PRs then costs 2 points and not 1.
   public static let statusQuery = """
     query Status($ids: [ID!]!, $checkMarks: Boolean = false) {
       rateLimit { cost }
@@ -27,6 +27,10 @@ extension GitHub {
           }
           latestOpinionatedReviews(first: \(verdictsRead)) { nodes { author { __typename login } state submittedAt commit { oid } } }
           reviews(last: 20) { nodes { author { __typename login } state submittedAt } }
+          reviewChanges: timelineItems(last: 1, itemTypes: [PULL_REQUEST_REVIEW, REVIEW_DISMISSED_EVENT])
+            @include(if: $checkMarks) {
+            nodes { ... on PullRequestReview { submittedAt } ... on ReviewDismissedEvent { createdAt } }
+          }
           commits(last: 1) {
             totalCount
             nodes {
@@ -306,15 +310,13 @@ extension GitHub {
     return Set(nodes.compactMap { i, node in unread(i) ? node["id"]?.string : nil })
   }
 
-  /// The `CheckMark` of each PR in a response with `$checkMarks`, by id. A PR in `partialReads` gets none.
-  public static func parseCheckMarks(_ response: JSON) -> [String: CheckMark] {
+  /// The `StatusMark` of each PR in a response with `$checkMarks`, by id. A PR in `partialReads` gets none.
+  public static func parseCheckMarks(_ response: JSON) -> [String: StatusMark] {
     let partial = partialReads(response)
-    var marks: [String: CheckMark] = [:]
+    var marks: [String: StatusMark] = [:]
     for node in response["data"]?["nodes"]?.array ?? [] {
-      guard let id = node["id"]?.string, !partial.contains(id),
-        let commit = nodes(node["commits"]).first?["commit"]
-      else { continue }
-      marks[id] = CheckMark(commit: commit)
+      guard let id = node["id"]?.string, !partial.contains(id) else { continue }
+      marks[id] = StatusMark(pr: node)
     }
     return marks
   }

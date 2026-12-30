@@ -225,16 +225,17 @@ import Testing
 
   // MARK: The interval that the audit compares a read's age with
 
-  /// The poller gives the audit `pollSeconds(of:now:)`, so it must be the interval that `dueReads` waits.
+  /// The audit reports a read as late after three intervals of `lateRead`, which knows less than `dueReads`. A read
+  /// that is three of the intervals of `dueReads` old must not be late yet, or the audit would report a PR that isn't
+  /// due.
   @Test(
     arguments: [
-      ("never read", nil, [], nil, false, 30), ("awaits a review", awaiting, [], nil, false, 120),
+      ("awaits a review", awaiting, [], nil, false, 120),
       ("awaits a review, with a merge wait", awaiting, [.state], nil, false, 120),
       ("approved with a review wait", approved, [.reviews], nil, false, 120),
       ("approved with a merge wait", approved, [.state], nil, false, 30),
       ("awaits a review, with a ci wait", awaiting, Wait.Kind.ci.needs, nil, false, 30),
       ("a turn that ended a minute ago", awaiting, [], 60_000, false, 30),
-      ("a turn that ended just under 15 minutes ago", awaiting, [], window - 1, false, 30),
       ("a turn that ended 15 minutes ago", awaiting, [], window, false, 120),
       ("a failed rollup", failing(), [], nil, false, 30),
       ("only approval checks fail", failing(gap: gap(others: "SUCCESS")), [], nil, false, 120),
@@ -246,36 +247,25 @@ import Testing
       ),
       ("running checks", DueReadsTests.pending, [], nil, false, 30),
       ("approved without a wait", approved, [], nil, false, 300),
-      ("approved without a wait, read with an error", approved, [], nil, true, 300),
-    ] as [(String, PullRequest?, ChangeSignals, Int64?, Bool, Double)])
-  func theIntervalForTheAuditIsTheOneThatDueReadsWaits(
-    _ label: String, _ pr: PullRequest?, _ needs: ChangeSignals, _ turnEndedAgo: Int64?, _ partial: Bool,
+    ] as [(String, PullRequest, ChangeSignals, Int64?, Bool, Double)])
+  func theAuditReportsNoReadBeforeThreeOfTheIntervalsThatDueReadsWaits(
+    _ label: String, _ pr: PullRequest, _ needs: ChangeSignals, _ turnEndedAgo: Int64?, _ partial: Bool,
     _ seconds: Double
-  ) {
+  ) throws {
     let settings = GitHubSettings()
-    func candidate(polledAgo: Int64?) -> ReadCandidate {
-      ReadCandidate(
-        pr: pr, lastPolled: polledAgo.map { Self.now - $0 }, waitedAt: nil, needs: needs,
+    func isDue(polledAgo: Int64) -> Bool {
+      let c = ReadCandidate(
+        pr: pr, lastPolled: Self.now - polledAgo, waitedAt: nil, needs: needs,
         turnEndedAt: turnEndedAgo.map { Self.now - $0 }, partial: partial)
+      return GitHub.dueReads(["PR_42": c], all: false, now: Self.now, policy: settings.pollPolicy())["PR_42"] != nil
     }
-    func isDue(_ c: ReadCandidate) -> Bool {
-      GitHub.dueReads(["PR_42": c], all: false, now: Self.now, policy: settings.pollPolicy())["PR_42"] != nil
-    }
-
-    #expect(settings.pollSeconds(of: candidate(polledAgo: 0), now: Self.now) == seconds, "\(label)")
     let waits = Int64(seconds * 1000) - settings.slackMs
-    #expect(isDue(candidate(polledAgo: waits)), "\(label)")
-    #expect(isDue(candidate(polledAgo: waits - 1)) == (pr == nil), "\(label)")
-  }
+    try #require(isDue(polledAgo: waits) && !isDue(polledAgo: waits - 1), "\(label)")
 
-  /// Each poll tries such a PR until a read succeeds, whatever its state.
-  @Test func aPRWithAnExpiredAcknowledgmentSinceItsReadHasThePollInterval() {
-    func candidate(waitedAgo: Int64) -> ReadCandidate {
-      ReadCandidate(pr: Self.approved, lastPolled: Self.now - 1_000, waitedAt: Self.now - waitedAgo, needs: [])
-    }
+    let late = settings.lateRead(
+      of: pr, readAt: Self.now - Int64(seconds * 3000), needed: !needs.isEmpty, now: Self.now)
 
-    #expect(GitHubSettings().pollSeconds(of: candidate(waitedAgo: 500), now: Self.now) == 30)
-    #expect(GitHubSettings().pollSeconds(of: candidate(waitedAgo: 1_500), now: Self.now) == 300)
+    #expect(late == nil, "\(label)")
   }
 
   // MARK: The 15 minutes after something new

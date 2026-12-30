@@ -42,48 +42,30 @@ private func waitingOnAQuestion(acknowledged: Bool = false) -> SessionSummary {
         Event(session: "s1", t: now, kind: "pr", data: ["pr": (try? JSON(encoding: pr)) ?? .null, "comments": []]))
     }
     let read = now - 3_600_000
-    h.poller.polledAt.withLock { $0[pr.id] = GitHubPoller.PolledPR(at: read, pollSeconds: 300) }
+    h.poller.polledAt.withLock { $0[pr.id] = GitHubPoller.PolledPR(at: read, needed: false) }
 
     #expect(h.service.queue.sync { h.service.summary("s1").pr?.lateRead } == read)
   }
 
-  /// sbd read the PR 100 s ago. The audit compares that with the interval that the poller gave with the read, whatever
-  /// the session's PR looks like.
-  @Test(arguments: [(30, true), (120, false)] as [(Double, Bool)])
-  func theLateReadCountsTheIntervalThatThePollerGave(_ pollSeconds: Double, _ late: Bool) throws {
+  /// sbd read the approved PR 400 s ago. A wait that needs it makes that read late, and the poller says whether one
+  /// does.
+  @Test(arguments: [true, false])
+  func theLateReadCountsWhetherAWaitNeedsThePR(_ needed: Bool) throws {
     let h = try PollerHarness(pollSeconds: 30)
     try h.service.addLive("s1", name: "s1")
     let now = nowMs()
-    let pr = cachePR()
+    var pr = cachePR()
+    pr.reviewDecision = .approved
+    pr.reviewDecisionRead = true
+    pr.checks = "SUCCESS"
     h.service.queue.sync {
       h.service.entries["s1"]!.facts.apply(
         Event(session: "s1", t: now, kind: "pr", data: ["pr": (try? JSON(encoding: pr)) ?? .null, "comments": []]))
     }
-    let read = now - 100_000
-    h.poller.polledAt.withLock { $0[pr.id] = GitHubPoller.PolledPR(at: read, pollSeconds: pollSeconds) }
+    let read = now - 400_000
+    h.poller.polledAt.withLock { $0[pr.id] = GitHubPoller.PolledPR(at: read, needed: needed) }
 
-    #expect(h.service.queue.sync { h.service.summary("s1").pr?.lateRead } == (late ? read : nil))
-  }
-
-  /// After a restart, each 30 s poll tries again to read a PR that no poll has read yet, also one that would poll
-  /// every 5 minutes.
-  @Test(arguments: [false, true])
-  func aPRThatNoPollHasReadIsLateAfterThreePollIntervals(_ idle: Bool) throws {
-    let h = try PollerHarness(pollSeconds: 30)
-    try h.service.addLive("s1", name: "s1")
-    let read = nowMs() - 100_000
-    var pr = cachePR()
-    if idle {
-      pr.reviewDecision = .approved
-      pr.reviewDecisionRead = true
-      pr.checks = "SUCCESS"
-    }
-    h.service.queue.sync {
-      h.service.entries["s1"]!.facts.apply(
-        Event(session: "s1", t: read, kind: "pr", data: ["pr": (try? JSON(encoding: pr)) ?? .null, "comments": []]))
-    }
-
-    #expect(h.service.queue.sync { h.service.summary("s1").pr?.lateRead } == read)
+    #expect(h.service.queue.sync { h.service.summary("s1").pr?.lateRead } == (needed ? read : nil))
   }
 
   @Test(arguments: [false, true])
