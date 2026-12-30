@@ -97,7 +97,7 @@ final class HostLink: @unchecked Sendable {
   /// The shell of the current attempt or connection.
   private var open: (any HostShell)?
   /// The shells of the `withChannel` calls on the current connection.
-  private var channels: [any HostShell] = []
+  private var channels = HostChannels()
 
   /// Runs the attempts one at a time, so the state lock never waits for ssh.
   private let queue: DispatchQueue
@@ -205,14 +205,33 @@ final class HostLink: @unchecked Sendable {
   /// sent there, and `body` runs with the connection's `shell()`. It throws, and does not run `body`, when the link is
   /// not `connected`, when it leaves the connection first, and when no handshake comes within `channelSeconds`.
   func withChannel<T>(_ body: (any HostShell) throws -> T) throws -> T {
-    let (route, shared, attempt) = try lock.withLock {
+    let (route, shared, channels) = try lock.withLock {
       guard let currentRoute, let open else { throw notConnected }
-      return (currentRoute, open, generation)
+      return (currentRoute, open, self.channels)
     }
-    func refused(_ reason: String) throws -> T {
-      logLine("host \(config.name): a long command runs in the connection's shell, as no second one opened: \(reason)")
+    let channel: any HostShell
+    do {
+      channel = try openChannel(route, beside: shared, in: channels)
+    } catch let refusal as ChannelRefused {
+      logLine(
+        "host \(config.name): a long command runs in the connection's shell, as no second one opened: \(refusal.reason)"
+      )
       return try body(shared)
     }
+    defer { channels.close(channel) }
+    return try body(channel)
+  }
+
+  /// The end of a channel before its handshake, so no command went there.
+  private struct ChannelRefused: Error {
+    var reason: String
+  }
+
+  /// Opens a shell through the master whose own session is `shared`, and waits for its handshake. It throws
+  /// `ChannelRefused` when that shell ends first.
+  private func openChannel(
+    _ route: SSHRoute, beside shared: any HostShell, in channels: HostChannels
+  ) throws -> any HostShell {
     let settled = DispatchSemaphore(value: 0)
     let ended = OSAllocatedUnfairLock(initialState: "")
     let channel: any HostShell
@@ -225,27 +244,24 @@ final class HostLink: @unchecked Sendable {
           settled.signal()
         })
     } catch {
-      return try refused("\(error)")
+      throw ChannelRefused(reason: "\(error)")
     }
-    defer {
-      lock.withLock { channels.removeAll { $0 === channel } }
-      channel.close()
+    do {
+      let dropped = APIError("\(config.name)'s link dropped before the command was sent")
+      guard channels.add(channel) else { throw dropped }
+      let settledInTime = settled.wait(timeout: .now() + channelSeconds) == .success
+      // The link learns of its master's end up to a second late, and another host's master can take the control path
+      // then. The channel went through this link's master when that one still runs.
+      guard !channels.hasEnded, shared.isRunning else { throw dropped }
+      guard settledInTime else {
+        throw APIError("\(config.name) opened no second session within \(Int(channelSeconds)) s")
+      }
+      guard channel.ready != nil else { throw ChannelRefused(reason: ended.withLock { $0 }) }
+      return channel
+    } catch {
+      channels.close(channel)
+      throw error
     }
-    let dropped = APIError("\(config.name)'s link dropped before the command was sent")
-    let kept = lock.withLock {
-      if attempt == generation { channels.append(channel) }
-      return attempt == generation
-    }
-    guard kept else { throw dropped }
-    let settledInTime = settled.wait(timeout: .now() + channelSeconds) == .success
-    // The link learns of its master's end up to a second late, and another host's master can take the control path then.
-    // The channel went through this link's master when that one still runs.
-    guard isCurrent(attempt), shared.isRunning else { throw dropped }
-    guard settledInTime else {
-      throw APIError("\(config.name) opened no second session within \(Int(channelSeconds)) s")
-    }
-    guard channel.ready != nil else { return try refused(ended.withLock { $0 }) }
-    return try body(channel)
   }
 
   /// Marks the link wanted and starts an attempt. It changes nothing on a link that is
@@ -277,9 +293,9 @@ final class HostLink: @unchecked Sendable {
   private func takeShells() -> [any HostShell] {
     defer {
       open = nil
-      channels = []
+      channels = HostChannels()
     }
-    return (open.map { [$0] } ?? []) + channels
+    return (open.map { [$0] } ?? []) + channels.end()
   }
 
   /// Starts the next attempt when its time has come, and fails an attempt that is late.
