@@ -35,7 +35,8 @@ enum PlannedScope {
     "screen": Row(keys: ["session", "pane", "colors"], refs: ["session"]),
     "shell": Row(keys: ["session", "open"], refs: ["session"]),
     "open": Row(keys: ["session", "terminals"], refs: ["session"]),
-    "resume": Row(keys: ["session", "prompt"], refs: ["session"]),
+    "resume": Row(
+      keys: ["session", "prompt", "message", "by", "from", "insideClaude"], refs: ["session", "from"]),
     "done": Row(keys: ["session", "done"], refs: ["session"]),
     "rename": Row(keys: ["session", "name"], refs: ["session"]),
     "issue": Row(keys: ["session", "issue", "clear"], refs: ["session"]),
@@ -330,7 +331,7 @@ private func refuses(_ text: String?, _ body: () throws -> Request) -> (Bool, St
     ("spawn", "account"), ("spawn", "group"), ("spawn", "followup"), ("spawn", "after"), ("ping", "session"),
     ("ls", "session"), ("wait", "on"), ("get", "Session"), ("send", "session "), ("events", "follow"),
     ("link-add", "from"), ("link-add", "insideClaude"), ("link-rm", "group"),
-    ("link-rm", "Link"), ("new", "item"),
+    ("link-rm", "Link"), ("new", "item"), ("resume", "group"), ("resume", "scope"), ("resume", "caller"),
   ])
   func aKeyThatTheOpDoesNotReadIsRefused(op: String, key: String) {
     var args = PlannedScope.baseArgs(op)

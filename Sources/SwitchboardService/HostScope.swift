@@ -42,7 +42,10 @@ enum HostScope {
     "screen": Rule(keys: ["session", "pane", "colors"], refs: ["session"]),
     "shell": Rule(keys: ["session", "open"], refs: ["session"]),
     "open": Rule(keys: ["session", "terminals"], refs: ["session"]),
-    "resume": Rule(keys: ["session", "prompt"], refs: ["session"]),
+    // No `group`, because a project can hold sessions off the host. `attributed` replaces `by` and `insideClaude`, and
+    // refuses or drops a `from` that isn't the sender.
+    "resume": Rule(
+      keys: ["session", "prompt", "message", "by", "from", "insideClaude"], refs: ["session", "from"]),
     "done": Rule(keys: ["session", "done"], refs: ["session"]),
     "rename": Rule(keys: ["session", "name"], refs: ["session"]),
     "issue": Rule(keys: ["session", "issue", "clear"], refs: ["session"]),

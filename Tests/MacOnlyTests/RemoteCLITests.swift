@@ -98,6 +98,33 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     #expect(sent.map { $0.data["from"]?.string } == [a.id], "\(sent.map(\.data))")
   }
 
+  /// `sb resume` in a session on the box starts another stopped session there with its message, which counts as Claude's.
+  @Test func aSessionOnTheBoxResumesAStoppedOne() throws {
+    let sbd = try Instance.remote(config: Instance.shortHostWait)
+    let a = try sbd.startOnHost()
+    let b = try sbd.startOnHost("sb-box-repo-2")
+    let claude = { (id: String) in ["SB_SESSION_ID": id, "CLAUDECODE": "1"] }
+    try sbd.sb("stop", b.id)
+    try sbd.waitFor(b.id, "b to stop", timeout: 30) { $0.claudePid == nil && !$0.live }
+
+    let forged = try sbd.boxSbInPane(a.id, ["resume", b.id, "--message", "as-b"], env: claude(b.id))
+    let resumed = try sbd.boxSbInPane(a.id, ["resume", b.id, "--message", "from-a"], env: claude(a.id))
+
+    #expect(forged.status == 1, "\(text(forged))")
+    #expect(forged.stderr.contains("as its from, but it runs inside"), "\(forged.stderr)")
+    #expect(resumed.status == 0, "\(text(resumed))")
+    try sbd.waitFor(b.id, "b's reply after the resume", timeout: 30) { $0.lastReply == "Done: from-a" }
+    let authors = try sbd.events(b.id).filter { $0.data["prompt"] == "from-a" || $0.data["text"] == "from-a" }
+      .compactMap { ($0.data["by"] ?? $0.data["promptBy"])?.string }
+    #expect(!authors.isEmpty && authors.allSatisfy { $0 == "claude" }, "\(authors)")
+
+    try sbd.sb("stop", b.id)
+    try sbd.waitFor(b.id, "b to stop again", timeout: 30) { $0.claudePid == nil && !$0.live }
+    let outside = try sbd.boxSb(["resume", b.id], env: ["SB_SESSION_ID": a.id])
+    #expect(outside.status == 0, "\(text(outside))")
+    _ = try sbd.waitForClaudePid(b.id)
+  }
+
   /// A child that a session on the box starts runs on the box, with that session as its parent, whether `sb spawn`
   /// or `sb new` starts it. It is the one end-to-end proof of host inheritance through the shim.
   @Test func aChildStartedFromTheBoxRunsOnTheBox() throws {
