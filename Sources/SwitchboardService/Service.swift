@@ -162,9 +162,9 @@ public final class Service {
     var jumpedAt: Int64?
     /// The last try of the queued start that got no answer from the host. It is cleared with `queuedSince`.
     var unansweredStart: UnansweredStart?
-    /// The prompt of the last launch of claude that sbd sent, when that launch had a prompt and the host gave no
-    /// answer to it. Claude may run with that prompt. A later launch that succeeds or gets no answer replaces it, and a
-    /// launch that sbd refuses keeps it. It is nil after a restart of sbd.
+    /// The prompt of the last command that started a Claude pane, when that launch had a prompt and the host gave no
+    /// answer to the command. Claude may run with that prompt. A launch that sends no command, or whose command fails with
+    /// an answer, keeps the value. It is nil after a restart of sbd.
     var unansweredLaunchPrompt: String?
     /// Set when a running claude's MCP servers changed. `applyMCPChanges`
     /// relaunches claude once it can take the change.
@@ -453,7 +453,7 @@ public final class Service {
   var starting: Set<String> = []
   /// The `new` requests with a `requestId` that run now. A repeat waits on the group. Only the state queue reads and
   /// writes it.
-  var startsRunning: [StartKey: DispatchGroup] = [:]
+  var startsRunning: [String: DispatchGroup] = [:]
   /// The sessions whose PR `merge` or a merge action is merging.
   var merging: Set<String> = []
   /// The merge waits, as `holder wait`, whose CI reader runs on `ciReaderQueue`. Only the state queue reads and
@@ -2618,14 +2618,9 @@ public final class Service {
     let (local, resume, mode): (Bool, Bool, String?)
     let wasRead = !isUnread(id)
     do { (local, resume, mode) = try openClaudePane(id, prompt: prompt) } catch let error as HostUnread {
-      // A launch of a session that sbd can't read sends no command.
-      if wasRead, let key = entries[id]?.session.siteKey {
-        entries[id]?.unansweredLaunchPrompt = prompt
-        forgetPanes(onSite: key)
-      }
+      if wasRead, let key = entries[id]?.session.siteKey { forgetPanes(onSite: key) }
       throw error
     }
-    entries[id]?.unansweredLaunchPrompt = nil
     noteLaunch(id, prompt: prompt, sent: sent)
     var launched: [String: JSON] = [
       "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
@@ -2711,14 +2706,22 @@ public final class Service {
     let exists = paneRow(id, .claude) != nil
     // The pane can hold the line of the queued start. tmux writes the line when claude exits.
     if exists { refreshClaudeDeadMessage(id) }
-    try site.startPane {
-      if exists {
-        try $0.respawn(name, cwd: session.cwd, env: spec.env, command: command)
-      } else {
-        try $0.create(
-          name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
+    let unanswered = entries[id]?.unansweredLaunchPrompt
+    do {
+      try site.startPane {
+        entries[id]?.unansweredLaunchPrompt = prompt
+        if exists {
+          try $0.respawn(name, cwd: session.cwd, env: spec.env, command: command)
+        } else {
+          try $0.create(
+            name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
+        }
       }
+    } catch let error where !(error is HostUnread) {
+      entries[id]?.unansweredLaunchPrompt = unanswered
+      throw error
     }
+    entries[id]?.unansweredLaunchPrompt = nil
     markStarting(name)
     noteStarted(id, at: nowMs())
     return (local, resume, start.mode)

@@ -58,11 +58,11 @@ private final class RunningNew: @unchecked Sendable {
   private let lock = NSLock()
   private var response: Response?
 
-  init(_ service: Service, _ args: [String: JSON]) {
+  init(_ service: Service, _ args: [String: JSON], origin: RequestOrigin = .mac) {
     nonisolated(unsafe) let service = service
     group.enter()
     LargeStackThread.start { [self] in
-      let answer = service.handle(Request(op: "new", args: .object(args)))
+      let answer = service.handle(Request(op: "new", args: .object(args)), origin: origin)
       lock.withLock { response = answer }
       group.leave()
     }
@@ -92,8 +92,12 @@ private enum LostLaunch: String, CaseIterable, CustomTestStringConvertible {
   case startThenUnsentLaunch
   /// The start's launch, and then a launch that sbd refused because claude runs.
   case startThenRefusedLaunch
+  /// The start's launch, and then a launch whose command tmux answered with an error.
+  case startThenFailedLaunch
 
-  var hadThePrompt: Bool { [.start, .startThenUnsentLaunch, .startThenRefusedLaunch].contains(self) }
+  var hadThePrompt: Bool {
+    [.start, .startThenUnsentLaunch, .startThenRefusedLaunch, .startThenFailedLaunch].contains(self)
+  }
 }
 
 /// What starts claude later in a session whose first start got no answer, or keeps it stopped.
@@ -234,6 +238,8 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
       start() {
         echo "$1" >> "$d/starts"
         if [ "$(cat "$d/lose" 2>/dev/null)" = "$1" ]; then rm "$d/lose"; exit 143; fi
+        if [ "$1" = claude ] && [ -e "$d/fail-claude" ]; then echo "no space for a new pane" >&2; exit 1; fi
+        if [ -e "$d/lose-launcher" ]; then rm "$d/lose-launcher"; printf 143 > "$d/script-status"; fi
       }
       case " $* " in
       *" list-panes "*)
@@ -264,6 +270,35 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
       #expect(try savedIds(b.service) == [made])
       #expect(b.worktreeAdds() == 1)
       #expect(b.claudeStarts() == 1)
+    }
+  }
+
+  /// A person can use one id on this Mac and on mini.
+  @Test(.timeLimit(.minutes(2)), arguments: [true, false])
+  func aRequestFromTheHostWaitsForTheOneFromThisMacWithItsId(sameSettings: Bool) throws {
+    try withStartBench { b in
+      try b.holdWorktrees()
+      let args = b.args(["branch": .null, "worktree": true])
+      let first = RunningNew(b.service, args)
+      defer {
+        b.releaseWorktrees()
+        _ = first.answer(within: 30)
+      }
+      try #require(waitUntil(seconds: 20) { b.worktreeAdds() == 1 }, "the first request reached no git worktree add")
+
+      let change: [String: JSON] = sameSettings ? [:] : ["prompt": "something else"]
+      let second = RunningNew(b.service, args.merging(change) { $1 }, origin: .remote(.host("mini")))
+      #expect(second.answer(within: 0.5) == nil, "the host's request did not wait")
+      b.releaseWorktrees()
+
+      let made = try id(try #require(first.answer(within: 40)))
+      let answer = try #require(second.answer(within: 40))
+      if sameSettings {
+        #expect(try id(answer) == made)
+      } else {
+        #expect(try failure(answer).contains(made))
+      }
+      #expect(try savedIds(b.service) == [made])
     }
   }
 
@@ -380,6 +415,12 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
           _ = #expect(throws: HostUnread.self) { try b.service.startClaude(made, prompt: nil, trigger: .open) }
         }
       case .startThenRefusedLaunch: break
+      case .startThenFailedLaunch:
+        try b.readPanes()
+        try b.bench.set("fail-claude", "")
+        b.service.queue.sync {
+          _ = #expect(throws: APIError.self) { try b.service.startClaude(made, prompt: nil, trigger: .open) }
+        }
       }
       let starts = b.claudeStarts()
       try b.bench.setPanes([("\(made)-claude", try b.bench.tree(child).pane, false)])
@@ -419,6 +460,41 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
       #expect(try id(try #require(again.answer(within: 40))) == made)
       #expect(b.starts(of: .shell) == 1)
       #expect(try b.launchedPrompts(made) == [prompt])
+    }
+  }
+
+  /// The host gave no answer to the write of the launcher, so sbd sent no command that starts claude. The claude that
+  /// runs later is from something else.
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatAfterALostLauncherWriteIsRefusedWhenClaudeRuns() throws {
+    try withStartBench { b in
+      try b.bench.set("lose-launcher", "")
+      let error = try failure(new(b.service, b.args()))
+      try FileManager.default.removeItem(atPath: "\(b.bench.home)/script-status")
+      let made = try #require(try savedIds(b.service).first)
+      #expect(error.contains(made), "\(error)")
+      try #require(b.claudeStarts() == 0)
+      try b.bench.setPanes([("\(made)-claude", try b.bench.tree().pane, false)])
+
+      #expect(try failure(new(b.service, b.args())).contains(made))
+
+      #expect(try savedIds(b.service) == [made])
+      #expect(b.claudeStarts() == 0)
+    }
+  }
+
+  /// sbd drops a read that is older than the start of another pane, and then holds panes without the dead one.
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatIsRefusedWhenOnlyItsOwnReadShowsTheDeadClaudePane() throws {
+    try withStartBench { b in
+      let made = try b.failStart(at: .claude)
+      try b.readPanes()
+      try b.bench.setPanes([("\(made)-claude", 4_242, true)])
+      b.service.queue.sync { b.service.siteStates[.host("mini")]?.snapshot?.taken = nowMs() + 600_000 }
+
+      #expect(try failure(new(b.service, b.args())).contains(made))
+
+      #expect(b.claudeStarts() == 1)
     }
   }
 

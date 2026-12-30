@@ -4,12 +4,6 @@ import SwitchboardCore
 /// A `new` request with a `requestId`, which its client sends again when an earlier try failed or got no answer. The
 /// tries with one id make at most one session.
 extension Service {
-  /// The id of a `new` request and the machine that sent it.
-  struct StartKey: Hashable {
-    var site: SiteKey?
-    var id: String
-  }
-
   /// Runs a `new` request. It waits for an earlier try that still runs, which can take as long as `git worktree add`.
   /// It then returns the session that the earlier try made, and first starts a claude that never started there. When no
   /// try made a session, it makes one. It runs off the state queue.
@@ -17,13 +11,11 @@ extension Service {
     guard let requestId = args.requestId else { return try newSession(args, origin: origin, promptBy: promptBy) }
     guard !requestId.isEmpty, requestId.utf8.count <= 100 else { throw APIError("a requestId has 1 to 100 bytes") }
     let request = try StartRequest(id: requestId, of: args)
-    var key = StartKey(id: requestId)
-    if case .remote(let site) = origin { key.site = site }
     let done = DispatchGroup()
     done.enter()
-    while let earlier = queue.sync(execute: { claimStart(key, done) }) { earlier.wait() }
+    while let earlier = queue.sync(execute: { claimStart(requestId, done) }) { earlier.wait() }
     defer {
-      queue.sync { startsRunning[key] = nil }
+      queue.sync { startsRunning[requestId] = nil }
       done.leave()
     }
 
@@ -50,11 +42,11 @@ extension Service {
     }
   }
 
-  /// Returns the group of the try that runs under `key`, or nil after it made `done` that group. It runs on the state
-  /// queue.
-  private func claimStart(_ key: StartKey, _ done: DispatchGroup) -> DispatchGroup? {
-    if let earlier = startsRunning[key] { return earlier }
-    startsRunning[key] = done
+  /// Returns the group of the try that runs with the request id, or nil after it made `done` that group. A host and this
+  /// Mac can send the same request, so the id alone names the try. It runs on the state queue.
+  private func claimStart(_ requestId: String, _ done: DispatchGroup) -> DispatchGroup? {
+    if let earlier = startsRunning[requestId] { return earlier }
+    startsRunning[requestId] = done
     return nil
   }
 
@@ -91,8 +83,10 @@ extension Service {
         // `requireStartable` refuses an unknown state.
         case .stopped, .unknown: break
         }
-        if paneRow(id, .claude) != nil, args.prompt?.isEmpty == false {
-          throw APIError("its claude ended, and may have had the first prompt")
+        // `install` drops the read when sbd started another pane at the site since it began.
+        let pane = paneRow(id, .claude) ?? snapshot.panes[Service.paneName(id, .claude)]
+        if pane != nil, args.prompt?.isEmpty == false {
+          throw APIError("its claude already started or ended, and may have had the first prompt")
         }
         // `launch` checks this too, but only after the shell started, such as in a folder that a removal deletes.
         _ = try requireStartable(id)
