@@ -608,7 +608,8 @@ extension Service {
       folderGone: folderGone)
   }
 
-  /// A pause that `endPause` cleared, with what `putBack` needs to restore it.
+  /// A pause that `endPause` cleared, with what `sendResume` needs to resume the session and what `putBack` needs to
+  /// restore the pause.
   private struct EndedPause {
     var pause: Pause
     /// Claude's state just before the pause ended. Ending the pause can send the host a command, and the host can
