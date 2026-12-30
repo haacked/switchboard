@@ -2092,24 +2092,30 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
-  /// Setup can finish off the state queue after `requireStartable` found no snapshot. The host then has one when
-  /// `refuseUnread` looks. No test can put that between the two lookups, so `read` stands for the second one.
-  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
-  func aSessionFoundUnreadIsRefusedAsUnread(read: Bool) throws {
-    try withQueuedStart(.missing, script: "exit 0") { service, _ in
-      let error = #expect(throws: HostUnread.self) {
-        try service.queue.sync {
-          if !read { service.siteStates[.host("mini")]?.reconciledOn = nil }
-          #expect(service.isUnread("s1") != read)
-          try service.refuseUnread("s1", onHost: "mini")
+  /// What happens once the host answered the check of the session's folder.
+  enum AfterFolderCheck: CaseIterable {
+    case hostBecomesUnread, linkDrops
+  }
+
+  /// Only the guard on the claude's state gives this reason. A link that drops makes the folder check throw first.
+  @Test(.timeLimit(.minutes(1)), arguments: AfterFolderCheck.allCases)
+  func aHostThatIsUnreadAfterTheFolderCheckRefusesTheStartAsUnread(change: AfterFolderCheck) throws {
+    let ssh = AnswerHookSSH()
+    try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
+      ssh.afterAnswer(to: RemoteShellProtocol.exists("\(facts.home)/work")) {
+        switch change {
+        case .hostBecomesUnread: service.siteStates[.host("mini")]?.reconciledOn = nil
+        case .linkDrops: service.sites.link(.host("mini"))?.disconnect()
         }
       }
 
-      let why =
-        read
-        ? "its setup had not finished when sbd looked for the claude of s1"
-        : "it has not answered a read of its panes yet"
-      #expect(error?.why == why)
+      let error = #expect(throws: HostUnread.self) {
+        try service.queue.sync { _ = try service.requireStartable("s1") }
+      }
+
+      try #require(ssh.ran, "the hook never ran, because the check of the session's folder did not pass")
+      let fromGuard = error?.why == "sbd lost its read of the host after the check of the folder of s1"
+      #expect(fromGuard == (change == .hostBecomesUnread), "\(String(describing: error))")
     }
   }
 
