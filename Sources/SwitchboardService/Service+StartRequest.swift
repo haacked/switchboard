@@ -66,12 +66,7 @@ extension Service {
   /// Starts claude with the request's prompt in the session `id` when no claude ever started there. When claude started
   /// or something else will start it, this throws unless the prompt went out. It runs off the state queue.
   private func finishStart(_ id: String, _ args: NewSession, promptBy: PromptAuthor) throws {
-    let found = try queue.sync {
-      let session = unstarted(id)
-      if session == nil { try requirePromptSent(id, args.prompt) }
-      return session
-    }
-    guard let session = found else { return }
+    guard let session = try queue.sync(execute: { try sessionToStart(id, args.prompt) }) else { return }
     let site = self.site(for: session)
     try withSiteUse(site) {
       try awaitSiteToStart(site)
@@ -80,7 +75,7 @@ extension Service {
       try queue.sync {
         install(snapshot, of: session)
         // The read can show the claude of a start whose answer got lost.
-        guard unstarted(id) != nil else { return try requirePromptSent(id, args.prompt) }
+        guard try sessionToStart(id, args.prompt) != nil else { return }
         switch claudeState(id) {
         case .running, .starting: return
         // `requireStartable` refuses an unknown state.
@@ -99,6 +94,13 @@ extension Service {
     }
   }
 
+  /// The session when `finishStart` must start its claude, or nil when the prompt went out. It runs on the state queue.
+  private func sessionToStart(_ id: String, _ prompt: String?) throws -> Session? {
+    if let session = unstarted(id) { return session }
+    try requirePromptSent(id, prompt)
+    return nil
+  }
+
   /// Throws when the request has a prompt that sbd neither launched claude with nor sent, as after an `open` between
   /// two tries. A box's creation sends the prompt itself. A session that started without a launch event lost the answer
   /// to its start, and that claude has the prompt. It runs on the state queue.
@@ -108,7 +110,7 @@ extension Service {
     let went = events.contains { event in
       guard event.kind == "sent" else { return event.data["prompt"]?.string == prompt }
       // A `resumed` message is recorded before the launch that carries it, and that launch can fail.
-      return event.data["text"]?.string == prompt && event.data["delivery"]?.string != Delivery.resumed.rawValue
+      return event.data["text"]?.string == prompt && Delivery(of: event) != .resumed
     }
     if went { return }
     let launch = events.first { $0.kind != "sent" }
