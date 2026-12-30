@@ -1932,8 +1932,8 @@ public final class Service {
   /// gets them from its unpaused verdict.
   func afterTrack(_ id: String, _ verdict: Verdict) {
     recordDoneSince(id, verdict)
-    // A state from the middle of a spool is over, so no model call or lookup starts for it. The next tick after the
-    // recording calls this again.
+    // The spool's later lines can replace this state, so sbd starts no model call or lookup for it. The next tick
+    // after the recording calls this again.
     guard !recordsSpool(of: id) else { return }
     summarizeTurn(id, verdict)
     briefEndedTurn(id)

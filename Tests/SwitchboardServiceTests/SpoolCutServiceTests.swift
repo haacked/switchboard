@@ -13,13 +13,6 @@ private func line(_ n: Int, session: String = "s1") -> Data {
   return Data((fields.text + "\n").utf8)
 }
 
-private func remoteSession(_ id: String, host: String = "mini") -> Session {
-  var s = Session(id: id, name: id, cwd: "/srv/repo", claudeSessionId: "u-\(id)", created: 5)
-  s.host = host
-  s.started = true
-  return s
-}
-
 private func record(_ service: Service, _ n: Int, session: String = "s1", host: String = "mini") throws {
   let id = try #require(HostEventID(eventId(n)))
   _ = try service.store.append(

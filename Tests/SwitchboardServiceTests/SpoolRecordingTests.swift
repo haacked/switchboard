@@ -24,13 +24,6 @@ private func line(_ n: Int, session: String = "s1", _ payload: JSON? = nil) -> D
   return Data((fields.text + "\n").utf8)
 }
 
-private func remoteSession(_ id: String) -> Session {
-  var s = Session(id: id, name: id, cwd: "/srv/repo", claudeSessionId: "u-\(id)", created: 5)
-  s.host = "mini"
-  s.started = true
-  return s
-}
-
 /// Runs `body` on the state queue again and again until it returns true or `stop` is called. The queue runs its blocks in
 /// order, so `body` runs between two blocks of any other work that takes the queue several times.
 private final class Probe: @unchecked Sendable {
@@ -126,6 +119,8 @@ private final class Probe: @unchecked Sendable {
       middle: { service in
         DispatchQueue.global().async(group: hooks) {
           service.sites.link(mini)?.disconnect()
+          let recording = service.queue.sync { service.siteStates[mini]?.recordsSpool == true }
+          #expect(recording, "the recording ended before the hooks arrived")
           for n in numbers {
             let args: JSON = [
               "session": "s1", "id": .string(eventId(n)),
@@ -184,6 +179,51 @@ private final class Probe: @unchecked Sendable {
         #expect(service.queue.sync { service.hostEvents["s1"] == nil })
         let others = try recorded(service, "s2")
         #expect(others == [7, 8])
+      })
+
+    #expect(ran)
+  }
+
+  /// The session's later lines would otherwise be recorded ahead of the refused one, which the next reconcile records.
+  @Test(.timeLimit(.minutes(1)))
+  func aRefusedLineKeepsTheSessionsLaterLinesOut() throws {
+    let ran = try record(
+      spool(),
+      middle: { service in
+        let entry = service.entries["s1"]
+        service.entries["s1"] = nil
+        // The next line's block joins the queue during the sleep, so it runs before the session comes back.
+        Thread.sleep(forTimeInterval: 0.2)
+        service.queue.async { service.entries["s1"] = entry }
+      },
+      after: { service in
+        let kept = try recorded(service)
+        #expect(kept.count < Self.count)
+        #expect(kept == Array(Self.numbers.prefix(kept.count)))
+      })
+
+    #expect(ran)
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aWaitOnASessionStaysOpenUntilTheSpoolIsRecorded() throws {
+    func isOpen(_ service: Service) -> Bool { service.entries["s2"]?.session.waits?.isEmpty == false }
+    let ran = try record(
+      spool(),
+      middle: { service in
+        let state = service.entries["s1"]?.facts.lastState
+        #expect(state != nil)
+        service.entries["s2"]?.session.waits = [
+          Wait(
+            id: "w1", kind: .session, session: Wait.SessionTarget(id: "s1", name: "s1"), state: state, created: 0,
+            then: .notify)
+        ]
+        service.resolveDueWaits(now: nowMs())
+        #expect(isOpen(service))
+      },
+      after: { service in
+        service.queue.sync { service.resolveDueWaits(now: nowMs()) }
+        #expect(service.queue.sync { !isOpen(service) })
       })
 
     #expect(ran)

@@ -349,6 +349,14 @@ func addOfflineOrigin(_ repository: String) -> String {
     + " && git remote set-url --push origin https://github.com/\(repository).git"
 }
 
+/// A started session on the host mini, unless `host` names another.
+func remoteSession(_ id: String, cwd: String = "/srv/repo", host: String? = "mini") -> Session {
+  var s = Session(id: id, name: id, cwd: cwd, claudeSessionId: "u-\(id)", created: 5)
+  s.host = host
+  s.started = true
+  return s
+}
+
 /// Records whether the terminal of session `s1` shows Claude's prompt box.
 func setPromptBox(_ service: Service, shown: Bool) {
   service.queue.sync { _ = service.record("s1", SessionFacts.promptBoxEvent, ["shown": .bool(shown)]) }

@@ -153,9 +153,9 @@ extension Service {
     // The cut counts a line that the store can't answer for as not recorded. The floor counts it as recorded,
     // because a floor above a recorded id lets the prune forget that id while its line is still in the spool.
     // The floor matches the id alone, as the dedup in `recordSpoolLine` does.
-    let kept = lines.map(\.id).sorted().first { id in queue.sync { (try? store.hasHostEvent(id)) != false } }
+    let lowestRecorded = lines.map(\.id).sorted().first { id in queue.sync { (try? store.hasHostEvent(id)) != false } }
     queue.sync {
-      let ids = [kept, siteStates[key]?.spoolReadFloor ?? nil].compactMap { $0 }
+      let ids = [lowestRecorded, siteStates[key]?.spoolReadFloor ?? nil].compactMap { $0 }
       siteStates[key, default: SiteState()].spoolFloor = .some(ids.min())
     }
   }
