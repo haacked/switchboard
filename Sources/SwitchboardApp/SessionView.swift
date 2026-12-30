@@ -257,7 +257,7 @@ struct SessionView: View {
           loadBlockSources: { [model, id = session.id, kind = session.kind] done in
             model.loadBlockSources(id, kind: kind, then: done)
           },
-          turn: Self.turn(session),
+          turn: Self.turn(session, sbdAnswers: model.unreachable == nil),
           stopped: session.showsStoppedClaude,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,
@@ -351,11 +351,12 @@ struct SessionView: View {
   static func canHoldInput(_ session: SessionSummary) -> Bool { session.runningAgent == .claude }
 
   /// The turn as the Claude terminal's drawings need it. A subagent can show a permission dialog between two turns, and
-  /// a drawing leaves out the comments of a command that the user is about to approve.
-  static func turn(_ session: SessionSummary) -> BlockSourcesFeed.Turn {
+  /// a drawing leaves out the comments of a command that the user is about to approve. While sbd doesn't answer, a turn
+  /// can start without the app knowing.
+  static func turn(_ session: SessionSummary, sbdAnswers: Bool) -> BlockSourcesFeed.Turn {
     let showsDialog = session.openPrompt || session.cards.contains(where: \.showsTerminalDialog)
     return BlockSourcesFeed.Turn(
-      isOver: session.awaitsReply != true && !showsDialog, reply: session.lastReply,
+      finished: sbdAnswers && !showsDialog ? session.finishedReply : nil, reply: session.lastReply,
       conversation: session.claudeSessionId)
   }
 

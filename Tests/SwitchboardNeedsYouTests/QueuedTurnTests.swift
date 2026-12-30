@@ -95,28 +95,40 @@ import Testing
   }
 }
 
-/// What sbd recorded, and whether the terminal can show text of the agent that `lastReply` lacks.
-private let awaitedReplies: [(name: String, events: [Event], awaits: Bool)] = {
+/// What sbd recorded, and the id of the reply that ended the session's last turn.
+private let finishedReplies: [(name: String, events: [Event], finished: Int64?)] = {
   let prompt = event("UserPromptSubmit", 0, ["prompt": "go"])
   let job = event("UserPromptSubmit", 2, ["prompt": "<task-notification>done</task-notification>"])
+  let done = stop(7, 1, "Done.")
+  let read = event("reconciled", 3, ["lastReply": "Reading files."], id: 9)
   return [
-    ("a finished turn", [prompt, stop(1, 1, "Done.")], false),
-    ("a running turn", [prompt], true),
-    ("a second turn", [prompt, stop(1, 1, "Done."), prompt], true),
-    ("a turn that a background job starts", [prompt, stop(1, 1, "Done."), job], true),
-    ("a turn that the user interrupted", [prompt, stop(1, 1, "Done."), prompt, event("idle", 3)], true),
+    ("a finished turn", [prompt, done], 7),
+    ("a second finished turn with the same reply", [prompt, done, prompt, stop(8, 3, "Done.")], 8),
+    ("a running turn", [prompt], nil),
+    ("a second turn", [prompt, done, prompt], nil),
+    ("a turn that a background job starts", [prompt, done, job], nil),
+    ("a turn that the user interrupted", [prompt, done, prompt, event("idle", 3)], nil),
+    ("a turn that ends without text", [prompt, done, prompt, stop(8, 3, "")], nil),
+    ("text that sbd read in the middle of a turn", [prompt, done, prompt, read], nil),
+    ("text of a turn that sbd missed", [prompt, done, read], nil),
+    ("an interrupted turn whose text sbd read", [prompt, done, prompt, read, event("idle", 4)], nil),
+    ("the same reply read again", [prompt, done, event("reconciled", 3, ["lastReply": "Done."], id: 9)], 7),
     (
       "a turn that goes on after its reply",
-      [prompt, stop(1, 1, "Done."), event("PreToolUse", 2, tool("Bash", ["command": "ls"]))], true
+      [prompt, done, event("PreToolUse", 2, tool("Bash", ["command": "ls"])), event("idle", 3)], nil
     ),
-    ("an agent that has sent no hook since its launch", [], true),
-    ("a claude that just started", [event("SessionStart", 1)], false),
+    ("a claude that just started", [event("SessionStart", 1)], nil),
+    ("a claude that sent no hook since its launch", [prompt, done, event("resumed", 2)], nil),
+    (
+      "a claude that started again with its conversation",
+      [prompt, done, event("resumed", 2), event("SessionStart", 3, ["source": "resume"])], 7
+    ),
   ]
 }()
 
-@Suite struct AwaitedReplyTests {
-  @Test(arguments: awaitedReplies)
-  func aSessionAwaitsAReplyFromAPromptUntilItsAnswer(_ row: (name: String, events: [Event], awaits: Bool)) {
-    #expect(facts(row.events).awaitsReply == row.awaits)
+@Suite struct FinishedReplyTests {
+  @Test(arguments: finishedReplies)
+  func aReplyIsFinishedFromItsStopUntilTheNextTurn(_ row: (name: String, events: [Event], finished: Int64?)) {
+    #expect(facts(row.events).finishedReply == row.finished)
   }
 }

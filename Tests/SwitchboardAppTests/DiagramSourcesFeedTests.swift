@@ -36,7 +36,7 @@ private final class ReadFeed {
     feed.fetchInterval = .milliseconds(10)
     feed.retryIntervals = retries
     counted = { count }
-    feed.turn = BlockSourcesFeed.Turn(isOver: true, reply: reply)
+    feed.turn = BlockSourcesFeed.Turn(finished: 1, reply: reply)
   }
 
   /// Waits until the feed has read `count` times, and then long enough for a read that should not follow, while the
@@ -104,7 +104,7 @@ private final class Answers {
 
   @Test func aSessionWithoutAReplyNeedsOneReadThatSucceeds() async {
     let reads = ReadFeed([.failure, .noBlocks])
-    reads.feed.turn = BlockSourcesFeed.Turn(isOver: true)
+    reads.feed.turn = BlockSourcesFeed.Turn(finished: 1)
 
     await reads.settled(at: 2)
 
@@ -117,7 +117,7 @@ private final class Answers {
     await reads.settled(at: 1)
     #expect(reads.feed.isCurrent)
 
-    reads.feed.turn.isOver = false
+    reads.feed.turn.finished = nil
     #expect(!reads.feed.isCurrent)
     await reads.settled(at: 1)
     #expect(reads.readCount == 1)
@@ -131,12 +131,13 @@ private final class Answers {
   }
 
   nonisolated private static let nextTurns: [BlockSourcesFeed.Turn] = [
-    .init(isOver: true, reply: "Another reply."), .init(isOver: true, reply: reply, conversation: "next"),
+    .init(finished: 1, reply: "Another reply."), .init(finished: 1, reply: reply, conversation: "next"),
+    .init(finished: 2, reply: reply),
   ]
 
   /// The reads for the turn before used up their tries.
   @Test(arguments: nextTurns)
-  func anotherReplyOrConversationStartsTheReadsAgain(turn: BlockSourcesFeed.Turn) async {
+  func anotherTurnOrConversationStartsTheReadsAgain(turn: BlockSourcesFeed.Turn) async {
     let reads = ReadFeed([.noBlocks])
     await reads.settled(at: 4)
     #expect(reads.readCount == 4)
@@ -147,16 +148,19 @@ private final class Answers {
     #expect(reads.readCount == 8)
   }
 
-  @Test func aReadThatStartedBeforeTheTurnEndedDoesNotCount() async {
+  /// Both turns can end with the same reply, such as `Done.`.
+  @Test(arguments: [nil, 1] as [Int64?])
+  func aReadThatStartedBeforeTheTurnEndedDoesNotCount(finishedBefore: Int64?) async {
     var answers: [@MainActor @Sendable (BlockSources?) -> Void] = []
     let feed = BlockSourcesFeed { answers.append($0) }
     feed.fetchInterval = .milliseconds(10)
     feed.isHovered = true
-    feed.show(mermaid: true)
+    feed.turn = BlockSourcesFeed.Turn(finished: finishedBefore, reply: reply)
     feed.fetch()
+    feed.show(mermaid: true)
     #expect(answers.count == 1)
 
-    feed.turn = BlockSourcesFeed.Turn(isOver: true)
+    feed.turn = BlockSourcesFeed.Turn(finished: 2, reply: reply)
     answers[0](FeedRead.blocks.sources)
     #expect(!feed.isCurrent)
 

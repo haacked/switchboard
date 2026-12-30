@@ -15,6 +15,9 @@ final class TerminalCopyOverlay: NSResponder {
   var refreshDelay: Duration = .milliseconds(100)
   /// The delay while a drawing covers rows, which can scroll away under it.
   var drawnRefreshDelay: Duration = .milliseconds(16)
+  /// How long no diagram draws after Return, which can start a turn. The app learns of the turn from its next poll of
+  /// sbd, which comes once a second. Return can also start none. Tests shorten it.
+  var returnHold: Duration = .seconds(3)
 
   private unowned let host: PaddedTerminalView
   let feed: BlockSourcesFeed
@@ -62,6 +65,8 @@ final class TerminalCopyOverlay: NSResponder {
   private var pointer: NSPoint?
   private var dragging = false
   private var stopped = false
+  /// Ends the wait of `returnHold`. Nil when no wait runs.
+  private var returnWait: Task<Void, Never>?
   private var pendingRefresh: (task: Task<Void, Never>, due: ContinuousClock.Instant)?
   private var rows: [String] = []
   private var blocks: [TerminalBlock] = []
@@ -100,8 +105,9 @@ final class TerminalCopyOverlay: NSResponder {
     host.addTrackingArea(area)
     trackingArea = area
     // A drag in the pane selects text, in tmux or in SwiftTerm, and the button would cover the selection.
-    monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
-      self?.mouse(event)
+    monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp, .keyDown]) {
+      [weak self] event in
+      if event.type == .keyDown { self?.key(event) } else { self?.mouse(event) }
       return event
     }
     // The terminal redraws as output arrives. The handler runs on SwiftTerm's parse thread.
@@ -122,6 +128,7 @@ final class TerminalCopyOverlay: NSResponder {
     monitor = nil
     host.terminal.setProcessOutputHandler(nil)
     feed.stop()
+    returnWait?.cancel()
     stopped = true
     if let trackingArea { host.removeTrackingArea(trackingArea) }
     trackingArea = nil
@@ -159,6 +166,21 @@ final class TerminalCopyOverlay: NSResponder {
       dragging = false
       scheduleRefresh()
     }
+  }
+
+  /// Hides the drawings when the user presses Return in the terminal.
+  func key(_ event: NSEvent) {
+    guard event.window === host.window, host.window?.firstResponder === host.terminal,
+      event.charactersIgnoringModifiers == "\r" || event.charactersIgnoringModifiers == "\u{3}"
+    else { return }
+    returnWait?.cancel()
+    returnWait = Task { @MainActor [weak self, returnHold] in
+      try? await Task.sleep(for: returnHold)
+      guard let self, !Task.isCancelled else { return }
+      returnWait = nil
+      refresh()
+    }
+    place()
   }
 
   private func location(of event: NSEvent) -> NSPoint {
@@ -247,7 +269,8 @@ final class TerminalCopyOverlay: NSResponder {
   /// No block can while a dialog is open. The matching rows can be part of a command that the user is about to approve,
   /// and a drawing leaves out the source's comments. A drawing would also hide a selection on the block's rows.
   private func drawable(_ block: TerminalBlock) -> InlineDiagrams.Block? {
-    guard feed.isCurrent, !rowsShowDialog, block.canDraw, highlightedRows.isDisjoint(with: Self.drawnRows(block)),
+    guard feed.isCurrent, returnWait == nil, !rowsShowDialog, block.canDraw,
+      highlightedRows.isDisjoint(with: Self.drawnRows(block)),
       case .text(let source) = block.copy, let cellHeight, let area = area(of: block)
     else { return nil }
     let terminal = host.convert(host.terminal.bounds, from: host.terminal)

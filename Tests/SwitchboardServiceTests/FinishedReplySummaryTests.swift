@@ -4,10 +4,10 @@ import Testing
 
 @testable import SwitchboardService
 
-/// The app draws diagrams over a session's terminal only while its summary has no `awaitsReply`.
-@Suite struct AwaitedReplySummaryTests {
+/// The app draws diagrams over a session's terminal only while its summary has a `finishedReply`.
+@Suite struct FinishedReplySummaryTests {
   @Test(.timeLimit(.minutes(1)))
-  func theSummarySaysWhileASessionAwaitsAReply() throws {
+  func theSummaryNamesAReplyWhileItEndsTheLastTurn() throws {
     let home = Home(path: try makeShortTempFolder())
     defer { try? FileManager.default.removeItem(atPath: home.path) }
     let service = try makeService(home: home)
@@ -19,14 +19,14 @@ import Testing
       ["hook_event_name": "UserPromptSubmit", "prompt": "next"],
     ]
 
-    let awaits = try service.queue.sync {
+    let named = try service.queue.sync {
       service.entries["s1"] = Service.Entry(session: session)
       return try hooks.map { payload in
         _ = try service.hook(["session": "s1", "payload": payload])
-        return service.summary("s1").awaitsReply
+        return service.summary("s1").finishedReply != nil
       }
     }
 
-    #expect(awaits == [true, nil, true])
+    #expect(named == [false, true, false])
   }
 }

@@ -110,7 +110,21 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
       screen(["  mermaid", "  flowchart LR", "      A[Login] --> B"]), [reply("flowchart LR\n    A[Log in] --> B")],
       [false]),
 
+    .init(
+      "a tool call on the row that would be the last line",
+      ["\u{23FA} Flow:", ""] + chartRows + ["", "\u{23FA} Bash(ls)"],
+      [reply("flowchart LR\n    A --> B\n\nBash(ls)")],
+      [false]),
+    .init(
+      "a label on row 0 with a count behind it", ["\u{23FA} mermaid [1/2]"] + chartRows.dropFirst(), [reply()], [false]),
+
     // Rows that are not in a reply.
+    .init(
+      "the prompt box with only its closing rule on screen",
+      ["  Flow:", ""] + chartRows + ["", rule, "  ? for shortcuts"], [reply()], [false]),
+    .init(
+      "a reply above the prompt box, with its first row above the screen's top",
+      ["  Flow:", ""] + chartRows + ["", rule, "\u{276F}\u{A0}", rule], [reply()], [true]),
     .init(
       "a file that a tool prints",
       ["\u{23FA} Bash(cat a.txt)", "  \u{23BF}  Flow:", ""] + chartRows + ["", "  Finished."], [reply()], [false]),
@@ -164,7 +178,7 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
   }
 
   @Test(arguments: [("Finished.", true), ("\n Finished. \n", true), ("Finished", false), ("Older.", false)])
-  func theSourcesHoldAReplyApartFromTheWhiteSpaceAroundIt(reply: String, holds: Bool) {
-    #expect(BlockSources(messages: ["\nFinished.", "Flow:"]).holds(reply) == holds)
+  func aReplyIsTheNewestMessageApartFromTheWhiteSpaceAroundIt(reply: String, isNewest: Bool) {
+    #expect(BlockSources(messages: ["\nFinished.", "Older."]).isNewest(reply) == isNewest)
   }
 }

@@ -4853,7 +4853,7 @@ public final class Service {
       markedDone: s.done)
     out.url = SessionLink.url(for: id).absoluteString
     out.goal = facts.goal?.value
-    if facts.awaitsReply { out.awaitsReply = true }
+    out.finishedReply = facts.finishedReply
     out.prBrief = PRBriefSummary(facts).map(Box.init)
     if let pr = facts.pr, let github {
       out.pr?.source = github.hub.source(of: PRRef(repo: pr.repo, number: pr.number))

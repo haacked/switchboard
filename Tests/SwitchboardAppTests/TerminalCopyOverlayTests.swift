@@ -319,7 +319,7 @@ final class HoveredPane {
     // The font of the Claude pane. The captured rows need 90 columns, or SwiftTerm wraps them.
     view.terminal.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     view.showCopyButtons(loadBlockSources)
-    view.copyOverlay?.turn = BlockSourcesFeed.Turn(isOver: true)
+    view.copyOverlay?.turn = BlockSourcesFeed.Turn(finished: 1)
     view.copyOverlay?.drawDiagram = { await diagrams?.image($0, dark: $1) }
     let rowCount = view.terminal.terminalDimensions.rows
     view.terminal.feed(text: rows.joined(separator: "\r\n"))

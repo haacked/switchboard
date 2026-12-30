@@ -9,8 +9,9 @@ typealias BlockSourcesLoader = (@escaping @MainActor @Sendable (BlockSources?) -
 final class BlockSourcesFeed {
   /// The state of the session's conversation, as sbd reports it.
   struct Turn: Equatable {
-    /// Whether the agent finished its reply to the last prompt.
-    var isOver = false
+    /// The id of the reply that ended the turn, or nil while no drawing may cover the terminal's rows, such as during a
+    /// turn.
+    var finished: Int64?
     /// The agent's last reply.
     var reply: String?
     /// The id of the agent's conversation, each of which has a transcript of its own.
@@ -40,9 +41,8 @@ final class BlockSourcesFeed {
   /// otherwise match the first rows of a newer one. After a `/resume`, the last reply is not in the transcript, so this
   /// is false until the next one.
   var isCurrent: Bool {
-    guard turn.isOver, hasReadTurn else { return false }
-    guard let reply = turn.reply, !reply.isBlank else { return true }
-    return sources.holds(reply)
+    guard turn.finished != nil, hasReadTurn else { return false }
+    return turn.reply.map(sources.isNewest) ?? true
   }
 
   /// Whether a Mermaid block is on screen.
@@ -73,7 +73,7 @@ final class BlockSourcesFeed {
   /// Whether the pane needs a read for a drawing. A block that no reply has, such as one in a file that Claude printed,
   /// costs no further read once `sources` is current.
   private var needsRead: Bool {
-    showsMermaid && turn.isOver && !isCurrent && turnReads <= retryIntervals.count
+    showsMermaid && turn.finished != nil && !isCurrent && turnReads <= retryIntervals.count
   }
 
   private func fetchNeeded() {

@@ -269,8 +269,8 @@ extension HoveredPane {
     defer { pane.view.showCopyButtons(nil) }
 
     await pane.show(selection.rows, last: "Finished.")
-    await settle { pane.drawsChart(label: 2) == selection.draws }
-    #expect(pane.drawsChart(label: 2) == selection.draws)
+    await settle { pane.drawings.isEmpty != selection.draws }
+    #expect(pane.drawings.isEmpty != selection.draws)
 
     // The drawing comes back when the selection ends.
     await pane.show(chartRows, last: "Finished.")
@@ -336,14 +336,14 @@ extension HoveredPane {
     overlay.feed.fetchInterval = .milliseconds(20)
     overlay.mouseEntered(with: try pane.event(.mouseEntered, onRow: 3.5))
 
-    overlay.turn.isOver = false
+    overlay.turn.finished = nil
     #expect(pane.drawings.isEmpty)
     #expect(overlay.sourceButton.isHidden)
     #expect(!overlay.diagramButton.isHidden)
     await pane.refresh()
     #expect(pane.drawings.isEmpty)
 
-    overlay.turn.isOver = true
+    overlay.turn.finished = 2
     await settle { !pane.drawings.isEmpty }
     #expect(pane.drawsChart(label: 2))
   }
@@ -366,10 +366,10 @@ extension HoveredPane {
     overlay.feed.fetchInterval = .milliseconds(300)
     overlay.feed.retryIntervals = Array(repeating: .milliseconds(300), count: 4)
 
-    overlay.turn.isOver = false
+    overlay.turn.finished = nil
     await pane.show(longerRows, last: "Y --> Z")
     #expect(pane.drawings.isEmpty)
-    overlay.turn = BlockSourcesFeed.Turn(isOver: true, reply: longerReply)
+    overlay.turn = BlockSourcesFeed.Turn(finished: 2, reply: longerReply)
     while reads.value < replyRead {
       try #require(pane.drawings.isEmpty)
       try await Task.sleep(for: .milliseconds(10))
@@ -402,27 +402,62 @@ extension HoveredPane {
     #expect(pane.drawsChart(label: 3))
   }
 
-  @Test func aTurnIsOverOnceTheSessionHasItsReplyAndShowsNoDialog() throws {
+  @Test func returnHidesTheDrawingsForAWhile() async throws {
+    let pane = try await drawnPane(FakeDiagrams(size: small))
+    defer { pane.view.showCopyButtons(nil) }
+    let overlay = try #require(pane.view.copyOverlay)
+    #expect(overlay.returnHold == .seconds(3))
+    overlay.returnHold = .milliseconds(300)
+    pane.window.makeFirstResponder(pane.view.terminal)
+
+    overlay.key(try keyDown("a", in: pane))
+    #expect(!pane.drawings.isEmpty)
+
+    overlay.key(try keyDown("\r", in: pane))
+    #expect(pane.drawings.isEmpty)
+    overlay.scheduleRefresh()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(pane.drawings.isEmpty)
+    await settle { !pane.drawings.isEmpty }
+    #expect(pane.drawsChart(label: 2))
+
+    // Return in another view starts no turn.
+    pane.window.makeFirstResponder(nil)
+    overlay.key(try keyDown("\r", in: pane))
+    #expect(!pane.drawings.isEmpty)
+  }
+
+  private func keyDown(_ text: String, in pane: HoveredPane) throws -> NSEvent {
+    try #require(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: pane.window.windowNumber,
+        context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false,
+        keyCode: text == "\r" ? 36 : 0))
+  }
+
+  @Test func aTurnIsFinishedWhileSbdAnswersThatItsReplyIsAndNoDialogShows() throws {
     var session = needsItem("a")
     session.cards = []
     session.openPrompt = false
-    session.awaitsReply = nil
+    session.finishedReply = 7
     session.lastReply = reply
     #expect(
-      SessionView.turn(session)
-        == BlockSourcesFeed.Turn(isOver: true, reply: reply, conversation: session.claudeSessionId))
+      SessionView.turn(session, sbdAnswers: true)
+        == BlockSourcesFeed.Turn(finished: 7, reply: reply, conversation: session.claudeSessionId))
+    #expect(SessionView.turn(session, sbdAnswers: false).finished == nil)
 
+    // An older sbd never sends the id.
     var running = session
-    running.awaitsReply = true
-    #expect(!SessionView.turn(running).isOver)
+    running.finishedReply = nil
+    #expect(SessionView.turn(running, sbdAnswers: true).finished == nil)
     var prompt = session
     prompt.openPrompt = true
-    #expect(!SessionView.turn(prompt).isOver)
+    #expect(SessionView.turn(prompt, sbdAnswers: true).finished == nil)
     // A subagent's prompt can have a card without `openPrompt`.
     var card = try needsItem("b", waitingOn: .permission)
     card.openPrompt = false
-    card.awaitsReply = nil
-    #expect(!SessionView.turn(card).isOver)
+    card.finishedReply = 7
+    #expect(SessionView.turn(card, sbdAnswers: true).finished == nil)
   }
 
   // MARK: - Output

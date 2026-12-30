@@ -96,8 +96,8 @@ public struct BlockSources: Equatable, Sendable {
   }
   var quotes: [Keyed]
   var codes: [Code]
-  /// The messages without the white space around them.
-  private var texts: Set<String>
+  /// The newest message without the white space around it.
+  private var newest: String?
 
   /// `messages` are assistant message texts, newest first.
   public init(messages: [String]) {
@@ -115,11 +115,11 @@ public struct BlockSources: Equatable, Sendable {
     }
     self.quotes = quotes
     self.codes = codes
-    texts = Set(messages.map(Self.trimmed))
+    newest = messages.first.map(Self.trimmed)
   }
 
-  /// Whether one of the messages is `reply`, apart from the white space around it.
-  public func holds(_ reply: String) -> Bool { texts.contains(Self.trimmed(reply)) }
+  /// Whether `reply` is the newest message, apart from the white space around it.
+  public func isNewest(_ reply: String) -> Bool { newest == Self.trimmed(reply) }
 
   private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
@@ -396,7 +396,7 @@ public enum TerminalBlocks {
       && !canBeInside(codes.filter { !isBest($0.block) }, best.rows, screen: screen)
     let isWhole = best.whole && best.isLabelled && !best.cut
     let canDraw =
-      isMermaid && isWhole && isExact(best, screen: screen) && isInReply(best.rows.lowerBound, screen: screen)
+      isMermaid && isWhole && isExact(best, screen: screen) && isInReply(best.rows, screen: screen)
     return (
       best.rows,
       TerminalBlock(
@@ -409,6 +409,10 @@ public enum TerminalBlocks {
   /// white space at the end of a line does not count. Mermaid reads the white space inside a label and the indentation
   /// of a mind map, and it tells two spellings of a letter apart that are equal strings.
   private static func isExact(_ match: CodeMatch, screen: Screen) -> Bool {
+    // `texts` leaves out a message's marker, and text at the end of row 0 that looks like tmux's position marker.
+    guard !screen.shown[match.rows].dropFirst().contains(where: startsAtColumnZero),
+      match.rows.lowerBound > 0 || screen.shown[0].range(of: positionMarker, options: .regularExpression) == nil
+    else { return false }
     let lines = match.code.text.split { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }.map { trimmedEnd($0) }
     let expected = [match.code.language ?? ""] + lines.filter { !$0.isEmpty }
     let shown = screen.texts[match.rows].filter { !$0.isEmpty }
@@ -416,14 +420,17 @@ public enum TerminalBlocks {
     return zip(shown, expected).allSatisfy { $0.unicodeScalars.elementsEqual((margin + $1).unicodeScalars) }
   }
 
-  /// Whether the block whose language is on row `label` can be in a reply. A prompt, an echoed user message, and a rule
-  /// of the prompt box start at column 0 without a reply's marker, and `⎿` starts a tool's output.
-  private static func isInReply(_ label: Int, screen: Screen) -> Bool {
-    for row in screen.shown[...label].reversed() {
+  /// Whether the block on `rows` can be in a reply. A prompt, an echoed user message, and a rule of the prompt box start
+  /// at column 0 without a reply's marker, and `⎿` starts a tool's output. When the screen's top hides where the text
+  /// starts, the rule that closes the prompt box tells the prompt apart. The rule above the prompt has `❯` below it.
+  private static func isInReply(_ rows: ClosedRange<Int>, screen: Screen) -> Bool {
+    for row in screen.shown[...rows.lowerBound].reversed() {
       if row.drop(while: \.isWhitespace).first == "⎿" { return false }
       if startsAtColumnZero(row) { return startsMessage(row) }
     }
-    return true
+    let below = screen.shown[(rows.upperBound + 1)...]
+    guard let edge = below.firstIndex(where: startsAtColumnZero), screen.shown[edge].first == "─" else { return true }
+    return edge < screen.last && screen.shown[edge + 1].hasPrefix("❯")
   }
 
   /// Whether `rows` can be lines inside one of `codes`, with every other visible line of that code on the rows around
