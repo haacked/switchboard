@@ -549,7 +549,10 @@ extension Service {
     try withService(config: slackPollConfig) { service, _ in
       try service.addStarted(nil)
       let pause = Pause(by: .you, since: 5)
-      service.queue.sync { service.entries["s1"]?.session.pause = pause }
+      service.queue.sync {
+        service.entries["s1"]?.session.host = "mini"
+        service.entries["s1"]?.session.pause = pause
+      }
 
       let error = #expect(throws: APIError.self) {
         try service.queue.sync {
