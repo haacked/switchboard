@@ -9,17 +9,20 @@ private let signOff = "Team sign-off"
 
 /// A poller whose one PR, acme/widgets#7 at head1, has a failed rollup. GitHub answers the failed checks query with
 /// `answer`, and a request for both ends of the suites with `bothEnds`. It answers 502 in place of one that is nil. A
-/// response in `errors`, which names a request by whether it asks for both ends, also has GraphQL errors.
+/// response in `errors`, which names a request by whether it asks for both ends, also has GraphQL errors. The read at
+/// `polled` follows one from 2 minutes before, so the PR's verdicts are settled, unless `firstRead` is true.
 private final class FailedChecksReads {
   let h: PollerHarness
   private let sent = OSAllocatedUnfairLock(initialState: [Bool]())
 
   init(
-    configured: Bool = true, polled: Int64, answer: JSON? = nil, bothEnds: JSON? = nil, errors: [Bool] = []
+    configured: Bool = true, polled: Int64, answer: JSON? = nil, bothEnds: JSON? = nil, errors: [Bool] = [],
+    firstRead: Bool = false
   ) throws {
     h = try PollerHarness(approvalChecks: configured ? ["acme/widgets": [signOff]] : [:])
     var pr = cachePR()
     pr.checks = "FAILURE"
+    if !firstRead { h.poller.store(pr, comments: [], polled: polled - 120_000) }
     h.poller.store(pr, comments: [], polled: polled)
     h.poller.client.transport = { [sent] req in
       let body = JSON.parse(String(decoding: req.httpBody ?? Data(), as: UTF8.self))
@@ -48,14 +51,16 @@ private final class FailedChecksReads {
   }
 
   /// Puts a read of the failed checks from `read` in the poller's cache.
-  func cache(read: Int64, _ value: FailedChecks, mark: CheckMark? = nil) {
+  func cache(read: Int64, _ value: FailedChecks, mark: CheckMark? = nil, base: String? = "main") {
     poller.failedChecks["PR_7"] = CachedFailedChecks(
-      head: "head1", checks: "FAILURE", read: read, value: value, mark: mark)
+      head: "head1", checks: "FAILURE", read: read, value: value, mark: mark, base: base)
   }
 
   /// Caches a status read of the PR, whose rollup still fails.
-  func readStatus(at polled: Int64, mark: CheckMark?, head: String = "head1", verdicts: [Review] = []) {
-    var pr = cachePR()
+  func readStatus(
+    at polled: Int64, mark: CheckMark?, head: String = "head1", verdicts: [Review] = [], base: String = "main"
+  ) {
+    var pr = cachePR(base: base)
     pr.verdicts = verdicts
     pr.headSha = head
     pr.checks = "FAILURE"
@@ -125,7 +130,7 @@ private final class FailedChecksReads {
   /// of `commit`, every suite of the commit, or of the listed suites when it is nil.
   static func answer(
     head: String = "head1", rollup: String = "FAILURE", suites: [JSON] = [signOffSuite], last: [JSON]? = nil,
-    commit counted: [JSON]? = nil
+    commit counted: [JSON]? = nil, base: String? = "main"
   ) -> JSON {
     let counted = counted ?? suites
     let conclusions = counted.flatMap { $0["all"]?["nodes"]?.array ?? [] }.compactMap {
@@ -145,7 +150,10 @@ private final class FailedChecksReads {
       "checkSuites": ["totalCount": .number(Double(counted.count)), "nodes": .array(suites)],
     ]
     if let last { commit["lastSuites"] = ["nodes": .array(last)] }
-    return ["id": "PR_7", "commits": ["nodes": [["commit": .object(commit)]]]]
+    return [
+      "id": "PR_7", "baseRefName": base.map { .string($0) } ?? .null,
+      "commits": ["nodes": [["commit": .object(commit)]]],
+    ]
   }
 
   /// A response for a commit with the suites `ids`, which lists the first 100, and the last 100 when `bothEnds`. Suite
@@ -291,6 +299,8 @@ private final class FailedChecksReads {
       ("the same old approval", [approval], [approval], 0), ("a new approval", [], [approval], 1),
       ("a dismissed approval that GitHub drops", [approval], [], 1),
       ("a dismissed approval that GitHub keeps", [approval], [dismissal], 1),
+      ("the same page of 19 verdicts", page(19), page(19), 0),
+      ("the same full page of verdicts, which can leave one out", page(20), page(20), 1),
     ] as [(String, [Review], [Review], Int)])
   func aChangedVerdictTakesAReadDespiteEqualMarks(
     _ label: String, _ before: [Review], _ after: [Review], _ requests: Int
@@ -305,6 +315,9 @@ private final class FailedChecksReads {
   }
 
   static let approval = Review(author: "alice", state: "APPROVED", submittedAt: "2026-10-20T08:00:00Z")
+  static func page(_ count: Int) -> [Review] {
+    (0..<count).map { Review(author: "reviewer\($0)", state: "APPROVED", submittedAt: "2026-10-20T08:00:00Z") }
+  }
   static let dismissal = Review(author: "alice", state: "DISMISSED", submittedAt: "2026-10-20T08:00:00Z")
 
   /// The answer's text can still be from before the dismissal, so reads go on for 2 minutes after the first one.
@@ -320,15 +333,66 @@ private final class FailedChecksReads {
     #expect(r.count == 4)
   }
 
+  /// The last read was at 1 s and its verdicts settled at 61 s. A read at 31 s that can't show that no verdict changed
+  /// settles at 151 s. GitHub gives no time for a dismissal, and a full page can leave out the verdict that changed.
   @Test(
     arguments: [
-      ("no verdict", [], 0), ("a verdict", [approval], 120_000), ("a verdict without a time", [undated], 180_000),
-      ("older verdicts around the newest", [older, approval, older], 120_000),
-    ] as [(String, [Review], Int64)])
-  func theFirstReadCountsFromTheNewestVerdict(_ label: String, _ verdicts: [Review], _ settles: Int64) throws {
-    let approved = try #require(Transcript.milliseconds("2026-10-20T08:00:00Z"))
-    let found = GitHubPoller.CachedPR.verdictsSettled(verdicts, after: nil, polled: approved + 60_000)
-    #expect(found == (verdicts.isEmpty ? 0 : approved + settles), "\(label)")
+      ("no last read and no verdict", nil, [], 151_000),
+      ("no last read and an old approval", nil, [approval], 151_000),
+      ("no last read and a verdict without a time", nil, [undated], 151_000),
+      ("no verdicts in both reads", [], [], 61_000), ("the same verdicts", [approval], [approval], 61_000),
+      ("the same verdicts with their teams", [withTeams], [approval], 61_000),
+      ("a new approval", [], [approval], 151_000),
+      ("a dismissed approval that GitHub drops", [approval], [], 151_000),
+      ("a dismissed approval that GitHub keeps", [approval], [dismissal], 151_000),
+      ("the same page of 19 verdicts", page(19), page(19), 61_000),
+      ("the same full page", page(20), page(20), 151_000),
+      ("a full page after a page of 19", page(19), page(20), 151_000),
+      ("a page of 19 after a full page", page(20), page(19), 151_000),
+    ] as [(String, [Review]?, [Review], Int64)])
+  func aReadKeepsTheSettledTimeOnlyWhenItShowsThatNoVerdictChanged(
+    _ label: String, _ before: [Review]?, _ verdicts: [Review], _ settled: Int64
+  ) {
+    var pr = cachePR()
+    pr.verdicts = verdicts
+    let last = before.map { verdicts in
+      var pr = cachePR()
+      pr.verdicts = verdicts
+      return GitHubPoller.CachedPR(pr: pr, comments: [], polled: 1_000, verdictsSettled: 61_000)
+    }
+
+    #expect(GitHubPoller.CachedPR.verdictsSettled(pr, after: last, polled: 31_000) == settled, "\(label)")
+  }
+
+  /// sbd can start just after a dismissal, when the approval check's text still names the reviewer.
+  @Test func theFirstStatusReadOfAPRTrustsNoMarksFor2Minutes() throws {
+    let suites = FailedChecksReads.updated([FailedChecksReads.signOffSuite])
+    let r = try FailedChecksReads(polled: 1_000, answer: FailedChecksReads.answer(suites: suites), firstRead: true)
+    r.poll(now: 1_000)
+    try #require(r.count == 1)
+
+    for now: Int64 in [31_000, 61_000, 91_000, 121_000] { r.pollWithStatus(at: now, mark: Self.mark) }
+    #expect(r.count == 5)
+    r.pollWithStatus(at: 151_000, mark: Self.mark)
+    #expect(r.count == 5)
+  }
+
+  /// GitHub decides each check's `required` against the base branch, which no mark shows.
+  @Test(
+    arguments: [
+      ("the same base branch", "main", "main", 0), ("another base branch", "stack-1", "main", 1),
+      ("no base branch in the cached read", nil, "main", 1),
+    ] as [(String, String?, String, Int)])
+  func equalMarksSaveTheReadOnlyForTheSameBaseBranch(
+    _ label: String, _ cached: String?, _ status: String, _ requests: Int
+  ) throws {
+    let r = try FailedChecksReads(polled: 4, answer: FailedChecksReads.answer())
+    r.cache(read: 4, FailedChecksReads.failed("SUCCESS"), mark: Self.mark, base: cached)
+    r.readStatus(at: 5, mark: Self.mark, base: status)
+
+    r.poll(now: 5)
+
+    #expect(r.count == requests, "\(label)")
   }
 
   @Test func theTeamsOfAVerdictAreNoChange() throws {
@@ -341,7 +405,11 @@ private final class FailedChecksReads {
   }
 
   static let undated = Review(author: "bob", state: "APPROVED")
-  static let older = Review(author: "carol", state: "APPROVED", submittedAt: "2026-10-20T07:00:00Z")
+  static let withTeams: Review = {
+    var review = approval
+    review.teams = ["acme/platform"]
+    return review
+  }()
 
   /// GitHub would answer a request with a 502, which would leave the gap marked as old.
   @Test func equalMarksKeepTheGapCurrent() throws {
@@ -429,18 +497,34 @@ private final class FailedChecksReads {
     #expect(r.count > requests)
   }
 
-  /// The mark comes from the same response as the failed checks, so the next status read can match it.
-  @Test func aReadKeepsTheMarkOfItsOwnResponse() throws {
-    let r = try FailedChecksReads(
-      polled: 5, answer: FailedChecksReads.answer(suites: FailedChecksReads.updated([FailedChecksReads.signOffSuite])))
+  /// The mark and the base branch come from the same response as the failed checks, so the next status read can match
+  /// them. A response without a base branch matches no status read.
+  @Test(arguments: [("main", 1), (nil, 2)] as [(String?, Int)])
+  func aReadKeepsTheMarkAndTheBaseBranchOfItsOwnResponse(_ base: String?, _ requests: Int) throws {
+    let suites = FailedChecksReads.updated([FailedChecksReads.signOffSuite])
+    let r = try FailedChecksReads(polled: 5, answer: FailedChecksReads.answer(suites: suites, base: base))
     r.poll(now: 5)
     try #require(r.count == 1)
 
     r.readStatus(at: 6, mark: Self.mark)
     r.poll(now: 6)
 
-    #expect(r.count == 1)
+    #expect(r.count == requests)
     #expect(r.shown == FailedChecksReads.failed("SUCCESS"))
+  }
+
+  /// The PR's head, rollup, marks, and verdicts stay the same when its base branch changes.
+  @Test func aRetargetedPRTakesAReadDespiteEqualMarks() throws {
+    let suites = FailedChecksReads.updated([FailedChecksReads.signOffSuite])
+    let r = try FailedChecksReads(polled: 5, answer: FailedChecksReads.answer(suites: suites))
+    r.poll(now: 5)
+    r.pollWithStatus(at: 6, mark: Self.mark)
+    try #require(r.count == 1)
+
+    r.readStatus(at: 7, mark: Self.mark, base: "release")
+    r.poll(now: 7)
+
+    #expect(r.count == 2)
   }
 
   /// A status read lists 100 suites, so it can't show whether another suite changed.
@@ -733,13 +817,16 @@ private final class MarkedPolls {
   }
 
   /// Caches a status read of each PR from a second ago, and a read of its failed checks, which has a mark when `marked`.
-  func readBefore(_ prs: [PullRequest], marked: Bool = true) throws {
+  /// The status read follows one from 2 minutes before, so the PR's verdicts are settled, unless `firstRead` is true.
+  func readBefore(_ prs: [PullRequest], marked: Bool = true, firstRead: Bool = false) throws {
     let mark = marked ? try #require(FailedChecksReads.mark()) : nil
     let polled = nowMs() - 1_000
     for pr in prs {
+      if !firstRead { h.poller.store(pr, comments: [], polled: polled - 120_000) }
       h.poller.store(pr, comments: [], polled: polled)
       h.poller.failedChecks[pr.id] = CachedFailedChecks(
-        head: pr.headSha, checks: pr.checks, read: polled, value: FailedChecksReads.failed("SUCCESS"), mark: mark)
+        head: pr.headSha, checks: pr.checks, read: polled, value: FailedChecksReads.failed("SUCCESS"), mark: mark,
+        base: pr.base)
     }
   }
 }
@@ -761,6 +848,7 @@ private final class MarkedPolls {
     _ = p.h.poller.poll(all: false)
 
     #expect(p.statusReads.count == reads)
+    #expect(p.h.poller.polledAt.withLock { $0["PR_7"]?.changedAt } == endedAgo.map { now - $0 })
   }
 }
 
@@ -783,11 +871,11 @@ private final class MarkedPolls {
     #expect(p.statusReads.map(\.asksForMarks) == [asks], "\(label)")
   }
 
+  /// The PR's first status read came a second ago, so its verdicts count as changed then.
   @Test func aStatusReadAsksForNoMarksWhileTheVerdictsSettle() throws {
-    var pr = MarkedPolls.pr("PR_7")
-    pr.verdicts = [Review(author: "alice", state: "APPROVED")]
+    let pr = MarkedPolls.pr("PR_7")
     let p = try MarkedPolls([pr])
-    try p.readBefore([pr])
+    try p.readBefore([pr], firstRead: true)
 
     _ = p.h.poller.poll(all: true)
 
@@ -846,6 +934,9 @@ private final class MarkedPolls {
         "commits": ["totalCount": 1, "nodes": [["commit": commit]]],
       ]
     }
+
+    // The PR's verdicts settled before these polls.
+    p.h.poller.store(MarkedPolls.pr("PR_7"), comments: [], polled: nowMs() - 200_000)
 
     let first = p.h.poller.poll(all: false)
     Thread.sleep(forTimeInterval: 0.01)

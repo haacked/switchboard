@@ -113,6 +113,24 @@ import Testing
   static let awaiting = samplePR(reviewDecision: .reviewRequired, checks: "SUCCESS", reviewDecisionRead: true)
   static let approved = samplePR(reviewDecision: .approved, checks: "SUCCESS", reviewDecisionRead: true)
 
+  /// A PR that awaits a review with a failed rollup. `gap` is what a read of its failed checks found when approval
+  /// checks alone fail.
+  static func failing(_ rollup: String = "FAILURE", gap: ApprovalGap? = nil, depotFailed: Bool = false) -> PullRequest {
+    var pr = samplePR(reviewDecision: .reviewRequired, checks: rollup, reviewDecisionRead: true)
+    if let gap {
+      let signOff = FailedCheck(name: "Team sign-off", conclusion: "FAILURE", required: true)
+      pr.failedChecks = Box(FailedChecks(failed: [signOff], onlyCancelled: false, approval: gap))
+    }
+    if depotFailed {
+      pr.depot = DepotRun(id: "run1", headSha: samplePRHead, status: "failed", errors: ["ci.yml does not compile"])
+    }
+    return pr
+  }
+
+  static func gap(others: String?, isOld: Bool? = nil) -> ApprovalGap {
+    ApprovalGap(checks: ["Team sign-off"], others: others, isOld: isOld)
+  }
+
   func trigger(
     _ pr: PullRequest, polledAgo: Int64, waitedAgo: Int64? = nil, requested: ReadTrigger? = nil,
     needs: ChangeSignals = [], turnEndedAgo: Int64? = nil, all: Bool = false
@@ -129,6 +147,8 @@ import Testing
     arguments: [
       ("the default intervals", 30, 300, 105_000), ("a short poll interval", 10, 300, 35_000),
       ("four poll intervals are longer than the idle interval", 120, 300, 240_000), ("no timer", 0, 300, 0),
+      ("the idle interval equals the poll interval", 30, 30, 15_000),
+      ("the idle interval is shorter than the poll interval", 30, 20, 5_000),
     ] as [(String, Double, Double, Int64)])
   func theReviewIntervalIsFourPollIntervalsAndAtMostTheIdleInterval(
     _ label: String, _ pollSeconds: Double, _ idlePollSeconds: Double, _ reviewMs: Int64
@@ -166,6 +186,20 @@ import Testing
       (
         "unknown mergeability",
         samplePR(mergeable: .unknown, reviewDecision: .reviewRequired, reviewDecisionRead: true), [.reviews], .pending
+      ),
+      ("a failed rollup, which can hide a running check", failing(), [], .pending),
+      ("a failed rollup with a review wait", failing(), [.reviews], .pending),
+      ("an ERROR rollup", failing("ERROR"), [], .pending),
+      (
+        "an approved PR with a failed rollup and a review wait",
+        samplePR(reviewDecision: .approved, checks: "FAILURE", reviewDecisionRead: true), [.reviews], .pending
+      ),
+      ("only approval checks fail and the others passed", failing(gap: gap(others: "SUCCESS")), [], .review),
+      ("only approval checks fail and no other check exists", failing(gap: gap(others: nil)), [], .review),
+      ("only approval checks fail and the others run", failing(gap: gap(others: "PENDING")), [], .pending),
+      ("only approval checks failed in an old read", failing(gap: gap(others: "SUCCESS", isOld: true)), [], .pending),
+      (
+        "approval checks and a Depot job fail", failing(gap: gap(others: "SUCCESS"), depotFailed: true), [], .pending
       ),
     ] as [(String, PullRequest, ChangeSignals, ReadTrigger)])
   func aPRPollsAtTheReviewRateOnlyWhileNothingElseCanChange(

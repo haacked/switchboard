@@ -70,6 +70,9 @@ public struct ReadCandidate: Sendable {
     self.needs = needs
     self.turnEndedAt = turnEndedAt
   }
+
+  /// The newest of `waitedAt` and `turnEndedAt`.
+  var changedAt: Int64? { [waitedAt, turnEndedAt].compactMap { $0 }.max() }
 }
 
 extension GitHub {
@@ -85,17 +88,19 @@ extension GitHub {
   /// mostly answer a review request in that time.
   static let reviewSettlesMs: Int64 = 15 * 60_000
 
-  /// Whether the PR polls at the review rate once `reviewSettlesMs` has passed. A wait for the merge of a PR that
-  /// passed review keeps the pending rate, because the merge can come at any moment.
+  /// Whether the PR polls at the review rate once `reviewSettlesMs` has passed. A failed rollup keeps the pending
+  /// rate, because GitHub reports it while other checks still run. A rollup that only approval checks fail is not
+  /// failed in `ciChecks`. A wait for the merge of a PR that passed review keeps the pending rate, because the merge
+  /// can come at any moment.
   static func mayPollAtReviewRate(_ pr: PullRequest?, needs: ChangeSignals) -> Bool {
-    onlyAwaitsReview(pr, needs: needs) && (!needs.contains(.state) || pr?.awaitsReview == true)
+    onlyAwaitsReview(pr, needs: needs) && ChecksRollup(pr?.ciChecks) != .failed
+      && (!needs.contains(.state) || pr?.awaitsReview == true)
   }
 
-  /// Whether the PR polls at the review rate at `now`. A PR without a wait, a turn end, or an expired acknowledgment
-  /// does so at once.
-  static func pollsAtReviewRate(_ c: ReadCandidate, now: Int64) -> Bool {
-    mayPollAtReviewRate(c.pr, needs: c.needs)
-      && now - max(c.waitedAt ?? 0, c.turnEndedAt ?? 0) >= reviewSettlesMs
+  /// Whether the PR polls at the review rate at `now`. `changedAt` is its newest wait, turn end, or expired
+  /// acknowledgment. A PR without one does so at once.
+  static func pollsAtReviewRate(_ pr: PullRequest?, needs: ChangeSignals, changedAt: Int64?, now: Int64) -> Bool {
+    mayPollAtReviewRate(pr, needs: needs) && now - (changedAt ?? 0) >= reviewSettlesMs
   }
 
   /// Why a poll at `now` reads each due PR, by id. A PR that isn't due is left out. Each PR's intervals come from
@@ -105,7 +110,7 @@ extension GitHub {
   {
     candidates.compactMapValues { c in
       let rates = policy.rates(c.pr, c.needs)
-      let review = pollsAtReviewRate(c, now: now)
+      let review = pollsAtReviewRate(c.pr, needs: c.needs, changedAt: c.changedAt, now: now)
       let trigger = readTrigger(
         c.pr, lastPolled: c.lastPolled, waitedAt: c.waitedAt, requested: c.requested, all: all,
         pendingRate: !c.needs.isEmpty, now: now, pendingMs: review ? rates.reviewMs : rates.pendingMs,

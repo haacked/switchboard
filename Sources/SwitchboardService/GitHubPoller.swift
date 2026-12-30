@@ -91,10 +91,12 @@ final class GitHubPoller {
   /// `queue`.
   let polledAt = OSAllocatedUnfairLock(initialState: [String: PolledPR]())
 
-  /// When the poller last read a PR from GitHub, in ms, and the changes that its open waits and Trunk's queue need.
+  /// When the poller last read a PR from GitHub, in ms, the changes that its open waits and Trunk's queue need, and
+  /// the time of its newest wait, turn end, or expired acknowledgment.
   struct PolledPR: Sendable {
     var at: Int64
     var needs: ChangeSignals
+    var changedAt: Int64?
   }
 
   /// Each session's `Tracked.divergence` count, which the summaries read off the poller's queue.
@@ -150,14 +152,11 @@ final class GitHubPoller {
     /// When sbd last applied a fact about the PR that came without a GitHub read, in ms. Nothing sets it yet.
     var factAt: Int64?
 
-    /// The `verdictsSettled` of a read at `polled` that follows `last`. GitHub gives no time for a dismissed review, so
-    /// a change since `last` counts from `polled`.
-    static func verdictsSettled(_ verdicts: [Review], after last: CachedPR?, polled: Int64) -> Int64 {
-      let settleMs: Int64 = 120_000
-      guard let last else {
-        let times = verdicts.map { $0.submittedAt.flatMap(SwitchboardCore.Transcript.milliseconds) ?? polled }
-        return times.max().map { $0 + settleMs } ?? 0
-      }
+    /// The `verdictsSettled` of a read of `pr` at `polled` that follows `last`. The verdicts count as changed at
+    /// `polled` unless the read shows that they are the ones that `last` saw. A first read shows nothing, because
+    /// GitHub gives no time for a dismissed review. A full page of verdicts shows nothing, because it can leave out
+    /// the verdict that changed.
+    static func verdictsSettled(_ pr: PullRequest, after last: CachedPR?, polled: Int64) -> Int64 {
       // The status query doesn't read the teams. `applyCodeOwners` adds them later.
       func withoutTeams(_ reviews: [Review]) -> [Review] {
         reviews.map {
@@ -166,7 +165,10 @@ final class GitHubPoller {
           return review
         }
       }
-      return withoutTeams(verdicts) == withoutTeams(last.pr.verdicts) ? last.verdictsSettled : polled + settleMs
+      guard let last, !pr.verdictsPageIsFull, withoutTeams(pr.verdicts) == withoutTeams(last.pr.verdicts) else {
+        return polled + 120_000
+      }
+      return last.verdictsSettled
     }
   }
 
@@ -180,7 +182,7 @@ final class GitHubPoller {
     pr.depot = last?.pr.depot ?? recordedDepot.removeValue(forKey: pr.id)
     prs[pr.id] = CachedPR(
       pr: pr, comments: comments, polled: polled, checkMark: checkMark,
-      verdictsSettled: CachedPR.verdictsSettled(pr.verdicts, after: last, polled: polled), factAt: last?.factAt)
+      verdictsSettled: CachedPR.verdictsSettled(pr, after: last, polled: polled), factAt: last?.factAt)
   }
 
   /// What the poller knows about one session.
@@ -526,23 +528,9 @@ final class GitHubPoller {
     let readGitHub = failure == nil
     do {
       // A requested PR, such as an edge that `recordDependencies` kept, is read at once, as a new wait's PR is.
-      var waited = waitedOn(interest)
-      // A request's hold ends `readMs` after a turn ends. The PR reads once after each such turn, so the hold sees
-      // a push that the turn made even when the PR polls at the idle rate.
-      // The PR also reads once after an acknowledgment expires, so the item that returns to the Inbox shows what
-      // GitHub shows now.
-      let acknowledgedMs = service.config.recheck.acknowledgedMs
-      for s in sessions {
-        guard let id = s.facts.pr?.id else { continue }
-        if let ended = s.facts.request?.ended { waited.created[id] = max(waited.created[id] ?? 0, ended) }
-        if let ended = s.facts.lastTurnEnd { waited.turnEnded[id] = max(waited.turnEnded[id] ?? 0, ended) }
-        if let at = s.facts.acknowledgment?.at, at + acknowledgedMs <= now {
-          waited.created[id] = max(waited.created[id] ?? 0, at + acknowledgedMs)
-        }
-      }
       try readPRs(
-        all: all, now: now, waited: waited, requested: requested, queued: queuedPRs(), readGitHub: readGitHub,
-        stats: &stats)
+        all: all, now: now, waited: waitedOn(interest, sessions, now: now), requested: requested,
+        queued: queuedPRs(), readGitHub: readGitHub, stats: &stats)
       if readGitHub {
         try checkDeploys(
           deployTargets(interest) + edgeDeployTargets(sessions, now: now), all: all, now: now, stats: &stats)
@@ -583,10 +571,11 @@ final class GitHubPoller {
     prs = prs.filter { kept.contains($0.key) }
     gitlabNotesUnread.formIntersection(kept)
     // The needs come after `resolveWaits`, so a wait that this poll resolved no longer counts.
-    let (waited, queued) = (waitedOn(interest), queuedPRs())
+    let (waited, queued) = (waitedOn(interest, sessions, now: now), queuedPRs())
     let published = Dictionary(
       uniqueKeysWithValues: prs.map { id, read in
-        (id, PolledPR(at: read.polled, needs: waited.needs(of: id, queued: queued)))
+        let needs = waited.needs(of: id, queued: queued)
+        return (id, PolledPR(at: read.polled, needs: needs, changedAt: waited.changedAt(of: id)))
       })
     polledAt.withLock { $0 = published }
     recordedDepot = recordedDepot.filter { kept.contains($0.key) }

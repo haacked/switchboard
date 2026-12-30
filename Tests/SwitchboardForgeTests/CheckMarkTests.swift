@@ -228,6 +228,16 @@ private func setting(_ path: ArraySlice<String>, of json: JSON, to value: JSON?)
     #expect((status != nil) == hasMark, "\(label)")
   }
 
+  /// GitHub decides `isRequired` against the base branch, so the read that holds the checks names it.
+  @Test(arguments: ["main", nil] as [String?])
+  func aFailedChecksReadGivesTheBaseBranchOfItsResponse(_ base: String?) throws {
+    var node = Self.node("PR_42", commit()).object ?? [:]
+    node["baseRefName"] = base.map { JSON.string($0) }
+
+    #expect(GitHub.failedChecksQuery.contains("baseRefName"))
+    #expect(try #require(GitHub.parseFailedChecks(.object(node), approvalChecks: ["Team sign-off"])).base == base)
+  }
+
   @Test func eachPROfAStatusResponseGetsItsOwnMark() {
     let other = commit(runs: [("FAILURE", 2)])
     let running = commit(runs: [("IN_PROGRESS", 1)])

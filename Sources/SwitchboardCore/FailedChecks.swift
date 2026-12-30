@@ -117,6 +117,7 @@ extension GitHub {
       nodes(ids: $ids) {
         ... on PullRequest {
           id
+          baseRefName
           commits(last: 1) {
             nodes {
               commit {
@@ -154,12 +155,13 @@ extension GitHub {
     return ApprovalGap.failures(commit, suites, approvalChecks) != nil
   }
 
-  /// One node of a failed checks response: the head commit and rollup state that the read saw, the checks, and the
-  /// commit's mark, which only a response with `$approval` can have. nil when the node isn't a PR or lacks the counts.
-  /// `approvalChecks` names the repo's approval checks.
+  /// One node of a failed checks response: the head commit, rollup state, and base branch that the read saw, the
+  /// checks, and the commit's mark, which only a response with `$approval` can have. GitHub decides each check's
+  /// `required` against the base branch. nil when the node isn't a PR or lacks the counts. `approvalChecks` names the
+  /// repo's approval checks.
   public static func parseFailedChecks(
     _ node: JSON, approvalChecks: [String] = []
-  ) -> (head: String, checks: String?, read: FailedChecks, mark: CheckMark?)? {
+  ) -> (head: String, checks: String?, base: String?, read: FailedChecks, mark: CheckMark?)? {
     guard node["id"]?.string != nil, let commit = nodes(node["commits"]).first?["commit"],
       let head = commit["oid"]?.string, let contexts = commit["statusCheckRollup"]?["contexts"],
       let runs = contexts["checkRunCountsByState"]?.array, let statuses = contexts["statusContextCountsByState"]?.array
@@ -177,7 +179,7 @@ extension GitHub {
       && count(statuses, failingStatuses) == 0
     let approval = ApprovalGap(commit, suites: suites, approvalChecks: approvalChecks)
     return (
-      head, commit["statusCheckRollup"]?["state"]?.string,
+      head, commit["statusCheckRollup"]?["state"]?.string, node["baseRefName"]?.string,
       FailedChecks(failed: failed, onlyCancelled: onlyCancelled, approval: approval), CheckMark(commit: commit)
     )
   }

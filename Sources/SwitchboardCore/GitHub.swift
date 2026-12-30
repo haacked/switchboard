@@ -35,25 +35,29 @@ public struct GitHubSettings: Codable, Equatable, Sendable {
   public var pendingMs: Int64 { Int64(pollSeconds * 1000) - slackMs }
   /// The seconds between two reads of a PR that only awaits a review: four poll intervals, or the idle interval when
   /// that is shorter.
-  var reviewPollSeconds: Double { min(pollSeconds * 4, max(idlePollSeconds, pollSeconds)) }
+  var reviewPollSeconds: Double { min(pollSeconds * 4, idlePollSeconds) }
   public var reviewMs: Int64 { Int64(reviewPollSeconds * 1000) - slackMs }
   public var idleMs: Int64 { Int64(idlePollSeconds * 1000) - slackMs }
   public var deployMs: Int64 { Int64(deployPollSeconds * 1000) - slackMs }
 
   /// `readAt` when it is more than three of the intervals that `pr` polls at before `now`, or else nil. `needs`
-  /// holds the changes that its open waits and Trunk's queue need. A PR that isn't open, and every PR while the
-  /// timer is off, has no late read, because no poll is due for it.
-  public func lateRead(of pr: PullRequest, readAt: Int64, needs: ChangeSignals, now: Int64) -> Int64? {
+  /// holds the changes that its open waits and Trunk's queue need. `changedAt` is its newest wait, turn end, or
+  /// expired acknowledgment. A PR that isn't open, and every PR while the timer is off, has no late read, because no
+  /// poll is due for it.
+  public func lateRead(
+    of pr: PullRequest, readAt: Int64, needs: ChangeSignals, changedAt: Int64? = nil, now: Int64
+  ) -> Int64? {
     guard pollSeconds > 0, pr.state == .open else { return nil }
     let seconds =
-      if GitHub.mayPollAtReviewRate(pr, needs: needs) {
+      if GitHub.pollsAtReviewRate(pr, needs: needs, changedAt: changedAt, now: now) {
         reviewPollSeconds
       } else if pr.pollsAtPendingRate(needed: !needs.isEmpty) {
         pollSeconds
       } else {
         idlePollSeconds
       }
-    return now - readAt > Int64(seconds * 3000) ? readAt : nil
+    // The timer polls no PR more often than every `pollSeconds`, whatever the PR's interval is.
+    return now - readAt > Int64(max(seconds, pollSeconds) * 3000) ? readAt : nil
   }
 
   public init() {}
