@@ -84,10 +84,9 @@ struct TimedMachine: WrappingMachine {
   func run(
     _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> CommandResult {
-    let changesWorktree = zip(args, args.dropFirst()).contains { $0 == "worktree" && ($1 == "add" || $1 == "remove") }
-    return try base.run(
+    try base.run(
       executable, args, env: env, input: input,
-      timeout: timeout ?? (changesWorktree ? Self.worktreeChangeSeconds : fallback))
+      timeout: timeout ?? (GitWords.changesWorktree([executable] + args) ? Self.worktreeChangeSeconds : fallback))
   }
 }
 

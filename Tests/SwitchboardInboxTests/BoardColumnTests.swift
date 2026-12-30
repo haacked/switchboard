@@ -595,6 +595,35 @@ extension BoardColumnTests {
 
       #expect(Set(found.map(bare)) == expected && found.count == expected.count, "\(found)")
     }
+
+    /// The approval check waits for @acme/platform, and @acme/data approved.
+    @Test(
+      arguments: [
+        ("nobody is asked", [], nil, ["@acme/platform"]),
+        ("another team is asked", ["insights"], nil, ["@acme/platform", "insights"]),
+        ("the required team is asked after another", ["insights", "platform"], nil, ["@acme/platform", "insights"]),
+        ("a code owner is asked", [], ["@acme/api"], ["@acme/platform", "@acme/api"]),
+        ("the required team is asked as a code owner", ["platform"], ["@acme/platform"], ["@acme/platform"]),
+        ("the team that approved is asked", ["data"], nil, ["@acme/platform", "data"]),
+      ] as [(String, [String], [String]?, [String])])
+    func ownersThatTheApprovalCheckWaitsForComeFirst(
+      _ label: String, _ requests: [String], _ owners: [String]?, _ expected: [String]
+    ) throws {
+      let check = [
+        CodeOwnerGroup(owners: ["@acme/data"], approved: true),
+        CodeOwnerGroup(owners: ["@acme/platform"], approved: false),
+      ]
+      let p = try place(
+        .waiting,
+        pr: pr(withApprovalGap(approvedPR(), owners: check)) {
+          $0.reviewRequests = requests
+          $0.codeOwnerRequests = owners
+        })
+
+      #expect(p.column == .inReview)
+      #expect(p.reviewers == expected)
+      #expect(p.line == "waits on \(expected.joined(separator: " and "))")
+    }
   }
 }
 

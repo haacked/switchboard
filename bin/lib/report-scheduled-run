@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Records the result of a scheduled run of .github/workflows/test.yml in an
+# issue. The report job calls it.
+#
+#   bin/lib/report-scheduled-run <owner/repo> <run-id> <sha> <<<"$needs"
+#
+# Standard input holds the job's `needs` context as JSON. When a job failed or
+# was cancelled, the script opens an issue assigned to the repository's owner,
+# or comments on the issue that is still open. A job that reaches its timeout
+# has the result cancelled.
+#
+# It closes the open issue when every job succeeded, or when the run skipped
+# its jobs and the changes job's output `passed` says that a full run already
+# passed at the commit. The issue stays open when a later scheduled run exists,
+# because a rerun of an old run says nothing about main now. A failed lookup
+# closes nothing. Exits 2 on a bad argument.
+set -euo pipefail
+usage() { echo 'usage: bin/lib/report-scheduled-run <owner/repo> <run-id> <sha> <<<"$needs"' >&2; exit 2; }
+[ $# -eq 3 ] || usage
+[[ $1 == */* && $2 =~ ^[0-9]+$ ]] || usage
+repo=$1 run=$2 sha=$3
+title='The scheduled test run fails on main'
+link="[The scheduled run](https://github.com/$repo/actions/runs/$run)"
+needs=$(cat)
+failed=$(jq -r '[to_entries[] | select(.value.result | IN("failure", "cancelled")) | "\(.key) (\(.value.result))"] | join(", ")' <<<"$needs")
+issue=$(gh api "repos/$repo/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+  --jq "[.[] | select(.title == \"$title\") | .number][0] // empty")
+if [ -n "$failed" ]; then
+  body="$link failed at $sha: $failed."
+  if [ -n "$issue" ]; then
+    gh issue comment "$issue" --repo "$repo" --body "$body"
+  else
+    gh issue create --repo "$repo" --title "$title" --assignee "${repo%%/*}" \
+      --body "$body The next scheduled run that passes closes this issue."
+  fi
+  exit
+fi
+
+[ -n "$issue" ] || { echo "No issue is open"; exit; }
+result="$link passed at $sha."
+if ! jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$needs" >/dev/null; then
+  if ! jq -e '.changes | .result == "success" and .outputs.passed == "true"' <<<"$needs" >/dev/null; then
+    echo "The run skipped a job without a full run that passed at $sha, so #$issue stays open"
+    exit
+  fi
+  result="$link skipped its jobs, because a full run already passed at $sha."
+fi
+later=$(gh api "repos/$repo/actions/workflows/test.yml/runs?event=schedule" \
+  --jq "[.workflow_runs[] | select(.id > $run)] | length")
+if [ "$later" -gt 0 ]; then
+  echo "A later scheduled run exists, so #$issue stays open"
+  exit
+fi
+gh issue close "$issue" --repo "$repo" --comment "$result"

@@ -248,6 +248,9 @@ extension SimSbd: SSHRunner {
     onReady: @escaping @Sendable (RemoteShellProtocol.Ready) -> Void, onClose: @escaping @Sendable (String) -> Void
   ) throws -> any HostShell {
     guard world.sim.checkThread("the start of ssh"), !dead else { throw Died() }
+    // The host allows one session per connection, as `MaxSessions 1` does in sshd. So `HostLink.withChannel` gets no
+    // shell of its own, and runs its command in the connection's shell.
+    guard args.contains("-M") else { throw APIError("the simulated host allows no second session") }
     let shell = SimShell(self, onReady: onReady, onClose: onClose)
     world.link.shell = shell
     shell.connect(after: 300_000)
@@ -261,7 +264,7 @@ extension SimSbd: SSHRunner {
     guard let i = args.firstIndex(of: "-O") else { return world.unknown(ssh, args) }
     guard let shell = world.link.shell, shell.ready != nil else { return world.refuse("Control socket connect failed") }
     switch args[i + 1] {
-    case "check": break
+    case "check": return world.answer("Master running (pid=\(shell.pid))\n")
     case "forward": shell.forwards = true
     case "cancel": shell.forwards = false
     default: return world.unknown(ssh, args)

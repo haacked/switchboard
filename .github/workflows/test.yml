@@ -61,6 +61,9 @@ jobs:
       parts: ${{ steps.jobs.outputs.parts }}
       gui: ${{ steps.jobs.outputs.gui }}
       linux: ${{ steps.jobs.outputs.linux }}
+      # True when a scheduled run skips its jobs because a full run already
+      # passed at its commit.
+      passed: ${{ steps.jobs.outputs.passed }}
     steps:
       - uses: actions/checkout@v4
       - id: jobs
@@ -87,7 +90,10 @@ jobs:
             if bin/lib/later-pr-run "$REPO" "$PR" "$HEAD_SHA" "$RUN_ID"; then skip='a later run tests this commit'; fi
           elif [ "$EVENT" = schedule ]; then
             # A failed lookup runs the jobs.
-            if bin/lib/full-run-passed "$REPO" "$SHA"; then skip="a full run already passed at $SHA"; fi
+            if bin/lib/full-run-passed "$REPO" "$SHA"; then
+              skip="a full run already passed at $SHA"
+              echo passed=true >>"$GITHUB_OUTPUT"
+            fi
           fi
           if [ -n "$live" ] && [ "${live#* }" != "$HEAD_SHA" ]; then
             skip="the PR's head moved to ${live#* }, and its own run tests it"
@@ -182,35 +188,23 @@ jobs:
     if: needs.changes.outputs.linux == 'true'
     uses: ./.github/workflows/linux-integration.yml
 
-  # Nobody watches a scheduled run, so a failed one opens an issue assigned to
-  # the repository's owner, or comments on the issue that is still open. A job
-  # that reaches its timeout has the result cancelled.
+  # Nobody watches a scheduled run, so a failed one opens an issue, or comments
+  # on the issue that is still open. A run whose jobs all pass closes it. A
+  # failed report doesn't fail the run, because bin/lib/full-run-passed counts
+  # only successful runs.
   report:
     needs: [changes, swift-test, gui-test]
-    if: >-
-      ${{ !cancelled() && github.event_name == 'schedule' &&
-      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
+    if: ${{ !cancelled() && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    continue-on-error: true
     permissions:
+      actions: read
+      contents: read
       issues: write
     steps:
+      - uses: actions/checkout@v4
       - env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          OWNER: ${{ github.repository_owner }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          SHA: ${{ github.sha }}
           NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          title='The scheduled test run fails on main'
-          jobs=$(jq -r '[to_entries[] | select(.value.result | IN("failure", "cancelled")) | "\(.key) (\(.value.result))"] | join(", ")' <<<"$NEEDS")
-          body="[The scheduled run]($RUN_URL) failed at $SHA: $jobs."
-          issue=$(gh api "repos/$GH_REPO/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
-            --jq "[.[] | select(.title == \"$title\") | .number][0] // empty")
-          if [ -n "$issue" ]; then
-            gh issue comment "$issue" --body "$body"
-          else
-            gh issue create --title "$title" --assignee "$OWNER" --body "$body Close this issue when main passes again."
-          fi
+        run: bin/lib/report-scheduled-run "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_SHA" <<<"$NEEDS"

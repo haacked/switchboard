@@ -1,5 +1,6 @@
 import Foundation
 import SwitchboardCore
+import os
 
 /// The shell on a host at the end of one ssh connection. sbd uses `RemoteShell`. Only tests use another one.
 protocol HostShell: AnyObject, Sendable {
@@ -46,6 +47,8 @@ struct SSHProcess: SSHRunner {
 /// only while `$SB_HOME/ssh` is a folder and not a symlink. It opens that folder once, and
 /// every one of these checks and the unlink go through that descriptor. In every other case
 /// the attempt fails and deletes nothing.
+///
+/// `shell()` runs one command at a time. `withChannel` gives a command that can take long a shell of its own.
 final class HostLink: @unchecked Sendable {
   struct Status {
     var state: LinkState
@@ -79,11 +82,13 @@ final class HostLink: @unchecked Sendable {
   private let home: Home
   /// The environment of every ssh that the link runs, or nil for sbd's own.
   private let environment: [String: String]?
+  /// How long `withChannel` waits for its shell's handshake.
+  private let channelSeconds: Double
   private let now: @Sendable () -> Int64
   private let work: any WorkScheduler
   private let runner: any SSHRunner
 
-  /// Guards `current`, `generation`, and `open`.
+  /// Guards `current`, `generation`, `open`, and `channels`.
   private let lock = NSLock()
   private var current: Status
   /// Names the attempt or connection that may change the link's state. Every change of state
@@ -91,6 +96,8 @@ final class HostLink: @unchecked Sendable {
   private var generation = 0
   /// The shell of the current attempt or connection.
   private var open: (any HostShell)?
+  /// The shells of the `withChannel` calls on the current connection.
+  private var channels: [any HostShell] = []
 
   /// Runs the attempts one at a time, so the state lock never waits for ssh.
   private let queue: DispatchQueue
@@ -106,14 +113,15 @@ final class HostLink: @unchecked Sendable {
 
   init(
     config: HostConfig, destination: String, ssh: String, home: Home, environment: [String: String]? = nil,
-    now: @escaping @Sendable () -> Int64, work: any WorkScheduler = DispatchScheduler(),
-    runner: any SSHRunner = SSHProcess()
+    channelSeconds: Double = HostTimeouts.sshHelperSeconds, now: @escaping @Sendable () -> Int64,
+    work: any WorkScheduler = DispatchScheduler(), runner: any SSHRunner = SSHProcess()
   ) {
     self.config = config
     self.destination = destination
     self.ssh = ssh
     self.home = home
     self.environment = environment
+    self.channelSeconds = channelSeconds
     self.now = now
     self.work = work
     self.runner = runner
@@ -124,12 +132,13 @@ final class HostLink: @unchecked Sendable {
   var status: Status { lock.withLock { current } }
 
   /// The host's machine. Its commands fail at once while the link is not `connected`.
-  var machine: SSHMachine { SSHMachine { [self] in try shell() } }
+  var machine: SSHMachine { machine(slack: SSHMachine.defaultDeadlineSlack, check: nil) }
 
   /// The host's machine with a local deadline `slack` seconds after each command's timeout. It reports each
   /// command that got no answer to `check`.
   func machine(slack: Double, check: AnswerCheck?) -> SSHMachine {
-    SSHMachine(shell: { [self] in try shell() }, deadlineSlack: slack, check: check)
+    SSHMachine(
+      shell: { [self] in try shell() }, channel: { [self] in try withChannel($0) }, deadlineSlack: slack, check: check)
   }
 
   /// The ControlPath of the current connection's ssh master, or nil while the link is not `connected`.
@@ -137,11 +146,12 @@ final class HostLink: @unchecked Sendable {
 
   /// The route of a terminal through the current connection's master, or nil while the link is not `connected`. An
   /// attempt connects only with an absolute ssh path.
-  var route: SSHRoute? {
-    lock.withLock {
-      guard current.state == .connected, let path = connectedControlPath else { return nil }
-      return SSHRoute(ssh: ssh, destination: destination, controlPath: path, connection: connectionId)
-    }
+  var route: SSHRoute? { lock.withLock { currentRoute } }
+
+  /// The caller holds the lock.
+  private var currentRoute: SSHRoute? {
+    guard current.state == .connected, let path = connectedControlPath else { return nil }
+    return SSHRoute(ssh: ssh, destination: destination, controlPath: path, connection: connectionId)
   }
 
   /// Asks the current connection's ssh master to forward the socket at `remote` on the host to the socket at
@@ -176,10 +186,66 @@ final class HostLink: @unchecked Sendable {
   func shell() throws -> any HostShell {
     try lock.withLock {
       guard current.state == .connected, let open else {
-        throw APIError("\(config.name) is not connected: its link is \(current.state.rawValue)")
+        throw notConnected
       }
       return open
     }
+  }
+
+  /// The caller holds the lock.
+  private var notConnected: APIError {
+    APIError("\(config.name) is not connected: its link is \(current.state.rawValue)")
+  }
+
+  /// Runs `body` with a shell of its own, which is a second session of the current connection's ssh master, and closes
+  /// that shell. A command there does not wait for the one in `shell()`, and does not delay it. The end of that shell
+  /// leaves the link as it is, and the end of the connection closes that shell.
+  ///
+  /// When that shell ends before its handshake, as when the host's ssh server allows no further session, nothing was
+  /// sent there, and `body` runs with the connection's `shell()`. It throws, and does not run `body`, when the link is
+  /// not `connected`, when it leaves the connection first, and when no handshake comes within `channelSeconds`.
+  func withChannel<T>(_ body: (any HostShell) throws -> T) throws -> T {
+    let (route, shared, attempt) = try lock.withLock {
+      guard let currentRoute, let open else { throw notConnected }
+      return (currentRoute, open, generation)
+    }
+    func refused(_ reason: String) throws -> T {
+      logLine("host \(config.name): a long command runs in the connection's shell, as no second one opened: \(reason)")
+      return try body(shared)
+    }
+    let settled = DispatchSemaphore(value: 0)
+    let ended = OSAllocatedUnfairLock(initialState: "")
+    let channel: any HostShell
+    do {
+      channel = try runner.open(
+        ssh, route.shellArguments, env: environment,
+        onReady: { _ in settled.signal() },
+        onClose: { reason in
+          ended.withLock { $0 = reason }
+          settled.signal()
+        })
+    } catch {
+      return try refused("\(error)")
+    }
+    defer {
+      lock.withLock { channels.removeAll { $0 === channel } }
+      channel.close()
+    }
+    let dropped = APIError("\(config.name)'s link dropped before the command was sent")
+    let kept = lock.withLock {
+      if attempt == generation { channels.append(channel) }
+      return attempt == generation
+    }
+    guard kept else { throw dropped }
+    let settledInTime = settled.wait(timeout: .now() + channelSeconds) == .success
+    // The link learns of its master's end up to a second late, and another host's master can take the control path then.
+    // The channel went through this link's master when that one still runs.
+    guard isCurrent(attempt), shared.isRunning else { throw dropped }
+    guard settledInTime else {
+      throw APIError("\(config.name) opened no second session within \(Int(channelSeconds)) s")
+    }
+    guard channel.ready != nil else { return try refused(ended.withLock { $0 }) }
+    return try body(channel)
   }
 
   /// Marks the link wanted and starts an attempt. It changes nothing on a link that is
@@ -195,35 +261,44 @@ final class HostLink: @unchecked Sendable {
     }
   }
 
-  /// Ends ssh, fails a command in flight, and drops the retry.
+  /// Ends ssh, fails each command in flight, and drops the retry.
   func disconnect() {
-    let shell: (any HostShell)? = lock.withLock {
-      guard current.state != .disconnected else { return nil }
+    let shells: [any HostShell] = lock.withLock {
+      guard current.state != .disconnected else { return [] }
       generation += 1
       current = Status(state: .disconnected, since: now(), failures: 0, connection: current.connection)
-      defer { open = nil }
-      return open
+      return takeShells()
     }
-    shell?.close()
+    shells.forEach { $0.close() }
+  }
+
+  /// Forgets the shells of the attempt or connection that ended, and returns them. The caller holds the lock and closes
+  /// them after it unlocks, because `close()` reports back to the link.
+  private func takeShells() -> [any HostShell] {
+    defer {
+      open = nil
+      channels = []
+    }
+    return (open.map { [$0] } ?? []) + channels
   }
 
   /// Starts the next attempt when its time has come, and fails an attempt that is late.
   func poll(now: Int64) {
     var timedOut = false
-    let shell: (any HostShell)? = lock.withLock {
+    let shells: [any HostShell] = lock.withLock {
       switch current.state {
       case .unreachable:
         if let retryAt = current.retryAt, now >= retryAt { begin(at: now) }
-        return nil
+        return []
       case .connecting where now - current.since >= Self.attemptLimitMs:
         timedOut = true
         return failed("the host did not answer within \(Self.attemptLimitMs / 1000) s", at: now)
       case .connecting, .connected, .disconnected:
-        return nil
+        return []
       }
     }
     if timedOut { logLine("host \(config.name): the attempt timed out") }
-    shell?.close()
+    shells.forEach { $0.close() }
   }
 
   /// The caller holds the lock.
@@ -237,9 +312,8 @@ final class HostLink: @unchecked Sendable {
     work.async(on: queue) { self.run(attempt) }
   }
 
-  /// Moves the link to `unreachable` and returns the shell to close. The caller holds the lock
-  /// and closes the shell after it unlocks, because `close()` reports back to the link.
-  private func failed(_ reason: String, at time: Int64) -> (any HostShell)? {
+  /// Moves the link to `unreachable` and returns the shells to close, as `takeShells` does.
+  private func failed(_ reason: String, at time: Int64) -> [any HostShell] {
     let stayedUp = current.state == .connected && time - current.since >= Self.stableMs
     current.failures = stayedUp ? 1 : current.failures + 1
     current.state = .unreachable
@@ -248,19 +322,18 @@ final class HostLink: @unchecked Sendable {
     current.error = reason
     current.lastFailure = reason
     generation += 1
-    defer { open = nil }
-    return open
+    return takeShells()
   }
 
   /// Fails the attempt or connection, unless the link has moved on from it.
   private func fail(_ attempt: Int, _ reason: String) {
     var current = false
-    let shell: (any HostShell)? = lock.withLock {
+    let shells: [any HostShell] = lock.withLock {
       current = attempt == generation
-      return current ? failed(reason, at: now()) : nil
+      return current ? failed(reason, at: now()) : []
     }
     if current { logLine("host \(config.name): \(reason)") }
-    shell?.close()
+    shells.forEach { $0.close() }
   }
 
   private func isCurrent(_ attempt: Int) -> Bool { lock.withLock { attempt == generation } }
@@ -282,6 +355,8 @@ final class HostLink: @unchecked Sendable {
       let socket = try resolveControlPath(inFolder: folder)
       guard isCurrent(attempt) else { return }
       let path = "\(home.sshFolder)/\(socket)"
+      let claim = try ControlPathClaim.take(path, for: self)
+      defer { claim.endStart() }
       try Self.removeStaleSocket(socket, inFolder: folder, path: path)
       let shell = try runner.open(
         ssh,
@@ -293,6 +368,7 @@ final class HostLink: @unchecked Sendable {
           work.async(on: queue) { [weak self] in self?.checkControlSocket(attempt) }
         },
         onClose: { [weak self] reason in self?.fail(attempt, reason) })
+      claim.started(shell)
       started = shell
       controlPath = path
       let current = lock.withLock {
@@ -305,15 +381,21 @@ final class HostLink: @unchecked Sendable {
     }
   }
 
-  /// The last step of an attempt, on `queue`, after the handshake. A master that found its
-  /// control path taken runs without a control socket, and this refuses it.
+  /// The last step of an attempt, on `queue`, after the handshake. A master that found its control path taken runs
+  /// without a control socket, and the master that took the path answers the check. That one can be of another host, such
+  /// as one that a killed sbd left. So the link connects only when the check names its own ssh.
   private func checkControlSocket(_ attempt: Int) {
-    guard isCurrent(attempt), let controlPath else { return }
+    guard isCurrent(attempt), let controlPath, let started else { return }
     do {
       let r = try runner.run(
         ssh, ["-T", "-O", "check", "-o", SSHOptions.controlPath(controlPath), "--", destination],
         env: environment, timeout: HostTimeouts.sshHelperSeconds)
       guard r.status == 0 else { throw Self.failure("the control socket check", r) }
+      guard Self.masterPid(inCheck: r.stdout + "\n" + r.stderr) == started.pid else {
+        throw APIError(
+          "another ssh master than pid \(started.pid), which this link started, answers at \(controlPath). "
+            + "A script that stands in for ssh must start it with exec")
+      }
     } catch {
       fail(attempt, "\(error)")
       return
@@ -327,6 +409,15 @@ final class HostLink: @unchecked Sendable {
       connectionId = UUID().uuidString
       connectedControlPath = controlPath
     }
+  }
+
+  /// The pid in the last `Master running (pid=N)` of `ssh -O check`. Other text can come right before it, such as what a
+  /// `Match exec` command prints with no newline at its end.
+  static func masterPid(inCheck output: String) -> Int32? {
+    guard let start = output.range(of: "Master running (pid=", options: .backwards) else { return nil }
+    let rest = output[start.upperBound...]
+    guard let end = rest.firstIndex(of: ")") else { return nil }
+    return Int32(rest[..<end])
   }
 
   /// An ssh master removes its control socket when it exits. A master that still runs could
@@ -479,5 +570,51 @@ final class HostLink: @unchecked Sendable {
 
   private static func failure(_ what: String, _ r: CommandResult) -> APIError {
     APIError("\(what) failed: \(r.problem)")
+  }
+}
+
+/// A link's hold on its control path. Two hosts can have one path, because `%C` leaves out settings such as the
+/// `ProxyCommand`. Two links of this process never use one path at once, so a command for one host can't go through the
+/// master of another.
+final class ControlPathClaim: @unchecked Sendable {
+  private static let lock = NSLock()
+  /// The last claim on each path. The lock guards it and every claim's state.
+  nonisolated(unsafe) private static var claims: [String: ControlPathClaim] = [:]
+
+  private weak var link: HostLink?
+  private let host: String
+  private var starting = true
+  private weak var shell: (any HostShell)?
+
+  private init(link: HostLink) {
+    self.link = link
+    host = link.config.name
+  }
+
+  /// Claims `path` for `link`. It throws while another link starts or runs a master there. It also throws while that
+  /// link still counts as connected, because a link learns late that its master ended. It ends the link's earlier
+  /// claims, so the link's last ssh must have exited.
+  static func take(_ path: String, for link: HostLink) throws -> ControlPathClaim {
+    try lock.withLock {
+      if let last = claims[path], last.link !== link, last.isHeld {
+        let advice = last.host == link.config.name ? "" : ". List each box only once in config.json"
+        throw APIError("the connection of \(last.host) has the control socket \(path)\(advice)")
+      }
+      claims = claims.filter { $0.value.link !== link && $0.value.isHeld }
+      let claim = ControlPathClaim(link: link)
+      claims[path] = claim
+      return claim
+    }
+  }
+
+  /// The paths with a claim that may still be held.
+  static var paths: [String] { lock.withLock { Array(claims.keys) } }
+
+  func started(_ shell: any HostShell) { Self.lock.withLock { self.shell = shell } }
+
+  func endStart() { Self.lock.withLock { starting = false } }
+
+  private var isHeld: Bool {
+    starting || shell?.isRunning == true || link?.status.state == .connected
   }
 }

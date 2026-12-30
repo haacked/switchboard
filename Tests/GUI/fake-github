@@ -7,6 +7,7 @@
 import http.server
 import json
 import re
+import socketserver
 import sys
 
 prs_path, port_path = sys.argv[1], sys.argv[2]
@@ -96,7 +97,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+class Server(http.server.HTTPServer):
+    # HTTPServer's own server_bind looks up the address's host name before the server listens, which can be slow.
+    server_bind = socketserver.TCPServer.server_bind
+
+
+server = Server(("127.0.0.1", 0), Handler)
 with open(port_path, "w") as f:
-    f.write(str(server.server_port))
+    f.write(str(server.server_address[1]))
 server.serve_forever()

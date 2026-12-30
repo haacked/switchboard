@@ -98,6 +98,74 @@ private struct FailingMachine: InertMachine {
   func createFolder(_ path: String) throws { throw Failure() }
 }
 
+/// A command, whether it is git's `worktree add` or `worktree remove`, and whether git's subcommand is one that runs
+/// in a shell of its own.
+struct GitRow: Sendable, CustomTestStringConvertible {
+  static let git = "/usr/bin/git"
+
+  var program = GitRow.git
+  var args: [String]
+  var changesWorktree = false
+  var long = false
+
+  var isGit: Bool { (program as NSString).lastPathComponent == "git" }
+  var testDescription: String { ([program] + args).joined(separator: " ") }
+
+  static let all: [GitRow] =
+    [
+      GitRow(args: ["worktree", "add", "-b", "b", "/t", "HEAD"], changesWorktree: true, long: true),
+      GitRow(args: ["-C", "/r", "worktree", "add", "-b", "b", "/t", "HEAD"], changesWorktree: true, long: true),
+      GitRow(args: ["-C", "/r", "worktree", "remove", "/t"], changesWorktree: true, long: true),
+      GitRow(
+        args: ["-c", "a.b=c", "-C", "/r", "worktree", "remove", "--force", "/t"], changesWorktree: true, long: true),
+      GitRow(args: ["--no-pager", "-C", "/r", "worktree", "add", "/t"], changesWorktree: true, long: true),
+      GitRow(
+        args: ["--git-dir", "/r/.git", "--work-tree", "/r", "worktree", "add", "/t"], changesWorktree: true, long: true),
+      GitRow(
+        args: ["--git-dir=/r/.git", "--work-tree=/r", "worktree", "remove", "/t"], changesWorktree: true, long: true),
+      GitRow(args: ["--shallow-file", "/s", "worktree", "add", "/t"], changesWorktree: true, long: true),
+      GitRow(args: ["-C", "/r", "worktree", "list", "--porcelain"]),
+      GitRow(args: ["-C", "/r", "worktree", "prune"]),
+      GitRow(args: ["-C", "/r", "worktree"]),
+      GitRow(args: ["-C", "/r", "branch", "--", "worktree", "add"]),
+      GitRow(args: ["-C", "/r", "branch", "--", "worktree", "remove"]),
+      GitRow(args: ["-C", "/r", "log", "worktree", "add"]),
+      GitRow(args: ["-C", "/r", "worktree", "list", "worktree", "add"]),
+      GitRow(args: ["-C", "worktree", "add"]),
+      GitRow(args: ["-c", "worktree", "remove", "/t"]),
+      GitRow(args: ["--git-dir", "worktree", "add"]),
+      GitRow(args: ["--namespace", "worktree", "remove"]),
+      GitRow(args: ["-C", "/r", "status"]),
+      GitRow(args: ["--no-optional-locks", "status", "--porcelain"]),
+      GitRow(args: ["-C", "/r", "log", "fetch"]),
+      GitRow(args: ["-C", "/r", "branch", "push"]),
+      GitRow(args: ["-C", "/r", "branch", "--", "fetch", "switch"]),
+      GitRow(args: ["-C", "fetch", "status"]),
+      GitRow(args: ["-c", "push", "status"]),
+      GitRow(args: ["--git-dir", "fetch", "status"]),
+      GitRow(args: ["--config-env", "fetch", "status"]),
+      GitRow(args: ["-C", "/r"]),
+      GitRow(args: []),
+      GitRow(program: "/usr/bin/true", args: ["worktree", "add", "/t"]),
+      GitRow(program: "/usr/bin/true", args: ["fetch"]),
+      GitRow(program: "/opt/git/bin/gitk", args: ["fetch"]),
+    ]
+    + ["fetch", "ls-remote", "push", "switch"].flatMap { subcommand in
+      [
+        GitRow(args: [subcommand, "origin"], long: true),
+        GitRow(args: ["-C", "/r", subcommand, "origin"], long: true),
+        GitRow(args: ["-c", "a.b=c", "-C", "/r", subcommand], long: true),
+        GitRow(args: ["--no-pager", subcommand, "origin"], long: true),
+        GitRow(args: ["--no-optional-locks", "-C", "/r", subcommand], long: true),
+        GitRow(args: ["--git-dir=/r/.git", subcommand], long: true),
+        GitRow(args: ["--git-dir", "/r/.git", "--work-tree", "/r", subcommand], long: true),
+        GitRow(
+          args: ["--namespace", "n", "--config-env", "a.b=HOME", "--attr-source", "HEAD", subcommand], long: true),
+      ]
+    }
+    + [GitRow(program: "git", args: ["fetch"], long: true)]
+}
+
 /// `TimedMachine` gives a timeout to each `run` that names none, so no command reaches a host without one.
 @Suite struct TimedMachineTests {
   @Test func aRunWithNoTimeoutGetsTheFallback() throws {
@@ -109,25 +177,21 @@ private struct FailingMachine: InertMachine {
     #expect(base.runs.map(\.timeout) == [30])
   }
 
-  @Test(
-    arguments: [
-      ["-C", "/r", "worktree", "add", "-b", "b", "/t", "HEAD"], ["-C", "/r", "worktree", "remove", "/t"],
-    ] as [[String]])
-  func aWorktreeChangeWithNoTimeoutGetsTheWorktreeTimeout(args: [String]) throws {
+  @Test(arguments: GitRow.all)
+  func onlyAWorktreeChangeWithNoTimeoutGetsTheWorktreeTimeout(row: GitRow) throws {
     let base = CallRecorder()
 
-    _ = try TimedMachine(base, fallback: 30).run("/usr/bin/git", args, env: nil, input: nil, timeout: nil)
+    _ = try TimedMachine(base, fallback: 30).run(row.program, row.args, env: nil, input: nil, timeout: nil)
 
-    #expect(base.runs.map(\.timeout) == [TimedMachine.worktreeChangeSeconds])
+    #expect(base.runs.map(\.timeout) == [row.changesWorktree ? TimedMachine.worktreeChangeSeconds : 30])
   }
 
-  @Test func aWorktreeListGetsTheFallback() throws {
-    let base = CallRecorder()
-
-    _ = try TimedMachine(base, fallback: 30).run(
-      "/usr/bin/git", ["-C", "/r", "worktree", "list", "--porcelain"], env: nil, input: nil, timeout: nil)
-
-    #expect(base.runs.map(\.timeout) == [30])
+  @Test(arguments: GitRow.all)
+  func theSubcommandDecidesWhetherAGitCommandGetsAShellOfItsOwn(row: GitRow) {
+    for timeout in [nil, 5, 30, 120, 600] as [Double?] {
+      let expected = row.isGit ? row.long : (timeout ?? 0) > SSHMachine.sharedSeconds
+      #expect(SSHMachine.mayRunLong([row.program] + row.args, timeout: timeout) == expected, "timeout \(timeout ?? -1)")
+    }
   }
 
   @Test func theShortFormOfRunGetsTheFallback() throws {

@@ -7,6 +7,14 @@ let swift5: [SwiftSetting] = [.swiftLanguageMode(.v5)]
 // variable for a part.
 let testTargets = Context.environment["SB_TEST_TARGETS"] ?? ""
 
+// The test targets of CI's last part. The part before it runs the other unit test targets. Four of the seven targets
+// that test only SwitchboardCore are here so that the two jobs take about the same time. bin/lib/shard-plan names those
+// four too.
+let lastPartTests = [
+  "SwitchboardAppTests", "MacOnlyTests", "SwitchboardAgentTests", "SwitchboardDataTests", "SwitchboardForgeTests",
+  "SwitchboardWaitsTests",
+]
+
 // The tests of SwitchboardCore, split because Swift writes a target's whole module file after each edit to one of its
 // files. SwitchboardCoreTests holds the tests that fit none of these. No suite's name may be part of a name here, or
 // `--filter` with that suite would match the whole target.
@@ -87,9 +95,9 @@ switch testTargets {
 case "": break
 case "integration": package.targets.removeAll { $0.type == .test && $0.name != "IntegrationTests" }
 case "app":
-  package.targets.removeAll { $0.type == .test && !["SwitchboardAppTests", "MacOnlyTests"].contains($0.name) }
+  package.targets.removeAll { $0.type == .test && !lastPartTests.contains($0.name) }
 case "core":
-  let excluded = ["IntegrationTests", "SwitchboardAppTests", "MacOnlyTests", "SwitchboardApp"]
+  let excluded = lastPartTests + ["IntegrationTests", "SwitchboardApp"]
   package.targets.removeAll { excluded.contains($0.name) }
   package.products.removeAll { $0.name == "Switchboard" }
 default: fatalError("SB_TEST_TARGETS must be integration, core, app, or empty, not '\(testTargets)'")
