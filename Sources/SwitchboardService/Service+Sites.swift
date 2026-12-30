@@ -54,6 +54,19 @@ extension Service {
     return site(for: session)
   }
 
+  /// Writes stdin to `claude.sh` in the launcher folder `$1`, as `writeLauncher` says.
+  static let launcherScript = #"""
+    s=${1%/*}
+    for d in "${s%/*}" "$s" "$1"; do
+      if [ -L "$d" ]; then
+        printf '%s is a link, so sbd wrote no claude.sh\n' "$d" >&2
+        exit 4
+      fi
+    done
+    umask 077
+    mkdir -p "$1" && rm -f "$1/claude.sh.new" && cat >"$1/claude.sh.new" && mv "$1/claude.sh.new" "$1/claude.sh"
+    """#
+
   /// Writes the session's `claude.sh` in its launcher folder at the site. For a site that names a host, the
   /// write runs on the host, and nothing is written on this Mac. There it refuses, and writes nothing, when
   /// `.sb`, `.sb/sessions`, or the launcher folder is a link.
@@ -65,18 +78,8 @@ extension Service {
       return
     }
     try site.confirmed("the write of claude.sh") { machine in
-      let write = #"""
-        s=${1%/*}
-        for d in "${s%/*}" "$s" "$1"; do
-          if [ -L "$d" ]; then
-            printf '%s is a link, so sbd wrote no claude.sh\n' "$d" >&2
-            exit 4
-          fi
-        done
-        umask 077
-        mkdir -p "$1" && rm -f "$1/claude.sh.new" && cat >"$1/claude.sh.new" && mv "$1/claude.sh.new" "$1/claude.sh"
-        """#
-      let r = try machine.run("/bin/sh", ["-c", write, "sb", dir], env: nil, input: Data(script.utf8), timeout: nil)
+      let r = try machine.run(
+        "/bin/sh", ["-c", Self.launcherScript, "sb", dir], env: nil, input: Data(script.utf8), timeout: nil)
       guard r.status == 0 else { throw APIError("can't write \(dir)/claude.sh: \(r.problem)") }
     }
   }
@@ -396,9 +399,9 @@ extension Service {
         // A failed setup waits for the next request or the next connection.
         guard site.setupError == nil, !reconcileFailedLately(key, now: now) else { continue }
         siteStates[key, default: SiteState()].reading = true
-        reconciles.async { [self] in
+        work.async(on: reconciles) { [self] in
           try? reconcile(key)
-          queue.async { [self] in siteStates[key]?.reading = false }
+          work.async(on: queue) { [self] in siteStates[key]?.reading = false }
         }
         continue
       }
@@ -407,11 +410,11 @@ extension Service {
       {
         siteStates[key, default: SiteState()].spoolCutAt = now
         siteStates[key, default: SiteState()].reading = true
-        reconciles.async { [self] in
+        work.async(on: reconciles) { [self] in
           do { try reconcileSpool(key, site, facts, recording: false) } catch {
             logLine("host \(key.folder): \(error)")
           }
-          queue.async { [self] in siteStates[key]?.reading = false }
+          work.async(on: queue) { [self] in siteStates[key]?.reading = false }
         }
         continue
       }
@@ -420,14 +423,14 @@ extension Service {
         continue
       }
       siteStates[key, default: SiteState()].reading = true
-      DispatchQueue.global().async { [self] in
+      work.async(on: .global()) { [self] in
         var snapshot: Snapshot?
         do {
           snapshot = try readSnapshot(onSite: key)
         } catch {
           if !(error is HostUnread) { logLine("host \(key.folder): \(error)") }
         }
-        queue.async { [self, snapshot] in
+        work.async(on: queue) { [self, snapshot] in
           siteStates[key]?.reading = false
           install(snapshot, onSite: key)
         }

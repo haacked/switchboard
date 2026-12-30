@@ -340,7 +340,7 @@ extension Service {
     guard let ancestry = caller.sweepAncestry() else {
       return logLine("kept the leftover processes of \(id): sbd can't tell which process marked it done")
     }
-    sweepQueue.async { [self] in
+    work.async(on: sweepQueue) { [self] in
       waitAtGate("hold-sweep")
       guard let session = queue.sync(execute: { entries[id]?.session }), session.host == nil else { return }
       // `stop` records no process here, so only a use of the folder can find one.

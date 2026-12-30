@@ -6,7 +6,7 @@ extension Service {
   func observeInboxSoon() {
     guard !loading, !inboxObserving, activityOn || !inboxStopped else { return }
     inboxObserving = true
-    queue.async { [self] in
+    work.async(on: queue) { [self] in
       inboxObserving = false
       logFailure("can't record the Inbox items") { try observeInbox() }
     }

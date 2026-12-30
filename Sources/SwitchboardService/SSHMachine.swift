@@ -63,9 +63,9 @@ struct SSHMachine: Machine {
   private static let signalStatuses: Set<Int32> = [137, 143]
 
   /// Runs its argument with a shell for a command that can take long, as `HostLink.withChannel` does.
-  typealias Channel = @Sendable ((RemoteShell) throws -> RemoteResult) throws -> RemoteResult
+  typealias Channel = @Sendable ((any HostShell) throws -> RemoteResult) throws -> RemoteResult
 
-  private let shell: @Sendable () throws -> RemoteShell
+  private let shell: @Sendable () throws -> any HostShell
   private let channel: Channel
   private let deadlineSlack: Double
   private let check: AnswerCheck?
@@ -73,7 +73,7 @@ struct SSHMachine: Machine {
   /// `shell` returns the host's open shell, and throws when the host is not connected. Without a `channel`, every
   /// command runs in that shell. `check` gets the error of each command that got no answer from the host.
   init(
-    shell: @escaping @Sendable () throws -> RemoteShell, channel: Channel? = nil,
+    shell: @escaping @Sendable () throws -> any HostShell, channel: Channel? = nil,
     deadlineSlack: Double = SSHMachine.defaultDeadlineSlack, check: AnswerCheck? = nil
   ) {
     self.shell = shell
@@ -96,7 +96,7 @@ struct SSHMachine: Machine {
   private func send(
     _ command: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> RemoteResult {
-    func run(in shell: RemoteShell) throws -> RemoteResult {
+    func run(in shell: any HostShell) throws -> RemoteResult {
       try shell.run(command, env: env, input: input, timeout: timeout, deadline: timeout.map { $0 + deadlineSlack })
     }
     do {

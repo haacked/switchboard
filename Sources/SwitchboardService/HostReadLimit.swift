@@ -8,10 +8,12 @@ struct HostReadLimit: Sendable {
   let seconds: Double
   /// The caller's wait and the gate both read the uptime clock, so a change of the wall clock moves neither.
   let deadline: DispatchTime
+  private let work: any WorkScheduler
 
-  init(seconds: Double) {
+  init(seconds: Double, work: any WorkScheduler = DispatchScheduler()) {
     self.seconds = seconds
-    deadline = .now() + seconds
+    self.work = work
+    deadline = work.uptime() + seconds
   }
 
   /// `machine`, except that a call that starts after the deadline sends nothing. A read that no request waits for
@@ -30,7 +32,7 @@ struct HostReadLimit: Sendable {
   /// Runs `body` on its own thread and returns its result or throws its error. It throws an error that names `what`
   /// when `body` does not end by the deadline, and does not start `body` once the deadline passed.
   func run<T: Sendable>(_ what: String, _ body: @escaping @Sendable () throws -> T) throws -> T {
-    let read = LargeStackThread.run(until: deadline) { [self] () -> Result<T, any Error>? in
+    let read = work.run(until: deadline) { [self] () -> Result<T, any Error>? in
       // The thread can begin after the deadline.
       if hasPassed { return nil }
       let value = Result { try body() }
@@ -41,7 +43,7 @@ struct HostReadLimit: Sendable {
     return try value.get()
   }
 
-  var hasPassed: Bool { DispatchTime.now() > deadline }
+  var hasPassed: Bool { work.uptime() > deadline }
 
   private func missed(_ what: String) -> APIError {
     APIError("\(what) did not finish within \(Int(exactly: seconds).map(String.init) ?? "\(seconds)") s")

@@ -155,6 +155,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   private var name: String { config.name }
   private let home: Home
   private let tap: ((any Machine) -> any Machine)?
+  private let work: any WorkScheduler
   /// The read of `coder list` that a hogli site checks before its link connects.
   private let coderList: CoderList?
 
@@ -181,13 +182,14 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// `tap` wraps each machine that the site builds, below the one that supplies timeouts. Tests record through it.
   init(
     key: SiteKey, link: HostLink, config: HostConfig, home: Home, coderList: CoderList? = nil,
-    tap: ((any Machine) -> any Machine)? = nil
+    work: any WorkScheduler = DispatchScheduler(), tap: ((any Machine) -> any Machine)? = nil
   ) {
     self.key = key
     self.link = link
     self.config = config
     self.home = home
     self.coderList = coderList
+    self.work = work
     self.tap = tap
     self.machine = RemoteSite.timed(link, check: nil, tap: tap)
   }
@@ -323,7 +325,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// until the deadline. A setup that `HostLink.disconnect()` ended throws, and the link stays disconnected.
   func awaitReady(seconds: Double) throws {
     openLink()
-    let deadline = Date().addingTimeInterval(seconds)
+    let deadline = work.now().addingTimeInterval(seconds)
     while true {
       let status = link.status
       if status.state == .connected {
@@ -333,7 +335,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
         } catch {
           // A command or the forward reports a dropped link before the link's status does. Any other
           // failure waits `dropGraceSeconds` for that status before it counts as lasting.
-          let wait = error is HostUnread ? deadline : min(deadline, Date().addingTimeInterval(Self.dropGraceSeconds))
+          let wait =
+            error is HostUnread ? deadline : min(deadline, work.now().addingTimeInterval(Self.dropGraceSeconds))
           // `disconnect()` also ends setup. The user closed that link, so it stays closed.
           guard waitToLeave(status.connection, until: wait), link.status.state != .disconnected else { throw error }
           // Only the service's tick polls the link, so the next connection starts here.
@@ -341,12 +344,12 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
           continue
         }
       }
-      if Date() >= deadline {
+      if work.now() >= deadline {
         // A retry clears the link's error while it runs. The last failure still holds the cause.
         let why = status.lastFailure.map { ": \($0)" } ?? ""
         throw APIError("\(name) is not connected (\(status.state.rawValue)\(why)). Switchboard keeps trying.")
       }
-      Thread.sleep(forTimeInterval: 0.05)
+      work.sleep(microseconds: 50_000)
     }
   }
 
@@ -409,8 +412,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// Waits until the link is no longer connected on `connection`. It returns false when the deadline passes first.
   private func waitToLeave(_ connection: Int, until deadline: Date) -> Bool {
     while !hasLeft(connection) {
-      if Date() >= deadline { return false }
-      Thread.sleep(forTimeInterval: 0.05)
+      if work.now() >= deadline { return false }
+      work.sleep(microseconds: 50_000)
     }
     return true
   }
@@ -448,7 +451,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// file, empty when it is not, and $SHELL when `$3` is empty. It creates nothing under a home that
   /// `BoxFacts.parse` refuses. It exits 1, and changes nothing, when `.sb`, `.sb/bin`, or `.sb/sessions` is a
   /// link.
-  private static let setupScript =
+  static let setupScript =
     "set -f\n" + findTool + #"""
       python=$(find_tool python3)
       clock=
@@ -579,8 +582,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   private func terminals(for facts: BoxFacts, on machine: (any Machine)? = nil) -> TerminalHost {
     TerminalHost(
       tmux: facts.tmux, socket: "\(facts.folder)/tmux.sock", conf: "\(facts.folder)/tmux.conf", shell: facts.shell,
-      baseEnv: Self.environment(for: facts), timeout: Self.commandSeconds,
-      machine: machine ?? self.machine)
+      baseEnv: Self.environment(for: facts), timeout: Self.commandSeconds, machine: machine ?? self.machine, work: work)
   }
 
   /// The environment that sbd gives a program on the host that runs as a pane's program does: the host's
@@ -686,7 +688,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// Prints tmux's exit status, its output with its error text, ps's exit status, and ps's output, with a NUL
   /// after each. `-ww` keeps ps from cutting a command at the terminal's width or at `COLUMNS`, so the mark of
   /// `HostPlacement` stays whole. `$1` to `$4` are the tmux program, its socket, its config file, and the pane format.
-  private static let readScript = #"""
+  static let readScript = #"""
     out=$("$1" -S "$2" -f "$3" list-panes -a -F "$4" 2>&1)
     printf '%s\0%s\0' "$?" "$out"
     out=$(ps -ww -A -o pid=,ppid=,pgid=,args=)
@@ -737,7 +739,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   }
 
   /// Exits 3 without a signal unless the parent of pid `$1` is still `$2`.
-  private static let killScript = #"[ "$(ps -o ppid= -p "$1" | tr -d " ")" = "$2" ] || exit 3; kill -s TERM "$1""#
+  static let killScript = #"[ "$(ps -o ppid= -p "$1" | tr -d " ")" = "$2" ] || exit 3; kill -s TERM "$1""#
 
   /// Sends SIGTERM to `pid` only when a read taken in this call shows `pane` as the live Claude pane of a
   /// session, `pid` as that session's claude, and the claude program in its command, and the host finds `pid`
@@ -766,7 +768,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
   /// Lists every pid on the host, then a line `done`. `ps` lists another user's process, which `kill -0` can't
   /// tell from one that exited.
-  private static let aliveScript = "ps -A -o pid= && echo done"
+  static let aliveScript = "ps -A -o pid= && echo done"
 
   /// The pids that still run on the host, from one list of its processes. It throws unless the list ends as
   /// `aliveScript` ends it, so a list that its timeout cut never reads as an exit.
