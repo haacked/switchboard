@@ -2606,7 +2606,7 @@ public final class Service {
     guard claudeState(id) == .stopped else { return }
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     if entries[id]?.facts.claudeRuns == true { record(id, "exited") }
-    if let f = entries[id]?.facts, f.lastLaunch != nil, f.launchEnd == nil {
+    if let f = entries[id]?.facts, f.lastLaunch != nil, f.lacksLaunchEnd {
       record(id, SessionFacts.launchEndedEvent)
     }
     noteCodeModeRefusalBeforeLaunch(id)
@@ -3120,6 +3120,7 @@ public final class Service {
     if delivery == .pasted { data[Delivery.awaitsDeliveredKey] = true }
     data["by"] = .string(by.rawValue)
     if let from { data["from"] = .string(from) }
+    if isUnread(id) { data[Card.hostUnreadKey] = true }
     return try recordStored(id, "sent", .object(data))
   }
 

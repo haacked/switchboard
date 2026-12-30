@@ -295,15 +295,24 @@ extension Service {
   }
 
   /// Notes the read's time for each session of the site whose claude it shows, and saves that its conversation started.
-  /// `Snapshot.taken` can't say that later,
-  /// because `markStarting` and `markKilled` move it without a read.
+  /// `Snapshot.taken` can't say that later, because `markStarting` and `markKilled` move it without a read. It also
+  /// records that claude still ran after a message that sbd stored while the host was unread.
   func noteSeenRunning(_ s: Snapshot, onSite key: SiteKey?) {
     for id in s.claudePids.keys
     where entries[id]?.session.siteKey == key && s.panes[paneName(id, .claude)]?.dead == false {
       entries[id]?.seenRunning = s.taken
       // The answer to the start and claude's SessionStart can both be lost.
       noteStarted(id, at: entries[id]?.unansweredStart?.at ?? s.taken)
+      if entries[id]?.facts.launchEnd == .sentUnread, s.taken > lastUnreadSend(id) {
+        record(id, SessionFacts.launchSeenEvent)
+      }
     }
+  }
+
+  /// When sbd stored the last queued message that came while it couldn't read the session's host, or 0 for none.
+  private func lastUnreadSend(_ id: String) -> Int64 {
+    let sent = entries[id]?.pending.compactMap(\.sent) ?? []
+    return sent.filter { $0.data[Card.hostUnreadKey]?.bool == true }.map(\.t).max() ?? 0
   }
 
   // MARK: Hosts
