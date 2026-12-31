@@ -1,0 +1,116 @@
+import Foundation
+import SwitchboardCore
+
+/// The machine that a start of a tracker's item names.
+enum StartTarget {
+  /// This Mac, in the checkout at `path`, or in the one that sbd finds for the item's repository.
+  case mac(path: String?)
+  /// A host of config.json, in the checkout that its `repos` name.
+  case host(String)
+
+  init(_ args: JSON) throws {
+    let path = args["path"]?.string
+    if let value = args["host"], value != .null, value.string == nil {
+      throw APIError("host is the name of a host, not \(value.text)")
+    }
+    guard let host = try SessionHost.choose(named: args["host"]?.string, parent: nil, origin: .mac) else {
+      self = .mac(path: path)
+      return
+    }
+    guard path == nil else {
+      throw APIError(
+        "a start on \(host) uses the checkout that the repos of \(host) name, so it takes no folder")
+    }
+    self = .host(host)
+  }
+
+  /// nil for this Mac.
+  var host: String? {
+    if case .host(let host) = self { host } else { nil }
+  }
+}
+
+/// The checks and the start that every source shares for a session on one of its items.
+extension Service {
+  /// Points the request at the target's checkout of `repository`, once every check of this Mac or the host passed. A
+  /// caller runs it before it claims the item. The caller ends `use` after the start, so sbd doesn't close the idle
+  /// link between the checks and the start. `noun` is what the source calls an item, such as `report`.
+  func place(
+    _ request: inout NewSession, on target: StartTarget, of repository: String?, noun: String, use: inout SiteKey?
+  ) throws {
+    let branch = request.branch ?? ""
+    switch target {
+    case .mac(let path):
+      request.path = try worktreeCheckout(of: repository, path: path, branch: branch)
+      // `newSession` makes the same check, but only after the claim, which a takeover takes from its holder.
+      let placed = request
+      _ = try queue.sync { try codexFolderForNew(placed) }
+    case .host(let host):
+      let site = try sharedSite(ofHost: host, noun: noun)
+      use = beginSiteUse(site)
+      request.host = host
+      request.path = try worktreeCheckout(
+        of: repository, branch: branch, group: request.group, onHost: host, at: site, noun: noun)
+    }
+  }
+
+  /// The site of a host that its sessions share. A perSession host has no devbox to check before the claim.
+  private func sharedSite(ofHost host: String, noun: String) throws -> RemoteSite {
+    guard try !isPerSession(host) else {
+      throw APIError(
+        "\(host) makes a new devbox for each session, so sbd can't check the devbox before it claims the \(noun)")
+    }
+    return try hostSite(host)
+  }
+
+  /// The host's checkout that a new worktree on `branch` starts from. It returns only when the host answered every
+  /// command on one connection, and the answers show a checkout of `repository` that has neither the branch nor its
+  /// worktree folder. The checks that need no answer from the host come first, because the wait for the site can start
+  /// a stopped devbox.
+  private func worktreeCheckout(
+    of repository: String?, branch: String, group: String?, onHost host: String, at site: RemoteSite, noun: String
+  ) throws -> String {
+    guard let repository else {
+      throw APIError("the \(noun) names no repository, so sbd can't find its checkout on \(host)")
+    }
+    let configured = try configuredCheckout(
+      of: repository, in: hostConfig(host).repos, onHost: host, hint: "Add it to those repos")
+    try queue.sync {
+      try refuseGroup(of: probeSession(parent: nil, group: group), onHost: host)
+    }
+    try awaitSiteToStart(site)
+    return try site.scoped("the checkout of \(repository)") { scope in
+      let folder = try hostCheckout(configured, of: repository, onHost: host, at: scope.site)
+      guard try !branchOrFolderTaken(folder, branch, at: scope.site) else {
+        throw APIError("branch \(branch) or its worktree exists in \(folder) on \(host)")
+      }
+      return folder
+    }
+  }
+
+  /// Makes an item's session. `unanswered` is set when the host gave no answer after sbd saved the session. Claude may
+  /// then run with the item's prompt, so a claim has to stay. `savedAs` finds the item's session, and it runs on the
+  /// state queue.
+  func newSession(
+    _ request: NewSession, savedAs: () -> String?, configure: (inout Session) -> Void
+  ) throws -> (session: SessionSummary, unanswered: HostUnread?) {
+    do {
+      return (try newSession(request, configure: configure), nil)
+    } catch let unread as HostUnread {
+      guard let made = queue.sync(execute: { savedAs().map { summary($0) } }) else { throw unread }
+      return (made, unread)
+    }
+  }
+
+  /// The error of a start whose host gave no answer after sbd saved the session. `keeps` names what sbd keeps for the
+  /// session in the tracker, and `undo` says how the user takes the start back.
+  func unansweredStart(
+    of session: SessionSummary, noun: String, _ unread: HostUnread, keeps: String?, undo: String
+  ) -> APIError {
+    let name = queue.sync { mention(session.id) }
+    let kept = keeps.map { " and keeps \($0)" } ?? ""
+    return APIError(
+      "sbd made \(name) for the \(noun)\(kept), but can't tell whether claude started: \(unread). Open the session to check that claude has its first prompt, or \(undo)"
+    )
+  }
+}
