@@ -7,13 +7,14 @@ struct SessionInfo {
 
   struct Fact: Equatable {
     enum Kind: Hashable {
+      case host, agent, account
       case repo, pr, head, stack, codeOwners, issue, item, branch, folder, commits
 
       /// Whether the fact says where the session works. Every other fact is about its PR, issue, or work item.
       var isPlace: Bool {
         switch self {
         case .repo, .branch, .folder, .commits: true
-        case .pr, .head, .stack, .codeOwners, .issue, .item: false
+        case .host, .agent, .account, .pr, .head, .stack, .codeOwners, .issue, .item: false
         }
       }
 
@@ -21,7 +22,7 @@ struct SessionInfo {
       var continuesPR: Bool {
         switch self {
         case .head, .stack, .codeOwners: true
-        case .repo, .pr, .issue, .item, .branch, .folder, .commits: false
+        case .host, .agent, .account, .repo, .pr, .issue, .item, .branch, .folder, .commits: false
         }
       }
     }
@@ -34,6 +35,23 @@ struct SessionInfo {
   struct TitledPR {
     var label: Text
     var url: URL?
+  }
+
+  /// How the session runs: its host, whether its agent runs and in which permission mode, and its account.
+  var runFacts: [Fact] {
+    var facts: [Fact] = []
+    if let host = HostBadge.shown(session) { facts.append(Fact(kind: .host, text: host.place, help: host.help)) }
+    if session.runsClaude {
+      let caption = SessionHeaderLine.caption(for: session)
+      facts.append(Fact(kind: .agent, text: caption, help: caption))
+    }
+    if session.kind.offersAccountAndServers, let folder = session.account {
+      facts.append(
+        Fact(
+          kind: .account, text: Account.name(ofFolder: folder), help: SessionAccountControl.help(session, moves: false))
+      )
+    }
+    return facts
   }
 
   /// The repo, the PR, the issue, the work item, the branch, and the branch's commit counts, in that order. The folder

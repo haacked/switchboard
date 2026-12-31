@@ -95,6 +95,7 @@ struct SessionHeader: View {
 
   private func lineOne(_ room: LineRoom) -> some View {
     let name = placement == .session ? session.name : model.inboxName(session)
+    let facts = SessionInfo(session: session).runFacts
     return HStack(spacing: 8) {
       // Selectable text shows its own right-click menu in place of a context menu. Copy Link is in the Session menu.
       Text(name).font(TypeScale.name.font)
@@ -109,16 +110,12 @@ struct SessionHeader: View {
         StateBadgeButton(session: session).fixedSize()
       }
       // The host's name truncates before the caption beside it.
-      HostBadge(session: session, showsName: true)
-      if room == .full && session.runsClaude {
-        AgentCaption(session: session).fixedSize().clickAnchor("session-agent")
-      }
+      ForEach(facts.filter { $0.kind == .host }, id: \.kind) { view($0) }
+      if room == .full { ForEach(facts.filter { $0.kind == .agent }, id: \.kind) { view($0).fixedSize() } }
       Spacer(minLength: 8)
       // The toolbar has no room for Notes at 1024 pt.
       NotesButton(session: session, always: true).fixedSize()
-      if session.headerShowsAccount && room == .full {
-        SessionAccountControl(session: session).lineLimit(1)
-      }
+      if room == .full { ForEach(facts.filter { $0.kind == .account }, id: \.kind) { view($0) } }
       if placement != .inboxCard { terminalControls }
       if placement != .session { InboxHeaderButtons(session: session, inMenu: room == .menu) }
     }
@@ -159,6 +156,12 @@ struct SessionHeader: View {
   /// that its whole status shows. The stack, the code owners, and the commit counts never truncate.
   @ViewBuilder private func view(_ fact: SessionInfo.Fact) -> some View {
     switch fact.kind {
+    case .host:
+      HostBadge(session: session, showsName: true)
+    case .agent:
+      AgentCaption(session: session).clickAnchor("session-agent")
+    case .account:
+      SessionAccountControl(session: session).lineLimit(1)
     case .repo:
       Text(fact.text).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(fact.help)
         .textSelection(.enabled)
@@ -219,11 +222,6 @@ private struct IdealAtLeast: Layout {
   }
 }
 
-extension SessionSummary {
-  /// Whether `SessionAccountControl` has an account to show in the header.
-  fileprivate var headerShowsAccount: Bool { kind.offersAccountAndServers && account != nil }
-}
-
 /// Whether the session's agent runs, and its permission mode.
 private struct AgentCaption: View {
   let session: SessionSummary
@@ -239,10 +237,11 @@ private struct StateBadgeButton: View {
   let session: SessionSummary
   @State private var showing = false
 
+  /// The facts that the popover shows.
+  private var facts: [SessionInfo.Fact] { SessionInfo(session: session).runFacts.filter { $0.kind != .host } }
+
   private var help: String {
-    let caption = session.runsClaude ? SessionHeaderLine.caption(for: session) : nil
-    let account = session.headerShowsAccount ? "Click for the account" : nil
-    return [caption, account].compactMap { $0 }.joined(separator: ". ")
+    facts.map { $0.kind == .account ? "Click for the account" : $0.text }.joined(separator: ". ")
   }
 
   var body: some View {
@@ -261,8 +260,9 @@ private struct StateBadgeButton: View {
     .clickAnchor("session-state")
     .popover(isPresented: $showing, arrowEdge: .bottom) {
       VStack(alignment: .leading, spacing: Spacing.small) {
-        if session.runsClaude { AgentCaption(session: session) }
-        if session.headerShowsAccount { SessionAccountControl(session: session) }
+        ForEach(facts, id: \.kind) { fact in
+          if fact.kind == .account { SessionAccountControl(session: session) } else { AgentCaption(session: session) }
+        }
       }
       .padding(Spacing.medium)
     }
