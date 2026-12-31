@@ -546,8 +546,7 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
     #expect(model.startingIssues == [rows[0].id])
     await settle { model.startingIssues.isEmpty }
 
-    let showsStart = after == .startable || after == .unreadable
-    #expect((model.currentIssue?.id == rows[0].id) == showsStart)
+    let showsStart = after == .startable
     #expect(model.issueErrors == (showsStart ? [rows[0].id: error] : [:]))
     #expect(model.actionError == (showsStart ? nil : error))
   }

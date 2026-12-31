@@ -218,7 +218,8 @@ extension BoardModel {
       Task { @MainActor in
         self.apply(issueList: list)
         self.startingIssues.remove(id)
-        let row = self.issues.first { $0.id == id }
+        // Without a new list, the next refresh could take away the Start that shows the error.
+        let row = list == nil ? nil : self.issues.first { $0.id == id }
         if let row, row.bucket != .workedOn, self.issueOrder.contains(id) {
           self.issueErrors[id] = error
         } else {
