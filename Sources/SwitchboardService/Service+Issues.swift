@@ -243,7 +243,7 @@ extension Service {
       }
       if let worker {
         throw APIError(
-          "\(worker) \(WorkItems.takenIssue). Remove the session and its branch to start the issue again")
+          "\(worker) already works on this issue. Remove the session and its branch to start the issue again")
       }
       if let unread {
         throw APIError(

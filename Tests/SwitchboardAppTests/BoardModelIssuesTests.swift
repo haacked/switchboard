@@ -512,33 +512,37 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
     #expect(model.devboxes(for: row).map(\.refusal) == [refusal])
   }
 
-  /// A session on the issue moves it to Being worked on, which starts collapsed. The detail then shows
-  /// another issue, so only the banner still shows the error.
-  @Test(arguments: [
-    ("devbox-tester is starting. Run the command again once `sb host ls` shows devbox connected", false),
-    ("sbd made issue-1 (s9) for the issue, but \(WorkItems.unansweredStart): devbox didn't answer", true),
-    ("sbd made issue-1 (s9) for the issue, but \(WorkItems.failedStart): create session failed", true),
-    ("fix-it (s9) \(WorkItems.takenIssue). Remove the session and its branch to start the issue again", true),
-    ("\(Followup.missingCheckout) acme/ledger in /tmp/\(WorkItems.failedStart)", false),
-  ])
-  func aFailedDevboxStartShowsOnTheIssueUnlessASessionWorksOnIt(_ error: String, worked: Bool) async throws {
+  /// What sbd lists after a start of issue 1 failed.
+  enum ListAfterFailure: CaseIterable { case startable, workedOn, missing, unreadable }
+
+  /// Only the issue's row decides where the error shows, so every error holds the words of the others.
+  @Test(arguments: ListAfterFailure.allCases)
+  func aFailedStartShowsUnderStartOrInTheBannerWhenTheListShowsNoStart(_ after: ListAfterFailure) async throws {
+    let error =
+      "sbd made \(Followup.missingCheckout) (s9), but \(WorkItems.unansweredStart), \(WorkItems.failedStart): it already works on this issue"
     let model = model()
-    model.send = { _, _ in throw Refusal(description: error) }
+    let others = Array(rows.dropFirst())
+    let listed: JSON? =
+      switch after {
+      case .startable: try JSON(encoding: list(rows))
+      case .workedOn: try JSON(encoding: list([row("acme/ledger", 1, .workedOn, session: "s9")] + others))
+      case .missing: try JSON(encoding: list(others))
+      case .unreadable: nil
+      }
+    model.send = { op, _ in
+      guard op == "issues", let listed else { throw Refusal(description: error) }
+      return listed
+    }
     model.issueFocus = rows[0].id
 
     model.startIssue(rows[0], preset: IssuePreset(name: "go", prompt: ""), on: .devbox(host: "devbox"))
     #expect(model.startingIssues == [rows[0].id])
-    await settle { model.startingIssues.isEmpty && (model.actionError != nil || !model.issueErrors.isEmpty) }
-    if worked {
-      model.apply(issueList: list([row("acme/ledger", 1, .workedOn, session: "s9")] + rows.dropFirst()))
-    }
+    await settle { model.startingIssues.isEmpty }
 
-    #expect(model.startingIssues.isEmpty)
-    #expect((model.currentIssue?.id == rows[0].id) == !worked)
-    #expect(model.issueErrors == (worked ? [:] : [rows[0].id: error]))
-    #expect(
-      model.actionError.map { $0.contains(error) } == (worked ? true : nil),
-      "\(model.actionError ?? "no banner")")
+    let showsStart = after == .startable || after == .unreadable
+    #expect((model.currentIssue?.id == rows[0].id) == showsStart)
+    #expect(model.issueErrors == (showsStart ? [rows[0].id: error] : [:]))
+    #expect(model.actionError == (showsStart ? nil : error))
   }
 
   @Test func lastPresetWinsThenTheDefaultThenTheFirst() {

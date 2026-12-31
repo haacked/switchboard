@@ -201,21 +201,33 @@ extension BoardModel {
     perform(
       "issues-start", args, on: issueWork,
       then: { result in
+        self.startingIssues.remove(id)
         guard let session = try? JSONCoding.convert(result, to: SessionSummary.self) else { return }
         self.startedIssue = StartedIssue(session: session.id, name: session.name)
         if self.issueFocus == id || self.issueFocus == nil, next != id { self.issueFocus = next }
       },
-      failed: { error in
-        // The issue moves to Being worked on, whose rows show no error of a Start.
-        if WorkItems.namesWorker("\(error)") {
-          self.actionError = "\(error)"
-          // VoiceOver doesn't read the banner by itself.
-          AccessibilityNotification.Announcement("\(error)").post()
+      failed: { self.showStartError("\($0)", of: id) })
+  }
+
+  /// Shows the error under the issue's Start, or in the window's banner when the list shows no Start for the issue. A
+  /// failed start can leave a session, which moves the issue to Being worked on, so this reads the list first.
+  private func showStartError(_ error: String, of id: String) {
+    let send = send
+    issueWork.async {
+      let list = try? JSONCoding.convert(send("issues", [:]), to: IssueList.self)
+      Task { @MainActor in
+        self.apply(issueList: list)
+        self.startingIssues.remove(id)
+        let row = self.issues.first { $0.id == id }
+        if let row, row.bucket != .workedOn, self.issueOrder.contains(id) {
+          self.issueErrors[id] = error
         } else {
-          self.issueErrors[id] = "\(error)"
+          self.actionError = error
+          // VoiceOver doesn't read the banner by itself.
+          AccessibilityNotification.Announcement(error).post()
         }
-      },
-      finally: { self.startingIssues.remove(id) })
+      }
+    }
   }
 
   /// "Not mine": hides the issue until it changes on GitHub.

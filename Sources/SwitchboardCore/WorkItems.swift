@@ -514,16 +514,6 @@ public enum WorkItems {
   /// What the error says when a start failed after sbd saved a new session. The session exists then.
   public static let failedStart = "couldn't start it"
 
-  /// What the refusal of an issue's start says after the name of the session that works on the issue.
-  public static let takenIssue = "already works on this issue"
-
-  /// Whether the error of an issue's start says that a session works on the issue: one that the start left, or an
-  /// earlier one. A missing checkout's error quotes folders of config.json, which can hold the same words.
-  public static func namesWorker(_ error: String) -> Bool {
-    !error.contains(Followup.missingCheckout)
-      && [unansweredStart, failedStart, takenIssue].contains(where: error.contains)
-  }
-
   /// The bytes of the longest first prompt that a start takes. macOS gives a new process 1,048,576 bytes for its
   /// arguments and its environment together.
   public static let maxPrompt = 512 * 1024
