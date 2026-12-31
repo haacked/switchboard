@@ -137,6 +137,44 @@ import Testing
     #expect(child.backgroundColor == Self.white)
   }
 
+  /// SwiftUI draws a colored symbol as a template image that the layer multiplies by the color.
+  @MainActor @Test func drawsATemplateImageInItsLayersColorAndPutsItBack() throws {
+    let context = try #require(
+      CGContext(
+        data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+        bitmapInfo: CGImageAlphaInfo.none.rawValue))
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+    let image = try #require(context.makeImage())
+    let symbol = CALayer()
+    symbol.contents = image
+    symbol.setValue(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1), forKey: "contentsMultiplyColor")
+
+    let restore = Snapshot.applyVibrancy(symbol)
+
+    let drawn = try #require(symbol.contents) as! CGImage
+    let color = try #require(NSBitmapImageRep(cgImage: drawn).colorAt(x: 0, y: 0))
+    #expect(color.redComponent > 0.9 && color.greenComponent < 0.2 && color.blueComponent < 0.2, "\(color)")
+    restore()
+    #expect(try #require(symbol.contents) as AnyObject === image)
+  }
+
+  /// A filter on the layer also keeps a multiply color out of a snapshot, as it did before.
+  @MainActor @Test func keepsFilteredContentsWithAMultiplyColor() throws {
+    let image = try MultiplyCase.image(MultiplyCase.gray)
+    let root = CALayer()
+    let symbol = CALayer()
+    symbol.contents = image
+    symbol.setValue(MultiplyCase.red, forKey: "contentsMultiplyColor")
+    symbol.filters = [Self.filter("vibrantColorMatrix", Self.orange)]
+    root.addSublayer(symbol)
+
+    let restore = Snapshot.applyVibrancy(root)
+
+    #expect(try #require(symbol.contents) as AnyObject === image)
+    restore()
+  }
+
   @MainActor @Test func keepsFilteredContentsThatAreNotATintedImage() throws {
     let context = try #require(
       CGContext(
@@ -154,5 +192,119 @@ import Testing
     restore()
     let restored = try #require(symbol.contents) as AnyObject
     #expect(restored === image)
+  }
+}
+
+/// An image one pixel high on a layer with a multiply color, and what a snapshot draws for it.
+struct MultiplyCase: Sendable, CustomTestStringConvertible {
+  struct Pixels: Sendable {
+    let bytes: [UInt8]
+    let components: Int
+    let alpha: CGImageAlphaInfo
+    let rgb: Bool
+  }
+
+  /// Black, mid gray, and white, each opaque.
+  static let gray = Pixels(bytes: [0, 128, 255], components: 1, alpha: .none, rgb: false)
+  /// White that is opaque, clear, and half transparent, as gray and premultiplied alpha.
+  static let template = Pixels(bytes: [255, 255, 0, 0, 128, 128], components: 2, alpha: .premultipliedLast, rgb: false)
+  static let color = Pixels(bytes: [0, 255, 0, 255], components: 4, alpha: .premultipliedLast, rgb: true)
+
+  static let red = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
+
+  let testDescription: String
+  let pixels: Pixels
+  /// nil leaves the layer's default color.
+  let multiply: [CGFloat]?
+  /// Each pixel's premultiplied red, green, blue, and alpha from 0 to 255, or nil when the layer keeps its image.
+  let expected: [[UInt8]]?
+
+  static let all = [
+    MultiplyCase(testDescription: "gray with the default color", pixels: gray, multiply: nil, expected: nil),
+    MultiplyCase(testDescription: "gray with white", pixels: gray, multiply: [1, 1, 1, 1], expected: nil),
+    MultiplyCase(
+      testDescription: "gray with red", pixels: gray, multiply: [1, 0, 0, 1],
+      expected: [[0, 0, 0, 255], [128, 0, 0, 255], [255, 0, 0, 255]]),
+    MultiplyCase(
+      testDescription: "gray with half transparent red", pixels: gray, multiply: [1, 0, 0, 0.5],
+      expected: [[0, 0, 0, 128], [64, 0, 0, 128], [128, 0, 0, 128]]),
+    MultiplyCase(
+      testDescription: "gray with light blue", pixels: gray, multiply: [0.5, 0.75, 1, 1],
+      expected: [[0, 0, 0, 255], [64, 96, 128, 255], [128, 191, 255, 255]]),
+    MultiplyCase(
+      testDescription: "a template with red", pixels: template, multiply: [1, 0, 0, 1],
+      expected: [[255, 0, 0, 255], [0, 0, 0, 0], [128, 0, 0, 128]]),
+    MultiplyCase(testDescription: "a color image with red", pixels: color, multiply: [1, 0, 0, 1], expected: nil),
+  ]
+
+  static func image(_ pixels: Pixels) throws -> CGImage {
+    let width = pixels.bytes.count / pixels.components
+    let provider = try #require(CGDataProvider(data: Data(pixels.bytes) as CFData))
+    return try #require(
+      CGImage(
+        width: width, height: 1, bitsPerComponent: 8, bitsPerPixel: 8 * pixels.components,
+        bytesPerRow: pixels.bytes.count,
+        space: pixels.rgb ? CGColorSpaceCreateDeviceRGB() : CGColorSpaceCreateDeviceGray(),
+        bitmapInfo: CGBitmapInfo(rawValue: pixels.alpha.rawValue), provider: provider, decode: nil,
+        shouldInterpolate: false, intent: .defaultIntent))
+  }
+}
+
+@Suite struct SnapshotMultiplyColor {
+  @MainActor @Test(arguments: MultiplyCase.all)
+  func drawsEachPixelTimesTheLayersColor(_ multiply: MultiplyCase) throws {
+    let image = try MultiplyCase.image(multiply.pixels)
+    let layer = CALayer()
+    layer.contents = image
+    if let c = multiply.multiply {
+      layer.setValue(CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: c[3]), forKey: "contentsMultiplyColor")
+    }
+
+    let restore = Snapshot.applyVibrancy(layer)
+
+    let contents = try #require(layer.contents)
+    if let expected = multiply.expected {
+      let drawn = contents as! CGImage
+      let data = try #require(drawn.dataProvider?.data) as Data
+      for (x, pixel) in expected.enumerated() {
+        let actual = Array(data[(x * 4)..<(x * 4 + 4)])
+        #expect(zip(actual, pixel).allSatisfy { abs(Int($0) - Int($1)) <= 2 }, "pixel \(x) is \(actual)")
+      }
+    } else {
+      #expect(contents as AnyObject === image)
+    }
+    restore()
+    #expect(try #require(layer.contents) as AnyObject === image)
+  }
+
+  /// `Snapshot` draws a blended layer with `render(in:)`, which applies the multiply color by itself.
+  @MainActor @Test(arguments: MultiplyCase.all)
+  func aLayerRendersItsColorOnce(_ multiply: MultiplyCase) throws {
+    let image = try MultiplyCase.image(multiply.pixels)
+    let layer = CALayer()
+    layer.frame = CGRect(x: 0, y: 0, width: image.width, height: 1)
+    layer.contents = image
+    layer.magnificationFilter = .nearest
+    if let c = multiply.multiply {
+      layer.setValue(CGColor(srgbRed: c[0], green: c[1], blue: c[2], alpha: c[3]), forKey: "contentsMultiplyColor")
+    }
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    func rendered() throws -> [UInt8] {
+      let context = try #require(
+        CGContext(
+          data: nil, width: image.width, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      layer.render(in: context)
+      let data = try #require(context.makeImage()?.dataProvider?.data) as Data
+      return Array(data.prefix(image.width * 4))
+    }
+    let original = try rendered()
+
+    let restore = Snapshot.applyVibrancy(layer)
+
+    let changed = try rendered()
+    #expect(zip(original, changed).allSatisfy { abs(Int($0) - Int($1)) <= 2 }, "\(original) became \(changed)")
+    restore()
+    #expect(try rendered() == original)
   }
 }

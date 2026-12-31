@@ -151,7 +151,7 @@ private struct MarkdownBlocksView: View {
   @ViewBuilder
   private static func marker(_ text: String?, checked: Bool?) -> some View {
     HStack(spacing: 4) {
-      if let text { Text(text).foregroundStyle(.secondary).monospacedDigit() }
+      if let text { Text(text).secondaryText().monospacedDigit() }
       if let checked {
         Image(systemName: checked ? "checkmark.square" : "square")
           .foregroundStyle(.secondary)
@@ -257,7 +257,7 @@ private struct MarkdownImageView: View {
           } label: {
             label
           }
-          .buttonStyle(.link)
+          .linkButton()
           .help("Load the image from \(url.host ?? image.source)")
         } else {
           label.foregroundStyle(.secondary)
@@ -342,11 +342,11 @@ extension MarkdownBlock.AlertKind {
   /// GitHub's icons for the alerts are outlines, so these are too. The system colors adapt to the dark appearance.
   private var style: (icon: String, color: Color) {
     switch self {
-    case .note: ("info.circle", .blue)
-    case .tip: ("lightbulb", .green)
-    case .important: ("exclamationmark.bubble", .purple)
-    case .warning: ("exclamationmark.triangle", .orange)
-    case .caution: ("exclamationmark.octagon", .red)
+    case .note: ("info.circle", Hue.blue)
+    case .tip: ("lightbulb", Hue.greenText)
+    case .important: ("exclamationmark.bubble", Hue.purple)
+    case .warning: ("exclamationmark.triangle", ProblemTone.warning.text)
+    case .caution: ("exclamationmark.octagon", ProblemTone.failed.text)
     }
   }
 

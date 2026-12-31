@@ -17,7 +17,7 @@ struct CaptionNote<Style: ShapeStyle>: View {
     } icon: {
       Image(systemName: icon)
     }
-    .font(.caption)
+    .captionFont()
     .foregroundStyle(style)
     .lineLimit(2)
     .help(names.replacingIDs(in: fullText ?? text))

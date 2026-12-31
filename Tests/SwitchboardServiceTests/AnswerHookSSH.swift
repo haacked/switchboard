@@ -7,7 +7,7 @@ import Foundation
 final class AnswerHookSSH: SSHRunner, @unchecked Sendable {
   private let base = SSHProcess()
   private let lock = NSLock()
-  private var armed: (command: [String], action: () -> Void)?
+  private var armed: (matches: ([String]) -> Bool, action: () -> Void)?
   private var fired = false
 
   var ran: Bool { lock.withLock { fired } }
@@ -21,12 +21,17 @@ final class AnswerHookSSH: SSHRunner, @unchecked Sendable {
   /// Runs `action` once, after the host next answers `command` with status 0. It runs on the thread that sent the
   /// command. A command that the state queue sends therefore runs it on the state queue.
   func afterAnswer(to command: [String], _ action: @escaping () -> Void) {
-    lock.withLock { armed = (command, action) }
+    afterAnswer(where: { $0 == command }, action)
+  }
+
+  /// As `afterAnswer(to:_:)`, for the next command that `matches` accepts.
+  func afterAnswer(where matches: @escaping ([String]) -> Bool, _ action: @escaping () -> Void) {
+    lock.withLock { armed = (matches, action) }
   }
 
   fileprivate func answered(_ argv: [String], status: Int32) {
     let action: (() -> Void)? = lock.withLock {
-      guard let hook = armed, argv == hook.command, status == 0 else { return nil }
+      guard let hook = armed, status == 0, hook.matches(argv) else { return nil }
       armed = nil
       fired = true
       return hook.action

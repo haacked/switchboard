@@ -106,7 +106,7 @@ struct CardView: View {
       Text("Deny without a message stops the turn. With a message, Claude reads it and goes on.")
         .secondaryCaption()
       ForEach(extras.compactMap(\.note), id: \.self) { note in
-        Text(note).font(.caption).foregroundStyle(.secondary)
+        Text(note).secondaryCaption()
       }
     }
   }
@@ -220,7 +220,7 @@ struct CardView: View {
           .clickAnchor("script-card-\(card.id)-command")
         if !compact {
           if let before = proposal.before {
-            Text("Replaces").font(.caption).foregroundStyle(.secondary)
+            Text("Replaces").secondaryCaption()
             Self.textBox(before.command.printableLines, maxHeight: 80)
               .accessibilityLabel("Replaces: \(before.command.printable)")
           }
@@ -266,7 +266,7 @@ struct CardView: View {
               HStack(spacing: 6) {
                 Image(systemName: "arrow.turn.down.right").foregroundStyle(.secondary).accessibilityHidden(true)
                 Text(verbatim: target.name)
-                Text(verbatim: target.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text(verbatim: target.id).captionFont(.monospaced).foregroundStyle(.secondary)
               }
             }
           }
@@ -299,10 +299,10 @@ struct CardView: View {
           HStack(spacing: 6) {
             if let header = q.header {
               InlineText(plain: header)
-                .pill(AttentionState.needsYou.color, size: .regular, plainText: true)
+                .pill(.needsYou)
             }
             InlineText(plain: q.question).fontWeight(.medium)
-            if q.multiSelect { Text("pick any").font(.caption).foregroundStyle(.secondary) }
+            if q.multiSelect { Text("pick any").secondaryCaption() }
           }
           ForEach(q.options, id: \.label) { option in
             let on = draft.picks[i]?.contains(option.label) == true
@@ -454,7 +454,7 @@ struct ToolInputBox: View {
     VStack(alignment: .leading, spacing: 6) {
       if markdown != nil {
         Button(showsRaw ? "Show formatted" : "Show raw input") { showsRaw.toggle() }
-          .buttonStyle(.link)
+          .linkButton()
           .accessibilityHint(
             showsRaw ? "Draws the call's text as formatted Markdown" : "Shows the call's whole input as JSON")
       }
