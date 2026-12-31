@@ -96,17 +96,22 @@ import Testing
     #expect(TerminalFont(family: font.family).nsFont.familyName == font.family)
   }
 
+  // The 13 pt glyphs decide for every size, and a width may differ from the space's by less than 0.1%.
   @Test func theListHasFixedWidthFamiliesOnly() {
     let families = TerminalFont.installedFamilies()
+    let size = CGFloat(TerminalFont.defaultSize)
 
     #expect(!families.contains { $0.hasPrefix(".") })
     for family in families {
-      guard let font = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: 100) else {
+      guard let font = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: size) else {
         Issue.record("\(family) has no font")
         continue
       }
-      let widths = ["i", "W"].map { ($0 as NSString).size(withAttributes: [.font: font]).width }
-      #expect(abs(widths[0] - widths[1]) < 0.1, "\(family) draws i and W at the widths \(widths)")
+      let widths = (0x20...0x7E as ClosedRange<UInt8>).map {
+        (String(UnicodeScalar($0)) as NSString).size(withAttributes: [.font: font]).width
+      }
+      let uneven = widths.filter { abs($0 - widths[0]) >= widths[0] * 0.001 }
+      #expect(uneven.isEmpty, "\(family) draws a space \(widths[0]) pt wide and other characters \(uneven) pt wide")
     }
   }
 
