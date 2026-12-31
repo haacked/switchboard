@@ -258,7 +258,7 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
 
   private static func holder(_ holder: ReportClaim, isYou: Bool) -> WorkItemHolder {
     WorkItemHolder(
-      name: holder.person ?? "Someone", since: holder.claimedAt, isYou: isYou, claimId: holder.claimId)
+      name: holder.person ?? ReportHolder.unnamed, since: holder.claimedAt, isYou: isYou, claimId: holder.claimId)
   }
 
   private static func heldBy(_ holder: WorkItemHolder) -> SelfDrivingStart {

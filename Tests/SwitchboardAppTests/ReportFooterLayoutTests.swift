@@ -8,7 +8,7 @@ import Testing
 /// sidebar shown, and its minimum.
 @MainActor
 @Suite struct ReportFooterLayoutTests {
-  private static let hosts: [[HostStatus]] = [
+  private nonisolated static let hosts: [[HostStatus]] = [
     [],
     [HostStatus(name: "devbox", kind: "hogli", layout: "shared", repos: ["PostHog/posthog": "~/posthog"])],
   ]

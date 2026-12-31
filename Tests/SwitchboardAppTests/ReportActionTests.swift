@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import SwitchboardApp
 @testable import SwitchboardCore
@@ -42,16 +43,55 @@ private let devboxHost = HostStatus(
 private let boxStarting =
   "devbox-tester is starting. Run the command again once `sb host ls` shows devbox connected"
 
-/// The holder's claim, as PostHog's `assignee` names it.
-private func assignee(_ holder: ReportHolder) -> JSON {
+/// The holder's claim, as PostHog's `assignee` names it. Without `named`, the claim names the person by uuid alone.
+private func assignee(_ holder: ReportHolder, named: Bool = true) -> JSON {
   let names = holder.name.split(separator: " ").map(String.init)
+  var user: [String: JSON] = ["uuid": .string("u-\(names[0].lowercased())")]
+  if named {
+    user["first_name"] = .string(names[0])
+    user["last_name"] = .string(names[1])
+  }
   return [
     "kind": "user", "claim_id": holder.claimId.map(JSON.string) ?? .null,
-    "claimed_at": holder.since.map(JSON.string) ?? .null,
-    "user": [
-      "first_name": .string(names[0]), "last_name": .string(names[1]), "uuid": .string("u-\(names[0].lowercased())"),
-    ],
+    "claimed_at": holder.since.map(JSON.string) ?? .null, "user": .object(user),
   ]
+}
+
+/// Another teammate, who holds the report under another claim.
+private let otherTeammate = ReportHolder(
+  name: "Sam Park", since: "2026-12-03T10:00:00Z", claimId: "c1a1m000-0000-4000-8000-00000000000s", isYou: false)
+
+/// Answers each `selfdriving-report` request in turn with the next detail, once `release` lets it. The model reads
+/// one report at a time, so the second request starts when the first has its answer.
+private final class HeldReads: Sendable {
+  private let gates: [DispatchSemaphore]
+  private let details: [JSON]
+  private let asked = OSAllocatedUnfairLock(initialState: 0)
+
+  init(_ details: [JSON]) {
+    self.details = details
+    gates = details.map { _ in DispatchSemaphore(value: 0) }
+  }
+
+  /// The number of reads that reached sbd.
+  var count: Int { asked.withLock { $0 } }
+
+  func release(_ read: Int) { gates[read].signal() }
+
+  func releaseAll() { gates.forEach { $0.signal() } }
+
+  /// `sbd`'s `send`, with the reads of a report held.
+  func send(over sbd: FakeSelfDrivingSbd) -> @Sendable (String, [String: JSON]) throws -> JSON {
+    { [self] op, args in
+      guard op == "selfdriving-report" else { return try sbd.send(op, args) }
+      let read = asked.withLock { (count: inout Int) -> Int in
+        count += 1
+        return count - 1
+      }
+      gates[read].wait()
+      return details[read]
+    }
+  }
 }
 
 /// A report with no usable repository, so Start needs a folder.
@@ -1400,7 +1440,8 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
   /// A takeover on the devbox that sbd refused with `reason`, after which the read of the report answers `detail`.
   @MainActor
   private func refusedTakeover(
-    _ reason: String = boxStarting, detail: (workState: String, holder: ReportHolder?) = ("working", teammate)
+    _ reason: String = boxStarting, detail: (workState: String, holder: ReportHolder?) = ("working", teammate),
+    named: Bool = true
   ) async throws -> (BoardModel, FakeSelfDrivingSbd) {
     let (model, sbd) = try await heldOnDevbox()
     sbd.refuse("selfdriving-start", reason)
@@ -1408,7 +1449,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
       "selfdriving-report",
       try JSON(
         encoding: reportDetailFixture(
-          first, workState: detail.workState, assignee: detail.holder.map(assignee) ?? .null)))
+          first, workState: detail.workState, assignee: detail.holder.map { assignee($0, named: named) } ?? .null)))
     let loads = sbd.count("selfdriving-report")
     _ = try await confirmedTakeover(model, sbd)
     await settle { sbd.count("selfdriving-report") > loads && !model.loadingReports.contains(first.id) }
@@ -1433,24 +1474,46 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     #expect(model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name))
   }
 
+  /// sbd offers the takeover of a claim that names its person by uuid alone, and calls that person Someone. The pane
+  /// offers the same takeover again, under the same name.
+  @Test func aTakeoverRefusedForAHolderWithoutANameIsOfferedAgain() async throws {
+    let (model, sbd) = try await refusedTakeover(named: false)
+
+    let holder = try #require(model.takeoverHolder(for: first.id))
+    #expect(holder.name == ReportHolder.unnamed)
+    let line = try #require(model.reportHolderLine(for: first.id, now: nowMs()))
+    #expect(line.contains(ReportHolder.unnamed), "\(line)")
+    let again = try await confirmedTakeover(model, sbd)
+
+    #expect(again["host"] == "devbox")
+    #expect(again["takeoverClaimId"] == teammate.claimId.map(JSON.string))
+  }
+
+  /// Without a refused takeover, the pane names no holder whose claim names no person.
+  @Test func aHolderWithoutANameShowsNoLineWithoutARefusedTakeover() async throws {
+    let sbd = FakeSelfDrivingSbd()
+    let model = try await runnable(sbd)
+
+    try await load(model, sbd, first, workState: "working", assignee: assignee(teammate, named: false), again: true)
+
+    #expect(model.reportHolderLine(for: first.id, now: nowMs()) == nil)
+    #expect(model.takeoverHolder(for: first.id) == nil)
+  }
+
   /// The user confirmed the takeover of one claim, so only that claim can be taken over again.
   @Test(
     arguments: [
-      Named(
-        "another claim",
-        (
-          "working",
-          ReportHolder(
-            name: "Sam Park", since: "2026-12-03T10:00:00Z", claimId: "c1a1m000-0000-4000-8000-00000000000s",
-            isYou: false)
-        )),
-      Named("a claim without an id", ("working", noClaimId)), Named("no claim", ("working", nil)),
-      Named("an unclaimed report", ("unclaimed", nil)),
-    ] as [Named<(workState: String, holder: ReportHolder?)>])
+      Named("another claim", ("working", otherTeammate, true)),
+      Named("another claim without a name", ("working", otherTeammate, false)),
+      Named("a claim without an id", ("working", noClaimId, true)), Named("no claim", ("working", nil, true)),
+      Named("an unclaimed report", ("unclaimed", nil, true)),
+      Named("an unclaimed report that names the claim", ("unclaimed", teammate, false)),
+    ] as [Named<(workState: String, holder: ReportHolder?, named: Bool)>])
   func aRefusedTakeoverIsNotOfferedAgainOnceTheClaimChanged(
-    _ detail: Named<(workState: String, holder: ReportHolder?)>
+    _ detail: Named<(workState: String, holder: ReportHolder?, named: Bool)>
   ) async throws {
-    let (model, sbd) = try await refusedTakeover(detail: detail.value)
+    let (model, sbd) = try await refusedTakeover(
+      detail: (detail.value.workState, detail.value.holder), named: detail.value.named)
 
     #expect(model.takeoverHolder(for: first.id) == nil)
     model.startReportSession(first, takeoverClaimId: teammate.claimId)
@@ -1472,6 +1535,105 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
 
     model.loadingReports.remove(first.id)
     #expect(model.takeoverHolder(for: first.id) != nil)
+  }
+
+  /// The answer of a read that started before the refusal can name a holder who is gone, so the offer waits for the
+  /// answer of the last read. `landed` is the number of answers that came, and the second names `holder`.
+  @Test(
+    arguments: [
+      Named("the earlier answer alone", (1, teammate, false)),
+      Named("both answers, the same claim", (2, teammate, true)),
+      Named("both answers, another claim", (2, otherTeammate, false)),
+    ] as [Named<(landed: Int, holder: ReportHolder, offered: Bool)>])
+  func aRefusedTakeoverWaitsForTheLastReadOfTheReport(
+    _ row: Named<(landed: Int, holder: ReportHolder, offered: Bool)>
+  ) async throws {
+    let (model, sbd) = try await heldOnDevbox()
+    let reads = HeldReads(
+      try [teammate, row.value.holder].map {
+        try JSON(encoding: reportDetailFixture(first, workState: "working", assignee: assignee($0)))
+      })
+    defer { reads.releaseAll() }
+    model.send = reads.send(over: sbd)
+    model.reloadReport(first.id)
+    sbd.refuse("selfdriving-start", boxStarting)
+    _ = try await confirmedTakeover(model, sbd)
+    await settle { model.reportActions[first.id]?.message == boxStarting }
+    try #require(model.reportActions[first.id]?.message == boxStarting)
+
+    reads.release(0)
+    await settle { reads.count == 2 }
+    if row.value.landed == 2 {
+      reads.release(1)
+      await settle { !model.loadingReports.contains(first.id) }
+    }
+    await grace()
+
+    #expect((model.takeoverHolder(for: first.id) != nil) == row.value.offered)
+    #expect(model.loadingReports.contains(first.id) == (row.value.landed == 1))
+  }
+
+  /// Run and Start hide until the answer of the last read lands, whatever an earlier read's answer says.
+  @Test(
+    arguments: [
+      Named("unclaimed, then claimed", (["unclaimed", "working"], 1, false)),
+      Named("unclaimed, then claimed, both landed", (["unclaimed", "working"], 2, false)),
+      Named("claimed, then unclaimed", (["working", "unclaimed"], 1, false)),
+      Named("claimed, then unclaimed, both landed", (["working", "unclaimed"], 2, true)),
+    ] as [Named<(states: [String], landed: Int, shows: Bool)>])
+  func runWaitsForTheLastReadOfTheReport(_ row: Named<(states: [String], landed: Int, shows: Bool)>) async throws {
+    let sbd = FakeSelfDrivingSbd()
+    let model = try await runnable(sbd)
+    let reads = HeldReads(
+      try row.value.states.map {
+        try JSON(
+          encoding: reportDetailFixture(first, workState: $0, assignee: $0 == "working" ? assignee(teammate) : .null))
+      })
+    defer { reads.releaseAll() }
+    model.send = reads.send(over: sbd)
+    model.reloadReport(first.id)
+    model.reloadReport(first.id)
+
+    reads.release(0)
+    await settle { reads.count == 2 }
+    if row.value.landed == 2 {
+      reads.release(1)
+      await settle { !model.loadingReports.contains(first.id) }
+    }
+    await grace()
+
+    #expect(model.showsRun(for: first.id) == row.value.shows)
+    #expect(model.loadingReports.contains(first.id) == (row.value.landed == 1))
+  }
+
+  /// The list says that no one holds the report, and the reads on their way started before it. So the report is read
+  /// once more when the last of them names a holder, and not when it names none.
+  @Test(
+    arguments: [
+      Named("one read, claimed", (["working", "unclaimed"], 1, 2)),
+      Named("two reads, claimed", (["working", "working", "unclaimed"], 2, 3)),
+      Named("two reads, unclaimed", (["working", "unclaimed", "working"], 2, 2)),
+    ] as [Named<(states: [String], onTheirWay: Int, reads: Int)>])
+  func aListDuringAReadReadsAClaimedReportOnceMore(
+    _ row: Named<(states: [String], onTheirWay: Int, reads: Int)>
+  ) async throws {
+    let model = try await runnable(FakeSelfDrivingSbd())
+    let reads = HeldReads(
+      try row.value.states.map {
+        try JSON(
+          encoding: reportDetailFixture(first, workState: $0, assignee: $0 == "working" ? assignee(teammate) : .null))
+      })
+    defer { reads.releaseAll() }
+    model.send = reads.send(over: FakeSelfDrivingSbd())
+    for _ in 0..<row.value.onTheirWay { model.reloadReport(first.id) }
+    model.apply(selfDrivingList: selfDrivingListFixture([first]))
+
+    reads.releaseAll()
+    await settle { model.showsRun(for: first.id) }
+    await grace()
+
+    #expect(model.showsRun(for: first.id))
+    #expect(reads.count == row.value.reads)
   }
 
   /// sbd may have refused the folder itself, so the next takeover on this Mac doesn't send it again. A report without a

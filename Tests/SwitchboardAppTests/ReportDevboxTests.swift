@@ -7,7 +7,7 @@ import Testing
 /// shared hogli hosts.
 @MainActor
 @Suite struct ReportDevboxTests {
-  private static let posthog = ["PostHog/posthog": "~/posthog"]
+  private nonisolated static let posthog = ["PostHog/posthog": "~/posthog"]
   private static let report = reportFixture("0f1e2d3c-0000-4000-8000-00000000000a", repoSlug: "PostHog/posthog")
 
   private static func shared(_ name: String, _ repos: [String: String]? = posthog) -> HostStatus {
@@ -15,7 +15,7 @@ import Testing
   }
 
   /// Hosts that the app must not offer, although each lists the repository.
-  private static let others = [
+  private nonisolated static let others = [
     HostStatus(name: "boxes", kind: "hogli", layout: "perSession", repos: posthog),
     HostStatus(name: "mini", kind: "ssh", layout: "shared", repos: posthog),
     HostStatus(

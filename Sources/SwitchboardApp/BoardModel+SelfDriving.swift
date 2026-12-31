@@ -134,27 +134,38 @@ extension BoardModel {
     readReport(id)
   }
 
-  /// Reads the report's detail again, even when it has loaded or a read of it is on its way. `reportWork` is serial,
-  /// so this read's answer lands after any earlier read's. Run hides until the read lands. A refusal replaces the
-  /// earlier detail, so Run stays hidden when the read fails.
+  /// Reads the report's detail again, even when it has loaded or a read of it is on its way. Run hides until this
+  /// read's answer lands, and the answer of an earlier read is dropped. A refusal replaces the earlier detail, so Run
+  /// stays hidden when the read fails.
   func reloadReport(_ id: String) {
     loadingReports.insert(id)
     readReport(id)
   }
 
   /// Reads again each listed report whose loaded detail says that someone holds it, or whose last read failed. The
-  /// list holds only the reports that PostHog says no one holds, so such a detail is older than the list.
+  /// list holds only the reports that PostHog says no one holds, so such a detail is older than the list. A report
+  /// whose read is on its way waits for the answer, which is older than the list too.
   private func rereadClaimedDetails(of reports: [InboxReport]) {
-    for report in reports where !loadingReports.contains(report.id) {
-      switch reportDetails[report.id] {
-      case .success(let detail) where detail.workState == "unclaimed": continue
-      case nil: continue
-      default: reloadReport(report.id)
+    for report in reports {
+      if loadingReports.contains(report.id) {
+        listedDuringRead.insert(report.id)
+      } else {
+        rereadClaimedDetail(of: report.id)
       }
     }
   }
 
+  private func rereadClaimedDetail(of id: String) {
+    switch reportDetails[id] {
+    case .success(let detail) where detail.workState == "unclaimed": break
+    case nil: break
+    default: reloadReport(id)
+    }
+  }
+
   private func readReport(_ id: String) {
+    let read = (reportReads[id] ?? 0) + 1
+    reportReads[id] = read
     let send = send
     reportWork.async {
       let result: Result<InboxReportDetail, APIError>
@@ -165,9 +176,12 @@ extension BoardModel {
         result = .failure(APIError("\(error)"))
       }
       Task { @MainActor in
+        // A later read is on its way, and this answer is older than the request that started it.
+        guard self.reportReads[id] == read else { return }
         self.loadingReports.remove(id)
         self.reportDetails[id] = result
         if case .success(let detail) = result, detail.workState == "unclaimed" { self.forgetHolder(of: id) }
+        if self.listedDuringRead.remove(id) != nil { self.rereadClaimedDetail(of: id) }
       }
     }
   }
@@ -274,17 +288,22 @@ extension BoardModel {
   }
 
   /// The holder line under the footer's buttons: sbd's `heldBy` answer, else the person whose claim the loaded detail
-  /// names when the detail says that someone works on the report.
+  /// names when the detail says that someone works on the report, else the holder of a refused takeover. The Take Over
+  /// button sits in this line, so every holder that `takeoverHolder` answers has a line.
   func reportHolderLine(for id: String, now: Int64) -> String? {
     if case .held(let holder) = reportActions[id] { return SelfDrivingView.holderLine(holder, now: now) }
-    return detailHolder(of: id).map { SelfDrivingView.holderLine($0, now: now) }
+    return (detailHolder(of: id) ?? takeoverHolder(for: id)).map { SelfDrivingView.holderLine($0, now: now) }
+  }
+
+  /// The claim that the loaded detail names when the detail says that someone works on the report.
+  private func detailClaim(of id: String) -> ReportClaim? {
+    guard case .success(let detail) = reportDetails[id], detail.workState != "unclaimed" else { return nil }
+    return detail.holder
   }
 
   /// The person whose claim the loaded detail names when the detail says that someone works on the report.
   private func detailHolder(of id: String) -> ReportHolder? {
-    guard case .success(let detail) = reportDetails[id], detail.workState != "unclaimed",
-      let claim = detail.holder, let name = claim.person
-    else { return nil }
+    guard let claim = detailClaim(of: id), let name = claim.person else { return nil }
     return ReportHolder(name: name, since: claim.claimedAt, claimId: claim.claimId, isYou: false)
   }
 
@@ -307,16 +326,18 @@ extension BoardModel {
 
   /// The person that Take Over takes the report from, or nil when the pane doesn't offer it. sbd answered that this
   /// person holds the report, and PostHog named the claim, which a takeover must send. After a refused takeover, a
-  /// fresh read must still name the same claim. A missing checkout offers Clone and Choose Folder instead.
+  /// fresh read must still name the same claim. Its holder gets the name that sbd gives a claim without a person,
+  /// because sbd offers that claim's takeover too. A missing checkout offers Clone and Choose Folder instead.
   func takeoverHolder(for id: String) -> ReportHolder? {
     switch reportActions[id] {
     case .held(let holder):
       return !holder.isYou && holder.claimId?.isEmpty == false ? holder : nil
     case .failed(.takeover(let refused), _):
       guard failedTakeover(of: id) == nil, reportSession(for: id) == nil, !loadingReports.contains(id),
-        let holder = detailHolder(of: id), holder.claimId == refused
+        let claim = detailClaim(of: id), claim.claimId == refused
       else { return nil }
-      return holder
+      return ReportHolder(
+        name: claim.person ?? ReportHolder.unnamed, since: claim.claimedAt, claimId: claim.claimId, isYou: false)
     default:
       return nil
     }
