@@ -392,9 +392,8 @@ extension Service {
     _ error: Error, id: String, of source: String, repo: String, branch: String, host: String? = nil
   ) -> Error {
     if let left = queue.sync(execute: { sessionWorking(onItem: id, of: source).map(mention) }) {
-      return APIError(
-        "sbd made \(left) for the item, but couldn't start it: \(error). Remove the session and its branch to start the item again"
-      )
+      return failedStartError(
+        of: left, noun: "item", error, undo: "Remove the session and its branch to start the item again")
     }
     guard let site: any SessionSite = try? host.map({ try hostSite($0) }) ?? mac else { return error }
     let place = host.map { " on \($0)" } ?? ""

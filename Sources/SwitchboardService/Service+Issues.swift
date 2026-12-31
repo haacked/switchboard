@@ -217,16 +217,19 @@ extension Service {
     _ issue: InboxIssue, preset: IssuePreset, group: String?, on target: StartTarget
   ) throws -> SessionSummary {
     let trusted = queue.sync { trustsIssue(issue) }
-    return try startIssueSession(issue, preset: preset, group: group, on: target, manualMode: !trusted)
+    return try startIssueSession(
+      issue, prompt: preset.prompt(for: issue), from: "the preset \(preset.name)", group: group, on: target,
+      manualMode: !trusted)
   }
 
   /// Whether the viewer or a teammate wrote the issue. It runs on the state queue.
   func trustsIssue(_ issue: InboxIssue) -> Bool { issueCache.inbox(team: issueSettings.team).trusts(issue) }
 
-  /// Makes a session on `issue`: a worktree on `<branchPrefix><number>-<slug>` in the target's checkout, with the
-  /// preset's prompt and the session's issue set to the issue. It runs off the state queue.
+  /// Makes a session on `issue`: a worktree on `<branchPrefix><number>-<slug>` in the target's checkout, with
+  /// `prompt` as its first message and the session's issue set to the issue. `blamed` names what made the prompt, for
+  /// the error of a prompt that is too long. It runs off the state queue.
   func startIssueSession(
-    _ issue: InboxIssue, preset: IssuePreset, group: String?, on target: StartTarget, manualMode: Bool
+    _ issue: InboxIssue, prompt: String, from blamed: String, group: String?, on target: StartTarget, manualMode: Bool
   ) throws -> SessionSummary {
     guard issue.host == nil else { throw APIError(Issues.gitlabStartRefusal) }
     return try itemSlots.hold("issue\n\n\(issue.id)", busy: "a start of this issue is already in flight") {
@@ -238,23 +241,32 @@ extension Service {
         throw APIError(
           "\(worker) already works on this issue. Remove the session and its branch to start the issue again")
       }
-      return try makeIssueSession(issue, preset: preset, group: group, on: target, manualMode: manualMode)
+      return try makeIssueSession(
+        issue, prompt: prompt, from: blamed, group: group, on: target, manualMode: manualMode)
     }
   }
 
   /// The caller holds the issue's slot.
   private func makeIssueSession(
-    _ issue: InboxIssue, preset: IssuePreset, group: String?, on target: StartTarget, manualMode: Bool
+    _ issue: InboxIssue, prompt: String, from blamed: String, group: String?, on target: StartTarget, manualMode: Bool
   ) throws -> SessionSummary {
-    let prompt = preset.prompt(for: issue)
-    try refuseLongPrompt(prompt, from: "the preset \(preset.name)", noun: "issue", on: target)
+    try refuseLongPrompt(prompt, from: blamed, noun: "issue", on: target)
     var request = NewSession(
       path: "", branch: issue.branch(prefix: config.branchPrefix), name: issueSessionName(issue), worktree: true,
       prompt: prompt, group: group, manualMode: manualMode ? true : nil, issue: issue.issueRef)
     var use: SiteKey?
     defer { endSiteUse(use) }
     try place(&request, on: target, of: issue.repo, noun: "issue", use: &use)
-    let made = try newItemSession(request)
+    var id: String?
+    let made: (session: SessionSummary, unanswered: HostUnread?)
+    do {
+      made = try newItemSession(request) { id = $0.id }
+    } catch {
+      let left = queue.sync { id.flatMap { entries[$0] == nil ? nil : mention($0) } }
+      guard let left else { throw error }
+      throw failedStartError(
+        of: left, noun: "issue", error, undo: "Remove the session and its branch to start the issue again")
+    }
     if let unanswered = made.unanswered {
       throw unansweredStartError(
         of: made.session, noun: "issue", unanswered, keeps: nil,

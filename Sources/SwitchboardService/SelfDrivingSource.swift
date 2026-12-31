@@ -108,9 +108,8 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
         // A failure after sbd saved the session's record, such as a pane that tmux didn't make, leaves the session.
         guard let left = service.queue.sync(execute: { service.sessionWorking(onReport: id).map(service.mention) })
         else { return error }
-        return APIError(
-          "sbd made \(left) for the report, but couldn't start it: \(error). \(released) Remove the session to start the report again"
-        )
+        return service.failedStartError(
+          of: left, noun: Self.noun, error, undo: "\(released) Remove the session to start the report again")
       })
     switch begun {
     case .started(let session):

@@ -166,6 +166,24 @@ private final class IssueDevboxBench {
     }
   }
 
+  /// The first start has no session yet, so only the issue's slot can refuse the second one.
+  @Test func aSecondStartWhileTheFirstChecksTheDevboxIsRefused() throws {
+    let b = try IssueDevboxBench(running) { try $0.installBoxGit() }
+    try b.sbd.holdBoxGit("remote -v")
+    defer { try? b.sbd.releaseBoxGit() }
+    let first = BackgroundCall(
+      b.sbd, "issues-start", onDevbox.merging(["issue": .string(currency)]) { $1 })
+    try b.sbd.waitFor("the check of the checkout's remote", timeout: 30) { b.sbd.boxGitHeld }
+
+    let second = failure(b.sbd, "issues-start", ["issue": .string(currency), "host": "local"], timeout: 90)
+
+    #expect(second.contains("a start of this issue is already in flight"), "\(second)")
+    try b.sbd.releaseBoxGit()
+    let answer = try #require(first.wait(60))
+    #expect(answer.hasPrefix("ok"), "\(answer)")
+    #expect(try ls(b.sbd).map(\.host) == [Instance.hogliHostName])
+  }
+
   // MARK: The box doesn't run
 
   /// The refused start asks hogli to start the box, so the same request goes through once the box runs.
@@ -251,5 +269,19 @@ private final class IssueDevboxBench {
     #expect(s.issues?.map(\.number) == [4312])
     #expect(error.contains(WorkItems.unansweredStart), "\(error)")
     #expect(error.contains(s.id), "\(error)")
+  }
+
+  /// The box answered that no pane started, so the error doesn't ask the user to check for a claude.
+  @Test func aRefusedStartOfClaudeNamesTheNewSession() throws {
+    let b = try IssueDevboxBench(running) { try $0.installBoxTmuxGates() }
+    b.sbd.hold("refuse-claude")
+
+    let error = failure(
+      b.sbd, "issues-start", onDevbox.merging(["issue": .string(currency)]) { $1 }, timeout: 90)
+
+    let s = try #require(try ls(b.sbd).first)
+    #expect(error.contains(s.id), "\(error)")
+    #expect(error.contains(WorkItems.failedStart), "\(error)")
+    #expect(!error.contains(WorkItems.unansweredStart), "\(error)")
   }
 }

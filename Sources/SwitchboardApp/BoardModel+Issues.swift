@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import SwitchboardCore
 
 /// One heading of the Issues list and its issues.
@@ -140,8 +141,8 @@ extension BoardModel {
     issueGroupPicks[row.id] ?? KnownRepos.preferredGroup(repository: row.issue.repo, sessions: allSessions)
   }
 
-  /// Starts the issue on `target` with `preset`, or with `issuePreset`, in `issueGroup`, and remembers the preset for the next
-  /// Start. The Start button and Return in the list both call it.
+  /// Starts the issue on `target` with `preset`, or with `issuePreset`, in `issueGroup`, and remembers the preset for
+  /// the next Start. The Start button and Return in the list both call it.
   func startIssue(_ row: ListedIssue, preset: IssuePreset? = nil, on target: StartTarget = .mac(folder: nil)) {
     guard row.bucket != .workedOn, let preset = preset ?? issuePreset, startsOnGitHub(row), beginStart(row.id) else {
       return
@@ -206,8 +207,10 @@ extension BoardModel {
       },
       failed: { error in
         // The session exists, so the issue moves to Being worked on, whose rows show no error of a Start.
-        if "\(error)".contains(WorkItems.unansweredStart) {
+        if WorkItems.leavesSession("\(error)") {
           self.actionError = "\(error)"
+          // VoiceOver doesn't read the banner by itself.
+          AccessibilityNotification.Announcement("\(error)").post()
         } else {
           self.issueErrors[id] = "\(error)"
         }

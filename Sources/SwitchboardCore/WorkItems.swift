@@ -511,6 +511,14 @@ public enum WorkItems {
   static let maxBody = 64_000
   /// What the error says when a host gave no answer after sbd saved a new session. The session exists then.
   public static let unansweredStart = "can't tell whether claude started"
+  /// What the error says when a start failed after sbd saved a new session. The session exists then.
+  public static let failedStart = "couldn't start it"
+
+  /// Whether the error of a start says that sbd keeps the session it made.
+  public static func leavesSession(_ error: String) -> Bool {
+    error.contains(unansweredStart) || error.contains(failedStart)
+  }
+
   /// The bytes of the longest first prompt that a start takes. macOS gives a new process 1,048,576 bytes for its
   /// arguments and its environment together.
   public static let maxPrompt = 512 * 1024

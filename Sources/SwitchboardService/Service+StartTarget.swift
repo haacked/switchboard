@@ -128,4 +128,10 @@ extension Service {
       "sbd made \(name) for the \(noun)\(kept), but \(WorkItems.unansweredStart): \(unread). Open the session to check that claude has its first prompt, or \(undo)"
     )
   }
+
+  /// The error of a start that failed after sbd saved the session, such as at a pane that tmux didn't make. `session`
+  /// is the session's `mention`, and `undo` says how the user can start the item again.
+  func failedStartError(of session: String, noun: String, _ error: any Error, undo: String) -> APIError {
+    APIError("sbd made \(session) for the \(noun), but \(WorkItems.failedStart): \(error). \(undo)")
+  }
 }

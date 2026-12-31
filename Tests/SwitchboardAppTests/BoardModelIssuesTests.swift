@@ -541,13 +541,14 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
   }
 
   /// sbd saved the session, so the issue moves to Being worked on, whose rows have no Start to show an error under.
-  @Test func aDevboxStartWithNoAnswerFromTheHostShowsInTheBanner() async throws {
-    let unanswered =
-      "sbd made issue-1 (s9) for the issue, but \(WorkItems.unansweredStart): devbox didn't answer. Open the session to check that claude has its first prompt, or remove the session and its branch to start the issue again"
+  @Test(arguments: [
+    "sbd made issue-1 (s9) for the issue, but \(WorkItems.unansweredStart): devbox didn't answer. Open the session to check that claude has its first prompt, or remove the session and its branch to start the issue again",
+    "sbd made issue-1 (s9) for the issue, but \(WorkItems.failedStart): create session failed. Remove the session and its branch to start the issue again",
+  ])
+  func aDevboxStartThatKeptItsSessionShowsInTheBanner(_ error: String) async throws {
+    let model = try await failedDevboxStart(error, worked: true)
 
-    let model = try await failedDevboxStart(unanswered, worked: true)
-
-    #expect(model.actionError?.contains(unanswered) == true, "\(model.actionError ?? "no banner")")
+    #expect(model.actionError?.contains(error) == true, "\(model.actionError ?? "no banner")")
     #expect(model.issueErrors.isEmpty)
   }
 
