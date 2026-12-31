@@ -13,27 +13,24 @@ private func theme(_ mode: Mode) -> TerminalTheme { TerminalTheme(appearance: mo
   func foreground(_ mode: Mode) -> RGB { RGB(theme(mode).foreground) }
   func selection(_ mode: Mode) -> RGB { RGB(theme(mode).selection, over: background(mode)) }
 
-  // Text needs 4.5:1. In the light palette every color except bright white meets it. In the dark palette black
-  // sits close to the background on purpose. Bright black is the muted gray for secondary text.
-  nonisolated static let minimumContrast: [(Mode, Int, Double)] =
-    (0...14).map { (Mode.light, $0, 4.5) }
-    + [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15].map { (Mode.dark, $0, 4.5) }
-    + [(Mode.dark, 8, 3.0)]
+  // Programs use bright white in light and black in dark as background colors. Every other color is a text color.
+  nonisolated static let textColors: [(Mode, Int)] =
+    (0...14).map { (Mode.light, $0) } + (1...15).map { (Mode.dark, $0) }
 
-  @Test func lightAppearanceHasLightBackground() {
-    #expect(background(.light).luminance > 0.5)
+  @Test(arguments: [
+    (Mode.light, RGB(hex: 0xf7f8fa)),
+    (Mode.dark, RGB(hex: 0x12161e)),
+  ])
+  func theBackgroundIsSlate(mode: Mode, slate: RGB) {
+    #expect(background(mode).isClose(to: slate))
   }
 
-  @Test func lightAppearanceHasDarkForeground() {
-    #expect(foreground(.light).luminance < 0.2)
-  }
-
-  @Test func darkAppearanceHasDarkBackground() {
-    #expect(background(.dark).luminance < 0.1)
-  }
-
-  @Test func darkAppearanceHasLightForeground() {
-    #expect(foreground(.dark).luminance > 0.5)
+  @Test(arguments: [
+    (Mode.light, RGB(hex: 0x1a1e27)),
+    (Mode.dark, RGB(hex: 0xe9ecf2)),
+  ])
+  func theForegroundIsThePrimaryInk(mode: Mode, ink: RGB) {
+    #expect(foreground(mode).isClose(to: ink))
   }
 
   @Test func lightAndDarkPalettesDiffer() {
@@ -45,14 +42,14 @@ private func theme(_ mode: Mode) -> TerminalTheme { TerminalTheme(appearance: mo
     #expect(theme(mode).ansi.count == 16)
   }
 
-  @Test(arguments: minimumContrast)
-  func ansiColorReadsOnBackground(mode: Mode, index: Int, minimum: Double) throws {
+  @Test(arguments: textColors)
+  func ansiColorReadsOnBackground(mode: Mode, index: Int) throws {
     let ansi = theme(mode).ansi
     try #require(ansi.count == 16)
 
     let ratio = RGB(ansi[index]).contrast(with: background(mode))
 
-    #expect(ratio >= minimum, "ANSI \(index) in \(mode) has contrast \(ratio)")
+    #expect(ratio >= 4.5, "ANSI \(index) in \(mode) has contrast \(ratio)")
   }
 
   // SGR 2 dims the foreground. The full foreground therefore needs headroom above 4.5:1.

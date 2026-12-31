@@ -274,7 +274,7 @@ import SwiftTerm
         CTFontGetGlyphsForCharacters(pane.font, &character, &glyph, 1)
         let scale = pane.window?.backingScaleFactor ?? 1
         let cell = (pane.font.advancement(forGlyph: NSGlyph(glyph)).width * scale).rounded() / scale
-        log("padded pane \(padded.bounds.width) cell \(cell)")
+        log("padded pane \(padded.bounds.width)x\(padded.bounds.height) cell \(cell)x\(pane.rowHeight ?? 0)")
       }
       log("done")
     }
