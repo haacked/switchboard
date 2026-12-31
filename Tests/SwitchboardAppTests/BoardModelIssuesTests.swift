@@ -515,11 +515,18 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
   /// What sbd lists after a start of issue 1 failed.
   enum ListAfterFailure: CaseIterable { case startable, workedOn, missing, unreadable }
 
-  /// Only the issue's row decides where the error shows, so every error holds the words of the others.
-  @Test(arguments: ListAfterFailure.allCases)
-  func aFailedStartShowsUnderStartOrInTheBannerWhenTheListShowsNoStart(_ after: ListAfterFailure) async throws {
-    let error =
-      "sbd made \(Followup.missingCheckout) (s9), but \(WorkItems.unansweredStart), \(WorkItems.failedStart): it already works on this issue"
+  /// Only the issue's row decides where the error shows. A session name or a folder can hold the words of any error.
+  @Test(
+    arguments: ListAfterFailure.allCases,
+    [
+      "devbox-tester is starting",
+      "branch robin/1-issue-1 or its worktree exists in /tmp/already works on this issue/ledger",
+      "\(Followup.missingCheckout) acme/ledger in /tmp/\(WorkItems.failedStart)/\(WorkItems.unansweredStart)",
+      "Fix \(Followup.missingCheckout) ledger (s9) already works on this issue",
+    ])
+  func aFailedStartShowsUnderStartOrInTheBannerWhenTheListShowsNoStart(
+    _ after: ListAfterFailure, _ error: String
+  ) async throws {
     let model = model()
     let others = Array(rows.dropFirst())
     let listed: JSON? =
@@ -543,6 +550,27 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
     #expect((model.currentIssue?.id == rows[0].id) == showsStart)
     #expect(model.issueErrors == (showsStart ? [rows[0].id: error] : [:]))
     #expect(model.actionError == (showsStart ? nil : error))
+  }
+
+  @Test(arguments: [("devbox", nil), ("devbox-2", "fix-it (s9) already works on this issue")] as [(String, String?)])
+  func aSuccessfulRetryOnTheSameHostClearsTheBanner(_ host: String, _ left: String?) async throws {
+    let error = "fix-it (s9) already works on this issue"
+    let model = model()
+    let worked = try JSON(encoding: list([row("acme/ledger", 1, .workedOn, session: "s9")] + rows.dropFirst()))
+    model.send = { op, _ in
+      guard op == "issues" else { throw Refusal(description: error) }
+      return worked
+    }
+    let go = IssuePreset(name: "go", prompt: "")
+    model.startIssue(rows[0], preset: go, on: .devbox(host: "devbox"))
+    await settle { model.startingIssues.isEmpty }
+    #expect(model.actionError == error)
+
+    model.send = { _, _ in .null }
+    model.startIssue(rows[0], preset: go, on: .devbox(host: host))
+    await settle { model.startingIssues.isEmpty }
+
+    #expect(model.actionError == left)
   }
 
   @Test func lastPresetWinsThenTheDefaultThenTheFirst() {

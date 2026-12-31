@@ -206,12 +206,12 @@ extension BoardModel {
         self.startedIssue = StartedIssue(session: session.id, name: session.name)
         if self.issueFocus == id || self.issueFocus == nil, next != id { self.issueFocus = next }
       },
-      failed: { self.showStartError("\($0)", of: id) })
+      failed: { self.showStartError("\($0)", of: id, from: UserAction("issues-start", args)) })
   }
 
   /// Shows the error under the issue's Start, or in the window's banner when the list shows no Start for the issue. A
   /// failed start can leave a session, which moves the issue to Being worked on, so this reads the list first.
-  private func showStartError(_ error: String, of id: String) {
+  private func showStartError(_ error: String, of id: String, from action: UserAction) {
     let send = send
     issueWork.async {
       let list = try? JSONCoding.convert(send("issues", [:]), to: IssueList.self)
@@ -222,7 +222,7 @@ extension BoardModel {
         if let row, row.bucket != .workedOn, self.issueOrder.contains(id) {
           self.issueErrors[id] = error
         } else {
-          self.actionError = error
+          self.showError(error, from: action)
           // VoiceOver doesn't read the banner by itself.
           AccessibilityNotification.Announcement(error).post()
         }
