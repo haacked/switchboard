@@ -47,45 +47,64 @@ extension Service {
       within: Self.fetchBranchSeconds
     ) { APIError("\(remote) has \(branch), but git can't fetch it into \(repo): \($0)") }
     _ = try gitOutput(repo, ["branch", "--no-track", "--", branch, tracking], at: site, limit: .unlimited)
+    let tip = try newBranchTip(branch, in: repo, at: site)
     do {
       let track = ["branch", "--set-upstream-to=\(tracking)", "--", branch]
       let tracked = try writeGitConfig(repo, track, at: site)
       guard tracked.status != 0 else { return }
-      guard !Self.configLocked(tracked) else { throw Self.gitFailure(track, tracked) }
+      guard !Self.configLocked(tracked, repo, track) else { throw Self.gitFailure(track, tracked) }
       // git tracks only a branch that the remote's fetch refspec maps, and a single-branch clone maps only one.
       for args in [["remote", "set-branches", "--add", remote, branch], track] {
         let r = try writeGitConfig(repo, args, at: site)
         guard r.status == 0 else { throw Self.gitFailure(args, r) }
       }
     } catch {
-      deleteNewBranch(branch, in: repo, at: site)
+      deleteNewBranch(branch, in: repo, at: site, madeAt: tip)
       throw error
     }
+  }
+
+  /// The commit of a branch that this start just made. `deleteNewBranch` takes it.
+  private func newBranchTip(_ branch: String, in repo: String, at site: any SessionSite) throws -> String {
+    try gitOutput(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/\(branch)"], at: site, limit: .unlimited)
   }
 
   /// Makes the local branch at `start`. git gives it an upstream when `start` is a remote-tracking branch.
   private func createBranch(_ branch: String, from start: String, in repo: String, at site: any SessionSite) throws {
     let args = ["branch", "--", branch, start]
     let made = try runGit(repo, args, at: site, limit: .unlimited)
-    guard Self.configLocked(made) else {
+    guard Self.configLocked(made, repo, args) else {
       guard made.status == 0 else { throw Self.gitFailure(args, made) }
       return
     }
-    // git made the branch and then failed to write its upstream, so only `--force` can run again.
+    // git made the branch and then failed to write its upstream. Only the upstream is written again, because
+    // `git branch --force` would move a branch that another process updated since.
+    let tip = try newBranchTip(branch, in: repo, at: site)
     do {
-      let force = ["branch", "--force", "--", branch, start]
-      let forced = try writeGitConfig(repo, force, at: site)
-      guard forced.status == 0 else { throw Self.gitFailure(force, forced) }
+      let setting = try runGit(repo, ["config", "--get", "branch.autoSetupMerge"], at: site, limit: .unlimited)
+      // git exits with status 1 when the setting is unset. With `inherit`, git copies the settings of `start`, which
+      // `--set-upstream-to` can't repeat.
+      let copies = setting.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "inherit"
+      guard setting.status <= 1, !copies else { throw Self.gitFailure(args, made) }
+      let track = ["branch", "--set-upstream-to=\(start)", "--", branch]
+      let tracked = try writeGitConfig(repo, track, at: site)
+      guard tracked.status == 0 else { throw Self.gitFailure(track, tracked) }
     } catch {
-      deleteNewBranch(branch, in: repo, at: site)
+      deleteNewBranch(branch, in: repo, at: site, madeAt: tip)
       throw error
     }
   }
 
-  /// Deletes a branch that this start made. git refuses when a worktree has it checked out.
-  func deleteNewBranch(_ branch: String, in repo: String, at site: any SessionSite) {
-    guard let deleted = try? runGit(repo, ["branch", "-D", "--", branch], at: site, limit: .unlimited),
-      deleted.status == 0, Self.configLocked(deleted)
+  /// Deletes a branch that this start made. git refuses when a worktree has it checked out. With `tip`, the branch
+  /// stays when it is no longer at that commit, because another process then moved it.
+  func deleteNewBranch(_ branch: String, in repo: String, at site: any SessionSite, madeAt tip: String? = nil) {
+    if let tip, (try? newBranchTip(branch, in: repo, at: site)) != tip {
+      logLine("sbd keeps the branch \(branch) in \(repo), which is no longer at \(tip), where sbd made it")
+      return
+    }
+    let delete = ["branch", "-D", "--", branch]
+    guard let deleted = try? runGit(repo, delete, at: site, limit: .unlimited),
+      deleted.status == 0, Self.configLocked(deleted, repo, delete)
     else { return }
     removeBranchConfig(repo, branch, at: site)
   }

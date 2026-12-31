@@ -179,34 +179,66 @@ extension Service {
     APIError("git \(args.joined(separator: " ")): \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
   }
 
-  private static let configLockTries = 20
-  private static let configLockWaitMicroseconds: UInt32 = 250_000
+  private static let configLockWaitMs: Int64 = 5_000
+  private static let configLockPauseMicroseconds: UInt32 = 250_000
+  private static let configLockLine = "error: could not lock config file"
 
   /// Runs a git command that writes the repo's config, and runs it again while another git process holds the config's
-  /// lock. git itself doesn't wait for that lock. After about 5 s it returns the last result, for which `configLocked`
-  /// is true. It sleeps, so it runs off the state queue.
-  func writeGitConfig(_ repo: String, _ args: [String], at site: any SessionSite) throws -> CommandResult {
+  /// lock and `again` returns true. git itself doesn't wait for that lock. It starts no write later than about 5 s
+  /// after the first one started, and then returns the last result, for which `configLocked` is true. It sleeps, so it
+  /// runs off the state queue.
+  func writeGitConfig(
+    _ repo: String, _ args: [String], at site: any SessionSite, again: () throws -> Bool = { true }
+  ) throws -> CommandResult {
+    let end = work.uptimeMs() + Self.configLockWaitMs
     var r = try runGit(repo, args, at: site, limit: .unlimited)
-    for _ in 1..<Self.configLockTries where Self.configLocked(r) {
-      work.sleep(microseconds: Self.configLockWaitMicroseconds)
+    while Self.configLocked(r, repo, args), work.uptimeMs() < end {
+      work.sleep(microseconds: Self.configLockPauseMicroseconds)
+      guard try again(), work.uptimeMs() < end else { break }
       r = try runGit(repo, args, at: site, limit: .unlimited)
     }
     return r
   }
 
-  /// Whether git could not write the repo's config because of its lock. `git branch -D` then still exits 0.
-  static func configLocked(_ r: CommandResult) -> Bool { r.stderr.contains("could not lock config file") }
+  /// Whether git could not write the repo's config because of its lock. `git branch -D` then still exits 0. git also
+  /// prints a name that it rejects, so text that the repo's path or an argument holds does not count.
+  static func configLocked(_ r: CommandResult, _ repo: String, _ args: [String]) -> Bool {
+    !([repo] + args).contains { $0.contains(configLockLine) }
+      && r.stderr.split(separator: "\n").contains { $0.hasPrefix(configLockLine) }
+  }
+
+  /// The repo's own config entries for the branch, in the order git lists them. `limit` is as `runGit` takes it.
+  func branchConfig(
+    _ repo: String, _ branch: String, at site: any SessionSite, limit: GitLimit = .read
+  ) throws -> [(String, String)] {
+    let prefix = "branch.\(branch)."
+    return try gitOutput(repo, ["config", "--local", "-z", "--list"], at: site, limit: limit).split(separator: "\0")
+      .compactMap { entry in
+        let parts = entry.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        // A branch name can hold a dot, and the name of a setting can't. `branch.v1.2.remote` belongs to `v1.2`.
+        guard let key = parts.first, key.hasPrefix(prefix), !key.dropFirst(prefix.count).contains(".") else {
+          return nil
+        }
+        return (String(key), parts.count > 1 ? String(parts[1]) : "")
+      }
+  }
 
   /// Removes the settings that a deleted branch left in the repo's config. A later branch of the same name would track
-  /// the old upstream. It returns false, and logs, when some may stay.
+  /// the old upstream. It returns false, and logs, when some may stay. It leaves the settings when the branch exists,
+  /// because another process then made it again and the settings can be the new branch's.
   @discardableResult
   func removeBranchConfig(_ repo: String, _ branch: String, at site: any SessionSite) -> Bool {
     let problem: String
     do {
-      let r = try writeGitConfig(repo, ["config", "--remove-section", "branch.\(branch)"], at: site)
-      // git also fails when the branch has no settings.
-      guard Self.configLocked(r) else { return true }
-      problem = r.problem
+      let deleted = { try !self.branchExists(repo, branch, at: site, limit: .unlimited) }
+      guard try !branchConfig(repo, branch, at: site, limit: .unlimited).isEmpty else { return true }
+      if try deleted() {
+        let r = try writeGitConfig(repo, ["config", "--remove-section", "branch.\(branch)"], at: site, again: deleted)
+        guard r.status != 0 else { return true }
+        problem = r.problem
+      } else {
+        problem = "a branch of this name exists again"
+      }
     } catch {
       problem = "\(error)"
     }

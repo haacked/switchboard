@@ -62,7 +62,10 @@ extension Service {
       let restored = try runGit(
         repo, ["update-ref", "refs/heads/\(kept.name)", kept.tip, ""], at: site, limit: .unlimited)
       if restored.status == 0 {
-        restoreBranchConfig(repo, kept.name, kept.config, at: site)
+        // `git branch -D` removes the branch's settings together, or leaves them all when the config is locked.
+        if try branchConfig(repo, kept.name, at: site, limit: .unlimited).isEmpty {
+          restoreBranchConfig(repo, kept.config, at: site)
+        }
       } else if try !branchExists(repo, kept.name, at: site) {
         throw APIError("sbd couldn't restore \(kept.name) at \(kept.tip): \(restored.problem)")
       }
@@ -72,30 +75,16 @@ extension Service {
     }
   }
 
-  /// The repo's own config entries for the branch, in the order git lists them.
-  private func branchConfig(_ repo: String, _ branch: String, at site: any SessionSite) throws -> [(String, String)] {
-    let prefix = "branch.\(branch)."
-    return try gitOutput(repo, ["config", "--local", "-z", "--list"], at: site).split(separator: "\0").compactMap {
-      entry in
-      let parts = entry.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-      guard let key = parts.first, key.hasPrefix(prefix) else { return nil }
-      return (String(key), parts.count > 1 ? String(parts[1]) : "")
-    }
-  }
-
   /// Puts back the config entries that the branch had before Supacode deleted it. It logs each entry that git can't
   /// write, and stops when the config stays locked.
-  private func restoreBranchConfig(
-    _ repo: String, _ branch: String, _ config: [(String, String)], at site: any SessionSite
-  ) {
-    // Supacode's `git branch -D` leaves the settings in a locked config, and `--add` would repeat them.
-    guard removeBranchConfig(repo, branch, at: site) else { return }
+  private func restoreBranchConfig(_ repo: String, _ config: [(String, String)], at site: any SessionSite) {
     for (key, value) in config {
+      let args = ["config", "--local", "--add", key, value]
       do {
-        let added = try writeGitConfig(repo, ["config", "--local", "--add", key, value], at: site)
+        let added = try writeGitConfig(repo, args, at: site)
         guard added.status != 0 else { continue }
         logLine("sbd couldn't restore \(key) in the git config of \(repo): \(added.problem)")
-        if Self.configLocked(added) { return }
+        if Self.configLocked(added, repo, args) { return }
       } catch {
         logLine("sbd couldn't restore \(key) in the git config of \(repo): \(error)")
       }
