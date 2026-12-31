@@ -286,12 +286,11 @@ enum BoxShim {
         return [word for word in argv[1:] if not word.startswith("--")][:1] == ["set"]
 
 
-    def read_answer(receive):
-        """The bytes of one line that the calls of receive return, without the newline, or None when the connection
-        ends first."""
+    def read_answer(connection):
+        """The bytes of one line, without the newline, or None when the connection ends first."""
         chunks = []
         while True:
-            more = receive()
+            more = connection.recv(1 << 20)
             if not more:
                 return None
             end = more.find(b"\n")
@@ -352,25 +351,9 @@ enum BoxShim {
         arrives. The command may have run then. It reads only the answer that sbd writes: a status from 0 to 255,
         both streams, and a boolean `interrupted`, which an older sbd leaves out.
         """
-        # Python can miss a signal that arrives just before a call blocks, and runs the handler only when the call ends.
-        # So each wait for sbd is short.
-        connection.settimeout(1)
-
-        def patient(call, argument):
-            """The call's result. It repeats a call that times out, for at most CLI_ANSWER_SECONDS."""
-            deadline = time.monotonic() + CLI_ANSWER_SECONDS
-            while True:
-                try:
-                    return call(argument)
-                except socket.timeout:
-                    if time.monotonic() > deadline:
-                        raise
-
-        left = memoryview(request)
-        while left:
-            # sendall doesn't tell how much it sent before a timeout.
-            left = left[patient(connection.send, left):]
-        line = read_answer(lambda: patient(connection.recv, 1 << 20))
+        connection.settimeout(CLI_ANSWER_SECONDS)
+        connection.sendall(request)
+        line = read_answer(connection)
         if line is None:
             raise RuntimeError("Switchboard on the Mac closed the connection before it answered")
         answer = json.loads(line.decode("utf-8"))

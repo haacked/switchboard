@@ -146,12 +146,18 @@ private final class ShimBench {
 
   /// The interpreter that python3 runs. A python3 from a version manager can run the interpreter as its child. A
   /// signal to that python3 doesn't reach the shim, and its exit status doesn't tell a signal from an exit.
-  private static let interpreter = findExecutable("python3").flatMap(interpreter(of:))
+  private static let interpreter = findExecutable("python3").flatMap { interpreter(of: $0) }
 
   /// The path that the python reports as its interpreter, or nil when the python doesn't run.
-  static func interpreter(of python: String) -> String? {
-    // -I leaves out the PYTHON* variables of the test run, such as an encoding for the output.
-    guard let result = try? runCommand(python, ["-I", "-c", "import sys; print(sys.executable)"]), result.status == 0
+  static func interpreter(
+    of python: String, environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> String? {
+    // PYTHONEXECUTABLE changes the path that Python reports, even with -I. A launcher can set other PYTHON* variables,
+    // which -I leaves out.
+    guard
+      let result = try? runCommand(
+        python, ["-I", "-c", "import sys; print(sys.executable)"],
+        env: environment.filter { !$0.key.hasPrefix("PYTHON") }), result.status == 0
     else { return nil }
     let path = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     return path.isEmpty ? nil : path
@@ -283,6 +289,8 @@ private final class ShimBench {
   func request(_ fd: Int32) throws -> JSON {
     var reader = UnixSocket.LineReader(fd: fd)
     let line = try #require(try reader.next(), "the shim closed the connection before it sent a request")
+    // Python misses a signal that arrives just before the shim's read blocks, until the read ends.
+    usleep(50_000)
     return try #require(JSON.parse(String(decoding: line, as: UTF8.self)), "the request is not JSON")
   }
 }
@@ -1021,7 +1029,6 @@ private let defaultSignals = """
     }
   }
 
-  /// The shim waits for sbd in steps of 1 s, so each row has a wait that is longer than one step.
   @Test(.timeLimit(.minutes(1)), arguments: [["ls"], ["new", "~/repo"]], [0, 1])
   func theShimReadsAnAnswerThatComesLateOrInPieces(argv: [String], firstPiece: Int) throws {
     try withBench { b in
@@ -1032,7 +1039,7 @@ private let defaultSignals = """
       let answer = Data((cliAnswer(status: 3, stdout: Data("made s1\n".utf8)) + "\n").utf8)
 
       try UnixSocket.write(fd, answer.prefix(firstPiece))
-      usleep(1_500_000)
+      usleep(300_000)
       try UnixSocket.write(fd, answer.dropFirst(firstPiece))
       let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after the answer")
 
@@ -1042,7 +1049,7 @@ private let defaultSignals = """
     }
   }
 
-  /// The request is larger than the socket's buffer, so the shim is still sending when a step of its wait ends.
+  /// The request is larger than the socket's buffer, so the shim waits for sbd while it sends.
   @Test(.timeLimit(.minutes(1)))
   func aRequestThatSbdReadsLateArrivesWhole() throws {
     try withBench { b in
@@ -1051,7 +1058,7 @@ private let defaultSignals = """
       let fd = try #require(b.accept())
       defer { close(fd) }
 
-      usleep(1_500_000)
+      usleep(300_000)
       let request = try b.request(fd)
       try b.answer(fd, cliAnswer(status: 0))
       let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after the answer")
@@ -1070,7 +1077,8 @@ private let defaultSignals = """
         argv,
         after: """
           import resource
-          resource.setrlimit(resource.RLIMIT_NOFILE, (4096, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+          hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+          resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, hard), hard))
           while os.dup(0) < 1023: pass
           """)
       let fd = try #require(b.accept())
@@ -1359,7 +1367,8 @@ private let defaultSignals = """
         .write(to: URL(fileURLWithPath: launcher))
       chmod(launcher, 0o755)
 
-      #expect(ShimBench.interpreter(of: launcher) == b.python)
+      let environment = ["PATH": "/usr/bin:/bin", "PYTHONEXECUTABLE": "/missing", "PYTHONIOENCODING": "utf-16"]
+      #expect(ShimBench.interpreter(of: launcher, environment: environment) == b.python)
       #expect(ShimBench.interpreter(of: "\(b.home)/missing") == nil)
     }
   }
@@ -1518,8 +1527,12 @@ private let defaultSignals = """
       defer { close(fd) }
       let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
 
-      for index in 0..<600 where run.running {
+      // The shim waits 2 s for stderr, so the test reads it well before that.
+      let stop = Date().addingTimeInterval(1)
+      var index = 0
+      while run.running && Date() < stop {
         kill(run.pid, signals[index % signals.count].value)
+        index += 1
         usleep(1_000)
       }
       let printed = lines(try #require(fifo.drain(), "the shim still holds stderr"))
