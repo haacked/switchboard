@@ -272,7 +272,7 @@ private final class OpenPopover: NSPopover {
 @MainActor
 private final class HoveredPane {
   let window: NSWindow
-  let view = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
+  let view = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
 
   /// `last` is text in the last row. SwiftTerm parses fed bytes on another thread, so this waits until it shows.
   init(rows: [String], last: String, loadBlockSources: @escaping BlockSourcesLoader) async {
@@ -280,17 +280,15 @@ private final class HoveredPane {
       contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = view
-    // The font of the Claude pane. The captured rows need 90 columns, or SwiftTerm wraps them.
-    view.terminal.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     view.showCopyButtons(loadBlockSources)
-    let rowCount = view.terminal.terminalDimensions.rows
+    let (columns, rowCount) = (view.terminal.terminalDimensions.cols, view.terminal.terminalDimensions.rows)
+    // SwiftTerm wraps the captured rows in fewer columns, and scrolls the first ones away in fewer rows.
+    #expect(columns >= 90 && rowCount >= rows.count)
     view.terminal.feed(text: rows.joined(separator: "\r\n"))
     await settle { view.terminal.visibleRowsText(0..<rowCount).contains { $0.contains(last) } }
   }
 
-  var cellHeight: CGFloat {
-    view.terminal.getOptimalFrameSize().height / CGFloat(view.terminal.terminalDimensions.rows)
-  }
+  var cellHeight: CGFloat { view.terminal.rowHeight }
 
   /// The top edge of `row` in the pane's coordinates. The terminal is not flipped, and SwiftTerm draws row 0 at the
   /// top of its bounds.

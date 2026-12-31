@@ -503,6 +503,11 @@ struct RGB: Equatable {
   }
 }
 
+extension TerminalView {
+  /// The height of a cell, which SwiftTerm keeps private.
+  var rowHeight: CGFloat { getOptimalFrameSize().height / CGFloat(terminalDimensions.rows) }
+}
+
 extension RGB {
   init(_ color: SwiftTerm.Color) {
     self.init(red: Double(color.red) / 65535, green: Double(color.green) / 65535, blue: Double(color.blue) / 65535)

@@ -274,7 +274,10 @@ import SwiftTerm
         CTFontGetGlyphsForCharacters(pane.font, &character, &glyph, 1)
         let scale = pane.window?.backingScaleFactor ?? 1
         let cell = (pane.font.advancement(forGlyph: NSGlyph(glyph)).width * scale).rounded() / scale
-        log("padded pane \(padded.bounds.width) cell \(cell)")
+        // SwiftTerm rounds the line height up to a whole point.
+        let font = pane.font
+        let row = ceil((font.ascender - font.descender + font.leading) * TerminalFont.lineHeight)
+        log("padded pane \(padded.bounds.width)x\(padded.bounds.height) cell \(cell)x\(row)")
       }
       log("done")
     }

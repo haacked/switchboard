@@ -35,13 +35,14 @@ struct TerminalPane: NSViewRepresentable {
   /// asks again when the paste is due, so it answers from the session's state at that moment.
   var insert: (() -> TerminalInsert?)? = nil
   var onInserted: (() -> Void)? = nil
+  @AppStorage(TerminalFont.familyKey) private var fontFamily = TerminalFont.systemFamily
+  @AppStorage(TerminalFont.sizeKey) private var fontSize = TerminalFont.defaultSize
 
   func makeCoordinator() -> Coordinator { Coordinator(onExit: onExit) }
 
   func makeNSView(context: Context) -> PaddedTerminalView {
     let padded = PaddedTerminalView(frame: .zero)
     let view = padded.terminal
-    view.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     // The font search can take half a second. The terminal gets the fallback once the search ends.
     Task { @MainActor [weak view] in
       if let fallback = await TerminalGlyphFallback.loadInstalled() { view?.glyphFallbackProvider = fallback }
@@ -59,6 +60,7 @@ struct TerminalPane: NSViewRepresentable {
   }
 
   func updateNSView(_ view: PaddedTerminalView, context: Context) {
+    view.font = TerminalFont(family: fontFamily, size: fontSize)
     view.onFocus = onFocus
     view.capture = capture
     view.wake = wake
@@ -121,21 +123,33 @@ struct TerminalCapture {
   func captures() -> Bool { hold() != nil }
 }
 
-/// Holds a terminal view inset from its left and right edges, and fills the inset with the terminal's
-/// background color. SwiftTerm computes columns and rows from its own frame, so the terminal sizes itself
-/// to the inset width. A drop anywhere on the view, including the margins and the copy button, pastes into the
-/// terminal, because AppKit's drag hit test skips subviews that register no drag types.
+/// Holds a terminal view inset from its edges, and fills the inset with the terminal's background color. SwiftTerm
+/// computes columns and rows from its own frame, so the terminal sizes itself to the inset area. A drop anywhere on the
+/// view, including the margins and the copy button, pastes into the terminal, because AppKit's drag hit test skips
+/// subviews that register no drag types.
 final class PaddedTerminalView: NSView {
-  static let horizontalPadding: CGFloat = 10
+  static let horizontalPadding: CGFloat = 18
+  static let verticalPadding: CGFloat = 14
 
   let terminal = ThemedTerminalView(frame: .zero)
   // SwiftTerm builds its mouse tracking area and its scroller hit test from its frame as if the frame were in
   // its own coordinates. The terminal therefore sits at the origin of this holder, and the holder is inset.
   private let holder = NSView()
 
+  /// SwiftTerm lays out its grid again and drops the selection each time its font is set, and SwiftUI sets this on
+  /// every update.
+  var font = TerminalFont() {
+    didSet {
+      guard font != oldValue else { return }
+      terminal.font = font.nsFont
+      copyOverlay?.scheduleRefresh()
+    }
+  }
+
   override init(frame: CGRect) {
     super.init(frame: frame)
     wantsLayer = true
+    terminal.font = font.nsFont
     holder.addSubview(terminal)
     addSubview(holder)
     placeTerminal()
@@ -442,12 +456,12 @@ final class PaddedTerminalView: NSView {
   }
 
   private func placeTerminal() {
-    let pad = Self.horizontalPadding
-    holder.frame = NSRect(x: pad, y: 0, width: max(0, bounds.width - 2 * pad), height: bounds.height)
+    let (x, y) = (Self.horizontalPadding, Self.verticalPadding)
+    holder.frame = NSRect(x: x, y: y, width: max(0, bounds.width - 2 * x), height: max(0, bounds.height - 2 * y))
     terminal.frame = holder.bounds
   }
 
-  // A click, drag, or scroll in the padding goes to the terminal, which clamps it to the nearest column.
+  // A click, drag, or scroll in the padding goes to the terminal, which clamps it to the nearest cell.
   override func hitTest(_ point: NSPoint) -> NSView? {
     let hit = super.hitTest(point)
     return hit === self || hit === holder ? terminal : hit
