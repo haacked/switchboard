@@ -36,6 +36,35 @@ public struct ExtensionManifest: Equatable, Sendable {
     }
   }
 
+  /// What sbd adds to its MCP requests. It isn't part of `Server`, because another `Server` ends the browser sign-in.
+  public struct Requests: Equatable, Sendable {
+    /// The tool that runs every tool that the manifest names, for a server that lists only this one.
+    public struct Command: Codable, Equatable, Sendable {
+      public let tool: String
+      /// The one argument of `tool`.
+      public let argument: String
+      public let prefix: String?
+
+      /// The arguments of the call of `tool` that runs `inner`. The command is one line.
+      public func arguments(running inner: String, _ args: JSON) -> JSON {
+        var json = args.text
+        // JSON leaves these line breaks as they are. They stand only inside strings, where the escape means the same.
+        for (character, escape) in [("\u{85}", "\\u0085"), ("\u{2028}", "\\u2028"), ("\u{2029}", "\\u2029")] {
+          json = json.replacingOccurrences(of: character, with: escape, options: .literal)
+        }
+        return [argument: .string([prefix, inner, json].compactMap { $0 }.joined(separator: " "))]
+      }
+    }
+
+    /// nil when the manifest names none. sbd then gives its own.
+    public let clientName: String?
+    /// The headers of every request, each with a template over settings.
+    public let headers: [String: String]
+    /// The headers that only the requests of a read have besides `headers`.
+    public let readHeaders: [String: String]
+    public let command: Command?
+  }
+
   public struct Setting: Equatable, Sendable {
     public let key: String
     public let label: String
@@ -134,6 +163,7 @@ public struct ExtensionManifest: Equatable, Sendable {
   /// The name of an SF Symbol. The app draws its own for a name that it doesn't have.
   public let icon: String
   public let server: Server
+  public let requests: Requests
   public let settings: [Setting]
   public let list: List
   let item: Item
@@ -161,10 +191,13 @@ public struct ExtensionManifest: Equatable, Sendable {
     let settings = try r.list("settings", max: 20).map { try Self.setting($0.value, at: $0.place) }
     try Self.requireDistinct(settings.map(\.key), at: "settings", "key")
     self.settings = settings
-    let server = try ManifestReader.read(try r.require("server"), at: "server") {
-      try Self.server(&$0, allowLoopback: allowLoopback)
+    let known = Known(settings)
+    let (server, requests) = try ManifestReader.read(try r.require("server"), at: "server") { r in
+      let server = try Self.server(&r, allowLoopback: allowLoopback)
+      return (server, try Self.requests(&r, server, known))
     }
     self.server = server
+    self.requests = requests
     let secrets = settings.filter(\.secret).map(\.key)
     if let key = server.apiKey?.setting {
       guard secrets == [key] else {
@@ -178,7 +211,6 @@ public struct ExtensionManifest: Equatable, Sendable {
       throw APIError("sessionMcp can't be true with the auth apiKey, because sbd never gives a session its API key")
     }
 
-    let known = Known(settings)
     list = try ManifestReader.read(try r.require("list"), at: "list") { try Self.list(&$0, known) }
     item = try ManifestReader.read(try r.require("item"), at: "item", Self.item)
     detail = try r.object("detail") { try Self.detail(&$0, known) }
@@ -210,6 +242,7 @@ public struct ExtensionManifest: Equatable, Sendable {
     link = try r.object("link") { try Link(&$0, item: known.forItem, hasHolder: hasHolder) }
     try r.finish()
     self.text = text
+    if requests.command != nil { try requireToolsForCommand() }
   }
 
   /// Why `id` can't name an extension, or nil. The id names the extension's folder, its Keychain item, and the branches
@@ -322,11 +355,11 @@ public struct ExtensionManifest: Equatable, Sendable {
     let auth = try r.text("auth")
     let key = try r.object("apiKey") { r in
       let header = try r.text("header", max: 100)
-      guard header.wholeMatch(of: #/[A-Za-z0-9_-]+/#) != nil, !ownedHeaders.contains(header.lowercased()) else {
+      guard isHeaderName(header), !ownedHeaders.contains(header.lowercased()) else {
         throw APIError("server.apiKey.header can't be \(header)")
       }
       let prefix = try r.optionalText("prefix", max: 40) ?? ""
-      guard prefix.utf8.allSatisfy({ (0x20...0x7E).contains($0) }) else {
+      guard isPrintableASCII(prefix) else {
         throw APIError("server.apiKey.prefix holds a character that isn't ASCII")
       }
       return Server.APIKey(header: header, prefix: prefix, setting: try r.text("setting"))
@@ -341,6 +374,69 @@ public struct ExtensionManifest: Equatable, Sendable {
     if signIn != nil, auth != "oauth" { throw APIError("server.oauth needs the auth oauth") }
     return Server(
       url: url, apiKey: key, oauth: auth == "oauth" ? signIn ?? .init(clientId: nil, callbackPort: nil) : nil)
+  }
+
+  private static func requests(_ r: inout ManifestReader, _ server: Server, _ known: Known) throws -> Requests {
+    // The headers that a set can't have, in lowercase, each with the reason.
+    var taken = Dictionary(uniqueKeysWithValues: ownedHeaders.map { ($0, "HTTP or MCP sets it") })
+    if let key = server.apiKey { taken[key.header.lowercased()] = "server.apiKey sets it" }
+    if server.oauth != nil { taken["authorization"] = "the sign-in sets it" }
+    return Requests(
+      clientName: try r.optionalText("clientName", max: 60),
+      headers: try headers(&r, "headers", known, &taken), readHeaders: try headers(&r, "readHeaders", known, &taken),
+      command: try r.object("command") { r in
+        Requests.Command(
+          tool: try r.text("tool"), argument: try r.text("argument"), prefix: try r.optionalText("prefix"))
+      })
+  }
+
+  /// The headers of one set. It adds them to `taken`, because a read sends both sets.
+  private static func headers(
+    _ r: inout ManifestReader, _ key: String, _ known: Known, _ taken: inout [String: String]
+  ) throws -> [String: String] {
+    let place = r.name(key)
+    let headers = try texts(&r, key, max: 500)
+    guard headers.count <= 10 else { throw APIError("\(place) holds more than 10 headers") }
+    for (name, value) in headers.sorted(by: { $0.key < $1.key }) {
+      guard isHeaderName(name) else {
+        throw APIError("\(place) has the header \(name), whose name isn't 1 to 100 letters, digits, _, or -")
+      }
+      if let why = taken.updateValue("\(place) has \(name)", forKey: name.lowercased()) {
+        throw APIError("\(place) can't have the header \(name), because \(why)")
+      }
+      guard isPrintableASCII(value) else {
+        throw APIError("\(place).\(name) holds a character that isn't printable ASCII")
+      }
+      try ManifestTemplate.check(value, known: known.settings, at: "\(place).\(name)")
+    }
+    return headers
+  }
+
+  /// These look at bytes, because a regex or a `Character` takes a letter such as the Kelvin sign for a K.
+  private static let nameBytes = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-".utf8)
+
+  private static func isHeaderName(_ text: String) -> Bool {
+    (1...100).contains(text.utf8.count) && text.utf8.allSatisfy(nameBytes.contains)
+  }
+
+  private static func isPrintableASCII(_ text: String) -> Bool {
+    text.utf8.allSatisfy { (0x20...0x7E).contains($0) }
+  }
+
+  /// Another character, such as a space, could end the tool's name inside the command.
+  private func requireToolsForCommand() throws {
+    var tools = [("list.tool", list.tool)]
+    if let detail { tools.append(("detail.tool", detail.tool)) }
+    tools += actions.enumerated().map { ("actions[\($0.offset)].tool", $0.element.tool) }
+    for event in LinkEvent.allCases {
+      tools += (link?.calls[event] ?? []).enumerated().map {
+        ("link.\(event.rawValue)[\($0.offset)].tool", $0.element.tool)
+      }
+    }
+    let allowed = Self.nameBytes.union(".".utf8)
+    for (place, tool) in tools where !tool.utf8.allSatisfy(allowed.contains) {
+      throw APIError("\(place) \(tool) can hold only letters, digits, _, -, and . with server.command")
+    }
   }
 
   private static func list(_ r: inout ManifestReader, _ known: Known) throws -> List {
@@ -402,11 +498,11 @@ public struct ExtensionManifest: Equatable, Sendable {
   }
 
   /// The key's object of texts, or an empty one when the manifest leaves the key out.
-  private static func texts(_ r: inout ManifestReader, _ key: String) throws -> [String: String] {
+  private static func texts(_ r: inout ManifestReader, _ key: String, max: Int = 200) throws -> [String: String] {
     guard let given = r.take(key) else { return [:] }
     guard let object = given.object else { throw APIError("\(r.name(key)) isn't an object") }
     return try object.reduce(into: [:]) {
-      $0[$1.key] = try ManifestReader.text($1.value, at: "\(r.name(key)).\($1.key)", max: 200)
+      $0[$1.key] = try ManifestReader.text($1.value, at: "\(r.name(key)).\($1.key)", max: max)
     }
   }
 
@@ -520,6 +616,29 @@ extension ExtensionManifest {
     try ManifestTemplate.expand(args, values)
   }
 
+  /// The headers of a request, filled in. It leaves out a header that names an optional setting without a value. It
+  /// throws when a required setting has none, and when a value would hold a character that a header can't.
+  public func headers(isRead: Bool, _ values: [String: String]) throws -> [String: String] {
+    let required = Known(settings).required
+    var filled: [String: String] = [:]
+    for (name, template) in requests.headers.merging(isRead ? requests.readHeaders : [:], uniquingKeysWith: { $1 })
+      .sorted(by: { $0.key < $1.key })
+    {
+      let missing = ManifestTemplate.placeholders(in: template).filter { values[$0] == nil }
+      if let setting = missing.intersection(required).min() {
+        throw APIError("the header \(name) needs {\(setting)}, which has no value")
+      }
+      guard missing.isEmpty else { continue }
+      let value = try ManifestTemplate.expand(template, values)
+      guard Self.isPrintableASCII(value) else {
+        throw APIError(
+          "the header \(name) can hold only printable ASCII, and a setting in \(template) has another character")
+      }
+      filled[name] = value
+    }
+    return filled
+  }
+
   /// The branch of a session on the item, or nil when the manifest has no template or the template gives no letters or
   /// digits. A branch whose last part would start with a digit gets the source's id in front, because
   /// `Issues.branchNumber` reads such a number as an issue.
@@ -559,7 +678,9 @@ extension ExtensionManifest {
         .init(use: .action(title: $0.title, confirmed: $0.confirm != nil), tool: $0.tool, args: $0.args)
       } + links,
       prompt: prompt, startToken: link?.startToken?.text, linkSources: linkSources, signIn: server.oauth,
-      sessionServer: sessionMcp ? true : nil)
+      sessionServer: sessionMcp ? true : nil, clientName: requests.clientName,
+      headers: requests.headers.isEmpty ? nil : requests.headers,
+      readHeaders: requests.readHeaders.isEmpty ? nil : requests.readHeaders, command: requests.command)
   }
 }
 
@@ -617,6 +738,14 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   public var signIn: ExtensionManifest.Server.SignIn?
   /// true when a session gets the server, else nil. A false would change the hash of every stored approval.
   public var sessionServer: Bool?
+  /// nil when sbd gives its own name.
+  public var clientName: String?
+  /// The headers of every request, as the manifest writes them. nil without one.
+  public var headers: [String: String]?
+  /// The headers that only a read has besides `headers`. nil without one.
+  public var readHeaders: [String: String]?
+  /// The tool that runs the tools of `reads` and `writes`, or nil when sbd calls them itself.
+  public var command: ExtensionManifest.Requests.Command?
 
   /// The SHA-256 of the set, as 64 hex digits. The set holds only what the manifest says, because a change in sbd's own
   /// words would ask every user for the approval again.

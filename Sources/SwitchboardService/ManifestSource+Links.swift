@@ -94,7 +94,7 @@ extension ManifestSource {
     let call = calls[at.done]
     let answer: JSON
     do {
-      answer = try send(call, link.values ?? [:], at)
+      answer = try send(call, link.values ?? [:], at, link)
     } catch let unknown as LinkUnknown {
       throw LinkUnknown(
         underlying: APIError(
@@ -133,7 +133,7 @@ extension ManifestSource {
     // The record still has the progress of a list of calls that an update replaced.
     let triedBefore = link.progress.map { $0.step == at.step && ($0.done > 0 || $0.unsure) } ?? false
     if givesBack, let why = try changeSinceStart(link, triedBefore: triedBefore) { return .left(why) }
-    _ = try send(calls[at.done], values, at)
+    _ = try send(calls[at.done], values, at, link)
     return at.done + 1 == calls.count ? .done() : .partly()
   }
 
@@ -155,30 +155,42 @@ extension ManifestSource {
     if isRetired { throw LinkBlocked(why: "\(manifest.id) was changed, turned off, or removed meanwhile") }
   }
 
-  /// The values that the link started with. A setting that the manifest of the start didn't have gets its value of now.
+  /// The values for the arguments of the link's calls, and not for their headers. A setting that the manifest of the
+  /// start didn't have gets its value of now.
   private func values(of link: ItemLink) -> [String: String] {
     ExtensionManifest.values(settings: installed.settings).merging(link.values ?? [:]) { $1 }
   }
 
   /// Every tool call of a link goes through here. `body` makes the call with `ask`. The extension can change while an
   /// earlier call or the handshake runs, so `ask` checks right before the call that this source is still the current one.
+  ///
+  /// The headers can name where the server keeps the item, such as a project, so only the link's own values fill them
+  /// in. It throws `LinkBlocked` when they can't fill in every header of a read and of a write.
   private func answer(
-    _ tool: String, _ args: JSON, rerun: Bool = false, _ body: (() throws -> JSON) throws -> JSON
+    _ tool: String, _ args: JSON, of link: ItemLink, isRead: Bool, _ body: (() throws -> JSON) throws -> JSON
   ) throws -> JSON {
-    try connected(rerun: rerun) { connection in
+    let values = link.values ?? [:]
+    do {
+      _ = try manifest.headers(isRead: true, values)
+    } catch {
+      throw LinkBlocked(why: "\(error). The headers get only values from the start, so sbd sends nothing")
+    }
+    return try connected(isRead: isRead, values) { ask in
       try body {
         try requireCurrent()
-        return try connection.answer(tool, args)
+        return try ask(tool, args)
       }
     }
   }
 
   /// Runs the call and returns its answer. A refusal after a try whose result is unknown means that the earlier try
   /// worked, such as "already linked".
-  private func send(_ call: Call, _ values: [String: String], _ at: ItemLink.Progress) throws -> JSON {
+  private func send(
+    _ call: Call, _ values: [String: String], _ at: ItemLink.Progress, _ link: ItemLink
+  ) throws -> JSON {
     var gotUnauthorized = false
     do {
-      return try answer(call.tool, ExtensionManifest.arguments(call.args, values)) { ask in
+      return try answer(call.tool, ExtensionManifest.arguments(call.args, values), of: link, isRead: false) { ask in
         do {
           return try ask()
         } catch MCPError.notJSON(_, let text) {
@@ -224,7 +236,7 @@ extension ManifestSource {
     // A value that the link lacks never comes, so an error here would make sbd try for ever.
     guard let detail = manifest.detail, let args = try? ExtensionManifest.arguments(detail.args, values(of: link))
     else { return nil }
-    let answer = try answer(detail.tool, args, rerun: true) { try $0() }
+    let answer = try answer(detail.tool, args, of: link, isRead: true) { try $0() }
     return manifest.mark(id: link.itemId, answer: answer)
   }
 

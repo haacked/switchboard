@@ -38,10 +38,11 @@ final class MCPConnection {
     }
   }
 
-  /// Calls the tool and returns its raw result. A result with `isError` throws.
-  func callTool(_ name: String, _ arguments: JSON) throws -> JSON {
+  /// Calls the tool and returns its raw result. A result with `isError` throws, and the error names `inner` when the
+  /// tool only runs that one.
+  func callTool(_ name: String, _ arguments: JSON, running inner: String? = nil) throws -> JSON {
     let result = try request("tools/call", MCPClient.toolCall(name: name, arguments: arguments))
-    return try MCPClient.checked(result, tool: name)
+    return try MCPClient.checked(result, tool: inner ?? name)
   }
 
   /// Calls the tool and returns its answer, which `MCPClient.answer(of:tool:)` reads from the result.

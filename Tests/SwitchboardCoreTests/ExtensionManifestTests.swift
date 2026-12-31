@@ -91,6 +91,12 @@ private let linkJSON: JSON = [
 /// `fullManifest` has a pinned hash, so it can't hold the `link`.
 private let linkedManifest = fullManifest.replacing(["link"], with: linkJSON)
 
+/// The full manifest with every key of `server` that says how sbd talks to it.
+private let transportManifest = fullManifest.replacing(["server", "clientName"], with: "Acme Desk")
+  .replacing(["server", "headers"], with: ["X-Project": "{setting.team}", "X-Mode": "cli"])
+  .replacing(["server", "readHeaders"], with: ["X-Read-Only": "true"])
+  .replacing(["server", "command"], with: ["tool": "exec", "argument": "command", "prefix": "call --json"])
+
 /// The keys of `link` that hold calls.
 private let linkEvents = [
   "start", "takeover", "pullRequest", "endWithPullRequest", "endMerged", "endWithoutPullRequest",
@@ -266,6 +272,7 @@ private func expectRefused(
     let linkPlaces: [(String, [ManifestStep])] =
       [("link", ["link"])] + linkEvents.map { ("a call in link.\($0)", ["link", .key($0), 0]) }
     return places.map { change($0, $1, in: fullManifest) } + linkPlaces.map { change($0, $1, in: linkedManifest) }
+      + [change("server.command", ["server", "command"], in: transportManifest)]
 
     func change(_ name: String, _ path: [ManifestStep], in base: JSON) -> ManifestChange {
       // The error names the key and the closest key of an object above it.
@@ -628,6 +635,256 @@ private func expectRefused(
 
   @Test func anAPIKeyServerCanSayThatSessionsDoNotGetIt() throws {
     #expect(try !decode(fullManifest.replacing(["sessionMcp"], with: false)).sessionMcp)
+  }
+}
+
+// MARK: Headers, the client name, and the command tool
+
+@Suite struct ExtensionManifestServerTests {
+  static let headerSets = ["headers", "readHeaders"]
+
+  /// `transportManifest` with only these headers in the set.
+  private func manifest(_ set: String, _ headers: [String: JSON]) -> JSON {
+    transportManifest.replacing(["server", .key(set)], with: .object(headers))
+  }
+
+  private static func headers(_ count: Int) -> [String: JSON] {
+    Dictionary(uniqueKeysWithValues: (0..<count).map { ("X-Extra-\($0)", "1") })
+  }
+
+  // MARK: Accepted
+
+  static let accepted: [ManifestChange] = [
+    .init("every key of the transport", ["version"], "2.0.0", in: transportManifest),
+    .init("only a client name", ["server", "clientName"], "Acme Desk", in: smallManifest),
+    .init("only headers", ["server", "headers"], ["X-Mode": "cli"], in: smallManifest),
+    .init("only headers of reads", ["server", "readHeaders"], ["X-Mode": "cli"], in: smallManifest),
+    .init(
+      "only a command", ["server", "command"], ["tool": "exec", "argument": "command", "prefix": "call --json"],
+      in: smallManifest),
+    .init("headers beside a browser sign-in", ["server", "headers"], ["X-Mode": "cli"], in: oauthManifest),
+  ]
+
+  @Test(arguments: accepted)
+  func aTransportInsideTheRulesDecodes(_ change: ManifestChange) throws {
+    #expect(try decode(change.manifest()).id == "acme.tickets")
+  }
+
+  @Test(
+    arguments: headerSets,
+    ["cli", "{setting.team}", "team {setting.team}/{setting.region}", "{setting.region}", "!\"#$%&'()*+,-./:;<=>?@~"])
+  func aHeadersValueCanHoldPrintableASCIIAndSettings(_ set: String, _ value: String) throws {
+    #expect(try decode(manifest(set, ["X-Extra": .string(value)])).id == "acme.tickets")
+  }
+
+  @Test(arguments: headerSets) func aValueOf500CharactersDecodesAndALongerOneIsRefused(_ set: String) throws {
+    let longest = String(repeating: "x", count: 500)
+
+    #expect(try decode(manifest(set, ["X-Extra": .string(longest)])).id == "acme.tickets")
+    expectRefused(manifest(set, ["X-Extra": .string(longest + "x")]), naming: ["server.\(set).X-Extra", "500"])
+  }
+
+  /// An empty object adds nothing to approve.
+  @Test(arguments: headerSets) func noHeadersInASetKeepTheHash(_ set: String) throws {
+    let empty = smallManifest.replacing(["server", .key(set)], with: [:])
+    let hash = try decode(empty).permissions.hash
+
+    #expect(try hash == decode(smallManifest).permissions.hash)
+  }
+
+  @Test func aClientNameOf60CharactersAndACommandWithoutAPrefixDecode() throws {
+    let name = String(repeating: "x", count: 60)
+
+    let named = try decode(transportManifest.replacing(["server", "clientName"], with: .string(name)))
+    let bare = try decode(transportManifest.replacing(["server", "command", "prefix"], with: nil))
+
+    #expect(named.requests.clientName == name)
+    let command = try #require(bare.requests.command)
+    #expect(command.arguments(running: "close_ticket", ["key": "T-1"]) == ["command": #"close_ticket {"key":"T-1"}"#])
+  }
+
+  /// JSON leaves these line breaks unescaped, and a command is one line.
+  @Test(arguments: ["\u{85}", "\u{2028}", "\u{2029}", "\n", "\r\n", "\u{B}", "\u{C}"])
+  func aCommandIsOneLineWhateverTheArgumentsHold(_ lineBreak: String) throws {
+    let args: JSON = ["no\(lineBreak)te": [.string("a\(lineBreak)b\\u2028")]]
+    let command = try #require(try decode(transportManifest).requests.command)
+
+    let text = try #require(command.arguments(running: "close_ticket", args)["command"]?.string)
+
+    let start = "call --json close_ticket "
+    try #require(text.hasPrefix(start))
+    #expect(text.split(omittingEmptySubsequences: false) { $0.isNewline }.count == 1)
+    #expect(JSON.parse(String(text.dropFirst(start.count))) == args)
+  }
+
+  // MARK: Filled in
+
+  /// `region` is the optional setting.
+  @Test func aHeaderIsLeftOutOnlyWithoutAnOptionalSetting() throws {
+    let headers: JSON = ["X-Team": "{setting.team}", "X-Both": "{setting.team}/{setting.region}"]
+    let manifest = try decode(transportManifest.replacing(["server", "headers"], with: headers))
+
+    #expect(
+      try manifest.headers(isRead: true, ["setting.team": "infra"]) == ["X-Team": "infra", "X-Read-Only": "true"])
+    #expect(
+      try manifest.headers(isRead: false, ["setting.team": "infra", "setting.region": "{setting.team}"])
+        == ["X-Team": "infra", "X-Both": "infra/{setting.team}"])
+    let error = #expect(throws: APIError.self) {
+      try manifest.headers(isRead: false, ["setting.region": "north"])
+    }
+    #expect(error?.description.contains("{setting.team}") == true)
+  }
+
+  @Test(arguments: headerSets) func tenHeadersDecode(_ set: String) throws {
+    #expect(try decode(manifest(set, Self.headers(10))).id == "acme.tickets")
+  }
+
+  // MARK: Refused headers
+
+  @Test(arguments: headerSets) func anEleventhHeaderIsRefused(_ set: String) {
+    expectRefused(manifest(set, Self.headers(11)), naming: ["server.\(set)", "10"])
+  }
+
+  @Test(
+    arguments: headerSets,
+    [
+      "Accept", "Content-Type", "Content-Length", "Host", "Connection", "Transfer-Encoding", "Mcp-Session-Id",
+      "MCP-Protocol-Version", "host", "CONTENT-TYPE",
+    ])
+  func aHeaderThatHTTPOrMCPOwnsIsRefused(_ set: String, _ header: String) {
+    expectRefused(manifest(set, [header: "x"]), naming: ["server.\(set)", header])
+  }
+
+  @Test(arguments: headerSets, ["X-Acme-Key", "x-acme-key"])
+  func theHeaderOfTheAPIKeyIsRefused(_ set: String, _ header: String) {
+    expectRefused(manifest(set, [header: "x"]), naming: ["server.\(set)", header])
+  }
+
+  /// The sign-in's token goes there.
+  @Test(arguments: headerSets, ["Authorization", "AUTHORIZATION"])
+  func theHeaderOfTheBrowserSignInIsRefused(_ set: String, _ header: String) {
+    expectRefused(
+      oauthManifest.replacing(["server", .key(set)], with: [header: "x"]), naming: ["server.\(set)", header])
+  }
+
+  @Test(arguments: headerSets) func oneNameInTwoCasesIsRefused(_ set: String) {
+    expectRefused(manifest(set, ["X-Extra": "1", "x-extra": "2"]), naming: ["server.\(set)", "x-extra"])
+  }
+
+  /// A read sends both sets, so one of the two values would win.
+  @Test(arguments: ["X-Mode", "x-mode"]) func oneNameInBothSetsIsRefused(_ header: String) {
+    expectRefused(manifest("readHeaders", [header: "x"]), naming: ["X-Mode"])
+  }
+
+  static let badNames = [
+    Named("empty", ""), Named("a space", "X Extra"), Named("a colon", "X-Extra:"), Named("an accent", "X-\u{C9}tra"),
+    Named("a line break", "X-Extra\r\nX-Other"), Named("an invisible character", "X-Extra\u{200B}"),
+    Named("a Kelvin sign", "X-\u{212A}ey"),
+  ]
+
+  @Test(arguments: headerSets, badNames)
+  func aNameThatNoHeaderCanHaveIsRefused(_ set: String, _ name: Named<String>) {
+    expectRefused(manifest(set, [name.value: "x"]), naming: ["server.\(set)"])
+  }
+
+  static let badValues: [Named<JSON>] = [
+    Named("an accent", "caf\u{E9}"), Named("a line feed", "a\nX-Other: b"), Named("a line break", "a\r\nX-Other: b"),
+    Named("a tab", "a\tb"), Named("a delete", "a\u{7F}b"), Named("an invisible character", "a\u{200B}b"),
+    Named("a full-width digit", "\u{FF11}"), Named("an accent beside a setting", "{setting.team}\u{E9}"),
+    Named("no text", ""), Named("a number", 7), Named("true", true), Named("null", .null), Named("a list", ["x"]),
+  ]
+
+  @Test(arguments: headerSets, badValues)
+  func aValueThatIsNotPrintableASCIIIsRefused(_ set: String, _ value: Named<JSON>) {
+    expectRefused(manifest(set, ["X-Extra": value.value]), naming: ["server.\(set)", "X-Extra"])
+  }
+
+  /// `token` is the secret setting. A header is filled in for calls that are about no item.
+  @Test(arguments: headerSets, ["setting.token", "setting.ghost", "item.id", "session.name", "link.token", "surprise"])
+  func aPlaceholderThatIsNotAPlainSettingIsRefused(_ set: String, _ name: String) {
+    expectRefused(manifest(set, ["X-Extra": .string("x {\(name)}")]), naming: [name])
+  }
+
+  @Test(arguments: headerSets, ["X-Mode: cli", ["X-Mode"], .null, 7] as [JSON])
+  func headersThatAreNotAnObjectAreRefused(_ set: String, _ value: JSON) {
+    expectRefused(transportManifest.replacing(["server", .key(set)], with: value), naming: ["server.\(set) isn't"])
+  }
+
+  // MARK: The client name and the command
+
+  static let refused: [ManifestChange] = [
+    .init(
+      "a client name that is a number", ["server", "clientName"], 7, names: ["server.clientName isn't text"],
+      in: transportManifest),
+    .init(
+      "an empty client name", ["server", "clientName"], "", names: ["server.clientName needs"], in: transportManifest),
+    .init(
+      "a client name of 61 characters", ["server", "clientName"], .string(String(repeating: "x", count: 61)),
+      names: ["server.clientName needs", "60"], in: transportManifest),
+    .init(
+      "an empty prefix", ["server", "command", "prefix"], "", names: ["server.command.prefix"],
+      in: transportManifest),
+    .init(
+      "a client name of two lines", ["server", "clientName"], "Acme\nDesk", names: ["server.clientName needs"],
+      in: transportManifest),
+    .init(
+      "a client name with an invisible character", ["server", "clientName"], "Acme\u{200B}",
+      names: ["server.clientName needs"], in: transportManifest),
+    .init(
+      "a command that is text", ["server", "command"], "exec", names: ["server.command isn't"], in: transportManifest),
+    .init(
+      "a command without a tool", ["server", "command", "tool"], nil, names: ["server.command.tool"],
+      in: transportManifest),
+    .init(
+      "a command without an argument", ["server", "command", "argument"], nil, names: ["server.command.argument"],
+      in: transportManifest),
+    .init(
+      "a prefix of two lines", ["server", "command", "prefix"], "call\n--json", names: ["server.command.prefix"],
+      in: transportManifest),
+    .init(
+      "a prefix that is a number", ["server", "command", "prefix"], 7, names: ["server.command.prefix"],
+      in: transportManifest),
+  ]
+
+  @Test(arguments: refused)
+  func aTransportThatBreaksARuleIsRefusedByName(_ change: ManifestChange) throws {
+    expectRefused(try change.manifest(), naming: change.named)
+  }
+
+  /// Every place that names an inner tool.
+  static let toolPlaces: [Named<[ManifestStep]>] =
+    [
+      Named("the list", ["list", "tool"]), Named("the detail", ["detail", "tool"]),
+      Named("an action", ["actions", 1, "tool"]), Named("the link's second call", ["link", "pullRequest", 1, "tool"]),
+    ] + linkEvents.map { Named("link.\($0)", ["link", .key($0), 0, "tool"]) }
+
+  static let linkedTransport = transportManifest.replacing(["link"], with: linkJSON)
+
+  /// Each of these would end the tool's name in the command, or start its arguments.
+  @Test(
+    arguments: toolPlaces,
+    [
+      "close ticket", "close\"ticket", "close/ticket", "close{x}", "close;ticket", "cl\u{F4}se", "close\u{FF11}",
+      "{item.id}",
+    ])
+  func aToolNameThatWouldBreakTheCommandIsRefused(_ place: Named<[ManifestStep]>, _ tool: String) {
+    let json = Self.linkedTransport.replacing(place.value, with: .string(tool))
+
+    expectRefused(json, naming: [tool])
+  }
+
+  @Test(arguments: toolPlaces)
+  func aToolNameOfPlainCharactersIsAcceptedWithACommand(_ place: Named<[ManifestStep]>) throws {
+    let json = Self.linkedTransport.replacing(place.value, with: "Close-ticket_2.v1")
+
+    #expect(try decode(json).id == "acme.tickets")
+  }
+
+  @Test(arguments: toolPlaces)
+  func anyToolNameIsAcceptedWithoutACommand(_ place: Named<[ManifestStep]>) throws {
+    let json = linkedManifest.replacing(place.value, with: "close ticket/2")
+
+    #expect(try decode(json).id == "acme.tickets")
   }
 }
 
@@ -1100,6 +1357,24 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("no port", ["server", "oauth", "callbackPort"], nil, in: oauthManifest),
     .init("the session's server without a sign-in", ["sessionMcp"], true, in: smallManifest),
     .init("the session's server with a sign-in", ["sessionMcp"], true, in: oauthManifest),
+    .init("a new client name", ["server", "clientName"], "Acme Desk"),
+    .init("another client name", ["server", "clientName"], "Acme Phone", in: transportManifest),
+    .init("no client name", ["server", "clientName"], nil, in: transportManifest),
+    .init("new headers", ["server", "headers"], ["X-Mode": "cli"]),
+    .init("a header's value", ["server", "headers", "X-Project"], "{setting.region}", in: transportManifest),
+    .init("one more header", ["server", "headers", "X-Extra"], "1", in: transportManifest),
+    .init("one header less", ["server", "headers", "X-Mode"], nil, in: transportManifest),
+    .init("no headers", ["server", "headers"], nil, in: transportManifest),
+    .init("new headers of reads", ["server", "readHeaders"], ["X-Read-Only": "true"]),
+    .init("the value of a read's header", ["server", "readHeaders", "X-Read-Only"], "false", in: transportManifest),
+    .init("one more header of reads", ["server", "readHeaders", "X-Extra"], "1", in: transportManifest),
+    .init("no headers of reads", ["server", "readHeaders"], nil, in: transportManifest),
+    .init(
+      "a new command", ["server", "command"], ["tool": "exec", "argument": "command", "prefix": "call --json"]),
+    .init("the command's tool", ["server", "command", "tool"], "shell", in: transportManifest),
+    .init("the command's argument", ["server", "command", "argument"], "line", in: transportManifest),
+    .init("the command's prefix", ["server", "command", "prefix"], "call --force", in: transportManifest),
+    .init("no command", ["server", "command"], nil, in: transportManifest),
     .init("a link", ["link"], linkJSON),
     .init("no link", ["link"], nil, in: linkedManifest),
     .init(
@@ -1129,6 +1404,14 @@ enum TemplatePlace: String, CaseIterable, Sendable {
 
   @Test func theHashChangesWithTheSignInKind() throws {
     #expect(try hash(withKey) != hash(smallManifest))
+  }
+
+  /// The names and values stay, and only the requests that carry the header change.
+  @Test func theHashChangesWhenAHeaderMovesFromReadsToEveryRequest() throws {
+    let base = fullManifest.replacing(["server", "readHeaders"], with: ["X-Read-Only": "true"])
+    let moved = fullManifest.replacing(["server", "headers"], with: ["X-Read-Only": "true"])
+
+    #expect(try hash(moved) != hash(base))
   }
 
   @Test func theHashChangesWhenTwoActionsSwapTheirTools() throws {
@@ -1181,7 +1464,10 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(try ExtensionManifest(text: fullManifest.prettyText).permissions.hash == hash(fullManifest))
   }
 
-  @Test(arguments: [Named("without a link", fullManifest), Named("with a link", linkedManifest)])
+  @Test(arguments: [
+    Named("without a link", fullManifest), Named("with a link", linkedManifest),
+    Named("with headers, a client name, and a command", transportManifest),
+  ])
   func permissionsKeepTheirHashThroughJSON(_ manifest: Named<JSON>) throws {
     let permissions = try decode(manifest.value).permissions
 
@@ -1251,6 +1537,33 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     let lines = try decode(fullManifest).permissions.lines
 
     #expect(lines.contains { $0.contains(text) }, "\(lines)")
+  }
+
+  @Test(arguments: [
+    ["Acme Desk"], ["X-Project", "{setting.team}"], ["X-Mode", "cli"], ["X-Read-Only", "true"],
+    ["exec", "command", "call --json"],
+  ])
+  func aLineShowsEachPartOfTheTransport(_ texts: [String]) throws {
+    let lines = try decode(transportManifest).permissions.lines
+
+    #expect(lines.contains { line in texts.allSatisfy { line.contains($0) } }, "\(lines)")
+  }
+
+  /// A header of the reads that reads like one of every request would hide which calls lack it.
+  @Test func theLinesTellTheHeadersOfReadsFromTheOthers() throws {
+    let inReads = fullManifest.replacing(["server", "readHeaders"], with: ["X-Mode": "cli"])
+    let inAll = fullManifest.replacing(["server", "headers"], with: ["X-Mode": "cli"])
+
+    #expect(try decode(inReads).permissions.lines != decode(inAll).permissions.lines)
+  }
+
+  /// The user approves the inner tools, because the outer one is the same for every call.
+  @Test func theCallsOfAManifestWithACommandNameTheirInnerTools() throws {
+    let plain = try decode(fullManifest).permissions
+    let wrapped = try decode(transportManifest).permissions
+
+    #expect(wrapped.reads == plain.reads)
+    #expect(wrapped.writes == plain.writes)
   }
 
   @Test func theLinesShowEachCallsArgumentsAndThePrompt() throws {

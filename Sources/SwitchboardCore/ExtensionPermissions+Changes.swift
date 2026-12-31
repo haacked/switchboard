@@ -5,6 +5,9 @@ extension ExtensionPermissions {
   enum Row: Encodable, Equatable, Sendable {
     case server(String)
     case signIn(keyHeader: String?, browser: ExtensionManifest.Server.SignIn?)
+    case clientName(String)
+    case header(name: String, value: String)
+    case command(ExtensionManifest.Requests.Command)
     /// `takesOver` is true for a call that sbd also makes when the user takes an item over from its holder.
     case call(Call, takesOver: Bool)
     case sessionServer(signsIn: Bool)
@@ -28,6 +31,13 @@ extension ExtensionPermissions {
       case .signIn(nil, let signIn?):
         "in the browser" + (signIn.clientId.map { ", as the client \($0)" } ?? "")
           + (signIn.callbackPort.map { ", with the callback port \($0)" } ?? "")
+      case .clientName(let name): name
+      case .header(let name, let value): "\(name): \(value)"
+      case .command(let command):
+        "each tool below runs through \(JSON.string(command.tool).text), whose argument "
+          + "\(JSON.string(command.argument).text) is "
+          + (command.prefix.map { "\(JSON.string($0).text), the tool's name, and its arguments" }
+            ?? "the tool's name and its arguments")
       case .call(let call, let takesOver):
         "\(call.tool) \(call.args.text), when \(call.use.text)"
           + (takesOver ? ", or you take one over from its holder" : "")
@@ -51,9 +61,10 @@ extension ExtensionPermissions {
     fileprivate var lines: [String] {
       switch rows.first {
       case nil: return [empty.map { "\(title): \($0)" } ?? "\(title):"]
-      case .server, .signIn, .sessionServer, .startToken: return rows.map { "\(title): \($0.text)" }
+      case .server, .signIn, .clientName, .command, .sessionServer, .startToken:
+        return rows.map { "\(title): \($0.text)" }
       case .prompt(let prompt): return ["\(title):"] + prompt.split(separator: "\n").map { "  \($0)" }
-      case .call, .source: return ["\(title):"] + rows.map { "  \($0.text)" }
+      case .header, .call, .source: return ["\(title):"] + rows.map { "  \($0.text)" }
       }
     }
   }
@@ -68,9 +79,18 @@ extension ExtensionPermissions {
     func places(_ sources: [String: String]) -> [Row] {
       sources.sorted { $0.key < $1.key }.map { .source(place: $0.key, value: $0.value) }
     }
+    func headerRows(_ headers: [String: String]) -> [Row] {
+      headers.sorted { $0.key < $1.key }.map { .header(name: $0.key, value: $0.value) }
+    }
     var sections = [
       Section(title: "server", rows: [.server(server)]),
       Section(title: "sign-in", rows: [.signIn(keyHeader: keyHeader, browser: signIn)]),
+    ]
+    if let clientName { sections.append(Section(title: "client name", rows: [.clientName(clientName)])) }
+    if let headers { sections.append(Section(title: "headers of every request", rows: headerRows(headers))) }
+    if let readHeaders { sections.append(Section(title: "headers of every read", rows: headerRows(readHeaders))) }
+    if let command { sections.append(Section(title: "command tool", rows: [.command(command)])) }
+    sections += [
       Section(title: "tools that read", rows: calls(reads)),
       Section(title: "tools that write", rows: calls(writes), empty: "none"),
     ]

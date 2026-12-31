@@ -715,6 +715,113 @@ import os
     #expect(b.calls("drop_ticket") == [["key": "T-1", "url": "https://tickets.example.com/T-1", "team": "infra"]])
   }
 
+  /// The tracker keeps a claim in the project that the headers name, so a give-back with the settings of now would miss
+  /// it. The region had no value at the start.
+  @Test func anEndSendsTheHeadersOfTheStartAndReadsInASessionOfItsOwn() throws {
+    let b = try ExtensionBench()
+    b.fake.takesCommands = true
+    let server = b.server([
+      "headers": ["X-Team": "{setting.team}", "X-Region": "{setting.region}"], "readHeaders": ["X-Read-Only": "true"],
+      "command": ExtensionBench.command,
+    ])
+    let settings: JSON = [
+      ["key": "team", "label": "Team", "type": "string"],
+      ["key": "region", "label": "Region", "type": "string", "optional": true],
+    ]
+    try b.add(b.withLink.merging(["server": server, "settings": settings]) { $1 })
+    _ = try b.ext(["set", ExtensionBench.id, "team=infra"])
+    let s = try linked(b)
+    let readsOfTheStart = b.fake.connections(calling: "read_ticket").count
+    _ = try b.ext(["set", ExtensionBench.id, "team=ops"])
+    _ = try b.ext(["set", ExtensionBench.id, "region=north"])
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+    try #require(try b.list("--refresh").error == nil)
+
+    func values(_ header: String, _ sessions: [[HTTPMessage]]) -> Set<String?> {
+      Set(sessions.joined().map { $0.headers[header] })
+    }
+    let reads = b.fake.connections(calling: "read_ticket")
+    let writes = b.fake.connections(calling: "take_ticket") + b.fake.connections(calling: "drop_ticket")
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "claim": "C-1"]])
+    try #require(readsOfTheStart > 0 && reads.count > readsOfTheStart, "the give-back depends on a read")
+    #expect(writes.count == 2)
+    #expect(!writes.joined().contains { $0.body?.text.contains("read_ticket") == true })
+    for sessions in [reads, writes] {
+      #expect(values("x-team", sessions) == ["infra"])
+      #expect(values("x-region", sessions) == [nil])
+    }
+    #expect(values("x-read-only", reads) == ["true"])
+    #expect(values("x-read-only", writes) == [nil])
+    let now = try #require(b.fake.connections(calling: "list_tickets").last)
+    #expect(values("x-team", [now]) == ["ops"])
+    #expect(values("x-region", [now]) == ["north"])
+  }
+
+  /// An approved update adds a header. The start stored no value for its setting, or one with a letter outside ASCII.
+  /// The user has a good value now, but the item can be in the place that the start's value names.
+  @Test(arguments: ["no value", "another letter"])
+  func anEndWaitsWhenAHeaderHasNoGoodValueFromTheStart(_ stored: String) throws {
+    let b = try ExtensionBench()
+    let settings: JSON = [["key": "team", "label": "Team", "type": "string"]]
+    let isStored = stored == "another letter"
+    try b.add(isStored ? b.withLink.merging(["settings": settings]) { $1 } : b.withLink)
+    if isStored { _ = try b.ext(["set", ExtensionBench.id, "team=gro\u{DF}"]) }
+    let s = try linked(b)
+    let server = b.server(["headers": ["X-Team": "{setting.team}"]])
+    try b.add(b.withLink.merging(["server": server, "settings": settings]) { $1 })
+    _ = try b.ext(["set", ExtensionBench.id, "team=ops"])
+    let before = b.linkCalls
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForBlock()
+
+    #expect(b.linkCalls == before)
+    #expect(try b.records().map { $0["state"] } == ["ending"])
+    #expect(b.waits(of: 30) == 0, "a blocked link is no failed call")
+    let log = try String(contentsOfFile: b.sbd.home.log, encoding: .utf8)
+    #expect(log.contains("X-Team") && log.contains("{setting.team}"))
+
+    try b.add(b.withLink)
+    try b.waitForNoRecord()
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "claim": "C-1"]])
+  }
+
+  /// The call about a PR has no read before it, and it doesn't send the headers of reads.
+  @Test func aCallAboutAPRWaitsWhenOnlyAHeaderOfReadsHasNoValue() throws {
+    let b = try bench(github: true)
+    let s = try linked(b)
+    let server = b.server(["readHeaders": ["X-Team": "{setting.team}"]])
+    let settings: JSON = [["key": "team", "label": "Team", "type": "string"]]
+    try b.add(b.withLink.merging(["server": server, "settings": settings]) { $1 })
+    _ = try b.ext(["set", ExtensionBench.id, "team=ops"])
+
+    try b.givePR(s)
+    try b.waitForBlock()
+
+    #expect(b.calls("add_ticket_link").isEmpty)
+    try b.add(b.withLink)
+    try b.sbd.waitFor("the call about the PR") { b.calls("add_ticket_link").count == 1 }
+  }
+
+  /// The headers aren't part of the server that the user signed in to.
+  @Test func anUpdateOfOnlyTheHeadersKeepsTheSignIn() throws {
+    let b = try signedInBench()
+    var update = b.withLink.merging(b.withSignIn()) { $1 }
+    var server = try #require(update["server"]?.object)
+    server["clientName"] = "Acme Desk"
+    server["headers"] = ["X-Mode": "cli"]
+    update["server"] = .object(server)
+
+    try b.add(update)
+
+    #expect(try b.list("--refresh").error == nil)
+    let last = try #require(b.fake.connections(calling: "list_tickets").last)
+    #expect(last[0].headers["x-mode"] == "cli")
+    #expect(last[0].headers["authorization"]?.hasPrefix("Bearer ") == true)
+  }
+
   // MARK: Giving an item back
 
   /// Someone's change of the item after the start.

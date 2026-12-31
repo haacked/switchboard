@@ -17,11 +17,7 @@ public enum PostHogMCP {
   public static let clientName = "Switchboard"
 
   /// `MCPClient.initializeParams` with `clientName`. The other MCP clients keep their own name.
-  public static let initializeParams: JSON = {
-    var params = MCPClient.initializeParams.object ?? [:]
-    params["clientInfo"] = ["name": .string(clientName), "version": "1"]
-    return .object(params)
-  }()
+  public static let initializeParams = MCPClient.initializeParams(clientName: clientName)
 
   /// Whether an operation of the tool sends the read-only header. Only an exact member of `writeTools` doesn't.
   public static func readOnly(tool: String) -> Bool { !writeTools.contains(tool) }

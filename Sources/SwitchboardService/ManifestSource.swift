@@ -111,13 +111,19 @@ final class ManifestSource: WorkItemSource {
     if let refusal { throw refusal }
   }
 
-  /// Opens a session with the server and passes it to `body`. Every call that the source makes goes through here, so
-  /// no call happens without the approval, the settings, and the credential.
+  /// Calls a tool that the manifest names with these arguments, and returns its answer.
+  typealias Ask = (_ tool: String, _ args: JSON) throws -> JSON
+
+  /// Opens a session with the server and passes `body` what calls its tools. Every call that the source makes goes
+  /// through here, so no call happens without the approval, the settings, and the credential. `values` fills in the
+  /// headers.
   ///
-  /// After a 401 and a renewed sign-in, it opens the session once more. Only `rerun` lets it run a `body` again that
-  /// got the 401 itself, because the server can have run the tool.
-  func connected<T>(rerun: Bool = false, _ body: (MCPConnection) throws -> T) throws -> T {
+  /// The session of a read has `server.readHeaders` too, so a `body` that writes passes false for `isRead`. After a 401
+  /// and a renewed sign-in, this opens the session once more. It runs a `body` that got the 401 itself again only for a
+  /// read, because the server can have run the tool.
+  func connected<T>(isRead: Bool, _ values: [String: String], _ body: (@escaping Ask) throws -> T) throws -> T {
     try requireUsable()
+    let headers = try manifest.headers(isRead: isRead, values)
     let signsIn = manifest.server.oauth != nil
     var isRetry = false
     while true {
@@ -127,20 +133,31 @@ final class ManifestSource: WorkItemSource {
       do {
         let connection = try MCPConnection(
           over: MCPHTTPTransport(
-            url: manifest.server.url, headers: header.map { [$0.name: $0.value] } ?? [:], secret: header?.secret ?? "",
-            sendsVersion: true, transport: signsIn ? MCPHTTPTransport.isolated : MCPHTTPTransport.live))
+            url: manifest.server.url,
+            headers: headers.merging(header.map { [$0.name: $0.value] } ?? [:]) { $1 }, secret: header?.secret ?? "",
+            sendsVersion: true, transport: signsIn ? MCPHTTPTransport.isolated : MCPHTTPTransport.live),
+          params: manifest.requests.clientName.map(MCPClient.initializeParams(clientName:))
+            ?? MCPClient.initializeParams)
         isOpen = true
-        return try body(connection)
+        return try body { try self.answer($0, $1, over: connection) }
       } catch let error as MCPError {
         guard case .http(status: 401, _) = error, let credential, let header,
           try credential.rejected(header.secret, afterRetry: isRetry), !isRetry
         else { throw refusal ?? APIError(error.message(server: manifest.name)) }
-        guard rerun || !isOpen else {
+        guard isRead || !isOpen else {
           throw APIError("\(manifest.name) refused the sign-in. sbd renewed the sign-in, so try again")
         }
         isRetry = true
       }
     }
+  }
+
+  private func answer(_ tool: String, _ args: JSON, over connection: MCPConnection) throws -> JSON {
+    guard let command = manifest.requests.command else { return try connection.answer(tool, args) }
+    let result = try connection.callTool(
+      command.tool, command.arguments(running: tool, args), running: tool)
+    // The command tool puts the inner tool's output in the text, so this doesn't read `structuredContent`.
+    return try connection.textAnswer(of: result, tool: tool)
   }
 
   private var signInNeeded: APIError {
@@ -274,11 +291,9 @@ final class ManifestSource: WorkItemSource {
   /// server that ignores the offset still ends.
   private func read(_ view: ExtensionManifest.View) throws -> WorkItemList {
     let list = manifest.list
-    let args =
-      try ExtensionManifest.arguments(
-        .object(view.args), ExtensionManifest.values(settings: installed.settings)
-      ).object ?? [:]
-    return try connected(rerun: true) { connection in
+    let values = ExtensionManifest.values(settings: installed.settings)
+    let args = try ExtensionManifest.arguments(.object(view.args), values).object ?? [:]
+    return try connected(isRead: true, values) { ask in
       var items: [WorkItem] = []
       var seen: Set<String> = []
       var count = 0
@@ -292,7 +307,7 @@ final class ManifestSource: WorkItemSource {
           args[paging.offset] = .number(Double(count))
           args[paging.limit] = .number(Double(size))
         }
-        let answer = try connection.answer(list.tool, .object(args))
+        let answer = try ask(list.tool, .object(args))
         guard let rows = list.rows.value(in: answer)?.array else {
           throw APIError("\(manifest.name)'s answer to \(list.tool) has no list where list.rows says")
         }
@@ -335,8 +350,9 @@ final class ManifestSource: WorkItemSource {
       guard let cached else { throw APIError("no item \(id) in \(manifest.id)") }
       return WorkItemDetail(item: cached)
     }
-    let args = try ExtensionManifest.arguments(detail.args, values(for: id))
-    let answer = try connected(rerun: true) { try $0.answer(detail.tool, args) }
+    let values = values(for: id)
+    let args = try ExtensionManifest.arguments(detail.args, values)
+    let answer = try connected(isRead: true, values) { ask in try ask(detail.tool, args) }
     return try manifest.detail(id: id, answer: answer, cached: cached)
   }
 
@@ -344,10 +360,11 @@ final class ManifestSource: WorkItemSource {
     guard let action = manifest.actions.first(where: { $0.id == action }) else {
       throw APIError("\(manifest.id) has no action \(action)")
     }
-    let args = try ExtensionManifest.arguments(action.args, values(for: id))
-    return try connected {
+    let values = values(for: id)
+    let args = try ExtensionManifest.arguments(action.args, values)
+    return try connected(isRead: false, values) { ask in
       do {
-        return try $0.answer(action.tool, args)
+        return try ask(action.tool, args)
       } catch MCPError.notJSON(_, let text) {
         // The tool ran, so its prose is an answer and not a failure.
         return .string(text)

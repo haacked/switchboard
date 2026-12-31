@@ -209,6 +209,15 @@ final class ExtensionBench {
     return .object(base.merging(changes) { $1 })
   }
 
+  /// The `server` of a manifest without a sign-in, with `extra` over its keys.
+  func server(_ extra: [String: JSON]) -> JSON {
+    let plain: [String: JSON] = ["transport": "http", "url": .string(fake.url.absoluteString), "auth": "none"]
+    return .object(plain.merging(extra) { $1 })
+  }
+
+  /// The `server.command` that `FakeMCP.takesCommands` reads.
+  static let command: JSON = ["tool": "exec", "argument": "command", "prefix": "call --json"]
+
   /// The keys of a manifest whose server takes an API key.
   var withKey: [String: JSON] {
     [
@@ -361,7 +370,7 @@ final class ExtensionBench {
 
   /// The arguments of each call of the tool, oldest first.
   func calls(_ tool: String) -> [JSON] {
-    fake.calls.filter { $0["name"]?.string == tool }.compactMap { $0["arguments"] }
+    fake.toolCalls.filter { $0.name == tool }.map(\.arguments)
   }
 
   var folder: String { "\(sbd.home.extensions)/\(Self.id)" }
@@ -447,7 +456,7 @@ final class ExtensionBench {
   func waitForBlock() throws { try waitForFailure(waiting: 300) }
 
   /// The tools that sbd called, oldest first, without the reads of the list. Those can come at any time.
-  var linkCalls: [String] { fake.calls.compactMap { $0["name"]?.string }.filter { $0 != "list_tickets" } }
+  var linkCalls: [String] { fake.toolCalls.map(\.name).filter { $0 != "list_tickets" } }
 
   /// The tools that sbd called, oldest first, without the reads of the list and of an item.
   var writes: [String] { linkCalls.filter { $0 != "read_ticket" } }
