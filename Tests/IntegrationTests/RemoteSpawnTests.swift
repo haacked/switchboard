@@ -74,18 +74,8 @@ import Testing
   /// printed id is the one that the failed request sent only if the same command with it returns that session.
   @Test func theRequestIdOfANewWhoseStartGotNoAnswerReturnsTheSessionThatItMade() throws {
     let sbd = try Instance.remote(boxBin: true, startingSbd: false)
-    let tmux = try #require(findExecutable("tmux"))
     let lose = sbd.gate("lose-claude")
-    try sbd.writeBoxProgram(
-      "tmux",
-      """
-      #!/bin/sh
-      case " $* " in
-      *" new-session "*"-claude "*) if [ -e '\(lose)' ]; then /bin/rm '\(lose)'; exit 143; fi ;;
-      esac
-      exec '\(tmux)' "$@"
-
-      """)
+    try sbd.installBoxTmuxGates()
     try sbd.startSbd()
     try sbd.connectHost()
     _ = try sbd.makeBoxFolder()

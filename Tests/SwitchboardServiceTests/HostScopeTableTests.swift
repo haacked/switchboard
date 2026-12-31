@@ -77,7 +77,7 @@ enum PlannedScope {
   /// `live-next`, and `slash-commands` ops came from main after the plan, and the table denies every op it doesn't name.
   /// The `selfdriving` ops read a PostHog key from this Mac's Keychain, and `selfdriving-key` writes one.
   /// `selfdriving-run` also starts a cloud task. `selfdriving-start` and `selfdriving-release` write claims to PostHog
-  /// and start or keep sessions on this Mac.
+  /// and start or keep sessions, which can run on this Mac or on another host.
   /// The `argocd` ops log in through this Mac's browser and keep the login in this Mac's Keychain.
   static let refused: [String] = [
     "rm", "cleanup", "rm-done", "send-group", "send-pending", "group-ls", "group-add", "group-rm", "group-move",
