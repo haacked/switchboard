@@ -31,7 +31,7 @@ struct SessionHeader: View {
 
   private func content(now: Int64) -> some View {
     let info = SessionInfo(session: session)
-    let problems = info.problems(now: now)
+    let problems = info.problems(now: now, holder: BoardModel.keptSession(.operator, in: model.allSessions))
     return VStack(alignment: .leading, spacing: 4) {
       facts(info)
       statusLine(problems)
@@ -281,11 +281,13 @@ private struct HeaderFactsLayout: Layout {
         second: (run.isEmpty ? parts[.run] ?? [] : []) + (parts[.work] ?? []))
     }
 
-    if room(run, [controls] + buttons) >= min(Self.nameWidth.withRun, name.size.width) {
+    // The session view has no Open and Terminal, so its width sets no limit.
+    let wide = width >= Self.menuWidth || buttons.isEmpty
+    if wide, room(run, [controls] + buttons) >= min(Self.nameWidth.withRun, name.size.width) {
       return line(run, [controls] + buttons)
     }
     let needed = min(Self.nameWidth.alone, name.size.width)
-    if width >= Self.menuWidth, room([], [controls] + buttons) >= needed { return line([], [controls] + buttons) }
+    if wide, room([], [controls] + buttons) >= needed { return line([], [controls] + buttons) }
     let menu = buttons.map { ($0.view, $0.view.sizeThatFits(.zero)) }
     let missing = max(needed - room([], [controls] + menu), 0)
     let limit = ProposedViewSize(width: max(controls.size.width - missing, 0), height: nil)
@@ -294,14 +296,18 @@ private struct HeaderFactsLayout: Layout {
 }
 
 /// What the session does or waits for. While it runs a shell command, a click shows the command.
-private struct SessionStatus: View {
+struct SessionStatus: View {
   let session: SessionSummary
+  /// The text before the status, such as the card's "Working: ".
+  var prefix = ""
+  /// The header keeps the status on one line, and the card wraps it.
+  var wraps = false
   @State private var showing = false
 
   var body: some View {
-    let reason = session.plainReason
+    let reason = prefix + session.plainReason
     let text = InlineText(plain: reason, links: session.runningCommand == nil)
-      .foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+      .foregroundStyle(.secondary).lineLimit(wraps ? nil : 1).truncationMode(.tail)
     if let running = session.runningCommand {
       Button {
         showing = true

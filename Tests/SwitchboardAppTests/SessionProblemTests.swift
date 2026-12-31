@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 import Testing
 
 @testable import SwitchboardApp
@@ -204,6 +204,16 @@ private func onHost(
     #expect(problems.first?.waits == ["w1", "w2"])
   }
 
+  /// sbd reads no required flag for a cancelled run, so the popover can't say that the PR is blocked.
+  @Test(arguments: [nil, TrunkQueueState.passed, .submitted])
+  func cancelledChecksClaimNothingAboutTheMerge(_ queue: TrunkQueueState?) throws {
+    var s = Self.failed([], cancelled: true)
+    s.pr?.queue = queue
+    let checks = try #require(SessionInfo(session: s).problems(now: now).first { $0.kind == .checks })
+
+    #expect(checks.detail == "Checks on #7 were cancelled.")
+  }
+
   @Test func aDocketRowShowsNoProblemOfThePRThatItIgnores() {
     var s = docketRow(url: "https://github.com/o/r/pull/1")
     s.pr = withPR(breakPR).pr
@@ -212,11 +222,107 @@ private func onHost(
   }
 }
 
+/// A session and the Operator, for a wait that the Operator holds for the session.
+enum HeldWaitCase: String, CaseIterable, CustomTestStringConvertible {
+  case held, operatorNotListed, itemNotHeld, noItem, operatorDroppedTheWait, ownAndHeld, heldOfADoneSession
+  /// No session owns the wait, so sbd leaves its item on the Operator.
+  case theOperatorsOwnItem
+
+  var testDescription: String { rawValue }
+
+  @MainActor var sessions: [SessionSummary] {
+    var owner = needsItem("k1")
+    owner.triage = DecisionCardWaitsHolder.overdueItem(ref: self == .itemNotHeld ? "rule:w1" : "held:w1")
+    var holder = DecisionCardWaitsHolder.theOperator()
+    switch self {
+    case .held, .itemNotHeld: break
+    case .operatorNotListed: return [owner]
+    case .noItem: owner.triage = nil
+    case .operatorDroppedTheWait: holder.waits = []
+    case .ownAndHeld:
+      owner.waits = [Wait(id: "w0", kind: .manual, note: "ask Alex", created: 0, recheck: 1)]
+    case .heldOfADoneSession: owner.markedDone = true
+    case .theOperatorsOwnItem:
+      holder.triage = owner.triage
+      return [holder, holder]
+    }
+    return [owner, holder]
+  }
+
+  var own: [String] {
+    switch self {
+    case .ownAndHeld: ["w0"]
+    case .theOperatorsOwnItem: ["w1"]
+    default: []
+    }
+  }
+
+  var held: [String] {
+    switch self {
+    case .held, .ownAndHeld: ["w1"]
+    case .operatorNotListed, .itemNotHeld, .noItem, .operatorDroppedTheWait, .heldOfADoneSession, .theOperatorsOwnItem:
+      []
+    }
+  }
+}
+
+@MainActor
+@Suite struct HeldWaitProblemTests {
+  @Test(arguments: HeldWaitCase.allCases)
+  func theChipCoversTheWaitsThatTheOperatorHoldsForTheSession(_ c: HeldWaitCase) throws {
+    let sessions = c.sessions
+    let problems = SessionInfo(session: sessions[0]).problems(
+      now: DecisionCardWaitsHolder.now, holder: sessions.dropFirst().first)
+
+    #expect(problems.map(\.kind) == ((c.own + c.held).isEmpty ? [] : [.wait]))
+    #expect(problems.first?.waits ?? [] == c.own)
+    #expect(problems.first?.heldWaits ?? [] == c.held)
+    if c == .ownAndHeld { #expect(problems.first?.title == "2 waits overdue") }
+  }
+
+  @Test(arguments: [HeldWaitCase.held, .ownAndHeld])
+  func thePopoverOffersToClearEachWait(_ c: HeldWaitCase) throws {
+    let sessions = c.sessions
+    let problem = try #require(
+      SessionInfo(session: sessions[0]).problems(now: DecisionCardWaitsHolder.now, holder: sessions.dropFirst().first)
+        .first)
+    let popover = HostedView(
+      ProblemPopover(session: sessions[0], problem: problem).environmentObject(appliedModel(sessions)))
+
+    let buttons = popover.elements.filter { $0.role == "AXButton" && $0.label.hasPrefix("Clear wait") }
+    #expect(buttons.count == (c.own + c.held).count)
+  }
+
+  @Test func theHeaderShowsAChipForAWaitThatTheOperatorHolds() {
+    let sessions = HeldWaitCase.held.sessions
+    let header = HostedView(SessionHeader(session: sessions[0]).environmentObject(appliedModel(sessions)))
+
+    #expect(!header.elements(showing: "Wait overdue by").isEmpty)
+  }
+}
+
 @MainActor
 @Suite struct ProblemPopoverTests {
   private func shown(_ session: SessionSummary) throws -> HostedView {
     let problem = try #require(SessionInfo(session: session).problems(now: now).first)
     return HostedView(ProblemPopover(session: session, problem: problem).environmentObject(offlineModel()))
+  }
+
+  /// The popover scrolls the waits that its height has no room for.
+  @Test(arguments: [1, 3, 20])
+  func theWaitPopoverIsNoTallerThanAScreen(_ count: Int) throws {
+    var session = withWait(recheck: now - 1)
+    session.waits = (1...count).map {
+      Wait(id: "w\($0)", kind: .manual, note: "ask reviewer \($0)", created: 0, recheck: now - 1)
+    }
+    let problem = try #require(SessionInfo(session: session).problems(now: now).first)
+    let popover = ProblemPopover(session: session, problem: problem).environmentObject(offlineModel())
+    let height = NSHostingView(rootView: popover).fittingSize.height
+
+    #expect(height <= ProblemPopover.waitsMaxHeight + 40, "\(height) pt")
+    let elements = HostedView(popover).elements
+    #expect(elements.contains { $0.role == "AXScrollArea" }, "\(Set(elements.map(\.role)))")
+    #expect(elements.count { $0.role == "AXButton" && $0.label.hasPrefix("Clear wait") } == count)
   }
 
   @Test func theChecksPopoverListsEachFailedCheck() throws {

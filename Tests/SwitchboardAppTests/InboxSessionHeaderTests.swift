@@ -218,7 +218,7 @@ private struct HostedDetail {
     #expect(detail.controls("Terminal").isEmpty == (width < 400))
   }
 
-  /// The account's menu shows only with two accounts, and it never shortens.
+  /// The account's menu shows only with two accounts.
   @Test(
     arguments: [DetailWidth.regular, 700, 660, 620, 619],
     [

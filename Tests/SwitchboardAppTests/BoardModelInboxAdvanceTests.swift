@@ -115,6 +115,14 @@ private let stayingActions: [Named<InboxAdvanceAction>] = [
   Named("startNow", InboxAdvanceAction { $0.startNow($1) }),
   Named("undoAcknowledge", InboxAdvanceAction { $0.acknowledge($1, undo: true) }),
   Named("resumeWithoutADuePause", InboxAdvanceAction(shape: { dueSession($0, nil) }) { $0.resume($1) }),
+  // The header's popover clears any overdue wait of the session, also one that the item is not about.
+  Named(
+    "clearAWaitOnADuePause",
+    InboxAdvanceAction(shape: { dueSession($0) }) { $0.clearWait($1, wait: "w1", item: $1) }),
+  Named("clearAWaitOnAPlainItem", InboxAdvanceAction { $0.clearWait($1, wait: "w1", item: $1) }),
+  Named(
+    "clearAWaitOnAnItemThatNamesAnother",
+    InboxAdvanceAction(shape: { overdueSession($0, ["w2"]) }) { $0.clearWait($1, wait: "w1", item: $1) }),
 ]
 
 /// The two ways that a Pause menu pauses a session.

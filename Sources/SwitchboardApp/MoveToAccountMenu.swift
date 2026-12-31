@@ -49,7 +49,6 @@ struct SessionAccountControl: View {
           }
           .menuStyle(.borderlessButton)
           .controlSize(.small)
-          .fixedSize()
           .help(Self.help(session, moves: true))
         } else {
           Text(name).secondaryText().help(Self.help(session, moves: false))

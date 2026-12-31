@@ -10,6 +10,20 @@ private let placements: [SessionHeader.Placement] = [.session, .inboxCard, .inbo
 private let account = "/Users/me/.claude-acme"
 private let mode = "auto"
 
+private let menuRoles = ["AXMenuButton", "AXPopUpButton"]
+
+/// A name in a placement, because a test takes two lists of arguments.
+struct Placed: CustomTestStringConvertible {
+  let placement: SessionHeader.Placement
+  let name: String
+
+  var testDescription: String { "\(placement), \(name.prefix(12))" }
+}
+
+private func placed(_ names: [String], in placements: [SessionHeader.Placement]) -> [Placed] {
+  placements.flatMap { placement in names.map { Placed(placement: placement, name: $0) } }
+}
+
 /// Sets the Bash call that sbd reports beside the reason.
 private func setRunningCommand(_ s: inout SessionSummary, description: String?, command: String) {
   s.runningCommand = RunningCommand(command: command, description: description)
@@ -64,12 +78,12 @@ private struct HostedHeader {
   let hosted: HostedView
   let width: CGFloat
 
-  init(_ session: SessionSummary, _ placement: SessionHeader.Placement, width: CGFloat) {
+  init(_ session: SessionSummary, _ placement: SessionHeader.Placement, width: CGFloat, account: String? = account) {
     self.width = width
     let model = offlineModel()
     // The account's menu, which is wider than its plain text, needs two accounts.
     model.accounts = [
-      AccountInfo(name: "acme", folder: account, active: true, sessions: 1),
+      AccountInfo(name: "acme", folder: account ?? "", active: true, sessions: 1),
       AccountInfo(name: "other", folder: "/Users/me/.claude-other", active: false, sessions: 0),
     ]
     hosted = HostedView(
@@ -132,6 +146,49 @@ private struct HostedHeader {
       let follows = b.frame.minX >= a.frame.maxX - 1 || b.frame.maxY <= a.frame.minY + 1
       #expect(follows, "The \(b.fact) at \(b.frame) does not follow the \(a.fact) at \(a.frame)")
     }
+  }
+
+  /// A chip hides nothing: no other chip, and no fact.
+  @Test(arguments: widths, placements)
+  func noChipOverlapsAnotherChipOrAFact(width: CGFloat, placement: SessionHeader.Placement) throws {
+    let session = try busySession()
+    let header = HostedHeader(session, placement, width: width)
+    let chips = try chipTexts(session).map { text in
+      (text: text, frame: try #require(header.frame(showing: text), "The chip \(text) does not show"))
+    }
+    try #require(chips.count == 5)
+    var others = try facts(session).compactMap { fact, text in
+      header.frame(showing: text).map { (text: fact, frame: $0) }
+    }
+    if placement != .inboxCard {
+      others.append((text: "status", frame: try #require(header.frame(showing: session.reason))))
+    }
+
+    for (i, chip) in chips.enumerated() {
+      for other in chips[(i + 1)...] + others {
+        let overlap = chip.frame.insetBy(dx: 1, dy: 1).intersects(other.frame.insetBy(dx: 1, dy: 1))
+        #expect(!overlap, "\(chip.text) at \(chip.frame) overlaps \(other.text) at \(other.frame)")
+      }
+    }
+  }
+
+  /// A session on this Mac with a second account shows the account as a menu, which a host session never does.
+  @Test(arguments: widths, placed(["acme", String(repeating: "W", count: 100)], in: placements))
+  func theAccountMenuStaysInsideTheHeader(width: CGFloat, account: Placed) throws {
+    let (placement, name) = (account.placement, account.name)
+    var session = try busySession()
+    session.host = nil
+    session.link = nil
+    session.cwd = "/Users/me/dev/posthog"
+    session.account = "/Users/me/.claude-\(name)"
+    try #require(SessionAccountMenu.canMove(session))
+    let header = HostedHeader(session, placement, width: width, account: session.account)
+    let pane = try header.pane().insetBy(dx: -0.5, dy: -0.5)
+
+    // The menu's element has no label. The other menu of the header is Open and Terminal's.
+    let menus = header.hosted.elements.filter { menuRoles.contains($0.role) }.compactMap(\.frame)
+    try #require(!menus.isEmpty)
+    for frame in menus { #expect(pane.contains(frame), "A menu is at \(frame) in \(pane)") }
   }
 
   @Test(arguments: [1400] + widths, placements)
@@ -298,5 +355,45 @@ enum SentenceCase: String, CaseIterable, CustomTestStringConvertible {
     for text in sentence.shows + sentence.hides {
       #expect(header.elements(showing: text).isEmpty, "\(text) shows")
     }
+  }
+}
+
+@MainActor
+@Suite struct InboxCardStatusTests {
+  /// The header above a card has no status, so the card's own line opens the command.
+  @Test(arguments: SentenceCase.allCases)
+  func theCardsStatusOpensTheRunningCommand(_ sentence: SentenceCase) {
+    var session = sentence.session
+    session.triage = nil
+    let card = HostedView(
+      TriageDetail(session: session).environmentObject(offlineModel()).frame(width: 700, height: 600))
+
+    let status = card.elements(showing: "Working: \(sentence.shows[0])")
+    #expect(!status.isEmpty, "The status does not show")
+    for text in sentence.hides { #expect(card.elements(showing: text).isEmpty, "\(text) shows") }
+    #expect(status.contains { $0.role == "AXButton" } == (session.runningCommand != nil))
+  }
+}
+
+@MainActor
+@Suite struct InboxHeaderButtonTests {
+  /// A short name leaves room for the buttons at every width.
+  @Test(
+    arguments: [692, 400, 399, 340] as [CGFloat],
+    placed(["x", "Typo-tolerant search with fuzzy matching across every field"], in: [.inboxCard, .inboxTerminal]))
+  func openAndTerminalAreButtonsOnlyFrom400Points(width: CGFloat, name: Placed) {
+    let placement = name.placement
+    var session = named(needsItem("a", state: .working), name.name)
+    session.permissionMode = nil
+    session.account = nil
+    let header = HostedHeader(session, placement, width: width)
+    func controls(_ label: String) -> [HostedElement] {
+      header.hosted.elements.filter { $0.label == label && $0.role != "AXStaticText" }
+    }
+
+    #expect(controls("Open").isEmpty == (width < 400))
+    #expect(controls("Terminal").isEmpty == (width < 400))
+    let roles = header.hosted.elements.map { "\($0.role) \($0.label.prefix(20))" }
+    #expect(header.hosted.elements.contains { menuRoles.contains($0.role) } == (width < 400), "\(roles)")
   }
 }

@@ -21,8 +21,10 @@ struct SessionProblem: Equatable, Identifiable {
   /// What the popover lists under the sentence, such as the failed checks.
   var names: [String] = []
   var link: Link?
-  /// The overdue waits, which the popover shows with their buttons.
+  /// The session's own overdue waits, which the popover shows with their buttons.
   var waits: [String] = []
+  /// The overdue waits that the Operator holds for the session.
+  var heldWaits: [String] = []
 
   struct Link: Equatable {
     var title: String
@@ -36,9 +38,10 @@ extension SessionInfo {
   /// The longest check or host name that a chip shows whole.
   static let chipNameMax = 32
 
-  /// The session's problems, in the order that the header shows them.
-  func problems(now: Int64) -> [SessionProblem] {
-    pullRequestProblems + [overdueWait(now: now), disconnectedHost].compactMap { $0 }
+  /// The session's problems, in the order that the header shows them. `holder` is the Operator, which holds the waits
+  /// that a `held:` item names.
+  func problems(now: Int64, holder: SessionSummary? = nil) -> [SessionProblem] {
+    pullRequestProblems + [overdueWait(now: now, holder: holder), disconnectedHost].compactMap { $0 }
   }
 
   /// A docket row shows the PR that docket reviews and ignores its own `pr`. A merged or closed PR keeps the state that
@@ -58,7 +61,7 @@ extension SessionInfo {
     case .cancelled:
       return SessionProblem(
         kind: .checks, tone: .warning, title: "Checks cancelled",
-        detail: "Checks on #\(pr.number) were cancelled. It can't merge until they run again.", link: link)
+        detail: "Checks on #\(pr.number) were cancelled.", link: link)
     case .failed(let names):
       let title =
         switch names.count {
@@ -108,8 +111,11 @@ extension SessionInfo {
   }
 
   /// sbd resolves no wait of a session that is marked Done.
-  private func overdueWait(now: Int64) -> SessionProblem? {
-    let overdue = session.markedDone ? [] : session.waits.filter { $0.isOverdue(now: now) }
+  private func overdueWait(now: Int64, holder: SessionSummary?) -> SessionProblem? {
+    guard !session.markedDone else { return nil }
+    let own = session.waits.filter { $0.isOverdue(now: now) }
+    let held = heldWaits(on: holder)
+    let overdue = own + held
     guard let first = overdue.first else { return nil }
     // The header redraws once a minute, so a count of seconds would be out of date.
     return SessionProblem(
@@ -117,7 +123,16 @@ extension SessionInfo {
       title: overdue.count == 1
         ? "Wait overdue by \(ago(min(first.recheck ?? now, now - 60_000), now: now))"
         : "\(overdue.count) waits overdue",
-      detail: overdue.map(\.overdueLine).joined(separator: "\n"), waits: overdue.map(\.id))
+      detail: overdue.map(\.overdueLine).joined(separator: "\n"), waits: own.map(\.id), heldWaits: held.map(\.id))
+  }
+
+  /// The overdue waits that the Operator holds for this session. sbd names them in the session's `held:` item and
+  /// keeps them on the Operator. A wait that no session owns stays in the Operator's own item, where it is one of the
+  /// Operator's own waits.
+  private func heldWaits(on holder: SessionSummary?) -> [Wait] {
+    guard let item = session.triage, Triage.isHeldRef(item.ref), let holder, holder.id != session.id
+    else { return [] }
+    return item.details.overdueWaits.compactMap { id in holder.waits.first { $0.id == id } }
   }
 
   /// A link that connects, or a host that sbd prepares, becomes ready without the user. sbd closes the link of an idle
@@ -175,9 +190,12 @@ struct ProblemPopover: View {
   let session: SessionSummary
   let problem: SessionProblem
 
+  /// The height above which the overdue waits scroll.
+  static let waitsMaxHeight: CGFloat = 420
+
   var body: some View {
     VStack(alignment: .leading, spacing: Spacing.small) {
-      if problem.waits.isEmpty {
+      if problem.waits.isEmpty && problem.heldWaits.isEmpty {
         Text(verbatim: problem.detail).fixedSize(horizontal: false, vertical: true)
         if !problem.names.isEmpty {
           ScrollView {
@@ -191,7 +209,16 @@ struct ProblemPopover: View {
         }
         if let link = problem.link { Link(link.title, destination: link.url).linkText() }
       } else {
-        WaitPanel(store: model.references, session: session, item: session.id, ids: problem.waits)
+        ScrollView {
+          VStack(alignment: .leading, spacing: Spacing.small) {
+            WaitPanel(store: model.references, session: session, item: session.id, ids: problem.waits)
+            if let holder = BoardModel.keptSession(.operator, in: model.allSessions) {
+              WaitPanel(store: model.references, session: holder, item: session.id, ids: problem.heldWaits)
+            }
+          }
+        }
+        .frame(maxHeight: Self.waitsMaxHeight)
+        .fixedSize(horizontal: false, vertical: true)
       }
     }
     .textSelection(.enabled)

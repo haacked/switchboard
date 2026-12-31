@@ -2334,7 +2334,8 @@ final class BoardModel: ObservableObject {
       "clear-wait", ["session": .string(session), "wait": .string(wait)], session: session,
       // sbd lists the wait as overdue until the next refresh. A listed wait keeps the next Clear wait from moving on.
       cleared: { self.update(item) { $0.triage?.details.overdueWaits.removeAll { $0 == wait } } },
-      finally: { self.clearingWaits.remove(key) }, advance: inboxAdvance(for: item, finishes: inboxItemFinishes(item)),
+      finally: { self.clearingWaits.remove(key) },
+      advance: inboxAdvance(for: item, finishes: inboxItemFinishes(item, clearing: wait)),
       place: actionPlace(item))
   }
 
