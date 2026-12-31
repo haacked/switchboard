@@ -116,6 +116,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Whether claude exited or stopped at the account dialog since its last launch. sbd then starts it again only
   /// for a new message, because the next start shows the dialog again.
   public var exitedAtAccountDialog = false
+  /// Whether the last launch resumed a conversation, and claude has since taken no prompt of the main session, forked
+  /// no conversation, and opened no account card.
+  public var resumeUnprompted = false
   /// The last launch whose claude refused to resume for Code Mode. sbd reads a launch's refusal once.
   public var codeModeRefusedLaunch: Int64?
   /// Where claude found Code Mode off when it refused a resume that already had Code Mode on, since the last launch.
@@ -136,8 +139,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// A launch and any hook of the main session clear it. A SessionEnd leaves `.exited` as it is.
   public var startupScreen: StartupScreen?
   /// Whether sbd recorded that the last launch's claude ended, and whether a message was sent since. `launch_ended`,
-  /// `trust_closed`, and `servers_closed` record an end too, when no earlier event did and they have no `left`. A
-  /// launch clears it. `running` clears a recorded end, and `launch_seen` clears `.sentUnread`.
+  /// `trust_closed`, `servers_closed`, and `account_closed` record an end too, when no earlier event did and they have
+  /// no `left`. The SessionEnd of `/clear` or `/resume` is no end. A launch clears it. `running` clears a recorded end,
+  /// and `launch_seen` clears `.sentUnread`.
   public var launchEnd: LaunchEnd?
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
@@ -599,7 +603,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       lastExit = event.t
       promptBoxMissing = false
       if startupScreen == .unread { startupScreen = .exited }
-      noteLaunchEnd()
+      if !switchingConversation { noteLaunchEnd() }
       jobs = 0
       endTurn()
       subagents = []

@@ -314,4 +314,33 @@ private let refusal = "ssh: connect to host mini.local port 22: Operation timed 
     #expect(far.session == s.id)
     if near.kind == .permission { #expect(far.input == near.input) }
   }
+
+  // MARK: The account dialog
+
+  /// The box's claude shows the account dialog as it resumes, though sbd moved no session. Exit keeps the message, and
+  /// sbd starts claude again only when the user does.
+  @Test func exitAtTheAccountDialogOnTheBoxKeepsTheMessageAndStartsNothing() throws {
+    let sbd = try Instance.remote()
+    let s = try sbd.startOnHost(prompt: "first")
+    try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: first" }
+    try sbd.sb("stop", s.id)
+    try sbd.waitFor(s.id, "the stop") { $0.claudePid == nil }
+    let askAccount = "\(sbd.boxSB)/ask-account"
+    FileManager.default.createFile(atPath: askAccount, contents: nil)
+    try sbd.sb("send", s.id, "hello")
+    let asked = try sbd.waitFor(s.id, "the account card") { $0.cards.contains { $0.kind == .account } }
+    #expect(asked.state == .needsYou)
+
+    try sbd.sb("deny", s.id)
+
+    try sbd.waitFor(s.id, "claude to exit") { $0.claudePid == nil && $0.cards.isEmpty }
+    let mark = try #require(try sbd.events(s.id).last?.id)
+    // sbd starts a stopped claude for a waiting message at most every 5 s.
+    sleep(12)
+    #expect(try sbd.events(s.id, after: mark).allSatisfy { !["started", "resumed"].contains($0.kind) })
+
+    try FileManager.default.removeItem(atPath: askAccount)
+    try sbd.sb("open", s.id)
+    try sbd.waitFor(s.id, "the kept message's reply") { $0.lastReply == "Done: hello" }
+  }
 }

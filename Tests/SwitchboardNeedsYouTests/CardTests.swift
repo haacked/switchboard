@@ -943,6 +943,30 @@ func accountCard(loggedInAs: String = capturedAccountLogin, items: [String]? = n
     #expect(!f.exitedAtAccountDialog)
   }
 
+  /// sbd stored the message while it couldn't read the host, so claude may have exited before it. A later read that
+  /// showed claude proves that the message waited at the dialog.
+  @Test(arguments: [false, true], [false, true])
+  func aSendWhileTheHostIsUnreadHoldsTheLaunchOnlyOnceClaudeWasSeen(seen: Bool, reportsTheEnd: Bool) {
+    let f = facts(
+      accountLaunch() + [event("sent", 6, ["text": "next", "hostUnread": true])]
+        + (seen ? [event(SessionFacts.launchSeenEvent, 7)] : [])
+        + (reportsTheEnd ? [event("SessionEnd", 8, ["reason": "other"])] : []) + [accountClosed(5, t: 9)])
+
+    #expect(f.exitedAtAccountDialog == seen)
+  }
+
+  /// `/resume` in the pane ends the conversation and not claude.
+  @Test func aSendAtTheDialogAfterAResumeInThePaneHoldsTheLaunch() {
+    let resumed = [
+      event("resumed", 1), event("SessionStart", 2), event("SessionEnd", 3, ["reason": "resume"]),
+      event("SessionStart", 4, ["source": "resume"]), accountDialog(t: 5),
+    ]
+
+    let f = facts(resumed + [event("sent", 6, ["text": "next"]), event("exited", 7), accountClosed(5, t: 8)])
+
+    #expect(f.exitedAtAccountDialog)
+  }
+
   /// A narrow pane wraps the Copy item, and a wider pane draws it whole again.
   @Test func aLaterReadOfTheDialogReplacesTheCardsItems() throws {
     let wrapped = ["Exit Claude Code", "Change login", "Copy to \(capturedAccountLogin) and", "continue"]

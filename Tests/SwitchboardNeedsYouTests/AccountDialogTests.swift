@@ -116,23 +116,26 @@ import Testing
   // MARK: When the check is due
 
   @Test func aSessionThatWasNeverMovedIsNotDue() {
-    #expect(!facts([event("started", 1, ["prompt": "hello"]), event("SessionStart", 2)]).accountDialogDue(passed: nil))
+    #expect(
+      !facts([event("started", 1, ["prompt": "hello"]), event("SessionStart", 2)]).accountDialogDue(
+        passed: nil, onHost: false))
   }
 
   @Test func emptyFactsAreNotDue() {
-    #expect(!SessionFacts().accountDialogDue(passed: nil))
+    #expect(!SessionFacts().accountDialogDue(passed: nil, onHost: false))
   }
 
   @Test(arguments: ["started", "resumed"])
   func aLaunchAfterAMoveIsDueOnceClaudeStarts(_ launch: String) {
     #expect(
       facts([accountMoved(0), event(launch, 1, ["prompt": "hello"]), event("SessionStart", 2)])
-        .accountDialogDue(passed: nil))
+        .accountDialogDue(passed: nil, onHost: false))
   }
 
   /// Claude Code draws the account dialog after SessionStart, so the pane can't show it before.
   @Test func aLaunchWhoseClaudeHasNotStartedIsNotDue() {
-    #expect(!facts([accountMoved(0), event("resumed", 1, ["prompt": "hello"])]).accountDialogDue(passed: nil))
+    #expect(
+      !facts([accountMoved(0), event("resumed", 1, ["prompt": "hello"])]).accountDialogDue(passed: nil, onHost: false))
   }
 
   /// A session that an older sbd resumed can sit at the dialog for hours before the new sbd starts. The new sbd has
@@ -141,7 +144,7 @@ import Testing
     var f = facts([accountMoved(0), event("resumed", 1), event("SessionStart", 2, ["source": "resume"])])
     f.apply(event("job", 2 + 24 * 3_600_000, ["count": 0]))
 
-    #expect(f.accountDialogDue(passed: nil))
+    #expect(f.accountDialogDue(passed: nil, onHost: false))
   }
 
   /// A claude that showed no dialog stays unprompted until a message arrives, so the check ends once the pane
@@ -149,7 +152,7 @@ import Testing
   @Test func aLaunchWhosePaneShowedClaudePastTheDialogIsNotDue() {
     let f = facts([accountMoved(0), event("resumed", 1), event("SessionStart", 2, ["source": "resume"])])
 
-    #expect(!f.accountDialogDue(passed: 1))
+    #expect(!f.accountDialogDue(passed: 1, onHost: false))
   }
 
   @Test func anEarlierLaunchThatGotPastTheDialogLeavesThisLaunchDue() {
@@ -158,7 +161,7 @@ import Testing
       event("SessionStart", 5),
     ])
 
-    #expect(f.accountDialogDue(passed: 1))
+    #expect(f.accountDialogDue(passed: 1, onHost: false))
   }
 
   /// Claude Code can draw the dialog when a message arrives, so a paste makes the launch due again.
@@ -167,29 +170,30 @@ import Testing
       accountMoved(0), event("resumed", 1), event("SessionStart", 2), event("pasting", 3, ["text": "next"]),
     ])
 
-    #expect(f.accountDialogDue(passed: 1))
+    #expect(f.accountDialogDue(passed: 1, onHost: false))
   }
 
   @Test func aLaunchPromptThatClaudeHasNotTakenKeepsTheLaunchDue() {
     let f = facts([accountMoved(0), event("resumed", 1, ["prompt": "hello"]), event("SessionStart", 2)])
 
-    #expect(f.accountDialogDue(passed: 1))
+    #expect(f.accountDialogDue(passed: 1, onHost: false))
   }
 
   @Test func aMoveWithoutALaunchIsNotDue() {
-    #expect(!facts([accountMoved(0)]).accountDialogDue(passed: nil))
+    #expect(!facts([accountMoved(0)]).accountDialogDue(passed: nil, onHost: false))
   }
 
   /// The launch that runs now started before the move, so its claude never saw the moved conversation.
   @Test func aMoveAfterTheLastLaunchIsNotDue() {
-    #expect(!facts([event("resumed", 1), event("stopped", 2), accountMoved(3)]).accountDialogDue(passed: nil))
+    #expect(
+      !facts([event("resumed", 1), event("stopped", 2), accountMoved(3)]).accountDialogDue(passed: nil, onHost: false))
   }
 
   /// sbd records `account-moved` and then `resumed` in the same millisecond when a send moves a stopped session.
   @Test func aLaunchInTheSameMillisecondAsTheMoveIsDue() {
     #expect(
       facts([accountMoved(5), event("resumed", 5, ["prompt": "hello"]), event("SessionStart", 6)])
-        .accountDialogDue(passed: nil))
+        .accountDialogDue(passed: nil, onHost: false))
   }
 
   @Test(arguments: ["go on", peerMessage, LoginResume.message])
@@ -199,7 +203,7 @@ import Testing
       event("UserPromptSubmit", 3, ["prompt": .string(prompt)]),
     ])
 
-    #expect(!f.accountDialogDue(passed: nil))
+    #expect(!f.accountDialogDue(passed: nil, onHost: false))
   }
 
   @Test func aSubagentsPromptLeavesTheCheckDue() {
@@ -208,17 +212,17 @@ import Testing
       event("UserPromptSubmit", 3, ["prompt": "look", "agent_id": "a1"]),
     ])
 
-    #expect(f.accountDialogDue(passed: nil))
+    #expect(f.accountDialogDue(passed: nil, onHost: false))
   }
 
   @Test func aCardForThisLaunchEndsTheCheck() {
-    #expect(!facts(accountLaunch()).accountDialogDue(passed: nil))
+    #expect(!facts(accountLaunch()).accountDialogDue(passed: nil, onHost: false))
   }
 
   /// One card per launch: a dialog that sbd saw leave does not make the same launch due again.
   @Test(arguments: [false, true])
   func aClosedCardDoesNotMakeItsLaunchDueAgain(_ left: Bool) {
-    #expect(!facts(accountLaunch() + [accountClosed(5, left: left)]).accountDialogDue(passed: nil))
+    #expect(!facts(accountLaunch() + [accountClosed(5, left: left)]).accountDialogDue(passed: nil, onHost: false))
   }
 
   /// After Exit, the next launch of the still-unprompted move shows the dialog again.
@@ -228,7 +232,7 @@ import Testing
         accountClosed(5), event("exited", 7), event("resumed", 8, ["prompt": "hello"]), event("SessionStart", 9),
       ])
 
-    #expect(f.accountDialogDue(passed: nil))
+    #expect(f.accountDialogDue(passed: nil, onHost: false))
   }
 
   @Test func aLaterLaunchAfterAPromptIsNotDue() {
@@ -238,7 +242,7 @@ import Testing
       event("SessionStart", 6),
     ])
 
-    #expect(!f.accountDialogDue(passed: nil))
+    #expect(!f.accountDialogDue(passed: nil, onHost: false))
   }
 
   @Test func aNewMoveAfterAPromptIsDueAtItsLaunch() {
@@ -247,7 +251,50 @@ import Testing
       accountMoved(4, from: movedTo, to: movedFrom), event("resumed", 5), event("SessionStart", 6),
     ])
 
-    #expect(f.accountDialogDue(passed: nil))
+    #expect(f.accountDialogDue(passed: nil, onHost: false))
+  }
+
+  // MARK: When the check is due on a host
+
+  static let hostResume = [event("resumed", 1), event("SessionStart", 2, ["source": "resume"])]
+
+  /// sbd never moves a session on a host, so there each resume counts.
+  @Test func aResumeWithoutAMoveIsDueOnlyOnAHost() {
+    let f = facts(Self.hostResume)
+
+    #expect(f.accountDialogDue(passed: nil, onHost: true))
+    #expect(!f.accountDialogDue(passed: nil, onHost: false))
+    #expect(!f.accountDialogDue(passed: 1, onHost: true))
+  }
+
+  @Test func aHostsResumeIsNotDueBeforeClaudeStarts() {
+    #expect(!facts([event("resumed", 1)]).accountDialogDue(passed: nil, onHost: true))
+  }
+
+  @Test func aNewConversationOnAHostIsNotDue() {
+    #expect(!facts([event("started", 1), event("SessionStart", 2)]).accountDialogDue(passed: nil, onHost: true))
+  }
+
+  @Test(arguments: [
+    event("UserPromptSubmit", 3, ["prompt": "go"]), event("SessionStart", 3, ["source": "fork"]), accountDialog(),
+  ])
+  func aPromptAForkAndACardEndTheCheckOnAHost(_ end: Event) {
+    let f = facts(Self.hostResume + [end])
+
+    #expect(!f.accountDialogDue(passed: nil, onHost: true))
+  }
+
+  @Test func theNextResumeOnAHostIsDueAgain() {
+    let f = facts(
+      Self.hostResume + [accountDialog(), accountClosed(5), event("resumed", 8), event("SessionStart", 9)])
+
+    #expect(f.accountDialogDue(passed: nil, onHost: true))
+  }
+
+  /// The hold would delay every message to a host.
+  @Test func aHostsResumeHoldsNoPasteBeforeTheCard() {
+    #expect(!facts(Self.hostResume).accountDialogHoldsPaste(passed: nil))
+    #expect(facts(Self.hostResume + [accountDialog()]).accountDialogHoldsPaste(passed: nil))
   }
 
   // MARK: When a paste waits for the dialog
