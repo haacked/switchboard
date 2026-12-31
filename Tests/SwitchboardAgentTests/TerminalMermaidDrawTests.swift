@@ -167,6 +167,9 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
 
     // Only a chart of the newest message draws.
     .init("a chart of the reply before the newest message", screen(), ["Thanks.", reply()], [false]),
+    .init(
+      "an older chart that the newest message quotes in a fence with another label", screen(),
+      ["Flow:\n\n```Mermaid\n\(chart)\n```\n\nFinished.", reply()], [false]),
     .init("a chart that the newest message repeats", screen(), [reply(), reply()], [true]),
     .init(
       "an older chart, and its last line in a newer Mermaid fence", screen(chartRows + ["", "      B --> C"]),
@@ -187,6 +190,13 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
       [
         "Flow:\n\n\(fence(chart + "\n    %% \(String(repeating: "x", count: 50)) B --> C"))\n\nB\n\nFinished.\n\n"
           + fence(chart + "\n    %% \(String(repeating: "x", count: 50))\n    B --> C\n\nB")
+      ], [false]),
+    .init(
+      "text below a fence whose first indentation wraps, and the longer chart further down in the same reply",
+      screen(["  mermaid", ""] + chartRows.dropFirst() + ["", "  B"]),
+      [
+        "Flow:\n\n\(fence(String(repeating: " ", count: 60) + chart))\n\nB\n\nFinished.\n\n"
+          + fence("\n" + chart + "\n\nB")
       ], [false]),
     .init(
       "an unlabelled fence between two texts, and the longer chart further down in the same reply",
@@ -291,5 +301,10 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
   ])
   func aReplyIsTheNewestMessageApartFromTheWhiteSpaceAroundIt(reply: String?, isNewest: Bool) {
     #expect(BlockSources(messages: ["\nFinished.", "Older."]).isNewest(reply) == isNewest)
+  }
+
+  /// The strings are equal in Swift.
+  @Test func aReplyWithAnotherSpellingOfALetterIsNotTheNewestMessage() {
+    #expect(!BlockSources(messages: ["\u{C5} --> B"]).isNewest("\u{212B} --> B"))
   }
 }

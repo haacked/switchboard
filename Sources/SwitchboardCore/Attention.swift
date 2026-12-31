@@ -504,11 +504,15 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     let tool = d["tool_name"]?.string ?? ""
     if !fromSubagent, let mode = d["permission_mode"]?.string { permissionMode = mode }
     if !fromSubagent, event.kind == "SessionStart" {
-      // In a claude that already sent a hook, `resume` is a `/resume` in the pane.
+      // In a claude that already sent a hook, `resume` is a `/resume` in the pane. sbd can miss the first hooks, and then
+      // another transcript shows that the conversation changed. An account move keeps the transcript's file name.
+      let file = { (path: String?) in path.map { ($0 as NSString).lastPathComponent } }
+      let isOther = file(transcriptPath).map { $0 != file(d["transcript_path"]?.string) } ?? false
       switch d["source"]?.string {
       case "compact": break
       case "startup", "clear": replyEndedTurn = nil
-      default: if hookSinceLaunch { replyEndedTurn = nil }
+      default:
+        if hookSinceLaunch || isOther { replyEndedTurn = nil }
       }
     }
     if !fromSubagent, SessionFacts.hookKinds.contains(event.kind) {

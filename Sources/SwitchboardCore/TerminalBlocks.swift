@@ -126,7 +126,8 @@ public struct BlockSources: Equatable, Sendable {
   /// Whether `reply` is the newest message, apart from the white space around it. No message is a nil `reply`.
   public func isNewest(_ reply: String?) -> Bool {
     guard let reply else { return false }
-    return newest == Self.trimmed(reply)
+    // String equality calls two spellings of a letter equal, and Mermaid can draw them differently.
+    return newest?.unicodeScalars.elementsEqual(Self.trimmed(reply).unicodeScalars) == true
   }
 
   private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -467,16 +468,20 @@ public enum TerminalBlocks {
   }
 
   /// Whether a whole loaded block fits in a part of the rows of `best`. The other rows can then be the text around that
-  /// block. Claude Code draws the label row of a Mermaid block, so a Mermaid block counts only with that row.
+  /// block. Claude Code draws the label row of a Mermaid block, so a Mermaid block counts only with that row. Empty
+  /// rows can come between the two, such as the wrapped indentation of the first line.
   private static func holdsOther(_ codes: [BlockSources.Code], _ best: CodeMatch, screen: Screen) -> Bool {
     best.rows.contains { row in
-      !screen.keys[row].isEmpty && (row == best.rows.lowerBound || screen.keys[row - 1].isEmpty)
-        && codes.contains { code in
-          codeMatches(code, at: row, screen: screen).contains {
-            $0.whole && $0.rows != best.rows && $0.rows.upperBound <= best.rows.upperBound
-              && ($0.isLabelled || !MarkdownBlock.isMermaid(code.block.language))
-          }
+      guard !screen.keys[row].isEmpty, row == best.rows.lowerBound || screen.keys[row - 1].isEmpty else { return false }
+      let above = (best.rows.lowerBound..<row).last { !screen.keys[$0].isEmpty }
+      return codes.contains { code in
+        let label = above.flatMap { screen.keys[$0] == code.label ? $0 : nil }
+        return codeMatches(code, at: row, screen: screen).contains { match in
+          guard match.whole, match.rows.upperBound <= best.rows.upperBound else { return false }
+          if match.isLabelled || !MarkdownBlock.isMermaid(code.block.language) { return match.rows != best.rows }
+          return label.map { $0...match.rows.upperBound != best.rows } ?? false
         }
+      }
     }
   }
 

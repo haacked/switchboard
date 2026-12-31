@@ -140,6 +140,22 @@ private let finishedReplies: [(name: String, events: [Event], finished: Int64?)]
       ], 7
     ),
     ("an interrupt whose prompt sbd missed", [prompt, done, event("Interrupt", 2)], nil),
+    (
+      "another conversation whose first hook is the first one that sbd got after a launch",
+      [
+        event("SessionStart", 0, ["source": "startup", "transcript_path": "/a.jsonl"]), prompt, done,
+        event("resumed", 2),
+        event("SessionStart", 3, ["source": "resume", "transcript_path": "/b.jsonl"]),
+      ], nil
+    ),
+    (
+      "a claude that started again with its transcript in the folder of another account",
+      [
+        event("SessionStart", 0, ["source": "startup", "transcript_path": "/a.jsonl"]), prompt, done,
+        event("resumed", 2),
+        event("SessionStart", 3, ["source": "resume", "transcript_path": "/moved/a.jsonl"]),
+      ], 7
+    ),
     ("a claude that just started", [event("SessionStart", 1)], nil),
     ("a claude that sent no hook since its launch", [prompt, done, event("resumed", 2)], nil),
     (
