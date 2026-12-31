@@ -1,18 +1,55 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The content of a popover that draws the Mermaid diagrams `sources`.
+/// The content of a popover that draws the Mermaid diagrams `sources`. Each diagram shrinks until all of it shows. The
+/// popover takes the size of its diagrams, and several diagrams scroll once they are taller than `maxSize`.
 struct DiagramList: View {
   let sources: [String]
+  let renderer: MermaidRenderer
+  let maxSize: CGSize
+
+  private static let padding: CGFloat = 16
+
+  @MainActor init(sources: [String]) {
+    self.init(sources: sources, renderer: .shared, maxSize: Self.maxSize(on: NSScreen.main?.visibleFrame.size))
+  }
+
+  init(sources: [String], renderer: MermaidRenderer, maxSize: CGSize) {
+    self.sources = sources
+    self.renderer = renderer
+    self.maxSize = maxSize
+  }
+
+  /// The most diagrams that a popover renders at once to take the size of its content.
+  static let maximumEager = 3
+
+  /// The largest popover on a screen, which leaves room for its arrow and the screen's edges.
+  static func maxSize(on screen: CGSize?) -> CGSize {
+    let screen = screen ?? CGSize(width: 1024, height: 768)
+    return CGSize(width: min(1200, screen.width - 80), height: min(700, screen.height - 80))
+  }
 
   var body: some View {
-    ScrollView([.vertical, .horizontal]) {
-      LazyVStack(alignment: .leading, spacing: 16) {
-        ForEach(sources, id: \.self) { MermaidDiagramView(source: $0) }
+    if sources.count == 1 {
+      diagram(sources[0]).padding(Self.padding)
+    } else {
+      let diagrams = ForEach(sources, id: \.self, content: diagram)
+      if sources.count <= Self.maximumEager {
+        ScrollView(.vertical) { VStack(alignment: .leading, spacing: 16) { diagrams }.padding(Self.padding) }
+          .frame(maxHeight: maxSize.height)
+          .fixedSize()
+      } else {
+        // A lazy stack renders only the diagrams that the user scrolls to. It has no size of its own before that.
+        ScrollView(.vertical) { LazyVStack(alignment: .leading, spacing: 16) { diagrams }.padding(Self.padding) }
+          .frame(width: maxSize.width, height: maxSize.height)
       }
-      .padding()
     }
-    .frame(minWidth: 320, idealWidth: 720, maxWidth: 1000, minHeight: 200, idealHeight: 560, maxHeight: 800)
+  }
+
+  private func diagram(_ source: String) -> some View {
+    FittedDiagramView(
+      source: source, renderer: renderer,
+      space: CGSize(width: maxSize.width - 2 * Self.padding, height: maxSize.height - 2 * Self.padding))
   }
 }
 
