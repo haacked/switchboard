@@ -396,18 +396,15 @@ struct ReportFooter: View {
       model.reportNeedsFolder(report)
       ? "The report names no repository. Choose the checkout to work in"
       : "Claim the report in PostHog and start a session on it in a new worktree"
-    let devboxes = ReportDevbox.choices(for: report, hosts: model.hosts)
+    let devboxes = StartDevbox.choices(
+      repository: report.validRepoSlug, noun: "report", hosts: model.hosts)
     if devboxes.isEmpty {
       Button(title) { startOnMac() }
         .buttonStyle(.borderedProminent)
         .help(help)
     } else {
       Menu(title) {
-        ForEach(devboxes, id: \.host) { devbox in
-          Button(devbox.title) { model.startReportSession(report, on: .devbox(host: devbox.host)) }
-            .disabled(devbox.refusal != nil)
-          if let refusal = devbox.refusal { Text(refusal) }
-        }
+        StartDevboxItems(devboxes: devboxes) { model.startReportSession(report, on: $0) }
       } primaryAction: {
         startOnMac()
       }

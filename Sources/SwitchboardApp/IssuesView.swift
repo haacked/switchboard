@@ -305,6 +305,8 @@ struct PresetStartButton<More: View>: View {
   let noun: String
   /// Whether the button starts with a prompt that is no preset. The menu then offers every preset.
   var ownPrompt = false
+  /// What `more` adds to the menu, for the help, or nil.
+  var alsoOffers: String?
   /// Starts with the preset that the menu names, or with the button's own for nil.
   let start: (IssuePreset?) -> Void
   @ViewBuilder let more: (_ current: IssuePreset?) -> More
@@ -326,9 +328,10 @@ struct PresetStartButton<More: View>: View {
     .fixedSize()
     .shortcut(.startIssueSession)
     .help(
-      ownPrompt
+      (ownPrompt
         ? "Start a session on the \(noun) (\(AppShortcut.startIssueSession.glyphs)). The arrow offers your presets"
-        : "Start a session on the \(noun) with this preset (\(AppShortcut.startIssueSession.glyphs)). The arrow offers the others"
+        : "Start a session on the \(noun) with this preset (\(AppShortcut.startIssueSession.glyphs)). The arrow offers the others")
+        + (alsoOffers.map { " and \($0)" } ?? "")
     )
   }
 }

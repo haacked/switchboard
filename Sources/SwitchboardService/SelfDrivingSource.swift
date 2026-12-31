@@ -16,6 +16,8 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     var appURL: String
   }
 
+  private static let noun = "report"
+
   /// How long a claim that sbd sent can take to land in PostHog. The client stops waiting after 30 s, but PostHog
   /// can still apply the claim after that, for example once a lock that it waits for frees.
   static let claimLandsMs: Int64 = 10 * 60_000
@@ -44,7 +46,7 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
   /// the host gave no answer once sbd had made the session, because claude may then run with the report's prompt.
   func start(_ args: JSON, _ links: ItemLinks) throws -> SelfDrivingStart {
     let id = args["id"]?.string ?? ""
-    let target = try Target(args)
+    let target = try StartTarget(args)
     let group = args["group"]?.string
     let takeover = args["takeoverClaimId"]?.string
     return try poller.withActionSlot(id) { s in
@@ -53,7 +55,7 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
   }
 
   private func start(
-    id: String, _ target: Target, group: String?, takeover: String?, _ links: ItemLinks, _ s: SelfDrivingSettings
+    id: String, _ target: StartTarget, group: String?, takeover: String?, _ links: ItemLinks, _ s: SelfDrivingSettings
   ) throws -> SelfDrivingStart {
     let (groupId, preset) = try service.queue.sync {
       if let session = service.sessionWorking(onReport: id) {
@@ -76,25 +78,15 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     case .takeOver(let holder): takenFrom = holder
     case .held(let holder): return Self.heldBy(holder)
     }
-    let branch = SelfDriving.branch(for: detail.report, prefix: service.config.branchPrefix)
+    let prompt = SelfDriving.sessionPrompt(detail, preset: preset)
+    try service.refuseLongPrompt(prompt, from: "the preset \(preset.name)", noun: Self.noun, on: target)
     var request = NewSession(
-      path: "", branch: branch, name: SelfDriving.sessionName(for: detail.report), worktree: true,
-      prompt: SelfDriving.sessionPrompt(detail, preset: preset), group: groupId, manualMode: true)
+      path: "", branch: SelfDriving.branch(for: detail.report, prefix: service.config.branchPrefix),
+      name: SelfDriving.sessionName(for: detail.report), worktree: true,
+      prompt: prompt, group: groupId, manualMode: true)
     var use: SiteKey?
     defer { service.endSiteUse(use) }
-    switch target {
-    case .mac(let path):
-      request.path = try service.worktreeCheckout(of: detail.report.validRepoSlug, path: path, branch: branch)
-      // `newSession` makes the same check, but only after the claim, which a takeover takes from its holder.
-      _ = try service.queue.sync { try service.codexFolderForNew(request) }
-    case .host(let host):
-      let site = try sharedSite(ofHost: host)
-      // The use keeps sbd from closing the idle link between the checks and the start.
-      use = service.beginSiteUse(site)
-      request.host = host
-      request.path = try worktreeCheckout(
-        of: detail.report.validRepoSlug, branch: branch, group: groupId, onHost: host, at: site)
-    }
+    try service.place(&request, on: target, of: detail.report.validRepoSlug, noun: Self.noun, use: &use)
     var link = ItemLink(
       source: SelfDriving.sourceId, itemId: id, server: s.url, state: .starting, createdMs: nowMs())
     link.project = s.projectId
@@ -105,7 +97,10 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     let begun = try links.begin(
       link, takeover: takenFrom, pass: pass,
       make: {
-        let made = try makeSession(request, for: ref)
+        let made = try service.newSession(request, savedAs: { self.service.sessionWorking(onReport: id) }) {
+          $0.selfDrivingReport = ref
+          _ = try? $0.addLink(url: ref.url, title: "PostHog report", by: .you, found: [], now: nowMs())
+        }
         unanswered = made.unanswered
         return made.session
       },
@@ -121,10 +116,9 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     case .started(let session):
       poller.refreshLater()
       if let unanswered {
-        let name = service.queue.sync { service.mention(session.id) }
-        throw APIError(
-          "sbd made \(name) for the report and keeps the PostHog claim, but can't tell whether claude started: \(unanswered). Open the session to check that claude has its first prompt, or remove the session to release the claim"
-        )
+        throw service.unansweredStartError(
+          of: session, noun: Self.noun, unanswered, keeps: "the PostHog claim",
+          undo: "remove the session to release the claim")
       }
       return SelfDrivingStart(started: session)
     case .heldBy(let holder):
@@ -136,27 +130,6 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
         return Self.heldBy(Self.holder(holder, isYou: isKeyOwner(holder, client, s) == true))
       }
       throw error
-    }
-  }
-
-  /// Makes the report's session. `unanswered` is set when the host gave no answer after sbd saved the session. Claude
-  /// may then run with the report's prompt, so the claim has to stay.
-  private func makeSession(
-    _ request: NewSession, for ref: SelfDrivingReportRef
-  ) throws -> (session: SessionSummary, unanswered: HostUnread?) {
-    do {
-      let session = try service.newSession(request) {
-        $0.selfDrivingReport = ref
-        _ = try? $0.addLink(url: ref.url, title: "PostHog report", by: .you, found: [], now: nowMs())
-      }
-      return (session, nil)
-    } catch let unread as HostUnread {
-      guard
-        let made = service.queue.sync(execute: {
-          service.sessionWorking(onReport: ref.reportId).map { service.summary($0) }
-        })
-      else { throw unread }
-      return (made, unread)
     }
   }
 
@@ -195,64 +168,6 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
       )
     case false?:
       return .takeOver(Self.holder(holder, isYou: false))
-    }
-  }
-
-  /// The machine that a start names.
-  private enum Target {
-    /// This Mac, in the checkout at `path`, or in the one that sbd finds for the report's repository.
-    case mac(path: String?)
-    /// A host of config.json, in the checkout that its `repos` name.
-    case host(String)
-
-    init(_ args: JSON) throws {
-      let path = args["path"]?.string
-      if let value = args["host"], value != .null, value.string == nil {
-        throw APIError("host is the name of a host, not \(value.text)")
-      }
-      guard let host = try SessionHost.choose(named: args["host"]?.string, parent: nil, origin: .mac) else {
-        self = .mac(path: path)
-        return
-      }
-      guard path == nil else {
-        throw APIError(
-          "a report on \(host) starts in the checkout that the repos of \(host) name, so it takes no folder")
-      }
-      self = .host(host)
-    }
-  }
-
-  /// The site of a host that its sessions share. A perSession host has no devbox to check before the claim.
-  private func sharedSite(ofHost host: String) throws -> RemoteSite {
-    guard try !service.isPerSession(host) else {
-      throw APIError(
-        "\(host) makes a new devbox for each session, so sbd can't check the devbox before it claims the report")
-    }
-    return try service.hostSite(host)
-  }
-
-  /// The host's checkout that a new worktree on `branch` starts from. It returns only when the host answered every
-  /// command on one connection, and the answers show a checkout of `repository` that has neither the branch nor its
-  /// worktree folder. The checks that need no answer from the host come first, because the wait for the site can start
-  /// a stopped devbox.
-  private func worktreeCheckout(
-    of repository: String?, branch: String, group: String?, onHost host: String, at site: RemoteSite
-  ) throws -> String {
-    guard let repository else {
-      throw APIError("the report names no repository, so sbd can't find its checkout on \(host)")
-    }
-    let configured = try service.configuredCheckout(
-      of: repository, in: service.hostConfig(host).repos, onHost: host, hint: "Add it to those repos")
-    try service.queue.sync {
-      try service.refuseGroup(of: service.probeSession(parent: nil, group: group), onHost: host)
-    }
-    try service.awaitSiteToStart(site)
-    return try site.scoped("the checkout of \(repository)") { scope in
-      let folder = try service.hostCheckout(configured, of: repository, onHost: host, at: scope.site)
-      guard try !service.branchOrFolderTaken(folder, branch, at: scope.site) else {
-        throw APIError("branch \(branch) or its worktree exists in \(folder) on \(host)")
-      }
-      return folder
     }
   }
 

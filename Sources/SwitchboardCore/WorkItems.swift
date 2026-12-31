@@ -512,6 +512,8 @@ public enum WorkItems {
   /// The bytes of the longest first prompt that a start takes. macOS gives a new process 1,048,576 bytes for its
   /// arguments and its environment together.
   public static let maxPrompt = 512 * 1024
+  /// `maxPrompt` of a start on a host. Linux takes at most 131,072 bytes for one argument, its ending zero included.
+  public static let maxHostPrompt = 128 * 1024 - 1
 
   /// The item as sbd keeps it, or nil when its id can't name it. The id decides which session works on the item, so
   /// sbd never changes one. A `url` that isn't a plain https URL and a `repo` that `Issues.validRepo` refuses are

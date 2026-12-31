@@ -76,7 +76,10 @@ final class IssuesSource: WorkItemSource, @unchecked Sendable {
     return service.issueCache.issues.reduce(into: [:]) { found, issue in found[issue.ref] = workers[issue.id] }
   }
 
-  func start(id: String, preset: IssuePreset, group: String?, path: String?) throws -> ItemStart? {
+  func start(id: String, preset: IssuePreset, group: String?, on target: StartTarget) throws -> ItemStart? {
+    guard case .mac(let path) = target else {
+      throw APIError("sbd starts an issue's session only on this Mac")
+    }
     let issue = try service.queue.sync { try cachedIssue(id) }
     return ItemStart(started: try service.startIssue(issue, preset: preset, group: group, path: path))
   }

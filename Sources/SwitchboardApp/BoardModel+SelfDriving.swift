@@ -49,41 +49,6 @@ enum ReportAction: Equatable {
   }
 }
 
-/// Where a report's session starts.
-enum ReportTarget: Equatable {
-  /// This Mac, in a worktree of the checkout in `folder`. Without a folder, sbd finds the repository's checkout.
-  case mac(folder: String?)
-  /// The devbox of the host with this name, in the checkout that the host's `repos` name.
-  case devbox(host: String)
-}
-
-/// A devbox that a report's Start menu offers.
-struct ReportDevbox: Equatable {
-  let host: String
-  let title: String
-  /// Why the report can't start there, or nil when it can.
-  let refusal: String?
-
-  /// One choice for each hogli host that its sessions share. A perSession host makes the devbox during the start, so
-  /// sbd can't check it before it claims the report.
-  static func choices(for report: InboxReport, hosts: [HostStatus]) -> [ReportDevbox] {
-    let shared = NewSessionView.Form.usable(hosts).filter {
-      $0.kind == HostKind.hogli.rawValue && $0.layout == HostLayout.shared.rawValue
-    }
-    return shared.sorted { $0.name < $1.name }.map { host in
-      ReportDevbox(
-        host: host.name, title: shared.count == 1 ? "Start on Devbox" : "Start on \(host.name)",
-        refusal: refusal(report, on: host))
-    }
-  }
-
-  private static func refusal(_ report: InboxReport, on host: HostStatus) -> String? {
-    guard let repository = report.validRepoSlug else { return "The report names no repository." }
-    guard host.repos?.keys.contains(where: { Dependencies.sameRepo($0, repository) }) != true else { return nil }
-    return "\(host.name) has no checkout of \(repository). Add it to its repos in config.json."
-  }
-}
-
 extension BoardModel {
   /// The shown P0 and P1 reports, which the list header counts in red.
   var urgentReportCount: Int { shownReports.filter { $0.priority == "P0" || $0.priority == "P1" }.count }
@@ -303,7 +268,7 @@ extension BoardModel {
   func confirmTakeover(of report: InboxReport, chooseFolder: () -> String?) {
     confirmingTakeover = nil
     guard let claim = takeoverHolder(for: report.id)?.claimId else { return }
-    var target: ReportTarget?
+    var target: StartTarget?
     if reportNeedsFolder(report), reportTargets[report.id] == nil {
       guard let chosen = chooseFolder() else { return }
       target = .mac(folder: chosen)
@@ -351,9 +316,7 @@ extension BoardModel {
   }
 
   /// Whether the report's last start went to this Mac, where Clone and Choose Folder can help.
-  private func startsOnMac(_ id: String) -> Bool {
-    if case .devbox = reportTargets[id] { false } else { true }
-  }
+  private func startsOnMac(_ id: String) -> Bool { reportTargets[id]?.isDevbox != true }
 
   /// Starts a session on the report through sbd, on this Mac unless the target is a devbox. sbd claims the report in
   /// PostHog first. The app sends only the id, the target's folder or host, the project (`group`, else `reportGroup`),
@@ -363,7 +326,7 @@ extension BoardModel {
   /// report's last start went, because sbd resolves the checkout again. On this Mac, a report that needs a folder sends
   /// nothing without one.
   func startReportSession(
-    _ report: InboxReport, on target: ReportTarget? = nil, group: String? = nil, takeoverClaimId: String? = nil
+    _ report: InboxReport, on target: StartTarget? = nil, group: String? = nil, takeoverClaimId: String? = nil
   ) {
     let id = report.id
     let target = target ?? (takeoverClaimId == nil ? nil : reportTargets[id]) ?? .mac(folder: nil)
@@ -378,7 +341,7 @@ extension BoardModel {
   }
 
   /// Whether the target names all that sbd needs to find the report's checkout.
-  private func canStart(_ report: InboxReport, on target: ReportTarget) -> Bool {
+  private func canStart(_ report: InboxReport, on target: StartTarget) -> Bool {
     switch target {
     case .mac(let folder): folder?.isEmpty == false || !reportNeedsFolder(report)
     // sbd finds the checkout in the host's `repos`, and says why when it can't.
@@ -415,19 +378,15 @@ extension BoardModel {
     takeoverClaimId.map(ReportAction.Kind.takeover) ?? .start
   }
 
-  private func sendStart(_ report: InboxReport, on target: ReportTarget, group: String?, takeoverClaimId: String?) {
+  private func sendStart(_ report: InboxReport, on target: StartTarget, group: String?, takeoverClaimId: String?) {
     let id = report.id
     let kind = Self.startKind(takeoverClaimId)
-    var args: [String: JSON] = ["id": .string(id)]
-    switch target {
-    case .mac(let folder?):
-      args["path"] = .string(folder)
+    var args = target.args
+    args["id"] = .string(id)
+    if target != .mac(folder: nil) {
       reportTargets[id] = target
-    case .mac(nil):
-      if !startsOnMac(id) { reportTargets[id] = nil }
-    case .devbox(let host):
-      args["host"] = .string(host)
-      reportTargets[id] = target
+    } else if !startsOnMac(id) {
+      reportTargets[id] = nil
     }
     if let group = group ?? reportGroup(report) { args["group"] = .string(group) }
     if let takeoverClaimId { args["takeoverClaimId"] = .string(takeoverClaimId) }

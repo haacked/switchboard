@@ -1207,6 +1207,21 @@ extension Instance {
     return path
   }
 
+  /// The target of a start on the shared hogli host.
+  static let onDevbox: [String: JSON] = ["host": .string(hogliHostName)]
+
+  /// The box's checkout that a tracker's items start from.
+  var boxCheckout: String { "\(boxHome)/sb-box-repo" }
+
+  /// The folder of a worktree of `boxCheckout`.
+  func boxWorktree(_ branch: String) -> String { "\(boxHome)/worktrees/sb-box-repo/\(branch)" }
+
+  /// Gives a start of the box that a request asked for time to run hogli, which runs after sbd answered.
+  func passBoxTicks() throws {
+    for _ in 0..<3 { try advanceClock(31_000) }
+    Thread.sleep(forTimeInterval: Self.timeoutScale)
+  }
+
   /// A git repo that exists only under the box's home, on branch main with one empty commit.
   @discardableResult
   func makeBoxRepo(_ name: String = "sb-box-repo") throws -> String { try Repos.create("\(boxHome)/\(name)") }

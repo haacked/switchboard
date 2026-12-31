@@ -33,6 +33,9 @@ struct WorkItemState {
   var startError: String?
   /// The preset that the last Start sent, which a retry after a refusal sends again. nil when it sent none.
   var startPreset: IssuePreset?
+  /// Where the last Start went, or nil before the first one. A takeover goes there again. A refused Start on this Mac
+  /// forgets its folder, because sbd may have refused the folder itself.
+  var startTarget: StartTarget?
   /// The holder that the last Start took the item over from. nil when it named none.
   var startTakeover: WorkItemHolder?
   /// Who holds the item, as a Start answered. A newer read of the detail replaces it.
@@ -654,11 +657,21 @@ extension BoardModel {
     return itemSource(item.source)?.links?.takesOver == true && !itemState(item).starting
   }
 
+  /// Whether the item's last start went to this Mac, where Clone and Choose Folder can help.
+  private func startedOnMac(_ item: WorkItem) -> Bool { itemState(item).startTarget?.isDevbox != true }
+
+  /// Whether the tab offers Clone and Choose Folder under a refusal: they can redo a takeover, or a start on this Mac
+  /// that the tab still offers.
+  func offersCheckout(for item: WorkItem) -> Bool {
+    failedTakeover(of: item) != nil || (showsItemStart(item) && startedOnMac(item))
+  }
+
   /// The holder of a takeover that sbd refused for a missing checkout, which Clone and Choose Folder name again. It is
   /// nil once the tab shows no holder or another one, because the user agreed to take the item from this one only.
   func failedTakeover(of item: WorkItem) -> WorkItemHolder? {
     let state = itemState(item)
-    guard let takeover = state.startTakeover, state.startError?.contains(Followup.missingCheckout) == true,
+    guard startedOnMac(item), let takeover = state.startTakeover,
+      state.startError?.contains(Followup.missingCheckout) == true,
       canStart(item, from: takeover)
     else { return nil }
     return takeover
@@ -671,6 +684,19 @@ extension BoardModel {
     return showsTakeOver(for: item) && itemHolder(item) == takeover
   }
 
+  /// The devboxes that the item's Start menu offers. sbd starts the item in the repository of its detail, which is
+  /// the row's when the detail's answer names none. The row can be newer than a detail that the app reads again.
+  func devboxes(for item: WorkItem) -> [StartDevbox] {
+    let refusal = itemSource(item.source).flatMap { source in
+      source.sessionMcp == true ? "A session on a devbox can't get \(source.title)'s MCP server." : nil
+    }
+    let state = itemState(item)
+    let read = state.detail?.item.repo
+    let repository = state.isStale || state.reading != nil ? item.repo ?? read : read ?? item.repo
+    return StartDevbox.choices(
+      repository: repository, noun: "item", refusal: refusal, hosts: hosts)
+  }
+
   /// Whether the item's source has its own first message, which Start uses unless the user picks a preset.
   func hasOwnPrompt(_ item: WorkItem) -> Bool { itemSource(item.source)?.ownPrompt == true }
 
@@ -679,21 +705,22 @@ extension BoardModel {
 
   /// Starts a session on the item with `preset`, and remembers it for the next Start. Without one, it starts with the
   /// source's own prompt, else with the preset that Issues would use. sbd picks the preset when the app has read none.
-  /// An item that names no repository starts in the folder that `chooseFolder` returns. `takeover` is the holder that
-  /// the user agreed to take the item from.
+  /// The session starts on this Mac unless `target` says otherwise, and a takeover without a target goes where the
+  /// item's last start went. On this Mac, an item that names no repository starts in the folder that `chooseFolder`
+  /// returns. `takeover` is the holder that the user agreed to take the item from.
   func startItem(
-    _ item: WorkItem, preset: IssuePreset? = nil, path: String? = nil, takeover: WorkItemHolder? = nil,
+    _ item: WorkItem, preset: IssuePreset? = nil, on target: StartTarget? = nil, takeover: WorkItemHolder? = nil,
     chooseFolder: () -> String? = { nil }
   ) {
     guard canStart(item, from: takeover) else { return }
     let preset = preset ?? startPreset(for: item)
-    var path = path
-    if path == nil, item.repo == nil {
-      path = chooseFolder()
-      guard path != nil else { return }
+    var target = target ?? (takeover == nil ? nil : itemState(item).startTarget) ?? .mac(folder: nil)
+    if target == .mac(folder: nil), item.repo == nil {
+      guard let folder = chooseFolder() else { return }
+      target = .mac(folder: folder)
     }
     beginStart(item, preset, takeover)
-    sendStart(item, preset, path: path, takeover: takeover)
+    sendStart(item, preset, on: target, takeover: takeover)
   }
 
   /// Clones the item's repository into the first repo root, then starts the item there with the preset of the Start
@@ -704,7 +731,7 @@ extension BoardModel {
     beginStart(item, preset, takeover)
     perform(
       "issues-clone", ["repo": .string(repo)], on: itemWork,
-      then: { self.sendStart(item, preset, path: $0["path"]?.string, takeover: takeover) },
+      then: { self.sendStart(item, preset, on: .mac(folder: $0["path"]?.string), takeover: takeover) },
       failed: { self.endStart(item, error: "\($0)") })
   }
 
@@ -723,17 +750,20 @@ extension BoardModel {
     work.items[item.key]?.startError = error
   }
 
-  private func sendStart(_ item: WorkItem, _ preset: IssuePreset?, path: String?, takeover: WorkItemHolder?) {
+  private func sendStart(_ item: WorkItem, _ preset: IssuePreset?, on target: StartTarget, takeover: WorkItemHolder?) {
     let key = item.key
+    work.items[key]?.startTarget = target
     // The start can have changed the item before it failed.
     let failed = { (why: String) in
+      if !target.isDevbox { self.work.items[key]?.startTarget = nil }
       self.endStart(item, error: why)
       self.readItem(item)
     }
-    var args: [String: JSON] = ["source": .string(key.source), "id": .string(key.id)]
+    var args = target.args
+    args["source"] = .string(key.source)
+    args["id"] = .string(key.id)
     if let preset { args["preset"] = .string(preset.name) }
     if let group = itemGroup(item) { args["group"] = .string(group) }
-    if let path { args["path"] = .string(path) }
     if let takeover {
       args["takeover"] = .object(
         ["name": .string(takeover.name)].merging(takeover.since.map { ["since": .string($0)] } ?? [:]) { $1 })

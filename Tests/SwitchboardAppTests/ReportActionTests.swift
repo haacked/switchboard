@@ -1359,7 +1359,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
   /// Starts the report on the target, and waits for the `heldBy` answer and the read after it.
   @MainActor
   private func holdStart(
-    _ model: BoardModel, _ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first, on target: ReportTarget?
+    _ model: BoardModel, _ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first, on target: StartTarget?
   ) async throws {
     sbd.reply("selfdriving-start", try JSON(encoding: SelfDrivingStart(heldBy: teammate)))
     sbd.reply(
@@ -1373,7 +1373,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
   /// A start on the target that sbd refused, while no one holds the report.
   @MainActor
   private func refuseStart(
-    _ model: BoardModel, _ sbd: FakeSelfDrivingSbd, on target: ReportTarget?, _ reason: String
+    _ model: BoardModel, _ sbd: FakeSelfDrivingSbd, on target: StartTarget?, _ reason: String
   ) async throws {
     sbd.refuse("selfdriving-start", reason)
     model.startReportSession(first, on: target)
