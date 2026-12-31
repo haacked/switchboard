@@ -254,8 +254,8 @@ public enum ClaudeScreen {
   /// Whether a paste, which ends with Enter, may go to the screen that `capture-pane -e -J` captured: the prompt
   /// box holds no typed text. In a launch that can show the account dialog, the screen must also show at most one
   /// part of that dialog, because Enter picks its highlighted item. After a move, sbd starts no paste until its own
-  /// checks found claude past the dialog, and those wait out one part. On a host, this is the only check before the
-  /// card opens.
+  /// checks found claude past the dialog, and those wait out one part. On a host, this is the only check while no
+  /// card is open.
   public static func takesPaste(_ coloredScreen: String, canShowAccountDialog: Bool) -> Bool {
     promptIsEmpty(coloredScreen) && !(canShowAccountDialog && accountDialogParts(coloredScreen) > 1)
   }

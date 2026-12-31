@@ -297,13 +297,70 @@ import Testing
     #expect(facts(Self.hostResume + [accountDialog()]).accountDialogHoldsPaste(passed: nil))
   }
 
-  /// sbd checks the screen for the dialog before it pastes in such a launch.
-  @Test func aHostsResumeCanShowTheDialogUntilAPromptOrACard() {
-    #expect(facts(Self.hostResume).launchCanShowAccountDialog(onHost: true))
-    #expect(!facts(Self.hostResume).launchCanShowAccountDialog(onHost: false))
-    for end in [event("UserPromptSubmit", 3, ["prompt": "go"]), accountDialog()] {
-      #expect(!facts(Self.hostResume + [end]).launchCanShowAccountDialog(onHost: true))
+  /// One launch, and what sbd does in it: whether the tick reads the pane for the dialog, and whether a paste goes to a
+  /// screen that shows the dialog under an old empty prompt box.
+  struct DialogRow: CustomTestStringConvertible, Sendable {
+    var testDescription: String
+    var events: [Event]
+    var onHost = true
+    var due: Bool
+    var pastesIntoDialog: Bool
+
+    init(_ name: String, _ events: [Event], onHost: Bool = true, due: Bool, pastesIntoDialog: Bool) {
+      (testDescription, self.events, self.onHost, self.due, self.pastesIntoDialog) =
+        (name, events, onHost, due, pastesIntoDialog)
     }
+  }
+
+  static let answered = event("answered", 6, ["card": 5, "behavior": "allow"])
+  static let mainPrompt = event("UserPromptSubmit", 7, ["prompt": "go"])
+  static let fork = event("SessionStart", 7, ["source": "fork"])
+  static let hostCard = hostResume + [accountDialog(from: nil, to: nil)]
+
+  /// On a host, sbd reads the pane until the launch's card opens, and one card opens per launch. A paste stays away
+  /// from the dialog until claude takes a prompt or forks, with or without a card. sbd presses Enter on Copy and
+  /// doesn't wait for the dialog to leave, so the screen can show it after the card's answer.
+  @Test(arguments: [
+    DialogRow("a host's resume", hostResume, due: true, pastesIntoDialog: false),
+    DialogRow("a host's resume, on this Mac", hostResume, onHost: false, due: false, pastesIntoDialog: true),
+    DialogRow("an open card", hostCard, due: false, pastesIntoDialog: false),
+    DialogRow("an answered card", hostCard + [answered], due: false, pastesIntoDialog: false),
+    DialogRow(
+      "a card whose dialog left", hostCard + [accountClosed(5, prompt: nil, left: true)], due: false,
+      pastesIntoDialog: false),
+    DialogRow(
+      "a subagent's prompt after the card",
+      hostCard + [answered, event("UserPromptSubmit", 7, ["prompt": "look", "agent_id": "a1"])], due: false,
+      pastesIntoDialog: false),
+    DialogRow("a prompt", hostResume + [mainPrompt], due: false, pastesIntoDialog: true),
+    DialogRow("a fork", hostResume + [fork], due: false, pastesIntoDialog: true),
+    DialogRow("a prompt after the card", hostCard + [answered, mainPrompt], due: false, pastesIntoDialog: true),
+    DialogRow("a fork after the card", hostCard + [answered, fork], due: false, pastesIntoDialog: true),
+    DialogRow(
+      "the next resume after an exit at the card",
+      hostCard + [accountClosed(5), event("resumed", 8), event("SessionStart", 9, ["source": "resume"])], due: true,
+      pastesIntoDialog: false),
+    DialogRow(
+      "a new conversation after a card",
+      hostCard + [accountClosed(5), event("started", 8), event("SessionStart", 9)], due: false,
+      pastesIntoDialog: true),
+    DialogRow(
+      "a new conversation", [event("started", 1), event("SessionStart", 2)], due: false, pastesIntoDialog: true),
+    DialogRow(
+      "an answered card, on this Mac without a move", hostCard + [answered], onHost: false, due: false,
+      pastesIntoDialog: true),
+    DialogRow(
+      "an answered card after a move, on this Mac", accountLaunch() + [answered], onHost: false, due: false,
+      pastesIntoDialog: false),
+  ])
+  func aLaunchReadsThePaneAndKeepsAPasteFromTheDialog(_ row: DialogRow) throws {
+    let f = facts(row.events)
+    let screen = try ClaudeScreenAccount.dialogUnderAPromptBox()
+    try #require(ClaudeScreen.promptIsEmpty(screen))
+    let canShow = f.launchCanShowAccountDialog(onHost: row.onHost)
+
+    #expect(f.accountDialogDue(passed: nil, onHost: row.onHost) == row.due)
+    #expect(ClaudeScreen.takesPaste(screen, canShowAccountDialog: canShow) == row.pastesIntoDialog)
   }
 
   // MARK: When a paste waits for the dialog

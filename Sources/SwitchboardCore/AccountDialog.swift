@@ -81,7 +81,7 @@ extension SessionFacts {
   public var launchFollowsMove: Bool { launchAfterMove != nil }
 
   /// Whether claude can show the account dialog in the current launch: after a move, or after a resume on a host, while
-  /// claude has taken no prompt. On a host, an account card for the launch ends this.
+  /// claude has taken no prompt. An account card ends neither, because the dialog can still show after its answer.
   public func launchCanShowAccountDialog(onHost: Bool) -> Bool { launchFollowsMove || (onHost && resumeUnprompted) }
 
   /// Whether sbd reads the pane for the account dialog: the current launch follows a move that claude took no
@@ -92,7 +92,9 @@ extension SessionFacts {
   /// arrives.
   public func accountDialogDue(passed: Int64?, onHost: Bool) -> Bool {
     let followsMove = launchAfterMove.map { $0.move.dialogLaunch != $0.launch } ?? false
-    guard followsMove || (onHost && resumeUnprompted), startedSinceLaunch else { return false }
+    guard followsMove || (onHost && resumeUnprompted && !accountCardSinceResume), startedSinceLaunch else {
+      return false
+    }
     return passed != lastLaunch || promptOnItsWaySince != nil
   }
 
@@ -106,8 +108,8 @@ extension SessionFacts {
     return move.dialogLaunch != launch && passed != launch
   }
 
-  /// Applies the events that change `accountMove` and `resumeUnprompted`. `accountMove` is a `Box`, which holds an
-  /// immutable value, so each change to it boxes a new one.
+  /// Applies the events that change `accountMove`, `resumeUnprompted`, and `accountCardSinceResume`. `accountMove` is
+  /// a `Box`, which holds an immutable value, so each change to it boxes a new one.
   mutating func applyAccountMove(_ event: Event) {
     let d = event.data
     switch event.kind {
@@ -119,6 +121,7 @@ extension SessionFacts {
       resumeUnprompted = false
     case "resumed":
       resumeUnprompted = true
+      accountCardSinceResume = false
     case "UserPromptSubmit" where !event.fromSubagent,
       "SessionStart" where !event.fromSubagent && d["source"]?.string == "fork":
       resumeUnprompted = false
@@ -126,7 +129,7 @@ extension SessionFacts {
       move.prompted = true
       accountMove = Box(move)
     case "account_dialog":
-      resumeUnprompted = false
+      accountCardSinceResume = true
       guard var move = accountMove?.value else { return }
       move.dialogLaunch = d["launch"]?.int.map(Int64.init)
       accountMove = Box(move)
