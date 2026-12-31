@@ -13,7 +13,7 @@ struct QueueBadge: View {
     switch queue {
     case .passed: PRStatus.approved.color
     case .failing, .removed: PRStatus.changesRequested.color
-    case .submitted, .pending, .testing, .queued, .merged, .unknown, nil: AttentionState.waiting.color
+    case .submitted, .pending, .testing, .queued, .merged, .unknown, nil: Hue.purple
     }
   }
 
@@ -21,7 +21,7 @@ struct QueueBadge: View {
     if let word = pr.queueWord, let phrase = pr.queuePhrase {
       Label(word, systemImage: "arrow.triangle.merge")
         .labelStyle(.titleAndIcon)
-        .font(.caption2.bold())
+        .captionFont(.smallBold)
         .lineLimit(1)
         .fixedSize()
         .foregroundStyle(

@@ -53,10 +53,10 @@ struct SessionAccountControl: View {
           .fixedSize()
           .help(Self.help(session, moves: true))
         } else {
-          Text(label).foregroundStyle(.secondary).help(Self.help(session, moves: false))
+          Text(label).secondaryText().help(Self.help(session, moves: false))
         }
       }
-      .font(.caption)
+      .captionFont()
       .accessibilityIdentifier("session-account-\(session.id)")
     }
   }

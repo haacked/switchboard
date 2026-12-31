@@ -207,7 +207,7 @@ struct DeleteAllDoneButton: View {
       Label("Delete All…", systemImage: "trash")
     }
     .buttonStyle(.borderless)
-    .font(.caption)
+    .captionFont()
     .disabled(!model.board.contains(where: \.isRemovableDone) || model.showingDoneRemoval)
     .help("Delete every Done session, with its worktree, and its branch when the PR merged…")
     .accessibilityIdentifier("delete-all-done")
@@ -243,15 +243,15 @@ struct DoneRemovalSheet: View {
             let session = model.summary(item.id)
             VStack(alignment: .leading, spacing: 2) {
               Text(item.name + (item.pr.map { "  #\($0)" } ?? "")).fontWeight(.medium)
-              Text("Deletes the \(DoneRemovalText.deletes(item))").font(.caption).foregroundStyle(.secondary)
+              Text("Deletes the \(DoneRemovalText.deletes(item))").secondaryCaption()
               if let working = DoneRemovalText.working(session) {
-                Text(working).font(.caption).foregroundStyle(.orange)
+                Text(working).captionFont().foregroundStyle(.orange)
               }
               if let paused = DoneRemovalText.paused(session) {
-                Text(paused).font(.caption).foregroundStyle(.orange)
+                Text(paused).captionFont().foregroundStyle(.orange)
               }
               if let worktree = item.worktree {
-                Text(worktree).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(worktree).captionFont(.monospaced).foregroundStyle(.secondary).textSelection(.enabled)
               }
             }
           }
@@ -263,7 +263,7 @@ struct DoneRemovalSheet: View {
       Text(
         "Each session's claude stops and its terminals close. The conversation transcripts stay. sbd checks each session again before it deletes it."
       )
-      .font(.caption).foregroundStyle(.secondary)
+      .secondaryCaption()
       HStack {
         Spacer()
         Button("Cancel", role: .cancel) { model.doneRemoval = nil }.keyboardShortcut(.cancelAction)
@@ -284,7 +284,7 @@ struct SkipList: View {
       ForEach(skips, id: \.id) { skip in
         VStack(alignment: .leading, spacing: 2) {
           Text(skip.name).fontWeight(.medium).textSelection(.enabled)
-          InlineText(plain: skip.reason).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+          InlineText(plain: skip.reason).secondaryCaption().textSelection(.enabled)
         }
       }
     }

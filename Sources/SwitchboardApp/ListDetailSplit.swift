@@ -94,7 +94,7 @@ struct ListSkeleton: View {
       ForEach(0..<6, id: \.self) { _ in
         VStack(alignment: .leading, spacing: Spacing.xSmall) {
           Text(title).fontWeight(.medium)
-          Text(caption).font(.caption)
+          Text(caption).captionFont()
         }
       }
     }
@@ -161,15 +161,14 @@ struct ListSectionHeader: View {
   var body: some View {
     HStack(spacing: 4) {
       if let collapsed {
-        Image(systemName: collapsed ? "chevron.right" : "chevron.down").font(.caption2).accessibilityHidden(true)
+        Image(systemName: collapsed ? "chevron.right" : "chevron.down").captionFont(.small).accessibilityHidden(true)
       }
       CountedTitle(title: title, count: count)
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Self.spoken(title: title, count: count, collapsed: collapsed))
     .accessibilityAddTraits(.isHeader)
-    .font(.caption.bold())
-    .foregroundStyle(.secondary)
+    .sectionLabel()
     .padding(
       inset ? EdgeInsets(top: 10, leading: Design.listInset, bottom: 4, trailing: Design.listInset) : EdgeInsets())
   }
@@ -206,13 +205,13 @@ extension View {
     simultaneousGesture(TapGesture().onEnded(focus))
   }
 
-  /// A list row's padding, the accent background that marks the current row, and the ring of a highlighted session.
+  /// A list row's padding, the background that marks the current row, and the ring of a highlighted session.
   /// The background sits halfway to `Design.listInset`, so the row's content starts at the list's inset.
   func listRowChrome(current: Bool, highlighted: Bool = false) -> some View {
     padding(.horizontal, Design.listInset / 2)
       .padding(.vertical, 6)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(RoundedRectangle(cornerRadius: 8).fill(current ? Color.accentColor.opacity(0.14) : Color.clear))
+      .background(RoundedRectangle(cornerRadius: 8).fill(current ? Surface.selection : Color.clear))
       .highlightRing(highlighted, cornerRadius: 8, outset: 0)
       .padding(.horizontal, Design.listInset / 2)
       .contentShape(Rectangle())

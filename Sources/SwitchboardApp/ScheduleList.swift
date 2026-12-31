@@ -89,7 +89,7 @@ struct ScheduleTiming: View {
   var body: some View {
     Text(caption.timing)
       .font(.caption)
-      .foregroundStyle(caption.status.needsAttention ? AttentionState.needsYou.color : .secondary)
+      .foregroundStyle(caption.status.needsAttention ? AttentionState.needsYou.badgeText : .secondary)
       .fixedSize(horizontal: false, vertical: true)
   }
 }

@@ -127,7 +127,11 @@ private struct RecentPlacesList: View {
     if let view = place.place.mainView {
       Image(systemName: model.tab(view).symbol)
     } else if case .session(let id) = place.place {
-      Circle().fill(model.summary(id)?.state.color ?? .gray).frame(width: 8, height: 8)
+      if let state = model.summary(id)?.state {
+        StateGlyph(state: state)
+      } else {
+        Circle().fill(Hue.gray).frame(width: 8, height: 8).frame(width: StateGlyph.size)
+      }
     }
   }
 }

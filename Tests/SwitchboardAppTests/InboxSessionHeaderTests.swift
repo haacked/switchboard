@@ -108,7 +108,7 @@ private struct HostedDetail {
         continue
       }
       #expect(pane.insetBy(dx: -0.5, dy: -0.5).contains(frame), "The \(fact) is at \(frame) in \(pane)")
-      let readable = min(idealWidth(Text(verbatim: text).font(.caption)), 120)
+      let readable = min(idealWidth(Text(verbatim: text).font(TypeScale.secondary.font)), 120)
       #expect(frame.width >= readable - 1, "The \(fact) is \(frame.width) pt wide")
     }
   }
@@ -119,7 +119,7 @@ private struct HostedDetail {
     session.branch = branch
     let detail = HostedDetail(session, width: DetailWidth.minimum)
     let pane = try detail.pane(width: DetailWidth.minimum)
-    try #require(idealWidth(Text(verbatim: branch).font(.caption)) > pane.width)
+    try #require(idealWidth(Text(verbatim: branch).font(TypeScale.secondary.font)) > pane.width)
 
     let frame = try #require(detail.frame(showing: branch))
     #expect(pane.insetBy(dx: -0.5, dy: -0.5).contains(frame), "The branch is at \(frame) in \(pane)")
@@ -144,8 +144,7 @@ private struct HostedDetail {
 
     let link = try #require(detail.hosted.prLinks.first?.frame)
     // The header has 12 pt of padding on each side.
-    let whole = NSHostingController(rootView: Text(verbatim: line).font(.caption))
-      .sizeThatFits(in: CGSize(width: width - 24, height: .greatestFiniteMagnitude))
+    let whole = fittedSize(of: Text(verbatim: line).font(TypeScale.secondary.font), offered: width - 24)
     #expect(link.height >= whole.height - 1, "\(link.height) pt of \(whole.height)")
     #expect(link.width >= whole.width - 1, "\(link.width) pt of \(whole.width)")
   }
@@ -179,7 +178,7 @@ private struct HostedDetail {
     let branch = try #require(session.branch)
     for text in [repo, branch, "↑2 ↓3", session.reason] {
       let frame = try #require(hosted.staticTexts(text).first?.frame, "\(text) does not show")
-      let readable = min(idealWidth(Text(verbatim: text).font(.caption)), 100)
+      let readable = min(idealWidth(Text(verbatim: text).font(TypeScale.secondary.font)), 100)
       #expect(frame.width >= readable - 1, "\(text) is \(frame.width) pt wide")
     }
     if width >= 620 {

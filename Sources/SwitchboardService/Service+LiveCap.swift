@@ -76,13 +76,8 @@ extension Service {
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     try requireRead(id)
     try requireFolder(session)
-    let state = claudeState(id)
-    // The host can become unread after the checks above. Only `HostUnread` makes a queued start keep its place.
-    // Setup runs off the state queue, so a second look at the host could find it read again.
-    if state == .unknown, let host = session.host {
-      throw HostUnread(hostName: host, why: "sbd lost its read of the host after the check of the folder of \(id)")
-    }
-    guard state == .stopped else { throw APIError("\(id) is already running") }
+    // Only `HostUnread` makes a queued start keep its place.
+    guard try claudeStateAfterFolderCheck(id) == .stopped else { throw APIError("\(id) is already running") }
     try requireResumedFolder(session)
     let check = launchCheck(id)
     if let refusal = check.refusal { throw APIError("\(mention(id)) can't start: \(refusal)") }
