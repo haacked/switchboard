@@ -677,7 +677,7 @@ extension HoveredPane {
     #expect(pane.drawsChart(label: 2))
   }
 
-  // MARK: - Appearance and stop
+  // MARK: - Appearance, font, and stop
 
   @Test func anAppearanceChangeDrawsAgain() async throws {
     let diagrams = FakeDiagrams(size: small)
@@ -691,6 +691,18 @@ extension HoveredPane {
     await pane.refresh()
 
     #expect(diagrams.requests.map(\.dark) == [dark, !dark])
+    #expect(pane.drawsChart(label: 2))
+  }
+
+  @Test func aFontChangeMovesADrawingWithItsRows() async throws {
+    let pane = try await drawnPane(FakeDiagrams(size: small))
+    defer { pane.view.showCopyButtons(nil) }
+    let (rowHeight, drawn) = (pane.cellHeight, try #require(pane.drawnRows))
+
+    pane.view.font = TerminalFont(size: 15)
+    await settle { pane.drawnRows.map { $0.top != drawn.top } ?? false }
+
+    #expect(pane.cellHeight > rowHeight)
     #expect(pane.drawsChart(label: 2))
   }
 
