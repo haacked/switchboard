@@ -1048,6 +1048,15 @@ enum TemplatePlace: String, CaseIterable, Sendable {
         oauthManifest.replacing(["sessionMcp"], with: true),
         "b23392d4cdeb9f9775e2087b7989f8284d3b509bd581b0d2f6efc9d55f9da694"
       )),
+    Named(
+      "with a browser sign-in and no client",
+      (bareOAuthManifest, "250ff3be4bf3ef351d2035af601292c996000f867b5a3a731ce5cba4f8cc6de8")),
+    Named(
+      "with a link and no holder",
+      (
+        fullManifest.replacing(["detail", "holder"], with: nil).replacing(["link"], with: ["start": [touchTicket]]),
+        "5ac36d32f022a30d35d32cc2849571c98b84c5910ea1a72dc24ca4c28f953eb2"
+      )),
   ]
 
   @Test(arguments: storedHashes)

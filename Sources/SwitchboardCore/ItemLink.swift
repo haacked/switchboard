@@ -87,7 +87,7 @@ public struct ItemLink: Codable, Equatable, Sendable {
   }
 
   /// Whether sbd still has to send the PR to the tracker. sbd sends only a github.com PR.
-  public func needsSending(_ pr: String) -> Bool { SelfDriving.isAttachablePR(pr) && !sentPRs.contains(pr) }
+  public func needsSending(_ pr: String) -> Bool { GitHubRef.isPullURL(pr) && !sentPRs.contains(pr) }
 }
 
 extension ItemLink {

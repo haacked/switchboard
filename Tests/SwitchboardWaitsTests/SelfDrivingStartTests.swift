@@ -236,7 +236,7 @@ private let hostileTexts = [
 
     let branch = SelfDriving.branch(for: report, prefix: "robin/")
 
-    #expect(branch == "robin/report-000000000001-" + Followup.slug(SelfDriving.plainTitle(title), max: 30))
+    #expect(branch == "robin/report-000000000001-" + Followup.slug(ConventionalCommit.plainTitle(title), max: 30))
     #expect(branch.dropFirst("robin/report-000000000001-".count).count <= 30)
   }
 
@@ -404,7 +404,7 @@ private let hostileTexts = [
     "https://github.com/PostHog/posthog/pull/41234", "https://github.com/haacked/switchboard/pull/1",
   ])
   func aGitHubPRURLIsAttached(_ url: String) {
-    #expect(SelfDriving.isAttachablePR(url))
+    #expect(GitHubRef.isPullURL(url))
   }
 
   @Test(arguments: [
@@ -416,7 +416,7 @@ private let hostileTexts = [
     "https://user@github.com/PostHog/posthog/pull/4",
   ])
   func anyOtherURLIsNotAttached(_ url: String) {
-    #expect(!SelfDriving.isAttachablePR(url))
+    #expect(!GitHubRef.isPullURL(url))
   }
 }
 
@@ -552,12 +552,12 @@ private let hostileTexts = [
     "https://mcp.posthog.com/mcp",
   ])
   func aSpellingOfTheSameEndpointIsTheSame(_ other: String) {
-    #expect(SelfDriving.sameEndpoint("https://mcp.posthog.com/mcp", other))
-    #expect(SelfDriving.sameEndpoint(other, "https://mcp.posthog.com/mcp"))
+    #expect(MCPEndpoint.same("https://mcp.posthog.com/mcp", other))
+    #expect(MCPEndpoint.same(other, "https://mcp.posthog.com/mcp"))
   }
 
   @Test func plainHTTPDropsPort80() {
-    #expect(SelfDriving.sameEndpoint("http://127.0.0.1/mcp", "http://127.0.0.1:80/mcp"))
+    #expect(MCPEndpoint.same("http://127.0.0.1/mcp", "http://127.0.0.1:80/mcp"))
   }
 
   @Test(arguments: [
@@ -566,6 +566,6 @@ private let hostileTexts = [
     "https://evil.example/https://mcp.posthog.com/mcp", "",
   ])
   func anotherEndpointIsNotTheSame(_ other: String) {
-    #expect(!SelfDriving.sameEndpoint("https://mcp.posthog.com/mcp", other))
+    #expect(!MCPEndpoint.same("https://mcp.posthog.com/mcp", other))
   }
 }

@@ -264,7 +264,7 @@ private func sortedIds(_ rows: [JSON]) throws -> [String] {
     ("feat:No space", "No space"),
   ])
   func aConventionalCommitPrefixIsDropped(_ title: String, _ plain: String) {
-    #expect(SelfDriving.plainTitle(title) == plain)
+    #expect(ConventionalCommit.plainTitle(title) == plain)
   }
 
   /// A prefix is one word of letters with an optional scope in parentheses, so text before a colon that has a space
@@ -274,12 +274,12 @@ private func sortedIds(_ rows: [JSON]) throws -> [String] {
     "feat (flags): space before the scope", "2fa: codes expire early", "",
   ])
   func aTitleWithoutAPrefixIsKept(_ title: String) {
-    #expect(SelfDriving.plainTitle(title) == title)
+    #expect(ConventionalCommit.plainTitle(title) == title)
   }
 
   @Test(arguments: ["feat: ", "fix(flags):", "feat!:", "chore:   "])
   func aTitleThatIsOnlyAPrefixFallsBackToTheFullTitle(_ title: String) {
-    #expect(SelfDriving.plainTitle(title) == title)
+    #expect(ConventionalCommit.plainTitle(title) == title)
   }
 }
 

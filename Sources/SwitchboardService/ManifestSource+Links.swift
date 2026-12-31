@@ -117,7 +117,7 @@ extension ManifestSource {
     values["session.id"] = link.session
     values["link.token"] = link.token
     let pr = if case .pullRequest(let url) = step { url } else { link.lastPR }
-    values["pr.url"] = pr.flatMap { SelfDriving.isAttachablePR($0) ? $0 : nil }
+    values["pr.url"] = pr.flatMap { GitHubRef.isPullURL($0) ? $0 : nil }
     // The check covers every call, so no list stops halfway over a value that never comes.
     let used = calls.reduce(into: Set<String>()) { $0.formUnion($1.placeholders) }
     if let name = used.filter({ values[$0] == nil }).min() {
@@ -143,7 +143,7 @@ extension ManifestSource {
     try requireCurrent()
     if !isApproved, let refusal { throw LinkBlocked(why: "\(refusal)") }
     let url = manifest.server.url.absoluteString
-    guard SelfDriving.sameEndpoint(link.server, url) else {
+    guard MCPEndpoint.same(link.server, url) else {
       throw LinkBlocked(
         why: "the item was started at \(link.server), and \(manifest.id) now uses \(url), so sbd sends nothing there")
     }

@@ -286,7 +286,7 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
   /// gets no client and waits.
   private func checkedClient(_ link: ItemLink, _ pass: LinkPass) throws -> PostHogClient {
     let configured = poller.currentSettings.url
-    guard SelfDriving.sameEndpoint(link.server, configured) else {
+    guard MCPEndpoint.same(link.server, configured) else {
       throw SelfDrivingError(
         code: .other,
         message:

@@ -80,6 +80,12 @@ public struct GitHubRef: Equatable, Hashable, Sendable, RepoNumbered {
     // `repo` holds only ASCII letters, digits, `_`, `.`, and `-`, so the string always parses.
     URL(string: "https://github.com/\(repo)/\(isPull ? "pull" : "issues")/\(number)")!
   }
+
+  /// Whether the text is exactly the URL of a PR's page: `https://github.com/<owner>/<name>/pull/<N>`.
+  public static func isPullURL(_ url: String) -> Bool {
+    guard let ref = GitHubRef(url: url), ref.isPull else { return false }
+    return ref.url.absoluteString == url
+  }
 }
 
 // MARK: - References in text
