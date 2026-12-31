@@ -513,6 +513,9 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// True while a terminal shows the session's Claude pane.
   public var attached: Bool
   public var lastReply: String?
+  /// Names `lastReply` while it ends the session's last turn, as `SessionFacts.finishedReply` does. An sbd that predates
+  /// it sends nil.
+  public var finishedReply: Int64?
   public var waits: [Wait]
   public var notes: [Note]
   /// Nil when the session has none.
