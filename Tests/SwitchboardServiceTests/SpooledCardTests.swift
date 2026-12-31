@@ -91,6 +91,12 @@ private struct LiveHook {
     service.queue.sync { service.siteStates[mini, default: SiteState()].reconcileFailure = (connection, nowMs()) }
   }
 
+  /// Keeps every reconcile of the host from running until `gate` opens.
+  private func blockReconciles(_ service: Service, on gate: Gate) throws {
+    try #require(service.sites.queue(mini)).async { try? gate.pass() }
+    try gate.waitForEntry()
+  }
+
   /// Allows the card as the user, and returns where the answer went.
   private func allow(_ service: Service, _ card: Card) throws -> String? {
     let args: JSON = [
@@ -109,8 +115,7 @@ private struct LiveHook {
       let gate = Gate()
       defer { gate.open() }
       if arrival == .afterItsLine {
-        try #require(service.sites.queue(mini)).async { try? gate.pass() }
-        try gate.waitForEntry()
+        try blockReconciles(service, on: gate)
       }
 
       let request = LiveHook(service, hook)
@@ -171,7 +176,11 @@ private struct LiveHook {
       let card = try #require(cards(service).first)
       try #require(waitUntil(seconds: 10) { isHeld(service, card) })
 
+      let gate = Gate()
+      defer { gate.open() }
+      try blockReconciles(service, on: gate)
       let second = try LiveHook(service, hook).response()
+      gate.open()
 
       #expect(second.ok)
       #expect(second.result == [:])
