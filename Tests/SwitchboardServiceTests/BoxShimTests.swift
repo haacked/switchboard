@@ -79,6 +79,13 @@ private final class ShimRun {
 
   var pid: pid_t { process.processIdentifier }
 
+  /// Signals a shim that just sent its request. Python misses a signal that arrives just before the shim's read of
+  /// the answer blocks, until the read ends.
+  func signalAfterRequest(_ signal: Int32) -> Int32 {
+    usleep(50_000)
+    return kill(pid, signal)
+  }
+
   /// The signal that ended the launched process, or nil when it exited.
   var signalThatEnded: Int32? { process.terminationReason == .uncaughtSignal ? process.terminationStatus : nil }
 
@@ -289,8 +296,6 @@ private final class ShimBench {
   func request(_ fd: Int32) throws -> JSON {
     var reader = UnixSocket.LineReader(fd: fd)
     let line = try #require(try reader.next(), "the shim closed the connection before it sent a request")
-    // Python misses a signal that arrives just before the shim's read blocks, until the read ends.
-    usleep(50_000)
     return try #require(JSON.parse(String(decoding: line, as: UTF8.self)), "the request is not JSON")
   }
 }
@@ -1251,7 +1256,7 @@ private let defaultSignals = """
       defer { close(fd) }
       let args = try b.request(fd)["args"]
 
-      try #require(kill(run.pid, SIGINT) == 0)
+      try #require(run.signalAfterRequest(SIGINT) == 0)
       let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after SIGINT")
 
       let stderr = String(decoding: result.stderr, as: UTF8.self)
@@ -1314,7 +1319,7 @@ private let defaultSignals = """
       defer { close(fd) }
       let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
 
-      try #require(kill(run.pid, signal.value) == 0)
+      try #require(run.signalAfterRequest(signal.value) == 0)
       let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after \(signal.testDescription)")
 
       #expect(run.signalThatEnded == signal.value, "status \(result.status)")
@@ -1334,7 +1339,7 @@ private let defaultSignals = """
       defer { close(fd) }
       _ = try b.request(fd)
 
-      try #require(kill(run.pid, signal.value) == 0)
+      try #require(run.signalAfterRequest(signal.value) == 0)
       let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after \(signal.testDescription)")
 
       #expect(run.signalThatEnded == signal.value, "status \(result.status)")
@@ -1363,11 +1368,14 @@ private let defaultSignals = """
   func theBenchRunsTheInterpreterOfAPython3ThatRunsItAsItsChild(setup: String) throws {
     try withBench { b in
       let launcher = "\(b.home)/python3"
-      try Data("#!/bin/sh\n\(setup)\(shellQuote(b.python)) \"$@\"\nexit $?\n".utf8)
+      let check = "[ \"$PROBE$PYTHONEXECUTABLE\" = 1 ] || exit 1\n"
+      try Data("#!/bin/sh\n\(check)\(setup)\(shellQuote(b.python)) \"$@\"\nexit $?\n".utf8)
         .write(to: URL(fileURLWithPath: launcher))
       chmod(launcher, 0o755)
 
-      let environment = ["PATH": "/usr/bin:/bin", "PYTHONEXECUTABLE": "/missing", "PYTHONIOENCODING": "utf-16"]
+      let environment = [
+        "PATH": "/usr/bin:/bin", "PROBE": "1", "PYTHONEXECUTABLE": "/missing", "PYTHONIOENCODING": "utf-16",
+      ]
       #expect(ShimBench.interpreter(of: launcher, environment: environment) == b.python)
       #expect(ShimBench.interpreter(of: "\(b.home)/missing") == nil)
     }
@@ -1383,7 +1391,7 @@ private let defaultSignals = """
       defer { close(fd) }
       _ = try b.request(fd)
 
-      try #require(kill(run.pid, signal.value) == 0)
+      try #require(run.signalAfterRequest(signal.value) == 0)
       try b.answer(fd, cliAnswer(status: 3, stdout: Data("made s1\n".utf8)))
       let result = try #require(run.waitForBytes(5))
 
@@ -1411,7 +1419,7 @@ private let defaultSignals = """
       defer { close(fd) }
       let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
 
-      try #require(kill(run.pid, first.value) == 0)
+      try #require(run.signalAfterRequest(first.value) == 0)
       // A shim that takes longer than this to handle the first signal still passes.
       usleep(300_000)
       // The shim is gone here when it did not wait for its stderr.
@@ -1439,7 +1447,7 @@ private let defaultSignals = """
       defer { close(fd) }
       let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
 
-      try #require(kill(run.pid, SIGTERM) == 0)
+      try #require(run.signalAfterRequest(SIGTERM) == 0)
       usleep(300_000)
       let printed = lines(try #require(fifo.drain(), "the shim still holds stderr"))
       _ = try #require(run.waitForBytes(5))
@@ -1458,7 +1466,7 @@ private let defaultSignals = """
       defer { close(fd) }
       _ = try b.request(fd)
 
-      try #require(kill(run.pid, signal.value) == 0)
+      try #require(run.signalAfterRequest(signal.value) == 0)
       let result = try #require(run.waitForBytes(5))
       var byte: UInt8 = 0
 
@@ -1488,7 +1496,7 @@ private let defaultSignals = """
       defer { close(fd) }
       _ = try b.request(fd)
 
-      try #require(kill(run.pid, signal.value) == 0)
+      try #require(run.signalAfterRequest(signal.value) == 0)
       let result = try #require(run.waitForBytes(10), "the shim still runs 10 s after \(signal.testDescription)")
 
       #expect(Ending(run, status: result.status) == Ending(of: signal.value), "status \(result.status)")
@@ -1528,9 +1536,10 @@ private let defaultSignals = """
       let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
 
       // The shim waits 2 s for stderr, so the test reads it well before that.
-      let stop = Date().addingTimeInterval(1)
+      let stop = ContinuousClock.now + .seconds(1)
       var index = 0
-      while run.running && Date() < stop {
+      // A handler that names a later signal passes when only one arrives.
+      while run.running && (index < 2 || ContinuousClock.now < stop) {
         kill(run.pid, signals[index % signals.count].value)
         index += 1
         usleep(1_000)
@@ -1555,7 +1564,7 @@ private let defaultSignals = """
       let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
       try #require(fifo.take(200), "stderr is not full")
 
-      try #require(kill(run.pid, SIGTERM) == 0)
+      try #require(run.signalAfterRequest(SIGTERM) == 0)
       // The test reads the rest only after the shim ended, so the shim printed into the room that it had.
       let result = try #require(run.waitForBytes(10), "the shim still runs 10 s after SIGTERM")
       let printed = lines(try #require(fifo.drain(), "the shim still holds stderr"))
@@ -1576,7 +1585,7 @@ private let defaultSignals = """
       defer { close(fd) }
       let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
 
-      try #require(kill(run.pid, signal.value) == 0)
+      try #require(run.signalAfterRequest(signal.value) == 0)
       let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after \(signal.testDescription)")
 
       #expect(Ending(run, status: result.status) == Ending(of: signal.value), "status \(result.status)")
