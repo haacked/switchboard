@@ -56,11 +56,31 @@ import Testing
     #expect(!TerminalFont.isFixedWidth(.monospacedDigitSystemFont(ofSize: 12, weight: .regular)))
   }
 
+  @Test(arguments: [
+    ("Menlo", true), ("Courier New", true), ("Helvetica", false), ("Apple Color Emoji", false),
+    (".AppleSystemUIFont", false),
+  ])
+  func theListHasAFamilyOnlyWhenATerminalCanDrawIt(family: String, listed: Bool) {
+    #expect(TerminalFont.installedFamilies().contains(family) == listed)
+  }
+
+  // Hack and the Meslo fonts are such fonts.
+  @Test func theListHasAFixedWidthFamilyThatDoesNotDeclareTheFixedPitchTrait() async throws {
+    let font = try UndeclaredFixedWidthFont()
+    defer { font.unregister() }
+    try font.register()
+    let regular = try #require(NSFontManager.shared.font(withFamily: font.family, traits: [], weight: 5, size: 12))
+    try #require(!regular.isFixedPitch)
+    // AppKit reads the installed families again after the main thread's next turn.
+    await settle { NSFontManager.shared.availableFontFamilies.contains(font.family) }
+
+    #expect(TerminalFont.installedFamilies().contains(font.family))
+    #expect(TerminalFont(family: font.family).nsFont.familyName == font.family)
+  }
+
   @Test func theListHasFixedWidthFamiliesOnly() {
     let families = TerminalFont.installedFamilies()
 
-    #expect(families.contains("Menlo"))
-    #expect(!families.contains("Helvetica"))
     #expect(!families.contains { $0.hasPrefix(".") })
     for family in families {
       guard let font = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: 100) else {
@@ -97,9 +117,11 @@ import Testing
     return (line * 1.2).rounded(.up)
   }
 
-  /// The size of the Claude pane in a 1024 by 700 pt window, with the shell closed and the side panel closed or open.
-  @Test(arguments: [(723.0, 85), (482.0, 55)])
-  func theDefaultFontGivesThePaneItsGridIn1024Points(width: Double, columns: Int) {
+  /// The Claude pane in a 1024 by 700 pt window, with the shell closed and the side panel closed or open. The sidebar
+  /// and the side panel each take their width and a divider of 1 pt.
+  @Test(arguments: [(false, 85), (true, 55)])
+  func theDefaultFontGivesThePaneItsGridIn1024Points(sidePanel: Bool, columns: Int) {
+    let width = 1024 - ContentView.sidebarIdealWidth - 1 - (sidePanel ? SidePanel.width + 1 : 0)
     let pane = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: width, height: 586))
 
     #expect(pane.terminal.terminalDimensions.cols == columns)
@@ -147,6 +169,65 @@ import Testing
     #expect(applicationCursor())
   }
 
+  // Menlo and Courier New at 24 points give this pane the same grid with rows of different heights.
+  @Test(arguments: [
+    (TerminalFont(family: "Menlo", size: 24), TerminalFont(family: "Courier New", size: 24), true),
+    (TerminalFont(), TerminalFont(family: "Menlo", size: 13), true), (TerminalFont(), TerminalFont(size: 20), false),
+  ])
+  func aFontChangeGivesTheProgramTheNewSize(from: TerminalFont, to: TerminalFont, sameGrid: Bool) async throws {
+    let pane = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 723, height: 586))
+    pane.font = from
+    pane.terminal.startProcess(executable: "/bin/cat")
+    defer { pane.terminal.terminate() }
+    await settle { pane.terminal.process.running }
+    func sizes(_ size: winsize) -> [UInt16] { [size.ws_row, size.ws_col, size.ws_xpixel, size.ws_ypixel] }
+    func programSize() -> [UInt16] {
+      var size = winsize()
+      _ = ioctl(pane.terminal.process.childfd, TIOCGWINSZ, &size)
+      return sizes(size)
+    }
+    let before = programSize()
+    try #require(before == sizes(pane.terminal.getWindowSize()))
+
+    pane.font = to
+
+    let drawn = sizes(pane.terminal.getWindowSize())
+    #expect((Array(drawn.prefix(2)) == Array(before.prefix(2))) == sameGrid)
+    #expect(programSize() == drawn)
+  }
+
+  @Test func aFamilyInstalledAfterThePaneOpenedIsDrawnAtTheNextUpdate() throws {
+    let installed = try UndeclaredFixedWidthFont()
+    defer { installed.unregister() }
+    let saved = TerminalFont(family: installed.family, size: 14)
+    view.font = saved
+    try #require(view.terminal.font.familyName != installed.family)
+    try installed.register()
+
+    view.font = saved
+
+    #expect(view.terminal.font.familyName == installed.family)
+    #expect(view.terminal.font.pointSize == 14)
+  }
+
+  @Test func aFamilyRemovedAfterThePaneOpenedGivesWayToSFMonoAtTheNextUpdate() async throws {
+    let removed = try UndeclaredFixedWidthFont()
+    defer { removed.unregister() }
+    let saved = TerminalFont(family: removed.family, size: 14)
+    try removed.register()
+    view.font = saved
+    try #require(view.terminal.font.familyName == removed.family)
+    removed.unregister()
+
+    // AppKit forgets the family after the main thread's next turn.
+    await settle {
+      view.font = saved
+      return view.terminal.font.familyName != removed.family
+    }
+
+    #expect(view.terminal.font == NSFont.monospacedSystemFont(ofSize: 14, weight: .regular))
+  }
+
   @Test(arguments: [
     TerminalFont(), TerminalFont(size: 9), TerminalFont(size: 24), TerminalFont(family: "Menlo", size: 14),
   ])
@@ -192,6 +273,93 @@ import Testing
       #expect(view.terminal.font.familyName == "Monaco")
       #expect(view.terminal.font.pointSize == 20)
     }
+  }
+}
+
+/// The Terminal tab of Settings, with the font saved in a private defaults suite.
+@MainActor
+@Suite struct TerminalFontInSettings {
+  @Test(arguments: [(Int.min, 9), (0, 9), (8, 9), (9, 9), (13, 13), (24, 24), (25, 24), (Int.max, 24)])
+  func theLabelShowsTheSizeThatTheTerminalsDraw(saved: Int, drawn: Int) throws {
+    let name = "TerminalFontTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(saved, forKey: TerminalFont.sizeKey)
+    let settings = HostedView(TerminalSettings().defaultAppStorage(defaults))
+
+    let sizes = settings.elements.filter { $0.role == "AXStaticText" }
+      .compactMap { $0.object.value(forKey: "accessibilityValue") as? String }.filter { $0.hasSuffix(" pt") }
+
+    #expect(sizes == ["\(drawn) pt"])
+  }
+
+  @Test func theOpenTabFollowsAFontThatIsInstalledAndRemoved() async throws {
+    let name = "TerminalFontTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let font = try UndeclaredFixedWidthFont()
+    defer { font.unregister() }
+    defaults.set(font.family, forKey: TerminalFont.familyKey)
+    let settings = HostedView(TerminalSettings().defaultAppStorage(defaults))
+    let host = try #require(settings.window.contentView)
+    func chosen() -> String? {
+      host.layoutSubtreeIfNeeded()
+      return HostedView.elements(under: host).first { $0.role == "AXPopUpButton" }?
+        .object.value(forKey: "accessibilityValue") as? String
+    }
+    await settle { chosen() == "\(font.family) (not installed)" }
+    try #require(chosen() == "\(font.family) (not installed)")
+
+    try font.register()
+    await settle { chosen() == font.family }
+    #expect(chosen() == font.family)
+
+    font.unregister()
+    await settle { chosen() == "\(font.family) (not installed)" }
+    #expect(chosen() == "\(font.family) (not installed)")
+  }
+}
+
+/// A copy of Courier New under a family name of its own that does not declare the fixed-pitch trait. `register` makes
+/// it an installed font of this process only.
+private struct UndeclaredFixedWidthFont {
+  let family: String
+  private let file: URL
+
+  init() throws {
+    let name = "Sb" + String((0..<5).map { _ in "abcdefghijklmnopqrstuvwxyz".randomElement()! })
+    family = "\(name) New"
+    var data = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Courier New.ttf"))
+    func number(at offset: Int, bytes: Int) -> Int { data[offset..<offset + bytes].reduce(0) { $0 << 8 | Int($1) } }
+    var tables: [String: Range<Int>] = [:]
+    for record in (0..<number(at: 4, bytes: 2)).map({ 12 + 16 * $0 }) {
+      let start = number(at: record + 8, bytes: 4)
+      tables[String(decoding: data[record..<record + 4], as: UTF8.self)] =
+        start..<start + number(at: record + 12, bytes: 4)
+    }
+    let post = try #require(tables["post"])
+    let names = try #require(tables["name"])
+    // The `post` table's isFixedPitch field is what declares the trait.
+    data.replaceSubrange(post.lowerBound + 12..<post.lowerBound + 16, with: [0, 0, 0, 0])
+    // The name table holds each name in ASCII and in UTF-16.
+    func utf16(_ text: String) -> [UInt8] { text.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] } }
+    for (old, new) in [(Array("Courier".utf8), Array(name.utf8)), (utf16("Courier"), utf16(name))] {
+      for start in names.lowerBound...names.upperBound - old.count
+      where data[start..<start + old.count].elementsEqual(old) {
+        data.replaceSubrange(start..<start + old.count, with: new)
+      }
+    }
+    file = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).ttf")
+    try data.write(to: file)
+  }
+
+  func register() throws {
+    try #require(CTFontManagerRegisterFontsForURL(file as CFURL, .process, nil))
+  }
+
+  func unregister() {
+    CTFontManagerUnregisterFontsForURL(file as CFURL, .process, nil)
+    try? FileManager.default.removeItem(at: file)
   }
 }
 

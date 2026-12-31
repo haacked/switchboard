@@ -259,6 +259,11 @@ struct TerminalSettings: View {
   /// Nil until the installed fonts are read.
   @State private var families: [String]?
 
+  /// The size that the terminals draw. A saved size can lie outside `TerminalFont.sizes`.
+  private var drawnSize: Binding<Int> {
+    Binding(get: { TerminalFont(size: size).drawnSize }, set: { size = $0 })
+  }
+
   var body: some View {
     Form {
       Section {
@@ -274,8 +279,8 @@ struct TerminalSettings: View {
         }
         LabeledContent("Size") {
           HStack {
-            Text("\(size) pt").monospacedDigit()
-            Stepper("Size", value: $size, in: TerminalFont.sizes).labelsHidden()
+            Text("\(drawnSize.wrappedValue) pt").monospacedDigit()
+            Stepper("Size", value: drawnSize, in: TerminalFont.sizes).labelsHidden()
           }
         }
         Text(
@@ -288,6 +293,10 @@ struct TerminalSettings: View {
     .frame(width: 500)
     .fixedSize(horizontal: false, vertical: true)
     .onAppear { families = TerminalFont.installedFamilies() }
+    // SwiftUI keeps the views of a closed Settings window, so the tab can outlive a change to the installed fonts.
+    .onReceive(NotificationCenter.default.publisher(for: NSFont.fontSetChangedNotification)) { _ in
+      families = TerminalFont.installedFamilies()
+    }
   }
 }
 

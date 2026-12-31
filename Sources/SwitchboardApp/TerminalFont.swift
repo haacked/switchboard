@@ -17,20 +17,24 @@ struct TerminalFont: Equatable {
   var family = systemFamily
   var size = defaultSize
 
+  /// The size to draw, which is the nearest size in `sizes`.
+  var drawnSize: Int { min(max(size, Self.sizes.lowerBound), Self.sizes.upperBound) }
+
   /// The font to draw, which is SF Mono when no fixed-width font of the family is installed.
   var nsFont: NSFont {
-    let points = CGFloat(min(max(size, Self.sizes.lowerBound), Self.sizes.upperBound))
+    let points = CGFloat(drawnSize)
     if family != Self.systemFamily, let font = Self.regular(family, size: points), Self.isFixedWidth(font) {
       return font
     }
     return .monospacedSystemFont(ofSize: points, weight: .regular)
   }
 
-  /// The installed families that a terminal can use, without SF Mono. Each call reads every installed fixed-width font.
+  /// The installed families that a terminal can use, without SF Mono. Fonts such as Hack have a fixed width and do not
+  /// declare the fixed-pitch trait, so each call measures the regular font of every installed family. The first call
+  /// takes tens of milliseconds, and a later one about 2 ms.
   static func installedFamilies() -> [String] {
-    let names = NSFontManager.shared.availableFontNames(with: .fixedPitchFontMask) ?? []
-    let families = Set(names.compactMap { NSFont(name: $0, size: 12)?.familyName }.filter { !$0.hasPrefix(".") })
-    return families.filter { regular($0, size: 12).map(isFixedWidth) ?? false }
+    NSFontManager.shared.availableFontFamilies
+      .filter { !$0.hasPrefix(".") && (regular($0, size: 12).map(isFixedWidth) ?? false) }
       .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
   }
 

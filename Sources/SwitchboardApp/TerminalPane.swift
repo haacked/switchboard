@@ -137,15 +137,19 @@ final class PaddedTerminalView: NSView {
   private let holder = NSView()
 
   /// SwiftTerm lays out its grid again and drops the selection each time its font is set, and SwiftUI sets this on
-  /// every update.
+  /// every update. The same setting gives another font once its family is installed or removed.
   var font = TerminalFont() {
     didSet {
-      guard font != oldValue else { return }
+      let drawn = font.nsFont
+      guard drawn != terminal.font else { return }
       // SwiftTerm's font setter also resets the modes that the program set, such as a hidden cursor, unless the frame
       // is empty. tmux does not set them again when the new font leaves the grid's size unchanged.
       terminal.frame = .zero
-      terminal.font = font.nsFont
+      terminal.font = drawn
       placeTerminal()
+      // SwiftTerm gives the program its new size in pixels only when the rows or columns change.
+      let grid = terminal.terminalDimensions
+      terminal.sizeChanged(source: terminal, newCols: grid.cols, newRows: grid.rows)
       copyOverlay?.scheduleRefresh()
     }
   }
