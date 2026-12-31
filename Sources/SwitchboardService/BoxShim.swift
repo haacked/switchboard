@@ -16,7 +16,8 @@ enum BoxShim {
   /// answer's two streams, and exits with its status. It reads stdin only for `summary set`, the one command
   /// that reads stdin and runs through a host. It never spools. It exits 1 with the reason on stderr when it
   /// can't reach sbd or sbd fails the request. For a `new` without `--request-id` it picks the request id and sends it
-  /// as `requestId`. When it can't read an answer to that request, it prints the id.
+  /// as `requestId`. When it can't read an answer to that request, sbd marks the answer as interrupted, or a signal
+  /// ends the shim before it wrote the answer, it prints the id.
   /// Until the answer arrives, a child of the shim runs with `HostPlacement.mark` of the request's `place` in its argv,
   /// so sbd can find the shim's place on the host.
   static let source = #"""
@@ -341,7 +342,8 @@ enum BoxShim {
 
 
     def exchange(connection, request):
-        """Sends the request and returns the exit status and the bytes of both streams that sbd answers.
+        """Sends the request and returns the exit status, the bytes of both streams, and whether sb on the Mac was
+        interrupted, as sbd answers them.
 
         It raises Refused when sbd refuses the request, and another exception when no answer that it can read
         arrives. The command may have run then. It reads only the answer that sbd writes: a status from 0 to 255 and
@@ -367,7 +369,71 @@ enum BoxShim {
         if not all(isinstance(stream, str) for stream in streams):
             raise RuntimeError("Switchboard on the Mac answered without the command's output")
         stdout, stderr = [base64.b64decode(stream, validate=True) for stream in streams]
-        return status, stdout, stderr
+        return status, stdout, stderr, result.get("interrupted") is True
+
+
+    def print_on_signal(text):
+        """Makes each signal that ends the shim by default print its name and the text first.
+
+        It returns the signals that it handles. It leaves a signal that the shim inherited as ignored, as from nohup.
+        """
+        # A hook runs on each tool call and skips this import.
+        import signal
+
+        def end(number, frame):
+            try:
+                # The signal can arrive during a write to sys.stderr, which refuses a second write then.
+                os.write(2, ("sb: ended by %s\n%s" % (signal.Signals(number).name, text)).encode("utf-8"))
+            except OSError:
+                pass
+            # The default action comes back only after the write, because a closing terminal can send SIGHUP twice.
+            signal.signal(number, signal.SIG_DFL)
+            os.kill(os.getpid(), number)
+
+        numbers = (signal.SIGHUP, signal.SIGQUIT, signal.SIGALRM, signal.SIGTERM, signal.SIGUSR1, signal.SIGUSR2)
+        handled = [number for number in numbers if signal.getsignal(number) == signal.SIG_DFL]
+        for number in handled:
+            signal.signal(number, end)
+        return handled
+
+
+    def write_streams(stdout, stderr):
+        sys.stdout.buffer.write(stdout)
+        sys.stdout.buffer.flush()
+        sys.stderr.buffer.write(stderr)
+        sys.stderr.buffer.flush()
+
+
+    def send_new(connection, request, request_id):
+        """Sends a `new` with the id that the shim picked, writes the answer, and returns the exit status.
+
+        It prints the id when the session may exist and the shim did not write a complete answer.
+        """
+        import signal
+
+        # sb on the Mac prints the same advice, which the shim shows only when the answer arrives.
+        advice = (
+            "sb: the session may exist. To try again without making a second one, add --request-id %s to the same "
+            "command\n" % request_id)
+        interrupted = True
+        handled = print_on_signal(advice)
+        try:
+            status, stdout, stderr, interrupted = exchange(connection, request)
+            write_streams(stdout, stderr)
+            if interrupted:
+                sys.stderr.write(advice)
+            return status
+        except Refused:
+            raise
+        except BaseException as error:
+            # sbd answered with the outcome, and only the write of the answer failed.
+            if not interrupted and not isinstance(error, KeyboardInterrupt):
+                raise
+            sys.stderr.write("sb: %s\n%s" % (message(error), advice))
+            return 1
+        finally:
+            for number in handled:
+                signal.signal(number, signal.SIG_DFL)
 
 
     def send_cli(argv, place):
@@ -392,20 +458,10 @@ enum BoxShim {
         except OSError as error:
             sys.stderr.write("sb: can't reach Switchboard on the Mac: %s\n" % error)
             return 1
-        try:
-            status, stdout, stderr = exchange(connection, request)
-        except BaseException as error:
-            if request_id is None or isinstance(error, Refused):
-                raise
-            # sb on the Mac prints the same advice, which the shim shows only when the answer arrives.
-            sys.stderr.write(
-                "sb: %s\nsb: the session may exist. To try again without making a second one, add --request-id %s to "
-                "the same command\n" % (message(error), request_id))
-            return 1
-        sys.stdout.buffer.write(stdout)
-        sys.stdout.buffer.flush()
-        sys.stderr.buffer.write(stderr)
-        sys.stderr.buffer.flush()
+        if request_id is not None:
+            return send_new(connection, request, request_id)
+        status, stdout, stderr, _ = exchange(connection, request)
+        write_streams(stdout, stderr)
         return status
 
 

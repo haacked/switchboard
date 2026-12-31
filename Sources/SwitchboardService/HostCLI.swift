@@ -15,6 +15,8 @@ struct HostCLIRequest: Equatable {
 
   static let keys: Set<String> = ["argv", "cwd", "session", "claudecode", "stdin", "place", "requestId"]
   static let maxWords = 1_000
+  /// The words that the retry advice of `sb new` adds to a command: the flag and its id.
+  static let retryWords = 2
   static let maxArgvBytes = 1024 * 1024
   static let maxCwdBytes = 4_096
   static let maxIdBytes = 64
@@ -22,17 +24,20 @@ struct HostCLIRequest: Equatable {
   static let maxStdinBytes = 16 * 1024 * 1024
 
   /// The request in `args`. It throws for a key outside `keys`, an argv that is empty, holds more than
-  /// `maxWords` words or more than `maxArgvBytes` bytes, or holds a NUL, a `cwd` that is not absolute, holds a NUL
-  /// or a newline, or passes `maxCwdBytes` bytes, a `session` or `requestId` that is not 1 to 64 of `[A-Za-z0-9_-]`, a
-  /// `claudecode` over `maxClaudecodeBytes` bytes or with a control character, a `stdin` that is not base64
-  /// or decodes to more than `maxStdinBytes` bytes, and a `place` that `HostPlacement.isPlace` refuses.
+  /// `maxWords` words (`retryWords` more with `--request-id`) or more than `maxArgvBytes` bytes, or holds a NUL,
+  /// a `cwd` that is not absolute, holds a NUL or a newline, or passes `maxCwdBytes` bytes, a `session` or
+  /// `requestId` that is not 1 to 64 of `[A-Za-z0-9_-]`, a `claudecode` over `maxClaudecodeBytes` bytes or with a
+  /// control character, a `stdin` that is not base64 or decodes to more than `maxStdinBytes` bytes, and a `place`
+  /// that `HostPlacement.isPlace` refuses.
   static func parse(_ args: JSON) throws -> HostCLIRequest {
     guard let fields = args.object else { throw APIError("cli takes an object of arguments") }
     let unread = Set(fields.keys).subtracting(keys)
     guard unread.isEmpty else { throw APIError("cli doesn't take \(unread.sorted().joined(separator: ", "))") }
 
     guard let words = fields["argv"]?.array, !words.isEmpty else { throw APIError("cli needs argv, a list of words") }
-    guard words.count <= maxWords else { throw APIError("cli takes at most \(maxWords) words of argv") }
+    // sbd took the first try of a repeated command without the flag, so the flag can't put the repeat over the limit.
+    let wordLimit = words.contains("--request-id") ? maxWords + retryWords : maxWords
+    guard words.count <= wordLimit else { throw APIError("cli takes at most \(wordLimit) words of argv") }
     let argv = try words.map { word -> String in
       guard let text = word.string else { throw APIError("each word of argv is a string") }
       guard !text.hasNul else { throw APIError("a word of argv holds a NUL") }
@@ -181,12 +186,15 @@ struct HostCLIOutput: Equatable {
   var status: Int32
   var stdout: Data
   var stderr: Data
+  /// Whether sbd stopped the `sb` or a signal ended it, so the output can lack the outcome of the command.
+  var interrupted: Bool
 }
 
 /// Runs `sandbox-exec -p <profile> <program> <argv…>` for a host's `cli` request. A run ends at its deadline,
 /// when `cancelled` says so, or when either stream passes `streamCap` bytes: the program gets SIGTERM, then
 /// SIGKILL after `killGraceSeconds`, and the run answers status 1 with the reason after what the program wrote
-/// to stderr. Each host has `slotsPerHost` runs at once. A run frees its slot on every way out of `run`.
+/// to stderr. A program that another signal ends gives status 128 plus the signal, which a line on stderr names.
+/// Each host has `slotsPerHost` runs at once. A run frees its slot on every way out of `run`.
 final class HostCLIRunner: @unchecked Sendable {
   static let slotsPerHost = 8
   static let streamCap = 16 * 1024 * 1024
@@ -288,15 +296,13 @@ final class HostCLIRunner: @unchecked Sendable {
     defer { unregister(client, pid: pid) }
     var run = Run(process: process, stdin: stdin, input: input, output: output, errors: errors)
     let reason = run.wait(seconds: deadline, cancelled: cancelled, host: host)
-    if let reason {
-      if let last = run.stderr.last, last != UInt8(ascii: "\n") { run.stderr.append(UInt8(ascii: "\n")) }
-      run.stderr.append(Data("sb: \(reason)\n".utf8))
-      return HostCLIOutput(status: 1, stdout: run.stdout, stderr: run.stderr)
+    let status = process.terminationStatus
+    if let reason { return run.interrupted(status: 1, reason) }
+    if process.terminationReason == .uncaughtSignal {
+      return run.interrupted(status: 128 + status, "a signal (\(status)) ended sb for \(host)")
     }
-    let status =
-      process.terminationReason == .uncaughtSignal ? 128 + process.terminationStatus : process.terminationStatus
     if status == EX_DATAERR || (status == EX_OSERR && run.stdout.isEmpty) { throw noSandbox }
-    return HostCLIOutput(status: status, stdout: run.stdout, stderr: run.stderr)
+    return HostCLIOutput(status: status, stdout: run.stdout, stderr: run.stderr, interrupted: false)
   }
 
   private func takeSlot(_ host: String) throws {
@@ -335,6 +341,13 @@ final class HostCLIRunner: @unchecked Sendable {
         return fd
       }
       if stdin.isEmpty { closeFD(2) }
+    }
+
+    /// The output of a program that didn't exit on its own, with the reason on a line of its own on stderr.
+    func interrupted(status: Int32, _ reason: String) -> HostCLIOutput {
+      let endsLine = stderr.isEmpty || stderr.last == UInt8(ascii: "\n")
+      let line = Data("\(endsLine ? "" : "\n")sb: \(reason)\n".utf8)
+      return HostCLIOutput(status: status, stdout: stdout, stderr: stderr + line, interrupted: true)
     }
 
     /// Waits for the program to exit and both streams to end, and returns why sbd ended it, or nil when it

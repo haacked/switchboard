@@ -31,7 +31,8 @@ extension Service {
 }
 
 extension Service {
-  /// Runs this Mac's `sb` for a host's `cli` request and answers its exit status and both streams in base64.
+  /// Runs this Mac's `sb` for a host's `cli` request and answers its exit status, both streams in base64, and
+  /// whether it was interrupted.
   /// `sb` runs in the host's sandbox with the environment that `HostCLI.environment` builds, so each request
   /// that it makes arrives on the host's socket and passes through `HostScope`. It runs off the state queue,
   /// because those requests need that queue. `cancelled` reports that the box's client closed its connection.
@@ -59,7 +60,7 @@ extension Service {
       reply(
         .success([
           "status": .number(Double(output.status)), "stdout": .string(output.stdout.base64EncodedString()),
-          "stderr": .string(output.stderr.base64EncodedString()),
+          "stderr": .string(output.stderr.base64EncodedString()), "interrupted": .bool(output.interrupted),
         ]))
     }
   }
