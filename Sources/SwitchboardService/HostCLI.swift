@@ -24,7 +24,7 @@ struct HostCLIRequest: Equatable {
   static let maxStdinBytes = 16 * 1024 * 1024
 
   /// The request in `args`. It throws for a key outside `keys`, an argv that is empty, holds more than
-  /// `maxWords` words (`retryWords` more with `--request-id`) or more than `maxArgvBytes` bytes, or holds a NUL,
+  /// `maxWords` words (`retryWords` more for each `--request-id`) or more than `maxArgvBytes` bytes, or holds a NUL,
   /// a `cwd` that is not absolute, holds a NUL or a newline, or passes `maxCwdBytes` bytes, a `session` or
   /// `requestId` that is not 1 to 64 of `[A-Za-z0-9_-]`, a `claudecode` over `maxClaudecodeBytes` bytes or with a
   /// control character, a `stdin` that is not base64 or decodes to more than `maxStdinBytes` bytes, and a `place`
@@ -35,8 +35,9 @@ struct HostCLIRequest: Equatable {
     guard unread.isEmpty else { throw APIError("cli doesn't take \(unread.sorted().joined(separator: ", "))") }
 
     guard let words = fields["argv"]?.array, !words.isEmpty else { throw APIError("cli needs argv, a list of words") }
-    // sbd took the first try of a repeated command without the flag, so the flag can't put the repeat over the limit.
-    let wordLimit = words.contains("--request-id") ? maxWords + retryWords : maxWords
+    // The advice adds one flag to a command that sbd took, so the repeat stays within the limit.
+    // `sb` can read the word as the value of another flag and still print the advice.
+    let wordLimit = maxWords + retryWords * words.filter { $0 == "--request-id" }.count
     guard words.count <= wordLimit else { throw APIError("cli takes at most \(wordLimit) words of argv") }
     let argv = try words.map { word -> String in
       guard let text = word.string else { throw APIError("each word of argv is a string") }

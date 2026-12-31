@@ -29,6 +29,7 @@ enum BoxShim {
     import json
     import os
     import re
+    import select
     import socket
     import stat
     import sys
@@ -37,6 +38,8 @@ enum BoxShim {
     CONNECT_SECONDS = 2
     # sbd ends a cli run after 600 s and answers within a few seconds of that.
     CLI_ANSWER_SECONDS = 660
+    # A signal ends a `new` after this long when stderr doesn't take the hint.
+    HINT_SECONDS = 2
 
 
     def waits(payload):
@@ -346,11 +349,17 @@ enum BoxShim {
         interrupted, as sbd answers them.
 
         It raises Refused when sbd refuses the request, and another exception when no answer that it can read
-        arrives. The command may have run then. It reads only the answer that sbd writes: a status from 0 to 255 and
-        both streams.
+        arrives. The command may have run then. It reads only the answer that sbd writes: a status from 0 to 255,
+        both streams, and a boolean `interrupted`, which an older sbd leaves out.
         """
         connection.settimeout(CLI_ANSWER_SECONDS)
         connection.sendall(request)
+        # Python can miss a signal that arrives just before a read blocks, and runs the handler only when the read ends.
+        # So each wait is short.
+        deadline = time.monotonic() + CLI_ANSWER_SECONDS
+        while not select.select([connection], [], [], 1)[0]:
+            if time.monotonic() > deadline:
+                raise socket.timeout("timed out")
         line = read_answer(connection)
         if line is None:
             raise RuntimeError("Switchboard on the Mac closed the connection before it answered")
@@ -368,30 +377,48 @@ enum BoxShim {
         streams = [result.get(name) for name in ("stdout", "stderr")]
         if not all(isinstance(stream, str) for stream in streams):
             raise RuntimeError("Switchboard on the Mac answered without the command's output")
+        interrupted = result.get("interrupted", False)
+        if not isinstance(interrupted, bool):
+            raise RuntimeError("Switchboard on the Mac sent an answer that sb can't read")
         stdout, stderr = [base64.b64decode(stream, validate=True) for stream in streams]
-        return status, stdout, stderr, result.get("interrupted") is True
+        return status, stdout, stderr, interrupted
 
 
     def print_on_signal(text):
-        """Makes each signal that ends the shim by default print its name and the text first.
+        """Makes Ctrl-C, and each signal that ends the shim by default, print a line and the text before the shim ends.
 
-        It returns the signals that it handles. It leaves a signal that the shim inherited as ignored, as from nohup.
+        The shim ends at most HINT_SECONDS after the first of them, even when nothing reads stderr. Ctrl-C exits 1,
+        and another signal ends the shim as that signal. It returns each signal that it handles with the action that
+        the signal had. It leaves a signal that the shim inherited as ignored, as from nohup.
         """
         # A hook runs on each tool call and skips this import.
         import signal
 
+        deadlines = []
+
         def end(number, frame):
+            interrupt = number == signal.SIGINT
+            name = "KeyboardInterrupt" if interrupt else "ended by %s" % signal.Signals(number).name
+            deadlines.append(time.monotonic() + HINT_SECONDS)
+            # The signal can arrive during a write to sys.stderr, which refuses a second write then.
+            # A write to a full stderr that nothing reads never returns, so this waits for room first.
+            # A later signal interrupts the wait and prints its own hint, but it doesn't move the first deadline.
             try:
-                # The signal can arrive during a write to sys.stderr, which refuses a second write then.
-                os.write(2, ("sb: ended by %s\n%s" % (signal.Signals(number).name, text)).encode("utf-8"))
-            except OSError:
+                left = max(0, deadlines[0] - time.monotonic())
+                # With stderr closed, descriptor 2 can be the socket to sbd.
+                if sys.stderr is not None and select.select([], [2], [], left)[1]:
+                    os.write(2, ("sb: %s\n%s" % (name, text)).encode("utf-8"))
+            except (OSError, ValueError):
                 pass
-            # The default action comes back only after the write, because a closing terminal can send SIGHUP twice.
+            if interrupt:
+                os._exit(1)
             signal.signal(number, signal.SIG_DFL)
             os.kill(os.getpid(), number)
 
         numbers = (signal.SIGHUP, signal.SIGQUIT, signal.SIGALRM, signal.SIGTERM, signal.SIGUSR1, signal.SIGUSR2)
-        handled = [number for number in numbers if signal.getsignal(number) == signal.SIG_DFL]
+        actions = {number: signal.SIG_DFL for number in numbers}
+        actions[signal.SIGINT] = signal.default_int_handler
+        handled = {number: action for number, action in actions.items() if signal.getsignal(number) == action}
         for number in handled:
             signal.signal(number, end)
         return handled
@@ -429,15 +456,16 @@ enum BoxShim {
             raise
         except BaseException as error:
             # sbd answered with the outcome, and only the write of the answer failed.
-            if not outcome_unknown and not isinstance(error, KeyboardInterrupt):
+            if not outcome_unknown:
                 raise
             sys.stderr.write("sb: %s\n%s" % (message(error), advice))
             sys.stderr.flush()
             return 1
         finally:
-            # Python before 3.9 buffers a piped stderr, so each hint above is flushed before the default action is back.
-            for number in handled:
-                signal.signal(number, signal.SIG_DFL)
+            # Python before 3.9 buffers a piped stderr, so each hint above is flushed before a signal ends the shim
+            # without one.
+            for number, action in handled.items():
+                signal.signal(number, action)
 
 
     def send_cli(argv, place):

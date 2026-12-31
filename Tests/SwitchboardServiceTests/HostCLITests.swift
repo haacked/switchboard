@@ -56,6 +56,10 @@ private func refusedShape(_ name: String) -> JSON {
   case "1,001 words": return cliArgs(["argv": words(manyWords(1_001))])
   case "1,001 words with --request-id=x": return cliArgs(["argv": words(manyWords(1_000) + ["--request-id=x"])])
   case "1,003 words with --request-id": return cliArgs(["argv": words(manyWords(1_001) + ["--request-id", "r1"])])
+  case "1,003 words with --request-id as the value of --prompt":
+    return cliArgs(["argv": words(["new", "/repo", "--prompt", "--request-id"] + manyWords(999))])
+  case "1,005 words with --request-id twice":
+    return cliArgs(["argv": words(["--prompt", "--request-id"] + manyWords(1_001) + ["--request-id", "r1"])])
   case "1 MiB and 1 byte in one word": return cliArgs(["argv": words([String(repeating: "x", count: mib + 1)])])
   case "1 MiB and 1 byte across words":
     return cliArgs(["argv": words(["send", String(repeating: "x", count: mib + 1 - 4)])])
@@ -107,7 +111,9 @@ private let refusedShapes = [
   "args is an array", "args is a string", "args is null", "an env key", "an SB_HOME key", "a home key",
   "a host key", "no argv", "an empty argv", "argv is a string", "argv holds a number", "argv holds null",
   "argv holds an object", "a NUL in a word", "a NUL as a word", "1,001 words",
-  "1,001 words with --request-id=x", "1,003 words with --request-id", "1 MiB and 1 byte in one word",
+  "1,001 words with --request-id=x", "1,003 words with --request-id",
+  "1,003 words with --request-id as the value of --prompt", "1,005 words with --request-id twice",
+  "1 MiB and 1 byte in one word",
   "1 MiB and 1 byte across words", "1 MiB and 2 bytes of two-byte characters", "no cwd", "a relative cwd",
   "an empty cwd", "a cwd that starts with ~", "a NUL in the cwd", "a newline in the cwd", "a cwd of 4,097 bytes",
   "a cwd of 4,097 bytes in two-byte characters", "a cwd that is a number", "a session with a slash",
@@ -128,6 +134,13 @@ private func takenShape(_ name: String) -> JSON {
   case "1,002 words with --request-id": return cliArgs(["argv": words(manyWords(1_000) + ["--request-id", "r1"])])
   case "1,002 words that start with --request-id":
     return cliArgs(["argv": words(["--request-id", "r1"] + manyWords(1_000))])
+  // `sb` reads the word as the prompt, picks an id, and tells the user to add the flag and that id.
+  case "1,002 words with --request-id as the value of --prompt":
+    return cliArgs(["argv": words(["new", "/repo", "--prompt", "--request-id"] + manyWords(998))])
+  case "1,004 words with --request-id as the value of --prompt and as the flag":
+    return cliArgs([
+      "argv": words(["new", "/repo", "--prompt", "--request-id"] + manyWords(998) + ["--request-id", "r1"])
+    ])
   case "1 MiB in one word": return cliArgs(["argv": words([String(repeating: "x", count: mib)])])
   case "a cwd of 4,096 bytes": return cliArgs(["cwd": .string("/" + String(repeating: "x", count: 4_095))])
   case "a session of 64 bytes": return cliArgs(["session": .string(String(repeating: "a", count: 64))])
@@ -140,7 +153,9 @@ private func takenShape(_ name: String) -> JSON {
 }
 
 private let takenShapes = [
-  "1,000 words", "1,002 words with --request-id", "1,002 words that start with --request-id", "1 MiB in one word",
+  "1,000 words", "1,002 words with --request-id", "1,002 words that start with --request-id",
+  "1,002 words with --request-id as the value of --prompt",
+  "1,004 words with --request-id as the value of --prompt and as the flag", "1 MiB in one word",
   "a cwd of 4,096 bytes", "a session of 64 bytes",
   "a session of every allowed kind of character", "a claudecode of 16 bytes", "stdin of 16 MiB", "empty stdin",
 ]
