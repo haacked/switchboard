@@ -7,7 +7,7 @@ import Testing
 private let repo = "PostHog/posthog"
 private let name = "Session header"
 private let reason = "Waiting for a choice of layout"
-private let agentCaption = "claude running · auto mode"
+private let mode = "auto"
 
 /// The Inbox detail's width in a 1024 pt window, its width there after the user shows the sidebar, and its minimum.
 enum DetailWidth {
@@ -70,18 +70,9 @@ private struct HostedDetail {
     return frame
   }
 
-  /// The elements whose label or value contains `text`.
-  func elements(showing text: String) -> [HostedElement] {
-    hosted.elements.filter {
-      $0.label.contains(text)
-        || ($0.object.value(forKey: "accessibilityValue") as? String)?.contains(text) == true
-    }
-  }
+  func elements(showing text: String) -> [HostedElement] { hosted.elements(showing: text) }
 
-  /// The frame of the smallest element that shows `text`, because a container can repeat its child's text.
-  func frame(showing text: String) -> CGRect? {
-    elements(showing: text).compactMap(\.frame).min { $0.width * $0.height < $1.width * $1.height }
-  }
+  func frame(showing text: String) -> CGRect? { hosted.frame(showing: text) }
 
   func controls(_ label: String) -> [HostedElement] {
     hosted.elements.filter { $0.label == label && $0.role != "AXStaticText" }
@@ -143,8 +134,10 @@ private struct HostedDetail {
     let detail = HostedDetail(session, width: width)
 
     let link = try #require(detail.hosted.prLinks.first?.frame)
-    // The header has 12 pt of padding on each side.
-    let whole = fittedSize(of: Text(verbatim: line).font(TypeScale.secondary.font), offered: width - 24)
+    // The header has 12 pt of padding on each side, 3 pt between the PR's icon and its link, and 8 pt
+    // after a fact.
+    let icon = idealWidth(Image(systemName: "arrow.triangle.pull").font(TypeScale.secondary.font))
+    let whole = fittedSize(of: Text(verbatim: line).font(TypeScale.secondary.font), offered: width - 35 - icon)
     #expect(link.height >= whole.height - 1, "\(link.height) pt of \(whole.height)")
     #expect(link.width >= whole.width - 1, "\(link.width) pt of \(whole.width)")
   }
@@ -165,7 +158,7 @@ private struct HostedDetail {
   }
 }
 
-/// The header above the terminals adds the reason, which shares the line of the repo and the branch when it fits.
+/// The header above the terminals adds the reason, below the repo and the branch.
 @MainActor
 @Suite struct InboxTerminalHeaderFacts {
   @Test(arguments: [DetailWidth.regular, 620, 619, DetailWidth.compact, DetailWidth.minimum])
@@ -181,14 +174,12 @@ private struct HostedDetail {
       let readable = min(idealWidth(Text(verbatim: text).font(TypeScale.secondary.font)), 100)
       #expect(frame.width >= readable - 1, "\(text) is \(frame.width) pt wide")
     }
-    if width >= 620 {
-      let reasonFrame = try #require(hosted.staticTexts(session.reason).first?.frame)
-      let repoFrame = try #require(hosted.staticTexts(repo).first?.frame)
-      let commitsFrame = try #require(hosted.staticTexts("↑2 ↓3").first?.frame)
-      #expect(reasonFrame.maxX <= repoFrame.minX)
-      // The header has 12 pt of padding on each side.
-      #expect(commitsFrame.maxX - reasonFrame.minX <= width - 24 + 0.5)
-    }
+    let reasonFrame = try #require(hosted.staticTexts(session.reason).first?.frame)
+    let repoFrame = try #require(hosted.staticTexts(repo).first?.frame)
+    // The accessibility frames are in screen coordinates, where a lower line has a smaller y.
+    #expect(reasonFrame.maxY <= repoFrame.minY)
+    // The header has 12 pt of padding on each side.
+    #expect(reasonFrame.width <= width - 24 + 0.5)
   }
 }
 
@@ -202,19 +193,21 @@ private struct HostedDetail {
     #expect(try !detail.onLineOne(detail.elements(showing: session.state.title)).isEmpty)
   }
 
-  @Test func theCaptionOpenAndTerminalShowInA1024PointWindow() throws {
+  @Test func theModeOpenAndTerminalShowInA1024PointWindow() throws {
     let detail = HostedDetail(try factSession(), width: DetailWidth.regular)
 
-    #expect(try !detail.onLineOne(detail.elements(showing: agentCaption)).isEmpty)
+    #expect(try !detail.onLineOne(detail.elements(showing: mode)).isEmpty)
     #expect(try detail.onLineOne(detail.controls("Open")).count == 1)
     #expect(try detail.onLineOne(detail.controls("Terminal")).count == 1)
   }
 
-  @Test(arguments: [620, 619, DetailWidth.compact, DetailWidth.minimum])
-  func theCaptionLeavesLineOneUnder620Points(width: CGFloat) throws {
-    let detail = HostedDetail(try factSession(), width: width)
+  @Test func theModeMovesToLineTwoInANarrowPane() throws {
+    let detail = HostedDetail(try factSession(), width: DetailWidth.minimum)
+    let modeFrame = try #require(detail.frame(showing: mode))
+    let repoFrame = try #require(detail.frame(showing: repo))
 
-    #expect(try detail.onLineOne(detail.elements(showing: agentCaption)).isEmpty == (width < 620))
+    #expect(try detail.onLineOne(detail.elements(showing: mode)).isEmpty)
+    #expect(modeFrame.minX < repoFrame.minX || modeFrame.minY >= repoFrame.maxY)
   }
 
   @Test(arguments: [400, 399] as [CGFloat])
@@ -225,7 +218,7 @@ private struct HostedDetail {
     #expect(detail.controls("Terminal").isEmpty == (width < 400))
   }
 
-  /// The account's menu shows only with two accounts, and it never shortens.
+  /// The account's menu shows only with two accounts.
   @Test(
     arguments: [DetailWidth.regular, 700, 660, 620, 619],
     [
@@ -300,15 +293,12 @@ private struct HostedDetail {
     #expect(detail.elements(showing: "claude stopped").isEmpty)
   }
 
-  @Test func aNarrowPaneOffersAnUnstartedFollowupsAccountFromItsState() {
+  @Test(arguments: DetailWidth.all)
+  func anUnstartedFollowupShowsItsAccount(width: CGFloat) {
     var session = unstartedFollowup()
     session.account = "/a"
-    let detail = HostedDetail(session, width: DetailWidth.compact)
 
-    #expect(
-      detail.controls(session.state.title).contains {
-        $0.help == "Click for the account"
-      })
+    #expect(!HostedDetail(session, width: width).elements(showing: "Account: a").isEmpty)
   }
 
   @Test func anUnstartedFollowupHasNoFolderFact() {

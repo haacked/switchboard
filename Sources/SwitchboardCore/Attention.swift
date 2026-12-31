@@ -995,6 +995,8 @@ public struct Verdict: Equatable, Sendable {
   /// The ids of the overdue waits that the wait rule's reason names, in the session's order. A `notify` outcome
   /// has no wait left, so it names none.
   public var overdueWaits: [String] = []
+  /// True when `workingVerdict` took the reason from the running tool.
+  public var namesTool = false
   /// True for the failed removal's Needs you. Its item offers Retry and Keep, so it takes no reply question.
   public var removalFailed = false
   /// Why a paused session needs you. Its item is about the pause, so it takes no reply question.
@@ -1305,7 +1307,8 @@ public enum Attention {
   /// Working, with the running tool or the turn's age.
   static func workingVerdict(_ facts: SessionFacts, now: Int64) -> Verdict {
     if let tool = facts.runningTool {
-      return Verdict(state: .working, reason: oneLine("\(tool.summary) (\(minutes(now - tool.since)))"))
+      return Verdict(
+        state: .working, reason: oneLine("\(tool.summary) (\(minutes(now - tool.since)))"), namesTool: true)
     }
     return Verdict(state: .working, reason: "working (\(minutes(now - (facts.turnStarted ?? now))))")
   }

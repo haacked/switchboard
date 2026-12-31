@@ -16,7 +16,8 @@ enum BoxShim {
   /// answer's two streams, and exits with its status. It reads stdin only for `summary set`, the one command
   /// that reads stdin and runs through a host. It never spools. It exits 1 with the reason on stderr when it
   /// can't reach sbd or sbd fails the request. For a `new` without `--request-id` it picks the request id and sends it
-  /// as `requestId`. When it can't read an answer to that request, it prints the id.
+  /// as `requestId`. When it can't read an answer to that request, sbd marks the answer as interrupted, or a signal
+  /// ends the shim before it wrote the answer, it prints the id.
   /// Until the answer arrives, a child of the shim runs with `HostPlacement.mark` of the request's `place` in its argv,
   /// so sbd can find the shim's place on the host.
   static let source = #"""
@@ -36,6 +37,8 @@ enum BoxShim {
     CONNECT_SECONDS = 2
     # sbd ends a cli run after 600 s and answers within a few seconds of that.
     CLI_ANSWER_SECONDS = 660
+    # A signal ends a `new` after this long when stderr doesn't take the hint.
+    HINT_SECONDS = 2
 
 
     def waits(payload):
@@ -341,11 +344,12 @@ enum BoxShim {
 
 
     def exchange(connection, request):
-        """Sends the request and returns the exit status and the bytes of both streams that sbd answers.
+        """Sends the request and returns the exit status, the bytes of both streams, and whether sb on the Mac was
+        interrupted, as sbd answers them.
 
         It raises Refused when sbd refuses the request, and another exception when no answer that it can read
-        arrives. The command may have run then. It reads only the answer that sbd writes: a status from 0 to 255 and
-        both streams.
+        arrives. The command may have run then. It reads only the answer that sbd writes: a status from 0 to 255,
+        both streams, and a boolean `interrupted`, which an older sbd leaves out.
         """
         connection.settimeout(CLI_ANSWER_SECONDS)
         connection.sendall(request)
@@ -366,8 +370,114 @@ enum BoxShim {
         streams = [result.get(name) for name in ("stdout", "stderr")]
         if not all(isinstance(stream, str) for stream in streams):
             raise RuntimeError("Switchboard on the Mac answered without the command's output")
+        interrupted = result.get("interrupted", False)
+        if not isinstance(interrupted, bool):
+            raise RuntimeError("Switchboard on the Mac sent an answer that sb can't read")
         stdout, stderr = [base64.b64decode(stream, validate=True) for stream in streams]
-        return status, stdout, stderr
+        return status, stdout, stderr, interrupted
+
+
+    def print_on_signal(text):
+        """Makes Ctrl-C, and each signal that ends the shim by default, print a line and the text before the shim ends.
+
+        The first of them prints, and the shim ends at most HINT_SECONDS after it, even when nothing reads stderr.
+        Ctrl-C exits 1, and another signal ends the shim as that signal. It returns each signal that it handles with
+        the action that the signal had. It leaves a signal that the shim inherited as ignored, as from nohup.
+        """
+        # A hook runs on each tool call and skips this import.
+        import signal
+
+        first = []
+
+        def finish():
+            if first[0] == signal.SIGINT:
+                os._exit(1)
+            signal.signal(first[0], signal.SIG_DFL)
+            os.kill(os.getpid(), first[0])
+
+        def end(number, frame):
+            # A handler inside the handler of each earlier signal would use up the stack.
+            if first:
+                return
+            first.append(number)
+            name = "KeyboardInterrupt" if number == signal.SIGINT else "ended by %s" % signal.Signals(number).name
+            left = ("sb: %s\n%s" % (name, text)).encode("utf-8")
+            # A write to a full stderr that nothing reads never returns, so the timer ends it.
+            # Python can miss a signal that arrives just before the write blocks, so the timer repeats.
+            deadline = time.monotonic() + HINT_SECONDS
+
+            def expire(*ignored):
+                # Another process can send SIGALRM too.
+                if time.monotonic() >= deadline:
+                    finish()
+
+            signal.signal(signal.SIGALRM, expire)
+            # The shim can inherit a mask that blocks the timer's signal.
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
+            signal.setitimer(signal.ITIMER_REAL, HINT_SECONDS, 0.1)
+            # The signal can arrive during a write to sys.stderr, which refuses a second write then.
+            # With stderr closed, descriptor 2 can be the socket to sbd.
+            try:
+                while left and sys.stderr is not None:
+                    try:
+                        left = left[os.write(2, left):]
+                    except BlockingIOError:
+                        time.sleep(0.05)
+            except OSError:
+                pass
+            finish()
+
+        numbers = (signal.SIGHUP, signal.SIGQUIT, signal.SIGALRM, signal.SIGTERM, signal.SIGUSR1, signal.SIGUSR2)
+        actions = {number: signal.SIG_DFL for number in numbers}
+        actions[signal.SIGINT] = signal.default_int_handler
+        handled = {number: action for number, action in actions.items() if signal.getsignal(number) == action}
+        for number in handled:
+            signal.signal(number, end)
+        return handled
+
+
+    def write_streams(stdout, stderr):
+        sys.stdout.buffer.write(stdout)
+        sys.stdout.buffer.flush()
+        sys.stderr.buffer.write(stderr)
+        sys.stderr.buffer.flush()
+
+
+    def send_new(connection, request, request_id):
+        """Sends a `new` with the id that the shim picked, writes the answer, and returns the exit status.
+
+        It prints the id when it can't read an answer, when sbd marks the answer as interrupted, and when a signal
+        arrives before the answer is written. A failed write of an unmarked answer prints no id.
+        """
+        import signal
+
+        # sb on the Mac prints the same advice, which the shim shows only when the answer arrives.
+        advice = (
+            "sb: the session may exist. To try again without making a second one, add --request-id %s to the same "
+            "command\n" % request_id)
+        outcome_unknown = True
+        handled = print_on_signal(advice)
+        try:
+            status, stdout, stderr, outcome_unknown = exchange(connection, request)
+            write_streams(stdout, stderr)
+            if outcome_unknown:
+                sys.stderr.write(advice)
+                sys.stderr.flush()
+            return status
+        except Refused:
+            raise
+        except BaseException as error:
+            # sbd answered with the outcome, and only the write of the answer failed.
+            if not outcome_unknown:
+                raise
+            sys.stderr.write("sb: %s\n%s" % (message(error), advice))
+            sys.stderr.flush()
+            return 1
+        finally:
+            # Python before 3.9 buffers a piped stderr, so each hint above is flushed before a signal ends the shim
+            # without one.
+            for number, action in handled.items():
+                signal.signal(number, action)
 
 
     def send_cli(argv, place):
@@ -392,20 +502,10 @@ enum BoxShim {
         except OSError as error:
             sys.stderr.write("sb: can't reach Switchboard on the Mac: %s\n" % error)
             return 1
-        try:
-            status, stdout, stderr = exchange(connection, request)
-        except BaseException as error:
-            if request_id is None or isinstance(error, Refused):
-                raise
-            # sb on the Mac prints the same advice, which the shim shows only when the answer arrives.
-            sys.stderr.write(
-                "sb: %s\nsb: the session may exist. To try again without making a second one, add --request-id %s to "
-                "the same command\n" % (message(error), request_id))
-            return 1
-        sys.stdout.buffer.write(stdout)
-        sys.stdout.buffer.flush()
-        sys.stderr.buffer.write(stderr)
-        sys.stderr.buffer.flush()
+        if request_id is not None:
+            return send_new(connection, request, request_id)
+        status, stdout, stderr, _ = exchange(connection, request)
+        write_streams(stdout, stderr)
         return status
 
 

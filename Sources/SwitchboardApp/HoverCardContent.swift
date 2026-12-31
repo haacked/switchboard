@@ -89,7 +89,7 @@ struct HoverCardContent: Equatable {
   private static func summary(_ s: SessionSummary, names: SessionNames) -> String? {
     let candidates = [
       s.triage?.summary,
-      Attention.plainReason(s.reason, working: s.state == .working),
+      s.plainReason,
       s.lastReply.map { String($0.drop(while: \.isWhitespace).prefix(400)) },
     ]
     guard

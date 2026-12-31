@@ -489,6 +489,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var runningAgent: Agent { agent ?? .claude }
   public var state: AttentionState
   public var reason: String
+  /// The shell command that `reason` names, or nil when the reason is something else. Only this Mac gets it.
+  public var runningCommand: RunningCommand?
   /// When the session entered its state, in ms since the epoch.
   public var since: Int64
   public var lastActivity: Int64
