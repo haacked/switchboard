@@ -3,10 +3,12 @@ import Testing
 
 /// What the stub claude of a session started with.
 extension Instance {
-  /// The arguments, after a wait for the stub to start.
+  /// The arguments, after a wait for the stub to start, on the box for a session on a host.
   func launch(_ s: SessionSummary) throws -> String {
     try waitFor(
-      "the stub to start", fetch: { self.stubArgs().first { $0.contains(s.claudeSessionId) } }, until: { _ in true })
+      "the stub to start",
+      fetch: { (s.host == nil ? self.stubArgs() : self.boxStubArgs()).first { $0.contains(s.claudeSessionId) } },
+      until: { _ in true })
   }
 
   func firstPrompt(_ s: SessionSummary) throws -> String {

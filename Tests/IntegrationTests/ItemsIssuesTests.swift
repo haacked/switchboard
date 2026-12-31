@@ -221,4 +221,18 @@ private final class IssuesBench {
     }
     #expect(try ls(b.sbd).map(\.id) == [worker.id])
   }
+
+  /// This Mac has a checkout of the issue's repository, so a start that dropped its host would go through here.
+  @Test func anIssueStartsOnNoHost() throws {
+    let b = try IssuesBench(
+      [fakeIssue(4312, "Invoice PDF currency", day: 1)],
+      config: Instance.hostsConfig(["mini": Instance.remoteHost(Instance.boxDestination)]))
+
+    let r = try b.sbd.expectNoTrace(in: b.repo) {
+      try b.sbd.run("items", "start", "issues", "acme/ledger#4312", "--host", "mini", "--json")
+    }
+
+    #expect(r.status != 0, "\(text(r))")
+    #expect(r.stderr.contains("only on this Mac"), "\(text(r))")
+  }
 }

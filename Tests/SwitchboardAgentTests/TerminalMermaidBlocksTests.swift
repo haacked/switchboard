@@ -24,8 +24,10 @@ private func message(_ source: String, language: String = "mermaid") -> String {
   "Here is the diagram:\n\n```\(language)\n\(source)\n```\n\nDone."
 }
 
-private func code(_ rows: ClosedRange<Int>, _ source: String, isMermaid: Bool = true) -> TerminalBlock {
-  TerminalBlock(kind: .code, rows: rows, copy: .text(source), isMermaid: isMermaid)
+private func code(
+  _ rows: ClosedRange<Int>, _ source: String, isMermaid: Bool = true, isWhole: Bool = false
+) -> TerminalBlock {
+  TerminalBlock(kind: .code, rows: rows, copy: .text(source), isMermaid: isMermaid, canDraw: isMermaid && isWhole)
 }
 
 private let shortDiagram = "graph TD\n  A[Start here] --> B[Middle]\n  B --> C[End]"
@@ -55,7 +57,7 @@ private let longRows = [
     let rows = screen(["  \(language)"] + shortRows.dropFirst())
     #expect(
       TerminalBlocks.find(rows: rows, messages: [message(shortDiagram, language: language)]) == [
-        code(2...5, shortDiagram, isMermaid: isMermaid)
+        code(2...5, shortDiagram, isMermaid: isMermaid, isWhole: true)
       ])
   }
 
@@ -93,7 +95,7 @@ private let longRows = [
   @Test func aBlankLineInsideADiagramStaysInTheBlock() {
     let source = "graph TD\n  A --> B\n\n  B --> C"
     let rows = screen(["  mermaid", "  graph TD", "    A --> B", "", "    B --> C"])
-    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...6, source)])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...6, source, isWhole: true)])
   }
 
   @Test(arguments: [
@@ -103,7 +105,10 @@ private let longRows = [
   func aDiagramInAListItemMatches(edges: [String]) {
     let list = "1. Draw it:\n\n   ```mermaid\n   graph TD\n     A[Start here] --> B[Middle]\n     B --> C[End]\n   ```"
     let rows = padded(["\u{23FA} 1. Draw it:", "", "     mermaid", "     graph TD"] + edges + [""])
-    #expect(TerminalBlocks.find(rows: rows, messages: [list]) == [code(2...5, shortDiagram)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [list]) == [
+        code(2...5, shortDiagram, isWhole: !edges[0].hasSuffix("…"))
+      ])
   }
 
   @Test(arguments: [[], ["  mermaid"]])
@@ -162,7 +167,8 @@ private let longRows = [
   func aLineWithEllipsesMatches(line: String, shown: String) {
     let source = "graph TD\n  \(line)\n  B --> C"
     let rows = screen(["  mermaid", "  graph TD", "    \(shown)", "    B --> C"])
-    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...5, source)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...5, source, isWhole: shown == line)])
   }
 
   @Test(arguments: [
@@ -249,7 +255,7 @@ private let longRows = [
     let rows = screen(["  mermaid", "  graph TD", "    A[Caf\u{E9} open] --> B"])
     #expect(
       TerminalBlocks.find(rows: rows, messages: [message(composed), message(combining)]) == [
-        code(2...4, composed, isMermaid: false)
+        code(2...4, composed, isMermaid: false, isWhole: true)
       ])
   }
 
@@ -287,9 +293,12 @@ private let longRows = [
     let ordered = extendedIsNewer ? messages : messages.reversed()
     #expect(
       TerminalBlocks.find(rows: screenCutByBottom(shortRows), messages: ordered) == [
-        code(2...5, shortDiagram, isMermaid: false)
+        code(2...5, shortDiagram, isMermaid: false, isWhole: true)
       ])
-    #expect(TerminalBlocks.find(rows: screen(shortRows), messages: ordered) == [code(2...5, shortDiagram)])
+    #expect(
+      TerminalBlocks.find(rows: screen(shortRows), messages: ordered) == [
+        code(2...5, shortDiagram, isWhole: !extendedIsNewer)
+      ])
   }
 
   /// The top of the screen can cut the longer diagram just where the shorter one starts.
@@ -321,7 +330,9 @@ private let longRows = [
     let source = "\n" + shortDiagram
     let rows = screen(["  mermaid"] + Array(repeating: "", count: blankRows) + shortRows.dropFirst())
     #expect(
-      TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(firstRow...(5 + blankRows), source)])
+      TerminalBlocks.find(rows: rows, messages: [message(source)]) == [
+        code(firstRow...(5 + blankRows), source, isWhole: firstRow == 2)
+      ])
   }
 
   // MARK: - Diagrams that the rows show too little of to tell apart
@@ -335,7 +346,7 @@ private let longRows = [
     let rows = screenCutByBottom(["  mermaid", "  pie", "    \"A\": 1"])
     #expect(
       TerminalBlocks.find(rows: rows, messages: extendedIsNewer ? messages : messages.reversed()) == [
-        code(2...4, Self.pie, isMermaid: false)
+        code(2...4, Self.pie, isMermaid: false, isWhole: true)
       ])
   }
 
@@ -384,7 +395,8 @@ private let longRows = [
     let short = "pie\n  \"A\": 1"
     let rows = screenCutByBottom(["  mermaid", "  pie", "    \"A\": 1", ""])
     let messages = [message(short + "\n  \"B\": 2"), message(short)]
-    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, short, isMermaid: false)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, short, isMermaid: false, isWhole: true)])
   }
 
   /// The longer diagram has a blank line where the screen shows one, so the rows fit both.
@@ -392,7 +404,8 @@ private let longRows = [
     let short = "pie\n  \"A\": 1"
     let rows = screenCutByBottom(["  mermaid", "  pie", "    \"A\": 1", ""])
     let messages = [message(short + "\n\n  \"B\": 2"), message(short)]
-    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, short, isMermaid: false)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, short, isMermaid: false, isWhole: true)])
   }
 
   // MARK: - Rows that end in an ellipsis
@@ -443,7 +456,7 @@ private let longRows = [
     #expect(
       TerminalBlocks.find(
         rows: screen(["  mermaid", "  pie", "    %% a…"]), messages: wholeIsNewer ? messages : messages.reversed())
-        == [code(2...4, whole, isMermaid: false)])
+        == [code(2...4, whole, isMermaid: false, isWhole: true)])
   }
 
   /// The search runs on another thread, because a slow one can take hours and a test can't stop it.
@@ -482,7 +495,8 @@ private let longRows = [
     let newest = "graph TD\n  A[NewYork] --> B"
     let messages = [message(newest), message("graph TD\n  A[New York] --> B")]
     let rows = screen(["  mermaid", "  graph TD", "    A[New York] --> B"])
-    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, newest, isMermaid: false)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, newest, isMermaid: false, isWhole: true)])
   }
 
   private static let revision = body + "\n\n  B --> C[Payment complete]\n  C --> D"
@@ -492,7 +506,7 @@ private let longRows = [
     let rows = screenCutByBottom(["  mermaid", "  graph TD", "    A --> B", "", "    B --> C[Payment complete]"])
     #expect(
       TerminalBlocks.find(rows: rows, messages: [message(Self.revision), message(Self.body)]) == [
-        code(2...4, Self.body, isMermaid: false)
+        code(2...4, Self.body, isMermaid: false, isWhole: true)
       ])
   }
 
@@ -549,7 +563,7 @@ private let longRows = [
     let rows = screenCutByBottom(["  mermaid", "  graph TD", "    AB"])
     #expect(
       TerminalBlocks.find(rows: rows, messages: oneLineIsNewer ? messages : messages.reversed()) == [
-        code(2...4, oneLine)
+        code(2...4, oneLine, isWhole: oneLineIsNewer)
       ])
   }
 
@@ -623,7 +637,8 @@ private let longRows = [
     let messages = longerIsNewer ? [message(longer), message(short)] : [message(short), message(longer)]
     let rows = ["  mermaid", "  graph TD", "    A --> B", "", "  " + end]
     for rows in [screen(rows), screenCutByBottom(Array(rows.dropLast()))] {
-      #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, short, isMermaid: false)])
+      #expect(
+        TerminalBlocks.find(rows: rows, messages: messages) == [code(2...4, short, isMermaid: false, isWhole: true)])
     }
     #expect(
       TerminalBlocks.find(rows: screen(rows), messages: [message(longer)]) == [code(2...6, longer, isMermaid: false)])
@@ -685,7 +700,7 @@ private let longRows = [
     let rows = screen(["  mermaid", "  graph TD", "    A --> B", "", "  \(url.prefix(77))…"])
     #expect(
       TerminalBlocks.find(rows: rows, messages: [reply, message(short + "\n  " + url)]) == [
-        code(2...4, short), code(6...6, url, isMermaid: false),
+        code(2...4, short, isWhole: true), code(6...6, url, isMermaid: false),
       ])
   }
 
@@ -716,7 +731,8 @@ private let longRows = [
     let shown = "graph TD\n  A --> B\n\n" + end
     let messages = [message("graph TD\n  A --> B\n" + end), message(shown)]
     let rows = screen(["  mermaid", "  graph TD", "    A --> B", "", "  " + end])
-    #expect(TerminalBlocks.find(rows: rows, messages: messages) == [code(2...6, shown, isMermaid: false)])
+    #expect(
+      TerminalBlocks.find(rows: rows, messages: messages) == [code(2...6, shown, isMermaid: false, isWhole: true)])
   }
 
   /// Rows of Claude Code 2.1.358 at 60 columns with `CLAUDE_CODE_HORIZONTAL_SCROLL=0`, as the terminal reports them.
@@ -745,7 +761,7 @@ private let longRows = [
     let rows = ["  mermaid", "  sequenceDiagram", "  Alice->>Bob: hi", "  Bob->>Alice: OK", ""]
     #expect(
       TerminalBlocks.find(rows: rows, messages: [message(joined), message(shown)]) == [
-        code(0...3, shown, isMermaid: false)
+        code(0...3, shown, isMermaid: false, isWhole: true)
       ])
   }
 
@@ -753,7 +769,7 @@ private let longRows = [
   @Test func aLineWithTwoRegionalIndicatorsMatches() {
     let source = "sequenceDiagram\nAlice->>Bob: \u{1F1FA} \u{1F1F8}"
     let rows = screen(["  mermaid", "  sequenceDiagram", "  Alice->>Bob: \u{1F1FA} \u{1F1F8}"])
-    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...4, source)])
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]) == [code(2...4, source, isWhole: true)])
   }
 
   /// Both sources fit only as wrapped drawings, so the copy is the newest one.
@@ -843,10 +859,13 @@ private let longRows = [
   @Test func aDiagramWhoseParagraphsAreOtherDiagramsOpens() {
     let messages = [Self.head, Self.middle, Self.paragraphs].map { message($0) }
     #expect(
-      TerminalBlocks.find(rows: screen(Self.paragraphRows), messages: messages) == [code(2...10, Self.paragraphs)])
+      TerminalBlocks.find(rows: screen(Self.paragraphRows), messages: messages) == [
+        // The last two paragraphs can also be text below the newer first diagram.
+        code(2...10, Self.paragraphs)
+      ])
     #expect(
       TerminalBlocks.find(rows: screen(Array(Self.paragraphRows.prefix(3))), messages: messages)
-        == [code(2...4, Self.head)])
+        == [code(2...4, Self.head, isWhole: true)])
   }
 
   // MARK: - Wrapped blocks open no diagram
@@ -1002,7 +1021,7 @@ private let longRows = [
     let rows = screen(["  mermaid", "  sequenceDiagram", "  Alice->>Bob: \(String(repeating: "x", count: 64))…"])
     #expect(
       TerminalBlocks.find(rows: rows, messages: [message(prefix + " …"), message(prefix + "…")]) == [
-        code(2...4, prefix + " …", isMermaid: false)
+        code(2...4, prefix + " …", isMermaid: false, isWhole: true)
       ])
   }
 
@@ -1040,7 +1059,7 @@ private let longRows = [
       $0.padding(toLength: 24, withPad: " ", startingAt: 0)
     }
     #expect(
-      TerminalBlocks.find(rows: rows, messages: messages) == [code(0...2, short, isMermaid: false)])
+      TerminalBlocks.find(rows: rows, messages: messages) == [code(0...2, short, isMermaid: false, isWhole: true)])
   }
 
   /// Claude Code 2.1.358 draws a line whose indentation fills the pane as a row with only `…`.
@@ -1049,5 +1068,65 @@ private let longRows = [
     let messages = [message(short + "\n" + String(repeating: " ", count: 22) + "B --> C"), message(short)]
     let rows = screenCutByBottom(["  mermaid", "  graph TD", "    A --> B[Done]", "                       …"])
     #expect(TerminalBlocks.find(rows: rows, messages: messages) == [])
+  }
+
+  // MARK: - Blocks that show whole
+
+  /// The screen's edge can be directly above the label or below the last line.
+  @Test(arguments: [
+    screen(shortRows), screenCutByTop(shortRows + ["", "\u{273B} Worked for 2s"]), screenCutByBottom(shortRows),
+  ])
+  func aBlockWithItsLabelAndEveryLineOnARowIsWhole(rows: [String]) {
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(shortDiagram)]).map(\.canDraw) == [true])
+  }
+
+  @Test(arguments: [
+    // The label row is above the screen, or missing.
+    (shortDiagram, screenCutByTop(Array(shortRows.dropFirst()))),
+    (shortDiagram, screen(Array(shortRows.dropFirst()))),
+    // The last line is below the screen.
+    (shortDiagram, screenCutByBottom(Array(shortRows.dropLast()))),
+    // A row is cut.
+    (longDiagram, screen(longRows)),
+    // The pane wraps lines.
+    (
+      longDiagram,
+      screen([
+        "  mermaid", "  graph TD", "    A[Start here] --> B{Is it a long label that wraps past the edge of the pane",
+        "  when drawn?}", "", "    B --> C[End]",
+      ])
+    ),
+  ])
+  func aBlockThatHidesItsLabelOrPartOfALineIsNotWhole(source: String, rows: [String]) {
+    #expect(TerminalBlocks.find(rows: rows, messages: [message(source)]).map(\.canDraw) == [false])
+  }
+
+  /// The layouts of #1235 where an older diagram fits the rows of the newest message.
+  @Test(arguments: [
+    // The pane wraps lines, and a blank line of the drawn diagram is the first row.
+    (
+      message(
+        "graph TD\n  A --> B\n\n  B --> C[This label is long enough that the pane wraps it onto a second row here]"),
+      "B --> C[This label is long enough that the pane wraps it onto a\nsecond row here]",
+      padded([
+        "", "    B --> C[This label is long enough that the pane wraps it onto a", "  second row here]", "", "  Done.",
+      ])
+    ),
+    // A row of the first of two fences is cut.
+    (
+      "Draw:\n\n```mermaid\ngraph TD\n  A --> B[Payment complete]\n```\n\n```\nB --> C\n```\n\nDone.",
+      "graph TD\n  A --> B[Payment refused]\n\nB --> C",
+      screen(["  mermaid", "  graph TD", "    A --> B[Payment…", "", "  B --> C"])
+    ),
+    // The bottom of the screen hides all but the language row and a blank row.
+    (
+      message("Alice->>Bob: Third", language: "sequenceDiagram"),
+      "sequenceDiagram\n\nAlice->>Bob: Old", screenCutByBottom(["  sequenceDiagram", ""])
+    ),
+  ])
+  func anOlderDiagramThatFitsTheRowsOfAnotherBlockIsNotWhole(drawn: String, older: String, rows: [String]) {
+    let found = TerminalBlocks.find(rows: rows, messages: [drawn, message(older)])
+    #expect(!found.isEmpty)
+    #expect(found.allSatisfy { !$0.canDraw })
   }
 }

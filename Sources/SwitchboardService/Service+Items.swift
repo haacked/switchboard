@@ -250,9 +250,10 @@ extension Service {
 
   /// `items-start`: makes a worktree and a session on the item. Unless the source starts its own sessions, the session
   /// is in manual mode, because an item's text can come from anyone. It answers `heldBy` when someone holds the item
-  /// in its tracker.
+  /// in its tracker. `host` names the host that the session runs on, and without it the session runs on this Mac.
+  /// Every check of this Mac or the host runs before sbd tells the tracker anything.
   private func startItem(_ args: JSON, for origin: RequestOrigin) throws -> ItemStart {
-    if args["host"] != nil { throw APIError("sbd can't start an item's session on a host yet") }
+    let target = try StartTarget(args)
     let takeover = try args["takeover"].map(Self.seenHolder)
     let (source, id) = try itemNamed(args, for: origin)
     if takeover != nil, source.descriptor.links?.takesOver != true {
@@ -260,12 +261,12 @@ extension Service {
     }
     // One start of an item runs at a time, so the check for a session on it holds until the new session is saved.
     return try itemSlots.hold(Self.itemSlot(source.id, id), busy: "a start of this item is already in flight") {
-      try startItem(id, of: source, takeover: takeover, args)
+      try startItem(id, of: source, on: target, takeover: takeover, args)
     }
   }
 
   private func startItem(
-    _ id: String, of source: any WorkItemSource, takeover: WorkItemHolder?, _ args: JSON
+    _ id: String, of source: any WorkItemSource, on target: StartTarget, takeover: WorkItemHolder?, _ args: JSON
   ) throws -> ItemStart {
     let sourceId = source.id
     let (group, named, usual) = try queue.sync {
@@ -277,78 +278,130 @@ extension Service {
       let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: issueSettings.allPresets) }
       return (group, preset, issueSettings.startPreset)
     }
-    if let answer = try source.start(id: id, preset: named ?? usual, group: group, path: args["path"]?.string) {
+    if let answer = try source.start(id: id, preset: named ?? usual, group: group, on: target) {
       return answer
     }
-    let detail = try itemDetail(id, of: source)
-    if let holder = detail.holder {
-      // The user agreed to take the item from the holder that they saw, and from no one else.
-      guard let takeover, !holder.isYou, holder.name == takeover.name, holder.since == takeover.since else {
-        return ItemStart(heldBy: holder)
-      }
-    } else if takeover != nil {
-      throw APIError("no one holds the item any more. Start it again")
+    if let host = target.host, source.descriptor.sessionMcp == true {
+      throw APIError(
+        "\(sourceId) gives its MCP server only to sessions on this Mac, so sbd can't start its item on \(host)")
     }
+    let detail = try itemDetail(id, of: source)
+    if let held = try refusedHolder(of: detail, takeover: takeover) { return held }
     let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
     let preset = named ?? plan.preset ?? usual
     let prompt = WorkItems.prompt(detail, preset: preset, extra: plan.promptValues)
-    guard prompt.utf8.count <= WorkItems.maxPrompt else {
-      throw APIError(
-        "\(named == nil && plan.preset != nil ? "the source's own prompt" : "the preset \(preset.name)") gives this item a first prompt of \(prompt.utf8.count) bytes, and claude starts with at most \(WorkItems.maxPrompt)"
-      )
-    }
-    let sourceTitle = cleanDescriptor(source).title
+    try refuseLongPrompt(
+      prompt, from: named == nil && plan.preset != nil ? "the source's own prompt" : "the preset \(preset.name)",
+      noun: "item", on: target)
+    // The checks of the link come before the wait for a host, because that wait can start a stopped devbox.
+    let link = try source.newLink(for: detail.item, plan)
+    if link != nil { try links(of: sourceId)?.requireNoRecord(of: id) }
     // Two ids can have one slug and so one branch. One start on a branch runs at a time, so the check that the
     // branch is free holds until the worktree exists. An item's key has one line break, so the keys never meet.
     return try itemSlots.hold(
       "branch\n\n\(plan.branch)", busy: "a start on the branch \(plan.branch) is already in flight"
     ) {
-      let repo = try worktreeCheckout(of: plan.repo, path: args["path"]?.string, branch: plan.branch)
       let request = NewSession(
-        path: repo, branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
+        path: "", branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
         manualMode: true, item: detail.item.ref)
-      func make() throws -> SessionSummary {
-        try newSession(request) {
-          guard let url = detail.item.url else { return }
-          _ = try? $0.addLink(url: url, title: sourceTitle, by: .you, found: [], now: nowMs())
-        }
-      }
-      func failure(_ error: any Error) -> any Error {
-        itemStartFailure(error, id: id, of: sourceId, repo: repo, branch: plan.branch)
-      }
-      guard let link = try source.newLink(for: detail.item, plan), let links = links(of: sourceId) else {
-        waitAtGate("hold-items-session")
-        do { return ItemStart(started: try make()) } catch { throw failure(error) }
-      }
-      // `newSession` makes the same check, but only after the tracker has the start.
-      _ = try queue.sync { try codexFolderForNew(request) }
-      try links.requireNoRecord(of: id)
-      let begun = try links.begin(
-        link, takeover: detail.holder, pass: LinkPass(), make: make,
-        failed: { error, released in failure(APIError("\(error). \(released)")) })
-      switch begun {
-      case .started(let session): return ItemStart(started: session)
-      case .heldBy(let holder): return ItemStart(heldBy: holder)
-      case .refused(let error): throw error
-      }
+      return try makeItemSession(
+        request, for: detail, of: source, on: target, plan, link: link, takeover: takeover)
     }
   }
 
-  /// The error of a start that failed after `worktreeCheckout` found the branch and its worktree free, with what now
+  /// The answer of a start that may not take the item from its holder, or nil when the start may go on. The user agreed
+  /// to take the item from `takeover`, the holder that they saw, and from no one else.
+  private func refusedHolder(of detail: WorkItemDetail, takeover: WorkItemHolder?) throws -> ItemStart? {
+    guard let holder = detail.holder else {
+      guard takeover == nil else { throw APIError("no one holds the item any more. Start it again") }
+      return nil
+    }
+    guard let takeover, !holder.isYou, holder.name == takeover.name, holder.since == takeover.since else {
+      return ItemStart(heldBy: holder)
+    }
+    return nil
+  }
+
+  /// Finds the target's checkout, then makes the item's session, through the item's link when it has one. The caller
+  /// holds the branch's slot.
+  private func makeItemSession(
+    _ request: NewSession, for detail: WorkItemDetail, of source: any WorkItemSource, on target: StartTarget,
+    _ plan: StartPlan, link: ItemLink?, takeover: WorkItemHolder?
+  ) throws -> ItemStart {
+    let id = detail.item.id
+    let sourceId = source.id
+    let sourceTitle = cleanDescriptor(source).title
+    let links = link.flatMap { _ in self.links(of: sourceId) }
+    var request = request
+    var use: SiteKey?
+    defer { endSiteUse(use) }
+    try place(&request, on: target, of: plan.repo, noun: "item", use: &use)
+    // The wait for a host can take many seconds, and someone can take or change the item meanwhile.
+    if let host = target.host {
+      let again = try itemDetail(id, of: source)
+      if let held = try refusedHolder(of: again, takeover: takeover) { return held }
+      // `place` checked a checkout of the repository that the item had. Any other field can differ in every read, such
+      // as a text with a time in it, so a change there refuses nothing.
+      guard let now = again.item.repo, let checked = plan.repo, Dependencies.sameRepo(now, checked) else {
+        throw APIError("the item's repository changed in \(sourceTitle) while sbd waited for \(host). Start it again")
+      }
+    }
+    var unanswered: HostUnread?
+    func make() throws -> SessionSummary {
+      let made = try newSession(request, savedAs: { self.sessionWorking(onItem: id, of: sourceId) }) {
+        guard let url = detail.item.url else { return }
+        _ = try? $0.addLink(url: url, title: sourceTitle, by: .you, found: [], now: nowMs())
+      }
+      unanswered = made.unanswered
+      return made.session
+    }
+    func failure(_ error: any Error) -> any Error {
+      itemStartFailure(
+        error, id: id, of: sourceId, repo: request.path, branch: plan.branch, host: target.host)
+    }
+    func started(_ session: SessionSummary, keeps claim: String?) throws -> ItemStart {
+      if let unanswered {
+        throw unansweredStartError(
+          of: session, noun: "item", unanswered, keeps: claim,
+          undo: "remove the session and its branch to start the item again")
+      }
+      return ItemStart(started: session)
+    }
+    guard let link, let links else {
+      waitAtGate("hold-items-session")
+      let session: SessionSummary
+      do { session = try make() } catch { throw failure(error) }
+      return try started(session, keeps: nil)
+    }
+    let begun = try links.begin(
+      link, takeover: detail.holder, pass: LinkPass(), make: make,
+      failed: { error, released in failure(APIError("\(error). \(released)")) })
+    switch begun {
+    case .started(let session): return try started(session, keeps: "the \(sourceId) claim")
+    case .heldBy(let holder): return ItemStart(heldBy: holder)
+    case .refused(let error): throw error
+    }
+  }
+
+  /// The error of a start that failed after `place` found the branch and its worktree free, with what now
   /// stops another start. A failure after sbd saved the session's record, such as a pane that tmux didn't make, leaves
   /// the session. A failure between the worktree and the record, such as a project that moved to a Codex account,
   /// leaves the branch and its worktree. Someone else can have made those two since the check, so the error doesn't
-  /// say to remove them.
-  func itemStartFailure(_ error: Error, id: String, of source: String, repo: String, branch: String) -> Error {
+  /// say to remove them. `host` is the host of the start, or nil for this Mac.
+  func itemStartFailure(
+    _ error: Error, id: String, of source: String, repo: String, branch: String, host: String? = nil
+  ) -> Error {
     if let left = queue.sync(execute: { sessionWorking(onItem: id, of: source).map(mention) }) {
       return APIError(
         "sbd made \(left) for the item, but couldn't start it: \(error). Remove the session and its branch to start the item again"
       )
     }
+    guard let site: any SessionSite = try? host.map({ try hostSite($0) }) ?? mac else { return error }
+    let place = host.map { " on \($0)" } ?? ""
     var taken: [String] = []
-    if (try? branchExists(repo, branch, at: mac)) == true { taken.append("the branch \(branch) of \(repo)") }
-    if let folder = try? worktreeLocation(repo, branch, at: mac).dir, mac.machine.exists(folder) {
-      taken.append("the folder \(folder)")
+    if (try? branchExists(repo, branch, at: site)) == true { taken.append("the branch \(branch) of \(repo)\(place)") }
+    if let folder = try? worktreeLocation(repo, branch, at: site).dir, site.machine.exists(folder) {
+      taken.append("the folder \(folder)\(place)")
     }
     guard !taken.isEmpty else { return error }
     return APIError(

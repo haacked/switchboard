@@ -23,7 +23,10 @@ struct SelfDrivingView: View {
       }
       content
     }
-    .onAppear { model.refreshSelfDriving(olderThan: 60) }
+    .onAppear {
+      model.refreshSelfDriving(olderThan: 60)
+      model.loadHosts()
+    }
   }
 
   /// The line above the list for the claims that sbd still has to release, or nil when none waits. It shows in every
@@ -273,10 +276,10 @@ struct ReportDetail: View {
   }
 }
 
-/// Open in PostHog, then the report's actions: Start Session with its project and Run in PostHog, their progress,
-/// Open Session or Open Run once one went through, the holder with Take Over… when someone holds the report, and sbd's
-/// refusal with Clone and Choose Folder for a missing checkout.
-private struct ReportFooter: View {
+/// Open in PostHog, then the report's actions: Start Session with its project and its devbox menu, Run in PostHog,
+/// their progress, Open Session or Open Run once one went through, the holder with Take Over… when someone holds the
+/// report, and sbd's refusal with Clone and Choose Folder for a missing checkout.
+struct ReportFooter: View {
   @EnvironmentObject var model: BoardModel
   let report: InboxReport
 
@@ -305,7 +308,7 @@ private struct ReportFooter: View {
       if let line = model.reportHolderLine(for: report.id, now: nowMs()) {
         HStack(spacing: Spacing.small) {
           Text(line).font(.caption).textSelection(.enabled)
-          if model.showsTakeOver(for: report.id), case .held(let holder) = action {
+          if let holder = model.takeoverHolder(for: report.id) {
             Button("Take Over…") { model.confirmingTakeover = report }
               .help("Ask before taking the report over. PostHog notifies \(holder.name)")
           }
@@ -322,7 +325,7 @@ private struct ReportFooter: View {
           MissingCheckoutActions(repo: slug) {
             model.cloneAndStartReport(report, takeoverClaimId: takeover)
           } start: {
-            model.startReportSession(report, path: $0, takeoverClaimId: takeover)
+            model.startReportSession(report, on: .mac(folder: $0), takeoverClaimId: takeover)
           }
         }
       }
@@ -342,7 +345,9 @@ private struct ReportFooter: View {
       }
       Button("Cancel", role: .cancel) { model.cancelTakeover() }
     } message: {
-      if case .held(let holder) = action { Text(SelfDrivingView.takeOverQuestion(holder, now: nowMs())) }
+      if let holder = model.takeoverHolder(for: report.id) {
+        Text(SelfDrivingView.takeOverQuestion(holder, now: nowMs()))
+      }
     }
   }
 
@@ -376,15 +381,7 @@ private struct ReportFooter: View {
           .labelsHidden()
           .frame(maxWidth: 160)
           .help("The project of the new session")
-          if model.reportNeedsFolder(report) {
-            Button("Start Session in…") { startInChosenFolder() }
-              .buttonStyle(.borderedProminent)
-              .help("The report names no repository. Choose the checkout to work in")
-          } else {
-            Button("Start Session") { model.startReportSession(report) }
-              .buttonStyle(.borderedProminent)
-              .help("Claim the report in PostHog and start a session on it in a new worktree")
-          }
+          startButton
           Button("Run in PostHog") { model.runReport(report) }
             .help("Start PostHog's cloud agent on the report. Each run makes a new cloud task")
         }
@@ -392,8 +389,33 @@ private struct ReportFooter: View {
     }
   }
 
-  private func startInChosenFolder() {
-    if let path = chooseCheckout() { model.startReportSession(report, path: path) }
+  /// Starts the session on this Mac. With a devbox in config.json, its arrow opens the devbox menu.
+  @ViewBuilder private var startButton: some View {
+    let title = model.reportNeedsFolder(report) ? "Start Session in…" : "Start Session"
+    let help =
+      model.reportNeedsFolder(report)
+      ? "The report names no repository. Choose the checkout to work in"
+      : "Claim the report in PostHog and start a session on it in a new worktree"
+    let devboxes = StartDevbox.choices(
+      repository: report.validRepoSlug, noun: "report", hosts: model.hosts)
+    if devboxes.isEmpty {
+      Button(title) { startOnMac() }
+        .buttonStyle(.borderedProminent)
+        .help(help)
+    } else {
+      Menu(title) {
+        StartDevboxItems(devboxes: devboxes) { model.startReportSession(report, on: $0) }
+      } primaryAction: {
+        startOnMac()
+      }
+      .fixedSize()
+      .help("\(help). The arrow offers your devbox")
+    }
+  }
+
+  private func startOnMac() {
+    guard model.reportNeedsFolder(report) else { return model.startReportSession(report) }
+    if let path = chooseCheckout() { model.startReportSession(report, on: .mac(folder: path)) }
   }
 }
 
