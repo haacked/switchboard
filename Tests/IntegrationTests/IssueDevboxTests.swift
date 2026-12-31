@@ -238,6 +238,19 @@ private final class IssueDevboxBench {
       #expect(!error.contains(Followup.missingCheckout), "\(error)")
     }
     try b.expectRefused(currency, for: worker.id)
+    // git can't read this folder, so sbd can't tell which repository's issue 4600 the session names.
+    let broken = "\(b.sbd.home.path)/broken"
+    try FileManager.default.createDirectory(atPath: broken, withIntermediateDirectories: true)
+    try "gitdir: /nowhere\n".write(toFile: "\(broken)/.git", atomically: true, encoding: .utf8)
+    let unread = try b.sbd.client.call("new", ["path": .string(broken), "name": "unread"], as: SessionSummary.self)
+    _ = try b.sbd.client.call("issue", ["session": .string(unread.id), "issue": "#4600"])
+    try b.expectRefused("acme/unlisted#4600", for: unread.id)
+    #expect(try b.started("acme/unlisted#4600", ["host": "local"]).host == nil)
+    // sbd read this folder and found no repository, so the session's issue 4500 is not the one of acme/ledger. The
+    // control below still reaches the box.
+    let plain = try b.sbd.new(name: "plain")
+    _ = try b.sbd.client.call("issue", ["session": .string(plain.id), "issue": "#4500"])
+    try b.sbd.waitFor(plain.id, "sbd's read of the folder") { $0.repositoryRead == true && $0.repository == nil }
     // Two sessions on this Mac can work on one issue.
     #expect(try b.started(currency, ["host": "local"]).host == nil)
 

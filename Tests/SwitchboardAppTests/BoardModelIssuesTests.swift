@@ -512,27 +512,31 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
     #expect(model.devboxes(for: row).map(\.refusal) == [refusal])
   }
 
-  /// A start that left a session moves the issue to Being worked on, and the error stays with the issue.
+  /// A start that left a session moves the issue to Being worked on, which starts collapsed. The detail then shows
+  /// another issue, so only the banner still shows the error.
   @Test(arguments: [
     ("devbox-tester is starting. Run the command again once `sb host ls` shows devbox connected", false),
     ("sbd made issue-1 (s9) for the issue, but \(WorkItems.unansweredStart): devbox didn't answer", true),
     ("sbd made issue-1 (s9) for the issue, but \(WorkItems.failedStart): create session failed", true),
   ])
-  func aFailedDevboxStartShowsOnTheIssueAndNotInTheBanner(_ error: String, leavesSession: Bool) async throws {
+  func aFailedDevboxStartShowsOnTheIssueUnlessItLeftASession(_ error: String, leavesSession: Bool) async throws {
     let model = model()
-    let after = leavesSession ? [row("acme/ledger", 1, .workedOn, session: "s9")] + rows.dropFirst() : rows
-    let listed = try JSON(encoding: list(after))
-    model.send = { op, _ in
-      if op == "issues-start" { throw Refusal(description: error) }
-      return listed
-    }
+    model.send = { _, _ in throw Refusal(description: error) }
+    model.issueFocus = rows[0].id
 
     model.startIssue(rows[0], preset: IssuePreset(name: "go", prompt: ""), on: .devbox(host: "devbox"))
     #expect(model.startingIssues == [rows[0].id])
-    await settle { model.startingIssues.isEmpty && !model.issueErrors.isEmpty }
+    await settle { model.startingIssues.isEmpty && (model.actionError != nil || !model.issueErrors.isEmpty) }
+    if leavesSession {
+      model.apply(issueList: list([row("acme/ledger", 1, .workedOn, session: "s9")] + rows.dropFirst()))
+    }
 
-    #expect(model.issueErrors == [rows[0].id: error])
-    #expect(model.actionError == nil)
+    #expect(model.startingIssues.isEmpty)
+    #expect((model.currentIssue?.id == rows[0].id) == !leavesSession)
+    #expect(model.issueErrors == (leavesSession ? [:] : [rows[0].id: error]))
+    #expect(
+      model.actionError.map { $0.contains(error) } == (leavesSession ? true : nil),
+      "\(model.actionError ?? "no banner")")
   }
 
   @Test func lastPresetWinsThenTheDefaultThenTheFirst() {

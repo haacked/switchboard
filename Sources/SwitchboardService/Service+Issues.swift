@@ -234,12 +234,21 @@ extension Service {
     guard issue.host == nil else { throw APIError(Issues.gitlabStartRefusal) }
     return try itemSlots.hold("issue\n\n\(issue.id)", busy: "a start of this issue is already in flight") {
       // The check for a free branch reads one machine, so it misses a session on another one.
-      let worker = queue.sync {
-        IssueInbox.workers(summaries().filter { target.host != nil || $0.host != nil })[issue.id].map(mention)
+      let (worker, unread) = queue.sync {
+        let sessions = summaries().filter { target.host != nil || $0.host != nil }
+        let unread = IssueInbox.unreadWorkers(of: issue, sessions) { s in
+          entries[s.id].map { repositoryKnown($0.session, checkout: s.checkout) } ?? false
+        }
+        return (IssueInbox.workers(sessions)[issue.id].map(mention), unread.first.map(mention))
       }
       if let worker {
         throw APIError(
           "\(worker) already works on this issue. Remove the session and its branch to start the issue again")
+      }
+      if let unread {
+        throw APIError(
+          "\(unread) names issue #\(issue.number) without a repository, and sbd hasn't read the repository of its folder, so sbd can't tell whether it works on this issue. Start the issue again in a moment. If sbd still refuses, remove the session"
+        )
       }
       return try makeIssueSession(
         issue, prompt: prompt, from: blamed, group: group, on: target, manualMode: manualMode)
