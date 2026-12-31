@@ -288,7 +288,7 @@ private final class HoveredPane {
     await settle { view.terminal.visibleRowsText(0..<rowCount).contains { $0.contains(last) } }
   }
 
-  var cellHeight: CGFloat { view.terminal.rowHeight }
+  var cellHeight: CGFloat { view.terminal.rowHeight ?? 0 }
 
   /// The top edge of `row` in the pane's coordinates. The terminal is not flipped, and SwiftTerm draws row 0 at the
   /// top of its bounds.

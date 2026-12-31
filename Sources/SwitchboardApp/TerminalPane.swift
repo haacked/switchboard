@@ -141,7 +141,11 @@ final class PaddedTerminalView: NSView {
   var font = TerminalFont() {
     didSet {
       guard font != oldValue else { return }
+      // SwiftTerm's font setter also resets the modes that the program set, such as a hidden cursor, unless the frame
+      // is empty. tmux does not set them again when the new font leaves the grid's size unchanged.
+      terminal.frame = .zero
       terminal.font = font.nsFont
+      placeTerminal()
       copyOverlay?.scheduleRefresh()
     }
   }

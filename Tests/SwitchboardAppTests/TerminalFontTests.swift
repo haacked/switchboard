@@ -1,5 +1,6 @@
 import AppKit
 import SwiftTerm
+import SwiftUI
 import Testing
 
 @testable import SwitchboardApp
@@ -133,6 +134,19 @@ import Testing
     #expect(view.terminal.selectionActive)
   }
 
+  // Menlo at 13 points has the cell size of the default font, so tmux gets no size change and sets no mode again.
+  @Test(arguments: [TerminalFont(family: "Menlo", size: 13), TerminalFont(size: 20)])
+  func aFontChangeKeepsTheModesThatTheProgramSet(font: TerminalFont) async throws {
+    func applicationCursor() -> Bool { view.terminal.terminalInputStateSnapshot()?.applicationCursor == true }
+    view.terminal.feed(text: "\u{1B}[?1h")
+    await settle { applicationCursor() }
+    try #require(applicationCursor())
+
+    view.font = font
+
+    #expect(applicationCursor())
+  }
+
   @Test(arguments: [
     TerminalFont(), TerminalFont(size: 9), TerminalFont(size: 24), TerminalFont(family: "Menlo", size: 14),
   ])
@@ -152,6 +166,43 @@ import Testing
 
     #expect(before == expectedRowHeight(terminal.font))
     #expect(terminal.rowHeight == before)
+  }
+}
+
+/// A pane in a window, with the font saved in a private defaults suite.
+@MainActor
+@Suite struct TerminalFontSetting {
+  @Test func anOpenPaneStartsInTheSavedFontAndFollowsAChange() async throws {
+    let name = "TerminalFontTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set("Menlo", forKey: TerminalFont.familyKey)
+    defaults.set(16, forKey: TerminalFont.sizeKey)
+    let host = NSHostingView(rootView: TerminalPane(command: ["/bin/cat"]).defaultAppStorage(defaults))
+    let window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 700, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.contentView = host
+    defer { window.close() }
+    host.layoutSubtreeIfNeeded()
+    let view = try #require(host.firstDescendant(PaddedTerminalView.self))
+    defer {
+      view.stopMonitor()
+      view.terminal.terminate()
+    }
+
+    #expect(view.terminal.font.familyName == "Menlo")
+    #expect(view.terminal.font.pointSize == 16)
+
+    defaults.set("Monaco", forKey: TerminalFont.familyKey)
+    defaults.set(20, forKey: TerminalFont.sizeKey)
+    await settle {
+      host.layoutSubtreeIfNeeded()
+      return view.terminal.font.familyName == "Monaco" && view.terminal.font.pointSize == 20
+    }
+
+    #expect(view.terminal.font.familyName == "Monaco")
+    #expect(view.terminal.font.pointSize == 20)
   }
 }
 
@@ -237,7 +288,7 @@ private struct Drawing {
     let inked = drawing.inked
     let (columns, rows) = try #require(inked, "the terminal drew nothing")
     // The lines run between the middles of the corner cells.
-    let cellHeight = terminal.rowHeight * scale
+    let cellHeight = try #require(terminal.rowHeight) * scale
     #expect(abs(CGFloat(rows.count) - CGFloat(Self.box.count - 1) * cellHeight) <= 4 * scale)
     let middle = (x: (columns.lowerBound + columns.upperBound) / 2, y: (rows.lowerBound + rows.upperBound) / 2)
     // A failed `#expect` prints every value in it, and the drawing holds each pixel.

@@ -4,6 +4,16 @@ import SwiftUI
 import SwitchboardCore
 import os
 
+extension TerminalView {
+  /// The height of a row, which SwiftTerm keeps private, or nil before the terminal has a size.
+  var rowHeight: CGFloat? {
+    let rows = terminalDimensions.rows
+    guard rows > 0 else { return nil }
+    let height = getOptimalFrameSize().height / CGFloat(rows)
+    return height > 0 ? height : nil
+  }
+}
+
 /// Reads the blocks of the session's recent assistant messages off the main thread, and calls back on it.
 typealias BlockSourcesLoader = (@escaping @MainActor @Sendable (BlockSources) -> Void) -> Void
 
@@ -196,7 +206,7 @@ final class TerminalCopyOverlay: NSResponder {
   /// Shows the buttons on the block under the pointer, or hides them.
   private func place() {
     let terminal = host.terminal
-    guard let pointer, !dragging, let cellHeight, !terminal.selectionActive else { return hide() }
+    guard let pointer, !dragging, let cellHeight = terminal.rowHeight, !terminal.selectionActive else { return hide() }
     let row = Self.row(at: pointer.y, cellHeight: cellHeight, height: terminal.bounds.height)
     guard let block = blocks.first(where: { $0.rows.contains(row) }), let area = area(of: block) else { return hide() }
     let changed = block != shown
@@ -227,17 +237,9 @@ final class TerminalCopyOverlay: NSResponder {
   /// The space between the copy button and the pane's right edge, and between the two buttons.
   private static let inset: CGFloat = 4
 
-  /// The height of a row, or nil before the terminal has a size.
-  private var cellHeight: CGFloat? {
-    let rows = host.terminal.terminalDimensions.rows
-    guard rows > 0 else { return nil }
-    let height = host.terminal.getOptimalFrameSize().height / CGFloat(rows)
-    return height > 0 ? height : nil
-  }
-
   /// The rectangle of the block's rows in the host's coordinates.
   private func area(of block: TerminalBlock) -> NSRect? {
-    cellHeight.map {
+    host.terminal.rowHeight.map {
       host.convert(
         Self.rect(rows: block.rows, cellHeight: $0, size: host.terminal.bounds.size), from: host.terminal)
     }
