@@ -443,8 +443,6 @@ final class BoardModel: ObservableObject {
   var loadingReports: Set<String> = []
   /// The number of the last detail read that the app started for each report.
   var reportReads: [String: Int] = [:]
-  /// The reports that a changed list held while their last detail read was on its way.
-  var listedDuringRead: Set<String> = []
   /// Each report's action, by report id. A report with no entry has had no action since the app started. An entry
   /// outlives the focus, so focusing the report again keeps its action. A started session's entry goes once the app
   /// has listed the session and the session leaves the list.

@@ -1606,34 +1606,33 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     #expect(model.loadingReports.contains(first.id) == (row.value.landed == 1))
   }
 
-  /// The list says that no one holds the report, and the reads on their way started before it. So the report is read
-  /// once more when the last of them names a holder, and not when it names none.
-  @Test(
-    arguments: [
-      Named("one read, claimed", (["working", "unclaimed"], 1, 2)),
-      Named("two reads, claimed", (["working", "working", "unclaimed"], 2, 3)),
-      Named("two reads, unclaimed", (["working", "unclaimed", "working"], 2, 2)),
-    ] as [Named<(states: [String], onTheirWay: Int, reads: Int)>])
-  func aListDuringAReadReadsAClaimedReportOnceMore(
-    _ row: Named<(states: [String], onTheirWay: Int, reads: Int)>
-  ) async throws {
-    let model = try await runnable(FakeSelfDrivingSbd())
-    let reads = HeldReads(
-      try row.value.states.map {
-        try JSON(
-          encoding: reportDetailFixture(first, workState: $0, assignee: $0 == "working" ? assignee(teammate) : .null))
-      })
+  /// A changed list starts no read of a report whose read is on its way, so the answer of the read after the refusal
+  /// brings the offer back. `duringRead` is the read that was on its way when the list came.
+  @Test(arguments: [0, 1])
+  func aListDuringAReadLeavesTheOfferToTheLastRead(duringRead: Int) async throws {
+    let (model, sbd) = try await heldOnDevbox()
+    let claimed = try JSON(encoding: reportDetailFixture(first, workState: "working", assignee: assignee(teammate)))
+    let reads = HeldReads([claimed, claimed, claimed])
     defer { reads.releaseAll() }
-    model.send = reads.send(over: FakeSelfDrivingSbd())
-    for _ in 0..<row.value.onTheirWay { model.reloadReport(first.id) }
-    model.apply(selfDrivingList: selfDrivingListFixture([first]))
+    model.send = reads.send(over: sbd)
+    model.reloadReport(first.id)
+    let list = selfDrivingListFixture([first])
+    try #require(model.selfDrivingList != list)
+    if duringRead == 0 { model.apply(selfDrivingList: list) }
+    sbd.refuse("selfdriving-start", boxStarting)
+    _ = try await confirmedTakeover(model, sbd)
+    await settle { model.reportActions[first.id]?.message == boxStarting }
+    try #require(model.reportActions[first.id]?.message == boxStarting)
+    reads.release(0)
+    await settle { reads.count == 2 }
+    if duringRead == 1 { model.apply(selfDrivingList: list) }
 
-    reads.releaseAll()
-    await settle { model.showsRun(for: first.id) }
+    reads.release(1)
+    await settle { model.takeoverHolder(for: first.id) != nil }
     await grace()
 
-    #expect(model.showsRun(for: first.id))
-    #expect(reads.count == row.value.reads)
+    #expect(model.takeoverHolder(for: first.id) != nil)
+    #expect(reads.count == 2)
   }
 
   /// sbd may have refused the folder itself, so the next takeover on this Mac doesn't send it again. A report without a

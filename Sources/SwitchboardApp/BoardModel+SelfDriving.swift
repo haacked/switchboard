@@ -143,23 +143,14 @@ extension BoardModel {
   }
 
   /// Reads again each listed report whose loaded detail says that someone holds it, or whose last read failed. The
-  /// list holds only the reports that PostHog says no one holds, so such a detail is older than the list. A report
-  /// whose read is on its way waits for the answer, which is older than the list too.
+  /// list holds only the reports that PostHog says no one holds, so such a detail is older than the list.
   private func rereadClaimedDetails(of reports: [InboxReport]) {
-    for report in reports {
-      if loadingReports.contains(report.id) {
-        listedDuringRead.insert(report.id)
-      } else {
-        rereadClaimedDetail(of: report.id)
+    for report in reports where !loadingReports.contains(report.id) {
+      switch reportDetails[report.id] {
+      case .success(let detail) where detail.workState == "unclaimed": continue
+      case nil: continue
+      default: reloadReport(report.id)
       }
-    }
-  }
-
-  private func rereadClaimedDetail(of id: String) {
-    switch reportDetails[id] {
-    case .success(let detail) where detail.workState == "unclaimed": break
-    case nil: break
-    default: reloadReport(id)
     }
   }
 
@@ -181,7 +172,6 @@ extension BoardModel {
         self.loadingReports.remove(id)
         self.reportDetails[id] = result
         if case .success(let detail) = result, detail.workState == "unclaimed" { self.forgetHolder(of: id) }
-        if self.listedDuringRead.remove(id) != nil { self.rereadClaimedDetail(of: id) }
       }
     }
   }
