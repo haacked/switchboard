@@ -66,11 +66,15 @@ struct GroupAccountMenu: View {
   /// An account whose last reading is signed out reads as not signed in,
   /// because sbd moves no session to it.
   static func label(_ folder: String?, accounts: [AccountInfo], usage: [AccountUsage]) -> String {
-    guard let folder else { return "Account: for new sessions" }
+    "Account: \(folder.map { name($0, accounts: accounts, usage: usage) } ?? "for new sessions")"
+  }
+
+  /// `label` without its "Account: ".
+  static func name(_ folder: String, accounts: [AccountInfo], usage: [AccountUsage]) -> String {
     let name = Account.name(ofFolder: folder)
-    if !accounts.contains(where: { $0.folder == folder }) { return "Account: \(name) (missing)" }
-    if usage.first(where: { $0.folder == folder })?.signedOut == true { return "Account: \(name) (not signed in)" }
-    return "Account: \(name)"
+    if !accounts.contains(where: { $0.folder == folder }) { return "\(name) (missing)" }
+    if usage.first(where: { $0.folder == folder })?.signedOut == true { return "\(name) (not signed in)" }
+    return name
   }
 
   static let hostNote = "A session on a remote host keeps the host's login."
