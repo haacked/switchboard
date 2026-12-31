@@ -92,8 +92,9 @@
 # The stack check starts Tests/GUI/fake-github, a GitHub API that serves a stack of four PRs, and gives two of them a
 # session each. It polls through sb and checks that sbd reports the stack, then selects the session of the second PR
 # in a window 1024 pt wide. Through the app's ShellSelfTest commands it checks that the header shows the chip inside it
-# and stays at most 80 pt tall, that the chip reads 2 of 4, that its popover lists the four rows with a session button
-# only on the other session's row, and that the button selects that session.
+# and stays at most 84 pt tall, that the chip reads 2 of 4, that its popover lists the four rows with a session button
+# only on the other session's row, and that the button selects that session. It also clicks the status of a running
+# command and the chip of a merge conflict, and checks that each popover opens.
 # The you check shows the Inbox in a window 1024 pt wide and checks through the app's ShellSelfTest commands that the
 # toolbar shows the You button outside its overflow menu, that pressing it opens its popover with the Stats and Profile
 # picker inside it, and that a second press closes it.
@@ -497,14 +498,14 @@ check_terminal() {
     if [ "$size" = "$last" ]; then seen=1; elif [ -n "$seen" ]; then changed=1; fi
   done
   [ -n "$changed" ] || fail "the pane did not shrink and return to $last: ${sizes[*]}"
-  # The app logs the width of the padded pane and of one cell. The stand-in's last column count must be
-  # the number of whole cells in the padded pane less 10 pt on each side.
+  # The app logs the size of the padded pane and of one cell. The stand-in's last size must be the number of whole
+  # cells in the padded pane less 18 pt at the left and right and 14 pt at the top and bottom.
   local padded
-  padded=$(sed -n 's/^selftest: padded pane \([0-9.]*\) cell \([0-9.]*\)$/\1 \2/p' "$shots/app.log")
+  padded=$(sed -n 's/^selftest: padded pane \([0-9.]*\)x\([0-9.]*\) cell \([0-9.]*\)x\([0-9.]*\)$/\1 \2 \3 \4/p' "$shots/app.log")
   [ -n "$padded" ] || fail "the app did not log the padded pane's size"
-  awk -v cols="${last%x*}" -v sizes="$padded" 'BEGIN {
-    split(sizes, s, " "); exit cols != int((s[1] - 20) / s[2])
-  }' || fail "$last does not fill the padded pane (width and cell: $padded)"
+  awk -v cols="${last%x*}" -v rows="${last#*x}" -v sizes="$padded" 'BEGIN {
+    split(sizes, s, " "); exit cols != int((s[1] - 36) / s[3]) || rows != int((s[2] - 28) / s[4])
+  }' || fail "$last does not fill the padded pane (its size and its cell's: $padded)"
   for png in pane-start pane-resized pane-end pane-padded; do
     [ -s "$shots/$png.png" ] || fail "missing $png.png"
   done
@@ -1780,7 +1781,7 @@ if wants loops; then check_loops; fi
 
 check_stack() {
   check=stack
-  local shots="$home/shots/stack" repo=acme/stack-gui a b size result
+  local shots="$home/shots/stack" repo=acme/stack-gui a b size result popover
   mkdir "$shots"
   echo "Checking the stack chip in the session header and its popover…"
   # The stack, bottom first: #101 merged, #102 open (session a), #103 open (session b), #104 draft, on main.
@@ -1791,7 +1792,8 @@ check_stack() {
         mergedAt: (if $state == "MERGED" then "2026-11-20T12:00:00Z" else null end), closedAt: null,
         mergeCommit: null, body: "", author: {login: "dev"}, headRefName: $head,
         headRefOid: "0123456789abcdef0123456789abcdef01234567", baseRefName: $base,
-        headRepositoryOwner: {login: ($repo | split("/")[0])}, mergeable: "MERGEABLE",
+        headRepositoryOwner: {login: ($repo | split("/")[0])},
+        mergeable: (if $n == 102 then "CONFLICTING" else "MERGEABLE" end),
         reviewDecision: "REVIEW_REQUIRED", isMergeQueueEnabled: false, isInMergeQueue: false,
         repository: {nameWithOwner: $repo, defaultBranchRef: {name: "main"}, trunkConfig: null},
         labels: {nodes: []}, reviewRequests: {totalCount: 0, nodes: []}, latestOpinionatedReviews: {nodes: []},
@@ -1826,6 +1828,18 @@ check_stack() {
       and [.stack.entries[] | select(.session != null) | "\(.number) \(.session)"] == ["103 \($b)"]' >/dev/null
   }
   polled() { sb poll --all >/dev/null 2>&1 || true; stacked; }
+  # The stand-in runs no hooks, so the check posts the ones of a prompt and of the Bash call that it starts.
+  for result in UserPromptSubmit PreToolUse; do
+    sb get "$a" --json |
+      jq -c --arg kind "$result" '{hook_event_name: $kind, session_id: .claudeSessionId, cwd: .cwd}
+        + if $kind == "PreToolUse"
+          then {tool_name: "Bash", tool_use_id: "t1", tool_input: {command: "make charge-tests", description: "Run the charge tests"}}
+          else {prompt: "Run the tests"} end' |
+      SB_SESSION_ID="$a" "$bin_dir/sb" hook >"$shots/$result.out" 2>&1 ||
+      fail "sbd refused the $result hook: $(cat "$shots/$result.out")"
+  done
+  sb get "$a" --json | jq -e '.runningCommand.command == "make charge-tests"' >/dev/null ||
+    check=sbd fail "sbd does not report the command that $a runs: $(sb get "$a" --json | jq -c '{state, reason, runningCommand}')"
   wait_for 30 polled ||
     check=sbd fail "sbd did not read the stack of $a: $(sb get "$a" --json | jq -c '{pr: .pr.number, stack}')" \
       "$(tail -n 5 "$home/github.log")"
@@ -1849,6 +1863,14 @@ check_stack() {
       [[ $result != *"stack-row-104-session"* ]]
   }
   popover_closed() { [ "$(app anchors stack-row-)" = none ]; }
+  # Clicks an anchor and checks that the popover opens.
+  popover_opens() { # <anchor> <the popover's anchor> <screenshot>
+    wait_for 10 pressed "$1" || fail "the app could not click $1: $result"
+    popover=$2
+    wait_for 10 popover_shows || fail "a click on $1 did not open $2 inside its window: $(app anchors "$2")"
+    app snapshot "$shots/$3.png" >/dev/null
+  }
+  popover_shows() { [ "$(app anchors "$popover")" = "$popover:in" ]; }
 
   SB_SELECT="$a" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" -sessionSidePanel YES >>"$shots/app.log" 2>&1 &
   app_pid=$!
@@ -1860,8 +1882,11 @@ check_stack() {
   wait_for 10 chip_reads || fail "the stack chip does not read 2 of 4 with #104 to #101 top first: $result"
   size=$(app frame session-header)
   echo "stack: the header's size at 1024 pt: $size"
-  [ "${size#*x}" -le 80 ] || fail "the header is ${size#*x} pt tall with the stack chip, more than 80 pt: $size"
+  # A problem chip is taller than the status beside it.
+  [ "${size#*x}" -le 84 ] || fail "the header is ${size#*x} pt tall with the stack and conflict chips, more than 84 pt: $size"
   app snapshot "$shots/header.png" >/dev/null
+  popover_opens session-status session-command command
+  popover_opens problem-conflict problem-popover conflict
   # A click on a row's PR link would open a browser, so the check only lists the rows.
   wait_for 10 clicked stack-chip || fail "the app could not click the stack chip: $result"
   wait_for 10 popover_lists ||
@@ -1882,8 +1907,10 @@ check_stack() {
   wait_for 10 chip_fits || fail "the Inbox header does not show the stack chip inside it at 1024 pt: $result"
   size=$(app frame session-header)
   echo "stack: the Inbox header's size above the card at 1024 pt: $size"
-  [ "${size#*x}" -le 80 ] || fail "the Inbox header is ${size#*x} pt tall above the card, more than 80 pt: $size"
+  [ "${size#*x}" -le 84 ] || fail "the Inbox header is ${size#*x} pt tall above the card, more than 84 pt: $size"
   app snapshot "$shots/inbox.png" >/dev/null
+  # The card draws the status here, not the header.
+  popover_opens session-status session-command inbox-command
   wait_for 10 clicked stack-chip || fail "the app could not click the Inbox header's stack chip: $result"
   wait_for 10 popover_lists || fail "the stack popover of the Inbox header does not list #101 to #104: $result"
   app show-terminal >/dev/null
@@ -1891,10 +1918,11 @@ check_stack() {
   wait_for 10 one_header || fail "the Inbox does not show one header above the terminal of $a: $result"
   wait_for 10 chip_fits || fail "the header above the Inbox's terminal does not show one stack chip inside it: $result"
   app snapshot "$shots/inbox-terminal.png" >/dev/null
+  popover_opens session-status session-command inbox-terminal-command
   app width restore >/dev/null
   end_app
   save_shots
-  echo "ok: stack (the chip reads 2 of 4 in the header, the popover's rows, the session button selects $b, the Inbox's one header and its popover, 1024 pt)"
+  echo "ok: stack (the popovers of the running command and the conflict chip, the chip reads 2 of 4 in the header, the popover's rows, the session button selects $b, the Inbox's one header and its popover, 1024 pt)"
 }
 
 if wants stack; then check_stack; fi
