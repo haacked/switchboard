@@ -11,11 +11,13 @@ extension Service {
     _ request: Request, site key: SiteKey, caller: Caller, hookGone: @escaping @Sendable () -> Bool,
     reply: (Response) -> Void
   ) throws {
+    // The link can connect again while the request waits for the state queue.
+    let connection = sites.link(key)?.status.connection
     // `sender` runs for every op, so it refuses a hook or a `cli` from the phone page too.
     let sender = try sender(of: request.op, origin: .remote(key), caller: caller)
     switch request.op {
     case "hook":
-      reply(try handleHostHook(request.args, from: key, hookGone: hookGone))
+      reply(try handleHostHook(request.args, from: key, on: connection, hookGone: hookGone))
     case "cli":
       try hostCLI(request.args, site: key, cancelled: hookGone, reply: reply)
     default:

@@ -584,6 +584,9 @@ public final class Service {
   /// The hooks that wait for an answer and arrived while sbd recorded their site's spool, by session and event id. Each one
   /// leaves when its event is applied or the recording ends.
   var hostAsks: [HostAsk.Key: HostAsk] = [:]
+  /// The cards that events from a host's spool opened before their hooks arrived, by session and event id. Each one
+  /// leaves when its hook arrives, when its session is removed, or when sbd keeps another after it closed.
+  var spooledCards: [HostAsk.Key: Int64] = [:]
   /// The order window of each new buffer in `hostEvents`. Only tests change it.
   var hostEventWindowMs = HostEventOrder.windowMs
   /// Runs after `handleHostRequest` authorizes a request and before the request runs, off the state queue. Only
