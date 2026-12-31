@@ -1105,6 +1105,86 @@ import os
     try expectNoStartCall(b)
   }
 
+  /// A bench where Ana holds T-1 with the claim C-9, and whose takeover names the claim.
+  private func benchWithAClaim(
+    takeover: JSON = [["tool": "take_over_ticket", "args": ["key": "{item.id}", "claim": "{holder.claim}"]]]
+  ) throws -> ExtensionBench {
+    let held = ExtensionBench.row(
+      "T-1", "Rotate the key",
+      [
+        "phase": "TAKEN", "owner": "Ana", "takenAt": .string(Self.since), "claimId": "C-9", "ownerId": "U-ANA",
+      ])
+    let b = try ExtensionBench(rows: [held, ExtensionBench.row("T-2", "Audit the logs")])
+    var changes = b.linked(["takeover": takeover])
+    changes["detail"] = [
+      "tool": "read_ticket", "args": ["key": "{item.id}"],
+      "holder": [
+        "name": "$.owner", "since": "$.takenAt", "when": ["path": "$.phase", "equals": "TAKEN"],
+        "claim": "$.claimId", "you": ["value": "$.ownerId", "equals": "{setting.myUserId}"],
+      ],
+    ]
+    // A required setting without a value would refuse every start before sbd compares anything.
+    changes["settings"] = [["key": "myUserId", "label": "Account", "type": "string", "optional": true]]
+    try b.add(changes)
+    return b
+  }
+
+  private static func seen(_ claim: String, _ name: String = "Ana") -> [String: JSON] {
+    ["takeover": ["name": .string(name), "since": .string(since), "claimId": .string(claim)]]
+  }
+
+  @Test func aTakeoverNeedsAHolderThatSbdKnowsIsNotYou() throws {
+    let b = try benchWithAClaim()
+
+    let unset = b.startFailure("T-1", Self.seen("C-9"))
+    #expect(unset.contains("myUserId") || unset.contains("Account"), "\(unset)")
+    #expect(try b.start().heldBy?.name == "Ana", "a plain start still answers the unknown holder")
+
+    _ = try b.ext(["set", ExtensionBench.id, "myUserId=U-ROBIN"])
+    b.change(["ownerId": .null])
+    let unnamed = b.startFailure("T-1", Self.seen("C-9"))
+    #expect(unnamed.contains("myUserId") || unnamed.contains("Account"), "\(unnamed)")
+
+    b.change(["ownerId": "u-robin"])
+    #expect(
+      try b.start("T-1", Self.seen("C-9")).heldBy
+        == WorkItemHolder(name: "Ana", since: Self.since, isYou: true, claimId: "C-9"))
+
+    try expectNoStartCall(b)
+  }
+
+  @Test func aTakeoverTellsTheTrackerTheClaimThatTheUserSaw() throws {
+    let b = try benchWithAClaim()
+    _ = try b.ext(["set", ExtensionBench.id, "myUserId=U-ROBIN"])
+
+    #expect(
+      try b.start("T-1", Self.seen("C-8")).heldBy == WorkItemHolder(name: "Ana", since: Self.since, claimId: "C-9"))
+    try expectNoStartCall(b)
+
+    _ = try b.started("T-1", Self.seen("C-9", "Ana Reed"))
+    #expect(b.calls("take_over_ticket") == [["key": "T-1", "claim": "C-9"]])
+    #expect(b.calls("take_ticket").isEmpty)
+
+    _ = try b.started("T-2")
+    #expect(b.calls("take_ticket").count == 1, "an item without a claim starts too")
+  }
+
+  /// Only the second call names the claim, so a check at each call would come after the first one.
+  @Test func aTakeoverThatNeedsAClaimSendsNothingToAHolderWithoutOne() throws {
+    let b = try benchWithAClaim(takeover: [
+      ["tool": "take_over_ticket", "args": ["key": "{item.id}"]],
+      ["tool": "set_ticket_phase", "args": ["key": "{item.id}", "phase": "{holder.claim}"]],
+    ])
+    _ = try b.ext(["set", ExtensionBench.id, "myUserId=U-ROBIN"])
+    b.change(["claimId": .null])
+
+    let error = b.startFailure("T-1", ["takeover": Self.ana])
+
+    #expect(error.contains("{holder.claim}"), "\(error)")
+    try expectNoStartCall(b)
+    _ = try b.started("T-2")
+  }
+
   /// `sb` has no flag for a takeover, so the request is raw. The control is the same request from the app.
   @Test func onlyTheAppCanTakeAnItemOver() throws {
     let b = try benchWithAHolder(besideApp: true)

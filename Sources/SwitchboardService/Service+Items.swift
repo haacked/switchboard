@@ -241,7 +241,11 @@ extension Service {
     guard let name = takeover["name"]?.string, !name.isEmpty else {
       throw APIError("takeover names the holder that you saw, as an object with a name")
     }
-    return WorkItemHolder(name: name, since: takeover["since"]?.string)
+    let claim = takeover["claimId"]
+    guard claim == nil || claim?.string.map(WorkItems.validId) == true else {
+      throw APIError("takeover.claimId isn't the id of a claim")
+    }
+    return WorkItemHolder(name: name, since: takeover["since"]?.string, claimId: claim?.string)
   }
 
   /// The session that works on the item. Any session that sbd still holds counts, also a paused, stopped, or done
@@ -298,7 +302,7 @@ extension Service {
       prompt, from: named == nil && plan.preset != nil ? "the source's own prompt" : "the preset \(preset.name)",
       noun: "item", on: target)
     // The checks of the link come before the wait for a host, because that wait can start a stopped devbox.
-    let link = try source.newLink(for: detail.item, plan)
+    let link = try source.newLink(for: detail.item, plan, takeover: detail.holder)
     if link != nil { try links(of: sourceId)?.requireNoRecord { source.itemId($0) == id } }
     // Two ids can have one slug and so one branch. One start on a branch runs at a time, so the check that the
     // branch is free holds until the worktree exists. An item's key has one line break, so the keys never meet.
@@ -314,14 +318,21 @@ extension Service {
   }
 
   /// The answer of a start that may not take the item from its holder, or nil when the start may go on. The user agreed
-  /// to take the item from `takeover`, the holder that they saw, and from no one else.
+  /// to take the item from `takeover`, the holder that they saw, and from no one else. It throws for a takeover when no
+  /// one holds the item, and when sbd can't tell which claim holds it or whether the holder is the user.
   private func refusedHolder(of detail: WorkItemDetail, takeover: WorkItemHolder?) throws -> ItemStart? {
     guard let holder = detail.holder else {
       guard takeover == nil else { throw APIError("no one holds the item any more. Start it again") }
       return nil
     }
-    guard let takeover, !holder.isYou, holder.name == takeover.name, holder.since == takeover.since else {
-      return ItemStart(heldBy: holder)
+    guard let takeover, !holder.isYou, holder.isSame(as: takeover) else { return ItemStart(heldBy: holder) }
+    if holder.claimIsUnusable == true {
+      throw APIError("sbd can't use the id of the claim that holds this item, so it took nothing over")
+    }
+    if let setting = holder.youNeeds {
+      throw APIError(
+        "sbd can't tell whether you hold this item, so it took nothing over. It compares your id in the setting \(setting) with the holder's id, and one of the two is missing"
+      )
     }
     return nil
   }

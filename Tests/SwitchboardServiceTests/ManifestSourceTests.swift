@@ -112,7 +112,7 @@ import Testing
     let source = try Self.source([Self.setting("team", default: "{item.id}")], values, ["link": link])
     let item = WorkItem(source: source.id, id: "T-1", title: "Rotate the key")
 
-    let made = try source.newLink(for: item, source.startPlan(item, branchPrefix: "robin/"))
+    let made = try source.newLink(for: item, source.startPlan(item, branchPrefix: "robin/"), takeover: nil)
 
     #expect(try #require(made).values?["setting.team"] == team)
   }
@@ -128,6 +128,46 @@ import Testing
     let preset = try #require(plan.preset)
     let prompt = WorkItems.prompt(WorkItemDetail(item: item), preset: preset, extra: plan.promptValues)
     #expect(prompt.contains("Ask \(team)."), "\(prompt)")
+  }
+}
+
+// MARK: - The claim in a takeover's calls
+
+@Suite struct ManifestSourceClaimTests {
+  private func source() throws -> ManifestSource {
+    try approvedSource([
+      "detail": ["tool": "read_ticket", "holder": ["name": "$.owner", "claim": "$.claim.id"]],
+      "link": [
+        "start": [["tool": "take_ticket"]],
+        "takeover": [["tool": "ask_owner"], ["tool": "take_over_ticket", "args": ["claim": "{holder.claim}"]]],
+      ],
+    ])
+  }
+
+  private func item(of source: ManifestSource) -> WorkItem {
+    WorkItem(source: source.id, id: "T-1", title: "Rotate the key")
+  }
+
+  /// sbd makes the record before it sends the first call, and only the second call names the claim.
+  @Test func aTakeoverFromAHolderWithoutAClaimGetsNoLink() throws {
+    let source = try source()
+    let item = item(of: source)
+    let plan = source.startPlan(item, branchPrefix: "robin/")
+
+    let error = #expect(throws: APIError.self) {
+      _ = try source.newLink(for: item, plan, takeover: WorkItemHolder(name: "Ana Reed"))
+    }
+
+    #expect(error?.description.contains("{holder.claim}") == true, "\(error?.description ?? "a link")")
+    #expect(try source.newLink(for: item, plan, takeover: WorkItemHolder(name: "Ana", claimId: "C-1")) != nil)
+  }
+
+  /// An item that no one holds has no claim, and a start of it doesn't run the calls that name one.
+  @Test func anItemWithoutAClaimStillGetsALink() throws {
+    let source = try source()
+    let item = item(of: source)
+
+    #expect(try source.newLink(for: item, source.startPlan(item, branchPrefix: "robin/"), takeover: nil) != nil)
   }
 }
 
@@ -219,7 +259,8 @@ private func approvedSource(_ changes: [String: JSON], _ settings: [String: Stri
     let source = try Self.reports(["link": ["endMerged": [["tool": "close_ticket", "args": args]]]])
     let item = WorkItem(source: source.id, id: "0a1b-abcdef012345", title: "fix(flags): Rotate the key")
 
-    let link = try #require(try source.newLink(for: item, source.startPlan(item, branchPrefix: "robin/")))
+    let link = try #require(
+      try source.newLink(for: item, source.startPlan(item, branchPrefix: "robin/"), takeover: nil))
 
     #expect(link.values?["item.slug"] == "rotate-the-key")
     #expect(link.values?["item.shortId"] == "abcdef012345")

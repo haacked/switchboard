@@ -765,8 +765,10 @@ extension BoardModel {
     if let preset { args["preset"] = .string(preset.name) }
     if let group = itemGroup(item) { args["group"] = .string(group) }
     if let takeover {
-      args["takeover"] = .object(
-        ["name": .string(takeover.name)].merging(takeover.since.map { ["since": .string($0)] } ?? [:]) { $1 })
+      var seen: [String: JSON] = ["name": .string(takeover.name)]
+      seen["since"] = takeover.since.map(JSON.string)
+      seen["claimId"] = takeover.claimId.map(JSON.string)
+      args["takeover"] = .object(seen)
     }
     perform(
       "items-start", args, on: itemWork,

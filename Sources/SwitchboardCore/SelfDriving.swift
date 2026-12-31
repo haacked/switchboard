@@ -208,7 +208,7 @@ public struct ReportHolder: Codable, Equatable, Sendable {
   public var sinceMs: Int64? { since.flatMap(GitHubEventStream.milliseconds) }
 
   /// The name of a holder whose claim names no person.
-  public static let unnamed = "Someone"
+  public static let unnamed = WorkItemHolder.unnamed
 }
 
 /// `selfdriving-start`'s answer: the session it started, or the holder of a report that someone else holds.

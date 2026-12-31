@@ -152,12 +152,24 @@ public struct ExtensionManifest: Equatable, Sendable {
       struct Condition: Equatable, Sendable {
         let path: JSONPath
         let equals: String
+
+        func holds(in answer: JSON) -> Bool { path.text(in: answer) == equals }
+      }
+      /// The holder's id in the answer, and the setting that holds the user's own.
+      struct You: Equatable, Sendable {
+        let value: TextValue
+        let setting: Setting
       }
 
       let name: TextValue
       let since: TextValue?
       /// Without it, any name that the answer holds is a holder.
       let when: Condition?
+      /// The place of the claim's id. A claim counts as a holder without a name too.
+      let claim: JSONPath?
+      let you: You?
+      /// All of them hold for a claim that sbd made. Empty when the manifest doesn't say.
+      let ours: [Condition]
     }
 
     public let tool: String
@@ -236,7 +248,7 @@ public struct ExtensionManifest: Equatable, Sendable {
 
     list = try ManifestReader.read(try r.require("list"), at: "list") { try Self.list(&$0, known) }
     item = try ManifestReader.read(try r.require("item"), at: "item") { try Self.item(&$0, known) }
-    detail = try r.object("detail") { try Self.detail(&$0, known) }
+    detail = try r.object("detail") { try Self.detail(&$0, known, settings) }
     let start = try r.object("start") { r in
       (
         branch: try r.optionalText("branch").map {
@@ -261,8 +273,10 @@ public struct ExtensionManifest: Equatable, Sendable {
       }
     }
     try Self.requireDistinct(actions.map(\.id), at: "actions", "id")
-    let hasHolder = detail?.holder != nil
-    link = try r.object("link") { try Link(&$0, item: known.forItem, hasHolder: hasHolder) }
+    let holder = detail?.holder
+    link = try r.object("link") {
+      try Link(&$0, item: known.forItem, hasHolder: holder != nil, hasClaim: holder?.claim != nil)
+    }
     try r.finish()
     self.text = text
     if requests.command != nil { try requireToolsForCommand() }
@@ -557,7 +571,7 @@ public struct ExtensionManifest: Equatable, Sendable {
     }
   }
 
-  private static func detail(_ r: inout ManifestReader, _ known: Known) throws -> Detail {
+  private static func detail(_ r: inout ManifestReader, _ known: Known, _ settings: [Setting]) throws -> Detail {
     Detail(
       tool: try r.text("tool"), args: try args(&r, known.forItem),
       body: try r.optionalTextValue("body", known: known.forText),
@@ -566,14 +580,33 @@ public struct ExtensionManifest: Equatable, Sendable {
           Detail.Field(label: try r.text("label", max: 60), value: try r.textValue("value", known: known.forText))
         }
       },
-      holder: try r.object("holder") { r in
-        Detail.Holder(
-          name: try r.textValue("name", known: known.forText),
-          since: try r.optionalTextValue("since", known: known.forText),
-          when: try r.object("when") { r in
-            Detail.Holder.Condition(path: try r.path("path"), equals: try r.text("equals"))
-          })
-      })
+      holder: try r.object("holder") { try holder(&$0, known, settings) })
+  }
+
+  private static func holder(
+    _ r: inout ManifestReader, _ known: Known, _ settings: [Setting]
+  ) throws -> Detail.Holder {
+    let claim = try r.optionalPath("claim")
+    let ours = try r.optionalList("ours", max: 10)?.map { try ManifestReader.read($0.value, at: $0.place, condition) }
+    if ours != nil, claim == nil { throw APIError("\(r.name("ours")) needs \(r.name("claim"))") }
+    return Detail.Holder(
+      name: try r.textValue("name", known: known.forText),
+      since: try r.optionalTextValue("since", known: known.forText), when: try r.object("when", condition),
+      claim: claim,
+      you: try r.object("you") { r in
+        let value = try r.textValue("value", known: known.forText)
+        let equals = try r.text("equals")
+        try ManifestTemplate.check(equals, known: known.settings, at: r.name("equals"))
+        guard let setting = settings.first(where: { equals == "{setting.\($0.key)}" }) else {
+          throw APIError("\(r.name("equals")) isn't the placeholder of one setting, such as {setting.me}")
+        }
+        return .init(value: value, setting: setting)
+      },
+      ours: ours ?? [])
+  }
+
+  private static func condition(_ r: inout ManifestReader) throws -> Detail.Holder.Condition {
+    .init(path: try r.path("path"), equals: try r.text("equals"))
   }
 }
 
@@ -703,11 +736,48 @@ extension ExtensionManifest {
 
   /// `values` has the values of the placeholders of a text value.
   func holder(in answer: JSON, _ values: [String: String]) -> WorkItemHolder? {
-    guard let holder = detail?.holder, let name = holder.name.text(in: answer, values), !name.isEmpty else {
-      return nil
-    }
-    if let when = holder.when, when.path.text(in: answer) != when.equals { return nil }
-    return WorkItemHolder(name: name, since: holder.since?.text(in: answer, values))
+    guard let holder = detail?.holder, holder.when?.holds(in: answer) != false else { return nil }
+    let name = holder.name.text(in: answer, values).flatMap { $0.isEmpty ? nil : $0 }
+    let claim = claimId(in: answer)
+    // The answer has a claim there, so the item isn't free.
+    let isUnreadable = claim == nil && hasClaim(answer)
+    guard name != nil || claim != nil || isUnreadable || meetsOurs(answer) else { return nil }
+    let isYou = holder.you.flatMap { isYou($0, in: answer, values) }
+    return WorkItemHolder(
+      name: name ?? WorkItemHolder.unnamed, since: holder.since?.text(in: answer, values), isYou: isYou == true,
+      claimId: claim, youNeeds: isYou == nil ? holder.you?.setting.label : nil,
+      claimIsUnusable: isUnreadable ? true : nil)
+  }
+
+  /// nil when the setting or the answer has no id. A template isn't an id that the answer gave.
+  private func isYou(_ you: Detail.Holder.You, in answer: JSON, _ values: [String: String]) -> Bool? {
+    guard let mine = values["setting.\(you.setting.key)"], let theirs = you.value.find(in: answer, values),
+      !theirs.isTemplate, !theirs.text.isEmpty
+    else { return nil }
+    return theirs.text.lowercased() == mine.lowercased()
+  }
+
+  /// The claim's id as the answer has it. `WorkItems.cleaned` drops one that isn't a valid id.
+  func claimId(in answer: JSON) -> String? {
+    detail?.holder?.claim?.text(in: answer).flatMap { $0.isEmpty ? nil : $0 }
+  }
+
+  /// Whether the answer has something at the claim's path, also when it can't be an id.
+  private func hasClaim(_ answer: JSON) -> Bool {
+    let value = detail?.holder?.claim?.value(in: answer) ?? .null
+    return value != .null && value != ""
+  }
+
+  /// Whether the answer names a claim that sbd made. A claim without a valid id doesn't count, because sbd can't name
+  /// it to release it.
+  func isOurs(in answer: JSON) -> Bool {
+    guard detail?.holder?.when?.holds(in: answer) != false, let claim = claimId(in: answer) else { return false }
+    return WorkItems.validId(claim) && meetsOurs(answer)
+  }
+
+  private func meetsOurs(_ answer: JSON) -> Bool {
+    guard let ours = detail?.holder?.ours, !ours.isEmpty else { return false }
+    return ours.allSatisfy { $0.holds(in: answer) }
   }
 
   /// Whether the answer has an id that isn't `id`. An answer without an id can still be about the item.

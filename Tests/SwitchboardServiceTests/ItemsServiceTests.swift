@@ -55,13 +55,14 @@ private final class CountingSource: WorkItemSource {
   let id: String
   /// The error of every action, or nil when each one works.
   private let actionError: String?
+  private let links: SourceDescriptor.Links?
   private let answer: @Sendable (String) throws -> WorkItemDetail
 
   init(
     items: [WorkItem], onlyView: String? = nil, title: String = "Fixture", views: [SourceDescriptor.View] = openAndMine,
     refreshed: [SourceDescriptor.View]? = nil, actions: [SourceDescriptor.Action] = snooze,
     error: String? = nil, listSource: String = fixtureId,
-    total: Int? = nil, id: String = fixtureId, actionError: String? = nil,
+    total: Int? = nil, id: String = fixtureId, actionError: String? = nil, links: SourceDescriptor.Links? = nil,
     answer: @escaping @Sendable (String) throws -> WorkItemDetail
   ) {
     self.items = items
@@ -75,6 +76,7 @@ private final class CountingSource: WorkItemSource {
     self.total = total
     self.id = id
     self.actionError = actionError
+    self.links = links
     self.answer = answer
   }
 
@@ -83,7 +85,7 @@ private final class CountingSource: WorkItemSource {
   var descriptor: SourceDescriptor {
     SourceDescriptor(
       id: id, title: title, symbol: "tray", kind: .builtIn, views: shownViews.withLock { $0 },
-      actions: actions, state: .ready, count: nil, runsCode: false)
+      actions: actions, state: .ready, count: nil, runsCode: false, links: links)
   }
 
   func list(view: String) -> WorkItemList {
@@ -585,6 +587,110 @@ private let writes: [(op: String, args: [String: JSON])] = [
       #expect(response.error?.contains("item") == true, "\(response.error ?? "")")
       #expect(sessionIds(service).isEmpty)
     }
+  }
+}
+
+// MARK: - Taking an item over
+
+@Suite struct ItemsTakeoverServiceTests {
+  private static let since = "2026-12-01T09:00:00Z"
+
+  private static func ana(_ claim: String? = "C-1", isYou: Bool = false) -> WorkItemHolder {
+    WorkItemHolder(name: "Ana", since: since, isYou: isYou, claimId: claim)
+  }
+
+  private static func seen(_ name: String = "Ana", since: String? = since, claim: JSON? = nil) -> JSON {
+    var seen: [String: JSON] = ["name": .string(name)]
+    seen["since"] = since.map(JSON.string)
+    seen["claimId"] = claim
+    return .object(seen)
+  }
+
+  /// The answer to a takeover of an item that `holder` holds.
+  private func takeOver(_ holder: WorkItemHolder, _ seen: JSON) throws -> Response {
+    let detail = WorkItemDetail(item: listed("SEC-12"), holder: holder)
+    let source = CountingSource(items: [listed("SEC-12")], links: .init(takesOver: true)) { _ in detail }
+    var response: Response?
+    try withItems(source) { service, _ in
+      response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12", "takeover": seen])
+      #expect(sessionIds(service).isEmpty)
+    }
+    return try #require(response)
+  }
+
+  /// sbd looks for the checkout after it has compared the holders, and this service has none.
+  private func wentOn(_ response: Response) -> Bool { response.error?.contains(Followup.missingCheckout) == true }
+
+  @Test(arguments: [
+    Named("the same holder", seen(claim: "C-1")), Named("another name", seen("Ana Reed", claim: "C-1")),
+    Named("another time", seen(since: "2026-12-02T09:00:00Z", claim: "C-1")),
+    Named("no time", seen(since: nil, claim: "C-1")),
+  ])
+  func aTakeoverOfTheClaimThatTheUserSawGoesOn(_ seen: Named<JSON>) throws {
+    let response = try takeOver(Self.ana(), seen.value)
+
+    #expect(wentOn(response), "\(response.error ?? response.result?.text ?? "")")
+  }
+
+  @Test(
+    arguments: [
+      Named("another claim with the same name and time", (ana("C-2"), seen(claim: "C-1"))),
+      Named("another case of the claim's id", (ana("c-1"), seen(claim: "C-1"))),
+      Named("a claim that is gone", (ana(nil), seen(claim: "C-1"))),
+      Named("a request without the claim", (ana(), seen())),
+      Named("your own claim", (ana(isYou: true), seen(claim: "C-1"))),
+      Named("your own item without a claim", (ana(nil, isYou: true), seen())),
+    ] as [Named<(WorkItemHolder, JSON)>])
+  func aTakeoverOfAnotherClaimOrYourOwnAnswersTheHolder(
+    _ takeover: Named<(WorkItemHolder, JSON)>
+  ) throws {
+    let (holder, seen) = takeover.value
+
+    let response = try takeOver(holder, seen)
+
+    #expect(try startResult(response).heldBy == holder)
+  }
+
+  @Test func aTakeoverIsRefusedWhenSbdCannotTellWhetherTheHolderIsYou() throws {
+    var unknown = Self.ana()
+    unknown.youNeeds = "Your account"
+
+    let response = try takeOver(unknown, Self.seen(claim: "C-1"))
+
+    #expect(response.error?.contains("Your account") == true, "\(response.error ?? "no error")")
+    // Another claim comes first, because the user agreed to take the item from the one that they saw.
+    #expect(try startResult(takeOver(unknown, Self.seen(claim: "C-2"))).heldBy == unknown)
+    #expect(try startResult(takeOver(unknown, Self.seen())).heldBy == unknown)
+  }
+
+  /// The holder that the user saw has the same name and time, and no claim id either.
+  @Test(arguments: [
+    ana(" C-1"), ana(String(repeating: "c", count: 201)),
+    WorkItemHolder(name: "Ana", since: since, claimIsUnusable: true),
+  ])
+  func aTakeoverOfAClaimWithAnUnusableIdIsRefused(_ holder: WorkItemHolder) throws {
+    let response = try takeOver(holder, Self.seen())
+
+    #expect(response.error?.contains("can't use the id of the claim") == true, "\(response.error ?? "no error")")
+  }
+
+  @Test(arguments: [7, true, .null, "", ["C-1"]] as [JSON])
+  func aClaimThatIsNoTextTakesNothingOver(_ claim: JSON) throws {
+    let response = try takeOver(Self.ana(), Self.seen(claim: claim))
+
+    #expect(response.error?.contains("takeover.claimId") == true, "\(response.error ?? "no error")")
+  }
+
+  @Test(arguments: [
+    (seen(), true), (seen("Bo"), false), (seen(since: "2026-12-02T09:00:00Z"), false), (seen(since: nil), false),
+  ])
+  func withoutAClaimTheNameAndTheTimeCount(_ seen: JSON, _ goesOn: Bool) throws {
+    let holder = Self.ana(nil)
+
+    let response = try takeOver(holder, seen)
+
+    #expect(wentOn(response) == goesOn, "\(response.error ?? response.result?.text ?? "")")
+    if !goesOn { #expect(try startResult(response).heldBy == holder) }
   }
 }
 

@@ -47,8 +47,8 @@ protocol WorkItemSource: ItemLinkSource {
   /// Runs one of the descriptor's actions on the item, and returns the tracker's answer.
   func perform(action: String, id: String) throws -> JSON
   /// The record of a start on the item, or nil when the source's tracker hears nothing about sessions. It throws when
-  /// the item lacks a value that a later step needs.
-  func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink?
+  /// the item, or the holder that `takeover` takes it from, lacks a value that a later step needs.
+  func newLink(for item: WorkItem, _ plan: StartPlan, takeover: WorkItemHolder?) throws -> ItemLink?
 }
 
 /// Whether a read that ended at `polledAt` is less than `ms` old. A time in the future means that the clock went back,
@@ -143,7 +143,7 @@ extension ItemLinkSource {
 }
 
 extension WorkItemSource {
-  func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink? { nil }
+  func newLink(for item: WorkItem, _ plan: StartPlan, takeover: WorkItemHolder?) throws -> ItemLink? { nil }
 
   var hostsMayRead: Bool { true }
 

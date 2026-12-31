@@ -12,14 +12,16 @@ extension ManifestSource {
     }
   }
 
-  func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink? {
+  func newLink(for item: WorkItem, _ plan: StartPlan, takeover: WorkItemHolder?) throws -> ItemLink? {
     guard let calls = manifest.link?.calls else { return nil }
     var values = ExtensionManifest.values(id: item.id, item: manifest.named(item), settings: settings)
     values["session.name"] = plan.name
     values["session.branch"] = plan.branch
     // A value that the item lacks would stop a later call for good, so the start finds out before it sends anything.
     // These three get their values later.
-    let all = values.merging(["session.id": "", "pr.url": "", "link.token": ""]) { own, _ in own }
+    var all = values.merging(["session.id": "", "pr.url": "", "link.token": ""]) { own, _ in own }
+    // Only a takeover makes the calls that name the holder's claim.
+    all["holder.claim"] = takeover == nil ? "" : takeover?.claimId
     for call in LinkEvent.allCases.compactMap({ calls[$0] }).joined() {
       _ = try ExtensionManifest.arguments(call.args, all)
     }
@@ -63,9 +65,9 @@ extension ManifestSource {
         ? .done(token: link.token) : .left("sbd stopped before it knew whether the call for the start worked")
     }
     let at = progress(of: step, link)
-    guard case .start = step else { return try next(event, calls, at, step, link, pass) }
+    guard case .start(let takeover) = step else { return try next(event, calls, at, step, link, pass) }
     do {
-      return try start(calls, at, link, pass)
+      return try start(calls, at, link, takeover, pass)
     } catch let error where at?.done ?? 0 == 0 && !(error is LinkUnknown) && !(error is LinkRefused) {
       // sbd never sent the call.
       throw LinkRefused(underlying: error)
@@ -74,7 +76,7 @@ extension ManifestSource {
 
   /// Makes the next call of a start or a takeover.
   private func start(
-    _ calls: [Call], _ at: ItemLink.Progress?, _ link: ItemLink, _ pass: LinkPass
+    _ calls: [Call], _ at: ItemLink.Progress?, _ link: ItemLink, _ takeover: WorkItemHolder?, _ pass: LinkPass
   ) throws -> LinkOutcome {
     try requireUnblocked(for: link, pass)
     let changed = APIError("\(manifest.name) changed during the start")
@@ -92,9 +94,11 @@ extension ManifestSource {
       throw changed
     }
     let call = calls[at.done]
+    var values = link.values ?? [:]
+    values["holder.claim"] = takeover?.claimId
     let answer: JSON
     do {
-      answer = try send(call, link.values ?? [:], at, link)
+      answer = try send(call, values, at, link)
     } catch let unknown as LinkUnknown {
       throw LinkUnknown(
         underlying: APIError(

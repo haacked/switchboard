@@ -17,12 +17,13 @@ public enum LinkEvent: String, Codable, Sendable, CaseIterable {
     }
   }
 
-  /// The placeholders that always have a value in the event's calls.
-  fileprivate func placeholders(item: Set<String>, hasToken: Bool) -> Set<String> {
+  /// The placeholders that the event's calls can use. Each always has a value, except that a holder can lack a claim.
+  fileprivate func placeholders(item: Set<String>, hasToken: Bool, hasClaim: Bool) -> Set<String> {
     let start = item.union(["session.name", "session.branch"])
     let token: Set = hasToken ? ["link.token"] : []
     return switch self {
-    case .start, .takeover: start
+    case .start: start
+    case .takeover: hasClaim ? start.union(["holder.claim"]) : start
     case .pullRequest, .endWithPullRequest, .endMerged: start.union(["session.id", "pr.url"]).union(token)
     // It also runs when no session came of the start, so it has no session id.
     case .endWithoutPullRequest: start.union(token)
@@ -47,11 +48,11 @@ extension ExtensionManifest {
     public let startToken: JSONPath?
 
     /// `item` holds the placeholders that a call about one item can use.
-    init(_ r: inout ManifestReader, item: Set<String>, hasHolder: Bool) throws {
+    init(_ r: inout ManifestReader, item: Set<String>, hasHolder: Bool, hasClaim: Bool) throws {
       let startToken = try r.optionalPath("startToken")
       var calls: [LinkEvent: [Call]] = [:]
       for event in LinkEvent.allCases {
-        let known = event.placeholders(item: item, hasToken: startToken != nil)
+        let known = event.placeholders(item: item, hasToken: startToken != nil, hasClaim: hasClaim)
         calls[event] = try r.optionalList(event.rawValue, max: 5)?.map { entry in
           try ManifestReader.read(entry.value, at: entry.place) { r in
             Call(tool: try r.text("tool"), args: try ExtensionManifest.args(&r, known))
@@ -106,30 +107,44 @@ extension ExtensionManifest {
       read["detail.holder.since"] = holder.since?.text
       read["detail.holder.when.path"] = holder.when?.path.text
       read["detail.holder.when.equals"] = holder.when?.equals
+      read["detail.holder.claim"] = holder.claim?.text
+      read["detail.holder.you.value"] = holder.you?.value.text
+      read["detail.holder.you.equals"] = holder.you.map { "{setting.\($0.setting.key)}" }
+      for (i, condition) in holder.ours.enumerated() {
+        read["detail.holder.ours[\(i)].path"] = condition.path.text
+        read["detail.holder.ours[\(i)].equals"] = condition.equals
+      }
       if link.calls[.endWithoutPullRequest] != nil { read["item.status"] = item.status?.text }
       checks = read
     }
     return .init(values: values, checks: checks)
   }
 
-  /// How the item reads in the detail tool's answer: its holder's name and `since`, and its status, as text. Two equal
-  /// marks mean that nobody changed the three. It is nil when the answer names another item, when it holds neither a
-  /// holder nor a status, and when one of the values that the mark reads isn't text, a number, or a boolean. It is also
-  /// nil for a holder whose name comes from a template, because two holders would then read alike. A status from a
-  /// template doesn't count as one that the answer holds. `values` fills in the templates.
+  /// How the item reads in the detail tool's answer: its holder's name and `since`, its status, and with
+  /// `holder.claim` the claim's id, as text. Two equal marks mean that nobody changed them. It is nil when the answer
+  /// names another item, when it holds neither a holder nor a status, when it holds a holder without a name and without
+  /// a claim's id, and when one of the values that the mark reads isn't text, a number, or a boolean. It is also nil
+  /// for a holder whose name comes from a template, because two holders would then read alike. A status from a template
+  /// doesn't count as one that the answer holds. `values` fills in the templates.
   public func mark(id: String, answer: JSON, values: [String: String] = [:]) -> String? {
     let read = [detail?.holder?.name, detail?.holder?.since, item.status].compactMap { $0 }
-    let paths = [detail?.holder?.when?.path, item.id].compactMap { $0 }
+    var paths = [detail?.holder?.when?.path, detail?.holder?.claim, item.id].compactMap { $0 }
+    let holder = holder(in: answer, values)
+    // These conditions decide that no one holds the item only when the answer has neither a name nor a claim's id.
+    if holder == nil { paths += detail?.holder?.ours.map(\.path) ?? [] }
     guard !namesAnother(than: id, in: answer), !paths.contains(where: { $0.isUnreadable(in: answer) }),
       !read.contains(where: { $0.isUnreadable(in: answer, values) })
     else { return nil }
-    let holder = holder(in: answer, values)
+    let claim = claimId(in: answer)
     let status = item.status?.find(in: answer, values)
     if holder != nil {
-      guard detail?.holder?.name.find(in: answer, values)?.isTemplate == false else { return nil }
+      let name = detail?.holder?.name.find(in: answer, values)
+      guard name?.isTemplate != true, claim != nil || name?.text.isEmpty == false else { return nil }
     } else {
       guard let status, !status.isTemplate, !status.text.isEmpty else { return nil }
     }
-    return JSON.array([holder?.name, holder?.since, status?.text].map { $0.map(JSON.string) ?? .null }).text
+    var parts = [holder?.name, holder?.since, status?.text]
+    if detail?.holder?.claim != nil { parts.append(claim) }
+    return JSON.array(parts.map { $0.map(JSON.string) ?? .null }).text
   }
 }

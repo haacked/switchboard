@@ -1808,6 +1808,25 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init(
       "one more path of the holder's time", ["detail", "holder", "since"], ["$.ownedAt", "$.changed"],
       in: linkedManifest),
+    .init("a new claim", ["detail", "holder", "claim"], "$.claim.id", in: linkedManifest),
+    .init("another claim", ["detail", "holder", "claim"], "$.assignee.id", in: HolderSamples.linked),
+    .init(
+      "a new holder.you", ["detail", "holder", "you"], ["value": "$.ownerId", "equals": "{setting.team}"],
+      in: linkedManifest),
+    .init("the value of you", ["detail", "holder", "you", "value", 1], "$.author.uuid", in: HolderSamples.linked),
+    .init("one value of you less", ["detail", "holder", "you", "value", 1], nil, in: HolderSamples.linked),
+    .init("the setting of you", ["detail", "holder", "you", "equals"], "{setting.team}", in: HolderSamples.linked),
+    .init("no holder.you", ["detail", "holder", "you"], nil, in: HolderSamples.linked),
+    .init(
+      "a new holder.ours", ["detail", "holder", "ours"], [["path": "$.kind", "equals": "agent"]],
+      in: HolderSamples.linked.replacing(["detail", "holder", "ours"], with: nil)),
+    .init("the path of ours", ["detail", "holder", "ours", 0, "path"], "$.kind", in: HolderSamples.linked),
+    .init("the value of ours", ["detail", "holder", "ours", 1, "equals"], "Acme Desk", in: HolderSamples.linked),
+    .init("one condition of ours less", ["detail", "holder", "ours", 1], nil, in: HolderSamples.linked),
+    .init(
+      "one more condition of ours", ["detail", "holder", "ours", 2], ["path": "$.state", "equals": "doing"],
+      in: HolderSamples.linked),
+    .init("no holder.ours", ["detail", "holder", "ours"], nil, in: HolderSamples.linked),
   ]
 
   @Test(arguments: sourceChanges)

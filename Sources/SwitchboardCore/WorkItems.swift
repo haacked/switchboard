@@ -65,14 +65,35 @@ public struct WorkItemHolder: Codable, Equatable, Sendable {
   /// ISO 8601, as the tracker writes it.
   public var since: String?
   public var isYou: Bool
-  /// The PostHog claim of a Self-driving report's holder. It is nil for every other source.
+  /// The id of the holder's claim, or nil for a tracker without claims.
   public var claimId: String?
+  /// The label of the setting that would tell whether the holder is you, when sbd can't tell. `isYou` is then false. nil
+  /// when sbd can tell, and for a source that never says.
+  public var youNeeds: String?
+  /// True when the holder has a claim whose id sbd can't use, and nil otherwise. `claimId` is then nil. sbd can't tell
+  /// such a claim from another one, so it takes nothing over from it.
+  public var claimIsUnusable: Bool?
 
-  public init(name: String, since: String? = nil, isYou: Bool = false, claimId: String? = nil) {
+  /// The name of a holder that the tracker gives none.
+  public static let unnamed = "Someone"
+
+  public init(
+    name: String, since: String? = nil, isYou: Bool = false, claimId: String? = nil, youNeeds: String? = nil,
+    claimIsUnusable: Bool? = nil
+  ) {
     self.name = name
     self.since = since
     self.isYou = isYou
     self.claimId = claimId
+    self.youNeeds = youNeeds
+    self.claimIsUnusable = claimIsUnusable
+  }
+
+  /// Whether both are one holding of the item. A claim's id alone decides when either has one, because the name and the
+  /// time of two claims can be equal.
+  public func isSame(as other: WorkItemHolder) -> Bool {
+    if claimId != nil || other.claimId != nil { return claimId == other.claimId }
+    return name == other.name && since == other.since
   }
 }
 
@@ -559,7 +580,7 @@ public enum WorkItems {
   private static func validRank(_ rank: Int) -> Int? { rank.magnitude < UInt(JSON.idLimit) ? rank : nil }
 
   /// The detail with its item, fields, body, holder, and heading cleaned as `cleaned(_:)` cleans an item, or nil when
-  /// the id can't name the item.
+  /// the id can't name the item. A claim's id that `validId` refuses is dropped, and `claimIsUnusable` then says so.
   public static func cleaned(_ detail: WorkItemDetail) -> WorkItemDetail? {
     guard let item = cleaned(detail.item) else { return nil }
     return WorkItemDetail(
@@ -570,7 +591,11 @@ public enum WorkItems {
         cappedScalars(String(stripTerminalCodes($0).map { $0.isNewline ? "\n" : $0 }), max: maxBody)
       },
       holder: detail.holder.map {
-        WorkItemHolder(name: line($0.name), since: $0.since.map { line($0) }, isYou: $0.isYou)
+        let claim = $0.claimId.flatMap { $0.isEmpty ? nil : $0 }
+        let isValid = claim.map(validId) ?? true
+        return WorkItemHolder(
+          name: line($0.name), since: $0.since.map { line($0) }, isYou: $0.isYou, claimId: isValid ? claim : nil,
+          youNeeds: $0.youNeeds.map { line($0) }, claimIsUnusable: isValid ? $0.claimIsUnusable : true)
       },
       heading: detail.heading.map { line($0, max: maxTitle) })
   }

@@ -1820,6 +1820,7 @@ private let notAList = "sbd's answer to the refresh is not a list of items"
 
 private let ana = WorkItemHolder(name: "Ana", since: "2026-12-01T09:00:00Z")
 private let bo = WorkItemHolder(name: "Bo", since: "2026-12-02T09:00:00Z")
+private let anasClaim = WorkItemHolder(name: "Ana", since: "2026-12-01T09:00:00Z", claimId: "C-1")
 private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it or choose its folder"
 
 @MainActor
@@ -1880,6 +1881,9 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     arguments: [
       (ana, .init(takesOver: true), true), (WorkItemHolder(name: "Ana"), .init(takesOver: true), true),
       (WorkItemHolder(name: "Sam", isYou: true), .init(takesOver: true), false), (nil, .init(takesOver: true), false),
+      (anasClaim, .init(takesOver: true), true),
+      (WorkItemHolder(name: "Ana", youNeeds: "Your account"), .init(takesOver: true), true),
+      (WorkItemHolder(name: "Sam", isYou: true, claimId: "C-1"), .init(takesOver: true), false),
       (ana, .init(takesOver: false), false), (ana, nil, false),
     ] as [(WorkItemHolder?, SourceDescriptor.Links?, Bool)])
   func takeOverShowsForAnotherPersonsItemOfASourceThatTakesOver(
@@ -1944,6 +1948,59 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     #expect(args["takeover"]?["name"] == "Ana")
     #expect(args["takeover"]?["since"]?.string == holder.since)
     #expect(model.itemSession(try #require(model.currentItem(of: "fixture"))) == "s1")
+  }
+
+  @Test(arguments: [anasClaim, ana])
+  func aTakeoverSendsTheClaimThatThePaneShows(_ holder: WorkItemHolder) async throws {
+    let (model, sent) = try model(holder: holder)
+
+    model.startItem(item("A"), takeover: holder)
+    await answered(model)
+
+    let takeover = try #require(starts(sent).first?["takeover"])
+    #expect(takeover["claimId"]?.string == holder.claimId)
+    #expect(takeover["name"] == "Ana")
+    #expect(takeover["since"]?.string == holder.since)
+  }
+
+  /// The two claims have one name and one time.
+  @Test func aTakeoverOfAClaimThatThePaneNoLongerShowsSendsNothing() async throws {
+    var newer = anasClaim
+    newer.claimId = "C-2"
+    let (model, sent) = try model(holder: newer)
+
+    model.startItem(item("A"), takeover: anasClaim)
+
+    #expect(!model.itemState(item("A")).starting)
+    #expect(starts(sent).isEmpty)
+  }
+
+  @Test func aTakeoverOfYourOwnClaimSendsNothing() async throws {
+    var own = anasClaim
+    own.isYou = true
+    let (model, sent) = try model(holder: own)
+
+    model.startItem(item("A"), takeover: own)
+
+    #expect(starts(sent).isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func aRetryAfterAMissingCheckoutSendsTheClaimAgain(_ clones: Bool) async throws {
+    let (model, sent) = try model(holder: anasClaim, reread: anasClaim, start: .needsFolder)
+    model.startItem(item("A"), takeover: anasClaim)
+    await sent.wait(for: "item")
+    await answered(model)
+
+    let takeover = model.failedTakeover(of: item("A"))
+    if clones {
+      model.cloneAndStartItem(item("A"), takeover: takeover)
+    } else {
+      model.startItem(item("A"), on: .mac(folder: "/work"), takeover: takeover)
+    }
+    await answered(model)
+
+    #expect(starts(sent).map { $0["takeover"]?["claimId"] } == ["C-1", "C-1"])
   }
 
   /// The pane can show another holder while its question is open.
