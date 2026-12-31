@@ -6,9 +6,14 @@ import SwitchboardCore
 extension Service {
   /// Runs a `new` request. It waits for an earlier try that still runs, which can take as long as `git worktree add`.
   /// It then returns the session that the earlier try made, and first starts a claude that never started there. When no
-  /// try made a session, it makes one. It runs off the state queue.
-  func startOnce(_ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor) throws -> SessionSummary {
-    guard let requestId = args.requestId else { return try newSession(args, origin: origin, promptBy: promptBy) }
+  /// try made a session, it makes one, and `mustBeNew` is as in `startSession`. The session of an earlier try is
+  /// returned also with `mustBeNew`. It runs off the state queue.
+  func startOnce(
+    _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor, mustBeNew: Bool = false
+  ) throws -> SessionSummary {
+    guard let requestId = args.requestId else {
+      return try newSession(args, origin: origin, promptBy: promptBy, mustBeNew: mustBeNew)
+    }
     guard !requestId.isEmpty, requestId.utf8.count <= 100 else { throw APIError("a requestId has 1 to 100 bytes") }
     let request = try StartRequest(id: requestId, of: args)
     let done = DispatchGroup()
@@ -27,7 +32,9 @@ extension Service {
     }
     do {
       guard let id = made?.id else {
-        return try newSession(args, origin: origin, promptBy: promptBy) { $0.startRequest = Box(request) }
+        return try newSession(args, origin: origin, promptBy: promptBy, mustBeNew: mustBeNew) {
+          $0.startRequest = Box(request)
+        }
       }
       try finishStart(id, args, promptBy: promptBy)
       return try queue.sync {

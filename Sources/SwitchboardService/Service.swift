@@ -1989,13 +1989,17 @@ public final class Service {
   /// the passed path when that is the main checkout. It is nil without a branch.
   /// The folders and the repo are at `site`. `refusal` gets the folder and whether it was there before this call, and
   /// says why no session may start there. A refusal removes the worktree and the branch that this call made.
+  /// With `mustBeNew`, this refuses a start with no branch, a branch that the repo has, and a worktree folder that
+  /// exists. A branch that only a remote has isn't refused.
   func prepareFolder(
-    _ args: NewSession, at site: any SessionSite, refusal: (String, Bool) -> String? = { _, _ in nil }
+    _ args: NewSession, at site: any SessionSite, mustBeNew: Bool,
+    refusal: (String, Bool) -> String? = { _, _ in nil }
   ) throws -> (cwd: String, branch: String?, repo: String?) {
     // `standardizingPath` reads this Mac's folders. A path on a host stays as `newSession` resolved it there.
     let path = site.hostName == nil ? (args.path as NSString).standardizingPath : args.path
     guard site.machine.isFolder(path) else { throw APIError("no folder \(path)") }
     guard let branch = args.branch, !branch.isEmpty else {
+      guard !mustBeNew else { throw APIError("name the new branch: this start can't use the folder \(path) itself") }
       if let reason = refusal(path, true) { throw APIError(reason) }
       let current = try? gitOutput(path, ["branch", "--show-current"], at: site)
       return (path, current?.isEmpty == false ? current : nil, nil)
@@ -2004,10 +2008,9 @@ public final class Service {
     let (main, dir) = try worktreeLocation(path, branch, at: site)
     // The path can be a linked worktree, which goes away. The main checkout stays.
     let repo = try site.samePath(main, path) ? path : main
-    // Another session can have made the branch since `items-start` checked it, and the two would share a worktree.
     let taken = APIError("branch \(branch) or its worktree exists in \(path)")
     if site.machine.exists(dir) {
-      guard args.item == nil else { throw taken }
+      guard !mustBeNew else { throw taken }
       let other = try? commonGitFolder(dir, at: site)
       guard other == common else { throw APIError("\(dir) exists and is not a worktree of \(main)") }
       let current = (try? gitOutput(dir, ["branch", "--show-current"], at: site)) ?? ""
@@ -2020,7 +2023,7 @@ public final class Service {
     // A folder that sbd set aside is missing here, and a new one would take its place.
     if let reason = refusal(dir, false) { throw APIError(reason) }
     let exists = try branchExists(path, branch, at: site)
-    if exists, args.item != nil { throw taken }
+    if exists, mustBeNew { throw taken }
     if !exists { try makeBranch(branch, base: args.base, in: path, at: site) }
     do {
       try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
@@ -2200,9 +2203,10 @@ public final class Service {
 
   /// Starts the session that a `new` request asks for, on the host that `SessionHost.choose` picks. A request
   /// from this Mac with no host and a parent on a host fails, because `sb new` resolved its folder on this Mac.
-  /// `configure` changes the session before its record is first saved, as `create` says.
+  /// `mustBeNew` is as in `startSession`. `configure` changes the session before its record is first saved, as `create`
+  /// says.
   func newSession(
-    _ args: NewSession, origin: RequestOrigin = .mac, promptBy: PromptAuthor = .you,
+    _ args: NewSession, origin: RequestOrigin = .mac, promptBy: PromptAuthor = .you, mustBeNew: Bool = false,
     configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     let parentHost = queue.sync { host(ofParent: args.parent) }
@@ -2212,21 +2216,25 @@ public final class Service {
     }
     var args = args
     args.host = try SessionHost.choose(named: args.host, parent: parentHost, origin: origin)
-    return try startSession(args, origin: origin, promptBy: promptBy, configure: configure)
+    return try startSession(args, origin: origin, promptBy: promptBy, mustBeNew: mustBeNew, configure: configure)
   }
 
   /// Makes the session's folder and worktree off the state queue, then creates the session and launches claude.
   /// `args.host` is a host of config.json, or nil for this Mac. `origin` is the machine that asked, which `create`
-  /// checks the parent against.
+  /// checks the parent against. With `mustBeNew`, or with an item, `prepareFolder` refuses a branch or a worktree folder
+  /// that is there, and a start on a per-session box is refused.
   func startSession(
-    _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor = .you,
+    _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor = .you, mustBeNew: Bool = false,
     configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
     // Before either path sets an auto branch, which would read as a branch that the caller chose.
     let named = args.name != nil || !(args.branch ?? "").isEmpty
+    // Another session can have made the branch since `items-start` checked it, and the two would share a worktree.
+    let mustBeNew = mustBeNew || args.item != nil
     if let host = args.host {
       return try startSession(
-        args, onHost: host, origin: origin, promptBy: promptBy, named: named, configure: configure)
+        args, onHost: host, origin: origin, promptBy: promptBy, mustBeNew: mustBeNew, named: named,
+        configure: configure)
     }
     var args = args
     try nameBranch(of: &args, repo: (args.path as NSString).standardizingPath, at: mac)
@@ -2242,7 +2250,7 @@ public final class Service {
     {
       throw APIError(refusal)
     }
-    let folder = try prepareFolder(args, at: mac) { cwd, existing in
+    let folder = try prepareFolder(args, at: mac, mustBeNew: mustBeNew) { cwd, existing in
       if let refusal = self.queue.sync(execute: { self.startRefusal(folder: cwd, existing: existing) }) {
         return refusal.description
       }
@@ -2280,8 +2288,8 @@ public final class Service {
   /// It waits for the host, makes the folder and worktree there off the state queue, and reads the host's
   /// panes and processes before it creates the session.
   private func startSession(
-    _ args: NewSession, onHost host: String, origin: RequestOrigin, promptBy: PromptAuthor, named: Bool,
-    configure: (inout Session) -> Void
+    _ args: NewSession, onHost host: String, origin: RequestOrigin, promptBy: PromptAuthor, mustBeNew: Bool,
+    named: Bool, configure: (inout Session) -> Void
   ) throws -> SessionSummary {
     let key = SiteKey.host(host)
     var args = args
@@ -2292,6 +2300,10 @@ public final class Service {
     defer { endSiteUse(use) }
     // A SessionSummary takes kilobytes of a debug build's stack, so both paths share the one create below.
     if try isPerSession(host) {
+      // The box's checkout doesn't exist yet, so nothing here can check its branches.
+      guard !mustBeNew else {
+        throw APIError("sbd can't check that the branch is new on \(host) before its box exists")
+      }
       box = try newBoxRecord(args, onHost: host)
       folder = (cwd: args.path, branch: args.branch, repo: nil)
     } else {
@@ -2307,7 +2319,7 @@ public final class Service {
       do {
         try nameBranch(of: &args, repo: args.path, at: site)
         try refuseReservedName(args.name ?? args.branch)
-        folder = try prepareFolder(args, at: site)
+        folder = try prepareFolder(args, at: site, mustBeNew: mustBeNew)
       } catch {
         // A check that got no answer reads as a missing folder or a git failure. The host's own reason replaces that.
         try site.requireReady()

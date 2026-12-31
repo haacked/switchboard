@@ -454,10 +454,10 @@ private let writes: [(op: String, args: [String: JSON])] = [
       let plain = NewSession(path: repo, branch: branch)
       let taken = there != .nothing
       if there == .branch { try #require(try runCommand("/usr/bin/git", ["-C", repo, "branch", branch]).status == 0) }
-      if there == .worktree { _ = try service.prepareFolder(plain, at: service.mac) }
+      if there == .worktree { _ = try service.prepareFolder(plain, at: service.mac, mustBeNew: false) }
       let args = onAnItem ? NewSession(path: repo, branch: branch, item: listed("SEC-12").ref) : plain
 
-      let made = Result { try service.prepareFolder(args, at: service.mac) }
+      let made = Result { try service.prepareFolder(args, at: service.mac, mustBeNew: onAnItem) }
 
       switch made {
       case .success(let folder):
