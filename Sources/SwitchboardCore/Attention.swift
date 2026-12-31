@@ -258,6 +258,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// the reply. It names the reply's Inbox item. A prompt leaves it, so the item keeps its ref when the prompt's turn
   /// ends without a Stop.
   public internal(set) var lastReplyEvent: Int64 = 0
+  /// True when a Stop carried `lastReply` and no turn started since. Nil otherwise.
+  var replyEndedTurn: Bool?
   /// The id that a `triage` event must name to be the summary of the last reply: the last Stop's, or that of the
   /// `reconciled` event that carried the text of a Stop without text. It is 0 after a prompt, and after sbd reads any
   /// other new reply from the transcript, because neither gets a summary.
@@ -468,6 +470,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// turn too.
   public var hidesTurns: Bool { hooksMissing || !hookSinceLaunch }
 
+  /// The id of the event that carried `lastReply`, while the reply ends the last turn that sbd saw. It is nil while a turn
+  /// runs, after a turn that ended without a reply, such as one that the user interrupted, and after sbd read the reply
+  /// from the transcript, which can be text from the middle of a turn. It is nil too while the agent hides its turns.
+  public var finishedReply: Int64? { replyEndedTurn == true && !hidesTurns ? lastReplyEvent : nil }
+
   private mutating func applyInterventions(_ event: Event) {
     var log = interventions.value
     log.apply(event)
@@ -499,6 +506,18 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     let fromSubagent = event.fromSubagent
     let tool = d["tool_name"]?.string ?? ""
     if !fromSubagent, let mode = d["permission_mode"]?.string { permissionMode = mode }
+    if !fromSubagent, event.kind == "SessionStart" {
+      // In a claude that already sent a hook, `resume` is a `/resume` in the pane. sbd can miss the first hooks, and then
+      // another transcript shows that the conversation changed. An account move keeps the transcript's file name.
+      let file = { (path: String?) in path.map { ($0 as NSString).lastPathComponent } }
+      let isOther = file(transcriptPath).map { $0 != file(d["transcript_path"]?.string) } ?? false
+      switch d["source"]?.string {
+      case "compact": break
+      case "startup", "clear": replyEndedTurn = nil
+      default:
+        if hookSinceLaunch || isOther { replyEndedTurn = nil }
+      }
+    }
     if !fromSubagent, SessionFacts.hookKinds.contains(event.kind) {
       hookSinceLaunch = true
       // A stopped claude can send its SessionEnd after sbd recorded its end at the screen.
@@ -529,6 +548,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       transcriptPath = nil
     case ConversationReset.event:
       transcriptPath = nil
+      replyEndedTurn = nil
       turnsSinceReset = 0
       conversationStarted = event.t
       acknowledgedReports = []
@@ -538,6 +558,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case SessionNamer.event:
       goal = goal ?? d["goal"]?.string.map(Box.init)
     case "started", "resumed":
+      // `started` launches a claude that resumes no conversation.
+      if event.kind == "started" { replyEndedTurn = nil }
       lastLaunch = event.t
       hooksMissing = false
       threadAmbiguous = false
@@ -653,6 +675,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       endTurn()
       jobsEndedAt = nil
       setLastReply(d["last_assistant_message"]?.string, from: event)
+      if lastReplyHasText { replyEndedTurn = true }
     case SessionFacts.promptBoxEvent:
       promptBoxMissing = d["shown"]?.bool == false
     case SessionFacts.launchEndedEvent:
@@ -679,6 +702,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         openPermission = nil
       }
     case "StopFailure" where !fromSubagent, "idle", "Interrupt":
+      // Claude can go on after a Stop that a hook blocked, and then fail. sbd also records idle after a normal Stop.
+      if event.kind != "idle" { replyEndedTurn = nil }
       // An API, login, or usage limit error ends the turn without a Stop. So
       // does Escape, which sbd finds out from `claude agents` and records as
       // idle, and which Codex reports with Interrupt. `applyTurnFailure` keeps the error.
@@ -810,12 +835,14 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   private mutating func setLastReply(_ reply: String?, from event: Event) {
     lastReply = reply
     lastReplyEvent = event.id
+    replyEndedTurn = nil
     promptSinceReply = false
     userPromptSinceReply = nil
   }
 
   private mutating func startTurn(_ t: Int64) {
     promptBoxMissing = false
+    replyEndedTurn = nil
     if !turnRunning {
       turnRunning = true
       turnStarted = t

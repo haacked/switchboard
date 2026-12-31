@@ -268,19 +268,57 @@ private final class OpenPopover: NSPopover {
   override func close() { closed = true }
 }
 
+/// Stands in for the renderer of a pane's inline diagrams. Each image is `size` points, or nil when `size` is nil.
+@MainActor
+final class FakeDiagrams {
+  struct Request: Equatable {
+    var source: String
+    var dark: Bool
+  }
+
+  var size: NSSize?
+  /// While true, a request waits.
+  var holds = false
+  private(set) var requests: [Request] = []
+  /// How many requests have their answer.
+  private(set) var answered = 0
+
+  init(size: NSSize?) { self.size = size }
+
+  func image(_ source: String, dark: Bool) async -> NSImage? {
+    requests.append(Request(source: source, dark: dark))
+    // A cancelled task's sleep returns at once, and the loop would never let the main actor go.
+    while holds, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(5)) }
+    answered += 1
+    return size.map { size in
+      NSImage(size: size, flipped: false) { rect in
+        NSColor.systemBlue.setFill()
+        rect.fill()
+        return true
+      }
+    }
+  }
+}
+
 /// A pane in a window that shows `rows`, with the buttons over its blocks.
 @MainActor
-private final class HoveredPane {
+final class HoveredPane {
   let window: NSWindow
   let view = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
 
   /// `last` is text in the last row. SwiftTerm parses fed bytes on another thread, so this waits until it shows.
-  init(rows: [String], last: String, loadBlockSources: @escaping BlockSourcesLoader) async {
+  /// Without `diagrams`, no diagram draws inline. `reply` is the reply that ended the session's last turn.
+  init(
+    rows: [String], last: String, diagrams: FakeDiagrams? = nil, reply: String? = nil,
+    loadBlockSources: @escaping BlockSourcesLoader
+  ) async {
     window = NSWindow(
       contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = view
     view.showCopyButtons(loadBlockSources)
+    view.copyOverlay?.turn = BlockSourcesFeed.Turn(finished: 1, reply: reply)
+    view.copyOverlay?.drawDiagram = { await diagrams?.image($0, dark: $1) }
     let (columns, rowCount) = (view.terminal.terminalDimensions.cols, view.terminal.terminalDimensions.rows)
     // SwiftTerm wraps the captured rows in fewer columns, and scrolls the first ones away in fewer rows.
     #expect(columns >= 90 && rowCount >= rows.count)
@@ -299,7 +337,7 @@ private final class HoveredPane {
   func event(_ type: NSEvent.EventType, onRow row: CGFloat) throws -> NSEvent {
     let terminal = view.terminal
     let location = terminal.convert(NSPoint(x: 50, y: terminal.bounds.height - row * cellHeight), to: nil)
-    if type == .mouseMoved {
+    if type != .mouseEntered, type != .mouseExited {
       return try #require(
         NSEvent.mouseEvent(
           with: type, location: location, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
@@ -444,12 +482,13 @@ private final class HoveredPane {
     let pane = await HoveredPane(rows: diagramRows, last: "Finished.") { _ in }
     let rows = pane.view.terminal.visibleRowsText(0..<pane.view.terminal.terminalDimensions.rows)
 
-    let blocks = TerminalBlocks.find(rows: rows, sources: BlockSources(messages: ["A newer reply.", diagramMarkdown]))
+    let blocks = TerminalBlocks.find(rows: rows, sources: BlockSources(messages: [diagramMarkdown]))
 
     #expect(
       blocks == [
         TerminalBlock(kind: .code, rows: 2...6, copy: .text(longDiagram), isMermaid: true),
-        TerminalBlock(kind: .code, rows: 13...15, copy: .text("graph LR\n  X --> Y"), isMermaid: true),
+        TerminalBlock(
+          kind: .code, rows: 13...15, copy: .text("graph LR\n  X --> Y"), isMermaid: true, canDraw: true),
         TerminalBlock(kind: .code, rows: 17...17, copy: .text("let x = 1")),
         TerminalBlock(kind: .code, rows: 19...19, copy: .text("plain text")),
       ])
@@ -522,7 +561,7 @@ private final class HoveredPane {
     view.showCopyButtons { done in done(BlockSources(messages: ["other"])) }
 
     #expect(view.copyOverlay === first)
-    #expect(view.subviews.filter { $0 is NSButton }.count == 2)
+    #expect(view.subviews.filter { $0 is NSButton }.count == 3)
     view.showCopyButtons(nil)
   }
 

@@ -15,9 +15,11 @@ struct TerminalPane: NSViewRepresentable {
   /// When true, Shift+Return sends ESC CR, which Claude Code reads as a new line in its prompt. Leave it false
   /// for a shell, where Shift+Return sends CR and runs the command.
   var newlineOnShiftReturn = false
-  /// Reads the blocks of the session's recent assistant messages for the buttons over quotes and code blocks. A pane
-  /// without one shows no such button.
+  /// Reads the blocks of the session's recent assistant messages for the drawings over Mermaid blocks and the buttons
+  /// over quotes and code blocks. A pane without one shows neither.
   var loadBlockSources: BlockSourcesLoader? = nil
+  /// The state of the session's conversation. Diagrams draw over the rows only between turns.
+  var turn = BlockSourcesFeed.Turn()
   /// Whether claude is stopped, so that no program reads the pane's input. Text then goes to `capture`.
   var stopped = false
   /// Runs on a click aimed at this terminal, or on a key that types no text, as `TerminalWake` decides, while the pane
@@ -70,6 +72,7 @@ struct TerminalPane: NSViewRepresentable {
     view.focusWhenInWindow = takesFocus
     view.terminal.newlineOnShiftReturn = newlineOnShiftReturn
     view.showCopyButtons(loadBlockSources)
+    view.copyOverlay?.turn = turn
     view.setInsert(insert ?? { nil }, then: onInserted)
   }
 
@@ -95,6 +98,7 @@ struct TerminalPane: NSViewRepresentable {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
       DispatchQueue.main.async {
         if self.removed { return }
+        (source.superview?.superview as? PaddedTerminalView)?.copyOverlay?.isDetached = true
         source.feed(text: "\r\n[detached from Switchboard's terminal]\r\n")
         self.onExit?()
       }
@@ -424,7 +428,7 @@ final class PaddedTerminalView: NSView {
     terminal.interpretHeldKey(event)
   }
 
-  /// A click on the copy button, the Diagram button, or the scroller hits that view instead, so it doesn't wake.
+  /// A click on a button of the overlay or on the scroller hits that view instead, so it doesn't wake.
   private func hitsTerminal(_ point: CGPoint) -> Bool {
     // `hitTest` takes a point in the superview's coordinates.
     guard let content = window?.contentView, let frame = content.superview else { return false }
@@ -435,8 +439,9 @@ final class PaddedTerminalView: NSView {
     didSet { updateMonitor() }
   }
 
-  /// Starts the copy and Diagram buttons over quotes and code blocks with `loadBlockSources`, or stops them when that
-  /// is nil. A running overlay keeps the loader it started with, because SwiftUI passes a new closure on every update.
+  /// Starts the drawings over Mermaid blocks and the buttons over quotes and code blocks with `loadBlockSources`, or
+  /// stops them when that is nil. A running overlay keeps the loader it started with, because SwiftUI passes a new
+  /// closure on every update.
   func showCopyButtons(_ loadBlockSources: BlockSourcesLoader?) {
     if let loadBlockSources {
       if copyOverlay == nil { copyOverlay = TerminalCopyOverlay(host: self, loadBlockSources: loadBlockSources) }
@@ -478,6 +483,7 @@ final class PaddedTerminalView: NSView {
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
     applyBackground()
+    copyOverlay?.scheduleRefresh()
   }
 
   // AppKit does not guarantee that the terminal sees an appearance change before this view does, so this
