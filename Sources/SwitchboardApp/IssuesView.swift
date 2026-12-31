@@ -13,6 +13,7 @@ struct IssuesView: View {
     .overlay(alignment: .bottom) { StartedIssueNotice() }
     .onAppear {
       model.refreshIssues()
+      model.loadHosts()
       if model.knownRepos == nil { model.loadRepos() }
     }
   }
@@ -258,11 +259,13 @@ struct IssueStart: View {
 
   var body: some View {
     let starting = model.startingIssues.contains(row.id)
+    let devboxes = model.devboxes(for: row)
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 8) {
-        PresetStartButton(noun: "issue") {
+        PresetStartButton(noun: "issue", alsoOffers: devboxes.isEmpty ? nil : "your devbox") {
           model.startIssue(row, preset: $0)
         } more: { current in
+          StartDevboxItems(devboxes: devboxes) { model.startIssue(row, on: $0) }
           Divider()
           Button("Edit the Prompt First…") {
             if let current { model.editIssuePrompt(row, preset: current) }

@@ -97,7 +97,7 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     let begun = try links.begin(
       link, takeover: takenFrom, pass: pass,
       make: {
-        let made = try service.newSession(request, savedAs: { self.service.sessionWorking(onReport: id) }) {
+        let made = try service.newItemSession(request) {
           $0.selfDrivingReport = ref
           _ = try? $0.addLink(url: ref.url, title: "PostHog report", by: .you, found: [], now: nowMs())
         }

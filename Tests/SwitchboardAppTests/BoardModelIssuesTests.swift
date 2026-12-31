@@ -432,12 +432,13 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
 
   /// A session on a GitLab issue would start in the GitHub checkout of the same path, so each way to start one
   /// refuses it on the row.
-  @Test(arguments: ["start", "clone", "edit", "followup"])
+  @Test(arguments: ["start", "devbox", "clone", "edit", "followup"])
   func aGitLabIssueRefusesToStart(_ action: String) {
     let model = model()
     let row = gitlabRow(author: "rkim")
     switch action {
     case "start": model.startIssue(row, preset: IssuePreset(name: "go", prompt: ""))
+    case "devbox": model.startIssue(row, preset: IssuePreset(name: "go", prompt: ""), on: .devbox(host: "devbox"))
     case "clone": model.cloneAndStart(row)
     case "edit": model.editIssuePrompt(row, preset: IssuePreset(name: "go", prompt: "/go --yolo {url}"))
     default: model.followUpIssue(row)
@@ -480,6 +481,74 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
     release.signal()
     #expect(requests.value == 0)
     #expect(model.startingIssues.isEmpty)
+  }
+
+  // MARK: A start on the devbox
+
+  /// sbd finds the checkout in the devbox's `repos`, so the app sends no folder.
+  @Test func aDevboxStartSendsTheHostThePresetAndTheProjectAndNoPath() async {
+    let sent = await firstRequest { model in
+      model.issueGroupPicks[rows[0].id] = "g1"
+      model.startIssue(rows[0], preset: IssuePreset(name: "go", prompt: ""), on: .devbox(host: "devbox"))
+    }
+
+    #expect(sent.op == "issues-start")
+    #expect(sent.args == ["issue": "acme/ledger#1", "preset": "go", "group": "g1", "host": "devbox"])
+  }
+
+  /// The devbox lists acme/ledger. GitLab's acme/ledger has the same path, so only its forge can refuse it.
+  @Test(
+    arguments: [
+      (rows[0], nil), (rows[2], "devbox has no checkout of acme/ledger-web. Add it to its repos in config.json."),
+      (gitlabRow(author: "rkim"), Issues.gitlabStartRefusal),
+    ] as [(ListedIssue, String?)])
+  func aDevboxIsOfferedWithTheReasonWhyItCanNotTakeTheIssue(_ row: ListedIssue, _ refusal: String?) {
+    let model = model()
+    #expect(model.devboxes(for: row).isEmpty)
+
+    model.hosts = [HostStatus(name: "devbox", kind: "hogli", layout: "shared", repos: ["acme/ledger": "~/ledger"])]
+
+    #expect(model.devboxes(for: row).map(\.host) == ["devbox"])
+    #expect(model.devboxes(for: row).map(\.refusal) == [refusal])
+  }
+
+  /// Starts issue 1 on the devbox, which sbd answers with `error`, and waits until the start ended. sbd then lists the
+  /// issue as worked on when `worked` is true.
+  private func failedDevboxStart(_ error: String, worked: Bool) async throws -> BoardModel {
+    let model = model()
+    let after = worked ? [row("acme/ledger", 1, .workedOn, session: "s9")] + rows.dropFirst() : rows
+    let listed = try JSON(encoding: list(after))
+    model.send = { op, _ in
+      if op == "issues-start" { throw Refusal(description: error) }
+      return listed
+    }
+
+    model.startIssue(rows[0], preset: IssuePreset(name: "go", prompt: ""), on: .devbox(host: "devbox"))
+    #expect(model.startingIssues == [rows[0].id])
+    await settle { model.startingIssues.isEmpty && (model.actionError != nil || !model.issueErrors.isEmpty) }
+
+    #expect(model.startingIssues.isEmpty)
+    return model
+  }
+
+  @Test func aRefusedDevboxStartShowsOnTheIssueAndNotInTheBanner() async throws {
+    let refusal = "devbox-tester is starting. Run the command again once `sb host ls` shows devbox connected"
+
+    let model = try await failedDevboxStart(refusal, worked: false)
+
+    #expect(model.issueErrors == [rows[0].id: refusal])
+    #expect(model.actionError == nil)
+  }
+
+  /// sbd saved the session, so the issue moves to Being worked on, whose rows have no Start to show an error under.
+  @Test func aDevboxStartWithNoAnswerFromTheHostShowsInTheBanner() async throws {
+    let unanswered =
+      "sbd made issue-1 (s9) for the issue, but \(WorkItems.unansweredStart): devbox didn't answer. Open the session to check that claude has its first prompt, or remove the session and its branch to start the issue again"
+
+    let model = try await failedDevboxStart(unanswered, worked: true)
+
+    #expect(model.actionError?.contains(unanswered) == true, "\(model.actionError ?? "no banner")")
+    #expect(model.issueErrors.isEmpty)
   }
 
   @Test func lastPresetWinsThenTheDefaultThenTheFirst() {

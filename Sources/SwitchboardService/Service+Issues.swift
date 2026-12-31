@@ -207,8 +207,7 @@ extension Service {
       (try cachedIssue(args["issue"]?.string ?? ""), issueSettings.allPresets, issueSettings.startPreset)
     }
     let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: presets) } ?? startPreset
-    let target = StartTarget.mac(path: args["path"]?.string)
-    return try startIssue(issue, preset: preset, group: args["group"]?.string, on: target)
+    return try startIssue(issue, preset: preset, group: args["group"]?.string, on: StartTarget(args))
   }
 
   /// Starts a session on the issue: a worktree on `<branchPrefix><number>-<slug>` in the repository's checkout, the
@@ -230,13 +229,38 @@ extension Service {
     _ issue: InboxIssue, preset: IssuePreset, group: String?, on target: StartTarget, manualMode: Bool
   ) throws -> SessionSummary {
     guard issue.host == nil else { throw APIError(Issues.gitlabStartRefusal) }
+    return try itemSlots.hold("issue\n\n\(issue.id)", busy: "a start of this issue is already in flight") {
+      // The check for a free branch reads one machine, so it misses a session on another one.
+      let worker = queue.sync {
+        IssueInbox.workers(summaries().filter { target.host != nil || $0.host != nil })[issue.id].map(mention)
+      }
+      if let worker {
+        throw APIError(
+          "\(worker) already works on this issue. Remove the session and its branch to start the issue again")
+      }
+      return try makeIssueSession(issue, preset: preset, group: group, on: target, manualMode: manualMode)
+    }
+  }
+
+  /// The caller holds the issue's slot.
+  private func makeIssueSession(
+    _ issue: InboxIssue, preset: IssuePreset, group: String?, on target: StartTarget, manualMode: Bool
+  ) throws -> SessionSummary {
+    let prompt = preset.prompt(for: issue)
+    try refuseLongPrompt(prompt, from: "the preset \(preset.name)", noun: "issue", on: target)
     var request = NewSession(
       path: "", branch: issue.branch(prefix: config.branchPrefix), name: issueSessionName(issue), worktree: true,
-      prompt: preset.prompt(for: issue), group: group, manualMode: manualMode ? true : nil, issue: issue.issueRef)
+      prompt: prompt, group: group, manualMode: manualMode ? true : nil, issue: issue.issueRef)
     var use: SiteKey?
     defer { endSiteUse(use) }
     try place(&request, on: target, of: issue.repo, noun: "issue", use: &use)
-    return try newSession(request)
+    let made = try newItemSession(request)
+    if let unanswered = made.unanswered {
+      throw unansweredStartError(
+        of: made.session, noun: "issue", unanswered, keeps: nil,
+        undo: "remove the session and its branch to start the issue again")
+    }
+    return made.session
   }
 
   /// The checkout that a new worktree on `branch` starts from: `path` when it has a remote on github.com for

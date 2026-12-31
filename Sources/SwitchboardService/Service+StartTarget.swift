@@ -100,15 +100,19 @@ extension Service {
   }
 
   /// Makes an item's session. `unanswered` is set when the host gave no answer after sbd saved the session. Claude may
-  /// then run with the item's prompt, so a claim has to stay. `savedAs` finds the item's session, and it runs on the
-  /// state queue.
-  func newSession(
-    _ request: NewSession, savedAs: () -> String?, configure: (inout Session) -> Void
+  /// then run with the item's prompt, so a claim has to stay.
+  func newItemSession(
+    _ request: NewSession, configure: (inout Session) -> Void = { _ in }
   ) throws -> (session: SessionSummary, unanswered: HostUnread?) {
+    var id: String?
     do {
-      return (try newSession(request, configure: configure), nil)
+      let made = try newSession(request) {
+        id = $0.id
+        configure(&$0)
+      }
+      return (made, nil)
     } catch let unread as HostUnread {
-      guard let made = queue.sync(execute: { savedAs().map { summary($0) } }) else { throw unread }
+      guard let id, let made = queue.sync(execute: { entries[id] == nil ? nil : summary(id) }) else { throw unread }
       return (made, unread)
     }
   }
@@ -121,7 +125,7 @@ extension Service {
     let name = queue.sync { mention(session.id) }
     let kept = keeps.map { " and keeps \($0)" } ?? ""
     return APIError(
-      "sbd made \(name) for the \(noun)\(kept), but can't tell whether claude started: \(unread). Open the session to check that claude has its first prompt, or \(undo)"
+      "sbd made \(name) for the \(noun)\(kept), but \(WorkItems.unansweredStart): \(unread). Open the session to check that claude has its first prompt, or \(undo)"
     )
   }
 }

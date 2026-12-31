@@ -7,9 +7,9 @@ func add(_ sbd: Instance, _ args: [String: JSON]) throws -> SessionSummary {
 }
 
 /// The message of the error that a request fails with.
-func failure(_ sbd: Instance, _ op: String, _ args: [String: JSON]) -> String {
+func failure(_ sbd: Instance, _ op: String, _ args: [String: JSON], timeout: TimeInterval? = nil) -> String {
   do {
-    _ = try sbd.client.call(op, args)
+    _ = try sbd.client.call(op, args, timeout: timeout)
     return "no error"
   } catch {
     return "\(error)"

@@ -140,7 +140,7 @@ extension BoardModel {
     issueGroupPicks[row.id] ?? KnownRepos.preferredGroup(repository: row.issue.repo, sessions: allSessions)
   }
 
-  /// Starts the issue with `preset`, or with `issuePreset`, in `issueGroup`, and remembers the preset for the next
+  /// Starts the issue on `target` with `preset`, or with `issuePreset`, in `issueGroup`, and remembers the preset for the next
   /// Start. The Start button and Return in the list both call it.
   func startIssue(_ row: ListedIssue, preset: IssuePreset? = nil, on target: StartTarget = .mac(folder: nil)) {
     guard row.bucket != .workedOn, let preset = preset ?? issuePreset, startsOnGitHub(row), beginStart(row.id) else {
@@ -148,6 +148,13 @@ extension BoardModel {
     }
     rememberPreset(preset)
     sendStart(row, preset: preset.name, on: target)
+  }
+
+  /// The devboxes that the issue's Start menu offers.
+  func devboxes(for row: ListedIssue) -> [StartDevbox] {
+    StartDevbox.choices(
+      repository: row.issue.repo, noun: "issue", refusal: row.issue.host.map { _ in Issues.gitlabStartRefusal },
+      hosts: hosts)
   }
 
   /// Clones the issue's repository into the first repo root, then starts the issue there.
@@ -197,7 +204,14 @@ extension BoardModel {
         self.startedIssue = StartedIssue(session: session.id, name: session.name)
         if self.issueFocus == id || self.issueFocus == nil, next != id { self.issueFocus = next }
       },
-      failed: { self.issueErrors[id] = "\($0)" },
+      failed: { error in
+        // The session exists, so the issue moves to Being worked on, whose rows show no error of a Start.
+        if "\(error)".contains(WorkItems.unansweredStart) {
+          self.actionError = "\(error)"
+        } else {
+          self.issueErrors[id] = "\(error)"
+        }
+      },
       finally: { self.startingIssues.remove(id) })
   }
 

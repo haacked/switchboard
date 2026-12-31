@@ -348,7 +348,7 @@ extension Service {
     }
     var unanswered: HostUnread?
     func make() throws -> SessionSummary {
-      let made = try newSession(request, savedAs: { self.sessionWorking(onItem: id, of: sourceId) }) {
+      let made = try newItemSession(request) {
         guard let url = detail.item.url else { return }
         _ = try? $0.addLink(url: url, title: sourceTitle, by: .you, found: [], now: nowMs())
       }
