@@ -206,8 +206,8 @@ extension BoardModel {
         if self.issueFocus == id || self.issueFocus == nil, next != id { self.issueFocus = next }
       },
       failed: { error in
-        // The session exists, so the issue moves to Being worked on, whose rows show no error of a Start.
-        if WorkItems.leavesSession("\(error)") {
+        // The issue moves to Being worked on, whose rows show no error of a Start.
+        if WorkItems.namesWorker("\(error)") {
           self.actionError = "\(error)"
           // VoiceOver doesn't read the banner by itself.
           AccessibilityNotification.Announcement("\(error)").post()
