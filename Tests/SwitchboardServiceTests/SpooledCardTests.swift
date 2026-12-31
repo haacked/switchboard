@@ -18,6 +18,11 @@ private struct Hook {
     return Data((fields.text + "\n").utf8)
   }
 
+  /// A hook with the same id that waits for no answer.
+  var notification: JSON {
+    ["session": .string(session), "id": .string(id), "payload": ["hook_event_name": "Notification"]]
+  }
+
   var args: JSON { ["session": .string(session), "id": .string(id), "payload": payload] }
 }
 
@@ -27,10 +32,22 @@ private struct LiveHook {
   let closed: LockedFlag
   private let worker: Worker<Response>
 
-  init(_ service: Service, _ hook: Hook) {
+  init(_ service: Service, _ hook: Hook, on connection: Int? = nil) {
+    self.init(service, hook.args, on: connection)
+  }
+
+  /// With no `connection`, the request takes the path of one that arrives on the host's socket now.
+  init(_ service: Service, _ args: JSON, on connection: Int? = nil) {
     let closed = LockedFlag()
     self.closed = closed
-    worker = Worker { try onLargeStack { try service.handleHostHook(hook.args, from: mini) { closed.value } } }
+    worker = Worker {
+      try onLargeStack {
+        guard let connection else {
+          return service.handle(Request(op: "hook", args: args), origin: .remote(mini)) { closed.value }
+        }
+        return try service.handleHostHook(args, from: mini, on: connection) { closed.value }
+      }
+    }
   }
 
   func response() throws -> Response { try worker.get(within: 20) }
@@ -68,6 +85,12 @@ private struct LiveHook {
     service.queue.sync { service.isReconciled(mini, on: service.sites.link(mini)?.status.connection) }
   }
 
+  /// Records that a reconcile failed just now, so no hook runs another one.
+  private func failReconcile(_ service: Service) throws {
+    let connection = try #require(service.sites.link(mini)?.status.connection)
+    service.queue.sync { service.siteStates[mini, default: SiteState()].reconcileFailure = (connection, nowMs()) }
+  }
+
   /// Allows the card as the user, and returns where the answer went.
   private func allow(_ service: Service, _ card: Card) throws -> String? {
     let args: JSON = [
@@ -81,10 +104,7 @@ private struct LiveHook {
     let hook = Hook()
     try withSpool(hook) { service, recordSpool in
       if arrival != .beforeTheReconcile { try recordSpool() }
-      if arrival == .afterItsLineAndAFailedReconcile {
-        let connection = try #require(service.sites.link(mini)?.status.connection)
-        service.queue.sync { service.siteStates[mini]?.reconcileFailure = (connection, nowMs()) }
-      }
+      if arrival == .afterItsLineAndAFailedReconcile { try failReconcile(service) }
       // A hook whose card is open must not wait for the host's reconcile, so none can run here.
       let gate = Gate()
       defer { gate.open() }
@@ -107,14 +127,30 @@ private struct LiveHook {
     }
   }
 
+  /// Drops the link in the state queue's first block after the one that opened the card, so before the next step of the
+  /// reconcile. It gives up after 10 seconds.
+  private func dropLink(
+    _ link: HostLink, onceACardIsOpenOn service: Service, before deadline: Date = Date().addingTimeInterval(10)
+  ) {
+    service.queue.async {
+      guard Date() < deadline else { return }
+      guard service.entries["s1"]?.facts.cards.isEmpty != false else {
+        DispatchQueue.global().async { link.disconnect() }
+        _ = waitUntil(seconds: 10) { link.status.state != .connected }
+        return
+      }
+      dropLink(link, onceACardIsOpenOn: service, before: deadline)
+    }
+  }
+
   /// The link drops once the line is recorded, so the reconcile that the hook waits for fails.
   @Test(.timeLimit(.minutes(1)))
   func aReconcileThatFailsBehindTheLineLeavesTheHookItsCard() throws {
     let hook = Hook()
     try withSpool(hook) { service, _ in
+      let link = try #require(service.sites.link(mini))
+      dropLink(link, onceACardIsOpenOn: service)
       let request = LiveHook(service, hook)
-      _ = waitUntil(seconds: 10) { !cards(service).isEmpty }
-      service.sites.link(mini)?.disconnect()
 
       _ = waitUntil(seconds: 10) { cards(service).contains { isHeld(service, $0) } }
       #expect(!isReconciled(service))
@@ -125,11 +161,12 @@ private struct LiveHook {
     }
   }
 
-  @Test(.timeLimit(.minutes(1)))
-  func aSecondHookWithTheIdDoesNotReplaceTheHeldRequest() throws {
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func aSecondHookWithTheIdDoesNotReplaceTheHeldRequest(afterAFailedReconcile: Bool) throws {
     let hook = Hook()
     try withSpool(hook) { service, recordSpool in
       try recordSpool()
+      if afterAFailedReconcile { try failReconcile(service) }
       let first = LiveHook(service, hook)
       let card = try #require(cards(service).first)
       try #require(waitUntil(seconds: 10) { isHeld(service, card) })
@@ -160,17 +197,34 @@ private struct LiveHook {
     }
   }
 
-  /// The host makes the ids, so another session's hook can carry the same one.
-  @Test(.timeLimit(.minutes(1)))
-  func aHookOfAnotherSessionDoesNotTakeTheCard() throws {
+  /// A request that carries the id of the card's hook and must not take its card.
+  enum Impostor: String, CaseIterable, CustomTestStringConvertible {
+    /// The host makes the ids, so another session's hook can carry the same one.
+    case otherSession
+    /// Its shim exits without reading an answer.
+    case notification
+    case noPayload
+
+    fileprivate func args(_ hook: Hook) -> JSON {
+      switch self {
+      case .otherSession: Hook(session: "s2", id: hook.id).args
+      case .notification: hook.notification
+      case .noPayload: ["session": .string(hook.session), "id": .string(hook.id)]
+      }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: Impostor.allCases)
+  func onlyTheCardsOwnHookTakesIt(_ impostor: Impostor) throws {
     let hook = Hook()
     try withSpool(hook) { service, recordSpool in
       try recordSpool()
       let card = try #require(cards(service).first)
 
-      let other = try LiveHook(service, Hook(session: "s2", id: hook.id)).response()
+      let other = try LiveHook(service, impostor.args(hook)).response()
+      #expect(other.ok == (impostor != .noPayload))
+      if other.ok { #expect(other.result == [:]) }
 
-      #expect(other.result == [:])
       #expect(!isHeld(service, card))
       let request = LiveHook(service, hook)
       #expect(waitUntil(seconds: 10) { isHeld(service, card) })
@@ -180,32 +234,28 @@ private struct LiveHook {
   }
 
   /// The drop of the link closes the hook's request. The dialog still waits on the host, so the card must stay.
-  @Test(.timeLimit(.minutes(1)))
-  func aHookWhoseLinkReconnectedDuringItsWaitLeavesTheCardOpen() throws {
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func aClosedHookClosesItsCardOnlyOnTheConnectionThatItArrivedOn(reconnected: Bool) throws {
     let hook = Hook()
     try withSpool(hook) { service, _ in
       let link = try #require(service.sites.link(mini))
-      let reconciles = try #require(service.sites.queue(mini))
-      let gate = Gate()
-      reconciles.async { try? gate.pass() }
-      try gate.waitForEntry()
       let arrived = link.status.connection
-      let request = LiveHook(service, hook)
-      // No state shows that the hook waits for the host's queue.
-      Thread.sleep(forTimeInterval: 0.5)
-      request.closed.set(true)
-      link.disconnect()
-      link.connect()
-      let back = waitUntil(seconds: 15) { link.status.state == .connected && link.status.connection != arrived }
-      gate.open()
-      try #require(back, "\(link.status)")
+      if reconnected {
+        link.disconnect()
+        link.connect()
+        try #require(
+          waitUntil(seconds: 15) { link.status.state == .connected && link.status.connection != arrived },
+          "\(link.status)")
+      }
 
+      let request = LiveHook(service, hook, on: reconnected ? arrived : nil)
+      request.closed.set(true)
       _ = try request.response()
 
       #expect(isReconciled(service))
       #expect(cards(service).count == 1)
       let closed = try service.queue.sync { try service.store.events(session: "s1", kinds: ["card_closed"]) }
-      #expect(closed.isEmpty)
+      #expect(closed.isEmpty == reconnected)
     }
   }
 }
