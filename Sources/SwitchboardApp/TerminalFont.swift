@@ -43,10 +43,11 @@ struct TerminalFont: Equatable {
   }
 
   /// Whether the font has every printable ASCII character, each with the same advance. SwiftTerm sizes every cell
-  /// from the "W". The difference allowed is a part of the advance, so a family gets one answer at every size. Roboto
-  /// Mono has glyphs that are 0.08% wider than the others.
+  /// from the "W". The advances are measured in font units, whatever the size of `font`, so a family gets one answer at
+  /// every size. Roboto Mono has glyphs that are 0.08% wider than the others.
   static func isFixedWidth(_ font: NSFont) -> Bool {
-    let advances = (0x20...0x7E).map { TerminalGlyphFallback.advance(of: $0, in: font) }
+    let unscaled = CTFontCreateCopyWithAttributes(font, CGFloat(CTFontGetUnitsPerEm(font)), nil, nil)
+    let advances = (0x20...0x7E).map { TerminalGlyphFallback.advance(of: $0, in: unscaled) }
     guard let first = advances[0] else { return false }
     return advances.allSatisfy { $0.map { abs($0 - first) < first * 0.001 } ?? false }
   }

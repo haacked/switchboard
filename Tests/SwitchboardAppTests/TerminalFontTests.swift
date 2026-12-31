@@ -100,10 +100,14 @@ import Testing
     }
   }
 
-  // Roboto Mono has glyphs that are one font unit wider than the others, which is 0.08% of the advance.
-  @Test(arguments: TerminalFont.sizes, [(1, true), (2, false)])
-  func aFamilyWithOneWiderGlyphGetsOneAnswerAtEverySize(size: Int, font: (extraUnits: Int, usable: Bool)) async throws {
-    let installed = try UndeclaredFixedWidthFont(extraUnitsOfA: font.extraUnits)
+  // Roboto Mono has glyphs that are one font unit wider than the others, which is 0.08% of the advance. The last font's
+  // "A" is wider by exactly the part allowed, and its advances in points are not whole binary fractions.
+  @Test(
+    arguments: TerminalFont.sizes, [(1229, 1230, 2048, true), (1229, 1231, 2048, false), (1000, 1001, 1001, false)])
+  func aFamilyWithOneWiderGlyphGetsOneAnswerAtEverySize(
+    size: Int, font: (each: Int, a: Int, perEm: Int, usable: Bool)
+  ) async throws {
+    let installed = try UndeclaredFixedWidthFont(units: (font.each, font.a, font.perEm))
     defer { installed.unregister() }
     try installed.register()
     await settle { NSFontManager.shared.availableFontFamilies.contains(installed.family) }
@@ -367,13 +371,14 @@ import Testing
 }
 
 /// A copy of Courier New under a family name of its own that does not declare the fixed-pitch trait. `register` makes
-/// it an installed font of this process only. Courier New has 2048 font units per em, and each glyph is 1229 wide.
+/// it an installed font of this process only. Courier New has 2048 font units per em, and each letter is 1229 wide.
 private struct UndeclaredFixedWidthFont {
   let family: String
   private let file: URL
 
-  /// - Parameter extraUnitsOfA: The font units to add to the advance of the "A".
-  init(extraUnitsOfA: Int = 0) throws {
+  /// - Parameter units: The advance of each glyph and of the "A" in font units, and the font units per em. Nil keeps
+  ///   Courier New's own.
+  init(units: (each: Int, a: Int, perEm: Int)? = nil) throws {
     let name = "Sb" + String((0..<5).map { _ in "abcdefghijklmnopqrstuvwxyz".randomElement()! })
     family = "\(name) New"
     var data = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Courier New.ttf"))
@@ -399,7 +404,8 @@ private struct UndeclaredFixedWidthFont {
         data.replaceSubrange(start..<start + old.count, with: new)
       }
     }
-    if extraUnitsOfA != 0 {
+    if let units {
+      let head = try #require(tables["head"])
       let hhea = try #require(tables["hhea"])
       let hmtx = try #require(tables["hmtx"])
       let maxp = try #require(tables["maxp"])
@@ -413,15 +419,15 @@ private struct UndeclaredFixedWidthFont {
       try #require(CTFontGetGlyphsForCharacters(original, &character, &wide, 1))
       var table: [UInt8] = []
       for glyph in 0..<glyphs {
-        let advance = number(at: hmtx.lowerBound + 4 * min(glyph, advances - 1), bytes: 2)
         let bearing =
           hmtx.lowerBound + (glyph < advances ? 4 * glyph + 2 : 4 * advances + 2 * (glyph - advances))
-        table += bytes(advance + (glyph == Int(wide) ? extraUnitsOfA : 0), 2) + data[bearing..<bearing + 2]
+        table += bytes(glyph == Int(wide) ? units.a : units.each, 2) + data[bearing..<bearing + 2]
       }
       // A table starts at a multiple of 4 bytes. The new table goes at the end, with an advance for every glyph.
       data.append(contentsOf: [UInt8](repeating: 0, count: (4 - data.count % 4) % 4))
       data.replaceSubrange(record + 8..<record + 16, with: bytes(data.count, 4) + bytes(table.count, 4))
       data.replaceSubrange(hhea.lowerBound + 34..<hhea.lowerBound + 36, with: bytes(glyphs, 2))
+      data.replaceSubrange(head.lowerBound + 18..<head.lowerBound + 20, with: bytes(units.perEm, 2))
       data.append(contentsOf: table)
     }
     file = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).ttf")
