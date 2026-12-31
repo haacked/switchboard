@@ -39,13 +39,13 @@ struct ReviewerPicker: View {
     VStack(alignment: .leading, spacing: 10) {
       Text("Request a review of \(session.prRef)").font(.headline)
       if let error {
-        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red).lineLimit(4)
+        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(ProblemTone.failed.text).lineLimit(4)
       } else if let suggestions {
         ForEach(suggestions, id: \.login) { s in
           Toggle(isOn: $picked.contains(s.login)) {
             VStack(alignment: .leading, spacing: 1) {
               Text(s.login).fontWeight(.medium)
-              Text(s.reason).font(.caption).foregroundStyle(.secondary)
+              Text(s.reason).secondaryCaption()
             }
           }
           .toggleStyle(.checkbox)

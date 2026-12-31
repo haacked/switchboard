@@ -137,7 +137,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   public var startupScreen: StartupScreen?
   /// Whether sbd recorded that the last launch's claude ended, and whether a message was sent since. `launch_ended`,
   /// `trust_closed`, and `servers_closed` record an end too, when no earlier event did and they have no `left`. A
-  /// launch and `running` clear it.
+  /// launch clears it. `running` clears a recorded end, and `launch_seen` clears `.sentUnread`.
   public var launchEnd: LaunchEnd?
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
@@ -432,6 +432,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// What sbd records when it finds a launch's claude stopped before its SessionStart and the log holds no end of
   /// it. Only `launchEnd` and `startupScreen` read it, so it ends no turn, card, or ask.
   public static let launchEndedEvent = "launch_ended"
+  /// What sbd records when a read of the host shows claude running after a message that sbd stored while it couldn't
+  /// read the host. That message then waited for this claude.
+  public static let launchSeenEvent = "launch_seen"
 
   /// The hook events that sbd's settings file subscribes claude to.
   public static let hookKinds = [
@@ -520,7 +523,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       }
     case "running":
       live = true
-      launchEnd = nil
+      // The read behind this event can have begun before the message. `launch_seen` says when one began after it.
+      if launchEnd != .sentUnread { launchEnd = nil }
     case "account-moved":
       transcriptPath = nil
     case ConversationReset.event:
@@ -654,6 +658,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case SessionFacts.launchEndedEvent:
       if startupScreen == .unread { startupScreen = .exited }
       noteLaunchEnd()
+    case SessionFacts.launchSeenEvent:
+      if launchEnd == .sentUnread { launchEnd = nil }
     case SessionFacts.startupScreenEvent:
       startupScreen = d["known"]?.bool == false ? .unread : nil
     case "hooks-missing":

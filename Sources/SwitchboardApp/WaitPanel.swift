@@ -149,7 +149,7 @@ private struct WaitPanelRow: View {
     VStack(alignment: .leading, spacing: 6) {
       InlineText(plain: (row.kind == .date ? "Waits " : "Waits on ") + row.summary).fontWeight(.semibold)
         .fixedSize(horizontal: false, vertical: true)
-      Text(verbatim: WaitPanel.facts(row, now: now)).font(.caption).foregroundStyle(.secondary)
+      Text(verbatim: WaitPanel.facts(row, now: now)).secondaryCaption()
         .fixedSize(horizontal: false, vertical: true)
       if let note = row.note {
         InlineText(plain: "Note: \(note)").font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -160,11 +160,11 @@ private struct WaitPanelRow: View {
       if case .pullRequest(_, .loading)? = row.target {
         HStack(spacing: 6) {
           ProgressView().controlSize(.small)
-          Text("Loading the PR…").font(.caption).foregroundStyle(.secondary)
+          Text("Loading the PR…").secondaryCaption()
         }
       }
       if let footnote = row.footnote {
-        Text(verbatim: footnote).font(.caption).foregroundStyle(.secondary)
+        Text(verbatim: footnote).secondaryCaption()
       }
       WrappingRow(spacing: 8) {
         Button("Clear wait") { model.clearWait(session.id, wait: row.id, item: item) }

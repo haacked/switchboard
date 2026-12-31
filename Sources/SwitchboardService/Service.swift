@@ -182,6 +182,10 @@ public final class Service {
     var lastHook: Int64?
     /// When sbd began the last read of the processes that showed the session's claude running.
     var seenRunning: Int64?
+    /// When this run of sbd last stored a message for the session while it couldn't read the session's host. The time
+    /// of a `sent` event from an earlier run can be later than a read of this run, because the Mac's clock can move
+    /// back.
+    var unreadSendAt: Int64?
     /// See `SessionSummary.keysLostSince`.
     var keysLostSince: Int64?
     /// See `SessionSummary.keysLostEnd`.
@@ -584,6 +588,9 @@ public final class Service {
   /// The hooks that wait for an answer and arrived while sbd recorded their site's spool, by session and event id. Each one
   /// leaves when its event is applied or the recording ends.
   var hostAsks: [HostAsk.Key: HostAsk] = [:]
+  /// The cards that events from a host's spool opened before their hooks arrived, by session and event id. Each one
+  /// leaves when its hook arrives, when its session is removed, or when sbd keeps another after it closed.
+  var spooledCards: [HostAsk.Key: Int64] = [:]
   /// The order window of each new buffer in `hostEvents`. Only tests change it.
   var hostEventWindowMs = HostEventOrder.windowMs
   /// Runs after `handleHostRequest` authorizes a request and before the request runs, off the state queue. Only
@@ -2602,11 +2609,14 @@ public final class Service {
   /// pasted. So any other claude gets `launch_ended`, and the tick records its `exited`.
   /// `deliver` and `launch` call it, so a start that the live cap queued ran it when it queued, unless sbd couldn't read
   /// the host then.
-  func settleExitedLaunch(_ id: String) {
-    guard claudeState(id) == .stopped else { return }
+  ///
+  /// `claude` is the state that the caller already read, for a caller whose host can become unread since. The read of
+  /// the pane then waits for the tick.
+  func settleExitedLaunch(_ id: String, claude: ClaudeState? = nil) {
+    guard (claude ?? claudeState(id)) == .stopped else { return }
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     if entries[id]?.facts.claudeRuns == true { record(id, "exited") }
-    if let f = entries[id]?.facts, f.lastLaunch != nil, f.launchEnd == nil {
+    if let f = entries[id]?.facts, f.lastLaunch != nil, f.lacksLaunchEnd {
       record(id, SessionFacts.launchEndedEvent)
     }
     noteCodeModeRefusalBeforeLaunch(id)
@@ -3120,7 +3130,11 @@ public final class Service {
     if delivery == .pasted { data[Delivery.awaitsDeliveredKey] = true }
     data["by"] = .string(by.rawValue)
     if let from { data["from"] = .string(from) }
-    return try recordStored(id, "sent", .object(data))
+    let hostUnread = isUnread(id)
+    if hostUnread { data[Card.hostUnreadKey] = true }
+    let sent = try recordStored(id, "sent", .object(data))
+    if hostUnread { entries[id]?.unreadSendAt = sent.t }
+    return sent
   }
 
   /// Pastes the oldest queued message after `delay`, if claude is ready for

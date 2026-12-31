@@ -52,7 +52,11 @@ import Testing
     let line = try #require(s.pr?.line)
     let link = try #require(hosted.prLinks.first)
     #expect(link.label == PRLink.accessibilityLabel(line))
-    #expect(try #require(link.frame?.width) >= idealWidth(Text(verbatim: line).font(.caption)) - 1)
+    // The header has 12 pt of padding on each side. The line wraps when it is wider than the rest.
+    let whole = fittedSize(of: Text(verbatim: line).font(TypeScale.secondary.font), offered: DetailWidth.minimum - 24)
+    let shown = try #require(link.frame)
+    #expect(shown.width >= whole.width - 1, "\(shown.width) pt of \(whole.width)")
+    #expect(shown.height >= whole.height - 1, "\(shown.height) pt of \(whole.height)")
     let help = link.help ?? ""
     #expect(help.contains("Add typo-tolerant search"))
   }

@@ -24,7 +24,7 @@ struct LinkRowView: View {
         LinkApproveButton(title: row.spokenTitle, anchor: "\(anchor)-approve") { model.approveLink(row) }
       }
       Button("Remove") { model.removeLink(row) }
-        .buttonStyle(.link).font(.caption)
+        .buttonStyle(.link).captionFont()
         .help(row.removeHelp)
         .accessibilityLabel("Remove link \(row.spokenTitle)")
         .clickAnchor("\(anchor)-remove")
@@ -41,7 +41,7 @@ struct LinkApproveButton: View {
 
   var body: some View {
     Button("Approve", action: action)
-      .buttonStyle(.link).font(.caption)
+      .buttonStyle(.link).captionFont()
       .help("Let this project's sessions see this link")
       .accessibilityLabel("Approve link \(title)")
       .clickAnchor(anchor)

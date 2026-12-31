@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import SwitchboardCore
 import Testing
@@ -8,11 +9,11 @@ import Testing
   // The switch has no default, so a new PRStatus case fails to build until it gets a color here.
   func expected(_ status: PRStatus) -> Color {
     switch status {
-    case .approved: .green
-    case .changesRequested: .red
-    case .reviewRequired, .notApproved: .blue
-    case .merged: .purple
-    case .draft, .closed: .gray
+    case .approved: Hue.greenText
+    case .changesRequested: ProblemTone.failed.text
+    case .reviewRequired, .notApproved: Hue.blue
+    case .merged: Hue.purple
+    case .draft, .closed: Hue.gray
     }
   }
 
@@ -28,14 +29,45 @@ import Testing
   }
 }
 
+@Suite struct BoardCardPRNumbers {
+  /// The selection color of the system's default blue accent, in light mode.
+  static let selection = RGB(hex: 0x0064e1)
+
+  @Test(arguments: PRStatus.allCases)
+  func aCardThatIsNotEmphasizedDrawsThePRStatesColor(status: PRStatus) {
+    #expect(BoardCard.prNumberColor(status, emphasized: false) == status.color)
+  }
+
+  @Test(arguments: PRStatus.allCases, Mode.allCases)
+  func anEmphasizedCardDrawsAColorThatIsReadableOnTheSelection(status: PRStatus, mode: Mode) {
+    let ratio = RGB(BoardCard.prNumberColor(status, emphasized: true), in: mode).contrast(with: Self.selection)
+
+    #expect(ratio >= 4.5, "\(status.rawValue) in \(mode) has contrast \(ratio)")
+  }
+}
+
+@Suite struct BoardCardMergeNotes {
+  @Test func aCardThatIsNotEmphasizedDrawsTheFailedTone() {
+    #expect(MergeNote.color(emphasized: false) == ProblemTone.failed.text)
+  }
+
+  @Test(arguments: Mode.allCases)
+  func anEmphasizedCardDrawsAColorThatIsReadableOnTheSelection(mode: Mode) {
+    let ratio = RGB(MergeNote.color(emphasized: true), in: mode).contrast(with: BoardCardPRNumbers.selection)
+
+    #expect(ratio >= 4.5, "in \(mode) the contrast is \(ratio)")
+  }
+}
+
 @Suite struct QueueBadgeColors {
   // nil is GitHub's merge queue.
   @Test(arguments: [
-    (TrunkQueueState?.some(.submitted), Color.purple), (.pending, .purple), (.testing, .purple), (.queued, .purple),
-    (.merged, .purple), (.unknown, .purple), (nil, .purple), (.passed, .green), (.failing, .red), (.removed, .red),
+    (TrunkQueueState?.some(.submitted), PRStatus.merged), (.pending, .merged), (.testing, .merged), (.queued, .merged),
+    (.merged, .merged), (.unknown, .merged), (nil, .merged), (.passed, .approved), (.failing, .changesRequested),
+    (.removed, .changesRequested),
   ])
-  func tintsTheQueueState(_ queue: TrunkQueueState?, _ color: Color) {
-    #expect(QueueBadge.color(for: queue) == color)
+  func tintsTheQueueState(_ queue: TrunkQueueState?, _ status: PRStatus) {
+    #expect(QueueBadge.color(for: queue) == status.color)
   }
 }
 

@@ -101,33 +101,35 @@ extension Service {
 
   /// Takes a hook from the socket of `host`. While the link is connected and the reconcile has not finished on
   /// that connection, the hook waits for the reconcile. An event whose id sbd holds or recorded is answered
-  /// and skipped.
+  /// and skipped. When the event came from the spool and its card is still open, `holdForSpooledCard` holds the hook's
+  /// request for that card.
   /// A hook that waits for an answer is applied at once, after the session's waiting events with lower ids,
   /// and holds its request when it opened a card. While sbd records the host's spool, such a hook waits in the
   /// session's buffer instead, and the recorder applies it in the order of its id. Any other hook waits
   /// `hostEventWindowMs` for events with lower ids and is answered at once.
-  func handleHostHook(_ args: JSON, from key: SiteKey, hookGone: @escaping @Sendable () -> Bool) throws -> Response {
+  /// `connection` is the link's connection when the hook arrived. The link can drop and connect again while the hook
+  /// waits. Without it, a hook that closes never counts as closed by Claude Code.
+  func handleHostHook(
+    _ args: JSON, from key: SiteKey, on connection: Int? = nil, hookGone: @escaping @Sendable () -> Bool
+  ) throws -> Response {
     let host = key.host
     // The forward is up from the end of setup, before the reconcile has read the spool. A hook that arrives
     // then would be applied ahead of the earlier events that wait in the spool. So the reconcile runs first.
     // When it fails, the hook is refused, and its event stays in the spool for the next reconcile. A reconcile
     // that failed on this connection is not run again for each hook. The tick runs the next one.
+    // A hook whose event is recorded doesn't wait.
     let (waits, failed) = try queue.sync { () -> (Bool, Bool) in
       _ = try hostSession(args, on: key)
       let status = sites.link(key)?.status
+      let recorded = try args["id"]?.string.flatMap(HostEventID.init).map(store.hasHostEvent) ?? false
       return (
-        status?.state == .connected && siteStates[key]?.reconciledOn != status?.connection,
+        !recorded && status?.state == .connected && siteStates[key]?.reconciledOn != status?.connection,
         reconcileFailedLately(key, now: nowMs())
       )
     }
-    if waits {
-      guard !failed, let reconciles = sites.queue(key) else {
-        throw HostUnread(
-          hostName: host, why: sites.site(key)?.reconcileError ?? "sbd has not read it since it connected")
-      }
-      try reconciles.sync { try reconcile(key) }
-    }
-    let connection = sites.site(key)?.facts?.epoch
+    // The reconcile can fail after it recorded the hook's line, so its error is thrown only for an event that is not
+    // recorded.
+    let unread = waits ? reconcileForHook(key, failedLately: failed) : nil
     var ask: HostAsk?
     let taken: HostAsk.Taken = try queue.sync {
       let session = try hostSession(args, on: key)
@@ -137,7 +139,11 @@ extension Service {
         throw APIError("a hook from \(host) needs an event id")
       }
       var buffer = hostEvents[session.id] ?? HostEventBuffer(windowMs: hostEventWindowMs)
-      if try store.hasHostEvent(id) || buffer.order.holds(id) { return ([:], nil) }
+      if try store.hasHostEvent(id) {
+        return ([:], HostHook.waits(payload) ? holdForSpooledCard(id, of: session.id, hookGone: hookGone) : nil)
+      }
+      if let unread { throw unread }
+      if buffer.order.holds(id) { return ([:], nil) }
       if buffer.order.isLate(id) {
         logLine("host \(host): the hook event \(id) of \(session.id) is late. sbd applied a later one first")
       }
@@ -177,6 +183,34 @@ extension Service {
       awaitAnswer(hook.opened, else: hook.answer) { [self] in hookClosedByClaude(key, since: connection) })
   }
 
+  /// Reconciles the host for a hook that waits. It returns why sbd has not read the host, or nil when the reconcile
+  /// finished. It runs no reconcile when one failed lately. It runs off the state queue.
+  private func reconcileForHook(_ key: SiteKey, failedLately: Bool) -> Error? {
+    guard !failedLately, let reconciles = sites.queue(key) else {
+      return HostUnread(
+        hostName: key.host, why: sites.site(key)?.reconcileError ?? "sbd has not read it since it connected")
+    }
+    do { try reconciles.sync { try reconcile(key) } } catch { return error }
+    return nil
+  }
+
+  /// Holds a live hook's request when sbd recorded its event from the spool and the event's card is still open. It holds
+  /// one request for each event, so a second hook with the id can't replace the first. It runs on the state queue.
+  private func holdForSpooledCard(
+    _ id: HostEventID, of session: String, hookGone: @escaping () -> Bool
+  ) -> (card: Int64, request: HeldRequest)? {
+    guard let card = spooledCards.removeValue(forKey: HostAsk.Key(session: session, event: id)) else { return nil }
+    return hold(card, of: session, hookGone: hookGone)
+  }
+
+  /// Keeps the card that an event from the spool opened, for the event's hook, which has not arrived yet. It also drops
+  /// the kept cards that closed. It runs on the state queue.
+  private func keepSpooledCard(_ event: Event, _ id: HostEventID) {
+    guard isOpen(event.id, of: event.session) else { return }
+    spooledCards = spooledCards.filter { isOpen($0.value, of: $0.key.session) }
+    spooledCards[HostAsk.Key(session: event.session, event: id)] = event.id
+  }
+
   /// Applies the session's waiting events that are due, lowest id first. It releases nothing while sbd records the
   /// spool of the session's site, because the recorder releases them. It runs on the state queue.
   func releaseHostEvents(_ session: String) {
@@ -192,10 +226,13 @@ extension Service {
   }
 
   /// Applies an event that left the session's buffer. When a hook waits for the event's answer, the hook gets the
-  /// answer and the request that `hold` holds for it, or the error that this throws. It runs on the state queue.
+  /// answer and the request that `hold` holds for it, or the error that this throws. When a hook that
+  /// waits for an answer has not arrived yet, sbd keeps the event's card for it. It runs on the state queue.
   func applyReleasedHostEvent(_ session: String, _ id: HostEventID, _ payload: JSON) throws {
     guard let ask = hostAsks.removeValue(forKey: HostAsk.Key(session: session, event: id)) else {
-      _ = try applyHostEvent(session, id, payload)
+      if let asked = try applyHostEvent(session, id, payload), HostHook.waits(payload) {
+        keepSpooledCard(asked.event, id)
+      }
       return
     }
     let result = Result<HostAsk.Taken, Error> {
