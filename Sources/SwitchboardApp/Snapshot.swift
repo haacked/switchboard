@@ -260,9 +260,11 @@ enum Snapshot {
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     // Each clip view comes before the ones inside it, whose documents are still hidden while it draws.
-    for (clip, showDocument) in zip(clips, showDocuments) {
+    for (i, (clip, showDocument)) in zip(clips, showDocuments).enumerated() {
       showDocument()
-      drawContents(of: clip, in: view)
+      // A scroll view that comes later and is not inside this one is over it, such as the side panel over a card.
+      let over = clips[(i + 1)...].filter { !$0.isDescendant(of: clip) && !$0.isHiddenOrHasHiddenAncestor }
+      drawContents(of: clip, under: over, in: view)
     }
     showBlends()
     // A blend adds to what is under it, so the background goes in first.
@@ -506,14 +508,21 @@ enum Snapshot {
 
   /// Draws what `clip` shows into the current context, which holds `view`'s image. A table draws row by row, because
   /// `cacheDisplay` of the table leaves its rows out. The drawing stays inside the scroll view's safe area, because
-  /// content scrolls under the floating sidebar, the toolbar, and inset bars such as the sidebar's search field.
-  private static func drawContents(of clip: NSClipView, in view: NSView) {
+  /// content scrolls under the floating sidebar, the toolbar, and inset bars such as the sidebar's search field. It
+  /// leaves out what the clip views in `over` cover.
+  private static func drawContents(of clip: NSClipView, under over: [NSClipView], in view: NSView) {
     guard let document = clip.documentView, !clip.isHiddenOrHasHiddenAncestor else { return }
     let visible = visibleRect(of: clip, in: view)
     guard !visible.isEmpty else { return }
     NSGraphicsContext.saveGraphicsState()
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSBezierPath(rect: unflipped(visible, in: view)).addClip()
+    for covered in over.map({ visibleRect(of: $0, in: view).intersection(visible) }) where !covered.isEmpty {
+      let path = NSBezierPath(rect: unflipped(visible, in: view))
+      path.appendRect(unflipped(covered, in: view))
+      path.windingRule = .evenOdd
+      path.addClip()
+    }
     guard document is NSTableView else { return draw(document, within: visible, in: view) }
     for row in document.subviews.compactMap({ $0 as? NSTableRowView }) {
       if row.isSelected { drawSelected(row, within: visible, in: view) } else { draw(row, within: visible, in: view) }

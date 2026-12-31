@@ -33,6 +33,7 @@ struct ContentView: View {
   @EnvironmentObject var model: BoardModel
   @State private var sidebar = SidebarFit(restoringFrom: .standard)
   @State private var windowWidth: CGFloat = 0
+  @State private var isWideWindow = false
 
   private var sidebarVisibility: Binding<NavigationSplitViewVisibility> {
     Binding(get: { sidebar.visibility }, set: { sidebar.userSet($0) })
@@ -119,6 +120,12 @@ struct ContentView: View {
       windowWidth = $0
       fitSidebar()
     }
+    .onGeometryChange(for: Bool.self) {
+      $0.size.width >= SidePanel.besideWindowWidth
+    } action: {
+      isWideWindow = $0
+    }
+    .environment(\.isWideWindow, isWideWindow)
     .onChange(of: model.showsListDetail) { fitSidebar() }
     .onChange(of: sidebar.userHidden, initial: true) { sidebar.save(to: .standard) }
     // An alert, because a second confirmation dialog on one view can hide the first.

@@ -53,6 +53,9 @@ import SwitchboardCore
   /// `wrong <title> <keys> want <keys>`, or `missing <entry>` for a menu entry that no item carries. `question [sheet]`
   /// posts a ? press to the main window, or to its sheet, through the app's event queue, so the press passes through the
   /// app's key monitors as a typed ? does. `page-down` posts Page Down the same way, to the sheet when one is open.
+  /// `escape` posts a press of Escape to the main window the same way. `focus` reports `terminal` while a terminal has
+  /// the keyboard focus, else the type of the view that has it. `side-panel [open|close]` opens or closes the side panel
+  /// over the session that shows, and reports `open` or `closed`.
   /// `overlay` reports `hidden`, or `shown` and the overlay's areas joined by
   /// commas. `toolbar` reports the window toolbar's titled items in order, each followed by `:in` when the toolbar shows
   /// it or `:out` when its overflow menu holds it, joined by commas. `toolbar-press <title>` clicks the toolbar
@@ -173,6 +176,21 @@ import SwitchboardCore
         guard let event = NSEvent.key(.keyDown, key, code: 121, flags: .function, in: target) else { return "no event" }
         NSApp.postEvent(event, atStart: false)
         return "posted"
+      case "escape":
+        guard let window else { return "no window" }
+        guard let event = NSEvent.key(.keyDown, "\u{1B}", code: TerminalWake.escapeCode, in: window) else {
+          return "no event"
+        }
+        NSApp.postEvent(event, atStart: false)
+        return "posted"
+      case "focus":
+        guard let responder = window?.firstResponder else { return "none" }
+        return responder is TerminalView ? "terminal" : "\(type(of: responder))"
+      case "side-panel":
+        guard let id = model.shownSession ?? model.currentInboxItem else { return "no session" }
+        if rest == "open" { model.openSidePanel = id }
+        if rest == "close" { model.closeSidePanel() }
+        return model.openSidePanel == id ? "open" : "closed"
       case "overlay":
         guard let request = model.shortcutsOverlay else { return "hidden" }
         return "shown " + request.areas.map { "\($0)" }.joined(separator: ",")

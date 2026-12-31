@@ -64,8 +64,9 @@
 # and that a drag does not.
 # The links check gives a session two links and a project one session link, one project link, and one link to a
 # claude.ai artifact. In a window 1024 pt wide, it checks through the app's ShellSelfTest commands that the
-# session's side panel lists both links inside the panel, that Remove deletes one, and that the project's Links
-# popover on the Board lists the project link and the session link but not the artifact link.
+# session's side panel starts closed and opens over the terminals without resizing them. It checks that Escape closes
+# the panel, does not reach Claude, and gives the terminal the focus. It also checks that the panel lists both links,
+# that Remove deletes one, and that the project's Links popover on the Board lists the project link and the session link but not the artifact link.
 # The header check selects a session with a long name in a window 1024 pt wide and checks through the app's
 # ShellSelfTest commands that the session's header is at most 80 pt tall, that the window toolbar shows the view
 # picker and the filter outside its overflow menu with their labels, and that the toolbar holds the session's actions
@@ -1396,8 +1397,6 @@ check_links() {
   artifact=$(group_link_id https://claude.ai/artifact/LinksGui1)
   [ -n "$artifact" ] || check=sbd fail "sbd did not list the project's artifact link"
   wait_for 20 links_added || check=sbd fail "sbd did not list every link the shell panes added"
-  # The side panel hides beside an open shell at 1024 pt.
-  sb shell "$a" --close >/dev/null
   shows() { [ "$(app where)" = "$1" ]; }
   # Each anchor is followed by :in or :out, so a name followed by :in is not a prefix of another name.
   all_in() { # <anchors result> <name…>
@@ -1410,20 +1409,51 @@ check_links() {
     result=$(app anchors panel-link- session-side-panel)
     all_in "$result" "panel-link-$rfc" "panel-link-$rfc-remove" "panel-link-$slack" "panel-link-$slack-remove"
   }
-  terminal_shows() { [ "$(app panes)" = 1 ]; }
+  terminals_are() { [ "$(app panes)" = "$1" ]; }
+  terminal_focused() { result=$(app focus); [ "$result" = terminal ]; }
+  panel_is() { result=$(app side-panel); [ "$result" = "$1" ]; }
+  sizes() { sb screen "$a" | grep '^sizes '; }
+  escapes() { sb screen "$a" | sed -n 's/^rx //p' | tr ' ' '\n' | grep -c '^1b$' || true; }
+  # Opens the panel over the terminals and closes it with Escape. Neither changes the Claude terminal's size, and Claude
+  # doesn't get the key.
+  panel_opens_over() { # <where>
+    local before keys
+    app menu Go "Move Focus to Terminal" >/dev/null
+    wait_for 10 terminal_focused || fail "the Claude terminal did not take the focus $1: $result"
+    sleep 1
+    before=$(sizes) keys=$(escapes)
+    # On macOS 26 at 1024 pt the overflow menu can hold the button.
+    [ "$(app toolbar-press "Side Panel")" = "pressed Side Panel" ] || app side-panel open >/dev/null
+    wait_for 5 panel_is open || app side-panel open >/dev/null
+    wait_for 10 panel_lists || fail "the side panel does not list both links of $a inside it $1: $result"
+    app escape >/dev/null
+    wait_for 10 panel_is closed || fail "Escape did not close the side panel $1"
+    wait_for 10 terminal_focused || fail "the terminal does not have the focus after Escape $1: $result"
+    sleep 1
+    [ "$(sizes)" = "$before" ] || fail "the side panel resized the Claude terminal $1: $before, then $(sizes)"
+    [ "$(escapes)" = "$keys" ] || fail "Claude got the Escape that closed the side panel $1"
+    # The next Escape is Claude's.
+    app escape >/dev/null
+    escape_arrived() { [ "$(escapes)" -gt "$keys" ]; }
+    wait_for 10 escape_arrived || fail "Claude did not get an Escape while the side panel was closed $1"
+  }
   only_link_left() { [ "$(sb get "$a" --json | jq -c '[.links[]?.id]')" = "[\"$1\"]" ]; }
 
-  # A launch argument shows the side panel for this run only, whatever the user's saved setting is.
+  # The panel starts closed in a narrow window, whatever the setting for a wide one is.
   SB_SELECT="$a" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" -sessionSidePanel YES >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 shows "session(\"$a\")" || fail "the app did not select $a: $(app where)"
-  # The Claude terminal takes its width once it attaches, so the side panel is measured after that.
-  wait_for 30 terminal_shows || fail "the app did not show the Claude terminal of $a: $(app panes) panes"
+  wait_for 30 terminals_are 2 || fail "the app did not show both terminals of $a: $(app panes) panes"
   pinned
-  app snapshot "$shots/side-panel.png" >/dev/null
+  [ "$(app anchors session-side-panel)" = none ] || fail "the side panel is open before a click at 1024 pt"
+  panel_opens_over "beside an open shell"
+  sb shell "$a" --close >/dev/null
+  wait_for 30 terminals_are 1 || fail "the app still shows the closed shell of $a: $(app panes) panes"
+  panel_opens_over "with the shell closed"
+  app side-panel open >/dev/null
   wait_for 10 panel_lists || fail "the side panel does not list both links of $a inside it: $result"
-  # A terminal wider than the space beside the panel would report more columns here than the pane shows.
-  echo "links: the Claude terminal's sizes beside the side panel: $(sb screen "$a" | grep '^sizes ')"
+  app snapshot "$shots/side-panel.png" >/dev/null
+  echo "links: the Claude terminal's sizes under the side panel: $(sizes)"
   wait_for 10 clicked "panel-link-$rfc-remove" || fail "the app could not click Remove on $rfc: $result"
   wait_for 10 only_link_left "$slack" || fail "Remove did not delete only $rfc: $(sb get "$a" --json | jq -c '.links')"
   app width restore >/dev/null
@@ -1451,7 +1481,7 @@ check_links() {
   app width restore >/dev/null
   end_app
   save_shots
-  echo "ok: links (side panel rows and Remove, the project's Links popover, 1024 pt)"
+  echo "ok: links (the side panel over the terminals, its rows and Remove, Escape, the project's Links popover, 1024 pt)"
 }
 
 if wants links; then check_links; fi
@@ -1463,7 +1493,7 @@ check_header() {
   echo "Checking the session header's height and the session's toolbar items…"
   new_session "Typo-tolerant search with rate-limit headers for the public flags API v2"
   s=$session
-  # The side panel hides beside an open shell at 1024 pt.
+  # The checks below count one terminal.
   sb shell "$s" --close >/dev/null
   shows() { [ "$(app where)" = "$1" ]; }
   terminal_shows() { [ "$(app panes)" = 1 ]; }
@@ -1532,7 +1562,7 @@ check_header() {
     wait_for 10 shows "$2" || fail "Show $1 did not show it: $(app where)"
   }
 
-  SB_SELECT="$s" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" -sessionSidePanel YES >>"$shots/app.log" 2>&1 &
+  SB_SELECT="$s" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 shows "session(\"$s\")" || fail "the app did not select $s: $(app where)"
   # On macOS 26 the split view widens once the Claude terminal attaches, so the header is measured after that.
@@ -1818,7 +1848,7 @@ check_stack() {
   # The header check's long name, so the chip has to fit beside it.
   new_session "Typo-tolerant search with rate-limit headers for the public flags API v2" "$home/stack-a"
   a=$session
-  # The side panel hides beside an open shell at 1024 pt.
+  # The checks below count one terminal.
   sb shell "$a" --close >/dev/null
   new_session stack-b "$home/stack-b"
   b=$session
@@ -1992,7 +2022,7 @@ check_codex() {
   [ -n "$codex" ] && [ "$codex" != null ] || check=sbd fail "sb new --account codex-gui returned no session id"
   codex_live() { sb get "$codex" --json | jq -e '.agent == "codex" and .live' >/dev/null; }
   wait_for 30 codex_live || check=sbd fail "the Codex session did not start: $(sb get "$codex" --json | jq -c '{agent, live, account}')"
-  # The side panel hides beside an open shell at 1024 pt.
+  # The checks below count one terminal.
   sb shell "$codex" --close >/dev/null 2>&1 || true
   group=$(sb group add codex-gui-group "$codex" --json | jq -r '.id')
   sb group account "$group" codex-gui >/dev/null || check=sbd fail "sbd refused codex-gui for a group of one Codex session"

@@ -122,7 +122,7 @@ private struct MarkdownBlocksView: View {
           }
         }
         .padding(8)
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Surface.chip))
       }
       .scrollIndicators(.visible)
     case .rule:
@@ -385,6 +385,6 @@ struct MarkdownCodeBlock: View {
       Text(verbatim: text).font(.callout.monospaced()).padding(8).fixedSize(horizontal: true, vertical: true)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
+    .background(RoundedRectangle(cornerRadius: 6).fill(Surface.chip))
   }
 }

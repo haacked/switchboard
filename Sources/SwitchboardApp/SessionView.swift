@@ -94,12 +94,14 @@ struct SessionStrips: View {
 struct SessionView: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
-  /// False in the Inbox, whose detail draws the header above this view.
+  /// False in the Inbox, whose detail draws the header above this view. The Inbox also stores apart whether the side
+  /// panel shows beside its content.
   var showsHeader = true
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
-  @AppStorage("sessionSidePanel") private var showsSidePanel = true
-  @State private var sidePanelFits = true
+  @AppStorage(SidePanel.sessionKey) private var sessionShowsPanel = true
+  @AppStorage(SidePanel.inboxKey) private var inboxShowsPanel = false
+  @State private var panelPlacement = SidePanel.Placement.over
 
   var body: some View {
     VStack(spacing: 0) {
@@ -126,8 +128,9 @@ struct SessionView: View {
           ? GroupConversationsColumn.width : 0
       }
       SidePanelSplit(
-        session: session, showsPanel: showsSidePanel, fits: $sidePanelFits,
-        contentMinWidth: { terminals + columnWidth($0) }
+        session: session, showsBeside: showsPanelBeside.wrappedValue, placement: $panelPlacement,
+        contentMinWidth: { terminals + columnWidth($0) },
+        focusContent: { if connection.terminals != nil { model.terminalFocus = session.id } }
       ) { width, besidePanel in
         let column = columnWidth(width)
         let columnFits = column > 0
@@ -199,11 +202,15 @@ struct SessionView: View {
     .toolbar {
       SessionToolbarItems(
         model: model, session: session,
-        sidePanel: SidePanelToggle(fits: sidePanelFits, showsPanel: $showsSidePanel), requestRemoval: requestRemoval)
+        sidePanel: SidePanelToggle(
+          model: model, session: session.id, placement: panelPlacement, showsBeside: showsPanelBeside),
+        requestRemoval: requestRemoval)
     }
     .sheet(item: $ui.removal) { removeSheet($0) }
     .referenceRepo(session)
   }
+
+  private var showsPanelBeside: Binding<Bool> { showsHeader ? $sessionShowsPanel : $inboxShowsPanel }
 
   /// The Claude terminal and the shell, or the text that stands in for them.
   @ViewBuilder private var terminalArea: some View {
