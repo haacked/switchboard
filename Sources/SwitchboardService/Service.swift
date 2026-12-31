@@ -2014,17 +2014,17 @@ public final class Service {
     if let reason = refusal(dir, false) { throw APIError(reason) }
     let exists = try branchExists(path, branch, at: site)
     if exists, args.item != nil { throw taken }
-    let made = exists ? nil : try makeBranch(branch, base: args.base, in: path, at: site)
+    if !exists { try makeBranch(branch, base: args.base, in: path, at: site) }
     do {
       try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
       _ = try gitOutput(path, ["worktree", "add", dir, branch], at: site, limit: .unlimited)
     } catch {
-      if !exists { deleteNewBranch(branch, in: path, at: site, madeAt: made) }
+      if !exists { deleteNewBranch(branch, in: path, at: site) }
       throw error
     }
     if let reason = refusal(dir, false) {
       _ = try? gitOutput(path, ["worktree", "remove", "--force", dir], at: site, limit: .unlimited)
-      if !exists { deleteNewBranch(branch, in: path, at: site, madeAt: made) }
+      if !exists { deleteNewBranch(branch, in: path, at: site) }
       throw APIError(reason)
     }
     return (dir, branch, repo)
@@ -2040,9 +2040,9 @@ public final class Service {
     var lockedBySupacode = false
   }
 
-  func worktreeEntries(_ repo: String, at site: any SessionSite, limit: GitLimit = .read) throws -> [WorktreeEntry] {
+  func worktreeEntries(_ repo: String, at site: any SessionSite) throws -> [WorktreeEntry] {
     var entries: [WorktreeEntry] = []
-    for line in try gitOutput(repo, ["worktree", "list", "--porcelain", "-z"], at: site, limit: limit).split(
+    for line in try gitOutput(repo, ["worktree", "list", "--porcelain", "-z"], at: site).split(
       separator: "\0", omittingEmptySubsequences: true)
     {
       if line.hasPrefix("worktree ") {
@@ -4346,9 +4346,9 @@ public final class Service {
   /// Throws when a worktree other than the one at `path` has the branch checked out.
   /// Deleting the ref of a checked-out branch breaks that worktree.
   func requireNotCheckedOut(
-    _ repo: String, _ branch: String, ignoring path: String? = nil, at site: any SessionSite, limit: GitLimit = .read
+    _ repo: String, _ branch: String, ignoring path: String? = nil, at site: any SessionSite
   ) throws {
-    let checkedOut = try worktreeEntries(repo, at: site, limit: limit).contains { entry in
+    let checkedOut = try worktreeEntries(repo, at: site).contains { entry in
       try entry.branch == branch && !(path.map { try site.samePath(entry.path, $0) } ?? false)
     }
     guard !checkedOut else { throw APIError("\(branch) is checked out in a worktree.") }

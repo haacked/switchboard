@@ -7,8 +7,8 @@ import Testing
 private typealias Step = (argument: String, run: () throws -> Void)
 
 /// This Mac with another git that holds a repo's config lock. The lock goes away after `releaseAfter` git commands
-/// met it, or stays when that is nil. `before` runs once, before the first command that has its argument, and `after`
-/// once, after that command. `ran` gets the arguments of each command that ran, and whether it met the lock. A command
+/// met it, or stays when that is nil. Each step of `before` runs once, before the first command that has its argument
+/// and follows the step before it. `after` runs once, after the first command that has its argument. `ran` gets the arguments of each command that ran, and whether it met the lock. A command
 /// that has the argument `failing` does not run, and fails as git does on a full disk.
 private final class LockedConfigMachine: WrappingMachine, @unchecked Sendable {
   let base: any Machine
@@ -16,13 +16,13 @@ private final class LockedConfigMachine: WrappingMachine, @unchecked Sendable {
   private let releaseAfter: Int?
   private let lock = NSLock()
   private var met = 0
-  private var before: Step?
+  private var before: [Step]
   private var after: Step?
   private let ran: (_ args: [String], _ metLock: Bool) -> Void
   private let failing: String?
 
   init(
-    base: any Machine, lockFile: String, releaseAfter: Int?, before: Step?, after: Step?, failing: String?,
+    base: any Machine, lockFile: String, releaseAfter: Int?, before: [Step], after: Step?, failing: String?,
     ran: @escaping (_ args: [String], _ metLock: Bool) -> Void
   ) {
     self.failing = failing
@@ -38,8 +38,8 @@ private final class LockedConfigMachine: WrappingMachine, @unchecked Sendable {
     _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> CommandResult {
     try lock.withLock {
-      guard let step = before, args.contains(step.argument) else { return }
-      before = nil
+      guard let step = before.first, args.contains(step.argument) else { return }
+      before.removeFirst()
       try step.run()
     }
     if let failing, args.contains(failing) {
@@ -109,14 +109,10 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     case nothing, movesTheBranch, switchesHead
   }
 
-  /// When another process moves a new branch whose start then fails.
-  enum Move: CaseIterable {
-    case afterGitMadeIt, beforeSbdDeletesIt
-  }
-
   /// Why a branch stays that sbd was to delete.
   enum Kept: CaseIterable {
-    case branchRefAtAnotherCommit, newBranchAtAnotherCommit, newBranchAtAnUnknownCommit, newBranchCheckedOut
+    case branchRefAtAnotherCommit, newBranchAtAnotherCommit, newBranchCheckedOut, newBranchInARebase
+    case newBranchCheckedOutRightBeforeTheDeletion
   }
 
   /// How a start fails after `makeBranch` made the branch.
@@ -131,6 +127,11 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     var start: String
 
     var testDescription: String { "autoSetupMerge=\(merge) autoSetupRebase=\(rebase) start=\(start)" }
+  }
+
+  /// Why sbd can't tell that a branch has only the settings that it restored.
+  enum Unsure: CaseIterable {
+    case firstReadFails, laterReadFails, remoteChangedItsUnicodeForm
   }
 
   /// What `removeBranchConfig` meets.
@@ -190,7 +191,7 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     /// Each command that meets the lock takes `lockedCommandMs` on the scheduler's clock, and each read of a branch's
     /// commit takes `branchReadMs`.
     func site(
-      releaseAfter: Int?, before: Step? = nil, after: Step? = nil, failing: String? = nil, lockedCommandMs: Int64 = 0,
+      releaseAfter: Int?, before: [Step] = [], after: Step? = nil, failing: String? = nil, lockedCommandMs: Int64 = 0,
       branchReadMs: Int64 = 0
     ) -> any SessionSite {
       CheckedSite(
@@ -339,7 +340,8 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     #expect(try b.entries("branch.topic.") == [])
   }
 
-  /// `failing` is an argument of a git command that fails for another reason after git made the branch.
+  /// `failing` is an argument of a git command that fails for another reason after git made the branch. A fetch moves
+  /// `origin/f` right before git makes the branch.
   @Test(
     arguments: [
       ("f", nil, nil), ("f", nil, "--verify"), ("f", nil, "--set-upstream-to=refs/remotes/origin/f"),
@@ -349,11 +351,14 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
   func aLockThatStaysFailsTheStartAndLeavesNoBranch(_ branch: String, _ base: String?, failing: String?) throws {
     let start = (branch: branch, base: base)
     let b = try Bench()
+    let main = try #require(try b.tip("refs/heads/main"))
     try b.lockConfig()
+    let site = b.site(
+      releaseAfter: nil, before: [("branch", { try git(b.repo, "update-ref", "refs/remotes/origin/f", main) })],
+      failing: failing)
 
     let error = #expect(throws: APIError.self) {
-      try b.service.makeBranch(
-        start.branch, base: start.base, in: b.repo, at: b.site(releaseAfter: nil, failing: failing))
+      try b.service.makeBranch(start.branch, base: start.base, in: b.repo, at: site)
     }
 
     if failing == nil {
@@ -363,27 +368,26 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     #expect(try b.entries("remote.origin.fetch") == [Self.everyBranch])
   }
 
-  @Test(arguments: [("f", nil), ("topic", "origin/f")] as [(String, String?)], Move.allCases)
-  func aBranchThatAnotherProcessMovedOutlivesAStartThatFails(_ start: (branch: String, base: String?), _ move: Move)
-    throws
-  {
+  @Test(arguments: [("f", nil), ("topic", "origin/f")] as [(String, String?)])
+  func aBranchThatAnotherProcessMovedDuringTheWaitOutlivesAStartThatFails(_ branch: String, _ base: String?) throws {
     let b = try Bench()
     let other = try #require(try b.tip("refs/heads/main"))
     try b.lockConfig()
-    // sbd lists the worktrees right before it deletes the branch.
-    let after = move == .beforeSbdDeletesIt ? "worktree" : start.base == nil ? "--no-track" : start.branch
-    let moved: Step = (after, { try git(b.repo, "update-ref", "refs/heads/\(start.branch)", other) })
+    let moved: Step = (
+      "--set-upstream-to=refs/remotes/origin/f", { try git(b.repo, "update-ref", "refs/heads/\(branch)", other) }
+    )
 
     let error = #expect(throws: APIError.self) {
-      try b.service.makeBranch(start.branch, base: start.base, in: b.repo, at: b.site(releaseAfter: nil, after: moved))
+      try b.service.makeBranch(branch, base: base, in: b.repo, at: b.site(releaseAfter: nil, after: moved))
     }
 
     #expect(error?.description.contains("could not lock config file") == true, "\(String(describing: error))")
-    #expect(try b.tip("refs/heads/\(start.branch)") == other)
+    #expect(try b.tip("refs/heads/\(branch)") == other)
   }
 
   /// A start can fail after `makeBranch` returned. git makes a branch at `main...origin/f` and at `:/first|second`,
-  /// which name no commit that sbd can read before. git on a Mac stores the last row's branch name in composed form.
+  /// which name no ref. git on a Mac stores the last row's branch name in composed form. A fetch moves `origin/f` right
+  /// before git makes the branch.
   @Test(
     arguments: Failure.allCases,
     [
@@ -393,17 +397,24 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
   func aStartThatFailsLaterLeavesNoBranch(_ failure: Failure, _ start: (branch: String, base: String)) throws {
     let b = try Bench()
     if failure == .worktree { try Data().write(to: URL(fileURLWithPath: "\(b.home.path)/trees")) }
+    let main = try #require(try b.tip("refs/heads/main"))
     var asked = 0
+    var made = false
+    let site = b.site(
+      releaseAfter: nil, before: [("branch", { try git(b.repo, "update-ref", "refs/remotes/origin/f", main) })],
+      after: (start.branch, { made = try b.tip("refs/heads/\(start.branch)") != nil }))
 
     #expect(throws: (any Error).self) {
       try b.service.prepareFolder(
-        NewSession(path: b.repo, branch: start.branch, base: start.base), at: b.service.mac
+        NewSession(path: b.repo, branch: start.branch, base: start.base), at: site
       ) { _, _ in
         asked += 1
         return failure == .refusal && asked == 2 ? "no session may start here" : nil
       }
     }
 
+    #expect(made)
+    #expect(asked == (failure == .refusal ? 2 : 1))
     #expect(try b.tip("refs/heads/\(start.branch)") == nil)
     #expect(try b.entries("branch.top") == [])
     #expect(!FileManager.default.fileExists(atPath: "\(b.home.path)/trees/repo/\(start.branch)"))
@@ -497,7 +508,7 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     let b = try Bench()
     let tip = try b.makeTopic()
     let site = b.site(
-      releaseAfter: nil, before: ("--set-upstream-to=refs/remotes/origin/f", { try b.lockConfig() }),
+      releaseAfter: nil, before: [("--set-upstream-to=refs/remotes/origin/f", { try b.lockConfig() })],
       lockedCommandMs: time.ms)
 
     switch write {
@@ -558,32 +569,58 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     let tip = try b.makeTopic()
     try git(b.repo, "config", "--add", "branch.topic.merge", "refs/heads/main")
     let before = try b.entries("branch.topic.")
-    let site = b.site(releaseAfter: 1)
+    let tree = "\(b.home.path)/tree"
+    let addTree = { _ = try git(b.repo, "worktree", "add", "-q", tree, "topic") }
+    let late = kept == .newBranchCheckedOutRightBeforeTheDeletion
+    let site = b.site(releaseAfter: 1, before: late ? [("-D", addTree)] : [])
     let stale = try #require(try b.tip("refs/heads/main"))
-    if kept == .newBranchCheckedOut { try git(b.repo, "worktree", "add", "-q", "\(b.home.path)/tree", "topic") }
+    if kept == .newBranchCheckedOut || kept == .newBranchInARebase { try addTree() }
+    if kept == .newBranchInARebase {
+      // The failed command pauses the rebase, and git then lists the worktree as detached.
+      let rebase = ["-C", tree, "rebase", "-q", "--keep-empty", "--exec", "false", "HEAD~1"]
+      try #require(try runCommand("/usr/bin/git", rebase).status != 0)
+      try #require(try !git(b.repo, "worktree", "list", "--porcelain").contains("branch refs/heads/topic"))
+    }
     if locked { try b.lockConfig() }
 
     switch kept {
     case .branchRefAtAnotherCommit: #expect(throws: APIError.self) { try b.delete(.branchRef, tip: stale, at: site) }
     case .newBranchAtAnotherCommit: try b.delete(.newBranch, tip: stale, at: site)
-    case .newBranchAtAnUnknownCommit: b.service.deleteNewBranch("topic", in: b.repo, at: site, madeAt: nil)
-    case .newBranchCheckedOut: try b.delete(.newBranch, tip: tip, at: site)
+    case .newBranchCheckedOut, .newBranchInARebase, .newBranchCheckedOutRightBeforeTheDeletion:
+      try b.delete(.newBranch, tip: tip, at: site)
     }
 
     #expect(try b.tip("refs/heads/topic") == tip)
     #expect(try b.entries("branch.topic.") == before)
   }
 
-  /// Another process makes the branch again after sbd deleted it. `after` is the command of sbd that it follows.
-  @Test(arguments: Deletion.allCases, [(false, "update-ref"), (true, "--remove-section")])
-  func aBranchMadeAgainAfterTheDeletionKeepsItsSettings(_ how: Deletion, _ row: (locked: Bool, after: String)) throws {
-    let (locked, after) = row
+  /// Another process can replace the new branch with a symbolic ref.
+  @Test func theDeletionOfASymbolicRefLeavesItsTarget() throws {
     let b = try Bench()
     let tip = try b.makeTopic()
-    if locked { try b.lockConfig() }
+    try git(b.repo, "branch", "-q", "--no-track", "other", tip)
+    try git(b.repo, "symbolic-ref", "refs/heads/topic", "refs/heads/other")
+
+    try b.delete(.newBranch, tip: tip, at: b.site(releaseAfter: nil))
+
+    #expect(try b.tip("refs/heads/topic") == nil)
+    #expect(try b.tip("refs/heads/other") == tip)
+  }
+
+  /// Another process makes the branch again after sbd deleted it. `after` is the command of sbd that it follows. The
+  /// config is not locked when `releaseAfter` is nil.
+  @Test(
+    arguments: [
+      (.branchRef, "update-ref", nil), (.branchRef, "--remove-section", 1), (.newBranch, "-D", nil),
+      (.newBranch, "-D", 1), (.newBranch, "--remove-section", 2),
+    ] as [(Deletion, String, Int?)])
+  func aBranchMadeAgainAfterTheDeletionKeepsItsSettings(_ how: Deletion, after: String, releaseAfter: Int?) throws {
+    let b = try Bench()
+    let tip = try b.makeTopic()
+    if releaseAfter != nil { try b.lockConfig() }
     let again: Step = (after, { try git(b.repo, "branch", "-q", "topic", "origin/main") })
 
-    try b.delete(how, tip: tip, at: b.site(releaseAfter: 1, after: again))
+    try b.delete(how, tip: tip, at: b.site(releaseAfter: releaseAfter, after: again))
 
     #expect(!b.isLocked)
     #expect(try b.tip("refs/heads/topic") == b.tip("refs/remotes/origin/main"))
@@ -633,7 +670,7 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     )
 
     let site = b.site(
-      releaseAfter: releaseAfter, before: locksAgain ? ("--add", { try b.lockConfig() }) : nil,
+      releaseAfter: releaseAfter, before: locksAgain ? [("--add", { try b.lockConfig() })] : [],
       after: newUpstream ? configure : nil)
     try b.service.removeWorktree(b.repo, tree, at: site)
 
@@ -644,5 +681,67 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     let restored = settingsStayed || releaseAfter != nil ? before : []
     #expect(after.filter { !other.contains($0) } == (newUpstream ? Bench.upstream(of: "topic", at: "main") : restored))
     #expect(after.filter(other.contains) == other)
+  }
+
+  /// The first setting is restored in the last row, and the second one then meets the lock.
+  @Test(arguments: Unsure.allCases)
+  func aRestoreStopsWhenTheBranchCanHaveOtherSettings(_ unsure: Unsure) throws {
+    let b = try Bench()
+    let tree = "\(b.home.path)/tree"
+    _ = try b.makeTopic()
+    if unsure == .remoteChangedItsUnicodeForm { try git(b.repo, "config", "branch.topic.remote", "caf\u{e9}") }
+    try git(b.repo, "worktree", "add", "-q", tree, "topic")
+    try git(b.repo, "worktree", "lock", "--reason", #"{"owner":"supacode"}"#, tree)
+    try writeStub(
+      b.supacode,
+      """
+      set -e
+      cd '\(b.repo)'
+      /usr/bin/git worktree unlock '\(tree)'
+      /usr/bin/git worktree remove '\(tree)'
+      /usr/bin/git branch -q -D topic
+      """)
+    let lock: Step = ("--add", { try b.lockConfig() })
+    let unlock = { try FileManager.default.removeItem(atPath: b.lockFile) }
+    let steps: [Step] =
+      switch unsure {
+      case .firstReadFails: [("update-ref", {}), ("--list", { throw APIError("the host is gone") })]
+      case .laterReadFails:
+        [
+          lock,
+          (
+            "--list",
+            {
+              try unlock()
+              try git(b.repo, "branch", "-q", "--set-upstream-to=origin/main", "topic")
+              throw APIError("the host is gone")
+            }
+          ),
+        ]
+      case .remoteChangedItsUnicodeForm:
+        [
+          ("--add", {}), lock,
+          (
+            "--list",
+            {
+              try unlock()
+              let file = "\(b.repo)/.git/config"
+              let text = try String(contentsOfFile: file, encoding: .utf8)
+              try text.replacingOccurrences(of: "\u{e9}", with: "e\u{301}")
+                .write(toFile: file, atomically: true, encoding: .utf8)
+            }
+          ),
+        ]
+      }
+
+    try b.service.removeWorktree(b.repo, tree, at: b.site(releaseAfter: nil, before: steps))
+
+    let expected =
+      switch unsure {
+      case .firstReadFails: [String]()
+      case .laterReadFails: Bench.upstream(of: "topic", at: "main")
+      case .remoteChangedItsUnicodeForm: ["branch.topic.remote=cafe\u{301}"]
+      }
+    #expect(try b.entries("branch.topic.") == expected)
   }
 }
