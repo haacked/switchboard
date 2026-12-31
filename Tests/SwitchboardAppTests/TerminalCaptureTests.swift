@@ -2000,8 +2000,10 @@ enum CaptureKeyMode: CaseIterable {
       for text in texts { #expect(reachesTerminal(text)) }
 
       #expect(dismiss.press())
-      RunLoop.current.run(until: Date().addingTimeInterval(0.2))
-      host.layoutSubtreeIfNeeded()
+      await settle {
+        host.layoutSubtreeIfNeeded()
+        return reachesTerminal(button)
+      }
 
       #expect(store.kept["a"] == nil)
       #expect(reachesTerminal(button))
