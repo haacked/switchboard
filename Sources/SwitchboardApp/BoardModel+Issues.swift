@@ -142,12 +142,12 @@ extension BoardModel {
 
   /// Starts the issue with `preset`, or with `issuePreset`, in `issueGroup`, and remembers the preset for the next
   /// Start. The Start button and Return in the list both call it.
-  func startIssue(_ row: ListedIssue, preset: IssuePreset? = nil, path: String? = nil) {
+  func startIssue(_ row: ListedIssue, preset: IssuePreset? = nil, on target: StartTarget = .mac(folder: nil)) {
     guard row.bucket != .workedOn, let preset = preset ?? issuePreset, startsOnGitHub(row), beginStart(row.id) else {
       return
     }
     rememberPreset(preset)
-    sendStart(row, preset: preset.name, path: path)
+    sendStart(row, preset: preset.name, on: target)
   }
 
   /// Clones the issue's repository into the first repo root, then starts the issue there.
@@ -155,7 +155,7 @@ extension BoardModel {
     guard let preset = issuePreset, startsOnGitHub(row), beginStart(row.id) else { return }
     perform(
       "issues-clone", ["repo": .string(row.issue.repo)], on: issueWork,
-      then: { result in self.sendStart(row, preset: preset.name, path: result["path"]?.string) },
+      then: { result in self.sendStart(row, preset: preset.name, on: .mac(folder: result["path"]?.string)) },
       failed: {
         self.startingIssues.remove(row.id)
         self.issueErrors[row.id] = "\($0)"
@@ -183,11 +183,12 @@ extension BoardModel {
   }
 
   /// On success the focus moves to the next issue and the view offers to open the session.
-  private func sendStart(_ row: ListedIssue, preset: String, path: String?) {
+  private func sendStart(_ row: ListedIssue, preset: String, on target: StartTarget) {
     let id = row.id
-    var args: [String: JSON] = ["issue": .string(row.issue.ref), "preset": .string(preset)]
+    var args = target.args
+    args["issue"] = .string(row.issue.ref)
+    args["preset"] = .string(preset)
     if let group = issueGroup(row) { args["group"] = .string(group) }
-    if let path { args["path"] = .string(path) }
     let next = ListStep.step(issueOrder, from: id, by: 1, wrap: false)
     perform(
       "issues-start", args, on: issueWork,

@@ -242,8 +242,8 @@ extension Service {
     switch candidate {
     case .issue(let issue):
       return try startIssueSession(
-        issue, prompt: IssuePreset(name: "topup", prompt: gate.template).prompt(for: issue), group: gate.group,
-        path: nil, manualMode: false)
+        issue, preset: IssuePreset(name: "topup", prompt: gate.template), group: gate.group, on: .mac(path: nil),
+        manualMode: false)
     case .followup(let id, _):
       return try startFollowup(["session": .string(id)])
     }

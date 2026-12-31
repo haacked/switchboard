@@ -386,7 +386,7 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
 
   @Test func startWithAChosenFolderSendsItsPath() async {
     let sent = await firstRequest { model in
-      model.startIssue(rows[0], preset: IssuePreset(name: "plain", prompt: ""), path: "/tmp/ledger")
+      model.startIssue(rows[0], preset: IssuePreset(name: "plain", prompt: ""), on: .mac(folder: "/tmp/ledger"))
     }
     #expect(sent.args == ["issue": "acme/ledger#1", "preset": "plain", "path": "/tmp/ledger"])
   }

@@ -207,33 +207,36 @@ extension Service {
       (try cachedIssue(args["issue"]?.string ?? ""), issueSettings.allPresets, issueSettings.startPreset)
     }
     let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: presets) } ?? startPreset
-    return try startIssue(issue, preset: preset, group: args["group"]?.string, path: args["path"]?.string)
+    let target = StartTarget.mac(path: args["path"]?.string)
+    return try startIssue(issue, preset: preset, group: args["group"]?.string, on: target)
   }
 
   /// Starts a session on the issue: a worktree on `<branchPrefix><number>-<slug>` in the repository's checkout, the
   /// session's issue set to the issue, and the preset's prompt as its first message. An issue that the viewer or a
   /// teammate didn't write starts its session in manual mode. It runs off the state queue.
-  func startIssue(_ issue: InboxIssue, preset: IssuePreset, group: String?, path: String?) throws -> SessionSummary {
+  func startIssue(
+    _ issue: InboxIssue, preset: IssuePreset, group: String?, on target: StartTarget
+  ) throws -> SessionSummary {
     let trusted = queue.sync { trustsIssue(issue) }
-    return try startIssueSession(
-      issue, prompt: preset.prompt(for: issue), group: group, path: path, manualMode: !trusted)
+    return try startIssueSession(issue, preset: preset, group: group, on: target, manualMode: !trusted)
   }
 
   /// Whether the viewer or a teammate wrote the issue. It runs on the state queue.
   func trustsIssue(_ issue: InboxIssue) -> Bool { issueCache.inbox(team: issueSettings.team).trusts(issue) }
 
-  /// Makes a session on `issue`: a worktree on `<branchPrefix><number>-<slug>` in `path`, or in the repository's
-  /// checkout when `path` is nil, with the session's issue set to the issue. It runs off the state queue.
+  /// Makes a session on `issue`: a worktree on `<branchPrefix><number>-<slug>` in the target's checkout, with the
+  /// preset's prompt and the session's issue set to the issue. It runs off the state queue.
   func startIssueSession(
-    _ issue: InboxIssue, prompt: String, group: String?, path: String?, manualMode: Bool
+    _ issue: InboxIssue, preset: IssuePreset, group: String?, on target: StartTarget, manualMode: Bool
   ) throws -> SessionSummary {
     guard issue.host == nil else { throw APIError(Issues.gitlabStartRefusal) }
-    let branch = issue.branch(prefix: config.branchPrefix)
-    let repo = try worktreeCheckout(of: issue.repo, path: path, branch: branch)
-    return try newSession(
-      NewSession(
-        path: repo, branch: branch, name: issueSessionName(issue),
-        worktree: true, prompt: prompt, group: group, manualMode: manualMode ? true : nil, issue: issue.issueRef))
+    var request = NewSession(
+      path: "", branch: issue.branch(prefix: config.branchPrefix), name: issueSessionName(issue), worktree: true,
+      prompt: preset.prompt(for: issue), group: group, manualMode: manualMode ? true : nil, issue: issue.issueRef)
+    var use: SiteKey?
+    defer { endSiteUse(use) }
+    try place(&request, on: target, of: issue.repo, noun: "issue", use: &use)
+    return try newSession(request)
   }
 
   /// The checkout that a new worktree on `branch` starts from: `path` when it has a remote on github.com for

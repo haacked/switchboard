@@ -287,7 +287,7 @@ struct IssueStart: View {
         StartRefusal(error: error, repo: row.issue.repo) {
           model.cloneAndStart(row)
         } start: {
-          model.startIssue(row, path: $0)
+          model.startIssue(row, on: .mac(folder: $0))
         }
       }
     }
