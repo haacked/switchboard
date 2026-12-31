@@ -153,6 +153,17 @@ extension Service {
     throw HostUnread(hostName: host, why: "it has not answered a read of its panes yet")
   }
 
+  /// Where the session's claude is, for a caller that has run `requireRead` and `requireFolder`. The host can become
+  /// unread during the check of the folder, and this then throws `HostUnread`. Setup runs off the state queue, so a
+  /// second look at the host could find it read again.
+  func claudeStateAfterFolderCheck(_ id: String) throws -> ClaudeState {
+    let state = claudeState(id)
+    if state == .unknown, let host = entries[id]?.session.host {
+      throw HostUnread(hostName: host, why: "sbd lost its read of the host after the check of the folder of \(id)")
+    }
+    return state
+  }
+
   /// The session's pane, from the snapshot of the session's site.
   func paneRow(_ id: String, _ pane: Pane) -> PaneRow? { snapshot(of: id)?.panes[paneName(id, pane)] }
 
