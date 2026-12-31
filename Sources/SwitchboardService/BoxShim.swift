@@ -29,7 +29,6 @@ enum BoxShim {
     import json
     import os
     import re
-    import select
     import socket
     import stat
     import sys
@@ -287,11 +286,12 @@ enum BoxShim {
         return [word for word in argv[1:] if not word.startswith("--")][:1] == ["set"]
 
 
-    def read_answer(connection):
-        """The bytes of one line, without the newline, or None when the connection ends first."""
+    def read_answer(receive):
+        """The bytes of one line that the calls of receive return, without the newline, or None when the connection
+        ends first."""
         chunks = []
         while True:
-            more = connection.recv(1 << 20)
+            more = receive()
             if not more:
                 return None
             end = more.find(b"\n")
@@ -352,15 +352,25 @@ enum BoxShim {
         arrives. The command may have run then. It reads only the answer that sbd writes: a status from 0 to 255,
         both streams, and a boolean `interrupted`, which an older sbd leaves out.
         """
-        connection.settimeout(CLI_ANSWER_SECONDS)
-        connection.sendall(request)
-        # Python can miss a signal that arrives just before a read blocks, and runs the handler only when the read ends.
-        # So each wait is short.
-        deadline = time.monotonic() + CLI_ANSWER_SECONDS
-        while not select.select([connection], [], [], 1)[0]:
-            if time.monotonic() > deadline:
-                raise socket.timeout("timed out")
-        line = read_answer(connection)
+        # Python can miss a signal that arrives just before a call blocks, and runs the handler only when the call ends.
+        # So each wait for sbd is short.
+        connection.settimeout(1)
+
+        def patient(call, argument):
+            """The call's result. It repeats a call that times out, for at most CLI_ANSWER_SECONDS."""
+            deadline = time.monotonic() + CLI_ANSWER_SECONDS
+            while True:
+                try:
+                    return call(argument)
+                except socket.timeout:
+                    if time.monotonic() > deadline:
+                        raise
+
+        left = memoryview(request)
+        while left:
+            # sendall doesn't tell how much it sent before a timeout.
+            left = left[patient(connection.send, left):]
+        line = read_answer(lambda: patient(connection.recv, 1 << 20))
         if line is None:
             raise RuntimeError("Switchboard on the Mac closed the connection before it answered")
         answer = json.loads(line.decode("utf-8"))
@@ -387,33 +397,52 @@ enum BoxShim {
     def print_on_signal(text):
         """Makes Ctrl-C, and each signal that ends the shim by default, print a line and the text before the shim ends.
 
-        The shim ends at most HINT_SECONDS after the first of them, even when nothing reads stderr. Ctrl-C exits 1,
-        and another signal ends the shim as that signal. It returns each signal that it handles with the action that
-        the signal had. It leaves a signal that the shim inherited as ignored, as from nohup.
+        The first of them prints, and the shim ends at most HINT_SECONDS after it, even when nothing reads stderr.
+        Ctrl-C exits 1, and another signal ends the shim as that signal. It returns each signal that it handles with
+        the action that the signal had. It leaves a signal that the shim inherited as ignored, as from nohup.
         """
         # A hook runs on each tool call and skips this import.
         import signal
 
-        deadlines = []
+        first = []
+
+        def finish():
+            if first[0] == signal.SIGINT:
+                os._exit(1)
+            signal.signal(first[0], signal.SIG_DFL)
+            os.kill(os.getpid(), first[0])
 
         def end(number, frame):
-            interrupt = number == signal.SIGINT
-            name = "KeyboardInterrupt" if interrupt else "ended by %s" % signal.Signals(number).name
-            deadlines.append(time.monotonic() + HINT_SECONDS)
+            # A handler inside the handler of each earlier signal would use up the stack.
+            if first:
+                return
+            first.append(number)
+            name = "KeyboardInterrupt" if number == signal.SIGINT else "ended by %s" % signal.Signals(number).name
+            left = ("sb: %s\n%s" % (name, text)).encode("utf-8")
+            # A write to a full stderr that nothing reads never returns, so the timer ends it.
+            # Python can miss a signal that arrives just before the write blocks, so the timer repeats.
+            deadline = time.monotonic() + HINT_SECONDS
+
+            def expire(*ignored):
+                # Another process can send SIGALRM too.
+                if time.monotonic() >= deadline:
+                    finish()
+
+            signal.signal(signal.SIGALRM, expire)
+            # The shim can inherit a mask that blocks the timer's signal.
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, [signal.SIGALRM])
+            signal.setitimer(signal.ITIMER_REAL, HINT_SECONDS, 0.1)
             # The signal can arrive during a write to sys.stderr, which refuses a second write then.
-            # A write to a full stderr that nothing reads never returns, so this waits for room first.
-            # A later signal interrupts the wait and prints its own hint, but it doesn't move the first deadline.
+            # With stderr closed, descriptor 2 can be the socket to sbd.
             try:
-                left = max(0, deadlines[0] - time.monotonic())
-                # With stderr closed, descriptor 2 can be the socket to sbd.
-                if sys.stderr is not None and select.select([], [2], [], left)[1]:
-                    os.write(2, ("sb: %s\n%s" % (name, text)).encode("utf-8"))
-            except (OSError, ValueError):
+                while left and sys.stderr is not None:
+                    try:
+                        left = left[os.write(2, left):]
+                    except BlockingIOError:
+                        time.sleep(0.05)
+            except OSError:
                 pass
-            if interrupt:
-                os._exit(1)
-            signal.signal(number, signal.SIG_DFL)
-            os.kill(os.getpid(), number)
+            finish()
 
         numbers = (signal.SIGHUP, signal.SIGQUIT, signal.SIGALRM, signal.SIGTERM, signal.SIGUSR1, signal.SIGUSR2)
         actions = {number: signal.SIG_DFL for number in numbers}
