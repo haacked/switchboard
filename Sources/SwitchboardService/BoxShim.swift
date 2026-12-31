@@ -407,7 +407,8 @@ enum BoxShim {
     def send_new(connection, request, request_id):
         """Sends a `new` with the id that the shim picked, writes the answer, and returns the exit status.
 
-        It prints the id when the session may exist and the shim did not write a complete answer.
+        It prints the id when it can't read an answer, when sbd marks the answer as interrupted, and when a signal
+        arrives before the answer is written. A failed write of an unmarked answer prints no id.
         """
         import signal
 
@@ -415,23 +416,26 @@ enum BoxShim {
         advice = (
             "sb: the session may exist. To try again without making a second one, add --request-id %s to the same "
             "command\n" % request_id)
-        interrupted = True
+        outcome_unknown = True
         handled = print_on_signal(advice)
         try:
-            status, stdout, stderr, interrupted = exchange(connection, request)
+            status, stdout, stderr, outcome_unknown = exchange(connection, request)
             write_streams(stdout, stderr)
-            if interrupted:
+            if outcome_unknown:
                 sys.stderr.write(advice)
+                sys.stderr.flush()
             return status
         except Refused:
             raise
         except BaseException as error:
             # sbd answered with the outcome, and only the write of the answer failed.
-            if not interrupted and not isinstance(error, KeyboardInterrupt):
+            if not outcome_unknown and not isinstance(error, KeyboardInterrupt):
                 raise
             sys.stderr.write("sb: %s\n%s" % (message(error), advice))
+            sys.stderr.flush()
             return 1
         finally:
+            # Python before 3.9 buffers a piped stderr, so each hint above is flushed before the default action is back.
             for number in handled:
                 signal.signal(number, signal.SIG_DFL)
 

@@ -81,7 +81,8 @@ private final class ShimRun {
   func signalThatEnded(_ shim: pid_t) -> Int32? {
     if process.terminationReason == .uncaughtSignal { return process.terminationStatus }
     // A launcher that ran the shim as its child exits with 128 plus the signal.
-    return shim == process.processIdentifier ? nil : process.terminationStatus - 128
+    let status = process.terminationStatus
+    return shim != process.processIdentifier && status > 128 ? status - 128 : nil
   }
 
   func end() {
@@ -1357,6 +1358,32 @@ private let defaultSignals = """
       #expect(run.signalThatEnded(shim) == signal.value, "status \(result.status)")
       #expect(!stderr.contains("ended by"), "\(stderr)")
       #expect(!stderr.contains("--request-id"), "\(stderr)")
+    }
+  }
+
+  /// Python before 3.9 doesn't flush a piped stderr at the end of each line. The shim waits for its child after it
+  /// printed the hint, so the test ends it there.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [cliAnswer(status: 1, stderr: Data("sb: why it ended\n".utf8), interrupted: true), "not an answer"])
+  func aSignalAfterTheHintDoesNotLoseItInABufferedStderr(answer: String) throws {
+    try withBench { b in
+      let run = try b.cli(
+        ["new", "~/repo"],
+        after: defaultSignals + "\n" + b.pausing(at: "subprocess.Popen.wait")
+          + "\nimport sys\nsys.stderr.reconfigure(line_buffering=False)")
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
+      let shim = try b.shimPid()
+
+      try b.answer(fd, answer)
+      try #require(b.waitForPause(), "the shim did not wait for its child")
+      try #require(kill(shim, SIGTERM) == 0)
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after SIGTERM")
+
+      #expect(run.signalThatEnded(shim) == SIGTERM, "status \(result.status)")
+      #expect(hintedId(result.stderr) == sent, "\(String(decoding: result.stderr, as: UTF8.self))")
     }
   }
 
