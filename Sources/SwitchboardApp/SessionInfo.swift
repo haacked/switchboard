@@ -1,30 +1,18 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The facts about a session that the session header and a card's Details show.
+/// The facts and the problems of a session that its header shows, and the PR that a card's Details shows.
 struct SessionInfo {
   let session: SessionSummary
 
   struct Fact: Equatable {
     enum Kind: Hashable {
-      case host, agent, account
-      case repo, pr, head, stack, codeOwners, issue, item, branch, folder, commits
+      /// How the session runs.
+      case agent, account, project
+      /// What the session works on, and where.
+      case repo, host, branch, folder, commits, pr, head, stack, codeOwners, issue, item
 
-      /// Whether the fact says where the session works. Every other fact is about its PR, issue, or work item.
-      var isPlace: Bool {
-        switch self {
-        case .repo, .branch, .folder, .commits: true
-        case .host, .agent, .account, .pr, .head, .stack, .codeOwners, .issue, .item: false
-        }
-      }
-
-      /// Whether the fact is about the PR before it, so no dot divides the two.
-      var continuesPR: Bool {
-        switch self {
-        case .head, .stack, .codeOwners: true
-        case .host, .agent, .account, .repo, .pr, .issue, .item, .branch, .folder, .commits: false
-        }
-      }
+      var isRun: Bool { [.agent, .account, .project].contains(self) }
     }
     var kind: Kind
     var text: String
@@ -37,30 +25,37 @@ struct SessionInfo {
     var url: URL?
   }
 
-  /// How the session runs: its host, whether its agent runs and in which permission mode, and its account.
+  /// How the session runs: its agent's permission mode, its account, and its project.
   var runFacts: [Fact] {
     var facts: [Fact] = []
-    if let host = HostBadge.shown(session) { facts.append(Fact(kind: .host, text: host.place, help: host.help)) }
-    if session.runsClaude {
-      let caption = SessionHeaderLine.caption(for: session)
-      facts.append(Fact(kind: .agent, text: caption, help: caption))
+    if session.runsClaude, let mode = SessionHeaderLine.mode(for: session) {
+      facts.append(Fact(kind: .agent, text: mode, help: SessionHeaderLine.caption(for: session)))
     }
     if session.kind.offersAccountAndServers, let folder = session.account {
-      facts.append(
-        Fact(
-          kind: .account, text: Account.name(ofFolder: folder), help: SessionAccountControl.help(session, moves: false))
-      )
+      let help = SessionAccountControl.help(session, moves: false)
+      facts.append(Fact(kind: .account, text: Account.name(ofFolder: folder), help: help))
+    }
+    if let project = TriageRow.groupLabel(for: session) {
+      facts.append(Fact(kind: .project, text: project, help: "Project: \(project)"))
     }
     return facts
   }
 
-  /// The repo, the PR, the issue, the work item, the branch, and the branch's commit counts, in that order. The folder
-  /// shows in place of a missing branch, and names itself in the branch's help otherwise. A session without a folder,
+  /// The repo, the host, the branch and its commit counts, the PR, the issue, and the work item, in that order. The
+  /// folder shows in place of a missing branch, and names itself in the branch's help otherwise. A session without a folder,
   /// such as a docket row, shows none.
   var facts: [Fact] {
     var facts: [Fact] = []
     if let repo = RepoLabels.fullLabel(for: session) {
       facts.append(Fact(kind: .repo, text: RepoLabels.capped(repo), help: "Repo: \(repo)"))
+    }
+    if let host = HostBadge.shown(session) { facts.append(Fact(kind: .host, text: host.place, help: host.help)) }
+    if let branch = session.branch {
+      let folder = session.cwd.isEmpty ? "" : "\nFolder: \(session.cwd)"
+      facts.append(Fact(kind: .branch, text: branch, help: "Branch: \(branch)\(folder)"))
+      if let commits { facts.append(commits) }
+    } else if !session.cwd.isEmpty {
+      facts.append(Fact(kind: .folder, text: session.cwd, help: "Folder: \(session.cwd)"))
     }
     facts += pullRequest
     if let issues = session.issues, !issues.isEmpty {
@@ -72,13 +67,6 @@ struct SessionInfo {
     if let work = session.item?.value {
       let help = ["Work item \(work.id)", work.title].compactMap { $0 }.joined(separator: ": ")
       facts.append(Fact(kind: .item, text: work.id, help: help, url: work.url.flatMap { URL(httpsOnly: $0) }))
-    }
-    if let branch = session.branch {
-      let folder = session.cwd.isEmpty ? "" : "\nFolder: \(session.cwd)"
-      facts.append(Fact(kind: .branch, text: branch, help: "Branch: \(branch)\(folder)"))
-      if let commits { facts.append(commits) }
-    } else if !session.cwd.isEmpty {
-      facts.append(Fact(kind: .folder, text: session.cwd, help: "Folder: \(session.cwd)"))
     }
     return facts
   }

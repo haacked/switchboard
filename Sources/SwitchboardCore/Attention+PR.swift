@@ -103,7 +103,7 @@ extension Attention {
               .changesRequestedUnnamed, ReviewPrompt.values(repo: pr.repo, number: pr.number, url: pr.url)))
         ])
     }
-    if pr.queue == .removed, pr.queueCancelledByUser != true {
+    if pr.queueProblem == .removed {
       let label = pr.queueLabel.map { " (\($0))" } ?? ""
       return Verdict(
         state: .needsYou, reason: "find out why Trunk removed \(n) from its queue\(label)",
@@ -138,7 +138,7 @@ extension Attention {
     case .queue(.unknown):
       return Verdict(state: .needsYou, reason: "check whether Trunk queued \(n); its queue status did not load")
     // Trunk starts testing a submitted PR only after its required checks pass, so a failed one holds the PR there.
-    case .queue(.submitted) where pr.checksFailed && pr.failedChecks?.required.isEmpty == false:
+    case .queue(.submitted) where pr.queueProblem != nil:
       let failed = pr.failedChecks?.failed.map(\.name) ?? []
       let list = failed.joined(separator: ", ")
       return Verdict(

@@ -32,31 +32,31 @@ struct MoveToAccountMenuItems: View {
   }
 }
 
-/// The session header's account, such as `Account: personal`. Its menu moves
-/// the session when it can move.
+/// The session header's account, by its name. Its menu moves the session when it can move.
 struct SessionAccountControl: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
 
   var body: some View {
     if let folder = session.account {
-      let label = GroupAccountMenu.label(folder, accounts: model.accounts, usage: model.usage)
+      let name = GroupAccountMenu.name(folder, accounts: model.accounts, usage: model.usage)
       Group {
         if SessionAccountMenu.shows(session, accounts: model.accounts) {
           Menu {
             MoveToAccountMenuItems(session: session)
           } label: {
-            Text(label)
+            Text(name)
           }
           .menuStyle(.borderlessButton)
           .controlSize(.small)
           .fixedSize()
           .help(Self.help(session, moves: true))
         } else {
-          Text(label).secondaryText().help(Self.help(session, moves: false))
+          Text(name).secondaryText().help(Self.help(session, moves: false))
         }
       }
       .captionFont()
+      .accessibilityLabel("Account: \(name)")
       .accessibilityIdentifier("session-account-\(session.id)")
     }
   }

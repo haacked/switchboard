@@ -5019,7 +5019,12 @@ public final class Service {
     let setupError = s.siteKey.flatMap { sites.site($0)?.setupError }
     let queuedPlace = e.queuedSince != nil && facts.box == nil ? queuedReason(id, onHost: e.session.host) : nil
     let queuedTurn = e.queuedSince == nil && verdict.queuedTurn ? "starting with its queued message" : nil
-    out.reason = setupError ?? queuedPlace ?? queuedTurn ?? out.reason
+    let override = setupError ?? queuedPlace ?? queuedTurn
+    out.reason = override ?? out.reason
+    // `reason` holds the first 50 characters of the command, and a host may read no more of another session's.
+    if origin == .mac, verdict.namesTool, override == nil {
+      out.runningCommand = facts.runningTool.flatMap(RunningCommand.init)
+    }
     if let key = s.siteKey {
       out.host = key.host
       out.link = sites.link(key)?.status.state

@@ -571,6 +571,8 @@ public struct PRSummary: Codable, Equatable, Sendable {
   /// sbd read it from trunk.
   public var queueLabel: String?
   public var trunkLoginNeeded: Bool?
+  /// As `PullRequest.queueCancelledByUser`.
+  public var queueCancelledByUser: Bool?
   /// The logins or team slugs whose review GitHub still asks for.
   public var reviewRequests: [String]?
   /// nil when GitHub has no review decision, as when the base branch
@@ -621,6 +623,7 @@ public struct PRSummary: Codable, Equatable, Sendable {
     depot = pr.headDepot
     queueLabel = pr.queueLabel
     trunkLoginNeeded = pr.trunkLoginNeeded
+    queueCancelledByUser = pr.queueCancelledByUser
     reviewRequests = pr.reviewRequests
     reviewDecision = pr.reviewDecision
     approvers = pr.approvers
