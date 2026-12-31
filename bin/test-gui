@@ -1864,11 +1864,11 @@ check_stack() {
   }
   popover_closed() { [ "$(app anchors stack-row-)" = none ]; }
   # Clicks an anchor and checks that the popover opens.
-  opens() { # <anchor> <the popover's anchor>
+  popover_opens() { # <anchor> <the popover's anchor> <screenshot>
     wait_for 10 pressed "$1" || fail "the app could not click $1: $result"
     popover=$2
     wait_for 10 popover_shows || fail "a click on $1 did not open $2 inside its window: $(app anchors "$2")"
-    app snapshot "$shots/$2.png" >/dev/null
+    app snapshot "$shots/$3.png" >/dev/null
   }
   popover_shows() { [ "$(app anchors "$popover")" = "$popover:in" ]; }
 
@@ -1885,8 +1885,8 @@ check_stack() {
   # A problem chip is taller than the status beside it.
   [ "${size#*x}" -le 84 ] || fail "the header is ${size#*x} pt tall with the stack and conflict chips, more than 84 pt: $size"
   app snapshot "$shots/header.png" >/dev/null
-  opens session-status session-command
-  opens problem-conflict problem-popover
+  popover_opens session-status session-command command
+  popover_opens problem-conflict problem-popover conflict
   # A click on a row's PR link would open a browser, so the check only lists the rows.
   wait_for 10 clicked stack-chip || fail "the app could not click the stack chip: $result"
   wait_for 10 popover_lists ||
@@ -1910,15 +1910,15 @@ check_stack() {
   [ "${size#*x}" -le 84 ] || fail "the Inbox header is ${size#*x} pt tall above the card, more than 84 pt: $size"
   app snapshot "$shots/inbox.png" >/dev/null
   # The card draws the status here, not the header.
-  opens session-status session-command
+  popover_opens session-status session-command inbox-command
   wait_for 10 clicked stack-chip || fail "the app could not click the Inbox header's stack chip: $result"
   wait_for 10 popover_lists || fail "the stack popover of the Inbox header does not list #101 to #104: $result"
   app show-terminal >/dev/null
   wait_for 60 terminal_shows || fail "the Inbox did not show the Claude terminal of $a: $(app panes) panes"
   wait_for 10 one_header || fail "the Inbox does not show one header above the terminal of $a: $result"
   wait_for 10 chip_fits || fail "the header above the Inbox's terminal does not show one stack chip inside it: $result"
-  opens session-status session-command
   app snapshot "$shots/inbox-terminal.png" >/dev/null
+  popover_opens session-status session-command inbox-terminal-command
   app width restore >/dev/null
   end_app
   save_shots

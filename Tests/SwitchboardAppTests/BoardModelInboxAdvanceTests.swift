@@ -529,15 +529,17 @@ private func inboxState(_ model: BoardModel) -> InboxState {
     model.apply(.success([held, theOperator]), followups: nil)
     release.signal()
     await settle { model.clearingWaits.isEmpty }
+    try #require(model.clearingWaits.isEmpty)
 
     #expect(model.summary("b")?.triage?.details.overdueWaits == ["w1"])
   }
 
-  /// The app can't tell whether the waits are being cleared while it lists no Operator.
+  /// The app can't tell which clear is the item's while it lists no Operator.
   @Test func aHeldItemWithoutItsHolderStaysAfterItsLastDraft() async throws {
     var held = draftAndWaitSession("b")
     held.triage?.ref = "held:w1"
     let (model, sent) = try inbox([draftAndWaitSession("a"), held, draftAndWaitSession("c")], focus: "b")
+    model.clearingWaits = [BoardModel.WaitKey(session: "a", wait: "w1")]
 
     model.postDraft("b", ref: "held:w1", number: 1, text: "Thanks.")
     await answered(sent)
