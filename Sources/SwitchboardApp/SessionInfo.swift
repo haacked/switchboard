@@ -11,8 +11,6 @@ struct SessionInfo {
       case agent, account, project
       /// What the session works on, and where.
       case repo, host, branch, folder, commits, pr, head, stack, codeOwners, issue, item
-
-      var isRun: Bool { [.agent, .account, .project].contains(self) }
     }
     var kind: Kind
     var text: String

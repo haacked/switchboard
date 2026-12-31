@@ -570,7 +570,7 @@ struct WrappingRow: Layout {
   }
 
   private var flow: WrappingFlow {
-    WrappingFlow(lineSpacing: lineSpacing ?? spacing) { _ in spacing }
+    WrappingFlow(lineSpacing: lineSpacing ?? spacing) { _, _ in spacing }
   }
 }
 
@@ -578,8 +578,8 @@ struct WrappingRow: Layout {
 struct WrappingFlow {
   /// The space between rows.
   let lineSpacing: CGFloat
-  /// The space between a child and the next one on its row.
-  let gap: (LayoutSubview) -> CGFloat
+  /// The space between two children on a row.
+  let gap: (LayoutSubview, LayoutSubview) -> CGFloat
 
   func size(_ subviews: [LayoutSubview], limit: CGFloat) -> CGSize {
     let rows = rows(subviews, limit: limit)
@@ -591,12 +591,9 @@ struct WrappingFlow {
   func place(_ subviews: [LayoutSubview], at origin: CGPoint, limit: CGFloat) {
     var y = origin.y
     for row in rows(subviews, limit: limit) {
-      var x = origin.x
-      for i in row.indices {
-        let size = Self.size(subviews[i], limit: limit)
-        subviews[i].place(
-          at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
-        x += size.width + gap(subviews[i])
+      for (view, size, x) in row.children {
+        view.place(
+          at: CGPoint(x: origin.x + x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
       }
       y += row.height + lineSpacing
     }
@@ -608,27 +605,27 @@ struct WrappingFlow {
   }
 
   private struct Row {
-    var indices: [Int] = []
-    var width: CGFloat = 0
+    var children: [(view: LayoutSubview, size: CGSize, x: CGFloat)] = []
     var height: CGFloat = 0
+
+    var width: CGFloat { children.last.map { $0.x + $0.size.width } ?? 0 }
   }
 
   private func rows(_ subviews: [LayoutSubview], limit: CGFloat) -> [Row] {
     var rows: [Row] = []
     var row = Row()
-    for i in subviews.indices {
-      let size = Self.size(subviews[i], limit: limit)
-      var width = row.indices.last.map { row.width + gap(subviews[$0]) + size.width } ?? size.width
-      if !row.indices.isEmpty, width > limit {
+    for view in subviews {
+      let size = Self.size(view, limit: limit)
+      var x = row.children.last.map { row.width + gap($0.view, view) } ?? 0
+      if !row.children.isEmpty, x + size.width > limit {
         rows.append(row)
         row = Row()
-        width = size.width
+        x = 0
       }
-      row.width = width
+      row.children.append((view, size, x))
       row.height = max(row.height, size.height)
-      row.indices.append(i)
     }
-    if !row.indices.isEmpty { rows.append(row) }
+    if !row.children.isEmpty { rows.append(row) }
     return rows
   }
 }

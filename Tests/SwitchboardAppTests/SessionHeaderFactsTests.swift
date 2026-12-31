@@ -158,6 +158,38 @@ private struct HostedHeader {
   }
 }
 
+@MainActor
+@Suite struct SessionHeaderLayoutTests {
+  /// A list of MCP servers has no length limit.
+  @Test(arguments: widths, [SessionHeader.Placement.session, .inboxTerminal])
+  func aLongServerListLeavesRoomForTheNameAndTheState(width: CGFloat, placement: SessionHeader.Placement) throws {
+    var session = try busySession()
+    session.kind = .manager
+    session.mcp = (1...20).map { "server-\($0)" }
+    let header = HostedHeader(session, placement, width: width)
+
+    let name = try #require(header.hosted.frame(showing: session.name))
+    let state = try #require(header.hosted.frame(showing: session.state.title))
+    let notes = try #require(header.hosted.frame(showing: "Add a note"))
+    // The New Task button never shortens, so the narrowest header leaves less for the name.
+    #expect(name.width >= (width < 400 ? 10 : 60))
+    #expect(name.maxX <= state.minX)
+    #expect(state.maxX <= notes.minX)
+  }
+
+  @Test func theLastRunFactIsAsFarFromTheNextFactAsTheOthers() throws {
+    let header = HostedHeader(try busySession(), .session, width: 340)
+
+    func gap(_ a: String, _ b: String) throws -> CGFloat {
+      let first = try #require(header.hosted.frame(showing: a))
+      let second = try #require(header.hosted.frame(showing: b))
+      try #require(abs(first.midY - second.midY) < 4)
+      return second.minX - first.maxX
+    }
+    #expect(try gap("Payments", "PostHog/posthog") >= 13)
+  }
+}
+
 private final class PaneWidth: ObservableObject {
   @Published var width: CGFloat = 1400
 }

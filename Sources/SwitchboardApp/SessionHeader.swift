@@ -62,10 +62,9 @@ struct SessionHeader: View {
       items(info.facts, part: .work)
       HStack(spacing: 8) {
         // The toolbar has no room for Notes at 1024 pt.
-        NotesButton(session: session, always: true)
+        NotesButton(session: session, always: true).fixedSize()
         if placement != .inboxCard { terminalControls }
       }
-      .fixedSize()
       .layoutValue(key: HeaderPart.self, value: .controls)
       if placement != .session {
         ViewThatFits(in: .horizontal) {
@@ -211,10 +210,12 @@ private struct HeaderFactsLayout: Layout {
   /// The width that a longer name keeps while how the session runs is beside it, and while it is not.
   private static let nameWidth: (withRun: CGFloat, alone: CGFloat) = (160, 90)
 
+  private typealias Child = (view: LayoutSubview, size: CGSize)
+
   private struct Lines {
     /// The children of line one from the leading edge, and those that end at its trailing edge.
-    var leading: [(view: LayoutSubview, size: CGSize)] = []
-    var trailing: [(view: LayoutSubview, size: CGSize)] = []
+    var leading: [Child] = []
+    var trailing: [Child] = []
     var second: [LayoutSubview] = []
 
     var firstHeight: CGFloat { (leading + trailing).map(\.size.height).max() ?? 0 }
@@ -224,8 +225,7 @@ private struct HeaderFactsLayout: Layout {
     let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
     let lines = lines(subviews, width: width ?? .infinity)
     let second = Self.flow.size(lines.second, limit: width ?? .infinity)
-    let first =
-      Self.width(lines.leading.map(\.size.width)) + Self.controlsGap + Self.width(lines.trailing.map(\.size.width))
+    let first = Self.width(lines.leading) + Self.controlsGap + Self.width(lines.trailing)
     return CGSize(
       width: width ?? max(first, second.width),
       height: lines.firstHeight + (lines.second.isEmpty ? 0 : Self.lineSpacing + second.height))
@@ -234,62 +234,62 @@ private struct HeaderFactsLayout: Layout {
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
     let lines = lines(subviews, width: bounds.width)
     let height = lines.firstHeight
-    func place(_ children: [(view: LayoutSubview, size: CGSize)], from start: CGFloat) {
-      var x = start
-      for (view, size) in children {
-        view.place(at: CGPoint(x: x, y: bounds.minY + (height - size.height) / 2), proposal: ProposedViewSize(size))
-        x += size.width + (view[HeaderPart.self] == .run ? Self.dotSpacing : Self.spacing)
+    func place(_ children: [Child], from start: CGFloat) {
+      for (i, child) in children.enumerated() {
+        let before = i == 0 ? 0 : Self.width(Array(children[..<i])) + Self.gap(children[i - 1].view, child.view)
+        child.view.place(
+          at: CGPoint(x: start + before, y: bounds.minY + (height - child.size.height) / 2),
+          proposal: ProposedViewSize(child.size))
       }
     }
     place(lines.leading, from: bounds.minX)
-    place(lines.trailing, from: bounds.maxX - Self.width(lines.trailing.map(\.size.width)))
+    place(lines.trailing, from: bounds.maxX - Self.width(lines.trailing))
     Self.flow.place(
       lines.second, at: CGPoint(x: bounds.minX, y: bounds.minY + height + Self.lineSpacing), limit: bounds.width)
   }
 
-  /// Line two. A run fact that a dot follows is closer to the next one.
-  private static let flow = WrappingFlow(lineSpacing: 2) { $0[HeaderPart.self] == .run ? dotSpacing : factSpacing }
+  private static let flow = WrappingFlow(lineSpacing: 2) { gap($0, $1, other: factSpacing) }
 
-  private static func width(_ widths: [CGFloat], spacing: CGFloat = spacing) -> CGFloat {
-    widths.reduce(0, +) + spacing * CGFloat(max(widths.count - 1, 0))
+  /// The space between two neighbors. A dot is between two facts about how the session runs.
+  private static func gap(_ a: LayoutSubview, _ b: LayoutSubview, other: CGFloat = spacing) -> CGFloat {
+    a[HeaderPart.self] == .run && b[HeaderPart.self] == .run ? dotSpacing : other
+  }
+
+  private static func width(_ children: [Child]) -> CGFloat {
+    children.map(\.size.width).reduce(0, +)
+      + zip(children, children.dropFirst()).map { gap($0.view, $1.view) }.reduce(0, +)
   }
 
   private func lines(_ subviews: Subviews, width: CGFloat) -> Lines {
-    func children(_ part: HeaderPart.Value) -> [LayoutSubview] { subviews.filter { $0[HeaderPart.self] == part } }
-    func ideal(_ part: HeaderPart.Value) -> [(view: LayoutSubview, size: CGSize)] {
-      children(part).map { ($0, $0.sizeThatFits(.unspecified)) }
+    let parts = Dictionary(grouping: subviews) { $0[HeaderPart.self] }
+    func ideal(_ part: HeaderPart.Value) -> [Child] {
+      (parts[part] ?? []).map { ($0, $0.sizeThatFits(.unspecified)) }
     }
-    let name = ideal(.name)
-    let state = ideal(.state)
+    guard let name = ideal(.name).first, let state = ideal(.state).first, let controls = ideal(.controls).first
+    else { return Lines() }
     let run = ideal(.run)
-    let controls = ideal(.controls)
     let buttons = ideal(.inboxButtons)
-    let runWidth = run.isEmpty ? 0 : Self.spacing + Self.width(run.map(\.size.width), spacing: Self.dotSpacing)
 
-    /// What the name can take beside the rest of line one.
-    func room(_ trailing: [(view: LayoutSubview, size: CGSize)], run: CGFloat) -> CGFloat {
-      width - Self.width(state.map(\.size.width)) - Self.spacing - run - Self.controlsGap
-        - Self.width(trailing.map(\.size.width))
+    /// The width that is left for the name.
+    func room(_ run: [Child], _ trailing: [Child]) -> CGFloat {
+      width - Self.spacing - Self.width([state] + run) - Self.controlsGap - Self.width(trailing)
     }
-    func fits(_ room: CGFloat, _ minimum: CGFloat) -> Bool {
-      room >= min(minimum, name.first?.size.width ?? 0)
+    func line(_ run: [Child], _ trailing: [Child]) -> Lines {
+      let nameWidth = max(min(name.size.width, room(run, trailing)), 0)
+      return Lines(
+        leading: [(name.view, CGSize(width: nameWidth, height: name.size.height)), state] + run, trailing: trailing,
+        second: (run.isEmpty ? parts[.run] ?? [] : []) + (parts[.work] ?? []))
     }
 
-    var lines = Lines(trailing: controls + buttons, second: children(.work))
-    var nameRoom = room(lines.trailing, run: runWidth)
-    let besideRun = fits(nameRoom, Self.nameWidth.withRun)
-    if !besideRun {
-      lines.second = children(.run) + lines.second
-      nameRoom = room(lines.trailing, run: 0)
-      if width < Self.menuWidth || !fits(nameRoom, Self.nameWidth.alone) {
-        lines.trailing = controls + buttons.map { ($0.view, $0.view.sizeThatFits(.zero)) }
-        nameRoom = room(lines.trailing, run: 0)
-      }
+    if room(run, [controls] + buttons) >= min(Self.nameWidth.withRun, name.size.width) {
+      return line(run, [controls] + buttons)
     }
-    lines.leading =
-      name.map { ($0.view, CGSize(width: max(min($0.size.width, nameRoom), 0), height: $0.size.height)) } + state
-      + (besideRun ? run : [])
-    return lines
+    let needed = min(Self.nameWidth.alone, name.size.width)
+    if width >= Self.menuWidth, room([], [controls] + buttons) >= needed { return line([], [controls] + buttons) }
+    let menu = buttons.map { ($0.view, $0.view.sizeThatFits(.zero)) }
+    let missing = max(needed - room([], [controls] + menu), 0)
+    let limit = ProposedViewSize(width: max(controls.size.width - missing, 0), height: nil)
+    return line([], [missing == 0 ? controls : (controls.view, controls.view.sizeThatFits(limit))] + menu)
   }
 }
 
