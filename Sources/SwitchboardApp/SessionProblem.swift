@@ -224,6 +224,7 @@ struct ProblemPopover: View {
     .textSelection(.enabled)
     .padding(Spacing.medium)
     .frame(width: 340, alignment: .leading)
+    .clickAnchor("problem-popover")
     // The popover would inherit the header's caption font and secondary style.
     .font(.body)
     .foregroundStyle(.primary)

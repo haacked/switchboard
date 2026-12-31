@@ -189,6 +189,14 @@ private struct HostedHeader {
     let menus = header.hosted.elements.filter { menuRoles.contains($0.role) }.compactMap(\.frame)
     try #require(!menus.isEmpty)
     for frame in menus { #expect(pane.contains(frame), "A menu is at \(frame) in \(pane)") }
+    // The menu shortens the name.
+    #expect(header.hosted.elements.contains { $0.help?.hasPrefix(name + "\n") == true })
+  }
+
+  @Test func theAccountOfAHostSessionHasItsNameInTheTooltip() throws {
+    let header = HostedHeader(try busySession(), .session, width: 692)
+
+    #expect(header.hosted.elements.contains { $0.help?.hasPrefix("acme\n") == true })
   }
 
   @Test(arguments: [1400] + widths, placements)

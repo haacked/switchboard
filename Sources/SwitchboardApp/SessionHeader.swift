@@ -326,6 +326,7 @@ struct SessionStatus: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Spacing.medium)
         }
+        .clickAnchor("session-command")
         .frame(width: 420)
         .frame(maxHeight: 240)
         .fixedSize(horizontal: false, vertical: true)

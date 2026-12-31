@@ -346,9 +346,9 @@ final class BoardModel: ObservableObject {
   @Published private(set) var decisionSteps: [String: DecisionStepEntry] = [:]
   /// sbd's refusal of the last Clear wait, by session. The wait panel shows it.
   @Published var waitErrors: [String: String] = [:]
-  /// The waits, as `<session>/<wait>`, whose Clear wait sbd has not answered. Their buttons stay disabled, so a
+  /// The waits whose Clear wait sbd has not answered. Their buttons stay disabled, so a
   /// second click can't send it again.
-  @Published var clearingWaits: Set<String> = []
+  @Published var clearingWaits: Set<WaitKey> = []
   /// The reply keys of the drafts whose `draft-post` sbd has not answered.
   @Published var postingDrafts: Set<String> = []
   /// The reply keys of the drafts whose `draft-check` sbd has not answered.
@@ -2328,14 +2328,16 @@ final class BoardModel: ObservableObject {
   /// Asks sbd to drop one wait of the session. A refusal shows in the wait panel, not in the error banner. `item`
   /// is the Inbox item's session, which differs from `session` when the Operator holds the wait for it.
   func clearWait(_ session: String, wait: String, item: String) {
-    let key = Self.clearingWaitKey(session, wait)
+    let key = WaitKey(session: session, wait: wait)
     guard clearingWaits.insert(key).inserted else { return }
+    // The header's popover clears any overdue wait of the session, also one that the item does not name.
+    let named = inboxItem(item, names: key)
     performWaitRequest(
       "clear-wait", ["session": .string(session), "wait": .string(wait)], session: session,
       // sbd lists the wait as overdue until the next refresh. A listed wait keeps the next Clear wait from moving on.
-      cleared: { self.update(item) { $0.triage?.details.overdueWaits.removeAll { $0 == wait } } },
+      cleared: { if named { self.update(item) { $0.triage?.details.overdueWaits.removeAll { $0 == wait } } } },
       finally: { self.clearingWaits.remove(key) },
-      advance: inboxAdvance(for: item, finishes: inboxItemFinishes(item, clearing: wait)),
+      advance: inboxAdvance(for: item, finishes: named && inboxItemFinishes(item)),
       place: actionPlace(item))
   }
 
@@ -2362,10 +2364,14 @@ final class BoardModel: ObservableObject {
 
   /// Whether sbd has not yet answered the Clear wait of this wait.
   func isClearingWait(_ session: String, _ wait: String) -> Bool {
-    clearingWaits.contains(Self.clearingWaitKey(session, wait))
+    clearingWaits.contains(WaitKey(session: session, wait: wait))
   }
 
-  private static func clearingWaitKey(_ session: String, _ wait: String) -> String { "\(session)/\(wait)" }
+  /// A wait and the session that holds it.
+  struct WaitKey: Hashable {
+    var session: String
+    var wait: String
+  }
 
   /// Reads the blocks of the session's recent assistant messages for the buttons over blocks in its Claude terminal.
   /// A failed read gives no blocks, so a quote's button copies the screen's text.

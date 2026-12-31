@@ -141,24 +141,28 @@ extension BoardModel {
 
   /// Whether the Inbox item of `id` has nothing open once the requests in flight finish: each card that the item
   /// shows is being answered, each draft that can post is posting, and each overdue wait is being cleared. `posting`
-  /// names the draft of an action whose request has not started yet. A `message` answers a deferred card. `wait` is the
-  /// wait that the action clears. The header clears any overdue wait of the session, and one that the item does not
-  /// name leaves the item open.
-  func inboxItemFinishes(_ id: String, posting: Int? = nil, message: Bool = false, clearing wait: String? = nil)
-    -> Bool
-  {
+  /// names the draft of an action whose request has not started yet. A `message` answers a deferred card.
+  func inboxItemFinishes(_ id: String, posting: Int? = nil, message: Bool = false) -> Bool {
     guard let session = sessions.first(where: { $0.id == id }), let item = session.triage else { return true }
-    if let wait, !item.details.overdueWaits.contains(wait) { return false }
     // Other sessions' group messages leave the pane once the session's own cards close.
     let cards = item.source == .card ? session.cards.filter { !(message && $0.deferred) } : []
     let drafts = item.drafts.filter { draft in
       draft.post.postable != nil && draft.number != posting
         && !postingDrafts.contains(MessageDrafts.replyKey(session: id, ref: item.draftRef, number: draft.number))
     }
-    // A held wait's key starts with the Operator's id, not the item's, and a session id holds no "/".
-    let clearing = Set(clearingWaits.map { String($0.drop { $0 != "/" }.dropFirst()) })
+    let clearing = Set(clearingWaits.filter { inboxItem(id, names: $0) }.map(\.wait))
     return cards.allSatisfy { answering.contains($0.id) } && drafts.isEmpty
       && item.details.overdueWaits.allSatisfy(clearing.contains)
+  }
+
+  /// Whether the Inbox item of `id` names `wait` as overdue. The Operator holds the waits of a `held:` item, and the
+  /// item's own session holds the others. Two sessions can each hold a wait with the same id.
+  func inboxItem(_ id: String, names wait: WaitKey) -> Bool {
+    guard let session = sessions.first(where: { $0.id == id }), let item = session.triage,
+      item.details.overdueWaits.contains(wait.wait)
+    else { return false }
+    let ownWaits = !Triage.isHeldRef(item.ref) || session.kind == .operator
+    return ownWaits == (wait.session == id)
   }
 
   /// The ids of the Inbox's items in the order that the list draws them: the highlighted items, then one section per

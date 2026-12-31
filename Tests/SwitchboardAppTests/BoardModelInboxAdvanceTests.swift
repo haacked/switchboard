@@ -480,6 +480,35 @@ private func inboxState(_ model: BoardModel) -> InboxState {
     #expect(model.inboxFocus == "c")
   }
 
+  /// Two sessions can each hold a wait with the same id.
+  @Test(arguments: [("held:w1", "b"), (itemRef, "op")])
+  func clearingAnotherSessionsWaitWithTheSameIDStays(ref: String, holder: String) async throws {
+    var item = overdueSession("b")
+    item.triage?.ref = ref
+    let (model, sent) = try inbox([overdueSession("a"), item, overdueSession("c")], focus: "b")
+
+    model.clearWait(holder, wait: "w1", item: "b")
+    await answered(sent)
+    await settle { model.clearingWaits.isEmpty }
+
+    #expect(model.inboxFocus == "b")
+    #expect(model.summary("b")?.triage?.details.overdueWaits == ["w1"])
+  }
+
+  /// sbd leaves the item of a wait that no session owns on the Operator itself.
+  @Test func clearingTheLastWaitOfTheOperatorsOwnItemMovesOn() async throws {
+    var own = overdueSession("b")
+    own.kind = .operator
+    own.triage?.source = .report
+    own.triage?.ref = "held:w1"
+    let (model, _) = try inbox([overdueSession("a"), own, overdueSession("c")], focus: "b")
+
+    model.clearWait("b", wait: "w1", item: "b")
+    await settle { model.inboxFocus != "b" }
+
+    #expect(model.inboxFocus == "c")
+  }
+
   // MARK: Pauses
 
   @Test(arguments: [PauseDue.reminder, .answer])
@@ -1027,6 +1056,18 @@ private func inboxState(_ model: BoardModel) -> InboxState {
     model.clearWait("b", wait: "w1", item: "b")
     await answered(sent)
     await settle { model.clearingWaits.isEmpty }
+
+    #expect(model.inboxFocus == "b")
+  }
+
+  /// The Operator can hold a wait with the id of the item's own wait.
+  @Test func postingADraftWhileAnotherSessionsWaitWithTheSameIDClearsStays() async throws {
+    let (model, sent) = try inbox(["a", "b", "c"].map(draftAndWaitSession), focus: "b")
+    model.clearingWaits = [BoardModel.WaitKey(session: "op", wait: "w1")]
+
+    model.postDraft("b", ref: itemRef, number: 1, text: "Thanks.")
+    await answered(sent)
+    await settle { model.postingDrafts.isEmpty }
 
     #expect(model.inboxFocus == "b")
   }
