@@ -86,7 +86,7 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
     .init("a block that its message indents further", screen(chartRows.map { "   " + $0 }), [reply()], [true]),
     .init(
       "a longer chart that starts with the lines of an older one", screen(chartRows + ["", "      B --> C"]),
-      [reply(longerChart), reply()], [true]),
+      [reply(longerChart), reply()], [false]),
     .init("a label on the top row", chartRows + ["", "  Finished.", "", rule, "\u{276F} "], [reply()], [true]),
     .init("rows with neither end of their message on screen", chartRows + ["", "  Finished."], [reply()], [false]),
     .init("a last line on the bottom row", ["\u{23FA} Flow:", ""] + chartRows, [reply()], [true]),
@@ -160,10 +160,49 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
       [reply()], [false]),
     .init(
       "a chart below an earlier version of it in one reply", screen(chartRows + ["", "      B --> C"]),
-      ["Before:\n\n\(fence(chart))\n\n" + reply(longerChart)], [true]),
+      ["Before:\n\n\(fence(chart))\n\n" + reply(longerChart)], [false]),
     .init(
       "a chart whose last lines are another block", screen(chartRows + ["", "      B --> C"]),
-      [reply(longerChart), "```\n    B --> C\n```"], [true]),
+      [reply(longerChart), "```\n    B --> C\n```"], [false]),
+
+    // Only a chart of the newest message draws.
+    .init("a chart of the reply before the newest message", screen(), ["Thanks.", reply()], [false]),
+    .init("a chart that the newest message repeats", screen(), [reply(), reply()], [true]),
+    .init(
+      "an older chart, and its last line in a newer Mermaid fence", screen(chartRows + ["", "      B --> C"]),
+      [fence("    B --> C"), reply(longerChart)], [false]),
+    .init(
+      "text below a fence, and the longer chart quoted in a fence with another label",
+      screen(chartRows + ["", "  B"]),
+      ["Flow:\n\n\(fence(chart))\n\nB\n\nFinished.\n\n```Mermaid\n\(chart)\n\nB\n```", reply(chart + "\n\nB")],
+      [false]),
+
+    // Another block of the newest message fits in a part of the chart's rows.
+    .init(
+      "text below a fence, and the longer chart further down in the same reply", screen(chartRows + ["", "  B"]),
+      ["Flow:\n\n\(fence(chart))\n\nB\n\nFinished.\n\n" + fence(chart + "\n\nB")], [false]),
+    .init(
+      "text below a wrapped fence, and the longer chart further down in the same reply",
+      screen(chartRows + ["      %% \(String(repeating: "x", count: 50))", "      B --> C", "", "  B"]),
+      [
+        "Flow:\n\n\(fence(chart + "\n    %% \(String(repeating: "x", count: 50)) B --> C"))\n\nB\n\nFinished.\n\n"
+          + fence(chart + "\n    %% \(String(repeating: "x", count: 50))\n    B --> C\n\nB")
+      ], [false]),
+    .init(
+      "an unlabelled fence between two texts, and the longer chart further down in the same reply",
+      screen(["  mermaid", ""] + chartRows.dropFirst() + ["", "  B"]),
+      ["Flow:\n\nmermaid\n\n```\n\(chart)\n```\n\nB\n\nFinished.\n\n" + fence("\n" + chart + "\n\nB")], [false]),
+
+    // Claude Code draws a Mermaid fence below its label row, so its lines alone are no other block.
+    .init(
+      "a chart whose last line is also a Mermaid fence of an older reply", screen(chartRows + ["", "      B --> C"]),
+      [reply(longerChart), fence("    B --> C")], [true]),
+    .init(
+      "a chart whose last line is also a Mermaid fence of the same reply", screen(chartRows + ["", "      B --> C"]),
+      [reply(longerChart) + "\n\n" + fence("    B --> C")], [true]),
+    .init(
+      "a chart that starts with a blank line", screen(["  mermaid", ""] + chartRows.dropFirst()),
+      [reply("\n" + chart)], [true]),
 
     // Rows that are not in a reply.
     .init(
@@ -235,7 +274,7 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
 
     #expect(
       TerminalBlocks.find(rows: rows, messages: [reply(longerChart), reply()]) == [
-        TerminalBlock(kind: .code, rows: 2...6, copy: .text(longerChart), isMermaid: true, canDraw: true)
+        TerminalBlock(kind: .code, rows: 2...6, copy: .text(longerChart), isMermaid: true, canDraw: false)
       ])
   }
 
@@ -247,8 +286,10 @@ struct DrawCase: CustomTestStringConvertible, Sendable {
     #expect(!TerminalBlocks.mermaidLabels(rows: rows).isEmpty == shows)
   }
 
-  @Test(arguments: [("Finished.", true), ("\n Finished. \n", true), ("Finished", false), ("Older.", false)])
-  func aReplyIsTheNewestMessageApartFromTheWhiteSpaceAroundIt(reply: String, isNewest: Bool) {
+  @Test(arguments: [
+    ("Finished.", true), ("\n Finished. \n", true), ("Finished", false), ("Older.", false), (nil, false),
+  ])
+  func aReplyIsTheNewestMessageApartFromTheWhiteSpaceAroundIt(reply: String?, isNewest: Bool) {
     #expect(BlockSources(messages: ["\nFinished.", "Older."]).isNewest(reply) == isNewest)
   }
 }

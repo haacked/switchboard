@@ -2382,8 +2382,7 @@ final class BoardModel: ObservableObject {
           "limit": .number(Double(limit)),
         ])
       let sources = messages.flatMap { messages in
-        messages.isEmpty
-          ? nil : BlockSources(messages: messages.reversed().map(\.text), isAnswered: messages.last?.isFollowed != true)
+        messages.isEmpty ? nil : BlockSources(messages: messages.reversed().map(\.text))
       }
       Task { @MainActor in done(sources) }
     }

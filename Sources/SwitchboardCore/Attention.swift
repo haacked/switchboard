@@ -503,7 +503,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     let fromSubagent = event.fromSubagent
     let tool = d["tool_name"]?.string ?? ""
     if !fromSubagent, let mode = d["permission_mode"]?.string { permissionMode = mode }
-    if event.kind == "SessionStart" {
+    if !fromSubagent, event.kind == "SessionStart" {
       // In a claude that already sent a hook, `resume` is a `/resume` in the pane.
       switch d["source"]?.string {
       case "compact": break
@@ -550,6 +550,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case SessionNamer.event:
       goal = goal ?? d["goal"]?.string.map(Box.init)
     case "started", "resumed":
+      // `started` launches a claude that resumes no conversation.
+      if event.kind == "started" { replyEndedTurn = nil }
       lastLaunch = event.t
       hooksMissing = false
       threadAmbiguous = false

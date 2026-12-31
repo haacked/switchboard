@@ -296,7 +296,9 @@ private let longRows = [
         code(2...5, shortDiagram, isMermaid: false, isWhole: true)
       ])
     #expect(
-      TerminalBlocks.find(rows: screen(shortRows), messages: ordered) == [code(2...5, shortDiagram, isWhole: true)])
+      TerminalBlocks.find(rows: screen(shortRows), messages: ordered) == [
+        code(2...5, shortDiagram, isWhole: !extendedIsNewer)
+      ])
   }
 
   /// The top of the screen can cut the longer diagram just where the shorter one starts.
@@ -561,7 +563,7 @@ private let longRows = [
     let rows = screenCutByBottom(["  mermaid", "  graph TD", "    AB"])
     #expect(
       TerminalBlocks.find(rows: rows, messages: oneLineIsNewer ? messages : messages.reversed()) == [
-        code(2...4, oneLine, isWhole: true)
+        code(2...4, oneLine, isWhole: oneLineIsNewer)
       ])
   }
 

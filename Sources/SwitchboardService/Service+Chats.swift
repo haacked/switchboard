@@ -79,7 +79,7 @@ extension Service {
   /// create. It refuses a session that is not a Manager conversation or a
   /// group chat, unless `role` is `assistant`. That read returns only
   /// Claude's messages, which the session's terminal already shows, so it
-  /// serves any session. It sets `isFollowed` on the last one. It reads the transcript off the state queue, and
+  /// serves any session. It reads the transcript off the state queue, and
   /// fails when the read takes longer than `Config.hostReadSeconds`.
   /// With `sent`, the id of a `sent` event of the session, the answer marks that message's prompt and reaches
   /// back to it, as `Conversation.messages` with a mark does. An id that names no `sent` event of the session marks
@@ -104,15 +104,9 @@ extension Service {
       guard let transcript = findTranscript() else { return [] }
       // A `/clear` or a reset starts another conversation, so a mark from an earlier one names another file.
       let usable = mark.flatMap { transcript.isFile(of: $0.conversation) ? $0 : nil }
-      guard assistantOnly else { return transcript.messages(limit: limit, mark: usable) }
-      // This read comes first. Otherwise a reply that Claude writes between the two reads would make the older one look
-      // like the last.
-      let isFollowed = transcript.hasPromptAfterReply()
-      var replies = transcript.messages(limit: limit, mark: nil).filter { $0.role == .assistant }
-      if isFollowed, !replies.isEmpty { replies[replies.count - 1].isFollowed = true }
-      return replies
+      return transcript.messages(limit: limit, mark: usable)
     }
-    return try JSON(encoding: messages)
+    return try JSON(encoding: assistantOnly ? messages.filter { $0.role == .assistant } : messages)
   }
 
   /// The mark of the message whose `sent` event has the id `sent`, or nil when that event is not a `sent` event

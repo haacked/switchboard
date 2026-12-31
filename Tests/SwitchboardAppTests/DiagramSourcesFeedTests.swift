@@ -4,6 +4,10 @@ import Testing
 @testable import SwitchboardCore
 
 private let reply = "Flow:\n\n```mermaid\ngraph LR\n  X --> Y\n```\n\nFinished."
+/// The rows that Claude Code draws for `reply`.
+private let screen = ["\u{23FA} Flow:", "", "  mermaid", "  graph LR", "    X --> Y", "", "  Finished."]
+/// A message with the chart of `reply` and more lines below a blank one.
+private let older = "Flow:\n\n```mermaid\ngraph LR\n  X --> Y\n\n  Y --> Z\n```\n\nWorking."
 
 /// What one transcript read gives the feed.
 enum FeedRead: Sendable {
@@ -102,14 +106,14 @@ private final class Answers {
     #expect(!reads.feed.isCurrent)
   }
 
-  @Test func aSessionWithoutAReplyNeedsOneReadThatSucceeds() async {
-    let reads = ReadFeed([.failure, .noBlocks])
+  @Test func aTurnWithoutAReplyHasNoCurrentSources() async {
+    let reads = ReadFeed([.blocks])
     reads.feed.turn = BlockSourcesFeed.Turn(finished: 1)
 
-    await reads.settled(at: 2)
+    await reads.settled(at: 4)
 
-    #expect(reads.readCount == 2)
-    #expect(reads.feed.isCurrent)
+    #expect(reads.readCount == 4)
+    #expect(!reads.feed.isCurrent)
   }
 
   @Test func aTurnThatRunsNeedsNoReadAndHasNoCurrentSources() async {
@@ -170,22 +174,19 @@ private final class Answers {
     #expect(feed.isCurrent)
   }
 
-  /// The transcript can get the second reply after sbd reports it. It has the second prompt by then.
-  @Test(arguments: [nil, reply] as [String?])
-  func aReadThatOnlyHasTheSameReplyOfTheTurnBeforeDoesNotCount(named: String?) async {
+  /// Both turns can end with the same text, and the first read can come before the transcript has the second reply.
+  /// Only the blocks of the newest message draw, and the same text holds the same blocks.
+  @Test(arguments: [([reply, older], true), ([reply, "Working.", reply, older], true), (["Working.", reply], false)])
+  func aReadCountsWhenItsNewestMessageHasTheRepliesText(messages: [String], counts: Bool) async {
     var answers: [@MainActor @Sendable (BlockSources?) -> Void] = []
     let feed = BlockSourcesFeed { answers.append($0) }
-    feed.fetchInterval = .milliseconds(10)
-    feed.retryIntervals = [.milliseconds(10)]
-    feed.turn = BlockSourcesFeed.Turn(finished: 2, reply: named)
+    feed.turn = BlockSourcesFeed.Turn(finished: 2, reply: reply)
     feed.show(mermaid: true)
-    answers[0](BlockSources(messages: [reply], isAnswered: false))
-    #expect(!feed.isCurrent)
+    answers[0](BlockSources(messages: messages))
 
-    await settle { answers.count == 2 }
-    #expect(answers.count == 2)
-    answers.last?(BlockSources(messages: [reply, reply]))
-    #expect(feed.isCurrent)
+    #expect(feed.isCurrent == counts)
+    let drawn = TerminalBlocks.find(rows: screen, sources: feed.sources).filter(\.canDraw)
+    #expect(drawn.map(\.rows) == (counts ? [2...4] : []))
   }
 
   /// A read can lack messages before the last reply.

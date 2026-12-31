@@ -67,7 +67,7 @@ extension HoveredPane {
   private func showPane(
     _ diagrams: FakeDiagrams, rows: [String] = chartRows, messages: [String] = [reply]
   ) async -> HoveredPane {
-    let pane = await HoveredPane(rows: rows, last: "Finished.", diagrams: diagrams) { done in
+    let pane = await HoveredPane(rows: rows, last: "Finished.", diagrams: diagrams, reply: messages.first) { done in
       done(BlockSources(messages: messages))
     }
     await pane.refresh()
@@ -214,7 +214,8 @@ extension HoveredPane {
   func aTranscriptReadThatEndsMatchesTheRowsOnScreen(blockStays: Bool) async throws {
     let reads = Counter()
     var answer: (@MainActor @Sendable (BlockSources?) -> Void)?
-    let pane = await HoveredPane(rows: chartRows, last: "Finished.", diagrams: FakeDiagrams(size: small)) { done in
+    let pane = await HoveredPane(rows: chartRows, last: "Finished.", diagrams: FakeDiagrams(size: small), reply: reply)
+    { done in
       if reads.increment() == 1 { done(BlockSources(messages: [reply])) } else { answer = done }
     }
     defer { pane.view.showCopyButtons(nil) }
@@ -229,7 +230,7 @@ extension HoveredPane {
 
     let rows = blockStays ? ["  One."] + chartRows + ["", "  Two."] : ["  Another reply."]
     await feed(pane, rows, last: blockStays ? "Two." : "Another")
-    done(BlockSources(messages: ["```\nnewer\n```", reply]))
+    done(BlockSources(messages: [reply, "```\nolder\n```"]))
 
     if blockStays { #expect(pane.drawsChart(label: 3)) } else { #expect(pane.drawings.isEmpty) }
   }
@@ -356,7 +357,7 @@ extension HoveredPane {
   func aNewDiagramShowsItsSourceUntilTheTranscriptHasIt(replyRead: Int) async throws {
     let reads = Counter()
     let pane = await HoveredPane(rows: chartRows, last: "Finished.", diagrams: FakeDiagrams(size: small)) { done in
-      done(BlockSources(messages: reads.increment() < replyRead ? [reply] : [longerReply, reply]))
+      done(BlockSources(messages: reads.increment() < replyRead ? [reply] : [longerReply]))
     }
     defer { pane.view.showCopyButtons(nil) }
     let overlay = try #require(pane.view.copyOverlay)
@@ -446,7 +447,6 @@ extension HoveredPane {
     let pane = await showPane(
       FakeDiagrams(size: small), rows: rows, messages: ["Flow:\n\n```mermaid\n\(source)\n```\n\nFinished."])
     defer { pane.view.showCopyButtons(nil) }
-    pane.view.copyOverlay?.turn = BlockSourcesFeed.Turn(finished: 1)
     await settle { !pane.drawings.isEmpty }
     try #require(!pane.drawings.isEmpty)
 
@@ -524,7 +524,9 @@ extension HoveredPane {
       try Data((clearScreen + rows.joined(separator: "\n")).utf8).write(to: file)
       return file.path
     }
-    let pane = await HoveredPane(rows: ["Starting."], last: "Starting.", diagrams: FakeDiagrams(size: small)) { done in
+    let pane = await HoveredPane(
+      rows: ["Starting."], last: "Starting.", diagrams: FakeDiagrams(size: small), reply: reply
+    ) { done in
       done(BlockSources(messages: [reply]))
     }
     defer { pane.view.showCopyButtons(nil) }

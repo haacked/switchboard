@@ -85,8 +85,6 @@ public struct ChatMessage: Codable, Equatable, Sendable {
   public var t: Int64?
   /// The id of the `sent` event whose prompt this message is, when a `chat-log` read with `sent` found it.
   public var sent: Int64?
-  /// True for the last reply of a `chat-log` read of the assistant's messages when the transcript has a later prompt.
-  public var isFollowed: Bool?
 
   /// Whether the message is a notice that Switchboard pasted into the conversation.
   public var isNotice: Bool { role == .user && text.hasPrefix("Switchboard:") }

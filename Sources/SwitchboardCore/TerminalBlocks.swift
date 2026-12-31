@@ -32,7 +32,9 @@ public struct TerminalBlock: Equatable, Sendable {
   /// Whether `copy` holds the source of the one Mermaid diagram that the rows can show, one source line on each row.
   public var isMermaid: Bool
   /// Whether a drawing of the diagram can stand for the rows. They hold the block's language and each of its lines on a
-  /// row of its own, character for character, and no row above them shows that they are not in a reply.
+  /// row of its own, character for character, and no row above them shows that they are not in a reply. The newest
+  /// message has the block, and no other block of the messages fits whole in a part of the rows, with
+  /// its label row when it is a Mermaid block.
   public var canDraw: Bool
 
   public init(
@@ -101,11 +103,9 @@ public struct BlockSources: Equatable, Sendable {
   var codes: [Code]
   /// The newest message without the white space around it.
   private var newest: String?
-  /// Whether the transcript has no prompt after the newest message.
-  private var isAnswered: Bool
 
   /// `messages` are assistant message texts, newest first.
-  public init(messages: [String], isAnswered: Bool = true) {
+  public init(messages: [String]) {
     var quotes: [Keyed] = []
     var codes: [Code] = []
     for (index, message) in messages.enumerated() {
@@ -121,14 +121,12 @@ public struct BlockSources: Equatable, Sendable {
     self.quotes = quotes
     self.codes = codes
     newest = messages.first.map(Self.trimmed)
-    self.isAnswered = isAnswered
   }
 
-  /// Whether `reply` is the newest message, apart from the white space around it, and no prompt follows it. Two turns
-  /// can end with the same text, and the transcript has the second prompt before it has the second reply. Any newest
-  /// message counts for a nil `reply`.
+  /// Whether `reply` is the newest message, apart from the white space around it. No message is a nil `reply`.
   public func isNewest(_ reply: String?) -> Bool {
-    isAnswered && (reply.map { newest == Self.trimmed($0) } ?? true)
+    guard let reply else { return false }
+    return newest == Self.trimmed(reply)
   }
 
   private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -366,6 +364,8 @@ public enum TerminalBlocks {
   /// Rows that can show `code`.
   private struct CodeMatch {
     var code: SourceBlock
+    /// The place of the block's message, counted from the newest one, which is 0.
+    var message: Int
     var rows: ClosedRange<Int>
     /// Whether the rows show the block's first and last line.
     var whole: Bool
@@ -422,8 +422,11 @@ public enum TerminalBlocks {
     let isWhole = best.whole && best.isLabelled && !best.cut
     let canDraw =
       isMermaid && isWhole && isExact(best, screen: screen) && isInReply(best.rows, screen: screen)
-      && !holdsNewer(codes, best, screen: screen)
-      && !canBeSeveral(codes.filter { !isBest($0.block) }, best.rows, screen: screen)
+      && fits.contains {
+        $0.message == 0 && $0.whole && $0.isLabelled && $0.rows == best.rows
+          && MarkdownBlock.isMermaid($0.code.language)
+      }
+      && !holdsOther(codes, best, screen: screen)
     return (
       best.rows,
       TerminalBlock(
@@ -463,39 +466,18 @@ public enum TerminalBlocks {
     return edge < screen.last && ["❯", "!"].contains(screen.shown[edge + 1].first)
   }
 
-  /// Whether a whole block of a newer message than each one with the diagram of `best` fits in a part of its rows. The
-  /// other rows can then be the text around the newer block.
-  private static func holdsNewer(_ codes: [BlockSources.Code], _ best: CodeMatch, screen: Screen) -> Bool {
-    let same = codes.first {
-      MarkdownBlock.isMermaid($0.block.language)
-        && $0.block.text.unicodeScalars.elementsEqual(best.code.text.unicodeScalars)
-    }
-    let newer = codes.prefix { $0.message < same?.message ?? 0 }
-    return best.rows.contains { row in
+  /// Whether a whole loaded block fits in a part of the rows of `best`. The other rows can then be the text around that
+  /// block. Claude Code draws the label row of a Mermaid block, so a Mermaid block counts only with that row.
+  private static func holdsOther(_ codes: [BlockSources.Code], _ best: CodeMatch, screen: Screen) -> Bool {
+    best.rows.contains { row in
       !screen.keys[row].isEmpty && (row == best.rows.lowerBound || screen.keys[row - 1].isEmpty)
-        && newer.contains { code in
+        && codes.contains { code in
           codeMatches(code, at: row, screen: screen).contains {
             $0.whole && $0.rows != best.rows && $0.rows.upperBound <= best.rows.upperBound
+              && ($0.isLabelled || !MarkdownBlock.isMermaid(code.block.language))
           }
         }
     }
-  }
-
-  /// Whether `rows` can show two or more of `codes`, one below the other. A blank row between two fences looks like a
-  /// blank line of one block.
-  private static func canBeSeveral(_ codes: [BlockSources.Code], _ rows: ClosedRange<Int>, screen: Screen) -> Bool {
-    /// The rows where a block can start, after the blocks above it.
-    var starts: Set<Int> = [rows.lowerBound]
-    for row in rows where starts.contains(row) {
-      for match in codes.flatMap({ codeMatches($0, at: row, screen: screen) }) where match.whole {
-        let end = match.rows.upperBound
-        if end == rows.upperBound { return true }
-        if end < rows.upperBound, let next = rows.first(where: { $0 > end && !screen.keys[$0].isEmpty }) {
-          starts.insert(next)
-        }
-      }
-    }
-    return false
   }
 
   /// Whether `rows` can be lines inside one of `codes`, with every other visible line of that code on the rows around
@@ -533,7 +515,9 @@ public enum TerminalBlocks {
       }
     } else if below.count <= code.leadingBlanks {
       // The bottom of the screen hides all of the code, so the rows show too little to pick the block.
-      found.append(CodeMatch(code: code.block, rows: start...screen.last, whole: false, cut: false, enough: false))
+      found.append(
+        CodeMatch(
+          code: code.block, message: code.message, rows: start...screen.last, whole: false, cut: false, enough: false))
     }
     return found
   }
@@ -561,7 +545,7 @@ public enum TerminalBlocks {
       guard atEnd ? screen.canEnd(at: end) : origin == 0 else { return nil }
       let whole = atEnd && origin == 0
       return CodeMatch(
-        code: code.block, rows: start...min(end, screen.last), whole: whole, cut: cut,
+        code: code.block, message: code.message, rows: start...min(end, screen.last), whole: whole, cut: cut,
         enough: whole && !cut || compared >= minimumPartial)
     }
   }
@@ -617,7 +601,7 @@ public enum TerminalBlocks {
     func match(to row: Int, atEnd: Bool) -> CodeMatch {
       let whole = atEnd && origin == 0
       return CodeMatch(
-        code: code.block, rows: start...row, whole: whole, cut: false,
+        code: code.block, message: code.message, rows: start...row, whole: whole, cut: false,
         enough: whole || position - origin >= minimumPartial, isWrapped: true, isGuess: isGuess)
     }
     for row in start...screen.last {

@@ -307,9 +307,9 @@ final class HoveredPane {
   let view = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 400))
 
   /// `last` is text in the last row. SwiftTerm parses fed bytes on another thread, so this waits until it shows.
-  /// Without `diagrams`, no diagram draws inline.
+  /// Without `diagrams`, no diagram draws inline. `reply` is the reply that ended the session's last turn.
   init(
-    rows: [String], last: String, diagrams: FakeDiagrams? = nil,
+    rows: [String], last: String, diagrams: FakeDiagrams? = nil, reply: String? = nil,
     loadBlockSources: @escaping BlockSourcesLoader
   ) async {
     window = NSWindow(
@@ -319,7 +319,7 @@ final class HoveredPane {
     // The font of the Claude pane. The captured rows need 90 columns, or SwiftTerm wraps them.
     view.terminal.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     view.showCopyButtons(loadBlockSources)
-    view.copyOverlay?.turn = BlockSourcesFeed.Turn(finished: 1)
+    view.copyOverlay?.turn = BlockSourcesFeed.Turn(finished: 1, reply: reply)
     view.copyOverlay?.drawDiagram = { await diagrams?.image($0, dark: $1) }
     let rowCount = view.terminal.terminalDimensions.rows
     view.terminal.feed(text: rows.joined(separator: "\r\n"))
@@ -484,7 +484,7 @@ final class HoveredPane {
     let pane = await HoveredPane(rows: diagramRows, last: "Finished.") { _ in }
     let rows = pane.view.terminal.visibleRowsText(0..<pane.view.terminal.terminalDimensions.rows)
 
-    let blocks = TerminalBlocks.find(rows: rows, sources: BlockSources(messages: ["A newer reply.", diagramMarkdown]))
+    let blocks = TerminalBlocks.find(rows: rows, sources: BlockSources(messages: [diagramMarkdown]))
 
     #expect(
       blocks == [

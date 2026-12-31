@@ -243,24 +243,6 @@ import Testing
     #expect(log == ["assistant: Done: hello"])
   }
 
-  @Test func chatLogForClaudesMessagesTellsThatAPromptFollowsTheLastOne() throws {
-    let sbd = try Instance()
-    let work = try sbd.new(prompt: "hello", name: "Payroll keys")
-    let replied = try sbd.waitFor(work.id, "its reply") { $0.lastReply == "Done: hello" }
-    func lastIsFollowed() throws -> Bool? {
-      let args: [String: JSON] = ["session": .string(work.id), "role": "assistant"]
-      return try JSONCoding.convert(sbd.client.call("chat-log", args), to: [ChatMessage].self).last?.isFollowed
-    }
-    #expect(try lastIsFollowed() == nil)
-
-    let path = try #require(sbd.transcriptPaths(replied).first)
-    let file = try #require(FileHandle(forWritingAtPath: path))
-    try file.seekToEnd()
-    try file.write(contentsOf: JSONEncoder().encode(transcriptLine("user", "go on", at: 1)) + Data("\n".utf8))
-    try file.close()
-    #expect(try lastIsFollowed() == true)
-  }
-
   @Test func chatLogForTheUsersMessagesRefusesAWorkSession() throws {
     let sbd = try Instance()
     let work = try sbd.new(prompt: "hello", name: "Payroll keys")

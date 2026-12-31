@@ -131,6 +131,14 @@ private let finishedReplies: [(name: String, events: [Event], finished: Int64?)]
       "a fresh conversation without a reset event",
       [prompt, done, event("started", 2), event("SessionStart", 3, ["source": "startup"])], nil
     ),
+    ("a fresh claude whose startup hook sbd missed", [prompt, done, event("started", 2), event("SessionEnd", 3)], nil),
+    (
+      "a subagent that starts before the resume hook of its claude",
+      [
+        prompt, done, event("resumed", 2), event("SessionStart", 3, ["source": "startup", "agent_id": "a1"]),
+        event("SessionStart", 4, ["source": "resume"]),
+      ], 7
+    ),
     ("an interrupt whose prompt sbd missed", [prompt, done, event("Interrupt", 2)], nil),
     ("a claude that just started", [event("SessionStart", 1)], nil),
     ("a claude that sent no hook since its launch", [prompt, done, event("resumed", 2)], nil),
