@@ -150,19 +150,22 @@ extension BoardModel {
       draft.post.postable != nil && draft.number != posting
         && !postingDrafts.contains(MessageDrafts.replyKey(session: id, ref: item.draftRef, number: draft.number))
     }
-    let clearing = Set(clearingWaits.filter { inboxItem(id, names: $0) }.map(\.wait))
-    return cards.allSatisfy { answering.contains($0.id) } && drafts.isEmpty
-      && item.details.overdueWaits.allSatisfy(clearing.contains)
+    guard let waits = overdueWaitKeys(item, on: session) else { return false }
+    return cards.allSatisfy { answering.contains($0.id) } && drafts.isEmpty && waits.isSubset(of: clearingWaits)
   }
 
-  /// Whether the Inbox item of `id` names `wait` as overdue. The Operator holds the waits of a `held:` item, and the
-  /// item's own session holds the others. Two sessions can each hold a wait with the same id.
+  /// The overdue waits that `item` names, each with the session that holds it, because two sessions can each hold a
+  /// wait with the same id. Nil when the app lists no holder.
+  private func overdueWaitKeys(_ item: TriageItem, on session: SessionSummary) -> Set<WaitKey>? {
+    guard !item.details.overdueWaits.isEmpty else { return [] }
+    guard let holder = DecisionCard.waitPanelSession(item, on: session, sessions: allSessions) else { return nil }
+    return Set(item.details.overdueWaits.map { WaitKey(session: holder.id, wait: $0) })
+  }
+
+  /// Whether the Inbox item of `id` names `wait` as overdue.
   func inboxItem(_ id: String, names wait: WaitKey) -> Bool {
-    guard let session = sessions.first(where: { $0.id == id }), let item = session.triage,
-      item.details.overdueWaits.contains(wait.wait)
-    else { return false }
-    let ownWaits = !Triage.isHeldRef(item.ref) || session.kind == .operator
-    return ownWaits == (wait.session == id)
+    guard let session = allSessions.first(where: { $0.id == id }), let item = session.triage else { return false }
+    return overdueWaitKeys(item, on: session)?.contains(wait) == true
   }
 
   /// The ids of the Inbox's items in the order that the list draws them: the highlighted items, then one section per

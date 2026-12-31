@@ -2330,14 +2330,17 @@ final class BoardModel: ObservableObject {
   func clearWait(_ session: String, wait: String, item: String) {
     let key = WaitKey(session: session, wait: wait)
     guard clearingWaits.insert(key).inserted else { return }
-    // The header's popover clears any overdue wait of the session, also one that the item does not name.
-    let named = inboxItem(item, names: key)
     performWaitRequest(
       "clear-wait", ["session": .string(session), "wait": .string(wait)], session: session,
       // sbd lists the wait as overdue until the next refresh. A listed wait keeps the next Clear wait from moving on.
-      cleared: { if named { self.update(item) { $0.triage?.details.overdueWaits.removeAll { $0 == wait } } } },
+      cleared: {
+        // A refresh can have replaced the item, and the new one can name another session's wait with this id.
+        guard self.inboxItem(item, names: key) else { return }
+        self.update(item) { $0.triage?.details.overdueWaits.removeAll { $0 == wait } }
+      },
       finally: { self.clearingWaits.remove(key) },
-      advance: inboxAdvance(for: item, finishes: named && inboxItemFinishes(item)),
+      // The header's popover clears any overdue wait of the session, also one that the item does not name.
+      advance: inboxAdvance(for: item, finishes: inboxItem(item, names: key) && inboxItemFinishes(item)),
       place: actionPlace(item))
   }
 

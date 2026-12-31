@@ -1909,12 +1909,15 @@ check_stack() {
   echo "stack: the Inbox header's size above the card at 1024 pt: $size"
   [ "${size#*x}" -le 84 ] || fail "the Inbox header is ${size#*x} pt tall above the card, more than 84 pt: $size"
   app snapshot "$shots/inbox.png" >/dev/null
+  # The card draws the status here, not the header.
+  opens session-status session-command
   wait_for 10 clicked stack-chip || fail "the app could not click the Inbox header's stack chip: $result"
   wait_for 10 popover_lists || fail "the stack popover of the Inbox header does not list #101 to #104: $result"
   app show-terminal >/dev/null
   wait_for 60 terminal_shows || fail "the Inbox did not show the Claude terminal of $a: $(app panes) panes"
   wait_for 10 one_header || fail "the Inbox does not show one header above the terminal of $a: $result"
   wait_for 10 chip_fits || fail "the header above the Inbox's terminal does not show one stack chip inside it: $result"
+  opens session-status session-command
   app snapshot "$shots/inbox-terminal.png" >/dev/null
   app width restore >/dev/null
   end_app

@@ -134,12 +134,13 @@ private let pauseActions: [Named<InboxAdvanceAction>] = [
 // MARK: - Models
 
 /// A model that has applied `list` and shows the Inbox on `focus`. Each request answers null, and the counter
-/// counts them. It requires the Inbox to list the sessions in the order of `list`.
+/// counts them. It requires the Inbox to list the sessions in the order of `list`. `others` have no Inbox item.
 @MainActor
 private func inbox(
-  _ list: [SessionSummary], focus: String?, sourceLocation: SourceLocation = #_sourceLocation
+  _ list: [SessionSummary], others: [SessionSummary] = [], focus: String?,
+  sourceLocation: SourceLocation = #_sourceLocation
 ) throws -> (BoardModel, Counter) {
-  let model = appliedModel(list)
+  let model = appliedModel(list + others)
   let sent = countingSends(model)
   model.show(.inbox)
   model.inboxFocus = focus
@@ -472,7 +473,8 @@ private func inboxState(_ model: BoardModel) -> InboxState {
   @Test func clearingTheLastWaitThatTheOperatorHoldsForTheItemMovesOn() async throws {
     var held = overdueSession("b")
     held.triage?.ref = "held:w1"
-    let (model, _) = try inbox([overdueSession("a"), held, overdueSession("c")], focus: "b")
+    let (model, _) = try inbox(
+      [overdueSession("a"), held, overdueSession("c")], others: [DecisionCardWaitsHolder.theOperator()], focus: "b")
 
     model.clearWait("op", wait: "w1", item: "b")
     await settle { model.inboxFocus != "b" }
@@ -481,11 +483,12 @@ private func inboxState(_ model: BoardModel) -> InboxState {
   }
 
   /// Two sessions can each hold a wait with the same id.
-  @Test(arguments: [("held:w1", "b"), (itemRef, "op")])
+  @Test(arguments: [("held:w1", "b"), ("held:w1", "c"), (itemRef, "op")])
   func clearingAnotherSessionsWaitWithTheSameIDStays(ref: String, holder: String) async throws {
     var item = overdueSession("b")
     item.triage?.ref = ref
-    let (model, sent) = try inbox([overdueSession("a"), item, overdueSession("c")], focus: "b")
+    let (model, sent) = try inbox(
+      [overdueSession("a"), item, overdueSession("c")], others: [DecisionCardWaitsHolder.theOperator()], focus: "b")
 
     model.clearWait(holder, wait: "w1", item: "b")
     await answered(sent)
@@ -493,6 +496,54 @@ private func inboxState(_ model: BoardModel) -> InboxState {
 
     #expect(model.inboxFocus == "b")
     #expect(model.summary("b")?.triage?.details.overdueWaits == ["w1"])
+  }
+
+  @Test func anotherSessionsClearWithTheSameIDDoesNotCountForAHeldItem() async throws {
+    var held = overdueSession("b", ["w1", "w2"])
+    held.triage?.ref = "held:w1,w2"
+    let (model, sent) = try inbox(
+      [overdueSession("a"), held, overdueSession("c")], others: [DecisionCardWaitsHolder.theOperator()], focus: "b")
+    model.clearingWaits = [BoardModel.WaitKey(session: "a", wait: "w1")]
+
+    model.clearWait("op", wait: "w2", item: "b")
+    await answered(sent)
+    await settle { model.clearingWaits.count == 1 }
+
+    #expect(model.inboxFocus == "b")
+  }
+
+  @Test func theAnswerKeepsTheWaitOfAnItemThatReplacedTheClearedOne() async throws {
+    let theOperator = DecisionCardWaitsHolder.theOperator()
+    let model = appliedModel([overdueSession("b"), theOperator])
+    let release = DispatchSemaphore(value: 0)
+    let sent = Counter()
+    model.send = { _, _ in
+      sent.increment()
+      release.wait()
+      return .null
+    }
+    model.clearWait("b", wait: "w1", item: "b")
+    await settle { sent.value == 1 }
+    var held = overdueSession("b")
+    held.triage?.ref = "held:w1"
+    model.apply(.success([held, theOperator]), followups: nil)
+    release.signal()
+    await settle { model.clearingWaits.isEmpty }
+
+    #expect(model.summary("b")?.triage?.details.overdueWaits == ["w1"])
+  }
+
+  /// The app can't tell whether the waits are being cleared while it lists no Operator.
+  @Test func aHeldItemWithoutItsHolderStaysAfterItsLastDraft() async throws {
+    var held = draftAndWaitSession("b")
+    held.triage?.ref = "held:w1"
+    let (model, sent) = try inbox([draftAndWaitSession("a"), held, draftAndWaitSession("c")], focus: "b")
+
+    model.postDraft("b", ref: "held:w1", number: 1, text: "Thanks.")
+    await answered(sent)
+    await settle { model.postingDrafts.isEmpty }
+
+    #expect(model.inboxFocus == "b")
   }
 
   /// sbd leaves the item of a wait that no session owns on the Operator itself.
