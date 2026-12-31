@@ -2370,9 +2370,10 @@ final class BoardModel: ObservableObject {
   private static func clearingWaitKey(_ session: String, _ wait: String) -> String { "\(session)/\(wait)" }
 
   /// Reads the blocks of the session's recent assistant messages for the buttons over blocks in its Claude terminal.
-  /// A failed read gives no blocks, so a quote's button copies the screen's text.
+  /// A failed read gives nil. So does an answer without messages, because sbd also gives that for a host that is not
+  /// connected.
   func loadBlockSources(
-    _ session: String, kind: SessionKind, then done: @escaping @MainActor @Sendable (BlockSources) -> Void
+    _ session: String, kind: SessionKind, then done: @escaping @MainActor @Sendable (BlockSources?) -> Void
   ) {
     let send = send
     let limit = Self.blockSourceMessageCount(kind)
@@ -2383,14 +2384,16 @@ final class BoardModel: ObservableObject {
           "session": .string(session), "role": .string(ChatMessage.Role.assistant.rawValue),
           "limit": .number(Double(limit)),
         ])
-      let sources = BlockSources(messages: (messages ?? []).reversed().map(\.text))
+      let sources = messages.flatMap { messages in
+        messages.isEmpty ? nil : BlockSources(messages: messages.reversed().map(\.text))
+      }
       Task { @MainActor in done(sources) }
     }
   }
 
   /// The transcript messages that the buttons over blocks match against. The count includes user messages, so fewer
   /// assistant messages come back. A conversation reaches as far back as its chat log. In other sessions 50 messages
-  /// can span 20 MB of transcript, and a hover can read them every `TerminalCopyOverlay.fetchInterval`.
+  /// can span 20 MB of transcript, and a hover can read them every `BlockSourcesFeed.fetchInterval`.
   nonisolated static func blockSourceMessageCount(_ kind: SessionKind) -> Int {
     kind.isUserConversation ? ChatMessage.defaultLogLimit : 20
   }

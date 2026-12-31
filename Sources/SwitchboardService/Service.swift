@@ -2021,17 +2021,17 @@ public final class Service {
     if let reason = refusal(dir, false) { throw APIError(reason) }
     let exists = try branchExists(path, branch, at: site)
     if exists, args.item != nil { throw taken }
-    if !exists { try makeBranch(branch, base: args.base, in: path, at: site) }
+    let tip = exists ? nil : try makeBranch(branch, base: args.base, in: path, at: site)
     do {
       try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
       _ = try gitOutput(path, ["worktree", "add", dir, branch], at: site, limit: .unlimited)
     } catch {
-      if !exists { deleteNewBranch(branch, in: path, at: site) }
+      if !exists { deleteNewBranch(branch, in: path, at: site, madeAt: tip) }
       throw error
     }
     if let reason = refusal(dir, false) {
       _ = try? gitOutput(path, ["worktree", "remove", "--force", dir], at: site, limit: .unlimited)
-      if !exists { deleteNewBranch(branch, in: path, at: site) }
+      if !exists { deleteNewBranch(branch, in: path, at: site, madeAt: tip) }
       throw APIError(reason)
     }
     return (dir, branch, repo)
@@ -4382,8 +4382,8 @@ public final class Service {
   /// Deletes the branch's ref at the checked tip, so git refuses when a commit landed after the check.
   func deleteBranchRef(_ repo: String, _ branch: (name: String, tip: String), at site: any SessionSite) throws {
     _ = try gitOutput(repo, ["update-ref", "-d", "refs/heads/\(branch.name)", branch.tip], at: site, limit: .unlimited)
-    // `update-ref` leaves the upstream settings that `branch -D` removes. A later branch of the same name would track the old one.
-    _ = try? gitOutput(repo, ["config", "--remove-section", "branch.\(branch.name)"], at: site, limit: .unlimited)
+    // `update-ref` leaves the upstream settings that `branch -D` removes.
+    removeBranchConfig(repo, branch.name, at: site)
   }
 
   /// Another session that runs in the session's folder, or in a folder inside it, at the session's site, as
@@ -4928,6 +4928,7 @@ public final class Service {
       markedDone: s.done)
     out.url = SessionLink.url(for: id).absoluteString
     out.goal = facts.goal?.value
+    out.finishedReply = facts.finishedReply
     out.prBrief = PRBriefSummary(facts).map(Box.init)
     if let pr = facts.pr, let github {
       out.pr?.source = github.hub.source(of: PRRef(repo: pr.repo, number: pr.number))

@@ -71,6 +71,16 @@ final class ThemedTerminalView: LocalProcessTerminalView {
   /// The clipboard's text, which `paste` gives to a hold, or to the program and to `passed`. Tests replace it.
   var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
 
+  /// A drawing over the rows must not cover a selection. Select All and a double-click change the selection without
+  /// output or a drag, so nothing else refreshes the overlay.
+  nonisolated override func selectionChanged(source: SwiftTerm.Terminal) {
+    super.selectionChanged(source: source)
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      PaddedTerminalView.containing(self)?.copyOverlay?.scheduleRefresh()
+    }
+  }
+
   /// Input methods, dictation, and the character viewer call this without a key event.
   override func insertText(_ string: Any, replacementRange: NSRange) {
     let text = string as? String ?? (string as? NSAttributedString)?.string ?? ""
