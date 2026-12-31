@@ -101,8 +101,7 @@ struct TriageDetail: View {
   private var working: some View {
     HStack(spacing: 8) {
       if session.state == .working { ProgressView().controlSize(.small) }
-      InlineText(plain: session.state == .working ? "Working: \(session.reason)" : session.reason)
-        .foregroundStyle(.secondary)
+      SessionStatus(session: session, prefix: session.state == .working ? "Working: " : "", wraps: true)
       if session.acknowledged == true { AcknowledgeButton(session: session) }
     }
   }

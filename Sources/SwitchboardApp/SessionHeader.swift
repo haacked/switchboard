@@ -1,8 +1,9 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The top of a session view and of the Inbox detail: the name and state, the reason, where the session works, and its
-/// PR, issue, and work item. The session's actions are in the window toolbar, which `SessionToolbarItems` fills.
+/// The top of a session view and of the Inbox detail, in three parts: the name, the state, and how the session runs,
+/// then where the work is, then the status and a chip for each problem. The session's actions are in the window toolbar,
+/// which `SessionToolbarItems` fills.
 struct SessionHeader: View {
   enum Placement {
     case session
@@ -12,26 +13,9 @@ struct SessionHeader: View {
     case inboxTerminal
   }
 
-  /// How much of line one the header's width has room for.
-  private enum LineRoom {
-    case full
-    /// The agent's status and the account are in the state badge's popover.
-    case compact
-    /// As `compact`, with Open and Terminal in a menu.
-    case menu
-  }
-
   private static let padding: CGFloat = 12
-  /// The width under which the Inbox header moves the agent's status and the account into the state badge's popover. A
-  /// wider header moves them too when they don't fit. The repo and the branch leave the reason's line under it.
-  private static let compactWidth = SidebarFit.detailComfortWidth
-  /// The width under which the Inbox header's Open and Terminal move into a menu. A wider header moves them too when
-  /// they don't fit.
-  private static let menuWidth: CGFloat = 400
-  /// The width that line one keeps for the name when `ViewThatFits` measures it.
-  private static let nameWidth: CGFloat = 90
-
-  private static func contentWidth(of header: CGFloat) -> CGFloat { header - 2 * padding }
+  /// The width that the status keeps beside the problem chips. In less room, the chips take their own line.
+  private static let statusWidth: CGFloat = 220
 
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
@@ -41,39 +25,16 @@ struct SessionHeader: View {
   var conversationsMenu: String?
 
   var body: some View {
-    let facts = SessionInfo(session: session).facts
-    let place = facts.filter(\.kind.isPlace)
-    let links = facts.filter { !$0.kind.isPlace }
-    VStack(alignment: .leading, spacing: 4) {
-      if placement == .session {
-        lineOne(.full)
-      } else {
-        ViewThatFits(in: .horizontal) {
-          IdealAtLeast(width: Self.contentWidth(of: Self.compactWidth)) { lineOne(.full) }
-          IdealAtLeast(width: Self.contentWidth(of: Self.menuWidth)) { lineOne(.compact) }
-          lineOne(.menu)
-        }
-      }
-      if placement == .inboxCard {
-        factLine(place)
-      } else {
-        // Half of a narrow line has no room for a branch, so the place then takes its own line.
-        ViewThatFits(in: .horizontal) {
-          HStack(alignment: .firstTextBaseline, spacing: 12) {
-            reason
-            // Without the zero minimum, the stack can shorten the branch while the reason leaves room.
-            HStack(spacing: 6) { items(place) }.secondaryCaption().frame(minWidth: 0, alignment: .leading)
-          }
-          // The ideal width makes `ViewThatFits` choose by the header's width, whatever the length of the texts.
-          .frame(
-            minWidth: 0, idealWidth: Self.contentWidth(of: Self.compactWidth), maxWidth: .infinity, alignment: .leading)
-          VStack(alignment: .leading, spacing: 4) {
-            reason
-            factLine(place)
-          }
-        }
-      }
-      if !links.isEmpty { factLine(links) }
+    // A wait can become overdue while the summary stays the same.
+    TimelineView(.everyMinute) { _ in content(now: nowMs()) }
+  }
+
+  private func content(now: Int64) -> some View {
+    let info = SessionInfo(session: session)
+    let problems = info.problems(now: now, holder: BoardModel.keptSession(.operator, in: model.allSessions))
+    return VStack(alignment: .leading, spacing: 4) {
+      facts(info)
+      statusLine(problems)
       CleanupNote(session: session).textSelection(.enabled)
       DoneWorktreeNote(session: session).textSelection(.enabled)
       BranchSwitchNote(session: session).textSelection(.enabled)
@@ -85,42 +46,57 @@ struct SessionHeader: View {
     .clickAnchor("session-header")
   }
 
-  private var reason: some View {
-    InlineText(plain: session.reason).foregroundStyle(.secondary)
-      .lineLimit(1)
-      .truncationMode(.tail)
-      .help(session.reason)
-      .textSelection(.enabled)
-  }
-
-  private func lineOne(_ room: LineRoom) -> some View {
+  /// Lines one and two.
+  private func facts(_ info: SessionInfo) -> some View {
     let name = placement == .session ? session.name : model.inboxName(session)
-    return HStack(spacing: 8) {
+    return HeaderFactsLayout {
       // Selectable text shows its own right-click menu in place of a context menu. Copy Link is in the Session menu.
       Text(name).font(TypeScale.name.font)
         .lineLimit(1)
         .truncationMode(.tail)
         .help(name)
         .textSelection(.enabled)
-        .frame(idealWidth: Self.nameWidth, alignment: .leading)
-      if room == .full {
-        StateBadge(state: session.state).fixedSize()
-      } else {
-        StateBadgeButton(session: session).fixedSize()
+        .layoutValue(key: HeaderPart.self, value: .name)
+      StateBadge(state: session.state).fixedSize().layoutValue(key: HeaderPart.self, value: .state)
+      items(info.runFacts, part: .run)
+      items(info.facts, part: .work)
+      HStack(spacing: 8) {
+        // The toolbar has no room for Notes at 1024 pt.
+        NotesButton(session: session, always: true).fixedSize()
+        if placement != .inboxCard { terminalControls }
       }
-      // The host's name truncates before the caption beside it.
-      HostBadge(session: session, showsName: true)
-      if room == .full && session.runsClaude {
-        AgentCaption(session: session).fixedSize().clickAnchor("session-agent")
+      .layoutValue(key: HeaderPart.self, value: .controls)
+      if placement != .session {
+        ViewThatFits(in: .horizontal) {
+          InboxHeaderButtons(session: session, inMenu: false)
+          InboxHeaderButtons(session: session, inMenu: true)
+        }
+        .layoutValue(key: HeaderPart.self, value: .inboxButtons)
       }
-      Spacer(minLength: 8)
-      // The toolbar has no room for Notes at 1024 pt.
-      NotesButton(session: session, always: true).fixedSize()
-      if session.headerShowsAccount && room == .full {
-        SessionAccountControl(session: session).lineLimit(1)
+    }
+  }
+
+  /// The status and the problem chips, on one line when they fit. The Inbox's card says the status itself.
+  @ViewBuilder private func statusLine(_ problems: [SessionProblem]) -> some View {
+    let status = SessionStatus(session: session)
+    let chips = ForEach(problems) { ProblemChip(session: session, problem: $0) }
+    let wrapped = WrappingRow(spacing: 6, lineSpacing: 4) { chips }
+    if placement == .inboxCard {
+      if !problems.isEmpty { wrapped }
+    } else if problems.isEmpty {
+      status
+    } else {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) {
+          status
+            .frame(minWidth: 0, idealWidth: Self.statusWidth, maxWidth: .infinity, alignment: .leading)
+          HStack(spacing: 6) { chips }.fixedSize()
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          status
+          wrapped
+        }
       }
-      if placement != .inboxCard { terminalControls }
-      if placement != .session { InboxHeaderButtons(session: session, inMenu: room == .menu) }
     }
   }
 
@@ -132,26 +108,21 @@ struct SessionHeader: View {
     if let group = conversationsMenu { GroupConversationsMenu(group: group, current: session.id) }
   }
 
-  /// Wraps to as many lines as the facts need, so none is hidden.
-  private func factLine(_ facts: [SessionInfo.Fact]) -> some View {
-    WrappingRow(spacing: 6, lineSpacing: 4) { items(facts) }.secondaryCaption()
-  }
-
   /// One view for each fact. The commit counts share the branch's view, so that a wrap can't separate them. A dot
-  /// follows a fact instead of leading the next one, so that a wrapped line never starts with a dot.
-  private func items(_ facts: [SessionInfo.Fact]) -> some View {
+  /// divides the facts about how the session runs. It follows a fact, so that a wrapped line never starts with a dot.
+  private func items(_ facts: [SessionInfo.Fact], part: HeaderPart.Value) -> some View {
     let commits = facts.first { $0.kind == .commits }
     let shown = facts.filter { $0.kind != .commits }
-    return ForEach(Array(shown.enumerated()), id: \.element.kind) { i, fact in
-      HStack(spacing: 6) {
+    return ForEach(shown, id: \.kind) { fact in
+      HStack(spacing: HeaderFactsLayout.dotSpacing) {
         view(fact)
         if fact.kind == .branch, let commits { view(commits) }
-        if i + 1 < shown.count && !shown[i + 1].kind.continuesPR {
+        if part == .run, fact.kind != shown.last?.kind {
           Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
         }
       }
-      // Where the facts share one line, the branch or the folder truncates first.
-      .layoutPriority(fact.kind == .branch || fact.kind == .folder ? 0 : 1)
+      .secondaryCaption()
+      .layoutValue(key: HeaderPart.self, value: part)
     }
   }
 
@@ -159,24 +130,37 @@ struct SessionHeader: View {
   /// that its whole status shows. The stack, the code owners, and the commit counts never truncate.
   @ViewBuilder private func view(_ fact: SessionInfo.Fact) -> some View {
     switch fact.kind {
+    case .host:
+      HostBadge(session: session, showsName: true)
+    case .agent:
+      Text(fact.text).lineLimit(1).help(fact.help).textSelection(.enabled)
+        .clickAnchor("session-agent")
+    case .account:
+      SessionAccountControl(session: session).lineLimit(1)
+    case .project, .head:
+      Text(fact.text).lineLimit(1).truncationMode(.middle).help(fact.help).textSelection(.enabled)
     case .repo:
       Text(fact.text).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(fact.help)
         .textSelection(.enabled)
     case .pr:
       if let url = fact.url {
         // A `Link` ignores a text alignment that is set on it, so the label sets its own.
-        Link(destination: url) { Text(verbatim: fact.text).multilineTextAlignment(.leading) }
-          .accessibilityLabel(PRLink.accessibilityLabel(fact.text))
-          .help(fact.help)
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+          Image(systemName: "arrow.triangle.pull").accessibilityHidden(true)
+          Link(destination: url) { Text(verbatim: fact.text).multilineTextAlignment(.leading) }
+            .accessibilityLabel(PRLink.accessibilityLabel(fact.text))
+            .help(fact.help)
+        }
       }
-    case .head:
-      Text(fact.text).lineLimit(1).truncationMode(.middle).help(fact.help).textSelection(.enabled)
     case .stack:
       if let stack = session.stack { StackChip(stack: stack).fixedSize() }
     case .codeOwners:
       if let owners = session.pr?.codeOwners { CodeOwnerShield(status: owners).fixedSize() }
     case .issue:
-      IssueBadge(session: session)
+      HStack(spacing: 3) {
+        Image(systemName: "smallcircle.filled.circle").imageScale(.small).accessibilityHidden(true)
+        IssueBadge(session: session)
+      }
     case .item:
       Group {
         if let url = fact.url {
@@ -204,67 +188,151 @@ struct SessionHeader: View {
   }
 }
 
-/// Reports its content's ideal width, or `width` when that is larger. `ViewThatFits` then picks it only in a room that
-/// is at least `width` wide and that fits the content.
-private struct IdealAtLeast: Layout {
-  let width: CGFloat
+/// What a child of `HeaderFactsLayout` is.
+private struct HeaderPart: LayoutValueKey {
+  enum Value { case name, state, run, work, controls, inboxButtons }
+  static let defaultValue = Value.work
+}
+
+/// The header's first two lines. How the session runs is on line one, or at the start of line two when line one has no
+/// room for it. One layout places both, because a choice between whole views would close an open Notes popover and lose
+/// its text whenever the room changes.
+private struct HeaderFactsLayout: Layout {
+  /// The space on each side of a dot.
+  static let dotSpacing: CGFloat = 6
+  private static let factSpacing: CGFloat = 14
+  private static let lineSpacing: CGFloat = 4
+  private static let spacing: CGFloat = 8
+  /// The space that line one keeps before the controls.
+  private static let controlsGap: CGFloat = 16
+  /// The width under which Open and Terminal move into a menu. A wider header moves them too when they don't fit.
+  private static let menuWidth: CGFloat = 376
+  /// The width that a longer name keeps while how the session runs is beside it, and while it is not.
+  private static let nameWidth: (withRun: CGFloat, alone: CGFloat) = (160, 90)
+
+  private typealias Child = (view: LayoutSubview, size: CGSize)
+
+  private struct Lines {
+    /// The children of line one from the leading edge, and those that end at its trailing edge.
+    var leading: [Child] = []
+    var trailing: [Child] = []
+    var second: [LayoutSubview] = []
+
+    var firstHeight: CGFloat { (leading + trailing).map(\.size.height).max() ?? 0 }
+  }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let size = subviews[0].sizeThatFits(proposal)
-    return CGSize(width: proposal.width ?? max(size.width, width), height: size.height)
+    let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+    let lines = lines(subviews, width: width ?? .infinity)
+    let second = Self.flow.size(lines.second, limit: width ?? .infinity)
+    let first = Self.width(lines.leading) + Self.controlsGap + Self.width(lines.trailing)
+    return CGSize(
+      width: width ?? max(first, second.width),
+      height: lines.firstHeight + (lines.second.isEmpty ? 0 : Self.lineSpacing + second.height))
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    let lines = lines(subviews, width: bounds.width)
+    let height = lines.firstHeight
+    func place(_ children: [Child], from start: CGFloat) {
+      for (i, child) in children.enumerated() {
+        let before = i == 0 ? 0 : Self.width(Array(children[..<i])) + Self.gap(children[i - 1].view, child.view)
+        child.view.place(
+          at: CGPoint(x: start + before, y: bounds.minY + (height - child.size.height) / 2),
+          proposal: ProposedViewSize(child.size))
+      }
+    }
+    place(lines.leading, from: bounds.minX)
+    place(lines.trailing, from: bounds.maxX - Self.width(lines.trailing))
+    Self.flow.place(
+      lines.second, at: CGPoint(x: bounds.minX, y: bounds.minY + height + Self.lineSpacing), limit: bounds.width)
+  }
+
+  private static let flow = WrappingFlow(lineSpacing: 2) { gap($0, $1, other: factSpacing) }
+
+  /// The space between two neighbors. A dot is between two facts about how the session runs.
+  private static func gap(_ a: LayoutSubview, _ b: LayoutSubview, other: CGFloat = spacing) -> CGFloat {
+    a[HeaderPart.self] == .run && b[HeaderPart.self] == .run ? dotSpacing : other
+  }
+
+  private static func width(_ children: [Child]) -> CGFloat {
+    children.map(\.size.width).reduce(0, +)
+      + zip(children, children.dropFirst()).map { gap($0.view, $1.view) }.reduce(0, +)
+  }
+
+  private func lines(_ subviews: Subviews, width: CGFloat) -> Lines {
+    let parts = Dictionary(grouping: subviews) { $0[HeaderPart.self] }
+    func ideal(_ part: HeaderPart.Value) -> [Child] {
+      (parts[part] ?? []).map { ($0, $0.sizeThatFits(.unspecified)) }
+    }
+    guard let name = ideal(.name).first, let state = ideal(.state).first, let controls = ideal(.controls).first
+    else { return Lines() }
+    let run = ideal(.run)
+    let buttons = ideal(.inboxButtons)
+
+    /// The width that is left for the name.
+    func room(_ run: [Child], _ trailing: [Child]) -> CGFloat {
+      width - Self.spacing - Self.width([state] + run) - Self.controlsGap - Self.width(trailing)
+    }
+    func line(_ run: [Child], _ trailing: [Child]) -> Lines {
+      let nameWidth = max(min(name.size.width, room(run, trailing)), 0)
+      return Lines(
+        leading: [(name.view, CGSize(width: nameWidth, height: name.size.height)), state] + run, trailing: trailing,
+        second: (run.isEmpty ? parts[.run] ?? [] : []) + (parts[.work] ?? []))
+    }
+
+    // The session view has no Open and Terminal, so its width sets no limit.
+    let wide = width >= Self.menuWidth || buttons.isEmpty
+    if wide, room(run, [controls] + buttons) >= min(Self.nameWidth.withRun, name.size.width) {
+      return line(run, [controls] + buttons)
+    }
+    let needed = min(Self.nameWidth.alone, name.size.width)
+    if wide, room([], [controls] + buttons) >= needed { return line([], [controls] + buttons) }
+    let menu = buttons.map { ($0.view, $0.view.sizeThatFits(.zero)) }
+    let missing = max(needed - room([], [controls] + menu), 0)
+    let limit = ProposedViewSize(width: max(controls.size.width - missing, 0), height: nil)
+    return line([], [missing == 0 ? controls : (controls.view, controls.view.sizeThatFits(limit))] + menu)
   }
 }
 
-extension SessionSummary {
-  /// Whether `SessionAccountControl` has an account to show in the header.
-  fileprivate var headerShowsAccount: Bool { kind.offersAccountAndServers && account != nil }
-}
-
-/// Whether the session's agent runs, and its permission mode.
-private struct AgentCaption: View {
+/// What the session does or waits for. While it runs a shell command, a click shows the command.
+struct SessionStatus: View {
   let session: SessionSummary
-
-  var body: some View {
-    Text(SessionHeaderLine.caption(for: session)).secondaryCaption().textSelection(.enabled)
-  }
-}
-
-/// The state badge of a narrow header. A click opens a popover with the agent's status and the account. A session with
-/// neither has a plain badge.
-private struct StateBadgeButton: View {
-  let session: SessionSummary
+  /// The text before the status, such as the card's "Working: ".
+  var prefix = ""
+  /// The header keeps the status on one line, and the card wraps it.
+  var wraps = false
   @State private var showing = false
 
-  private var help: String {
-    let caption = session.runsClaude ? SessionHeaderLine.caption(for: session) : nil
-    let account = session.headerShowsAccount ? "Click for the account" : nil
-    return [caption, account].compactMap { $0 }.joined(separator: ". ")
-  }
-
   var body: some View {
-    if help.isEmpty { StateBadge(state: session.state) } else { button }
-  }
-
-  private var button: some View {
-    Button {
-      showing = true
-    } label: {
-      StateBadge(state: session.state)
-    }
-    .buttonStyle(.plain)
-    .help(help)
-    .accessibilityHint(help)
-    .clickAnchor("session-state")
-    .popover(isPresented: $showing, arrowEdge: .bottom) {
-      VStack(alignment: .leading, spacing: Spacing.small) {
-        if session.runsClaude { AgentCaption(session: session) }
-        if session.headerShowsAccount { SessionAccountControl(session: session) }
+    let reason = prefix + session.plainReason
+    let text = InlineText(plain: reason, links: session.runningCommand == nil)
+      .foregroundStyle(.secondary).lineLimit(wraps ? nil : 1).truncationMode(.tail)
+    if let running = session.runningCommand {
+      Button {
+        showing = true
+      } label: {
+        text.contentShape(Rectangle())
       }
-      .padding(Spacing.medium)
+      .buttonStyle(.plain)
+      .help("\(reason)\nClick to show the command")
+      .clickAnchor("session-status")
+      .popover(isPresented: $showing, arrowEdge: .bottom) {
+        ScrollView {
+          Text(verbatim: running.command)
+            .font(CaptionStyle.monospaced.scaledFont)
+            .foregroundStyle(.primary)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Spacing.medium)
+        }
+        .clickAnchor("session-command")
+        .frame(width: 420)
+        .frame(maxHeight: 240)
+        .fixedSize(horizontal: false, vertical: true)
+      }
+    } else {
+      text.help(reason).textSelection(.enabled)
     }
   }
 }
@@ -312,6 +380,15 @@ private struct InboxHeaderButtons: View {
 
 /// What the header shows beside the name.
 enum SessionHeaderLine {
+  /// The permission mode, such as "auto". A Codex session, or one whose agent is stopped, names its agent first. Nil
+  /// for a running Claude whose mode sbd does not know.
+  static func mode(for s: SessionSummary) -> String? {
+    let agent =
+      s.live ? (s.runningAgent == .claude ? nil : s.runningAgent.rawValue) : "\(s.runningAgent.rawValue) stopped"
+    let parts = [agent, s.permissionMode.map(PermissionMode.title)].compactMap { $0 }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+
   /// Whether the session's agent runs, and the permission mode when sbd knows it.
   static func caption(for s: SessionSummary) -> String {
     let run = "\(s.runningAgent.rawValue) \(s.live ? "running" : "stopped")"
