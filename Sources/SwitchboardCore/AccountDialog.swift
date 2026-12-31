@@ -80,6 +80,10 @@ extension SessionFacts {
   /// Whether the current launch follows a move that claude took no prompt after.
   public var launchFollowsMove: Bool { launchAfterMove != nil }
 
+  /// Whether claude can show the account dialog in the current launch: after a move, or after a resume on a host, while
+  /// claude has taken no prompt. On a host, an account card for the launch ends this.
+  public func launchCanShowAccountDialog(onHost: Bool) -> Bool { launchFollowsMove || (onHost && resumeUnprompted) }
+
   /// Whether sbd reads the pane for the account dialog: the current launch follows a move that claude took no
   /// prompt after, claude reported SessionStart, and no account card opened for the launch. sbd moves no session on a
   /// host, and it can't tell which login the host's claude uses. So on a host, each resume counts. `passed` is the
@@ -102,8 +106,8 @@ extension SessionFacts {
     return move.dialogLaunch != launch && passed != launch
   }
 
-  /// Applies the events that change `accountMove` and `resumeUnprompted`. `Box` holds an immutable value, so each
-  /// change boxes a new one.
+  /// Applies the events that change `accountMove` and `resumeUnprompted`. `accountMove` is a `Box`, which holds an
+  /// immutable value, so each change to it boxes a new one.
   mutating func applyAccountMove(_ event: Event) {
     let d = event.data
     switch event.kind {

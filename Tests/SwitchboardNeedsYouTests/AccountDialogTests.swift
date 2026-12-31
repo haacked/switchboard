@@ -4,9 +4,9 @@ import Testing
 @testable import SwitchboardCore
 
 /// The `account-moved` fact, and `accountDialogDue`, which decides whether the tick reads a session's pane for
-/// Claude Code's account dialog. sbd reads the pane exactly when the current launch follows a move that claude took
-/// no main prompt after, claude reported SessionStart, no account card opened for that launch, and the pane has not
-/// shown claude past the dialog.
+/// Claude Code's account dialog. sbd reads the pane exactly when the current launch follows a move, or resumes a
+/// session on a host, claude took no main prompt since, claude reported SessionStart, no account card opened for that
+/// launch, and the pane has not shown claude past the dialog.
 @Suite struct AccountMoveFacts {
   // MARK: The fact
 
@@ -297,6 +297,15 @@ import Testing
     #expect(facts(Self.hostResume + [accountDialog()]).accountDialogHoldsPaste(passed: nil))
   }
 
+  /// sbd checks the screen for the dialog before it pastes in such a launch.
+  @Test func aHostsResumeCanShowTheDialogUntilAPromptOrACard() {
+    #expect(facts(Self.hostResume).launchCanShowAccountDialog(onHost: true))
+    #expect(!facts(Self.hostResume).launchCanShowAccountDialog(onHost: false))
+    for end in [event("UserPromptSubmit", 3, ["prompt": "go"]), accountDialog()] {
+      #expect(!facts(Self.hostResume + [end]).launchCanShowAccountDialog(onHost: true))
+    }
+  }
+
   // MARK: When a paste waits for the dialog
 
   static let bareResume = [accountMoved(0), event("resumed", 1), event("SessionStart", 2, ["source": "resume"])]
@@ -412,6 +421,17 @@ import Testing
 
     #expect(summary.contains(TurnFailure.accountName(movedFrom)))
     #expect(summary.contains(TurnFailure.accountName(movedTo)))
+  }
+
+  /// sbd moves no session on a host, so a card there holds no `from` and no `to`.
+  @Test func theSummaryOfACardWithoutAMoveSaysThatClaudeRunsAsTheLogin() throws {
+    let card = try #require(
+      facts([event("resumed", 1), event("SessionStart", 2), accountDialog(from: nil, to: nil)]).cards.first)
+
+    let summary = item(card).summary
+
+    #expect(summary.contains("It started under another account. Claude runs as"))
+    #expect(!summary.contains("Switchboard moved it"))
   }
 
   @Test func theSummaryQuotesTheLoginInACodeSpan() {

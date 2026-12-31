@@ -343,4 +343,21 @@ private let refusal = "ssh: connect to host mini.local port 22: Operation timed 
     try sbd.sb("open", s.id)
     try sbd.waitFor(s.id, "the kept message's reply") { $0.lastReply == "Done: hello" }
   }
+
+  /// Copy types into the box's pane, and the fork's SessionStart reaches sbd through the forward.
+  @Test func copyAtTheAccountDialogOnTheBoxAdoptsTheForkAndDeliversTheMessage() throws {
+    let sbd = try Instance.remote()
+    let s = try sbd.startOnHost(prompt: "first")
+    let first = try sbd.waitFor(s.id, "the first reply") { $0.lastReply == "Done: first" }
+    try sbd.sb("stop", s.id)
+    try sbd.waitFor(s.id, "the stop") { $0.claudePid == nil }
+    FileManager.default.createFile(atPath: "\(sbd.boxSB)/ask-account", contents: nil)
+    try sbd.sb("send", s.id, "hello")
+    try sbd.waitFor(s.id, "the account card") { $0.cards.contains { $0.kind == .account } }
+
+    try sbd.sb("allow", s.id)
+
+    let copied = try sbd.waitFor(s.id, "the reply to hello") { $0.lastReply == "Done: hello" && $0.cards.isEmpty }
+    #expect(copied.claudeSessionId != first.claudeSessionId)
+  }
 }

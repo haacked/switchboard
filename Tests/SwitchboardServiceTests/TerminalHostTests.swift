@@ -776,7 +776,7 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     try waitUntil("the boxes") { (try? host.screen("a").contains("shell mode")) == true }
 
     #expect(ClaudeScreen.promptReading(try host.screenAndCursor("a").text, cursorRow: 5) == .holdsText)
-    #expect(!ClaudeScreen.takesPaste(try host.screen("a", colors: true), launchFollowsMove: false))
+    #expect(!ClaudeScreen.takesPaste(try host.screen("a", colors: true), canShowAccountDialog: false))
   }
 
   /// A pane that is unchanged takes several requests, each compared with its own read.
