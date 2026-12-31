@@ -22,6 +22,8 @@ enum Surface {
   static let list = Color(light: 0xeef0f4, dark: 0x141923)
   /// The session header and the Inbox's detail.
   static let detail = Color(light: 0xffffff, dark: 0x1b212c)
+  /// A terminal pane.
+  static let terminal = Color(light: 0xf7f8fa, dark: 0x12161e)
   /// A gray badge.
   static let chip = Color(light: 0xdfe3ea, dark: 0x262e3c)
   /// A divider between two parts of a surface.

@@ -68,6 +68,25 @@ final class CallStub<Request: Sendable>: Sendable {
   for _ in 0..<300 where !done() { try? await Task.sleep(nanoseconds: 10_000_000) }
 }
 
+/// Runs `body` with the terminal view of the pane that `root` draws in a window.
+@MainActor func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) async throws -> T) async throws
+  -> T
+{
+  let host = NSHostingView(rootView: root)
+  let window = NSWindow(
+    contentRect: NSRect(x: 0, y: 0, width: 600, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+  window.isReleasedWhenClosed = false
+  window.contentView = host
+  defer { window.close() }
+  host.layoutSubtreeIfNeeded()
+  let view = try #require(host.firstDescendant(PaddedTerminalView.self))
+  defer {
+    view.stopMonitor()
+    view.terminal.terminate()
+  }
+  return try await body(view)
+}
+
 // MARK: - Models
 
 /// A client that finds no sbd, so a request fails at once. `Client()` reads
