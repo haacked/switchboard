@@ -64,7 +64,7 @@ extension Service {
       if restored.status == 0 {
         // `git branch -D` removes the branch's settings together, or leaves them all when the config is locked.
         if try branchConfig(repo, kept.name, at: site, limit: .unlimited).isEmpty {
-          restoreBranchConfig(repo, kept.config, at: site)
+          restoreBranchConfig(repo, kept.name, kept.config, at: site)
         }
       } else if try !branchExists(repo, kept.name, at: site) {
         throw APIError("sbd couldn't restore \(kept.name) at \(kept.tip): \(restored.problem)")
@@ -76,15 +76,24 @@ extension Service {
   }
 
   /// Puts back the config entries that the branch had before Supacode deleted it. It logs each entry that git can't
-  /// write, and stops when the config stays locked.
-  private func restoreBranchConfig(_ repo: String, _ config: [(String, String)], at site: any SessionSite) {
+  /// write, and stops when the config stays locked. It writes an entry again only while the branch's settings are the
+  /// entries that it added, because another process can give the branch new settings during the wait.
+  private func restoreBranchConfig(
+    _ repo: String, _ branch: String, _ config: [(String, String)], at site: any SessionSite
+  ) {
+    var added: [(String, String)] = []
     for (key, value) in config {
       let args = ["config", "--local", "--add", key, value]
       do {
-        let added = try writeGitConfig(repo, args, at: site)
-        guard added.status != 0 else { continue }
-        logLine("sbd couldn't restore \(key) in the git config of \(repo): \(added.problem)")
-        if Self.configLocked(added, repo, args) { return }
+        let r = try writeGitConfig(repo, args, at: site) {
+          try self.branchConfig(repo, branch, at: site, limit: .unlimited).elementsEqual(added, by: ==)
+        }
+        if r.status == 0 {
+          added.append((key, value))
+          continue
+        }
+        logLine("sbd couldn't restore \(key) in the git config of \(repo): \(r.problem)")
+        if Self.configLocked(r, repo, args) { return }
       } catch {
         logLine("sbd couldn't restore \(key) in the git config of \(repo): \(error)")
       }

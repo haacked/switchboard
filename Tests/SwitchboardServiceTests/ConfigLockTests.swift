@@ -47,7 +47,7 @@ private final class LockedConfigMachine: WrappingMachine, @unchecked Sendable {
     }
     let result = try base.run(executable, args, env: env, input: input, timeout: timeout)
     // `git branch -D` meets the lock and still exits 0.
-    let metLock = result.stderr.hasPrefix("error: could not lock config file")
+    let metLock = result.stderr.split(separator: "\n").contains { $0.hasPrefix("error: could not lock config file") }
     ran(args, metLock)
     if metLock {
       try lock.withLock {
@@ -97,9 +97,31 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     case branchRef, newBranch
   }
 
-  /// When the other git takes the lock, in a removal that Supacode does.
+  /// When the other git takes the lock, in a removal that Supacode does. In the last case, it also gives the branch a
+  /// new upstream after the first setting that sbd restores met the lock.
   enum LockMoment: CaseIterable {
     case beforeDelete, afterDelete, beforeRestoredSetting, beforeDeleteAndBeforeRestoredSetting
+    case beforeRestoredSettingWithNewUpstream
+  }
+
+  /// What another process does while sbd writes a new branch's upstream again.
+  enum Meanwhile: CaseIterable {
+    case nothing, movesTheBranch, switchesHead
+  }
+
+  /// When another process moves a new branch whose start then fails.
+  enum Move: CaseIterable {
+    case afterGitMadeIt, beforeSbdDeletesIt
+  }
+
+  /// Why a branch stays that sbd was to delete.
+  enum Kept: CaseIterable {
+    case branchRefAtAnotherCommit, newBranchAtAnotherCommit, newBranchAtAnUnknownCommit, newBranchCheckedOut
+  }
+
+  /// How a start fails after `makeBranch` made the branch.
+  enum Failure: CaseIterable {
+    case worktree, refusal
   }
 
   /// The repo's settings that decide a new branch's upstream, and the start of the branch.
@@ -118,7 +140,7 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
 
   /// A config write that the lock stops, and that sbd runs again.
   enum Write: CaseIterable {
-    case upstream, removal
+    case upstream, upstreamOfATrackedBase, removal
   }
 
   /// A clone of a repo whose branches `main` and `f` are at different commits.
@@ -138,7 +160,10 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
       var runtime = ServiceRuntime()
       runtime.work = work
       service = try makeService(
-        home: home, config: offlineConfig.merging(["supacode": .string(supacode)]) { $1 }, runtime: runtime)
+        home: home,
+        config: offlineConfig.merging(["supacode": .string(supacode), "worktreeRoot": .string("\(home.path)/trees")]) {
+          $1
+        }, runtime: runtime)
       let origin = "\(home.path)/origin"
       try git(home.path, "init", "-q", "-b", "main", origin)
       try git(origin, "commit", "-q", "--allow-empty", "-m", "first")
@@ -158,8 +183,9 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
 
     func lockConfig() throws { try Data().write(to: URL(fileURLWithPath: lockFile)) }
 
-    /// The git commands that met the lock.
+    /// The git commands that met the lock, and the reads of a branch's commit.
     private(set) var lockedCommands = 0
+    private(set) var branchReads = 0
 
     /// Each command that meets the lock takes `lockedCommandMs` on the scheduler's clock, and each read of a branch's
     /// commit takes `branchReadMs`.
@@ -177,7 +203,10 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
               lockedCommands += 1
               work.pass(ms: lockedCommandMs)
             }
-            if args.contains("rev-parse") { work.pass(ms: branchReadMs) }
+            if args.contains("rev-parse") {
+              branchReads += 1
+              work.pass(ms: branchReadMs)
+            }
           }))
     }
 
@@ -202,7 +231,7 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     func delete(_ how: Deletion, tip: String, at site: any SessionSite) throws {
       switch how {
       case .branchRef: try service.deleteBranchRef(repo, (name: "topic", tip: tip), at: site)
-      case .newBranch: service.deleteNewBranch("topic", in: repo, at: site)
+      case .newBranch: service.deleteNewBranch("topic", in: repo, at: site, madeAt: tip)
       }
     }
 
@@ -253,7 +282,8 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
   }
 
   /// The branch gets the settings that git writes without a lock. Another process can move the branch after git made
-  /// it, and the branch then stays where that process put it.
+  /// it, and the branch then stays where that process put it. It can switch the checkout to another branch, and the
+  /// upstream is then still the branch that `HEAD` named at first.
   @Test(
     arguments: [
       Tracking(merge: "true", start: "origin/f"),
@@ -263,8 +293,8 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
       Tracking(merge: "always", start: "main"),
       Tracking(merge: "always", start: "heads/main"),
       Tracking(merge: "always", start: "HEAD"),
-    ], [false, true])
-  func aBranchMadeUnderTheLockGetsOnlyItsUpstream(_ tracking: Tracking, moved: Bool) throws {
+    ], Meanwhile.allCases)
+  func aBranchMadeUnderTheLockGetsOnlyItsUpstream(_ tracking: Tracking, _ meanwhile: Meanwhile) throws {
     let b = try Bench()
     try git(b.repo, "config", "branch.autoSetupMerge", tracking.merge)
     try git(b.repo, "config", "branch.autoSetupRebase", tracking.rebase)
@@ -277,13 +307,17 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     let main = try #require(try b.tip("refs/heads/main"))
     let other = try #require(try start == main ? b.tip("refs/remotes/origin/f") : main)
     try b.lockConfig()
-    let site = b.site(
-      releaseAfter: 2, after: moved ? ("topic", { try git(b.repo, "update-ref", "refs/heads/topic", other) }) : nil)
+    let step: Step? =
+      switch meanwhile {
+      case .nothing: nil
+      case .movesTheBranch: ("topic", { try git(b.repo, "update-ref", "refs/heads/topic", other) })
+      case .switchesHead: ("topic", { try git(b.repo, "checkout", "-q", "--no-track", "-b", "release", "origin/f") })
+      }
 
-    try b.service.makeBranch("topic", base: tracking.start, in: b.repo, at: site)
+    try b.service.makeBranch("topic", base: tracking.start, in: b.repo, at: b.site(releaseAfter: 2, after: step))
 
     #expect(!b.isLocked)
-    #expect(try b.tip("refs/heads/topic") == (moved ? other : start))
+    #expect(try b.tip("refs/heads/topic") == (meanwhile == .movesTheBranch ? other : start))
     #expect(try b.entries("branch.topic.") == expected)
   }
 
@@ -305,40 +339,74 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     #expect(try b.entries("branch.topic.") == [])
   }
 
-  @Test(arguments: [("f", nil), ("topic", "origin/f")] as [(String, String?)])
-  func aLockThatStaysFailsTheStartAndLeavesNoBranch(_ branch: String, _ base: String?) throws {
+  /// `failing` is an argument of a git command that fails for another reason after git made the branch.
+  @Test(
+    arguments: [
+      ("f", nil, nil), ("f", nil, "--verify"), ("f", nil, "--set-upstream-to=refs/remotes/origin/f"),
+      ("topic", "origin/f", nil), ("topic", "origin/f", "--verify"), ("topic", "origin/f", "branch.autoSetupMerge"),
+      ("topic", "origin/f", "--set-upstream-to=refs/remotes/origin/f"),
+    ] as [(String, String?, String?)])
+  func aLockThatStaysFailsTheStartAndLeavesNoBranch(_ branch: String, _ base: String?, failing: String?) throws {
+    let start = (branch: branch, base: base)
     let b = try Bench()
     try b.lockConfig()
 
     let error = #expect(throws: APIError.self) {
-      try b.service.makeBranch(branch, base: base, in: b.repo, at: b.site(releaseAfter: nil))
+      try b.service.makeBranch(
+        start.branch, base: start.base, in: b.repo, at: b.site(releaseAfter: nil, failing: failing))
     }
 
-    #expect(error?.description.contains("could not lock config file") == true, "\(String(describing: error))")
-    #expect(try b.tip("refs/heads/\(branch)") == nil)
+    if failing == nil {
+      #expect(error?.description.contains("could not lock config file") == true, "\(String(describing: error))")
+    }
+    #expect(try b.tip("refs/heads/\(start.branch)") == nil)
     #expect(try b.entries("remote.origin.fetch") == [Self.everyBranch])
   }
 
-  /// Another process moves the branch right after sbd read where git made it.
-  @Test(arguments: [("f", nil), ("topic", "origin/f")] as [(String, String?)])
-  func aBranchThatAnotherProcessMovedOutlivesAStartThatFails(_ branch: String, _ base: String?) throws {
+  @Test(arguments: [("f", nil), ("topic", "origin/f")] as [(String, String?)], Move.allCases)
+  func aBranchThatAnotherProcessMovedOutlivesAStartThatFails(_ start: (branch: String, base: String?), _ move: Move)
+    throws
+  {
     let b = try Bench()
     let other = try #require(try b.tip("refs/heads/main"))
-    if base != nil { try b.lockConfig() }
-    let move: Step = (
-      "--verify",
-      {
-        try b.lockConfig()
-        try git(b.repo, "update-ref", "refs/heads/\(branch)", other)
-      }
-    )
+    try b.lockConfig()
+    // sbd lists the worktrees right before it deletes the branch.
+    let after = move == .beforeSbdDeletesIt ? "worktree" : start.base == nil ? "--no-track" : start.branch
+    let moved: Step = (after, { try git(b.repo, "update-ref", "refs/heads/\(start.branch)", other) })
 
     let error = #expect(throws: APIError.self) {
-      try b.service.makeBranch(branch, base: base, in: b.repo, at: b.site(releaseAfter: nil, after: move))
+      try b.service.makeBranch(start.branch, base: start.base, in: b.repo, at: b.site(releaseAfter: nil, after: moved))
     }
 
     #expect(error?.description.contains("could not lock config file") == true, "\(String(describing: error))")
-    #expect(try b.tip("refs/heads/\(branch)") == other)
+    #expect(try b.tip("refs/heads/\(start.branch)") == other)
+  }
+
+  /// A start can fail after `makeBranch` returned. git makes a branch at `main...origin/f` and at `:/first|second`,
+  /// which name no commit that sbd can read before. git on a Mac stores the last row's branch name in composed form.
+  @Test(
+    arguments: Failure.allCases,
+    [
+      ("topic", "origin/f"), ("topic", "HEAD"), ("topic", "main...origin/f"), ("topic", ":/first|second"),
+      ("topie\u{301}", "origin/f"),
+    ])
+  func aStartThatFailsLaterLeavesNoBranch(_ failure: Failure, _ start: (branch: String, base: String)) throws {
+    let b = try Bench()
+    if failure == .worktree { try Data().write(to: URL(fileURLWithPath: "\(b.home.path)/trees")) }
+    var asked = 0
+
+    #expect(throws: (any Error).self) {
+      try b.service.prepareFolder(
+        NewSession(path: b.repo, branch: start.branch, base: start.base), at: b.service.mac
+      ) { _, _ in
+        asked += 1
+        return failure == .refusal && asked == 2 ? "no session may start here" : nil
+      }
+    }
+
+    #expect(try b.tip("refs/heads/\(start.branch)") == nil)
+    #expect(try b.entries("branch.top") == [])
+    #expect(!FileManager.default.fileExists(atPath: "\(b.home.path)/trees/repo/\(start.branch)"))
   }
 
   @Test func aRetryThatFailsForAnotherReasonLeavesNoBranch() throws {
@@ -394,6 +462,12 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
       ),
       ("fatal: not a valid object name: 'x\n\(lockLine)'\n", "/repo", ["branch", "--", "x", "x\n\(lockLine)"], false),
       ("fatal: not a git repository: '/x\n\(lockLine)'\n", "/x\n\(lockLine)", ["branch", "--", "x", "y"], false),
+      ("fatal: not a valid object name: '\(lockLine)\nx'\n", "/repo", ["branch", "--", "x", "\(lockLine)\nx"], false),
+      // The path or an argument holds the text, but not after a newline, so the line is git's own.
+      ("\(lockLine) /\(lockLine)/.git/config: File exists\n", "/\(lockLine)", ["branch", "--", "x", "y"], true),
+      ("\(lockLine) .git/config: File exists\n", "/repo", ["config", "--add", "k", "\(lockLine)\nx"], true),
+      // sbd can't tell whose line it is.
+      ("\(lockLine) .git/config: File exists\n", "/repo", ["config", "--add", "k", "x\n\(lockLine)"], false),
       ("", "/repo", ["branch", "--", "x", "y"], false),
     ] as [(String, String, [String], Bool)])
   func onlyGitsOwnLineCountsAsALock(stderr: String, repo: String, args: [String], locked: Bool) {
@@ -402,32 +476,22 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     #expect(Service.configLocked(result, repo, args) == locked)
   }
 
-  @Test(arguments: Deletion.allCases)
-  func aDeletedBranchLeavesNoSettingsOnceTheLockGoes(_ how: Deletion) throws {
+  /// A lock that stays fails no deletion, and the settings then stay.
+  @Test(arguments: Deletion.allCases, [1, nil] as [Int?])
+  func aDeletedBranchLeavesNoSettingsOnceTheLockGoes(_ how: Deletion, releaseAfter: Int?) throws {
     let b = try Bench()
     let tip = try b.makeTopic()
     try b.lockConfig()
 
-    try b.delete(how, tip: tip, at: b.site(releaseAfter: 1))
+    try b.delete(how, tip: tip, at: b.site(releaseAfter: releaseAfter))
 
-    #expect(!b.isLocked)
+    #expect(b.isLocked == (releaseAfter == nil))
     #expect(try b.tip("refs/heads/topic") == nil)
-    #expect(try b.entries("branch.topic.") == [])
+    #expect(try b.entries("branch.topic.") == (releaseAfter == nil ? Bench.upstream(of: "topic") : []))
   }
 
-  @Test(arguments: Deletion.allCases)
-  func aLockThatStaysFailsNoDeletion(_ how: Deletion) throws {
-    let b = try Bench()
-    let tip = try b.makeTopic()
-    try b.lockConfig()
-
-    try b.delete(how, tip: tip, at: b.site(releaseAfter: nil))
-
-    #expect(try b.tip("refs/heads/topic") == nil)
-    #expect(try b.entries("branch.topic.") == Bench.upstream(of: "topic"))
-  }
-
-  /// The clock counts the time that each git command takes and the sleeps between the commands.
+  /// The clock counts the time that each git command takes and the sleeps between the commands. The upstream of a
+  /// tracked base has its own 5 s, which start after the `git branch` that met the lock.
   @Test(arguments: Write.allCases, [(0, 5_000_000), (1_000, 1_000_000), (6_000, 0)] as [(Int64, UInt64)])
   func aConfigWriteStartsNoCommandFiveSecondsAfterItsFirst(_ write: Write, _ time: (ms: Int64, slept: UInt64)) throws {
     let b = try Bench()
@@ -438,6 +502,9 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
 
     switch write {
     case .upstream: #expect(throws: APIError.self) { try b.service.makeBranch("f", base: nil, in: b.repo, at: site) }
+    case .upstreamOfATrackedBase:
+      try b.lockConfig()
+      #expect(throws: APIError.self) { try b.service.makeBranch("other", base: "origin/f", in: b.repo, at: site) }
     case .removal:
       try b.lockConfig()
       try b.delete(.branchRef, tip: tip, at: site)
@@ -446,31 +513,22 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     #expect(b.work.sleptMicroseconds == time.slept)
   }
 
-  /// sbd reads whether the branch exists before each removal of its settings, and a host can answer slowly.
-  @Test func aSlowReadBeforeARetryCountsTowardTheFiveSeconds() throws {
+  /// sbd reads whether the branch exists before each removal of its settings, and a host can answer slowly. In the
+  /// first row the pause after the removal ends past the 5 s, and in the second the read does.
+  @Test(arguments: [(4_900, 0, 1), (0, 6_000, 2)] as [(Int64, Int64, Int)])
+  func noCommandStartsAfterTheFiveSeconds(lockedCommandMs: Int64, branchReadMs: Int64, reads: Int) throws {
     let b = try Bench()
     let tip = try b.makeTopic()
     try b.lockConfig()
+    let site = b.site(releaseAfter: nil, lockedCommandMs: lockedCommandMs, branchReadMs: branchReadMs)
 
-    try b.delete(.branchRef, tip: tip, at: b.site(releaseAfter: nil, branchReadMs: 6_000))
+    try b.delete(.branchRef, tip: tip, at: site)
 
     #expect(b.lockedCommands == 1)
+    #expect(b.branchReads == reads)
   }
 
-  @Test(arguments: Deletion.allCases)
-  func aBranchWithoutSettingsIsDeletedWithoutAWait(_ how: Deletion) throws {
-    let b = try Bench()
-    try git(b.repo, "branch", "-q", "--no-track", "topic", "origin/f")
-    let tip = try #require(try b.tip("refs/heads/topic"))
-    try b.lockConfig()
-
-    try b.delete(how, tip: tip, at: b.site(releaseAfter: nil))
-
-    #expect(try b.tip("refs/heads/topic") == nil)
-    #expect(b.work.sleptMicroseconds == 0)
-  }
-
-  /// The branch `topic` is deleted in every row but the last, and its settings are in the config where the row says so.
+  /// The branch is deleted in every row but the last, and its settings are in the config where the row says so.
   @Test(arguments: Removal.allCases)
   func aRemovalTakesOnlyTheSettingsOfADeletedBranch(_ removal: Removal) throws {
     let b = try Bench()
@@ -480,7 +538,7 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
       try git(b.repo, "config", "branch.\(name).merge", "refs/heads/f")
     }
     if removal == .branchExists { try git(b.repo, "branch", "-q", "--no-track", "topic", "origin/f") }
-    let before = try b.entries("branch.topic")
+    let before = try b.entries("branch.")
     try b.lockConfig()
     let site = b.site(releaseAfter: 1, failing: removal == .fails ? "--remove-section" : nil)
 
@@ -488,29 +546,28 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
 
     let stay = removal != .succeeds
     #expect(removed == (removal != .fails && removal != .branchExists))
-    #expect(try b.entries("branch.topic") == (stay ? before : []))
+    #expect(try b.entries("branch.") == before.filter { stay || !$0.hasPrefix("branch.topic.") })
     #expect(b.isLocked == stay)
     #expect(b.work.sleptMicroseconds == (stay ? 0 : 250_000))
   }
 
-  /// git refuses to delete a branch that a worktree has checked out, and a ref that is not at the tip that sbd checked.
-  /// The second row holds the lock, which `git branch -D` then meets.
-  @Test(arguments: Deletion.allCases, [false, true])
-  func aBranchThatGitRefusesToDeleteKeepsItsSettings(_ how: Deletion, locked: Bool) throws {
+  /// The second row of each case holds the lock.
+  @Test(arguments: Kept.allCases, [false, true])
+  func aBranchThatSbdDoesNotDeleteKeepsItsSettings(_ kept: Kept, locked: Bool) throws {
     let b = try Bench()
     let tip = try b.makeTopic()
     try git(b.repo, "config", "--add", "branch.topic.merge", "refs/heads/main")
     let before = try b.entries("branch.topic.")
     let site = b.site(releaseAfter: 1)
-    switch how {
-    case .newBranch:
-      try git(b.repo, "worktree", "add", "-q", "\(b.home.path)/tree", "topic")
-      if locked { try b.lockConfig() }
-      try b.delete(how, tip: tip, at: site)
-    case .branchRef:
-      let stale = try #require(try b.tip("refs/heads/main"))
-      if locked { try b.lockConfig() }
-      #expect(throws: APIError.self) { try b.delete(how, tip: stale, at: site) }
+    let stale = try #require(try b.tip("refs/heads/main"))
+    if kept == .newBranchCheckedOut { try git(b.repo, "worktree", "add", "-q", "\(b.home.path)/tree", "topic") }
+    if locked { try b.lockConfig() }
+
+    switch kept {
+    case .branchRefAtAnotherCommit: #expect(throws: APIError.self) { try b.delete(.branchRef, tip: stale, at: site) }
+    case .newBranchAtAnotherCommit: try b.delete(.newBranch, tip: stale, at: site)
+    case .newBranchAtAnUnknownCommit: b.service.deleteNewBranch("topic", in: b.repo, at: site, madeAt: nil)
+    case .newBranchCheckedOut: try b.delete(.newBranch, tip: tip, at: site)
     }
 
     #expect(try b.tip("refs/heads/topic") == tip)
@@ -518,20 +575,15 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
   }
 
   /// Another process makes the branch again after sbd deleted it. `after` is the command of sbd that it follows.
-  @Test(
-    arguments: [
-      (.branchRef, false, "update-ref"), (.branchRef, true, "--remove-section"), (.newBranch, false, "-D"),
-      (.newBranch, true, "-D"), (.newBranch, true, "--remove-section"),
-    ] as [(Deletion, Bool, String)])
-  func aBranchMadeAgainAfterTheDeletionKeepsItsSettings(_ how: Deletion, locked: Bool, after: String) throws {
+  @Test(arguments: Deletion.allCases, [(false, "update-ref"), (true, "--remove-section")])
+  func aBranchMadeAgainAfterTheDeletionKeepsItsSettings(_ how: Deletion, _ row: (locked: Bool, after: String)) throws {
+    let (locked, after) = row
     let b = try Bench()
     let tip = try b.makeTopic()
     if locked { try b.lockConfig() }
     let again: Step = (after, { try git(b.repo, "branch", "-q", "topic", "origin/main") })
-    // The lock goes after the command that the other process follows.
-    let site = b.site(releaseAfter: how == .newBranch && after == "--remove-section" ? 2 : 1, after: again)
 
-    try b.delete(how, tip: tip, at: site)
+    try b.delete(how, tip: tip, at: b.site(releaseAfter: 1, after: again))
 
     #expect(!b.isLocked)
     #expect(try b.tip("refs/heads/topic") == b.tip("refs/remotes/origin/main"))
@@ -554,11 +606,12 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     let deletion = "/usr/bin/git branch -q -D topic"
     let locking = ": > '\(b.lockFile)'"
     let settingsStayed = locked == .beforeDelete || locked == .beforeDeleteAndBeforeRestoredSetting
+    let newUpstream = locked == .beforeRestoredSettingWithNewUpstream
     let steps =
       switch locked {
       case .beforeDelete, .beforeDeleteAndBeforeRestoredSetting: [locking, deletion]
       case .afterDelete: [deletion, locking]
-      case .beforeRestoredSetting: [deletion]
+      case .beforeRestoredSetting, .beforeRestoredSettingWithNewUpstream: [deletion]
       }
     try writeStub(
       b.supacode,
@@ -569,16 +622,27 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
       /usr/bin/git worktree remove '\(tree)'
       \(steps.joined(separator: "\n"))
       """)
-    let locksAgain = locked == .beforeRestoredSetting || locked == .beforeDeleteAndBeforeRestoredSetting
+    let locksAgain = locked != .beforeDelete && locked != .afterDelete
+    let configure: Step = (
+      "--add",
+      {
+        try? FileManager.default.removeItem(atPath: b.lockFile)
+        try git(b.repo, "branch", "-q", "--set-upstream-to=origin/main", "topic")
+        if releaseAfter == nil { try b.lockConfig() }
+      }
+    )
 
-    let site = b.site(releaseAfter: releaseAfter, before: locksAgain ? ("--add", { try b.lockConfig() }) : nil)
+    let site = b.site(
+      releaseAfter: releaseAfter, before: locksAgain ? ("--add", { try b.lockConfig() }) : nil,
+      after: newUpstream ? configure : nil)
     try b.service.removeWorktree(b.repo, tree, at: site)
 
     #expect(b.isLocked == (releaseAfter == nil || settingsStayed))
     #expect(try b.tip("refs/heads/topic") == tip)
     let after = try b.entries("branch.topic.")
     let other = Bench.upstream(of: "topic.2")
-    #expect(after.filter { !other.contains($0) } == (settingsStayed || releaseAfter != nil ? before : []))
+    let restored = settingsStayed || releaseAfter != nil ? before : []
+    #expect(after.filter { !other.contains($0) } == (newUpstream ? Bench.upstream(of: "topic", at: "main") : restored))
     #expect(after.filter(other.contains) == other)
   }
 }

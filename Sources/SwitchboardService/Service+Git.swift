@@ -184,9 +184,9 @@ extension Service {
   private static let configLockLine = "error: could not lock config file"
 
   /// Runs a git command that writes the repo's config, and runs it again while another git process holds the config's
-  /// lock and `again` returns true. git itself doesn't wait for that lock. It starts no write later than about 5 s
-  /// after the first one started, and then returns the last result, for which `configLocked` is true. It sleeps, so it
-  /// runs off the state queue.
+  /// lock and `again` returns true. git itself doesn't wait for that lock. About 5 s after the first write started, it
+  /// starts no further write and no further call of `again`, and returns the last result, for which `configLocked` is
+  /// true. It sleeps, so it runs off the state queue.
   func writeGitConfig(
     _ repo: String, _ args: [String], at site: any SessionSite, again: () throws -> Bool = { true }
   ) throws -> CommandResult {
@@ -194,16 +194,17 @@ extension Service {
     var r = try runGit(repo, args, at: site, limit: .unlimited)
     while Self.configLocked(r, repo, args), work.uptimeMs() < end {
       work.sleep(microseconds: Self.configLockPauseMicroseconds)
-      guard try again(), work.uptimeMs() < end else { break }
+      guard work.uptimeMs() < end, try again(), work.uptimeMs() < end else { break }
       r = try runGit(repo, args, at: site, limit: .unlimited)
     }
     return r
   }
 
-  /// Whether git could not write the repo's config because of its lock. `git branch -D` then still exits 0. git also
-  /// prints a name that it rejects, so text that the repo's path or an argument holds does not count.
+  /// Whether git could not write the repo's config because of its lock. git also prints a path or a name that it
+  /// rejects, which can hold a newline before the same text, so no line counts when the repo's path or an argument
+  /// holds that.
   static func configLocked(_ r: CommandResult, _ repo: String, _ args: [String]) -> Bool {
-    !([repo] + args).contains { $0.contains(configLockLine) }
+    !([repo] + args).contains { $0.contains("\n" + configLockLine) }
       && r.stderr.split(separator: "\n").contains { $0.hasPrefix(configLockLine) }
   }
 
@@ -216,6 +217,7 @@ extension Service {
       .compactMap { entry in
         let parts = entry.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
         // A branch name can hold a dot, and the name of a setting can't. `branch.v1.2.remote` belongs to `v1.2`.
+        // git on a Mac stores a name in composed form, so `hasPrefix`, which also matches the decomposed form, is right.
         guard let key = parts.first, key.hasPrefix(prefix), !key.dropFirst(prefix.count).contains(".") else {
           return nil
         }
