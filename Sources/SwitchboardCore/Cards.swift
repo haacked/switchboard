@@ -101,6 +101,9 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// The key in an account card's input that marks a message sent after claude's session ended at the dialog.
   static let sentWhileExitingKey = "sentWhileExiting"
 
+  /// The key in a `sent` event that marks a message sbd stored while it couldn't read the session's host.
+  public static let hostUnreadKey = "hostUnread"
+
   /// The message that a deferred question's hook answers with.
   public static let deferMessage =
     "Switchboard recorded your question and shows it to the user. End your turn now. The user's answer arrives in a later message."
@@ -586,6 +589,7 @@ extension SessionFacts {
       // The exit holds back a launch for the messages that waited at the dialog, not for a later one.
       exitedAtAccountDialog = false
       if launchEnd == .ended { launchEnd = .sentSince }
+      if launchEnd == nil, d[Card.hostUnreadKey]?.bool == true { launchEnd = .sentUnread }
       // Exit in the terminal ends claude's session before the tick closes the card. A message that arrives
       // between the two did not wait at the dialog.
       if !live, let open = cards.firstIndex(where: { $0.kind == .account }) {
