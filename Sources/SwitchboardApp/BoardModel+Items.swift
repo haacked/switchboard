@@ -684,12 +684,17 @@ extension BoardModel {
     return showsTakeOver(for: item) && itemHolder(item) == takeover
   }
 
-  /// The devboxes that the item's Start menu offers.
+  /// The devboxes that the item's Start menu offers. sbd starts the item in the repository of its detail, which is
+  /// the row's when the detail's answer names none. The row can be newer than a detail that the app reads again.
   func devboxes(for item: WorkItem) -> [StartDevbox] {
     let refusal = itemSource(item.source).flatMap { source in
       source.sessionMcp == true ? "A session on a devbox can't get \(source.title)'s MCP server." : nil
     }
-    return StartDevbox.choices(repository: item.repo, noun: "item", refusal: refusal, hosts: hosts)
+    let state = itemState(item)
+    let read = state.detail?.item.repo
+    let repository = state.isStale || state.reading != nil ? item.repo ?? read : read ?? item.repo
+    return StartDevbox.choices(
+      repository: repository, noun: "item", refusal: refusal, hosts: hosts)
   }
 
   /// Whether the item's source has its own first message, which Start uses unless the user picks a preset.

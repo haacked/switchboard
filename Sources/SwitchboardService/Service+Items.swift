@@ -331,14 +331,20 @@ extension Service {
     let id = detail.item.id
     let sourceId = source.id
     let sourceTitle = cleanDescriptor(source).title
-    let links = link.flatMap { _ in links(of: sourceId) }
+    let links = link.flatMap { _ in self.links(of: sourceId) }
     var request = request
     var use: SiteKey?
     defer { endSiteUse(use) }
     try place(&request, on: target, of: plan.repo, noun: "item", use: &use)
-    // The wait for a host can take many seconds, and someone can take the item meanwhile.
-    if target.host != nil, let held = try refusedHolder(of: itemDetail(id, of: source), takeover: takeover) {
-      return held
+    // The wait for a host can take many seconds, and someone can take or change the item meanwhile.
+    if let host = target.host {
+      let again = try itemDetail(id, of: source)
+      if let held = try refusedHolder(of: again, takeover: takeover) { return held }
+      // `place` checked a checkout of the repository that the item had. Any other field can differ in every read, such
+      // as a text with a time in it, so a change there refuses nothing.
+      guard let now = again.item.repo, let checked = plan.repo, Dependencies.sameRepo(now, checked) else {
+        throw APIError("the item's repository changed in \(sourceTitle) while sbd waited for \(host). Start it again")
+      }
     }
     var unanswered: HostUnread?
     func make() throws -> SessionSummary {

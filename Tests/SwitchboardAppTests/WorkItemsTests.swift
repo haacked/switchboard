@@ -2225,12 +2225,15 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     #expect(starts(sent).last?["takeover"]?["name"] == "Ana")
   }
 
-  /// The devbox replaces the folder of the start before it, because sbd refuses a request with both.
+  /// The devbox replaces the folder of the start before it, because sbd refuses a request with both. The start on
+  /// this Mac answers a holder, so the app keeps its folder, and the read after it shows the item free again.
   @Test func aTakeoverAfterAFolderAndThenTheDevboxSendsOnlyTheDevbox() async throws {
     let bare = bareItem()
-    let (model, sent) = try model(holder: nil, reread: nil, start: .refused("git failed"), item: bare)
+    let (model, sent) = try model(holder: nil, reread: nil, start: .held(ana), item: bare)
     model.startItem(bare) { "/work" }
     await answered(model, bare)
+    try #require(model.itemState(bare).startTarget == .mac(folder: "/work"))
+    try #require(model.showsItemStart(bare))
     try answer(model, sent, bare) { ItemStart(heldBy: ana) }
     model.startItem(bare, on: Self.devbox)
     await answered(model, bare)
@@ -2307,6 +2310,27 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     #expect(model.offersCheckout(for: item("A")))
   }
 
+  /// The app read acme/other in the detail, and that read is old, or the next one is on its way. The old detail still
+  /// helps when the row names no repository.
+  @Test(arguments: [true, false], ["acme/ledger", "acme/other", nil] as [String?])
+  func aDevboxOfAnItemWhoseDetailCanBeOldFollowsItsRow(_ isStale: Bool, _ repo: String?) throws {
+    var row = item("A")
+    row.repo = repo
+    var old = row
+    old.repo = "acme/other"
+    let model = itemsModel([row])
+    model.hosts = [HostStatus(name: "devbox", kind: "hogli", layout: "shared", repos: ["acme/ledger": "~/ledger"])]
+    var state = WorkItemState(detail: WorkItemDetail(item: old))
+    state.isStale = isStale
+    state.reading = isStale ? nil : row
+    model.work.items[row.key] = state
+
+    let devbox = try #require(model.devboxes(for: row).first)
+
+    #expect((devbox.refusal == nil) == (repo == "acme/ledger"))
+    #expect(devbox.refusal?.contains("acme/other") != false)
+  }
+
   /// The tab offers the takeover on the devbox again instead.
   @Test func aDevboxTakeoverRefusedForAMissingCheckoutOffersNoCloneAndNoFolder() async throws {
     let (model, sent) = try await heldOnDevbox()
@@ -2322,19 +2346,30 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
 
   // MARK: The devboxes that Start offers
 
+  /// The row's repository, the repository of the detail that the app has read (the outer nil is no detail), and
+  /// whether the source gives its sessions its server. sbd starts the item in the detail's repository, which is the
+  /// row's when the detail's answer names none.
   @Test(
     arguments: [
-      ("acme/ledger", nil, nil), (nil, nil, "The item names no repository."),
-      ("acme/other", nil, "devbox has no checkout of acme/other. Add it to its repos in config.json."),
-      ("acme/ledger", true, "A session on a devbox can't get Tickets's MCP server."),
-    ] as [(String?, Bool?, String?)])
+      ("acme/ledger", nil, nil, nil), (nil, nil, nil, "The item names no repository."),
+      ("acme/other", nil, nil, "devbox has no checkout of acme/other. Add it to its repos in config.json."),
+      ("acme/ledger", nil, true, "A session on a devbox can't get Tickets's MCP server."),
+      (nil, "acme/ledger", nil, nil), (nil, .some(nil), nil, "The item names no repository."),
+      ("acme/ledger", .some(nil), nil, nil), ("acme/other", "acme/ledger", nil, nil),
+      ("acme/ledger", "acme/other", nil, "devbox has no checkout of acme/other. Add it to its repos in config.json."),
+    ] as [(String?, String??, Bool?, String?)])
   func aDevboxIsOfferedWithTheReasonWhyItCanNotTakeTheItem(
-    _ repo: String?, _ sessionMcp: Bool?, _ refusal: String?
+    _ repo: String?, _ detailRepo: String??, _ sessionMcp: Bool?, _ refusal: String?
   ) {
     var row = item("A")
     row.repo = repo
     let model = itemsModel([row])
     model.apply(itemSources: [source(title: "Tickets", sessionMcp: sessionMcp)])
+    if let detailRepo {
+      var read = row
+      read.repo = detailRepo
+      model.work.items[row.key] = WorkItemState(detail: WorkItemDetail(item: read))
+    }
     #expect(model.devboxes(for: row).isEmpty)
 
     model.hosts = [HostStatus(name: "devbox", kind: "hogli", layout: "shared", repos: ["acme/ledger": "~/ledger"])]

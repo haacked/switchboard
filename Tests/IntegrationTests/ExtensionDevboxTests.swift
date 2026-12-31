@@ -326,14 +326,45 @@ private func held(_ id: String) -> JSON {
     #expect(try ls(b.sbd).isEmpty)
   }
 
-  /// Ben takes the item while sbd waits for the devbox's answer. A plain start and a takeover from Ana both answer
-  /// him as the holder, because the user agreed to neither.
-  @Test(arguments: [false, true])
-  func anItemThatSomeoneTakesDuringTheCheckAnswersItsNewHolder(takeover: Bool) throws {
-    let b = try ExtensionBench(devbox: running, rows: takeover ? [held("T-1")] : ExtensionBench.rows) {
-      try $0.installBoxGit()
+  /// What the tracker changes in T-1 while sbd waits for the devbox's answer.
+  enum Change: String, CaseIterable, Sendable {
+    /// Ben takes the item.
+    case holder
+    /// The item moves to a repository that the devbox lacks.
+    case repository
+    /// The same repository in another case.
+    case repositoryCase
+    /// The title, URL, and text can differ in every read.
+    case words
+
+    var fields: [String: JSON] {
+      switch self {
+      case .holder: ["phase": "TAKEN", "owner": "Ben", "takenAt": "2026-12-02T09:00:00Z"]
+      case .repository: ["repository": "acme/payments"]
+      case .repositoryCase: ["repository": "Acme/Ledger"]
+      case .words:
+        ["name": "Rotate both keys", "notes": "Both keys leaked.", "link": "https://tickets.example.com/T-1?view=2"]
+      }
     }
-    try b.add(b.withLink)
+  }
+
+  /// The item changes while sbd waits for the devbox's answer. A plain start and a takeover from Ana both answer a
+  /// new holder, because the user agreed to neither. A change of the repository refuses the
+  /// start, and sbd tells the tracker nothing. A change of anything else starts the session. `linked` is whether the
+  /// manifest has a link.
+  @Test(
+    arguments: [
+      (.holder, false, true), (.holder, true, true), (.repository, false, true), (.repository, true, true),
+      (.repository, false, false), (.repositoryCase, false, true), (.words, false, true), (.words, true, true),
+      (.words, false, false),
+    ] as [(Change, Bool, Bool)])
+  func anItemThatChangesDuringTheCheckStartsOnlyAsTheTrackerLastAnsweredIt(
+    _ change: Change, takeover: Bool, linked: Bool
+  ) throws {
+    let b = try ExtensionBench(
+      devbox: running, rows: takeover ? [held("T-1")] : ExtensionBench.rows,
+      prepare: { try $0.installBoxGit() })
+    try b.add(linked ? b.withLink : [:])
     try b.sbd.holdBoxGit("remote -v")
     defer { try? b.sbd.releaseBoxGit() }
     let args = onDevbox.merging(takeover ? fromAna : [:]) { $1 }
@@ -341,11 +372,23 @@ private func held(_ id: String) -> JSON {
     let start = BackgroundCall(b.sbd, "items-start", args)
     try b.sbd.waitFor("the check of the checkout's remote", timeout: 30) { b.sbd.boxGitHeld }
 
-    b.change(["phase": "TAKEN", "owner": "Ben", "takenAt": "2026-12-02T09:00:00Z"])
+    b.change(change.fields)
     try b.sbd.releaseBoxGit()
     let answer = try #require(start.wait(60))
 
-    #expect(answer.hasPrefix("ok") && answer.contains("Ben"), "\(answer)")
+    if change == .words || change == .repositoryCase {
+      #expect(answer.hasPrefix("ok") && answer.contains("started"), "\(answer)")
+      #expect(b.writes == (linked ? [takeover ? "take_over_ticket" : "take_ticket"] : []))
+      #expect(try ls(b.sbd).map(\.host) == [Instance.hogliHostName])
+      return
+    }
+    switch change {
+    case .holder: #expect(answer.hasPrefix("ok") && answer.contains("Ben"), "\(answer)")
+    default:
+      #expect(
+        answer.hasPrefix("failed") && answer.contains("the item's repository changed in Tickets while sbd waited for"),
+        "\(answer)")
+    }
     #expect(b.writes.isEmpty)
     #expect(try b.records().isEmpty)
     #expect(try ls(b.sbd).isEmpty)

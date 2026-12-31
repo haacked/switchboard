@@ -10,8 +10,8 @@ import Testing
   private nonisolated static let posthog = ["PostHog/posthog": "~/posthog"]
   private static let report = reportFixture("0f1e2d3c-0000-4000-8000-00000000000a", repoSlug: "PostHog/posthog")
 
-  private static func choices(for report: InboxReport = report, hosts: [HostStatus]) -> [StartDevbox] {
-    StartDevbox.choices(repository: report.validRepoSlug, noun: "report", hosts: hosts)
+  private static func choices(for report: InboxReport? = nil, hosts: [HostStatus]) -> [StartDevbox] {
+    StartDevbox.choices(repository: (report ?? Self.report).validRepoSlug, noun: "report", hosts: hosts)
   }
 
   private static func shared(_ name: String, _ repos: [String: String]? = posthog) -> HostStatus {

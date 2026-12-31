@@ -39,11 +39,11 @@ A session can list your extensions with `sb ext`. `sbd` refuses every other `sb 
 
 ## Start an item on your devbox
 
-A click on Start starts the session on this Mac. With a shared `hogli` devbox in [`hosts`](remote-hosts.md), the arrow beside Start also offers **Start on Devbox**, or a `Start on <host name>` item for each of several devboxes. The session there gets the same link to the item, first message, branch, project, and manual mode, and the tracker hears the same about it. It starts in the checkout that the devbox's `repos` name for the item's repository.
+A click on Start starts the session on this Mac. With a shared `hogli` devbox in [`hosts`](remote-hosts.md), the arrow beside Start also offers **Start on Devbox**, or a `Start on <host name>` item for each of several devboxes. The session there gets the same link to the item, first message, branch, project, and manual mode, and the tracker hears the same about it. **Start on Devbox** uses the same first message or preset as the Start button, and picking another preset from the menu starts on this Mac. It starts in the checkout that the devbox's `repos` name for the item's repository.
 
 - **When it is disabled:** the item names no repository, the devbox's `repos` lack it, or the extension gives its sessions its MCP server. The menu says which.
 - **When the devbox is stopped:** `sbd` starts it and tells the tracker nothing. Start the item again once it runs. With `"autoStart": false` on the host, start the devbox yourself with `sb host connect <host>`.
-- **What `sbd` checks first:** that the devbox runs, that the checkout is there, and that the item's branch and its worktree folder aren't. Then it reads the item again, in case someone took it meanwhile. It tells the tracker about the session only after that.
+- **What `sbd` checks first:** that the devbox runs, that the checkout is there, and that the item's branch and its worktree folder aren't. Then it reads the item again, in case someone took it meanwhile, or its repository changed. It tells the tracker about the session only after that.
 - **When the first message is too long:** `sbd` refuses a first message of 128 KiB or more on a devbox. This Mac takes up to 512 KiB.
 - **Take Over…** starts the session on this Mac. If you last tried to start the item on a devbox since the app opened, it asks whether to use that devbox or this Mac.
 - **When the devbox stops answering while claude starts:** `sbd` keeps the session and the item, and the error names the session. Open it to check that claude has its first message.
