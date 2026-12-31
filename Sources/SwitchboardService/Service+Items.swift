@@ -250,9 +250,10 @@ extension Service {
 
   /// `items-start`: makes a worktree and a session on the item. Unless the source starts its own sessions, the session
   /// is in manual mode, because an item's text can come from anyone. It answers `heldBy` when someone holds the item
-  /// in its tracker.
+  /// in its tracker. `host` names the host that the session runs on, and without it the session runs on this Mac.
+  /// Every check of this Mac or the host runs before sbd tells the tracker anything.
   private func startItem(_ args: JSON, for origin: RequestOrigin) throws -> ItemStart {
-    if args["host"] != nil { throw APIError("sbd can't start an item's session on a host yet") }
+    let target = try StartTarget(args)
     let takeover = try args["takeover"].map(Self.seenHolder)
     let (source, id) = try itemNamed(args, for: origin)
     if takeover != nil, source.descriptor.links?.takesOver != true {
@@ -260,12 +261,12 @@ extension Service {
     }
     // One start of an item runs at a time, so the check for a session on it holds until the new session is saved.
     return try itemSlots.hold(Self.itemSlot(source.id, id), busy: "a start of this item is already in flight") {
-      try startItem(id, of: source, takeover: takeover, args)
+      try startItem(id, of: source, on: target, takeover: takeover, args)
     }
   }
 
   private func startItem(
-    _ id: String, of source: any WorkItemSource, takeover: WorkItemHolder?, _ args: JSON
+    _ id: String, of source: any WorkItemSource, on target: StartTarget, takeover: WorkItemHolder?, _ args: JSON
   ) throws -> ItemStart {
     let sourceId = source.id
     let (group, named, usual) = try queue.sync {
@@ -277,8 +278,12 @@ extension Service {
       let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: issueSettings.allPresets) }
       return (group, preset, issueSettings.startPreset)
     }
-    if let answer = try source.start(id: id, preset: named ?? usual, group: group, path: args["path"]?.string) {
+    if let answer = try source.start(id: id, preset: named ?? usual, group: group, on: target) {
       return answer
+    }
+    if let host = target.host, source.descriptor.sessionMcp == true {
+      throw APIError(
+        "\(sourceId) gives its MCP server only to sessions on this Mac, so sbd can't start its item on \(host)")
     }
     let detail = try itemDetail(id, of: source)
     if let holder = detail.holder {
@@ -292,63 +297,87 @@ extension Service {
     let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
     let preset = named ?? plan.preset ?? usual
     let prompt = WorkItems.prompt(detail, preset: preset, extra: plan.promptValues)
-    guard prompt.utf8.count <= WorkItems.maxPrompt else {
+    let maxPrompt = target.host == nil ? WorkItems.maxPrompt : WorkItems.maxHostPrompt
+    guard prompt.utf8.count <= maxPrompt else {
+      let blamed = named == nil && plan.preset != nil ? "the source's own prompt" : "the preset \(preset.name)"
+      let place = target.host.map { " on \($0)" } ?? ""
       throw APIError(
-        "\(named == nil && plan.preset != nil ? "the source's own prompt" : "the preset \(preset.name)") gives this item a first prompt of \(prompt.utf8.count) bytes, and claude starts with at most \(WorkItems.maxPrompt)"
+        "\(blamed) gives this item a first prompt of \(prompt.utf8.count) bytes, and claude starts with at most \(maxPrompt)\(place)"
       )
     }
     let sourceTitle = cleanDescriptor(source).title
+    // The checks of the link come before the wait for a host, because that wait can start a stopped devbox.
+    let link = try source.newLink(for: detail.item, plan)
+    let links = link.flatMap { _ in links(of: sourceId) }
+    try links?.requireNoRecord(of: id)
     // Two ids can have one slug and so one branch. One start on a branch runs at a time, so the check that the
     // branch is free holds until the worktree exists. An item's key has one line break, so the keys never meet.
     return try itemSlots.hold(
       "branch\n\n\(plan.branch)", busy: "a start on the branch \(plan.branch) is already in flight"
     ) {
-      let repo = try worktreeCheckout(of: plan.repo, path: args["path"]?.string, branch: plan.branch)
-      let request = NewSession(
-        path: repo, branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
+      var request = NewSession(
+        path: "", branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
         manualMode: true, item: detail.item.ref)
+      var use: SiteKey?
+      defer { endSiteUse(use) }
+      try place(&request, on: target, of: plan.repo, noun: "item", use: &use)
+      var unanswered: HostUnread?
       func make() throws -> SessionSummary {
-        try newSession(request) {
+        let made = try newSession(request, savedAs: { self.sessionWorking(onItem: id, of: sourceId) }) {
           guard let url = detail.item.url else { return }
           _ = try? $0.addLink(url: url, title: sourceTitle, by: .you, found: [], now: nowMs())
         }
+        unanswered = made.unanswered
+        return made.session
       }
       func failure(_ error: any Error) -> any Error {
-        itemStartFailure(error, id: id, of: sourceId, repo: repo, branch: plan.branch)
+        itemStartFailure(
+          error, id: id, of: sourceId, repo: request.path, branch: plan.branch, host: target.host)
       }
-      guard let link = try source.newLink(for: detail.item, plan), let links = links(of: sourceId) else {
+      func started(_ session: SessionSummary, keeps claim: String?) throws -> ItemStart {
+        if let unanswered {
+          throw unansweredStart(
+            of: session, noun: "item", unanswered, keeps: claim,
+            undo: "remove the session and its branch to start the item again")
+        }
+        return ItemStart(started: session)
+      }
+      guard let link, let links else {
         waitAtGate("hold-items-session")
-        do { return ItemStart(started: try make()) } catch { throw failure(error) }
+        let session: SessionSummary
+        do { session = try make() } catch { throw failure(error) }
+        return try started(session, keeps: nil)
       }
-      // `newSession` makes the same check, but only after the tracker has the start.
-      _ = try queue.sync { try codexFolderForNew(request) }
-      try links.requireNoRecord(of: id)
       let begun = try links.begin(
         link, takeover: detail.holder, pass: LinkPass(), make: make,
         failed: { error, released in failure(APIError("\(error). \(released)")) })
       switch begun {
-      case .started(let session): return ItemStart(started: session)
+      case .started(let session): return try started(session, keeps: "the \(sourceId) claim")
       case .heldBy(let holder): return ItemStart(heldBy: holder)
       case .refused(let error): throw error
       }
     }
   }
 
-  /// The error of a start that failed after `worktreeCheckout` found the branch and its worktree free, with what now
+  /// The error of a start that failed after `place` found the branch and its worktree free, with what now
   /// stops another start. A failure after sbd saved the session's record, such as a pane that tmux didn't make, leaves
   /// the session. A failure between the worktree and the record, such as a project that moved to a Codex account,
   /// leaves the branch and its worktree. Someone else can have made those two since the check, so the error doesn't
-  /// say to remove them.
-  func itemStartFailure(_ error: Error, id: String, of source: String, repo: String, branch: String) -> Error {
+  /// say to remove them. `host` is the host of the start, or nil for this Mac.
+  func itemStartFailure(
+    _ error: Error, id: String, of source: String, repo: String, branch: String, host: String? = nil
+  ) -> Error {
     if let left = queue.sync(execute: { sessionWorking(onItem: id, of: source).map(mention) }) {
       return APIError(
         "sbd made \(left) for the item, but couldn't start it: \(error). Remove the session and its branch to start the item again"
       )
     }
+    guard let site: any SessionSite = try? host.map({ try hostSite($0) }) ?? mac else { return error }
+    let place = host.map { " on \($0)" } ?? ""
     var taken: [String] = []
-    if (try? branchExists(repo, branch, at: mac)) == true { taken.append("the branch \(branch) of \(repo)") }
-    if let folder = try? worktreeLocation(repo, branch, at: mac).dir, mac.machine.exists(folder) {
-      taken.append("the folder \(folder)")
+    if (try? branchExists(repo, branch, at: site)) == true { taken.append("the branch \(branch) of \(repo)\(place)") }
+    if let folder = try? worktreeLocation(repo, branch, at: site).dir, site.machine.exists(folder) {
+      taken.append("the folder \(folder)\(place)")
     }
     guard !taken.isEmpty else { return error }
     return APIError(

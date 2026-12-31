@@ -20,7 +20,10 @@ struct WorkItemsView: View {
       let content = model.itemsContent(of: source)
       let question = model.signInQuestion(of: sourceID, in: content)
       WorkItemsPane(source: source, content: content, question: question)
-        .onAppear { model.refreshItems(sourceID, olderThan: 60) }
+        .onAppear {
+          model.refreshItems(sourceID, olderThan: 60)
+          model.loadHosts()
+        }
         // Settings reads a question that this tab doesn't show. Without the mute, the tab could say that the user is
         // signed in while the question waits.
         .announcesSignIn(
@@ -254,7 +257,7 @@ extension SourceDescriptor {
   var sessionServerCaption: String? {
     guard sessionMcp == true else { return nil }
     let signsIn = signIn == nil ? "" : " and signs in to it itself"
-    return "The session gets \(title)'s MCP server\(signsIn). A session on a remote host doesn't get it."
+    return "The session gets \(title)'s MCP server\(signsIn)."
   }
 }
 
@@ -624,10 +627,14 @@ private struct WorkItemStart: View {
       if session != nil {
         Button("Open Session") { model.openItemSession(item) }.clickAnchor("item-open-session")
       } else if model.showsItemStart(item) {
+        let devboxes = model.devboxes(for: item)
         HStack(spacing: Spacing.small) {
-          PresetStartButton(noun: "item", ownPrompt: model.hasOwnPrompt(item)) {
+          PresetStartButton(
+            noun: "item", ownPrompt: model.hasOwnPrompt(item), alsoOffers: devboxes.isEmpty ? nil : "your devbox"
+          ) {
             model.startItem(item, preset: $0, chooseFolder: chooseCheckout)
           } more: { _ in
+            StartDevboxItems(devboxes: devboxes) { model.startItem(item, on: $0) }
           }
           .disabled(state.starting)
           .clickAnchor("item-start")
@@ -649,10 +656,10 @@ private struct WorkItemStart: View {
         let takeover = model.failedTakeover(of: item)
         // Without a repository, the refusal offers no Clone and no Choose Folder, which can't start an item that someone
         // new holds.
-        StartRefusal(error: error, repo: takeover != nil || model.showsItemStart(item) ? item.repo : nil) {
+        StartRefusal(error: error, repo: model.offersCheckout(for: item) ? item.repo : nil) {
           model.cloneAndStartItem(item, takeover: takeover)
         } start: { path in
-          model.startItem(item, preset: state.startPreset, path: path, takeover: takeover)
+          model.startItem(item, preset: state.startPreset, on: .mac(folder: path), takeover: takeover)
         }
       }
     }

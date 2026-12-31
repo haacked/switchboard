@@ -11,6 +11,13 @@ private func item(_ id: String, _ title: String = "", section: String? = nil) ->
     source: "fixture", id: id, title: title.isEmpty ? "Item \(id)" : title, section: section, repo: "acme/ledger")
 }
 
+/// Item A without a repository.
+private func bareItem() -> WorkItem {
+  var bare = item("A")
+  bare.repo = nil
+  return bare
+}
+
 private func list(_ items: [WorkItem], error: String? = nil, polledAt: Int64? = 1) -> WorkItemList {
   WorkItemList(source: "fixture", view: "open", items: items, polledAt: polledAt, error: error)
 }
@@ -218,10 +225,10 @@ private let openPage = WorkItemsState.Page(source: "fixture", view: "open")
   @Test(
     arguments: [
       (nil, nil, nil), (false, idle, nil),
-      (true, nil, "The session gets Tickets's MCP server. A session on a remote host doesn't get it."),
+      (true, nil, "The session gets Tickets's MCP server."),
       (
         true, idle,
-        "The session gets Tickets's MCP server and signs in to it itself. A session on a remote host doesn't get it."
+        "The session gets Tickets's MCP server and signs in to it itself."
       ),
     ] as [(Bool?, SignInProgress?, String?)])
   func startSaysThatTheSessionGetsTheServer(_ sessionMcp: Bool?, _ signIn: SignInProgress?, _ caption: String?) {
@@ -1176,8 +1183,7 @@ extension BoardModelSignInTests {
   }
 
   @Test func anItemWithNoRepositoryStartsInTheChosenFolderOrNotAtAll() async {
-    var bare = item("A")
-    bare.repo = nil
+    let bare = bareItem()
     let model = itemsModel([bare])
 
     model.startItem(bare) { nil }
@@ -1961,8 +1967,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
 
   @Test(arguments: ["/work", nil] as [String?])
   func aTakeoverOfAnItemWithNoRepositoryNeedsAFolder(_ chosen: String?) async throws {
-    var bare = item("A")
-    bare.repo = nil
+    let bare = bareItem()
     let (model, sent) = try model(item: bare)
 
     model.startItem(bare, takeover: ana) { chosen }
@@ -2019,7 +2024,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
   @Test func chooseFolderSendsTheRefusedTakeoverAgain() async throws {
     let (model, sent) = try await withoutACheckout(reread: ana)
 
-    model.startItem(item("A"), path: "/work", takeover: model.failedTakeover(of: item("A")))
+    model.startItem(item("A"), on: .mac(folder: "/work"), takeover: model.failedTakeover(of: item("A")))
     await answered(model)
 
     let retry = try #require(starts(sent).dropFirst().first)
@@ -2047,7 +2052,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
 
     model.cloneAndStartItem(item("A"))
     #expect(!model.itemState(item("A")).starting)
-    model.startItem(item("A"), path: "/work")
+    model.startItem(item("A"), on: .mac(folder: "/work"))
     #expect(!model.itemState(item("A")).starting)
 
     #expect(starts(sent).count == 1)
@@ -2089,6 +2094,240 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
 
     #expect(model.failedTakeover(of: item("A")) == nil)
     #expect(model.showsTakeOver(for: item("A")))
+  }
+
+  // MARK: A start on the devbox
+
+  private nonisolated static let devbox = StartTarget.devbox(host: "devbox")
+  private nonisolated static let boxStarting = "devbox-tester is starting"
+
+  /// Makes sbd answer every later start with `reply`, and every read of the item with Ana as its holder.
+  private func answer(
+    _ model: BoardModel, _ sent: SentRequests, _ row: WorkItem = item("A"),
+    starts reply: @escaping @Sendable () throws -> ItemStart
+  ) throws {
+    let detail = try JSON(encoding: WorkItemDetail(item: row, holder: ana))
+    model.send = { op, args in
+      sent.append(op, args)
+      switch op {
+      case "item": return detail
+      case "items-start": return try JSON(encoding: reply())
+      default: return .null
+      }
+    }
+  }
+
+  /// A model whose devbox start of the item answered Ana as its holder.
+  private func heldOnDevbox(_ row: WorkItem = item("A")) async throws -> (BoardModel, SentRequests) {
+    let (model, sent) = try model(holder: nil, start: .held(ana), item: row)
+    model.startItem(row, on: Self.devbox)
+    await answered(model, row)
+    try #require(model.showsTakeOver(for: row))
+    return (model, sent)
+  }
+
+  /// Presses Take Over for Ana's item and returns what it sent. It fails the test when the app asks for a folder.
+  private func takeOver(
+    _ model: BoardModel, _ sent: SentRequests, _ row: WorkItem = item("A")
+  ) async throws -> [String: JSON] {
+    let count = starts(sent).count
+    model.startItem(row, takeover: ana) {
+      Issue.record("the takeover asked for a folder")
+      return nil
+    }
+    await answered(model, row)
+    #expect(starts(sent).count == count + 1)
+    return try #require(starts(sent).last)
+  }
+
+  /// sbd finds the checkout in the devbox's `repos`, so the app sends no folder.
+  @Test func aDevboxStartSendsTheHostThePresetAndTheProjectAndNoPath() async throws {
+    let (model, sent) = try model(holder: nil)
+    model.pickItemGroup("g9", for: item("A"))
+
+    model.startItem(item("A"), on: Self.devbox) {
+      Issue.record("a devbox start asked for a folder")
+      return "/work"
+    }
+    await answered(model)
+
+    #expect(starts(sent) == [["source": "fixture", "id": "A", "preset": "plain", "group": "g9", "host": "devbox"]])
+    #expect(model.itemSession(try #require(model.currentItem(of: "fixture"))) == "s1")
+  }
+
+  @Test func aDevboxStartOfASourceWithItsOwnPromptSendsNoPreset() async throws {
+    let (model, sent) = try model(holder: nil)
+    model.apply(itemSources: [source(ownPrompt: true)])
+
+    model.startItem(item("A"), on: Self.devbox)
+    await answered(model)
+
+    #expect(starts(sent) == [["source": "fixture", "id": "A", "host": "devbox"]])
+  }
+
+  /// A click on Start itself stays on this Mac, also after a devbox start.
+  @Test func aPlainStartAfterADevboxStartSendsNoHost() async throws {
+    let (model, sent) = try model(holder: nil, reread: nil, start: .refused(Self.boxStarting))
+
+    model.startItem(item("A"), on: Self.devbox)
+    await answered(model)
+    model.startItem(item("A"))
+    await answered(model)
+
+    #expect(starts(sent).map { $0["host"] } == ["devbox", nil])
+  }
+
+  @Test func aTakeoverAfterADevboxStartGoesToTheSameDevbox() async throws {
+    let (model, sent) = try await heldOnDevbox()
+
+    let args = try await takeOver(model, sent)
+
+    #expect(args["host"] == "devbox")
+    #expect(args["path"] == nil)
+    #expect(args["takeover"]?["name"] == "Ana")
+    #expect(args["takeover"]?["since"]?.string == ana.since)
+  }
+
+  /// A devbox needs no folder, so a takeover there asks for none.
+  @Test func aTakeoverOnTheDevboxOfAnItemWithNoRepositoryAsksForNoFolder() async throws {
+    let bare = bareItem()
+    let (model, sent) = try await heldOnDevbox(bare)
+
+    let args = try await takeOver(model, sent, bare)
+
+    #expect(args["host"] == "devbox")
+    #expect(args["path"] == nil)
+  }
+
+  /// A stopped devbox refuses the takeover while it starts, so the same takeover goes there again.
+  @Test func aTakeoverRefusedWhileTheDevboxStartsGoesThereAgain() async throws {
+    let (model, sent) = try await heldOnDevbox()
+    try answer(model, sent) { throw Refusal(description: Self.boxStarting) }
+    _ = try await takeOver(model, sent)
+    try #require(model.itemState(item("A")).startError == Self.boxStarting)
+
+    let again = try await takeOver(model, sent)
+
+    #expect(again["host"] == "devbox")
+    #expect(again["takeover"]?["name"] == "Ana")
+  }
+
+  /// The devbox replaces the folder of the start before it, because sbd refuses a request with both.
+  @Test func aTakeoverAfterAFolderAndThenTheDevboxSendsOnlyTheDevbox() async throws {
+    let bare = bareItem()
+    let (model, sent) = try model(holder: nil, reread: nil, start: .refused("git failed"), item: bare)
+    model.startItem(bare) { "/work" }
+    await answered(model, bare)
+    try answer(model, sent, bare) { ItemStart(heldBy: ana) }
+    model.startItem(bare, on: Self.devbox)
+    await answered(model, bare)
+
+    let args = try await takeOver(model, sent, bare)
+
+    #expect(args["host"] == "devbox")
+    #expect(args["path"] == nil)
+  }
+
+  @Test func aTakeoverAfterTheDevboxAndThenThisMacStaysOnThisMac() async throws {
+    let (model, sent) = try model(holder: nil, reread: nil, start: .refused(Self.boxStarting))
+    model.startItem(item("A"), on: Self.devbox)
+    await answered(model)
+    try answer(model, sent) { ItemStart(heldBy: ana) }
+    model.startItem(item("A"))
+    await answered(model)
+
+    let args = try await takeOver(model, sent)
+
+    #expect(starts(sent).map { $0["host"] } == ["devbox", nil, nil])
+    #expect(args["path"] == nil)
+    #expect(args["takeover"]?["name"] == "Ana")
+  }
+
+  // MARK: The folder of a start on this Mac
+
+  @Test func aTakeoverReusesTheFolderThatTheUserPickedForTheStart() async throws {
+    let bare = bareItem()
+    let (model, sent) = try model(holder: nil, start: .held(ana), item: bare)
+    model.startItem(bare) { "/work" }
+    await answered(model, bare)
+
+    let args = try await takeOver(model, sent, bare)
+
+    #expect(args["path"] == "/work")
+    #expect(args["host"] == nil)
+  }
+
+  /// sbd may have refused the folder itself, so the takeover asks for one again.
+  @Test func aTakeoverAfterARefusedStartOnThisMacAsksForTheFolderAgain() async throws {
+    let bare = bareItem()
+    let (model, sent) = try model(holder: nil, start: .refused("not a checkout"), item: bare)
+    model.startItem(bare) { "/work" }
+    await answered(model, bare)
+    try #require(model.showsTakeOver(for: bare))
+
+    var asked = 0
+    model.startItem(bare, takeover: ana) {
+      asked += 1
+      return "/elsewhere"
+    }
+    await answered(model, bare)
+
+    #expect(asked == 1)
+    #expect(starts(sent).map { $0["path"] } == ["/work", "/elsewhere"])
+  }
+
+  // MARK: Clone and Choose Folder after a devbox refusal
+
+  /// Clone and Choose Folder start on this Mac, so a refusal of a devbox start offers neither, whatever its text says.
+  /// The control is the same refusal of a start on this Mac.
+  @Test func aDevboxStartRefusedForAMissingCheckoutOffersNoCloneAndNoFolder() async throws {
+    let (model, _) = try model(holder: nil, reread: nil, start: .refused(missingCheckout))
+
+    model.startItem(item("A"), on: Self.devbox)
+    await answered(model)
+    #expect(model.itemState(item("A")).startError == missingCheckout)
+    #expect(!model.offersCheckout(for: item("A")))
+
+    model.startItem(item("A"))
+    await answered(model)
+    #expect(model.itemState(item("A")).startError == missingCheckout)
+    #expect(model.offersCheckout(for: item("A")))
+  }
+
+  /// The tab offers the takeover on the devbox again instead.
+  @Test func aDevboxTakeoverRefusedForAMissingCheckoutOffersNoCloneAndNoFolder() async throws {
+    let (model, sent) = try await heldOnDevbox()
+    try answer(model, sent) { throw Refusal(description: missingCheckout) }
+
+    _ = try await takeOver(model, sent)
+
+    #expect(model.itemState(item("A")).startError == missingCheckout)
+    #expect(model.failedTakeover(of: item("A")) == nil)
+    #expect(!model.offersCheckout(for: item("A")))
+    #expect(model.showsTakeOver(for: item("A")))
+  }
+
+  // MARK: The devboxes that Start offers
+
+  @Test(
+    arguments: [
+      ("acme/ledger", nil, nil), (nil, nil, "The item names no repository."),
+      ("acme/other", nil, "devbox has no checkout of acme/other. Add it to its repos in config.json."),
+      ("acme/ledger", true, "A session on a devbox can't get Tickets's MCP server."),
+    ] as [(String?, Bool?, String?)])
+  func aDevboxIsOfferedWithTheReasonWhyItCanNotTakeTheItem(
+    _ repo: String?, _ sessionMcp: Bool?, _ refusal: String?
+  ) {
+    var row = item("A")
+    row.repo = repo
+    let model = itemsModel([row])
+    model.apply(itemSources: [source(title: "Tickets", sessionMcp: sessionMcp)])
+    #expect(model.devboxes(for: row).isEmpty)
+
+    model.hosts = [HostStatus(name: "devbox", kind: "hogli", layout: "shared", repos: ["acme/ledger": "~/ledger"])]
+
+    #expect(model.devboxes(for: row).map(\.host) == ["devbox"])
+    #expect(model.devboxes(for: row).map(\.refusal) == [refusal])
   }
 }
 
