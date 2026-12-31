@@ -8,11 +8,13 @@ struct InboxView: View {
     VStack(spacing: 0) {
       if !model.planProposals.isEmpty {
         PlanProposalList(proposals: model.planProposals)
+          .appSurface(Surface.list)
         Divider()
       }
       let gone = model.goneSessionDrafts
       if !gone.isEmpty {
         KeptDraftsStrip(drafts: gone)
+          .appSurface(Surface.list)
         Divider()
       }
       sessions
@@ -38,6 +40,7 @@ struct InboxView: View {
         // The list stays mounted under the empty state. A new list would take the focus from the detail's message
         // field when an item arrives, and ⌘L would have no list to focus.
         TriageList()
+          .appSurface(Surface.list)
           .overlay {
             if model.inboxRows.isEmpty {
               ContentUnavailableView(emptyTitle, systemImage: "checkmark.circle")
@@ -49,6 +52,7 @@ struct InboxView: View {
             // The detail keeps an answered item while Claude works on it, so the banner says that it left the list.
             if model.leftInboxItem != nil {
               LeftInboxBanner(session: session, hasNext: !model.triage.isEmpty)
+                .appSurface(Surface.detail)
               Divider()
             }
             TriageDetail(session: session).id(session.id)
@@ -161,10 +165,8 @@ struct TriageRow: View {
 
   var body: some View {
     HStack(alignment: .top, spacing: 8) {
-      Circle()
-        .fill(session.state.color)
-        .frame(width: 8, height: 8)
-        .padding(.top, 5)
+      StateGlyph(state: session.state)
+        .padding(.top, 2)
         .help(session.state.title)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
@@ -216,7 +218,7 @@ struct GroupChip: View {
     ShrinkingCapLayout(limit: Self.maxTextWidth) {
       Text(verbatim: name).lineLimit(1).truncationMode(.tail)
     }
-    .pill(.secondary)
+    .grayPill()
     .help("Project: \(name)")
     .accessibilityLabel("Project \(name)")
   }
@@ -251,7 +253,7 @@ struct LeftInboxBanner: View {
   var body: some View {
     HStack(spacing: 8) {
       Image(systemName: "arrow.uturn.right.circle").foregroundStyle(.secondary).accessibilityHidden(true)
-      Text(Self.message(session.state)).foregroundStyle(.secondary).lineLimit(1)
+      Text(Self.message(session.state)).secondaryText().lineLimit(1)
       Spacer(minLength: 0)
       if hasNext {
         Button("Next Item") { model.moveToNextInboxItem() }.fixedSize()

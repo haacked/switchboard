@@ -59,7 +59,7 @@ struct PauseEndMark: View {
     let full = "Paused until \(Wait.formatTime(until))"
     Label(TimePresets.shortTime(until: until, now: nowMs(), zone: .current), systemImage: "clock")
       .labelStyle(.titleAndIcon)
-      .font(.caption2)
+      .captionFont(.small)
       .lineLimit(1)
       .fixedSize()
       .foregroundStyle(.secondary)
@@ -95,10 +95,10 @@ struct PauseBanner: View {
         VStack(alignment: .leading, spacing: 2) {
           PauseSummary(session: session, due: session.pauseDue, lineLimit: 2)
           if let wake = Self.wakeLine(session) {
-            Text(wake).font(.caption).foregroundStyle(.secondary)
+            Text(wake).secondaryCaption()
           }
           if let note = session.pauseStopNote {
-            Text("\(session.runningAgent.displayName) \(note)").font(.caption).foregroundStyle(.secondary)
+            Text("\(session.runningAgent.displayName) \(note)").secondaryCaption()
           }
         }
         Spacer()
@@ -160,11 +160,11 @@ struct PauseSummary: View {
     if let pause = session.pause {
       Text(pause.line(due: due)).lineLimit(lineLimit).textSelection(.enabled)
       if due == .answer, let url = pause.answer.flatMap({ URL(string: $0.link) }) {
-        Link("View the reply in Slack", destination: url)
+        Link("View the reply in Slack", destination: url).linkText()
       }
       if let held = session.heldMessages, held > 0 {
         Text(held == 1 ? "1 message waits for the resume" : "\(held) messages wait for the resume")
-          .font(.caption).foregroundStyle(.secondary)
+          .secondaryCaption()
       }
     }
   }
@@ -259,7 +259,7 @@ struct GroupPauseButtons: View {
       HStack {
         if actions.pause {
           Button("Pause All") { model.pauseGroup(group.id) }
-            .buttonStyle(.link).font(.caption)
+            .buttonStyle(.link).captionFont()
             .help(
               "Pause each session in this project that has started and is not done. A session that is already paused keeps its pause."
             )
@@ -267,7 +267,7 @@ struct GroupPauseButtons: View {
         }
         if actions.resume {
           Button("Resume All") { model.resumeGroup(group.id) }
-            .buttonStyle(.link).font(.caption)
+            .buttonStyle(.link).captionFont()
             .help("Resume every paused session in this project. Each one gets the message from its own pause.")
             .accessibilityLabel("Resume all sessions in \(group.name)")
         }

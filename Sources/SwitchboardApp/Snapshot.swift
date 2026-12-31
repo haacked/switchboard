@@ -248,12 +248,22 @@ enum Snapshot {
       .map { content in view.subviews[(content + 1)...].filter { $0.frame == view.bounds }.compactMap(\.layer) } ?? []
     // `applyKnockouts` has already set its masks. A blend under one of them counts as masked.
     let blends = blendedLayers(in: view, overlays: overlays)
-    let showBlends = hide(blends)
+    let showBlends = hide(blends.map(\.layer))
+    // `drawContents` draws each document, or each row of a table, so one drawn here too would show through its own
+    // translucent parts. What a table draws outside its rows comes only from here.
+    let showDocuments = clips.map { clip in
+      let drawn = clip.documentView.map { $0 is NSTableView ? $0.subviews.filter { $0 is NSTableRowView } : [$0] }
+      return hide((drawn ?? []).compactMap(\.layer))
+    }
     view.cacheDisplay(in: view.bounds, to: rep)
     NSGraphicsContext.saveGraphicsState()
     defer { NSGraphicsContext.restoreGraphicsState() }
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    for clip in clips { drawContents(of: clip, in: view) }
+    // Each clip view comes before the ones inside it, whose documents are still hidden while it draws.
+    for (clip, showDocument) in zip(clips, showDocuments) {
+      showDocument()
+      drawContents(of: clip, in: view)
+    }
     showBlends()
     // A blend adds to what is under it, so the background goes in first.
     fillBackground(view)
@@ -366,12 +376,12 @@ enum Snapshot {
     return (layer.sublayers ?? []).contains { draws($0, within: rect, root: root) }
   }
 
-  /// Sets each blended layer's opacity to 0, which leaves it out of `cacheDisplay`, and returns a function that puts
+  /// Sets each layer's opacity to 0, which leaves it out of `cacheDisplay`, and returns a function that puts
   /// the opacities back.
-  private static func hide(_ blends: [BlendedLayer]) -> () -> Void {
-    let opacities = blends.map(\.layer.opacity)
-    for blend in blends { blend.layer.opacity = 0 }
-    return { for (blend, opacity) in zip(blends, opacities) { blend.layer.opacity = opacity } }
+  private static func hide(_ layers: [CALayer]) -> () -> Void {
+    let opacities = layers.map(\.opacity)
+    for layer in layers { layer.opacity = 0 }
+    return { for (layer, opacity) in zip(layers, opacities) { layer.opacity = opacity } }
   }
 
   /// Draws `blend` into the current context with its blend mode, inside the part of the view where it shows.
@@ -531,7 +541,10 @@ enum Snapshot {
     let rect = part.convert(visible, from: view).intersection(part.bounds)
     guard !rect.isEmpty, let image = part.bitmapImageRepForCachingDisplay(in: rect) else { return }
     part.cacheDisplay(in: rect, to: image)
-    image.draw(in: unflipped(part.convert(rect, to: view), in: view))
+    // `draw(in:)` copies, so a clear part of the image would erase the surface that the view shows there.
+    image.draw(
+      in: unflipped(part.convert(rect, to: view), in: view), from: .zero, operation: .sourceOver, fraction: 1,
+      respectFlipped: false, hints: nil)
   }
 
   /// A selected row draws its highlight with a visual effect view, which `cacheDisplay` draws black. This draws the
@@ -539,10 +552,14 @@ enum Snapshot {
   /// mode, so the text stays readable on the highlight. The cells draw an opaque background, which would cover a fill
   /// drawn first.
   private static func drawSelected(_ row: NSTableRowView, within visible: NSRect, in view: NSView) {
-    // The separator view fills the row and draws over everything under it.
-    for subview in row.subviews where !(subview is NSVisualEffectView) && subview.frame != row.bounds {
+    func isBackground(_ subview: NSView) -> Bool { String(describing: type(of: subview)).hasPrefix("NSHostingView") }
+    // The separator view fills the row and draws over everything under it. A `listRowBackground` fills the row too.
+    for subview in row.subviews
+    where !(subview is NSVisualEffectView) && (subview.frame != row.bounds || isBackground(subview)) {
       draw(subview, within: visible, in: view)
     }
+    // A `listRowBackground` sits above the highlight and covers it.
+    if row.subviews.contains(where: isBackground) { return }
     let color: NSColor =
       row.isEmphasized ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor
     let dark = row.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -583,6 +600,16 @@ enum Snapshot {
         if let contents = layer.contents as? NSObject, let image = tinted(contents, through: matrix) {
           layer.contents = image
           restores.append { layer.contents = contents }
+        }
+      } else if let image = multiplied(layer) {
+        let contents = layer.contents
+        let color = layer.value(forKey: "contentsMultiplyColor")
+        layer.contents = image
+        // `CALayer.render`, which draws a blended layer, would multiply the image again.
+        layer.setValue(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), forKey: "contentsMultiplyColor")
+        restores.append {
+          layer.contents = contents
+          layer.setValue(color, forKey: "contentsMultiplyColor")
         }
       }
       layer.sublayers?.forEach(visit)
@@ -626,12 +653,45 @@ enum Snapshot {
       let tint = contents.perform(NSSelectorFromString("tint"))?.takeUnretainedValue(),
       CFGetTypeID(tint) == CGColor.typeID
     else { return nil }
-    let template = image as! CGImage
+    return filled(image as! CGImage, with: apply(matrix, to: tint as! CGColor))
+  }
+
+  /// The layer's gray image with each pixel multiplied by the layer's multiply color, as the window server draws it,
+  /// or nil when the color changes nothing. SwiftUI draws a colored symbol as a white image with a multiply color, and
+  /// `cacheDisplay` leaves the color out. A layer without a color of its own has white.
+  private static func multiplied(_ layer: CALayer) -> CGImage? {
+    guard let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID,
+      let color = layer.value(forKey: "contentsMultiplyColor"), CFGetTypeID(color as CFTypeRef) == CGColor.typeID,
+      let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+      let tint = (color as! CGColor).converted(to: srgb, intent: .defaultIntent, options: nil)?.components,
+      tint.count == 4, tint != [1, 1, 1, 1]
+    else { return nil }
+    let image = contents as! CGImage
+    guard image.colorSpace?.model == .monochrome,
+      let context = bitmapContext(width: image.width, height: image.height), let data = context.data
+    else { return nil }
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    // The pixels are premultiplied, so the color's alpha scales all four components.
+    let factors = [tint[0] * tint[3], tint[1] * tint[3], tint[2] * tint[3], tint[3]].map { min(max($0, 0), 1) }
+    let pixels = data.bindMemory(to: UInt8.self, capacity: context.bytesPerRow * context.height)
+    for row in 0..<context.height {
+      for column in 0..<context.width {
+        let pixel = row * context.bytesPerRow + column * 4
+        for (component, factor) in factors.enumerated() {
+          pixels[pixel + component] = UInt8((CGFloat(pixels[pixel + component]) * factor).rounded())
+        }
+      }
+    }
+    return context.makeImage()
+  }
+
+  /// `template` with every pixel in `color` and its own alpha.
+  private static func filled(_ template: CGImage, with color: CGColor) -> CGImage? {
     let rect = CGRect(x: 0, y: 0, width: template.width, height: template.height)
     guard let context = bitmapContext(width: template.width, height: template.height) else { return nil }
     context.draw(template, in: rect)
     context.setBlendMode(.sourceIn)
-    context.setFillColor(apply(matrix, to: tint as! CGColor))
+    context.setFillColor(color)
     context.fill(rect)
     return context.makeImage()
   }

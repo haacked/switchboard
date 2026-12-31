@@ -84,7 +84,12 @@ func offlineClient() -> Client {
 
 /// The width that `view` takes when its parent offers it `width`.
 @MainActor func fittedWidth<V: View>(of view: V, offered width: CGFloat) -> CGFloat {
-  NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).width
+  fittedSize(of: view, offered: width).width
+}
+
+/// The size that `view` takes when its parent offers it `width` and any height.
+@MainActor func fittedSize<V: View>(of view: V, offered width: CGFloat) -> CGSize {
+  NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
 }
 
 /// A model on `offlineClient()`. `apply` sets the Dock badge, which needs NSApp.

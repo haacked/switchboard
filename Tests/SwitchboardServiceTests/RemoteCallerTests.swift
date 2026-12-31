@@ -739,7 +739,7 @@ private let listedPR = FakeGraphQL.PR(id: "PR_77", repo: "secret/listed", number
 
 /// A `Service` whose host mini runs through the bench's ssh wrapper, with setup done.
 func withReadyService(
-  host extra: [String: JSON] = [:], config: [String: JSON] = [:],
+  host extra: [String: JSON] = [:], config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
   _ body: (SiteBench, Service, BoxFacts) throws -> Void
 ) throws {
   try withBench { b in
@@ -748,7 +748,9 @@ func withReadyService(
       "claude": "/usr/bin/true",
     ]
     host.merge(extra) { $1 }
-    try withHostService(hosts: ["mini": .object(host)], ssh: "\(b.home)/ssh-wrapper", config: config) { service, home in
+    try withHostService(hosts: ["mini": .object(host)], ssh: "\(b.home)/ssh-wrapper", config: config, runtime: runtime)
+    {
+      service, home in
       try FileManager.default.createDirectory(
         atPath: "\(home.path)/ssh-stub/home", withIntermediateDirectories: true)
       let link = try #require(service.sites.link(.host("mini")))
@@ -1811,6 +1813,9 @@ private func entry(_ service: Service) throws -> Service.Entry {
   try #require(service.queue.sync { service.entries["s1"] })
 }
 
+/// Makes sbd treat the host as unread, as before the reconcile of a new connection ends.
+private func makeUnread(_ service: Service) { service.siteStates[.host("mini")]?.reconciledOn = nil }
+
 /// Whether the tick makes sbd read the host.
 private func startsRead(_ service: Service) -> Bool {
   service.queue.sync {
@@ -1822,7 +1827,8 @@ private func startsRead(_ service: Service) -> Bool {
 /// A site whose tmux runs `script` for the command of `pane` that starts claude, with the stopped session s1 there.
 /// The tmux notes each command that starts claude, of either kind, in `<tmux>.starts`.
 private func withStartingPane(
-  _ pane: ClaudePane, script: String, config: [String: JSON] = [:], _ change: (inout Service.Entry) -> Void,
+  _ pane: ClaudePane, script: String, config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
+  _ change: (inout Service.Entry) -> Void,
   _ body: (Service, BoxFacts) throws -> Void
 ) throws {
   let folder = try makeShortTempFolder()
@@ -1840,7 +1846,8 @@ private func withStartingPane(
     exit 0
     """
   try writeStub("\(folder)/tmux", tmux)
-  try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: config) { _, service, facts in
+  try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: config, runtime: runtime) {
+    _, service, facts in
     let cwd = "\(facts.home)/work"
     try FileManager.default.createDirectory(atPath: cwd, withIntermediateDirectories: true)
     var entry = Service.Entry(session: remoteSession("s1", cwd: cwd))
@@ -1850,14 +1857,21 @@ private func withStartingPane(
   }
 }
 
+/// How many commands that start claude sbd sent to tmux, answered or not.
+private func startCommands(_ facts: BoxFacts) -> Int {
+  let noted = try? String(contentsOfFile: "\(facts.tmux).starts", encoding: .utf8)
+  return noted?.split(separator: "\n", omittingEmptySubsequences: false).dropLast().count ?? 0
+}
+
 /// A start that the live cap queued on a host, whose tmux command that starts the pane gets no answer.
 @Suite struct RemoteQueuedStartTests {
   /// A site whose tmux runs `script` for the command of `pane` that starts claude, with s1's start queued there.
   private func withQueuedStart(
-    _ pane: ClaudePane, script: String, config: [String: JSON] = [:], _ body: (Service, BoxFacts) throws -> Void
+    _ pane: ClaudePane, script: String, config: [String: JSON] = [:], runtime: ServiceRuntime = ServiceRuntime(),
+    _ body: (Service, BoxFacts) throws -> Void
   ) throws {
     try withStartingPane(
-      pane, script: script, config: config,
+      pane, script: script, config: config, runtime: runtime,
       {
         $0.session.started = false
         $0.queuedSince = 1_000
@@ -2038,6 +2052,69 @@ private func withStartingPane(
     }
   }
 
+  /// The host answers the check of the session's folder. The session is unread when sbd next looks at its claude.
+  @Test(.timeLimit(.minutes(1)))
+  func aStartWhoseHostBecomesUnreadAfterTheFolderCheckKeepsItsPlace() throws {
+    let ssh = AnswerHookSSH()
+    try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
+      ssh.afterAnswer(to: RemoteShellProtocol.exists("\(facts.home)/work")) {
+        makeUnread(service)
+      }
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      try #require(ssh.ran, "the hook never ran, because the check of the session's folder did not pass")
+      let e = try entry(service)
+      #expect(e.queuedSince == 1_000)
+      #expect(e.queuedTrigger == .open)
+      #expect(e.jumpedAt == 2_000)
+      #expect(try launches(service) == 0)
+      #expect(startCommands(facts) == 0)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+  func aClaudeThatRunsOrStartsIsAlreadyRunning(hasProcess: Bool) throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      var read = shownRunning
+      if !hasProcess { read.claudePids = [:] }
+      hold(try entry(service), in: service, facts, snapshot: read)
+
+      let error = #expect(throws: APIError.self) {
+        try service.queue.sync { _ = try service.requireStartable("s1") }
+      }
+
+      #expect(error.map { "\($0)" } == "s1 is already running")
+    }
+  }
+
+  /// What happens once the host answered the check of the session's folder.
+  enum AfterFolderCheck: CaseIterable {
+    case hostBecomesUnread, linkDrops
+  }
+
+  /// Only the guard on the claude's state gives this reason. A link that drops makes the folder check throw first.
+  @Test(.timeLimit(.minutes(1)), arguments: AfterFolderCheck.allCases)
+  func aHostThatIsUnreadAfterTheFolderCheckRefusesTheStartAsUnread(change: AfterFolderCheck) throws {
+    let ssh = AnswerHookSSH()
+    try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
+      ssh.afterAnswer(to: RemoteShellProtocol.exists("\(facts.home)/work")) {
+        switch change {
+        case .hostBecomesUnread: makeUnread(service)
+        case .linkDrops: service.sites.link(.host("mini"))?.disconnect()
+        }
+      }
+
+      let error = #expect(throws: HostUnread.self) {
+        try service.queue.sync { _ = try service.requireStartable("s1") }
+      }
+
+      try #require(ssh.ran, "the hook never ran, because the check of the session's folder did not pass")
+      let fromGuard = error?.why == "sbd lost its read of the host after the check of the folder of s1"
+      #expect(fromGuard == (change == .hostBecomesUnread), "\(String(describing: error))")
+    }
+  }
+
   /// What sbd knew before a read showed the session's claude running.
   enum Before: CaseIterable {
     case unansweredTry, openOfUnreadHost, directLaunch, alreadyStarted
@@ -2152,19 +2229,13 @@ private func withStartingPane(
   }
 
   private func withStopped(
-    _ pane: ClaudePane = .missing, _ change: (inout Service.Entry) -> Void = { _ in },
-    _ body: (Service, BoxFacts) throws -> Void
+    _ pane: ClaudePane = .missing, runtime: ServiceRuntime = ServiceRuntime(),
+    _ change: (inout Service.Entry) -> Void = { _ in }, _ body: (Service, BoxFacts) throws -> Void
   ) throws {
-    try withStartingPane(pane, script: Self.noAnswer, change) { service, facts in
+    try withStartingPane(pane, script: Self.noAnswer, runtime: runtime, change) { service, facts in
       try service.queue.sync { try service.store.save(service.entries["s1"]!.session) }
       try body(service, facts)
     }
-  }
-
-  /// How many commands that start claude sbd sent to tmux, answered or not.
-  private func startCommands(_ facts: BoxFacts) -> Int {
-    let noted = try? String(contentsOfFile: "\(facts.tmux).starts", encoding: .utf8)
-    return noted?.split(separator: "\n", omittingEmptySubsequences: false).dropLast().count ?? 0
   }
 
   private func events(_ service: Service, _ kinds: [String]) throws -> [Event] {
@@ -2200,9 +2271,9 @@ private func withStartingPane(
     try onQueue(service) { service.relaunchIfDue("s1", now: nowMs() + 2 * Service.relaunchRetryMs) }
   }
 
-  private func resumePaused(_ service: Service) throws {
+  private func resumePaused(_ service: Service, message: String? = message) throws {
     try onQueue(service) {
-      try service.unpause("s1", outcome: nil, message: Self.message, trigger: .resume, by: .you, from: nil)
+      try service.unpause("s1", outcome: nil, message: message, trigger: .resume, by: .you, from: nil)
     }
   }
 
@@ -2233,6 +2304,147 @@ private func withStartingPane(
       #expect(startCommands(facts) == (ran ? 1 : 2))
       #expect(try events(service, ["started", "resumed"]).count == (ran ? 0 : 1))
       try expectQueuedOnce(service, facts)
+    }
+  }
+
+  private func reconcile(_ service: Service, _ facts: BoxFacts, _ snapshot: Service.Snapshot) {
+    service.queue.sync { service.siteStates[.host("mini")]?.reconciledOn = facts.epoch }
+    read(service, facts, snapshot)
+  }
+
+  /// A paused session whose last claude exited before its SessionStart. Its facts don't show that claude exited, so
+  /// only a read of the host does.
+  private func pauseAfterEarlyExit(_ e: inout Service.Entry) {
+    e.session.pause = Pause(by: .you, since: 1)
+    e.facts.lastLaunch = 1
+  }
+
+  /// The host answers the check of the session's folder, and is unread when sbd next looks at its claude (#1313).
+  @Test(.timeLimit(.minutes(1)), arguments: ClaudePane.allCases)
+  fileprivate func aResumeWhoseHostBecomesUnreadAfterTheFolderCheckKeepsThePause(pane: ClaudePane) throws {
+    let ssh = AnswerHookSSH()
+    try withStopped(pane, runtime: ssh.runtime, pauseAfterEarlyExit) { service, facts in
+      let pause = try #require(try entry(service).session.pause)
+      try answer(facts)
+      ssh.afterAnswer(to: RemoteShellProtocol.exists("\(facts.home)/work")) { makeUnread(service) }
+
+      #expect(throws: HostUnread.self) { try resumePaused(service, message: nil) }
+
+      try #require(ssh.ran, "the hook never ran, because the check of the session's folder did not pass")
+      #expect(try entry(service).session.pause == pause)
+      #expect(try entry(service).pending.isEmpty)
+      #expect(try events(service, ["unpaused", "sent"]).isEmpty)
+      #expect(startCommands(facts) == 0)
+
+      reconcile(service, facts, pane.snapshot)
+      try resumePaused(service, message: nil)
+
+      #expect(try entry(service).session.pause == nil)
+      #expect(try entry(service).pending.map(\.text) == [pause.resumeText(outcome: nil, override: nil)])
+      #expect(startCommands(facts) == 1)
+    }
+  }
+
+  /// Ending the pause sets the line of the dead pane, which sends the host one more command.
+  private func dropAfterThePauseEnds(_ ssh: AnswerHookSSH, _ service: Service) {
+    ssh.afterAnswer(where: { $0.contains("remain-on-exit-format") }) { makeUnread(service) }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [nil, message])
+  func aResumeWhoseHostBecomesUnreadAfterThePauseEndsStartsClaudeLater(message: String?) throws {
+    let ssh = AnswerHookSSH()
+    try withStopped(.dead, runtime: ssh.runtime, pauseAfterEarlyExit) { service, facts in
+      let pause = try #require(try entry(service).session.pause)
+      try answer(facts)
+      dropAfterThePauseEnds(ssh, service)
+
+      try resumePaused(service, message: message)
+
+      try #require(ssh.ran, "the hook never ran, because sbd did not set the pane's line")
+      let text = pause.resumeText(outcome: nil, override: message)
+      #expect(try entry(service).session.pause == nil)
+      #expect(try entry(service).pending.map(\.text) == [text])
+      #expect(startCommands(facts) == 0)
+
+      reconcile(service, facts, ClaudePane.dead.snapshot)
+      try tick(service)
+
+      #expect(startCommands(facts) == 1)
+      #expect(try events(service, ["sent"]).map { $0.data["text"]?.string } == [text])
+    }
+  }
+
+  /// When the host becomes unread during a resume.
+  enum Drop: CaseIterable {
+    case never
+    /// The link closes off the state queue, while sbd records `unpaused`. sbd sends the host no command then.
+    case afterThePauseIsCleared
+    case whileThePaneLineIsSet
+  }
+
+  /// Claude exited at the trust dialog with a launch prompt that it never read, and the dialog's card is still open.
+  @Test(.timeLimit(.minutes(1)), arguments: Drop.allCases, [nil, message])
+  func aResumeMessageGoesAheadOfAnUnreadLaunchPrompt(drop: Drop, message: String?) throws {
+    let ssh = AnswerHookSSH()
+    let prompt = "the first prompt"
+    try withStopped(.dead, runtime: ssh.runtime, pauseAfterEarlyExit) { service, facts in
+      let pause = try #require(try entry(service).session.pause)
+      service.queue.sync {
+        _ = service.record("s1", "trust_dialog", ["folder": "/tmp", "launch": 1, "prompt": .string(prompt)])
+      }
+      try #require(try entry(service).facts.startupDialogCard != nil)
+      try answer(facts)
+      if drop == .whileThePaneLineIsSet { dropAfterThePauseEnds(ssh, service) }
+      nonisolated(unsafe) let held = service
+      // sbd reads the clock for the `unpaused` event, on the state queue, right after it cleared the pause.
+      let clock: @Sendable () -> Int64 = {
+        if drop == .afterThePauseIsCleared, held.entries["s1"]?.session.pause == nil { makeUnread(held) }
+        return Int64(Date().timeIntervalSince1970 * 1000)
+      }
+
+      // The clock reaches only the thread that sets it, so the state queue's block sets it.
+      try onQueue(service) {
+        try Clock.$source.withValue(clock) {
+          try service.unpause("s1", outcome: nil, message: message, trigger: .resume, by: .you, from: nil)
+        }
+      }
+
+      #expect(ssh.ran == (drop == .whileThePaneLineIsSet))
+      let text = pause.resumeText(outcome: nil, override: message)
+      #expect(try events(service, ["trust_closed", "sent"]).map(\.kind) == ["trust_closed", "sent"])
+      #expect(try entry(service).pending.map(\.text) == [text, prompt])
+      #expect(startCommands(facts) == (drop == .never ? 1 : 0))
+      guard drop != .never else { return }
+
+      reconcile(service, facts, ClaudePane.dead.snapshot)
+      try tick(service)
+
+      #expect(startCommands(facts) == 1)
+      #expect(try entry(service).pending.map(\.text) == [text, prompt])
+      #expect(try events(service, ["trust_closed", "sent"]).map(\.kind) == ["trust_closed", "sent"])
+    }
+  }
+
+  /// A claude that the pause never stopped goes on with its work, so it needs no text to continue.
+  @Test(.timeLimit(.minutes(1)))
+  func aResumeOfARunningClaudeSendsNoTextWhenItsHostBecomesUnread() throws {
+    let ssh = AnswerHookSSH()
+    func pauseRunning(_ e: inout Service.Entry) {
+      e.session.pause = Pause(by: .you, since: 1)
+      e.facts.live = true
+    }
+    try withStopped(.dead, runtime: ssh.runtime, pauseRunning) { service, facts in
+      read(service, facts, shownRunning)
+      dropAfterThePauseEnds(ssh, service)
+
+      try resumePaused(service, message: nil)
+
+      try #require(ssh.ran, "the hook never ran, because sbd did not set the pane's line")
+      let e = try entry(service)
+      #expect(e.session.pause == nil)
+      #expect(e.pending.isEmpty)
+      #expect(e.resumeLaunch == nil)
+      #expect(startCommands(facts) == 0)
     }
   }
 

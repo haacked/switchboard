@@ -76,7 +76,8 @@ extension Service {
     if let refusal = reclaimedFolderRefusal(session) { throw refusal }
     try requireRead(id)
     try requireFolder(session)
-    guard claudeState(id) == .stopped else { throw APIError("\(id) is already running") }
+    // Only `HostUnread` makes a queued start keep its place.
+    guard try claudeStateAfterFolderCheck(id) == .stopped else { throw APIError("\(id) is already running") }
     try requireResumedFolder(session)
     let check = launchCheck(id)
     if let refusal = check.refusal { throw APIError("\(mention(id)) can't start: \(refusal)") }

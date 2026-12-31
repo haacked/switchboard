@@ -149,7 +149,7 @@ struct SearchResultRow: View {
     let session = result.session
     VStack(alignment: .leading, spacing: 2) {
       HStack(spacing: 6) {
-        Circle().fill(session.state.color).frame(width: 8, height: 8)
+        StateGlyph(state: session.state)
         Text(session.name).fontWeight(.medium).lineLimit(1)
         HostBadge(session: session)
         Spacer()
@@ -161,11 +161,11 @@ struct SearchResultRow: View {
       }
       let place = [result.repo, session.branch].compactMap { $0 }.joined(separator: " · ")
       if !place.isEmpty {
-        Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 14)
+        Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1).padding(.leading, StateGlyph.size + 6)
       }
       if let hint = result.hint {
         InlineText(plain: "\(hint.field.title): \(oneLine(hint.text, max: 90))", links: false)
-          .font(.caption).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 14)
+          .font(.caption).foregroundStyle(.secondary).lineLimit(1).padding(.leading, StateGlyph.size + 6)
       }
     }
     .padding(.horizontal, 8)

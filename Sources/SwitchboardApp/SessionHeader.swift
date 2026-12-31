@@ -81,6 +81,7 @@ struct SessionHeader: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.horizontal, Self.padding)
     .padding(.vertical, 8)
+    .appSurface(Surface.detail)
     .clickAnchor("session-header")
   }
 
@@ -96,7 +97,7 @@ struct SessionHeader: View {
     let name = placement == .session ? session.name : model.inboxName(session)
     return HStack(spacing: 8) {
       // Selectable text shows its own right-click menu in place of a context menu. Copy Link is in the Session menu.
-      Text(name).font(.title3.bold())
+      Text(name).font(TypeScale.name.font)
         .lineLimit(1)
         .truncationMode(.tail)
         .help(name)
