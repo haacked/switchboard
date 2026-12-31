@@ -372,8 +372,8 @@ extension Service {
     coderList.read?.error ?? siteStates[key]?.boxStart.error
   }
 
-  /// Waits for the site of a new session. On a hogli site whose box is not running, it refuses at once, and a
-  /// start that it begins goes on.
+  /// Waits for the site of a new session, or of the checks before one. On a hogli site whose box is not running, it
+  /// refuses at once, and a start that it begins goes on.
   func awaitSiteToStart(_ site: any SessionSite) throws {
     if let remote = site as? RemoteSite, let hold = try boxHold(remote, starts: true) {
       let host = remote.config.name

@@ -286,6 +286,8 @@ extension Service {
       return
     }
     guard s.taken >= siteStates[key]?.paneChangedAt ?? 0, s.taken >= siteStates[key]?.snapshot?.taken ?? 0 else {
+      // A read that sbd doesn't keep still shows which claudes ran when it began.
+      for id in sessionsShownRunning(s, onSite: key) { noteSeenAfterUnreadSend(id, readAt: s.taken) }
       return
     }
     for id in entries.keys
@@ -306,14 +308,31 @@ extension Service {
   }
 
   /// Notes the read's time for each session of the site whose claude it shows, and saves that its conversation started.
-  /// `Snapshot.taken` can't say that later,
-  /// because `markStarting` and `markKilled` move it without a read.
+  /// `Snapshot.taken` can't say that later, because `markStarting` and `markKilled` move it without a read. It also
+  /// records that claude still ran after a message that sbd stored while the host was unread.
   func noteSeenRunning(_ s: Snapshot, onSite key: SiteKey?) {
-    for id in s.claudePids.keys
-    where entries[id]?.session.siteKey == key && s.panes[paneName(id, .claude)]?.dead == false {
+    for id in sessionsShownRunning(s, onSite: key) {
       entries[id]?.seenRunning = s.taken
       // The answer to the start and claude's SessionStart can both be lost.
       noteStarted(id, at: entries[id]?.unansweredStart?.at ?? s.taken)
+      noteSeenAfterUnreadSend(id, readAt: s.taken)
+    }
+  }
+
+  /// The sessions of the site whose claude the read shows running.
+  private func sessionsShownRunning(_ s: Snapshot, onSite key: SiteKey?) -> [String] {
+    s.claudePids.keys.filter { entries[$0]?.session.siteKey == key && s.panes[paneName($0, .claude)]?.dead == false }
+  }
+
+  /// Records `launch_seen` for a read that began at `readAt` and shows the session's claude running, when the read
+  /// began after each message that this run of sbd stored while it couldn't read the host. A read of this run began
+  /// after every message that an earlier run stored.
+  private func noteSeenAfterUnreadSend(_ id: String, readAt: Int64) {
+    guard entries[id]?.facts.launchEnd == .sentUnread, readAt > entries[id]?.unreadSendAt ?? 0 else { return }
+    // `record` would fold an event that the store refused, and a replay of the log would then decide differently.
+    // The mark stays without the event, so the next read records it.
+    do { try recordStored(id, SessionFacts.launchSeenEvent) } catch {
+      logLine("can't store \(SessionFacts.launchSeenEvent) for \(id): \(error)")
     }
   }
 

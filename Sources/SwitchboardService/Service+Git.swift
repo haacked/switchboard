@@ -171,9 +171,80 @@ extension Service {
     _ cwd: String, _ args: [String], at site: any SessionSite, limit: GitLimit = .read, input: Data? = nil
   ) throws -> String {
     let r = try runGit(cwd, args, at: site, limit: limit, input: input)
-    guard r.status == 0 else {
-      throw APIError("git \(args.joined(separator: " ")): \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
-    }
+    guard r.status == 0 else { throw Self.gitFailure(args, r) }
     return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  static func gitFailure(_ args: [String], _ r: CommandResult) -> APIError {
+    APIError("git \(args.joined(separator: " ")): \(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines))")
+  }
+
+  private static let configLockWaitMs: Int64 = 5_000
+  private static let configLockPauseMicroseconds: UInt32 = 250_000
+  private static let configLockLine = "error: could not lock config file"
+
+  /// Runs a git command that writes the repo's config, and runs it again while another git process holds the config's
+  /// lock and `again` returns true. git itself doesn't wait for that lock. About 5 s after the first write started, it
+  /// starts no further write and no further call of `again`, and returns the last result, for which `configLocked` is
+  /// true. It sleeps, so it runs off the state queue.
+  func writeGitConfig(
+    _ repo: String, _ args: [String], at site: any SessionSite, again: () throws -> Bool = { true }
+  ) throws -> CommandResult {
+    let end = work.uptimeMs() + Self.configLockWaitMs
+    var r = try runGit(repo, args, at: site, limit: .unlimited)
+    while Self.configLocked(r, repo, args), work.uptimeMs() < end {
+      work.sleep(microseconds: Self.configLockPauseMicroseconds)
+      guard work.uptimeMs() < end, try again(), work.uptimeMs() < end else { break }
+      r = try runGit(repo, args, at: site, limit: .unlimited)
+    }
+    return r
+  }
+
+  /// Whether git could not write the repo's config because of its lock. git also prints a path or a name that it
+  /// rejects, which can hold a newline before the same text, so no line counts when the repo's path or an argument
+  /// holds that.
+  static func configLocked(_ r: CommandResult, _ repo: String, _ args: [String]) -> Bool {
+    !([repo] + args).contains { $0.contains("\n" + configLockLine) }
+      && r.stderr.split(separator: "\n").contains { $0.hasPrefix(configLockLine) }
+  }
+
+  /// The repo's own config entries for the branch, in the order git lists them. `limit` is as `runGit` takes it.
+  func branchConfig(
+    _ repo: String, _ branch: String, at site: any SessionSite, limit: GitLimit = .read
+  ) throws -> [(String, String)] {
+    let prefix = "branch.\(branch)."
+    return try gitOutput(repo, ["config", "--local", "-z", "--list"], at: site, limit: limit).split(separator: "\0")
+      .compactMap { entry in
+        let parts = entry.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        // A branch name can hold a dot, and the name of a setting can't. `branch.v1.2.remote` belongs to `v1.2`.
+        // git on a Mac stores a name in composed form, so `hasPrefix`, which also matches the decomposed form, is right.
+        guard let key = parts.first, key.hasPrefix(prefix), !key.dropFirst(prefix.count).contains(".") else {
+          return nil
+        }
+        return (String(key), parts.count > 1 ? String(parts[1]) : "")
+      }
+  }
+
+  /// Removes the settings that a deleted branch left in the repo's config. A later branch of the same name would track
+  /// the old upstream. It returns false, and logs, when some may stay. It leaves the settings when the branch exists,
+  /// because another process then made it again and the settings can be the new branch's.
+  @discardableResult
+  func removeBranchConfig(_ repo: String, _ branch: String, at site: any SessionSite) -> Bool {
+    let problem: String
+    do {
+      let deleted = { try !self.branchExists(repo, branch, at: site, limit: .unlimited) }
+      guard try !branchConfig(repo, branch, at: site, limit: .unlimited).isEmpty else { return true }
+      if try deleted() {
+        let r = try writeGitConfig(repo, ["config", "--remove-section", "branch.\(branch)"], at: site, again: deleted)
+        guard r.status != 0 else { return true }
+        problem = r.problem
+      } else {
+        problem = "a branch of this name exists again"
+      }
+    } catch {
+      problem = "\(error)"
+    }
+    logLine("old settings of the branch \(branch) may stay in the git config of \(repo): \(problem)")
+    return false
   }
 }

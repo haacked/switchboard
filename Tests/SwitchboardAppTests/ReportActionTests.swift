@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import SwitchboardApp
 @testable import SwitchboardCore
@@ -33,6 +34,65 @@ private let noClaimId = ReportHolder(name: "Robin Lee", since: nil, claimId: nil
 /// What sbd says when the checkout of the report's repository is missing. The footer then offers Clone and Choose
 /// Folder.
 private let missingCheckout = "\(Followup.missingCheckout) PostHog/posthog. Clone it or choose its folder"
+
+/// The shared devbox, which has a checkout of the reports' repository.
+private let devboxHost = HostStatus(
+  name: "devbox", kind: "hogli", layout: "shared", repos: ["PostHog/posthog": "~/posthog"])
+
+/// What sbd says when a start found the devbox stopped. sbd starts the box and refuses the request.
+private let boxStarting =
+  "devbox-tester is starting. Run the command again once `sb host ls` shows devbox connected"
+
+/// The holder's claim, as PostHog's `assignee` names it. Without `named`, the claim names the person by uuid alone.
+private func assignee(_ holder: ReportHolder, named: Bool = true) -> JSON {
+  let names = holder.name.split(separator: " ").map(String.init)
+  var user: [String: JSON] = ["uuid": .string("u-\(names[0].lowercased())")]
+  if named {
+    user["first_name"] = .string(names[0])
+    user["last_name"] = .string(names[1])
+  }
+  return [
+    "kind": "user", "claim_id": holder.claimId.map(JSON.string) ?? .null,
+    "claimed_at": holder.since.map(JSON.string) ?? .null, "user": .object(user),
+  ]
+}
+
+/// Another teammate, who holds the report under another claim.
+private let otherTeammate = ReportHolder(
+  name: "Sam Park", since: "2026-12-03T10:00:00Z", claimId: "c1a1m000-0000-4000-8000-00000000000s", isYou: false)
+
+/// Answers each `selfdriving-report` request in turn with the next detail, once `release` lets it. The model reads
+/// one report at a time, so the second request starts when the first has its answer.
+private final class HeldReads: Sendable {
+  private let gates: [DispatchSemaphore]
+  private let details: [JSON]
+  private let asked = OSAllocatedUnfairLock(initialState: 0)
+
+  init(_ details: [JSON]) {
+    self.details = details
+    gates = details.map { _ in DispatchSemaphore(value: 0) }
+  }
+
+  /// The number of reads that reached sbd.
+  var count: Int { asked.withLock { $0 } }
+
+  func release(_ read: Int) { gates[read].signal() }
+
+  func releaseAll() { gates.forEach { $0.signal() } }
+
+  /// `sbd`'s `send`, with the reads of a report held.
+  func send(over sbd: FakeSelfDrivingSbd) -> @Sendable (String, [String: JSON]) throws -> JSON {
+    { [self] op, args in
+      guard op == "selfdriving-report" else { return try sbd.send(op, args) }
+      let read = asked.withLock { (count: inout Int) -> Int in
+        count += 1
+        return count - 1
+      }
+      gates[read].wait()
+      return details[read]
+    }
+  }
+}
 
 /// A report with no usable repository, so Start needs a folder.
 private func slugless(_ slug: String?) -> InboxReport {
@@ -455,7 +515,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
     let model = try await runnable(sbd)
 
-    model.startReportSession(first, path: "/tmp/posthog", group: "g1")
+    model.startReportSession(first, on: .mac(folder: "/tmp/posthog"), group: "g1")
     await sbd.sent.wait(for: "selfdriving-start")
 
     #expect(args(sbd, "selfdriving-start") == [["id": .string(first.id), "path": "/tmp/posthog", "group": "g1"]])
@@ -484,7 +544,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     await sbd.sent.wait(for: "selfdriving-start")
     #expect(model.reportActions[first.id] == .starting(.start))
     model.startReportSession(first)
-    model.startReportSession(first, path: "/tmp/posthog")
+    model.startReportSession(first, on: .mac(folder: "/tmp/posthog"))
     await grace()
     sbd.startGate?.signal()
     await settle { model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name) }
@@ -797,7 +857,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     await settle { model.reportActions[first.id] == .failed(.start, missingCheckout) }
     sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
 
-    model.startReportSession(first, path: "/Users/me/dev/posthog")
+    model.startReportSession(first, on: .mac(folder: "/Users/me/dev/posthog"))
     await settle { model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name) }
 
     #expect(
@@ -870,7 +930,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let report = slugless(slug)
     let model = try await runnable(sbd, report)
 
-    model.startReportSession(report, path: "/Users/me/dev/chosen")
+    model.startReportSession(report, on: .mac(folder: "/Users/me/dev/chosen"))
     await sbd.sent.wait(for: "selfdriving-start")
 
     #expect(args(sbd, "selfdriving-start") == [["id": .string(report.id), "path": "/Users/me/dev/chosen"]])
@@ -934,13 +994,13 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
   func takeOverShowsOnlyForAnotherPersonsNamedClaim(_ holder: ReportHolder, _ shows: Bool) async throws {
     let (model, _) = try await held(by: holder)
 
-    #expect(model.showsTakeOver(for: first.id) == shows)
+    #expect((model.takeoverHolder(for: first.id) != nil) == shows)
   }
 
   @Test func takeOverIsHiddenForAReportNoOneHolds() async throws {
     let model = try await runnable(FakeSelfDrivingSbd())
 
-    #expect(!model.showsTakeOver(for: first.id))
+    #expect(model.takeoverHolder(for: first.id) == nil)
   }
 
   /// The confirmation's Take Over sends the holder's claim id, which sbd compares with the active claim. A report
@@ -986,9 +1046,9 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let report = slugless(nil)
     let model = try await runnable(sbd, report)
     sbd.reply("selfdriving-report", try JSON(encoding: reportDetailFixture(report, workState: "working")))
-    model.startReportSession(report, path: "/Users/me/dev/earlier")
+    model.startReportSession(report, on: .mac(folder: "/Users/me/dev/earlier"))
     await settle { model.reportActions[report.id] == .held(teammate) }
-    model.reportPaths[report.id] = nil
+    model.reportTargets[report.id] = nil
     sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
 
     model.confirmTakeover(of: report) { chosen }
@@ -1013,12 +1073,8 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let model = selfDrivingModel([first, second])
     model.send = sbd.send
     model.reportFocus = first.id
-    let assignee: JSON = [
-      "kind": "user", "claim_id": .string(teammate.claimId!), "claimed_at": .string(teammate.since!),
-      "user": ["first_name": "Robin", "last_name": "Lee", "uuid": "u-robin"],
-    ]
 
-    try await load(model, sbd, first, workState: "working", assignee: assignee)
+    try await load(model, sbd, first, workState: "working", assignee: assignee(teammate))
 
     let now = try #require(teammate.sinceMs) + 2 * 3_600_000
     #expect(model.reportHolderLine(for: first.id, now: now) == SelfDrivingView.holderLine(teammate, now: now))
@@ -1070,7 +1126,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     await settle { model.reportActions[first.id] == .held(newHolder) }
 
     #expect(model.reportActions[first.id] == .held(newHolder))
-    #expect(model.showsTakeOver(for: first.id))
+    #expect(model.takeoverHolder(for: first.id) != nil)
   }
 
   /// sbd took nothing over because no one holds the report any more. The footer says so.
@@ -1121,7 +1177,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     sbd.reply("selfdriving-start", try JSON(encoding: SelfDrivingStart(heldBy: teammate)))
     let model = try await runnable(sbd)
     sbd.reply("selfdriving-report", try JSON(encoding: reportDetailFixture(first, workState: "working")))
-    model.startReportSession(first, path: "/Users/me/dev/posthog")
+    model.startReportSession(first, on: .mac(folder: "/Users/me/dev/posthog"))
     await settle { model.reportActions[first.id] == .held(teammate) }
     sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
 
@@ -1130,6 +1186,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
 
     let takeover = try #require(args(sbd, "selfdriving-start").last)
     #expect(takeover["path"] == "/Users/me/dev/posthog")
+    #expect(takeover["host"] == nil)
     #expect(takeover["takeoverClaimId"] == teammate.claimId.map(JSON.string))
   }
 
@@ -1140,7 +1197,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let report = slugless(nil)
     let model = try await runnable(sbd, report)
     sbd.reply("selfdriving-report", try JSON(encoding: reportDetailFixture(report, workState: "working")))
-    model.startReportSession(report, path: "/Users/me/dev/chosen")
+    model.startReportSession(report, on: .mac(folder: "/Users/me/dev/chosen"))
     await settle { model.reportActions[report.id] == .held(teammate) }
 
     model.startReportSession(report, takeoverClaimId: teammate.claimId)
@@ -1154,7 +1211,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let sbd = FakeSelfDrivingSbd()
     sbd.refuse("selfdriving-start", missingCheckout)
     let model = try await runnable(sbd)
-    model.startReportSession(first, path: "/Users/me/dev/posthog")
+    model.startReportSession(first, on: .mac(folder: "/Users/me/dev/posthog"))
     await settle { model.reportActions[first.id] == .failed(.start, missingCheckout) }
 
     model.startReportSession(first)
@@ -1204,7 +1261,7 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let (model, sbd, claim) = try await takeoverMissingCheckout()
 
     model.cloneAndStartReport(first)
-    model.startReportSession(first, path: "/Users/me/dev/posthog")
+    model.startReportSession(first, on: .mac(folder: "/Users/me/dev/posthog"))
     await grace()
 
     #expect(!model.showsStart(for: first.id))
@@ -1218,7 +1275,8 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
     let (model, sbd, claim) = try await takeoverMissingCheckout()
     sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
 
-    model.startReportSession(first, path: "/Users/me/dev/posthog", takeoverClaimId: model.failedTakeover(of: first.id))
+    model.startReportSession(
+      first, on: .mac(folder: "/Users/me/dev/posthog"), takeoverClaimId: model.failedTakeover(of: first.id))
     await settle { model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name) }
 
     let retry = try #require(args(sbd, "selfdriving-start").last)
@@ -1250,7 +1308,397 @@ private func runnable(_ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first) 
 
     #expect(model.reportActions[first.id] == nil)
     #expect(model.reportHolderLine(for: first.id, now: nowMs()) == nil)
-    #expect(!model.showsTakeOver(for: first.id))
+    #expect(model.takeoverHolder(for: first.id) == nil)
     #expect(model.showsStart(for: first.id))
+  }
+
+  // MARK: A start on the devbox
+
+  /// sbd finds the checkout in the devbox's `repos`, so the app sends no folder.
+  @Test func aDevboxStartSendsTheHostAndTheProjectAndNoPath() async throws {
+    let sbd = FakeSelfDrivingSbd()
+    sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
+    let model = try await runnable(sbd)
+    model.hosts = [devboxHost]
+    model.reportGroupPicks[first.id] = "g1"
+
+    model.startReportSession(first, on: .devbox(host: "devbox"))
+    await settle { model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name) }
+
+    #expect(args(sbd, "selfdriving-start") == [["id": .string(first.id), "host": "devbox", "group": "g1"]])
+    #expect(model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name))
+  }
+
+  /// sbd reads config.json again for each start, so its answer decides, and the footer shows the reason.
+  @Test func aStartOnADevboxThatTheAppNoLongerListsShowsSbdsReason() async throws {
+    let sbd = FakeSelfDrivingSbd()
+    sbd.refuse("selfdriving-start", "no host named devbox")
+    let model = try await runnable(sbd)
+
+    model.startReportSession(first, on: .devbox(host: "devbox"))
+    await settle { model.reportActions[first.id] == .failed(.start, "no host named devbox") }
+
+    #expect(model.reportActions[first.id] == .failed(.start, "no host named devbox"))
+    #expect(args(sbd, "selfdriving-start") == [["id": .string(first.id), "host": "devbox"]])
+  }
+
+  /// A devbox start that sbd answered with `teammate` as the holder, whose claim the loaded detail names too.
+  /// `before` runs before that start.
+  @MainActor
+  private func heldOnDevbox(
+    _ before: @MainActor (BoardModel, FakeSelfDrivingSbd) async throws -> Void = { _, _ in }
+  ) async throws -> (BoardModel, FakeSelfDrivingSbd) {
+    let sbd = FakeSelfDrivingSbd()
+    let model = try await runnable(sbd)
+    model.hosts = [devboxHost]
+    try await before(model, sbd)
+    try await holdStart(model, sbd, on: .devbox(host: "devbox"))
+    return (model, sbd)
+  }
+
+  /// Starts the report on the target, and waits for the `heldBy` answer and the read after it.
+  @MainActor
+  private func holdStart(
+    _ model: BoardModel, _ sbd: FakeSelfDrivingSbd, _ report: InboxReport = first, on target: ReportTarget?
+  ) async throws {
+    sbd.reply("selfdriving-start", try JSON(encoding: SelfDrivingStart(heldBy: teammate)))
+    sbd.reply(
+      "selfdriving-report",
+      try JSON(encoding: reportDetailFixture(report, workState: "working", assignee: assignee(teammate))))
+    model.startReportSession(report, on: target)
+    await settle { model.reportActions[report.id] == .held(teammate) && !model.loadingReports.contains(report.id) }
+    try #require(model.reportActions[report.id] == .held(teammate))
+  }
+
+  /// A start on the target that sbd refused, while no one holds the report.
+  @MainActor
+  private func refuseStart(
+    _ model: BoardModel, _ sbd: FakeSelfDrivingSbd, on target: ReportTarget?, _ reason: String
+  ) async throws {
+    sbd.refuse("selfdriving-start", reason)
+    model.startReportSession(first, on: target)
+    await settle { model.reportActions[first.id] == .failed(.start, reason) && model.showsStart(for: first.id) }
+    try #require(model.reportActions[first.id] == .failed(.start, reason))
+    try #require(model.showsStart(for: first.id))
+  }
+
+  /// Presses the confirmation's Take Over and returns what it sent. The report has a repository, so nothing asks for a
+  /// folder.
+  @MainActor
+  private func confirmedTakeover(_ model: BoardModel, _ sbd: FakeSelfDrivingSbd) async throws -> [String: JSON] {
+    let starts = sbd.count("selfdriving-start")
+    var asked = false
+    model.confirmTakeover(of: first) {
+      asked = true
+      return "/Users/me/dev/chosen"
+    }
+    await settle { sbd.count("selfdriving-start") > starts }
+    #expect(!asked)
+    #expect(sbd.count("selfdriving-start") == starts + 1)
+    return try #require(args(sbd, "selfdriving-start").last)
+  }
+
+  @Test func aTakeoverAfterADevboxStartGoesToTheSameDevbox() async throws {
+    let (model, sbd) = try await heldOnDevbox()
+
+    let takeover = try await confirmedTakeover(model, sbd)
+
+    #expect(takeover["host"] == "devbox")
+    #expect(takeover["path"] == nil)
+    #expect(takeover["takeoverClaimId"] == teammate.claimId.map(JSON.string))
+  }
+
+  /// The devbox replaces the folder of an earlier start, because sbd refuses a request with both.
+  @Test func aTakeoverAfterAFolderAndThenTheDevboxSendsOnlyTheDevbox() async throws {
+    let (model, sbd) = try await heldOnDevbox { model, sbd in
+      try await self.refuseStart(model, sbd, on: .mac(folder: "/Users/me/dev/posthog"), "git failed")
+    }
+
+    let takeover = try await confirmedTakeover(model, sbd)
+
+    #expect(takeover["host"] == "devbox")
+    #expect(takeover["path"] == nil)
+  }
+
+  /// The last start went to this Mac, so its takeover does too.
+  @Test func aTakeoverAfterTheDevboxAndThenAPlainStartStaysOnThisMac() async throws {
+    let sbd = FakeSelfDrivingSbd()
+    let model = try await runnable(sbd)
+    model.hosts = [devboxHost]
+    try await refuseStart(model, sbd, on: .devbox(host: "devbox"), boxStarting)
+    try await holdStart(model, sbd, on: nil)
+
+    let takeover = try await confirmedTakeover(model, sbd)
+
+    #expect(args(sbd, "selfdriving-start").map { $0["host"] } == ["devbox", nil, nil])
+    #expect(takeover["path"] == nil)
+    #expect(takeover["takeoverClaimId"] == teammate.claimId.map(JSON.string))
+  }
+
+  // MARK: A refused takeover
+
+  /// A takeover on the devbox that sbd refused with `reason`, after which the read of the report answers `detail`.
+  @MainActor
+  private func refusedTakeover(
+    _ reason: String = boxStarting, detail: (workState: String, holder: ReportHolder?) = ("working", teammate),
+    named: Bool = true
+  ) async throws -> (BoardModel, FakeSelfDrivingSbd) {
+    let (model, sbd) = try await heldOnDevbox()
+    sbd.refuse("selfdriving-start", reason)
+    sbd.reply(
+      "selfdriving-report",
+      try JSON(
+        encoding: reportDetailFixture(
+          first, workState: detail.workState, assignee: detail.holder.map { assignee($0, named: named) } ?? .null)))
+    let loads = sbd.count("selfdriving-report")
+    _ = try await confirmedTakeover(model, sbd)
+    await settle { sbd.count("selfdriving-report") > loads && !model.loadingReports.contains(first.id) }
+    try #require(model.reportActions[first.id]?.message == reason)
+    return (model, sbd)
+  }
+
+  /// A stopped devbox refuses the first takeover while it starts, so the pane offers the same takeover again.
+  @Test func aTakeoverRefusedWhileTheDevboxStartsIsOfferedAgain() async throws {
+    let (model, sbd) = try await refusedTakeover()
+
+    #expect(model.takeoverHolder(for: first.id) != nil)
+    let line = try #require(model.reportHolderLine(for: first.id, now: nowMs()))
+    #expect(line.contains(teammate.name), "\(line)")
+    sbd.reply("selfdriving-start", try JSON(encoding: sessionStarted))
+    let again = try await confirmedTakeover(model, sbd)
+    await settle { model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name) }
+
+    #expect(again["host"] == "devbox")
+    #expect(again["path"] == nil)
+    #expect(again["takeoverClaimId"] == teammate.claimId.map(JSON.string))
+    #expect(model.reportActions[first.id] == .sessionStarted(id: session.id, name: session.name))
+  }
+
+  /// sbd offers the takeover of a claim that names its person by uuid alone, and calls that person Someone. The pane
+  /// offers the same takeover again, under the same name.
+  @Test func aTakeoverRefusedForAHolderWithoutANameIsOfferedAgain() async throws {
+    let (model, sbd) = try await refusedTakeover(named: false)
+
+    let holder = try #require(model.takeoverHolder(for: first.id))
+    #expect(holder.name == ReportHolder.unnamed)
+    let line = try #require(model.reportHolderLine(for: first.id, now: nowMs()))
+    #expect(line.contains(ReportHolder.unnamed), "\(line)")
+    let again = try await confirmedTakeover(model, sbd)
+
+    #expect(again["host"] == "devbox")
+    #expect(again["takeoverClaimId"] == teammate.claimId.map(JSON.string))
+  }
+
+  /// Without a refused takeover, the pane names no holder whose claim names no person.
+  @Test func aHolderWithoutANameShowsNoLineWithoutARefusedTakeover() async throws {
+    let sbd = FakeSelfDrivingSbd()
+    let model = try await runnable(sbd)
+
+    try await load(model, sbd, first, workState: "working", assignee: assignee(teammate, named: false), again: true)
+
+    #expect(model.reportHolderLine(for: first.id, now: nowMs()) == nil)
+    #expect(model.takeoverHolder(for: first.id) == nil)
+  }
+
+  /// The user confirmed the takeover of one claim, so only that claim can be taken over again.
+  @Test(
+    arguments: [
+      Named("another claim", ("working", otherTeammate, true)),
+      Named("another claim without a name", ("working", otherTeammate, false)),
+      Named("a claim without an id", ("working", noClaimId, true)), Named("no claim", ("working", nil, true)),
+      Named("an unclaimed report", ("unclaimed", nil, true)),
+      Named("an unclaimed report that names the claim", ("unclaimed", teammate, false)),
+    ] as [Named<(workState: String, holder: ReportHolder?, named: Bool)>])
+  func aRefusedTakeoverIsNotOfferedAgainOnceTheClaimChanged(
+    _ detail: Named<(workState: String, holder: ReportHolder?, named: Bool)>
+  ) async throws {
+    let (model, sbd) = try await refusedTakeover(
+      detail: (detail.value.workState, detail.value.holder), named: detail.value.named)
+
+    #expect(model.takeoverHolder(for: first.id) == nil)
+    model.startReportSession(first, takeoverClaimId: teammate.claimId)
+    model.confirmTakeover(of: first) { nil }
+    await grace()
+
+    #expect(sbd.count("selfdriving-start") == 2)
+  }
+
+  /// The loaded detail may name a holder who is gone, so the offer waits for the read.
+  @Test func aRefusedTakeoverIsNotOfferedWhileTheReportIsRead() async throws {
+    let (model, sbd) = try await refusedTakeover()
+    model.loadingReports.insert(first.id)
+
+    #expect(model.takeoverHolder(for: first.id) == nil)
+    model.startReportSession(first, takeoverClaimId: teammate.claimId)
+    await grace()
+    #expect(sbd.count("selfdriving-start") == 2)
+
+    model.loadingReports.remove(first.id)
+    #expect(model.takeoverHolder(for: first.id) != nil)
+  }
+
+  /// The answer of a read that started before the refusal can name a holder who is gone, so the offer waits for the
+  /// answer of the last read. `landed` is the number of answers that came, and the second names `holder`.
+  @Test(
+    arguments: [
+      Named("the earlier answer alone", (1, teammate, false)),
+      Named("both answers, the same claim", (2, teammate, true)),
+      Named("both answers, another claim", (2, otherTeammate, false)),
+    ] as [Named<(landed: Int, holder: ReportHolder, offered: Bool)>])
+  func aRefusedTakeoverWaitsForTheLastReadOfTheReport(
+    _ row: Named<(landed: Int, holder: ReportHolder, offered: Bool)>
+  ) async throws {
+    let (model, sbd) = try await heldOnDevbox()
+    let reads = HeldReads(
+      try [teammate, row.value.holder].map {
+        try JSON(encoding: reportDetailFixture(first, workState: "working", assignee: assignee($0)))
+      })
+    defer { reads.releaseAll() }
+    model.send = reads.send(over: sbd)
+    model.reloadReport(first.id)
+    sbd.refuse("selfdriving-start", boxStarting)
+    _ = try await confirmedTakeover(model, sbd)
+    await settle { model.reportActions[first.id]?.message == boxStarting }
+    try #require(model.reportActions[first.id]?.message == boxStarting)
+
+    reads.release(0)
+    await settle { reads.count == 2 }
+    if row.value.landed == 2 {
+      reads.release(1)
+      await settle { !model.loadingReports.contains(first.id) }
+    }
+    await grace()
+
+    #expect((model.takeoverHolder(for: first.id) != nil) == row.value.offered)
+    #expect(model.loadingReports.contains(first.id) == (row.value.landed == 1))
+  }
+
+  /// Run and Start hide until the answer of the last read lands, whatever an earlier read's answer says.
+  @Test(
+    arguments: [
+      Named("unclaimed, then claimed", (["unclaimed", "working"], 1, false)),
+      Named("unclaimed, then claimed, both landed", (["unclaimed", "working"], 2, false)),
+      Named("claimed, then unclaimed", (["working", "unclaimed"], 1, false)),
+      Named("claimed, then unclaimed, both landed", (["working", "unclaimed"], 2, true)),
+    ] as [Named<(states: [String], landed: Int, shows: Bool)>])
+  func runWaitsForTheLastReadOfTheReport(_ row: Named<(states: [String], landed: Int, shows: Bool)>) async throws {
+    let sbd = FakeSelfDrivingSbd()
+    let model = try await runnable(sbd)
+    let reads = HeldReads(
+      try row.value.states.map {
+        try JSON(
+          encoding: reportDetailFixture(first, workState: $0, assignee: $0 == "working" ? assignee(teammate) : .null))
+      })
+    defer { reads.releaseAll() }
+    model.send = reads.send(over: sbd)
+    model.reloadReport(first.id)
+    model.reloadReport(first.id)
+
+    reads.release(0)
+    await settle { reads.count == 2 }
+    if row.value.landed == 2 {
+      reads.release(1)
+      await settle { !model.loadingReports.contains(first.id) }
+    }
+    await grace()
+
+    #expect(model.showsRun(for: first.id) == row.value.shows)
+    #expect(model.loadingReports.contains(first.id) == (row.value.landed == 1))
+  }
+
+  /// A changed list starts no read of a report whose read is on its way, so the answer of the read after the refusal
+  /// brings the offer back. `duringRead` is the read that was on its way when the list came.
+  @Test(arguments: [0, 1])
+  func aListDuringAReadLeavesTheOfferToTheLastRead(duringRead: Int) async throws {
+    let (model, sbd) = try await heldOnDevbox()
+    let claimed = try JSON(encoding: reportDetailFixture(first, workState: "working", assignee: assignee(teammate)))
+    let reads = HeldReads([claimed, claimed, claimed])
+    defer { reads.releaseAll() }
+    model.send = reads.send(over: sbd)
+    model.reloadReport(first.id)
+    let list = selfDrivingListFixture([first])
+    try #require(model.selfDrivingList != list)
+    if duringRead == 0 { model.apply(selfDrivingList: list) }
+    sbd.refuse("selfdriving-start", boxStarting)
+    _ = try await confirmedTakeover(model, sbd)
+    await settle { model.reportActions[first.id]?.message == boxStarting }
+    try #require(model.reportActions[first.id]?.message == boxStarting)
+    reads.release(0)
+    await settle { reads.count == 2 }
+    if duringRead == 1 { model.apply(selfDrivingList: list) }
+
+    reads.release(1)
+    await settle { model.takeoverHolder(for: first.id) != nil }
+    await grace()
+
+    #expect(model.takeoverHolder(for: first.id) != nil)
+    #expect(reads.count == 2)
+  }
+
+  /// sbd may have refused the folder itself, so the next takeover on this Mac doesn't send it again. A report without a
+  /// repository asks for another folder, and sbd finds the checkout of the others.
+  @Test(arguments: ["PostHog/posthog", nil] as [String?])
+  func aTakeoverRefusedOnThisMacForgetsItsFolder(_ slug: String?) async throws {
+    let sbd = FakeSelfDrivingSbd()
+    let report = slugless(slug)
+    let model = try await runnable(sbd, report)
+    try await holdStart(model, sbd, report, on: .mac(folder: "/Users/me/dev/wrong"))
+    sbd.refuse("selfdriving-start", "/Users/me/dev/wrong isn't in a git repository")
+    model.confirmTakeover(of: report) { nil }
+    await settle { model.reportActions[report.id]?.message != nil && !model.loadingReports.contains(report.id) }
+    try #require(args(sbd, "selfdriving-start").last?["path"] == "/Users/me/dev/wrong")
+    try #require(model.takeoverHolder(for: report.id) != nil)
+
+    model.confirmTakeover(of: report) { "/Users/me/dev/right" }
+    await settle { sbd.count("selfdriving-start") == 3 }
+
+    try #require(sbd.count("selfdriving-start") == 3)
+    let again = try #require(args(sbd, "selfdriving-start").last)
+    #expect(again["path"] == (slug == nil ? "/Users/me/dev/right" : nil))
+    #expect(again["takeoverClaimId"] == teammate.claimId.map(JSON.string))
+  }
+
+  /// The plain start names no folder, and sbd answers its holder before it looks for a checkout.
+  @Test func aStartRefusedOnThisMacForgetsItsFolderForALaterTakeover() async throws {
+    let sbd = FakeSelfDrivingSbd()
+    let model = try await runnable(sbd)
+    try await refuseStart(
+      model, sbd, on: .mac(folder: "/Users/me/dev/wrong"), "/Users/me/dev/wrong isn't in a git repository")
+    try await holdStart(model, sbd, on: nil)
+
+    model.confirmTakeover(of: first) { nil }
+    await settle { sbd.count("selfdriving-start") == 3 }
+
+    try #require(sbd.count("selfdriving-start") == 3)
+    let takeover = try #require(args(sbd, "selfdriving-start").last)
+    #expect(takeover["path"] == nil)
+    #expect(takeover["takeoverClaimId"] == teammate.claimId.map(JSON.string))
+  }
+
+  // MARK: Clone and Choose Folder after a devbox refusal
+
+  /// Clone and Choose Folder start on this Mac, so a refusal of a devbox start offers neither, whatever its text says.
+  /// The same refusal of a start on this Mac offers both.
+  @Test func aDevboxStartRefusedForAMissingCheckoutOffersNoClone() async throws {
+    let sbd = FakeSelfDrivingSbd()
+    let model = try await runnable(sbd)
+    model.hosts = [devboxHost]
+
+    try await refuseStart(model, sbd, on: .devbox(host: "devbox"), missingCheckout)
+    #expect(!model.offersCheckout(for: first.id))
+    #expect(model.failedTakeover(of: first.id) == nil)
+
+    try await refuseStart(model, sbd, on: nil, missingCheckout)
+    await settle { sbd.count("selfdriving-start") == 2 && model.offersCheckout(for: first.id) }
+    #expect(model.offersCheckout(for: first.id))
+  }
+
+  /// The footer offers the takeover on the devbox again instead.
+  @Test func aDevboxTakeoverRefusedForAMissingCheckoutOffersNoClone() async throws {
+    let (model, _) = try await refusedTakeover(missingCheckout)
+
+    #expect(!model.offersCheckout(for: first.id))
+    #expect(model.failedTakeover(of: first.id) == nil)
+    #expect(model.takeoverHolder(for: first.id) != nil)
   }
 }

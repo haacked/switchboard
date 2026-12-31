@@ -182,6 +182,10 @@ public final class Service {
     var lastHook: Int64?
     /// When sbd began the last read of the processes that showed the session's claude running.
     var seenRunning: Int64?
+    /// When this run of sbd last stored a message for the session while it couldn't read the session's host. The time
+    /// of a `sent` event from an earlier run can be later than a read of this run, because the Mac's clock can move
+    /// back.
+    var unreadSendAt: Int64?
     /// See `SessionSummary.keysLostSince`.
     var keysLostSince: Int64?
     /// See `SessionSummary.keysLostEnd`.
@@ -584,6 +588,9 @@ public final class Service {
   /// The hooks that wait for an answer and arrived while sbd recorded their site's spool, by session and event id. Each one
   /// leaves when its event is applied or the recording ends.
   var hostAsks: [HostAsk.Key: HostAsk] = [:]
+  /// The cards that events from a host's spool opened before their hooks arrived, by session and event id. Each one
+  /// leaves when its hook arrives, when its session is removed, or when sbd keeps another after it closed.
+  var spooledCards: [HostAsk.Key: Int64] = [:]
   /// The order window of each new buffer in `hostEvents`. Only tests change it.
   var hostEventWindowMs = HostEventOrder.windowMs
   /// Runs after `handleHostRequest` authorizes a request and before the request runs, off the state queue. Only
@@ -2014,17 +2021,17 @@ public final class Service {
     if let reason = refusal(dir, false) { throw APIError(reason) }
     let exists = try branchExists(path, branch, at: site)
     if exists, args.item != nil { throw taken }
-    if !exists { try makeBranch(branch, base: args.base, in: path, at: site) }
+    let tip = exists ? nil : try makeBranch(branch, base: args.base, in: path, at: site)
     do {
       try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
       _ = try gitOutput(path, ["worktree", "add", dir, branch], at: site, limit: .unlimited)
     } catch {
-      if !exists { deleteNewBranch(branch, in: path, at: site) }
+      if !exists { deleteNewBranch(branch, in: path, at: site, madeAt: tip) }
       throw error
     }
     if let reason = refusal(dir, false) {
       _ = try? gitOutput(path, ["worktree", "remove", "--force", dir], at: site, limit: .unlimited)
-      if !exists { deleteNewBranch(branch, in: path, at: site) }
+      if !exists { deleteNewBranch(branch, in: path, at: site, madeAt: tip) }
       throw APIError(reason)
     }
     return (dir, branch, repo)
@@ -2609,7 +2616,7 @@ public final class Service {
     guard (claude ?? claudeState(id)) == .stopped else { return }
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     if entries[id]?.facts.claudeRuns == true { record(id, "exited") }
-    if let f = entries[id]?.facts, f.lastLaunch != nil, f.launchEnd == nil {
+    if let f = entries[id]?.facts, f.lastLaunch != nil, f.lacksLaunchEnd {
       record(id, SessionFacts.launchEndedEvent)
     }
     noteCodeModeRefusalBeforeLaunch(id)
@@ -3123,7 +3130,11 @@ public final class Service {
     if delivery == .pasted { data[Delivery.awaitsDeliveredKey] = true }
     data["by"] = .string(by.rawValue)
     if let from { data["from"] = .string(from) }
-    return try recordStored(id, "sent", .object(data))
+    let hostUnread = isUnread(id)
+    if hostUnread { data[Card.hostUnreadKey] = true }
+    let sent = try recordStored(id, "sent", .object(data))
+    if hostUnread { entries[id]?.unreadSendAt = sent.t }
+    return sent
   }
 
   /// Pastes the oldest queued message after `delay`, if claude is ready for
@@ -4371,8 +4382,8 @@ public final class Service {
   /// Deletes the branch's ref at the checked tip, so git refuses when a commit landed after the check.
   func deleteBranchRef(_ repo: String, _ branch: (name: String, tip: String), at site: any SessionSite) throws {
     _ = try gitOutput(repo, ["update-ref", "-d", "refs/heads/\(branch.name)", branch.tip], at: site, limit: .unlimited)
-    // `update-ref` leaves the upstream settings that `branch -D` removes. A later branch of the same name would track the old one.
-    _ = try? gitOutput(repo, ["config", "--remove-section", "branch.\(branch.name)"], at: site, limit: .unlimited)
+    // `update-ref` leaves the upstream settings that `branch -D` removes.
+    removeBranchConfig(repo, branch.name, at: site)
   }
 
   /// Another session that runs in the session's folder, or in a folder inside it, at the session's site, as

@@ -139,8 +139,8 @@ final class BoardModel: ObservableObject {
   @Published var showingImport = false
   /// The repositories that the New Session sheet offers, most recently used first. It is nil until sbd answers.
   @Published var knownRepos: [KnownRepo]?
-  /// The hosts in config.json, as `sb host ls` lists them, for the New Session sheet's Run on picker. It is empty
-  /// until sbd answers.
+  /// The hosts in config.json, as `sb host ls` lists them, for the New Session sheet's Run on picker and a
+  /// report's Start menu. It is empty until sbd answers.
   @Published var hosts: [HostStatus] = []
   @Published var showingSearch = false
   /// The text in the sidebar's search field. The sidebar lists only the work sessions that it matches.
@@ -441,6 +441,8 @@ final class BoardModel: ObservableObject {
   @Published var reportDetails: [String: Result<InboxReportDetail, APIError>] = [:]
   /// The reports whose detail read is on its way to sbd.
   var loadingReports: Set<String> = []
+  /// The number of the last detail read that the app started for each report.
+  var reportReads: [String: Int] = [:]
   /// Each report's action, by report id. A report with no entry has had no action since the app started. An entry
   /// outlives the focus, so focusing the report again keeps its action. A started session's entry goes once the app
   /// has listed the session and the session leaves the list.
@@ -451,8 +453,9 @@ final class BoardModel: ObservableObject {
   /// The project that the user picked for a report's Start, by report id. nil inside picks No Group. A report with no
   /// entry starts in `reportGroup`'s default.
   @Published var reportGroupPicks: [String: String?] = [:]
-  /// The folder that the last start of each report sent, by report id. A takeover sends it again.
-  var reportPaths: [String: String] = [:]
+  /// Where the last start of each report went, by report id. A takeover goes there again. A start on this Mac that
+  /// names no folder keeps an earlier folder and drops a devbox. A refused start on this Mac drops the folder.
+  var reportTargets: [String: ReportTarget] = [:]
   /// The report whose Take Over confirmation is on screen.
   @Published var confirmingTakeover: InboxReport?
   /// The work item sources, their lists, and what the user picked in their tabs.

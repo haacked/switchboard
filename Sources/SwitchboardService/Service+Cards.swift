@@ -48,10 +48,20 @@ extension Service {
   /// Holds the hook of an event that opened a card. It returns nil for any other event. It runs on the state
   /// queue.
   func hold(_ event: Event, hookGone: @escaping () -> Bool) -> (card: Int64, request: HeldRequest)? {
-    guard entries[event.session]?.facts.cards.contains(where: { $0.id == event.id }) == true else { return nil }
-    let request = HeldRequest(session: event.session, hookGone: hookGone)
-    held[event.id] = request
-    return (event.id, request)
+    hold(event.id, of: event.session, hookGone: hookGone)
+  }
+
+  /// Holds a hook for the session's card. It returns nil when the card is not open. It runs on the state queue.
+  func hold(_ card: Int64, of session: String, hookGone: @escaping () -> Bool) -> (card: Int64, request: HeldRequest)? {
+    guard isOpen(card, of: session) else { return nil }
+    let request = HeldRequest(session: session, hookGone: hookGone)
+    held[card] = request
+    return (card, request)
+  }
+
+  /// Whether the session's facts hold the card. It runs on the state queue.
+  func isOpen(_ card: Int64, of session: String) -> Bool {
+    entries[session]?.facts.cards.contains { $0.id == card } == true
   }
 
   /// What the hook prints: `answer` for a hook that sbd does not hold, else the held request's reply. A held

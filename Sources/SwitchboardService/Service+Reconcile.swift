@@ -100,10 +100,9 @@ extension Service {
 
   /// Step 1: records the events of the spool's lines, then cuts the recorded lines from the spool, and moves the
   /// lines of sessions that sbd doesn't know to a file beside it, as `spoolCut` decides. With
-  /// `recording` false, it records nothing and cuts the lines that the store already holds. A spooled
-  /// PermissionRequest that sbd recorded before its live hook arrived would make the live hook dedup to an
-  /// empty answer, so only the reconcile records. A spool can hold tens of thousands of lines, so each step takes the
-  /// state queue for one line at a time, and other work runs between two lines.
+  /// `recording` false, it records nothing and cuts the lines that the store already holds. The hooks of a reconciled
+  /// host arrive on its socket, so only the reconcile records. A spool can hold tens of thousands of lines, so each step
+  /// takes the state queue for one line at a time, and other work runs between two lines.
   func reconcileSpool(_ key: SiteKey, _ site: RemoteSite, _ facts: BoxFacts, recording: Bool = true) throws {
     let host = key.host
     queue.sync { siteStates[key, default: SiteState()].spoolReadFloor = .some(nil) }
