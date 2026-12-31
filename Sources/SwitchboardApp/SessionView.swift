@@ -14,8 +14,6 @@ final class SessionViewState: ObservableObject {
   @Published var terminalRetry = 0
   var claudeTries = AttachTries()
   var shellTries = AttachTries()
-  /// False while the view is too narrow to hold the side panel beside the terminals.
-  @Published var sidePanelFits = true
   /// False while a group chat's view is too narrow to hold its conversations column beside the terminals.
   @Published var conversationsColumnFits = true
 }
@@ -101,6 +99,7 @@ struct SessionView: View {
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
   @AppStorage("sessionSidePanel") private var showsSidePanel = true
+  @State private var sidePanelFits = true
 
   var body: some View {
     VStack(spacing: 0) {
@@ -120,14 +119,19 @@ struct SessionView: View {
         Divider()
       }
       CardList(cards: session.cards)
-      GeometryReader { geometry in
-        let terminals = SessionView.terminalsMinWidth(session)
-        let group = conversationsGroup
-        let columnFits = group != nil && GroupConversationsColumn.fits(width: geometry.size.width, beside: terminals)
-        let column = columnFits ? GroupConversationsColumn.width : 0
-        let fits = SidePanel.fits(width: geometry.size.width - column, beside: terminals)
-        let showsPanel = showsSidePanel && fits
-        let limited = showsPanel || columnFits
+      let terminals = SessionView.terminalsMinWidth(session)
+      let group = conversationsGroup
+      let columnWidth = { (width: CGFloat) in
+        group != nil && GroupConversationsColumn.fits(width: width, beside: terminals)
+          ? GroupConversationsColumn.width : 0
+      }
+      SidePanelSplit(
+        session: session, showsPanel: showsSidePanel, fits: $sidePanelFits,
+        contentMinWidth: { terminals + columnWidth($0) }
+      ) { width, besidePanel in
+        let column = columnWidth(width)
+        let columnFits = column > 0
+        let limited = besidePanel || columnFits
         HStack(spacing: 0) {
           if columnFits, let group {
             GroupConversationsColumnView(group: group)
@@ -136,20 +140,12 @@ struct SessionView: View {
           // On macOS 26, a split view that holds only the Claude pane grows past the width it is offered once the
           // terminal attaches, which pushes the panel past the window's edge. The width limit stops it. Without
           // the panel or the column, the frame sets no limit, so the terminals keep their own sizes.
-          terminalArea.frame(
-            minWidth: limited ? 0 : nil,
-            maxWidth: limited ? geometry.size.width - column - (showsPanel ? SidePanel.width : 0) : nil
-          )
-          // The card lies over whatever stands in for the terminals too, because the text is nowhere else.
-          .overlay(alignment: .top) {
-            KeptTextCard(store: model.held, id: session.id) { model.dismissKeptText(session.id) }
-          }
-          if showsPanel {
-            Divider()
-            SidePanelView(session: session)
-          }
+          terminalArea.frame(minWidth: limited ? 0 : nil, maxWidth: limited ? width - column : nil)
+            // The card lies over whatever stands in for the terminals too, because the text is nowhere else.
+            .overlay(alignment: .top) {
+              KeptTextCard(store: model.held, id: session.id) { model.dismissKeptText(session.id) }
+            }
         }
-        .onChange(of: fits, initial: true) { if ui.sidePanelFits != fits { ui.sidePanelFits = fits } }
         .onChange(of: columnFits, initial: true) {
           if ui.conversationsColumnFits != columnFits { ui.conversationsColumnFits = columnFits }
         }
@@ -202,8 +198,8 @@ struct SessionView: View {
     }
     .toolbar {
       SessionToolbarItems(
-        model: model, session: session, sidePanelFits: ui.sidePanelFits, showsSidePanel: $showsSidePanel,
-        requestRemoval: requestRemoval)
+        model: model, session: session,
+        sidePanel: SidePanelToggle(fits: sidePanelFits, showsPanel: $showsSidePanel), requestRemoval: requestRemoval)
     }
     .sheet(item: $ui.removal) { removeSheet($0) }
     .referenceRepo(session)

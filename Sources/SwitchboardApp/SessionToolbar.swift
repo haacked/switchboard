@@ -6,8 +6,7 @@ import SwitchboardCore
 struct SessionToolbarItems: ToolbarContent {
   let model: BoardModel
   let session: SessionSummary
-  let sidePanelFits: Bool
-  @Binding var showsSidePanel: Bool
+  let sidePanel: SidePanelToggle
   let requestRemoval: () -> Void
 
   /// The Session menu's shortcuts act on the selected session, so a session shown beside the Inbox has none.
@@ -62,14 +61,7 @@ struct SessionToolbarItems: ToolbarContent {
             : "Mark the session done. It leaves the Inbox and moves to Done on the board. When Settings says so, sbd stops claude, removes the session's worktree, and makes it again on a resume."
         ))
     case .sidePanel:
-      Toggle(isOn: $showsSidePanel) {
-        Label("Side Panel", systemImage: "sidebar.right")
-      }
-      .accessibilityLabel(showsSidePanel ? "Hide Brief, Waits, and Notes" : "Show Brief, Waits, and Notes")
-      .disabled(!sidePanelFits)
-      .help(
-        "Show or hide the session's brief, waits, schedules, and notes beside the terminals. The panel hides itself, and this button is off, while the view is too narrow for it."
-      )
+      sidePanel
     case .cleanUp:
       Button("Clean Up…", systemImage: "sparkles") { model.confirmingCleanup = session.id }
         .disabled(model.cleaningUp.contains(session.id))
