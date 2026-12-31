@@ -93,10 +93,24 @@ import Testing
   }
 
   // A family that the list offers and `nsFont` refuses would draw SF Mono under the wrong name.
-  @Test func everyListedFamilyIsTheOneDrawn() {
+  @Test(arguments: TerminalFont.sizes)
+  func everyListedFamilyIsTheOneDrawn(size: Int) {
     for family in TerminalFont.installedFamilies() {
-      #expect(TerminalFont(family: family).nsFont.familyName == family)
+      #expect(TerminalFont(family: family, size: size).nsFont.familyName == family)
     }
+  }
+
+  // Roboto Mono has glyphs that are one font unit wider than the others, which is 0.08% of the advance.
+  @Test(arguments: TerminalFont.sizes, [(1, true), (2, false)])
+  func aFamilyWithOneWiderGlyphGetsOneAnswerAtEverySize(size: Int, font: (extraUnits: Int, usable: Bool)) async throws {
+    let installed = try UndeclaredFixedWidthFont(extraUnitsOfA: font.extraUnits)
+    defer { installed.unregister() }
+    try installed.register()
+    await settle { NSFontManager.shared.availableFontFamilies.contains(installed.family) }
+    try #require(NSFontManager.shared.availableFontFamilies.contains(installed.family))
+
+    #expect(TerminalFont.installedFamilies().contains(installed.family) == font.usable)
+    #expect((TerminalFont(family: installed.family, size: size).nsFont.familyName == installed.family) == font.usable)
   }
 }
 
@@ -279,6 +293,11 @@ import Testing
 /// The Terminal tab of Settings, with the font saved in a private defaults suite.
 @MainActor
 @Suite struct TerminalFontInSettings {
+  private func sizeLabels(_ elements: [HostedElement]) -> [String] {
+    elements.filter { $0.role == "AXStaticText" }
+      .compactMap { $0.object.value(forKey: "accessibilityValue") as? String }.filter { $0.hasSuffix(" pt") }
+  }
+
   @Test(arguments: [(Int.min, 9), (0, 9), (8, 9), (9, 9), (13, 13), (24, 24), (25, 24), (Int.max, 24)])
   func theLabelShowsTheSizeThatTheTerminalsDraw(saved: Int, drawn: Int) throws {
     let name = "TerminalFontTests.\(UUID().uuidString)"
@@ -287,10 +306,37 @@ import Testing
     defaults.set(saved, forKey: TerminalFont.sizeKey)
     let settings = HostedView(TerminalSettings().defaultAppStorage(defaults))
 
-    let sizes = settings.elements.filter { $0.role == "AXStaticText" }
-      .compactMap { $0.object.value(forKey: "accessibilityValue") as? String }.filter { $0.hasSuffix(" pt") }
+    #expect(sizeLabels(settings.elements) == ["\(drawn) pt"])
+  }
 
-    #expect(sizes == ["\(drawn) pt"])
+  // A press at the end of the range saves nothing, so a size out of range stays saved.
+  @Test(arguments: [
+    (Int.min, true, 10, 10), (2, true, 10, 10), (2, false, 2, 9), (9, false, 9, 9), (9, true, 10, 10),
+    (13, true, 14, 14), (13, false, 12, 12), (24, false, 23, 23), (24, true, 24, 24), (25, true, 25, 24),
+    (25, false, 23, 23), (Int.max, false, 23, 23),
+  ])
+  func aPressOfTheStepperStepsFromTheSizeThatTheTerminalsDraw(saved: Int, up: Bool, stepped: Int, drawn: Int)
+    async throws
+  {
+    let name = "TerminalFontTests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(saved, forKey: TerminalFont.sizeKey)
+    let settings = HostedView(TerminalSettings().defaultAppStorage(defaults))
+    func views(under view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+    let host = try #require(settings.window.contentView)
+    let stepper = try #require(views(under: host).lazy.compactMap { $0 as? NSStepper }.first)
+
+    // A click on an arrow changes the stepper's value and then sends its action, unless the value is at that end.
+    let value = stepper.doubleValue + (up ? stepper.increment : -stepper.increment)
+    if (stepper.minValue...stepper.maxValue).contains(value) {
+      stepper.doubleValue = value
+      _ = stepper.target?.perform(stepper.action, with: stepper)
+    }
+
+    #expect(defaults.integer(forKey: TerminalFont.sizeKey) == stepped)
+    await settle { sizeLabels(settings.currentElements()) == ["\(drawn) pt"] }
+    #expect(sizeLabels(settings.currentElements()) == ["\(drawn) pt"])
   }
 
   @Test func theOpenTabFollowsAFontThatIsInstalledAndRemoved() async throws {
@@ -321,21 +367,25 @@ import Testing
 }
 
 /// A copy of Courier New under a family name of its own that does not declare the fixed-pitch trait. `register` makes
-/// it an installed font of this process only.
+/// it an installed font of this process only. Courier New has 2048 font units per em, and each glyph is 1229 wide.
 private struct UndeclaredFixedWidthFont {
   let family: String
   private let file: URL
 
-  init() throws {
+  /// - Parameter extraUnitsOfA: The font units to add to the advance of the "A".
+  init(extraUnitsOfA: Int = 0) throws {
     let name = "Sb" + String((0..<5).map { _ in "abcdefghijklmnopqrstuvwxyz".randomElement()! })
     family = "\(name) New"
     var data = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Courier New.ttf"))
     func number(at offset: Int, bytes: Int) -> Int { data[offset..<offset + bytes].reduce(0) { $0 << 8 | Int($1) } }
+    func bytes(_ value: Int, _ count: Int) -> [UInt8] { (0..<count).reversed().map { UInt8(value >> (8 * $0) & 0xFF) } }
     var tables: [String: Range<Int>] = [:]
+    var records: [String: Int] = [:]
     for record in (0..<number(at: 4, bytes: 2)).map({ 12 + 16 * $0 }) {
       let start = number(at: record + 8, bytes: 4)
-      tables[String(decoding: data[record..<record + 4], as: UTF8.self)] =
-        start..<start + number(at: record + 12, bytes: 4)
+      let tag = String(decoding: data[record..<record + 4], as: UTF8.self)
+      tables[tag] = start..<start + number(at: record + 12, bytes: 4)
+      records[tag] = record
     }
     let post = try #require(tables["post"])
     let names = try #require(tables["name"])
@@ -348,6 +398,31 @@ private struct UndeclaredFixedWidthFont {
       where data[start..<start + old.count].elementsEqual(old) {
         data.replaceSubrange(start..<start + old.count, with: new)
       }
+    }
+    if extraUnitsOfA != 0 {
+      let hhea = try #require(tables["hhea"])
+      let hmtx = try #require(tables["hmtx"])
+      let maxp = try #require(tables["maxp"])
+      let record = try #require(records["hmtx"])
+      let glyphs = number(at: maxp.lowerBound + 4, bytes: 2)
+      // The `hmtx` table holds an advance for each of the first glyphs only, and the last one stands for the rest.
+      let advances = number(at: hhea.lowerBound + 34, bytes: 2)
+      var character = UniChar(0x41)
+      var wide = CGGlyph()
+      let original = try #require(NSFont(name: "Courier New", size: 12))
+      try #require(CTFontGetGlyphsForCharacters(original, &character, &wide, 1))
+      var table: [UInt8] = []
+      for glyph in 0..<glyphs {
+        let advance = number(at: hmtx.lowerBound + 4 * min(glyph, advances - 1), bytes: 2)
+        let bearing =
+          hmtx.lowerBound + (glyph < advances ? 4 * glyph + 2 : 4 * advances + 2 * (glyph - advances))
+        table += bytes(advance + (glyph == Int(wide) ? extraUnitsOfA : 0), 2) + data[bearing..<bearing + 2]
+      }
+      // A table starts at a multiple of 4 bytes. The new table goes at the end, with an advance for every glyph.
+      data.append(contentsOf: [UInt8](repeating: 0, count: (4 - data.count % 4) % 4))
+      data.replaceSubrange(record + 8..<record + 16, with: bytes(data.count, 4) + bytes(table.count, 4))
+      data.replaceSubrange(hhea.lowerBound + 34..<hhea.lowerBound + 36, with: bytes(glyphs, 2))
+      data.append(contentsOf: table)
     }
     file = FileManager.default.temporaryDirectory.appendingPathComponent("\(name).ttf")
     try data.write(to: file)
