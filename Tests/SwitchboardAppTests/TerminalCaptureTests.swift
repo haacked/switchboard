@@ -264,23 +264,6 @@ enum CaptureKeyMode: CaseIterable {
   }
 }
 
-/// Runs `body` with the terminal view of the pane that `root` draws in a window.
-@MainActor
-private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) throws -> T) throws -> T {
-  let host = NSHostingView(rootView: root)
-  let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
-  window.isReleasedWhenClosed = false
-  window.contentView = host
-  defer { window.close() }
-  host.layoutSubtreeIfNeeded()
-  let view = try #require(host.firstDescendant(PaddedTerminalView.self))
-  defer {
-    view.stopMonitor()
-    view.terminal.terminate()
-  }
-  return try body(view)
-}
-
 /// While sbd has not yet typed the held text, a byte that reaches the pane can answer a dialog.
 @MainActor
 @Suite(.timeLimit(.minutes(2))) struct TerminalCaptureTests {
@@ -709,8 +692,8 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
   }
 
   /// A queued session's pane has no wake action. Without the monitor, its keys would vanish.
-  @Test func aHostedStoppedPaneWithoutAWakeActionMonitorsInput() throws {
-    let monitors = try withHostedPane(TerminalPane(command: ["/bin/cat"], stopped: true)) { $0.monitorsInput }
+  @Test func aHostedStoppedPaneWithoutAWakeActionMonitorsInput() async throws {
+    let monitors = try await withHostedPane(TerminalPane(command: ["/bin/cat"], stopped: true)) { $0.monitorsInput }
 
     #expect(monitors)
   }
@@ -1840,8 +1823,8 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
   }
 
   /// tmux draws claude's screen again when the size changes.
-  @Test func theTerminalKeepsItsColumnsAndRowsUnderTheOverlay() throws {
-    func size(_ held: HeldInput?, _ notice: String?, kept: String? = nil) throws -> [Int] {
+  @Test func theTerminalKeepsItsColumnsAndRowsUnderTheOverlay() async throws {
+    func size(_ held: HeldInput?, _ notice: String?, kept: String? = nil) async throws -> [Int] {
       let store = HeldInputStore()
       store.inputs["a"] = held
       store.notices["a"] = notice
@@ -1849,15 +1832,15 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
       let pane = TerminalPane(command: ["/bin/cat"])
         .overlay(alignment: .bottom) { HeldInputOverlay(store: store, id: "a") {} }
         .overlay(alignment: .top) { KeptTextCard(store: store, id: "a") {} }
-      let size = try withHostedPane(pane) { $0.terminal.terminalStateSnapshot().dimensions }
+      let size = try await withHostedPane(pane) { $0.terminal.terminalStateSnapshot().dimensions }
       return [size.cols, size.rows]
     }
-    let plain = try size(nil, nil)
+    let plain = try await size(nil, nil)
 
     #expect(plain.allSatisfy { $0 > 10 })
-    #expect(try size(held(String(repeating: "line\n", count: 40)), nil) == plain)
-    #expect(try size(nil, String(repeating: "Your text was discarded. ", count: 20)) == plain)
-    #expect(try size(held("x"), nil, kept: String(repeating: "line\n", count: 40)) == plain)
+    #expect(try await size(held(String(repeating: "line\n", count: 40)), nil) == plain)
+    #expect(try await size(nil, String(repeating: "Your text was discarded. ", count: 20)) == plain)
+    #expect(try await size(held("x"), nil, kept: String(repeating: "line\n", count: 40)) == plain)
   }
 
   @Test func theOverlayShowsTheEndOfALongText() {
@@ -1986,13 +1969,13 @@ private func withHostedPane<T>(_ root: some View, _ body: (PaddedTerminalView) t
 
   /// The card can lie over a dialog that the user must answer in the terminal. A click on its text reaches the
   /// terminal, one press of Dismiss removes it, and the terminal keeps the keys.
-  @Test func onePressDismissesTheKeptCardAndLeavesTheTerminalUsable() throws {
+  @Test func onePressDismissesTheKeptCardAndLeavesTheTerminalUsable() async throws {
     HostedView.accessibilityOn
     let store = keptStore("a line of the kept text")
     let pane = TerminalPane(command: ["/bin/cat"]).overlay(alignment: .top) {
       KeptTextCard(store: store, id: "a") { store.kept["a"] = nil }
     }
-    try withHostedPane(pane) { view in
+    try await withHostedPane(pane) { view in
       let window = try #require(view.window)
       let host = try #require(window.contentView)
       window.makeFirstResponder(view.terminal)

@@ -178,31 +178,20 @@ import Testing
     defer { defaults.removePersistentDomain(forName: name) }
     defaults.set("Menlo", forKey: TerminalFont.familyKey)
     defaults.set(16, forKey: TerminalFont.sizeKey)
-    let host = NSHostingView(rootView: TerminalPane(command: ["/bin/cat"]).defaultAppStorage(defaults))
-    let window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 700, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
-    window.isReleasedWhenClosed = false
-    window.contentView = host
-    defer { window.close() }
-    host.layoutSubtreeIfNeeded()
-    let view = try #require(host.firstDescendant(PaddedTerminalView.self))
-    defer {
-      view.stopMonitor()
-      view.terminal.terminate()
+    try await withHostedPane(TerminalPane(command: ["/bin/cat"]).defaultAppStorage(defaults)) { view in
+      #expect(view.terminal.font.familyName == "Menlo")
+      #expect(view.terminal.font.pointSize == 16)
+
+      defaults.set("Monaco", forKey: TerminalFont.familyKey)
+      defaults.set(20, forKey: TerminalFont.sizeKey)
+      await settle {
+        view.window?.contentView?.layoutSubtreeIfNeeded()
+        return view.terminal.font.familyName == "Monaco" && view.terminal.font.pointSize == 20
+      }
+
+      #expect(view.terminal.font.familyName == "Monaco")
+      #expect(view.terminal.font.pointSize == 20)
     }
-
-    #expect(view.terminal.font.familyName == "Menlo")
-    #expect(view.terminal.font.pointSize == 16)
-
-    defaults.set("Monaco", forKey: TerminalFont.familyKey)
-    defaults.set(20, forKey: TerminalFont.sizeKey)
-    await settle {
-      host.layoutSubtreeIfNeeded()
-      return view.terminal.font.familyName == "Monaco" && view.terminal.font.pointSize == 20
-    }
-
-    #expect(view.terminal.font.familyName == "Monaco")
-    #expect(view.terminal.font.pointSize == 20)
   }
 }
 
