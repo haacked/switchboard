@@ -46,9 +46,16 @@ struct TerminalFont: Equatable {
   /// from the "W". The advances are measured in font units, whatever the size of `font`, so a family gets one answer at
   /// every size. Roboto Mono has glyphs that are 0.08% wider than the others.
   static func isFixedWidth(_ font: NSFont) -> Bool {
-    let unscaled = CTFontCreateCopyWithAttributes(font, CGFloat(CTFontGetUnitsPerEm(font)), nil, nil)
+    let unscaled = unscaled(font)
     let advances = (0x20...0x7E).map { TerminalGlyphFallback.advance(of: $0, in: unscaled) }
     guard let first = advances[0] else { return false }
     return advances.allSatisfy { $0.map { abs($0 - first) < first * 0.001 } ?? false }
+  }
+
+  /// A copy of the font whose advances are in font units. A font with an optical size axis has other glyphs at each
+  /// size. The copy has the glyphs of the default size, not those of its own size, which no terminal draws.
+  static func unscaled(_ font: NSFont) -> CTFont {
+    let opticalSize = CTFontDescriptorCreateWithAttributes([kCTFontOpticalSizeAttribute: defaultSize] as CFDictionary)
+    return CTFontCreateCopyWithAttributes(font, CGFloat(CTFontGetUnitsPerEm(font)), nil, opticalSize)
   }
 }

@@ -56,6 +56,24 @@ import Testing
     #expect(!TerminalFont.isFixedWidth(.monospacedDigitSystemFont(ofSize: 12, weight: .regular)))
   }
 
+  // The system font has an optical size axis: its "A" is 1368 font units wide at 13 pt and 1301 at 2048 pt.
+  @Test(arguments: TerminalFont.sizes)
+  func theMeasuredGlyphsAreThoseOfTheDefaultSize(size: Int) throws {
+    let drawn = NSFont.systemFont(ofSize: CGFloat(TerminalFont.defaultSize))
+    let perEm = CGFloat(CTFontGetUnitsPerEm(drawn))
+    let scale = perEm / drawn.pointSize
+    let ownSize = CTFontCreateCopyWithAttributes(drawn, perEm, nil, nil)
+    let measured = TerminalFont.unscaled(.systemFont(ofSize: CGFloat(size)))
+
+    for character in [0x20, 0x41, 0x57, 0x69] as [UInt32] {
+      let expected = try #require(TerminalGlyphFallback.advance(of: character, in: drawn)) * scale
+      let other = try #require(TerminalGlyphFallback.advance(of: character, in: ownSize))
+      let advance = try #require(TerminalGlyphFallback.advance(of: character, in: measured))
+      try #require(abs(other - expected) > 10, "the system font no longer changes its advances with the optical size")
+      #expect(abs(advance - expected) < 0.5)
+    }
+  }
+
   @Test(arguments: [
     ("Menlo", true), ("Courier New", true), ("Helvetica", false), ("Apple Color Emoji", false),
     (".AppleSystemUIFont", false),
