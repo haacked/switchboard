@@ -1838,6 +1838,21 @@ private func cliOutput(_ answer: Response) throws -> (status: Int?, stdout: Data
     }
   }
 
+  /// The runner stops a program whose output passes its cap, so the box's shim knows that `sb` did not end on its own.
+  @Test(.timeLimit(.minutes(1)), arguments: [(4, false), (HostCLIRunner.streamCap + 1, true)])
+  func aCliAnswerSaysWhetherSbdStoppedTheCommand(bytes: Int, stopped: Bool) throws {
+    try withSessions(sbPath: builtSb) { service in
+      service.hostCLIRunner = HostCLIRunner(program: "/usr/bin/head")
+      try HostServer.listen(service: service, key: .host("mini")).run()
+
+      let answer = service.handleOnLargeStack(
+        cliRequest(["-c", String(bytes), "/dev/zero"]), origin: .remote(.host("mini")))
+
+      #expect(try cliOutput(answer).status == (stopped ? 1 : 0))
+      #expect(answer.result?["interrupted"] == .bool(stopped))
+    }
+  }
+
   /// A client on mini sends `cli` requests whose answers are far larger than a socket's buffer and never reads
   /// them. Each unread answer keeps its run's slot until its write ends, so a ninth request is refused instead
   /// of piling up another answer. The write gives up after the send timeout, which closes the connection and
