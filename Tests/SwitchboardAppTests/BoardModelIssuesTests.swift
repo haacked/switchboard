@@ -512,11 +512,15 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
     #expect(model.devboxes(for: row).map(\.refusal) == [refusal])
   }
 
-  /// Starts issue 1 on the devbox, which sbd answers with `error`, and waits until the start ended. sbd then lists the
-  /// issue as worked on when `worked` is true.
-  private func failedDevboxStart(_ error: String, worked: Bool) async throws -> BoardModel {
+  /// A start that left a session moves the issue to Being worked on, and the error stays with the issue.
+  @Test(arguments: [
+    ("devbox-tester is starting. Run the command again once `sb host ls` shows devbox connected", false),
+    ("sbd made issue-1 (s9) for the issue, but \(WorkItems.unansweredStart): devbox didn't answer", true),
+    ("sbd made issue-1 (s9) for the issue, but \(WorkItems.failedStart): create session failed", true),
+  ])
+  func aFailedDevboxStartShowsOnTheIssueAndNotInTheBanner(_ error: String, leavesSession: Bool) async throws {
     let model = model()
-    let after = worked ? [row("acme/ledger", 1, .workedOn, session: "s9")] + rows.dropFirst() : rows
+    let after = leavesSession ? [row("acme/ledger", 1, .workedOn, session: "s9")] + rows.dropFirst() : rows
     let listed = try JSON(encoding: list(after))
     model.send = { op, _ in
       if op == "issues-start" { throw Refusal(description: error) }
@@ -525,31 +529,10 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
 
     model.startIssue(rows[0], preset: IssuePreset(name: "go", prompt: ""), on: .devbox(host: "devbox"))
     #expect(model.startingIssues == [rows[0].id])
-    await settle { model.startingIssues.isEmpty && (model.actionError != nil || !model.issueErrors.isEmpty) }
+    await settle { model.startingIssues.isEmpty && !model.issueErrors.isEmpty }
 
-    #expect(model.startingIssues.isEmpty)
-    return model
-  }
-
-  @Test func aRefusedDevboxStartShowsOnTheIssueAndNotInTheBanner() async throws {
-    let refusal = "devbox-tester is starting. Run the command again once `sb host ls` shows devbox connected"
-
-    let model = try await failedDevboxStart(refusal, worked: false)
-
-    #expect(model.issueErrors == [rows[0].id: refusal])
+    #expect(model.issueErrors == [rows[0].id: error])
     #expect(model.actionError == nil)
-  }
-
-  /// sbd saved the session, so the issue moves to Being worked on, whose rows have no Start to show an error under.
-  @Test(arguments: [
-    "sbd made issue-1 (s9) for the issue, but \(WorkItems.unansweredStart): devbox didn't answer. Open the session to check that claude has its first prompt, or remove the session and its branch to start the issue again",
-    "sbd made issue-1 (s9) for the issue, but \(WorkItems.failedStart): create session failed. Remove the session and its branch to start the issue again",
-  ])
-  func aDevboxStartThatKeptItsSessionShowsInTheBanner(_ error: String) async throws {
-    let model = try await failedDevboxStart(error, worked: true)
-
-    #expect(model.actionError?.contains(error) == true, "\(model.actionError ?? "no banner")")
-    #expect(model.issueErrors.isEmpty)
   }
 
   @Test func lastPresetWinsThenTheDefaultThenTheFirst() {

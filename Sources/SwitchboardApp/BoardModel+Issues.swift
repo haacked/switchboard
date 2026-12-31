@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 import SwitchboardCore
 
 /// One heading of the Issues list and its issues.
@@ -205,16 +204,7 @@ extension BoardModel {
         self.startedIssue = StartedIssue(session: session.id, name: session.name)
         if self.issueFocus == id || self.issueFocus == nil, next != id { self.issueFocus = next }
       },
-      failed: { error in
-        // The session exists, so the issue moves to Being worked on, whose rows show no error of a Start.
-        if WorkItems.leavesSession("\(error)") {
-          self.actionError = "\(error)"
-          // VoiceOver doesn't read the banner by itself.
-          AccessibilityNotification.Announcement("\(error)").post()
-        } else {
-          self.issueErrors[id] = "\(error)"
-        }
-      },
+      failed: { self.issueErrors[id] = "\($0)" },
       finally: { self.startingIssues.remove(id) })
   }
 

@@ -234,8 +234,17 @@ private struct IssueDetail: View {
         } else {
           IssueStart(row: row)
         }
+        // A failed start can leave a session, so the error also shows on an issue that is worked on.
+        if let error = model.issueErrors[row.id] {
+          StartRefusal(error: error, repo: row.bucket == .workedOn ? nil : issue.repo) {
+            model.cloneAndStart(row)
+          } start: {
+            model.startIssue(row, on: .mac(folder: $0))
+          }
+        }
       }
       .padding(12)
+      .announcesRefusal(model.issueErrors[row.id])
       Divider()
       ScrollView {
         if issue.body.isEmpty {
@@ -252,7 +261,7 @@ private struct IssueDetail: View {
   }
 }
 
-/// The Start split button, its menu, the group popup, and the error of the last Start.
+/// The Start split button, its menu, and the group popup.
 struct IssueStart: View {
   @EnvironmentObject var model: BoardModel
   let row: ListedIssue
@@ -286,15 +295,7 @@ struct IssueStart: View {
         )
         .secondaryCaption()
       }
-      if let error = model.issueErrors[row.id] {
-        StartRefusal(error: error, repo: row.issue.repo) {
-          model.cloneAndStart(row)
-        } start: {
-          model.startIssue(row, on: .mac(folder: $0))
-        }
-      }
     }
-    .announcesRefusal(model.issueErrors[row.id])
   }
 }
 
