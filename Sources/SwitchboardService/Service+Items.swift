@@ -286,76 +286,94 @@ extension Service {
         "\(sourceId) gives its MCP server only to sessions on this Mac, so sbd can't start its item on \(host)")
     }
     let detail = try itemDetail(id, of: source)
-    if let holder = detail.holder {
-      // The user agreed to take the item from the holder that they saw, and from no one else.
-      guard let takeover, !holder.isYou, holder.name == takeover.name, holder.since == takeover.since else {
-        return ItemStart(heldBy: holder)
-      }
-    } else if takeover != nil {
-      throw APIError("no one holds the item any more. Start it again")
-    }
+    if let held = try refusedHolder(of: detail, takeover: takeover) { return held }
     let plan = source.startPlan(detail.item, branchPrefix: config.branchPrefix)
     let preset = named ?? plan.preset ?? usual
     let prompt = WorkItems.prompt(detail, preset: preset, extra: plan.promptValues)
-    let maxPrompt = target.host == nil ? WorkItems.maxPrompt : WorkItems.maxHostPrompt
-    guard prompt.utf8.count <= maxPrompt else {
-      let blamed = named == nil && plan.preset != nil ? "the source's own prompt" : "the preset \(preset.name)"
-      let place = target.host.map { " on \($0)" } ?? ""
-      throw APIError(
-        "\(blamed) gives this item a first prompt of \(prompt.utf8.count) bytes, and claude starts with at most \(maxPrompt)\(place)"
-      )
-    }
-    let sourceTitle = cleanDescriptor(source).title
+    try refuseLongPrompt(
+      prompt, from: named == nil && plan.preset != nil ? "the source's own prompt" : "the preset \(preset.name)",
+      noun: "item", on: target)
     // The checks of the link come before the wait for a host, because that wait can start a stopped devbox.
     let link = try source.newLink(for: detail.item, plan)
-    let links = link.flatMap { _ in links(of: sourceId) }
-    try links?.requireNoRecord(of: id)
+    if link != nil { try links(of: sourceId)?.requireNoRecord(of: id) }
     // Two ids can have one slug and so one branch. One start on a branch runs at a time, so the check that the
     // branch is free holds until the worktree exists. An item's key has one line break, so the keys never meet.
     return try itemSlots.hold(
       "branch\n\n\(plan.branch)", busy: "a start on the branch \(plan.branch) is already in flight"
     ) {
-      var request = NewSession(
+      let request = NewSession(
         path: "", branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
         manualMode: true, item: detail.item.ref)
-      var use: SiteKey?
-      defer { endSiteUse(use) }
-      try place(&request, on: target, of: plan.repo, noun: "item", use: &use)
-      var unanswered: HostUnread?
-      func make() throws -> SessionSummary {
-        let made = try newSession(request, savedAs: { self.sessionWorking(onItem: id, of: sourceId) }) {
-          guard let url = detail.item.url else { return }
-          _ = try? $0.addLink(url: url, title: sourceTitle, by: .you, found: [], now: nowMs())
-        }
-        unanswered = made.unanswered
-        return made.session
+      return try makeItemSession(
+        request, for: detail, of: source, on: target, repo: plan.repo, link: link, takeover: takeover)
+    }
+  }
+
+  /// The answer of a start that may not take the item from its holder, or nil when the start may go on. The user agreed
+  /// to take the item from `takeover`, the holder that they saw, and from no one else.
+  private func refusedHolder(of detail: WorkItemDetail, takeover: WorkItemHolder?) throws -> ItemStart? {
+    guard let holder = detail.holder else {
+      guard takeover == nil else { throw APIError("no one holds the item any more. Start it again") }
+      return nil
+    }
+    guard let takeover, !holder.isYou, holder.name == takeover.name, holder.since == takeover.since else {
+      return ItemStart(heldBy: holder)
+    }
+    return nil
+  }
+
+  /// Finds the target's checkout, then makes the item's session, through the item's link when it has one. The caller
+  /// holds the branch's slot.
+  private func makeItemSession(
+    _ request: NewSession, for detail: WorkItemDetail, of source: any WorkItemSource, on target: StartTarget,
+    repo: String?, link: ItemLink?, takeover: WorkItemHolder?
+  ) throws -> ItemStart {
+    let id = detail.item.id
+    let sourceId = source.id
+    let sourceTitle = cleanDescriptor(source).title
+    let links = link.flatMap { _ in links(of: sourceId) }
+    var request = request
+    var use: SiteKey?
+    defer { endSiteUse(use) }
+    try place(&request, on: target, of: repo, noun: "item", use: &use)
+    // The wait for a host can take many seconds, and someone can take the item meanwhile.
+    if target.host != nil, let held = try refusedHolder(of: itemDetail(id, of: source), takeover: takeover) {
+      return held
+    }
+    var unanswered: HostUnread?
+    func make() throws -> SessionSummary {
+      let made = try newSession(request, savedAs: { self.sessionWorking(onItem: id, of: sourceId) }) {
+        guard let url = detail.item.url else { return }
+        _ = try? $0.addLink(url: url, title: sourceTitle, by: .you, found: [], now: nowMs())
       }
-      func failure(_ error: any Error) -> any Error {
-        itemStartFailure(
-          error, id: id, of: sourceId, repo: request.path, branch: plan.branch, host: target.host)
+      unanswered = made.unanswered
+      return made.session
+    }
+    func failure(_ error: any Error) -> any Error {
+      itemStartFailure(
+        error, id: id, of: sourceId, repo: request.path, branch: request.branch ?? "", host: target.host)
+    }
+    func started(_ session: SessionSummary, keeps claim: String?) throws -> ItemStart {
+      if let unanswered {
+        throw unansweredStartError(
+          of: session, noun: "item", unanswered, keeps: claim,
+          undo: "remove the session and its branch to start the item again")
       }
-      func started(_ session: SessionSummary, keeps claim: String?) throws -> ItemStart {
-        if let unanswered {
-          throw unansweredStart(
-            of: session, noun: "item", unanswered, keeps: claim,
-            undo: "remove the session and its branch to start the item again")
-        }
-        return ItemStart(started: session)
-      }
-      guard let link, let links else {
-        waitAtGate("hold-items-session")
-        let session: SessionSummary
-        do { session = try make() } catch { throw failure(error) }
-        return try started(session, keeps: nil)
-      }
-      let begun = try links.begin(
-        link, takeover: detail.holder, pass: LinkPass(), make: make,
-        failed: { error, released in failure(APIError("\(error). \(released)")) })
-      switch begun {
-      case .started(let session): return try started(session, keeps: "the \(sourceId) claim")
-      case .heldBy(let holder): return ItemStart(heldBy: holder)
-      case .refused(let error): throw error
-      }
+      return ItemStart(started: session)
+    }
+    guard let link, let links else {
+      waitAtGate("hold-items-session")
+      let session: SessionSummary
+      do { session = try make() } catch { throw failure(error) }
+      return try started(session, keeps: nil)
+    }
+    let begun = try links.begin(
+      link, takeover: detail.holder, pass: LinkPass(), make: make,
+      failed: { error, released in failure(APIError("\(error). \(released)")) })
+    switch begun {
+    case .started(let session): return try started(session, keeps: "the \(sourceId) claim")
+    case .heldBy(let holder): return ItemStart(heldBy: holder)
+    case .refused(let error): throw error
     }
   }
 

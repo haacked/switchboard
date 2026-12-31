@@ -544,7 +544,14 @@ private struct WorkItemHolderRow: View {
     .confirmationDialog(
       "Take over this item?", isPresented: Binding(isPresent: $asking), titleVisibility: .visible, presenting: asking
     ) { asked in
-      Button("Take Over") { model.startItem(item, takeover: asked, chooseFolder: chooseCheckout) }
+      if case .devbox(let host) = model.itemState(item).startTarget {
+        Button("Take Over on \(host)") { model.startItem(item, on: .devbox(host: host), takeover: asked) }
+        Button("Take Over on This Mac") {
+          model.startItem(item, on: .mac(folder: nil), takeover: asked, chooseFolder: chooseCheckout)
+        }
+      } else {
+        Button("Take Over") { model.startItem(item, takeover: asked, chooseFolder: chooseCheckout) }
+      }
     } message: { asked in
       Text(verbatim: WorkItemDetailPane.takeOverQuestion(asked, source: source.title, now: nowMs()))
     }

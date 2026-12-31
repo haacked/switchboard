@@ -78,10 +78,12 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     case .takeOver(let holder): takenFrom = holder
     case .held(let holder): return Self.heldBy(holder)
     }
+    let prompt = SelfDriving.sessionPrompt(detail, preset: preset)
+    try service.refuseLongPrompt(prompt, from: "the preset \(preset.name)", noun: Self.noun, on: target)
     var request = NewSession(
       path: "", branch: SelfDriving.branch(for: detail.report, prefix: service.config.branchPrefix),
       name: SelfDriving.sessionName(for: detail.report), worktree: true,
-      prompt: SelfDriving.sessionPrompt(detail, preset: preset), group: groupId, manualMode: true)
+      prompt: prompt, group: groupId, manualMode: true)
     var use: SiteKey?
     defer { service.endSiteUse(use) }
     try service.place(&request, on: target, of: detail.report.validRepoSlug, noun: Self.noun, use: &use)
@@ -114,7 +116,7 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
     case .started(let session):
       poller.refreshLater()
       if let unanswered {
-        throw service.unansweredStart(
+        throw service.unansweredStartError(
           of: session, noun: Self.noun, unanswered, keeps: "the PostHog claim",
           undo: "remove the session to release the claim")
       }

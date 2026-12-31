@@ -840,7 +840,7 @@ extension SelfDrivingHarness {
 }
 
 /// A call of an op on a global queue, for a call that the fake holds.
-private final class BackgroundCall: Sendable {
+final class BackgroundCall: Sendable {
   private let outcome = OSAllocatedUnfairLock<String?>(initialState: nil)
   private let done = DispatchSemaphore(value: 0)
 
@@ -2602,6 +2602,18 @@ extension SelfDrivingHarness {
 
     #expect(h.sbd.hogliLog().isEmpty)
     #expect(h.sbd.coderStatus(Instance.hogliWorkspace) == "stopped")
+  }
+
+  /// Linux takes at most 131,071 bytes of prompt as one argument, so claude couldn't start after the claim.
+  @Test func aFirstPromptTooLongForTheDevboxSendsNoClaim() throws {
+    let long = String(repeating: "x", count: 131_072)
+    let h = try SelfDrivingHarness(
+      devbox: running, config: ["issues": ["presets": [["name": "long", "prompt": .string(long)]]]])
+
+    for text in try h.refusals(onDevbox, "a long prompt") {
+      #expect(text.contains("the preset long gives this report"), "\(text)")
+      #expect(text.contains("at most 131071"), "\(text)")
+    }
   }
 
   @Test func aBranchOrAWorktreeFolderOnTheDevboxSendsNoClaim() throws {

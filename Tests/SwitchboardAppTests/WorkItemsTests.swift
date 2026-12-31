@@ -2212,6 +2212,19 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     #expect(again["takeover"]?["name"] == "Ana")
   }
 
+  /// The dialog offers This Mac too after a devbox start, so a devbox that keeps refusing doesn't block the takeover.
+  @Test func aTakeoverOnThisMacAfterARefusedDevboxTakeoverSendsNoHost() async throws {
+    let (model, sent) = try await heldOnDevbox()
+    try answer(model, sent) { throw Refusal(description: "the branch exists on devbox") }
+    _ = try await takeOver(model, sent)
+
+    model.startItem(item("A"), on: .mac(folder: nil), takeover: ana)
+    await answered(model)
+
+    #expect(starts(sent).map { $0["host"] } == ["devbox", "devbox", nil])
+    #expect(starts(sent).last?["takeover"]?["name"] == "Ana")
+  }
+
   /// The devbox replaces the folder of the start before it, because sbd refuses a request with both.
   @Test func aTakeoverAfterAFolderAndThenTheDevboxSendsOnlyTheDevbox() async throws {
     let bare = bareItem()

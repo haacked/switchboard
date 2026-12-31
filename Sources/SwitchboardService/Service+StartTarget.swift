@@ -32,6 +32,17 @@ enum StartTarget {
 
 /// The checks and the start that every source shares for a session on one of its items.
 extension Service {
+  /// Refuses a first prompt that is longer than claude's argument can be on the target. `blamed` names what made the
+  /// prompt. A caller runs it before `place`, because the wait there can start a stopped devbox.
+  func refuseLongPrompt(_ prompt: String, from blamed: String, noun: String, on target: StartTarget) throws {
+    let most = target.host == nil ? WorkItems.maxPrompt : WorkItems.maxHostPrompt
+    let bytes = prompt.utf8.count
+    guard bytes > most else { return }
+    let place = target.host.map { " on \($0)" } ?? ""
+    throw APIError(
+      "\(blamed) gives this \(noun) a first prompt of \(bytes) bytes, and claude starts with at most \(most)\(place)")
+  }
+
   /// Points the request at the target's checkout of `repository`, once every check of this Mac or the host passed. A
   /// caller runs it before it claims the item. The caller ends `use` after the start, so sbd doesn't close the idle
   /// link between the checks and the start. `noun` is what the source calls an item, such as `report`.
@@ -104,7 +115,7 @@ extension Service {
 
   /// The error of a start whose host gave no answer after sbd saved the session. `keeps` names what sbd keeps for the
   /// session in the tracker, and `undo` says how the user takes the start back.
-  func unansweredStart(
+  func unansweredStartError(
     of session: SessionSummary, noun: String, _ unread: HostUnread, keeps: String?, undo: String
   ) -> APIError {
     let name = queue.sync { mention(session.id) }

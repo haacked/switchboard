@@ -326,6 +326,31 @@ private func held(_ id: String) -> JSON {
     #expect(try ls(b.sbd).isEmpty)
   }
 
+  /// Ben takes the item while sbd waits for the devbox's answer. A plain start and a takeover from Ana both answer
+  /// him as the holder, because the user agreed to neither.
+  @Test(arguments: [false, true])
+  func anItemThatSomeoneTakesDuringTheCheckAnswersItsNewHolder(takeover: Bool) throws {
+    let b = try ExtensionBench(devbox: running, rows: takeover ? [held("T-1")] : ExtensionBench.rows) {
+      try $0.installBoxGit()
+    }
+    try b.add(b.withLink)
+    try b.sbd.holdBoxGit("remote -v")
+    defer { try? b.sbd.releaseBoxGit() }
+    let args = onDevbox.merging(takeover ? fromAna : [:]) { $1 }
+      .merging(["source": .string(ExtensionBench.id), "id": "T-1"]) { $1 }
+    let start = BackgroundCall(b.sbd, "items-start", args)
+    try b.sbd.waitFor("the check of the checkout's remote", timeout: 30) { b.sbd.boxGitHeld }
+
+    b.change(["phase": "TAKEN", "owner": "Ben", "takenAt": "2026-12-02T09:00:00Z"])
+    try b.sbd.releaseBoxGit()
+    let answer = try #require(start.wait(60))
+
+    #expect(answer.hasPrefix("ok") && answer.contains("Ben"), "\(answer)")
+    #expect(b.writes.isEmpty)
+    #expect(try b.records().isEmpty)
+    #expect(try ls(b.sbd).isEmpty)
+  }
+
   // MARK: Failures after the tracker gave the item
 
   enum Lost: String, CaseIterable, Sendable {
@@ -376,21 +401,24 @@ private func held(_ id: String) -> JSON {
     #expect(b.sbd.sshStubMasters().count == masters)
   }
 
-  /// A file where the worktree's parent folder goes makes git fail on the box after every check. This Mac has a folder
-  /// where a worktree of that checkout would go, and the error must not name it.
+  /// The branch appears on the box after every check, so sbd makes no session and leaves the branch. This Mac has a
+  /// folder where a worktree of that checkout would go, and the error must not name it.
   @Test func aSessionThatTheDevboxCanNotMakeGivesTheItemBackAndNamesWhatTheDevboxHolds() throws {
     let b = try ExtensionBench(devbox: running)
     try b.add(b.withLink)
-    try write("", to: "\(b.sbd.boxHome)/worktrees/sb-box-repo/robin")
     let onMac = "\(b.sbd.home.path)/worktrees/sb-box-repo/\(branch)"
     try FileManager.default.createDirectory(atPath: onMac, withIntermediateDirectories: true)
+    let start = try takenAndHeld(b)
+    try Repos.git(b.sbd.boxCheckout, "branch", branch)
 
-    let error = b.startFailure("T-1", onDevbox)
+    try b.sbd.release(ItemsBench.sessionGate)
+    let r = try start.finish(within: 60)
 
-    #expect(error != "no error")
+    let error = r.stderr
+    #expect(r.status != 0, "\(text(r))")
     #expect(!error.contains(onMac), "\(error)")
-    let leftBranch = try !Repos.git(b.sbd.boxCheckout, "branch", "--list", branch).isEmpty
-    #expect(error.contains("the branch \(branch)") == leftBranch, "\(error)")
+    #expect(error.contains("the branch \(branch) of"), "\(error)")
+    #expect(error.contains("on \(Instance.hogliHostName) now exists"), "\(error)")
     #expect(b.writes == ["take_ticket", "drop_ticket"])
     #expect(try b.records().isEmpty)
     #expect(try ls(b.sbd).isEmpty)
