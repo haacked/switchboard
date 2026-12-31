@@ -77,8 +77,64 @@ private final class ShimRun {
     return (process.terminationStatus, printed, complained, (finished ?? Date()).timeIntervalSince(started))
   }
 
+  var pid: pid_t { process.processIdentifier }
+
+  /// Signals a shim that just sent its request. Python misses a signal that arrives just before the shim's read of
+  /// the answer blocks, until the read ends.
+  func signalAfterRequest(_ signal: Int32) -> Int32 {
+    usleep(50_000)
+    return kill(pid, signal)
+  }
+
+  /// The signal that ended the launched process, or nil when it exited.
+  var signalThatEnded: Int32? { process.terminationReason == .uncaughtSignal ? process.terminationStatus : nil }
+
   func end() {
     if process.isRunning { process.terminate() }
+  }
+}
+
+/// A FIFO that stands in for one of the shim's streams. Nothing reads what the shim writes until the test does, so a
+/// write larger than the FIFO's buffer keeps the shim in that write.
+private final class Fifo {
+  let path: String
+  private let fd: Int32
+
+  init(in folder: String) throws {
+    path = "\(folder)/stream"
+    try #require(mkfifo(path, 0o600) == 0)
+    // The shim's open for writing waits for a reader, so the read end opens first.
+    fd = open(path, O_RDONLY | O_NONBLOCK)
+    try #require(fd >= 0)
+  }
+
+  deinit { close(fd) }
+
+  /// Whether a first byte arrives within 5 s.
+  func readFirstByte() -> Bool { take(1) }
+
+  /// Whether the count of bytes arrives within 5 s. It reads no more than them.
+  func take(_ count: Int) -> Bool {
+    var buffer = [UInt8](repeating: 0, count: count)
+    var left = count
+    return waitUntil(seconds: 5) {
+      left -= max(0, read(fd, &buffer, left))
+      return left == 0
+    }
+  }
+
+  /// The rest of the bytes, once the shim closed its end, or nil when it still holds its end after 10 s.
+  func drain() -> Data? {
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 65_536)
+    let ended = waitUntil(seconds: 10) {
+      while true {
+        let n = read(fd, &buffer, buffer.count)
+        guard n > 0 else { return n == 0 }
+        data.append(contentsOf: buffer[..<n])
+      }
+    }
+    return ended ? data : nil
   }
 }
 
@@ -95,6 +151,25 @@ private final class ShimBench {
   /// that write would raise SIGPIPE and end the test run.
   private static let ignoreSIGPIPE: Void = { signal(SIGPIPE, SIG_IGN) }()
 
+  /// The interpreter that python3 runs. A python3 from a version manager can run the interpreter as its child. A
+  /// signal to that python3 doesn't reach the shim, and its exit status doesn't tell a signal from an exit.
+  private static let interpreter = findExecutable("python3").flatMap { interpreter(of: $0) }
+
+  /// The path that the python reports as its interpreter, or nil when the python doesn't run.
+  static func interpreter(
+    of python: String, environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> String? {
+    // PYTHONEXECUTABLE changes the path that Python reports, even with -I. A launcher can set other PYTHON* variables,
+    // which -I leaves out.
+    guard
+      let result = try? runCommand(
+        python, ["-I", "-c", "import sys; print(sys.executable)"],
+        env: environment.filter { !$0.key.hasPrefix("PYTHON") }), result.status == 0
+    else { return nil }
+    let path = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    return path.isEmpty ? nil : path
+  }
+
   enum Socket {
     /// A socket that the test listens on.
     case listening
@@ -110,7 +185,7 @@ private final class ShimBench {
     guard let dir = mkdtemp(&template) else { throw APIError("mkdtemp failed") }
     home = String(cString: dir)
     shim = "\(home)/bin/sb-shim"
-    python = try #require(findExecutable("python3"), "python3 is not installed")
+    python = try #require(ShimBench.interpreter, "python3 is not installed")
     try FileManager.default.createDirectory(atPath: "\(home)/bin", withIntermediateDirectories: true)
     try Data(BoxShim.source.utf8).write(to: URL(fileURLWithPath: shim))
     switch socket {
@@ -166,19 +241,37 @@ private final class ShimBench {
   }
 
   /// Runs the statements in Python, then `sb-shim cli <argv…>` in the same process.
-  func cli(_ argv: [String], after statements: String) throws -> ShimRun {
+  func cli(_ argv: [String], after statements: String, env more: [String: String] = [:]) throws -> ShimRun {
     let script = """
+      import os
       \(statements)
       import runpy, sys
       sys.argv = sys.argv[1:]
       runpy.run_path(sys.argv[0], run_name="__main__")
       """
-    return try start(python, ["-c", script, shim, "cli"] + argv)
+    return try start(python, ["-c", script, shim, "cli"] + argv, env: more)
   }
 
+  /// The Python statements that make a call of the function create the file at `pausedPath` and then sleep.
+  func pausing(at function: String) -> String {
+    """
+    import socket, subprocess, time
+    def pause(*rest, **named):
+        open("\(pausedPath)", "w").close()
+        time.sleep(30)
+    \(function) = pause
+    """
+  }
+
+  var pausedPath: String { "\(home)/paused" }
+
+  func waitForPause() -> Bool { waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: pausedPath) } }
+
   /// Starts a program with the bench's SB_HOME, as a claude on the box starts `~/.sb/bin/sb`.
-  func start(_ executable: String, _ arguments: [String], input: Data? = nil) throws -> ShimRun {
-    let env = ["PATH": "/usr/bin:/bin", "HOME": home, "SB_HOME": home]
+  func start(
+    _ executable: String, _ arguments: [String], input: Data? = nil, env more: [String: String] = [:]
+  ) throws -> ShimRun {
+    let env = ["PATH": "/usr/bin:/bin", "HOME": home, "SB_HOME": home].merging(more) { $1 }
     let run = try ShimRun(executable: executable, arguments: arguments, environment: env, input: input)
     runs.append(run)
     return run
@@ -578,15 +671,15 @@ private let noListener: [(socket: ShimBench.Socket, kind: String, tool: String?)
 
 // MARK: sb on the box
 
-/// sbd's answer to a `cli` request: the exit status and both streams in base64.
-private func cliAnswer(status: Int, stdout: Data = Data(), stderr: Data = Data()) -> String {
-  JSON.object([
-    "ok": true,
-    "result": [
-      "status": .number(Double(status)), "stdout": .string(stdout.base64EncodedString()),
-      "stderr": .string(stderr.base64EncodedString()),
-    ],
-  ]).text
+/// sbd's answer to a `cli` request: the exit status and both streams in base64. A nil `interrupted` leaves the field
+/// out, as an older sbd does.
+private func cliAnswer(status: Int, stdout: Data = Data(), stderr: Data = Data(), interrupted: Bool? = nil) -> String {
+  var result: [String: JSON] = [
+    "status": .number(Double(status)), "stdout": .string(stdout.base64EncodedString()),
+    "stderr": .string(stderr.base64EncodedString()),
+  ]
+  if let interrupted { result["interrupted"] = .bool(interrupted) }
+  return JSON.object(["ok": true, "result": .object(result)]).text
 }
 
 /// The bytes of the request's `stdin`, which are none when the key is absent, or nil when it is not base64.
@@ -607,7 +700,8 @@ private let noStdin: [[String]] = [
 ]
 
 /// What sbd can write before it closes the connection without an answer that the shim can read. None of them shows
-/// that the Mac ran no `sb`. sbd's own answer has a status from 0 to 255 and both streams as base64 strings.
+/// that the Mac ran no `sb`. sbd's own answer has a status from 0 to 255, both streams as base64 strings, and
+/// `interrupted` as a boolean or not at all.
 private let lostAnswers: [String] = [
   "", "\n", #"{"ok":true,"result":{"status":0"#, "not json\n", "[]\n", "{}\n", #"{"ok":0,"error":"boom"}\#n"#,
   #"{"ok":true,"result":[]}\#n"#,
@@ -625,20 +719,105 @@ private let lostAnswers: [String] = [
   #"{"ok":true,"result":{"status":0,"stdout":"","stderr":5}}\#n"#,
   #"{"ok":true,"result":{"status":0,"stdout":"not base64!","stderr":""}}\#n"#,
   #"{"ok":true,"result":{"status":0,"stdout":"","stderr":"not base64!"}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":"","stderr":"","interrupted":"true"}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":"","stderr":"","interrupted":"false"}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":"","stderr":"","interrupted":1}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":"","stderr":"","interrupted":0}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":"","stderr":"","interrupted":null}}\#n"#,
+  #"{"ok":true,"result":{"status":0,"stdout":"","stderr":"","interrupted":[]}}\#n"#,
 ]
+
+/// The line that tells how to repeat a `new` with the id.
+private func hint(_ id: String) -> String {
+  "sb: the session may exist. To try again without making a second one, add --request-id \(id) to the same command"
+}
+
+/// The lines of stderr that are not empty.
+private func lines(_ stderr: Data) -> [String] {
+  String(decoding: stderr, as: UTF8.self).split(separator: "\n").map(String.init)
+}
 
 /// The id in the retry hint, or nil unless stderr is one line with an error and then the hint.
 private func hintedId(_ stderr: Data) -> String? {
   let lines = String(decoding: stderr, as: UTF8.self).components(separatedBy: "\n")
-  let start = "sb: the session may exist. To try again without making a second one, add --request-id "
-  let end = " to the same command"
-  guard lines.count == 3, lines[0].hasPrefix("sb: "), lines[0].count > "sb: ".count, lines[1].hasPrefix(start),
-    lines[1].hasSuffix(end), lines[2].isEmpty
+  guard lines.count == 3, lines[0].hasPrefix("sb: "), lines[0].count > "sb: ".count, lines[2].isEmpty,
+    let id = lines[1].components(separatedBy: "--request-id ").last?.components(separatedBy: " ").first,
+    lines[1] == hint(id)
   else { return nil }
-  return String(lines[1].dropFirst(start.count).dropLast(end.count))
+  return id
 }
 
 private func isRequestId(_ id: String) -> Bool { HostPlacement.isPlace(id) }
+
+/// The line that the shim of a `new` prints for the signal, before the hint.
+private func signalLine(_ signal: Named<Int32>) -> String {
+  signal.value == SIGINT ? "sb: KeyboardInterrupt" : "sb: ended by \(signal.testDescription)"
+}
+
+/// Signals by their names, which Python's `signal` module and the shim's message use.
+private let hup = Named("SIGHUP", SIGHUP)
+private let int = Named("SIGINT", SIGINT)
+private let term = Named("SIGTERM", SIGTERM)
+private let alarmSignal = Named("SIGALRM", SIGALRM)
+/// The signals whose death the shim of a `new` explains.
+private let explainedSignals = [
+  hup, Named("SIGQUIT", SIGQUIT), alarmSignal, term, Named("SIGUSR1", SIGUSR1),
+  Named("SIGUSR2", SIGUSR2),
+]
+
+/// The Python statements that fill the pipe or FIFO that `sink` writes to with newlines, and make it stderr.
+private let fullStderr = """
+  os.set_blocking(sink, False)
+  for size in (4096, 1):
+      try:
+          while True: os.write(sink, b"\\n" * size)
+      except BlockingIOError: pass
+  os.set_blocking(sink, True)
+  os.dup2(sink, 2)
+  """
+
+/// The Python statements that make stderr a pipe that is full, or has room for less than the hint, and that nothing
+/// reads. The shim holds the read end, so a write waits and never fails.
+private func unreadStderr(room: Int) -> String {
+  "source, sink = os.pipe()\n\(fullStderr)\nos.read(source, \(room))"
+}
+
+/// The Python statements that make stderr a pipe with room that nothing reads, and that fill the pipe when
+/// `select` reports the room, as another writer to a shared pipe can.
+private let stderrThatFillsAfterACheck = """
+  import select
+  \(unreadStderr(room: 4096))
+  check = select.select
+  def fill(readers, writers, *rest):
+      ready = check(readers, writers, *rest)
+      if ready[1]:
+          os.set_blocking(2, False)
+          try: os.write(2, b"\\n" * 4096)
+          except BlockingIOError: pass
+          os.set_blocking(2, True)
+      return ready
+  select.select = fill
+  """
+
+/// How a run ended: the signal for a death by one, and the exit status otherwise.
+private enum Ending: Equatable {
+  case signal(Int32)
+  case exit(Int32)
+
+  init(_ run: ShimRun, status: Int32) { self = run.signalThatEnded.map(Ending.signal) ?? .exit(status) }
+
+  /// The ending that the signal gives the shim: Ctrl-C exits 1, and another signal ends it.
+  init(of signal: Int32) { self = signal == SIGINT ? .exit(1) : .signal(signal) }
+}
+
+/// The Python statements that give each explained signal its default action, and SIGINT Python's own handler. The
+/// test runner can ignore any of them, and the shim would inherit that. SIGQUIT leaves no core file.
+private let defaultSignals = """
+  import resource, signal
+  resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+  signal.signal(signal.SIGINT, signal.default_int_handler)
+  for name in \(explainedSignals.map(\.testDescription)): signal.signal(getattr(signal, name), signal.SIG_DFL)
+  """
 
 /// `sb-shim cli`, which the box's `~/.sb/bin/sb` runs: it sends its argv in one `cli` request to
 /// `$SB_HOME/sbd.sock`, then writes the answer's bytes and exits with its status. Each test runs it with python3
@@ -855,6 +1034,92 @@ private func isRequestId(_ id: String) -> Bool { HostPlacement.isPlace(id) }
     }
   }
 
+  @Test(.timeLimit(.minutes(1)), arguments: [["ls"], ["new", "~/repo"]], [0, 1])
+  func theShimReadsAnAnswerThatComesLateOrInPieces(argv: [String], firstPiece: Int) throws {
+    try withBench { b in
+      let run = try b.cli(argv)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+      let answer = Data((cliAnswer(status: 3, stdout: Data("made s1\n".utf8)) + "\n").utf8)
+
+      try UnixSocket.write(fd, answer.prefix(firstPiece))
+      usleep(300_000)
+      try UnixSocket.write(fd, answer.dropFirst(firstPiece))
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after the answer")
+
+      #expect(result.status == 3)
+      #expect(result.stdout == Data("made s1\n".utf8))
+      #expect(result.stderr.isEmpty, "\(String(decoding: result.stderr, as: UTF8.self))")
+    }
+  }
+
+  /// The request is larger than the socket's buffer, so the shim waits for sbd while it sends.
+  @Test(.timeLimit(.minutes(1)))
+  func aRequestThatSbdReadsLateArrivesWhole() throws {
+    try withBench { b in
+      let prompt = String(repeating: "x", count: 300_000)
+      let run = try b.cli(["send", "s1", prompt])
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+
+      usleep(300_000)
+      let request = try b.request(fd)
+      try b.answer(fd, cliAnswer(status: 0))
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after the answer")
+
+      #expect(request["args"]?["argv"] == .array(["send", "s1", .string(prompt)]))
+      #expect(result.status == 0)
+      #expect(result.stderr.isEmpty, "\(String(decoding: result.stderr, as: UTF8.self))")
+    }
+  }
+
+  /// A process can start the shim with a thousand descriptors open, and `select` takes no descriptor from 1024.
+  @Test(.timeLimit(.minutes(1)), arguments: [["ls"], ["new", "~/repo"]])
+  func theShimReadsAnAnswerOnASocketWithAHighDescriptorNumber(argv: [String]) throws {
+    try withBench { b in
+      let run = try b.cli(
+        argv,
+        after: """
+          import resource
+          hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+          resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, hard), hard))
+          while os.dup(0) < 1023: pass
+          """)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+
+      try b.answer(fd, cliAnswer(status: 0, stdout: Data("listed\n".utf8)))
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after the answer")
+
+      #expect(result.status == 0)
+      #expect(result.stdout == Data("listed\n".utf8))
+      #expect(result.stderr.isEmpty, "\(String(decoding: result.stderr, as: UTF8.self))")
+    }
+  }
+
+  /// The bench's shim waits 2 s where the real one waits 660 s. sbd sends nothing, or one byte and no more.
+  @Test(.timeLimit(.minutes(1)), arguments: ["", "{"])
+  func theShimStopsWaitingForAnAnswerAfterItsLimit(sent: String) throws {
+    try withBench { b in
+      let limit = "CLI_ANSWER_SECONDS = 660"
+      try #require(BoxShim.source.contains(limit))
+      let source = BoxShim.source.replacingOccurrences(of: limit, with: "CLI_ANSWER_SECONDS = 2")
+      try Data(source.utf8).write(to: URL(fileURLWithPath: b.shim))
+      let run = try b.cli(["ls"])
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+
+      try UnixSocket.write(fd, Data(sent.utf8))
+      let result = try #require(run.waitForBytes(10), "the shim still waits 10 s after its request")
+
+      #expect(result.status == 1)
+      #expect(String(decoding: result.stderr, as: UTF8.self) == "sb: timed out\n")
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func anOutputLargerThanAPipesBufferArrivesWhole() throws {
     try withBench { b in
@@ -986,16 +1251,12 @@ private func isRequestId(_ id: String) -> Bool { HostPlacement.isPlace(id) }
   @Test(.timeLimit(.minutes(1)), arguments: [["new", "~/repo"], ["ls"]])
   func ctrlCDuringTheWaitNamesTheInterruptAndPrintsTheIdOfANew(argv: [String]) throws {
     try withBench { b in
-      // Python installs no handler when it inherits an ignored SIGINT, as from a background job.
-      let run = try b.cli(argv, after: "import signal; signal.signal(signal.SIGINT, signal.default_int_handler)")
+      let run = try b.cli(argv, after: defaultSignals)
       let fd = try #require(b.accept())
       defer { close(fd) }
       let args = try b.request(fd)["args"]
-      let place = try #require(args?["place"]?.string)
-      // The launched python3 can be a launcher, so the shim is the parent of the child that carries the mark.
-      let child = try #require(HostPlacement.carriers(of: place, in: ProcessTable.readLocal()).first)
 
-      try #require(kill(pid_t(child.ppid), SIGINT) == 0)
+      try #require(run.signalAfterRequest(SIGINT) == 0)
       let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after SIGINT")
 
       let stderr = String(decoding: result.stderr, as: UTF8.self)
@@ -1028,22 +1289,458 @@ private func isRequestId(_ id: String) -> Bool { HostPlacement.isPlace(id) }
     }
   }
 
-  @Test(.timeLimit(.minutes(1)))
-  func aNewWhoseAnswerCantBeWrittenToStdoutPrintsNoId() throws {
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func aNewWhoseAnswerCantBeWrittenToStdoutPrintsTheIdOnlyForAMarkedAnswer(interrupted: Bool) throws {
     try withBench { b in
       // A write to a descriptor that is open only for reading fails.
-      let run = try b.cli(["new", "~/repo"], after: "import os; os.dup2(os.open(os.devnull, os.O_RDONLY), 1)")
+      let run = try b.cli(["new", "~/repo"], after: "os.dup2(os.open(os.devnull, os.O_RDONLY), 1)")
       let fd = try #require(b.accept())
       defer { close(fd) }
-      _ = try b.request(fd)
+      let sent = try b.request(fd)["args"]?["requestId"]?.string
 
-      try b.answer(fd, cliAnswer(status: 0, stdout: Data("made s1".utf8)))
+      try b.answer(fd, cliAnswer(status: 0, stdout: Data("made s1".utf8), interrupted: interrupted))
       let result = try #require(run.waitForBytes(5))
 
       let stderr = String(decoding: result.stderr, as: UTF8.self)
       #expect(result.status == 1)
       #expect(stderr.hasPrefix("sb: "), "\(stderr)")
+      #expect(hintedId(result.stderr) == (interrupted ? sent : nil), "\(stderr)")
+      #expect(stderr.contains("--request-id") == interrupted, "\(stderr)")
+    }
+  }
+
+  // MARK: A `new` that a signal ends
+
+  @Test(.timeLimit(.minutes(1)), arguments: explainedSignals)
+  func aSignalDuringTheWaitOfANewPrintsTheIdAndStillEndsTheShim(signal: Named<Int32>) throws {
+    try withBench { b in
+      let run = try b.cli(["new", "~/repo"], after: defaultSignals)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
+
+      try #require(run.signalAfterRequest(signal.value) == 0)
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after \(signal.testDescription)")
+
+      #expect(run.signalThatEnded == signal.value, "status \(result.status)")
+      #expect(result.stdout.isEmpty)
+      #expect(
+        String(decoding: result.stderr, as: UTF8.self) == "sb: ended by \(signal.testDescription)\n\(hint(sent))\n")
+    }
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)), arguments: [["ls"], ["new", "~/repo", "--request-id", "mine"]],
+    [hup, term])
+  func aSignalEndsACommandThatTheShimPicksNoIdForWithNoOutput(argv: [String], signal: Named<Int32>) throws {
+    try withBench { b in
+      let run = try b.cli(argv, after: defaultSignals)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+
+      try #require(run.signalAfterRequest(signal.value) == 0)
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after \(signal.testDescription)")
+
+      #expect(run.signalThatEnded == signal.value, "status \(result.status)")
+      #expect(result.stdout.isEmpty)
+      #expect(result.stderr.isEmpty, "\(String(decoding: result.stderr, as: UTF8.self))")
+    }
+  }
+
+  /// The signal rows read how the launched process ended. An exit with 128 plus a signal is not a death by it.
+  @Test(.timeLimit(.minutes(1)), arguments: [("exit 143", nil), ("kill -TERM $$", SIGTERM)] as [(String, Int32?)])
+  func onlyADeathByASignalReadsAsOne(script: String, signal: Int32?) throws {
+    try withBench { b in
+      let run = try b.start("/bin/sh", ["-c", script])
+
+      _ = try #require(run.waitForBytes(5))
+
+      #expect(run.signalThatEnded == signal)
+    }
+  }
+
+  /// A signal to a python3 that runs the interpreter as its child doesn't reach the shim, and that python3 exits
+  /// with a status for a death of its child. So the bench runs the interpreter.
+  /// The launcher can set a variable that changes how Python encodes what it prints, as the test run's own
+  /// environment can.
+  @Test(.timeLimit(.minutes(1)), arguments: ["", "export PYTHONIOENCODING=utf-16\n"])
+  func theBenchRunsTheInterpreterOfAPython3ThatRunsItAsItsChild(setup: String) throws {
+    try withBench { b in
+      let launcher = "\(b.home)/python3"
+      let check = "[ \"$PROBE$PYTHONEXECUTABLE\" = 1 ] || exit 1\n"
+      try Data("#!/bin/sh\n\(check)\(setup)\(shellQuote(b.python)) \"$@\"\nexit $?\n".utf8)
+        .write(to: URL(fileURLWithPath: launcher))
+      chmod(launcher, 0o755)
+
+      let environment = [
+        "PATH": "/usr/bin:/bin", "PROBE": "1", "PYTHONEXECUTABLE": "/missing", "PYTHONIOENCODING": "utf-16",
+      ]
+      #expect(ShimBench.interpreter(of: launcher, environment: environment) == b.python)
+      #expect(ShimBench.interpreter(of: "\(b.home)/missing") == nil)
+    }
+  }
+
+  /// `nohup sb new` starts the shim with SIGHUP ignored.
+  @Test(.timeLimit(.minutes(1)), arguments: explainedSignals + [int])
+  func aSignalThatTheShimInheritsIgnoredDoesNotEndANew(signal: Named<Int32>) throws {
+    try withBench { b in
+      let run = try b.cli(
+        ["new", "~/repo"], after: defaultSignals + "\nsignal.signal(signal.\(signal.testDescription), signal.SIG_IGN)")
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+
+      try #require(run.signalAfterRequest(signal.value) == 0)
+      try b.answer(fd, cliAnswer(status: 3, stdout: Data("made s1\n".utf8)))
+      let result = try #require(run.waitForBytes(5))
+
+      #expect(Ending(run, status: result.status) == .exit(3))
+      #expect(result.stdout == Data("made s1\n".utf8))
+      #expect(result.stderr.isEmpty, "\(String(decoding: result.stderr, as: UTF8.self))")
+    }
+  }
+
+  /// A closing terminal can send SIGHUP twice, and a user can press Ctrl-C twice. stderr is a full FIFO, so the shim
+  /// is still printing when the second signal arrives. Python doesn't buffer stderr, as with PYTHONUNBUFFERED, so a
+  /// write that the second signal cut off would be lost.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (hup, hup), (hup, term), (int, int), (int, term), (term, int), (term, alarmSignal), (alarmSignal, alarmSignal),
+    ])
+  func aSecondSignalDoesNotCutOffTheId(first: Named<Int32>, second: Named<Int32>) throws {
+    try withBench { b in
+      let fifo = try Fifo(in: b.home)
+      let run = try b.cli(
+        ["new", "~/repo"], after: defaultSignals + "\nsink = os.open('\(fifo.path)', os.O_WRONLY)\n" + fullStderr,
+        env: ["PYTHONUNBUFFERED": "1"])
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
+
+      try #require(run.signalAfterRequest(first.value) == 0)
+      // A shim that takes longer than this to handle the first signal still passes.
+      usleep(300_000)
+      // The shim is gone here when it did not wait for its stderr.
+      kill(run.pid, second.value)
+      let printed = lines(try #require(fifo.drain(), "the shim still holds stderr"))
+      let result = try #require(run.waitForBytes(5))
+
+      let ending = Ending(run, status: result.status)
+      #expect(
+        ending == Ending(of: first.value) || ending == Ending(of: second.value), "status \(result.status)")
+      #expect(printed.contains(hint(sent)), "\(printed)")
+    }
+  }
+
+  /// A caller can share a non-blocking pipe with the shim. A write to it fails at once while it is full.
+  @Test(.timeLimit(.minutes(1)))
+  func aSignalWaitsForAFullStderrThatDoesNotBlock() throws {
+    try withBench { b in
+      let fifo = try Fifo(in: b.home)
+      let run = try b.cli(
+        ["new", "~/repo"],
+        after: defaultSignals + "\nsink = os.open('\(fifo.path)', os.O_WRONLY)\n" + fullStderr
+          + "\nos.set_blocking(2, False)")
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
+
+      try #require(run.signalAfterRequest(SIGTERM) == 0)
+      usleep(300_000)
+      let printed = lines(try #require(fifo.drain(), "the shim still holds stderr"))
+      _ = try #require(run.waitForBytes(5))
+
+      #expect(run.signalThatEnded == SIGTERM)
+      #expect(printed == ["sb: ended by SIGTERM", hint(sent)], "\(printed)")
+    }
+  }
+
+  /// `sb new 2>&-` starts the shim without descriptor 2, so the socket to sbd gets that number.
+  @Test(.timeLimit(.minutes(1)), arguments: [term, int])
+  func aSignalWithStderrClosedWritesNothingToSbd(signal: Named<Int32>) throws {
+    try withBench { b in
+      let run = try b.cli(["new", "~/repo"], after: defaultSignals + "\nimport sys\nos.close(2)\nsys.stderr = None")
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+
+      try #require(run.signalAfterRequest(signal.value) == 0)
+      let result = try #require(run.waitForBytes(5))
+      var byte: UInt8 = 0
+
+      #expect(Ending(run, status: result.status) == Ending(of: signal.value), "status \(result.status)")
+      #expect(read(fd, &byte, 1) == 0, "the shim wrote to sbd after the request")
+    }
+  }
+
+  /// A signal ends the shim whether or not stderr takes the hint. A full pipe that nothing reads never takes it, so
+  /// the shim stops waiting after HINT_SECONDS.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      Named("stderr is open only for reading", "os.dup2(os.open(os.devnull, os.O_RDONLY), 2)"),
+      Named("nobody reads stderr", "source, sink = os.pipe(); os.close(source); os.dup2(sink, 2)"),
+      Named("stderr is full and stays full", unreadStderr(room: 0)),
+      Named("stderr has room for less than the hint", unreadStderr(room: 40)),
+      Named(
+        "stderr is full and the shim inherits a mask that blocks SIGALRM",
+        "signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGALRM])\n" + unreadStderr(room: 0)),
+      Named("another writer fills stderr after a check for room", stderrThatFillsAfterACheck),
+    ], [term, int])
+  func aSignalEndsANewWhoseStderrCantBeWritten(_ stderr: Named<String>, signal: Named<Int32>) throws {
+    try withBench { b in
+      let run = try b.cli(["new", "~/repo"], after: defaultSignals + "\n" + stderr.value)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+
+      try #require(run.signalAfterRequest(signal.value) == 0)
+      let result = try #require(run.waitForBytes(10), "the shim still runs 10 s after \(signal.testDescription)")
+
+      #expect(Ending(run, status: result.status) == Ending(of: signal.value), "status \(result.status)")
+    }
+  }
+
+  /// One signal each 0.5 s must not move the time at which the shim stops waiting for a stderr that nothing reads.
+  @Test(.timeLimit(.minutes(1)))
+  func signalsThatKeepArrivingDoNotKeepAShimWhoseStderrIsFull() throws {
+    try withBench { b in
+      let run = try b.cli(["new", "~/repo"], after: defaultSignals + "\n" + unreadStderr(room: 0))
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+
+      let ended = waitUntil(seconds: 10) {
+        if run.running { kill(run.pid, SIGTERM) }
+        usleep(500_000)
+        return !run.running
+      }
+
+      try #require(ended, "the shim still runs after 10 s of SIGTERM")
+      #expect(run.signalThatEnded == SIGTERM)
+    }
+  }
+
+  /// One signal each ms arrives faster than the shim prints. A handler that starts inside the handler of each
+  /// earlier signal uses up the stack, and the shim then dies by SIGSEGV with nothing printed.
+  @Test(.timeLimit(.minutes(1)), arguments: [[term], [int], [hup, term]])
+  func manySignalsPrintTheIdOnceAndEndTheShimAsTheFirst(signals: [Named<Int32>]) throws {
+    try withBench { b in
+      let fifo = try Fifo(in: b.home)
+      let run = try b.cli(
+        ["new", "~/repo"], after: defaultSignals + "\nsink = os.open('\(fifo.path)', os.O_WRONLY)\n" + fullStderr)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
+
+      // The shim waits 2 s for stderr, so the test reads it well before that.
+      let stop = ContinuousClock.now + .seconds(1)
+      var index = 0
+      // A handler that names a later signal passes when only one arrives.
+      while run.running && (index < 2 || ContinuousClock.now < stop) {
+        kill(run.pid, signals[index % signals.count].value)
+        index += 1
+        usleep(1_000)
+      }
+      let printed = lines(try #require(fifo.drain(), "the shim still holds stderr"))
+      let result = try #require(run.waitForBytes(5))
+
+      #expect(Ending(run, status: result.status) == Ending(of: signals[0].value), "status \(result.status)")
+      #expect(printed == [signalLine(signals[0]), hint(sent)], "\(printed)")
+    }
+  }
+
+  /// macOS reports a pipe as writable only when it has room for 512 bytes, which is more than the hint needs.
+  @Test(.timeLimit(.minutes(1)))
+  func aSignalPrintsTheIdToAStderrWithRoomForNoMoreThanIt() throws {
+    try withBench { b in
+      let fifo = try Fifo(in: b.home)
+      let run = try b.cli(
+        ["new", "~/repo"], after: defaultSignals + "\nsink = os.open('\(fifo.path)', os.O_WRONLY)\n" + fullStderr)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
+      try #require(fifo.take(200), "stderr is not full")
+
+      try #require(run.signalAfterRequest(SIGTERM) == 0)
+      // The test reads the rest only after the shim ended, so the shim printed into the room that it had.
+      let result = try #require(run.waitForBytes(10), "the shim still runs 10 s after SIGTERM")
+      let printed = lines(try #require(fifo.drain(), "the shim still holds stderr"))
+
+      #expect(run.signalThatEnded == SIGTERM, "status \(result.status)")
+      #expect(printed == ["sb: ended by SIGTERM", hint(sent)], "\(printed)")
+    }
+  }
+
+  /// A stream socket that is nearly full takes fewer bytes than a write asks for.
+  @Test(.timeLimit(.minutes(1)), arguments: [term, int])
+  func aSignalPrintsTheWholeIdToAStderrThatTakesAFewBytesPerWrite(signal: Named<Int32>) throws {
+    try withBench { b in
+      let run = try b.cli(
+        ["new", "~/repo"],
+        after: defaultSignals + "\nwrite = os.write\nos.write = lambda fd, data: write(fd, bytes(data)[:7])")
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
+
+      try #require(run.signalAfterRequest(signal.value) == 0)
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after \(signal.testDescription)")
+
+      #expect(Ending(run, status: result.status) == Ending(of: signal.value), "status \(result.status)")
+      #expect(lines(result.stderr) == [signalLine(signal), hint(sent)])
+    }
+  }
+
+  /// The request is larger than the socket's buffer and the test reads one byte of it, so the shim is still sending.
+  @Test(.timeLimit(.minutes(1)))
+  func aSignalWhileTheRequestOfANewIsSentPrintsAnId() throws {
+    try withBench { b in
+      let run = try b.cli(
+        ["new", "~/repo", "--prompt", String(repeating: "x", count: 300_000)], after: defaultSignals)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      var byte: UInt8 = 0
+      try #require(recv(fd, &byte, 1, 0) == 1)
+
+      try #require(kill(run.pid, SIGTERM) == 0)
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after SIGTERM")
+
+      let stderr = String(decoding: result.stderr, as: UTF8.self)
+      #expect(run.signalThatEnded == SIGTERM, "status \(result.status)")
+      #expect(stderr.hasPrefix("sb: ended by SIGTERM\n"), "\(stderr)")
+      #expect(hintedId(result.stderr).map(isRequestId) == true, "\(stderr)")
+    }
+  }
+
+  /// The Mac got no request, so there is nothing to repeat safely.
+  @Test(.timeLimit(.minutes(1)))
+  func aSignalBeforeTheRequestOfANewIsSentPrintsNothing() throws {
+    try withBench { b in
+      let run = try b.cli(
+        ["new", "~/repo"], after: defaultSignals + "\n" + b.pausing(at: "socket.socket.connect"))
+      try #require(b.waitForPause(), "the shim did not reach its connect")
+
+      try #require(kill(run.pid, SIGTERM) == 0)
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after SIGTERM")
+
+      #expect(run.signalThatEnded == SIGTERM, "status \(result.status)")
+      #expect(result.stderr.isEmpty, "\(String(decoding: result.stderr, as: UTF8.self))")
+    }
+  }
+
+  /// The test reads one byte of an answer far larger than the FIFO's buffer, so the shim is still writing it. The
+  /// answer's stderr holds only newlines, which `lines` leaves out.
+  @Test(.timeLimit(.minutes(1)), arguments: [term, int], ["stdout", "stderr"])
+  func aSignalWhileTheAnswerOfANewIsWrittenPrintsTheId(signal: Named<Int32>, stream: String) throws {
+    try withBench { b in
+      let fifo = try Fifo(in: b.home)
+      let onStdout = stream == "stdout"
+      let run = try b.cli(
+        ["new", "~/repo"],
+        after: defaultSignals + "\nos.dup2(os.open('\(fifo.path)', os.O_WRONLY), \(onStdout ? 1 : 2))")
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
+      let large = Data(repeating: UInt8(ascii: "\n"), count: 1 << 20)
+
+      try b.answer(
+        fd, cliAnswer(status: 0, stdout: onStdout ? large : Data(), stderr: onStdout ? Data() : large))
+      try #require(fifo.readFirstByte(), "the shim wrote nothing")
+      try #require(kill(run.pid, signal.value) == 0)
+      // The hint follows the answer's bytes on a stderr that the test drains. The test never drains stdout.
+      let drained = onStdout ? Data() : try #require(fifo.drain(), "the shim still holds stderr")
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after \(signal.testDescription)")
+
+      #expect(Ending(run, status: result.status) == Ending(of: signal.value), "status \(result.status)")
+      #expect(
+        lines(onStdout ? result.stderr : drained)
+          == [signalLine(signal), hint(sent)])
+    }
+  }
+
+  /// The shim waits for its child after it wrote the answer or read the refusal, so the test holds it there.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [cliAnswer(status: 0, stdout: Data("made s1\n".utf8)), #"{"ok":false,"error":"boom"}"#],
+    [hup, term, int])
+  func aSignalAfterTheAnswerOfANewPrintsNoId(answer: String, signal: Named<Int32>) throws {
+    try withBench { b in
+      let run = try b.cli(
+        ["new", "~/repo"], after: defaultSignals + "\n" + b.pausing(at: "subprocess.Popen.wait"))
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      _ = try b.request(fd)
+
+      try b.answer(fd, answer)
+      try #require(b.waitForPause(), "the shim did not wait for its child")
+      try #require(kill(run.pid, signal.value) == 0)
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after \(signal.testDescription)")
+
+      let stderr = String(decoding: result.stderr, as: UTF8.self)
+      #expect(Ending(run, status: result.status) == Ending(of: signal.value), "status \(result.status)")
+      #expect(stderr.contains("sb: KeyboardInterrupt\n") == (signal.value == SIGINT), "\(stderr)")
+      #expect(!stderr.contains("ended by"), "\(stderr)")
       #expect(!stderr.contains("--request-id"), "\(stderr)")
+    }
+  }
+
+  /// Python before 3.9 doesn't flush a piped stderr at the end of each line. The shim waits for its child after it
+  /// printed the hint, so the test ends it there.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [cliAnswer(status: 1, stderr: Data("sb: why it ended\n".utf8), interrupted: true), "not an answer"])
+  func aSignalAfterTheHintDoesNotLoseItInABufferedStderr(answer: String) throws {
+    try withBench { b in
+      let run = try b.cli(
+        ["new", "~/repo"],
+        after: defaultSignals + "\n" + b.pausing(at: "subprocess.Popen.wait")
+          + "\nimport sys\nsys.stderr.reconfigure(line_buffering=False)")
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let sent = try #require(try b.request(fd)["args"]?["requestId"]?.string)
+
+      try b.answer(fd, answer)
+      try #require(b.waitForPause(), "the shim did not wait for its child")
+      try #require(kill(run.pid, SIGTERM) == 0)
+      let result = try #require(run.waitForBytes(5), "the shim still runs 5 s after SIGTERM")
+
+      #expect(run.signalThatEnded == SIGTERM, "status \(result.status)")
+      #expect(hintedId(result.stderr) == sent, "\(String(decoding: result.stderr, as: UTF8.self))")
+    }
+  }
+
+  // MARK: An answer for an `sb` that did not end on its own
+
+  /// sbd marks the answer when it stopped the `sb` or a signal ended it. The answer says why, so the shim adds only
+  /// the hint.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (["new", "~/repo"], 1, true, true), (["new", "~/repo"], 139, true, true), (["new", "~/repo"], 139, false, false),
+      (["new", "~/repo"], 139, nil, false), (["new", "~/repo", "--request-id", "mine"], 139, true, false),
+      (["ls"], 139, true, false),
+    ] as [([String], Int, Bool?, Bool)])
+  func onlyAMarkedAnswerToANewWithAPickedIdAddsTheHint(
+    argv: [String], status: Int, interrupted: Bool?, hints: Bool
+  ) throws {
+    try withBench { b in
+      let run = try b.cli(argv)
+      let fd = try #require(b.accept())
+      defer { close(fd) }
+      let args = try b.request(fd)["args"]
+
+      try b.answer(
+        fd,
+        cliAnswer(
+          status: status, stdout: Data("part".utf8), stderr: Data("sb: why it ended\n".utf8), interrupted: interrupted))
+      let result = try #require(run.waitForBytes(5))
+
+      let added = hints ? hint(try #require(args?["requestId"]?.string)) + "\n" : ""
+      #expect(result.status == Int32(status))
+      #expect(result.stdout == Data("part".utf8))
+      #expect(String(decoding: result.stderr, as: UTF8.self) == "sb: why it ended\n" + added)
     }
   }
 
