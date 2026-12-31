@@ -25,15 +25,7 @@ private func sessionWithNote(_ id: String = "s1") -> SessionSummary {
   return s
 }
 
-/// The sections of the panel, in the order it shows them.
-enum SidePanelSection: String, CaseIterable, Sendable {
-  case brief = "Brief"
-  case waits = "Waits"
-  case schedules = "Schedules"
-  case notes = "Notes"
-  case artifacts = "Artifacts"
-  case links = "Links"
-
+extension SidePanel.Section {
   /// What the section's header says for the content that `fill` adds.
   var header: String { ListSectionHeader.spoken(title: rawValue, count: self == .brief ? 0 : 1) }
 
@@ -88,20 +80,23 @@ enum SidePanelSection: String, CaseIterable, Sendable {
     ).elements
   }
 
-  @Test(arguments: SidePanelSection.allCases)
-  func aSectionWithContentShowsAlone(_ section: SidePanelSection) {
+  @Test(arguments: SidePanel.Section.allCases)
+  func aSectionWithContentShowsAlone(_ section: SidePanel.Section) {
     var session = emptySession()
     section.fill(&session)
 
-    #expect(!SidePanel(session).sections.isEmpty)
-    #expect(SidePanelSection.shown(in: elements(session)) == [section.header])
+    #expect(SidePanel(session).sections == [section])
+    #expect(SidePanel.Section.shown(in: elements(session)) == [section.header])
   }
 
   @Test func everySectionShowsWhenEachHasContent() {
     var session = emptySession()
-    for section in SidePanelSection.allCases { section.fill(&session) }
+    for section in SidePanel.Section.allCases { section.fill(&session) }
 
-    #expect(SidePanelSection.shown(in: elements(session)) == SidePanelSection.allCases.map(\.header))
+    #expect(
+      SidePanel.Section.shown(in: elements(session)) == [
+        "Brief", "Waits, 1", "Schedules, 1", "Notes, 1", "Artifacts, 1", "Links, 1",
+      ])
   }
 
   /// A removed artifact still shows as a row.
@@ -109,15 +104,15 @@ enum SidePanelSection: String, CaseIterable, Sendable {
     var session = emptySession()
     session.artifacts = [artifactFixture("a", removed: 5)]
 
-    #expect(!SidePanel(session).sections.isEmpty)
-    #expect(SidePanelSection.shown(in: elements(session)) == ["Artifacts"])
+    #expect(SidePanel(session).sections == [.artifacts])
+    #expect(SidePanel.Section.shown(in: elements(session)) == ["Artifacts"])
   }
 
   @Test func aPanelWithoutASectionShowsOneLine() {
     let shown = elements(emptySession())
 
     #expect(SidePanel(emptySession()).sections.isEmpty)
-    #expect(SidePanelSection.shown(in: shown).isEmpty)
+    #expect(SidePanel.Section.shown(in: shown).isEmpty)
     #expect(shown.filter { $0.role == "AXStaticText" }.count == 1)
   }
 }
@@ -285,7 +280,7 @@ private final class Stage {
   }
 
   /// The fixtures give the session one note, whose header shows only in the panel.
-  var showsPanel: Bool { elements.contains { $0.label == SidePanelSection.notes.header } }
+  var showsPanel: Bool { elements.contains { $0.label == SidePanel.Section.notes.header } }
 
   func panelFrame() throws -> CGRect {
     let frames = elements.filter {

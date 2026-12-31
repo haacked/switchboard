@@ -1423,8 +1423,11 @@ check_links() {
     sleep 1
     before=$(sizes) keys=$(escapes)
     # On macOS 26 at 1024 pt the overflow menu can hold the button.
-    [ "$(app toolbar-press "Side Panel")" = "pressed Side Panel" ] || app side-panel open >/dev/null
-    wait_for 5 panel_is open || app side-panel open >/dev/null
+    app toolbar-press "Side Panel" >/dev/null
+    wait_for 5 panel_is open || {
+      echo "links: the Side Panel button did not open the panel $1, so the check opens it without the button"
+      app side-panel open >/dev/null
+    }
     wait_for 10 panel_lists || fail "the side panel does not list both links of $a inside it $1: $result"
     app escape >/dev/null
     wait_for 10 panel_is closed || fail "Escape did not close the side panel $1"

@@ -139,8 +139,8 @@ private struct SidePanelKeysView: NSViewRepresentable {
   func makeNSView(context: Context) -> SidePanelKeys { SidePanelKeys() }
 
   func updateNSView(_ view: SidePanelKeys, context: Context) {
-    view.isOpen = { [weak model, session] in model?.openSidePanel == session }
-    view.close = { [weak model] in model?.closeSidePanel() }
+    view.model = model
+    view.session = session
     view.focusContent = focusContent
     model.sidePanelKeys = view
   }
@@ -149,13 +149,14 @@ private struct SidePanelKeysView: NSViewRepresentable {
 /// Lies under the side panel while the panel is over the content. It closes the panel on Escape and returns the keyboard
 /// focus.
 final class SidePanelKeys: NSView {
-  var isOpen: () -> Bool = { false }
-  var close: () -> Void = {}
+  weak var model: BoardModel?
+  var session = ""
   var focusContent: () -> Void = {}
   /// The terminal that last had the keyboard focus since the panel opened, or as it opened.
   private weak var terminal: TerminalView?
   private var monitor: Any?
   private var focus: NSKeyValueObservation?
+  private var isOpen: Bool { model?.openSidePanel == session }
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
@@ -188,9 +189,9 @@ final class SidePanelKeys: NSView {
       event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
       let window = event.window, window.attachedSheet == nil,
       (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
-      let panel = window.contentView?.firstDescendant(SidePanelKeys.self, where: { $0.isOpen() })
+      let panel = window.contentView?.firstDescendant(SidePanelKeys.self, where: { $0.isOpen })
     else { return false }
-    panel.close()
+    panel.model?.closeSidePanel()
     return true
   }
 

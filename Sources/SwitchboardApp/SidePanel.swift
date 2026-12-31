@@ -24,7 +24,15 @@ extension Wait.Then {
 /// its notes, its artifacts, and its links. A section without anything to list does not show.
 struct SidePanel: SideColumn {
   static let width: CGFloat = 240
-  enum Section { case brief, waits, schedules, notes, artifacts, links }
+  /// Each section, with its header's title.
+  enum Section: String, CaseIterable {
+    case brief = "Brief"
+    case waits = "Waits"
+    case schedules = "Schedules"
+    case notes = "Notes"
+    case artifacts = "Artifacts"
+    case links = "Links"
+  }
 
   static let empty = "No brief, waits, schedules, notes, artifacts, or links."
 
@@ -102,10 +110,10 @@ struct SidePanelView: View {
   @ViewBuilder private func view(_ section: SidePanel.Section, of panel: SidePanel) -> some View {
     switch section {
     case .brief:
-      header("Brief")
+      header(section.rawValue)
       PRBriefSectionView(brief: panel.brief).textSelection(.enabled)
     case .waits:
-      header("Waits", panel.waitsCount)
+      header(section.rawValue, panel.waitsCount)
       ForEach(session.waits, id: \.id) { wait in
         VStack(alignment: .leading, spacing: 2) {
           InlineText(wait.lineText(names: names)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -114,14 +122,14 @@ struct SidePanelView: View {
       }
       if !panel.sections.contains(.schedules) { doneCaption(panel) }
     case .schedules:
-      header("Schedules", panel.schedulesCount)
+      header(section.rawValue, panel.schedulesCount)
       ScheduleList(session: session)
       doneCaption(panel)
     case .notes:
-      header("Notes", panel.notesCount)
+      header(section.rawValue, panel.notesCount)
       NotesList(session: session)
     case .artifacts:
-      header("Artifacts", panel.artifactsCount)
+      header(section.rawValue, panel.artifactsCount)
       ForEach(panel.artifacts, id: \.url) { artifact in
         PanelRow(
           title: artifact.title,
@@ -132,7 +140,7 @@ struct SidePanelView: View {
           caption: artifact.caption())
       }
     case .links:
-      header("Links", panel.links.count)
+      header(section.rawValue, panel.links.count)
       ForEach(panel.links) { row in
         LinkRowView(row: row, anchor: "panel-link-\(row.link.id)")
       }
