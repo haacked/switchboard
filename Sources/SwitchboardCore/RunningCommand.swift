@@ -26,7 +26,8 @@ public struct RunningCommand: Codable, Equatable, Sendable {
 }
 
 extension SessionSummary {
-  /// The reason as the app shows it: `Attention.plainReason`, with Claude's description in place of a running command.
+  /// The reason as the header, the Inbox card, and the hover card show it: `Attention.plainReason`, with Claude's
+  /// description in place of a running command.
   public var plainReason: String {
     Attention.plainReason(reason, working: state == .working, description: runningCommand?.description)
   }

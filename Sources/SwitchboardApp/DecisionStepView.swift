@@ -560,23 +560,45 @@ struct WrappingRow: Layout {
   var lineSpacing: CGFloat?
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let rows = rows(subviews, width: proposal.width)
-    let width = rows.map { $0.width }.max() ?? 0
-    let height = rows.map(\.height).reduce(0, +) + (lineSpacing ?? spacing) * CGFloat(max(rows.count - 1, 0))
-    return CGSize(width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? width, height: height)
+    let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+    let size = flow.size(Array(subviews), limit: width ?? .infinity)
+    return CGSize(width: width ?? size.width, height: size.height)
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    var y = bounds.minY
-    for row in rows(subviews, width: bounds.width) {
-      var x = bounds.minX
+    flow.place(Array(subviews), at: bounds.origin, limit: bounds.width)
+  }
+
+  private var flow: WrappingFlow {
+    WrappingFlow(lineSpacing: lineSpacing ?? spacing) { _ in spacing }
+  }
+}
+
+/// The rows of a `WrappingRow`, for a layout that places other children too.
+struct WrappingFlow {
+  /// The space between rows.
+  let lineSpacing: CGFloat
+  /// The space between a child and the next one on its row.
+  let gap: (LayoutSubview) -> CGFloat
+
+  func size(_ subviews: [LayoutSubview], limit: CGFloat) -> CGSize {
+    let rows = rows(subviews, limit: limit)
+    return CGSize(
+      width: rows.map(\.width).max() ?? 0,
+      height: rows.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(rows.count - 1, 0)))
+  }
+
+  func place(_ subviews: [LayoutSubview], at origin: CGPoint, limit: CGFloat) {
+    var y = origin.y
+    for row in rows(subviews, limit: limit) {
+      var x = origin.x
       for i in row.indices {
-        let size = Self.size(subviews[i], limit: bounds.width)
+        let size = Self.size(subviews[i], limit: limit)
         subviews[i].place(
           at: CGPoint(x: x, y: y + (row.height - size.height) / 2), proposal: ProposedViewSize(size))
-        x += size.width + spacing
+        x += size.width + gap(subviews[i])
       }
-      y += row.height + (lineSpacing ?? spacing)
+      y += row.height + lineSpacing
     }
   }
 
@@ -591,13 +613,12 @@ struct WrappingRow: Layout {
     var height: CGFloat = 0
   }
 
-  private func rows(_ subviews: Subviews, width: CGFloat?) -> [Row] {
-    let limit = width.flatMap { $0.isFinite ? $0 : nil } ?? .infinity
+  private func rows(_ subviews: [LayoutSubview], limit: CGFloat) -> [Row] {
     var rows: [Row] = []
     var row = Row()
     for i in subviews.indices {
       let size = Self.size(subviews[i], limit: limit)
-      var width = row.indices.isEmpty ? size.width : row.width + spacing + size.width
+      var width = row.indices.last.map { row.width + gap(subviews[$0]) + size.width } ?? size.width
       if !row.indices.isEmpty, width > limit {
         rows.append(row)
         row = Row()

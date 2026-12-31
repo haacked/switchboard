@@ -50,9 +50,10 @@ private func shown(_ events: [Event]) -> (description: String?, command: String)
     let description = try #require(running.description)
 
     for text in [description, running.command] {
-      #expect(text.count < long.count)
       #expect(text.hasPrefix(String(repeating: "x", count: 50)))
     }
+    #expect(description.count == RunningCommand.descriptionMax)
+    #expect(running.command.count == RunningCommand.commandMax)
   }
 
   @Test func ofTwoRunningCallsItIsTheOneThatTheReasonNames() throws {

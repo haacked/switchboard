@@ -201,9 +201,8 @@ private struct HostedDetail {
     #expect(try detail.onLineOne(detail.controls("Terminal")).count == 1)
   }
 
-  @Test(arguments: [DetailWidth.compact, DetailWidth.minimum])
-  func theModeMovesToLineTwoInANarrowPane(width: CGFloat) throws {
-    let detail = HostedDetail(try factSession(), width: width)
+  @Test func theModeMovesToLineTwoInANarrowPane() throws {
+    let detail = HostedDetail(try factSession(), width: DetailWidth.minimum)
     let modeFrame = try #require(detail.frame(showing: mode))
     let repoFrame = try #require(detail.frame(showing: repo))
 

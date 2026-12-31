@@ -32,8 +32,11 @@ private func withWait(recheck: Int64?, done: Bool = false) -> SessionSummary {
   return s
 }
 
-private func onHost(_ link: LinkState?, preparing: Bool? = nil) -> SessionSummary {
-  var s = needsItem("a")
+private func onHost(
+  _ link: LinkState?, preparing: Bool? = nil, live: Bool = true, state: AttentionState = .needsYou
+) -> SessionSummary {
+  var s = needsItem("a", state: state)
+  s.live = live
   s.host = "devbox"
   s.link = link
   s.preparing = preparing
@@ -51,6 +54,7 @@ private func onHost(_ link: LinkState?, preparing: Bool? = nil) -> SessionSummar
     Named("host without a link", (onHost(nil), SessionProblem.Kind.host)),
     Named("disconnected host", (onHost(.disconnected), SessionProblem.Kind.host)),
     Named("unreachable host", (onHost(.unreachable), SessionProblem.Kind.host)),
+    Named("unreachable host of a stopped agent", (onHost(.unreachable, live: false), SessionProblem.Kind.host)),
   ])
   func eachProblemShowsAlone(_ row: Named<(SessionSummary, SessionProblem.Kind)>) {
     #expect(problems(row.value.0) == [row.value.1])
@@ -87,11 +91,19 @@ private func onHost(_ link: LinkState?, preparing: Bool? = nil) -> SessionSummar
         $0.queueLabel = "Cancelled"
         $0.queueCancelledByUser = true
       }),
+    Named(
+      "draft that Trunk removed from its queue",
+      withPR {
+        $0.draft = true
+        $0.queue = .removed
+      }),
     Named("wait before its recheck time", withWait(recheck: now + 1)),
     Named("wait without a recheck time", withWait(recheck: nil)),
     Named("overdue wait of a session marked Done", withWait(recheck: now, done: true)),
     Named("host that sbd prepares", onHost(.disconnected, preparing: true)),
     Named("connecting host", onHost(.connecting)),
+    Named("idle host whose link sbd closed", onHost(.disconnected, live: false)),
+    Named("disconnected host of a Done session", onHost(.disconnected, state: .done)),
     Named("connected host", onHost(.connected)),
   ])
   func aStateThatNeedsNobodyIsNoProblem(_ row: Named<SessionSummary>) {
@@ -146,13 +158,41 @@ private func onHost(_ link: LinkState?, preparing: Bool? = nil) -> SessionSummar
     #expect(SessionInfo(session: row.value.0).problems(now: now).map(\.title) == row.value.1)
   }
 
+  @Test func aJobThatFailedOnGitHubAndDepotCountsOnce() {
+    var s = Self.failed(["lint", "Django tests"])
+    s.pr?.depot = Self.depot(["Django tests", "e2e"]).pr?.depot
+
+    #expect(SessionInfo(session: s).problems(now: now).first?.names == ["lint", "Django tests", "e2e"])
+  }
+
+  @Test func failedChecksOfAMergeRequestLinkToIt() {
+    let url = "https://gitlab.com/acme/app/-/merge_requests/7"
+    let s = withPR {
+      $0.url = url
+      $0.checks = "FAILURE"
+    }
+    let link = SessionInfo(session: s).problems(now: now).first?.link
+
+    #expect(link?.title == "Open MR")
+    #expect(link?.url == URL(string: url))
+  }
+
   @Test func aFailedRequiredCheckBlocksASubmittedPR() throws {
     var s = Self.failed(["lint"])
+    s.pr?.failedChecks?.failed.append(FailedCheck(name: "optional", conclusion: "FAILURE", required: false))
     s.pr?.queue = .submitted
     let queue = try #require(SessionInfo(session: s).problems(now: now).last)
 
     #expect(queue.title == "Merge queue blocked")
     #expect(queue.names == ["lint"])
+  }
+
+  /// The header redraws once a minute, so the text never counts seconds.
+  @Test(arguments: [(0, "1m"), (3_600_000, "1h")] as [(Int64, String)])
+  func anOverdueWaitSaysForHowLong(_ late: Int64, _ text: String) {
+    let problems = SessionInfo(session: withWait(recheck: now - late)).problems(now: now)
+
+    #expect(problems.map(\.title) == ["Wait overdue by \(text)"])
   }
 
   @Test func severalOverdueWaitsShareAChip() {

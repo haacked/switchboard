@@ -682,14 +682,15 @@ func prStack(_ current: Int, _ nodes: [PRStack.Node], defaultBranch: String = "m
   return try #require(PRStack.build(current: node, nodes: nodes, defaultBranch: defaultBranch))
 }
 
-extension HostedView {
-  /// The elements whose label or value contains `text`.
-  func elements(showing text: String) -> [HostedElement] {
-    elements.filter {
-      $0.label.contains(text)
-        || ($0.object.value(forKey: "accessibilityValue") as? String)?.contains(text) == true
-    }
+extension HostedElement {
+  /// Whether the label or the value contains `text`.
+  func shows(_ text: String) -> Bool {
+    label.contains(text) || (object.value(forKey: "accessibilityValue") as? String)?.contains(text) == true
   }
+}
+
+extension HostedView {
+  func elements(showing text: String) -> [HostedElement] { elements.filter { $0.shows(text) } }
 
   /// The frame of the smallest element that shows `text`, because a container can repeat its child's text.
   func frame(showing text: String) -> CGRect? {

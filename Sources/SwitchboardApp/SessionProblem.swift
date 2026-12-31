@@ -33,8 +33,8 @@ struct SessionProblem: Equatable, Identifiable {
 }
 
 extension SessionInfo {
-  /// The longest check name that a chip shows whole.
-  static let checkNameMax = 32
+  /// The longest check or host name that a chip shows whole.
+  static let chipNameMax = 32
 
   /// The session's problems, in the order that the header shows them.
   func problems(now: Int64) -> [SessionProblem] {
@@ -120,9 +120,11 @@ extension SessionInfo {
       detail: overdue.map(\.overdueLine).joined(separator: "\n"), waits: overdue.map(\.id))
   }
 
-  /// A link that connects, or a host that sbd prepares, becomes ready without the user.
+  /// A link that connects, or a host that sbd prepares, becomes ready without the user. sbd closes the link of an idle
+  /// host, and opens it again for the next message.
   private var disconnectedHost: SessionProblem? {
     guard !session.linkUp, session.link != .connecting, session.preparing != true, session.state != .done,
+      session.link != .disconnected || session.live,
       let host = HostBadge.shown(session)
     else { return nil }
     let state = (session.link ?? .disconnected).rawValue
@@ -132,8 +134,8 @@ extension SessionInfo {
 
   /// A long name keeps its start and its end, because the checks of one workflow share their start.
   private static func shortened(_ name: String) -> String {
-    guard name.count > checkNameMax else { return name }
-    let half = (checkNameMax - 1) / 2
+    guard name.count > chipNameMax else { return name }
+    let half = (chipNameMax - 1) / 2
     return "\(name.prefix(half))…\(name.suffix(half))"
   }
 }
@@ -160,7 +162,7 @@ struct ProblemChip: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .help(problem.detail)
+    .help(([problem.detail] + problem.names).joined(separator: "\n"))
     .accessibilityLabel(problem.title)
     .accessibilityHint("Shows the problem")
     .clickAnchor("problem-\(problem.kind.rawValue)")
@@ -187,7 +189,7 @@ struct ProblemPopover: View {
           .frame(maxHeight: 200)
           .fixedSize(horizontal: false, vertical: true)
         }
-        if let link = problem.link { Link(link.title, destination: link.url) }
+        if let link = problem.link { Link(link.title, destination: link.url).linkText() }
       } else {
         WaitPanel(store: model.references, session: session, item: session.id, ids: problem.waits)
       }

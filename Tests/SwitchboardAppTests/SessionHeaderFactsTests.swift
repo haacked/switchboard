@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import SwitchboardCore
 import Testing
@@ -157,6 +158,37 @@ private struct HostedHeader {
   }
 }
 
+private final class PaneWidth: ObservableObject {
+  @Published var width: CGFloat = 1400
+}
+
+private struct ResizedHeader: View {
+  @ObservedObject var pane: PaneWidth
+  let session: SessionSummary
+
+  var body: some View { SessionHeader(session: session, placement: .inboxTerminal).frame(width: pane.width) }
+}
+
+@MainActor
+@Suite struct SessionHeaderResizeTests {
+  /// The Notes popover keeps typed text in its button's state, which SwiftUI drops with a new button.
+  @Test(arguments: widths)
+  func theNotesButtonStaysWhenTheFactsMove(width: CGFloat) async throws {
+    let pane = PaneWidth()
+    let hosted = HostedView(ResizedHeader(pane: pane, session: try busySession()).environmentObject(offlineModel()))
+    func notes() -> NSObject? { hosted.currentElements().first { $0.label == "Add a note" }?.object }
+    func modeHeight() -> CGFloat? { hosted.currentElements().first { $0.shows(mode) }?.frame?.minY }
+    let button = try #require(notes())
+    let height = try #require(modeHeight())
+
+    pane.width = width
+    try await Task.sleep(for: .milliseconds(100))
+
+    #expect(modeHeight() != height, "The mode did not move")
+    #expect(notes() === button)
+  }
+}
+
 @Suite struct SessionHeaderModeFactTests {
   private func modeFact(agent: Agent?, live: Bool) throws -> SessionInfo.Fact {
     var s = needsItem("a")
@@ -223,6 +255,8 @@ enum SentenceCase: String, CaseIterable, CustomTestStringConvertible {
 
     for text in sentence.shows { #expect(!header.elements(showing: text).isEmpty, "\(text) does not show") }
     for text in sentence.hides { #expect(header.elements(showing: text).isEmpty, "\(text) shows") }
+    let isButton = header.elements(showing: sentence.shows[0]).contains { $0.role == "AXButton" }
+    #expect(isButton == (sentence.session.runningCommand != nil))
   }
 
   @Test(arguments: SentenceCase.allCases)
