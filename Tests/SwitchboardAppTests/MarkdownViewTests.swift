@@ -35,7 +35,10 @@ import Testing
       kinds.map(\.icon) == [
         "info.circle", "lightbulb", "exclamationmark.bubble", "exclamationmark.triangle", "exclamationmark.octagon",
       ])
-    #expect(kinds.map(\.color) == [.blue, .green, .purple, .orange, .red])
+    #expect(
+      kinds.map(\.color) == [
+        Hue.blue, Hue.greenText, Hue.purple, ProblemTone.warning.text, ProblemTone.failed.text,
+      ])
   }
 
   @Test func tableAlignmentsKeepTheirEdges() {

@@ -72,7 +72,7 @@ struct DecisionThread: View {
       if let reason {
         PendingAskNote(reason: reason, systemImage: list.pendingAsk == nil ? "info.circle" : "hourglass")
       }
-      Text(Self.caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Text(Self.caption).secondaryCaption().fixedSize(horizontal: false, vertical: true)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -90,7 +90,7 @@ struct DecisionThread: View {
       if exchange.pending {
         HStack(spacing: 6) {
           ProgressView().controlSize(.small)
-          Text("Claude is answering…").foregroundStyle(.secondary)
+          Text("Claude is answering…").secondaryText()
         }
       } else if let reply = exchange.reply {
         MarkdownView(text: reply).font(.callout)

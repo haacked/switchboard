@@ -12,10 +12,20 @@ struct OperatorSection: View {
     Section {
       OperatorRow(session: session, anchor: tag)
         .tag(tag)
+        .sidebarRowChrome(selected: model.sidebarSelection.wrappedValue.contains(tag))
         .contextMenu {
           if let session { SessionMenuItems(session: session, removableSelection: nil) }
         }
     }
+  }
+}
+
+/// The dot of a conversation with an unread reply. It keeps its place while hidden, so that the names line up.
+struct UnreadDot: View {
+  let shown: Bool
+
+  var body: some View {
+    Circle().fill(Surface.accent).frame(width: 8, height: 8).opacity(shown ? 1 : 0).accessibilityHidden(true)
   }
 }
 
@@ -29,11 +39,7 @@ struct OperatorRow: View {
   var body: some View {
     let marks = OperatorRowMarks(session)
     HStack(spacing: 6) {
-      Circle()
-        .fill(Color.accentColor)
-        .frame(width: 8, height: 8)
-        .opacity(marks.unreadDot ? 1 : 0)
-        .accessibilityHidden(true)
+      UnreadDot(shown: marks.unreadDot)
       Label(Manager.operatorChatName, systemImage: "bubble.left.and.text.bubble.right")
         .fontWeight(marks.unreadDot ? .semibold : .medium)
         .lineLimit(1)

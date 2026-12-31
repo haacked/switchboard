@@ -37,7 +37,7 @@ private func ownedPR(_ owners: [[String]], verdicts: [Review] = []) -> PullReque
   }
 
   @Test func colorsASatisfiedStatusGreen() {
-    #expect(CodeOwnerShield.color(for: satisfied) == .green)
+    #expect(CodeOwnerShield.color(for: satisfied) == PRStatus.approved.color)
   }
 
   @Test(arguments: [waiting, partlyApproved])
@@ -145,6 +145,6 @@ private func ownedPR(_ owners: [[String]], verdicts: [Review] = []) -> PullReque
     let status = try #require(PRSummary(pr).codeOwners)
 
     #expect(CodeOwnerShield.symbol(for: status) == "checkmark.shield.fill")
-    #expect(CodeOwnerShield.color(for: status) == .green)
+    #expect(CodeOwnerShield.color(for: status) == PRStatus.approved.color)
   }
 }
