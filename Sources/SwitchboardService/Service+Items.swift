@@ -305,7 +305,7 @@ extension Service {
         path: "", branch: plan.branch, name: plan.name, worktree: true, prompt: prompt, group: group,
         manualMode: true, item: detail.item.ref)
       return try makeItemSession(
-        request, for: detail, of: source, on: target, repo: plan.repo, link: link, takeover: takeover)
+        request, for: detail, of: source, on: target, plan, link: link, takeover: takeover)
     }
   }
 
@@ -326,7 +326,7 @@ extension Service {
   /// holds the branch's slot.
   private func makeItemSession(
     _ request: NewSession, for detail: WorkItemDetail, of source: any WorkItemSource, on target: StartTarget,
-    repo: String?, link: ItemLink?, takeover: WorkItemHolder?
+    _ plan: StartPlan, link: ItemLink?, takeover: WorkItemHolder?
   ) throws -> ItemStart {
     let id = detail.item.id
     let sourceId = source.id
@@ -335,7 +335,7 @@ extension Service {
     var request = request
     var use: SiteKey?
     defer { endSiteUse(use) }
-    try place(&request, on: target, of: repo, noun: "item", use: &use)
+    try place(&request, on: target, of: plan.repo, noun: "item", use: &use)
     // The wait for a host can take many seconds, and someone can take the item meanwhile.
     if target.host != nil, let held = try refusedHolder(of: itemDetail(id, of: source), takeover: takeover) {
       return held
@@ -351,7 +351,7 @@ extension Service {
     }
     func failure(_ error: any Error) -> any Error {
       itemStartFailure(
-        error, id: id, of: sourceId, repo: request.path, branch: request.branch ?? "", host: target.host)
+        error, id: id, of: sourceId, repo: request.path, branch: plan.branch, host: target.host)
     }
     func started(_ session: SessionSummary, keeps claim: String?) throws -> ItemStart {
       if let unanswered {
