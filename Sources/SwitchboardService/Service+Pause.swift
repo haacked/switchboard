@@ -608,17 +608,23 @@ extension Service {
       folderGone: folderGone)
   }
 
-  /// A pause that `endPause` cleared, with what `putBack` needs to restore it.
+  /// A pause that `endPause` cleared, with what `sendResume` needs to resume the session and what `putBack` needs to
+  /// restore the pause.
   private struct EndedPause {
     var pause: Pause
+    /// Claude's state just before the pause ended. Ending the pause can send the host a command, and the host can
+    /// become unread then.
+    var claudeWas: ClaudeState
     var stopIssued: Bool
     var stopTriedAt: Int64?
     var watch: Box<PauseWatch>?
   }
 
-  /// Clears the session's pause and records `unpaused`. It changes nothing when the store can't save the session.
+  /// Clears the session's pause and records `unpaused`. The caller has checked the session's folder. It changes
+  /// nothing when the host became unread since, or when the store can't save the session.
   private func endPause(_ id: String, _ pause: Pause, outcome: String?, by: Author?, from: String?) throws -> EndedPause
   {
+    let claudeWas = try claudeStateAfterFolderCheck(id)
     let encoded = try JSON(encoding: pause)
     let now = nowMs()
     try update(id) { s in
@@ -632,14 +638,17 @@ extension Service {
       }
     }
     let ended = EndedPause(
-      pause: pause, stopIssued: entries[id]?.pauseStopIssued == true, stopTriedAt: entries[id]?.pauseStopTriedAt,
-      watch: entries[id]?.facts.pauseWatch)
+      pause: pause, claudeWas: claudeWas, stopIssued: entries[id]?.pauseStopIssued == true,
+      stopTriedAt: entries[id]?.pauseStopTriedAt, watch: entries[id]?.facts.pauseWatch)
     entries[id]?.pauseStopIssued = false
     entries[id]?.pauseStopTriedAt = nil
     var data: [String: JSON] = ["pause": encoded, "by": .string(by?.rawValue ?? "sbd")]
     if let outcome { data["outcome"] = .string(outcome) }
     if let from { data["from"] = .string(from) }
     record(id, "unpaused", .object(data))
+    // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
+    // The link can close at any time off the state queue, so this takes the state that was read above.
+    settleExitedLaunch(id, claude: claudeWas)
     refreshClaudeDeadMessage(id)
     return ended
   }
@@ -665,6 +674,7 @@ extension Service {
   /// When the start fails, the message waits first in the queue, and this throws the start's error. When the
   /// store can't keep the message, this puts the pause back and throws. A message that can't be claude's prompt goes
   /// into the queue before the start, so claude doesn't run when the pause comes back.
+  /// A stopped claude whose host became unread since the pause ended starts on a later tick.
   private func sendResume(
     _ id: String, _ ended: EndedPause, outcome: String?, message: String?, trigger: LaunchTrigger,
     by author: MessageAuthor, from: String?, folderGone: FolderGone?
@@ -686,14 +696,12 @@ extension Service {
     func keepTriggerWhileStopped() {
       if claudeState(id) == .stopped { entries[id]?.resumeLaunch = trigger }
     }
-    // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
-    settleExitedLaunch(id)
     // A claude that the pause never stopped needs no launch. It ends its turn after a denied call, so it needs the
     // default text to continue. Without a denied call it goes on with its work, so it gets only a message that the
     // resume or the pause gives. A session's own pause starts after its turn ended, so that claude has no work to go on
     // with, and it needs the default text too. A claude that `sb stop` or `/exit` ended is still exiting, so it takes the path that
     // launches claude again.
-    if !ended.stopIssued, claudeState(id) != .stopped, entries[id]?.facts.exiting != true {
+    if !ended.stopIssued, ended.claudeWas != .stopped, entries[id]?.facts.exiting != true {
       if ended.watch?.deniedCall == true || ended.pause.itself == true || (message ?? ended.pause.message) != nil {
         try queueText()
       }

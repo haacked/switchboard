@@ -34,7 +34,7 @@ struct MessageField: View {
           .disabled(model.sending.contains(session) || draft.isEmpty)
       }
       if let error = draft.error {
-        InlineText(plain: error).font(.caption).foregroundStyle(.red)
+        InlineText(plain: error).captionFont().foregroundStyle(ProblemTone.failed.text)
       }
     }
     .overlay {
@@ -111,7 +111,7 @@ struct MessageField: View {
       // The hint sits inside the field, because a row below it would resize the Inbox detail pane above.
       .overlay(alignment: .trailing) {
         if draft.escapeHint {
-          Text("Press Esc again to clear").font(.caption).foregroundStyle(.secondary)
+          Text("Press Esc again to clear").secondaryCaption()
             .padding(.horizontal, 6).background(.background).padding(.trailing, 4).allowsHitTesting(false)
         }
       }
@@ -171,7 +171,7 @@ struct MessageField: View {
         SwiftUI.Image(nsImage: thumbnail).resizable().scaledToFill().frame(width: 28, height: 28)
           .clipShape(RoundedRectangle(cornerRadius: 4))
       }
-      Text(image.name).font(.caption).lineLimit(1).truncationMode(.middle).frame(maxWidth: 120)
+      Text(image.name).captionFont().lineLimit(1).truncationMode(.middle).frame(maxWidth: 120)
       Button {
         draft.remove(image.id)
       } label: {

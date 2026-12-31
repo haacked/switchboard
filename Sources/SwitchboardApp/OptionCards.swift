@@ -3,7 +3,7 @@ import SwitchboardCore
 
 /// The box of an option: a rounded rectangle like a callout's, in neutral
 /// colors so that it never reads as a warning or a note. A prominent box is
-/// filled with the accent color. A ticked box has an accent border.
+/// filled with `Surface.accent`. A ticked box has an accent border.
 struct OptionCardChrome<Content: View>: View {
   var prominent = false
   var ticked = false
@@ -19,7 +19,10 @@ struct OptionCardChrome<Content: View>: View {
     content
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .foregroundStyle(prominent ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+      .foregroundStyle(
+        prominent ? Ink.onAccent : Ink.primary, prominent ? Ink.onAccent : Ink.secondary,
+        prominent ? Ink.onAccent : Ink.tertiary
+      )
       // The opaque base keeps the box neutral inside a tinted card, such as a held question's.
       .background(shape.fill(fill).background(shape.fill(.background)))
       .overlay(shape.strokeBorder(border, lineWidth: ticked ? 1.5 : 1))
@@ -31,15 +34,21 @@ struct OptionCardChrome<Content: View>: View {
 
   private var fill: Color {
     let lit = isEnabled && (pressed || hovering)
-    if prominent { return Color.accentColor.opacity(pressed ? 0.75 : lit ? 0.88 : 1) }
+    if prominent { return Surface.accent.opacity(OptionCardFill.prominentOpacity(pressed: pressed, lit: lit)) }
     return Color.primary.opacity(pressed ? 0.12 : lit ? 0.08 : 0.04)
   }
 
   private var border: Color {
     if prominent { return .clear }
-    if ticked { return .accentColor }
+    if ticked { return Surface.accent }
     return Color.primary.opacity(isEnabled && hovering ? 0.3 : 0.18)
   }
+}
+
+enum OptionCardFill {
+  /// The opacity of a prominent box's fill. At 0.8, the label's contrast can be under 4.5 in light mode, because the
+  /// blend depends on the display's color space.
+  static func prominentOpacity(pressed: Bool, lit: Bool) -> Double { pressed ? 0.88 : lit ? 0.94 : 1 }
 }
 
 /// A button drawn as an option's box. The whole box takes the click.
@@ -84,7 +93,7 @@ struct OptionCardLabel: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
           InlineText(plain: title, links: false).fontWeight(.semibold)
           if let tag {
-            Text(tag).font(.caption2.bold()).padding(.horizontal, 5).padding(.vertical, 1)
+            Text(tag).captionFont(.smallBold).padding(.horizontal, 5).padding(.vertical, 1)
               .overlay(Capsule().strokeBorder(.secondary))
               .foregroundStyle(.secondary)
           }
@@ -92,13 +101,13 @@ struct OptionCardLabel: View {
         if let description, !description.isEmpty {
           InlineText(plain: description, links: false).font(.callout).foregroundStyle(.secondary)
         }
-        if let note { InlineText(plain: note, links: false).font(.caption).foregroundStyle(.secondary) }
+        if let note { InlineText(plain: note, links: false).secondaryCaption() }
       }
       .multilineTextAlignment(.leading)
       .fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 0)
       if shortcut {
-        Text(AppShortcut.primaryAction.glyphs).font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+        Text(AppShortcut.primaryAction.glyphs).secondaryCaption().accessibilityHidden(true)
       }
       if case .go = mark {
         Image(systemName: "chevron.right").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
@@ -109,7 +118,7 @@ struct OptionCardLabel: View {
 
   private func pickMark(_ symbol: String, on: Bool) -> some View {
     Image(systemName: symbol).font(.body).foregroundStyle(
-      on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary)
+      on ? AnyShapeStyle(Surface.accent) : AnyShapeStyle(.secondary)
     )
     .accessibilityHidden(true)
   }
@@ -219,7 +228,7 @@ struct OptionList: View {
       if owner == .submit { submit }
       if item.options.contains(where: item.holdsAnswer) {
         Text("Your answer is waiting for Claude to take it. To add to it, send a message.")
-          .font(.caption).foregroundStyle(.secondary)
+          .secondaryCaption()
           .fixedSize(horizontal: false, vertical: true)
       }
     }

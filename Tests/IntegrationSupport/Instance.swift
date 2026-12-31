@@ -883,9 +883,10 @@ extension Instance {
   static func remoteHogli(
     workspace: String = "devbox-\(coderUser)", box: JSON? = coderWorkspace("running"),
     host extra: [String: JSON] = [:], hosts more: [String: JSON] = [:], config settings: [String: JSON] = [:],
-    boxBin: Bool = false, startingSbd: Bool = true
+    accounts: [String] = [], codexAccounts: [String] = [], boxBin: Bool = false, startingSbd: Bool = true
   ) throws -> Instance {
-    let sbd = try unstartedRemote(config: settings, boxBin: boxBin)
+    let sbd = try unstartedRemote(
+      config: settings, accounts: accounts, codexAccounts: codexAccounts, boxBin: boxBin)
     try sbd.set("hosts", to: .object([hogliHostName: hogliHost(workspace, extra)].merging(more) { $1 }))
     try sbd.setCoderState(coderStateListing(box.map { [workspace: $0] } ?? [:]))
     if startingSbd { try sbd.startSbd() }
@@ -1264,6 +1265,25 @@ extension Instance {
   func writeBoxProgram(_ name: String, _ script: String) throws {
     try script.write(toFile: "\(boxBin)/\(name)", atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(boxBin)/\(name)")
+  }
+
+  /// Puts a tmux on the box that fails the start of a Claude pane while a gate is held. With `lose-claude`, it gives no
+  /// answer once and drops the gate. With `refuse-claude`, it answers with an error.
+  func installBoxTmuxGates() throws {
+    guard let tmux = findExecutable("tmux") else { throw APIError("can't find tmux") }
+    try writeBoxProgram(
+      "tmux",
+      """
+      #!/bin/sh
+      case " $* " in
+      *" new-session "*"-claude "*)
+        if [ -e '\(gate("lose-claude"))' ]; then /bin/rm '\(gate("lose-claude"))'; exit 143; fi
+        if [ -e '\(gate("refuse-claude"))' ]; then echo 'create session failed' >&2; exit 1; fi
+        ;;
+      esac
+      exec '\(tmux)' "$@"
+
+      """)
   }
 
   /// Puts a `ps` on the box that waits before it lists every process. While the home's `ps-gate` exists, a `ps -A`

@@ -19,7 +19,7 @@ struct GroupChatButton: View {
         ChatMarkView(mark: mark)
       }
     }
-    .buttonStyle(.link).font(.caption)
+    .linkButton().captionFont()
     .help(text.help)
     .accessibilityLabel(text.label)
     .accessibilityValue(text.value)
@@ -68,11 +68,11 @@ struct ChatMarkView: View {
       EmptyView()
     case .needsMe:
       Image(systemName: "exclamationmark")
-        .pill(AttentionState.needsYou.color)
+        .pill(.needsYou, size: .small)
     case .unread(let n, let working):
       if working { ProgressView().controlSize(.mini) }
       Text("\(n)").monospacedDigit()
-        .pill(.accentColor, filled: true)
+        .pill(text: Ink.onAccent, background: Surface.accent)
     case .working:
       ProgressView().controlSize(.mini)
     case .idle:

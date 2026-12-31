@@ -35,52 +35,58 @@ struct TriageDetail: View {
         SessionView(session: session, showsHeader: false)
       } else {
         Divider()
-        DetailPane {
-          VStack(alignment: .leading, spacing: 14) {
-            switch session.inboxContent {
-            case .failedRemoval:
-              InlineText(plain: session.reason).foregroundStyle(.secondary).textSelection(.enabled)
-              FailedRemovalActions(session: session)
-              reply
-            case .pauseDue(let due):
-              PauseSummary(session: session, due: due)
-              PauseDueActions(session: session, due: due)
-              reply
-            case .item(let item):
-              if item.source == .report {
-                Label("From background follow-through", systemImage: "gearshape.2")
-                  .font(.caption).foregroundStyle(.secondary)
-              }
-              PauseBanner(session: session)
-              DecisionCard(session: session, item: item, step: step)
-            case .noItem:
-              working
-              reply
-            }
-            KeptDraftsSection(session: session)
-          }
-          .padding(16)
-          .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        if let list = session.stepList {
-          Divider()
-          DecisionStepBar(session: session, list: list, step: step)
-        }
-        Divider()
-        if session.waitsToStart {
-          // A follow-up has no claude to message yet.
-          StartButton(session: session).padding(8)
-        } else if session.needsWorktreeResume {
-          // sbd refuses a message until a resume brings the worktree back.
-          ResumeWorktreeButton(session: session).padding(8)
-        } else if session.runsClaude {
-          MessageField(session: session.id, draft: model.inboxDraft(for: session), ref: session.triage?.ref)
-            .padding(8)
-        }
+        VStack(spacing: 0) { card }
+          .appSurface(Surface.detail)
       }
     }
     .task(id: Self.replyKey(session)) { model.loadReply(session) }
     .referenceRepo(session)
+  }
+
+  /// The decision card, and under it the step bar and the message field.
+  @ViewBuilder private var card: some View {
+    DetailPane {
+      VStack(alignment: .leading, spacing: 14) {
+        switch session.inboxContent {
+        case .failedRemoval:
+          InlineText(plain: session.reason).foregroundStyle(.secondary).textSelection(.enabled)
+          FailedRemovalActions(session: session)
+          reply
+        case .pauseDue(let due):
+          PauseSummary(session: session, due: due)
+          PauseDueActions(session: session, due: due)
+          reply
+        case .item(let item):
+          if item.source == .report {
+            Label("From background follow-through", systemImage: "gearshape.2")
+              .secondaryCaption()
+          }
+          PauseBanner(session: session)
+          DecisionCard(session: session, item: item, step: step)
+        case .noItem:
+          working
+          reply
+        }
+        KeptDraftsSection(session: session)
+      }
+      .padding(16)
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    if let list = session.stepList {
+      Divider().surfaceLine()
+      DecisionStepBar(session: session, list: list, step: step)
+    }
+    Divider().surfaceLine()
+    if session.waitsToStart {
+      // A follow-up has no claude to message yet.
+      StartButton(session: session).padding(8)
+    } else if session.needsWorktreeResume {
+      // sbd refuses a message until a resume brings the worktree back.
+      ResumeWorktreeButton(session: session).padding(8)
+    } else if session.runsClaude {
+      MessageField(session: session.id, draft: model.inboxDraft(for: session), ref: session.triage?.ref)
+        .padding(8)
+    }
   }
 
   /// The step that the card's decision view shows, which `BoardModel` keeps so that it survives leaving the item.

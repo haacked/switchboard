@@ -155,6 +155,7 @@ extension Service {
     forgetChild(id)
     slashListings[id] = nil
     hostEvents[id] = nil
+    spooledCards = spooledCards.filter { $0.key.session != id }
     pruneDeclinedSuggestions()
     syncOperatorItems()
   }

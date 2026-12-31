@@ -135,8 +135,15 @@ import Testing
     case exitedThenResent = "exited, a resend, then the close"
     case exitedThenRunningThenSent = "exited, running, a message, then the close"
     case sentThenExited = "a message, exited, then the close"
+    case sentUnread = "a message to an unread host, then the close"
+    case sentUnreadThenEnded = "a message to an unread host, the launch's end, then the close"
+    case sentUnreadThenSent = "a message to an unread host, another message, then the close"
+    case sentUnreadThenRunning = "a message to an unread host, running, then the close"
+    case sentUnreadThenSeen = "a message to an unread host, a read that shows claude, then the close"
+    case resentUnread = "a resend to an unread host, then the close"
 
     static let new = event("sent", 7, ["text": "new"])
+    static let unread = event("sent", 7, ["text": "new", "hostUnread": true])
 
     func events(_ at: ScreenExit) -> [Event] {
       let launch = at.launch
@@ -154,14 +161,27 @@ import Testing
       case .exitedThenRunningThenSent:
         return launch + [event("exited", 6), event("running", 6), Self.new, at.close]
       case .sentThenExited: return launch + [Self.new, event("exited", 8), at.close]
+      case .sentUnread: return launch + [Self.unread, at.close]
+      case .sentUnreadThenEnded:
+        return launch + [Self.unread, event(SessionFacts.launchEndedEvent, 8), at.close]
+      case .sentUnreadThenSent: return launch + [Self.unread, event("sent", 8, ["text": "newer"]), at.close]
+      case .sentUnreadThenRunning: return launch + [Self.unread, event("running", 8), at.close]
+      case .sentUnreadThenSeen: return launch + [Self.unread, event(SessionFacts.launchSeenEvent, 8), at.close]
+      case .resentUnread:
+        return launch + [event("sent", 7, ["text": "hello", "resends": 2, "hostUnread": true]), at.close]
       }
     }
 
-    /// Only a message sent before claude's recorded end waits for the user.
+    /// Only a message sent before claude's recorded end waits for the user. A message that sbd stored while it couldn't
+    /// read the host counts as sent after the end, unless a later read shows claude.
     var holds: Bool {
       switch self {
-      case .stoppedThenSent, .launchEndedThenSent, .exitedThenSent, .exitedThenSentBeforeTheScreen: false
-      case .sentBeforeTheClose, .exitedThenResent, .exitedThenRunningThenSent, .sentThenExited: true
+      case .stoppedThenSent, .launchEndedThenSent, .exitedThenSent, .exitedThenSentBeforeTheScreen,
+        .sentUnread, .sentUnreadThenEnded, .sentUnreadThenSent, .sentUnreadThenRunning:
+        false
+      case .sentBeforeTheClose, .exitedThenResent, .exitedThenRunningThenSent, .sentThenExited, .sentUnreadThenSeen,
+        .resentUnread:
+        true
       }
     }
   }
@@ -172,6 +192,14 @@ import Testing
 
     #expect(f.startupExitHoldsLaunch == order.holds)
     #expect(Attention.evaluate(session(), f, now: 100_000) == at.verdict)
+  }
+
+  @Test(arguments: ScreenExit.allCases)
+  func aLaunchForgetsTheMessageToAnUnreadHost(_ at: ScreenExit) {
+    let first = at.launch + [CloseOrder.unread]
+    let second = [event("resumed", 10)] + at.launch.dropFirst().filter { $0.kind != "running" } + at.exit
+
+    #expect(facts(first + second).startupExitHoldsLaunch)
   }
 
   @Test(arguments: ScreenExit.allCases)

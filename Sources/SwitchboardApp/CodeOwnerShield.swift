@@ -18,7 +18,7 @@ struct CodeOwnerShield: View {
   var body: some View {
     let label = Self.label(for: status)
     Image(systemName: Self.symbol(for: status))
-      .font(.caption)
+      .captionFont()
       .foregroundStyle(
         prominence == .increased ? AnyShapeStyle(.secondary) : AnyShapeStyle(Self.color(for: status))
       )
