@@ -420,6 +420,34 @@ private final class SleeplessScheduler: WorkScheduler, @unchecked Sendable {
     #expect(!FileManager.default.fileExists(atPath: "\(b.home.path)/trees/repo/\(start.branch)"))
   }
 
+  @Test(arguments: Failure.allCases, [("f", nil), ("topic", "origin/f")] as [(String, String?)])
+  func aBranchThatAnotherProcessMovedDuringTheWaitOutlivesALaterFailure(
+    _ failure: Failure, _ start: (branch: String, base: String?)
+  ) throws {
+    let b = try Bench()
+    if failure == .worktree { try Data().write(to: URL(fileURLWithPath: "\(b.home.path)/trees")) }
+    let other = try #require(try b.tip("refs/heads/main"))
+    try b.lockConfig()
+    let moved: Step = (
+      "--set-upstream-to=refs/remotes/origin/f",
+      { try git(b.repo, "update-ref", "refs/heads/\(start.branch)", other) }
+    )
+    var asked = 0
+
+    #expect(throws: (any Error).self) {
+      try b.service.prepareFolder(
+        NewSession(path: b.repo, branch: start.branch, base: start.base), at: b.site(releaseAfter: 1, after: moved)
+      ) { _, _ in
+        asked += 1
+        return failure == .refusal && asked == 2 ? "no session may start here" : nil
+      }
+    }
+
+    #expect(!b.isLocked)
+    #expect(asked == (failure == .refusal ? 2 : 1))
+    #expect(try b.tip("refs/heads/\(start.branch)") == other)
+  }
+
   @Test func aRetryThatFailsForAnotherReasonLeavesNoBranch() throws {
     let b = try Bench()
     try b.lockConfig()

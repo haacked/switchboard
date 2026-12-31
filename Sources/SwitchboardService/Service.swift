@@ -2014,17 +2014,17 @@ public final class Service {
     if let reason = refusal(dir, false) { throw APIError(reason) }
     let exists = try branchExists(path, branch, at: site)
     if exists, args.item != nil { throw taken }
-    if !exists { try makeBranch(branch, base: args.base, in: path, at: site) }
+    let tip = exists ? nil : try makeBranch(branch, base: args.base, in: path, at: site)
     do {
       try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
       _ = try gitOutput(path, ["worktree", "add", dir, branch], at: site, limit: .unlimited)
     } catch {
-      if !exists { deleteNewBranch(branch, in: path, at: site) }
+      if !exists { deleteNewBranch(branch, in: path, at: site, madeAt: tip) }
       throw error
     }
     if let reason = refusal(dir, false) {
       _ = try? gitOutput(path, ["worktree", "remove", "--force", dir], at: site, limit: .unlimited)
-      if !exists { deleteNewBranch(branch, in: path, at: site) }
+      if !exists { deleteNewBranch(branch, in: path, at: site, madeAt: tip) }
       throw APIError(reason)
     }
     return (dir, branch, repo)

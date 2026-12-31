@@ -33,12 +33,13 @@ extension Service {
 
   /// Makes the local branch at `base`. Without a base, it makes it at the remote's branch of that name with that branch
   /// as its upstream, or at HEAD when `remoteHolding` finds none. A failure leaves no local branch, except one that
-  /// another process moved meanwhile. It runs off the state queue. The `--` before the names keeps git from reading a
-  /// branch such as `-D` as an option, which would delete the base.
-  func makeBranch(_ branch: String, base: String?, in repo: String, at site: any SessionSite) throws {
+  /// another process moved meanwhile. It returns the new branch's commit for `deleteNewBranch`, or nil when sbd did not
+  /// have to finish the branch after git made it. It runs off the state queue. The `--` before the names keeps git from
+  /// reading a branch such as `-D` as an option, which would delete the base.
+  @discardableResult
+  func makeBranch(_ branch: String, base: String?, in repo: String, at site: any SessionSite) throws -> String? {
     guard base == nil, let remote = try remoteHolding(branch, of: repo, at: site) else {
-      try createBranch(branch, from: base ?? "HEAD", in: repo, at: site)
-      return
+      return try createBranch(branch, from: base ?? "HEAD", in: repo, at: site)
     }
     let tracking = "refs/remotes/\(remote)/\(branch)"
     let fetch = ["fetch", "--no-tags", "--no-recurse-submodules", remote, "+refs/heads/\(branch):\(tracking)"]
@@ -47,7 +48,7 @@ extension Service {
       within: Self.fetchBranchSeconds
     ) { APIError("\(remote) has \(branch), but git can't fetch it into \(repo): \($0)") }
     _ = try gitOutput(repo, ["branch", "--no-track", "--", branch, tracking], at: site, limit: .unlimited)
-    try finishBranch(branch, in: repo, at: site) {
+    return try finishBranch(branch, in: repo, at: site) {
       let track = ["branch", "--set-upstream-to=\(tracking)", "--", branch]
       let tracked = try writeGitConfig(repo, track, at: site)
       guard tracked.status != 0 else { return }
@@ -61,18 +62,20 @@ extension Service {
   }
 
   /// Makes the local branch at `start`. git gives it an upstream when `start` is a remote-tracking branch.
-  private func createBranch(_ branch: String, from start: String, in repo: String, at site: any SessionSite) throws {
+  private func createBranch(
+    _ branch: String, from start: String, in repo: String, at site: any SessionSite
+  ) throws -> String? {
     // `HEAD` can name another branch once git made this one, and a new branch can make the name `start` ambiguous.
     let startRef = fullRefName(start, in: repo, at: site)
     let args = ["branch", "--", branch, start]
     let made = try runGit(repo, args, at: site, limit: .unlimited)
     guard Self.configLocked(made, repo, args) else {
       guard made.status == 0 else { throw Self.gitFailure(args, made) }
-      return
+      return nil
     }
     // git made the branch and then failed to write its upstream. Only the upstream is written again, because
     // `git branch --force` would move a branch that another process updated since.
-    try finishBranch(branch, in: repo, at: site) {
+    return try finishBranch(branch, in: repo, at: site) {
       let setting = try runGit(repo, ["config", "--get", "branch.autoSetupMerge"], at: site, limit: .unlimited)
       // git exits with status 1 when the setting is unset. With `inherit`, git copies the settings of `start`, which
       // `--set-upstream-to` can't repeat.
@@ -93,14 +96,16 @@ extension Service {
     return lines.count == 1 && lines[0].hasPrefix("refs/") ? String(lines[0]) : nil
   }
 
-  /// Runs `body`, which finishes a branch that git just made, and deletes the branch when that fails.
+  /// Runs `body`, which finishes a branch that git just made, and deletes the branch when that fails. It returns the
+  /// commit that the branch had before `body`.
   private func finishBranch(
     _ branch: String, in repo: String, at site: any SessionSite, _ body: () throws -> Void
-  ) throws {
+  ) throws -> String? {
     var tip: String?
     do {
       tip = try branchTip(branch, in: repo, at: site)
       try body()
+      return tip
     } catch {
       deleteNewBranch(branch, in: repo, at: site, madeAt: tip)
       throw error
