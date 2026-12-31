@@ -605,6 +605,84 @@ import os
 
   // MARK: Settings, the switch, and removal
 
+  /// The default reaches the headers, both views, and the detail, until the user sets a value.
+  @Test func aDefaultFillsInEveryRequestUntilTheUserSetsAValue() throws {
+    let b = try ExtensionBench()
+    var team = try #require(Self.team.object)
+    team["default"] = "infra"
+    var region = try #require(Self.region.object)
+    region["default"] = "north"
+    try b.add([
+      "server": b.server(["headers": ["X-Team": "{setting.team}", "X-Region": "{setting.region}"]]),
+      "settings": [.object(team), .object(region)],
+      "list": [
+        "tool": "list_tickets", "rows": "$.tickets", "args": ["team": "{setting.team}"],
+        "views": [
+          ["id": "all", "title": "All"],
+          ["id": "near", "title": "Near", "args": ["region": "{setting.region}"], "needs": ["region"]],
+        ],
+      ],
+      "detail": ["tool": "read_ticket", "args": ["key": "{item.id}", "team": "{setting.team}"]],
+    ])
+
+    for (command, value) in [(nil, "infra"), ("team=ops", "ops"), ("team=", "infra")] as [(String?, String)] {
+      if let command { _ = try b.ext(["set", ExtensionBench.id, command]) }
+      let before = b.fake.toolCalls.count
+      let connections = b.fake.connections.count
+      try #require(try b.list("--refresh").error == nil)
+      try b.sbd.sb("items", "show", ExtensionBench.id, "T-1", "--json")
+
+      let calls = b.fake.toolCalls.dropFirst(before).map(\.arguments)
+      #expect(calls.count == 3, "\(calls)")
+      #expect(calls.contains(["team": .string(value)]))
+      #expect(calls.contains(["team": .string(value), "region": "north"]))
+      #expect(calls.contains(["team": .string(value), "key": "T-1"]))
+      let sessions = Array(b.fake.connections.dropFirst(connections))
+      #expect(values(of: "x-team", in: sessions) == [value])
+      #expect(values(of: "x-region", in: sessions) == ["north"])
+    }
+
+    let lines = try b.sbd.sb("ext").split(separator: "\n")
+    #expect(lines.contains { $0.contains("team (Team)") && $0.contains("infra") && $0.contains("default") }, "\(lines)")
+  }
+
+  /// PostHog's `exec` can answer a bare array, and it writes ids in either case.
+  @Test func aBareArrayOfHexIdsIsReadInOneCaseAndNewestFirst() throws {
+    func row(_ id: String, _ created: String) -> JSON {
+      ExtensionBench.row(id, "fix: Rotate the key", ["urgency": .null, "link": .null, "made": .string(created)])
+    }
+    let rows = [
+      row("AB-01", "2026-11-01T00:00:00Z"), row("ab-02", "2026-11-03T00:00:00Z"), row("T-9", "2026-11-04T00:00:00Z"),
+      row("AB-03", "2026-11-02T00:00:00Z"),
+    ]
+    let b = try ExtensionBench()
+    b.fake.takesCommands = true
+    b.fake.add("list_tickets") { _ in .array(rows) }
+    b.fake.add("read_ticket") { _ in rows[0] }
+    try b.add([
+      "server": b.server(["command": ExtensionBench.command]),
+      "settings": [["key": "app", "label": "App", "type": "string", "default": "https://app.example.com"]],
+      "list": ["tool": "list_tickets", "rows": ["$.results", "$"], "views": [["id": "all", "title": "All"]]],
+      "item": [
+        "id": "$.key", "title": "$.name", "createdAt": "$.made", "idPattern": "hex", "idIgnoresCase": true,
+        "newestFirst": true, "plainTitle": true, "url": ["$.link", ["text": "{setting.app}/reports/{item.id}"]],
+        "badges": [["value": ["$.urgency", ["text": "P?"]]]],
+      ],
+    ])
+
+    let list = try b.list("--refresh")
+    let detail = try decode(WorkItemDetail.self, b.sbd.sb("items", "show", ExtensionBench.id, "aB-01", "--json"))
+    let refused = try b.sbd.run("items", "show", ExtensionBench.id, "T-9")
+
+    #expect(list.items.map(\.id) == ["ab-02", "ab-03", "ab-01"], "\(list.error ?? "")")
+    #expect(list.items.first?.url == "https://app.example.com/reports/ab-02")
+    #expect(list.items.first?.badges == [.init(text: "P?")])
+    #expect(detail.item.id == "ab-01")
+    #expect(detail.item.title == "fix: Rotate the key")
+    #expect(refused.status != 0, "\(text(refused))")
+    #expect(b.calls("read_ticket") == [["key": "ab-01"]])
+  }
+
   @Test func aViewWithAnOptionalSettingShowsOnceItIsSet() throws {
     let b = try ExtensionBench()
     try b.add([

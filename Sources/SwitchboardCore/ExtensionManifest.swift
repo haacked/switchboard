@@ -70,6 +70,13 @@ public struct ExtensionManifest: Equatable, Sendable {
     public let label: String
     public let secret: Bool
     public let optional: Bool
+    /// What counts as the value while the user set none. nil for a secret.
+    public let defaultValue: String?
+
+    /// Whether the text can be the value of a setting that isn't secret. A list of ids makes a long one.
+    public static func takes(_ value: String) -> Bool { WorkItems.isPlainLine(value, max: 2_000) }
+
+    public static let valueRule = "1 to 2,000 characters on one line, without a space at either end"
   }
 
   public struct Paging: Equatable, Sendable {
@@ -88,8 +95,14 @@ public struct ExtensionManifest: Equatable, Sendable {
   }
 
   public struct List: Equatable, Sendable {
+    /// The places of the rows, and how the manifest writes them. The first place that holds a list counts.
+    struct Rows: Equatable, Sendable {
+      let paths: [JSONPath]
+      let text: String
+    }
+
     public let tool: String
-    public let rows: JSONPath
+    let rows: Rows
     public let total: JSONPath?
     public let paging: Paging?
     public let pollSeconds: Int
@@ -99,26 +112,32 @@ public struct ExtensionManifest: Equatable, Sendable {
 
   struct Item: Equatable, Sendable {
     struct Badge: Equatable, Sendable {
-      let value: JSONPath
+      let value: TextValue
       let tones: [String: WorkItem.Badge.Tone]
     }
     struct Rank: Equatable, Sendable {
-      let value: JSONPath
+      let value: TextValue
       let order: [String]
     }
     struct Section: Equatable, Sendable {
-      let value: JSONPath
+      let value: TextValue
       let titles: [String: String]
     }
 
     let id: JSONPath
-    let title: JSONPath
-    let url: JSONPath?
-    let repo: JSONPath?
-    let status: JSONPath?
-    let createdAt: JSONPath?
-    let updatedAt: JSONPath?
-    let caption: [JSONPath]
+    /// Whether an id is 1 to 64 hex digits and hyphens.
+    let hasHexId: Bool
+    let idIgnoresCase: Bool
+    let title: TextValue
+    /// Whether sbd names a session after the title without its conventional-commit prefix.
+    let plainTitle: Bool
+    let url: TextValue?
+    let repo: TextValue?
+    let status: TextValue?
+    let createdAt: TextValue?
+    let updatedAt: TextValue?
+    let newestFirst: Bool
+    let caption: [TextValue]
     let badges: [Badge]
     let rank: Rank?
     let section: Section?
@@ -127,7 +146,7 @@ public struct ExtensionManifest: Equatable, Sendable {
   public struct Detail: Equatable, Sendable {
     struct Field: Equatable, Sendable {
       let label: String
-      let value: JSONPath
+      let value: TextValue
     }
     struct Holder: Equatable, Sendable {
       struct Condition: Equatable, Sendable {
@@ -135,15 +154,15 @@ public struct ExtensionManifest: Equatable, Sendable {
         let equals: String
       }
 
-      let name: JSONPath
-      let since: JSONPath?
+      let name: TextValue
+      let since: TextValue?
       /// Without it, any name that the answer holds is a holder.
       let when: Condition?
     }
 
     public let tool: String
     public let args: JSON
-    let body: JSONPath?
+    let body: TextValue?
     let fields: [Field]
     let holder: Holder?
   }
@@ -173,6 +192,8 @@ public struct ExtensionManifest: Equatable, Sendable {
   public let actions: [Action]
   /// Whether a session that starts from an item gets the server too.
   public let sessionMcp: Bool
+  /// Whether a session on a remote host can read the items.
+  public let hostsMayRead: Bool
   /// nil for an extension whose server hears nothing about sessions.
   public let link: Link?
   /// The file as written.
@@ -211,8 +232,10 @@ public struct ExtensionManifest: Equatable, Sendable {
       throw APIError("sessionMcp can't be true with the auth apiKey, because sbd never gives a session its API key")
     }
 
+    hostsMayRead = try r.bool("hostsMayRead", default: true)
+
     list = try ManifestReader.read(try r.require("list"), at: "list") { try Self.list(&$0, known) }
-    item = try ManifestReader.read(try r.require("item"), at: "item", Self.item)
+    item = try ManifestReader.read(try r.require("item"), at: "item") { try Self.item(&$0, known) }
     detail = try r.object("detail") { try Self.detail(&$0, known) }
     let start = try r.object("start") { r in
       (
@@ -273,19 +296,22 @@ public struct ExtensionManifest: Equatable, Sendable {
 
   /// The placeholders that a template can use.
   private struct Known {
-    static let item: Set<String> = ["item.id", "item.slug", "item.url", "item.repo"]
-    /// The settings that every source has a value for.
+    static let item: Set<String> = ["item.id", "item.shortId", "item.slug", "item.url", "item.repo"]
+    /// The settings that every source has a value for: the ones with a default too.
     let required: Set<String>
     /// The settings that a source can lack.
     let optional: Set<String>
     var settings: Set<String> { required.union(optional) }
+    /// What the template of a text value can use.
+    var forText: Set<String> { settings.union(["item.id"]) }
     /// What a call about one item can use.
     var forItem: Set<String> { required.union(Self.item) }
 
     init(_ settings: [Setting]) {
       let plain = settings.filter { !$0.secret }
-      required = Set(plain.filter { !$0.optional }.map { "setting.\($0.key)" })
-      optional = Set(plain.filter(\.optional).map { "setting.\($0.key)" })
+      let always = plain.filter { !$0.optional || $0.defaultValue != nil }
+      required = Set(always.map { "setting.\($0.key)" })
+      optional = Set(plain.map { "setting.\($0.key)" }).subtracting(required)
     }
   }
 
@@ -322,7 +348,12 @@ public struct ExtensionManifest: Equatable, Sendable {
         throw APIError("\(r.name("type")) \(type) isn't string or secret")
       }
       let optional = try r.bool("optional", default: false)
-      return Setting(key: key, label: label, secret: type == "secret", optional: optional)
+      let value = try r.optionalText("default", max: 2_000)
+      if let value {
+        guard type != "secret" else { throw APIError("\(r.name("default")) can't be there for a secret setting") }
+        guard Setting.takes(value) else { throw APIError("\(r.name("default")) needs \(Setting.valueRule)") }
+      }
+      return Setting(key: key, label: label, secret: type == "secret", optional: optional, defaultValue: value)
     }
   }
 
@@ -465,16 +496,36 @@ public struct ExtensionManifest: Equatable, Sendable {
     guard !views.isEmpty else { throw APIError("list.views needs at least one view") }
     try requireDistinct(views.map(\.id), at: "list.views", "id")
     return List(
-      tool: tool, rows: try r.path("rows"), total: try r.optionalPath("total"), paging: paging,
+      tool: tool, rows: try rows(&r), total: try r.optionalPath("total"), paging: paging,
       pollSeconds: try r.int("pollSeconds", in: 60...86_400, default: 600), views: views)
   }
 
-  private static func item(_ r: inout ManifestReader) throws -> Item {
-    Item(
-      id: try r.path("id"), title: try r.path("title"), url: try r.optionalPath("url"),
-      repo: try r.optionalPath("repo"), status: try r.optionalPath("status"),
-      createdAt: try r.optionalPath("createdAt"), updatedAt: try r.optionalPath("updatedAt"),
-      caption: try r.list("caption", max: 10).map { try ManifestReader.path($0.value, at: $0.place) },
+  private static func rows(_ r: inout ManifestReader) throws -> List.Rows {
+    let place = r.name("rows")
+    let given = try r.require("rows")
+    guard let list = given.array else {
+      let path = try ManifestReader.path(given, at: place)
+      return List.Rows(paths: [path], text: path.text)
+    }
+    guard (1...10).contains(list.count) else { throw APIError("\(place) needs 1 to 10 paths") }
+    let paths = try list.enumerated().map { try ManifestReader.path($0.element, at: "\(place)[\($0.offset)]") }
+    return List.Rows(paths: paths, text: JSON.array(paths.map { .string($0.text) }).text)
+  }
+
+  private static func item(_ r: inout ManifestReader, _ settings: Known) throws -> Item {
+    let known = settings.forText
+    let pattern = try r.optionalText("idPattern")
+    guard pattern == nil || pattern == "hex" else { throw APIError("item.idPattern \(pattern ?? "") isn't hex") }
+    let createdAt = try r.optionalTextValue("createdAt", known: known)
+    let newestFirst = try r.bool("newestFirst", default: false)
+    if newestFirst, createdAt == nil { throw APIError("item.newestFirst needs item.createdAt") }
+    return Item(
+      id: try r.path("id"), hasHexId: pattern != nil, idIgnoresCase: try r.bool("idIgnoresCase", default: false),
+      title: try r.textValue("title", known: known), plainTitle: try r.bool("plainTitle", default: false),
+      url: try r.optionalTextValue("url", known: known), repo: try r.optionalTextValue("repo", known: known),
+      status: try r.optionalTextValue("status", known: known), createdAt: createdAt,
+      updatedAt: try r.optionalTextValue("updatedAt", known: known), newestFirst: newestFirst,
+      caption: try r.list("caption", max: 10).map { try TextValue($0.value, at: $0.place, known: known) },
       badges: try r.list("badges", max: 10).map { entry in
         try ManifestReader.read(entry.value, at: entry.place) { r in
           let tones = try texts(&r, "tones").map { value, tone in
@@ -484,16 +535,16 @@ public struct ExtensionManifest: Equatable, Sendable {
             return (value, tone)
           }
           return Item.Badge(
-            value: try r.path("value"), tones: Dictionary(uniqueKeysWithValues: tones))
+            value: try r.textValue("value", known: known), tones: Dictionary(uniqueKeysWithValues: tones))
         }
       },
       rank: try r.object("rank") { r in
         let order = try r.list("order", max: 100).map { try ManifestReader.text($0.value, at: $0.place, max: 200) }
         guard !order.isEmpty else { throw APIError("item.rank.order needs at least one value") }
-        return Item.Rank(value: try r.path("value"), order: order)
+        return Item.Rank(value: try r.textValue("value", known: known), order: order)
       },
       section: try r.object("section") { r in
-        Item.Section(value: try r.path("value"), titles: try texts(&r, "titles"))
+        Item.Section(value: try r.textValue("value", known: known), titles: try texts(&r, "titles"))
       })
   }
 
@@ -509,15 +560,16 @@ public struct ExtensionManifest: Equatable, Sendable {
   private static func detail(_ r: inout ManifestReader, _ known: Known) throws -> Detail {
     Detail(
       tool: try r.text("tool"), args: try args(&r, known.forItem),
-      body: try r.optionalPath("body"),
+      body: try r.optionalTextValue("body", known: known.forText),
       fields: try r.list("fields", max: 50).map { entry in
         try ManifestReader.read(entry.value, at: entry.place) { r in
-          Detail.Field(label: try r.text("label", max: 60), value: try r.path("value"))
+          Detail.Field(label: try r.text("label", max: 60), value: try r.textValue("value", known: known.forText))
         }
       },
       holder: try r.object("holder") { r in
         Detail.Holder(
-          name: try r.path("name"), since: try r.optionalPath("since"),
+          name: try r.textValue("name", known: known.forText),
+          since: try r.optionalTextValue("since", known: known.forText),
           when: try r.object("when") { r in
             Detail.Holder.Condition(path: try r.path("path"), equals: try r.text("equals"))
           })
@@ -528,42 +580,93 @@ public struct ExtensionManifest: Equatable, Sendable {
 // MARK: - Mapping
 
 extension ExtensionManifest {
-  /// The item of one row, cleaned as sbd cleans every item, or nil when the row has no id that can name an item. A row
-  /// without a title gets its id as the title.
-  public func item(from row: JSON) -> WorkItem? {
-    guard let id = item.id.text(in: row) else { return nil }
-    return item(from: row, id: id)
+  /// The settings' values: the user's own, and the default of each setting that the user gave none.
+  public func filled(_ own: [String: String]) -> [String: String] {
+    settings.reduce(into: own) { values, setting in
+      if values[setting.key] == nil { values[setting.key] = setting.defaultValue }
+    }
   }
 
-  private func item(from row: JSON, id: String) -> WorkItem? {
-    let rank = item.rank.flatMap { rank in rank.value.text(in: row).flatMap(rank.order.firstIndex) }
-    let section = item.section.flatMap { section in
-      section.value.text(in: row).map { section.titles[$0] ?? $0 }
+  /// The id as sbd keeps and compares it, or nil when it can't name an item of this extension.
+  public func itemId(_ id: String) -> String? {
+    guard WorkItems.validId(id), !item.hasHexId || WorkItems.isHexId(id) else { return nil }
+    let id = caseless(id)
+    return WorkItems.validId(id) ? id : nil
+  }
+
+  private func caseless(_ id: String) -> String { item.idIgnoresCase ? id.lowercased() : id }
+
+  /// The rows of the list tool's answer, or nil when it holds no list where `list.rows` says.
+  public func rows(in answer: JSON) -> [JSON]? {
+    list.rows.paths.lazy.compactMap { $0.value(in: answer)?.array }.first
+  }
+
+  /// The items in the manifest's own order, which `WorkItems.ranked` keeps within a rank.
+  public func sorted(_ items: [WorkItem]) -> [WorkItem] {
+    guard item.newestFirst else { return items }
+    let dated: [(item: WorkItem, at: Int64)] = items.map {
+      ($0, $0.createdAt.flatMap(GitHubEventStream.milliseconds) ?? 0)
     }
+    let sorted = dated.sorted { a, b in
+      if a.at != b.at { return a.at > b.at }
+      return a.item.id < b.item.id
+    }
+    return sorted.map(\.item)
+  }
+
+  /// The item with the title that names its session and its branch. A second call can drop a second prefix.
+  public func named(_ item: WorkItem) -> WorkItem {
+    guard self.item.plainTitle else { return item }
+    var named = item
+    named.title = ConventionalCommit.plainTitle(item.title)
+    return named
+  }
+
+  /// The item of one row, cleaned as sbd cleans every item, or nil when the row has no id that can name an item. A row
+  /// without a title gets its id as the title. `settings` holds the values that `filled(_:)` gives.
+  public func item(from row: JSON, settings: [String: String] = [:]) -> WorkItem? {
+    guard let id = item.id.text(in: row).flatMap(itemId) else { return nil }
+    let values = Self.values(id: id, item: nil, settings: settings)
+    return item(id: id) { $0.text(in: row, values) }
+  }
+
+  /// `read` gives the text of each place.
+  private func item(id: String, _ read: (TextValue) -> String?) -> WorkItem? {
+    let rank = item.rank.flatMap { rank in read(rank.value).flatMap(rank.order.firstIndex) }
+    let section = item.section.flatMap { section in read(section.value).map { section.titles[$0] ?? $0 } }
     return WorkItems.cleaned(
       WorkItem(
-        source: self.id, id: id, title: item.title.text(in: row) ?? id, url: item.url?.text(in: row),
-        caption: item.caption.compactMap { $0.text(in: row) },
-        badges: item.badges.compactMap { badge in
-          badge.value.text(in: row).map { .init(text: $0, tone: badge.tones[$0] ?? .neutral) }
-        },
-        status: item.status?.text(in: row), section: section, rank: rank, repo: item.repo?.text(in: row),
-        createdAt: item.createdAt?.text(in: row), updatedAt: item.updatedAt?.text(in: row)))
+        source: self.id, id: id, title: read(item.title) ?? id, url: item.url.flatMap(read),
+        caption: item.caption.compactMap(read), badges: badges(read).compactMap { $0 },
+        status: item.status.flatMap(read), section: section, rank: rank, repo: item.repo.flatMap(read),
+        createdAt: item.createdAt.flatMap(read), updatedAt: item.updatedAt.flatMap(read)))
   }
 
-  /// The detail in the detail tool's answer. `cached` is the item's row, which fills what the answer doesn't say. It
-  /// throws when the answer has the id of another item, and when neither names the item.
-  public func detail(id: String, answer: JSON, cached: WorkItem?) throws -> WorkItemDetail {
-    let named = self.item.id.text(in: answer)
+  private func badges(_ read: (TextValue) -> String?) -> [WorkItem.Badge?] {
+    item.badges.map { badge in read(badge.value).map { .init(text: $0, tone: badge.tones[$0] ?? .neutral) } }
+  }
+
+  /// The detail in the detail tool's answer. `cached` is the item's row, which fills what the answer doesn't say. A
+  /// template says nothing about the item, so the row wins over it too. It throws when the answer has the id of another
+  /// item, and when neither names the item. `settings` holds the values that `filled(_:)` gives.
+  public func detail(
+    id: String, answer: JSON, cached: WorkItem?, settings: [String: String] = [:]
+  ) throws -> WorkItemDetail {
+    let answered = self.item.id.text(in: answer)
     if namesAnother(than: id, in: answer) {
       throw APIError("\(self.id) answered another item for \(id)")
     }
+    let unnamed = APIError("\(self.id)'s answer for \(id) doesn't name the item")
     // Without an id in the answer, only the row shows that the item exists.
-    guard named != nil || cached != nil, var item = self.item(from: answer, id: named ?? id) else {
-      throw APIError("\(self.id)'s answer for \(id) doesn't name the item")
+    guard answered != nil || cached != nil, let own = itemId(answered ?? id) else { throw unnamed }
+    let values = Self.values(id: own, item: nil, settings: settings)
+    let read = { (value: TextValue) in value.text(in: answer, values) }
+    let said = { (value: TextValue) in
+      value.find(in: answer, values).flatMap { $0.isTemplate ? nil : $0.text }
     }
+    guard var item = self.item(id: own, cached == nil ? read : said) else { throw unnamed }
     if let cached {
-      if self.item.title.text(in: answer) == nil { item.title = cached.title }
+      if said(self.item.title) == nil { item.title = cached.title }
       item.url = item.url ?? cached.url
       item.repo = item.repo ?? cached.repo
       item.status = item.status ?? cached.status
@@ -571,40 +674,64 @@ extension ExtensionManifest {
       item.rank = item.rank ?? cached.rank
       item.createdAt = item.createdAt ?? cached.createdAt
       item.updatedAt = item.updatedAt ?? cached.updatedAt
-      // Each entry is one path's value, so the shorter list lacks a value that the other one has.
-      if item.caption.count < cached.caption.count { item.caption = cached.caption }
-      if item.badges.count < cached.badges.count { item.badges = cached.badges }
+      item.caption = Self.filled(self.item.caption.map(said), from: cached.caption)
+      item.badges = Self.filled(badges(said), from: cached.badges)
+      item = WorkItems.cleaned(item) ?? item
     }
-    return WorkItemDetail(
-      item: item,
-      fields: detail?.fields.compactMap { field in
-        field.value.text(in: answer).map { .init(label: field.label, value: $0) }
-      } ?? [],
-      body: detail?.body?.text(in: answer), holder: holder(in: answer))
+    var detail = detail(of: item)
+    detail.fields =
+      self.detail?.fields.compactMap { field in
+        read(field.value).map { .init(label: field.label, value: $0) }
+      } ?? []
+    detail.body = self.detail?.body.flatMap(read)
+    detail.holder = holder(in: answer, values)
+    return detail
   }
 
-  func holder(in answer: JSON) -> WorkItemHolder? {
-    guard let holder = detail?.holder, let name = holder.name.text(in: answer), !name.isEmpty else { return nil }
+  /// The detail that the item's row alone gives.
+  public func detail(of item: WorkItem) -> WorkItemDetail {
+    WorkItemDetail(item: item, heading: self.item.plainTitle ? named(item).title : nil)
+  }
+
+  /// The entries of the answer, with the gaps filled from the row. A row that lacks a value itself doesn't say which
+  /// entry each of its values is, so then the longer list counts.
+  private static func filled<Entry>(_ said: [Entry?], from cached: [Entry]) -> [Entry] {
+    if said.count == cached.count { return zip(said, cached).map { $0 ?? $1 } }
+    let given = said.compactMap { $0 }
+    return given.count < cached.count ? cached : given
+  }
+
+  /// `values` has the values of the placeholders of a text value.
+  func holder(in answer: JSON, _ values: [String: String]) -> WorkItemHolder? {
+    guard let holder = detail?.holder, let name = holder.name.text(in: answer, values), !name.isEmpty else {
+      return nil
+    }
     if let when = holder.when, when.path.text(in: answer) != when.equals { return nil }
-    return WorkItemHolder(name: name, since: holder.since?.text(in: answer))
+    return WorkItemHolder(name: name, since: holder.since?.text(in: answer, values))
   }
 
   /// Whether the answer has an id that isn't `id`. An answer without an id can still be about the item.
   func namesAnother(than id: String, in answer: JSON) -> Bool {
-    (item.id.value(in: answer) ?? .null) != .null && item.id.text(in: answer) != id
+    (item.id.value(in: answer) ?? .null) != .null && item.id.text(in: answer).map(caseless) != caseless(id)
   }
 
   // MARK: Templates
 
-  /// The values of the placeholders for a call about the item. `item` is nil for an item that sbd has no row of, and
-  /// only its id then has a value.
+  /// The values of the placeholders for a call about the item. `item` is what `named(_:)` gives. It is nil for an item
+  /// that sbd has no row of, and only its id then has a value.
   public static func values(id: String, item: WorkItem?, settings: [String: String]) -> [String: String] {
     var values = self.values(settings: settings)
     values["item.id"] = id
+    values["item.shortId"] = shortId(id)
     values["item.slug"] = item.map(WorkItems.titleSlug)
     values["item.url"] = item?.url
     values["item.repo"] = item?.repo
     return values
+  }
+
+  /// The last 12 ASCII letters and digits of the id, in lowercase.
+  public static func shortId(_ id: String) -> String {
+    String(id.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.suffix(12)).lowercased()
   }
 
   public static func values(settings: [String: String]) -> [String: String] {
@@ -618,8 +745,11 @@ extension ExtensionManifest {
 
   /// The headers of a request, filled in. It leaves out a header that names an optional setting without a value. It
   /// throws when a required setting has none, and when a value would hold a character that a header can't.
+  ///
+  /// `values` can be a link's own, from before an update gave an optional setting its default. The start then sent no
+  /// such header, so the later calls leave it out too.
   public func headers(isRead: Bool, _ values: [String: String]) throws -> [String: String] {
-    let required = Known(settings).required
+    let required = Set(settings.filter { !$0.optional }.map { "setting.\($0.key)" })
     var filled: [String: String] = [:]
     for (name, template) in requests.headers.merging(isRead ? requests.readHeaders : [:], uniquingKeysWith: { $1 })
       .sorted(by: { $0.key < $1.key })
@@ -643,13 +773,20 @@ extension ExtensionManifest {
   /// digits. A branch whose last part would start with a digit gets the source's id in front, because
   /// `Issues.branchNumber` reads such a number as an issue.
   public func branch(for item: WorkItem, prefix: String) -> String? {
-    let values = Self.values(id: item.id, item: item, settings: [:]).merging(["item.url": "", "item.repo": ""]) {
+    let values = Self.values(id: item.id, item: named(item), settings: [:]).merging(["item.url": "", "item.repo": ""]) {
       a, _ in a
     }
     guard let branch, let text = try? ManifestTemplate.expand(branch, values) else { return nil }
     let slug = Followup.slug(text, max: 80)
     guard let first = slug.first else { return nil }
     return prefix + (first.isNumber ? "\(id)-\(slug)" : slug)
+  }
+
+  /// The name of a session on the item. `branch` is its branch without the prefix, which names the session when
+  /// `item.plainTitle` is set and the title has no ASCII letters or digits.
+  public func sessionName(for item: WorkItem, branch: String) -> String {
+    let named = named(item)
+    return self.item.plainTitle && WorkItems.titleSlug(named).isEmpty ? branch : WorkItems.sessionName(for: named)
   }
 
   /// The manifest's own prompt as a preset, or nil when it has none.
@@ -672,6 +809,7 @@ extension ExtensionManifest {
         ExtensionPermissions.Call(use: .link(event), tool: $0.tool, args: $0.args)
       }
     }
+    let defaults = settings.reduce(into: [:]) { $0[$1.key] = $1.defaultValue }
     return ExtensionPermissions(
       server: server.url.absoluteString, keyHeader: server.apiKey?.header, reads: reads,
       writes: actions.map {
@@ -680,7 +818,8 @@ extension ExtensionManifest {
       prompt: prompt, startToken: link?.startToken?.text, linkSources: linkSources, signIn: server.oauth,
       sessionServer: sessionMcp ? true : nil, clientName: requests.clientName,
       headers: requests.headers.isEmpty ? nil : requests.headers,
-      readHeaders: requests.readHeaders.isEmpty ? nil : requests.readHeaders, command: requests.command)
+      readHeaders: requests.readHeaders.isEmpty ? nil : requests.readHeaders, command: requests.command,
+      defaults: defaults.isEmpty ? nil : defaults, hostsMayRead: hostsMayRead ? nil : false)
   }
 }
 
@@ -714,7 +853,7 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
     public var args: JSON
   }
 
-  /// Places in the manifest, such as `item.id`, each with the path or the text that the manifest has there.
+  /// Places in the manifest, such as `item.id`, each with the path, the text, or the JSON that the manifest has there.
   public struct LinkSources: Codable, Equatable, Sendable {
     /// What the link's calls are filled in from.
     public var values: [String: String]
@@ -746,6 +885,10 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   public var readHeaders: [String: String]?
   /// The tool that runs the tools of `reads` and `writes`, or nil when sbd calls them itself.
   public var command: ExtensionManifest.Requests.Command?
+  /// The value of each setting that has one while the user sets none, by the setting's key. nil without one.
+  public var defaults: [String: String]?
+  /// false when a session on a remote host can't read the items, else nil.
+  public var hostsMayRead: Bool?
 
   /// The SHA-256 of the set, as 64 hex digits. The set holds only what the manifest says, because a change in sbd's own
   /// words would ask every user for the approval again.

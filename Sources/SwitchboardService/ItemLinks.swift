@@ -124,11 +124,11 @@ final class ItemLinks: @unchecked Sendable {
 
   // MARK: Start
 
-  /// Throws when sbd still has a record of the item, with the reason why the record stays.
-  func requireNoRecord(of item: String) throws {
-    let link = try service.queue.sync { try service.store.link(source: setup.source, item: item) }
-    guard link != nil else { return }
-    let why = backoffs.withLock { $0[item]?.failure }.map { ": \($0)" } ?? ""
+  /// Throws when sbd still has a record of an item whose id `isItem` takes, with the reason why the record stays.
+  func requireNoRecord(where isItem: (_ id: String) -> Bool) throws {
+    let links = try service.queue.sync { try service.store.links(source: setup.source) }
+    guard let id = links.first(where: { isItem($0.itemId) })?.itemId else { return }
+    let why = backoffs.withLock { $0[id]?.failure }.map { ": \($0)" } ?? ""
     throw APIError(
       "sbd still has to tell \(words.tracker) how its last session on this \(words.item) ended, and tries again on its own\(why)"
     )

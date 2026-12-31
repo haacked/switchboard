@@ -92,12 +92,17 @@ public struct WorkItemDetail: Codable, Equatable, Sendable {
   /// Markdown that anyone with access to the tracker can write, so nothing in it is trusted.
   public var body: String?
   public var holder: WorkItemHolder?
+  /// The title that the detail shows in place of the item's own, or nil for the item's own.
+  public var heading: String?
 
-  public init(item: WorkItem, fields: [Field] = [], body: String? = nil, holder: WorkItemHolder? = nil) {
+  public init(
+    item: WorkItem, fields: [Field] = [], body: String? = nil, holder: WorkItemHolder? = nil, heading: String? = nil
+  ) {
     self.item = item
     self.fields = fields
     self.body = body
     self.holder = holder
+    self.heading = heading
   }
 }
 
@@ -443,13 +448,17 @@ public struct ExtensionInfo: Codable, Equatable, Sendable {
     public var optional: Bool
     /// The value, or nil for a secret and for a setting without one.
     public var value: String?
+    /// Whether the user gave the setting a value.
     public var isSet: Bool
     /// Whether sbd couldn't read from the Keychain if the secret is there. `isSet` is then false. nil is the same as
     /// false.
     public var isUnknown: Bool?
+    /// Whether `value` is the manifest's default, because the user gave none. nil is the same as false.
+    public var isDefault: Bool?
 
     public init(
-      key: String, label: String, secret: Bool, optional: Bool, value: String?, isSet: Bool, isUnknown: Bool? = nil
+      key: String, label: String, secret: Bool, optional: Bool, value: String?, isSet: Bool, isUnknown: Bool? = nil,
+      isDefault: Bool? = nil
     ) {
       self.key = key
       self.label = label
@@ -458,6 +467,7 @@ public struct ExtensionInfo: Codable, Equatable, Sendable {
       self.value = value
       self.isSet = isSet
       self.isUnknown = isUnknown
+      self.isDefault = isDefault
     }
   }
 
@@ -548,8 +558,8 @@ public enum WorkItems {
   /// The rank, or nil for one that a JSON number can't hold exactly.
   private static func validRank(_ rank: Int) -> Int? { rank.magnitude < UInt(JSON.idLimit) ? rank : nil }
 
-  /// The detail with its item, fields, body, and holder cleaned as `cleaned(_:)` cleans an item, or nil when the id
-  /// can't name the item.
+  /// The detail with its item, fields, body, holder, and heading cleaned as `cleaned(_:)` cleans an item, or nil when
+  /// the id can't name the item.
   public static func cleaned(_ detail: WorkItemDetail) -> WorkItemDetail? {
     guard let item = cleaned(detail.item) else { return nil }
     return WorkItemDetail(
@@ -561,7 +571,8 @@ public enum WorkItems {
       },
       holder: detail.holder.map {
         WorkItemHolder(name: line($0.name), since: $0.since.map { line($0) }, isYou: $0.isYou)
-      })
+      },
+      heading: detail.heading.map { line($0, max: maxTitle) })
   }
 
   /// The descriptor with its text cleaned as an item's text is, and without each view and action whose id `validId`
@@ -585,11 +596,22 @@ public enum WorkItems {
   /// Whether the id has 1 to 200 characters, none of them a control character, a line break, or invisible, no space
   /// at either end, and its composed form. Swift compares two strings as equal when their composed forms are, so
   /// two valid ids are equal only when their scalars are.
-  public static func validId(_ id: String) -> Bool {
-    (1...maxId).contains(id.unicodeScalars.count)
-      && id.trimmingCharacters(in: .whitespaces) == id
-      && !AlwaysAllow.misleads(id)
-      && id.unicodeScalars.elementsEqual(id.precomposedStringWithCanonicalMapping.unicodeScalars)
+  public static func validId(_ id: String) -> Bool { isPlainLine(id, max: maxId) }
+
+  /// `validId` for a text of up to `max` characters.
+  static func isPlainLine(_ text: String, max: Int) -> Bool {
+    (1...max).contains(text.unicodeScalars.count)
+      && text.trimmingCharacters(in: .whitespaces) == text
+      && !AlwaysAllow.misleads(text)
+      && text.unicodeScalars.elementsEqual(text.precomposedStringWithCanonicalMapping.unicodeScalars)
+  }
+
+  /// Whether the id is 1 to 64 ASCII hex digits and hyphens.
+  static func isHexId(_ id: String) -> Bool {
+    (1...64).contains(id.utf8.count)
+      && id.utf8.allSatisfy {
+        (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0) || $0 == 0x2D
+      }
   }
 
   private static func plainHTTPS(_ url: String) -> Bool {
@@ -617,7 +639,8 @@ public enum WorkItems {
   ///
   /// A preset can also name `{item.id}`, `{item.url}`, and `{item.repo}`, with the same values, and `{item.slug}`,
   /// which holds only letters, digits, and dashes. `extra` has the values of other placeholders. They expand bare, so
-  /// none of them may come from a tracker.
+  /// a value from a tracker may hold only letters, digits, and dashes. Its `item.slug` counts instead of the slug of the
+  /// whole title.
   public static func prompt(
     _ detail: WorkItemDetail, preset: IssuePreset, extra: [String: String] = [:]
   ) -> String {
@@ -637,7 +660,7 @@ public enum WorkItems {
     values["item.id"] = id
     values["item.url"] = values["url"]
     values["item.repo"] = values["repo"] ?? ""
-    values["item.slug"] = titleSlug(item)
+    values["item.slug"] = extra["item.slug"] ?? titleSlug(item)
     values.merge(extra) { own, _ in own }
     var parts = [untrustedNote, opening + ".", preset.expanded(values)]
     if item.url == nil {

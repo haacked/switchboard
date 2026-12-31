@@ -446,12 +446,7 @@ public enum SelfDriving {
   }
 
   /// Whether the id is 1 to 64 ASCII hex digits and hyphens. sbd refuses any other id before it reads the key.
-  public static func isReportId(_ id: String) -> Bool {
-    (1...64).contains(id.utf8.count)
-      && id.utf8.allSatisfy {
-        (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0) || $0 == 0x2D
-      }
-  }
+  public static func isReportId(_ id: String) -> Bool { WorkItems.isHexId(id) }
 
   /// P0 to P4 first, then a missing or unknown priority. Within a priority, newest first, then by id.
   public static func sorted(_ reports: [InboxReport]) -> [InboxReport] {

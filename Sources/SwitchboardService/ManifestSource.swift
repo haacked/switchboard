@@ -30,6 +30,9 @@ final class ManifestSource: WorkItemSource {
   let manifest: ExtensionManifest
   let installed: InstalledExtension
   let isApproved: Bool
+  /// The values of the settings that aren't secret, with the manifest's defaults. Everything that needs a value reads
+  /// this and not `installed`, which holds only what the user set.
+  let settings: [String: String]
   /// The views whose optional settings all have a value.
   private let views: [ExtensionManifest.View]
   private let folder: String
@@ -50,11 +53,13 @@ final class ManifestSource: WorkItemSource {
     self.manifest = manifest
     self.installed = installed
     isApproved = installed.approved == manifest.permissions.hash
-    views = manifest.list.views.filter { $0.needs.allSatisfy { installed.settings[$0] != nil } }
+    let settings = manifest.filled(installed.settings)
+    self.settings = settings
+    views = manifest.list.views.filter { $0.needs.allSatisfy { settings[$0] != nil } }
     self.folder = folder
     self.credential = credential
     self.now = now
-    let digest = Self.digest(manifest, installed.settings)
+    let digest = Self.digest(manifest, settings)
     let saved = (try? Data(contentsOf: URL(fileURLWithPath: Self.cacheFile(folder))))
       .flatMap { try? JSONCoding.decoder.decode(Cache.self, from: $0) }
     state = OSAllocatedUnfairLock(
@@ -86,7 +91,7 @@ final class ManifestSource: WorkItemSource {
   /// few seconds.
   private var blocked: SourceDescriptor.State? {
     if !isApproved { return .needsApproval }
-    let missing = manifest.settings.contains { !$0.secret && !$0.optional && installed.settings[$0.key] == nil }
+    let missing = manifest.settings.contains { !$0.secret && !$0.optional && settings[$0.key] == nil }
     if missing || views.isEmpty { return .needsSettings }
     return credential?.blocked
   }
@@ -291,7 +296,7 @@ final class ManifestSource: WorkItemSource {
   /// server that ignores the offset still ends.
   private func read(_ view: ExtensionManifest.View) throws -> WorkItemList {
     let list = manifest.list
-    let values = ExtensionManifest.values(settings: installed.settings)
+    let values = ExtensionManifest.values(settings: settings)
     let args = try ExtensionManifest.arguments(.object(view.args), values).object ?? [:]
     return try connected(isRead: true, values) { ask in
       var items: [WorkItem] = []
@@ -308,12 +313,14 @@ final class ManifestSource: WorkItemSource {
           args[paging.limit] = .number(Double(size))
         }
         let answer = try ask(list.tool, .object(args))
-        guard let rows = list.rows.value(in: answer)?.array else {
+        guard let rows = manifest.rows(in: answer) else {
           throw APIError("\(manifest.name)'s answer to \(list.tool) has no list where list.rows says")
         }
         total = list.total?.value(in: answer)?.int
         for row in rows.prefix(room) {
-          if let item = manifest.item(from: row), seen.insert(item.id).inserted { items.append(item) }
+          if let item = manifest.item(from: row, settings: settings), seen.insert(item.id).inserted {
+            items.append(item)
+          }
         }
         count += min(rows.count, room)
         let isFull = count >= WorkItems.maxItems
@@ -326,11 +333,16 @@ final class ManifestSource: WorkItemSource {
         throw APIError("no row of \(manifest.name)'s answer to \(list.tool) has an id where item.id says")
       }
       return WorkItemList(
-        source: manifest.id, view: view.id, items: items, total: total.map { max($0, items.count) }, truncated: more)
+        source: manifest.id, view: view.id, items: manifest.sorted(items), total: total.map { max($0, items.count) },
+        truncated: more)
     }
   }
 
   // MARK: One item
+
+  var hostsMayRead: Bool { manifest.hostsMayRead }
+
+  func itemId(_ id: String) -> String? { manifest.itemId(id) }
 
   /// The item's row in the cache, or nil when no view lists it.
   private func cached(_ id: String) -> WorkItem? {
@@ -340,7 +352,7 @@ final class ManifestSource: WorkItemSource {
   }
 
   private func values(for id: String) -> [String: String] {
-    ExtensionManifest.values(id: id, item: cached(id), settings: installed.settings)
+    ExtensionManifest.values(id: id, item: cached(id).map(manifest.named), settings: settings)
   }
 
   func detail(id: String) throws -> WorkItemDetail {
@@ -348,12 +360,12 @@ final class ManifestSource: WorkItemSource {
     guard let detail = manifest.detail else {
       try requireUsable()
       guard let cached else { throw APIError("no item \(id) in \(manifest.id)") }
-      return WorkItemDetail(item: cached)
+      return manifest.detail(of: cached)
     }
     let values = values(for: id)
     let args = try ExtensionManifest.arguments(detail.args, values)
     let answer = try connected(isRead: true, values) { ask in try ask(detail.tool, args) }
-    return try manifest.detail(id: id, answer: answer, cached: cached)
+    return try manifest.detail(id: id, answer: answer, cached: cached, settings: settings)
   }
 
   func perform(action: String, id: String) throws -> JSON {
@@ -373,10 +385,15 @@ final class ManifestSource: WorkItemSource {
   }
 
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan {
-    StartPlan(
-      repo: item.repo,
-      branch: manifest.branch(for: item, prefix: branchPrefix) ?? WorkItems.branch(for: item, prefix: branchPrefix),
-      name: WorkItems.sessionName(for: item), preset: manifest.preset,
-      promptValues: ExtensionManifest.values(settings: installed.settings))
+    let named = manifest.named(item)
+    let branch = manifest.branch(for: item, prefix: branchPrefix) ?? WorkItems.branch(for: named, prefix: branchPrefix)
+    // These two hold only letters, digits, and dashes, so a prompt can have them outside its fences.
+    let own = ExtensionManifest.values(id: item.id, item: named, settings: [:])
+      .filter { ["item.slug", "item.shortId"].contains($0.key) }
+    return StartPlan(
+      repo: item.repo, branch: branch,
+      name: manifest.sessionName(for: item, branch: String(branch.dropFirst(branchPrefix.count))),
+      preset: manifest.preset,
+      promptValues: ExtensionManifest.values(settings: settings).merging(own) { $1 })
   }
 }

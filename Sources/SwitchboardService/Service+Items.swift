@@ -103,20 +103,22 @@ extension Service {
   /// The source and the id that the request names. Every later comparison of the id relies on `validId`.
   private func itemNamed(_ args: JSON, for origin: RequestOrigin) throws -> (any WorkItemSource, String) {
     let source = try itemSource(args, for: origin)
-    guard let id = args["id"]?.string, WorkItems.validId(id) else {
+    guard let asked = args["id"]?.string, WorkItems.validId(asked), let id = source.itemId(asked) else {
       throw APIError("name an item by its id, as its source lists it")
     }
     return (source, id)
   }
 
   /// The session that works on each of the source's items, by the item's id, among the sessions that `origin` may
-  /// read. A host would otherwise learn the ids of sessions on this Mac. It runs on the state queue.
+  /// read. A host would otherwise learn the ids of sessions on this Mac. A session can hold another spelling of an id
+  /// from before an update, so each id is as the source lists it now. It runs on the state queue.
   private func itemSessions(_ source: String, for origin: RequestOrigin) -> [String: String] {
     let readable = { (id: String) in self.entries[id].map { origin.reaches($0.session.siteKey) } ?? false }
-    let linked = allItemSources[source]?.sessions { summaries(for: origin).filter { readable($0.id) } } ?? [:]
+    let from = allItemSources[source]
+    let linked = from?.sessions { summaries(for: origin).filter { readable($0.id) } } ?? [:]
     return entries.values.reduce(into: linked) { found, e in
       guard let item = e.session.item, item.source == source, readable(e.session.id) else { return }
-      found[item.id] = e.session.id
+      found[from?.itemId(item.id) ?? item.id] = e.session.id
     }
   }
 
@@ -245,7 +247,9 @@ extension Service {
   /// The session that works on the item. Any session that sbd still holds counts, also a paused, stopped, or done
   /// one, because its branch still exists. It runs on the state queue.
   func sessionWorking(onItem id: String, of source: String) -> String? {
-    itemSessions(source, for: .mac)[id]
+    // Sessions from before an update can hold two spellings of one id, and each one's link asks with its own.
+    entries.values.first { $0.session.item?.value.names(source, id) == true }?.session.id
+      ?? itemSessions(source, for: .mac)[allItemSources[source]?.itemId(id) ?? id]
   }
 
   /// `items-start`: makes a worktree and a session on the item. Unless the source starts its own sessions, the session
@@ -295,7 +299,7 @@ extension Service {
       noun: "item", on: target)
     // The checks of the link come before the wait for a host, because that wait can start a stopped devbox.
     let link = try source.newLink(for: detail.item, plan)
-    if link != nil { try links(of: sourceId)?.requireNoRecord(of: id) }
+    if link != nil { try links(of: sourceId)?.requireNoRecord { source.itemId($0) == id } }
     // Two ids can have one slug and so one branch. One start on a branch runs at a time, so the check that the
     // branch is free holds until the worktree exists. An item's key has one line break, so the keys never meet.
     return try itemSlots.hold(

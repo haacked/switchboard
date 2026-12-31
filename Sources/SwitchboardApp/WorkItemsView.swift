@@ -455,7 +455,7 @@ struct WorkItemDetailPane: View {
     let state = model.itemState(item)
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: 6) {
-        Text(verbatim: item.title).font(.title3.bold()).lineLimit(4).textSelection(.enabled)
+        Text(verbatim: state.detail?.heading ?? item.title).font(.title3.bold()).lineLimit(4).textSelection(.enabled)
         if !item.badges.isEmpty {
           ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Spacing.xSmall) {

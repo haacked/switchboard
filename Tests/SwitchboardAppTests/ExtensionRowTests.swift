@@ -118,6 +118,29 @@ import Testing
     #expect(!form.clears("token") && form.values.isEmpty)
   }
 
+  /// The field stays empty, so an edit of another setting never saves the default as the user's own value.
+  @Test func aDefaultShowsAsThePromptOfAnEmptyField() {
+    let setting = { (value: String?, isDefault: Bool?) in
+      ExtensionInfo.Setting(
+        key: "app", label: "App", secret: false, optional: false, value: value,
+        isSet: value != nil && isDefault != true, isDefault: isDefault)
+    }
+    var form = ExtensionSettingsForm([setting("https://app.example.com", true)])
+
+    #expect(form.text(of: "app") == "" && form.prompt("app") == "https://app.example.com")
+    #expect(form.defaultCaption("app")?.contains("default") == true)
+    form.setText(" ", of: "app")
+    #expect(form.values.isEmpty)
+    form.setText("https://b.example.com", of: "app")
+    #expect(form.values == ["app": "https://b.example.com"] && form.defaultCaption("app") == nil)
+
+    form.load([setting("https://b.example.com", nil)])
+    #expect(form.text(of: "app") == "https://b.example.com" && form.defaultCaption("app") == nil)
+    form.setText("", of: "app")
+    #expect(form.values == ["app": .null], "sbd then uses the default again")
+    #expect(ExtensionSettingsForm([setting(nil, nil)]).prompt("app") == "Required")
+  }
+
   // MARK: A marketplace's entry
 
   /// The entry has version b. sbd refuses an install over a local file or over another marketplace's extension. GitHub

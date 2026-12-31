@@ -15,6 +15,8 @@ extension ExtensionPermissions {
     /// An entry of `LinkSources`.
     case source(place: String, value: String)
     case prompt(String)
+    case defaultValue(setting: String, value: String)
+    case hiddenFromHosts
 
     /// Compares what `hash` covers. The `==` of the values calls -0 and 0 equal, and two encodings of one letter with
     /// an accent, although the hash tells them apart.
@@ -48,6 +50,8 @@ extension ExtensionPermissions {
         "the value at \(path) in the first answer when an item is started or taken over"
       case .source(let place, let value): "\(place): \(value)"
       case .prompt(let prompt): prompt
+      case .defaultValue(let setting, let value): "\(setting): \(value)"
+      case .hiddenFromHosts: "a session on a remote host can't read its items"
       }
     }
   }
@@ -61,10 +65,10 @@ extension ExtensionPermissions {
     fileprivate var lines: [String] {
       switch rows.first {
       case nil: return [empty.map { "\(title): \($0)" } ?? "\(title):"]
-      case .server, .signIn, .clientName, .command, .sessionServer, .startToken:
+      case .server, .signIn, .clientName, .command, .sessionServer, .startToken, .hiddenFromHosts:
         return rows.map { "\(title): \($0.text)" }
       case .prompt(let prompt): return ["\(title):"] + prompt.split(separator: "\n").map { "  \($0)" }
-      case .header, .call, .source: return ["\(title):"] + rows.map { "  \($0.text)" }
+      case .header, .call, .source, .defaultValue: return ["\(title):"] + rows.map { "  \($0.text)" }
       }
     }
   }
@@ -96,6 +100,13 @@ extension ExtensionPermissions {
     ]
     if sessionServer == true {
       sections.append(Section(title: "sessions", rows: [.sessionServer(signsIn: signIn != nil)]))
+    }
+    if hostsMayRead == false { sections.append(Section(title: "hosts", rows: [.hiddenFromHosts])) }
+    if let defaults {
+      sections.append(
+        Section(
+          title: "values of settings that you leave empty",
+          rows: defaults.sorted { $0.key < $1.key }.map { .defaultValue(setting: $0.key, value: $0.value) }))
     }
     if let startToken { sections.append(Section(title: "{link.token}", rows: [.startToken(startToken)])) }
     if let linkSources {

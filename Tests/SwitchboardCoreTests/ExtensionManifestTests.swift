@@ -116,6 +116,14 @@ private let row: JSON = [
   "changed": "2026-12-02T10:00:00Z", "labels": ["hinge", "paint"], "priority": "high",
 ]
 
+/// The manifests and the row above, for the suites in other files.
+enum ManifestSamples {
+  static let full = fullManifest
+  static let small = smallManifest
+  static let linked = linkedManifest
+  static let ticket = row
+}
+
 private func decode(_ json: JSON, allowLoopback: Bool = false) throws -> ExtensionManifest {
   try ExtensionManifest(text: json.text, allowLoopback: allowLoopback)
 }
@@ -134,7 +142,7 @@ enum ManifestStep: Sendable, ExpressibleByStringLiteral, ExpressibleByIntegerLit
 extension JSON {
   /// The value with the one at `path` replaced, or removed for nil. An index equal to the array's count appends. A
   /// path that names no place changes nothing.
-  fileprivate func replacing(_ path: [ManifestStep], with value: JSON?) -> JSON {
+  func replacing(_ path: [ManifestStep], with value: JSON?) -> JSON {
     guard let step = path.first else { return value ?? self }
     let rest = Array(path.dropFirst())
     switch (step, self) {
@@ -931,7 +939,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
   }
 
   var allowed: Set<String> {
-    let item: Set = ["item.id", "item.slug", "item.url", "item.repo"]
+    let item: Set = ["item.id", "item.shortId", "item.slug", "item.url", "item.repo"]
     let linkStart = item.union(["setting.team", "session.name", "session.branch"])
     return switch self {
     case .listArgs, .viewArgs: ["setting.team"]
@@ -1382,7 +1390,18 @@ enum TemplatePlace: String, CaseIterable, Sendable {
       in: linkedManifest.replacing(["link", "startToken"], with: nil)),
     .init("another start token", ["link", "startToken"], "$.claim.key", in: linkedManifest),
     .init("no start token", ["link", "startToken"], nil, in: linkedManifest),
+    .init("hidden from hosts", ["hostsMayRead"], false),
+    .init("shown to hosts again", ["hostsMayRead"], nil, in: hiddenFromHosts),
+    .init("a new default", ["settings", 0, "default"], "infra"),
+    .init("another default", ["settings", 0, "default"], "ops", in: withDefault),
+    .init("no default", ["settings", 0, "default"], nil, in: withDefault),
+    .init("a default that nothing uses", ["settings", 1, "default"], "north", in: unusedRegion),
   ]
+
+  private static let unusedRegion = fullManifest.replacing(["list", "views", 1], with: nil)
+  private static let hiddenFromHosts = fullManifest.replacing(["hostsMayRead"], with: false)
+  /// The list and a header use the setting.
+  private static let withDefault = transportManifest.replacing(["settings", 0, "default"], with: "infra")
 
   static let linkChanges: [ManifestChange] = linkEvents.flatMap { event -> [ManifestChange] in
     let calls: [ManifestStep] = ["link", .key(event)]
@@ -1447,7 +1466,44 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("an empty oauth object", ["server", "oauth"], [:], in: bareOAuthManifest),
     .init("the version with a link", ["version"], "2.0.0", in: linkedManifest),
     .init("the name with a link", ["name"], "Acme Tickets", in: linkedManifest),
+    .init("hostsMayRead true", ["hostsMayRead"], true),
+    .init("ids in any case without a link", ["item", "idIgnoresCase"], true),
+    .init("plain titles without a link", ["item", "plainTitle"], true),
+    .init("ids in one case with a link", ["item", "idIgnoresCase"], false, in: linkedManifest),
+    .init("whole titles with a link", ["item", "plainTitle"], false, in: linkedManifest),
+    .init("another form of the title", ["item", "title"], ["$.summary", ["text": "No title"]]),
+    .init("another form of the rows", ["list", "rows"], ["$.tickets", "$"]),
   ]
+
+  /// A manifest whose setting `team` one place uses.
+  static let defaultUses: [ManifestChange] = {
+    let base = smallManifest.replacing(["settings"], with: [["key": "team", "label": "Team", "type": "string"]])
+    let args: JSON = ["team": "{setting.team}"]
+    let detail: JSON = ["tool": "get_ticket", "args": args]
+    let action: JSON = ["id": "close", "title": "Close", "tool": "close_ticket", "args": args]
+    return [
+      ManifestChange("a list argument", ["list", "args"], args, in: base),
+      ManifestChange("a view's argument", ["list", "views", 0, "args"], args, in: base),
+      ManifestChange("a detail argument", ["detail"], detail, in: base),
+      ManifestChange("an action's argument", ["actions"], [action], in: base),
+      ManifestChange("a header", ["server", "headers"], ["X-Team": "team {setting.team}"], in: base),
+      ManifestChange("a header of reads", ["server", "readHeaders"], ["X-Team": "{setting.team}"], in: base),
+      ManifestChange(
+        "a link's argument", ["link"], ["pullRequest": [["tool": "note_ticket", "args": args]]], in: base),
+    ]
+  }()
+
+  /// The user approves what sbd sends, and sbd sends the default while the user sets no value.
+  @Test(arguments: defaultUses)
+  func theHashCoversADefaultThatACallOrAHeaderUses(_ use: ManifestChange) throws {
+    let plain = try use.manifest()
+    let infra = plain.replacing(["settings", 0, "default"], with: "infra")
+    let ops = plain.replacing(["settings", 0, "default"], with: "ops")
+
+    #expect(try Set([plain, infra, ops].map(hash)).count == 3)
+    let lines = try decode(infra).permissions.lines
+    #expect(lines.contains { $0.contains("team") && $0.contains("infra") }, "\(lines)")
+  }
 
   @Test(arguments: otherChanges)
   func theHashStaysForAChangeThatGrantsNothing(_ change: ManifestChange) throws {
@@ -1467,6 +1523,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
   @Test(arguments: [
     Named("without a link", fullManifest), Named("with a link", linkedManifest),
     Named("with headers, a client name, and a command", transportManifest),
+    Named("with a default", withDefault), Named("hidden from hosts", hiddenFromHosts),
   ])
   func permissionsKeepTheirHashThroughJSON(_ manifest: Named<JSON>) throws {
     let permissions = try decode(manifest.value).permissions
@@ -1724,11 +1781,33 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("the condition's value", ["detail", "holder", "when", "equals"], "open", in: linkedManifest),
     .init("no condition", ["detail", "holder", "when"], nil, in: linkedManifest),
     .init("the status", ["item", "status"], "$.phase", in: linkedManifest),
+    .init("ids in any case", ["item", "idIgnoresCase"], true, in: linkedManifest),
+    .init("plain titles", ["item", "plainTitle"], true, in: linkedManifest),
     .init("the holder's name before a start", ["detail", "holder", "name"], "$.reporter", in: takingOnly),
     .init("no holder before a start", ["detail", "holder"], nil, in: takingOnly),
     .init(
       "no holder before a takeover", ["detail", "holder"], nil,
       in: takingOnly.replacing(["link", "start"], with: nil)),
+    .init("one more place for the rows", ["list", "rows"], ["$.tickets", "$"], in: using("pr.url")),
+    .init("one more path of the title", ["item", "title"], ["$.summary", "$.headline"], in: using("item.slug")),
+    .init(
+      "the order of the title's paths", ["item", "title"], ["$.headline", "$.summary"],
+      in: using("session.name").replacing(["item", "title"], with: ["$.summary", "$.headline"])),
+    .init("the title as a join", ["item", "title"], ["join": ["$.summary"], "with": " "], in: using("item.slug")),
+    .init(
+      "the separator of a join", ["item", "title", "with"], "-",
+      in: using("item.slug").replacing(["item", "title"], with: ["join": ["$.key", "$.summary"], "with": " "])),
+    .init(
+      "a text in place of the url", ["item", "url"], ["text": "https://tickets.example.com/{item.id}"],
+      in: using("item.url")),
+    .init("one more path of the repo", ["item", "repo"], ["$.project.repo", "$.repo"], in: using("item.repo")),
+    .init("one more path of the status", ["item", "status"], ["$.state", "$.phase"], in: linkedManifest),
+    .init(
+      "one more path of the holder's name", ["detail", "holder", "name"], ["$.owner", "$.reporter"],
+      in: linkedManifest),
+    .init(
+      "one more path of the holder's time", ["detail", "holder", "since"], ["$.ownedAt", "$.changed"],
+      in: linkedManifest),
   ]
 
   @Test(arguments: sourceChanges)

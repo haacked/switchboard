@@ -25,6 +25,8 @@ protocol WorkItemSource: ItemLinkSource {
   var descriptor: SourceDescriptor { get }
   /// Whether a session on a remote host may read the source. A host that may not gets the answer for an unknown source.
   var hostsMayRead: Bool { get }
+  /// The id as the source lists it, or nil when it can't name one of the source's items. It waits on nothing.
+  func itemId(_ id: String) -> String?
   /// Every item of the view from the cache. It never waits on the tracker. The view is one of the descriptor's.
   func list(view: String) -> WorkItemList
   /// Reads the tracker into the cache, unless the last read is younger than `ms`. The read can change the
@@ -63,7 +65,9 @@ struct StartPlan: Equatable {
   var name: String
   /// The source's own prompt, which a start that names no preset uses.
   var preset: IssuePreset?
-  /// The values of the placeholders that only this source has, such as `setting.team`. The user wrote them.
+  /// The values of the placeholders that only this source has, such as `setting.team`, and its own `item.slug`. They
+  /// go into the prompt without a fence, so only the user and the manifest write them, or they hold only letters,
+  /// digits, and dashes.
   var promptValues: [String: String] = [:]
 }
 
@@ -142,6 +146,8 @@ extension WorkItemSource {
   func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink? { nil }
 
   var hostsMayRead: Bool { true }
+
+  func itemId(_ id: String) -> String? { id }
 
   func sessions(_ summaries: () -> [SessionSummary]) -> [String: String] { [:] }
 

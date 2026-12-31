@@ -86,6 +86,8 @@ extension ExtensionManifest {
       $0.formUnion($1.placeholders)
     }
     var values = ["list.rows": list.rows.text, "item.id": item.id.text]
+    if item.idIgnoresCase { values["item.idIgnoresCase"] = "true" }
+    if item.plainTitle { values["item.plainTitle"] = "true" }
     if used.contains("session.branch"), let branch {
       values["start.branch"] = branch
       used.formUnion(ManifestTemplate.placeholders(in: branch))
@@ -112,14 +114,22 @@ extension ExtensionManifest {
 
   /// How the item reads in the detail tool's answer: its holder's name and `since`, and its status, as text. Two equal
   /// marks mean that nobody changed the three. It is nil when the answer names another item, when it holds neither a
-  /// holder nor a status, and when one of the values that the mark reads isn't text, a number, or a boolean.
-  public func mark(id: String, answer: JSON) -> String? {
-    let read = [detail?.holder?.name, detail?.holder?.since, detail?.holder?.when?.path, item.status, item.id]
-    guard !namesAnother(than: id, in: answer), !read.contains(where: { $0?.isUnreadable(in: answer) ?? false })
+  /// holder nor a status, and when one of the values that the mark reads isn't text, a number, or a boolean. It is also
+  /// nil for a holder whose name comes from a template, because two holders would then read alike. A status from a
+  /// template doesn't count as one that the answer holds. `values` fills in the templates.
+  public func mark(id: String, answer: JSON, values: [String: String] = [:]) -> String? {
+    let read = [detail?.holder?.name, detail?.holder?.since, item.status].compactMap { $0 }
+    let paths = [detail?.holder?.when?.path, item.id].compactMap { $0 }
+    guard !namesAnother(than: id, in: answer), !paths.contains(where: { $0.isUnreadable(in: answer) }),
+      !read.contains(where: { $0.isUnreadable(in: answer, values) })
     else { return nil }
-    let holder = holder(in: answer)
-    let status = item.status?.text(in: answer)
-    guard holder != nil || !(status ?? "").isEmpty else { return nil }
-    return JSON.array([holder?.name, holder?.since, status].map { $0.map(JSON.string) ?? .null }).text
+    let holder = holder(in: answer, values)
+    let status = item.status?.find(in: answer, values)
+    if holder != nil {
+      guard detail?.holder?.name.find(in: answer, values)?.isTemplate == false else { return nil }
+    } else {
+      guard let status, !status.isTemplate, !status.text.isEmpty else { return nil }
+    }
+    return JSON.array([holder?.name, holder?.since, status?.text].map { $0.map(JSON.string) ?? .null }).text
   }
 }

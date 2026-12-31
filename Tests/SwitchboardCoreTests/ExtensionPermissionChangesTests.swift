@@ -12,6 +12,8 @@ private let clientName = "client name"
 private let headers = "headers of every request"
 private let readHeaders = "headers of every read"
 private let command = "command tool"
+private let defaults = "values of settings that you leave empty"
+private let hosts = "hosts"
 
 private func action(_ title: String, _ tool: String, confirmed: Bool = false) -> ExtensionPermissions.Call {
   .init(use: .action(title: title, confirmed: confirmed), tool: tool, args: ["key": "{item.id}"])
@@ -85,6 +87,8 @@ private func expectOnlyRows(
     case ("item", "status"): return [linkChecks]
     case ("item", _): return [linkValues]
     case ("sessionMcp", _): return ["sessions"]
+    case ("settings", _): return [defaults]
+    case ("hostsMayRead", _): return [hosts]
     case ("link", "startToken"): return ["{link.token}"]
     case ("link", nil): return [writes, "{link.token}", linkValues, linkChecks]
     default: return nil

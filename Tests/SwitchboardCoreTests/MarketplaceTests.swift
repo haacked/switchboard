@@ -136,8 +136,8 @@ private func read(_ json: JSON) throws -> MarketplaceFile { try MarketplaceFile(
     let manifest = try ExtensionManifest(text: try #require(examples.manifests["acme.bugs"]))
     let answer = try #require(examples.toolAnswers.first)
 
-    let rows = try #require(manifest.list.rows.value(in: answer)?.array)
-    let items = rows.compactMap(manifest.item)
+    let rows = try #require(manifest.rows(in: answer))
+    let items = rows.compactMap { manifest.item(from: $0) }
 
     #expect(examples.toolAnswers.count == 1)
     #expect(!rows.isEmpty && items.count == rows.count)

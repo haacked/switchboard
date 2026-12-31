@@ -1257,3 +1257,161 @@ enum StartLeftover: CaseIterable, Sendable {
     }
   }
 }
+
+// MARK: - What a manifest says about ids and hosts
+
+/// A credential that works and counts the reads of the Keychain.
+private final class CountingCredential: ExtensionCredential {
+  private let count = OSAllocatedUnfairLock(initialState: 0)
+
+  var loads: Int { count.withLock { $0 } }
+  var blocked: SourceDescriptor.State? { nil }
+  var isSet: Bool { true }
+  var isUnknown: Bool { false }
+  var signIn: SignInProgress? { nil }
+  func load() { count.withLock { $0 += 1 } }
+  func header() throws -> (name: String, value: String, secret: String) { ("X-Acme-Key", "tok_FAKE", "tok_FAKE") }
+  func rejected(_ secret: String, afterRetry: Bool) -> Bool { false }
+}
+
+@Suite struct ItemsManifestServiceTests {
+  /// A service with the approved source of the manifest. Port 1 refuses every connection. The manifest has no detail
+  /// tool, so a request for an item that no row names answers "no item" without a call.
+  private func withTickets(
+    item: [String: JSON] = [:], _ changes: [String: JSON] = [:], sessions: [Session] = [],
+    _ body: (Service, CountingCredential) throws -> Void
+  ) throws {
+    let credential = CountingCredential()
+    let base: [String: JSON] = [
+      "server": ["transport": "http", "url": "http://127.0.0.1:1/mcp", "auth": "none"],
+      "item": .object(["id": "$.key", "title": "$.name"].merging(item) { $1 }),
+      "actions": [["id": "close", "title": "Close", "tool": "close_ticket", "args": ["key": "{item.id}"]]],
+    ]
+    let json = SampleExtension.json(base.merging(changes) { $1 })
+    let manifest = try ExtensionManifest(text: json.text, allowLoopback: true)
+    let source = ManifestSource(
+      manifest, InstalledExtension(approved: manifest.permissions.hash), folder: "/nonexistent/acme.tickets",
+      credential: credential)
+    try withItems(sessions: sessions) { service, _ in
+      service.queue.sync { service.itemSources = [SampleExtension.id: source] }
+      try body(service, credential)
+    }
+  }
+
+  private static func args(_ id: String) -> [String: JSON] {
+    ["source": .string(SampleExtension.id), "id": .string(id), "action": "close"]
+  }
+
+  // MARK: Hosts
+
+  /// A host must not learn that the source exists, so it gets the answer for an unknown one.
+  @Test(arguments: ["items", "item"])
+  func aHostGetsNothingFromAHiddenSource(_ op: String) throws {
+    try withTickets(["hostsMayRead": false]) { service, credential in
+      var unknown = Self.args("T-1")
+      unknown["source"] = "acme.nope"
+
+      let hidden = ask(service, op, Self.args("T-1"), from: mini, caller: .client(pid: nil))
+      let missing = ask(service, op, unknown, from: mini, caller: .client(pid: nil))
+
+      #expect(!hidden.ok)
+      #expect(
+        hidden.error == missing.error?.replacingOccurrences(of: "acme.nope", with: SampleExtension.id),
+        "\(hidden.error ?? "ok")")
+      #expect(credential.loads == 0)
+    }
+  }
+
+  @Test(arguments: [(nil, true), (true, true), (false, false)] as [(JSON?, Bool)])
+  func onlyAManifestThatSaysSoHidesItsSourceFromHosts(_ value: JSON?, _ isShown: Bool) throws {
+    try withTickets(value.map { ["hostsMayRead": $0] } ?? [:]) { service, _ in
+      let fromHost = ask(service, "items-sources", [:], from: mini, caller: .client(pid: nil))
+      let fromMac = ask(service, "items-sources", [:])
+
+      #expect(fromHost.result?.array?.map { $0["id"] } == (isShown ? [.string(SampleExtension.id)] : []))
+      #expect(fromMac.result?.array?.map { $0["id"] } == [.string(SampleExtension.id)])
+    }
+  }
+
+  // MARK: Ids
+
+  @Test(
+    arguments: ["item", "items-start", "items-do"],
+    ["T-1", "ab cd", "../ab", "ab_1", String(repeating: "a", count: 65)])
+  func anIdOutsideThePatternIsRefusedBeforeTheKeyIsRead(_ op: String, _ id: String) throws {
+    try withTickets(item: ["idPattern": "hex"]) { service, credential in
+      let refused = ask(service, op, Self.args(id))
+
+      #expect(!refused.ok)
+      #expect(refused.error?.contains("no item") == false, "\(refused.error ?? "ok")")
+      #expect(credential.loads == 0)
+
+      let good = ask(service, op, Self.args("ab-1"))
+      #expect(!good.ok && credential.loads > 0, "an id inside the pattern gets past the check")
+    }
+  }
+
+  @Test(arguments: [(true, "ab-1"), (false, "AB-1")])
+  func aRequestsIdIsInLowerCaseOnlyWhenTheCaseDoesNotCount(_ ignoresCase: Bool, _ id: String) throws {
+    try withTickets(item: ["idIgnoresCase": .bool(ignoresCase)]) { service, _ in
+      let answer = ask(service, "item", Self.args("AB-1"))
+
+      #expect(answer.error?.contains("no item \(id) in") == true, "\(answer.error ?? "ok")")
+    }
+  }
+
+  /// An update turned `idIgnoresCase` on after the session started.
+  @Test(arguments: [true, false])
+  func aSessionSavedInAnotherCaseStillWorksOnTheItem(_ ignoresCase: Bool) throws {
+    let session = worker("w1", item: "AB-1", source: SampleExtension.id)
+    try withTickets(item: ["idIgnoresCase": .bool(ignoresCase)], sessions: [session]) { service, _ in
+      let answer = ask(service, "items-start", Self.args("ab-1"))
+
+      #expect(answer.error?.contains("already works on this item") == ignoresCase, "\(answer.error ?? "ok")")
+      let found = service.queue.sync { service.sessionWorking(onItem: "AB-1", of: SampleExtension.id) }
+      #expect(found == "w1", "the session's own link asks with the id as it was saved")
+    }
+  }
+
+  /// Each session's link asks for its own session, so the end of the other one must not release it.
+  @Test func twoSessionsSavedUnderTwoSpellingsKeepTheirOwn() throws {
+    let sessions = [("w1", "AB-1"), ("w2", "ab-1"), ("w3", "Ab-1")].map {
+      worker($0.0, item: $0.1, source: SampleExtension.id)
+    }
+    try withTickets(item: ["idIgnoresCase": true], sessions: sessions) { service, _ in
+      let found = service.queue.sync {
+        ["AB-1", "ab-1", "Ab-1"].map { service.sessionWorking(onItem: $0, of: SampleExtension.id) }
+      }
+
+      #expect(found == ["w1", "w2", "w3"])
+    }
+  }
+
+  /// sbd still has to tell the tracker about a session that is gone, whose link an update left in the old spelling.
+  @Test(arguments: [true, false])
+  func aLinkSavedInAnotherCaseStopsAStart(_ ignoresCase: Bool) throws {
+    try withTickets(item: ["idIgnoresCase": .bool(ignoresCase)]) { service, _ in
+      let source = try #require(service.itemSources[SampleExtension.id])
+      let links = try #require(service.links(of: SampleExtension.id))
+      let link = ItemLink(
+        source: SampleExtension.id, itemId: "AB-1", server: "http://127.0.0.1:1/mcp", state: .ending, createdMs: 1)
+      try service.queue.sync { try service.store.save(link: link) }
+
+      func check() throws { try links.requireNoRecord { source.itemId($0) == "ab-1" } }
+
+      if ignoresCase { #expect(throws: APIError.self) { try check() } } else { try check() }
+    }
+  }
+
+  /// Two spellings of one id would otherwise start two sessions on one item.
+  @Test(arguments: [true, false])
+  func aSessionOnTheItemRefusesAStartInAnotherCase(_ ignoresCase: Bool) throws {
+    let session = worker("w1", item: "ab-1", source: SampleExtension.id)
+    try withTickets(item: ["idIgnoresCase": .bool(ignoresCase)], sessions: [session]) { service, _ in
+      let answer = ask(service, "items-start", Self.args("AB-1"))
+
+      #expect(!answer.ok)
+      #expect(answer.error?.contains("already works on this item") == ignoresCase, "\(answer.error ?? "ok")")
+    }
+  }
+}

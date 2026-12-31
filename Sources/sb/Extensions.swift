@@ -159,6 +159,7 @@ func printExtension(_ e: ExtensionInfo) {
   }
   for s in e.settings {
     var value = s.isSet ? s.value ?? "set" : s.optional ? "not set, optional" : "not set"
+    if s.isDefault == true, let text = s.value { value = "\(text) (the default)" }
     if s.isUnknown == true { value = "sbd can't tell, because it has no answer from the login Keychain" }
     printWrapped("  \(s.key) (\(s.label)): \(value)")
   }

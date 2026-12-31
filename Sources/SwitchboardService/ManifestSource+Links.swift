@@ -14,7 +14,7 @@ extension ManifestSource {
 
   func newLink(for item: WorkItem, _ plan: StartPlan) throws -> ItemLink? {
     guard let calls = manifest.link?.calls else { return nil }
-    var values = ExtensionManifest.values(id: item.id, item: item, settings: installed.settings)
+    var values = ExtensionManifest.values(id: item.id, item: manifest.named(item), settings: settings)
     values["session.name"] = plan.name
     values["session.branch"] = plan.branch
     // A value that the item lacks would stop a later call for good, so the start finds out before it sends anything.
@@ -156,9 +156,12 @@ extension ManifestSource {
   }
 
   /// The values for the arguments of the link's calls, and not for their headers. A setting that the manifest of the
-  /// start didn't have gets its value of now.
+  /// start didn't have gets its value of now, or its default.
   private func values(of link: ItemLink) -> [String: String] {
-    ExtensionManifest.values(settings: installed.settings).merging(link.values ?? [:]) { $1 }
+    var now = ExtensionManifest.values(settings: settings)
+    // A link from before sbd had this placeholder doesn't hold it.
+    now["item.shortId"] = ExtensionManifest.shortId(link.itemId)
+    return now.merging(link.values ?? [:]) { $1 }
   }
 
   /// Every tool call of a link goes through here. `body` makes the call with `ask`. The extension can change while an
@@ -234,10 +237,11 @@ extension ManifestSource {
 
   private func mark(_ link: ItemLink) throws -> String? {
     // A value that the link lacks never comes, so an error here would make sbd try for ever.
-    guard let detail = manifest.detail, let args = try? ExtensionManifest.arguments(detail.args, values(of: link))
+    let values = values(of: link)
+    guard let detail = manifest.detail, let args = try? ExtensionManifest.arguments(detail.args, values)
     else { return nil }
     let answer = try answer(detail.tool, args, of: link, isRead: true) { try $0() }
-    return manifest.mark(id: link.itemId, answer: answer)
+    return manifest.mark(id: link.itemId, answer: answer, values: values)
   }
 
   /// Why sbd must not give the item back, or nil when it still reads as sbd's start left it. A give-back would undo

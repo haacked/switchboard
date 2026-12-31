@@ -715,6 +715,22 @@ import os
     #expect(b.calls("drop_ticket") == [["key": "T-1", "url": "https://tickets.example.com/T-1", "team": "infra"]])
   }
 
+  /// An update adds a setting with a default, so the link's record has no value for it.
+  @Test func anEndUsesTheDefaultOfASettingThatTheStartDidNotHave() throws {
+    let b = try bench()
+    let s = try linked(b)
+    let args: JSON = ["key": "{item.id}", "team": "{setting.team}"]
+    let team: JSON = ["key": "team", "label": "Team", "type": "string", "default": "infra"]
+    try b.add(
+      b.linked(["endWithoutPullRequest": [["tool": "drop_ticket", "args": args]]])
+        .merging(["settings": [team]]) { $1 })
+
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+
+    #expect(b.calls("drop_ticket") == [["key": "T-1", "team": "infra"]])
+  }
+
   /// The tracker keeps a claim in the project that the headers name, so a give-back with the settings of now would miss
   /// it. The region had no value at the start.
   @Test func anEndSendsTheHeadersOfTheStartAndReadsInASessionOfItsOwn() throws {
