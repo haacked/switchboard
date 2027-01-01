@@ -14,6 +14,7 @@ struct YouButton: View {
       Label("You", systemImage: "person.crop.circle")
     }
     .help("Your stats and profile")
+    .actionAnchor(.you)
     .popover(isPresented: $model.showingYou, arrowEdge: .bottom) {
       YouPanel()
     }

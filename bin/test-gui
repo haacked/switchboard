@@ -272,13 +272,13 @@ screen_report() {
 }
 
 # Whether a check may open the side panel without its button. macOS 26 and earlier can move the button into
-# the overflow menu at 1024 pt, where `toolbar-press` can't reach it.
-opens_without_button() { # <macOS major version> <toolbar report>
-  [ "$1" -le 26 ] && [[ ",$2," == *",Side Panel:out,"* ]]
+# the overflow menu at 1024 pt, where `action-press` can't reach it.
+opens_without_button() { # <macOS major version> <actions report>
+  [ "$1" -le 26 ] && [[ ",$2," == *",action-side-panel:out,"* ]]
 }
 
-# Whether the toolbar report lists <title> before each of the other titles.
-comes_first() { # <toolbar report> <title> <other title…>
+# Whether the report of `app actions` lists <action> before each of the other actions.
+comes_first() { # <actions report> <action> <other action…>
   local report=",$1," first=$2 other
   shift 2
   [[ "$report" == *",$first:"* ]] || return 1
@@ -367,6 +367,27 @@ sheet_pressed() { # <title>
   [ "$result" = pressed ]
 }
 
+action_pressed() { # <action>
+  result=$(app action-press "$1")
+  [ "$result" = "pressed $1" ]
+}
+
+# The report follows each action with :in or :out. A name and its colon therefore match no longer name.
+actions_match() { # <suffix> <action…>
+  local suffix=$1 action
+  shift
+  result=$(app actions)
+  for action in "$@"; do [[ ",$result," == *",$action$suffix"* ]] || return 1; done
+}
+actions_visible() { actions_match ":in," "$@"; }
+# On macOS 26 and earlier, the overflow menu can hold some of the actions at 1024 pt, and this match accepts one there.
+# Later macOS versions must keep every action in the toolbar.
+actions_listed() {
+  local suffix=":in,"
+  [ "$macos_major" -gt 26 ] || suffix=":"
+  actions_match "$suffix" "$@"
+}
+
 # Sets the window to the 1024 pt width of CI's display. The check runs `app width restore` before it ends the app.
 pinned() { # [width] [height], 1024 pt wide by default. Without a height, the window keeps its own.
   local width=${1:-1024}
@@ -430,7 +451,7 @@ fail() {
 # Prints the numbers that the view picker's tabs were split with, then fails.
 strip_fail() {
   echo "$check: the tab strip: $(app tab-strip)" >&2
-  echo "$check: the toolbar: $(app toolbar)" >&2
+  echo "$check: the actions: $(app actions)" >&2
   local anchor
   for anchor in nav-history view-picker tab-more tab-add; do echo "$check: $anchor spans $(app rect "$anchor")" >&2; done
   fail "$@"
@@ -831,8 +852,7 @@ check_shell() {
 CARD
   acknowledge_is() { result=$(app menu-states Session); [[ $result == *"|Acknowledge$1|"* ]]; }
   wait_for 20 acknowledge_is "" || fail "Acknowledge is off for a session with a card: $result"
-  result=$(app toolbar-press "Remove Session…")
-  [ "$result" = "pressed Remove Session…" ] || fail "the toolbar has no Remove Session…: $result"
+  action_pressed action-remove || fail "the toolbar has no Remove Session…: $result"
   wait_for 10 acknowledge_is " (disabled)" || fail "Acknowledge stays on under the confirmation: $result"
   keeps_confirmation "a session" pressed session-remove-cancel
   wait_for 10 acknowledge_is "" || fail "Acknowledge stays off after the confirmation: $result"
@@ -1453,9 +1473,9 @@ check_links() {
     sleep 1
     wait_for 10 read_terminal || fail "sb screen shows no sizes line of the Claude terminal $1"
     before=$size keys=$escapes
-    app toolbar-press "Side Panel" >/dev/null
+    app action-press action-side-panel >/dev/null
     wait_for 5 panel_is open || {
-      result=$(app toolbar)
+      result=$(app actions)
       opens_without_button "$macos_major" "$result" || fail "the Side Panel button did not open the panel $1: $result"
       echo "links: the overflow menu holds the Side Panel button $1, so the check opens the panel without it"
       app side-panel open >/dev/null
@@ -1540,22 +1560,8 @@ check_header() {
   sb shell "$s" --close >/dev/null
   shows() { [ "$(app where)" = "$1" ]; }
   terminal_shows() { [ "$(app panes)" = 1 ]; }
-  # The report follows each title with :in or :out. A title and its colon therefore match no longer title.
-  toolbar_matches() { # <suffix> <title…>
-    local suffix=$1 title
-    shift
-    result=$(app toolbar)
-    for title in "$@"; do [[ ",$result," == *",$title$suffix"* ]] || return 1; done
-  }
-  toolbar_has() { toolbar_matches ":in," "$@"; }
-  # On macOS 26 at 1024 pt the overflow menu can hold some of a session's actions. This match accepts an item there.
-  # Later macOS versions must keep every item in the toolbar.
-  lists_suffix=":in,"
-  [ "$macos_major" -gt 26 ] || lists_suffix=":"
-  toolbar_lists() { toolbar_matches "$lists_suffix" "$@"; }
-  # The click anchors name the view picker and the filter, whose toolbar items have no label.
-  main_items=("view-picker" "session-filter")
-  session_items=("Stop Claude" "Pause" "Mark Done" "Side Panel" "Remove Session…" "New Session" "You")
+  main_items=(view-picker session-filter)
+  session_items=(action-stop action-pause action-mark-done action-side-panel action-remove action-new-session action-you)
   # Fails when the view picker starts left of the Recent Places button's right edge.
   nav_clear() { # <where>
     local gap result
@@ -1612,15 +1618,15 @@ check_header() {
   app snapshot "$shots/header.png" >/dev/null
   size=$(app frame session-header)
   echo "header: the header's size at 1024 pt: $size"
-  echo "header: the toolbar at 1024 pt: $(app toolbar)"
+  echo "header: the actions at 1024 pt: $(app actions)"
   echo "header: the tab strip: $(app tab-strip)"
   echo "header: the view picker's size: $(app frame view-picker), the filter's size: $(app frame session-filter)"
   [ "$size" != none ] || fail "the session view shows no header"
   [ "${size#*x}" -le 80 ] || fail "the header is ${size#*x} pt tall, more than 80 pt: $size"
-  wait_for 10 toolbar_has "${main_items[@]}" || strip_fail "the toolbar does not show the view picker and the filter: $result"
-  wait_for 10 toolbar_lists "${session_items[@]}" || fail "the toolbar does not hold every session item: $result"
+  wait_for 10 actions_visible "${main_items[@]}" || strip_fail "the toolbar does not show the view picker and the filter: $result"
+  wait_for 10 actions_listed "${session_items[@]}" || fail "the toolbar does not hold every session item: $result"
   # New Session and You are the app's items, which come before the session's.
-  comes_first "$result" "Side Panel" "Stop Claude" "Pause" "Mark Done" "Remove Session…" ||
+  comes_first "$result" action-side-panel action-stop action-pause action-mark-done action-remove ||
     fail "the Side Panel button is not the first session item: $result"
   labeled "in the session view"
   toolbar_aligned "at the saved sidebar width"
@@ -1637,7 +1643,7 @@ check_header() {
   nav_clear_at_widths session
   sb stop "$s" >/dev/null
   # A key or a click in a stopped terminal starts claude again, so the check sends neither.
-  wait_for 10 toolbar_lists "Resume Claude" || fail "the toolbar did not offer Resume Claude after sb stop: $result"
+  wait_for 10 actions_listed action-resume || fail "the toolbar did not offer Resume Claude after sb stop: $result"
   echo "header: the toolbar after sb stop: $result"
   app width restore >/dev/null
   end_app
@@ -1656,10 +1662,10 @@ check_header() {
   echo "header: the Inbox header's size above the terminal at 1024 pt: $size"
   [ "${size#*x}" -le 80 ] || fail "the Inbox header is ${size#*x} pt tall above the terminal, more than 80 pt: $size"
   # Claude starts again after sb resume. Only a running claude offers Stop Claude.
-  wait_for 30 toolbar_lists "Stop Claude" || fail "the toolbar did not offer Stop Claude beside the Inbox's terminal: $result"
-  wait_for 10 toolbar_has "${main_items[@]}" ||
+  wait_for 30 actions_listed action-stop || fail "the toolbar did not offer Stop Claude beside the Inbox's terminal: $result"
+  wait_for 10 actions_visible "${main_items[@]}" ||
     strip_fail "the toolbar does not show the view picker and the filter beside the Inbox's terminal: $result"
-  wait_for 10 toolbar_lists "${session_items[@]}" ||
+  wait_for 10 actions_listed "${session_items[@]}" ||
     fail "the toolbar does not hold the session items beside the Inbox's terminal: $result"
   labeled "beside the Inbox's terminal"
   echo "header: the toolbar beside the Inbox's terminal: $result"
@@ -2006,10 +2012,7 @@ check_you() {
   local shots="$home/shots/you"
   mkdir "$shots"
   echo "Checking the You button and its popover…"
-  # On macOS 26 at 1024 pt the overflow menu can hold the trailing items, as the header check allows.
-  local suffix=":in,"
-  [ "$(sw_vers -productVersion | cut -d. -f1)" -gt 26 ] || suffix=":"
-  you_listed() { result=$(app toolbar); [[ ",$result," == *",You$suffix"* ]]; }
+  local result
   popover_open() { result=$(app anchors you-tabs); [ "$result" = "you-tabs:in" ]; }
   popover_closed() { result=$(app anchors you-tabs); [ "$result" = none ]; }
 
@@ -2017,12 +2020,11 @@ check_you() {
   app_pid=$!
   wait_for 60 in_inbox || fail "the app did not show the Inbox: $(app where)"
   pinned
-  wait_for 10 you_listed || fail "the toolbar does not show the You button at 1024 pt: $result"
-  you_pressed() { result=$(app toolbar-press You); [ "$result" = "pressed You" ]; }
-  wait_for 10 you_pressed || fail "the app could not press the You button: $result"
+  wait_for 10 actions_listed action-you || fail "the toolbar does not show the You button at 1024 pt: $result"
+  wait_for 10 action_pressed action-you || fail "the app could not press the You button: $result"
   wait_for 10 popover_open || fail "the You popover does not show its Stats and Profile picker: $result"
   app snapshot "$shots/popover.png" >/dev/null
-  wait_for 10 you_pressed || fail "the app could not press the You button again: $result"
+  wait_for 10 action_pressed action-you || fail "the app could not press the You button again: $result"
   wait_for 10 popover_closed || fail "the You popover stayed open after a second press: $result"
   app width restore >/dev/null
   end_app
@@ -2315,7 +2317,7 @@ check_strip_width() {
   # An item that AppKit laid out for a wider strip draws the picker in its middle and pushes the filter out.
   toolbar_closed_up() {
     local gap
-    result=$(app toolbar)
+    result=$(app actions)
     [[ ",$result," == *",view-picker:in,"* && ",$result," == *",session-filter:in,"* ]] || return 1
     picker_gap && [ "$gap" -ge 0 ] && [ "$gap" -le 40 ]
   }
@@ -2395,7 +2397,6 @@ check_extensions() {
   shows() { [ "$(app where)" = "$1" ]; }
   strip_says() { result=$(app tab-strip); [[ $result == *"$1"* ]]; }
   segments_say() { result=$(app toolbar-segments); [[ $result == $1 ]]; }
-  toolbar_pressed() { result=$(app toolbar-press-anchor "$1"); [ "$result" = "pressed $1" ]; }
   anchors_are() { result=$(app anchors "$1"); [ "$result" = "$2" ]; } # <prefix> <anchors>
   # Whether each anchor that starts with the prefix is inside the window.
   all_inside() { result=$(app anchors "$1"); [ "$result" != none ] && [[ $result != *":out"* ]]; }
@@ -2424,7 +2425,7 @@ check_extensions() {
     return 1
   }
   # The + button and a switch undo their own first press, so these press only while it had no effect.
-  press_add() { anchors_are ext-popover none && toolbar_pressed tab-add; }
+  press_add() { anchors_are ext-popover none && action_pressed tab-add; }
   press_first_switch() { sbd_says '.[0].enabled' true && pressed ext-switch-acme.s1; }
   popover_lists_all() { anchors_are ext-row- "$list"; }
   local list="ext-row-acme.s1:in,ext-row-acme.s2:in,ext-row-acme.s3:in,ext-row-acme.s4:in,ext-row-acme.s5:in"
@@ -2434,16 +2435,16 @@ check_extensions() {
   wait_for 60 shows "inbox(nil)" || fail "the app did not show an empty Inbox: $(app where)"
   wait_for 10 strip_says "|Escalations 5|" || strip_fail "the strip does not hold the installed sources: $result"
   pinned
-  wait_for 10 toolbar_pressed tab-more || strip_fail "the app could not press More: $result"
+  wait_for 10 action_pressed tab-more || strip_fail "the app could not press More: $result"
   last_source_shown() { segments_say "Inbox,Board,Issues,Loops*,Escalations 5"; }
   # The popover can close without taking the click.
-  press_last_source() { pressed tab-row-acme.s5 || toolbar_pressed tab-more; }
+  press_last_source() { pressed tab-row-acme.s5 || action_pressed tab-more; }
   wait_for 10 all_inside tab-row-acme.s5 || fail "More does not list the last source: $result"
   press_until 5 last_source_shown press_last_source ||
     strip_fail "the current source is not the last segment after the built-in tabs: $result"
   pinned
   wait_for 10 strip_in_window || strip_fail "the strip is not inside the window at 1024 pt: $result"
-  echo "extensions: at 1024 pt $result, $(app toolbar)"
+  echo "extensions: at 1024 pt $result, $(app actions)"
 
   # It leaves the list where it is, because `anchors ext-sheet-row-` scrolls it.
   sheet_open() { all_inside ext-approve && all_inside ext-cancel; }
@@ -2705,9 +2706,10 @@ check_operatorchat() {
     fail "the Operator row does not carry the chat's id: $(app anchors "$op") at $(app rect "$op"), window $(app frame)"
   }
   wait_for 20 anchored operator-help || fail "a chat with no messages shows no help message: $(app anchors operator-)"
-  result=$(app toolbar)
-  [[ -n $result && $result != "no toolbar" ]] || fail "the app read no toolbar for the Operator chat: $result"
-  [[ $result != *Pause* && $result != *"Mark Done"* && $result != *Remove* ]] ||
+  result=$(app actions)
+  # The same report must hold an action that the chat does offer. Without it, a report that finds none would pass.
+  [[ ",$result" == *,action-side-panel:* ]] || fail "the toolbar holds no Side Panel button for the Operator chat: $result"
+  [[ $result != *action-pause* && $result != *action-mark-* && $result != *action-remove* ]] ||
     fail "the toolbar offers an action that sbd refuses for the Operator chat: $result"
   # The answer for an item that the menu lacks lists the menu's items, and marks each one that is disabled. Any
   # other answer found no menu to read.

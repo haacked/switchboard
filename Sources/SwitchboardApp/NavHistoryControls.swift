@@ -25,7 +25,7 @@ struct NavHistoryControls: ToolbarContent {
   }
 }
 
-private struct NavButton: View {
+struct NavButton: View {
   @EnvironmentObject var model: BoardModel
   let direction: NavDirection
 
@@ -33,14 +33,14 @@ private struct NavButton: View {
     switch direction {
     case .back:
       ToolbarIconButton(
-        title: "Back", icon: "arrow.left", help: AppShortcut.back.help("Back"), id: "nav-back",
+        title: "Back", icon: "arrow.left", help: AppShortcut.back.help("Back"), id: .back,
         enabled: model.canGoBack
       ) {
         model.goBack()
       }
     case .forward:
       ToolbarIconButton(
-        title: "Forward", icon: "arrow.right", help: AppShortcut.forward.help("Forward"), id: "nav-forward",
+        title: "Forward", icon: "arrow.right", help: AppShortcut.forward.help("Forward"), id: .forward,
         enabled: model.canGoForward
       ) {
         model.goForward()
@@ -50,13 +50,13 @@ private struct NavButton: View {
 }
 
 /// Opens a popover, not a menu, because the snapshot hook draws popovers and not menus.
-private struct RecentPlacesButton: View {
+struct RecentPlacesButton: View {
   @EnvironmentObject var model: BoardModel
 
   var body: some View {
     ToolbarIconButton(
       title: "Recent Places", icon: "clock", help: AppShortcut.showRecentPlaces.help("Recent places"),
-      id: "nav-history", enabled: model.hasRecentPlaces
+      id: .recentPlaces, enabled: model.hasRecentPlaces
     ) {
       model.showingRecentPlaces.toggle()
     }
@@ -69,7 +69,7 @@ struct ToolbarIconButton: View {
   let title: String
   let icon: String
   let help: String
-  let id: String
+  let id: ActionAnchor
   var enabled = true
   let action: () -> Void
 
@@ -77,8 +77,8 @@ struct ToolbarIconButton: View {
     Button(action: action) { Label(title, systemImage: icon) }
       .labelStyle(.iconOnly)
       .help(help)
-      .accessibilityIdentifier(id)
-      .clickAnchor(id)
+      .accessibilityIdentifier(id.rawValue)
+      .actionAnchor(id)
       .disabled(!enabled)
   }
 }
