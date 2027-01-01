@@ -1676,8 +1676,8 @@ public final class Service {
   /// the replies that the user posted from its drafts since it last heard.
   /// `stamp` is set for an event that a host's shim made. Such an event is recorded with its id and its own
   /// time. The result is nil, and nothing is recorded, when the id is already recorded. It throws, and
-  /// records nothing, when the store can't keep the event. A hook that `endsOlderTurn` names is recorded as
-  /// `Event.lateTurnEnd`.
+  /// records nothing, when the store can't keep the event. A hook for which `endsOlderTurn` is true is
+  /// recorded as `Event.lateTurnEnd`.
   /// `ancestry` holds the `sb hook` process that sent the event and its parents, nearest first. The result is nil,
   /// and nothing is recorded, for an event of another conversation that a claude other than the Claude pane's own
   /// sent, as `isOtherClaude` decides. Such a claude inherited `SB_SESSION_ID`, so its events would move the session to its conversation.
@@ -1811,6 +1811,12 @@ public final class Service {
       }
     case "Notification" where payload["notification_type"]?.string == "idle_prompt":
       deliverPending(id, after: 0.5)
+    case Event.lateTurnEnd:
+      logFailure("can't tell whether late hooks started a turn of \(id)") {
+        guard try onlyLateHooksFollowTheLastTurn(id) else { return }
+        record(id, "idle")
+        deliverPending(id, after: 0.5)
+      }
     default:
       break
     }

@@ -128,6 +128,42 @@ private let id = "s1"
     }
   }
 
+  /// The late hooks of the older turn come after the newer turn ended, so no hook of the newer turn closes what they
+  /// open.
+  @Test(arguments: ["PreToolUse", "PermissionRequest"])
+  func aLateStopEndsWhatTheLateHooksOfItsTurnStarted(_ kind: String) throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      try b.stop("Yes, it is ready.", "follow-up", clock: 40_000)
+      try b.hook(kind, Self.call("report"), clock: 4_000)
+
+      try b.stop("The job finished.", "report", clock: 5_000)
+
+      let facts = try b.facts()
+      #expect(!facts.turnRunning)
+      #expect(facts.openPermission == nil)
+      #expect(facts.cards.isEmpty)
+      #expect(facts.lastReply == "Yes, it is ready.")
+    }
+  }
+
+  /// A turn can start without a prompt.
+  @Test func aLateStopLeavesATurnThatStartedAfterTheNewestReply() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      try b.stop("Yes, it is ready.", "follow-up", clock: 40_000)
+      try b.hook("PermissionRequest", Self.call("other"), clock: 41_000)
+
+      try b.stop("The job finished.", "report", clock: 5_000)
+
+      #expect(try b.facts().cards.count == 1)
+    }
+  }
+
+  private static func call(_ promptId: JSON) -> [String: JSON] {
+    ["tool_name": "Bash", "tool_input": ["command": "make"], "prompt_id": promptId]
+  }
+
   /// The prompt of the late Stop never reached sbd.
   @Test func aStopOfAnUnknownPromptThatRanBeforeTheNewestPromptIsLate() throws {
     try withSession { b in

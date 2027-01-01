@@ -16,7 +16,7 @@ extension Event {
   /// Holds the host's id of a hook event whose hook waits for an answer.
   static let hostEventKey = "host_event"
 
-  /// The kind under which sbd records a host's hook that `Service.endsOlderTurn` names, with the hook's
+  /// The kind under which sbd records a host's hook for which `Service.endsOlderTurn` is true, with the hook's
   /// payload in `hook`. The reducer reads some fields, such as `permission_mode`, from an event of any kind, so the
   /// payload's fields are not at the top level.
   static let lateTurnEnd = "late-turn-end"
@@ -319,6 +319,17 @@ extension Service {
     let hook = Event(session: id, t: ranAt, kind: kind, data: payload)
     guard hook.leavesClaudeIdle, let prompt = try newestMainPrompt(id) else { return false }
     return ranAt < prompt.ranAt && !Self.sameTurn(prompt, hook)
+  }
+
+  /// Whether the newest prompt's turn ended and only hooks that claude ran before that prompt came after the end. Such
+  /// hooks can mark a turn as running or open a permission prompt, and the late end of their own turn is then the last
+  /// hook that shows both are over. It runs on the state queue.
+  func onlyLateHooksFollowTheLastTurn(_ id: String) throws -> Bool {
+    guard let prompt = try newestMainPrompt(id) else { return false }
+    let since = try store.events(since: prompt.id, session: id)
+    guard let end = since.lastIndex(where: \.leavesClaudeIdle) else { return false }
+    let hooks = since[(end + 1)...].filter { HostHook.agentKinds.contains($0.kind) && !$0.fromSubagent }
+    return !hooks.isEmpty && hooks.allSatisfy { $0.ranAt < prompt.ranAt }
   }
 
   /// Whether a held request from `host` that closed with no reply was closed by Claude Code. It is true only
