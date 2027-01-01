@@ -20,11 +20,13 @@ private let unreadable: [(name: String, bytes: Data)] = [
   ("an id that is not well formed", Data("{\"v\":1,\"id\":\"12-1-zz\",\"session\":\"s1\",\"payload\":{}}\n".utf8)),
   ("no session", Data("{\"v\":1,\"id\":\"\(spoolEventId(2))\",\"payload\":{}}\n".utf8)),
   ("bytes that are not UTF-8", Data([0xff, 0xfe, 0x7b, 0x0a])),
+  ("arrays nested too deeply for Python", Data((String(repeating: "[", count: 100_000) + "\n").utf8)),
 ]
 
 /// `sb-shim spool-drop <bytes> <sha256>`, the destructive half of the spool cut. It takes the spool lock, checks
-/// that the file still starts with bytes of that hash, and rewrites the file without them. It keeps a line that it can't read. It
-/// refuses, and removes nothing, on a mismatch or any error. Each test asserts the exact bytes of the file afterwards.
+/// that the file still starts with bytes of that hash, and rewrites the file without them. It keeps a line that it
+/// can't read. It refuses, and removes nothing, on a mismatch or any error. Each test asserts the exact bytes of the
+/// file afterwards.
 @Suite struct SpoolDropTests {
   // MARK: The drop
 

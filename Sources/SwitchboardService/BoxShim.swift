@@ -200,7 +200,7 @@ enum BoxShim {
 
 
     def write_rest(kept, source, rest):
-        """Writes the kept bytes and what is left to read of the source to a new file at <rest> and syncs it."""
+        """Writes the kept lines and what is left to read of the source to a new file at <rest> and syncs it."""
         # A drop that ended early can leave this file. A link at this name must not be written through.
         try:
             os.unlink(rest)
@@ -208,9 +208,14 @@ enum BoxShim {
             pass
         fd = os.open(rest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         try:
-            block = kept or source.read(1 << 20)
-            while block:
-                block = block[os.write(fd, block):] or source.read(1 << 20)
+            # Joining the lines first would hold a second copy of up to 64 MB.
+            with open(fd, "wb", closefd=False) as out:
+                out.writelines(line + b"\n" for line in kept)
+                while True:
+                    block = source.read(1 << 20)
+                    if not block:
+                        break
+                    out.write(block)
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -272,7 +277,7 @@ enum BoxShim {
                 stay.update(unread)
                 if len(stay) == len(lines):
                     return unread
-                kept = b"".join(lines[number] + b"\n" for number in sorted(stay))
+                kept = [lines[number] for number in sorted(stay)]
                 moved = [lines[number] for number in aside if number not in stay]
                 del lines
                 rest = path + ".drop"

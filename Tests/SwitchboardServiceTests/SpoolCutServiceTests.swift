@@ -392,6 +392,56 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
     }
   }
 
+  /// Reconciles `spool` on the connected host mini, where sbd holds `s1`. It also holds `local` on this Mac. `prepare`
+  /// runs before the reconcile.
+  private func reconcile(
+    _ spool: Data, prepare: (Service, BoxFacts) throws -> Void = { _, _ in },
+    after: (Service, BoxFacts) throws -> Void
+  ) throws {
+    let key = SiteKey.host("mini")
+    try withReadyService(config: ["sessionNames": ["enabled": false]]) { _, service, facts in
+      service.queue.sync {
+        service.entries["s1"] = Service.Entry(session: remoteSession("s1"))
+        service.entries["local"] = Service.Entry(session: remoteSession("local", host: nil))
+      }
+      try spool.write(to: URL(fileURLWithPath: "\(facts.folder)/spool.jsonl"))
+      try prepare(service, facts)
+      let site = try #require(service.sites.site(key))
+      try #require(service.sites.queue(key)).sync { try service.reconcileSpool(key, site, facts) }
+      try after(service, facts)
+    }
+  }
+
+  /// The cut removes the later line and leaves the unrecorded one, whose id is the lowest in the spool.
+  @Test(.timeLimit(.minutes(1)))
+  func anUnrecordedLineThatStaysBehindACutHoldsTheFloor() throws {
+    let stays = line(old, session: "local")
+    try reconcile(
+      stays + line(now),
+      after: { service, facts in
+        let recorded = try isRecorded(service, now)
+        #expect(recorded)
+        #expect(FileManager.default.contents(atPath: "\(facts.folder)/spool.jsonl") == stays)
+        #expect(service.queue.sync { service.siteStates[.host("mini")]?.spoolFloor ?? nil }?.text == id(old))
+      })
+  }
+
+  /// The shim exits 0 and doesn't say which lines it kept, so any line of the read can still be in the spool. The ids
+  /// are recorded before the read, so only the read's lines set the floor.
+  @Test(.timeLimit(.minutes(1)), arguments: ["", "print('done')"])
+  func aCutWithoutAListOfLinesKeepsTheFloorFromBeforeIt(shim: String) throws {
+    try reconcile(
+      line(old) + line(now),
+      prepare: { service, facts in
+        try hook(service, old)
+        try hook(service, now)
+        try Data(shim.utf8).write(to: URL(fileURLWithPath: BoxShim.shimPath(for: facts)))
+      },
+      after: { service, _ in
+        #expect(service.queue.sync { service.siteStates[.host("mini")]?.spoolFloor ?? nil }?.text == id(old))
+      })
+  }
+
   /// A read that showed the line gone lets the prune forget its id.
   @Test(.timeLimit(.minutes(1)))
   func anIdRecordedBeforeTheReadWhoseLineTheReadDoesNotHoldIsForgotten() throws {

@@ -428,16 +428,21 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     let mark = try sbd.lastEventId(s.id)
     try drop(sbd, s, after: mark)
     // sbd recorded the hooks of the session's start as they arrived, and their lines are still in the spool.
-    try Data().write(to: URL(fileURLWithPath: sbd.boxSpool))
+    // sbd can't read the line that replaces them, so the numbers of the lines behind it differ from their places
+    // among the lines that sbd reads.
+    let unreadable = Data("not a spool line\n".utf8)
+    try unreadable.write(to: URL(fileURLWithPath: sbd.boxSpool))
     let (stranger, behind) = ("stranger-\(UUID().uuidString)", "behind-\(UUID().uuidString)")
     try sbd.spoolProbe(stranger, session: "zzzzzz")
     let moved = try #require(sbd.boxSpoolProbes(stranger).first)
     try sbd.spoolProbe(behind, session: s.id)
-    try #require(sbd.boxSpoolLines().first == moved, "the unknown session's line is not the first line of the spool")
+    try #require(
+      sbd.boxSpoolLines().dropFirst().first == moved, "the unknown session's line is not right behind the first line")
 
     try reconnect(sbd, s, after: mark)
     _ = try sbd.settledEvents()
 
+    #expect(sbd.boxSpoolData.starts(with: unreadable))
     #expect(sbd.boxSpoolProbes(stranger).isEmpty)
     #expect(sbd.boxSpoolProbes(behind).isEmpty, "the cut left a recorded line behind the unknown session's line")
     #expect(try sbd.probes(behind).count == 1)
