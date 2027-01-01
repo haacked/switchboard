@@ -1752,6 +1752,28 @@ check_rail() {
     sleep 2
     wait_for 10 actions_visible nav-back session-filter action-more || fail "a button is missing in full screen: $result"
     app snapshot "$shots/full-screen.png" >/dev/null
+    # A snapshot can't show a list's translucent material as the window does, so this reads the screen.
+    screencapture -x "$shots/screen.png" || fail "screencapture took no picture of the screen"
+    sips -s format bmp "$shots/screen.png" --out "$shots/screen.bmp" >/dev/null
+    result=$(python3 -I - "$shots/screen.bmp" <<'PY'
+import struct, sys
+
+data = open(sys.argv[1], "rb").read()
+start, width, height, bits = *struct.unpack_from("<I", data, 10), *struct.unpack_from("<ii", data, 18), data[28]
+step, scale = bits // 8, width / 1024
+row = (width * step + 3) // 4 * 4
+
+def pixel(x, y):
+    x, y = int(x * scale), int(y * scale)
+    line = height - 1 - y if height > 0 else y
+    return tuple(data[start + line * row + x * step :][:3])
+
+rail, listed = pixel(2, 500), pixel(64, 500)
+same = max(abs(a - b) for a, b in zip(rail, listed)) <= 3
+print("same" if same else "different", rail, listed)
+PY
+    )
+    [[ $result == same* ]] || fail "the list and the rail have different colors on the screen: $result"
     app full-screen toggle >/dev/null
     wait_for 20 full_screen_is off || fail "the window did not leave full screen: $result"
     echo "rail: the window went full screen and back"
@@ -2027,8 +2049,9 @@ check_stack() {
   wait_for 10 chip_reads || fail "the stack chip does not read 2 of 4 with #104 to #101 top first: $result"
   size=$(app frame session-header)
   echo "stack: the header's size at 1024 pt: $size"
-  # A problem chip is taller than the status beside it.
-  [ "${size#*x}" -le 84 ] || fail "the header is ${size#*x} pt tall with the stack and conflict chips, more than 84 pt: $size"
+  # A problem chip is taller than the status beside it. CI's account reads "default (not signed in)", which wraps the
+  # facts to one more line.
+  [ "${size#*x}" -le 100 ] || fail "the header is ${size#*x} pt tall with the stack and conflict chips, more than 100 pt: $size"
   app snapshot "$shots/header.png" >/dev/null
   popover_opens session-status session-command command
   popover_opens problem-conflict problem-popover conflict
@@ -2052,7 +2075,7 @@ check_stack() {
   wait_for 10 chip_fits || fail "the Inbox header does not show the stack chip inside it at 1024 pt: $result"
   size=$(app frame session-header)
   echo "stack: the Inbox header's size above the card at 1024 pt: $size"
-  [ "${size#*x}" -le 84 ] || fail "the Inbox header is ${size#*x} pt tall above the card, more than 84 pt: $size"
+  [ "${size#*x}" -le 100 ] || fail "the Inbox header is ${size#*x} pt tall above the card, more than 100 pt: $size"
   app snapshot "$shots/inbox.png" >/dev/null
   # The card draws the status here, not the header.
   popover_opens session-status session-command inbox-command
@@ -2343,7 +2366,8 @@ check_items() {
   logged "header: " || fail "the self-test did not log the session header's size"
   height=${line##*x}
   echo "items: the session header's size at 1024 pt: ${line##*: }"
-  [ "$height" -le 80 ] || fail "the header of the item's session is $height pt tall, more than 80 pt"
+  # CI's account reads "default (not signed in)", which wraps the facts to one more line.
+  [ "$height" -le 96 ] || fail "the header of the item's session is $height pt tall, more than 96 pt"
 
   sb rm "$id" --worktree >/dev/null || check=sbd fail "sb rm did not remove the item's session $id"
   cp "$shots/config.json.saved" "$home/config.json"
