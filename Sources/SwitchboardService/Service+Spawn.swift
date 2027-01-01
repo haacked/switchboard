@@ -10,22 +10,16 @@ extension Service {
   /// `local` names this Mac. A follow-up starts on this Mac. A request from host h starts on h.
   func spawn(_ args: JSON, origin: RequestOrigin = .mac) throws -> SessionSummary {
     let spawn = try SpawnArgs(args)
-    // The child gets this id as its parent, and not the name in the request. A later lookup of the name could find
-    // another session, on another host than the one that the child starts on.
-    let (parent, parentHost): (String?, String?) = try queue.sync {
-      try requireParentOnHost(spawn.parent, origin: origin)
-      guard let named = spawn.parent else { return (nil, nil) }
-      let found = Result { try lookup(["session": .string(named)]) }
-      // A wait needs its parent. Without one, a parent that names no session is left out.
-      let id = spawn.wait == nil ? try? found.get() : try found.get()
-      return (id, id.flatMap { entries[$0]?.session.host })
+    // A wait and a follow-up need the parent that the request names. Any other spawn goes on without it.
+    let parent = try queue.sync {
+      try parentOfNew(spawn.parent, origin: origin, required: spawn.wait != nil || spawn.followup)
     }
     if let wait = spawn.wait, spawn.parent != nil, AttentionState(rawValue: wait) == nil {
       throw APIError("wait is a state, one of \(AttentionState.allCases.map(\.rawValue).joined(separator: ", "))")
     }
 
     // A follow-up starts on this Mac, so it takes no host from its parent.
-    let host = spawn.followup ? nil : try SessionHost.choose(named: spawn.host, parent: parentHost, origin: origin)
+    let host = spawn.followup ? nil : try SessionHost.choose(named: spawn.host, parent: parent.host, origin: origin)
     if let host, spawn.account != nil { throw Self.noAccount(on: host) }
     let checkout: String
     let named: String?
@@ -52,7 +46,7 @@ extension Service {
       let child = try startSession(
         NewSession(
           path: checkout, branch: spawn.branch, base: spawn.base, name: spawn.name, prompt: spawn.prompt,
-          model: spawn.model, parent: parent, account: spawn.account, group: spawn.group,
+          model: spawn.model, parent: parent.id, account: spawn.account, group: spawn.group,
           autoMode: spawn.autoMode, planMode: spawn.planMode, host: host), origin: origin,
         promptBy: Self.promptAuthor(args))
       guard let wait = spawn.wait, let parent = child.parent else { return child }
@@ -73,12 +67,12 @@ extension Service {
     if let autoMode = spawn.autoMode { add["autoMode"] = .bool(autoMode) }
     if let planMode = spawn.planMode { add["planMode"] = .bool(planMode) }
     for (key, value) in [
-      "title": spawn.name, "parent": parent ?? spawn.parent, "model": spawn.model, "account": spawn.account,
+      "title": spawn.name, "parent": parent.id, "model": spawn.model, "account": spawn.account,
       "group": spawn.group,
     ] {
       if let value { add[key] = .string(value) }
     }
-    return try addFollowup(.object(add))
+    return try addFollowup(.object(add), exactParent: true)
   }
 
   /// The top folder of the checkout that `ref` names, and the `owner/name`

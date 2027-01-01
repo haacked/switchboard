@@ -2215,18 +2215,19 @@ public final class Service {
     _ args: NewSession, origin: RequestOrigin = .mac, promptBy: PromptAuthor = .you,
     configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
-    let parentHost = queue.sync { host(ofParent: args.parent) }
-    if origin == .mac, args.host == nil, let parentHost {
+    let parent = try queue.sync { try parentOfNew(args.parent, origin: origin) }
+    if origin == .mac, args.host == nil, let parentHost = parent.host {
       throw APIError(
         "name --host \(parentHost) or --host local: a folder typed on this Mac is not a folder on \(parentHost)")
     }
     var args = args
-    args.host = try SessionHost.choose(named: args.host, parent: parentHost, origin: origin)
+    args.parent = parent.id
+    args.host = try SessionHost.choose(named: args.host, parent: parent.host, origin: origin)
     return try startSession(args, origin: origin, promptBy: promptBy, configure: configure)
   }
 
   /// Makes the session's folder and worktree off the state queue, then creates the session and launches claude.
-  /// `args.host` is a host of config.json, or nil for this Mac. `origin` is the machine that asked, which `create`
+  /// `args.host` is a host of config.json, or nil for this Mac. `args.parent` is an id from `parentOfNew`. `origin` is the machine that asked, which `create`
   /// checks the parent against.
   func startSession(
     _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor = .you,
@@ -2342,10 +2343,10 @@ public final class Service {
   }
 
   /// A session with only the parent and the group of a new session, for the checks that run before its folder
-  /// exists. It runs on the state queue.
+  /// exists. `parent` is an exact id. It runs on the state queue.
   func probeSession(parent: String?, group: String?) throws -> Session {
     var probe = Session(id: "", name: "", cwd: "", branch: nil, claudeSessionId: "", model: nil, created: 0)
-    probe.parent = parent.flatMap { try? lookup(["session": .string($0)]) }
+    probe.parent = parent.flatMap { entries[$0]?.session.id }
     probe.group = try groupOfNew(group, parent: probe.parent)
     return probe
   }
@@ -2363,10 +2364,18 @@ public final class Service {
     )
   }
 
-  /// The host of the session that `parent` names, nil when it runs on this Mac or names no session.
-  /// It runs on the state queue.
-  func host(ofParent parent: String?) -> String? {
-    parent.flatMap { try? lookup(["session": .string($0)]) }.flatMap { entries[$0]?.session.host }
+  /// The id and the host of the session that a request names as the parent of a new one. `host` is nil for a session
+  /// on this Mac. Both are nil when `parent` names no single session, or this throws then when it is `required`. The
+  /// steps after this one take the id and find the parent by it alone. A second lookup of the name, or a lookup of the
+  /// id, could find another session after a rename or a removal. It runs on the state queue.
+  func parentOfNew(_ parent: String?, origin: RequestOrigin, required: Bool = false) throws -> (
+    id: String?, host: String?
+  ) {
+    try requireParentOnHost(parent, origin: origin)
+    guard let parent else { return (nil, nil) }
+    let found = Result { try lookup(["session": .string(parent)]) }
+    guard let id = required ? try found.get() : try? found.get() else { return (nil, nil) }
+    return (id, entries[id]?.session.host)
   }
 
   /// Gives a worktree that names no branch a free one at the site. Without a base, a branch that the remote has isn't
@@ -2416,7 +2425,7 @@ public final class Service {
       created: nowMs())
     session.repo = folder.repo
     try requireParentOnHost(args.parent, origin: origin)
-    session.parent = args.parent.flatMap { try? lookup(["session": .string($0)]) }
+    session.parent = args.parent.flatMap { entries[$0]?.session.id }
     session.group = try groupOfNew(args.group, parent: session.parent)
     session.setStartModes(
       auto: args.autoMode, plan: args.planMode, manual: args.manualMode, defaultAuto: defaultAutoMode)

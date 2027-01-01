@@ -324,36 +324,87 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
 
   // MARK: new
 
-  /// `spawn` picks the child's host and its parent from one lookup. Two sessions on mini are named `build`, so the
-  /// name finds neither, and one is renamed while git makes the worktree.
-  @Test(.timeLimit(.minutes(2)))
-  func aSpawnWhoseParentsNameBecomesUniqueWhileItRunsTakesNoParent() throws {
+  /// What happens to the sessions on mini while git makes the worktree of a session whose parent is `build`.
+  enum ParentChange: CaseIterable { case nameBecomesUnique, removedWithANamesakeOfItsId }
+
+  /// `spawn` and `new` pick the host and the parent from one lookup of the name, so a change after it gives the
+  /// session no other parent.
+  @Test(.timeLimit(.minutes(2)), arguments: ["spawn", "new"], ParentChange.allCases)
+  func aParentThatChangesWhileGitRunsIsNotLookedUpAgain(op: String, change: ParentChange) throws {
     try withSpawnBench { service, facts, layout in
       try addParentOnMini(service, facts)
       service.queue.sync {
         var twin = service.entries["box"]!.session
         twin.id = "twin"
+        twin.name = change == .nameBecomesUnique ? "build" : "other"
         service.entries["twin"] = Service.Entry(session: twin)
-        for id in ["box", "twin"] { service.entries[id]?.session.name = "build" }
+        service.entries["box"]?.session.name = "build"
       }
       let (ran, gate) = ("\(layout.root)/ran", "\(layout.root)/gate")
-      let hook = "\(layout.macN)/.git/hooks/post-checkout"
-      try FileManager.default.createDirectory(
-        atPath: (hook as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+      let hooks = "\(layout.root)/hooks"
+      try FileManager.default.createDirectory(atPath: hooks, withIntermediateDirectories: true)
       try Data("#!/bin/sh\n: > '\(ran)'\nwhile [ ! -e '\(gate)' ]; do /bin/sleep 0.05; done\n".utf8)
-        .write(to: URL(fileURLWithPath: hook))
-      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook)
+        .write(to: URL(fileURLWithPath: "\(hooks)/post-checkout"))
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: "\(hooks)/post-checkout")
+      // The repo's own setting wins over a `core.hooksPath` in the user's Git configuration.
+      _ = try run("git config core.hooksPath '\(hooks)'", in: layout.macN)
       Thread.detachNewThread {
         for _ in 0..<1200 where !FileManager.default.fileExists(atPath: ran) { usleep(50_000) }
-        service.queue.sync { service.entries["twin"]?.session.name = "other" }
+        service.queue.sync {
+          switch change {
+          case .nameBecomesUnique: service.entries["twin"]?.session.name = "other"
+          case .removedWithANamesakeOfItsId:
+            service.entries["box"] = nil
+            service.entries["twin"]?.session.name = "box"
+          }
+        }
         _ = FileManager.default.createFile(atPath: gate, contents: nil)
       }
 
-      let s = try onLargeStack { try service.spawn(spawnArgs("o/n", "b1", ["parent": "build"])) }
+      let s = try onLargeStack {
+        op == "spawn"
+          ? try service.spawn(spawnArgs("o/n", "b1", ["parent": "build", "host": "local"]))
+          : try service.newSession(
+            NewSession(path: layout.macN, branch: "b1", prompt: "hello", parent: "build", host: "local"))
+      }
 
-      #expect(FileManager.default.fileExists(atPath: ran), "the worktree was made without the hook")
+      #expect(FileManager.default.fileExists(atPath: ran), "git made the worktree without the hook")
       #expect(s.host == nil)
       #expect(s.parent == nil)
+    }
+  }
+
+  /// A follow-up needs its parent, so `spawn` refuses a parent that it can't find before it looks for the checkout.
+  @Test(.timeLimit(.minutes(2)))
+  func aFollowupWhoseParentMatchesTwoSessionsIsRefusedBeforeTheCheckoutIsRead() throws {
+    try withSpawnBench { service, facts, _ in
+      try addParentOnMini(service, facts)
+      service.queue.sync {
+        for id in ["p1", "p2"] {
+          var s = service.entries["box"]!.session
+          s.id = id
+          s.name = "build"
+          service.entries[id] = Service.Entry(session: s)
+        }
+      }
+
+      #expect {
+        try onLargeStack { try service.spawn(spawnArgs("no/repo", "f1", ["parent": "build", "followup": true])) }
+      } throws: { "\($0)".contains("build matches 2 sessions") }
+      #expect(ids(service) == ["box", "p1", "p2"])
+    }
+  }
+
+  @Test(.timeLimit(.minutes(2)))
+  func aFollowupWithAnExactParentThatIsGoneIsNotSavedUnderANamesake() throws {
+    try withSpawnBench { service, facts, _ in
+      try addParentOnMini(service, facts)
+      service.queue.sync { service.entries["box"]?.session.name = "gone" }
+
+      #expect(throws: APIError.self) {
+        try service.addFollowup(["prompt": "p", "repository": "o/n", "parent": "gone"], exactParent: true)
+      }
+      #expect(ids(service) == ["box"])
     }
   }
 
