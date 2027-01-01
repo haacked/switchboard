@@ -622,6 +622,10 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
     #"{"type":"user","isSidechain":false,"message":{"role":"user","content":""#
     + String(repeating: "x", count: 1000) + #""}}"#
 
+  private func delta(_ name: String) -> String {
+    listingLine(attachment([name], "- \(name): Added", initial: false))
+  }
+
   /// A transcript whose initial listing is more than one 64 KB chunk before
   /// the end, so that a fresh read needs more than one read of the machine.
   func farListing(in dir: String, tail: String = "") throws -> (path: String, size: UInt64) {
@@ -682,8 +686,7 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
       !SkillListing.read(
         path, into: &state, on: FailingMachine(failsRead: { offset, _ in offset < size - 140_000 }), saved: saved))
     #expect(state == SkillListing.State())
-    let added =
-      #"{"type":"user"}"# + "\n" + joined([listingLine(attachment(["late"], "- late: Added", initial: false))])
+    let added = #"{"type":"user"}"# + "\n" + joined([delta("late")])
     try append((tail.isEmpty ? "" : "}\n") + added, to: path)
 
     // This machine refuses each read of the part that the first two attempts got.
@@ -703,7 +706,7 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
     let saved = SkillListing.SavedWalk()
     var state = SkillListing.State()
     #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
-    try append(joined([listingLine(attachment(["late"], "- late: Added", initial: false))]), to: path)
+    try append(joined([delta("late")]), to: path)
 
     #expect(
       SkillListing.read(
@@ -738,7 +741,7 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
     var state = SkillListing.State()
     #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
     let filler = Array(repeating: Self.filler, count: 5_000)
-    try append(joined(filler + [listingLine(attachment(["late"], "- late: Added", initial: false))]), to: path)
+    try append(joined(filler + [delta("late")]), to: path)
     let slow = FailingMachine(failsRead: { offset, count in offset < size || count ?? .max > 1 << 20 })
 
     #expect(
@@ -756,9 +759,6 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
     let (path, size) = try farListing(in: dir)
     var state = freshRead(path)
     let before = state
-    func delta(_ name: String) -> String {
-      listingLine(attachment([name], "- \(name): Added", initial: false))
-    }
     let filler = Array(repeating: Self.filler, count: 3_000)
     try append(joined([delta("early")] + filler + [delta("late")]), to: path)
     let saved = SkillListing.SavedWalk()
@@ -781,7 +781,7 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
   @Test func aWalkThatEndsInsideAHalfWrittenListingIsNotSaved() throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
-    let line = listingLine(attachment(["late"], "- late: Added", initial: false))
+    let line = delta("late")
     let half = line.count / 2
     let (path, size) = try farListing(in: dir, tail: String(line.prefix(half)))
     let machine = FailingMachine(failsRead: { offset, count in

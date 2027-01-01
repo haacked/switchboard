@@ -79,14 +79,21 @@ public enum SkillListing {
 
   fileprivate struct Walk {
     var path: String
-    /// The listing that an earlier read folded from the lines before the ones in `found`.
-    var base: [SlashCommand]?
-    /// The byte just past the last whole line that the walk covers.
-    var end: UInt64
+    /// Its offset is the byte just past the last whole line that the walk covers. It holds no listing while the walk
+    /// still needs earlier lines.
+    var state: State
     /// Where the earliest line that the walk read starts. It is 0 when the walk needs no earlier line.
     var before: UInt64
-    /// The listings that the walk found, last one first.
+    /// The listings that the walk found while it still needs earlier lines, last one first.
     var found: [JSON] = []
+
+    init(path: String, commands: [SlashCommand]? = nil, end: UInt64, before: UInt64) {
+      self.path = path
+      state = State()
+      state.commands = commands
+      state.offset = end
+      self.before = before
+    }
   }
 
   private static let marker = Data(#""skill_listing""#.utf8)
@@ -146,7 +153,7 @@ public enum SkillListing {
       if offset == nil { state = State() }
       return false
     }
-    let known = offset.flatMap { $0 <= size ? Walk(path: path, base: state.commands, end: $0, before: 0) : nil }
+    let known = offset.flatMap { $0 <= size ? Walk(path: path, commands: state.commands, end: $0, before: 0) : nil }
     guard let read = resume(path, size: size, known: known, on: machine, saved: saved) else {
       if known == nil { state = State() }
       return false
@@ -162,9 +169,9 @@ public enum SkillListing {
   ) -> State? {
     guard size > 0 else { return State() }
     let earlier = saved?.value.flatMap { walk -> Walk? in
-      guard walk.path == path, walk.end <= size else { return nil }
+      guard walk.path == path, walk.state.offset <= size else { return nil }
       guard let known else { return walk }
-      return walk.before == 0 && walk.end >= known.end ? walk : nil
+      return walk.before == 0 && walk.state.offset >= known.state.offset ? walk : nil
     }
     var walk: Walk
     if let start = earlier ?? known {
@@ -177,11 +184,7 @@ public enum SkillListing {
       walk = Walk(path: path, end: size, before: size)
       guard readBack(&walk, partial: last.first != newline, on: machine, saved: saved) else { return nil }
     }
-    var state = State()
-    state.commands = walk.base
-    for attachment in walk.found.reversed() { apply(attachment, to: &state.commands) }
-    state.offset = walk.end
-    return state
+    return walk.state
   }
 
   /// Reads back from `walk.before` to the last initial listing. With `partial`, the last line has no new line yet, so
@@ -194,45 +197,48 @@ public enum SkillListing {
       walk.before = start
       if partial {
         partial = false
-        walk.end = start
+        walk.state.offset = start
         return false
       }
       guard let attachment = listing(line) else { return false }
       walk.found.append(attachment)
       return isInitial(attachment)
     }
-    if complete { walk.before = 0 }
-    // Until the walk has passed a half-written last line, `end` is not the end of a whole line.
+    if complete {
+      walk.before = 0
+      for attachment in walk.found.reversed() { apply(attachment, to: &walk.state.commands) }
+      walk.found = []
+    }
+    // Until the walk has passed a half-written last line, its offset is not the end of a whole line.
     if !partial { saved?.value = walk }
     return complete
   }
 
-  /// Folds the whole lines from `walk.end` to `size` into `walk`. Each read is twice the size of the one before, up to
-  /// `maxForwardRead`, and the walk is saved after each one, so a slow host gets further on each attempt. It returns
-  /// false when a read of the machine failed.
+  /// Folds the whole lines from the walk's offset to `size` into its state. Each read is twice the size of the one
+  /// before, up to `maxForwardRead`, and the walk is saved after each one, so a slow host gets further on each attempt.
+  /// It returns false when a read of the machine failed.
   private static func readForward(
     _ walk: inout Walk, to size: UInt64, on machine: any Machine, saved: SavedWalk?
   ) -> Bool {
-    var position = walk.end
     var count: UInt64 = 1 << 16
-    // The start of a line whose end the reads have not reached.
+    // The bytes after the walk's offset that the reads got and did not fold yet.
     var rest = Data()
-    while position < size {
+    while walk.state.offset + UInt64(rest.count) < size {
+      let position = walk.state.offset + UInt64(rest.count)
       guard let chunk = machine.read(walk.path, from: position, count: Int(min(count, size - position))) else {
         return false
       }
       // The file became shorter after its size was read.
       guard !chunk.isEmpty else { return true }
-      position += UInt64(chunk.count)
       count = min(count * 2, maxForwardRead)
-      guard let last = chunk.lastIndex(of: newline) else {
-        rest += chunk
-        continue
+      rest += chunk
+      guard let last = rest.lastIndex(of: newline) else { continue }
+      for line in rest[..<last].split(separator: newline) {
+        if let attachment = listing(Data(line)) { apply(attachment, to: &walk.state.commands) }
       }
-      let lines = (rest + chunk[..<last]).split(separator: newline)
-      walk.found.insert(contentsOf: lines.compactMap { listing(Data($0)) }.reversed(), at: 0)
-      rest = Data(chunk[chunk.index(after: last)...])
-      walk.end = position - UInt64(rest.count)
+      let next = rest.index(after: last)
+      walk.state.offset += UInt64(rest.distance(from: rest.startIndex, to: next))
+      rest = Data(rest[next...])
       saved?.value = walk
     }
     return true
