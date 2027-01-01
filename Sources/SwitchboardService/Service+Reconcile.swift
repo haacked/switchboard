@@ -99,7 +99,7 @@ extension Service {
   }
 
   /// Step 1: records the events of the spool's lines, then cuts the recorded lines from the spool, and moves the
-  /// lines of sessions that sbd doesn't know to a file beside it, as `spoolCut` decides. With
+  /// lines of sessions that sbd doesn't know to a file beside it, as `spoolCut` decides. Every other line stays. With
   /// `recording` false, it records nothing and cuts the lines that the store already holds. The hooks of a reconciled
   /// host arrive on its socket, so only the reconcile records. A spool can hold tens of thousands of lines, so each step
   /// takes the state queue for one line at a time, and other work runs between two lines.
@@ -113,17 +113,20 @@ extension Service {
     if recording { recordSpool(parsed.lines, from: key) }
     let cut = spoolCut(parsed.lines, from: key.folder)
     setSpoolFloor(key, keeping: parsed.lines)
-    if recording, cut.length < parsed.complete {
-      let why = parsed.firstUnreadable == cut.length ? "is not a spool line" : "holds an event that sbd did not record"
-      logLine(
-        "host \(host): the spool line at byte \(cut.length) \(why), so it and the lines behind it stay in the spool")
+    let staying = cut.staying(parsed.lines)
+    if recording,
+      let note = Service.stayNote(
+        staying, unreadable: parsed.unreadable, firstUnreadable: parsed.firstUnreadable, host: host)
+    {
+      logLine(note)
     }
     guard cut.length > 0 else { return }
     let digest = SHA256.hash(data: data.prefix(cut.length)).map { String(format: "%02x", $0) }.joined()
     let drop = BoxShim.drop(cut, digest: digest)
     // sbd names the lines before the cut, because after a cut with no answer the next read of the spool can lack them.
     if !cut.setAside.isEmpty {
-      logLine(Service.setAsideNote(cut.setAside.map { parsed.lines[$0] }, host: key.folder))
+      let numbers = Set(cut.setAside)
+      logLine(Service.setAsideNote(parsed.lines.filter { numbers.contains($0.number) }, host: key.folder))
     }
     // An unanswered cut throws here. The cut may then have run, which the next reconcile finds out.
     let r = try site.confirmed("the spool cut") { machine in
@@ -138,23 +141,42 @@ extension Service {
           + Service.logQuoted(r.problem, max: 200))
       return
     }
-    if !cut.setAside.isEmpty {
-      logLine("host \(key.folder): moved the \(cut.setAside.count) spool lines to \(BoxShim.unknownSpool)")
+    // Without the numbers, any line can still be in the spool, so the floor from before the cut stands. The shim
+    // keeps only lines that sbd asked it to take out, so another number is not an answer to this cut.
+    let leaving = Set(parsed.lines.map(\.number)).subtracting(staying.map(\.number))
+    guard let unread = try? JSONCoding.decoder.decode(Set<Int>.self, from: Data(r.stdout.utf8)),
+      unread.isSubset(of: leaving)
+    else {
+      logLine("host \(host): the shim cut the spool and did not say which lines it kept")
+      return
     }
-    setSpoolFloor(key, keeping: parsed.lines.filter { $0.bytes.lowerBound >= cut.length })
+    if !unread.isEmpty {
+      logLine("host \(host): the shim kept \(unread.count) more lines in the spool, because it can't read them")
+    }
+    let moved = cut.setAside.count { !unread.contains($0) }
+    if moved > 0 { logLine("host \(key.folder): moved the \(moved) spool lines to \(BoxShim.unknownSpool)") }
+    setSpoolFloor(key, keeping: staying + parsed.lines.filter { unread.contains($0.number) })
+  }
+
+  /// What the log says before the cut of a read that records: the count of the read's whole lines that sbd doesn't ask
+  /// the shim to take out, and the byte and the reason of the first. The shim can keep more lines, which sbd logs after
+  /// the cut. `staying` holds the spool lines among them. `unreadable` counts the lines that are not spool lines, and
+  /// `firstUnreadable` is the offset of the first. The result is nil when sbd leaves no line.
+  static func stayNote(_ staying: [SpoolLine], unreadable: Int, firstUnreadable: Int?, host: String) -> String? {
+    guard let first = [staying.first?.bytes.lowerBound, firstUnreadable].compactMap({ $0 }).min() else { return nil }
+    let why = first == firstUnreadable ? "is not a spool line" : "holds an event that sbd did not record"
+    return
+      "host \(host): sbd leaves \(staying.count + unreadable) lines in the spool. The first, at byte \(first), \(why)"
   }
 
   /// Sets the host's spool floor after a read of its spool. `lines` are the read's lines that are still in the
-  /// spool. The floor is at or below the id of each line whose id the store holds, or that the store can't
-  /// answer for. The ids recorded since the read began count as well, because the read may not hold their
-  /// lines. It runs off the state queue.
+  /// spool. The floor is at or below the id of each of them, because a floor above a recorded id lets the prune
+  /// forget that id while its line is still in the spool. The ids recorded since the read began count as well, because
+  /// the read may not hold their lines. It runs off the state queue.
   func setSpoolFloor(_ key: SiteKey, keeping lines: [SpoolLine]) {
-    // The cut counts a line that the store can't answer for as not recorded. The floor counts it as recorded,
-    // because a floor above a recorded id lets the prune forget that id while its line is still in the spool.
-    // The floor matches the id alone, as the dedup in `recordSpoolLine` does.
-    let lowestRecorded = lines.map(\.id).sorted().first { id in queue.sync { (try? store.hasHostEvent(id)) != false } }
+    let lowest = lines.map(\.id).min()
     queue.sync {
-      let ids = [lowestRecorded, siteStates[key]?.spoolReadFloor ?? nil].compactMap { $0 }
+      let ids = [lowest, siteStates[key]?.spoolReadFloor ?? nil].compactMap { $0 }
       siteStates[key, default: SiteState()].spoolFloor = .some(ids.min())
     }
   }
@@ -254,7 +276,7 @@ extension Service {
     entries[id]?.session.siteKey.flatMap { siteStates[$0]?.recordsSpool } ?? false
   }
 
-  /// The start of the spool that sbd may take out of it. sbd removes a line when the store holds its id for this
+  /// The lines that sbd takes out of the spool. sbd removes a line when the store holds its id for this
   /// site and its session, or when the store lists its session as one that sbd removed from this site and sbd holds
   /// no session of that id. It sets aside a line of a session that sbd neither holds nor removed from this site. A
   /// line of a session that sbd holds, on any site, stays until its id is recorded. `host` is the site's

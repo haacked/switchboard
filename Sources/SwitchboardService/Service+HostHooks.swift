@@ -281,8 +281,8 @@ extension Service {
 
   /// Removes the recorded ids of each host's events that are too old to arrive again, at most once an hour. It
   /// keeps every id of a host whose spool no reconcile of this sbd has read, and every id at or above the
-  /// host's spool floor: the lowest recorded id whose line the last read left in the spool or that sbd recorded
-  /// after the read began.
+  /// host's spool floor: the lowest id whose line the last read left in the spool or that sbd recorded after the
+  /// read began.
   func pruneHostEvents(now: Int64) {
     guard hostEventsPruned == 0 || now - hostEventsPruned >= 3_600_000 else { return }
     hostEventsPruned = now

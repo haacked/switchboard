@@ -158,14 +158,13 @@ import Testing
     return (line * 1.2).rounded(.up)
   }
 
-  /// The Claude pane in a 1024 by 700 pt window, with the shell closed and the side panel closed or open. The sidebar
-  /// and the side panel each take their width and a divider of 1 pt.
-  @Test(arguments: [(false, 85), (true, 55)])
-  func theDefaultFontGivesThePaneItsGridIn1024Points(sidePanel: Bool, columns: Int) {
-    let width = 1024 - ContentView.sidebarIdealWidth - 1 - (sidePanel ? SidePanel.width + 1 : 0)
+  /// The Claude pane in a 1024 by 700 pt window, with the shell closed. The sidebar takes its width and a
+  /// divider of 1 pt.
+  @Test func theDefaultFontGivesThePaneItsGridIn1024Points() {
+    let width = 1024 - ContentView.sidebarIdealWidth - 1
     let pane = PaddedTerminalView(frame: NSRect(x: 0, y: 0, width: width, height: 586))
 
-    #expect(pane.terminal.terminalDimensions.cols == columns)
+    #expect(pane.terminal.terminalDimensions.cols == 85)
     #expect(pane.terminal.terminalDimensions.rows == 29)
   }
 

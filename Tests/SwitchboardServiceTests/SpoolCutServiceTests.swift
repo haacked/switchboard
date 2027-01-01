@@ -27,6 +27,37 @@ private let hostTexts = [
   String(repeating: "\u{10FFFF}", count: 5_000),
 ]
 
+/// A spool whose lines of `s1` leave, and what the log says about the lines that stay.
+struct StayNote: Sendable, CustomTestStringConvertible {
+  let testDescription: String
+  let spool: Data
+  let note: String?
+}
+
+private let garbage = Data("not json\n".utf8)
+private let held = line(7, session: "held")
+
+private let stayNotes = [
+  StayNote(testDescription: "every line leaves", spool: line(1) + line(2), note: nil),
+  StayNote(
+    testDescription: "two unreadable lines, an unrecorded line, and a recorded line",
+    spool: garbage + garbage + held + line(1),
+    note: "host mini: sbd leaves 3 lines in the spool. The first, at byte 0, is not a spool line"),
+  StayNote(
+    testDescription: "an unrecorded line, an unreadable line, and a recorded line", spool: held + garbage + line(1),
+    note: "host mini: sbd leaves 2 lines in the spool. The first, at byte 0, holds an event that sbd did not record"),
+  StayNote(
+    testDescription: "an unreadable line behind the cut", spool: line(1) + garbage,
+    note: "host mini: sbd leaves 1 lines in the spool. The first, at byte \(line(1).count), is not a spool line"),
+  StayNote(
+    testDescription: "unrecorded lines and no line that leaves", spool: held + held,
+    note: "host mini: sbd leaves 2 lines in the spool. The first, at byte 0, holds an event that sbd did not record"),
+  StayNote(
+    testDescription: "an unrecorded line behind the cut", spool: line(1) + held,
+    note: "host mini: sbd leaves 1 lines in the spool. The first, at byte \(line(1).count), "
+      + "holds an event that sbd did not record"),
+]
+
 /// The cut that sbd asks a host to make in its spool. sbd removes a line only when its store holds the line's id
 /// for that host and that session, or lists the line's session as one that it removed from that host. It sets
 /// aside a line of a session that it neither holds nor removed from that host. sbd holds `s1` in each test.
@@ -35,10 +66,10 @@ private let hostTexts = [
     service.spoolCut(spool, from: host)
   }
 
-  /// The length of a cut that sets nothing aside.
+  /// The length of a cut that takes out every line that it covers and sets nothing aside.
   private func cut(_ service: Service, _ spool: Data, from host: String = "mini") -> Int {
     let cut = plan(service, spool, from: host)
-    #expect(cut.setAside == [])
+    #expect(cut.setAside == [] && cut.keep == [])
     return cut.length
   }
 
@@ -62,7 +93,7 @@ private let hostTexts = [
   /// Ids are recorded once for every host. A line on one host that carries an id which another host's event
   /// recorded was never recorded for this host.
   @Test(.timeLimit(.minutes(1)))
-  func aLineWhoseIdAnotherHostRecordedStopsTheCut() throws {
+  func aLineWhoseIdAnotherHostRecordedStays() throws {
     try withHostService { service, _ in
       try record(service, 1)
       try record(service, 2, host: "other")
@@ -72,7 +103,7 @@ private let hostTexts = [
   }
 
   @Test(.timeLimit(.minutes(1)))
-  func aLineWhoseIdAnotherSessionRecordedStopsTheCut() throws {
+  func aLineWhoseIdAnotherSessionRecordedStays() throws {
     try withHostService { service, _ in
       try record(service, 1)
       try record(service, 2, session: "s2")
@@ -121,8 +152,9 @@ private let hostTexts = [
     try withHostService { service, _ in
       let stranger = line(1, session: "stranger")
 
-      #expect(plan(service, stranger + line(2) + stranger) == SpoolCut(length: stranger.count, setAside: [0]))
-      #expect(plan(service, line(2) + stranger) == SpoolCut())
+      let spool = stranger + line(2) + stranger
+
+      #expect(plan(service, spool) == SpoolCut(length: spool.count, setAside: [0, 2], keep: [1..<2]))
     }
   }
 
@@ -133,8 +165,23 @@ private let hostTexts = [
       elsewhere.host = host
       service.queue.sync { service.entries["elsewhere"] = Service.Entry(session: elsewhere) }
 
-      #expect(plan(service, line(1, session: "elsewhere")) == SpoolCut())
+      try record(service, 2)
+      let spool = line(1, session: "elsewhere") + line(2)
+
+      #expect(plan(service, spool) == SpoolCut(length: spool.count, keep: [0..<1]))
     }
+  }
+
+  /// The count holds every whole line that sbd leaves in the spool, also one that is not a spool line.
+  @Test(arguments: stayNotes)
+  func theLogCountsEveryLineThatStaysAndSaysWhyTheFirstDoes(row: StayNote) {
+    let parsed = Spool.parse(row.spool)
+    let cut = Spool.cut(parsed.lines) { $0.session == "s1" ? .remove : .stay }
+
+    let note = Service.stayNote(
+      cut.staying(parsed.lines), unreadable: parsed.unreadable, firstUnreadable: parsed.firstUnreadable, host: "mini")
+
+    #expect(note == row.note)
   }
 
   /// The host chooses the session names in its spool, so a name can hold a newline or a Character of any
@@ -183,7 +230,7 @@ private let hostTexts = [
   /// The store lists the id as removed, and sbd holds a session of that id. The line's event may still be one
   /// that sbd must record, so only its recorded id lets it go.
   @Test(.timeLimit(.minutes(1)))
-  func aLineOfARemovedSessionWhoseIdSbdHoldsAgainStopsTheCut() throws {
+  func aLineOfARemovedSessionWhoseIdSbdHoldsAgainStays() throws {
     try withHostService { service, _ in
       try service.store.recordRemovedHostSession("back", host: "mini")
       service.queue.sync { service.entries["back"] = Service.Entry(session: remoteSession("back")) }
@@ -250,6 +297,36 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
   let renamed = sqlite3_exec(db, "ALTER TABLE \(table) RENAME TO \(name)", nil, nil, nil)
   try #require(renamed == SQLITE_OK, "\(String(cString: sqlite3_errmsg(db)))")
 }
+
+/// What a shim that exits 0 prints after a cut, and the floor that sbd then holds.
+struct CutAnswer: Sendable, CustomTestStringConvertible {
+  enum Floor: Sendable { case old, now }
+
+  let answer: String
+  /// The id at the floor, or nil when the floor is at no id.
+  let floor: Floor?
+  /// The spool is a line from now that stays, and then the recorded line with the old id. Otherwise it is the
+  /// recorded line with the old id, and then a recorded line from now.
+  var keepsFirst = false
+
+  var testDescription: String { "'\(answer)'\(keepsFirst ? " behind a line that stays" : "")" }
+}
+
+private let cutAnswers = [
+  // Not a JSON array of integers.
+  CutAnswer(answer: "", floor: .old), CutAnswer(answer: "done", floor: .old), CutAnswer(answer: "[1.5]", floor: .old),
+  CutAnswer(answer: "{}", floor: .old),
+  // A number of no line of the file.
+  CutAnswer(answer: "[2]", floor: .old), CutAnswer(answer: "[-1]", floor: .old),
+  CutAnswer(answer: "[1, 2]", floor: .old),
+  // The lines that the shim kept.
+  CutAnswer(answer: "[]", floor: nil), CutAnswer(answer: "[0]", floor: .old), CutAnswer(answer: "[1]", floor: .now),
+  CutAnswer(answer: "[0, 1]", floor: .old),
+  // The number of a line that sbd told the shim to keep.
+  CutAnswer(answer: "[0]", floor: .old, keepsFirst: true),
+  // The shim kept the other line, or no more lines than sbd told it to.
+  CutAnswer(answer: "[1]", floor: .old, keepsFirst: true), CutAnswer(answer: "[]", floor: .now, keepsFirst: true),
+]
 
 /// sbd forgets a recorded id only when a read of the host's spool showed that the id's line is gone. The shim
 /// spools every hook, also one that it delivers live, so a line stays in the spool until the next reconcile
@@ -386,6 +463,60 @@ private func renameTable(_ table: String, to name: String, in home: Home) throws
       #expect(try isRecorded(service, old))
       #expect(service.queue.sync { service.siteStates[.host("mini")]?.spoolFloor ?? nil }?.text == id(old))
     }
+  }
+
+  /// Reconciles `spool` on the connected host mini, where sbd holds `s1`. It also holds `local` on this Mac. `prepare`
+  /// runs before the reconcile.
+  private func reconcile(
+    _ spool: Data, prepare: (Service, BoxFacts) throws -> Void = { _, _ in },
+    after: (Service, BoxFacts) throws -> Void
+  ) throws {
+    let key = SiteKey.host("mini")
+    try withReadyService(config: ["sessionNames": ["enabled": false]]) { _, service, facts in
+      service.queue.sync {
+        service.entries["s1"] = Service.Entry(session: remoteSession("s1"))
+        service.entries["local"] = Service.Entry(session: remoteSession("local", host: nil))
+      }
+      try spool.write(to: URL(fileURLWithPath: "\(facts.folder)/spool.jsonl"))
+      try prepare(service, facts)
+      let site = try #require(service.sites.site(key))
+      try #require(service.sites.queue(key)).sync { try service.reconcileSpool(key, site, facts) }
+      try after(service, facts)
+    }
+  }
+
+  /// The cut removes the later line and leaves the unrecorded one, whose id is the lowest in the spool.
+  @Test(.timeLimit(.minutes(1)))
+  func anUnrecordedLineThatStaysBehindACutHoldsTheFloor() throws {
+    let stays = line(old, session: "local")
+    try reconcile(
+      stays + line(now),
+      after: { service, facts in
+        let recorded = try isRecorded(service, now)
+        #expect(recorded)
+        #expect(FileManager.default.contents(atPath: "\(facts.folder)/spool.jsonl") == stays)
+        #expect(service.queue.sync { service.siteStates[.host("mini")]?.spoolFloor ?? nil }?.text == id(old))
+      })
+  }
+
+  /// The shim exits 0 and prints the answer. The ids are recorded before the read, so only the read's lines and the
+  /// answer set the floor. sbd takes the answer only when each number is one of a line that it asked the shim to take
+  /// out. After any other answer, any line of the read can still be in the spool, so the floor from before the cut
+  /// stands.
+  @Test(.timeLimit(.minutes(1)), arguments: cutAnswers)
+  func theShimsAnswerSetsTheFloorOnlyWhenItNamesLinesThatShouldLeave(row: CutAnswer) throws {
+    let spool = row.keepsFirst ? line(now, session: "local") + line(old) : line(old) + line(now)
+    try reconcile(
+      spool,
+      prepare: { service, facts in
+        try hook(service, old)
+        if !row.keepsFirst { try hook(service, now) }
+        try Data("print('\(row.answer)')".utf8).write(to: URL(fileURLWithPath: BoxShim.shimPath(for: facts)))
+      },
+      after: { service, _ in
+        let floor = service.queue.sync { service.siteStates[.host("mini")]?.spoolFloor ?? nil }?.text
+        #expect(floor == row.floor.map { id($0 == .old ? old : now) })
+      })
   }
 
   /// A read that showed the line gone lets the prune forget its id.

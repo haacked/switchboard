@@ -6,8 +6,7 @@ import SwitchboardCore
 struct SessionToolbarItems: ToolbarContent {
   let model: BoardModel
   let session: SessionSummary
-  let sidePanelFits: Bool
-  @Binding var showsSidePanel: Bool
+  let sidePanel: SidePanelToggle
   let requestRemoval: () -> Void
 
   /// The Session menu's shortcuts act on the selected session, so a session shown beside the Inbox has none.
@@ -17,6 +16,9 @@ struct SessionToolbarItems: ToolbarContent {
 
   var body: some ToolbarContent {
     let actions = SessionActions.list(for: session)
+    // At 1024 pt the toolbar can move its last items into the overflow menu. The side panel has no menu item or
+    // shortcut, so its button comes first.
+    ToolbarItem { sidePanel }
     ToolbarItemGroup {
       ForEach(actions.filter(\.changesStatus), id: \.self) { button($0) }
     }
@@ -61,15 +63,6 @@ struct SessionToolbarItems: ToolbarContent {
             ? "Mark the session not done. It returns to its own project on the board, and to the Inbox if it needs you or claude can continue."
             : "Mark the session done. It leaves the Inbox and moves to Done on the board. When Settings says so, sbd stops claude, removes the session's worktree, and makes it again on a resume."
         ))
-    case .sidePanel:
-      Toggle(isOn: $showsSidePanel) {
-        Label("Side Panel", systemImage: "sidebar.right")
-      }
-      .accessibilityLabel(showsSidePanel ? "Hide Brief, Waits, and Notes" : "Show Brief, Waits, and Notes")
-      .disabled(!sidePanelFits)
-      .help(
-        "Show or hide the session's brief, waits, schedules, and notes beside the terminals. The panel hides itself, and this button is off, while the view is too narrow for it."
-      )
     case .cleanUp:
       Button("Clean Up…", systemImage: "sparkles") { model.confirmingCleanup = session.id }
         .disabled(model.cleaningUp.contains(session.id))
@@ -93,7 +86,7 @@ extension SessionAction {
   fileprivate var changesStatus: Bool {
     switch self {
     case .run, .pause, .done: true
-    case .sidePanel, .cleanUp, .delete: false
+    case .cleanUp, .delete: false
     }
   }
 }
