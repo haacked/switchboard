@@ -633,7 +633,7 @@ private struct LiveHook {
       _ = try request.response()
 
       #expect(isReconciled(service))
-      #expect(cards(service).count == 1)
+      #expect(cards(service).map(\.hookClosed) == [true])
       let closed = try service.queue.sync { try service.store.events(session: "s1", kinds: ["card_closed"]) }
       #expect(closed.isEmpty == reconnected)
     }

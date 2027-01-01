@@ -305,8 +305,8 @@ extension Service {
 
   /// Whether a held request from `host` that closed with no reply was closed by Claude Code. It is true only
   /// when the host answers a command on the connection that the request arrived on. A request that closed
-  /// because the link dropped gets false: its card stays, and its answer is typed into the pane later. It
-  /// runs off the state queue.
+  /// because the link dropped gets false: its card stays with its hook marked closed, and its answer is typed into the
+  /// pane later. It runs off the state queue.
   private func hookClosedByClaude(_ key: SiteKey, since connection: Int?) -> Bool {
     guard let site = sites.site(key), let connection else { return false }
     let answered = try? site.confirmed("the check of a closed hook") { machine in
