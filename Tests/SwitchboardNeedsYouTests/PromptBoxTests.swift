@@ -184,8 +184,8 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
 
     #expect(ClaudeScreen.promptBoxState(screen) == state)
     #expect(ClaudeScreen.promptIsEmpty(screen) == (state == .empty))
-    for followsMove in [true, false] {
-      #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: followsMove) == (state == .empty))
+    for canShow in [true, false] {
+      #expect(ClaudeScreen.takesPaste(screen, canShowAccountDialog: canShow) == (state == .empty))
     }
   }
 
@@ -196,7 +196,7 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
     let reading = PromptReadingTests.reading(screen)
 
     try #require(reading == .empty || reading == .holdsText)
-    #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: false) == (reading == .empty))
+    #expect(ClaudeScreen.takesPaste(screen, canShowAccountDialog: false) == (reading == .empty))
   }
 
   /// What a joined capture can do to the rows of a box: it keeps the spaces that a program wrote after a rule, and it
@@ -232,8 +232,8 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
   func aLowerBoxThatCannotBeReadHoldsAPaste(_ below: String, _ damage: Damage) throws {
     let screen = try screenFixture("prompt-empty") + "\n" + damage.apply(to: try screenFixture(below))
 
-    for followsMove in [true, false] {
-      #expect(!ClaudeScreen.takesPaste(screen, launchFollowsMove: followsMove))
+    for canShow in [true, false] {
+      #expect(!ClaudeScreen.takesPaste(screen, canShowAccountDialog: canShow))
     }
   }
 
@@ -242,7 +242,7 @@ private let labels = [" Branched session (Branch) ─", " fix-cache ─"]
   func aMarkerInAStatusLineHoldsNoPaste(_ status: String) throws {
     let screen = try screenFixture("prompt-empty") + "\n" + status
 
-    #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: false))
+    #expect(ClaudeScreen.takesPaste(screen, canShowAccountDialog: false))
   }
 
   @Test(arguments: boxes)

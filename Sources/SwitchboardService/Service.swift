@@ -3262,7 +3262,7 @@ public final class Service {
     let terminals = try? site?.terminals()
     let onHost = site?.hostName != nil
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
-    let followsMove = entries[id]?.facts.launchFollowsMove == true
+    let canShowDialog = entries[id]?.facts.launchCanShowAccountDialog(onHost: onHost) == true
     let launch = entries[id]?.facts.lastLaunch
     work.async(on: pasteQueue) { [self] in
       // Each exit below queues its own block first, so a message that goes back is in `pending` before this runs.
@@ -3270,7 +3270,7 @@ public final class Service {
       waitAtGate("hold-paste")
       let screen = readsPromptBox ? try? site?.screen(name, colors: true) : nil
       guard let terminals, !queue.sync(execute: { awaitsHeldText(id, now: nowMs()) }),
-        !readsPromptBox || screen.map({ ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove) }) == true
+        !readsPromptBox || screen.map({ ClaudeScreen.takesPaste($0, canShowAccountDialog: canShowDialog) }) == true
       else {
         let box = screen.map(ClaudeScreen.promptBoxState)
         work.async(on: queue) { [self] in

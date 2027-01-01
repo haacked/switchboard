@@ -704,14 +704,16 @@ func accountItems(_ loggedInAs: String = capturedAccountLogin) -> [String] {
 /// its card's id is 5. A nil prompt is recorded as null, as for a launch without a prompt.
 func accountDialog(
   id: Int64 = 5, t: Int64 = 3, startedAs: String = "another account", loggedInAs: String = capturedAccountLogin,
-  items: [String]? = nil, from: String = movedFrom, to: String = movedTo, prompt: String? = "hello",
+  items: [String]? = nil, from: String? = movedFrom, to: String? = movedTo, prompt: String? = "hello",
   sent: Int64? = nil, launch: Int64 = 1, limitAccount: String? = nil, limitMessage: String? = nil
 ) -> Event {
   var data: [String: JSON] = [
     "startedAs": .string(startedAs), "loggedInAs": .string(loggedInAs),
-    "items": .array((items ?? accountItems(loggedInAs)).map(JSON.string)), "from": .string(from), "to": .string(to),
+    "items": .array((items ?? accountItems(loggedInAs)).map(JSON.string)),
     "prompt": prompt.map(JSON.string) ?? .null, "launch": .number(Double(launch)),
   ]
+  if let from { data["from"] = .string(from) }
+  if let to { data["to"] = .string(to) }
   if let sent { data["sent"] = .number(Double(sent)) }
   if let limitAccount { data["limitAccount"] = .string(limitAccount) }
   if let limitMessage { data["limitMessage"] = .string(limitMessage) }
@@ -941,6 +943,30 @@ func accountCard(loggedInAs: String = capturedAccountLogin, items: [String]? = n
 
     #expect(f.cards.isEmpty)
     #expect(!f.exitedAtAccountDialog)
+  }
+
+  /// sbd stored the message while it couldn't read the host, so claude may have exited before it. A later read that
+  /// showed claude proves that the message waited at the dialog.
+  @Test(arguments: [false, true], [false, true])
+  func aSendWhileTheHostIsUnreadHoldsTheLaunchOnlyOnceClaudeWasSeen(seen: Bool, reportsTheEnd: Bool) {
+    let f = facts(
+      accountLaunch() + [event("sent", 6, ["text": "next", "hostUnread": true])]
+        + (seen ? [event(SessionFacts.launchSeenEvent, 7)] : [])
+        + (reportsTheEnd ? [event("SessionEnd", 8, ["reason": "other"])] : []) + [accountClosed(5, t: 9)])
+
+    #expect(f.exitedAtAccountDialog == seen)
+  }
+
+  /// `/resume` in the pane ends the conversation and not claude.
+  @Test func aSendAtTheDialogAfterAResumeInThePaneHoldsTheLaunch() {
+    let resumed = [
+      event("resumed", 1), event("SessionStart", 2), event("SessionEnd", 3, ["reason": "resume"]),
+      event("SessionStart", 4, ["source": "resume"]), accountDialog(t: 5),
+    ]
+
+    let f = facts(resumed + [event("sent", 6, ["text": "next"]), event("exited", 7), accountClosed(5, t: 8)])
+
+    #expect(f.exitedAtAccountDialog)
   }
 
   /// A narrow pane wraps the Copy item, and a wider pane draws it whole again.
