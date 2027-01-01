@@ -2762,6 +2762,14 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
+  /// Holds the host's starts for longer than any test takes.
+  private func holdStarts(_ service: Service) {
+    service.queue.sync {
+      service.noteUnsentStart("s1")
+      service.siteStates[.host("mini")]?.unsentStart?.at += 3_600_000
+    }
+  }
+
   /// Who ends a pause or resolves a wait while the host's starts are held.
   enum Resolver: CaseIterable {
     case tick, poller, client
@@ -2784,7 +2792,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
         }
       }
     ) { service, facts in
-      service.queue.sync { service.noteUnsentStart("s1") }
+      holdStarts(service)
       ssh.beforeSend(where: { _ in true }) { _ in }
       var limit = resolver == .tick ? nil : HostReadLimit(seconds: 60)
       limit?.isOwn = resolver == .poller
@@ -2830,8 +2838,8 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       try service.queue.sync {
         service.groups["g1"] = SessionGroup(id: "g1", name: "P", created: 1)
         try service.store.save(service.entries["s1"]!.session)
-        service.noteUnsentStart("s1")
       }
+      holdStarts(service)
       var args: [String: JSON] = ["group": "g1"]
       if let from { args.merge(["from": .string(from), "by": "claude"]) { $1 } }
 
@@ -2855,8 +2863,8 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     ) { service, facts in
       try service.queue.sync {
         try service.store.save(service.entries["s1"]!.session)
-        service.noteUnsentStart("s1")
       }
+      holdStarts(service)
 
       if ofDependency {
         let args: JSON = ["session": "s1", "message": "merged", "dependencies": []]
