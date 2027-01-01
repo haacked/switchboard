@@ -12,17 +12,8 @@ struct HostEventStamp {
 }
 
 extension Event {
-  static let raisedFromKey = "host_t"
   /// Holds the host's id of a prompt, and of a hook event whose hook waits for an answer.
   static let hostEventKey = "host_event"
-
-  /// The kind under which sbd records a host's hook for which `Service.isOfOlderTurn` is true, with the hook's payload
-  /// in `hook`. The reducer reads some fields, such as `permission_mode`, from an event of any kind, so the payload's
-  /// fields are not at the top level.
-  static let lateHook = "late-hook"
-
-  /// When claude ran the hook, on sbd's clock. `t` is later for an event of a host that arrived after later ones.
-  var ranAt: Int64 { data[Event.raisedFromKey]?.int.map(Int64.init) ?? t }
 }
 
 /// The hook events of one session on a host that wait for their turn in id order.
