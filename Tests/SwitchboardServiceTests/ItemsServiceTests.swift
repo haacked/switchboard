@@ -1648,7 +1648,7 @@ private final class CountingCredential: ExtensionCredential {
 }
 
 @Suite struct ItemsManifestServiceTests {
-  /// A service with the approved source of the manifest. Port 1 refuses every connection. The manifest has no detail
+  /// A service with the `approvedSource` of the manifest. The manifest has no detail
   /// tool, so a request for an item that no row names answers "no item" without a call.
   private func withTickets(
     item: [String: JSON] = [:], _ changes: [String: JSON] = [:], sessions: [Session] = [],
@@ -1656,15 +1656,10 @@ private final class CountingCredential: ExtensionCredential {
   ) throws {
     let credential = CountingCredential()
     let base: [String: JSON] = [
-      "server": ["transport": "http", "url": "http://127.0.0.1:1/mcp", "auth": "none"],
       "item": .object(["id": "$.key", "title": "$.name"].merging(item) { $1 }),
       "actions": [["id": "close", "title": "Close", "tool": "close_ticket", "args": ["key": "{item.id}"]]],
     ]
-    let json = SampleExtension.json(base.merging(changes) { $1 })
-    let manifest = try ExtensionManifest(text: json.text, allowLoopback: true)
-    let source = ManifestSource(
-      manifest, InstalledExtension(approved: manifest.permissions.hash), folder: "/nonexistent/acme.tickets",
-      credential: credential)
+    let source = try approvedSource(base.merging(changes) { $1 }, credential: credential)
     try withItems(sessions: sessions) { service, _ in
       service.queue.sync { service.itemSources = [SampleExtension.id: source] }
       try body(service, credential)
@@ -1733,15 +1728,19 @@ private final class CountingCredential: ExtensionCredential {
     }
   }
 
-  /// An update turned `idIgnoresCase` on after the session started.
-  @Test(arguments: [true, false])
-  func aSessionSavedInAnotherCaseStillWorksOnTheItem(_ ignoresCase: Bool) throws {
-    let session = worker("w1", item: "AB-1", source: SampleExtension.id)
+  /// An update can turn `idIgnoresCase` on after the session started, so either spelling can be the saved one. Two
+  /// spellings of one id would otherwise start two sessions on one item.
+  @Test(arguments: [("AB-1", "ab-1"), ("ab-1", "AB-1")], [true, false])
+  func aSessionSavedInAnotherCaseStillWorksOnTheItem(
+    _ ids: (saved: String, asked: String), _ ignoresCase: Bool
+  ) throws {
+    let session = worker("w1", item: ids.saved, source: SampleExtension.id)
     try withTickets(item: ["idIgnoresCase": .bool(ignoresCase)], sessions: [session]) { service, _ in
-      let answer = ask(service, "items-start", Self.args("ab-1"))
+      let answer = ask(service, "items-start", Self.args(ids.asked))
 
+      #expect(!answer.ok)
       #expect(answer.error?.contains("already works on this item") == ignoresCase, "\(answer.error ?? "ok")")
-      let found = service.queue.sync { service.sessionWorking(onItem: "AB-1", of: SampleExtension.id) }
+      let found = service.queue.sync { service.sessionWorking(onItem: ids.saved, of: SampleExtension.id) }
       #expect(found == "w1", "the session's own link asks with the id as it was saved")
     }
   }
@@ -1773,18 +1772,6 @@ private final class CountingCredential: ExtensionCredential {
       func check() throws { try links.requireNoRecord { source.itemId($0) == "ab-1" } }
 
       if ignoresCase { #expect(throws: APIError.self) { try check() } } else { try check() }
-    }
-  }
-
-  /// Two spellings of one id would otherwise start two sessions on one item.
-  @Test(arguments: [true, false])
-  func aSessionOnTheItemRefusesAStartInAnotherCase(_ ignoresCase: Bool) throws {
-    let session = worker("w1", item: "ab-1", source: SampleExtension.id)
-    try withTickets(item: ["idIgnoresCase": .bool(ignoresCase)], sessions: [session]) { service, _ in
-      let answer = ask(service, "items-start", Self.args("AB-1"))
-
-      #expect(!answer.ok)
-      #expect(answer.error?.contains("already works on this item") == ignoresCase, "\(answer.error ?? "ok")")
     }
   }
 }

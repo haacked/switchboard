@@ -323,7 +323,7 @@ final class ManifestSource: WorkItemSource {
         }
         total = list.total?.value(in: answer)?.int
         for row in rows.prefix(room) {
-          if let item = manifest.item(from: row, settings: settings), seen.insert(item.id).inserted {
+          if let item = manifest.item(from: row, values: values), seen.insert(item.id).inserted {
             items.append(item)
           }
         }
@@ -394,8 +394,7 @@ final class ManifestSource: WorkItemSource {
     let named = manifest.named(item)
     let branch = manifest.branch(for: item, prefix: branchPrefix) ?? WorkItems.branch(for: named, prefix: branchPrefix)
     // These two hold only letters, digits, and dashes, so a prompt can have them outside its fences.
-    let own = ExtensionManifest.values(id: item.id, item: named, settings: [:])
-      .filter { ["item.slug", "item.shortId"].contains($0.key) }
+    let own = ["item.slug": WorkItems.titleSlug(named), "item.shortId": ExtensionManifest.shortId(item.id)]
     return StartPlan(
       repo: item.repo, branch: branch,
       name: manifest.sessionName(for: item, branch: String(branch.dropFirst(branchPrefix.count))),

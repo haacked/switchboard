@@ -805,16 +805,6 @@ extension SelfDrivingHarness {
     _ = try refresh()
   }
 
-  /// Moves sbd's clock a minute at a time until the condition holds, so a timer that backs off gets its turn.
-  func advance(until what: String, timeout: Double = 60, _ condition: () throws -> Bool) throws {
-    try sbd.waitFor(what, timeout: timeout) {
-      if try condition() { return true }
-      try sbd.advanceClock(60_000)
-      Thread.sleep(forTimeInterval: 0.2)
-      return try condition()
-    }
-  }
-
   /// Moves sbd's clock 10 minutes, a minute at a time, so every timer has had several turns.
   func passTimers() throws {
     for _ in 0..<10 {
@@ -823,17 +813,24 @@ extension SelfDrivingHarness {
     }
   }
 
-  /// Gives the session's branch an open PR on the fake GitHub and polls until the session shows it. `url` replaces
-  /// the PR's github.com URL.
   func givePR(_ s: SessionSummary, number: Int = 130_001, url: String? = nil) throws -> String {
-    let github = try #require(github)
+    try sbd.givePostHogPR(s, on: try #require(github), number: number, url: url)
+  }
+}
+
+extension Instance {
+  /// Gives the session's branch an open PR of PostHog/posthog on the fake GitHub and polls until the session shows it.
+  /// `url` replaces the PR's github.com URL.
+  func givePostHogPR(
+    _ s: SessionSummary, on github: FakeGitHub, number: Int, url: String? = nil
+  ) throws -> String {
     let branch = try #require(s.branch)
     github.addPR(copying: 122_953, number: number, branch: branch, head: FakeGitHub.sha(number))
     let url = url ?? "https://github.com/PostHog/posthog/pull/\(number)"
     github.change(number) { $0["url"] = .string(url) }
-    try sbd.waitFor("the session's PR", timeout: 30) {
-      try sbd.poll(all: true)
-      return try sbd.get(s.id).pr?.url == url
+    try waitFor("the session's PR", timeout: 30) {
+      try poll(all: true)
+      return try get(s.id).pr?.url == url
     }
     return url
   }
@@ -1102,7 +1099,7 @@ final class BackgroundCall: Sendable {
     #expect(text.hasPrefix("failed"), "\(text)")
     #expect(try h.sessions().isEmpty)
     h.fake.setHolder(reportId, full)
-    try h.advance(until: "the release") { !h.fake.claimCalls(.release).isEmpty }
+    try h.sbd.advance(until: "the release", by: 60_000) { !h.fake.claimCalls(.release).isEmpty }
     #expect(h.fake.claimCalls(.release).first?.args?["claim_id"] == .string(otherClaimId))
   }
 
@@ -1381,7 +1378,7 @@ final class BackgroundCall: Sendable {
 
     #expect(try h.list().claimsToRelease == 1)
     h.fake.clearReleaseFailures()
-    try h.advance(until: "the retried release") { h.fake.holder(of: reportId) == nil }
+    try h.sbd.advance(until: "the retried release", by: 60_000) { h.fake.holder(of: reportId) == nil }
     try h.sbd.waitFor("the record to go") { try h.list().claimsToRelease == 0 }
   }
 
@@ -1529,7 +1526,7 @@ final class BackgroundCall: Sendable {
     try h.sbd.release(gate)
     try h.sbd.startSbd()
 
-    try h.advance(until: "the release") { !h.fake.claimCalls(.release).isEmpty }
+    try h.sbd.advance(until: "the release", by: 60_000) { !h.fake.claimCalls(.release).isEmpty }
 
     #expect(h.fake.pullRequests(of: reportId) == [url])
     #expect(h.fake.holder(of: reportId) == nil)
@@ -1563,7 +1560,7 @@ final class BackgroundCall: Sendable {
     let s = try h.started()
     let url = try h.givePR(s)
 
-    try h.advance(until: "the attach") { !h.fake.claimCalls(.attach).isEmpty }
+    try h.sbd.advance(until: "the attach", by: 60_000) { !h.fake.claimCalls(.attach).isEmpty }
     try h.passTimers()
 
     #expect(h.fake.claimCalls(.attach).count == 1)
@@ -1580,7 +1577,7 @@ final class BackgroundCall: Sendable {
     h.fake.setHolder(reportId, graceClaim)
     _ = try h.givePR(s)
 
-    try h.advance(until: "the refused attach") { !h.fake.claimCalls(.attach).isEmpty }
+    try h.sbd.advance(until: "the refused attach", by: 60_000) { !h.fake.claimCalls(.attach).isEmpty }
     try h.passTimers()
     try h.sbd.sb("rm", s.id)
 
@@ -1624,7 +1621,7 @@ final class BackgroundCall: Sendable {
 
     try h.sbd.sb("rm", s.id)
 
-    try h.advance(until: "the release") { h.fake.holder(of: reportId) == nil }
+    try h.sbd.advance(until: "the release", by: 60_000) { h.fake.holder(of: reportId) == nil }
   }
 
   /// The key belongs to the configured endpoint, so a claim made at another endpoint waits. sbd sends no request
@@ -1663,7 +1660,7 @@ final class BackgroundCall: Sendable {
     #expect(try h.list().claimsToRelease == 1)
     #expect(h.fake.holder(of: reportId) != nil)
     h.fake.clearReleaseFailures()
-    try h.advance(until: "the retried release") { h.fake.holder(of: reportId) == nil }
+    try h.sbd.advance(until: "the retried release", by: 60_000) { h.fake.holder(of: reportId) == nil }
     try h.sbd.waitFor("the record to go") { try h.list().claimsToRelease == 0 }
   }
 
@@ -1706,7 +1703,7 @@ final class BackgroundCall: Sendable {
     h.fake.clearReleaseFailures()
     h.fake.releaseError(FakePostHog.noLongerActive)
 
-    try h.advance(until: "the record to go") { try h.list().claimsToRelease == 0 }
+    try h.sbd.advance(until: "the record to go", by: 60_000) { try h.list().claimsToRelease == 0 }
     let releases = h.fake.claimCalls(.release).count
     try h.passTimers()
     #expect(h.fake.claimCalls(.release).count == releases)
@@ -1738,7 +1735,7 @@ final class BackgroundCall: Sendable {
       return FakePostHog.agentClaim(id, agent: "Switchboard")
     }
 
-    try h.advance(until: "the release") { h.fake.holder(of: reportId) == nil }
+    try h.sbd.advance(until: "the release", by: 60_000) { h.fake.holder(of: reportId) == nil }
 
     #expect(h.fake.claimCalls(.release).first?.args?["claim_id"] == .string(claimId))
     #expect(try h.sessions().isEmpty)
@@ -1766,7 +1763,7 @@ final class BackgroundCall: Sendable {
       return FakePostHog.agentClaim(id, agent: "Switchboard")
     }
 
-    try h.advance(until: "the release") { h.fake.holder(of: reportId) == nil }
+    try h.sbd.advance(until: "the release", by: 60_000) { h.fake.holder(of: reportId) == nil }
 
     #expect(h.fake.claimCalls(.release).map { $0.args?["claim_id"] } == [.string(claimId)])
     #expect(try h.sessions().isEmpty)
@@ -1779,7 +1776,7 @@ final class BackgroundCall: Sendable {
     let other = FakePostHog.agentClaim("9f000000-0000-4000-8000-0000000000dd", agent: "Switchboard")
     let h = try crashBeforeTheSession { _ in other }
 
-    try h.advance(until: "the record to go") { try h.list().claimsToRelease == 0 }
+    try h.sbd.advance(until: "the record to go", by: 60_000) { try h.list().claimsToRelease == 0 }
     try h.passTimers()
 
     #expect(h.fake.claimCalls(.release).isEmpty)
@@ -1854,7 +1851,7 @@ final class BackgroundCall: Sendable {
       return claim
     }
 
-    try h.advance(until: "the record to go") { try h.list().claimsToRelease == 0 }
+    try h.sbd.advance(until: "the record to go", by: 60_000) { try h.list().claimsToRelease == 0 }
     try h.passTimers()
 
     #expect(h.fake.claimCalls(.release).isEmpty)
@@ -1885,7 +1882,7 @@ final class BackgroundCall: Sendable {
 
     #expect(try h.list().claimsToRelease == 1)
     h.fake.setHolder(reportId, FakePostHog.agentClaim(claimId, agent: "Switchboard"))
-    try h.advance(until: "the release") { !h.fake.claimCalls(.release).isEmpty }
+    try h.sbd.advance(until: "the release", by: 60_000) { !h.fake.claimCalls(.release).isEmpty }
 
     #expect(h.fake.claimCalls(.release).first?.args?["claim_id"] == .string(claimId))
     #expect(h.fake.holder(of: reportId) == nil)
@@ -1938,7 +1935,7 @@ final class BackgroundCall: Sendable {
 
     #expect(try h.list().claimsToRelease == 1)
     h.fake.setHolder(reportId, FakePostHog.agentClaim(claimId, agent: "Switchboard"))
-    try h.advance(until: "the release") { !h.fake.claimCalls(.release).isEmpty }
+    try h.sbd.advance(until: "the release", by: 60_000) { !h.fake.claimCalls(.release).isEmpty }
 
     #expect(h.fake.claimCalls(.release).first?.args?["claim_id"] == .string(claimId))
     #expect(h.fake.holder(of: reportId) == nil)
@@ -2411,7 +2408,7 @@ extension SelfDrivingHarness {
     let claimId = try h.claimId()
     let url = try h.givePR(s)
 
-    try h.advance(until: "the attach") { !h.fake.claimCalls(.attach).isEmpty }
+    try h.sbd.advance(until: "the attach", by: 60_000) { !h.fake.claimCalls(.attach).isEmpty }
     #expect(h.fake.pullRequests(of: reportId) == [url])
     #expect(h.fake.claimCalls(.release).isEmpty)
     try h.sbd.sb("rm", s.id)

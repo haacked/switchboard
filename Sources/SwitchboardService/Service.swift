@@ -3641,9 +3641,9 @@ public final class Service {
       if let kept { sweepLeftovers(of: entry.session, kept) }
       // The removal answers after the tracker answers the release of the session's claim.
       if entry.session.selfDrivingReport != nil { selfDrivingLinks?.waitForQueue() }
-      if entry.session.item != nil {
+      if let item = entry.session.item {
         logFailure("can't wait for the end of \(entry.session.mention)'s claim") {
-          try waitForGuardedReleases(of: [id])
+          try waitForGuardedRelease(of: id, onItemOf: item.source)
         }
       }
       return released

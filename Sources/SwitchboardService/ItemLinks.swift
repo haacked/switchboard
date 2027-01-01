@@ -174,7 +174,7 @@ final class ItemLinks: @unchecked Sendable {
     } catch let refusal as LinkRefused {
       try delete(link)
       return .refused(refusal.underlying)
-    } catch let unknown as LinkUnknown where !link.isGuarded {
+    } catch let unknown as LinkUnknown where !unknown.canFindOut {
       try delete(link)
       throw unknown.underlying
     } catch {
@@ -333,9 +333,10 @@ final class ItemLinks: @unchecked Sendable {
   // MARK: The source's removal
 
   /// Runs `remove` while no start of the source begins. Before that, it tries once to end every guarded link, because
-  /// the tracker keeps a claim until someone ends it. After `seconds`, it begins no other end. `remaining` counts the
-  /// guarded links that still have a record, the one of a start in flight included.
-  func whileRemoving<T>(tryingFor seconds: Double, _ remove: (_ remaining: () throws -> Int) throws -> T) throws -> T {
+  /// the tracker keeps a claim until someone ends it. After `seconds`, it begins no other end. `remaining` is the number
+  /// of guarded links that still have a record, the one of a start in flight included. It can't grow during `remove`,
+  /// because `begin` saves no record meanwhile.
+  func whileRemoving<T>(tryingFor seconds: Double, _ remove: (_ remaining: Int) throws -> T) throws -> T {
     service.queue.sync { removals += 1 }
     defer { service.queue.sync { removals -= 1 } }
     let links = try service.queue.sync {
@@ -352,7 +353,7 @@ final class ItemLinks: @unchecked Sendable {
       queue.sync { clearBackoff(link.itemId) }
       _ = settleNow(link)
     }
-    return try remove { try service.queue.sync { try guardedLinks().count } }
+    return try remove(service.queue.sync { try guardedLinks().count })
   }
 
   /// It runs on the state queue.

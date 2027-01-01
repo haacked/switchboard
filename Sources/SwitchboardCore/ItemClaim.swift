@@ -10,13 +10,10 @@ public enum ItemClaim: Equatable, Sendable {
     /// Whether a Switchboard made the claim, by `detail.holder.ours`. nil when the answer has something else where that
     /// decides.
     public var isOurs: Bool?
-    /// Whether the holder is the user, by `detail.holder.you`. nil when the setting or the answer has no id.
-    public var isYou: Bool?
 
-    public init(holder: WorkItemHolder, isOurs: Bool?, isYou: Bool?) {
+    public init(holder: WorkItemHolder, isOurs: Bool?) {
       self.holder = holder
       self.isOurs = isOurs
-      self.isYou = isYou
     }
   }
 
@@ -63,7 +60,7 @@ extension ItemLink {
     if let id, id == takenFrom {
       return moment == .start ? .unclear("the answer still names the claim that sbd takes over") : isNotSbds
     }
-    if held.isYou == false { return isNotSbds }
+    if held.holder.isSomeoneElse { return isNotSbds }
     switch held.isOurs {
     case false?: return isNotSbds
     case nil: return .unclear("the answer doesn't say whether the claim is sbd's")

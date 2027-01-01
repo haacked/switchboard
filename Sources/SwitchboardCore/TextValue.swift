@@ -34,14 +34,14 @@ struct TextValue: Equatable, Sendable {
   /// `known` holds the placeholders that a template can use.
   init(_ json: JSON, at place: String, known: Set<String>, isURL: Bool = false) throws {
     self.isURL = isURL
-    guard let list = json.array else {
+    isList = json.array != nil
+    guard isList else {
       sources = [try Self.source(json, at: place, known: known)]
-      isList = false
       return
     }
-    guard (1...10).contains(list.count) else { throw APIError("\(place) needs 1 to 10 entries") }
-    sources = try list.enumerated().map { try Self.source($0.element, at: "\(place)[\($0.offset)]", known: known) }
-    isList = true
+    sources = try ManifestReader.someEntries(json, at: place, max: 10).map {
+      try Self.source($0.value, at: $0.place, known: known)
+    }
   }
 
   private static func source(_ json: JSON, at place: String, known: Set<String>) throws -> Source {
@@ -94,7 +94,7 @@ struct TextValue: Equatable, Sendable {
       text = try? ManifestTemplate.expand(template, values)
       isTemplate = true
     }
-    return text.flatMap { $0.isEmpty ? nil : Found(text: $0, isTemplate: isTemplate) }
+    return text?.nilIfEmpty.map { Found(text: $0, isTemplate: isTemplate) }
   }
 
   /// Whether the answer holds something that `find` passed over because it isn't a text, up to the entry that counts.

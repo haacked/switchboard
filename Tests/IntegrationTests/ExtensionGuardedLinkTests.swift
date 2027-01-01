@@ -27,16 +27,6 @@ private let minute: Int64 = 60_000
     try b.records().first { $0["itemId"] == .string(id) }
   }
 
-  /// Moves sbd's clock on until the condition holds, so a link that waits after a failure gets its turn.
-  private func advance(_ b: ExtensionBench, until what: String, _ condition: () throws -> Bool) throws {
-    try b.sbd.waitFor(what, timeout: 60) {
-      if try condition() { return true }
-      try b.sbd.advanceClock(31_000)
-      Thread.sleep(forTimeInterval: 0.3)
-      return try condition()
-    }
-  }
-
   /// Runs `body`, which makes a link's call fail, and waits until sbd has recorded a new failure.
   private func waitForFailure(_ b: ExtensionBench, _ body: () throws -> Void) throws {
     let before = b.failures
@@ -92,22 +82,6 @@ private let minute: Int64 = 60_000
     #expect(try ls(b.sbd).map(\.id) == [s.id])
   }
 
-  /// The claim may be sbd's, and sbd can only end it by its id.
-  @Test func aStartWhoseAnswerNamesSbdsClaimWithoutItsIdKeepsTheRecord() throws {
-    let (b, tickets) = try bench()
-    tickets.next("T-1", .resumes(GuardedTickets.sbds(nil)))
-
-    try waitForFailure(b) { #expect(b.startFailure("T-1") != "no error") }
-
-    #expect(try ls(b.sbd).isEmpty)
-    #expect(try record(b, "T-1")?["state"] == "starting")
-    #expect(try b.sourceLinks()?["waiting"] == 1)
-    tickets.setClaim("T-1", GuardedTickets.sbds("C-7"))
-    try advance(b, until: "the end") { try record(b, "T-1") == nil }
-    try expectEnded(b, tickets, "T-1", with: ["C-7"])
-    #expect(tickets.claim("T-1") == nil)
-  }
-
   /// A tool error doesn't prove that the tool didn't run, so sbd reads the item.
   @Test func afterAToolErrorOfAStartTheItemSaysWhoHoldsIt() throws {
     let (b, tickets) = try bench()
@@ -120,7 +94,7 @@ private let minute: Int64 = 60_000
     tickets.next("T-2", .fails("the tracker is busy", lands: true))
     let landed = b.startFailure("T-2")
     #expect(landed.contains("the tracker is busy"), "\(landed)")
-    try advance(b, until: "the end of T-2") { try record(b, "T-2") == nil }
+    try b.sbd.advance(until: "the end of T-2") { try record(b, "T-2") == nil }
     try expectEnded(b, tickets, "T-2", with: ["C-1"])
     #expect(tickets.claim("T-2") == nil)
 
@@ -135,14 +109,14 @@ private let minute: Int64 = 60_000
     #expect(second.contains("sbd still"), "\(second)")
     #expect(tickets.calls("take_ticket", "T-3").count == 1)
     tickets.setClaim("T-3", GuardedTickets.sbds("C-LATE"))
-    try advance(b, until: "the end of T-3") { try record(b, "T-3") == nil }
+    try b.sbd.advance(until: "the end of T-3") { try record(b, "T-3") == nil }
     try expectEnded(b, tickets, "T-3", with: ["C-LATE"])
 
     // The first read is the one before the claim.
     b.fake.answerNext(tool: "read_ticket", [nil, .http(status: 503, body: "busy")])
     tickets.next("T-4", .fails("the tracker is busy", lands: true))
     #expect(b.startFailure("T-4") != "no error")
-    try advance(b, until: "the end of T-4") { try record(b, "T-4") == nil }
+    try b.sbd.advance(until: "the end of T-4") { try record(b, "T-4") == nil }
     try expectEnded(b, tickets, "T-4", with: ["C-2"])
 
     #expect(try ls(b.sbd).isEmpty)
@@ -180,7 +154,7 @@ private let minute: Int64 = 60_000
 
       #expect(b.startFailure(id) != "no error", "\(answer)")
 
-      try advance(b, until: "the end of \(id)") { try record(b, id) == nil }
+      try b.sbd.advance(until: "the end of \(id)") { try record(b, id) == nil }
       try expectEnded(b, tickets, id, with: ["C-\(i + 1)"])
       #expect(tickets.claim(id) == nil, "\(answer)")
       #expect(tickets.calls("take_ticket", id).count == 1, "\(answer)")
@@ -225,7 +199,7 @@ private let minute: Int64 = 60_000
     #expect(waits.contains("tries again later"), "\(waits)")
     #expect(try record(b, "T-2")?["state"] == "ending")
     tickets.refuse("drop_ticket", nil)
-    try advance(b, until: "the end of T-2") { try record(b, "T-2") == nil }
+    try b.sbd.advance(until: "the end of T-2") { try record(b, "T-2") == nil }
     #expect(tickets.claim("T-2") == nil)
     try FileManager.default.removeItem(atPath: blocker)
 
@@ -277,7 +251,7 @@ private let minute: Int64 = 60_000
     let silent = b.startFailure("T-1")
 
     #expect(silent.contains("take_ticket failed"), "\(silent)")
-    try advance(b, until: "the end of T-1") { try record(b, "T-1") == nil }
+    try b.sbd.advance(until: "the end of T-1") { try record(b, "T-1") == nil }
     try expectEnded(b, tickets, "T-1", with: ["C-1"])
     #expect(tickets.claim("T-1") == nil)
   }
@@ -292,14 +266,14 @@ private let minute: Int64 = 60_000
     #expect(silent.contains("shows no claim of sbd's"), "\(silent)")
     #expect(try record(b, "T-1")?["state"] == "starting")
     tickets.setClaim("T-1", GuardedTickets.sbds("C-LATE"))
-    try advance(b, until: "the end of T-1") { try record(b, "T-1") == nil }
+    try b.sbd.advance(until: "the end of T-1") { try record(b, "T-1") == nil }
     try expectEnded(b, tickets, "T-1", with: ["C-LATE"])
 
     // `startToken` names another place than `holder.claim`.
     try b.add(GuardedTickets.manifest(["startToken": "$.key"]))
     let other = b.startFailure("T-2")
     #expect(other.contains("link.startToken"), "\(other)")
-    try advance(b, until: "the end of T-2") { try record(b, "T-2") == nil }
+    try b.sbd.advance(until: "the end of T-2") { try record(b, "T-2") == nil }
     try expectEnded(b, tickets, "T-2", with: ["C-1"])
     #expect(try ls(b.sbd).isEmpty)
   }
@@ -327,7 +301,7 @@ private let minute: Int64 = 60_000
     #expect(same.contains("still names the claim"), "\(same)")
 
     tickets.setClaim("T-1", GuardedTickets.sbds("C-NEW"))
-    try advance(b, until: "the end of T-1") { try record(b, "T-1") == nil }
+    try b.sbd.advance(until: "the end of T-1") { try record(b, "T-1") == nil }
     try expectEnded(b, tickets, "T-1", with: ["C-NEW"])
     #expect(try record(b, "T-2") != nil)
     try b.passWaits()
@@ -352,7 +326,7 @@ private let minute: Int64 = 60_000
     try waitForFailure(b) { try b.sbd.advanceClock(31_000) }
     #expect(try record(b, "T-1")?["state"] == "starting")
     tickets.setClaim("T-2", GuardedTickets.sbds("C-LATE", person: "ROBIN-1"))
-    try advance(b, until: "the end of T-2") { try record(b, "T-2") == nil }
+    try b.sbd.advance(until: "the end of T-2") { try record(b, "T-2") == nil }
     try expectEnded(b, tickets, "T-2", with: ["C-LATE"])
 
     try b.passWaits()
@@ -434,7 +408,7 @@ private let minute: Int64 = 60_000
     // A proxy can answer 503 after the tool ran, whatever its text says.
     b.fake.answerNext(tool: "take_ticket", [.http(status: 503, body: "The ticket \(Self.conflict).")])
     #expect(b.startFailure("T-5") != "no error")
-    try advance(b, until: "the end of T-5") { try record(b, "T-5") == nil }
+    try b.sbd.advance(until: "the end of T-5") { try record(b, "T-5") == nil }
     try expectEnded(b, tickets, "T-5", with: ["C-1"])
     #expect(try ls(b.sbd).isEmpty)
   }
@@ -485,48 +459,113 @@ private let minute: Int64 = 60_000
     #expect(waits.contains("tries again later"), "\(waits)")
     #expect(try record(b, "T-2")?["state"] == "ending")
     tickets.refuse("drop_ticket", nil)
-    try advance(b, until: "the end of T-2") { try record(b, "T-2") == nil }
+    try b.sbd.advance(until: "the end of T-2") { try record(b, "T-2") == nil }
     #expect(tickets.claim("T-2") == nil)
   }
 
   // MARK: The end
 
-  /// Only a read that says who holds the item can show that the claim is gone.
-  @Test func aRefusedEndKeepsTheRecordWhileNoReadSaysWhoHoldsTheItem() throws {
+  /// The parts share an sbd, and each one leaves no record and no session.
+  @Test func anEndNamesTheClaimAndAfterARefusalTheItemDecides() throws {
     let (b, tickets) = try bench()
+
+    try endsAClaimByItsIdWithoutAReadOfTheItem(b, tickets)
+    try keepsARefusedEndWhileNoReadSaysWhoHoldsTheItem(b, tickets)
+    try readsTheItemAfterARefusedEnd(b, tickets)
+    try keepsAStartWhoseAnswerNamesSbdsClaimWithoutItsId(b, tickets)
+    try keepsARefusedEndWhileTheItemShowsTheClaim(b, tickets)
+  }
+
+  /// The server refuses a claim that no longer holds the item, so sbd compares nothing itself before the end.
+  private func endsAClaimByItsIdWithoutAReadOfTheItem(_ b: ExtensionBench, _ tickets: GuardedTickets) throws {
     let s = try b.started("T-1")
-    // The end finds no claim, and the read fails.
-    tickets.setClaim("T-1", nil)
+    tickets.rename("T-1", to: "Robin")
     tickets.setUnreadable("T-1", true)
+    let reads = tickets.calls("read_ticket", "T-1").count
+
+    try b.sbd.sb("rm", s.id)
+
+    try expectEnded(b, tickets, "T-1", with: ["C-1"])
+    #expect(tickets.claim("T-1") == nil)
+    #expect(tickets.calls("read_ticket", "T-1").count == reads)
+  }
+
+  /// Only a read that says who holds the item can show that the claim is gone.
+  private func keepsARefusedEndWhileNoReadSaysWhoHoldsTheItem(_ b: ExtensionBench, _ tickets: GuardedTickets) throws {
+    let s = try b.started("T-2")
+    // The end finds no claim, and the read fails.
+    tickets.setClaim("T-2", nil)
+    tickets.setUnreadable("T-2", true)
     try waitForFailure(b) { try b.sbd.sb("rm", s.id) }
-    #expect(try record(b, "T-1")?["state"] == "ending")
+    #expect(try record(b, "T-2")?["state"] == "ending")
 
     // This answer doesn't name the item.
     b.fake.add("read_ticket") { _ in ["note": "No such page."] }
     try waitForFailure(b) { try b.sbd.advanceClock(31_000) }
-    #expect(try record(b, "T-1")?["state"] == "ending")
+    #expect(try record(b, "T-2")?["state"] == "ending")
 
     tickets.serve(on: b.fake)
-    tickets.setUnreadable("T-1", false)
-    try advance(b, until: "the record to go") { try record(b, "T-1") == nil }
-    #expect(tickets.claim("T-1") == nil)
+    tickets.setUnreadable("T-2", false)
+    try b.sbd.advance(until: "the record to go") { try record(b, "T-2") == nil }
+    #expect(tickets.claim("T-2") == nil)
+  }
+
+  private func readsTheItemAfterARefusedEnd(_ b: ExtensionBench, _ tickets: GuardedTickets) throws {
+    let sessions = try ["T-3", "T-4", "T-5", "T-6"].map { try b.started($0).id }
+    tickets.setClaim("T-3", ana)
+    tickets.setClaim("T-4", nil)
+    tickets.setClaim("T-5", GuardedTickets.sbds("C-OTHER"))
+
+    for (i, id) in ["T-3", "T-4", "T-5"].enumerated() {
+      try b.sbd.sb("rm", sessions[i])
+      try b.sbd.waitFor("the record of \(id) to go", timeout: 30) { try record(b, id) == nil }
+    }
+    tickets.refuse("drop_ticket", "the tracker is read-only")
+    try waitForFailure(b) { try b.sbd.sb("rm", sessions[3]) }
+
+    #expect(try record(b, "T-6")?["state"] == "ending")
+    #expect(tickets.ends("T-6") == ["C-6"])
+    try tick(b.sbd)
+    #expect(tickets.ends("T-6") == ["C-6"], "sbd sent the end again before its wait")
+    tickets.refuse("drop_ticket", nil)
+    try b.sbd.advance(until: "the end of T-6") { try record(b, "T-6") == nil }
+    #expect(tickets.claim("T-6") == nil)
+
+    try b.passWaits()
+    for (i, id) in ["T-3", "T-4", "T-5"].enumerated() { try expectEnded(b, tickets, id, with: ["C-\(i + 3)"]) }
+    #expect(tickets.claim("T-3") == ana)
+    #expect(tickets.claim("T-5") == GuardedTickets.sbds("C-OTHER"))
+  }
+
+  /// The claim may be sbd's, and sbd can only end it by its id.
+  private func keepsAStartWhoseAnswerNamesSbdsClaimWithoutItsId(_ b: ExtensionBench, _ tickets: GuardedTickets) throws {
+    tickets.next("T-7", .resumes(GuardedTickets.sbds(nil)))
+
+    try waitForFailure(b) { #expect(b.startFailure("T-7") != "no error") }
+
+    #expect(try ls(b.sbd).isEmpty)
+    #expect(try record(b, "T-7")?["state"] == "starting")
+    #expect(try b.sourceLinks()?["waiting"] == 1)
+    tickets.setClaim("T-7", GuardedTickets.sbds("C-LATE"))
+    try b.sbd.advance(until: "the end") { try record(b, "T-7") == nil }
+    try expectEnded(b, tickets, "T-7", with: ["C-LATE"])
+    #expect(tickets.claim("T-7") == nil)
   }
 
   /// The tracker moves the item on while sbd's claim still holds it, so `holder.when` says that no one holds it.
-  @Test func aRefusedEndKeepsTheRecordWhileTheItemShowsTheClaim() throws {
-    let (b, tickets) = try bench()
+  private func keepsARefusedEndWhileTheItemShowsTheClaim(_ b: ExtensionBench, _ tickets: GuardedTickets) throws {
     try b.add(GuardedTickets.manifest(when: "TAKEN"))
-    let s = try b.started("T-1")
-    tickets.setPhase("T-1", "REVIEW")
+    let s = try b.started("T-8")
+    tickets.setPhase("T-8", "REVIEW")
     tickets.refuse("drop_ticket", "the tracker is busy")
 
     try waitForFailure(b) { try b.sbd.sb("rm", s.id) }
 
-    #expect(try record(b, "T-1")?["state"] == "ending")
+    #expect(try record(b, "T-8")?["state"] == "ending")
     tickets.refuse("drop_ticket", nil)
-    try advance(b, until: "the end of T-1") { try record(b, "T-1") == nil }
-    #expect(tickets.ends("T-1") == ["C-1", "C-1"])
-    #expect(tickets.claim("T-1") == nil)
+    try b.sbd.advance(until: "the end of T-8") { try record(b, "T-8") == nil }
+    #expect(tickets.ends("T-8") == ["C-7", "C-7"])
+    #expect(tickets.claim("T-8") == nil)
   }
 
   /// The user approves an update whose link isn't guarded and whose end doesn't name the claim. That call could end
@@ -577,49 +616,6 @@ private let minute: Int64 = 60_000
     #expect(tickets.calls("add_ticket_link", "T-1").isEmpty)
   }
 
-  /// The server refuses a claim that no longer holds the item, so sbd compares nothing itself before the end.
-  @Test func anEndNamesTheClaimAndNeedsNoReadOfTheItem() throws {
-    let (b, tickets) = try bench()
-    let s = try b.started("T-1")
-    tickets.rename("T-1", to: "Robin")
-    tickets.setUnreadable("T-1", true)
-    let reads = tickets.calls("read_ticket", "T-1").count
-
-    try b.sbd.sb("rm", s.id)
-
-    try expectEnded(b, tickets, "T-1", with: ["C-1"])
-    #expect(tickets.claim("T-1") == nil)
-    #expect(tickets.calls("read_ticket", "T-1").count == reads)
-  }
-
-  @Test func afterARefusedEndTheItemSaysWhetherTheClaimIsStillSbds() throws {
-    let (b, tickets) = try bench()
-    let sessions = try ["T-1", "T-2", "T-3", "T-4"].map { try b.started($0).id }
-    tickets.setClaim("T-1", ana)
-    tickets.setClaim("T-2", nil)
-    tickets.setClaim("T-3", GuardedTickets.sbds("C-OTHER"))
-
-    for (i, id) in ["T-1", "T-2", "T-3"].enumerated() {
-      try b.sbd.sb("rm", sessions[i])
-      try b.sbd.waitFor("the record of \(id) to go", timeout: 30) { try record(b, id) == nil }
-    }
-    tickets.refuse("drop_ticket", "the tracker is read-only")
-    try waitForFailure(b) { try b.sbd.sb("rm", sessions[3]) }
-
-    #expect(try record(b, "T-4")?["state"] == "ending")
-    #expect(tickets.ends("T-4") == ["C-4"])
-    try tick(b.sbd)
-    #expect(tickets.ends("T-4") == ["C-4"], "sbd sent the end again before its wait")
-    tickets.refuse("drop_ticket", nil)
-    try advance(b, until: "the end of T-4") { try record(b, "T-4") == nil }
-    #expect(tickets.claim("T-4") == nil)
-
-    try b.passWaits()
-    for (i, id) in ["T-1", "T-2", "T-3"].enumerated() { try expectEnded(b, tickets, id, with: ["C-\(i + 1)"]) }
-    #expect(tickets.claim("T-1") == ana)
-    #expect(tickets.claim("T-3") == GuardedTickets.sbds("C-OTHER"))
-  }
-
   /// In a link without `guarded`, a refusal after a lost answer counts as done.
   @Test func aRefusalAfterAnEndWithoutAnAnswerDoesNotCountAsDone() throws {
     let (b, tickets) = try bench()
@@ -636,7 +632,7 @@ private let minute: Int64 = 60_000
       #expect(tickets.ends(id).count == 2, "\(answer)")
       #expect(try record(b, id)?["state"] == "ending", "\(answer)")
       tickets.refuse("drop_ticket", nil)
-      try advance(b, until: "the end of \(id)") { try record(b, id) == nil }
+      try b.sbd.advance(until: "the end of \(id)") { try record(b, id) == nil }
       #expect(tickets.claim(id) == nil, "\(answer)")
     }
 
@@ -644,7 +640,7 @@ private let minute: Int64 = 60_000
     let s = try b.started("T-4")
     b.fake.answerNext(tool: "drop_ticket", [.drop])
     try waitForFailure(b) { try b.sbd.sb("rm", s.id) }
-    try advance(b, until: "the record of T-4 to go") { try record(b, "T-4") == nil }
+    try b.sbd.advance(until: "the record of T-4 to go") { try record(b, "T-4") == nil }
     try expectEnded(b, tickets, "T-4", with: ["C-4", "C-4"])
   }
 
@@ -675,7 +671,7 @@ private let minute: Int64 = 60_000
     }
     tickets.refuse("drop_ticket", nil)
     for id in ["T-3", "T-4", "T-5"] {
-      try advance(b, until: "the end of \(id)") { try record(b, id) == nil }
+      try b.sbd.advance(until: "the end of \(id)") { try record(b, id) == nil }
       #expect(tickets.claim(id) == nil)
     }
   }
@@ -777,7 +773,7 @@ private let minute: Int64 = 60_000
 
     try b.sbd.startSbd()
 
-    try advance(b, until: "the record to go") { try record(b, "T-1") == nil }
+    try b.sbd.advance(until: "the record to go") { try record(b, "T-1") == nil }
     #expect(tickets.pullRequests("T-1") == [url])
     try expectEnded(b, tickets, "T-1", with: ["C-1"])
   }
@@ -822,7 +818,7 @@ private let minute: Int64 = 60_000
     for gate in [recordGate, ItemsBench.sessionGate] { try b.sbd.release(gate) }
     try b.sbd.startSbd()
 
-    try advance(b, until: "the ends") { try record(b, "T-1") == nil && record(b, "T-2") == nil }
+    try b.sbd.advance(until: "the ends") { try record(b, "T-1") == nil && record(b, "T-2") == nil }
     try expectEnded(b, tickets, "T-1", with: ["C-3"])
     try expectEnded(b, tickets, "T-2", with: ["C-2"])
     try b.sbd.waitFor("the record to name the session", timeout: 30) { try record(b, "T-3")?["state"] == "held" }
@@ -947,17 +943,14 @@ private let minute: Int64 = 60_000
     try b.sbd.waitFor("another read of T-2", timeout: 30) { tickets.calls("read_ticket", "T-2").count > reads }
     try tick(b.sbd)
     #expect(try record(b, "T-2") != nil)
-    try advance(b, until: "the record of T-2 to go") { try record(b, "T-2") == nil }
+    try b.sbd.advance(until: "the record of T-2 to go") { try record(b, "T-2") == nil }
     try expectEnded(b, tickets, "T-2", with: [])
 
     // No time makes up for a claim that sbd can't name or an item that it can't read.
     try b.passWaits()
     #expect(try Set(b.records().compactMap { $0["itemId"]?.string }) == ["T-9", "T-10", "T-11"])
     tickets.setUnreadable("T-11", false)
-    try advance(b, until: "the end of T-11") {
-      try b.sbd.advanceClock(31 * minute)
-      return try record(b, "T-11") == nil
-    }
+    try b.sbd.advance(until: "the end of T-11", by: 31 * minute) { try record(b, "T-11") == nil }
     try expectEnded(b, tickets, "T-11", with: ["C-1"])
   }
 

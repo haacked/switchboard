@@ -89,6 +89,9 @@ public struct WorkItemHolder: Codable, Equatable, Sendable {
     self.claimIsUnusable = claimIsUnusable
   }
 
+  /// Whether sbd can tell that the holder is another person than the user.
+  public var isSomeoneElse: Bool { !isYou && youNeeds == nil }
+
   /// Whether both are one holding of the item. A claim's id alone decides when either has one, because the name and the
   /// time of two claims can be equal.
   public func isSame(as other: WorkItemHolder) -> Bool {
@@ -636,7 +639,7 @@ public enum WorkItems {
 
   /// A claim's id that `validId` refuses is dropped, and `claimIsUnusable` then says so.
   public static func cleaned(_ holder: WorkItemHolder) -> WorkItemHolder {
-    let claim = holder.claimId.flatMap { $0.isEmpty ? nil : $0 }
+    let claim = holder.claimId?.nilIfEmpty
     let isValid = claim.map(validId) ?? true
     return WorkItemHolder(
       name: line(holder.name), since: holder.since.map { line($0) }, isYou: holder.isYou,
@@ -764,5 +767,5 @@ public enum WorkItems {
     return title.isEmpty ? Followup.slug("\(item.source) \(item.id)") : title
   }
 
-  static func titleSlug(_ item: WorkItem) -> String { Followup.slug(item.title, max: 30) }
+  public static func titleSlug(_ item: WorkItem) -> String { Followup.slug(item.title, max: 30) }
 }

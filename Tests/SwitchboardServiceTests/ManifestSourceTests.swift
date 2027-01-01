@@ -243,13 +243,15 @@ import Testing
 }
 
 /// The source of the sample manifest with `changes`, approved and with these settings. Port 1 refuses every connection.
-private func approvedSource(_ changes: [String: JSON], _ settings: [String: String] = [:]) throws -> ManifestSource {
+func approvedSource(
+  _ changes: [String: JSON], _ settings: [String: String] = [:], credential: ExtensionCredential? = nil
+) throws -> ManifestSource {
   let json = SampleExtension.json(
     ["server": ["transport": "http", "url": "http://127.0.0.1:1/mcp", "auth": "none"]].merging(changes) { $1 })
   let manifest = try ExtensionManifest(text: json.text, allowLoopback: true)
   return ManifestSource(
     manifest, InstalledExtension(approved: manifest.permissions.hash, settings: settings),
-    folder: "/nonexistent/\(SampleExtension.id)", credential: nil)
+    folder: "/nonexistent/\(SampleExtension.id)", credential: credential)
 }
 
 // MARK: - The branch and the name

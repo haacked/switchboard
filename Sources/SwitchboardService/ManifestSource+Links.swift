@@ -61,19 +61,41 @@ extension ManifestSource {
     if link.isGuarded, case .end = step {
       // These calls need no PR, so a PR that sbd can't name to the server doesn't keep the claim.
       let other = LinkEvent.endWithoutPullRequest
-      if !canMake(calls[event], step, link), canMake(calls[other], step, link) { return (other, calls[other] ?? []) }
+      let values = values(for: step, link)
+      func canMake(_ event: LinkEvent) -> Bool { problem(event, calls[event] ?? [], values, link) == nil }
+      if !canMake(event), canMake(other) { return (other, calls[other] ?? []) }
     }
     return (event, calls[event] ?? [])
   }
 
-  /// Whether the server guards each of these calls of a guarded link, and the link has all their values.
-  private func canMake(_ calls: [Call]?, _ step: LinkStep, _ link: ItemLink) -> Bool {
-    guard let calls, !calls.isEmpty else { return false }
-    return calls.allSatisfy(\.namesClaim) && missingValue(of: calls, values(for: step, link)) == nil
+  /// Why sbd can't make the calls of a PR or an end, or nil. It covers every call, so no list stops halfway over a value
+  /// that never comes.
+  private func problem(
+    _ event: LinkEvent, _ calls: [Call], _ values: [String: String], _ link: ItemLink
+  ) -> String? {
+    if calls.isEmpty { return "the manifest of \(manifest.id) has no link.\(event.rawValue)" }
+    if link.isGuarded, !calls.allSatisfy(\.namesClaim) {
+      return "a call of link.\(event.rawValue) no longer names the claim, so the server can't guard it"
+    }
+    let missing = calls.reduce(into: Set<String>()) { $0.formUnion($1.placeholders) }.filter { values[$0] == nil }
+    guard let name = missing.min() else { return nil }
+    let why =
+      switch name {
+      case "pr.url": "the URL of a PR on github.com"
+      case "link.token": "{link.token}, and the answer to the start had none"
+      default: "{\(name)}, and sbd has no value for it"
+      }
+    return "link.\(event.rawValue) needs \(why)"
   }
 
   func progress(of step: LinkStep, _ link: ItemLink) -> ItemLink.Progress? {
     guard let (event, calls) = calls(for: step, link), !calls.isEmpty else { return nil }
+    return progress(event, calls, step, link)
+  }
+
+  private func progress(
+    _ event: LinkEvent, _ calls: [Call], _ step: LinkStep, _ link: ItemLink
+  ) -> ItemLink.Progress {
     var name = event.rawValue
     if case .pullRequest(let url) = step { name += " \(url)" }
     let digest = sha256Hex(Data(JSON.array(calls.map { ["tool": .string($0.tool), "args": $0.args] }).text.utf8))
@@ -88,8 +110,8 @@ extension ManifestSource {
       return link.took == true
         ? .done(token: link.token) : .left("sbd stopped before it knew whether the call for the start worked")
     }
+    guard case .start(let takeover) = step else { return try next(event, calls, step, link, pass) }
     let at = progress(of: step, link)
-    guard case .start(let takeover) = step else { return try next(event, calls, at, step, link, pass) }
     do {
       return try start(calls, at, link, takeover, pass)
     } catch let error where at?.done ?? 0 == 0 && !(error is LinkUnknown) && !(error is LinkRefused) {
@@ -105,7 +127,7 @@ extension ManifestSource {
     try requireUnblocked(for: link, pass)
     let changed = APIError("\(manifest.name) changed during the start")
     let isClaim = Self.isClaim(link)
-    // The link is ended as a guarded one, so its claim has to come from a manifest that guards it.
+    // sbd ends the link as a guarded one, so its claim has to come from a manifest that guards it.
     if isClaim, manifest.link?.isGuarded != true { throw changed }
     guard let at else {
       if link.took == true || link.isGuarded { throw changed }
@@ -133,7 +155,8 @@ extension ManifestSource {
       let next =
         isClaim ? "releases its claim if it finds one" : "can't find out, so check the item in \(manifest.name)"
       throw LinkUnknown(
-        underlying: APIError("\(unknown). sbd can't tell whether \(call.tool) ran, and \(next)"))
+        underlying: APIError("\(unknown). sbd can't tell whether \(call.tool) ran, and \(next)"),
+        canFindOut: unknown.canFindOut)
     }
     let token = at.done == 0 ? startToken?.text(in: answer) : nil
     if isClaim, let holder = try otherHolder(in: answer, token, link) { return .heldBy(holder) }
@@ -154,7 +177,8 @@ extension ManifestSource {
   private func otherHolder(in answer: JSON, _ token: String?, _ link: ItemLink) throws -> WorkItemHolder? {
     func unknown(_ why: String) -> LinkUnknown {
       LinkUnknown(
-        underlying: APIError("\(manifest.name) answered the start, and \(why), so sbd started no session"))
+        underlying: APIError("\(manifest.name) answered the start, and \(why), so sbd started no session"),
+        canFindOut: link.isGuarded)
     }
     let claim = manifest.claim(on: link.itemId, in: answer, values: values(of: link))
     switch link.verdict(on: claim, .start) {
@@ -166,7 +190,7 @@ extension ManifestSource {
       return nil
     case .notSbds(var holder?):
       // The server gave sbd's caller a claim that the user made elsewhere, unless it names another person.
-      if case .held(let held)? = claim, held.isYou != false {
+      if !holder.isSomeoneElse {
         holder.isYou = true
         holder.youNeeds = nil
       }
@@ -192,7 +216,8 @@ extension ManifestSource {
     }
     if refusal.isDefinite { throw LinkRefused(underlying: said) }
     throw LinkUnknown(
-      underlying: APIError("\(said). sbd started no session. If its claim is there or still lands, sbd releases it"))
+      underlying: APIError("\(said). sbd started no session. If its claim is there or still lands, sbd releases it"),
+      canFindOut: link.isGuarded)
   }
 
   /// Reads the item and decides with `ItemLink.verdict`. While the item shows no claim of sbd's, a record whose claim
@@ -245,38 +270,19 @@ extension ManifestSource {
     return values
   }
 
-  /// The first placeholder of the calls that has no value.
-  private func missingValue(of calls: [Call], _ values: [String: String]) -> String? {
-    calls.reduce(into: Set<String>()) { $0.formUnion($1.placeholders) }.filter { values[$0] == nil }.min()
-  }
-
   /// Makes the next call about a PR or the end of a session.
   private func next(
-    _ event: LinkEvent, _ calls: [Call], _ at: ItemLink.Progress?, _ step: LinkStep, _ link: ItemLink,
-    _ pass: LinkPass
+    _ event: LinkEvent, _ calls: [Call], _ step: LinkStep, _ link: ItemLink, _ pass: LinkPass
   ) throws -> LinkOutcome {
     try requireUnblocked(for: link, pass)
-    /// An update can leave a guarded link without a call that ends its claim. The claim would then stay for good, so the
-    /// link waits for another update. A PR that sbd can't send holds nothing up.
-    func cannot(_ why: String) throws -> LinkOutcome {
+    let values = values(for: step, link)
+    if let why = problem(event, calls, values, link) {
+      // An update can leave a guarded link without a call that ends its claim. The claim would then stay for good, so the
+      // link waits for another update. A PR that sbd can't send holds nothing up.
       if link.isGuarded, case .end = step { throw LinkBlocked(why: why) }
       return .left(why)
     }
-    guard let at else { return try cannot("the manifest of \(manifest.id) has no link.\(event.rawValue)") }
-    if link.isGuarded, !calls.allSatisfy(\.namesClaim) {
-      return try cannot("a call of link.\(event.rawValue) no longer names the claim, so the server can't guard it")
-    }
-    let values = values(for: step, link)
-    // The check covers every call, so no list stops halfway over a value that never comes.
-    if let name = missingValue(of: calls, values) {
-      let why =
-        switch name {
-        case "pr.url": "the URL of a PR on github.com"
-        case "link.token": "{link.token}, and the answer to the start had none"
-        default: "{\(name)}, and sbd has no value for it"
-        }
-      return try cannot("link.\(event.rawValue) needs \(why)")
-    }
+    let at = progress(event, calls, step, link)
     // The server itself refuses to end a claim that no longer holds the item.
     let givesBack = !link.isGuarded && event == .endWithoutPullRequest && at.done == 0
     // The record still has the progress of a list of calls that an update replaced.
@@ -374,18 +380,18 @@ extension ManifestSource {
             gotUnauthorized = true
             throw error
           case .http(status: 403, _) where isFirstTry: throw LinkRefused(underlying: said)
-          case .http(status: 400..<500, let body) where Self.isClaim(link): throw refusal(said, body)
           case .http(let status, let body)
-          where link.isGuarded && (400..<500).contains(status) && ![408, 429].contains(status):
+          where link.isGuarded && (400..<500).contains(status)
+            && (Self.isClaim(link) || ![408, 429].contains(status)):
             throw refusal(said, body)
-          default: throw LinkUnknown(underlying: said)
+          default: throw LinkUnknown(underlying: said, canFindOut: link.isGuarded)
           }
         }
       }
     } catch let error where gotUnauthorized {
       if isFirstTry { throw LinkRefused(underlying: error) }
       // A server behind a proxy can answer 401 after the tool ran.
-      throw LinkUnknown(underlying: error)
+      throw LinkUnknown(underlying: error, canFindOut: link.isGuarded)
     }
   }
 

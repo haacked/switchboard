@@ -166,7 +166,7 @@ import os
   /// A start can wait minutes for a host after it made the link, and the claim can land for 10 minutes after its call.
   @Test func theRecordsAgeCountsFromWhenSbdWroteIt() throws {
     let other = try Self.link("ending", guarded: true, token: nil)
-    try withLink(other, answer: { _, _ in throw LinkUnknown(underlying: APIError("busy")) }) { b in
+    try withLink(other, answer: { _, _ in throw LinkUnknown(underlying: APIError("busy"), canFindOut: true) }) { b in
       b.settle()
       var link = try Self.link("starting", guarded: true, token: nil)
       link.took = nil

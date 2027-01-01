@@ -644,6 +644,7 @@ private struct WorkItemActions: View {
           if action.confirm == nil { model.runItemAction(action, on: item) } else { confirming = action }
         }
         .disabled(state.runningAction != nil || (action.needsDetail == true && state.starting))
+        .clickAnchor("item-action-\(action.id)")
       }
     }
   }

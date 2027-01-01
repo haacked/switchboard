@@ -384,7 +384,7 @@ final class ExtensionBench {
 
   /// Makes every later call of the tool a tool error, which changes nothing in the tracker.
   func refuse(_ tool: String, _ why: String) {
-    fake.add(tool, result: ["isError": true, "content": [["type": "text", "text": .string(why)]]])
+    fake.add(tool, result: FakeMCP.toolError(why))
   }
 
   func startArgs(_ id: String = "T-1", _ extra: [String: JSON] = [:]) -> [String: JSON] {

@@ -60,20 +60,14 @@ extension Service {
     guard extensions.installed(id) != nil, let links = links(of: id) else {
       throw APIError("no extension \(id). sb ext lists the installed ones")
     }
-    return try links.whileRemoving(tryingFor: 60) { remaining in
-      var claims = 0
-      let dropped = try extensions.remove(
-        id, save: saveExtension,
-        check: {
-          claims = try remaining()
-          guard claims == 0 || force else {
-            let (what, them) = claims == 1 ? ("1 claim", "it") : ("\(claims) claims", "them")
-            throw APIError(
-              "sbd can't release \(what) of \(id) yet, so it removed nothing. It keeps trying. sb ext rm \(id) --force removes the extension now and leaves \(them) in the tracker"
-            )
-          }
-        },
-        dropLinks: { try dropLinks(of: id) })
+    return try links.whileRemoving(tryingFor: 60) { claims in
+      guard claims == 0 || force else {
+        let (what, them) = claims == 1 ? ("1 claim", "it") : ("\(claims) claims", "them")
+        throw APIError(
+          "sbd can't release \(what) of \(id) yet, so it removed nothing. It keeps trying. sb ext rm \(id) --force removes the extension now and leaves \(them) in the tracker"
+        )
+      }
+      let dropped = try extensions.remove(id, save: saveExtension) { try dropLinks(of: id) }
       var answer: [String: JSON] = ["removed": .string(id), "links": .number(Double(dropped))]
       if claims > 0 { answer["claims"] = .number(Double(claims)) }
       return .object(answer)

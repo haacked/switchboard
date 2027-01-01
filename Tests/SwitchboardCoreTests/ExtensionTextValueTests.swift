@@ -3,15 +3,6 @@ import Testing
 
 @testable import SwitchboardCore
 
-private func decode(_ json: JSON) throws -> ExtensionManifest { try ExtensionManifest(text: json.text) }
-
-/// Checks that the manifest is refused with an error that holds the text.
-private func expectRefused(_ json: JSON, naming text: String, sourceLocation: SourceLocation = #_sourceLocation) {
-  let error = #expect(throws: APIError.self, sourceLocation: sourceLocation) { _ = try decode(json) }
-  guard let message = error?.description else { return }
-  #expect(message.contains(text), "\(message)", sourceLocation: sourceLocation)
-}
-
 private func item(
   _ manifest: ExtensionManifest, _ row: JSON, settings: [String: String] = [:]
 ) -> WorkItem? {
@@ -376,7 +367,7 @@ enum TextForm: String, CaseIterable, Sendable {
 
   @Test(arguments: TextPlace.all, badForms)
   func aBadFormIsRefusedInEveryPlace(_ place: TextPlace, _ form: Named<JSON>) {
-    expectRefused(full.replacing(place.path, with: form.value), naming: place.testDescription)
+    expectRefused(full.replacing(place.path, with: form.value), naming: [place.testDescription])
   }
 
   /// `token` is the secret setting of the full manifest.
@@ -389,8 +380,8 @@ enum TextForm: String, CaseIterable, Sendable {
   func aTextTakesOnlySettingsAndTheId(_ place: TextPlace, _ name: String) {
     let text: JSON = ["text": .string("x {\(name)}")]
 
-    expectRefused(full.replacing(place.path, with: text), naming: name)
-    expectRefused(full.replacing(place.path, with: ["$.a", text]), naming: name)
+    expectRefused(full.replacing(place.path, with: text), naming: [name])
+    expectRefused(full.replacing(place.path, with: ["$.a", text]), naming: [name])
   }
 
   static let pathOnly: [ManifestChange] = {
@@ -411,7 +402,7 @@ enum TextForm: String, CaseIterable, Sendable {
   /// Two ids for one row, or a made-up one, would let two sessions start on one item.
   @Test(arguments: pathOnly)
   func aPlaceThatTakesOnlyAPathRefusesTheOtherForms(_ change: ManifestChange) throws {
-    expectRefused(try change.manifest(), naming: change.named[0])
+    expectRefused(try change.manifest(), naming: change.named)
   }
 
   // MARK: The permissions
@@ -489,7 +480,7 @@ enum TextForm: String, CaseIterable, Sendable {
       Named("a wildcard among paths", ["$.a", "$.b[*]"]), Named("a number", 7), Named("null", .null),
     ] as [Named<JSON>])
   func rowsThatAreNotPathsAreRefused(_ rows: Named<JSON>) {
-    expectRefused(small.replacing(["list", "rows"], with: rows.value), naming: "list.rows")
+    expectRefused(small.replacing(["list", "rows"], with: rows.value), naming: ["list.rows"])
   }
 }
 
@@ -514,13 +505,13 @@ enum TextForm: String, CaseIterable, Sendable {
       Named("2,001 characters", .string(String(repeating: "x", count: 2_001))),
     ] as [Named<JSON>])
   func aDefaultThatNoSettingCanHoldIsRefused(_ value: Named<JSON>) {
-    expectRefused(manifest(value.value), naming: "settings[0].default")
+    expectRefused(manifest(value.value), naming: ["settings[0].default"])
   }
 
   @Test(arguments: [" infra", "infra ", "e\u{301}"])
   func aDefaultFollowsTheRulesOfAUsersValue(_ value: String) {
     #expect(!ExtensionManifest.Setting.takes(value))
-    expectRefused(manifest(.string(value)), naming: "settings[0].default")
+    expectRefused(manifest(.string(value)), naming: ["settings[0].default"])
   }
 
   /// The setting always has a value, so its use needs no `needs`.
@@ -535,7 +526,7 @@ enum TextForm: String, CaseIterable, Sendable {
 
     #expect(try decode(json("infra")).filled([:]) == ["team": "infra"])
     #expect(try decode(json("infra")).filled(["team": "ops"]) == ["team": "ops"])
-    expectRefused(json(nil), naming: "setting.team")
+    expectRefused(json(nil), naming: ["setting.team"])
   }
 
   /// The start of a link sent no such header, and an update then gave the optional setting a default.
@@ -547,7 +538,7 @@ enum TextForm: String, CaseIterable, Sendable {
   }
 
   @Test func aSecretSettingCanNotHaveADefault() {
-    expectRefused(full.replacing(["settings", 2, "default"], with: "tok_FAKE"), naming: "settings[2].default")
+    expectRefused(full.replacing(["settings", 2, "default"], with: "tok_FAKE"), naming: ["settings[2].default"])
   }
 }
 
@@ -577,7 +568,7 @@ enum TextForm: String, CaseIterable, Sendable {
 
   @Test(arguments: badKeys)
   func aKeyWithAnotherValueIsRefused(_ change: ManifestChange) throws {
-    expectRefused(try change.manifest(), naming: change.named[0])
+    expectRefused(try change.manifest(), naming: change.named)
   }
 
   // MARK: Case

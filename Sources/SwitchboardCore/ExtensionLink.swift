@@ -39,7 +39,13 @@ extension ExtensionManifest {
     public let args: JSON
 
     /// The names of the placeholders in the arguments, such as `pr.url`.
-    public var placeholders: Set<String> { ManifestTemplate.placeholders(in: args) }
+    public let placeholders: Set<String>
+
+    init(tool: String, args: JSON) {
+      self.tool = tool
+      self.args = args
+      placeholders = ManifestTemplate.placeholders(in: args)
+    }
 
     /// Whether the arguments name the claim that the start made.
     public var namesClaim: Bool { placeholders.contains("link.token") }
@@ -65,7 +71,7 @@ extension ExtensionManifest {
       let refusals = try r.optionalList("refusals", max: 10)?.map { entry in
         let text = try ManifestReader.text(entry.value, at: entry.place, max: 200)
         // A blank text can stand in every error, so sbd would forget a claim that it may have.
-        guard !text.allSatisfy(\.isWhitespace) else { throw APIError("\(entry.place) holds only spaces") }
+        guard !text.isBlank else { throw APIError("\(entry.place) holds only spaces") }
         return text
       }
       if refusals != nil, !isGuarded { throw APIError("\(r.name("refusals")) needs \(r.name("guarded"))") }
@@ -149,82 +155,10 @@ extension ExtensionManifest {
     var checks: [String: String]?
     // A give-back always comes with a start or a takeover, so this covers its holder too.
     if link.calls[.start] != nil || link.calls[.takeover] != nil, let holder = detail?.holder {
-      var read = ["detail.holder.name": holder.name.text]
-      read["detail.holder.since"] = holder.since?.text
-      read["detail.holder.when.path"] = holder.when?.path.text
-      read["detail.holder.when.equals"] = holder.when?.equals
-      read["detail.holder.claim"] = holder.claim?.text
-      read["detail.holder.you.value"] = holder.you?.value.text
-      read["detail.holder.you.equals"] = holder.you.map { "{setting.\($0.setting.key)}" }
-      for (i, condition) in holder.ours.enumerated() {
-        read["detail.holder.ours[\(i)].path"] = condition.path.text
-        read["detail.holder.ours[\(i)].equals"] = condition.equals
-      }
+      var read = holder.approved
       if link.calls[.endWithoutPullRequest] != nil { read["item.status"] = item.status?.text }
       checks = read
     }
     return .init(values: values, checks: checks)
-  }
-
-  /// Whether the manifest says how sbd knows its own claim of an item.
-  public var knowsOwnClaim: Bool { detail?.holder.map { $0.claim != nil && !$0.ours.isEmpty } ?? false }
-
-  /// Whether the manifest says how sbd knows the user's claims.
-  public var knowsYou: Bool { detail?.holder?.you != nil }
-
-  /// Who holds the item in the answer of the detail tool or of a start, or nil when the answer doesn't say. Anything at
-  /// the claim's path holds the item, whatever `holder.when` says, because sbd drops its record of a claim when the item
-  /// is free. So the item counts as free only in an answer that names it and holds nothing unreadable at the places that
-  /// decide. It is also nil for a manifest that doesn't say how sbd knows its own claim. `values` fills in the templates.
-  public func claim(on id: String, in answer: JSON, values: [String: String] = [:]) -> ItemClaim? {
-    guard let place = detail?.holder, let claim = place.claim, knowsOwnClaim, !namesAnother(than: id, in: answer),
-      !claim.isHidden(in: answer)
-    else { return nil }
-    let isOurs: Bool? =
-      if place.ours.contains(where: { !$0.path.isUnreadable(in: answer) && !$0.holds(in: answer) }) {
-        false
-      } else if meetsOurs(answer) {
-        true
-      } else {
-        // A holder without a claim, such as a plain name, holds none of sbd's.
-        hasClaim(answer) ? nil : false
-      }
-    let holder = hasClaim(answer) ? holding(in: answer, values) : holder(in: answer, values)
-    guard let holder else {
-      let paths = place.ours.map(\.path) + [claim] + (place.when.map { [$0.path] } ?? [])
-      guard item.id.text(in: answer) != nil, !place.name.isUnreadable(in: answer, values),
-        !paths.contains(where: { $0.isUnreadable(in: answer) })
-      else { return nil }
-      return .free
-    }
-    return .held(.init(holder: holder, isOurs: isOurs, isYou: place.you.flatMap { isYou($0, in: answer, values) }))
-  }
-
-  /// How the item reads in the detail tool's answer: its holder's name and `since`, its status, and with
-  /// `holder.claim` the claim's id, as text. Two equal marks mean that nobody changed them. It is nil when the answer
-  /// names another item, when it holds neither a holder nor a status, when it holds a holder without a name and without
-  /// a claim's id, and when one of the values that the mark reads isn't text, a number, or a boolean. It is also nil
-  /// for a holder whose name comes from a template, because two holders would then read alike. A status from a template
-  /// doesn't count as one that the answer holds. `values` fills in the templates.
-  public func mark(id: String, answer: JSON, values: [String: String] = [:]) -> String? {
-    let read = [detail?.holder?.name, detail?.holder?.since, item.status].compactMap { $0 }
-    var paths = [detail?.holder?.when?.path, detail?.holder?.claim, item.id].compactMap { $0 }
-    let holder = holder(in: answer, values)
-    // These conditions decide that no one holds the item only when the answer has neither a name nor a claim's id.
-    if holder == nil { paths += detail?.holder?.ours.map(\.path) ?? [] }
-    guard !namesAnother(than: id, in: answer), !paths.contains(where: { $0.isUnreadable(in: answer) }),
-      !read.contains(where: { $0.isUnreadable(in: answer, values) })
-    else { return nil }
-    let claim = claimId(in: answer)
-    let status = item.status?.find(in: answer, values)
-    if holder != nil {
-      let name = detail?.holder?.name.find(in: answer, values)
-      guard name?.isTemplate != true, claim != nil || name?.text.isEmpty == false else { return nil }
-    } else {
-      guard let status, !status.isTemplate, !status.text.isEmpty else { return nil }
-    }
-    var parts = [holder?.name, holder?.since, status?.text]
-    if detail?.holder?.claim != nil { parts.append(claim) }
-    return JSON.array(parts.map { $0.map(JSON.string) ?? .null }).text
   }
 }

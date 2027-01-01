@@ -124,7 +124,21 @@ enum ManifestSamples {
   static let ticket = row
 }
 
-private func decode(_ json: JSON, allowLoopback: Bool = false) throws -> ExtensionManifest {
+/// For a test that needs no settings.
+extension ExtensionManifest {
+  /// `settings` holds the values that `filled(_:)` gives.
+  func item(from row: JSON, settings: [String: String] = [:]) -> WorkItem? {
+    item(from: row, values: Self.values(settings: settings))
+  }
+
+  func detail(id: String, answer: JSON, cached: WorkItem?) throws -> WorkItemDetail {
+    try detail(id: id, answer: answer, cached: cached, settings: [:])
+  }
+
+  func mark(id: String, answer: JSON) -> String? { mark(id: id, answer: answer, values: [:]) }
+}
+
+func decode(_ json: JSON, allowLoopback: Bool = false) throws -> ExtensionManifest {
   try ExtensionManifest(text: json.text, allowLoopback: allowLoopback)
 }
 
@@ -196,7 +210,7 @@ struct ManifestChange: Sendable, CustomTestStringConvertible {
 }
 
 /// Checks that the manifest is refused with an error that holds each text.
-private func expectRefused(
+func expectRefused(
   _ json: JSON, naming texts: [String], allowLoopback: Bool = false, sourceLocation: SourceLocation = #_sourceLocation
 ) {
   let error = #expect(throws: APIError.self, sourceLocation: sourceLocation) {
@@ -204,7 +218,7 @@ private func expectRefused(
   }
   guard let message = error?.description else { return }
   for text in texts {
-    #expect(message.localizedCaseInsensitiveContains(text), "\(message)", sourceLocation: sourceLocation)
+    #expect(message.contains(text), "\(message)", sourceLocation: sourceLocation)
   }
 }
 
@@ -1324,6 +1338,9 @@ enum TemplatePlace: String, CaseIterable, Sendable {
         fullManifest.replacing(["detail", "holder"], with: nil).replacing(["link"], with: ["start": [touchTicket]]),
         "5ac36d32f022a30d35d32cc2849571c98b84c5910ea1a72dc24ca4c28f953eb2"
       )),
+    Named(
+      "with a guarded link",
+      (GuardedSamples.withRefusals, "ba5357f33101783e7e33a17d57c1ee37942418c4869267fe84f6cd23111d3235")),
   ]
 
   @Test(arguments: storedHashes)

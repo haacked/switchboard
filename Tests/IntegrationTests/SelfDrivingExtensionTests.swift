@@ -85,9 +85,10 @@ private struct ReportsBench {
     try sbd.sb("ext", "add", file, "--yes")
     let saved = try sbd.run(["ext", "set", source, "key", "--json"], input: Data(key.utf8), timeout: 60)
     try #require(saved.status == 0, "\(saved.stderr)")
-    try set("project=2")
-    try set("me=\(me)")
-    try set("reviewers=\(reviewers.joined(separator: ","))")
+    let values: JSON = [
+      "project": "2", "me": .string(me), "reviewers": .string(reviewers.joined(separator: ",")),
+    ]
+    _ = try sbd.client.call("extension-settings", ["id": .string(source), "values": values], timeout: 60)
   }
 
   func set(_ assignment: String) throws { try sbd.sb("ext", "set", source, assignment) }
@@ -163,26 +164,8 @@ private struct ReportsBench {
     fake.requests.filter { $0.rpc == "tools/call" && $0.args?["id"]?.string == id }.compactMap(\.tool)
   }
 
-  /// Moves sbd's clock a minute at a time until the condition holds.
-  func advance(until what: String, _ condition: () throws -> Bool) throws {
-    try sbd.waitFor(what, timeout: 60) {
-      if try condition() { return true }
-      try sbd.advanceClock(60_000)
-      Thread.sleep(forTimeInterval: 0.2)
-      return try condition()
-    }
-  }
-
   func givePR(_ s: SessionSummary, number: Int, url: String? = nil) throws -> String {
-    let github = try #require(github)
-    github.addPR(copying: 122_953, number: number, branch: try #require(s.branch), head: FakeGitHub.sha(number))
-    let url = url ?? "https://github.com/PostHog/posthog/pull/\(number)"
-    github.change(number) { $0["url"] = .string(url) }
-    try sbd.waitFor("the session's PR", timeout: 30) {
-      try sbd.poll(all: true)
-      return try sbd.get(s.id).pr?.url == url
-    }
-    return url
+    try sbd.givePostHogPR(s, on: try #require(github), number: number, url: url)
   }
 }
 
@@ -221,6 +204,7 @@ private let bothReports = [builtInId: "REPORT", extensionId: "REPORT"]
 
   @Test func bothTabsReadTheSameReports() throws {
     let b = try ReportsBench()
+    try settingsHaveTheSameDefaults(b)
 
     _ = try b.list()
     let start = b.fake.requests.count
@@ -263,6 +247,20 @@ private let bothReports = [builtInId: "REPORT", extensionId: "REPORT"]
     try showsTheSameDetail(b)
     try takesOnlyReportIds(b)
     try showsPostHogsOwnErrors(b)
+  }
+
+  private func settingsHaveTheSameDefaults(_ b: ReportsBench) throws {
+    let defaults = SelfDrivingSettings()
+
+    let info = try #require(try decode([ExtensionInfo].self, b.sbd.sb("ext", "--json")).first { $0.id == source })
+
+    let values = Dictionary(uniqueKeysWithValues: info.settings.map { ($0.key, $0) })
+    #expect(values["tags"]?.value == defaults.tags.joined(separator: ","))
+    #expect(values["tags"]?.isDefault == true)
+    #expect(values["app"]?.value == defaults.appURL)
+    #expect(values["app"]?.isDefault == true)
+    #expect(info.settings.filter { $0.value == nil && !$0.optional }.map(\.key) == ["key"])
+    #expect(info.state == .ready)
   }
 
   /// sbd polls a source only when something asks for its items, where it polls for the built-in tab whatever the app
@@ -335,21 +333,6 @@ private let bothReports = [builtInId: "REPORT", extensionId: "REPORT"]
     #expect(refused.contains("Invalid personal API key."), "\(refused)")
     #expect(!refused.contains(key))
     b.fake.clearFailures()
-  }
-
-  @Test func theSettingsHaveTheBuiltInTabsDefaults() throws {
-    let b = try ReportsBench()
-    let defaults = SelfDrivingSettings()
-
-    let info = try #require(try decode([ExtensionInfo].self, b.sbd.sb("ext", "--json")).first { $0.id == source })
-
-    let values = Dictionary(uniqueKeysWithValues: info.settings.map { ($0.key, $0) })
-    #expect(values["tags"]?.value == defaults.tags.joined(separator: ","))
-    #expect(values["tags"]?.isDefault == true)
-    #expect(values["app"]?.value == defaults.appURL)
-    #expect(values["app"]?.isDefault == true)
-    #expect(info.settings.filter { $0.value == nil && !$0.optional }.map(\.key) == ["key"])
-    #expect(info.state == .ready)
   }
 
   // MARK: Who holds a report
@@ -586,7 +569,7 @@ private let bothReports = [builtInId: "REPORT", extensionId: "REPORT"]
     let ours = try b.started()
     let claims = try [builtInId, extensionId].map { try #require(b.fake.holder(of: $0)?["claim_id"]?.string) }
     let urls = try [b.givePR(builtIn, number: 130_001), b.givePR(ours, number: 130_002)]
-    try b.advance(until: "both attaches") { b.fake.claimCalls(.attach).count >= 2 }
+    try b.sbd.advance(until: "both attaches", by: 60_000) { b.fake.claimCalls(.attach).count >= 2 }
     for _ in 0..<5 { try b.sbd.advanceClock(60_000) }
     var names = bothReports
     for (claim, url) in zip(claims, urls) {
@@ -662,8 +645,8 @@ private let bothReports = [builtInId: "REPORT", extensionId: "REPORT"]
     #expect(try b.record(late) != nil, "sbd gave up on a claim that could still land")
     // PostHog applies the last claim only now.
     b.fake.setHolder(late, claims[1])
-    try b.advance(until: "the late release") { b.fake.holder(of: late) == nil }
-    try b.advance(until: "Grace's record to go") { try b.record(others) == nil }
+    try b.sbd.advance(until: "the late release", by: 60_000) { b.fake.holder(of: late) == nil }
+    try b.sbd.advance(until: "Grace's record to go", by: 60_000) { try b.record(others) == nil }
     #expect(b.fake.holder(of: others) == graceClaim)
     #expect(b.fake.claimCalls(.release).count == 2)
     #expect(b.fake.holder(of: worked)?["agent"] == "Switchboard")
@@ -691,7 +674,7 @@ private let bothReports = [builtInId: "REPORT", extensionId: "REPORT"]
 
     try b.sbd.sb("ext", "off", source)
     b.fake.clearReleaseFailures()
-    try b.advance(until: "the release") { b.fake.holder(of: ids[1]) == nil }
+    try b.sbd.advance(until: "the release", by: 60_000) { b.fake.holder(of: ids[1]) == nil }
 
     try b.sbd.sb("done", sessions[2].id)
     b.fake.hold(FakePostHog.claimTool)

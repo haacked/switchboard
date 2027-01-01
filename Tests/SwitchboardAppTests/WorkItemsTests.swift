@@ -2826,7 +2826,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
 
 @MainActor
 @Suite struct WorkItemDetailPaneTests {
-  private static let created = "2026-12-22T10:00:00Z"
+  private nonisolated static let created = "2026-12-22T10:00:00Z"
   private static let now = Transcript.milliseconds(created)! + 7_200_000
 
   @Test(

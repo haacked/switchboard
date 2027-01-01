@@ -221,6 +221,12 @@ extension Service {
     }
   }
 
+  /// `waitForGuardedReleases` for one removed session on the item of a source. The deletion of a session with a link
+  /// made the source's engine, so without an engine there is nothing to wait for.
+  func waitForGuardedRelease(of session: String, onItemOf source: String) throws {
+    try itemLinks.withLock { $0[source] }?.waitForReleases(of: [session])
+  }
+
   /// Settles the links of every source except Self-driving, whose own timer does that. It runs on the state queue.
   func settleItemLinks() {
     logFailure("can't read the links of the work items") {
@@ -285,9 +291,16 @@ extension Service {
   /// The session that works on the item. Any session that sbd still holds counts, also a paused, stopped, or done
   /// one, because its branch still exists. It runs on the state queue.
   func sessionWorking(onItem id: String, of source: String) -> String? {
-    // Sessions from before an update can hold two spellings of one id, and each one's link asks with its own.
-    entries.values.first { $0.session.item?.value.names(source, id) == true }?.session.id
-      ?? itemSessions(source, for: .mac)[allItemSources[source]?.itemId(id) ?? id]
+    let from = allItemSources[source]
+    let listed = from?.itemId(id) ?? id
+    var found: String?
+    for e in entries.values {
+      guard let item = e.session.item, item.source == source else { continue }
+      // Sessions from before an update can hold two spellings of one id, and each one's link asks with its own.
+      if item.id == id { return e.session.id }
+      if (from?.itemId(item.id) ?? item.id) == listed { found = e.session.id }
+    }
+    return found ?? from?.sessions { summaries() }[listed]
   }
 
   /// `items-start`: makes a worktree and a session on the item. Unless the source starts its own sessions, the session

@@ -130,6 +130,11 @@ final class FakeMCP: @unchecked Sendable {
     add(Tool(tool: ["name": .string(name)], result: .null, respond: { ["structuredContent": respond($0)] }))
   }
 
+  /// The result of a call whose tool failed with this text.
+  static func toolError(_ text: String) -> JSON {
+    ["isError": true, "content": [["type": "text", "text": .string(text)]]]
+  }
+
   /// Adds a tool, or replaces the one with its name, whose structuredContent is what `respond` gives. What it throws is
   /// a tool error with that text.
   func addRefusing(_ name: String, respond: @escaping @Sendable (JSON) throws -> JSON) {
@@ -140,7 +145,7 @@ final class FakeMCP: @unchecked Sendable {
           do {
             return ["structuredContent": try respond($0)]
           } catch {
-            return ["isError": true, "content": [["type": "text", "text": .string("\(error)")]]]
+            return Self.toolError("\(error)")
           }
         }))
   }

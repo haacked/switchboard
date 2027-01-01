@@ -3,8 +3,6 @@ import Testing
 
 @testable import SwitchboardCore
 
-private func decode(_ json: JSON) throws -> ExtensionManifest { try ExtensionManifest(text: json.text) }
-
 private func permissions(_ json: JSON) throws -> ExtensionPermissions { try decode(json).permissions }
 
 private let token: JSON = "{link.token}"

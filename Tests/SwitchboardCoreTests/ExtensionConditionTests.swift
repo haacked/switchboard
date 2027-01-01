@@ -14,8 +14,6 @@ enum ConditionSamples {
     .replacing(["actions", 0, "result"], with: ["url": "$.task_url", "problem": "$.run_error"])
 }
 
-private func decode(_ json: JSON) throws -> ExtensionManifest { try ExtensionManifest(text: json.text) }
-
 private func detail(
   _ state: JSON?, _ json: JSON = ConditionSamples.full, cached: WorkItem? = nil
 ) throws -> WorkItemDetail {

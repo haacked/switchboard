@@ -467,6 +467,18 @@ final class Instance {
     _ = try client.call("clock", ["advance": .number(Double(ms))])
   }
 
+  /// Moves the clock `ms` at a time until the condition holds, so a step that waits after a failure gets its turn. The
+  /// first such wait is 30 s.
+  func advance(until what: String, by ms: Int64 = 31_000, _ condition: () throws -> Bool) throws {
+    try waitFor(what, timeout: 60) {
+      if try condition() { return true }
+      try advanceClock(ms)
+      if try condition() { return true }
+      Thread.sleep(forTimeInterval: 0.3)
+      return try condition()
+    }
+  }
+
   /// Moves the clock until the tick records `running` for a claude that has
   /// not sent SessionStart. Each clock request runs a tick. A tick that sees
   /// the claude as still starting restarts its 10 s, so one step can miss.

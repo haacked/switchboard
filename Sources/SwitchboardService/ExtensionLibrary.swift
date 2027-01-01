@@ -444,13 +444,9 @@ final class ExtensionLibrary: Sendable {
   /// Removes the extension, its API key or its sign-in, and its folder. Sessions that started from it keep their
   /// item's reference. It returns the result of `dropLinks`, which runs once no start can find the source any more and
   /// before another extension can get the id. When sbd can't delete the folder, it finishes the rest and then throws.
-  /// `check` runs before anything changes, so it can refuse.
-  func remove(
-    _ id: String, save: Save, check: () throws -> Void = {}, dropLinks: () throws -> Int
-  ) throws -> Int {
+  func remove(_ id: String, save: Save, dropLinks: () throws -> Int) throws -> Int {
     try changing.withLock {
       let entry = try entry(id)
-      try check()
       // A key that stays in the Keychain has no command that finds it later, so its deletion comes first.
       do {
         if let auth = entry.auth {

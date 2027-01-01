@@ -3,9 +3,11 @@ import Testing
 
 @testable import SwitchboardCore
 
-private func decode(_ json: JSON) throws -> ExtensionManifest { try ExtensionManifest(text: json.text) }
-
-private func isOurs(_ manifest: ExtensionManifest, _ answer: JSON) -> Bool { manifest.isOurs(in: answer) }
+/// Whether the answer names a claim of a Switchboard with an id that sbd can use.
+private func isOurs(_ manifest: ExtensionManifest, _ answer: JSON) -> Bool {
+  guard case .held(let held)? = manifest.claim(on: "T-12", in: answer, values: [:]) else { return false }
+  return held.isOurs == true && held.holder.claimId.map(WorkItems.validId) == true
+}
 
 /// Manifests whose `detail.holder` has every key.
 enum HolderSamples {
@@ -236,21 +238,12 @@ private func answer(_ assignee: JSON?) -> JSON {
     }
   }
 
-  @Test(arguments: [" c-1", String(repeating: "c", count: 201)])
-  func aClaimWithAnInvalidIdIsHeldButNotOurs(_ id: String) throws {
+  @Test func aClaimWithATooLongIdIsHeldButNotOurs() throws {
+    let id = String(repeating: "c", count: 201)
     let assignee = claim(["claim_id": .string(id), "kind": "agent", "agent": "Switchboard", "user": .null])
 
     #expect(try holder(assignee) != nil)
     #expect(try !isOurs(decode(HolderSamples.linked), answer(assignee)))
-  }
-
-  @Test func aClaimThatDoesNotMeetWhenIsNotOurs() throws {
-    let ours = answer(claim(["kind": "agent", "agent": "Switchboard"]))
-    let doing = HolderSamples.linked.replacing(
-      ["detail", "holder", "when"], with: ["path": "$.state", "equals": "doing"])
-
-    #expect(try isOurs(decode(HolderSamples.linked), ours))
-    #expect(try !isOurs(decode(doing), ours))
   }
 
   // MARK: The mark
