@@ -20,7 +20,7 @@ final class SlashReadProgress: @unchecked Sendable {
 
   /// `scope`'s machine, except that it answers a read of a file's head from here when an earlier read got it. Every
   /// other call goes to the host.
-  func machine(of scope: SiteScope) -> any Machine {
+  func savingHeads(in scope: SiteScope) -> any Machine {
     HeadSavingMachine(base: scope.site.machine, progress: self, requireAnswered: scope.require)
   }
 

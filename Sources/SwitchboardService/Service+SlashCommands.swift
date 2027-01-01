@@ -36,7 +36,7 @@ extension Service {
         let machine = limit.gate(scope.site.machine)
         let listing = skillListing(
           id, findTranscript: { findTranscript(machine) }, cached: cached, within: limit, saved: progress?.walk)
-        let files = progress.map { limit.gate($0.machine(of: scope)) } ?? machine
+        let files = progress.map { limit.gate($0.savingHeads(in: scope)) } ?? machine
         // Claude Code's listing leaves out a skill that the model can't call. So the gate's plugin skills come from a
         // scan.
         var scanned = SkillFolders.scan(account: account, cwd: cwd, on: files)
