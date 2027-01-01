@@ -109,6 +109,8 @@ import Testing
     ("https://github.com/haacked/docket", "haacked/docket"),
     ("ssh://git@github.com/haacked/dotfiles.git", "haacked/dotfiles"),
     ("https://token@github.com/a/b/", "a/b"),
+    ("ssh://git@ssh.github.com:443/acme/widgets.git", "acme/widgets"),
+    ("git@SSH.github.com:acme/widgets.git", "acme/widgets"),
   ])
   func repositoriesFromRemotes(_ remote: String, _ repository: String) {
     #expect(Followup.repository(remote: remote) == repository)
@@ -116,7 +118,8 @@ import Testing
 
   @Test(arguments: [
     "https://gitlab.com/a/b.git", "https://github.com.evil.dev/a/b", "https://notgithub.com/a/b",
-    "https://github.com/a", "/Users/me/repo", "https://evil.dev/github.com/acme/widgets.git",
+    "https://github.com/a", "ssh://git@ssh.github.com.evil.dev:443/a/b", "ssh://git@gist.github.com/a/b",
+    "/Users/me/repo", "https://evil.dev/github.com/acme/widgets.git",
     "https://git.corp/mirrors/github.com/acme/widgets", "/Users/me/src/github.com/acme/widgets",
     "git@evil.dev:github.com/acme/widgets.git", "https://github.com/../..", "https://github.com/a/b/c",
     "https://evil.dev#@github.com/a/b", "https://evil.dev?@github.com/a/b", "https://evil.dev\\@github.com/a/b",

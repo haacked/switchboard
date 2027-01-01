@@ -112,7 +112,7 @@ final class SelfDrivingSource: ItemLinkSource, @unchecked Sendable {
           of: left, noun: Self.noun, error, undo: "\(released) Remove the session to start the report again")
       })
     switch begun {
-    case .started(let session):
+    case .started(let session, _):
       poller.refreshLater()
       if let unanswered {
         throw service.unansweredStartError(

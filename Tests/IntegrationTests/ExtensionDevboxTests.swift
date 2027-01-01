@@ -1,6 +1,7 @@
 import Foundation
 import SwitchboardCore
 import Testing
+import os
 
 private let running = Instance.coderWorkspace("running")
 private let stopped = Instance.coderWorkspace("stopped", build: 2)
@@ -307,6 +308,275 @@ private func held(_ id: String) -> JSON {
     #expect(b.writes.isEmpty)
   }
 
+  /// git can't make `a/b` next to a branch `a`, or next to a branch `a/b/c`. Packed branches have no file that shows
+  /// it.
+  @Test func aBranchThatBlocksTheItemsBranchTellsTheTrackerNothing() throws {
+    let b = try ExtensionBench(devbox: running)
+    try b.add(b.withLink)
+
+    for (target, checkout) in [([:], b.repo), (onDevbox, b.sbd.boxCheckout)] {
+      for (blocker, packed) in [("robin", false), ("robin", true), ("\(branch)/x", false), ("\(branch)/x", true)] {
+        try Repos.git(checkout, "branch", blocker)
+        if packed { try Repos.git(checkout, "pack-refs", "--all") }
+        let refs = try Repos.git(checkout, "for-each-ref")
+        try expectRefused(b, "T-1", target, for: "git can't make the branch \(branch) in")
+        #expect(try Repos.git(checkout, "for-each-ref") == refs)
+        try Repos.git(checkout, "branch", "-D", blocker)
+      }
+    }
+    #expect(b.writes.isEmpty)
+    #expect(try b.started("T-1", onDevbox).branch == branch)
+  }
+
+  /// git refuses the name in every repository, so the devbox doesn't have to run.
+  @Test func aNameThatGitTakesForNoBranchStartsNoBox() throws {
+    let b = try ExtensionBench(devbox: stopped, config: ["branchPrefix": "-x/"], connecting: false)
+    try b.add(b.withLink)
+
+    for target in [[:], onDevbox] {
+      try expectRefused(b, "T-1", target, for: "is not a name that git takes for a branch")
+    }
+
+    #expect(b.writes.isEmpty)
+    try expectStoppedBox(b)
+  }
+
+  /// sbd doesn't know another user's home, whatever the box answers.
+  @Test(arguments: ["repos", "worktreeRoot"])
+  func aFolderInAnotherUsersHomeStartsNoBox(_ key: String) throws {
+    let value: JSON = key == "repos" ? ["acme/ledger": "~bob/ledger"] : "~bob/trees"
+    let b = try ExtensionBench(devbox: stopped, host: [key: value], connecting: false)
+    try b.add(b.withLink)
+
+    try expectRefused(b, for: "names the home of another user on \(Instance.hogliHostName)")
+
+    #expect(b.writes.isEmpty)
+    try expectStoppedBox(b)
+  }
+
+  @Test func aStartFindsTheDevboxsRemoteThatUsesSSHOverPort443() throws {
+    let b = try ExtensionBench(devbox: running)
+    try b.add(b.withLink)
+    try Repos.git(b.sbd.boxCheckout, "remote", "set-url", "origin", "ssh://git@ssh.github.com:443/acme/ledger.git")
+
+    #expect(try b.started("T-1", onDevbox).host == Instance.hogliHostName)
+  }
+
+  /// The folder without the last character is a checkout of another repository.
+  @Test(arguments: [" ", "\r"])
+  func aDevboxCheckoutWhosePathEndsInWhitespaceGetsTheWorktree(_ end: String) throws {
+    let b = try ExtensionBench(devbox: running, host: ["repos": ["acme/ledger": .string("~/ledger\(end)")]])
+    try b.add(b.withLink)
+    let checkout = try Repos.create("\(b.sbd.boxHome)/ledger\(end)", origin: "https://github.com/acme/ledger.git")
+    try Repos.create("\(b.sbd.boxHome)/ledger", origin: "https://github.com/acme/flagship.git")
+
+    let s = try b.started("T-1", onDevbox)
+
+    let common = try b.sbd.git(s.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    #expect(real(common) == real("\(checkout)/.git"))
+  }
+
+  /// The devbox answered every check. While the tracker answers the last read of the item, the devbox stops or its
+  /// checkout gets the item's branch.
+  @Test(arguments: [(false, false), (true, false), (false, true)] as [(Bool, Bool)])
+  func aDevboxThatChangesDuringTheLastReadTellsTheTrackerNothing(takeover: Bool, branchAppears: Bool) throws {
+    let rows = takeover ? [held("T-1")] : ExtensionBench.rows
+    let b = try ExtensionBench(devbox: running, rows: rows, config: Instance.shortHostWait)
+    try b.add(b.withLink)
+    let (began, go) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+    let reads = OSAllocatedUnfairLock(initialState: 0)
+    b.fake.add("read_ticket") { _ in
+      let isSecond = reads.withLock { n in
+        n += 1
+        return n == 2
+      }
+      if isSecond {
+        began.signal()
+        _ = go.wait(timeout: .now() + 25)
+      }
+      return rows[0]
+    }
+    defer { go.signal() }
+    let args = b.startArgs("T-1", onDevbox.merging(takeover ? fromAna : [:]) { $1 })
+    let start = BackgroundCall(b.sbd, "items-start", args)
+    try #require(began.wait(timeout: .now() + 30) == .success, "sbd never read the item again")
+
+    if branchAppears {
+      try Repos.git(b.sbd.boxCheckout, "branch", branch)
+    } else {
+      try b.sbd.stopTheBox()
+    }
+    go.signal()
+    let answer = try #require(start.wait(60))
+
+    #expect(answer.hasPrefix("failed"), "\(answer)")
+    if branchAppears { #expect(answer.contains("or its worktree exists"), "\(answer)") }
+    #expect(b.writes.isEmpty)
+    #expect(try b.records().isEmpty)
+    #expect(try ls(b.sbd).isEmpty)
+  }
+
+  // MARK: Two starts on one branch name
+
+  /// `T-1` and `t 1` are two items with one branch name.
+  private func rows(secondIn repository: String) -> [JSON] {
+    [
+      ExtensionBench.row("T-1", "Rotate the key"),
+      ExtensionBench.row("t 1", "Rotate the key", ["repository": .string(repository)]),
+    ]
+  }
+
+  /// The two worktrees are in two repositories or on two machines, so neither start can take the other's.
+  @Test(arguments: [false, true])
+  func twoStartsOnOneBranchNameInTwoPlacesBothRun(onTwoMachines: Bool) throws {
+    let second = onTwoMachines ? "acme/ledger" : "acme/payments"
+    let b = try ExtensionBench(devbox: running, rows: rows(secondIn: second))
+    if !onTwoMachines { try b.repos.make(second) }
+    try b.add(b.withLink)
+    b.sbd.hold(ItemsBench.sessionGate)
+
+    let starts = [("T-1", [:]), ("t 1", onTwoMachines ? onDevbox : [:])].map { id, extra in
+      BackgroundCall(b.sbd, "items-start", b.startArgs(id, extra))
+    }
+    try b.sbd.waitFor("both claims", timeout: 30) {
+      try b.calls("take_ticket").count == 2 && b.records().filter { $0["mark"] != nil }.count == 2
+    }
+    try b.sbd.release(ItemsBench.sessionGate)
+
+    for start in starts {
+      let answer = try #require(start.wait(60))
+      #expect(answer.hasPrefix("ok") && answer.contains("started"), "\(answer)")
+    }
+    #expect(try ls(b.sbd).map(\.branch) == [branch, branch])
+  }
+
+  enum SameFolder: String, Sendable {
+    /// The disk can take `ledger` and `Ledger` for one folder.
+    case otherCase
+    /// The folder of the second checkout's worktrees is a symlink to the folder of the first one's.
+    case symlinkOnTheMac, symlinkOnTheDevbox
+  }
+
+  /// sbd names a worktree's folder by the checkout's folder. The two repositories get one folder for the branch.
+  @Test(arguments: [SameFolder.otherCase, .symlinkOnTheMac, .symlinkOnTheDevbox])
+  func twoStartsOnOneBranchNameInOneFolderMakeOneSession(_ same: SameFolder) throws {
+    let second = same == .otherCase ? "beta/Ledger" : "acme/billing"
+    let onBox = same == .symlinkOnTheDevbox
+    let boxRepos: JSON = ["acme/ledger": "~/sb-box-repo", "acme/billing": "~/billing"]
+    let b = try ExtensionBench(devbox: running, rows: rows(secondIn: second), host: ["repos": boxRepos])
+    let trees: String
+    if onBox {
+      try Repos.create("\(b.sbd.boxHome)/billing", origin: "https://github.com/acme/billing.git")
+      trees = "\(b.sbd.boxHome)/worktrees"
+    } else {
+      try b.repos.make(second)
+      trees = "\(b.sbd.home.path)/worktrees"
+    }
+    if same != .otherCase {
+      let first = onBox ? "sb-box-repo" : "ledger"
+      try FileManager.default.createDirectory(atPath: "\(trees)/\(first)", withIntermediateDirectories: true)
+      try FileManager.default.createSymbolicLink(atPath: "\(trees)/billing", withDestinationPath: "\(trees)/\(first)")
+    }
+    try b.add(b.withLink)
+    b.sbd.hold(ItemsBench.sessionGate)
+    defer { try? b.sbd.release(ItemsBench.sessionGate) }
+    let start = try b.backgroundStart("T-1", onBox ? ["--host", Instance.hogliHostName] : [])
+    try b.sbd.waitFor("the start's success to be saved", timeout: 30) { try b.records().first?["mark"] != nil }
+
+    try expectRefused(b, "t 1", onBox ? onDevbox : [:], for: "already in flight")
+
+    try b.sbd.release(ItemsBench.sessionGate)
+    let r = try start.finish(within: 60)
+    #expect(r.status == 0, "\(text(r))")
+  }
+
+  // MARK: The extension changes while sbd waits for the devbox
+
+  enum Update: String, Sendable {
+    /// Its sessions now get its server, which a session on a devbox can't.
+    case sessionMcp
+    case off
+    /// It gets a link, or loses the one that it had.
+    case link
+    /// Another extension changes, which refuses nothing.
+    case another
+  }
+
+  /// The step of the start that waits while the extension changes.
+  enum Moment: String, Sendable {
+    /// The first check of the checkout, before sbd reads the item again.
+    case firstCheck
+    /// The second read of the item.
+    case secondRead
+    /// The second check of the branch, after sbd read the item again.
+    case lastCheck
+  }
+
+  /// After the change, the old tracker says that Ana holds the item. sbd may not ask it.
+  @Test(
+    arguments: [
+      (.sessionMcp, true, .firstCheck), (.off, false, .firstCheck), (.link, true, .firstCheck),
+      (.link, false, .firstCheck), (.another, true, .firstCheck), (.off, false, .secondRead),
+      (.link, true, .secondRead), (.off, false, .lastCheck),
+    ] as [(Update, Bool, Moment)])
+  func anExtensionThatChangesDuringTheCheckStartsNoSession(_ update: Update, linked: Bool, at moment: Moment) throws {
+    let b = try ExtensionBench(devbox: running, prepare: { try $0.installBoxGit() })
+    let old = linked ? b.withLink : [:]
+    try b.add(old)
+    let hookRan = b.sbd.gate("ref-hook-ran")
+    try writeScript("\(b.sbd.boxCheckout)/.git/hooks/reference-transaction", ": > '\(hookRan)'")
+    let (began, go) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+    defer { go.signal() }
+    switch moment {
+    case .firstCheck: try b.sbd.holdBoxGit("remote -v")
+    case .secondRead:
+      let reads = OSAllocatedUnfairLock(initialState: 0)
+      b.fake.add("read_ticket") { _ in
+        let count = reads.withLock { n in
+          n += 1
+          return n
+        }
+        guard count > 1 else { return ExtensionBench.rows[0] }
+        began.signal()
+        _ = go.wait(timeout: .now() + 25)
+        return held("T-1")
+      }
+    case .lastCheck: try b.sbd.holdBoxGit("update-ref", skipping: 1)
+    }
+    defer { try? b.sbd.releaseBoxGit() }
+    let start = BackgroundCall(b.sbd, "items-start", b.startArgs("T-1", onDevbox))
+    if moment == .secondRead {
+      try #require(began.wait(timeout: .now() + 30) == .success, "sbd never read the item again")
+    } else {
+      try b.sbd.waitFor("the check of the checkout", timeout: 30) { b.sbd.boxGitHeld }
+    }
+
+    switch update {
+    case .sessionMcp: try b.add(old.merging(["sessionMcp": true]) { $1 })
+    case .off: _ = try b.ext(["off", ExtensionBench.id])
+    case .link: try b.add(linked ? [:] : b.withLink)
+    case .another: try b.add(["id": "acme.other"])
+    }
+    // The fake holds its lock while the held read waits, and `calls` and `add` take that lock.
+    go.signal()
+    let reads = b.calls("read_ticket").count
+    if update != .another { b.fake.add("read_ticket") { _ in held("T-1") } }
+    if moment != .secondRead { try b.sbd.releaseBoxGit() }
+    let answer = try #require(start.wait(60))
+
+    guard update != .another else {
+      #expect(answer.hasPrefix("ok") && answer.contains("started"), "\(answer)")
+      #expect(FileManager.default.fileExists(atPath: hookRan), "git made the branch without the repository's hook")
+      return
+    }
+    #expect(answer.hasPrefix("failed") && answer.contains("changed while sbd waited for"), "\(answer)")
+    #expect(b.calls("read_ticket").count == reads, "sbd read the item from the extension that changed")
+    #expect(!FileManager.default.fileExists(atPath: hookRan), "the check of the branch ran the repository's hook")
+    #expect(b.writes.isEmpty)
+    #expect(try b.records().isEmpty)
+    #expect(try ls(b.sbd).isEmpty)
+  }
+
   /// The box still runs, so a start that went on after the drop would connect again and take the item.
   @Test func aLinkThatDropsDuringTheCheckTellsTheTrackerNothing() throws {
     let b = try ExtensionBench(devbox: running) { try $0.installBoxGit() }
@@ -465,6 +735,24 @@ private func held(_ id: String) -> JSON {
     #expect(b.writes == ["take_ticket", "drop_ticket"])
     #expect(try b.records().isEmpty)
     #expect(try ls(b.sbd).isEmpty)
+  }
+
+  /// The manifest only sends the PR, so the start took nothing that sbd could keep.
+  @Test func aLostAnswerToClaudesStartNamesNoClaimThatTheStartDidNotMake() throws {
+    let b = try ExtensionBench(devbox: running) { try $0.installBoxTmuxGates() }
+    let onlyPullRequest = b.linked([
+      "start": .null, "startToken": .null, "takeover": .null, "endWithPullRequest": .null, "endMerged": .null,
+      "endWithoutPullRequest": .null,
+    ])
+    try b.add(onlyPullRequest)
+    b.sbd.hold("lose-claude")
+
+    let error = b.startFailure("T-1", onDevbox)
+
+    #expect(error.contains("can't tell whether claude started"), "\(error)")
+    #expect(!error.contains("claim"), "\(error)")
+    #expect(b.writes.isEmpty)
+    #expect(try b.records().map { $0["state"] } == ["held"])
   }
 
   /// Claude may run with the item's prompt, so sbd keeps the session, and the item until the session is removed.

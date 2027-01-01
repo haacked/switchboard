@@ -151,6 +151,21 @@ extension Service {
     try gitOutput(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: site)
   }
 
+  /// The top folder of the checkout that holds `path`. Its name can end in whitespace, which `gitOutput` would trim
+  /// into the name of a folder next to it.
+  func topFolder(of path: String, at site: any SessionSite) throws -> String {
+    let args = ["rev-parse", "--show-toplevel"]
+    let r = try runGit(path, args, at: site)
+    guard r.status == 0 else { throw Self.gitFailure(args, r) }
+    return Self.withoutNewline(r)
+  }
+
+  /// Refuses a name that git takes for no branch, such as `-x` or one with a space. It asks the git of this Mac.
+  func requireBranchName(_ branch: String) throws {
+    let format = try mac.machine.run(mac.git(), ["check-ref-format", "--branch", branch])
+    guard format.status == 0 else { throw APIError("\(branch) is not a name that git takes for a branch") }
+  }
+
   /// The full name of the branch that the folder has checked out. It is empty when HEAD is detached.
   func headRef(_ folder: String, at site: any SessionSite) throws -> String {
     let r = try runGit(folder, ["symbolic-ref", "-q", "HEAD"], at: site)
@@ -161,8 +176,12 @@ extension Service {
 
   /// The branch name that git printed. It can end in whitespace that is not ASCII, which `gitOutput` would trim into
   /// another branch's name.
-  static func branchName(_ printed: CommandResult) -> String {
-    printed.stdout.hasSuffix("\n") ? String(printed.stdout.dropLast()) : printed.stdout
+  static func branchName(_ printed: CommandResult) -> String { withoutNewline(printed) }
+
+  /// Swift takes a carriage return and a line feed for one character, so this compares and drops a scalar.
+  private static func withoutNewline(_ printed: CommandResult) -> String {
+    let scalars = printed.stdout.unicodeScalars
+    return scalars.last == "\n" ? String(Substring(scalars.dropLast())) : printed.stdout
   }
 
   /// The trimmed output of git in `cwd` at the site, or throws what git printed when it fails. `limit` is as
