@@ -597,6 +597,7 @@ struct LatePromptPasteRow: Sendable, CustomTestStringConvertible {
 }
 
 private let goOn = "Go on"
+private let wrapped = "\n\n<pasted_content id=\"a\">\nGo on\n</pasted_content id=\"a\">"
 
 /// A prompt of "Go on" that a host delivered after a newer prompt. Claude ran it at `ranAt`.
 private func late(_ t: Int64, ranAt: Int64, _ text: String = goOn) -> PasteLogStep {
@@ -667,6 +668,13 @@ private let latePromptPastes = [
       .pasting(1_000, goOn), .pasting(1_100, goOn), .prompt(3_000), late(3_100, ranAt: 1_200),
       late(3_200, ranAt: 1_050),
     ], left: []),
+  LatePromptPasteRow(
+    "sbd's clock went back between the two pastes",
+    [.pasting(2_000, goOn), .pasting(1_000, goOn), .prompt(2_500, goOn), late(2_600, ranAt: 1_500)], left: []),
+  LatePromptPasteRow(
+    "the older paste holds the text that claude puts around a pasted prompt",
+    [.pasting(1_000, wrapped), .pasting(2_000, goOn), .prompt(2_500, wrapped), late(2_600, ranAt: 1_500)],
+    left: [2_000]),
   LatePromptPasteRow(
     "a late prompt with another text",
     [.pasting(1_000, goOn), .prompt(1_500), late(1_600, ranAt: 1_200, "Stop")], left: [1_000]),

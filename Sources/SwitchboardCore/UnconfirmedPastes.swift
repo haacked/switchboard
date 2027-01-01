@@ -126,15 +126,20 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
   /// `late` is true for a prompt of an older turn than the newest one, which ran at `ranAt`. A paste that started after
   /// `ranAt` can have the same text, so a late prompt confirms only a paste whose `earliestStart` is no later.
   private mutating func confirm(_ prompt: String, ranAt: Int64, late: Bool = false) {
-    let typed = { (paste: Paste) in InboxRequest.isPrompt(prompt, ofPaste: paste.text) }
-    guard let index = pastes.firstIndex(where: { (!late || $0.earliestStart <= ranAt) && typed($0) }) else { return }
-    var older = pastes[index].earliestStart
+    guard
+      let index = pastes.firstIndex(where: {
+        (!late || $0.earliestStart <= ranAt) && InboxRequest.isPrompt(prompt, ofPaste: $0.text)
+      })
+    else { return }
+    let confirmed = pastes[index]
     pastes.removeSubrange(...index)
-    // The prompt can be that of any such paste that started before it ran. So each one takes the start of the paste
-    // before it, and the prompts that are left can confirm them.
-    for next in pastes.indices where typed(pastes[next]) && pastes[next].earliestStart <= ranAt {
+    // The prompt can be that of any paste with the same text that started before it ran. So each one takes the start of
+    // the paste before it, and the prompts that are left can confirm them. A paste keeps its own start when sbd's clock
+    // went back between the two.
+    var older = confirmed.earliestStart
+    for next in pastes.indices where pastes[next].text == confirmed.text && pastes[next].earliestStart <= ranAt {
       let start = pastes[next].earliestStart
-      pastes[next].olderStart = older
+      pastes[next].olderStart = min(older, start)
       older = start
     }
   }
