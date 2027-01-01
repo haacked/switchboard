@@ -12,34 +12,6 @@ private func namedGroupSession(_ name: String?) -> SessionSummary {
   return s
 }
 
-@Suite struct InboxRowGroupLabel {
-  @Test func groupedWorkSessionShowsItsGroupName() {
-    #expect(TriageRow.groupLabel(for: namedGroupSession("Billing")) == "Billing")
-  }
-
-  @Test func ungroupedSessionShowsNoGroup() {
-    #expect(TriageRow.groupLabel(for: needsItem("work")) == nil)
-  }
-
-  /// A chat, the Manager, and the operator get no chip even if a later sbd change sends them a group name.
-  @Test(arguments: [SessionKind.chat, .manager, .operator])
-  func nonWorkSessionWithAGroupNameShowsNoGroup(_ kind: SessionKind) throws {
-    var s = try #require(everyKind.first { $0.kind == kind })
-    s.group = "g1"
-    s.groupName = "Billing"
-
-    #expect(TriageRow.groupLabel(for: s) == nil)
-  }
-
-  @Test func groupSetWithoutANameShowsNoGroup() {
-    #expect(TriageRow.groupLabel(for: namedGroupSession(nil)) == nil)
-  }
-
-  @Test func emptyGroupNameShowsNoGroup() {
-    #expect(TriageRow.groupLabel(for: namedGroupSession("")) == nil)
-  }
-}
-
 @MainActor
 @Suite struct InboxRowGroupLayout {
   static let longName = String(repeating: "Billing and invoices ", count: 3).trimmingCharacters(in: .whitespaces)

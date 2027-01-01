@@ -23,6 +23,13 @@ struct SessionInfo {
     var url: URL?
   }
 
+  /// The name of the session's group, or nil when the session has no group or is not a work session. A group chat's
+  /// name already names its group.
+  var projectName: String? {
+    guard session.kind == .work, let name = session.groupName, !name.isEmpty else { return nil }
+    return name
+  }
+
   /// How the session runs: its agent's permission mode, its account, and its project.
   var runFacts: [Fact] {
     var facts: [Fact] = []
@@ -33,7 +40,7 @@ struct SessionInfo {
       let help = SessionAccountControl.help(session, moves: false)
       facts.append(Fact(kind: .account, text: Account.name(ofFolder: folder), help: help))
     }
-    if let project = TriageRow.groupLabel(for: session) {
+    if let project = projectName {
       facts.append(Fact(kind: .project, text: project, help: "Project: \(project)"))
     }
     return facts

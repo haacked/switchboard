@@ -173,7 +173,7 @@ struct TriageRow: View {
         InlineText(plain: title ?? session.inboxTitle, links: false).fontWeight(.medium).lineLimit(2)
         HStack(spacing: Spacing.xSmall) {
           HostBadge(session: session)
-          if let group = Self.groupLabel(for: session) {
+          if let group = SessionInfo(session: session).projectName {
             // The caption beside the chip truncates first.
             GroupChip(name: group).layoutPriority(1)
           }
@@ -198,13 +198,6 @@ struct TriageRow: View {
     .accessibilityValue(session.state.title)
     .highlightAccessibility(session.isHighlighted)
     .accessibilityAddTraits(current ? .isSelected : [])
-  }
-
-  /// The name of the session's group, or nil when the session has no group or is not a work session. A group chat's
-  /// name already names its group.
-  static func groupLabel(for session: SessionSummary) -> String? {
-    guard session.kind == .work, let name = session.groupName, !name.isEmpty else { return nil }
-    return name
   }
 }
 
