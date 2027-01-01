@@ -1012,8 +1012,8 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
-  /// `create` checks the parent's host itself, in the block that saves the record, so a caller that skipped the
-  /// scope still can't give a session on mini a local parent.
+  /// `startSession` checks the parent's host itself, before it makes the folder, so a caller that skipped the scope
+  /// still can't give a session on mini a local parent.
   @Test(.timeLimit(.minutes(2)), arguments: ["new", "spawn"])
   func aSessionFromTheHostWithAParentOffTheHostIsNotCreated(op: String) throws {
     try withReadySessions { service, facts, _ in
@@ -1139,6 +1139,26 @@ private func ids(_ answer: Response) -> [String] {
             origin: .remote(.host("mini")))
         }
         Issue.record("create took a parent that is gone")
+      } catch {
+        #expect("\(error)".contains("not on mini"), "\(error)")
+      }
+
+      #expect(try service.scopeState() == before)
+    }
+  }
+
+  /// The parent can also be removed after `create`, before `spawn` arms the parent's wait on the child.
+  @Test(.timeLimit(.minutes(2)), arguments: Lookalike.allCases)
+  private func aSpawnsWaitIsNotArmedOnALookalikeOfItsParent(lookalike: Lookalike) throws {
+    try withReadySessions { service, _, _ in
+      Self.replace(["m1"], with: lookalike.session(of: "m1"), in: service)
+      let before = try service.scopeState()
+
+      do {
+        try onQueue(service) {
+          try service.armSessionWait(holder: "m1", target: "m2", state: "idle", origin: .remote(.host("mini")))
+        }
+        Issue.record("a parent that is gone got a wait")
       } catch {
         #expect("\(error)".contains("not on mini"), "\(error)")
       }

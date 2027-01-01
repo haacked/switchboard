@@ -2394,7 +2394,7 @@ public final class Service {
   /// For a new session that a host asked for: throws unless the parent that it names is still on that host, for the
   /// reasons that `requireOnHost` gives. `parent` is an exact id, as `HostScope.authorize` returns it. It runs on the
   /// state queue.
-  private func requireParentOnHost(_ parent: String?, origin: RequestOrigin) throws {
+  func requireParentOnHost(_ parent: String?, origin: RequestOrigin) throws {
     guard case .remote(let key) = origin, let parent, entries[parent]?.session.siteKey != key else { return }
     throw APIError("the parent \(parent) is not on \(key.host)")
   }
