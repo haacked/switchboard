@@ -461,16 +461,16 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
   }
 
   /// `repos` can name a folder inside a checkout that has no remote, and the session runs in that folder.
-  @Test(.timeLimit(.minutes(2)))
-  func newWithARepositoryRunsInTheFolderAsConfiguredBelowTheHostsHome() throws {
-    let repos: JSON = ["t/relative": "src/ledger/app"]
+  @Test(.timeLimit(.minutes(2)), arguments: ["src/ledger/app", "~/src/ledger/app"])
+  func newWithARepositoryRunsInTheFolderAsConfiguredBelowTheHostsHome(configured: String) throws {
+    let repos: JSON = ["t/ledger": .string(configured)]
     try withReadyService(host: ["repos": repos], config: offlineConfig) { _, service, facts in
       let folder = "\(facts.home)/src/ledger/app"
       try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
       _ = try run("git init -q -b main . && git commit -q --allow-empty -m first", in: "\(facts.home)/src/ledger")
 
       let s = try onLargeStack {
-        try service.newSession(NewSession(path: "", repository: "t/relative", prompt: "hello", host: "mini"))
+        try service.newSession(NewSession(path: "", repository: "t/ledger", prompt: "hello", host: "mini"))
       }
 
       #expect(real(s.cwd) == real(folder))
