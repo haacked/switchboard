@@ -42,19 +42,19 @@ private let stayNotes = [
   StayNote(
     testDescription: "two unreadable lines, an unrecorded line, and a recorded line",
     spool: garbage + garbage + held + line(1),
-    note: "host mini: 3 lines stay in the spool. The first, at byte 0, is not a spool line"),
+    note: "host mini: sbd leaves 3 lines in the spool. The first, at byte 0, is not a spool line"),
   StayNote(
     testDescription: "an unrecorded line, an unreadable line, and a recorded line", spool: held + garbage + line(1),
-    note: "host mini: 2 lines stay in the spool. The first, at byte 0, holds an event that sbd did not record"),
+    note: "host mini: sbd leaves 2 lines in the spool. The first, at byte 0, holds an event that sbd did not record"),
   StayNote(
     testDescription: "an unreadable line behind the cut", spool: line(1) + garbage,
-    note: "host mini: 1 lines stay in the spool. The first, at byte \(line(1).count), is not a spool line"),
+    note: "host mini: sbd leaves 1 lines in the spool. The first, at byte \(line(1).count), is not a spool line"),
   StayNote(
     testDescription: "unrecorded lines and no line that leaves", spool: held + held,
-    note: "host mini: 2 lines stay in the spool. The first, at byte 0, holds an event that sbd did not record"),
+    note: "host mini: sbd leaves 2 lines in the spool. The first, at byte 0, holds an event that sbd did not record"),
   StayNote(
     testDescription: "an unrecorded line behind the cut", spool: line(1) + held,
-    note: "host mini: 1 lines stay in the spool. The first, at byte \(line(1).count), "
+    note: "host mini: sbd leaves 1 lines in the spool. The first, at byte \(line(1).count), "
       + "holds an event that sbd did not record"),
 ]
 
@@ -172,7 +172,7 @@ private let stayNotes = [
     }
   }
 
-  /// The count holds every whole line that stays, also one that is not a spool line.
+  /// The count holds every whole line that sbd leaves in the spool, also one that is not a spool line.
   @Test(arguments: stayNotes)
   func theLogCountsEveryLineThatStaysAndSaysWhyTheFirstDoes(row: StayNote) {
     let parsed = Spool.parse(row.spool)

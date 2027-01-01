@@ -151,21 +151,22 @@ extension Service {
       return
     }
     if !unread.isEmpty {
-      logLine("host \(host): the shim can't read \(unread.count) lines that sbd can, so they stay in the spool")
+      logLine("host \(host): the shim kept \(unread.count) more lines in the spool, because it can't read them")
     }
     let moved = cut.setAside.count { !unread.contains($0) }
     if moved > 0 { logLine("host \(key.folder): moved the \(moved) spool lines to \(BoxShim.unknownSpool)") }
     setSpoolFloor(key, keeping: staying + parsed.lines.filter { unread.contains($0.number) })
   }
 
-  /// What the log says after a read that records, when lines stay in the spool: the count of the read's whole lines
-  /// that stay, and the byte and the reason of the first. `staying` holds the spool lines that stay. `unreadable`
-  /// counts the lines that are not spool lines, which always stay, and `firstUnreadable` is the offset of the first.
-  /// It is nil when no line stays.
+  /// What the log says before the cut of a read that records: the count of the read's whole lines that sbd doesn't ask
+  /// the shim to take out, and the byte and the reason of the first. The shim can keep more lines, which sbd logs after
+  /// the cut. `staying` holds the spool lines among them. `unreadable` counts the lines that are not spool lines, and
+  /// `firstUnreadable` is the offset of the first. The result is nil when sbd leaves no line.
   static func stayNote(_ staying: [SpoolLine], unreadable: Int, firstUnreadable: Int?, host: String) -> String? {
     guard let first = [staying.first?.bytes.lowerBound, firstUnreadable].compactMap({ $0 }).min() else { return nil }
     let why = first == firstUnreadable ? "is not a spool line" : "holds an event that sbd did not record"
-    return "host \(host): \(staying.count + unreadable) lines stay in the spool. The first, at byte \(first), \(why)"
+    return
+      "host \(host): sbd leaves \(staying.count + unreadable) lines in the spool. The first, at byte \(first), \(why)"
   }
 
   /// Sets the host's spool floor after a read of its spool. `lines` are the read's lines that are still in the
