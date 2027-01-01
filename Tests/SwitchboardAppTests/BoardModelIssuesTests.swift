@@ -386,7 +386,7 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
 
   @Test func startWithAChosenFolderSendsItsPath() async {
     let sent = await firstRequest { model in
-      model.startIssue(rows[0], preset: IssuePreset(name: "plain", prompt: ""), path: "/tmp/ledger")
+      model.startIssue(rows[0], preset: IssuePreset(name: "plain", prompt: ""), on: .mac(folder: "/tmp/ledger"))
     }
     #expect(sent.args == ["issue": "acme/ledger#1", "preset": "plain", "path": "/tmp/ledger"])
   }
@@ -432,12 +432,13 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
 
   /// A session on a GitLab issue would start in the GitHub checkout of the same path, so each way to start one
   /// refuses it on the row.
-  @Test(arguments: ["start", "clone", "edit", "followup"])
+  @Test(arguments: ["start", "devbox", "clone", "edit", "followup"])
   func aGitLabIssueRefusesToStart(_ action: String) {
     let model = model()
     let row = gitlabRow(author: "rkim")
     switch action {
     case "start": model.startIssue(row, preset: IssuePreset(name: "go", prompt: ""))
+    case "devbox": model.startIssue(row, preset: IssuePreset(name: "go", prompt: ""), on: .devbox(host: "devbox"))
     case "clone": model.cloneAndStart(row)
     case "edit": model.editIssuePrompt(row, preset: IssuePreset(name: "go", prompt: "/go --yolo {url}"))
     default: model.followUpIssue(row)
@@ -480,6 +481,95 @@ private let withBacklog = [backlogRows[0]] + rows + [backlogRows[1]]
     release.signal()
     #expect(requests.value == 0)
     #expect(model.startingIssues.isEmpty)
+  }
+
+  // MARK: A start on the devbox
+
+  /// sbd finds the checkout in the devbox's `repos`, so the app sends no folder.
+  @Test func aDevboxStartSendsTheHostThePresetAndTheProjectAndNoPath() async {
+    let sent = await firstRequest { model in
+      model.issueGroupPicks[rows[0].id] = "g1"
+      model.startIssue(rows[0], preset: IssuePreset(name: "go", prompt: ""), on: .devbox(host: "devbox"))
+    }
+
+    #expect(sent.op == "issues-start")
+    #expect(sent.args == ["issue": "acme/ledger#1", "preset": "go", "group": "g1", "host": "devbox"])
+  }
+
+  /// The devbox lists acme/ledger. GitLab's acme/ledger has the same path, so only its forge can refuse it.
+  @Test(
+    arguments: [
+      (rows[0], nil), (rows[2], "devbox has no checkout of acme/ledger-web. Add it to its repos in config.json."),
+      (gitlabRow(author: "rkim"), Issues.gitlabStartRefusal),
+    ] as [(ListedIssue, String?)])
+  func aDevboxIsOfferedWithTheReasonWhyItCanNotTakeTheIssue(_ row: ListedIssue, _ refusal: String?) {
+    let model = model()
+    #expect(model.devboxes(for: row).isEmpty)
+
+    model.hosts = [HostStatus(name: "devbox", kind: "hogli", layout: "shared", repos: ["acme/ledger": "~/ledger"])]
+
+    #expect(model.devboxes(for: row).map(\.host) == ["devbox"])
+    #expect(model.devboxes(for: row).map(\.refusal) == [refusal])
+  }
+
+  /// What sbd lists after a start of issue 1 failed.
+  enum ListAfterFailure: CaseIterable { case startable, workedOn, missing, unreadable }
+
+  /// Only the issue's row decides where the error shows. A session name or a folder can hold the words of any error.
+  @Test(
+    arguments: ListAfterFailure.allCases,
+    [
+      "devbox-tester is starting",
+      "branch robin/1-issue-1 or its worktree exists in /tmp/already works on this issue/ledger",
+      "\(Followup.missingCheckout) acme/ledger in /tmp/\(WorkItems.failedStart)/\(WorkItems.unansweredStart)",
+      "Fix \(Followup.missingCheckout) ledger (s9) already works on this issue",
+    ])
+  func aFailedStartShowsUnderStartOrInTheBannerWhenTheListShowsNoStart(
+    _ after: ListAfterFailure, _ error: String
+  ) async throws {
+    let model = model()
+    let others = Array(rows.dropFirst())
+    let listed: JSON? =
+      switch after {
+      case .startable: try JSON(encoding: list(rows))
+      case .workedOn: try JSON(encoding: list([row("acme/ledger", 1, .workedOn, session: "s9")] + others))
+      case .missing: try JSON(encoding: list(others))
+      case .unreadable: nil
+      }
+    model.send = { op, _ in
+      guard op == "issues", let listed else { throw Refusal(description: error) }
+      return listed
+    }
+    model.issueFocus = rows[0].id
+
+    model.startIssue(rows[0], preset: IssuePreset(name: "go", prompt: ""), on: .devbox(host: "devbox"))
+    #expect(model.startingIssues == [rows[0].id])
+    await settle { model.startingIssues.isEmpty }
+
+    let showsStart = after == .startable
+    #expect(model.issueErrors == (showsStart ? [rows[0].id: error] : [:]))
+    #expect(model.actionError == (showsStart ? nil : error))
+  }
+
+  @Test(arguments: [("devbox", nil), ("devbox-2", "fix-it (s9) already works on this issue")] as [(String, String?)])
+  func aSuccessfulRetryOnTheSameHostClearsTheBanner(_ host: String, _ left: String?) async throws {
+    let error = "fix-it (s9) already works on this issue"
+    let model = model()
+    let worked = try JSON(encoding: list([row("acme/ledger", 1, .workedOn, session: "s9")] + rows.dropFirst()))
+    model.send = { op, _ in
+      guard op == "issues" else { throw Refusal(description: error) }
+      return worked
+    }
+    let go = IssuePreset(name: "go", prompt: "")
+    model.startIssue(rows[0], preset: go, on: .devbox(host: "devbox"))
+    await settle { model.startingIssues.isEmpty }
+    #expect(model.actionError == error)
+
+    model.send = { _, _ in .null }
+    model.startIssue(rows[0], preset: go, on: .devbox(host: host))
+    await settle { model.startingIssues.isEmpty }
+
+    #expect(model.actionError == left)
   }
 
   @Test func lastPresetWinsThenTheDefaultThenTheFirst() {

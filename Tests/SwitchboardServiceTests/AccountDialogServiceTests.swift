@@ -303,6 +303,77 @@ import Testing
     }
   }
 
+  // MARK: A session on a host
+
+  /// Adds the session s1 on a host and resumes it with "first". Its claude reported SessionStart. It returns the
+  /// launch. It runs on the state queue.
+  private func resumedOnHost(_ service: Service) throws -> Int64 {
+    let s = remoteSession("s1")
+    try service.store.save(s)
+    service.entries["s1"] = Service.Entry(session: s)
+    _ = try recordResume(service, with: "first")
+    service.record("s1", "SessionStart", ["source": "resume"])
+    return try #require(service.entries["s1"]?.facts.lastLaunch)
+  }
+
+  /// What the tick would start for s1 a minute after the launch, in this sbd and in one that replayed the log.
+  private func relaunches(_ service: Service, _ home: Home, _ launch: Int64) throws -> [LaunchTrigger?] {
+    let restarted = try Service(home: home, sbPath: "/usr/bin/true")
+    defer { for link in restarted.sites.all.values.map(\.link) { link.disconnect() } }
+    try onLargeStack { try restarted.load() }
+    return try [service, restarted].map { sbd in
+      try sbd.queue.sync { Service.relaunchTrigger(try #require(sbd.entries["s1"]), now: launch + 60_000) }
+    }
+  }
+
+  @Test func anExitAtTheDialogOnAHostStartsNothingForTheMessagesThatWaited() throws {
+    try withHostService { service, home in
+      let launch = try service.queue.sync {
+        let launch = try resumedOnHost(service)
+        service.noteAccountDialog("s1", launch: launch, screen: Self.dialogScreen())
+        try #require(Self.accountCard(service) != nil)
+        _ = try service.queueMessage("s1", "next", by: .you)
+        // sbd has no read of this host. A read after the message would show claude at the dialog.
+        service.record("s1", SessionFacts.launchSeenEvent)
+        service.noteExit("s1", now: nowMs())
+        #expect(service.entries["s1"]?.pending.map(\.text) == ["first", "next"])
+        return launch
+      }
+
+      #expect(try relaunches(service, home, launch) == [nil, nil])
+    }
+  }
+
+  @Test func aMessageAfterTheExitOnAHostStartsClaude() throws {
+    try withHostService { service, home in
+      let launch = try service.queue.sync {
+        let launch = try resumedOnHost(service)
+        service.noteAccountDialog("s1", launch: launch, screen: Self.dialogScreen())
+        service.noteExit("s1", now: nowMs())
+        _ = try service.queueMessage("s1", "next", by: .you)
+        return launch
+      }
+
+      #expect(try relaunches(service, home, launch) == [.pending, .pending])
+    }
+  }
+
+  /// sbd presses Enter on Copy and doesn't wait for the dialog to leave, so the next check can still show it.
+  @Test func aDialogThatStillShowsAfterTheAnswerOpensNoSecondCardOnAHost() throws {
+    try withHostService { service, _ in
+      try service.queue.sync {
+        let launch = try resumedOnHost(service)
+        service.noteAccountDialog("s1", launch: launch, screen: Self.dialogScreen())
+        let card = try #require(Self.accountCard(service))
+        service.record("s1", "answered", ["card": .number(Double(card.id)), "behavior": "allow"])
+
+        service.noteAccountDialog("s1", launch: launch, screen: Self.dialogScreen())
+
+        #expect(Self.accountCard(service) == nil)
+      }
+    }
+  }
+
   // MARK: Text that resembles the dialog
 
   /// The prompt box with a conversation above it that quotes the whole dialog.

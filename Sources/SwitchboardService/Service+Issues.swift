@@ -207,33 +207,81 @@ extension Service {
       (try cachedIssue(args["issue"]?.string ?? ""), issueSettings.allPresets, issueSettings.startPreset)
     }
     let preset = try args["preset"]?.string.map { try IssuePreset.named($0, in: presets) } ?? startPreset
-    return try startIssue(issue, preset: preset, group: args["group"]?.string, path: args["path"]?.string)
+    return try startIssue(issue, preset: preset, group: args["group"]?.string, on: StartTarget(args))
   }
 
   /// Starts a session on the issue: a worktree on `<branchPrefix><number>-<slug>` in the repository's checkout, the
   /// session's issue set to the issue, and the preset's prompt as its first message. An issue that the viewer or a
   /// teammate didn't write starts its session in manual mode. It runs off the state queue.
-  func startIssue(_ issue: InboxIssue, preset: IssuePreset, group: String?, path: String?) throws -> SessionSummary {
+  func startIssue(
+    _ issue: InboxIssue, preset: IssuePreset, group: String?, on target: StartTarget
+  ) throws -> SessionSummary {
     let trusted = queue.sync { trustsIssue(issue) }
     return try startIssueSession(
-      issue, prompt: preset.prompt(for: issue), group: group, path: path, manualMode: !trusted)
+      issue, prompt: preset.prompt(for: issue), from: "the preset \(preset.name)", group: group, on: target,
+      manualMode: !trusted)
   }
 
   /// Whether the viewer or a teammate wrote the issue. It runs on the state queue.
   func trustsIssue(_ issue: InboxIssue) -> Bool { issueCache.inbox(team: issueSettings.team).trusts(issue) }
 
-  /// Makes a session on `issue`: a worktree on `<branchPrefix><number>-<slug>` in `path`, or in the repository's
-  /// checkout when `path` is nil, with the session's issue set to the issue. It runs off the state queue.
+  /// Makes a session on `issue`: a worktree on `<branchPrefix><number>-<slug>` in the target's checkout, with
+  /// `prompt` as its first message and the session's issue set to the issue. `blamed` names what made the prompt, for
+  /// the error of a prompt that is too long. It runs off the state queue.
   func startIssueSession(
-    _ issue: InboxIssue, prompt: String, group: String?, path: String?, manualMode: Bool
+    _ issue: InboxIssue, prompt: String, from blamed: String, group: String?, on target: StartTarget, manualMode: Bool
   ) throws -> SessionSummary {
     guard issue.host == nil else { throw APIError(Issues.gitlabStartRefusal) }
-    let branch = issue.branch(prefix: config.branchPrefix)
-    let repo = try worktreeCheckout(of: issue.repo, path: path, branch: branch)
-    return try newSession(
-      NewSession(
-        path: repo, branch: branch, name: issueSessionName(issue),
-        worktree: true, prompt: prompt, group: group, manualMode: manualMode ? true : nil, issue: issue.issueRef))
+    return try itemSlots.hold("issue\n\n\(issue.id)", busy: "a start of this issue is already in flight") {
+      // The check for a free branch reads one machine, so it misses a session on another one.
+      let (worker, unread) = queue.sync {
+        let sessions = summaries().filter { target.host != nil || $0.host != nil }
+        let unread = IssueInbox.unreadWorkers(of: issue, sessions) { s in
+          entries[s.id].map { repositoryKnown($0.session, checkout: s.checkout) } ?? false
+        }
+        return (IssueInbox.workers(sessions)[issue.id].map(mention), unread.first.map(mention))
+      }
+      if let worker {
+        throw APIError(
+          "\(worker) already works on this issue. Remove the session and its branch to start the issue again")
+      }
+      if let unread {
+        throw APIError(
+          "\(unread) names issue #\(issue.number) without a repository, and sbd hasn't read the repository of its folder, so sbd can't tell whether it works on this issue. Start the issue again in a moment. If sbd still refuses, remove the session"
+        )
+      }
+      return try makeIssueSession(
+        issue, prompt: prompt, from: blamed, group: group, on: target, manualMode: manualMode)
+    }
+  }
+
+  /// The caller holds the issue's slot.
+  private func makeIssueSession(
+    _ issue: InboxIssue, prompt: String, from blamed: String, group: String?, on target: StartTarget, manualMode: Bool
+  ) throws -> SessionSummary {
+    try refuseLongPrompt(prompt, from: blamed, noun: "issue", on: target)
+    var request = NewSession(
+      path: "", branch: issue.branch(prefix: config.branchPrefix), name: issueSessionName(issue), worktree: true,
+      prompt: prompt, group: group, manualMode: manualMode ? true : nil, issue: issue.issueRef)
+    var use: SiteKey?
+    defer { endSiteUse(use) }
+    try place(&request, on: target, of: issue.repo, noun: "issue", use: &use)
+    var id: String?
+    let made: (session: SessionSummary, unanswered: HostUnread?)
+    do {
+      made = try newItemSession(request) { id = $0.id }
+    } catch {
+      let left = queue.sync { id.flatMap { entries[$0] == nil ? nil : mention($0) } }
+      guard let left else { throw error }
+      throw failedStartError(
+        of: left, noun: "issue", error, undo: "Remove the session and its branch to start the issue again")
+    }
+    if let unanswered = made.unanswered {
+      throw unansweredStartError(
+        of: made.session, noun: "issue", unanswered, keeps: nil,
+        undo: "remove the session and its branch to start the issue again")
+    }
+    return made.session
   }
 
   /// The checkout that a new worktree on `branch` starts from: `path` when it has a remote on github.com for

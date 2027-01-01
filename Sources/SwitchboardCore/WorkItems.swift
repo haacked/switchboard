@@ -509,6 +509,11 @@ public enum WorkItems {
   /// `Session.addLink` takes no longer URL, and a start adds the item's URL as a link.
   static let maxURL = ExternalLink.urlLimit
   static let maxBody = 64_000
+  /// What the error says when a host gave no answer after sbd saved a new session. The session exists then.
+  public static let unansweredStart = "can't tell whether claude started"
+  /// What the error says when a start failed after sbd saved a new session. The session exists then.
+  public static let failedStart = "couldn't start it"
+
   /// The bytes of the longest first prompt that a start takes. macOS gives a new process 1,048,576 bytes for its
   /// arguments and its environment together.
   public static let maxPrompt = 512 * 1024
