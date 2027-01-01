@@ -2547,13 +2547,17 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       try answer(facts)
       let machine = try #require(service.sites.site(.host("mini"))).machine
       let (busy, done) = ("\(facts.home)/busy", DispatchSemaphore(value: 0))
+      defer { try? FileManager.default.removeItem(atPath: busy) }
       Thread.detachNewThread {
-        _ = try? machine.run("/bin/sh", ["-c", ": >'\(busy)'; sleep 8"], env: nil, input: nil, timeout: 30)
+        _ = try? machine.run(
+          "/bin/sh", ["-c", ": >'\(busy)'; while [ -e '\(busy)' ]; do sleep 0.1; done"], env: nil, input: nil,
+          timeout: 30)
         done.signal()
       }
       try #require(waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: busy) })
 
       let delivery = try sendWithinLimit(service)
+      try FileManager.default.removeItem(atPath: busy)
       done.wait()
 
       #expect(delivery == .queued)

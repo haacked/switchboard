@@ -1275,12 +1275,14 @@ public final class Service {
     let limit = target?.key.map { _ in HostReadLimit(seconds: config.hostReadSeconds, work: work) }
     var hostRead: (site: SiteKey, snapshot: Snapshot?)?
     if let (id, key) = target {
-      if let key, let limit, Service.needsHost.contains(request.op) {
-        hostRead = try readHost(key, for: request, of: id, within: limit)
-      } else if let limit {
-        // A check of the pane can outlast the wait, so the request leaves it behind.
-        let wait = HostReadLimit(seconds: min(Service.settleSeconds, limit.seconds), work: work)
-        try? wait.run("the check of \(id)'s claude") { [self] in settle(id, within: wait) }
+      if let key, let limit {
+        if Service.needsHost.contains(request.op) {
+          hostRead = try readHost(key, for: request, of: id, within: limit)
+        } else {
+          // A check of the pane can outlast the wait, so the request leaves it behind.
+          let wait = HostReadLimit(seconds: min(Service.settleSeconds, limit.seconds), work: work)
+          try? wait.run("the check of \(id)'s claude") { [self] in settle(id, within: wait) }
+        }
       } else if Service.settles.contains(request.op) {
         settle(id)
       }

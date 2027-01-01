@@ -163,7 +163,7 @@ final class RemoteShell: @unchecked Sendable {
     }
   }
 
-  private static let notSent = HostCommandNotSent(
+  static let notSent = HostCommandNotSent(
     description: "the host's shell ran another command until the deadline, so sbd did not send this one")
 
   /// Runs `body` while it holds `commands`. It throws, and runs nothing, when the lock is not free before `limit`.
