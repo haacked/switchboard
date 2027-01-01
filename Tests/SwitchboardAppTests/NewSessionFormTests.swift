@@ -397,7 +397,8 @@ import Testing
     let request = try #require(form.request(worktree: true, groups: [], hosts: Self.hosts))
 
     #expect(request.host == "devbox")
-    #expect(request.path == "~/charts")
+    #expect(request.repository == "PostHog/charts")
+    #expect(request.path.isEmpty)
     #expect(request.branch == "haacked/x")
     #expect(request.worktree == true)
     #expect(request.account == nil)
@@ -409,7 +410,7 @@ import Testing
     let form = NewSessionView.Form(request: NewSessionRequest(repo: "PostHog/posthog", branch: "haacked/42"))
     form.host = "devbox"
 
-    #expect(try #require(form.request(worktree: true, groups: [], hosts: Self.hosts)).path == "~/posthog")
+    #expect(try #require(form.request(worktree: true, groups: [], hosts: Self.hosts)).repository == "PostHog/posthog")
   }
 
   @Test func aHostWithoutACheckoutOfTheNamedRepositoryWaitsForTheUsersPick() throws {
@@ -421,13 +422,13 @@ import Testing
 
     form.hostRepo = "PostHog/charts"
 
-    #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).path == "~/charts")
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).repository == "PostHog/charts")
     #expect(form.hostRefusal(Self.hosts) == nil)
   }
 
-  /// The sheet reads the hosts again when sbd answers again, and config.json can give the folder to another
-  /// repository by then.
-  @Test func aNewerListOfTheHostResolvesThePickByItsName() throws {
+  /// config.json can give the folder to another repository after the sheet read the hosts. The requests before and
+  /// after a newer list are then equal, so sbd takes the second as a repeat of the first.
+  @Test func aRequestNamesThePickedRepositoryAndNoFolderWhateverTheListSays() throws {
     let before = HostStatus(
       name: "devbox", kind: "ssh", layout: "shared", repos: ["Acme/Charts": "~/charts", "Acme/Ledger": "~/src"])
     let after = HostStatus(
@@ -436,9 +437,12 @@ import Testing
     form.host = "devbox"
     form.hostRepo = "Acme/Ledger"
 
-    #expect(try #require(form.request(worktree: false, groups: [], hosts: [before])).path == "~/src")
-    #expect(try #require(form.request(worktree: false, groups: [], hosts: [after])).path == "~/ledger")
-    #expect(form.hostSelection([after])?.name == "Acme/Ledger")
+    let first = try #require(form.request(worktree: false, groups: [], hosts: [before]))
+    let second = try #require(form.request(worktree: false, groups: [], hosts: [after]))
+
+    #expect(first.repository == "Acme/Ledger")
+    #expect(first.path.isEmpty)
+    #expect(try StartRequest(id: "r", of: first) == StartRequest(id: "r", of: second))
   }
 
   /// GitHub names ignore case, so config.json can change a key's case and still name the same repository.
@@ -449,7 +453,7 @@ import Testing
     form.host = "devbox"
     form.hostRepo = "Acme/Ledger"
 
-    #expect(try #require(form.request(worktree: false, groups: [], hosts: [after])).path == "~/ledger")
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: [after])).repository == "acme/ledger")
   }
 
   /// One selection among a host's checkouts.
@@ -490,8 +494,8 @@ import Testing
     form.host = "devbox"
     form.hostRepo = row.pick
 
-    #expect(form.hostSelection([host])?.name == row.selects)
-    #expect(form.request(worktree: false, groups: [], hosts: [host])?.path == row.selects.flatMap { row.repos[$0] })
+    #expect(form.hostSelection([host]) == row.selects)
+    #expect(form.request(worktree: false, groups: [], hosts: [host])?.repository == row.selects)
     #expect((form.hostRefusal([host]) == nil) == (row.selects != nil))
   }
 
@@ -536,7 +540,7 @@ import Testing
     form.host = "devbox"
     form.hostRepo = row.pick
 
-    #expect(form.hostSelection([host])?.name == row.selects)
+    #expect(form.hostSelection([host]) == row.selects)
   }
 
   @Test func choosingAProjectSelectsItsRepositoryOnAHost() {
@@ -544,11 +548,11 @@ import Testing
     let form = NewSessionView.Form()
     form.offer([], sessions: [Self.worker(on: "Acme/Ledger")])
     form.host = "devbox"
-    #expect(form.hostSelection([host])?.name == "Acme/Charts")
+    #expect(form.hostSelection([host]) == "Acme/Charts")
 
     form.choose(group: "g1")
 
-    #expect(form.hostSelection([host])?.name == "Acme/Ledger")
+    #expect(form.hostSelection([host]) == "Acme/Ledger")
   }
 
   /// The pick was made among the first host's repositories, so the next host selects the request's repository.
@@ -559,11 +563,11 @@ import Testing
     let form = NewSessionView.Form(request: NewSessionRequest(repo: "Acme/Ledger"))
     form.host = "a"
     form.hostRepo = "Acme/Charts"
-    #expect(try #require(form.request(worktree: false, groups: [], hosts: [a, b])).path == "~/charts")
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: [a, b])).repository == "Acme/Charts")
 
     form.host = "b"
 
-    #expect(try #require(form.request(worktree: false, groups: [], hosts: [a, b])).path == "~/ledger")
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: [a, b])).repository == "Acme/Ledger")
   }
 
   /// sbd refuses a session on a stopped box while it starts the box, and it goes on with a Start that it got.
@@ -645,24 +649,15 @@ import Testing
     #expect(ids[0] != ids[1])
   }
 
-  /// `sb spawn` resolves a relative `repos` folder in the host's home, and sbd's `new` refuses a folder on a shared
-  /// host that is neither absolute nor below `~`.
-  @Test func aSharedHostSendsARelativeCheckoutBelowTheHostsHome() throws {
-    let mini = HostStatus(name: "mini", kind: "ssh", layout: "shared", repos: ["Acme/Ledger": "src/ledger"])
-    let form = NewSessionView.Form()
-    form.host = "mini"
+  /// A retry clears the error of the first try, and a start in another repository doesn't.
+  @Test func startsInTwoRepositoriesOfOneHostAreTwoActions() throws {
+    func action(_ repository: String, prompt: String? = nil) throws -> UserAction {
+      let request = NewSession(path: "", repository: repository, prompt: prompt, host: "devbox")
+      return UserAction("new", try #require(JSON(encoding: request).object))
+    }
 
-    #expect(try #require(form.request(worktree: false, groups: [], hosts: [mini])).path == "~/src/ledger")
-  }
-
-  /// sbd takes the folder of a session on a perSession host only as the host's `repos` type it.
-  @Test func aPerSessionHostSendsARelativeCheckoutAsTyped() throws {
-    let own = HostStatus(name: "own", kind: "hogli", layout: "perSession", repos: ["PostHog/posthog": "posthog"])
-    let form = NewSessionView.Form()
-    form.host = "own"
-    form.branch = "haacked/x"
-
-    #expect(try #require(form.request(worktree: false, groups: [], hosts: [own])).path == "posthog")
+    #expect(try action("Acme/Ledger") == action("Acme/Ledger", prompt: "again"))
+    #expect(try action("Acme/Ledger") != action("Acme/Charts"))
   }
 
   @Test func aSharedHostSendsTheRepoThatTheUserPicked() throws {
@@ -670,7 +665,7 @@ import Testing
     form.host = "devbox"
     form.hostRepo = "PostHog/posthog"
 
-    #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).path == "~/posthog")
+    #expect(try #require(form.request(worktree: false, groups: [], hosts: Self.hosts)).repository == "PostHog/posthog")
   }
 
   /// A perSession host names each session's devbox from its branch and checks the branch out in the box's own
@@ -685,7 +680,8 @@ import Testing
     form.branch = "haacked/x"
     let request = try #require(form.request(worktree: true, groups: [], hosts: Self.hosts))
 
-    #expect(request.path == "~/posthog")
+    #expect(request.repository == "PostHog/posthog")
+    #expect(request.path.isEmpty)
     #expect(request.branch == "haacked/x")
     #expect(request.worktree == nil)
     #expect(form.hostRefusal(Self.hosts) == nil)

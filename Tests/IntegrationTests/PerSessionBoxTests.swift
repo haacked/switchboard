@@ -532,6 +532,18 @@ private let regions: [(String?, String, [String])] = [
 
   // MARK: The checkout's repository
 
+  /// The folder of a box session stays as the host's `repos` type it, because the box doesn't exist yet.
+  @Test func aNewThatNamesARepositoryTakesTheFolderThatTheReposGiveIt() throws {
+    let sbd = try Instance.remoteBoxes(
+      host: ["repos": ["PostHog/charts": "~/charts", "PostHog/other": "other"]])
+
+    let made = try sbd.client.call(
+      "new", ["path": "", "repository": "PostHog/other", "branch": "kid", "host": .string(host)],
+      as: SessionSummary.self)
+
+    #expect(made.cwd == "other")
+  }
+
   /// The checkout fetches the branch from origin, so origin must be the repository. A push URL for it doesn't count.
   @Test func aSpawnWhoseOriginOnlyPushesToTheRepositoryStartsNoClaude() throws {
     let sbd = try Instance.remoteBoxes(host: ["repos": ["PostHog/other": .string(Instance.posthogFolder)]])

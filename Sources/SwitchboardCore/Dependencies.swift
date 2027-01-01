@@ -133,6 +133,12 @@ public enum Dependencies {
   /// GitHub ignores the case of owner/name.
   public static func sameRepo(_ a: String, _ b: String) -> Bool { a.lowercased() == b.lowercased() }
 
+  /// The key of a config.json `repos` that names `repository`. Two keys can differ only in case, so the exact key wins,
+  /// and then the first in sorted order that matches without case.
+  public static func key(for repository: String, in keys: some Collection<String>) -> String? {
+    keys.contains(repository) ? repository : keys.filter { sameRepo($0, repository) }.min()
+  }
+
   /// A line that starts with `depends on`, after any markdown list, quote, or
   /// emphasis marks.
   static let dependsOnLine = try! NSRegularExpression(pattern: #"^[\s>*_-]*depends on\b"#, options: [.caseInsensitive])

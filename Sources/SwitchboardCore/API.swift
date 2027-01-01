@@ -62,8 +62,13 @@ public func resolveRef(_ key: String, _ noun: String, _ items: [(id: String, nam
 
 /// Arguments of `new`.
 public struct NewSession: Codable, Sendable {
-  /// The folder to run in. With `branch` or `worktree`, the repo to make a worktree of.
+  /// The folder to run in. With `branch` or `worktree`, the repo to make a worktree of. It is empty when `repository`
+  /// names the checkout.
   public var path: String
+  /// The `owner/name` whose checkout on the remote host is the folder, in place of `path`. sbd looks up
+  /// the folder in the host's `repos`, as it read them from config.json when it started. It refuses a repository for a
+  /// session on this Mac.
+  public var repository: String?
   public var branch: String?
   /// The commit that a new branch starts from, such as origin/main. Without it, a branch that isn't in the repo
   /// starts at the remote's branch of that name, else at HEAD.
@@ -104,12 +109,13 @@ public struct NewSession: Codable, Sendable {
   public var requestId: String?
 
   public init(
-    path: String, branch: String? = nil, base: String? = nil, name: String? = nil, worktree: Bool? = nil,
-    prompt: String? = nil, model: String? = nil, parent: String? = nil, account: String? = nil, group: String? = nil,
-    autoMode: Bool? = nil, planMode: Bool? = nil, manualMode: Bool? = nil, host: String? = nil,
+    path: String, repository: String? = nil, branch: String? = nil, base: String? = nil, name: String? = nil,
+    worktree: Bool? = nil, prompt: String? = nil, model: String? = nil, parent: String? = nil, account: String? = nil,
+    group: String? = nil, autoMode: Bool? = nil, planMode: Bool? = nil, manualMode: Bool? = nil, host: String? = nil,
     issue: IssueRef? = nil, item: WorkItemRef? = nil, requestId: String? = nil
   ) {
     self.path = path
+    self.repository = repository
     self.branch = branch
     self.base = base
     self.name = name

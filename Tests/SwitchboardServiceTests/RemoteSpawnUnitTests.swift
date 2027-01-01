@@ -446,6 +446,81 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
     }
   }
 
+  // MARK: A `new` that names a repository
+
+  @Test(.timeLimit(.minutes(2)), arguments: ["o/n", "O/N"])
+  func newWithARepositoryStartsInTheFolderThatTheHostsReposName(repository: String) throws {
+    try withSpawnBench { service, _, layout in
+      let s = try onLargeStack {
+        try service.newSession(NewSession(path: "", repository: repository, prompt: "hello", host: "mini"))
+      }
+
+      #expect(s.host == "mini")
+      #expect(real(s.cwd) == real(layout.boxN))
+    }
+  }
+
+  /// `repos` can name a folder inside a checkout that has no remote, and the session runs in that folder.
+  @Test(.timeLimit(.minutes(2)))
+  func newWithARepositoryRunsInTheFolderAsConfiguredBelowTheHostsHome() throws {
+    let repos: JSON = ["t/relative": "src/ledger/app"]
+    try withReadyService(host: ["repos": repos], config: offlineConfig) { _, service, facts in
+      let folder = "\(facts.home)/src/ledger/app"
+      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+      _ = try run("git init -q -b main . && git commit -q --allow-empty -m first", in: "\(facts.home)/src/ledger")
+
+      let s = try onLargeStack {
+        try service.newSession(NewSession(path: "", repository: "t/relative", prompt: "hello", host: "mini"))
+      }
+
+      #expect(real(s.cwd) == real(folder))
+    }
+  }
+
+  /// A `new` with a repository that sbd refuses, and a part of the error.
+  struct RefusedRepository: CustomTestStringConvertible, Sendable {
+    var testDescription: String
+    var path = ""
+    var repository: String
+    var host: String?
+    var error: String
+  }
+
+  @Test(
+    .timeLimit(.minutes(2)),
+    arguments: [
+      RefusedRepository(
+        testDescription: "not in the host's repos", repository: "x/nothere", host: "mini", error: "have no x/nothere"),
+      RefusedRepository(
+        testDescription: "with a folder", path: "~/tilderepo", repository: "o/n", host: "mini", error: "not both"),
+      RefusedRepository(
+        testDescription: "on local", repository: "o/n", host: "local", error: "only a session on a host"),
+      RefusedRepository(testDescription: "without a host", repository: "o/n", error: "only a session on a host"),
+    ])
+  func newRefusesARepositoryThatItCantResolveAndMakesNothing(_ row: RefusedRepository) throws {
+    try withSpawnBench { service, facts, layout in
+      let refused = refusal {
+        try onLargeStack {
+          try service.newSession(
+            NewSession(path: row.path, repository: row.repository, branch: "b9", prompt: "hello", host: row.host))
+        }
+      }
+
+      #expect(refused?.contains(row.error) == true, "\(refused ?? "new started a session")")
+      #expect(ids(service).isEmpty)
+      #expect(layout.macWorktrees().isEmpty, "\(layout.macWorktrees())")
+      #expect(!FileManager.default.fileExists(atPath: "\(facts.home)/worktrees"))
+    }
+  }
+
+  /// The app lists both keys, so each must lead to its own folder. Another case takes the first in sorted order.
+  @Test(arguments: ["Acme/Ledger": "/main", "acme/ledger": "/release", "ACME/LEDGER": "/main", "Acme/Gone": nil])
+  func aRepositoryResolvesToItsExactKeyBeforeOneInAnotherCase(repository: String, folder: String?) {
+    let repos = ["acme/ledger": "/release", "Acme/Ledger": "/main", "Acme/Charts": "/charts"]
+
+    #expect(Service.configuredCheckout(repository, in: repos) == folder)
+  }
+
   // MARK: Parity
 
   /// `spawn --host mini` from this Mac and `spawn` with a parent on mini launch the same claude in the same

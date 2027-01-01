@@ -358,6 +358,7 @@ private func refuses(_ text: String?, _ body: () throws -> Request) -> (Bool, St
 
   /// The fields of `NewSession` that a host may not send.
   private static let newExclusions: [String: String] = [
+    "repository": "only the app's New Session sheet names one. `spawn` takes a repository from a host",
     "account": "Decision 10: a host's session may not choose this Mac's Claude account",
     "group": "Decision 10: a group can hold sessions on this Mac",
     "item": "only items-start names a session's item, and a host may not send it",
