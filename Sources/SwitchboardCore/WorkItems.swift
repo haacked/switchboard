@@ -548,8 +548,6 @@ public struct ExtensionInfo: Codable, Equatable, Sendable {
   public var source: ExtensionOrigin?
   /// Whether its marketplace has another version. nil when sbd doesn't know.
   public var updateAvailable: Bool?
-  /// How many guarded claims sbd holds for the extension's sessions, which a removal ends first. nil without one.
-  public var claims: Int?
 
   public init(
     id: String, name: String, version: String = "", description: String = "", enabled: Bool, approved: Bool = false,

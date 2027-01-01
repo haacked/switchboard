@@ -756,6 +756,13 @@ private let bothReports = [builtInId: "REPORT", extensionId: "REPORT"]
       b.fake.claimCalls(.takeover).map(\.args)
         == [taken, onMini].map { ["id": .string($0), "takeover": true, "takeover_claim_id": .string(graceClaimId)] })
 
+    // A report that nobody holds starts on the SSH host with the read before the claim and a claim without a takeover.
+    let free = "0a1b2c3d-0000-4000-8000-000000000033"
+    #expect(try b.started(free, ["host": "mini"]).host == "mini")
+    #expect(b.tools(free) == [FakePostHog.retrieveTool, FakePostHog.retrieveTool, FakePostHog.claimTool])
+    #expect(b.fake.claimCalls(.claim).last?.args?["id"]?.string == free)
+    #expect(b.fake.claimCalls(.takeover).count == 2)
+
     try b.sbd.sb("rm", ours.id)
     try b.sbd.waitFor("the release", timeout: 30) { b.fake.holder(of: extensionId) == nil }
 

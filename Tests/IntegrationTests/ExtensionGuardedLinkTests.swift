@@ -144,6 +144,39 @@ private let minute: Int64 = 60_000
     #expect(!tickets.log.contains { $0.hasPrefix("drop_ticket") }, "\(tickets.log)")
   }
 
+  /// A renewal of the sign-in is a call over the network. A stop of sbd during it would leave the record of a claim that
+  /// the server refused, so sbd drops the record first. The server here takes the token for every read and refuses it
+  /// only for the claim, so no read would renew the sign-in.
+  @Test func aClaimThatA401RefusesDropsItsRecordBeforeTheSignInIsRenewed() throws {
+    let b = try ExtensionBench(rows: Self.rows, signIn: true)
+    let tickets = GuardedTickets()
+    tickets.serve(on: b.fake)
+    try b.add(GuardedTickets.manifest().merging(b.withSignIn()) { $1 })
+    try b.signIn()
+    defer { b.oauth.releaseTokens() }
+
+    tickets.next("T-1", .nothing)
+    b.fake.answerNext(tool: "take_ticket", [FakeMCP.badToken])
+    b.oauth.holdTokens()
+    let start = try b.backgroundStart("T-1")
+    try b.sbd.waitFor("the renewal", timeout: 30) { b.oauth.refreshes.count == 1 }
+    #expect(try b.records().isEmpty, "sbd renewed the sign-in while it still had the record")
+    b.oauth.releaseTokens()
+    let refused = try start.finish(within: 60)
+
+    #expect(refused.status != 0 && refused.stderr.contains("401"), "\(text(refused))")
+    #expect(try b.records().isEmpty)
+    _ = try b.started("T-1")
+    #expect(b.oauth.refreshes.count == 1)
+
+    // The token ended before the start. The read before the claim renews it, and the claim goes on.
+    b.oauth.revokeAccess()
+    _ = try b.started("T-2")
+    #expect(b.oauth.refreshes.count == 2)
+    #expect(try record(b, "T-2")?["state"] == "held")
+    #expect(!tickets.log.contains { $0.hasPrefix("drop_ticket") }, "\(tickets.log)")
+  }
+
   /// The texts in `refusals` also count in a JSON-RPC error, which FakeMCP answers for a tool that it doesn't have.
   @Test func aStartThatAJSONRPCErrorRefusesDropsItsRecordAtOnce() throws {
     let start: JSON = [["tool": "missing_tool", "args": ["key": "{item.id}"]]]
@@ -1279,6 +1312,41 @@ private let minute: Int64 = 60_000
     tickets.releaseEnds()
     let removed = try rm.finish(within: 60)
     #expect(removed.status == 0, "\(text(removed))")
+    try expectEnded(b, tickets, "T-1", with: ["C-1"])
+  }
+
+  /// sbd forgets the session and queues the end of its claim in one step, and a later step of the removal fails. sb
+  /// then fails, and still after the server answers the end. A removal that keeps the session waits for no end.
+  @Test func aRemovalThatFailsWaitsForTheEndOnlyWhenTheSessionIsGone() throws {
+    let (b, tickets) = try bench()
+    defer { tickets.releaseEnds() }
+    let gone = try b.started("T-1")
+    let kept = try b.started("T-2")
+    try b.sbd.waitFor(kept.id, "the first reply", timeout: 30) { $0.lastReply != nil }
+    try b.sbd.writePlan(b.sbd.planFile, "# Plan\n")
+    _ = try b.sbd.attachPlan(b.sbd.planFile, session: gone.id)
+    try b.sbd.block("DELETE", on: "plans")
+    tickets.holdEnds()
+
+    let rm = try BackgroundSb(b.sbd, ["rm", gone.id])
+    try b.sbd.waitFor("the end of T-1", timeout: 30) { !tickets.ends("T-1").isEmpty }
+    #expect(try ls(b.sbd).map(\.id) == [kept.id])
+    #expect(!rm.exits(within: 2), "sb rm answered before the server answered the end")
+
+    // The server still holds the end of T-1, so the queue of the ends is busy.
+    try b.sbd.block("INSERT", on: "item_links")
+    let keeps = try BackgroundSb(b.sbd, ["rm", kept.id])
+    #expect(keeps.exits(within: 10), "sb rm waited for an end, and its session stays")
+    let refused = try keeps.finish(within: 60)
+    #expect(refused.status != 0, "\(text(refused))")
+    #expect(try b.sbd.get(kept.id).live)
+    #expect(tickets.ends("T-2").isEmpty)
+    let unblocked = try b.sbd.sqlite("DROP TRIGGER block_insert_item_links;")
+    try #require(unblocked.status == 0, "\(text(unblocked))")
+
+    tickets.releaseEnds()
+    let failed = try rm.finish(within: 60)
+    #expect(failed.status != 0 && failed.stderr.contains("store is read-only"), "\(text(failed))")
     try expectEnded(b, tickets, "T-1", with: ["C-1"])
   }
 }

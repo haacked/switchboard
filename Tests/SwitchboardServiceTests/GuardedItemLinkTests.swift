@@ -33,9 +33,16 @@ import os
         $0.append("\(name) \(link.token ?? "none")")
         return $0.count
       }
-      return try answer(step, count)
+      do {
+        return try answer(step, count)
+      } catch var refusal as LinkRefused {
+        if readsHolder.withLock({ $0 }) { refusal.holderSource = self }
+        throw refusal
+      }
     }
 
+    /// Whether a refusal of this source says that its read of the item names the holder.
+    let readsHolder = OSAllocatedUnfairLock(initialState: false)
     /// What a read of the holder after a refused start answers.
     let holderRead = OSAllocatedUnfairLock<(@Sendable () -> WorkItemHolder?)?>(initialState: nil)
 
@@ -47,6 +54,8 @@ import os
   private struct Bench {
     let service: Service
     let source: ScriptedSource
+    /// The source that the engine resolves now, which an update of the extension replaces.
+    let current: OSAllocatedUnfairLock<ScriptedSource>
     let links: ItemLinks
 
     func stored() throws -> ItemLink? {
@@ -98,13 +107,15 @@ import os
     ) { service in
       try service.queue.sync { try service.store.save(link: link) }
       let source = ScriptedSource(answer)
+      let current = OSAllocatedUnfairLock(initialState: source)
       let links = ItemLinks(
         service: service,
         ItemLinks.Setup(
-          source: Self.tickets, current: { source }, holdsSlot: { _ in false }, session: { _ in working },
+          source: Self.tickets, current: { current.withLock { $0 } }, holdsSlot: { _ in false },
+          session: { _ in working },
           gates: "items", needsToken: false, waitsAfterFailedPR: true,
           words: ItemLinks.LinkWords(log: Self.tickets, item: "item", tracker: Self.tickets)))
-      try body(Bench(service: service, source: source, links: links))
+      try body(Bench(service: service, source: source, current: current, links: links))
     }
   }
 
@@ -190,18 +201,28 @@ import os
   }
 
   /// A stop of sbd during the read of the holder would leave a record. Its reconcile would take the claim of the user's
-  /// other Switchboard for its own and end it.
-  @Test(arguments: [(true, true), (true, false), (false, true)])
-  func aRefusedStartDeletesItsRecordBeforeItReadsTheHolder(_ readsHolder: Bool, _ isHeld: Bool) throws {
+  /// other Switchboard for its own and end it. The source that made the refused call reads the holder, because an
+  /// update that lands during the call gives the engine a source whose manifest can read another place.
+  @Test(arguments: [(true, true), (true, false), (false, true)], [false, true])
+  func aRefusedStartDeletesItsRecordBeforeTheSourceOfTheCallReadsTheHolder(
+    _ read: (Bool, Bool), _ isReplaced: Bool
+  ) throws {
+    let (readsHolder, isHeld) = read
     let other = try Self.link("ending", guarded: true, token: nil)
     let ana = WorkItemHolder(name: "Ana Reed", claimId: "C-ANA")
+    let update = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
     try withLink(
-      other, answer: { _, _ in throw LinkRefused(underlying: APIError("taken"), readsHolder: readsHolder) }
+      other,
+      answer: { _, _ in
+        update.withLock { $0 }?()
+        throw LinkRefused(underlying: APIError("taken"))
+      }
     ) { b in
       b.settle()
       var link = try Self.link("starting", guarded: true, token: nil)
       link.took = nil
       let recordsAtTheRead = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+      b.source.readsHolder.withLock { $0 = readsHolder }
       b.source.holderRead.withLock {
         $0 = { [unowned service = b.service] in
           let stored = try? service.queue.sync { try service.store.link(source: Self.tickets, item: "T-1") }
@@ -209,6 +230,15 @@ import os
           return isHeld ? ana : nil
         }
       }
+      let newer = ScriptedSource { _, _ in .done() }
+      let readsOfTheNewer = OSAllocatedUnfairLock(initialState: 0)
+      newer.holderRead.withLock {
+        $0 = {
+          readsOfTheNewer.withLock { $0 += 1 }
+          return WorkItemHolder(name: "Bo Lind", claimId: "C-BO")
+        }
+      }
+      if isReplaced { update.withLock { $0 = { [current = b.current] in current.withLock { $0 = newer } } } }
 
       let begun = try b.links.begin(
         link, takeover: nil, pass: LinkPass(), make: { throw APIError("no session") }, failed: { error, _ in error })
@@ -217,6 +247,8 @@ import os
       #expect(holder == (readsHolder && isHeld ? ana : nil))
       if case .started = begun { Issue.record("the refused start made a session") }
       #expect(recordsAtTheRead.withLock { $0 } == (readsHolder ? [false] : []))
+      #expect(readsOfTheNewer.withLock { $0 } == 0)
+      #expect(newer.steps.isEmpty)
       let stored = try b.stored()
       #expect(stored == nil)
     }

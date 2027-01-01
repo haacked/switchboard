@@ -3005,6 +3005,104 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     }
   }
 
+  /// Why a read of a list failed under the sign-in that ended.
+  enum Failed: String, CaseIterable, Sendable {
+    case firstRead, poll, refresh
+  }
+
+  /// How the sign-in ends.
+  enum Ending: String, CaseIterable, Sendable {
+    /// A poll says that the source needs a sign-in.
+    case poll
+    /// sbd says yes to the app's Sign Out of a source in this state. No poll says that it needs a sign-in.
+    case ready, needsSettings, needsApproval
+
+    var state: SourceDescriptor.State {
+      switch self {
+      case .poll: .needsSignIn
+      case .ready: .ready
+      case .needsSettings: .needsSettings
+      case .needsApproval: .needsApproval
+      }
+    }
+
+    /// Ends the sign-in of the fixture, whose `shown` descriptor the app has.
+    @MainActor func end(on model: BoardModel, _ shown: SourceDescriptor) async {
+      guard self != .poll else {
+        return model.apply(itemSources: [source(state: .needsSignIn, signIn: WorkItemSignOutTests.idle)])
+      }
+      var shown = shown
+      shown.state = state
+      model.apply(itemSources: [shown])
+      let forgotten = model.work.forgotten["fixture"]
+      model.signOutExtension("fixture")
+      await settle { model.work.forgotten["fixture"] != forgotten }
+    }
+  }
+
+  /// The other view of the fixture, which the tab doesn't show when the sign-in ends.
+  nonisolated private static let minePage = WorkItemsState.Page(source: "fixture", view: "mine")
+
+  /// The tab shows why a list failed until the list's next read, so the next person would read the first one's error
+  /// for a view that they open.
+  @Test(arguments: Failed.allCases, Ending.allCases)
+  func aSignOutForgetsWhyAListFailed(_ failed: Failed, _ ending: Ending) async throws {
+    let model = itemsModel([item("A")])
+    model.send = { _, _ in .null }
+    model.apply(itemSources: [source(signIn: Self.idle)])
+    let theirs = "no project Zephyr for ana"
+    switch failed {
+    case .firstRead: model.apply(itemList: list([], error: theirs, polledAt: nil), for: Self.minePage)
+    case .poll: model.apply(itemRead: .failure(Refusal(description: theirs)), for: Self.minePage)
+    case .refresh: model.work.refusals["fixture"] = .init(text: theirs, askedAt: 1)
+    }
+
+    await ending.end(on: model, source(signIn: Self.idle))
+    model.apply(itemSources: [source(signIn: Self.idle)])
+    model.showItems("mine", of: "fixture")
+
+    // The model's own poll has no sbd, and its error can show instead.
+    let shown = try #require(model.itemSource("fixture"))
+    #expect(model.itemsContent(of: shown) != .failed(theirs))
+    #expect(model.itemsWarning(of: shown) != theirs)
+    #expect(!model.work.readErrors.values.contains(theirs))
+    #expect(model.work.refusals["fixture"]?.text != theirs)
+    #expect(!model.work.lists.values.contains { $0.error == theirs })
+  }
+
+  /// sbd lists a source that needs an approval or a setting as that, also after a sign-out. The app then learns of its
+  /// own sign-out only from sbd's answer to it.
+  nonisolated static let ownSignOuts: [(Ending, Bool)] = [Ending.ready, .needsSettings, .needsApproval].flatMap {
+    ending in [true, false].map { (ending, $0) }
+  }
+
+  @Test(arguments: Held.allCases, ownSignOuts)
+  func theAppsOwnSignOutForgetsWhatSbdSaidOnlyAfterSbdsYes(_ held: Held, _ row: (Ending, Bool)) async {
+    let (ending, agrees) = row
+    let model = itemsModel([item("A")])
+    let other = WorkItemKey(source: "other", id: "A")
+    model.work.items[item("A").key] = held.state
+    model.work.items[other] = held.state
+    model.work.kept["fixture"] = item("A")
+    model.apply(itemSources: [source(state: ending.state, signIn: Self.idle), source("other")])
+    let answered = Counter()
+    model.send = { op, _ in
+      guard op == "extension-signout" else { return .null }
+      defer { answered.increment() }
+      if !agrees { throw Refusal(description: "the Keychain is locked") }
+      return .null
+    }
+
+    model.signOutExtension("fixture")
+    await settle { answered.value == 1 }
+    try? await Task.sleep(for: .milliseconds(200))
+
+    #expect((model.work.items[item("A").key] == nil) == agrees)
+    #expect((model.work.kept["fixture"] == nil) == agrees)
+    #expect((model.work.lists[openPage] == nil) == agrees)
+    #expect(model.work.items[other] != nil)
+  }
+
   /// The request that is on its way to sbd when the source needs a sign-in.
   enum InFlight: String, CaseIterable, Sendable {
     case action = "items-do"
@@ -3014,9 +3112,13 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     case refresh = "items-refresh"
   }
 
+  nonisolated static let lateAnswers: [(InFlight, Bool, Ending)] = InFlight.allCases.flatMap { request in
+    [false, true].flatMap { fails in [Ending.poll, .needsSettings].map { (request, fails, $0) } }
+  }
+
   /// sbd answers the first `request` only after the next person signed in and opened the item with the same id.
-  @Test(arguments: InFlight.allCases, [false, true])
-  func anAnswerFromBeforeASignOutChangesNothing(_ request: InFlight, _ fails: Bool) async throws {
+  @Test(arguments: lateAnswers)
+  func anAnswerFromBeforeASignOutChangesNothing(_ request: InFlight, _ fails: Bool, _ ending: Ending) async throws {
     let model = itemsModel([item("A")])
     var fixture = source(links: .init(takesOver: true))
     fixture.actions = [Self.run]
@@ -3053,7 +3155,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     await sent.wait(for: request.rawValue)
     try #require(sent.ops.contains(request.rawValue))
 
-    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+    await ending.end(on: model, fixture)
     model.apply(itemSources: [fixture])
     model.loadItem(item("A"))
     await settle { model.itemState(item("A")).detail?.body == "ours" }

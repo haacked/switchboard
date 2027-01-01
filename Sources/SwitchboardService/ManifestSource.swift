@@ -38,6 +38,17 @@ final class ManifestSource: WorkItemSource {
   private let folder: String
   /// nil for a server that takes no sign-in.
   private let credential: ExtensionCredential?
+
+  /// What tells the credential that the server refused the secret it has now, which renews a sign-in in the browser.
+  func signInRenewal() -> (@Sendable () -> Void)? {
+    guard let credential, let secret = (try? credential.header())?.secret else { return nil }
+    let id = manifest.id
+    return {
+      logFailure("\(id): can't renew the sign-in after the refused claim") {
+        _ = try credential.rejected(secret, afterRetry: false)
+      }
+    }
+  }
   private let now: @Sendable () -> Int64
   private let state: OSAllocatedUnfairLock<State>
   /// Held through a read of the server, so two reads store their results in the order that they began.

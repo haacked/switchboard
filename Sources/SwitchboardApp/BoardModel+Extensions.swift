@@ -21,15 +21,12 @@ struct ExtensionRemoval: Equatable {
   /// isn't known then.
   init(_ info: ExtensionInfo, source: SourceDescriptor?) {
     id = info.id
-    // sbd releases the claims that it holds, whatever the manifest says now.
-    let releasesClaims = (info.claims ?? 0) > 0
     let waiting = source == nil ? "Some items may still wait to be updated" : source?.links?.waitingText
     title = "Remove \u{201C}\(info.name)\u{201D}?"
     message = [
       "This removes \(info.id) from this Mac with its tab, its settings, its API key or sign-in, and its saved items.",
-      releasesClaims
-        ? "Sessions that work on its items stay. sbd first releases their claims in the tracker, and removes nothing while it can't release one."
-        : "Sessions that work on its items stay, and the items stay as they are in the tracker.",
+      // sbd can get or lose a claim while the question is open, so the sentence holds for any number of them.
+      "Sessions that work on its items stay. If sbd holds claims on its items in the tracker, it first releases them, and it removes nothing while it can't release one. The other items stay as they are in the tracker.",
       info.permissions?.guarded == true
         ? nil : waiting.map { "\($0) in the tracker. The removal drops these updates." },
     ].compactMap { $0 }.joined(separator: "\n\n")
@@ -400,8 +397,12 @@ extension BoardModel {
     change("extension-rm", ["id": .string(removal.id)], of: removal.id, on: extensionChanges, in: .settings)
   }
 
+  /// Signs the extension out. No poll says that a source needs a sign-in while it needs an approval or a setting, so
+  /// sbd's yes forgets the items here.
   func signOutExtension(_ id: String) {
-    change("extension-signout", ["id": .string(id)], of: id, on: extensionChanges, in: .settings)
+    change("extension-signout", ["id": .string(id)], of: id, on: extensionChanges, in: .settings) {
+      self.forgetItems(of: id)
+    }
   }
 
   /// Saves the settings that `values` names. A null clears one. Only the request holds the values, and a refusal shows
@@ -426,16 +427,19 @@ extension BoardModel {
   // MARK: Requests
 
   /// Changes one extension. A refusal shows in the sheet `review` while it is open, and otherwise in the surface,
-  /// without the texts of `secrets`.
+  /// without the texts of `secrets`. `done` runs after sbd's yes.
   private func change(
     _ op: String, _ args: [String: JSON], of id: String, on queue: DispatchQueue, in surface: ExtensionSurface,
-    review: ExtensionReview.ID? = nil, hiding secrets: [String] = []
+    review: ExtensionReview.ID? = nil, hiding secrets: [String] = [], then done: (() -> Void)? = nil
   ) {
     if review == nil { extensions.removeProblem(.ext(id), in: surface) }
     extensions.working.insert(id)
     perform(
       op, args, on: queue,
-      then: { _ in self.close(review) },
+      then: { _ in
+        self.close(review)
+        done?()
+      },
       failed: { error in
         let error = Self.hiding(secrets, in: error)
         if let review, self.extensions.review?.id == review {

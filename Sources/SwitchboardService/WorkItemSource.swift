@@ -14,8 +14,8 @@ protocol ItemLinkSource: AnyObject, Sendable {
   func markAfterStart(_ link: ItemLink, _ pass: LinkPass) -> String?
   /// Reads the source's list again without waiting, because sbd changed an item.
   func refreshLater()
-  /// Who holds the item whose start the tracker refused with `LinkRefused.readsHolder`, or nil when a read doesn't say.
-  /// The engine asks after it deleted the start's record.
+  /// Who holds the item whose start this source's tracker refused, or nil when a read doesn't say. The engine asks the
+  /// `LinkRefused.holderSource` after it deleted the start's record.
   func holder(afterRefusedStartOf link: ItemLink, _ pass: LinkPass) -> WorkItemHolder?
 }
 
@@ -103,8 +103,12 @@ enum LinkOutcome: Equatable {
 /// it.
 struct LinkRefused: Error, CustomStringConvertible {
   var underlying: any Error
-  /// Whether someone else's claim made the tracker refuse a start, so a read of the item names the holder.
-  var readsHolder = false
+  /// The source whose tracker refused a start over someone else's claim, so its read of the item names the holder. A
+  /// source that an update replaced meanwhile refuses that read, which a newer manifest could send to another place.
+  var holderSource: (any ItemLinkSource)?
+  /// Renews the sign-in that the tracker refused at the claim of a start. It is a call over the network, so the engine
+  /// runs it after it deleted the start's record.
+  var renewSignIn: (@Sendable () -> Void)?
   var description: String { "\(underlying)" }
 }
 

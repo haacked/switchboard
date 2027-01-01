@@ -205,7 +205,7 @@ extension ManifestSource {
   /// holds the item.
   private func holder(after refusal: ToolRefusal, _ link: ItemLink, _ pass: LinkPass) throws -> WorkItemHolder {
     let said = refusal.said
-    if refusal.isDefinite { throw LinkRefused(underlying: said, readsHolder: true) }
+    if refusal.isDefinite { throw LinkRefused(underlying: said, holderSource: self) }
     do {
       if case .notSbds(let holder?) = link.verdict(on: try readClaim(link, pass), .start) { return holder }
     } catch {
@@ -364,6 +364,9 @@ extension ManifestSource {
   ) throws -> JSON {
     var gotUnauthorized = false
     let isFirstClaimTry = Self.isClaim(link) && !at.unsure
+    // It holds the secret that the claim's call sends, unless a renewal lands in between. The credential then renews
+    // nothing for it, and the next 401 does.
+    let renewSignIn = isFirstClaimTry ? signInRenewal() : nil
     func refusal(_ said: APIError, _ text: String?) -> ToolRefusal {
       // Only the server's own words count, not the ones that sbd puts around them.
       let isListed = text.map { manifest.link?.refusals.contains(where: $0.contains) == true } ?? false
@@ -384,11 +387,15 @@ extension ManifestSource {
             guard at.unsure else { throw LinkRefused(underlying: said) }
             logLine("\(manifest.id): \(call.tool) refused a second try, so the first one counts as done: \(said)")
             return .null
+          // `connected` would renew the sign-in after a 401 while the record of the start is still there, so it never
+          // sees the refusal of a claim. The engine renews once the record is gone.
+          case .http(status: 401, _) where isFirstClaimTry:
+            throw LinkRefused(underlying: said, renewSignIn: renewSignIn)
+          case .http(status: 403, _) where isFirstClaimTry: throw LinkRefused(underlying: said)
           case .http(status: 401, _):
             // `connected` renews the sign-in after this error.
             gotUnauthorized = true
             throw error
-          case .http(status: 403, _) where isFirstClaimTry: throw LinkRefused(underlying: said)
           case .http(let status, let body)
           where link.isGuarded && (400..<500).contains(status)
             && (Self.isClaim(link) || ![408, 429].contains(status)):
@@ -398,7 +405,6 @@ extension ManifestSource {
         }
       }
     } catch let error where gotUnauthorized {
-      if isFirstClaimTry { throw LinkRefused(underlying: error) }
       // A server behind a proxy can answer 401 after the tool ran.
       throw LinkUnknown(underlying: error)
     }

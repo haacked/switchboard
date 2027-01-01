@@ -49,8 +49,8 @@ struct WorkItemState {
   /// Whether an action that needs the item's state failed after the last successful read of the detail. The action can
   /// have run, so the detail doesn't say what the state allows now.
   var isUnsure = false
-  /// What each action with a result started, by the action's id. It stays until the app quits or the source needs a
-  /// sign-in.
+  /// What each action with a result started, by the action's id. It stays until the app quits or `forgetItems(of:)`
+  /// drops it.
   var actionResults: [String: WorkItemActionResult] = [:]
 }
 
@@ -401,22 +401,32 @@ extension BoardModel {
     }
   }
 
-  /// Drops the items that sbd read for a source that now needs a sign-in, and what it answered about each of them,
-  /// because the next sign-in can be another person's. Without this, `apply(itemList:)` would show the items again
-  /// until the first read of the new sign-in.
+  /// Forgets the items of each source that now needs a sign-in, as `forgetItems(of:)` does. Without this,
+  /// `apply(itemList:)` would show the items again until the first read of the new sign-in.
   private func forgetItemsWithoutASignIn(_ sources: [SourceDescriptor]) {
     for source in sources where source.state == .needsSignIn {
       let id = source.id
-      let pages = work.lists.filter { $0.key.source == id && $0.value.polledAt != nil }.keys
-      let hasItems = work.items.keys.contains { $0.source == id }
       let isNew = itemSource(id)?.state != .needsSignIn
-      // A request that is on its way has nothing stored yet, so the change of the state counts too.
-      guard isNew || hasItems || work.kept[id] != nil || !pages.isEmpty else { continue }
-      work.kept[id] = nil
-      if hasItems { work.items = work.items.filter { $0.key.source != id } }
-      for page in pages { work.lists[page] = nil }
-      work.forgotten[id, default: 0] += 1
+      let hasItems = work.items.keys.contains { $0.source == id }
+      let hasList = work.lists.contains { $0.key.source == id && $0.value.polledAt != nil }
+      // A request that is on its way has nothing stored yet, so the change of the state counts too. Each poll of a
+      // source without a sign-in stores why its read failed, which is about no person, so that alone forgets nothing.
+      if isNew || hasItems || hasList || work.kept[id] != nil { forgetItems(of: id) }
     }
+  }
+
+  /// Drops what sbd answered about the source's items and lists, because the next sign-in can be another person's: the
+  /// items, what sbd said about each of them, and why a read or a refresh failed. An answer that is still on its way
+  /// then changes nothing.
+  func forgetItems(of source: String) {
+    work.kept[source] = nil
+    work.refusals[source] = nil
+    if work.items.keys.contains(where: { $0.source == source }) {
+      work.items = work.items.filter { $0.key.source != source }
+    }
+    for page in work.lists.keys where page.source == source { work.lists[page] = nil }
+    for page in work.readErrors.keys where page.source == source { work.readErrors[page] = nil }
+    work.forgotten[source, default: 0] += 1
   }
 
   /// A check that the app hasn't forgotten the source's items since this call. An answer that fails it is about an

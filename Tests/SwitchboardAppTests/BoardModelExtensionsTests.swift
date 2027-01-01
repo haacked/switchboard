@@ -1543,18 +1543,13 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     }
   }
 
-  /// sbd ends the claims of the guarded links that it holds before the removal, whatever the manifest says now. An
-  /// update can change `guarded` after a start.
-  @Test(
-    arguments: [true, false].flatMap { guards in
-      ([nil, 0, 1, 3] as [Int?]).flatMap { claims in [true, false].map { (guards, claims, $0) } }
-    })
-  func theConfirmationSaysThatClaimsAreReleasedFirstOnlyWhileSbdHoldsOne(
-    _ manifestGuards: Bool, _ claims: Int?, _ hasSource: Bool
-  ) async throws {
+  /// sbd ends the claims of the guarded links that it holds when the user confirms, whatever the manifest says now and
+  /// whatever it held when the question opened. The app reads nothing that says how many those are, so the sentence
+  /// about them is the same for every extension.
+  @Test(arguments: [true, false], [true, false])
+  func theConfirmationSaysWhatSbdDoesWithClaimsWhateverItHolds(_ manifestGuards: Bool, _ hasSource: Bool) async throws {
     var info = SampleExtension.info(enabled: hasSource)
     info.permissions?.guarded = manifestGuards ? true : nil
-    info.claims = claims
     let bench = Bench(installed: [info])
     await bench.loaded()
     if hasSource {
@@ -1568,9 +1563,9 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     bench.askToRemove()
     let message = try #require(bench.removal).message
 
-    let releases = (claims ?? 0) > 0
-    #expect(message.contains("first releases their claims") == releases, "\(message)")
-    #expect(message.contains("stay as they are") == !releases, "\(message)")
+    #expect(message.contains("If sbd holds claims on its items in the tracker, it first releases them"), "\(message)")
+    #expect(message.contains("removes nothing while it can't release one"), "\(message)")
+    #expect(message.contains("The other items stay as they are"), "\(message)")
     // The links that an unguarded manifest makes can wait, and the removal drops them.
     #expect(message.contains("The removal drops these updates") == !manifestGuards, "\(message)")
   }
