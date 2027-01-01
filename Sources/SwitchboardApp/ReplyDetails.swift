@@ -145,8 +145,8 @@ struct CardDetails: View {
   }
 
   enum Part: Hashable {
-    /// `latestSteps` is the transcript of an unanchored context, last and in a closed group. `lateRead` says that the
-    /// PR's facts are old.
+    /// `latestSteps` is the transcript of an unanchored context, last and in its own group, which starts closed only
+    /// under a leading reply. `lateRead` says that the PR's facts are old.
     case reply, transcript, lateRead, lastReply, recentEvents, latestSteps
   }
 

@@ -75,6 +75,8 @@ struct DecisionAskField: View {
   var focus: FocusState<DecisionFocus?>.Binding
   /// Set when the user opened the field. A field that opens for its unsent text leaves the keyboard alone.
   @Binding var takesFocus: Bool
+  /// Whether the card still shows this decision.
+  let isCurrent: () -> Bool
 
   var body: some View {
     let reason = list.askOffReason
@@ -131,16 +133,23 @@ struct DecisionAskField: View {
   /// Return sends too, so the checks of the Ask button apply here as well.
   private func send() {
     guard canAsk else { return }
-    Self.submit($draft.text, session: session, ref: list.ref, decision: decision.number, to: model)
+    Self.submit($draft.text, session: session, ref: list.ref, decision: decision.number, to: model) {
+      // Another decision's open field has the same focus value, and the user can be in it when sbd answers.
+      if isCurrent(), focus.wrappedValue == .ask { focus.wrappedValue = .steps }
+    }
   }
 
   /// Asks the trimmed text, as a reply option sends its text. The field closes once sbd accepts the question, unless
-  /// the user typed more in the meantime.
-  static func submit(_ text: Binding<String>, session: String, ref: String, decision: Int, to model: BoardModel) {
+  /// the user typed more in the meantime. `closing` runs just before the field closes.
+  static func submit(
+    _ text: Binding<String>, session: String, ref: String, decision: Int, to model: BoardModel,
+    closing: @escaping () -> Void = {}
+  ) {
     TextOption.submit(text) { question, clear in
       model.askDecision(session, ref: ref, number: decision, text: question) {
         clear()
         if text.wrappedValue.isBlank {
+          closing()
           model.setAsksDecision(false, session: session, ref: ref, decision: decision)
         }
       }

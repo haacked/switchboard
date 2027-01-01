@@ -421,6 +421,20 @@ private func acceptingModel() -> BoardModel {
     #expect(field.text == "why not B? And what about C?")
   }
 
+  @Test func theFieldStaysOpenWhenTheUserTypesMoreDuringTheSend() async {
+    let (model, release, _) = heldModel([listed("a", ref: "session:3")])
+    model.setAsksDecision(true, session: "a", ref: "session:3", decision: 2)
+    let field = Field("why not B?")
+
+    submit(field, to: model)
+    field.text = "why not B? And what about C?"
+    release.signal()
+    await settle { model.deciding.isEmpty }
+
+    #expect(model.deciding.isEmpty)
+    #expect(model.asksDecision(session: "a", ref: "session:3", decision: 2))
+  }
+
   /// Only the text changed, not what it trims to, so the field holds the question that sbd accepted.
   @Test func whitespaceAddedWhileTheQuestionRunsStillClearsTheField() async {
     let (model, release, _) = heldAskModel()

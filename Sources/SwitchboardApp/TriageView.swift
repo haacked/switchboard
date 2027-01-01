@@ -102,7 +102,8 @@ struct TriageDetail: View {
       DecisionAskField(
         session: session.id, list: list, decision: decision,
         draft: model.askDraft(session: session.id, ref: list.ref, decision: decision.number, about: decision),
-        focus: $decisionFocus, takesFocus: $askTakesFocus
+        focus: $decisionFocus, takesFocus: $askTakesFocus,
+        isCurrent: { self.decision(of: list)?.number == decision.number }
       )
       .id("\(list.ref)/\(decision.number)")
       .inboxColumn()

@@ -188,6 +188,8 @@ extension InboxCard {
     if !whole {
       try await card.press(StepNames.showAll)
       await settle { (height() ?? 0) > before }
+      // At this width, 281 characters can fit in the four lines.
+      if length == 1_000 { #expect(try #require(height()) > before) }
     }
 
     let frame = try #require(card.elements.first { $0.shownValue == context }?.frame)
@@ -236,6 +238,26 @@ extension InboxCard {
     let line = card.elements.first { $0.shows(StepNames.notes(2)) && $0.role != "AXStaticText" }
 
     #expect(try #require(line).press())
+    await settle { card.elements.contains { $0.shows("Note 2") } }
+
+    #expect(card.elements.contains { $0.shows("Note 2") })
+  }
+
+  @Test func onlyALongSummaryOfSeveralLinesStartsWithItsFirstLine() {
+    let long = String(repeating: "word ", count: 70)
+
+    #expect(CompactSummary.firstLine("First.\n\n\(long)") == "First.")
+    #expect(CompactSummary.firstLine("First.\n\nSecond.") == nil)
+    #expect(CompactSummary.firstLine(long) == nil)
+    #expect(CompactSummary.firstLine("> First.\n\n\(long)") == nil)
+  }
+
+  @Test func aWarningThatArrivesLaterOpensTheLine() async {
+    let model = appliedModel([asking(callouts: callouts([.info]))])
+    let card = InboxCard(model, id: "a")
+    #expect(!card.elements.contains { $0.shows("Note 1") })
+
+    model.apply(.success([asking(callouts: callouts([.info, .warning]))]), followups: nil)
     await settle { card.elements.contains { $0.shows("Note 2") } }
 
     #expect(card.elements.contains { $0.shows("Note 2") })
@@ -312,7 +334,7 @@ extension InboxCard {
 
     #expect((1...count).contains(columns))
     #expect(needs(columns) <= width)
-    if needs(count) <= width { #expect(columns == count) }
+    if needs(count) <= width { #expect(columns == count) } else { #expect(needs(columns + 1) > width) }
   }
 
   /// A list has at least two decisions, so its strip has at least three steps.
@@ -408,6 +430,23 @@ extension InboxCard {
     await sent.wait(for: "decision-answer")
 
     #expect(sent.decisions.first?.args["options"] == ["2", "3"])
+  }
+
+  /// The buttons are off while a question waits for its answer, so only a key reaches these checks.
+  @Test func aPendingQuestionStopsEveryAction() async throws {
+    let s = asking(answers: everyAnswer, exchanges: [decisionExchange("q-1", about: 1, pending: true)])
+    let (model, sent) = recordingModel([s])
+    let list = try #require(s.stepList)
+    // Submit also does nothing without a message.
+    try #require(list.message != nil)
+    let actions = DecisionActions(model: model, session: "a", list: list, step: .constant(.decision(1)))
+
+    actions.pick(2)
+    actions.skip()
+    actions.submit { Issue.record("Submit asked about a stale list") }
+    await pause()
+
+    #expect(sent.decisions.isEmpty)
   }
 
   /// The typed answer has the number after the last option. Its digit only gives the field the focus.

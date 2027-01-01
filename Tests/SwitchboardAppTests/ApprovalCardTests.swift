@@ -351,6 +351,19 @@ enum ApprovalShape: String, CaseIterable, CustomTestStringConvertible, Sendable 
     try expectWholeCalls(try shape.calls(), above: shape.answer, in: card)
   }
 
+  @Test func theInputBesideTheCommandShowsAboveTheButtons() throws {
+    let card = InboxCard(
+      held(callCard("Bash", ["command": "make all", "description": "Builds", "dangerouslyDisableSandbox": true])))
+    let other = JSON.object(["dangerouslyDisableSandbox": true]).prettyText
+
+    try expectWholeCalls([[ApprovedText(text: "make all"), ApprovedText(text: other)]], above: "Allow", in: card)
+  }
+
+  @Test func aCommandWithOnlyADescriptionHasNoOtherInput() {
+    #expect(callCard("Bash", ["command": "make all", "description": "Builds"]).otherInput == nil)
+    #expect(callCard("Write", ["file_path": "/r/b.swift", "content": "b"]).otherInput == nil)
+  }
+
   /// The plan's raw input is the whole JSON, and it also shows above the buttons.
   @Test(arguments: [HeldCard.plan, .planFile])
   func thePlansRawInputShowsWholeAndGoesBack(_ plan: HeldCard) async throws {
@@ -416,6 +429,15 @@ enum ApprovalShape: String, CaseIterable, CustomTestStringConvertible, Sendable 
     s.triage?.summary = "Only the summary says this."
 
     #expect(InboxCard(s).shows("Only the summary says this.") == kind.keepsSummary)
+  }
+
+  /// sbd adds a callout to a card's item when its text names one of the PR's two branches.
+  @Test(arguments: HeldCard.allCases)
+  func theItemsCalloutsShowOnItsCard(_ kind: HeldCard) throws {
+    var s = held(try kind.card())
+    s.triage?.callouts = [Callout(kind: .info, title: "#7 uses haacked/x", body: "This folder is on haacked/x-v2.")]
+
+    #expect(InboxCard(s).elements.contains { $0.shows("#7 uses haacked/x") })
   }
 
   /// The card's heading takes the place of the item's title. A plan's heading is that title.

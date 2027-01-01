@@ -144,6 +144,16 @@ enum ReplyClosing: CaseIterable, Sendable {
     for old in ["Read full reply", "Details", "More from the reply"] { #expect(!card.shows(old), "\(old)") }
   }
 
+  @Test(arguments: ["docket row", "unstarted follow-up"])
+  func aSessionWithoutAReplyOrStepsHasNoLink(_ kind: String) {
+    var s = replySession(reply: nil)
+    if kind == "docket row" { s.cwd = "" } else { s.followup = Followup(prompt: "p") }
+    let card = InboxCard(s)
+
+    #expect(card.shows("It counts retries."))
+    #expect(ReplyNames.links.allSatisfy { card.elements.buttons($0).isEmpty })
+  }
+
   @Test(arguments: [false, true])
   func theLinkOpensTheReplyAndLeavesTheCardInView(wide: Bool) async throws {
     try await withReply(ReplyPanelPlace(wide: wide, stored: nil)) { stage in
@@ -495,6 +505,9 @@ private let longReply = String(repeating: "a", count: Triage.wholeReplyCharacter
         #expect(!shown.buttons("Open in transcript").isEmpty)
       case .latestSteps:
         #expect(shown.contains { $0.shows("Latest steps in the conversation") })
+        // The group starts open when the panel has no reply to start with.
+        let leadsWithReply = [TriageSource.session, .summary, .fallback].contains(source)
+        #expect(shown.contains { $0.shows(stepText) } == !leadsWithReply)
       case .lastReply: #expect(!shown.reading(longReply).isEmpty)
       case .pullRequest:
         let late = try #require(s.pr?.lateReadText())

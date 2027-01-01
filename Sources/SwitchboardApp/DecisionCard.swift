@@ -200,7 +200,8 @@ struct DecisionCard: View {
     if item.source == .card {
       GroupMessageBatch(cards: ([cards.own].compactMap { $0 } + cards.others).filter { $0.kind == .send })
       if let own = cards.own {
-        let lead = CardLead(summary: own.repeatsSummary ? "" : item.summary, linkTitle: link)
+        let lead = CardLead(
+          summary: own.repeatsSummary ? "" : item.summary, callouts: item.callouts, linkTitle: link)
         CardView(card: own, draft: model.draft(for: own), placement: .inboxOwn(lead)).id(own.id)
         Divider().surfaceLine()
       }
@@ -309,6 +310,7 @@ struct CalloutGroup: View {
       Text(Self.title(callouts.count)).secondaryText()
     }
     .font(TypeScale.body.font)
+    .onChange(of: Self.startsOpen(callouts)) { _, warns in if warns { open = true } }
   }
 }
 

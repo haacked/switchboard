@@ -190,7 +190,7 @@ private func startedFollowup(_ id: String) -> SessionSummary {
     #expect(parts == [.lastReply, .recentEvents])
   }
 
-  @Test func aPermissionCardShowsItsCallThenItsTranscript() {
+  @Test func aPermissionCardShowsOnlyItsTranscript() {
     let parts = CardDetails.parts(
       context: itemContext(ref: "card:1"), reply: "Ship it?", session: workSession(withPRAndWait: false),
       showsRecentEvents: false)
@@ -210,8 +210,8 @@ private func startedFollowup(_ id: String) -> SessionSummary {
 
   // MARK: Unanchored steps collapse
 
-  /// The newest steps of a wait, rule, or report item can be about anything, so they go last behind a closed group.
-  @Test func anUnanchoredRuleItemShowsItsStepsLastInAClosedGroup() {
+  /// The newest steps of a wait, rule, or report item can be about anything, so they go last in their own group.
+  @Test func anUnanchoredRuleItemShowsItsStepsLastInTheirOwnGroup() {
     let context = itemContext(ref: "rule:Wait for CI", anchor: .unanchored, anchored: false)
 
     let parts = CardDetails.parts(
@@ -222,7 +222,7 @@ private func startedFollowup(_ id: String) -> SessionSummary {
   }
 
   /// "Last" is after every other part, the debug list of recent events included.
-  @Test func theClosedStepsComeAfterTheRecentEvents() {
+  @Test func theLatestStepsComeAfterTheRecentEvents() {
     let context = itemContext(ref: "rule:Wait for CI", anchor: .unanchored, anchored: false)
 
     let parts = CardDetails.parts(

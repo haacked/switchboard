@@ -121,6 +121,9 @@ struct CardView: View {
         placement == .terminals ? "Claude wants to use \(card.tool)" : card.permissionQuestion,
         description: card.claudesDescription)
       ToolInputBox(text: card.details, markdown: card.markdown, maxHeight: 160)
+      if placement != .terminals, let other = card.otherInput {
+        CaptionedSection(caption: "Other input") { Self.textBox(other, maxHeight: 80) }
+      }
       Group {
         if placement.lead != nil {
           WrappingRow(spacing: 8) { permissionButtons(extras) }
@@ -473,10 +476,11 @@ private struct CardBox: ViewModifier {
   }
 }
 
-/// What the Inbox item adds to its own card: the summary, which is empty when the card says the same, and the link that
-/// opens the session's reply.
+/// What the Inbox item adds to its own card: the summary, which is empty when the card says the same, the callouts, and
+/// the link that opens the session's reply.
 struct CardLead: Equatable {
   let summary: String
+  let callouts: [Callout]
   /// Nil for a session that has no reply and no steps.
   let linkTitle: String?
 }
@@ -489,6 +493,7 @@ private struct CardLeadView: View {
     VStack(alignment: .leading, spacing: 8) {
       if !lead.summary.isEmpty { MarkdownView(text: lead.summary).environment(\.markdownQuoteCopy, true) }
       if let title = lead.linkTitle { ReplyLink(title: title, session: session) }
+      if !lead.callouts.isEmpty { CalloutList(callouts: lead.callouts) }
     }
     .font(TypeScale.summary.font)
   }
@@ -513,6 +518,15 @@ extension Card {
   var permissionQuestion: String {
     if markdown != nil { return Triage.planTitle(self) }
     return tool == "Bash" ? "Allow this command?" : "Allow Claude to use \(tool)?"
+  }
+
+  /// The input that `details` leaves out of a call with a `command`, as JSON, or nil when it leaves out none. The card
+  /// shows the description on its own line.
+  var otherInput: String? {
+    guard input["command"]?.string != nil, var fields = input.object else { return nil }
+    fields["command"] = nil
+    if input["description"]?.string != nil { fields["description"] = nil }
+    return fields.isEmpty ? nil : JSON.object(fields).prettyText
   }
 
   /// Claude's own description of the call, or nil when it gave none.
