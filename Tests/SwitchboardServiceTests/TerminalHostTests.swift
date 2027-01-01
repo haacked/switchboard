@@ -99,8 +99,9 @@ enum LostAnswer: CaseIterable {
   case linkDropped, timedOut
 }
 
-/// Records each command instead of running it. A command with an argument in `failing` exits 1, and one with the argument
-/// in `losing` gets no answer. `if-shell` prints `typing`.
+/// Records each command instead of running it. A command with an argument in `failing` exits 1, and one with the
+/// argument in `losing` gets no answer. The `nth` command with the argument in `refusing` is not sent. `if-shell`
+/// prints `typing`.
 private final class RecordingMachine: InertMachine, @unchecked Sendable {
   private let lock = NSLock()
   private let failing: Set<String>
@@ -109,12 +110,15 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
   private let display: String?
   private let typing: String
   private let losing: (arg: String, loss: LostAnswer)?
+  private let refusing: (arg: String, nth: Int)?
   private var recorded: [(executable: String, args: [String], env: [String: String]?, input: Data?)] = []
 
   init(
     failing: Set<String> = ["failing"], inCopyMode: Bool = false, screen: String? = nil, display: String? = nil,
-    typing: String = "typed\n", losing: (arg: String, loss: LostAnswer)? = nil
+    typing: String = "typed\n", losing: (arg: String, loss: LostAnswer)? = nil,
+    refusing: (arg: String, nth: Int)? = nil
   ) {
+    self.refusing = refusing
     self.typing = typing
     self.losing = losing
     self.failing = failing
@@ -131,6 +135,11 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
   ) throws -> CommandResult {
     lock.withLock { recorded.append((executable, args, env, input)) }
+    if let refusing, args.contains(refusing.arg),
+      commands.count(where: { $0.args.contains(refusing.arg) }) == refusing.nth
+    {
+      throw HostCommandNotSent(description: "the host's shell is closed")
+    }
     if let losing, args.contains(losing.arg) {
       if losing.loss == .linkDropped { throw APIError("the link dropped") }
       return CommandResult(status: 143, stdout: "", stderr: "", timedOut: true)
@@ -405,6 +414,30 @@ private final class RecordingMachine: InertMachine, @unchecked Sendable {
     #expect {
       try host(machine).paste("a", "hello", mark: Self.mark)
     } throws: { !($0 is TerminalHost.NoAnswer) }
+  }
+
+  /// No text is in the prompt box yet, so the message can go back to the queue at once.
+  @Test(arguments: ["cancel", "load-buffer", "paste-buffer"])
+  func aCommandThatWasNotSentBeforeThePasteTypedThrowsItsOwnError(_ command: String) {
+    let machine = RecordingMachine(inCopyMode: true, refusing: (command, 1))
+
+    #expect {
+      try host(machine).paste("a", "hello", attachments: "/tmp/a.png", mark: Self.mark)
+    } throws: { $0.sentNothingToHost }
+
+    #expect(commands(machine).last?.args.contains(command) == true, "sbd typed on after a refused command")
+  }
+
+  /// The user can submit the text that the paste typed, so a second paste could send it twice.
+  @Test(arguments: [("load-buffer", 2), ("paste-buffer", 2), ("Enter", 1)])
+  func aCommandThatWasNotSentAfterThePasteTypedIsAnUnansweredPaste(_ command: String, nth: Int) {
+    let machine = RecordingMachine(refusing: (command, nth))
+
+    #expect(throws: TerminalHost.NoAnswer.self) {
+      try host(machine).paste("a", "hello", attachments: "/tmp/a.png", mark: Self.mark)
+    }
+
+    #expect(commands(machine).last?.args.contains(command) == true, "sbd typed on after a refused command")
   }
 
   @Test(arguments: ["cancel", "load-buffer", "paste-buffer", "Enter"])

@@ -160,8 +160,9 @@ public final class Service {
     /// When the user opened the stopped session, which starts it ahead of
     /// every queued start. A start of claude clears it.
     var jumpedAt: Int64?
-    /// The last try of the queued start that got no answer from the host. It is cleared with `queuedSince`.
-    var unansweredStart: UnansweredStart?
+    /// The last try of the queued start that was not sent to the host or got no answer. It is cleared with
+    /// `queuedSince`.
+    var unansweredStart: StartRetry?
     /// The prompt of the last command that started a Claude pane, when that launch had a prompt and the host gave no
     /// answer to the command. Claude may run with that prompt. A launch that sends no command, or whose command fails with
     /// an answer, keeps the value. It is nil after a restart of sbd, and after a repeat of a start tried to make the folder
@@ -237,13 +238,15 @@ public final class Service {
     var delayMs: Int64
   }
 
-  /// A try of a queued start to which the host gave no answer.
-  struct UnansweredStart {
+  /// A try of a start that was not sent to the host or got no answer, after which sbd waits before it tries again.
+  struct StartRetry {
     var at: Int64
     /// The connection of the host's link at the try. A new connection tries again without the delay.
     var connection: Int?
-    /// How long the live plan waits before it tries again on the same connection.
+    /// How long sbd waits before it tries again on the same connection.
     var delayMs: Int64
+    /// Whether the host never got the start, so no claude can run since `at`.
+    var unsent = false
   }
 
   /// A message on its way to claude.
@@ -314,7 +317,9 @@ public final class Service {
   /// store can't keep is dropped before the launch, which would otherwise throw for a user's trigger on every tick.
   /// It runs on the state queue.
   func relaunchIfDue(_ id: String, now: Int64) {
-    guard let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now) else { return }
+    guard let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now),
+      !siteHoldsStarts(e, now: now)
+    else { return }
     applyRequestedResetOrDrop(id)
     do { try launch(id, prompt: nil, trigger: trigger) } catch { noteFailedRelaunch(id, error, now: now) }
   }
@@ -2665,15 +2670,16 @@ public final class Service {
   /// the host then.
   ///
   /// `claude` is the state that the caller already read, for a caller whose host can become unread since. The read of
-  /// the pane then waits for the tick.
-  func settleExitedLaunch(_ id: String, claude: ClaudeState? = nil) {
+  /// the pane then waits for the tick. It waits for the next start when `readsPane` is false, as for a start that
+  /// `holdsOwnStart` holds.
+  func settleExitedLaunch(_ id: String, claude: ClaudeState? = nil, readsPane: Bool = true) {
     guard (claude ?? claudeState(id)) == .stopped else { return }
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     if entries[id]?.facts.claudeRuns == true { record(id, "exited") }
     if let f = entries[id]?.facts, f.lastLaunch != nil, f.lacksLaunchEnd {
       record(id, SessionFacts.launchEndedEvent)
     }
-    noteCodeModeRefusalBeforeLaunch(id)
+    if readsPane { noteCodeModeRefusalBeforeLaunch(id) }
   }
 
   /// Starts claude in the session's Claude pane. A launch resumes the
@@ -2683,7 +2689,8 @@ public final class Service {
   /// next launch. It ignores the live cap. Callers use `launch` unless they
   /// have already found a free slot. `sent` is the `sent` event of the message that `prompt` delivers. `author`
   /// and `from` name who wrote a prompt that has no `sent` event, such as a new session's first prompt.
-  /// It throws `HostUnread` when the session's host didn't answer. Claude may then run, with the prompt.
+  /// It throws `HostUnread` when the session's host didn't answer. Claude may then run, with the prompt, unless the
+  /// error is `unsent`.
   func startClaude(
     _ id: String, prompt: String?, sent: Event? = nil, by author: MessageAuthor = .you, from: String? = nil,
     trigger: LaunchTrigger
@@ -2691,9 +2698,16 @@ public final class Service {
     let (local, resume, mode): (Bool, Bool, String?)
     let wasRead = !isUnread(id)
     do { (local, resume, mode) = try openClaudePane(id, prompt: prompt) } catch let error as HostUnread {
-      if wasRead, let key = entries[id]?.session.siteKey { forgetPanes(onSite: key) }
+      if let key = entries[id]?.session.siteKey {
+        if error.unsent {
+          noteUnsentStart(id)
+        } else if wasRead {
+          forgetPanes(onSite: key)
+        }
+      }
       throw error
     }
+    if let key = entries[id]?.session.siteKey { siteStates[key]?.unsentStart = nil }
     noteLaunch(id, prompt: prompt, sent: sent)
     var launched: [String: JSON] = [
       "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
@@ -2791,7 +2805,7 @@ public final class Service {
             name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
         }
       }
-    } catch let error where !(error is HostUnread) {
+    } catch let error where !(error is HostUnread) || error.sentNothingToHost {
       entries[id]?.unansweredLaunchPrompt = unanswered
       throw error
     }
@@ -3052,7 +3066,7 @@ public final class Service {
   /// When the start fails, this throws its error and doesn't queue the message, so the caller can send it again. A
   /// caller that doesn't send it again uses `deliverKept`, or passes the message to `keepMessage`. In a request
   /// with a `HostReadLimit.request`, a start that got no answer from the host does queue the message, and the tick then
-  /// starts claude.
+  /// starts claude. While `holdsOwnStart` is true, the message queues without a try of the start.
   func deliver(
     _ id: String, _ text: String, by: MessageAuthor, launchesWithPrompt: Bool = true, trigger: LaunchTrigger,
     from: String? = nil, runHere: Bool = false, extra: [String: JSON] = [:], onLaunchSent: (Event) -> Void = { _ in }
@@ -3072,8 +3086,8 @@ public final class Service {
       return SentMessage(delivery: .queued, sent: sent)
     }
     // The launch below replaces a dead pane whose prompt claude never read, so that prompt goes first.
-    settleExitedLaunch(id)
     let now = nowMs()
+    settleExitedLaunch(id, readsPane: !holdsOwnStart(id, trigger: trigger, now: now))
     // Claude Code does not attach the images of a prompt that starts it, so
     // a message with images waits for a paste.
     let attaches = Attachments.split(text, folder: home.attachmentsFolder(id)) != nil
@@ -3095,17 +3109,18 @@ public final class Service {
       // A stopped session launches without a prompt when it is on a host, older
       // messages wait, the message has images, the live cap is full, or another
       // start is queued. Its messages arrive in order after SessionStart.
-      var startUnanswered = false
-      if claudeState(id) == .stopped {
+      let stopped = claudeState(id) == .stopped
+      var tickStarts = stopped && holdsOwnStart(id, trigger: trigger, now: now)
+      if stopped, !tickStarts {
         do { try launch(id, prompt: nil, trigger: trigger) } catch let error as HostUnread {
           // The limit also shortens each command's wait for the host's shell, so it can refuse one before it passes.
           guard HostReadLimit.request != nil else { throw error }
           logLine("the start of \(id) got no answer within the request's limit, so its message waits: \(error)")
-          startUnanswered = true
+          tickStarts = true
         }
       }
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
-      if startUnanswered { startForQueued(id, trigger: trigger) }
+      if tickStarts { startForQueued(id, trigger: trigger) }
       return SentMessage(delivery: .queued, sent: sent)
     }
   }

@@ -13,7 +13,7 @@ extension Service {
     let id = try lookup(args)
     let audience = RequestOrigin(site: entries[id]?.session.siteKey)
     if let message = args["message"]?.string, entries[id]?.session.done == false, showsGitHub(id, to: audience) {
-      _ = try deliver(id, message, by: .sbd, trigger: .dependency)
+      _ = try HostReadLimit.asOwn { try deliver(id, message, by: .sbd, trigger: .dependency) }
     }
     record(id, "dependencies", ["dependencies": args["dependencies"] ?? []])
     return try JSON(encoding: summary(id))

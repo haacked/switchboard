@@ -61,6 +61,18 @@ import Testing
   }
 }
 
+@Suite struct SentNothingTests {
+  @Test func onlyAnErrorOfWorkThatNoHostRanSaysThatNothingWasSent() {
+    #expect(HostCommandNotSent(description: "closed").sentNothingToHost)
+    #expect(HostCommandInvalid(description: "a NUL").sentNothingToHost)
+    #expect(HostUnread(hostName: "mini", why: "closed", unsent: true).sentNothingToHost)
+
+    #expect(!HostUnread(hostName: "mini", why: "no answer").sentNothingToHost)
+    #expect(!TerminalHost.NoAnswer(description: "no answer").sentNothingToHost)
+    #expect(!APIError("no answer").sentNothingToHost)
+  }
+}
+
 @Suite struct RequestReadLimitTests {
   private func expectTimeout(_ op: String, of service: Service) {
     let response = service.handleOnLargeStack(Request(op: op, args: ["session": "s1", "role": "assistant"]))

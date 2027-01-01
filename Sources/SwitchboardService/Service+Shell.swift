@@ -36,7 +36,7 @@ extension Service {
         logLine("can't save that the shell of \(id) exited: \(error)")
       }
     }
-    do { try closePane(id, .shell, at: site(of: id)) } catch let unsent as HostCommandNotSent {
+    do { try closePane(id, .shell, at: site(of: id)) } catch let unsent where unsent.sentNothingToHost {
       if wasOpen, !exited {
         logFailure("can't save that the shell of \(id) is still open") {
           try update(id, keepUnsaved: true) { $0.shellClosed = nil }
