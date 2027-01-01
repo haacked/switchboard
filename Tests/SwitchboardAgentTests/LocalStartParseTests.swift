@@ -188,6 +188,63 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     #expect(Array(kept.unicodeScalars) == Array(prompt.unicodeScalars))
   }
 
+  // MARK: The prompt's first character
+
+  /// The digits are Arabic-Indic, Roman, and circled.
+  @Test(arguments: [
+    "Fix it", "fix it", "\u{1C5}x", "\u{2B0}x", "日本語", "עברית", "7 tests fail", "\u{663} tests", "\u{2167} tests",
+    "\u{2460} first", "/go x", "# Title", "* one", "- one", "--help", "(a) one", "[a](b)", "<b>", "\"a\"", "'a'", "`a`",
+    "\u{201C}a\u{201D}", "\u{2018}a\u{2019}",
+  ])
+  func aPromptThatStartsAsAMessageIsTaken(_ prompt: String) throws {
+    let kept = try parse(["prompt": .string(prompt)]).prompt
+
+    #expect(Array(kept.unicodeScalars) == Array(prompt.unicodeScalars))
+  }
+
+  /// Claude Code runs a pasted `!command` in a shell without asking. The last two draw nothing, and Unicode calls the
+  /// second one a letter.
+  @Test(arguments: [
+    "!", "!ls", "! ls", "!\u{301}ls", "\u{FF01}ls", "&ls", "@file", "?", "\\!ls", " fix", " !ls", "\tfix", "\t!ls",
+    "\nfix", "\n!ls", "\u{A0}fix", "\u{301}fix", "\u{20DD}fix", "$ls", "~/x", ">x", "|x", ";x", ":x", ".x", ",x", "+x",
+    "=x", "_x", "%x", "^x", "{x", ")x", "]x", "}x", "\u{201D}x", "\u{2019}x", "\u{2014}x", "\u{1F680} ship it",
+    "\u{2800}fix", "\u{13441}fix",
+  ])
+  func aPromptThatStartsWithAnythingElseIsRefused(_ prompt: String) throws {
+    let error = #expect(throws: APIError.self) { try parse(["prompt": .string(prompt)]) }
+
+    let text = try #require(error.map { "\($0)" })
+    #expect(text.contains("must start with a letter, a digit, or one of / #"), "\(text)")
+  }
+
+  @Test(arguments: ["Run this:\n!ls", "Run this:\n\n  !ls\n", "Run this:\n\t!ls", "a\nb\n!", "a\n\u{FF01}ls"])
+  func aLaterLineThatStartsWithAnExclamationMarkIsRefused(_ prompt: String) throws {
+    let error = #expect(throws: APIError.self) { try parse(["prompt": .string(prompt)]) }
+
+    #expect(error.map { "\($0)" }?.contains("no line of the prompt may start with !") == true)
+  }
+
+  @Test(arguments: ["a !ls", "Do it!\nNow!", "See:\n- ![x](y)\n> !x\n&x\n@y"])
+  func anExclamationMarkInsideALineIsTaken(_ prompt: String) throws {
+    #expect(try parse(["prompt": .string(prompt)]).prompt == prompt)
+  }
+
+  /// Enter after a typed backslash adds a line, and Claude Code attaches the image that a paste names.
+  @Test(arguments: [
+    "Fix the login page \\", "a\\\\", "/Users/x/shot.png", "/Users/x/my shot.PNG", "'/Users/x/my shot.jpeg'",
+    "\"/Users/x/shot.gif\" ", "`/x.webp`", "assets/shot.jpg", "file:///x/shot.png", "/a.png\n/b.png",
+  ])
+  func aPromptThatAPasteTurnsIntoSomethingElseIsRefused(_ prompt: String) throws {
+    let error = #expect(throws: APIError.self) { try parse(["prompt": .string(prompt)]) }
+
+    #expect(error.map { "\($0)" }?.contains("may not end with a backslash or be the path of an image") == true)
+  }
+
+  @Test(arguments: ["Fix the logo in assets/logo.png", "/go fix logo.png.", "Use C:\\x here", "/x.png is wrong"])
+  func aPromptThatOnlyNamesAnImageIsTaken(_ prompt: String) throws {
+    #expect(try parse(["prompt": .string(prompt)]).prompt == prompt)
+  }
+
   // MARK: Lengths
 
   /// 16,000 Unicode scalars. The second prompt has 3,200 characters with four marks each.

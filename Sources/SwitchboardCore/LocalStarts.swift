@@ -62,6 +62,19 @@ public struct LocalStartRequest: Codable, Equatable, Sendable {
       throw APIError("the base isn't a plain branch, tag, or commit of letters, digits, and . _ / -")
     }
     prompt = try required("prompt", text("prompt", max: Self.maxPrompt, multiline: true))
+    guard Self.startsAsMessage(prompt) else {
+      throw APIError(
+        "the prompt must start with a letter, a digit, or one of \(Self.promptOpeners), with no blank or new line before it, because Claude Code can read another first character as a command of its own"
+      )
+    }
+    guard !Self.hasShellLine(prompt) else {
+      throw APIError("no line of the prompt may start with !, because Claude Code runs such a line as a shell command")
+    }
+    guard !prompt.hasSuffix("\\"), !Self.looksLikeImagePath(prompt) else {
+      throw APIError(
+        "the prompt may not end with a backslash or be the path of an image, because Claude Code reads a paste of it as something else. End it with a sentence"
+      )
+    }
     name = try text("name", max: Self.maxName) ?? branch
     model = try text("model", max: Self.maxModel)
     if let model, model.hasPrefix("-") || !Self.isASCII(model, with: "._:/[]-") {
@@ -69,6 +82,39 @@ public struct LocalStartRequest: Codable, Equatable, Sendable {
     }
     let (auto, plan) = (try flag("autoMode"), try flag("planMode"))
     mode = plan == true ? .plan : auto.map { $0 ? .auto : .manual }
+  }
+
+  /// What a prompt may start with besides a letter or a digit.
+  private static let promptOpeners = "/ # * - ( [ < \" ' ` \u{201C} \u{2018}"
+
+  /// Whether Claude Code takes the prompt as the same message after `--` and as a paste. sbd pastes the prompt of a
+  /// start that waited under the live cap, and Claude Code runs a pasted `!command` in a shell without asking. Only the
+  /// first character of a bracketed paste has such a meaning. Unicode calls some hieroglyphs that draw nothing letters.
+  private static func startsAsMessage(_ prompt: String) -> Bool {
+    guard let first = prompt.unicodeScalars.first, !HiddenText.isBlank(String(first)) else { return false }
+    switch first.properties.generalCategory {
+    case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber,
+      .letterNumber, .otherNumber:
+      return true
+    default: return promptOpeners.unicodeScalars.contains(first)
+    }
+  }
+
+  /// Whether a line starts with `!` after any blanks. Without bracketed paste, each line of a paste is a message of its
+  /// own, and sbd doesn't check that Claude Code has it on.
+  private static func hasShellLine(_ prompt: String) -> Bool {
+    prompt.unicodeScalars.split(separator: "\n").contains { line in
+      line.first { !HiddenText.isBlank(String($0)) }.map { $0 == "!" || $0 == "\u{FF01}" } == true
+    }
+  }
+
+  /// Whether Claude Code could attach the image that the prompt names, in place of the text. It does so for a paste that
+  /// is only a path. A path can hold blanks, so a prompt that starts as an absolute path and ends as an image counts.
+  private static func looksLikeImagePath(_ prompt: String) -> Bool {
+    let text = prompt.lowercased().trimmingCharacters(
+      in: CharacterSet(charactersIn: "\"'` \t\n\u{201C}\u{2018}\u{201D}\u{2019}"))
+    guard [".png", ".jpg", ".jpeg", ".gif", ".webp"].contains(where: text.hasSuffix) else { return false }
+    return text.hasPrefix("/") || !text.contains(where: \.isWhitespace)
   }
 
   /// Throws unless a card shows the text exactly as it is. `what` names the text in the error.

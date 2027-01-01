@@ -14,199 +14,10 @@ private let cannotStart =
 
 private let cooldownMs: Int64 = 600_000
 
-/// This Mac's files with a hook on git. It counts each git command, and `onGit` runs before each one, off the state
-/// queue.
-private final class GitWatch: Machine, @unchecked Sendable {
-  private let machine = LocalMachine()
-  private let lock = NSLock()
-  private var count = 0
-  private var hook: (() throws -> Void)?
-
-  var gitRuns: Int { lock.withLock { count } }
-
-  func onGit(_ body: (() throws -> Void)?) { lock.withLock { hook = body } }
-
-  func run(
-    _ executable: String, _ args: [String], env: [String: String]?, input: Data?, timeout: Double?
-  ) throws -> CommandResult {
-    if args.first == "-C" {
-      let hook = lock.withLock {
-        count += 1
-        return self.hook
-      }
-      try hook?()
-    }
-    return try machine.run(executable, args, env: env, input: input, timeout: timeout)
-  }
-
-  func read(_ path: String, from offset: UInt64, count: Int?) -> Data? {
-    machine.read(path, from: offset, count: count)
-  }
-  func size(_ path: String) -> UInt64? { machine.size(path) }
-  func exists(_ path: String) -> Bool { machine.exists(path) }
-  func isFolder(_ path: String) -> Bool { machine.isFolder(path) }
-  func modified(_ path: String) -> Date? { machine.modified(path) }
-  func list(_ folder: String) -> [String] { machine.list(folder) }
-  func createFolder(_ path: String) throws { try machine.createFolder(path) }
-  func signal(_ pid: Int, _ signal: Int32) { machine.signal(pid, signal) }
-}
-
-private func onHost(_ id: String, _ host: String?) -> Session {
-  var s = Session(id: id, name: "name of \(id)", cwd: "/srv/repo", claudeSessionId: "u-\(id)", created: 5)
-  s.host = host
-  s.started = true
-  return s
-}
-
-/// A service and this Mac's checkout of acme/widgets. mini has `m1` to `m4`, other has `o1`, the per-session host boxes
-/// has `b1`, and `l1` runs on this Mac.
-private struct Bench {
-  let service: Service
-  let home: Home
-  let git: GitWatch
-  /// The folder of the checkout, the worktrees, and the account. Its last part is in each of their paths.
-  let root: String
-  let config: [String: JSON]
-
-  var repo: String { "\(root)/widgets" }
-  var trees: String { "\(root)/trees" }
-  var account: String { "\(root)/account" }
-  var mark: String { (root as NSString).lastPathComponent }
-
-  /// A service on the same home, as after a restart of sbd.
-  func restarted() throws -> Bench {
-    var runtime = ServiceRuntime()
-    runtime.machine = git
-    let service = try makeService(home: home, config: config, runtime: runtime)
-    for s in try service.store.sessions() { try service.reload(s.id) }
-    return Bench(service: service, home: home, git: git, root: root, config: config)
-  }
-
-  /// Sends `op` from the `cli` run that sbd placed in the session.
-  func send(_ op: String, _ args: [String: JSON], from session: String, on site: SiteKey = mini, pid: Int? = nil)
-    throws -> Response
-  {
-    let pid = pid ?? Int(getpid())
-    let caller = Caller.client(pid: pid, auditToken: try ownAuditToken())
-    return try HostScopeOpTests.whileRunning(HostScopeOpTests.placed(on: site, in: session), pid: pid, in: service) {
-      service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(site), caller: caller)
-    }
-  }
-
-  func ask(
-    _ branch: String = "robin/new", _ more: [String: JSON] = [:], from session: String = "m1", on site: SiteKey = mini,
-    pid: Int? = nil
-  ) throws -> Response {
-    try send("local-start-ask", askArgs(branch, more), from: session, on: site, pid: pid)
-  }
-
-  /// The card id of an ask that must succeed.
-  func opened(
-    _ branch: String = "robin/new", _ more: [String: JSON] = [:], from session: String = "m1", on site: SiteKey = mini,
-    sourceLocation: SourceLocation = #_sourceLocation
-  ) throws -> Int {
-    let answer = try ask(branch, more, from: session, on: site)
-    return try #require(
-      answer.result?["pending"]?.int, "the ask opened no card: \(answer.error ?? "\(answer)")",
-      sourceLocation: sourceLocation)
-  }
-
-  func status(_ card: JSON, from session: String = "m1", on site: SiteKey = mini) throws -> Response {
-    try send("local-start-pending", ["card": card], from: session, on: site)
-  }
-
-  func events(_ kind: String? = nil) throws -> [Event] {
-    try service.queue.sync { try service.store.events() }.filter { kind == nil || $0.kind == kind }
-  }
-
-  /// The open cards of the new kind on the session, as this Mac's clients read them.
-  func cards(_ session: String = "m1") throws -> [JSON] {
-    try service.queue.sync { try (service.entries[session]?.facts.cards ?? []).map { try JSON(encoding: $0) } }
-      .filter { $0["kind"] == "localStart" }
-  }
-
-  /// Records what an approval, a deny, or an expiry records.
-  func decide(_ card: Int, _ decision: String, on session: String = "m1", _ more: [String: JSON] = [:]) {
-    let data = more.merging(["card": .number(Double(card)), "decision": .string(decision)]) { $1 }
-    service.queue.sync { _ = service.record(session, "local_start_decided", .object(data)) }
-  }
-
-  /// Everything that a start would change: the refs, the worktrees, the worktree folders, and the sessions.
-  func untouched() throws -> [String] {
-    [
-      try SwitchboardServiceTests.git(repo, "for-each-ref"),
-      try SwitchboardServiceTests.git(repo, "worktree", "list", "--porcelain"),
-      (FileManager.default.subpaths(atPath: trees) ?? []).sorted().joined(separator: " "),
-      service.queue.sync { service.entries.keys.sorted() }.joined(separator: " "),
-    ]
-  }
-}
-
-private func askArgs(_ branch: String = "robin/new", _ more: [String: JSON] = [:]) -> [String: JSON] {
-  ["repository": "acme/widgets", "branch": .string(branch), "prompt": "Fix the login page."].merging(more) { $1 }
-}
-
-/// Makes this Mac's checkout. Its own HEAD has a commit that origin lacks, and origin/release has one that main lacks.
-/// origin holds the branch `on-the-remote`, which the checkout never fetched.
-private func makeCheckout(_ path: String) throws {
-  try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-  let script = """
-    git init -q -b main . && git commit -q --allow-empty -m first && \(addOfflineOrigin("acme/widgets")) &&
-    git push -q "$PWD/.git/origin.git" main && git checkout -q -b release && git commit -q --allow-empty -m release &&
-    git push -q "$PWD/.git/origin.git" release && git fetch -q origin && git remote set-head origin main &&
-    git -C .git/origin.git update-ref refs/heads/on-the-remote refs/heads/main &&
-    git checkout -q main && git branch -q -D release && git commit -q --allow-empty -m unpushed && git tag v1 HEAD
-    """
-  let p = gitShell(script, in: path)
-  p.standardOutput = FileHandle.nullDevice
-  try p.run()
-  p.waitUntilExit()
-  try #require(p.terminationStatus == 0, "the checkout's git exited with \(p.terminationStatus)")
-}
+private typealias Bench = LocalStartBench
 
 private func withBench(_ extra: [String: JSON] = [:], _ body: (Bench) throws -> Void) throws {
-  let root = try makeShortTempFolder()
-  defer { try? FileManager.default.removeItem(atPath: root) }
-  try makeCheckout("\(root)/widgets")
-  try FileManager.default.createDirectory(atPath: "\(root)/account", withIntermediateDirectories: true)
-  try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(root)/account/.claude.json"))
-  let hosts: [String: JSON] = [
-    "mini": ["kind": "ssh", "destination": .string(LinkBench.destination)],
-    "other": ["kind": "ssh", "destination": "haacked@other.local"],
-    "boxes": ["kind": "hogli", "layout": "perSession"],
-  ]
-  // A start that a missing guard lets through runs no claude or tmux.
-  let own: [String: JSON] = [
-    "claude": "/usr/bin/true", "tmux": "/usr/bin/true", "sessionNames": ["enabled": false],
-    "ssh": .string(LinkBench.stub), "hosts": .object(hosts), "repos": ["acme/widgets": .string("\(root)/widgets")],
-    "repoRoots": [], "worktreeRoot": .string("\(root)/trees"), "claudeConfigDirs": [.string("\(root)/account")],
-    "env": ["CLAUDE_CONFIG_DIR": .string("\(root)/account")], "claudeArgs": ["--zq-claude-arg"], "model": "zq-model",
-    "autoMode": true,
-  ]
-  let config = offlineConfig.merging(own) { $1 }.merging(extra) { $1 }
-  let git = GitWatch()
-  var runtime = ServiceRuntime()
-  runtime.machine = git
-  try withHostService(hosts: hosts, config: config, runtime: runtime) { service, home in
-    var sessions = ["m1", "m2", "m3", "m4"].map { onHost($0, "mini") } + [onHost("o1", "other"), onHost("l1", nil)]
-    var b1 = onHost("b1", "boxes")
-    b1.box = Box(BoxRecord(workspace: "devbox-tester-b1"))
-    sessions.append(b1)
-    for s in sessions {
-      try service.store.save(s)
-      service.queue.sync { service.entries[s.id] = Service.Entry(session: s) }
-    }
-    try body(Bench(service: service, home: home, git: git, root: root, config: config))
-  }
-}
-
-/// Each file below the folder, by its path.
-private func fileContents(_ folder: String) throws -> [String: Data] {
-  var files: [String: Data] = [:]
-  for path in try FileManager.default.subpathsOfDirectory(atPath: folder) where !isDirectory("\(folder)/\(path)") {
-    files[path] = try Data(contentsOf: URL(fileURLWithPath: "\(folder)/\(path)"))
-  }
-  return files
+  try withLocalStartBench(extra, body)
 }
 
 /// Expects a refusal by the op itself, and not by the table that refuses an op it doesn't name.
@@ -363,7 +174,9 @@ private func expectRefused(
 
   // MARK: Who may ask
 
-  @Test(.timeLimit(.minutes(1)), arguments: [("local-start-ask", askArgs()), ("local-start-pending", ["card": 1])])
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [("local-start-ask", localStartAskArgs()), ("local-start-pending", ["card": 1])])
   func aRequestFromThisMacIsRefused(op: String, args: [String: JSON]) throws {
     try withBench { b in
       let answer = b.service.handleOnLargeStack(Request(op: op, args: .object(args)))
@@ -383,7 +196,8 @@ private func expectRefused(
       let named: [String: JSON] = caller.map { ["caller": .string($0)] } ?? [:]
 
       for (op, args) in [
-        ("local-start-ask", askArgs("robin/second")), ("local-start-pending", ["card": .number(Double(card))]),
+        ("local-start-ask", localStartAskArgs("robin/second")),
+        ("local-start-pending", ["card": .number(Double(card))]),
       ] {
         let answer = b.service.handleOnLargeStack(
           Request(op: op, args: .object(args.merging(named) { $1 })), origin: .remote(mini))
@@ -515,7 +329,7 @@ private func expectRefused(
       ]
       let service = try makeService(home: b.home, config: config)
       let b = Bench(service: service, home: b.home, git: b.git, root: b.root, config: config)
-      service.queue.sync { service.entries["m1"] = Service.Entry(session: onHost("m1", "mini")) }
+      service.queue.sync { service.entries["m1"] = Service.Entry(session: localStartCaller("m1", "mini")) }
       let args = try unstartable.arrange(b)
       let before = try b.untouched()
 
@@ -557,14 +371,7 @@ private func expectRefused(
   private func aBaseThatAPartialCloneLacksIsNotFetched(_ lacked: LackedBase) throws {
     try withBench { b in
       let gitFolder = "\(b.repo)/.git"
-      let upstream = "\(b.root)/upstream"
-      try FileManager.default.removeItem(atPath: b.repo)
-      try git(b.root, "init", "-q", "-b", "main", upstream)
-      try git(upstream, "commit", "-q", "--allow-empty", "-m", "first")
-      try git(upstream, "config", "uploadpack.allowFilter", "true")
-      try git(upstream, "config", "uploadpack.allowAnySHA1InWant", "true")
-      try git(b.root, "clone", "-q", "--filter=blob:none", "file://\(upstream)", b.repo)
-      try git(b.repo, "remote", "set-url", "--push", "origin", "https://github.com/acme/widgets.git")
+      let upstream = try b.usePartialClone()
       let commit = try git(upstream, "commit-tree", "-m", "never fetched", "main^{tree}")
       let tagText = "object \(commit)\ntype commit\ntag lacked\ntagger t <t@example.com> 0 +0000\n\nlacked\n"
       try tagText.write(toFile: "\(b.root)/tag", atomically: true, encoding: .utf8)
@@ -743,7 +550,7 @@ private func expectRefused(
       let cooldown = try b.ask("robin/m4", from: "m4").error ?? ""
       let unplaced =
         b.service.handleOnLargeStack(
-          Request(op: "local-start-ask", args: .object(askArgs())), origin: .remote(mini)
+          Request(op: "local-start-ask", args: .object(localStartAskArgs())), origin: .remote(mini)
         ).error ?? ""
 
       #expect(sessionCap.contains("--pending \(own)"), "\(sessionCap)")
@@ -828,7 +635,7 @@ private func expectRefused(
     /// It runs on the state queue.
     func make(_ service: Service) {
       switch self {
-      case .leavesTheHost: service.entries["m1"] = Service.Entry(session: onHost("m1", nil))
+      case .leavesTheHost: service.entries["m1"] = Service.Entry(session: localStartCaller("m1", nil))
       case .isGone: service.entries["m1"] = nil
       case .isBeingRemoved: service.removing.insert("m1")
       case .getsAHiddenName: service.entries["m1"]!.session.name = "a\u{202E}b"
@@ -1006,7 +813,7 @@ private func expectRefused(
       let service = try makeService(home: b.home, config: config)
       let b = Bench(service: service, home: b.home, git: b.git, root: b.root, config: config)
       service.queue.sync {
-        var entry = Service.Entry(session: onHost("m1", "mini"))
+        var entry = Service.Entry(session: localStartCaller("m1", "mini"))
         entry.facts.pr = PullRequest(
           id: "pr4", number: 4, url: "https://github.com/acme/listed/pull/4", repo: "acme/listed")
         service.entries["m1"] = entry
@@ -1083,19 +890,6 @@ private func expectRefused(
       #expect(shown["local_start_proposed"] == ["expires": 86_400_010])
       #expect(shown["local_start_claimed"] == [:])
       #expect(shown["local_start_decided"] == ["card": 1, "decision": "approved"])
-    }
-  }
-}
-
-/// True for its first caller only.
-private final class Once: @unchecked Sendable {
-  private let lock = NSLock()
-  private var used = false
-
-  func first() -> Bool {
-    lock.withLock {
-      defer { used = true }
-      return !used
     }
   }
 }
@@ -1199,7 +993,7 @@ private final class Once: @unchecked Sendable {
       for (number, state) in (["pending", "claimed"] + localStartDecisions).enumerated() {
         if op == "stop" { try bench.setPanes([("m1-claude", try bench.tree().pane, false)]) }
         let card = service.queue.sync {
-          var s = onHost("m1", "mini")
+          var s = localStartCaller("m1", "mini")
           s.cwd = facts.home
           row.arrange(service, &s)
           service.entries["m1"] = Service.Entry(session: s)
@@ -1244,7 +1038,7 @@ private final class Once: @unchecked Sendable {
   func thisMacReadsEachValueThatTheScanLooksFor() throws {
     try withHostService { service, _ in
       service.queue.sync {
-        service.entries["m1"] = Service.Entry(session: onHost("m1", "mini"))
+        service.entries["m1"] = Service.Entry(session: localStartCaller("m1", "mini"))
         service.record("m1", "local_start_proposed", .object(localStartData()))
         service.record(
           "m1", "local_start_decided", .object(localStartOutcomeData.merging(["card": 1, "decision": "failed"]) { $1 }))

@@ -8,23 +8,27 @@ extension Service {
   /// It then returns the session that the earlier try made, and first starts a claude that never started there. When no
   /// try made a session, it makes one, and `mustBeNew` is as in `startSession`. The session of an earlier try is
   /// returned also with `mustBeNew`. It runs off the state queue.
+  ///
+  /// `approved` marks the start that a `localStart` card's allow makes. A host picks the ids of its own requests, so
+  /// neither a session on a host nor a running `new` counts as a try of that start.
   func startOnce(
-    _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor, mustBeNew: Bool = false
+    _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor, mustBeNew: Bool = false, approved: Bool = false
   ) throws -> SessionSummary {
     guard let requestId = args.requestId else {
       return try newSession(args, origin: origin, promptBy: promptBy, mustBeNew: mustBeNew)
     }
     guard !requestId.isEmpty, requestId.utf8.count <= 100 else { throw APIError("a requestId has 1 to 100 bytes") }
     let request = try StartRequest(id: requestId, of: args)
+    let key = StartKey(id: requestId, approved: approved)
     let done = DispatchGroup()
     done.enter()
-    while let earlier = queue.sync(execute: { claimStart(requestId, done) }) { earlier.wait() }
+    while let earlier = queue.sync(execute: { claimStart(key, done) }) { earlier.wait() }
     defer {
-      queue.sync { startsRunning[requestId] = nil }
+      queue.sync { startsRunning[key] = nil }
       done.leave()
     }
 
-    let made = queue.sync { session(startedBy: request, for: origin) }
+    let made = queue.sync { session(startedBy: request, for: origin, approved: approved) }
     if let made, made.startRequest?.digest != request.digest {
       throw APIError(
         "an earlier try of this start made \(made.mention) with other settings. Open that session, or remove it and start again"
@@ -42,36 +46,47 @@ extension Service {
         return summary(id, for: origin)
       }
     } catch {
-      guard let left = queue.sync(execute: { session(startedBy: request, for: origin) }) else { throw error }
+      guard let left = queue.sync(execute: { session(startedBy: request, for: origin, approved: approved) }) else {
+        throw error
+      }
       let next =
         args.prompt?.isEmpty == false ? "and check that claude has the first prompt" : "to continue"
       throw APIError("sbd made \(left.mention), but couldn't finish its start: \(error). Open that session \(next)")
     }
   }
 
-  /// Returns the group of the try that runs with the request id, or nil after it made `done` that group. A host and this
-  /// Mac can send the same request, so the id alone names the try. It runs on the state queue.
-  private func claimStart(_ requestId: String, _ done: DispatchGroup) -> DispatchGroup? {
-    if let earlier = startsRunning[requestId] { return earlier }
-    startsRunning[requestId] = done
+  /// Names a start that runs. A host and this Mac can send the same `new` request, so the key holds no origin. An
+  /// approved start has a key of its own, so that no request can hold it up.
+  struct StartKey: Hashable {
+    var id: String
+    var approved: Bool
+  }
+
+  /// Returns the group of the try that runs with the key, or nil after it made `done` that group. It runs on the state
+  /// queue.
+  private func claimStart(_ key: StartKey, _ done: DispatchGroup) -> DispatchGroup? {
+    if let earlier = startsRunning[key] { return earlier }
+    startsRunning[key] = done
     return nil
   }
 
   /// The session that a try of the request made. A host sees only its own sessions, so a host and this Mac can each
   /// make a session with one id, and this Mac reaches both. The one with the request's settings is then the session.
   /// A host's request names that host, so two sessions that an origin reaches never have the same id and settings.
-  /// When none has the settings, this returns a session with other settings, which the caller refuses. It runs on the
-  /// state queue.
-  private func session(startedBy request: StartRequest, for origin: RequestOrigin) -> Session? {
+  /// When none has the settings, this returns a session with other settings, which the caller refuses. With `approved`,
+  /// it finds only a session on this Mac. It runs on the state queue.
+  private func session(startedBy request: StartRequest, for origin: RequestOrigin, approved: Bool) -> Session? {
     let made = entries.values.map(\.session)
-      .filter { $0.startRequest?.id == request.id && origin.reaches($0.siteKey) }
+      .filter {
+        $0.startRequest?.id == request.id && origin.reaches($0.siteKey) && (!approved || $0.siteKey == nil)
+      }
       .sorted { $0.id < $1.id }
     return made.first { $0.startRequest?.digest == request.digest } ?? made.first
   }
 
   /// Starts claude with the request's prompt in the session `id` when no claude ever started there. When claude started
   /// or something else will start it, this throws unless the prompt went out. It runs off the state queue.
-  private func finishStart(_ id: String, _ args: NewSession, promptBy: PromptAuthor) throws {
+  func finishStart(_ id: String, _ args: NewSession, promptBy: PromptAuthor) throws {
     guard let session = try queue.sync(execute: { try sessionToStart(id, args.prompt) }) else { return }
     let site = self.site(for: session)
     try withSiteUse(site) {

@@ -233,6 +233,8 @@ extension Service {
         answer[AllowExtra.autoMode.argument] = true
       default: answer["behavior"] = .string(option.action.rawValue)
       }
+      // A request with `group` comes from a project chat's scoped MCP server, which some cards refuse.
+      answer["group"] = args["group"]
       return Request(op: "answer", args: .object(answer))
     }
   }

@@ -455,9 +455,9 @@ public final class Service {
   var removedNames: [String: String] = [:]
   /// The follow-ups that `followup start` is starting and the sessions in `recreating`.
   var starting: Set<String> = []
-  /// The `new` requests with a `requestId` that run now. A repeat waits on the group. Only the state queue reads and
-  /// writes it.
-  var startsRunning: [String: DispatchGroup] = [:]
+  /// The `new` requests with a `requestId`, and the approved starts of `localStart` cards, that run now. A repeat waits
+  /// on the group. Only the state queue reads and writes it.
+  var startsRunning: [StartKey: DispatchGroup] = [:]
   /// The hosts whose `local-start-ask` runs git now. Only the state queue reads and writes it.
   var localStartAsks: Set<SiteKey> = []
   /// The sessions whose PR `merge` or a merge action is merging.
@@ -915,6 +915,7 @@ public final class Service {
       resumeDoneWorktrees()
       loadSbdMerges()
       resumeActions()
+      recoverLocalStarts()
       refreshManagerSkills()
     }
   }
@@ -1167,6 +1168,11 @@ public final class Service {
           return queued
         })
     case "answer":
+      // `prepared` waits for the card's host, and this answer needs nothing from it. The start also takes the state queue
+      // itself.
+      if queue.sync(execute: { (try? chosenCard(request.args))?.kind == .localStart }) {
+        return try .success(JSON(encoding: answerLocalStart(request.args, caller: caller)))
+      }
       return try .success(
         prepared(request, origin: origin) { try answer(request.args, origin: origin, caller: caller) })
     case "decisions", "decision-answer", "decision-submit", "decision-resend", "decision-discard", "decision-ask":

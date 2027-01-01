@@ -2,8 +2,8 @@ import Foundation
 import SwitchboardCore
 
 /// Sessions on this Mac that a session on a shared host asks for. The host is not trusted. An ask opens a card and
-/// starts nothing, and only the user answers the card. No reply to the host holds a path, a commit, an account, or an
-/// error of this Mac.
+/// starts nothing, and only the user answers the card, in the app. No reply to the host holds a path, a commit, an
+/// account, or an error of this Mac.
 extension Service {
   static let maxLocalStartsPerHost = 3
   static let localStartCooldownMs: Int64 = 600_000
@@ -82,6 +82,179 @@ extension Service {
         card.session, "local_start_decided",
         ["card": .number(Double(card.id)), "decision": .string(LocalStartDecision.expired.rawValue)])
     }
+  }
+
+  // MARK: The user's answer
+
+  /// A claimed card, with everything that its start needs.
+  private struct ClaimedLocalStart {
+    var card: Card
+    var request: LocalStartRequest
+    var mac: LocalStartPlan
+    var start: NewSession
+
+    /// Nil when the card holds no plan.
+    init?(_ card: Card) {
+      guard let proposal = card.localStart?.value, let mac = proposal.mac, let start = proposal.newSession() else {
+        return nil
+      }
+      (self.card, request, self.mac, self.start) = (card, proposal.request, mac, start)
+    }
+
+    var promptBy: PromptAuthor { PromptAuthor(by: .claude, from: card.session) }
+  }
+
+  /// Answers a `localStart` card, which only the app may do. A deny closes the card. An allow starts exactly what the
+  /// card showed and returns once the start ended. A refusal before the claim leaves the card open, except that an allow
+  /// past the expiry closes it as expired. After the claim, the card closes as approved or failed. It runs off the state
+  /// queue, which the start takes itself.
+  func answerLocalStart(_ args: JSON, caller: Caller) throws -> LocalStartStatus {
+    guard let id = args["card"]?.int.map(Int64.init) else { throw APIError("name the card by its number") }
+    guard let claimed = try queue.sync(execute: { try claimLocalStart(args, caller: caller) }) else {
+      return LocalStartStatus(pending: id, decision: .denied)
+    }
+    let made: String
+    do {
+      try requireSamePlan(claimed)
+      made = try startOnce(
+        claimed.start, origin: .mac, promptBy: claimed.promptBy, mustBeNew: true, approved: true
+      ).id
+    } catch {
+      queue.sync {
+        let left = sessionOfLocalStart(claimed)
+        closeLocalStart(claimed.card, left == nil ? .failed : .approved, session: left, error: "\(error)")
+      }
+      throw error
+    }
+    queue.sync { closeLocalStart(claimed.card, .approved, session: made) }
+    return LocalStartStatus(pending: id, decision: .approved)
+  }
+
+  /// Checks the answer, then records the deny and returns nil, or records the claim and returns what to start. The
+  /// checks and the event are one block of the state queue, so a card gets one answer. The store must take the event:
+  /// a restart would otherwise open a denied card again, or find no trace of a start.
+  private func claimLocalStart(_ args: JSON, caller: Caller) throws -> ClaimedLocalStart? {
+    let refusal = "only you can answer a request to start a session on this Mac, from the Switchboard app"
+    // A request with `group` comes from a project chat's scoped MCP server.
+    guard args["group"] == nil else { throw APIError(refusal) }
+    try requireApp(args, caller: caller, refusal)
+    let card = try chosenCard(args)
+    guard card.kind == .localStart else { throw APIError("card \(card.id) asks for no session on this Mac") }
+    // `place` says where in the app the user clicked.
+    let extra = Set((args.object ?? [:]).keys).subtracting(["session", "card", "behavior", "place"])
+    guard extra.isEmpty, let behavior = args["behavior"]?.string, behavior == "allow" || behavior == "deny" else {
+      throw APIError("card \(card.id) asks to start a session on this Mac. Allow it or deny it, with nothing else")
+    }
+    guard card.starting != true else {
+      throw APIError("you already allowed card \(card.id), and its session is starting")
+    }
+    if let refusal = beingDeletedRefusal(card.session) { throw refusal }
+    guard behavior == "allow" else {
+      try recordStored(card.session, "local_start_decided", decided(card, .denied))
+      return nil
+    }
+    guard let claimed = ClaimedLocalStart(card), let expires = card.localStart?.value.expires else {
+      throw APIError("card \(card.id) doesn't say what to start. Deny it")
+    }
+    guard nowMs() < expires else {
+      try recordStored(card.session, "local_start_decided", decided(card, .expired))
+      throw APIError("card \(card.id) expired, so nothing started")
+    }
+    try recordStored(card.session, "local_start_claimed", ["card": .number(Double(card.id))])
+    return claimed
+  }
+
+  /// Throws unless this Mac would still start what the card showed. It asks no remote, and the base is the stored
+  /// commit, so neither a moved base nor a branch that a remote got since the ask matters. It runs off the state queue.
+  private func requireSamePlan(_ claimed: ClaimedLocalStart) throws {
+    let mac = claimed.mac
+    try requireSameSettings(mac)
+    let checkout = try checkout(of: claimed.request.repository)
+    guard checkout == mac.checkout else {
+      throw APIError("the checkout of \(claimed.request.repository) is now \(checkout), not \(mac.checkout)")
+    }
+    guard try commit(of: mac.baseCommit, in: checkout) == mac.baseCommit else {
+      throw APIError("\(checkout) no longer has the commit \(mac.baseCommit)")
+    }
+    let worktree = try worktreeOfNewBranch(claimed.request.branch, in: checkout)
+    guard worktree == mac.worktree else {
+      throw APIError("the worktree would now be \(worktree), not \(mac.worktree)")
+    }
+  }
+
+  /// Throws unless the account and the Claude arguments are still the ones that the card showed.
+  private func requireSameSettings(_ mac: LocalStartPlan) throws {
+    guard case .claude(let account) = try resolveAccount(mac.account), account.folder == mac.account else {
+      throw APIError("\(mac.account) is no longer the Claude account that the card showed")
+    }
+    guard mac.mode == .manual || config.claudeArgs == mac.claudeArgs else {
+      throw APIError("claudeArgs in \(home.config) changed since the card opened")
+    }
+  }
+
+  /// The session that the card's start made. A host picks the ids of its own sessions, so only a session on this Mac
+  /// counts. It runs on the state queue.
+  private func sessionOfLocalStart(_ claimed: ClaimedLocalStart) -> String? {
+    entries.values.first { $0.session.siteKey == nil && $0.session.startRequest?.id == claimed.mac.requestId }?
+      .session.id
+  }
+
+  /// Records what became of a claimed card. The start can't be undone, so the card closes in memory also when the store
+  /// refuses the event, and the stored claim lets the next start of sbd record it. It runs on the state queue.
+  private func closeLocalStart(
+    _ card: Card, _ decision: LocalStartDecision, session: String? = nil, error: String? = nil
+  ) {
+    guard entries[card.session] != nil else {
+      return logLine(
+        "card \(card.id) ended as \(decision.rawValue), and sbd removed \(card.session), which asked for it. Session: \(session ?? "none"). Error: \(error ?? "none")"
+          .printable)
+    }
+    record(card.session, "local_start_decided", decided(card, decision, session: session, error: error))
+  }
+
+  /// The data of a `local_start_decided` event. A host reads only `card` and `decision`.
+  private func decided(
+    _ card: Card, _ decision: LocalStartDecision, session: String? = nil, error: String? = nil
+  ) -> JSON {
+    var data: [String: JSON] = ["card": .number(Double(card.id)), "decision": .string(decision.rawValue)]
+    if let session { data["session"] = .string(session) }
+    if let error { data["error"] = .string(error) }
+    return .object(data)
+  }
+
+  // MARK: Recovery
+
+  /// Closes each card whose start ran when sbd stopped. It makes no session. It runs on the state queue before sbd
+  /// takes a request, so each claimed card that it finds is from before the restart.
+  func recoverLocalStarts() {
+    let claimed = entries.values.flatMap(\.facts.cards).filter { $0.kind == .localStart && $0.starting == true }
+      .sorted { $0.id < $1.id }
+    guard !claimed.isEmpty else { return }
+    LargeStackThread.start { [self] in
+      for card in claimed { recoverLocalStart(card) }
+    }
+  }
+
+  /// Closes the card as failed when its start saved no session. Otherwise it starts claude in that session if it never
+  /// started there, and closes the card as approved. It runs off the state queue.
+  private func recoverLocalStart(_ card: Card) {
+    guard let claimed = ClaimedLocalStart(card) else {
+      return queue.sync { closeLocalStart(card, .failed, error: "the card doesn't say what to start") }
+    }
+    guard let made = queue.sync(execute: { sessionOfLocalStart(claimed) }) else {
+      let error =
+        "sbd stopped before it made the session, and it starts nothing now. The branch \(claimed.request.branch) in \(claimed.mac.checkout) or the worktree \(claimed.mac.worktree) can be left over"
+      return queue.sync { closeLocalStart(card, .failed, error: error) }
+    }
+    var problem: String?
+    do {
+      try requireSameSettings(claimed.mac)
+      // `startOnce` would make another session when the user removes this one first.
+      try finishStart(made, claimed.start, promptBy: claimed.promptBy)
+    } catch {
+      problem = "\(error)"
+    }
+    queue.sync { closeLocalStart(card, .approved, session: made, error: problem) }
   }
 
   // MARK: Who asks
@@ -174,18 +347,33 @@ extension Service {
   /// folders, so the host never gets one.
   private func resolveLocalStart(_ request: LocalStartRequest) throws -> ResolvedLocalStart {
     let checkout = try checkout(of: request.repository)
-    // git would otherwise fetch a base that a partial clone lacks.
-    let disk = CheckedSite(mac, machine: DiskOnlyGit(base: mac.machine))
-    let base = try request.base.map { (ref: $0, shown: $0) } ?? originDefaultBranch(checkout, at: disk)
-    let commit = try gitOutput(
-      checkout, ["rev-parse", "--verify", "--quiet", "--end-of-options", "\(base.ref)^{commit}"], at: disk)
-    guard !commit.isEmpty, commit.allSatisfy(\.isHexDigit) else { throw APIError("git printed no commit: \(commit)") }
-    let branch = request.branch
-    let worktree = try worktreeLocation(checkout, branch, at: disk).dir
-    guard try !branchOrFolderTaken(checkout, branch, at: disk), try !clashesWithARef(branch, in: checkout, at: disk),
-      try remoteHolding(branch, of: checkout, at: mac) == nil
-    else { throw APIError("branch \(branch) or its worktree exists") }
+    let base = try request.base.map { (ref: $0, shown: $0) } ?? originDefaultBranch(checkout, at: diskOnlyMac)
+    let commit = try commit(of: base.ref, in: checkout)
+    let worktree = try worktreeOfNewBranch(request.branch, in: checkout)
+    guard try remoteHolding(request.branch, of: checkout, at: mac) == nil else {
+      throw APIError("a remote of \(checkout) has the branch \(request.branch)")
+    }
     return ResolvedLocalStart(checkout: checkout, worktree: worktree, baseRef: base.shown, baseCommit: commit)
+  }
+
+  /// This Mac with a git that reads only the disk. git would otherwise fetch a commit that a partial clone lacks.
+  private var diskOnlyMac: any SessionSite { CheckedSite(mac, machine: DiskOnlyGit(base: mac.machine)) }
+
+  /// The full id of the commit that `ref` names on the disk. It throws when the checkout doesn't hold one.
+  private func commit(of ref: String, in checkout: String) throws -> String {
+    let commit = try gitOutput(
+      checkout, ["rev-parse", "--verify", "--quiet", "--end-of-options", "\(ref)^{commit}"], at: diskOnlyMac)
+    guard !commit.isEmpty, commit.allSatisfy(\.isHexDigit) else { throw APIError("git printed no commit: \(commit)") }
+    return commit
+  }
+
+  /// The folder that a worktree on the new branch gets. It throws when the folder exists, or when a ref of the checkout
+  /// has the branch's name or clashes with it. It asks no remote.
+  private func worktreeOfNewBranch(_ branch: String, in checkout: String) throws -> String {
+    let site = diskOnlyMac
+    guard try !branchOrFolderTaken(checkout, branch, at: site), try !clashesWithARef(branch, in: checkout, at: site)
+    else { throw APIError("branch \(branch) or its worktree exists in \(checkout)") }
+    return try worktreeLocation(checkout, branch, at: site).dir
   }
 
   /// The branch that `origin/HEAD` names as last fetched. The checkout's own HEAD can hold work that the user has not
