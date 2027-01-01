@@ -8,7 +8,7 @@ enum GroupConversationsColumn: SideColumn {
   static let width: CGFloat = 200
 }
 
-/// A group chat's conversations, listed as the sidebar lists the Manager conversations. A click on a row selects
+/// A group chat's conversations, listed as the Chats list lists the Manager conversations. A click on a row selects
 /// that conversation.
 struct GroupConversationsColumnView: View {
   @EnvironmentObject var model: BoardModel

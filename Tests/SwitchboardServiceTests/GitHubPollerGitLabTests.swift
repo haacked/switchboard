@@ -1504,5 +1504,7 @@ private final class NamedGitSite: SessionSite {
   func samePath(_ a: String, _ b: String) throws -> Bool { throw APIError("unused") }
   func realPath(_ path: String) throws -> String? { throw APIError("unused") }
   func folderGone(_ path: String) throws -> Bool { throw APIError("unused") }
-  func stopClaude(_ pid: Int, below pane: Int, program: String) throws { throw APIError("unused") }
+  func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws {
+    throw APIError("unused")
+  }
 }

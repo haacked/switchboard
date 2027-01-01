@@ -53,7 +53,9 @@ extension Service {
 
   /// Holds a hook for the session's card. It returns nil when the card is not open. It runs on the state queue.
   func hold(_ card: Int64, of session: String, hookGone: @escaping () -> Bool) -> (card: Int64, request: HeldRequest)? {
-    guard isOpen(card, of: session) else { return nil }
+    guard let i = entries[session]?.facts.cards.firstIndex(where: { $0.id == card }) else { return nil }
+    // A restart of sbd marks every card's hook closed, and a host's hook can arrive after it.
+    entries[session]?.facts.cards[i].hookClosed = false
     let request = HeldRequest(session: session, hookGone: hookGone)
     held[card] = request
     return (card, request)
@@ -68,6 +70,8 @@ extension Service {
   /// request that closes with no reply is dropped. `closedByClaude` then says, off the state queue, whether
   /// Claude Code closed it, and only then does this record `card_closed`. This also covers a card that left while
   /// its hook was already gone, because `releaseCards` replies only to a request whose hook is still open.
+  /// Otherwise the prompt may still be open on the host, so the card stays, with its hook marked closed. The log needs
+  /// no event for that, because a restart of sbd closes every hook.
   func awaitAnswer(
     _ opened: (card: Int64, request: HeldRequest)?, else answer: JSON, closedByClaude: () -> Bool
   ) -> JSON {
@@ -77,7 +81,12 @@ extension Service {
     let closed = closedByClaude()
     return queue.sync {
       if let reply = request.reply { return reply }
-      if held[card] === request { held[card] = nil }
+      if held[card] === request {
+        held[card] = nil
+        if !closed, let i = entries[request.session]?.facts.cards.firstIndex(where: { $0.id == card }) {
+          entries[request.session]?.facts.cards[i].hookClosed = true
+        }
+      }
       if closed, entries[request.session] != nil {
         record(request.session, "card_closed", ["card": .number(Double(card))])
       }
@@ -291,6 +300,8 @@ extension Service {
       // The store can wait on a lock while the user answers the dialog in the terminal, so this check comes after it.
       let (pane, _) = try shownDialog(card)
       let press = Result { try site(of: id).terminals().press(pane, ["Escape"]) }
+      // sbd did not send the key, so the dialog still shows.
+      if case .failure(let unsent as HostCommandNotSent) = press { throw unsent }
       // A host can type the key and lose its reply, so the screen decides, not the error. The message stays queued when
       // the screen doesn't show the card's dialog, because its paste waits for an empty prompt box.
       if case .dialog(let dialog) = screenAfterEscape(card), ClaudeScreen.mayShow(card, dialog) {

@@ -1,6 +1,6 @@
 import SwitchboardCore
 
-/// The Operator chat: the sidebar's first row, its view's task history and help message, and New Task.
+/// The Operator chat: the Chats list's first row, its view's task history and help message, and New Task.
 extension BoardModel {
   /// The tag of the Operator row before sbd creates the chat. Selecting it asks sbd for the chat.
   static let operatorRowPlaceholder = "operator-chat-row"
@@ -59,7 +59,7 @@ extension BoardModel {
   }
 
   /// Reads `operator-tasks`, and reads it again every `retry` while the chat's offer names a task that the answer
-  /// lacks, as it does after a failed read. The chat's strip runs this while it is on screen, in the sidebar's
+  /// lacks, as it does after a failed read. The chat's strip runs this while it is on screen, in the Chats list's
   /// session view or the Inbox's, and cancels it when the chat changes or the strip goes away.
   func keepOperatorTasksLoaded(retry: Duration = .seconds(1)) async {
     loadOperatorTasks()

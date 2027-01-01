@@ -557,6 +557,20 @@ public struct IssueInbox: Sendable {
     return workers
   }
 
+  /// The started sessions that may work on `issue` without sbd being able to tell. Each names the issue's number
+  /// without a repository, has no known repository on the issue's forge, and fails `read`. `read` says whether sbd
+  /// read the session's repository without a failure. A session that passes `read` is off that forge.
+  public static func unreadWorkers(
+    of issue: InboxIssue, _ sessions: [SessionSummary], read: (SessionSummary) -> Bool
+  ) -> [String] {
+    sessions.filter { s in
+      guard !s.waitsToStart, (issue.host == nil ? s.repository : s.gitlabProject) == nil, !read(s) else { return false }
+      return (s.issues ?? []).contains {
+        $0.repo == nil && $0.number == issue.number && $0.host.map(GitLab.hostKey) == issue.host.map(GitLab.hostKey)
+      }
+    }.map(\.id)
+  }
+
   /// The ids of the issues that a session lists. An issue with no repo, which a branch name gives, is in the
   /// session's GitHub repository, or in its GitLab project when the issue has a host. A session with no known
   /// repository or project for that forge lists none of those.

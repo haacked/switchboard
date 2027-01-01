@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 import SwitchboardCore
 
-/// The Settings window (⌘,). Every change goes through sbd. sbd saves it in config.json, which stays the source of
-/// truth.
+/// The Settings window (⌘,). Every change goes through sbd, except on the Terminal tab. sbd saves it in config.json,
+/// which stays the source of truth.
 struct SettingsView: View {
   @EnvironmentObject var model: BoardModel
 
@@ -12,6 +12,9 @@ struct SettingsView: View {
       GeneralSettings()
         .tabItem { Label("General", systemImage: "gearshape") }
         .tag(SettingsTab.general)
+      TerminalSettings()
+        .tabItem { Label("Terminal", systemImage: "terminal") }
+        .tag(SettingsTab.terminal)
       IssueSetupView()
         .tabItem { Label("Issues", systemImage: MainView.issues.symbol) }
         .tag(SettingsTab.issues)
@@ -180,7 +183,7 @@ struct GeneralSettings: View {
           .disabled(offline)
         }
         Text(
-          "New sessions use this account unless their project names one. To move existing sessions, use the account menu in the toolbar."
+          "New sessions use this account unless their project names one. To move existing sessions, use the account menu in the rail."
         )
         .font(.caption).foregroundStyle(.secondary)
       }
@@ -246,6 +249,54 @@ struct PRUpdatesView: View {
       s.split(separator: "`", omittingEmptySubsequences: false).enumerated().compactMap { i, part in
         part.isEmpty ? nil : MarkdownText.Run(String(part), i.isMultiple(of: 2) ? [] : .code)
       })
+  }
+}
+
+/// The font of the terminal panes. An open pane changes with the setting.
+struct TerminalSettings: View {
+  @AppStorage(TerminalFont.familyKey) private var family = TerminalFont.systemFamily
+  @AppStorage(TerminalFont.sizeKey) private var size = TerminalFont.defaultSize
+  /// Nil until the installed fonts are read.
+  @State private var families: [String]?
+
+  /// The size that the terminals draw. A saved size can lie outside `TerminalFont.sizes`.
+  private var drawnSize: Binding<Int> {
+    Binding(get: { TerminalFont(size: size).drawnSize }, set: { size = $0 })
+  }
+
+  var body: some View {
+    Form {
+      Section {
+        Picker("Font", selection: $family) {
+          Text(TerminalFont.systemFamilyName).tag(TerminalFont.systemFamily)
+          if let families {
+            Divider()
+            ForEach(families, id: \.self) { Text($0).tag($0) }
+          }
+          if family != TerminalFont.systemFamily, families?.contains(family) != true {
+            Text(families == nil ? family : "\(family) (not installed)").tag(family)
+          }
+        }
+        LabeledContent("Size") {
+          HStack {
+            Text("\(drawnSize.wrappedValue) pt").monospacedDigit()
+            Stepper("Size", value: drawnSize, in: TerminalFont.sizes).labelsHidden()
+          }
+        }
+        Text(
+          "Every Claude terminal and shell in the app uses this font. The list shows the installed fixed-width fonts."
+        )
+        .font(.caption).foregroundStyle(.secondary)
+      }
+    }
+    .formStyle(.grouped)
+    .frame(width: 500)
+    .fixedSize(horizontal: false, vertical: true)
+    .onAppear { families = TerminalFont.installedFamilies() }
+    // SwiftUI keeps the views of a closed Settings window, so the tab can outlive a change to the installed fonts.
+    .onReceive(NotificationCenter.default.publisher(for: NSFont.fontSetChangedNotification)) { _ in
+      families = TerminalFont.installedFamilies()
+    }
   }
 }
 

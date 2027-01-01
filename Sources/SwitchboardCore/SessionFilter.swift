@@ -51,7 +51,7 @@ public struct SessionFilter: Equatable, Sendable {
     }
   }
 
-  /// What the toolbar says: "All Sessions", the org filter's label, the group
+  /// What the filter says: "All Sessions", the org filter's label, the group
   /// filter's label, or both as "PostHog · Infra +1".
   public func label(orgEntries: [FilterEntry], groupEntries: [FilterEntry]) -> String {
     switch scope {

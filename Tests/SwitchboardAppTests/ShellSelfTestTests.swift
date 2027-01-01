@@ -104,29 +104,15 @@ import Testing
     }
   }
 
+  /// `action-press` clicks the middle of one control in a view that holds several.
   @MainActor
-  @Suite struct ShellSelfTestToolbarSegment {
-    /// A tab's label ends with its count, and one tab's title can start another's.
-    @Test(arguments: [
-      ("Board", 1), ("Inbox", 0), ("Tickets", 3), ("Tickets Old", 2), ("Tickets 2", 4), ("Issues", nil), ("Old", nil),
-      ("Inbo", nil), ("", nil),
-    ])
-    func findsASegmentByTheTabsTitle(_ title: String, _ index: Int?) {
-      let labels = ["Inbox 3", "Board", "Tickets Old 7", "Tickets 12", "Tickets 2 5"]
-
-      #expect(ShellSelfTest.segment(of: title, in: labels) == index)
-    }
-  }
-
-  /// `toolbar-press-anchor` clicks the middle of one control in a toolbar item that holds several.
-  @MainActor
-  @Suite struct ShellSelfTestToolbarAnchor {
-    @Test(arguments: [("view-picker", 250), ("tab-more", 422), ("tab-add", 466)] as [(String, CGFloat)])
+  @Suite struct ShellSelfTestAnchorMiddle {
+    @Test(arguments: [("nav-back", 250), ("nav-history", 422), ("tab-add", 466)] as [(String, CGFloat)])
     func theClickIsInTheMiddleOfTheNamedControl(_ name: String, _ x: CGFloat) throws {
       let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
       let item = NSView(frame: NSRect(x: 100, y: 560, width: 388, height: 30))
       root.addSubview(item)
-      for (anchor, minX, width) in [("view-picker", 0, 300), ("tab-more", 300, 44), ("tab-add", 344, 44)] {
+      for (anchor, minX, width) in [("nav-back", 0, 300), ("nav-history", 300, 44), ("tab-add", 344, 44)] {
         let view = ClickAnchorView(frame: NSRect(x: minX, y: 5, width: width, height: 20))
         view.name = anchor
         item.addSubview(view)
@@ -154,49 +140,77 @@ import Testing
     }
   }
 
-  /// `toolbar` reports the window toolbar's items in order, each as `<title>:in` when it is in the toolbar's visible
-  /// items or `<title>:out` when the overflow menu holds it, joined by commas. Items with no title are left out.
+  /// `actions` reports the actions under a view from the top down and from left to right, each as `<name>:in`, or as
+  /// `<name>:out` when a scroll view or the window cuts it off.
   @MainActor
-  @Suite struct ShellSelfTestToolbarReport {
-    @Test func reportsEveryVisibleItemAsInInOrder() {
-      let report = ShellSelfTest.toolbarReport([
-        (title: "Back", visible: true), (title: "Stop Claude", visible: true), (title: "New Session", visible: true),
-      ])
+  @Suite struct ShellSelfTestActionReport {
+    private static let size = NSRect(x: 0, y: 0, width: 300, height: 200)
 
-      #expect(report == "Back:in,Stop Claude:in,New Session:in")
+    private static func anchor(_ name: String, x: CGFloat = 0, y: CGFloat = 100) -> ClickAnchorView {
+      let anchor = ClickAnchorView(frame: NSRect(x: x, y: y, width: 30, height: 20))
+      anchor.name = name
+      return anchor
     }
 
-    @Test func reportsAnItemInTheOverflowMenuAsOut() {
-      let report = ShellSelfTest.toolbarReport([
-        (title: "Stop Claude", visible: true), (title: "Delete…", visible: false),
-        (title: "New Session", visible: true),
-      ])
-
-      #expect(report == "Stop Claude:in,Delete…:out,New Session:in")
+    private static func report(_ root: NSView) -> String {
+      ShellSelfTest.actionReport(ShellSelfTest.actions(in: root).map { ($0.action, $0.isVisible) })
     }
 
-    /// A spacer has no title, so it never shows in the report.
-    @Test func leavesOutAnItemWithNoTitle() {
-      let report = ShellSelfTest.toolbarReport([
-        (title: "Back", visible: true), (title: nil, visible: true), (title: "New Session", visible: false),
-      ])
+    @Test func listsTheActionsFromTheTopDownAndThenFromLeftToRight() {
+      let root = NSView(frame: Self.size)
+      // A box at 100 holds Stop, so its own x differs from its x in the window.
+      let box = NSView(frame: NSRect(x: 100, y: 0, width: 200, height: 200))
+      box.addSubview(Self.anchor("action-stop", x: 20))
+      root.addSubview(box)
+      root.addSubview(Self.anchor("action-pause", x: 50, y: 103))
+      root.addSubview(Self.anchor("session-header", x: 0))
+      root.addSubview(Self.anchor("nav-back", x: 200, y: 160))
 
-      #expect(report == "Back:in,New Session:out")
+      #expect(Self.report(root) == "nav-back:in,action-pause:in,action-stop:in")
     }
 
-    @Test(arguments: [true, false])
-    func leavesOutAnItemWithAnEmptyTitle(_ visible: Bool) {
-      let report = ShellSelfTest.toolbarReport([(title: "", visible: visible), (title: "Notes", visible: true)])
+    enum Hidden: CaseIterable { case nothing, theAnchor, aViewAboveIt }
 
-      #expect(report == "Notes:in")
+    @Test(arguments: Hidden.allCases)
+    func leavesOutAnActionThatAViewHides(_ hidden: Hidden) {
+      let root = NSView(frame: Self.size)
+      let box = NSView(frame: Self.size)
+      let stop = Self.anchor("action-stop")
+      box.addSubview(stop)
+      root.addSubview(box)
+      stop.isHidden = hidden == .theAnchor
+      box.isHidden = hidden == .aViewAboveIt
+
+      #expect(Self.report(root) == (hidden == .nothing ? "action-stop:in" : "none"))
     }
 
-    @Test func reportsNothingForAToolbarWithNoTitledItems() {
-      #expect(ShellSelfTest.toolbarReport([(title: nil, visible: true), (title: nil, visible: false)]) == "")
+    /// The scroll view shows y 0 to 100 of its document. A control that its edge cuts can't take a press in its middle.
+    @Test(arguments: [(0, "in"), (80, "in"), (90, "out"), (150, "out")] as [(CGFloat, String)])
+    func anActionThatAScrollViewCutsOffIsOut(_ y: CGFloat, _ place: String) {
+      let root = NSView(frame: Self.size)
+      let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+      let document = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 400))
+      scroll.documentView = document
+      document.addSubview(Self.anchor("tab-add", y: y))
+      root.addSubview(scroll)
+      document.scroll(.zero)
+
+      #expect(Self.report(root) == "tab-add:\(place)")
     }
 
-    @Test func reportsNothingForAnEmptyToolbar() {
-      #expect(ShellSelfTest.toolbarReport([]) == "")
+    @Test func anActionPastTheWindowsEdgeIsOut() {
+      let root = NSView(frame: Self.size)
+      root.addSubview(Self.anchor("action-more", x: 290))
+
+      #expect(Self.report(root) == "action-more:out")
+    }
+
+    @Test func aTextThatIsNoActionNameCantBePressed() {
+      #expect(ShellSelfTest.pressAction("Hide Sidebar") == "no action has the name Hide Sidebar")
+    }
+
+    @Test func reportsNoneWithoutActions() {
+      #expect(ShellSelfTest.actionReport([]) == "none")
     }
   }
 #endif

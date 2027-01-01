@@ -33,8 +33,7 @@ import Testing
     let checkout = real(beta)
     #expect(sessions.map(\.checkout) == [checkout, checkout, checkout])
     #expect(sessions.map(\.repo) == [beta, nil, nil])
-    #expect(RepoLabels.labels(sessions).isEmpty)
-    #expect(RepoLabels.labels(sessions, evenForOneRepo: true).values.sorted() == ["beta", "beta", "beta"])
+    #expect(RepoLabels.labels(sessions).values.sorted() == ["beta", "beta", "beta"])
   }
 
   @Test func labelsEachSessionWithItsRepoAndPutsBothWorktreesOfARepoInOneLane() throws {
@@ -52,11 +51,11 @@ import Testing
 
     #expect(sessions[3].checkout == nil)
     #expect(labels == [a.id: "alpha", made.id: "beta", external.id: "beta"])
-    let lanes = MergeBoard.repoLanes(sessions, labels: RepoLabels.labels(sessions, evenForOneRepo: true))
+    let lanes = MergeBoard.repoLanes(sessions, labels: RepoLabels.labels(sessions))
     #expect(lanes.map(\.title) == ["Other", "alpha", "beta"])
     #expect(Set(lanes[2].sessions.map(\.id)) == [made.id, external.id])
     let fullName = MergeBoard.repoLanes(
-      sessions, labels: RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true))
+      sessions, labels: RepoLabels.labels(sessions, fullName: true))
     #expect(fullName.map(\.title) == ["Other", "acme/alpha", "acme/beta"])
     #expect(Set(fullName[2].sessions.map(\.id)) == [made.id, external.id])
   }

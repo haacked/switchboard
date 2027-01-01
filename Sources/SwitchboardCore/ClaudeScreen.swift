@@ -252,11 +252,12 @@ public enum ClaudeScreen {
   }
 
   /// Whether a paste, which ends with Enter, may go to the screen that `capture-pane -e -J` captured: the prompt
-  /// box holds no typed text. In a launch that follows a move to another account, the screen must also show at
-  /// most one part of the account dialog, because Enter picks that dialog's highlighted item. sbd starts no paste
-  /// in such a launch until its own checks found claude past the dialog, and those wait out one part.
-  public static func takesPaste(_ coloredScreen: String, launchFollowsMove: Bool) -> Bool {
-    promptIsEmpty(coloredScreen) && !(launchFollowsMove && accountDialogParts(coloredScreen) > 1)
+  /// box holds no typed text. In a launch that can show the account dialog, the screen must also show at most one
+  /// part of that dialog, because Enter picks its highlighted item. After a move, sbd starts no paste until its own
+  /// checks found claude past the dialog, and those wait out one part. On a host, this is the only check while no
+  /// card is open.
+  public static func takesPaste(_ coloredScreen: String, canShowAccountDialog: Bool) -> Bool {
+    promptIsEmpty(coloredScreen) && !(canShowAccountDialog && accountDialogParts(coloredScreen) > 1)
   }
 
   /// What the account dialog shows: the account that started the session,
@@ -681,6 +682,7 @@ public struct TrustDialog: Equatable, Sendable {
 /// The second miss keeps a card through a redraw, such as when a terminal
 /// attaches and resizes the pane. A card whose hook is open stays until a
 /// check shows its dialog, because Claude Code may not have drawn it yet.
+/// Its misses don't count, so a hook that closes later starts a new run.
 public struct DialogWatch: Equatable, Sendable {
   struct Sighting: Equatable, Sendable {
     var seen = false
@@ -707,12 +709,12 @@ public struct DialogWatch: Equatable, Sendable {
       var s = sightings[card.id] ?? Sighting()
       if mayShow {
         s = Sighting(seen: true, misses: 0)
-      } else if dialog != nil, !claimed {
+      } else if dialog != nil && !claimed || !s.seen && !card.hookClosed {
         s.misses = 0
       } else {
         s.misses += 1
       }
-      if s.misses >= 2 && (s.seen || card.hookClosed) {
+      if s.misses >= 2 {
         left.append(card.id)
       } else {
         next[card.id] = s

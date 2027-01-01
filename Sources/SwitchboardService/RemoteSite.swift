@@ -500,6 +500,20 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
     """#
 
+  /// The folder in a session's launcher folder on a host that shows that claude may have had the first prompt, or that
+  /// sbd was about to queue it. It outlives the host's tmux server and its panes.
+  static let firstPromptFolder = "first-prompt"
+
+  /// The line of a remote session's `claude.sh` that makes `firstPromptFolder` before claude gets the first prompt. When
+  /// it can't, the shell exits and claude doesn't run. `mkdir` fails for a folder that exists, so at most one launch
+  /// gives claude the prompt, also when the host runs a launch late that sbd got no answer to. A missing folder shows
+  /// that claude never got the prompt. The exception to both is a host that lost power before the folder reached its
+  /// disk. The line runs in the shells that `launcherPreamble` names. `command` skips an alias of a login shell.
+  static let firstPromptLine = #"""
+    command mkdir "$SB_HOME/sessions/$SB_SESSION_ID/\#(firstPromptFolder)" || exit 1
+
+    """#
+
   /// Writes the shim, the hook settings, and the `sb` wrapper when their text differs and sets their modes, then
   /// removes a socket file that an earlier forward left at `sbd.sock`. `$1` is the box's folder, `$2` the shim, `$3`
   /// the settings, and `$4` the wrapper. It exits 1, and writes nothing, when the box's folder or its `bin` is a link or not a
@@ -615,12 +629,14 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// `~` and `~/x` become the host's home. Any other `~name` throws, because sbd does not know that user's home.
   func expand(_ path: String) throws -> String {
     let home = try current().facts.home
-    if path == "~" { return home }
-    if path.hasPrefix("~/") { return home + path.dropFirst() }
-    if path.hasPrefix("~") {
-      throw APIError("\(path) names the home of another user on \(name). Use an absolute path, or one below ~/")
-    }
-    return path
+    try refuseOtherHome(path)
+    return path == "~" || path.hasPrefix("~/") ? home + path.dropFirst() : path
+  }
+
+  /// Refuses a `~name` path. It needs no answer from the host.
+  func refuseOtherHome(_ path: String) throws {
+    guard path.hasPrefix("~"), path != "~", !path.hasPrefix("~/") else { return }
+    throw APIError("\(path) names the home of another user on \(name). Use an absolute path, or one below ~/")
   }
 
   /// Runs `body` with a machine of the host. It returns `body`'s result only when setup ran on the link's
@@ -744,8 +760,9 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// Sends SIGTERM to `pid` only when a read taken in this call shows `pane` as the live Claude pane of a
   /// session, `pid` as that session's claude, and the claude program in its command, and the host finds `pid`
   /// still below the parent that the read showed in the command that sends the signal. It throws otherwise.
-  /// `HostUnread` means that sbd can't say whether the signal was sent.
-  func stopClaude(_ pid: Int, below pane: Int, program: String) throws {
+  /// `HostUnread` means that sbd can't say whether the signal was sent. It throws `HostCommandNotSent` and signals
+  /// nothing once `HostReadLimit.request` passed.
+  func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws {
     _ = try current()
     guard Service.namesPaneProcess(pid), Service.namesPaneProcess(pane) else {
       throw APIError("\(pid) below \(pane) names no claude process on \(name), so nothing was signalled")
@@ -758,6 +775,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
       guard let session = row.map({ String($0.key.dropLast("-claude".count)) }), read.claudePids[session] == pid,
         let process = read.processes.row(pid), Service.isClaude(read.processes.command(of: pid) ?? "", program: program)
       else { throw changed }
+      try HostReadLimit.request?.requireTimeToSend()
+      beforeSignal()
       let r = try machine.run(
         "/bin/sh", ["-c", Self.killScript, "sb", String(pid), String(process.ppid)], env: nil, input: nil,
         timeout: Self.commandSeconds)

@@ -12,7 +12,7 @@ extension SessionSummary {
   }
 }
 
-/// The marks of the sidebar's Operator row. They read `ChatMark` as a conversation's row does, so the row shows Needs
+/// The marks of the Chats list's Operator row. They read `ChatMark` as a conversation's row does, so the row shows Needs
 /// you only for a card, an open prompt, or a blocked claude, and never because the chat is idle or new.
 struct OperatorRowMarks: Equatable {
   /// The progress mark during a turn, or the orange mark while something waits on the user.

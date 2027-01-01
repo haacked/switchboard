@@ -1,73 +1,99 @@
 import SwiftUI
 import SwitchboardCore
 
+/// The Inbox beside its list: the notices, and the current item or the empty state.
 struct InboxView: View {
   @EnvironmentObject var model: BoardModel
 
   var body: some View {
     VStack(spacing: 0) {
-      if !model.planProposals.isEmpty {
-        PlanProposalList(proposals: model.planProposals)
-          .appSurface(Surface.list)
-        Divider()
+      InboxNotices()
+      if model.inboxIsEmpty {
+        InboxEmptyView().frame(maxHeight: .infinity)
+      } else {
+        InboxDetail()
       }
-      let gone = model.goneSessionDrafts
-      if !gone.isEmpty {
-        KeptDraftsStrip(drafts: gone)
-          .appSurface(Surface.list)
-        Divider()
-      }
-      sessions
     }
   }
+}
 
-  @ViewBuilder
-  private var sessions: some View {
-    if model.triage.isEmpty && model.currentInboxItem == nil {
-      let hidden = model.hiddenNeedingYou
-      let hiddenKept = model.hiddenKeptText
-      let scope = model.filter.scope
-      ContentUnavailableView {
-        Label(emptyTitle, systemImage: "checkmark.circle")
-      } description: {
-        Text(Self.emptyMessage(hiddenNeedingYou: hidden, hiddenKeptText: hiddenKept, scope: scope))
-      } actions: {
-        if hidden > 0 || hiddenKept > 0 { Button("Show All") { model.showAll() } }
-        Button("Show Board") { model.show(.board) }
+extension BoardModel {
+  /// True when the Inbox lists nothing and shows no item that left the list.
+  var inboxIsEmpty: Bool { triage.isEmpty && currentInboxItem == nil }
+
+  fileprivate var inboxEmptyTitle: String {
+    InboxEmptyView.emptyTitle(
+      hiddenNeedingYou: hiddenNeedingYou, hiddenKeptText: hiddenKeptText, scope: filter.scope,
+      hasPlanProposals: !planProposals.isEmpty)
+  }
+}
+
+/// The project chats' plan proposals, and the text that the user typed for sessions that are gone.
+struct InboxNotices: View {
+  @EnvironmentObject var model: BoardModel
+
+  var body: some View {
+    if !model.planProposals.isEmpty {
+      PlanProposalList(proposals: model.planProposals)
+        .appSurface(Surface.list)
+      Divider()
+    }
+    let gone = model.goneSessionDrafts
+    if !gone.isEmpty {
+      KeptDraftsStrip(drafts: gone)
+        .appSurface(Surface.list)
+      Divider()
+    }
+  }
+}
+
+/// The Inbox's items. The list stays mounted while it is empty. A new list would take the focus from the detail's
+/// message field when an item arrives, and ⌘L would have no list to focus.
+struct InboxList: View {
+  let repos: [String: String]
+
+  var body: some View {
+    TriageList(repos: repos).appSurface(Surface.shell)
+  }
+}
+
+/// The current Inbox item.
+struct InboxDetail: View {
+  @EnvironmentObject var model: BoardModel
+
+  var body: some View {
+    if let id = model.currentInboxItem, let session = model.sessions.first(where: { $0.id == id }) {
+      VStack(spacing: 0) {
+        // The detail keeps an answered item while Claude works on it, so the banner says that it left the list.
+        if model.leftInboxItem != nil {
+          LeftInboxBanner(session: session, hasNext: !model.triage.isEmpty)
+            .appSurface(Surface.detail)
+          Divider()
+        }
+        TriageDetail(session: session).id(session.id)
       }
     } else {
-      ListDetailSplit(widthKey: "listWidth.inbox") {
-        // The list stays mounted under the empty state. A new list would take the focus from the detail's message
-        // field when an item arrives, and ⌘L would have no list to focus.
-        TriageList()
-          .appSurface(Surface.list)
-          .overlay {
-            if model.inboxRows.isEmpty {
-              ContentUnavailableView(emptyTitle, systemImage: "checkmark.circle")
-            }
-          }
-      } detail: {
-        if let id = model.currentInboxItem, let session = model.sessions.first(where: { $0.id == id }) {
-          VStack(spacing: 0) {
-            // The detail keeps an answered item while Claude works on it, so the banner says that it left the list.
-            if model.leftInboxItem != nil {
-              LeftInboxBanner(session: session, hasNext: !model.triage.isEmpty)
-                .appSurface(Surface.detail)
-              Divider()
-            }
-            TriageDetail(session: session).id(session.id)
-          }
-        } else {
-          ContentUnavailableView("Select an item", systemImage: "tray")
-        }
-      }
+      ContentUnavailableView("Select an item", systemImage: "tray")
     }
   }
+}
 
-  private var emptyTitle: String {
-    Self.emptyTitle(
-      hiddenNeedingYou: model.hiddenNeedingYou, hiddenKeptText: model.hiddenKeptText, scope: model.filter.scope,
-      hasPlanProposals: !model.planProposals.isEmpty)
+/// What the Inbox shows when `BoardModel.inboxIsEmpty` is true.
+struct InboxEmptyView: View {
+  @EnvironmentObject var model: BoardModel
+
+  var body: some View {
+    let hidden = model.hiddenNeedingYou
+    let hiddenKept = model.hiddenKeptText
+    let scope = model.filter.scope
+    ContentUnavailableView {
+      Label(model.inboxEmptyTitle, systemImage: "checkmark.circle")
+    } description: {
+      Text(Self.emptyMessage(hiddenNeedingYou: hidden, hiddenKeptText: hiddenKept, scope: scope))
+    } actions: {
+      if hidden > 0 || hiddenKept > 0 { Button("Show All") { model.showAll() } }
+      Button("Show Board") { model.show(.board) }
+    }
   }
 
   /// The empty Inbox's title. It adds "in these orgs", "in these projects", or "in these orgs and projects" when the
@@ -110,12 +136,13 @@ struct TriageList: View {
   @EnvironmentObject var model: BoardModel
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @FocusState private var focused: Bool
+  /// The repo label of each session.
+  let repos: [String: String]
 
   var body: some View {
     let items = model.triage
     let kept = model.keptTextSessions
     let current = model.currentInboxItem
-    let repos = model.repoLabels
     ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 2) {
@@ -139,6 +166,12 @@ struct TriageList: View {
       } open: {
         model.focusTerminal()
       }
+      .overlay {
+        // With no item left to show, the detail says that the Inbox is empty.
+        if items.isEmpty, kept.isEmpty, current != nil {
+          ContentUnavailableView(model.inboxEmptyTitle, systemImage: "checkmark.circle")
+        }
+      }
       .onChange(of: model.inboxJumps, initial: true) {
         // The rows have no layout yet when the Inbox replaces the Board. A scroll
         // right away often does nothing, so this waits 0.3 s.
@@ -151,6 +184,7 @@ struct TriageList: View {
 
   private func row(_ s: SessionSummary, current: String?, repos: [String: String], title: String? = nil) -> some View {
     TriageRow(session: s, repo: repos[s.id], current: s.id == current, title: title).id(s.id)
+      .clickAnchor("inbox-row-\(s.id)")
       .simultaneousGesture(TapGesture().onEnded { focused = true })
   }
 }
@@ -170,76 +204,34 @@ struct TriageRow: View {
         .help(session.state.title)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
-        InlineText(plain: title ?? session.inboxTitle, links: false).fontWeight(.medium).lineLimit(2)
-        HStack(spacing: Spacing.xSmall) {
-          HostBadge(session: session)
-          if let group = Self.groupLabel(for: session) {
-            // The caption beside the chip truncates first.
-            GroupChip(name: group).layoutPriority(1)
+        InlineText(plain: title ?? session.rowTitle, links: false).fontWeight(.medium).lineLimit(2)
+        HStack(spacing: 6) {
+          HStack(spacing: 6) {
+            HostBadge(session: session)
+            Text(verbatim: [repo, model.inboxName(session)].compactMap { $0 }.joined(separator: " · "))
+              .secondaryCaption().lineLimit(1)
           }
-          Text(
-            [repo, model.inboxName(session), ago(session.since)]
-              .compactMap { $0 }.joined(separator: " · ")
-          )
-          .secondaryCaption()
-          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          if session.hasNewReply { NewReplyMark() }
+          PRMark(session: session)
+          if session.pr == nil { IssueBadge(session: session) }
+          Text(ago(session.since)).secondaryCaption().monospacedDigit().fixedSize()
         }
       }
-      Spacer(minLength: 0)
-      if session.hasNewReply { NewReplyMark() }
-      IssueBadge(session: session)
       NotesButton(session: session)
     }
+    // The marks' colors are not readable on the current row's background.
+    .environment(\.backgroundProminence, current ? .increased : .standard)
     .listRowChrome(current: current, highlighted: session.isHighlighted)
     .hoverCard(session, activeAccount: model.activeAccountFolder, card: model.hoverCard)
     .onTapGesture { model.inboxFocus = session.id }
     .contextMenu { SessionMenuItems(session: session) }
     .accessibilityElement(children: .combine)
+    // Otherwise a press in VoiceOver follows the first link in the row.
+    .accessibilityAction { model.inboxFocus = session.id }
     .accessibilityValue(session.state.title)
     .highlightAccessibility(session.isHighlighted)
     .accessibilityAddTraits(current ? .isSelected : [])
-  }
-
-  /// The name of the session's group, or nil when the session has no group or is not a work session. A group chat's
-  /// name already names its group.
-  static func groupLabel(for session: SessionSummary) -> String? {
-    guard session.kind == .work, let name = session.groupName, !name.isEmpty else { return nil }
-    return name
-  }
-}
-
-/// A group's name in a gray capsule on an Inbox row. A long name truncates at `maxTextWidth`, or sooner in a narrow
-/// row.
-struct GroupChip: View {
-  static let maxTextWidth: CGFloat = 140
-  let name: String
-
-  var body: some View {
-    ShrinkingCapLayout(limit: Self.maxTextWidth) {
-      Text(verbatim: name).lineLimit(1).truncationMode(.tail)
-    }
-    .grayPill()
-    .help("Project: \(name)")
-    .accessibilityLabel("Project \(name)")
-  }
-}
-
-/// Sizes its one child to the narrowest of the child's natural width, `limit`, and the width its parent proposes.
-/// `frame(maxWidth:)` would instead take the whole proposed width up to `limit`, so a short name would sit in a wide
-/// capsule.
-private struct ShrinkingCapLayout: Layout {
-  let limit: CGFloat
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    guard let child = subviews.first else { return .zero }
-    let natural = child.sizeThatFits(.unspecified)
-    let width = min(limit, proposal.width ?? .infinity)
-    if natural.width <= width { return natural }
-    return child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
-  }
-
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
   }
 }
 

@@ -30,6 +30,8 @@ private func cliArgs(_ more: [String: JSON] = [:], without: Set<String> = []) ->
 
 private func words(_ items: [String]) -> JSON { .array(items.map(JSON.string)) }
 
+private func manyWords(_ count: Int) -> [String] { Array(repeating: "w", count: count) }
+
 private func base64(_ data: Data) -> JSON { .string(data.base64EncodedString()) }
 
 /// Each shape that `HostCLIRequest.parse` refuses, by name. The shapes are built on demand, because some hold
@@ -51,7 +53,13 @@ private func refusedShape(_ name: String) -> JSON {
   case "argv holds an object": return cliArgs(["argv": ["ls", ["a": "b"]]])
   case "a NUL in a word": return cliArgs(["argv": words(["send", "s1", "a\u{0}b"])])
   case "a NUL as a word": return cliArgs(["argv": words(["ls", "\u{0}"])])
-  case "1,001 words": return cliArgs(["argv": words(Array(repeating: "w", count: 1_001))])
+  case "1,001 words": return cliArgs(["argv": words(manyWords(1_001))])
+  case "1,001 words with --request-id=x": return cliArgs(["argv": words(manyWords(1_000) + ["--request-id=x"])])
+  case "1,003 words with --request-id": return cliArgs(["argv": words(manyWords(1_001) + ["--request-id", "r1"])])
+  case "1,003 words with --request-id as the value of --prompt":
+    return cliArgs(["argv": words(["new", "/repo", "--prompt", "--request-id"] + manyWords(999))])
+  case "1,005 words with --request-id twice":
+    return cliArgs(["argv": words(["--prompt", "--request-id"] + manyWords(1_001) + ["--request-id", "r1"])])
   case "1 MiB and 1 byte in one word": return cliArgs(["argv": words([String(repeating: "x", count: mib + 1)])])
   case "1 MiB and 1 byte across words":
     return cliArgs(["argv": words(["send", String(repeating: "x", count: mib + 1 - 4)])])
@@ -102,7 +110,10 @@ private func refusedShape(_ name: String) -> JSON {
 private let refusedShapes = [
   "args is an array", "args is a string", "args is null", "an env key", "an SB_HOME key", "a home key",
   "a host key", "no argv", "an empty argv", "argv is a string", "argv holds a number", "argv holds null",
-  "argv holds an object", "a NUL in a word", "a NUL as a word", "1,001 words", "1 MiB and 1 byte in one word",
+  "argv holds an object", "a NUL in a word", "a NUL as a word", "1,001 words",
+  "1,001 words with --request-id=x", "1,003 words with --request-id",
+  "1,003 words with --request-id as the value of --prompt", "1,005 words with --request-id twice",
+  "1 MiB and 1 byte in one word",
   "1 MiB and 1 byte across words", "1 MiB and 2 bytes of two-byte characters", "no cwd", "a relative cwd",
   "an empty cwd", "a cwd that starts with ~", "a NUL in the cwd", "a newline in the cwd", "a cwd of 4,097 bytes",
   "a cwd of 4,097 bytes in two-byte characters", "a cwd that is a number", "a session with a slash",
@@ -118,7 +129,18 @@ private let refusedShapes = [
 /// Each shape at a limit that `HostCLIRequest.parse` takes, by name.
 private func takenShape(_ name: String) -> JSON {
   switch name {
-  case "1,000 words": return cliArgs(["argv": words(Array(repeating: "w", count: 1_000))])
+  case "1,000 words": return cliArgs(["argv": words(manyWords(1_000))])
+  // The shim's hint tells the user to add the flag and its id to a command that sbd took.
+  case "1,002 words with --request-id": return cliArgs(["argv": words(manyWords(1_000) + ["--request-id", "r1"])])
+  case "1,002 words that start with --request-id":
+    return cliArgs(["argv": words(["--request-id", "r1"] + manyWords(1_000))])
+  // `sb` reads the word as the prompt, picks an id, and tells the user to add the flag and that id.
+  case "1,002 words with --request-id as the value of --prompt":
+    return cliArgs(["argv": words(["new", "/repo", "--prompt", "--request-id"] + manyWords(998))])
+  case "1,004 words with --request-id as the value of --prompt and as the flag":
+    return cliArgs([
+      "argv": words(["new", "/repo", "--prompt", "--request-id"] + manyWords(998) + ["--request-id", "r1"])
+    ])
   case "1 MiB in one word": return cliArgs(["argv": words([String(repeating: "x", count: mib)])])
   case "a cwd of 4,096 bytes": return cliArgs(["cwd": .string("/" + String(repeating: "x", count: 4_095))])
   case "a session of 64 bytes": return cliArgs(["session": .string(String(repeating: "a", count: 64))])
@@ -131,7 +153,10 @@ private func takenShape(_ name: String) -> JSON {
 }
 
 private let takenShapes = [
-  "1,000 words", "1 MiB in one word", "a cwd of 4,096 bytes", "a session of 64 bytes",
+  "1,000 words", "1,002 words with --request-id", "1,002 words that start with --request-id",
+  "1,002 words with --request-id as the value of --prompt",
+  "1,004 words with --request-id as the value of --prompt and as the flag", "1 MiB in one word",
+  "a cwd of 4,096 bytes", "a session of 64 bytes",
   "a session of every allowed kind of character", "a claudecode of 16 bytes", "stdin of 16 MiB", "empty stdin",
 ]
 
@@ -449,6 +474,7 @@ private let standInScript = #"""
   case $mode in
   args) for a in "$@"; do printf '[%s]' "$a"; done ;;
   status) printf out; printf err >&2; exit "$1" ;;
+  crash) ulimit -c 0; printf before; printf before-err >&2; kill -"$1" $$ ;;
   printed71) printf out; exit 71 ;;
   stdout) exec /usr/bin/head -c "$1" /dev/zero ;;
   stderr) exec /usr/bin/head -c "$1" /dev/zero >&2 ;;
@@ -497,12 +523,14 @@ extension HostCLIRunner {
 @Suite struct HostCLIRunnerTests {
   // MARK: What reaches the program
 
-  @Test(.timeLimit(.minutes(1)))
-  func theProgramsOutputAndExitStatusComeBackAsTheyWere() throws {
+  /// A program can exit with the status that a shell gives a signal's death.
+  @Test(.timeLimit(.minutes(1)), arguments: [0, 1, 3, 139])
+  func theProgramsOutputAndExitStatusComeBackAsTheyWere(status: Int32) throws {
     try withStandIn { _, program in
-      let output = try HostCLIRunner(program: program).standIn("status", ["3"])
+      let output = try HostCLIRunner(program: program).standIn("status", [String(status)])
 
-      #expect(output.status == 3)
+      #expect(output.status == status)
+      #expect(!output.interrupted)
       #expect(text(output.stdout) == "out")
       #expect(text(output.stderr) == "err")
     }
@@ -570,6 +598,7 @@ extension HostCLIRunner {
 
       let seconds = Date().timeIntervalSince(started)
       #expect(output.status == 1)
+      #expect(output.interrupted)
       #expect(seconds >= 0.4 && seconds < 5, "the run took \(seconds) s")
       #expect(text(output.stdout) == "before")
       #expect(text(output.stderr).hasPrefix("before-err"))
@@ -587,6 +616,7 @@ extension HostCLIRunner {
 
       let seconds = Date().timeIntervalSince(started)
       #expect(output.status == 1)
+      #expect(output.interrupted)
       #expect(seconds >= 2.3 && seconds < 8, "the run took \(seconds) s")
       #expect(text(output.stdout) == "before")
       #expect(!output.stderr.isEmpty, "the runner added no reason to stderr")
@@ -605,6 +635,7 @@ extension HostCLIRunner {
 
       let seconds = Date().timeIntervalSince(started)
       #expect(output.status == 1)
+      #expect(output.interrupted)
       #expect(seconds >= 0.3 && seconds < 4, "the run took \(seconds) s")
       #expect(text(output.stdout) == "before")
       #expect(text(output.stderr).hasPrefix("before-err"))
@@ -630,10 +661,25 @@ extension HostCLIRunner {
       let output = try HostCLIRunner(program: program, deadline: 30).standIn(stream, [String(16 * mib + 1)])
 
       #expect(output.status == 1)
+      #expect(output.interrupted)
       #expect(output.stdout.count <= 16 * mib)
       // The reason follows what the program wrote to stderr.
       #expect(output.stderr.count < 16 * mib + 4_096)
       #expect(!output.stderr.isEmpty, "the runner added no reason to stderr")
+    }
+  }
+
+  // MARK: A signal that sbd did not send
+
+  @Test(.timeLimit(.minutes(1)), arguments: [SIGSEGV, SIGKILL, SIGTERM])
+  func aProgramThatASignalEndedIsInterruptedAndStderrNamesTheSignal(signal: Int32) throws {
+    try withStandIn { _, program in
+      let output = try HostCLIRunner(program: program).standIn("crash", [String(signal)])
+
+      #expect(output.status == 128 + signal)
+      #expect(output.interrupted)
+      #expect(text(output.stdout) == "before")
+      #expect(text(output.stderr) == "before-err\nsb: a signal (\(signal)) ended sb for mini\n")
     }
   }
 

@@ -2,7 +2,7 @@ import AppKit
 import SwiftTerm
 import SwitchboardCore
 
-/// The colors of a SwiftTerm pane in one appearance. The initializer resolves the system colors to fixed
+/// The colors of a SwiftTerm pane in one appearance. The initializer resolves its colors to fixed
 /// sRGB values. SwiftTerm copies the foreground and background into the terminal as RGB when the view sets
 /// them. Programs read that copy when they ask the terminal for its colors.
 struct TerminalTheme {
@@ -15,7 +15,7 @@ struct TerminalTheme {
   init(appearance: NSAppearance) {
     var colors: [NSColor] = []
     appearance.performAsCurrentDrawingAppearance {
-      colors = [NSColor.textColor, .textBackgroundColor, .selectedTextBackgroundColor].map {
+      colors = [NSColor(Ink.primary), NSColor(Surface.terminal), .selectedTextBackgroundColor].map {
         $0.usingColorSpace(.sRGB) ?? $0
       }
     }
@@ -39,16 +39,16 @@ struct TerminalTheme {
     view.updateColorScheme(scheme)
   }
 
-  // Both palettes start from GitHub's Primer terminal colors. The light palette darkens some of them so that
-  // every color except bright white reaches 4.5:1 against white.
+  // The hues are those of GitHub's Primer terminal colors. Every color reaches 4.5:1 on `Surface.terminal`, except
+  // bright white in light and black in dark, which programs use as background colors.
   private static let light = palette([
-    0x24292f, 0xc4261d, 0x116329, 0x7a5200, 0x0550ae, 0x8231a8, 0x0b6e78, 0x6e7781,
-    0x57606a, 0xa40e26, 0x1a7f37, 0x8a5d00, 0x0969da, 0xa230b4, 0x1b7c83, 0x8c959f,
+    0x24292f, 0xb3231a, 0x116329, 0x7a5200, 0x0550ae, 0x7a2e9e, 0x0b6e78, 0x626b7c,
+    0x50586a, 0xc4261d, 0x1a7f37, 0x8a5d00, 0x0969da, 0xa230b4, 0x1b7c83, 0x8c959f,
   ])
 
   private static let dark = palette([
-    0x484f58, 0xff7b72, 0x3fb950, 0xd29922, 0x58a6ff, 0xbc8cff, 0x39c5cf, 0xb1bac4,
-    0x6e7681, 0xffa198, 0x56d364, 0xe3b341, 0x79c0ff, 0xd2a8ff, 0x56d4dd, 0xffffff,
+    0x3d4656, 0xff8f86, 0x5fd083, 0xd9b04a, 0x86b4ff, 0xcba4f7, 0x4fcbd6, 0xadb5c4,
+    0x929bad, 0xffb3ac, 0x86e3a2, 0xf2d57e, 0xabcbff, 0xdfc4ff, 0x84e0e8, 0xffffff,
   ])
 
   private static func palette(_ rgb: [UInt32]) -> [SwiftTerm.Color] {
@@ -70,6 +70,16 @@ final class ThemedTerminalView: LocalProcessTerminalView {
   var passed: (HeldInput.Key) -> Void = { _ in }
   /// The clipboard's text, which `paste` gives to a hold, or to the program and to `passed`. Tests replace it.
   var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
+
+  /// A drawing over the rows must not cover a selection. Select All and a double-click change the selection without
+  /// output or a drag, so nothing else refreshes the overlay.
+  nonisolated override func selectionChanged(source: SwiftTerm.Terminal) {
+    super.selectionChanged(source: source)
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      PaddedTerminalView.containing(self)?.copyOverlay?.scheduleRefresh()
+    }
+  }
 
   /// Input methods, dictation, and the character viewer call this without a key event.
   override func insertText(_ string: Any, replacementRange: NSRange) {
@@ -184,6 +194,7 @@ final class ThemedTerminalView: LocalProcessTerminalView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    lineSpacing = TerminalFont.lineHeight
     TerminalTheme(appearance: effectiveAppearance).apply(to: self)
     // Programs choose truecolor text for either a light or a dark background. A Claude Code theme set to
     // dark, for example, sends light text that is unreadable on a light pane. SwiftTerm lightens or darkens

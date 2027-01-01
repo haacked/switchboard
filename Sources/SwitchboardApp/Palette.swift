@@ -18,10 +18,14 @@ extension Color {
 
 /// The colors behind text.
 enum Surface {
-  /// The sidebar and the Inbox's list.
+  /// The window behind the rail, the list column, and the detail's sheet.
+  static let shell = Color(light: 0xe3e6ec, dark: 0x0e1218)
+  /// The list of a view that splits its own detail, such as Issues.
   static let list = Color(light: 0xeef0f4, dark: 0x141923)
   /// The session header and the Inbox's detail.
   static let detail = Color(light: 0xffffff, dark: 0x1b212c)
+  /// A terminal pane.
+  static let terminal = Color(light: 0xf7f8fa, dark: 0x12161e)
   /// A gray badge.
   static let chip = Color(light: 0xdfe3ea, dark: 0x262e3c)
   /// A divider between two parts of a surface.
@@ -38,6 +42,8 @@ enum Ink {
   static let secondary = Color(light: 0x50586a, dark: 0xadb5c4)
   static let tertiary = Color(light: 0x5f6778, dark: 0x929bad)
   static let onAccent = Color(light: 0xffffff, dark: 0x0e1522)
+  /// Text on `Hue.orange`.
+  static let onOrange = Color(light: 0x251500, dark: 0x251500)
   /// Text on the system's emphasized selection color, which a selected Board card draws.
   static let onEmphasizedSelection = Color(nsColor: .alternateSelectedControlTextColor)
 }
@@ -99,19 +105,6 @@ extension AttentionState {
     case .canContinue: Hue.blueBackground
     case .working: Hue.purpleBackground
     case .readyForReview, .waiting, .done, .stale, .notStarted: Surface.chip
-    }
-  }
-}
-
-extension PRStatus {
-  /// Review states are blue, not orange, because orange is the Needs you color.
-  var color: Color {
-    switch self {
-    case .approved: Hue.greenText
-    case .changesRequested: ProblemTone.failed.text
-    case .reviewRequired, .notApproved: Hue.blue
-    case .merged: Hue.purple
-    case .draft, .closed: Hue.gray
     }
   }
 }

@@ -840,7 +840,7 @@ extension SelfDrivingHarness {
 }
 
 /// A call of an op on a global queue, for a call that the fake holds.
-private final class BackgroundCall: Sendable {
+final class BackgroundCall: Sendable {
   private let outcome = OSAllocatedUnfairLock<String?>(initialState: nil)
   private let done = DispatchSemaphore(value: 0)
 
@@ -2317,14 +2317,12 @@ private final class BackgroundCall: Sendable {
 
 /// The workspace of the harness's devbox while it runs.
 private let running = Instance.coderWorkspace("running")
-private let onDevbox: [String: JSON] = ["host": .string(Instance.hogliHostName)]
+private let onDevbox = Instance.onDevbox
 private let takesOver: [String: JSON] = ["takeoverClaimId": .string(otherClaimId)]
 
 extension SelfDrivingHarness {
-  var boxCheckout: String { "\(sbd.boxHome)/sb-box-repo" }
-
   /// The folder of the report's worktree on the box.
-  var boxWorktree: String { "\(sbd.boxHome)/worktrees/sb-box-repo/\(reportBranch)" }
+  var boxWorktree: String { sbd.boxWorktree(reportBranch) }
 
   /// Sends a start that sbd must refuse before it claims anything, and returns the refusal. With `takeover`,
   /// Grace holds the report and the start names her claim. `what` names the case in a failure.
@@ -2351,12 +2349,6 @@ extension SelfDrivingHarness {
     _ extra: [String: JSON], _ what: String, sourceLocation: SourceLocation = #_sourceLocation
   ) throws -> [String] {
     try [false, true].map { try refusal(extra, takeover: $0, what, sourceLocation: sourceLocation) }
-  }
-
-  /// Gives a start of the box that a request asked for time to run hogli, which runs after sbd answered.
-  func passBoxTicks() throws {
-    for _ in 0..<3 { try sbd.advanceClock(31_000) }
-    Thread.sleep(forTimeInterval: Instance.timeoutScale)
   }
 
   /// Starts the report with `extra` and returns the call once sbd holds the claim and waits before the session.
@@ -2388,7 +2380,7 @@ extension SelfDrivingHarness {
     #expect(real(s.cwd) == real(h.boxWorktree), "\(s.cwd)")
     #expect(
       real(try h.sbd.git(s.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-        == real("\(h.boxCheckout)/.git"))
+        == real("\(h.sbd.boxCheckout)/.git"))
     let onMac = (try? FileManager.default.contentsOfDirectory(atPath: "\(h.sbd.home.path)/worktrees")) ?? []
     #expect(onMac.isEmpty, "this Mac's worktree root holds \(onMac)")
     #expect(h.fake.claimCalls.map(\.args) == [["id": .string(reportId)]])
@@ -2493,7 +2485,7 @@ extension SelfDrivingHarness {
       devbox: Instance.coderWorkspace("stopped", build: 2), host: ["autoStart": false], connecting: false)
 
     let texts = try h.refusals(onDevbox, "autoStart off")
-    try h.passBoxTicks()
+    try h.sbd.passBoxTicks()
 
     for text in texts { #expect(text.contains("sb host connect \(Instance.hogliHostName)"), "\(text)") }
     #expect(h.sbd.hogliLog().isEmpty)
@@ -2541,7 +2533,7 @@ extension SelfDrivingHarness {
 
   /// A git on the box that its timeout ended prints nothing, which must read neither as the right remote nor as a free
   /// branch. sbd stops reading a repository whose git timed out, so each command gets its own sbd.
-  @Test(arguments: ["remote -v", "rev-parse --verify --quiet", "worktree list"])
+  @Test(arguments: ["remote -v", "rev-parse --verify --quiet", "worktree list", "update-ref"])
   func aCheckThatTimesOutSendsNoClaim(_ command: String) throws {
     let h = try SelfDrivingHarness(devbox: running) { try $0.installBoxGit() }
     try h.sbd.endBoxGit(command)
@@ -2606,20 +2598,51 @@ extension SelfDrivingHarness {
       try h.setRepoSlug(slug)
       _ = try h.refusals(onDevbox, "the slug \(slug ?? "nil")")
     }
-    try h.passBoxTicks()
+    try h.sbd.passBoxTicks()
 
     #expect(h.sbd.hogliLog().isEmpty)
     #expect(h.sbd.coderStatus(Instance.hogliWorkspace) == "stopped")
   }
 
+  /// Linux takes at most 131,071 bytes of prompt as one argument, so claude couldn't start after the claim.
+  @Test func aFirstPromptTooLongForTheDevboxSendsNoClaim() throws {
+    let long = String(repeating: "x", count: 131_072)
+    let h = try SelfDrivingHarness(
+      devbox: running, config: ["issues": ["presets": [["name": "long", "prompt": .string(long)]]]])
+
+    for text in try h.refusals(onDevbox, "a long prompt") {
+      #expect(text.contains("the preset long gives this report"), "\(text)")
+      #expect(text.contains("at most 131071"), "\(text)")
+    }
+  }
+
   @Test func aBranchOrAWorktreeFolderOnTheDevboxSendsNoClaim() throws {
     let h = try SelfDrivingHarness(devbox: running)
 
-    try Repos.git(h.boxCheckout, "branch", reportBranch)
+    try Repos.git(h.sbd.boxCheckout, "branch", reportBranch)
     for text in try h.refusals(onDevbox, "a taken branch") { #expect(text.contains(reportBranch), "\(text)") }
-    try Repos.git(h.boxCheckout, "branch", "-D", reportBranch)
+    try Repos.git(h.sbd.boxCheckout, "branch", "-D", reportBranch)
+    try Repos.git(h.sbd.boxCheckout, "branch", "robin")
+    for text in try h.refusals(onDevbox, "a branch that blocks the report's") {
+      #expect(text.contains("git can't make the branch \(reportBranch)"), "\(text)")
+    }
+    try Repos.git(h.sbd.boxCheckout, "branch", "-D", "robin")
     try FileManager.default.createDirectory(atPath: h.boxWorktree, withIntermediateDirectories: true)
     _ = try h.refusals(onDevbox, "a taken worktree folder")
+  }
+
+  /// sbd doesn't know another user's home, whatever the box answers.
+  @Test func aFolderInAnotherUsersHomeSendsNoClaimAndStartsNoBox() throws {
+    let h = try SelfDrivingHarness(
+      devbox: Instance.coderWorkspace("stopped", build: 2), host: ["repos": ["PostHog/posthog": "~bob/posthog"]],
+      connecting: false)
+
+    for text in try h.refusals(onDevbox, "another user's home") {
+      #expect(text.contains("names the home of another user"), "\(text)")
+    }
+    try h.sbd.passBoxTicks()
+
+    #expect(h.sbd.hogliLog().isEmpty)
   }
 
   /// The devbox's checkout decides whether the branch is free, and this Mac's doesn't.
@@ -2661,7 +2684,7 @@ extension SelfDrivingHarness {
     let project = try h.sbd.codexProject()
 
     let texts = try h.refusals(onDevbox.merging(["group": .string(project.id)]) { $1 }, "a Codex project")
-    try h.passBoxTicks()
+    try h.sbd.passBoxTicks()
 
     for text in texts { #expect(text.contains(project.name) && !text.contains("is starting"), "\(text)") }
     #expect(h.sbd.hogliLog().isEmpty)
@@ -2678,7 +2701,7 @@ extension SelfDrivingHarness {
     let plain = try h.start(reportId, onDevbox)
     let stale = try h.start(
       reportId, onDevbox.merging(["takeoverClaimId": "9f000000-0000-4000-8000-0000000000cc"]) { $1 })
-    try h.passBoxTicks()
+    try h.sbd.passBoxTicks()
 
     for answer in [plain, stale] {
       #expect(answer.started == nil)

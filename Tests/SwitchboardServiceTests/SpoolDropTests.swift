@@ -20,12 +20,13 @@ private let unreadable: [(name: String, bytes: Data)] = [
   ("an id that is not well formed", Data("{\"v\":1,\"id\":\"12-1-zz\",\"session\":\"s1\",\"payload\":{}}\n".utf8)),
   ("no session", Data("{\"v\":1,\"id\":\"\(spoolEventId(2))\",\"payload\":{}}\n".utf8)),
   ("bytes that are not UTF-8", Data([0xff, 0xfe, 0x7b, 0x0a])),
+  ("arrays nested too deeply for Python", Data((String(repeating: "[", count: 100_000) + "\n").utf8)),
 ]
 
-/// `sb-shim spool-drop <bytes> <sha256>`, the destructive half of the spool cut. It takes the spool lock, checks
-/// that the file still starts with bytes of that hash, and rewrites the file without them. It refuses, and removes
-/// nothing, on a mismatch, an unreadable line inside the prefix, or any error. Each test asserts the exact bytes
-/// of the file afterwards.
+/// `sb-shim spool-drop <bytes> <sha256> 0 0`, the destructive half of the spool cut. It takes the spool lock, checks
+/// that the file still starts with bytes of that hash, and rewrites the file without them. It keeps a line that it
+/// can't read. It refuses, and removes nothing, on a mismatch or any error. Each test asserts the exact bytes of the
+/// file afterwards.
 @Suite struct SpoolDropTests {
   // MARK: The drop
 
@@ -110,7 +111,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
       let all = spoolLine(1) + spoolLine(2)
       try b.write(all)
 
-      let r = try b.drop(arguments: [String(spoolLine(1).count), spoolDigest(spoolLine(2))])
+      let r = try b.drop(
+        arguments: [String(spoolLine(1).count), spoolDigest(spoolLine(2))] + DropBench.noLines.arguments,
+        input: DropBench.noLines.input)
 
       #expect(r.status != 0)
       #expect(b.spool == all)
@@ -166,7 +169,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
       let all = spoolLine(1) + spoolLine(2) + spoolLine(3)
       try b.write(all)
 
-      let r = try b.drop(arguments: [String((spoolLine(1) + spoolLine(2)).count), spoolDigest(spoolLine(1))])
+      let r = try b.drop(
+        arguments: [String((spoolLine(1) + spoolLine(2)).count), spoolDigest(spoolLine(1))]
+          + DropBench.noLines.arguments, input: DropBench.noLines.input)
 
       #expect(r.status != 0)
       #expect(b.spool == all)
@@ -179,14 +184,15 @@ private let unreadable: [(name: String, bytes: Data)] = [
       let all = spoolLine(1) + spoolLine(2)
       try b.write(all)
 
-      let r = try b.drop(arguments: [String(spoolLine(1).count), hash])
+      let r = try b.drop(
+        arguments: [String(spoolLine(1).count), hash] + DropBench.noLines.arguments, input: DropBench.noLines.input)
 
       #expect(r.status != 0)
       #expect(b.spool == all)
     }
   }
 
-  // MARK: The prefix must be whole spool lines
+  // MARK: The prefix must be whole lines
 
   @Test(.timeLimit(.minutes(1)))
   func aZeroByteDropLeavesTheFileAsItWas() throws {
@@ -215,9 +221,10 @@ private let unreadable: [(name: String, bytes: Data)] = [
     }
   }
 
-  /// The hash is right, and the prefix holds a line that is not a spool line. sbd never recorded such a line.
+  /// The hash is right, and the prefix holds a line that is not a spool line. sbd never recorded such a line, so it
+  /// stays although sbd did not say so.
   @Test(.timeLimit(.minutes(1)), arguments: unreadable.indices)
-  func aPrefixThatHoldsAnUnreadableLineRemovesNothing(shape: Int) throws {
+  func anUnreadableLineOfThePrefixStaysAndTheShimNamesIt(shape: Int) throws {
     try withDropBench { b in
       let (name, bad) = unreadable[shape]
       let all = spoolLine(1) + bad + spoolLine(3)
@@ -225,8 +232,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
 
       let r = try b.drop(spoolLine(1) + bad)
 
-      #expect(r.status != 0, "\(name)")
-      #expect(b.spool == all, "\(name)")
+      #expect(r.status == 0, "\(name): \(r.stderr)")
+      #expect(r.stdout == "[1]", "\(name)")
+      #expect(b.spool == bad + spoolLine(3), "\(name)")
     }
   }
 
@@ -241,15 +249,16 @@ private let unreadable: [(name: String, bytes: Data)] = [
       "{\"v\":1,\"id\":\"01700000000000000002-4242-0002\",\"session\":\"s1\",\"payload\":[]}\n",
       "{\"v\":1,\"id\":\"٠١٧٠٠٠٠٠٠٠٠٠٠٠٠٠٠٠٠٠٠٢-4242-0002\",\"session\":\"s1\",\"payload\":{}}\n",
     ])
-  func aPrefixThatHoldsALineThatOnlyALooseReaderTakesRemovesNothing(bad: String) throws {
+  func aLineThatOnlyALooseReaderTakesStaysAndTheShimNamesIt(bad: String) throws {
     try withDropBench { b in
       let all = spoolLine(1) + Data(bad.utf8) + spoolLine(3)
       try b.write(all)
 
       let r = try b.drop(spoolLine(1) + Data(bad.utf8))
 
-      #expect(r.status != 0, "\(bad)")
-      #expect(b.spool == all, "\(bad)")
+      #expect(r.status == 0, "\(bad): \(r.stderr)")
+      #expect(r.stdout == "[1]", "\(bad)")
+      #expect(b.spool == Data(bad.utf8) + spoolLine(3), "\(bad)")
     }
   }
 
@@ -259,7 +268,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
       let all = spoolLine(1) + spoolLine(2)
       try b.write(all)
 
-      let r = try b.drop(arguments: [String(spoolLine(1).count), spoolDigest(spoolLine(1)).uppercased()])
+      let r = try b.drop(
+        arguments: [String(spoolLine(1).count), spoolDigest(spoolLine(1)).uppercased()] + DropBench.noLines.arguments,
+        input: DropBench.noLines.input)
 
       #expect(r.status != 0)
       #expect(b.spool == all)
@@ -314,8 +325,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
       try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
 
       let r = try runCommand(
-        b.python, [b.shim, "spool-drop", String(spoolLine(1).count), spoolDigest(spoolLine(1))],
-        env: ["PATH": "/usr/bin:/bin", "HOME": b.home, "SB_HOME": link], timeout: 30)
+        b.python,
+        [b.shim, "spool-drop", String(spoolLine(1).count), spoolDigest(spoolLine(1))] + DropBench.noLines.arguments,
+        env: ["PATH": "/usr/bin:/bin", "HOME": b.home, "SB_HOME": link], input: DropBench.noLines.input, timeout: 30)
 
       #expect(r.status != 0)
       #expect(FileManager.default.contents(atPath: "\(target)/spool.jsonl") == all)
@@ -330,8 +342,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
       try Data("keep\n".utf8).write(to: URL(fileURLWithPath: file))
 
       let r = try runCommand(
-        b.python, [b.shim, "spool-drop", String(spoolLine(1).count), spoolDigest(spoolLine(1))],
-        env: ["PATH": "/usr/bin:/bin", "HOME": b.home, "SB_HOME": file], timeout: 30)
+        b.python,
+        [b.shim, "spool-drop", String(spoolLine(1).count), spoolDigest(spoolLine(1))] + DropBench.noLines.arguments,
+        env: ["PATH": "/usr/bin:/bin", "HOME": b.home, "SB_HOME": file], input: DropBench.noLines.input, timeout: 30)
 
       #expect(r.status != 0)
       #expect(FileManager.default.contents(atPath: file) == Data("keep\n".utf8))
@@ -350,7 +363,8 @@ private let unreadable: [(name: String, bytes: Data)] = [
       let all = spoolLine(1) + spoolLine(2)
       try b.write(all)
 
-      let r = try b.drop(arguments: arguments)
+      let counts = arguments.count == 2 ? DropBench.noLines.arguments : []
+      let r = try b.drop(arguments: arguments + counts, input: DropBench.noLines.input)
 
       #expect(r.status != 0)
       #expect(b.spool == all)
@@ -363,10 +377,35 @@ private let unreadable: [(name: String, bytes: Data)] = [
       let all = spoolLine(1) + spoolLine(2)
       try b.write(all)
 
-      let r = try b.drop(arguments: ["-\(spoolLine(1).count)", spoolDigest(Data())])
+      let r = try b.drop(
+        arguments: ["-\(spoolLine(1).count)", spoolDigest(Data())] + DropBench.noLines.arguments,
+        input: DropBench.noLines.input)
 
       #expect(r.status != 0)
       #expect(b.spool == all)
+    }
+  }
+
+  /// The sbd of an earlier version sends two or three arguments, and reads exit 0 as a cut that took out every line
+  /// of the prefix. This shim keeps a line that it can't read, so it refuses that sbd.
+  @Test(.timeLimit(.minutes(1)), arguments: [[], ["0"], ["1"], ["0", "0", "0"]] as [[String]], [false, true])
+  func aRequestWithAnotherCountOfArgumentsRemovesNothing(counts: [String], unreadable: Bool) throws {
+    try withDropBench { b in
+      let prefix = spoolLine(1) + (unreadable ? Data("not json\n".utf8) : spoolLine(2))
+      try b.write(prefix + spoolLine(3))
+
+      let r = try b.drop(
+        arguments: [String(prefix.count), spoolDigest(prefix)] + counts,
+        input: Data((counts.first == "1" ? "[0]" : "[]").utf8))
+
+      #expect(r.status != 0)
+      #expect(r.stdout.isEmpty)
+      #expect(b.spool == prefix + spoolLine(3))
+
+      // The same file takes the four arguments, so the count of arguments is the only cause.
+      let valid = try b.drop(prefix)
+      #expect(valid.status == 0, "\(valid.stderr)")
+      #expect(b.spool == (unreadable ? Data("not json\n".utf8) : Data()) + spoolLine(3))
     }
   }
 
@@ -376,7 +415,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
       let all = spoolLine(1) + spoolLine(2)
       try b.write(all)
 
-      let r = try b.drop(arguments: [String(spoolLine(1).count), spoolDigest(spoolLine(1)), "--force"])
+      let r = try b.drop(
+        arguments: [String(spoolLine(1).count), spoolDigest(spoolLine(1))] + DropBench.noLines.arguments + ["--force"],
+        input: DropBench.noLines.input)
 
       #expect(r.status != 0)
       #expect(b.spool == all)
@@ -436,7 +477,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
       defer { close(lock) }
       try #require(flock(lock, LOCK_EX) == 0)
 
-      let drop = try b.start(["spool-drop", String(read.count), spoolDigest(read)])
+      let drop = try b.start(
+        ["spool-drop", String(read.count), spoolDigest(read)] + DropBench.noLines.arguments,
+        input: DropBench.noLines.input)
       let endedUnderTheLock = b.ended(drop, within: 1.5)
       let whileLocked = b.spool
       try b.append(spoolLine(3))
@@ -463,7 +506,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
       }
 
       var running = try markers.prefix(4).map(hook)
-      let drop = try b.start(["spool-drop", String(read.count), spoolDigest(read)])
+      let drop = try b.start(
+        ["spool-drop", String(read.count), spoolDigest(read)] + DropBench.noLines.arguments,
+        input: DropBench.noLines.input)
       running += try markers.dropFirst(4).map(hook)
       for p in running + [drop] { try #require(b.ended(p, within: 60)) }
 
@@ -487,7 +532,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
       let rest = spoolLine(70_000) + spoolLine(70_001)
       try b.write(read + rest)
 
-      let drop = try b.start(["spool-drop", String(read.count), spoolDigest(read)])
+      let drop = try b.start(
+        ["spool-drop", String(read.count), spoolDigest(read)] + DropBench.noLines.arguments,
+        input: DropBench.noLines.input)
       usleep(UInt32(milliseconds) * 1_000)
       kill(drop.processIdentifier, SIGKILL)
       try #require(b.ended(drop, within: 10))
@@ -503,7 +550,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
     try withDropBench { b in
       let read = largePrefix()
       try b.write(read + spoolLine(70_000))
-      let killed = try b.start(["spool-drop", String(read.count), spoolDigest(read)])
+      let killed = try b.start(
+        ["spool-drop", String(read.count), spoolDigest(read)] + DropBench.noLines.arguments,
+        input: DropBench.noLines.input)
       usleep(60_000)
       kill(killed.processIdentifier, SIGKILL)
       try #require(b.ended(killed, within: 10))

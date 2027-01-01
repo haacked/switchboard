@@ -428,8 +428,10 @@ private final class TabBox {
   }
 
   /// `SB_SETTINGS` and the GUI check name the tab by its raw value.
-  @Test func theExtensionsPaneComesBeforeAdvanced() {
-    #expect(SettingsTab.allCases.map(\.rawValue) == ["general", "issues", "selfDriving", "extensions", "advanced"])
+  @Test func theTabsKeepTheirOrder() {
+    #expect(
+      SettingsTab.allCases.map(\.rawValue)
+        == ["general", "terminal", "issues", "selfDriving", "extensions", "advanced"])
   }
 
   /// The second press finds the window open at another extension.

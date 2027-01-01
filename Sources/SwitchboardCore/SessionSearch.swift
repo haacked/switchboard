@@ -81,7 +81,7 @@ public enum SessionSearch {
       return term.first == "#" && !digits.isEmpty && digits.allSatisfy(\.isASCII) && digits.allSatisfy(\.isNumber)
         ? String(digits) : String(term)
     }
-    let labels = RepoLabels.fullLabels(sessions, evenForOneRepo: true)
+    let labels = RepoLabels.fullLabels(sessions)
     var results: [(result: Result, name: String)] = []
     sessions: for s in sessions {
       let values = searchable(s, repo: labels[s.id])

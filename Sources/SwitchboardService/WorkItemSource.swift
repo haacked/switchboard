@@ -36,8 +36,9 @@ protocol WorkItemSource: ItemLinkSource {
   func sessions(_ summaries: () -> [SessionSummary]) -> [String: String]
   /// Starts a session on the item in the source's own way, or returns nil for sbd's own start. sbd's start uses
   /// `startPlan` and manual mode. A source with its own start checks the item's holder, chooses the session's mode, and
-  /// writes its prompt, which has to fence the item's text. It throws for an item that it can't start.
-  func start(id: String, preset: IssuePreset, group: String?, path: String?) throws -> ItemStart?
+  /// writes its prompt, which has to fence the item's text. It throws for an item that it can't start,
+  /// and for a target that it can't start on.
+  func start(id: String, preset: IssuePreset, group: String?, on target: StartTarget) throws -> ItemStart?
   /// Where sbd's own start puts a session on the item. A source gives at most a template of that session's prompt.
   /// `Service+Items` expands it, because it has to fence the item.
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan
@@ -144,7 +145,7 @@ extension WorkItemSource {
 
   func sessions(_ summaries: () -> [SessionSummary]) -> [String: String] { [:] }
 
-  func start(id: String, preset: IssuePreset, group: String?, path: String?) throws -> ItemStart? { nil }
+  func start(id: String, preset: IssuePreset, group: String?, on target: StartTarget) throws -> ItemStart? { nil }
 
   func startPlan(_ item: WorkItem, branchPrefix: String) -> StartPlan {
     StartPlan(

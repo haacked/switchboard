@@ -912,3 +912,30 @@ private struct Segment {
     #expect(!tree.knockout.isHidden)
   }
 }
+
+@MainActor
+@Suite struct SnapshotScrollViewOrder {
+  /// The view over the first scroll view draws no background of its own in its scroll view, as the side panel does not.
+  @Test func aScrollViewOverAnotherCoversItsContents() throws {
+    let canvas = Canvas(dark: false)
+    func add(_ frame: NSRect, _ document: NSColor) {
+      let scroll = NSScrollView(frame: frame)
+      scroll.drawsBackground = false
+      let content = NSView(frame: NSRect(origin: .zero, size: frame.size))
+      content.wantsLayer = true
+      content.layer?.backgroundColor = document.cgColor
+      scroll.documentView = content
+      canvas.view.addSubview(scroll)
+    }
+    add(NSRect(x: 0, y: 0, width: 120, height: 60), .black)
+    add(NSRect(x: 60, y: 0, width: 60, height: 60), .clear)
+    canvas.view.layoutSubtreeIfNeeded()
+
+    let rep = try canvas.cache()
+
+    let shown = try canvas.pixel(rep, x: 30, fromTop: 30).usingColorSpace(.deviceGray)
+    let covered = try canvas.pixel(rep, x: 90, fromTop: 30).usingColorSpace(.deviceGray)
+    try #expect(#require(shown).whiteComponent < 0.1)
+    try #expect(#require(covered).whiteComponent > 0.5)
+  }
+}

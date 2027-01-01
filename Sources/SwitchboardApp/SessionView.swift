@@ -14,8 +14,6 @@ final class SessionViewState: ObservableObject {
   @Published var terminalRetry = 0
   var claudeTries = AttachTries()
   var shellTries = AttachTries()
-  /// False while the view is too narrow to hold the side panel beside the terminals.
-  @Published var sidePanelFits = true
   /// False while a group chat's view is too narrow to hold its conversations column beside the terminals.
   @Published var conversationsColumnFits = true
 }
@@ -96,17 +94,22 @@ struct SessionStrips: View {
 struct SessionView: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
-  /// False in the Inbox, whose detail draws the header above this view.
-  var showsHeader = true
+  /// The Inbox's own setting for the side panel beside the content. Nil in the session's own view. The Inbox's
+  /// header has Open and the Terminal toggle.
+  var inboxShowsPanel: Binding<Bool>?
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
-  @AppStorage("sessionSidePanel") private var showsSidePanel = true
+  @AppStorage(SidePanel.sessionKey) private var sessionShowsPanel = true
+  @State private var panelPlacement = SidePanel.Placement.over
 
   var body: some View {
     VStack(spacing: 0) {
-      if showsHeader {
-        SessionHeader(session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup)
-      }
+      SessionHeader(
+        session: session, placement: isInInbox ? .inboxTerminal : .session,
+        conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup,
+        sidePanel: SidePanelToggle(
+          session: session.id, placement: panelPlacement, showsBeside: showsPanelBeside),
+        requestRemoval: requestRemoval)
       SessionStrips(session: session)
       // The Inbox lists every proposal above the item that nests this view.
       let proposals =
@@ -120,14 +123,21 @@ struct SessionView: View {
         Divider()
       }
       CardList(cards: session.cards)
-      GeometryReader { geometry in
-        let terminals = SessionView.terminalsMinWidth(session)
-        let group = conversationsGroup
-        let columnFits = group != nil && GroupConversationsColumn.fits(width: geometry.size.width, beside: terminals)
-        let column = columnFits ? GroupConversationsColumn.width : 0
-        let fits = SidePanel.fits(width: geometry.size.width - column, beside: terminals)
-        let showsPanel = showsSidePanel && fits
-        let limited = showsPanel || columnFits
+      let terminals = SessionView.terminalsMinWidth(session)
+      let group = conversationsGroup
+      let columnWidth = { (width: CGFloat) in
+        group != nil && GroupConversationsColumn.fits(width: width, beside: terminals)
+          ? GroupConversationsColumn.width : 0
+      }
+      SidePanelSplit(
+        session: session, showsBeside: showsPanelBeside.wrappedValue, placement: $panelPlacement,
+        contentMinWidth: { terminals + columnWidth($0) },
+        focusContent: { if connection.terminals != nil { model.terminalFocus = session.id } },
+        layoutMinWidth: terminals
+      ) { width, besidePanel in
+        let column = columnWidth(width)
+        let columnFits = column > 0
+        let limited = besidePanel || columnFits
         HStack(spacing: 0) {
           if columnFits, let group {
             GroupConversationsColumnView(group: group)
@@ -136,42 +146,24 @@ struct SessionView: View {
           // On macOS 26, a split view that holds only the Claude pane grows past the width it is offered once the
           // terminal attaches, which pushes the panel past the window's edge. The width limit stops it. Without
           // the panel or the column, the frame sets no limit, so the terminals keep their own sizes.
-          terminalArea.frame(
-            minWidth: limited ? 0 : nil,
-            maxWidth: limited ? geometry.size.width - column - (showsPanel ? SidePanel.width : 0) : nil
-          )
-          // The card lies over whatever stands in for the terminals too, because the text is nowhere else.
-          .overlay(alignment: .top) {
-            KeptTextCard(store: model.held, id: session.id) { model.dismissKeptText(session.id) }
-          }
-          if showsPanel {
-            Divider()
-            SidePanelView(session: session)
-          }
+          terminalArea.frame(minWidth: limited ? 0 : nil, maxWidth: limited ? width - column : nil)
+            // The card lies over whatever stands in for the terminals too, because the text is nowhere else.
+            .overlay(alignment: .top) {
+              KeptTextCard(store: model.held, id: session.id) { model.dismissKeptText(session.id) }
+            }
         }
-        .onChange(of: fits, initial: true) { if ui.sidePanelFits != fits { ui.sidePanelFits = fits } }
         .onChange(of: columnFits, initial: true) {
           if ui.conversationsColumnFits != columnFits { ui.conversationsColumnFits = columnFits }
         }
       }
-      // A GeometryReader accepts any width. Without this, the layout above gives the terminals less than
-      // their minimum widths, and the shell pane is laid out past the trailing edge.
-      .frame(minWidth: SessionView.terminalsMinWidth(session))
-    }
-    // Every view that observes the model draws again on each assignment, even of the same value.
-    .onChange(of: session.id, initial: true) {
-      model.shownSessionOwner = ObjectIdentifier(ui)
-      if model.shownSession != session.id { model.shownSession = session.id }
+      // `layoutMinWidth` keeps the terminals at their minimum widths. This makes the session's own column hold them.
+      // The Inbox's detail can be narrower.
+      .frame(minWidth: isInInbox ? 0 : terminals)
     }
     // A request that no view took would otherwise take focus the next time this session shows.
-    .onDisappear { [model, ui, id = session.id] in
+    .onDisappear { [model, id = session.id] in
       model.releaseTerminalFocus(id)
       model.endTerminalWait(id)
-      // The next view of this session can appear before this one goes, so only the view that set it clears it.
-      if model.shownSessionOwner == ObjectIdentifier(ui) {
-        model.shownSessionOwner = nil
-        model.shownSession = nil
-      }
     }
     .task(id: BoardModel.conversationLogKey(session)) { model.loadConversationLog(session) }
     .task(id: TerminalOpen(session, retry: ui.terminalRetry)) {
@@ -200,14 +192,13 @@ struct SessionView: View {
         ui.terminalRetry += 1
       }
     }
-    .toolbar {
-      SessionToolbarItems(
-        model: model, session: session, sidePanelFits: ui.sidePanelFits, showsSidePanel: $showsSidePanel,
-        requestRemoval: requestRemoval)
-    }
     .sheet(item: $ui.removal) { removeSheet($0) }
     .referenceRepo(session)
   }
+
+  private var isInInbox: Bool { inboxShowsPanel != nil }
+
+  private var showsPanelBeside: Binding<Bool> { inboxShowsPanel ?? $sessionShowsPanel }
 
   /// The Claude terminal and the shell, or the text that stands in for them.
   @ViewBuilder private var terminalArea: some View {
@@ -257,6 +248,7 @@ struct SessionView: View {
           loadBlockSources: { [model, id = session.id, kind = session.kind] done in
             model.loadBlockSources(id, kind: kind, then: done)
           },
+          turn: Self.turn(session, sbdAnswers: model.unreachable == nil),
           stopped: session.showsStoppedClaude,
           wake: session.wakesOnTerminalInput ? { [model, id = session.id] in model.wake(id) } : nil,
           capture: Self.canHoldInput(session) ? model.terminalCapture(for: session.id) : nil,
@@ -348,6 +340,16 @@ struct SessionView: View {
   /// Whether the Claude pane holds what the user types while the session is stopped. sbd can't read codex's prompt, so
   /// it would refuse the held text.
   static func canHoldInput(_ session: SessionSummary) -> Bool { session.runningAgent == .claude }
+
+  /// The turn as the Claude terminal's drawings need it. A subagent can show a permission dialog between two turns, and
+  /// a drawing leaves out the comments of a command that the user is about to approve. While sbd doesn't answer, a turn
+  /// can start without the app knowing.
+  static func turn(_ session: SessionSummary, sbdAnswers: Bool) -> BlockSourcesFeed.Turn {
+    let showsDialog = session.openPrompt || session.cards.contains(where: \.showsTerminalDialog)
+    return BlockSourcesFeed.Turn(
+      finished: sbdAnswers && !showsDialog ? session.finishedReply : nil, reply: session.lastReply,
+      conversation: session.claudeSessionId)
+  }
 
   /// Whether a pane attaches again after its process exited: the link is up, and sbd's terminals are still the ones
   /// that the pane attached to. Terminals from a new connection of the link made new panes already.

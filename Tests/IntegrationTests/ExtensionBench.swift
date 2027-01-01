@@ -27,10 +27,48 @@ final class ExtensionBench {
   /// With `github`, the GitHub poller asks that fake, and only when a test polls. With `signIn`, the tracker takes only
   /// the tokens of `oauth`. With `marketplaces`, config.json names them and sbd's gh is Fixtures/gh-api-stub, so a test
   /// sets what the marketplaces hold. `github` has its own gh, so it doesn't go with `marketplaces`.
-  init(
+  convenience init(
     rows: [JSON] = ExtensionBench.rows, accounts: [String] = [], codexAccounts: [String] = [], besideApp: Bool = false,
     github: FakeGitHub? = nil, signIn: Bool = false, signInSeconds: Int = 60,
     marketplaces: [MarketplaceRef]? = nil
+  ) throws {
+    try self.init(
+      rows: rows, github: github, signIn: signIn, signInSeconds: signInSeconds, marketplaces: marketplaces
+    ) {
+      try Instance(
+        accounts: accounts, codexAccounts: codexAccounts, inheriting: accounts.isEmpty ? .scratch : .unset, config: $0,
+        besideApp: besideApp)
+    }
+  }
+
+  /// The bench with the shared hogli host `devbox`, whose workspace the stubs list as `box`. The host's `repos` list
+  /// acme/ledger at the box's `boxCheckout`. This Mac has a checkout of it too, so a start that drops its host goes
+  /// through here. `extra` holds more keys of the host, `more` holds more hosts, and `settings` holds more keys of
+  /// config.json. `prepare` runs before sbd starts. With `connecting`, the host's link is up when this returns. With
+  /// `codex`, there is a Codex account.
+  convenience init(
+    devbox box: JSON?, rows: [JSON] = ExtensionBench.rows, host extra: [String: JSON] = [:],
+    hosts more: [String: JSON] = [:], config settings: [String: JSON] = [:], github: FakeGitHub? = nil,
+    codex: Bool = false, connecting: Bool = true, prepare: (Instance) throws -> Void = { _ in }
+  ) throws {
+    try self.init(rows: rows, github: github) { config in
+      let listsLedger: [String: JSON] = ["repos": ["acme/ledger": "~/sb-box-repo"]]
+      let sbd = try Instance.remoteHogli(
+        workspace: Instance.hogliWorkspace, box: box, host: listsLedger.merging(extra) { $1 }, hosts: more,
+        config: config.merging(settings) { $1 }, accounts: codex ? ["A"] : [],
+        codexAccounts: codex ? [".codex-work"] : [], boxBin: true, startingSbd: false)
+      try Repos.create(sbd.boxCheckout, origin: "https://github.com/acme/ledger.git")
+      try prepare(sbd)
+      try sbd.startSbd()
+      return sbd
+    }
+    if connecting { try sbd.connectHost(Instance.hogliHostName) }
+  }
+
+  /// `makeSbd` gets the config.json keys of the bench and returns an sbd that runs.
+  private init(
+    rows: [JSON], github: FakeGitHub?, signIn: Bool = false, signInSeconds: Int = 60,
+    marketplaces: [MarketplaceRef]? = nil, makeSbd: ([String: JSON]) throws -> Instance
   ) throws {
     try #require(github == nil || marketplaces == nil)
     self.github = github
@@ -60,13 +98,11 @@ final class ExtensionBench {
       "repoRoots": [.string(repos.root)], "branchPrefix": "robin/",
       "issues": ["presets": [["name": "plain", "prompt": "{title}\n\n{url}\n\n{body}"]]],
     ]
-    sbd = try Instance(
-      accounts: accounts, codexAccounts: codexAccounts, inheriting: accounts.isEmpty ? .scratch : .unset,
-      config: config.merging(gitHub) { $1 }, besideApp: besideApp)
+    sbd = try makeSbd(config.merging(gitHub) { $1 })
     serve(rows)
     fake.add("read_ticket") { [tracker] args in
       let row = tracker.row(args["key"])
-      return .object(row.merging(["notes": "The key leaked.", "team": "Infra"]) { $1 })
+      return .object(row.merging(["notes": "The key leaked.", "team": "Infra"]) { own, _ in own })
     }
     fake.add("snooze_ticket", result: ["content": [["type": "text", "text": "Snoozed."]]])
     fake.add("close_ticket") { [tracker] args in
@@ -365,8 +401,8 @@ final class ExtensionBench {
   }
 
   /// A start that a gate or the fake holds.
-  func backgroundStart(_ id: String = "T-1") throws -> BackgroundSb {
-    try BackgroundSb(sbd, ["items", "start", Self.id, id, "--json"])
+  func backgroundStart(_ id: String = "T-1", _ flags: [String] = []) throws -> BackgroundSb {
+    try BackgroundSb(sbd, ["items", "start", Self.id, id] + flags + ["--json"])
   }
 
   /// sbd's records of the links with items of extensions.
@@ -412,6 +448,9 @@ final class ExtensionBench {
 
   /// The tools that sbd called, oldest first, without the reads of the list. Those can come at any time.
   var linkCalls: [String] { fake.calls.compactMap { $0["name"]?.string }.filter { $0 != "list_tickets" } }
+
+  /// The tools that sbd called, oldest first, without the reads of the list and of an item.
+  var writes: [String] { linkCalls.filter { $0 != "read_ticket" } }
 
   /// `links` of the extension's source in `items-sources`.
   func sourceLinks() throws -> JSON? {

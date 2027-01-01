@@ -13,6 +13,13 @@ struct HostEventStamp {
 
 extension Event {
   static let raisedFromKey = "host_t"
+  /// Holds the host's id of a prompt, and of a hook event whose hook waits for an answer.
+  static let hostEventKey = "host_event"
+
+  /// The kind under which sbd records a host's hook for which `Service.isOfOlderTurn` is true, with the hook's payload
+  /// in `hook`. The reducer reads some fields, such as `permission_mode`, from an event of any kind, so the payload's
+  /// fields are not at the top level.
+  static let lateHook = "late-hook"
 
   /// When claude ran the hook, on sbd's clock. `t` is later for an event of a host that arrived after later ones.
   var ranAt: Int64 { data[Event.raisedFromKey]?.int.map(Int64.init) ?? t }
@@ -86,6 +93,13 @@ final class HostAsk {
   }
 }
 
+/// A card that an event from a host's spool opened, and whose hook has not arrived.
+struct SpooledCard {
+  var id: Int64
+  /// The restart of sbd removed the card, because sbd can't find its dialog on the screen.
+  var removedByRestart = false
+}
+
 /// The hooks that arrive on a remote host's socket. Everything here runs for a request whose origin is that
 /// host, so each step checks the session against the host again and takes nothing about it from the request.
 extension Service {
@@ -102,7 +116,7 @@ extension Service {
   /// Takes a hook from the socket of `host`. While the link is connected and the reconcile has not finished on
   /// that connection, the hook waits for the reconcile. An event whose id sbd holds or recorded is answered
   /// and skipped. When the event came from the spool and its card is still open, `holdForSpooledCard` holds the hook's
-  /// request for that card.
+  /// request for that card. It also does so for a card that the restart of sbd removed, if its prompt is still open.
   /// A hook that waits for an answer is applied at once, after the session's waiting events with lower ids,
   /// and holds its request when it opened a card. While sbd records the host's spool, such a hook waits in the
   /// session's buffer instead, and the recorder applies it in the order of its id. Any other hook waits
@@ -140,7 +154,7 @@ extension Service {
       }
       var buffer = hostEvents[session.id] ?? HostEventBuffer(windowMs: hostEventWindowMs)
       if try store.hasHostEvent(id) {
-        return ([:], HostHook.waits(payload) ? holdForSpooledCard(id, of: session.id, hookGone: hookGone) : nil)
+        return ([:], HostHook.waits(payload) ? try holdForSpooledCard(id, of: session.id, hookGone: hookGone) : nil)
       }
       if let unread { throw unread }
       if buffer.order.holds(id) { return ([:], nil) }
@@ -194,21 +208,49 @@ extension Service {
     return nil
   }
 
-  /// Holds a live hook's request when sbd recorded its event from the spool and the event's card is still open. It holds
-  /// one request for each event, so a second hook with the id can't replace the first. It runs on the state queue.
+  /// Holds a live hook's request when sbd recorded its event from the spool and the event's card is still open. A card
+  /// that the restart of sbd removed opens again first. The first hook with the id takes the event's entry, so a second
+  /// hook with the id gets no card and can't replace the first. It runs on the state queue.
   private func holdForSpooledCard(
     _ id: HostEventID, of session: String, hookGone: @escaping () -> Bool
-  ) -> (card: Int64, request: HeldRequest)? {
+  ) throws -> (card: Int64, request: HeldRequest)? {
     guard let card = spooledCards.removeValue(forKey: HostAsk.Key(session: session, event: id)) else { return nil }
-    return hold(card, of: session, hookGone: hookGone)
+    if card.removedByRestart { try reopen(card.id, of: session, unless: hookGone) }
+    return hold(card.id, of: session, hookGone: hookGone)
+  }
+
+  /// Opens a card that the restart of sbd removed, unless the session's log shows that an event closed it since, or the
+  /// hook is gone. The log doesn't hold the removal, so its replay still has the card open. The read of the log takes
+  /// time, so the check of the hook comes after it.
+  private func reopen(_ card: Int64, of id: String, unless hookGone: () -> Bool) throws {
+    guard let session = entries[id]?.session,
+      let logged = try replayedLog(session).facts.cards.first(where: { $0.id == card }),
+      !hookGone()
+    else { return }
+    entries[id]?.facts.reopen(logged)
+  }
+
+  /// Keeps the session's cards for their hooks again after a restart of sbd, by the ids that the store holds. `logged`
+  /// holds the cards from before the restart removed any. A hook that arrived before the restart lost its connection and
+  /// never comes back, so its card stays kept until it closes. One that the restart removed stays kept until the session
+  /// is removed or the store rejects an event of the session. An event from a build that stored no id keeps no card.
+  func keepSpooledCardsAfterRestart(of session: Session, logged: [Card]) throws {
+    guard session.siteKey != nil else { return }
+    for card in logged where !card.outlivesTurn {
+      guard let id = try store.event(id: card.id)?.data[Event.hostEventKey]?.string.flatMap(HostEventID.init) else {
+        continue
+      }
+      spooledCards[HostAsk.Key(session: session.id, event: id)] = SpooledCard(
+        id: card.id, removedByRestart: !isOpen(card.id, of: session.id))
+    }
   }
 
   /// Keeps the card that an event from the spool opened, for the event's hook, which has not arrived yet. It also drops
   /// the kept cards that closed. It runs on the state queue.
   private func keepSpooledCard(_ event: Event, _ id: HostEventID) {
     guard isOpen(event.id, of: event.session) else { return }
-    spooledCards = spooledCards.filter { isOpen($0.value, of: $0.key.session) }
-    spooledCards[HostAsk.Key(session: event.session, event: id)] = event.id
+    spooledCards = spooledCards.filter { $0.value.removedByRestart || isOpen($0.value.id, of: $0.key.session) }
+    spooledCards[HostAsk.Key(session: event.session, event: id)] = SpooledCard(id: event.id)
   }
 
   /// Applies the session's waiting events that are due, lowest id first. It releases nothing while sbd records the
@@ -266,10 +308,47 @@ extension Service {
       stamp: HostEventStamp(id: id, site: key, t: t, raisedFrom: ranAt < t ? ranAt : nil))
   }
 
+  /// The hooks that start a turn without a prompt, open a prompt, or end a turn. A late one changes the state of the
+  /// newer turn. PostToolUse is left out, because sbd reads links and artifacts from a late one too.
+  private static let turnHooks: Set = [
+    "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd",
+  ]
+
+  /// Whether a host's main hook of `turnHooks` belongs to an earlier turn than that of the newest main prompt in the
+  /// log. The ids of both events carry the host's own clock, so this compares those. sbd measures that clock again on
+  /// each connection, so the times that it gives the two events can be in the wrong order. A `prompt_id` that differs
+  /// from the prompt's shows nothing alone, because a hook can name a prompt that never reached sbd. One that is equal
+  /// shows that the hook is not late, also when someone set the host's clock back. It runs on the state queue.
+  func isOfOlderTurn(_ id: String, _ kind: String, _ payload: JSON, stamp: HostEventStamp) throws -> Bool {
+    guard Self.turnHooks.contains(kind), payload["agent_id"]?.string == nil, let prompt = try newestMainPrompt(id),
+      let asked = prompt.data[Event.hostEventKey]?.string.flatMap(HostEventID.init), stamp.id < asked
+    else { return false }
+    let turn = payload["prompt_id"]?.string
+    return turn == nil || turn != prompt.data["prompt_id"]?.string
+  }
+
+  /// Whether the host wrote the tail's reply before the newest main prompt ran, so it can't be the reply to that prompt.
+  /// The transcript still ends with that text when no later turn wrote any. Both times come from the host's own clock.
+  /// A prompt of another conversation says nothing about this transcript, as after a `/resume` in the pane. A reply
+  /// without a time counts as new. A failed read of the log counts as true, so the prompt stays unanswered. It runs on
+  /// the state queue.
+  func replyPredatesNewestPrompt(_ tail: TranscriptTail, of id: String) -> Bool {
+    guard let session = entries[id]?.session, session.host != nil, let written = tail.lastReplyAt else { return false }
+    do {
+      guard let prompt = try newestMainPrompt(id),
+        prompt.data["session_id"]?.string == session.claudeSessionId,
+        let asked = prompt.data[Event.hostEventKey]?.string.flatMap(HostEventID.init)
+      else { return false }
+      return written < asked.ms
+    } catch {
+      return true
+    }
+  }
+
   /// Whether a held request from `host` that closed with no reply was closed by Claude Code. It is true only
   /// when the host answers a command on the connection that the request arrived on. A request that closed
-  /// because the link dropped gets false: its card stays, and its answer is typed into the pane later. It
-  /// runs off the state queue.
+  /// because the link dropped gets false: its card stays with its hook marked closed, and its answer is typed into the
+  /// pane later. It runs off the state queue.
   private func hookClosedByClaude(_ key: SiteKey, since connection: Int?) -> Bool {
     guard let site = sites.site(key), let connection else { return false }
     let answered = try? site.confirmed("the check of a closed hook") { machine in
@@ -281,8 +360,8 @@ extension Service {
 
   /// Removes the recorded ids of each host's events that are too old to arrive again, at most once an hour. It
   /// keeps every id of a host whose spool no reconcile of this sbd has read, and every id at or above the
-  /// host's spool floor: the lowest recorded id whose line the last read left in the spool or that sbd recorded
-  /// after the read began.
+  /// host's spool floor: the lowest id whose line the last read left in the spool or that sbd recorded after the
+  /// read began.
   func pruneHostEvents(now: Int64) {
     guard hostEventsPruned == 0 || now - hostEventsPruned >= 3_600_000 else { return }
     hostEventsPruned = now

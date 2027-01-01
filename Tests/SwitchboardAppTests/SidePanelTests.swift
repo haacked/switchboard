@@ -60,16 +60,6 @@ func waitingSession(_ waits: [Wait], notes: [Note] = [], markedDone: Bool = fals
   }
 }
 
-@Suite struct SidePanelEmptyState {
-  @Test func hasNotesForASessionWithANote() {
-    #expect(SidePanel(notedSession([noteFixture("p1", "plain")])).hasNotes)
-  }
-
-  @Test func hasNoNotesForASessionWithOnlyWaits() {
-    #expect(!SidePanel(waitingSession([waitFixture("w1")])).hasNotes)
-  }
-}
-
 @Suite struct SidePanelDoneCaption {
   static let text = "Waits and schedules don't run on their own while the session is marked Done."
 
@@ -105,11 +95,6 @@ func waitingSession(_ waits: [Wait], notes: [Note] = [], markedDone: Bool = fals
   static let shell = SessionView.shellMinWidth
   static let panel = SidePanel.width
 
-  /// The detail pane of the Inbox and the Issues view at its narrowest.
-  static let inboxMinimum = ListDetailSplit<EmptyView, EmptyView>.detailMinWidth
-  /// The window's minimum width less the sidebar's minimum width.
-  static let sessionViewMinimum = ContentView.windowMinWidth - ContentView.sidebarMinWidth
-
   static func session(shellClosed: Bool? = nil, terminals: Bool = true) -> SessionSummary {
     var s = notedSession([])
     s.shellClosed = shellClosed
@@ -132,43 +117,21 @@ func waitingSession(_ waits: [Wait], notes: [Note] = [], markedDone: Bool = fals
   }
 
   @Test(arguments: [nil, true] as [Bool?], [true, false])
-  func showsAtTheTerminalsMinimumPlusThePanelAndHidesOnePointBelow(_ shellClosed: Bool?, _ terminals: Bool) {
+  func fitsAtTheTerminalsMinimumPlusThePanelAndNotOnePointBelow(_ shellClosed: Bool?, _ terminals: Bool) {
     let beside = SessionView.terminalsMinWidth(Self.session(shellClosed: shellClosed, terminals: terminals))
 
     #expect(SidePanel.fits(width: beside + Self.panel, beside: beside))
     #expect(!SidePanel.fits(width: beside + Self.panel - 1, beside: beside))
   }
-
-  @Test(arguments: [nil, true] as [Bool?])
-  func hidesInTheInboxsNarrowestTerminalView(_ shellClosed: Bool?) {
-    let beside = SessionView.terminalsMinWidth(Self.session(shellClosed: shellClosed))
-
-    #expect(!SidePanel.fits(width: Self.inboxMinimum, beside: beside))
-  }
-
-  @Test func hidesInTheNarrowestSessionViewWithTheShellOpen() {
-    #expect(!SidePanel.fits(width: Self.sessionViewMinimum, beside: SessionView.terminalsMinWidth(Self.session())))
-  }
-
-  @Test func showsInTheNarrowestSessionViewWithTheShellClosed() {
-    let beside = SessionView.terminalsMinWidth(Self.session(shellClosed: true))
-
-    #expect(SidePanel.fits(width: Self.sessionViewMinimum, beside: beside))
-  }
 }
 
 @Suite struct SidePanelSchedules {
-  @Test(arguments: [nil, []] as [[Schedule]?])
-  func hidesTheSchedulesSectionForASessionWithoutSchedules(_ schedules: [Schedule]?) {
-    #expect(!SidePanel(scheduledSession(schedules)).showsSchedules)
-  }
-
   @Test func showsTheSchedulesSectionForASessionWithASchedule() {
-    #expect(SidePanel(scheduledSession([scheduleFixture("r1")])).showsSchedules)
+    #expect(SidePanel(scheduledSession([scheduleFixture("r1")])).sections.contains(.schedules))
   }
 
   @Test func showsTheSchedulesSectionWhenEveryScheduleIsPaused() {
-    #expect(SidePanel(scheduledSession([scheduleFixture("r1", paused: true)])).showsSchedules)
+    #expect(SidePanel(scheduledSession([scheduleFixture("r1", paused: true)])).sections.contains(.schedules))
   }
 
   @Test(arguments: [nil, []] as [[Schedule]?])
@@ -251,19 +214,6 @@ func waitingSession(_ waits: [Wait], notes: [Note] = [], markedDone: Bool = fals
     #expect(SidePanel(Self.session(artifacts)).artifactsCount == 0)
   }
 
-  @Test func hasNoArtifactsForASessionWithoutAnArtifact() {
-    #expect(!SidePanel(Self.session(nil)).hasArtifacts)
-  }
-
-  /// Removed artifacts still show as rows, so the empty text stays hidden.
-  @Test func hasArtifactsWhenEveryArtifactIsRemoved() {
-    #expect(SidePanel(Self.session([artifactFixture("a", removed: 5)])).hasArtifacts)
-  }
-
-  @Test func theEmptyTextSaysThereAreNoArtifacts() {
-    #expect(SidePanel.noArtifacts == "No artifacts.")
-  }
-
   /// sbd lists a session's artifacts in first-publish order. The panel shows the newest update first.
   @Test func sortsTheArtifactsByTheirLastUpdateNewestFirst() {
     let artifacts = [
@@ -322,10 +272,6 @@ extension SidePanelTests {
       let links = (0..<count).map { Self.link("l\($0)", t: Int64($0)) }
 
       #expect(SidePanel(Self.session(links)).links.count == count)
-    }
-
-    @Test func theEmptyTextSaysThereAreNoLinks() {
-      #expect(SidePanel.noLinks == "No links.")
     }
 
     /// sbd lists a session's links oldest first. The panel shows the newest first, with ids that hold the session.

@@ -27,8 +27,8 @@ struct SiteState {
   /// The connection on which the last reconcile failed, and when. The tick waits `reconcileRetryMs` before it tries
   /// again on that connection.
   var reconcileFailure: (connection: Int, at: Int64)?
-  /// Set once a reconcile of this sbd read the site's spool: the lowest recorded id whose line may still be in the
-  /// spool, or nil when no recorded line may be. The shim spools every hook, so each id that sbd records after the
+  /// Set once a reconcile of this sbd read the site's spool: the lowest id whose line may still be in the
+  /// spool, or nil when no line may be. The shim spools every hook, so each id that sbd records after the
   /// read lowers it.
   var spoolFloor: HostEventID??
   /// Set while a reconcile reads the spool: the lowest id recorded since the read began, or nil when sbd recorded
@@ -58,18 +58,49 @@ extension Service {
     return site(for: session)
   }
 
-  /// Writes stdin to `claude.sh` in the launcher folder `$1`, as `writeLauncher` says.
-  static let launcherScript = #"""
+  /// Makes the launcher folder `$1`. It exits 4, and makes nothing, when `.sb`, `.sb/sessions`, or the launcher folder
+  /// is a link.
+  private static let launcherFolderScript = #"""
     s=${1%/*}
     for d in "${s%/*}" "$s" "$1"; do
       if [ -L "$d" ]; then
-        printf '%s is a link, so sbd wrote no claude.sh\n' "$d" >&2
+        printf '%s is a link, so sbd wrote nothing there\n' "$d" >&2
         exit 4
       fi
     done
     umask 077
-    mkdir -p "$1" && rm -f "$1/claude.sh.new" && cat >"$1/claude.sh.new" && mv "$1/claude.sh.new" "$1/claude.sh"
+    mkdir -p "$1" || exit 1
+
     """#
+
+  /// Writes stdin to `claude.sh` in the launcher folder `$1`, as `writeLauncher` says.
+  static let launcherScript =
+    launcherFolderScript + #"""
+      rm -f "$1/claude.sh.new" && cat >"$1/claude.sh.new" && mv "$1/claude.sh.new" "$1/claude.sh"
+      """#
+
+  /// Makes the folder `$2` in the launcher folder `$1`. It exits 3 when something of that name exists.
+  private static let claimScript =
+    launcherFolderScript + #"""
+      mkdir "$1/$2" && exit 0
+      [ -e "$1/$2" ] && exit 3
+      exit 1
+      """#
+
+  /// Makes the session's `RemoteSite.firstPromptFolder` on its host, so that a `claude.sh` that gives claude the first
+  /// prompt exits when the host runs it late. Returns false when the folder exists, because claude may then have had
+  /// the prompt. It throws when the host can't make the folder or gives no answer.
+  func claimFirstPrompt(_ id: String, at site: any SessionSite) throws -> Bool {
+    let dir = try site.sessionFolder(id)
+    return try site.confirmed("the creation of \(dir)/\(RemoteSite.firstPromptFolder)") { machine in
+      let r = try machine.run(
+        "/bin/sh", ["-c", Self.claimScript, "sb", dir, RemoteSite.firstPromptFolder], env: nil, input: nil,
+        timeout: nil)
+      if r.status == 3 { return false }
+      guard r.status == 0 else { throw APIError("can't make \(dir)/\(RemoteSite.firstPromptFolder): \(r.problem)") }
+      return true
+    }
+  }
 
   /// Writes the session's `claude.sh` in its launcher folder at the site. For a site that names a host, the
   /// write runs on the host, and nothing is written on this Mac. There it refuses, and writes nothing, when
@@ -204,11 +235,12 @@ extension Service {
   /// The processes at the session's site. The table is empty when the site has no snapshot.
   func processes(of id: String) -> ProcessTable { snapshot(of: id)?.processes ?? ProcessTable() }
 
-  /// Sends SIGTERM to the session's claude through the session's site.
-  func stopClaude(_ id: String, _ pid: Int) throws {
+  /// Sends SIGTERM to the session's claude through the session's site, which calls `beforeSignal` just before it
+  /// sends the signal.
+  func stopClaude(_ id: String, _ pid: Int, beforeSignal: () -> Void = {}) throws {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
     try site(for: session).stopClaude(
-      pid, below: paneRow(id, .claude)?.pid ?? 0, program: program(for: session))
+      pid, below: paneRow(id, .claude)?.pid ?? 0, program: program(for: session), beforeSignal: beforeSignal)
   }
 
   /// The site key of the session that owns the pane, or nil for a pane on this Mac.

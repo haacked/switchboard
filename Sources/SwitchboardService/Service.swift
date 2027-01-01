@@ -164,7 +164,8 @@ public final class Service {
     var unansweredStart: UnansweredStart?
     /// The prompt of the last command that started a Claude pane, when that launch had a prompt and the host gave no
     /// answer to the command. Claude may run with that prompt. A launch that sends no command, or whose command fails with
-    /// an answer, keeps the value. It is nil after a restart of sbd.
+    /// an answer, keeps the value. It is nil after a restart of sbd, and after a repeat of a start tried to make the folder
+    /// of the first prompt, unless the host answered that the folder existed.
     var unansweredLaunchPrompt: String?
     /// Set when a running claude's MCP servers changed. `applyMCPChanges`
     /// relaunches claude once it can take the change.
@@ -590,9 +591,12 @@ public final class Service {
   /// The hooks that wait for an answer and arrived while sbd recorded their site's spool, by session and event id. Each one
   /// leaves when its event is applied or the recording ends.
   var hostAsks: [HostAsk.Key: HostAsk] = [:]
-  /// The cards that events from a host's spool opened before their hooks arrived, by session and event id. Each one
-  /// leaves when its hook arrives, when its session is removed, or when sbd keeps another after it closed.
-  var spooledCards: [HostAsk.Key: Int64] = [:]
+  /// The cards that events from a host's spool opened before their hooks arrived, by session and event id. A restart of
+  /// sbd adds every card of a host's event that was open before it, because the store doesn't tell whether the hook
+  /// arrived. Each one leaves when its hook arrives or when its session is removed. One that the restart did not remove
+  /// also leaves when sbd keeps another after it closed. One that the restart removed also leaves when the store
+  /// rejects an event of its session.
+  var spooledCards: [HostAsk.Key: SpooledCard] = [:]
   /// The order window of each new buffer in `hostEvents`. Only tests change it.
   var hostEventWindowMs = HostEventOrder.windowMs
   /// Runs after `handleHostRequest` authorizes a request and before the request runs, off the state queue. Only
@@ -835,7 +839,7 @@ public final class Service {
     var uncertain: [String: [WaitingMessage]] = [:]
     for session in try store.sessions() {
       let session = try upgraded(session)
-      let replay = try replayed(session)
+      let (replay, loggedCards) = try replayed(session)
       var e = Entry(session: session)
       e.facts = replay.facts
       e.pending = replay.pending.map { restored($0, session) }
@@ -846,6 +850,7 @@ public final class Service {
       // The store does not keep the time, and the reads from before the restart are gone.
       if session.host != nil, mayRunClaude(e) { e.jobsUnreadSince = nowMs() }
       entries[session.id] = e
+      try keepSpooledCardsAfterRestart(of: session, logged: loggedCards)
       holdUnfinishedDoneWorktree(session)
       if !replay.uncertain.isEmpty { uncertain[session.id] = replay.uncertain }
     }
@@ -940,6 +945,7 @@ public final class Service {
   /// The requests that can send claude a message. Each one first waits up to 5 s for a starting claude
   /// to go live. `open` sends nothing, so it doesn't wait for that.
   static let settles: Set<String> = ["send", "resume", "resolve-wait", "answer", "dependency-resolved"]
+  private static let settleSeconds = 5.0
 
   /// `origin` is the socket that the request arrived on. `caller` lets a request that stops a session's
   /// panes refuse a client inside that session. `hookGone` reports whether the client closed its
@@ -993,7 +999,7 @@ public final class Service {
   ) throws -> Response {
     var request = sent
     do {
-      request = try attributed(sent, by: sender)
+      request = try attributed(sent, by: sender, origin: origin)
       let response = try notingInboxAct(request, sender: sender, caller: caller) {
         try perform(request, origin: origin, caller: caller, sender: sender, hookGone: hookGone)
       }
@@ -1097,7 +1103,7 @@ public final class Service {
     case "wait", "clear-wait", "resolve-wait":
       let wait = request.op == "wait" ? try? JSONCoding.convert(request.args, to: WaitRequest.self) : nil
       // A reply wait's Slack read can take minutes, so it runs before the state queue block.
-      let probe = try probeSlackThread(for: request, wait: wait, clientGone: hookGone)
+      let probe = try probeSlackThread(for: request, wait: wait, origin: origin, clientGone: hookGone)
       return try .success(
         prepared(request, origin: origin) {
           if let probe { try applySlackProbe(probe, clientGone: hookGone) }
@@ -1262,13 +1268,6 @@ public final class Service {
           try sessionsToStopForMove(request.args)
         }
       }
-    case "hosts":
-      // The tick reads `coder list` only while something wants a box, so `sb host ls` reads a stale list itself.
-      if config.hosts.values.contains(where: { $0.kind == .hogli && $0.layout == .shared }),
-        !coderList.isFresh(now: nowMs())
-      {
-        readCoderList()
-      }
     case "stop":
       let id = try stopAndWait(request, origin: origin, reason: "asked") { [try lookup(request.args)] }[0]
       let fresh = buildSnapshot()
@@ -1284,13 +1283,24 @@ public final class Service {
   }
 
   /// Takes the steps that `request` needs before it acts, then runs `body`
-  /// on the state queue.
+  /// on the state queue. For a request that acts on a session on a host, or messages one, the commands that `body`
+  /// sends to the host share the limit of `Config.hostReadSeconds` with those steps, as `HostReadLimit.request` says.
   func prepared<T>(_ request: Request, origin: RequestOrigin, _ body: () throws -> T) throws -> T {
-    let hostRead = try readHost(for: request)
-    if hostRead == nil, Service.settles.contains(request.op),
-      let id = try? queue.sync(execute: { try messaged(request) })
-    {
-      settle(id)
+    let target = try requestTarget(of: request, origin: origin)
+    let limit = target?.key.map { _ in HostReadLimit(seconds: config.hostReadSeconds, work: work) }
+    var hostRead: (site: SiteKey, snapshot: Snapshot?)?
+    if let (id, key) = target {
+      if let key, let limit {
+        if Service.needsHost.contains(request.op) {
+          hostRead = try readHost(key, for: request, of: id, within: limit)
+        } else {
+          // A check of the pane can outlast the wait, so the request leaves it behind.
+          let wait = HostReadLimit(seconds: min(Service.settleSeconds, limit.seconds), work: work)
+          try? wait.run("the check of \(id)'s claude") { [self] in settle(id, within: wait) }
+        }
+      } else if Service.settles.contains(request.op) {
+        settle(id)
+      }
     }
     // The app sends `open` with `terminals` to show a session, which must not wait.
     if request.op == "open", request.args["terminals"]?.bool != true { awaitExit(request.args) }
@@ -1321,13 +1331,15 @@ public final class Service {
       {
         throw refusal
       }
-      return try body()
+      return try HostReadLimit.$request.withValue(limit) { try body() }
     }
   }
 
   /// For a request from a host: throws unless each session that the request names is still on that host. A
-  /// session can leave the host, and another can take its id, between `HostScope.authorize` and the op, so each op
-  /// calls this in the state queue block that runs it. It runs on the state queue.
+  /// session can leave the host, and another can take its id, between `HostScope.authorize` and the op. After a
+  /// session's removal, `lookup` of its id can find another session by name or id prefix. So each state queue block
+  /// that looks up a session of the request, to act on it or to contact its host, calls this first. It runs on the
+  /// state queue.
   func requireOnHost(_ request: Request, origin: RequestOrigin) throws {
     guard case .remote(let key) = origin else { return }
     for id in HostScope.sessionIds(of: request) where entries[id]?.session.siteKey != key {
@@ -1345,21 +1357,27 @@ public final class Service {
     return try openWait(id, waitId).holder
   }
 
-  /// For a request that acts on a session on a host: waits for the host and for a starting claude that the request can
-  /// message, then reads the host's panes and processes. It throws the reason when the host is not ready or the read
-  /// got no answer. A `send` does not fail then, because it queues its message: its snapshot is nil, so the session
-  /// reads `.unknown`. Nor does an `open` on a hogli site whose link is not connected, which queues its start until the
-  /// box runs. A `screen` reads no snapshot, so it only waits for the host and returns nil. It returns nil for any
-  /// other request. The waits and the read together count as unanswered after `Config.hostReadSeconds`, and a reconcile
-  /// that already began runs on. It runs off the state queue.
-  private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
-    guard Service.needsHost.contains(request.op) else { return nil }
-    let found: (id: String, key: SiteKey)? = queue.sync {
-      guard let id = try? lookup(request.args), let key = entries[id]?.session.siteKey else { return nil }
-      return (id, key)
+  /// The session that `request` acts on or can message, with its site when it is on a host. It is nil for a request in
+  /// neither `needsHost` nor `settles`. It throws for a request that `requireOnHost` refuses, before sbd contacts a host.
+  private func requestTarget(of request: Request, origin: RequestOrigin) throws -> (id: String, key: SiteKey?)? {
+    guard Service.needsHost.contains(request.op) || Service.settles.contains(request.op) else { return nil }
+    return try queue.sync {
+      try requireOnHost(request, origin: origin)
+      guard let id = try? messaged(request) else { return nil }
+      return (id, entries[id]?.session.siteKey)
     }
-    guard let (id, key) = found else { return nil }
-    let limit = HostReadLimit(seconds: config.hostReadSeconds, work: work)
+  }
+
+  /// For a request in `needsHost` on the session `id` at the site `key`: waits for the host and for a starting claude
+  /// that the request can message, then reads the host's panes and processes. It throws the reason when the host is not
+  /// ready or the read got no answer. A `send` does not fail then, because it queues its message: its snapshot is nil,
+  /// so the session reads `.unknown`. Nor does an `open` on a hogli site whose link is not connected, which queues its
+  /// start until the box runs. A `screen` reads no snapshot, so it only waits for the host and returns nil. The waits
+  /// and the read together count as unanswered once `limit` passed, and a reconcile that already began runs on. It runs
+  /// off the state queue.
+  private func readHost(_ key: SiteKey, for request: Request, of id: String, within limit: HostReadLimit) throws
+    -> (site: SiteKey, snapshot: Snapshot?)?
+  {
     let readsPanes = request.op != "screen"
     let settles = Service.settles.contains(request.op)
     do {
@@ -1670,7 +1688,8 @@ public final class Service {
   /// the replies that the user posted from its drafts since it last heard.
   /// `stamp` is set for an event that a host's shim made. Such an event is recorded with its id and its own
   /// time. The result is nil, and nothing is recorded, when the id is already recorded. It throws, and
-  /// records nothing, when the store can't keep the event.
+  /// records nothing, when the store can't keep the event. A hook for which `isOfOlderTurn` is true is
+  /// recorded as `Event.lateHook` and changes nothing else.
   /// `ancestry` holds the `sb hook` process that sent the event and its parents, nearest first. The result is nil,
   /// and nothing is recorded, for an event of another conversation that a claude other than the Claude pane's own
   /// sent, as `isOtherClaude` decides. Such a claude inherited `SB_SESSION_ID`, so its events would move the session to its conversation.
@@ -1680,7 +1699,7 @@ public final class Service {
     guard let id = args["session"]?.string, let session = entries[id]?.session, var payload = args["payload"] else {
       return nil
     }
-    let kind = payload["hook_event_name"]?.string ?? "unknown"
+    var kind = payload["hook_event_name"]?.string ?? "unknown"
     guard HostHook.agentKinds.contains(kind) else {
       throw APIError("a hook needs the name of an agent's hook in hook_event_name, and \(kind) is not one")
     }
@@ -1697,7 +1716,10 @@ public final class Service {
       return nil
     }
     adapter(for: session).prepareHook(kind, &payload, of: id, in: self)
-    if let stamp, try store.hasHostEvent(stamp.id) { return nil }
+    if let stamp {
+      if try store.hasHostEvent(stamp.id) { return nil }
+      if try isOfOlderTurn(id, kind, payload, stamp: stamp) { kind = Event.lateHook }
+    }
     let before = entries[id]!.facts
     // A job starts inside a turn, and the tick skips a running turn. The count
     // is recorded before the Stop, so the session never shows Needs you
@@ -1712,8 +1734,9 @@ public final class Service {
     let event: Event
     if let stamp {
       storeUnstoredReplies(id)
-      var data = payload.object ?? [:]
+      var data = kind == Event.lateHook ? ["hook": payload] : payload.object ?? [:]
       if let raisedFrom = stamp.raisedFrom { data[Event.raisedFromKey] = .number(Double(raisedFrom)) }
+      if kind == "UserPromptSubmit" || HostHook.waits(payload) { data[Event.hostEventKey] = .string(stamp.id.text) }
       let stored = try store.append(
         Event(session: id, t: stamp.t, kind: kind, data: .object(data)), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
@@ -1834,6 +1857,8 @@ public final class Service {
       return try recordStored(id, kind, data)
     } catch {
       logLine("can't store \(kind) for \(id): \(error)")
+      // The log now lacks an event that the facts hold, so its replay can't show that a removed card is still open.
+      spooledCards = spooledCards.filter { $0.key.session != id || !$0.value.removedByRestart }
       var lost = Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, kind, in: data))
       // The facts tell two rejected replies apart by their ids. The store gives no negative id.
       if let e = entries[id], SessionFacts.replyKinds.contains(kind) { lost.id = -Int64(e.events + 1) }
@@ -1990,7 +2015,14 @@ public final class Service {
   /// Whether `branch` exists in the repo at `path`, or the folder for a worktree on it does. It throws when git
   /// can't say whether the branch exists or where the worktree goes.
   func branchOrFolderTaken(_ path: String, _ branch: String, at site: any SessionSite) throws -> Bool {
-    try branchExists(path, branch, at: site) || site.machine.exists(try worktreeLocation(path, branch, at: site).dir)
+    try freeWorktreeFolder(path, branch, at: site) == nil
+  }
+
+  /// The folder that a worktree on `branch` gets, or nil when the branch or that folder exists.
+  func freeWorktreeFolder(_ path: String, _ branch: String, at site: any SessionSite) throws -> String? {
+    guard try !branchExists(path, branch, at: site) else { return nil }
+    let folder = try worktreeLocation(path, branch, at: site).dir
+    return site.machine.exists(folder) ? nil : folder
   }
 
   /// The folder a new session runs in, its branch, and its repo. With a branch, the
@@ -2036,17 +2068,17 @@ public final class Service {
     if let reason = refusal(dir, false) { throw APIError(reason) }
     let exists = try branchExists(path, branch, at: site)
     if exists, mustBeNew { throw taken }
-    if !exists { try makeBranch(branch, base: args.base, in: path, at: site) }
+    let tip = exists ? nil : try makeBranch(branch, base: args.base, in: path, at: site)
     do {
       try site.machine.createFolder((dir as NSString).deletingLastPathComponent)
       _ = try gitOutput(path, ["worktree", "add", dir, branch], at: site, limit: .unlimited)
     } catch {
-      if !exists { deleteNewBranch(branch, in: path, at: site) }
+      if !exists { deleteNewBranch(branch, in: path, at: site, madeAt: tip) }
       throw error
     }
     if let reason = refusal(dir, false) {
       _ = try? gitOutput(path, ["worktree", "remove", "--force", dir], at: site, limit: .unlimited)
-      if !exists { deleteNewBranch(branch, in: path, at: site) }
+      if !exists { deleteNewBranch(branch, in: path, at: site, madeAt: tip) }
       throw APIError(reason)
     }
     return (dir, branch, repo)
@@ -2221,20 +2253,21 @@ public final class Service {
     _ args: NewSession, origin: RequestOrigin = .mac, promptBy: PromptAuthor = .you, mustBeNew: Bool = false,
     configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
-    let parentHost = queue.sync { host(ofParent: args.parent) }
-    if origin == .mac, args.host == nil, let parentHost {
+    let parent = try queue.sync { try parentOfNew(args.parent, origin: origin) }
+    if origin == .mac, args.host == nil, let parentHost = parent.host {
       throw APIError(
         "name --host \(parentHost) or --host local: a folder typed on this Mac is not a folder on \(parentHost)")
     }
     var args = args
-    args.host = try SessionHost.choose(named: args.host, parent: parentHost, origin: origin)
+    args.parent = parent.id
+    args.host = try SessionHost.choose(named: args.host, parent: parent.host, origin: origin)
     return try startSession(args, origin: origin, promptBy: promptBy, mustBeNew: mustBeNew, configure: configure)
   }
 
   /// Makes the session's folder and worktree off the state queue, then creates the session and launches claude.
-  /// `args.host` is a host of config.json, or nil for this Mac. `origin` is the machine that asked, which `create`
-  /// checks the parent against. With `mustBeNew`, or with an item, `prepareFolder` refuses a branch or a worktree folder
-  /// that is there, and a start on a per-session box is refused.
+  /// `args.host` is a host of config.json, or nil for this Mac. `args.parent` is an id from `parentOfNew`. `origin` is
+  /// the machine that asked, which `create` checks the parent against. With `mustBeNew`, or with an item,
+  /// `prepareFolder` refuses a branch or a worktree folder that is there, and a start on a per-session box is refused.
   func startSession(
     _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor = .you, mustBeNew: Bool = false,
     configure: (inout Session) -> Void = { _ in }
@@ -2321,7 +2354,11 @@ public final class Service {
     } else {
       let site = try remoteSite(key)
       if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
-      try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host) }
+      try queue.sync {
+        // `create` checks the parent again, but a refusal there leaves the new worktree on the host.
+        try requireParentOnHost(args.parent, origin: origin)
+        try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host)
+      }
       use = beginSiteUse(site)
       try awaitSiteToStart(site)
       args.path = try site.expand(args.path)
@@ -2352,10 +2389,10 @@ public final class Service {
   }
 
   /// A session with only the parent and the group of a new session, for the checks that run before its folder
-  /// exists. It runs on the state queue.
+  /// exists. `parent` is an exact id. It runs on the state queue.
   func probeSession(parent: String?, group: String?) throws -> Session {
     var probe = Session(id: "", name: "", cwd: "", branch: nil, claudeSessionId: "", model: nil, created: 0)
-    probe.parent = parent.flatMap { try? lookup(["session": .string($0)]) }
+    probe.parent = parent.flatMap { entries[$0]?.session.id }
     probe.group = try groupOfNew(group, parent: probe.parent)
     return probe
   }
@@ -2373,10 +2410,18 @@ public final class Service {
     )
   }
 
-  /// The host of the session that `parent` names, nil when it runs on this Mac or names no session.
-  /// It runs on the state queue.
-  func host(ofParent parent: String?) -> String? {
-    parent.flatMap { try? lookup(["session": .string($0)]) }.flatMap { entries[$0]?.session.host }
+  /// The id and the host of the session that a request names as the parent of a new one. `host` is nil for a session
+  /// on this Mac. Both are nil when `parent` names no single session, or this throws then when it is `required`. The
+  /// steps after this one take the id and find the parent by it alone. A second lookup of the name, or a lookup of the
+  /// id, could find another session after a rename or a removal. It runs on the state queue.
+  func parentOfNew(_ parent: String?, origin: RequestOrigin, required: Bool = false) throws -> (
+    id: String?, host: String?
+  ) {
+    try requireParentOnHost(parent, origin: origin)
+    guard let parent else { return (nil, nil) }
+    let found = Result { try lookup(["session": .string(parent)]) }
+    guard let id = required ? try found.get() : try? found.get() else { return (nil, nil) }
+    return (id, entries[id]?.session.host)
   }
 
   /// Gives a worktree that names no branch a free one at the site. Without a base, a branch that the remote has isn't
@@ -2404,6 +2449,14 @@ public final class Service {
     shortId(SessionID.prefix, taken: Set(entries.keys).union(removedNames.keys), using: &generator)
   }
 
+  /// For a new session that a host asked for: throws unless the parent that it names is still on that host, for the
+  /// reasons that `requireOnHost` gives. `parent` is an exact id, as `HostScope.authorize` returns it. It runs on the
+  /// state queue.
+  func requireParentOnHost(_ parent: String?, origin: RequestOrigin) throws {
+    guard case .remote(let key) = origin, let parent, entries[parent]?.session.siteKey != key else { return }
+    throw APIError("the parent \(parent) is not on \(key.host)")
+  }
+
   /// `configure` changes the session before its first launch. A session that host h asked for takes a parent only
   /// on h, which this checks in the state queue block that saves the record. A session with `box` gets its box's
   /// site and a queued start, and `beginBoxCreation` makes the box and its panes.
@@ -2417,10 +2470,8 @@ public final class Service {
       branch: folder.branch, claudeSessionId: UUID().uuidString.lowercased(), model: args.model,
       created: nowMs())
     session.repo = folder.repo
-    session.parent = args.parent.flatMap { try? lookup(["session": .string($0)]) }
-    if case .remote(let key) = origin, let parent = session.parent, entries[parent]?.session.siteKey != key {
-      throw APIError("the parent \(parent) is not on \(key.host)")
-    }
+    try requireParentOnHost(args.parent, origin: origin)
+    session.parent = args.parent.flatMap { entries[$0]?.session.id }
     session.group = try groupOfNew(args.group, parent: session.parent)
     session.setStartModes(
       auto: args.autoMode, plan: args.planMode, manual: args.manualMode, defaultAuto: defaultAutoMode)
@@ -2739,6 +2790,7 @@ public final class Service {
       in: self)
     try writeLauncher(
       (local ? "" : RemoteSite.launcherPreamble)
+        + (!local && prompt?.isEmpty == false ? RemoteSite.firstPromptLine : "")
         + "# Written by sbd. The Claude pane sources it to start or resume claude.\n"
         + (session.codeMode == true ? CodeMode.launcherLine : "")
         + ([adapter.command(for: session, in: self)] + spec.args).map(shellQuote).joined(separator: " ") + "\n",
@@ -2999,7 +3051,8 @@ public final class Service {
   /// Whether a launch of the session's claude may pass a message as claude's prompt. A message that already waits goes
   /// first, as a paste. On a host, the answer to the start can get lost after claude got the prompt. The start then
   /// fails, and a caller that sends the message again would send it twice. A paste can find out later whether it ran.
-  /// The first prompt of a new session goes out again only from `finishStart`, after a read showed no Claude pane.
+  /// The first prompt of a new session goes out again only from `finishStart`, after the host showed no
+  /// Claude pane and no `RemoteSite.firstPromptFolder`.
   func launchTakesPrompt(_ id: String, trigger: LaunchTrigger) -> Bool {
     guard let e = entries[id], e.pending.isEmpty else { return false }
     return e.session.host == nil || trigger == .create
@@ -3018,7 +3071,9 @@ public final class Service {
   /// `extra` adds fields to the `sent` event. `onLaunchSent` gets the stored event of a message that starts claude,
   /// before the start, which can still fail.
   /// When the start fails, this throws its error and doesn't queue the message, so the caller can send it again. A
-  /// caller that doesn't send it again uses `deliverKept`, or passes the message to `keepMessage`.
+  /// caller that doesn't send it again uses `deliverKept`, or passes the message to `keepMessage`. In a request
+  /// with a `HostReadLimit.request`, a start that got no answer from the host does queue the message, and the tick then
+  /// starts claude.
   func deliver(
     _ id: String, _ text: String, by: MessageAuthor, launchesWithPrompt: Bool = true, trigger: LaunchTrigger,
     from: String? = nil, runHere: Bool = false, extra: [String: JSON] = [:], onLaunchSent: (Event) -> Void = { _ in }
@@ -3061,8 +3116,17 @@ public final class Service {
       // A stopped session launches without a prompt when it is on a host, older
       // messages wait, the message has images, the live cap is full, or another
       // start is queued. Its messages arrive in order after SessionStart.
-      if claudeState(id) == .stopped { try launch(id, prompt: nil, trigger: trigger) }
+      var startUnanswered = false
+      if claudeState(id) == .stopped {
+        do { try launch(id, prompt: nil, trigger: trigger) } catch let error as HostUnread {
+          // The limit also shortens each command's wait for the host's shell, so it can refuse one before it passes.
+          guard HostReadLimit.request != nil else { throw error }
+          logLine("the start of \(id) got no answer within the request's limit, so its message waits: \(error)")
+          startUnanswered = true
+        }
+      }
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
+      if startUnanswered { startForQueued(id, trigger: trigger) }
       return SentMessage(delivery: .queued, sent: sent)
     }
   }
@@ -3137,10 +3201,15 @@ public final class Service {
     do { try launch(id, prompt: nil, trigger: trigger) } catch { noteFailedRelaunch(id, error, now: nowMs()) }
   }
 
-  /// Queues a message of sbd's own and makes the tick start a stopped claude for it. As in `queueStart`, the first
-  /// trigger stays, unless the user caused the new one and not the first.
+  /// Queues a message of sbd's own and makes the tick start a stopped claude for it.
   private func queueForStart(_ id: String, _ text: String, trigger: LaunchTrigger, extra: [String: JSON] = [:]) throws {
     try queueMessage(id, text, by: .sbd, extra: extra)
+    startForQueued(id, trigger: trigger)
+  }
+
+  /// Makes the tick start the session's stopped claude for its queued message. As in `queueStart`, the first trigger
+  /// stays, unless the user caused the new one and not the first.
+  private func startForQueued(_ id: String, trigger: LaunchTrigger) {
     if let kept = entries[id]?.resumeLaunch, kept.userCaused || !trigger.userCaused { return }
     entries[id]?.resumeLaunch = trigger
   }
@@ -3286,7 +3355,7 @@ public final class Service {
     let terminals = try? site?.terminals()
     let onHost = site?.hostName != nil
     let readsPromptBox = adapter(of: id).features.contains(.promptBox)
-    let followsMove = entries[id]?.facts.launchFollowsMove == true
+    let canShowDialog = entries[id]?.facts.launchCanShowAccountDialog(onHost: onHost) == true
     let launch = entries[id]?.facts.lastLaunch
     work.async(on: pasteQueue) { [self] in
       // Each exit below queues its own block first, so a message that goes back is in `pending` before this runs.
@@ -3294,7 +3363,7 @@ public final class Service {
       waitAtGate("hold-paste")
       let screen = readsPromptBox ? try? site?.screen(name, colors: true) : nil
       guard let terminals, !queue.sync(execute: { awaitsHeldText(id, now: nowMs()) }),
-        !readsPromptBox || screen.map({ ClaudeScreen.takesPaste($0, launchFollowsMove: followsMove) }) == true
+        !readsPromptBox || screen.map({ ClaudeScreen.takesPaste($0, canShowAccountDialog: canShowDialog) }) == true
       else {
         let box = screen.map(ClaudeScreen.promptBoxState)
         work.async(on: queue) { [self] in
@@ -3456,12 +3525,13 @@ public final class Service {
     config.testClock && FileManager.default.fileExists(atPath: "\(home.path)/\(gate)")
   }
 
-  /// Defers the session's held questions first, so that their cards stay.
+  /// Defers the session's held questions just before the signal goes out, so that their cards stay. A stop that sends
+  /// no signal defers none, as when `HostReadLimit.request` passed first.
   func stop(_ id: String, reason: String) throws {
     try requireRead(id)
     guard case .running(let pid) = claudeState(id) else { throw APIError("\(id) is not running") }
-    deferQuestions(id)
-    try stopClaude(id, pid)
+    try HostReadLimit.request?.requireTimeToSend()
+    try stopClaude(id, pid) { deferQuestions(id) }
     record(id, "stopped", ["reason": .string(reason), "pid": .number(Double(pid))])
   }
 
@@ -4406,8 +4476,8 @@ public final class Service {
   /// Deletes the branch's ref at the checked tip, so git refuses when a commit landed after the check.
   func deleteBranchRef(_ repo: String, _ branch: (name: String, tip: String), at site: any SessionSite) throws {
     _ = try gitOutput(repo, ["update-ref", "-d", "refs/heads/\(branch.name)", branch.tip], at: site, limit: .unlimited)
-    // `update-ref` leaves the upstream settings that `branch -D` removes. A later branch of the same name would track the old one.
-    _ = try? gitOutput(repo, ["config", "--remove-section", "branch.\(branch.name)"], at: site, limit: .unlimited)
+    // `update-ref` leaves the upstream settings that `branch -D` removes.
+    removeBranchConfig(repo, branch.name, at: site)
   }
 
   /// Another session that runs in the session's folder, or in a folder inside it, at the session's site, as
@@ -4664,11 +4734,12 @@ public final class Service {
   }
 
   /// Returns once the session's claude is live, or its Claude pane is dead
-  /// or missing, or after 5 s. It checks one pane, without a snapshot. Once `limit` passed, it starts no check.
+  /// or missing, or after `settleSeconds`. It checks one pane, without a snapshot. Once `limit` passed, it starts no
+  /// check.
   private func settle(_ id: String, within limit: HostReadLimit? = nil) {
     let name = paneName(id, .claude)
     guard let terminals = queue.sync(execute: { try? site(of: id).terminals() }) else { return }
-    poll(seconds: 5) {
+    poll(seconds: Service.settleSeconds) {
       queue.sync(execute: { entries[id]?.facts.live ?? true }) || limit?.hasPassed == true
         || terminals.isDead(name) != false
     }
@@ -4953,6 +5024,7 @@ public final class Service {
       markedDone: s.done)
     out.url = SessionLink.url(for: id).absoluteString
     out.goal = facts.goal?.value
+    out.finishedReply = facts.finishedReply
     out.prBrief = PRBriefSummary(facts).map(Box.init)
     if let pr = facts.pr, let github {
       out.pr?.source = github.hub.source(of: PRRef(repo: pr.repo, number: pr.number))
@@ -5055,7 +5127,12 @@ public final class Service {
     let setupError = s.siteKey.flatMap { sites.site($0)?.setupError }
     let queuedPlace = e.queuedSince != nil && facts.box == nil ? queuedReason(id, onHost: e.session.host) : nil
     let queuedTurn = e.queuedSince == nil && verdict.queuedTurn ? "starting with its queued message" : nil
-    out.reason = setupError ?? queuedPlace ?? queuedTurn ?? out.reason
+    let override = setupError ?? queuedPlace ?? queuedTurn
+    out.reason = override ?? out.reason
+    // `reason` holds the first 50 characters of the command, and a host may read no more of another session's.
+    if origin == .mac, verdict.namesTool, override == nil {
+      out.runningCommand = facts.runningTool.flatMap(RunningCommand.init)
+    }
     if let key = s.siteKey {
       out.host = key.host
       out.link = sites.link(key)?.status.state

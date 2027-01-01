@@ -31,7 +31,7 @@ enum GroupPause {
 struct PauseMenuItems: View {
   @EnvironmentObject var model: BoardModel
   let id: String
-  /// The menu's icon. A toolbar draws the icon in place of the title.
+  /// The menu's icon. The session header draws the icon in place of the title.
   var systemImage: String?
 
   var body: some View {
@@ -51,20 +51,24 @@ struct PauseMenuItems: View {
   }
 }
 
-/// A clock and the time that sbd resumes a session whose pause has a date condition, with the full time in its help.
+/// A clock and the time that sbd resumes a session whose pause has a date condition, with the full time in its help. Only
+/// the clock shows in a row that has no room for the time.
 struct PauseEndMark: View {
   let until: Int64
 
   var body: some View {
     let full = "Paused until \(Wait.formatTime(until))"
-    Label(TimePresets.shortTime(until: until, now: nowMs(), zone: .current), systemImage: "clock")
-      .labelStyle(.titleAndIcon)
-      .captionFont(.small)
-      .lineLimit(1)
-      .fixedSize()
-      .foregroundStyle(.secondary)
-      .help(full)
-      .accessibilityLabel(full)
+    ViewThatFits(in: .horizontal) {
+      Label(TimePresets.shortTime(until: until, now: nowMs(), zone: .current), systemImage: "clock")
+        .labelStyle(.titleAndIcon).fixedSize()
+      Image(systemName: "clock")
+    }
+    .captionFont(.small)
+    .lineLimit(1)
+    .foregroundStyle(.secondary)
+    .help(full)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(full)
   }
 }
 
@@ -234,7 +238,7 @@ struct PauseDueActions: View {
   }
 }
 
-/// The Resume button on the Board card or the sidebar row of a paused session, and on the Board card of one whose
+/// The Resume button on the Board card or the Sessions list row of a paused session, and on the Board card of one whose
 /// worktree waits for a resume.
 struct ResumeButton: View {
   @EnvironmentObject var model: BoardModel

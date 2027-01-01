@@ -1207,6 +1207,21 @@ extension Instance {
     return path
   }
 
+  /// The target of a start on the shared hogli host.
+  static let onDevbox: [String: JSON] = ["host": .string(hogliHostName)]
+
+  /// The box's checkout that a tracker's items start from.
+  var boxCheckout: String { "\(boxHome)/sb-box-repo" }
+
+  /// The folder of a worktree of `boxCheckout`.
+  func boxWorktree(_ branch: String) -> String { "\(boxHome)/worktrees/sb-box-repo/\(branch)" }
+
+  /// Gives a start of the box that a request asked for time to run hogli, which runs after sbd answered.
+  func passBoxTicks() throws {
+    for _ in 0..<3 { try advanceClock(31_000) }
+    Thread.sleep(forTimeInterval: Self.timeoutScale)
+  }
+
   /// A git repo that exists only under the box's home, on branch main with one empty commit.
   @discardableResult
   func makeBoxRepo(_ name: String = "sb-box-repo") throws -> String { try Repos.create("\(boxHome)/\(name)") }
@@ -1441,8 +1456,10 @@ extension Instance {
     try client.call("events", ["since": 0, "limit": 1_000_000, "full": true], as: [Event].self)
   }
 
-  /// The events whose payload names the marker, oldest first.
-  func probes(_ marker: String) throws -> [Event] { try allEvents().filter { $0.data["probe"] == .string(marker) } }
+  /// The events whose payload names the marker, oldest first. sbd keeps the payload of a late hook in `hook`.
+  func probes(_ marker: String) throws -> [Event] {
+    try allEvents().filter { ($0.data["hook"] ?? $0.data)["probe"] == .string(marker) }
+  }
 
   /// Waits until the log has held the same events for a second, and returns them. A hook that sbd holds for its
   /// order window, and a hook that a starting claude still sends, are then in the log.

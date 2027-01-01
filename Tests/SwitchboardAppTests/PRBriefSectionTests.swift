@@ -79,7 +79,6 @@ struct PRBriefField: Sendable, CustomTestStringConvertible {
     #expect(
       shown == [
         goalRow,
-        .init(heading: "Touches", items: [.init(text: "The checkout total and the coupon table.")]),
         .init(
           heading: "Could break",
           items: [
@@ -87,6 +86,7 @@ struct PRBriefField: Sendable, CustomTestStringConvertible {
             .init(text: "Saved carts lose their discount.", source: "description"),
           ]),
         .init(heading: "Undo", items: [.init(text: "Revert the PR. No data changes.")]),
+        .init(heading: "Touches", items: [.init(text: "The checkout total and the coupon table.")]),
         .init(
           heading: "Not checked", items: [.init(text: "Carts in other currencies."), .init(text: "The email receipt.")]),
       ])

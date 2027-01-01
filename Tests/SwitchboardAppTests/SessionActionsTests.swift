@@ -228,14 +228,14 @@ private enum Shapes {
     #expect(!SessionActions.list(for: cleanupSession(cleanup)).contains(.cleanUp))
   }
 
-  @Test func placesCleanUpAfterTheSidePanelAndBeforeDelete() {
+  @Test func placesCleanUpBeforeDelete() {
     let actions = SessionActions.list(for: cleanupSession(CleanupStatus(state: .ready)))
 
-    #expect(Array(actions.suffix(3)) == [.sidePanel, .cleanUp, .delete])
+    #expect(Array(actions.suffix(2)) == [.cleanUp, .delete])
   }
 }
 
-/// Every session view offers Delete and the side panel toggle, whatever the session's kind, state, or removal.
+/// Every session view offers Delete, whatever the session's kind, state, or removal.
 @Suite struct SessionActionsAlwaysOffered {
   @Test(arguments: Shapes.all.indices)
   func offersDeleteLastInEveryShape(_ i: Int) {
@@ -245,13 +245,6 @@ private enum Shapes {
 
     #expect(actions.last == .delete, "\(name)")
     #expect(actions.filter { $0 == .delete }.count == 1, "\(name)")
-  }
-
-  @Test(arguments: Shapes.all.indices)
-  func offersTheSidePanelOnceInEveryShape(_ i: Int) {
-    let (name, s, _) = Shapes.all[i]
-
-    #expect(SessionActions.list(for: s).filter { $0 == .sidePanel }.count == 1, "\(name)")
   }
 
   /// `SessionMenu` offers no Delete for a chat, the Operator, or a session with a removal. The session view's
@@ -280,12 +273,12 @@ private enum Shapes {
 }
 
 /// The whole list for the shapes that show each optional action, in the order the view shows them: run, pause, done,
-/// side panel, clean up, delete.
+/// clean up, delete.
 @Suite struct SessionActionsOrder {
   @Test func listsEveryActionOfALiveSession() {
     #expect(
       SessionActions.list(for: liveWork()) == [
-        .run(.stop), .pause, .done(marked: false), .sidePanel, .delete,
+        .run(.stop), .pause, .done(marked: false), .delete,
       ])
   }
 
@@ -294,7 +287,7 @@ private enum Shapes {
     s.pause = paused
 
     #expect(
-      SessionActions.list(for: s) == [.run(.resumePaused), .done(marked: false), .sidePanel, .delete])
+      SessionActions.list(for: s) == [.run(.resumePaused), .done(marked: false), .delete])
   }
 
   @Test func listsEveryActionOfAQueuedSession() {
@@ -303,7 +296,7 @@ private enum Shapes {
 
     #expect(
       SessionActions.list(for: s) == [
-        .run(.startNow), .pause, .done(marked: false), .sidePanel, .delete,
+        .run(.startNow), .pause, .done(marked: false), .delete,
       ])
   }
 
@@ -313,7 +306,7 @@ private enum Shapes {
 
     #expect(
       SessionActions.list(for: s) == [
-        .run(.restart), .pause, .done(marked: true), .sidePanel, .cleanUp, .delete,
+        .run(.restart), .pause, .done(marked: true), .cleanUp, .delete,
       ])
   }
 
@@ -322,18 +315,18 @@ private enum Shapes {
     s.live = false
 
     #expect(
-      SessionActions.list(for: s) == [.run(.restart), .done(marked: false), .sidePanel, .delete])
+      SessionActions.list(for: s) == [.run(.restart), .done(marked: false), .delete])
   }
 }
 
 /// sbd refuses to pause the Operator chat, mark it done, or remove it, so its view offers none of the three.
 @Suite struct SessionActionsOperatorChat {
   @Test(arguments: [true, false])
-  func offersOnlyTheRunControlAndTheSidePanel(_ live: Bool) {
+  func offersOnlyTheRunControl(_ live: Bool) {
     var s = needsItem("oc", manager: true)
     s.kind = .operatorChat
     s.live = live
 
-    #expect(SessionActions.list(for: s) == [.run(live ? .stop : .restart), .sidePanel])
+    #expect(SessionActions.list(for: s) == [.run(live ? .stop : .restart)])
   }
 }

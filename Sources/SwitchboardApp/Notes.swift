@@ -154,12 +154,28 @@ struct NotesPopover: View {
   var body: some View { NotesList(session: session).padding(12).frame(width: 340).referenceRepo(session) }
 }
 
+/// The text in a session's "Add a note" field and the state of its To-do checkbox. `BoardModel` keeps one per
+/// session, so it outlives each view that shows the field.
+final class NoteDraft: ObservableObject {
+  @Published var text = ""
+  @Published var todo = false
+
+  /// What the field sends, without the space around it.
+  var clean: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+  /// Empties the field once sbd has added `note`. Text typed since then stays, and so does a checkbox changed since
+  /// then.
+  func added(_ note: String, todo added: Bool) {
+    guard clean == note else { return }
+    text = ""
+    if todo == added { todo = false }
+  }
+}
+
 /// A session's open to-dos, plain notes, and resolved to-dos, and a field that adds a note.
 struct NotesList: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
-  @State private var text = ""
-  @State private var todo = false
   @State private var showingResolved = false
 
   var body: some View {
@@ -185,22 +201,31 @@ struct NotesList: View {
         }
         Divider()
       }
-      HStack(spacing: 8) {
-        TextField("Add a note", text: $text).onSubmit(add)
-        Toggle("To-do", isOn: $todo)
-          .toggleStyle(.checkbox)
-          .help("A to-do is a task for you. Deleting the session asks you to resolve it first.")
-      }
+      NoteField(session: session.id, draft: model.noteDraft(for: session.id))
+    }
+  }
+}
+
+private struct NoteField: View {
+  @EnvironmentObject var model: BoardModel
+  let session: String
+  @ObservedObject var draft: NoteDraft
+
+  var body: some View {
+    HStack(spacing: 8) {
+      TextField("Add a note", text: $draft.text).onSubmit(add)
+      Toggle("To-do", isOn: $draft.todo)
+        .toggleStyle(.checkbox)
+        .help("A to-do is a task for you. Deleting the session asks you to resolve it first.")
     }
   }
 
   private func add() {
-    let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let clean = draft.clean
     guard !clean.isEmpty else { return }
-    model.addNote(session.id, text: clean, todo: todo) {
-      // A failed request keeps the text. The user can then send it again.
-      if text.trimmingCharacters(in: .whitespacesAndNewlines) == clean { text = "" }
-    }
+    // A failed request keeps the text. The user can then send it again.
+    let todo = draft.todo
+    model.addNote(session, text: clean, todo: todo) { [draft] in draft.added(clean, todo: todo) }
   }
 }
 

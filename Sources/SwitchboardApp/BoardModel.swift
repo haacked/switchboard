@@ -4,10 +4,14 @@ import Foundation
 import SwitchboardCore
 import UserNotifications
 
-/// The views that the detail pane shows while no session is selected.
+/// The views that the window's rail shows.
 enum MainView: Hashable, CaseIterable {
   case inbox
+  /// The work sessions. Without a selected session, its detail is empty.
+  case sessions
   case board
+  /// The Operator chat, the Manager conversations, and the project chats.
+  case chats
   case issues
   case loops
   /// PostHog's self-driving inbox reports. It shows only while sbd's `selfdriving` answer says so.
@@ -15,8 +19,8 @@ enum MainView: Hashable, CaseIterable {
   /// The tab of the work item source with this id. It shows while sbd lists the source.
   case source(String)
 
-  /// The built-in views in tab order. Sources are known only at run time, so they are not here.
-  static let allCases: [MainView] = [.inbox, .board, .issues, .loops, .selfDriving]
+  /// The built-in views in rail order. Sources are known only at run time, so they are not here.
+  static let allCases: [MainView] = [.inbox, .sessions, .board, .chats, .issues, .loops, .selfDriving]
 
   private static let sourcePrefix = "source:".unicodeScalars
 
@@ -24,7 +28,9 @@ enum MainView: Hashable, CaseIterable {
   init?(historyName name: String) {
     switch name {
     case "inbox": self = .inbox
+    case "sessions": self = .sessions
     case "board": self = .board
+    case "chats": self = .chats
     case "issues": self = .issues
     case "loops": self = .loops
     case "selfdriving": self = .selfDriving
@@ -39,7 +45,9 @@ enum MainView: Hashable, CaseIterable {
   var title: String {
     switch self {
     case .inbox: "Inbox"
+    case .sessions: "Sessions"
     case .board: "Board"
+    case .chats: "Chats"
     case .issues: Issues.sourceTitle
     case .loops: "Loops"
     case .selfDriving: "Self-driving"
@@ -50,7 +58,9 @@ enum MainView: Hashable, CaseIterable {
   var symbol: String {
     switch self {
     case .inbox: "tray"
+    case .sessions: "rectangle.stack"
     case .board: "square.grid.3x3"
+    case .chats: "bubble.left.and.bubble.right"
     case .issues: Issues.sourceSymbol
     case .loops: "clock.arrow.circlepath"
     case .selfDriving: "sparkles"
@@ -122,15 +132,20 @@ final class BoardModel: ObservableObject {
   /// the navigation, so it records nothing of its own. Every change ends a multi-selection.
   @Published var selection: String? {
     didSet {
-      if !multiSelection.isEmpty { multiSelection = [] }
-      navigate { if let selection, selection != oldValue { showHidden(selection) } }
+      navigate {
+        if !multiSelection.isEmpty { multiSelection = [] }
+        if let selection, selection != oldValue { showHidden(selection) }
+      }
     }
   }
-  /// The sessions that the sidebar selects with ⌘-click or ⇧-click, or the Board with a click or a rectangle:
+  /// The sessions that Sessions or Chats selects with ⌘-click or ⇧-click, or the Board with a click or a rectangle:
   /// two or more ids, or none. While the Board shows, it can also hold one id. `selection` stays the one
-  /// session that history records, and stays nil while the Board shows a selection. `sidebarSelection` sets it.
+  /// session that history records, and stays nil while the Board shows a selection. `selection(in:)` sets it.
   @Published var multiSelection: Set<String> = [] {
-    didSet { if multiSelection.isEmpty { boardSelectionAnchor = nil } }
+    didSet {
+      if multiSelection.isEmpty { boardSelectionAnchor = nil }
+      if !navigating { keepShownSelection() }
+    }
   }
   /// The card that a Board ⇧-click extends the selection from: the last card clicked or ⌘-clicked.
   var boardSelectionAnchor: String?
@@ -139,11 +154,11 @@ final class BoardModel: ObservableObject {
   @Published var showingImport = false
   /// The repositories that the New Session sheet offers, most recently used first. It is nil until sbd answers.
   @Published var knownRepos: [KnownRepo]?
-  /// The hosts in config.json, as `sb host ls` lists them, for the New Session sheet's Run on picker and a
-  /// report's Start menu. It is empty until sbd answers.
+  /// The hosts in config.json, as `sb host ls` lists them, for the New Session sheet's Run on picker and the
+  /// Start menus of reports and items. It is empty until sbd answers.
   @Published var hosts: [HostStatus] = []
   @Published var showingSearch = false
-  /// The text in the sidebar's search field. The sidebar lists only the work sessions that it matches.
+  /// The text in the Sessions list's search field. The Sessions list lists only the work sessions that it matches.
   @Published var sidebarQuery = ""
   /// The Done session whose delete the confirmation dialog in ContentView asks about, as the
   /// board showed it when the user asked. The dialog's message and request both read this value.
@@ -199,7 +214,11 @@ final class BoardModel: ObservableObject {
   func openNewSession(group: String? = nil, parent: String? = nil) {
     newSession = NewSessionRequest(group: group, parent: parent)
   }
-  /// The view that the detail pane shows while no session is selected.
+  /// What each list showed last: the selected session, and the rows that the list highlighted.
+  /// `keepShownSelection()` writes it, and a click on the list's rail item shows it again, as far as the list still
+  /// draws the rows.
+  var lastShown: [SessionList: (id: String?, rows: Set<String>)] = [:]
+  /// The view that the window shows while no session is selected.
   @Published var mainView = MainView.inbox {
     didSet { navigate() }
   }
@@ -222,15 +241,14 @@ final class BoardModel: ObservableObject {
   /// Session. A click moves the focus without a scroll, which would put another card under a double click's
   /// second click.
   @Published var boardJumps = 0
-  /// Counts ⌘L presses and session steps. The list that `listFocusTarget` names takes keyboard focus on each one.
+  /// Counts ⌘L presses and session steps. The list that the rail shows takes keyboard focus on each one.
   @Published var listFocusRequests = 0
   /// The session whose Claude terminal takes keyboard focus when it shows. The terminal clears it.
   @Published var terminalFocus: String?
-  /// The session whose session view shows, in the detail column or beside the Inbox. The toolbar leaves out Import
-  /// Sessions while one shows, so that the session's own items fit at 1024 pt.
-  @Published var shownSession: String?
-  /// The session view that set `shownSession`. Two views of one session can overlap while one replaces the other.
-  var shownSessionOwner: ObjectIdentifier?
+  /// The session whose side panel is open over its content. A panel beside the content has a stored setting instead.
+  @Published var openSidePanel: String?
+  /// The view in the open panel that returns the keyboard focus when the panel closes.
+  weak var sidePanelKeys: SidePanelKeys?
   /// The Board's open cards as it last drew them. BoardView keeps it current. The Go menu's ⌘T state and
   /// the Board's ring read it, so a change redraws them.
   @Published var boardGrid = BoardGrid(lanes: [])
@@ -346,20 +364,20 @@ final class BoardModel: ObservableObject {
   @Published private(set) var decisionSteps: [String: DecisionStepEntry] = [:]
   /// sbd's refusal of the last Clear wait, by session. The wait panel shows it.
   @Published var waitErrors: [String: String] = [:]
-  /// The waits, as `<session>/<wait>`, whose Clear wait sbd has not answered. Their buttons stay disabled, so a
+  /// The waits whose Clear wait sbd has not answered. Their buttons stay disabled, so a
   /// second click can't send it again.
-  @Published var clearingWaits: Set<String> = []
+  @Published var clearingWaits: Set<WaitKey> = []
   /// The reply keys of the drafts whose `draft-post` sbd has not answered.
   @Published var postingDrafts: Set<String> = []
   /// The reply keys of the drafts whose `draft-check` sbd has not answered.
   @Published var checkingDrafts: Set<String> = []
   /// sbd's refusal of a draft's last post or check, by reply key.
   @Published var draftErrors: [String: String] = [:]
-  /// Whether the sidebar shows its archived conversations.
+  /// Whether the Chats list shows its archived conversations.
   @Published var showingArchive = false
   /// The groups whose conversations column shows its Archive.
   @Published var shownChatArchives: Set<String> = []
-  /// The sidebar sections that the user collapsed. Follow-ups that haven't
+  /// The sections of the Sessions list that the user collapsed. Follow-ups that haven't
   /// started can number in the hundreds, so their section starts collapsed.
   @Published var collapsed: Set<SidebarGroup.Key> = [.state(.notStarted)]
   /// Follow-ups that wait to start, from `followup-ls`. `ls` also lists the
@@ -455,7 +473,7 @@ final class BoardModel: ObservableObject {
   @Published var reportGroupPicks: [String: String?] = [:]
   /// Where the last start of each report went, by report id. A takeover goes there again. A start on this Mac that
   /// names no folder keeps an earlier folder and drops a devbox. A refused start on this Mac drops the folder.
-  var reportTargets: [String: ReportTarget] = [:]
+  var reportTargets: [String: StartTarget] = [:]
   /// The report whose Take Over confirmation is on screen.
   @Published var confirmingTakeover: InboxReport?
   /// The work item sources, their lists, and what the user picked in their tabs.
@@ -541,10 +559,6 @@ final class BoardModel: ObservableObject {
   @Published var showingExtensions = false {
     didSet { if showingExtensions, extensions.hasUnseenProblem { extensions.markProblemsSeen() } }
   }
-  /// Whether the toolbar has the + button, which shows the popover of `showingExtensions`. No view reads it.
-  var showsAddExtension = true {
-    didSet { if !showsAddExtension, showingExtensions { showingExtensions = false } }
-  }
   /// The sessions that could move to the active account, read when the
   /// account menu opens.
   @Published var movable: AccountMove?
@@ -553,6 +567,8 @@ final class BoardModel: ObservableObject {
   private var drafts: [Int64: CardView.Draft] = [:]
   /// What the user typed in each message field and has not sent.
   private let messageDrafts: MessageDrafts
+  /// What the user typed in each session's "Add a note" field and has not added, by session id.
+  private var noteDrafts: [String: NoteDraft] = [:]
   /// What the user typed and sbd hasn't accepted, in the fields that nothing shows now.
   @Published private(set) var keptDrafts: [KeptDraft] = []
 
@@ -615,7 +631,7 @@ final class BoardModel: ObservableObject {
   let worker = DispatchQueue(label: "switchboard.actions")
   /// Keeps the order of the actions on `worker` while a slow one, such as a Resume, runs apart from it.
   private lazy var actionOrder = ActionOrder(worker: worker)
-  /// Host reads run apart from `worker`, because sbd can read `coder list` for up to 30 s before it answers `hosts`.
+  /// Host reads run apart from `worker`, so a slow action doesn't delay the New Session sheet's hosts.
   private let hostsWork = DispatchQueue(label: "switchboard.hosts")
   /// The You panel's stats reads. A stats read waits on GitHub for seconds, so it runs apart from `worker`.
   let youWork = DispatchQueue(label: "switchboard.you")
@@ -712,9 +728,12 @@ final class BoardModel: ObservableObject {
     withNavVia(leftAnswered ? "auto" : nil) {
       navigate(leftAnswered ? .push : .replace) {
         // Clearing `selection` ends the multi-selection and can show the Board, so both are read first.
-        let multi = multiSelection.intersection(listed)
+        var multi = multiSelection.intersection(listed)
         let onBoard = visibleView == .board
         if let id = selection, id != pendingSelection, !listed.contains(id) { selection = nil }
+        // The refresh can list a new conversation, which moves the window from Sessions to Chats and
+        // leaves the highlighted rows behind.
+        if let selected { multi = multi.filter { summary($0).map(SessionList.init) == SessionList(selected) } }
         keepMultiSelection(multi, onBoard: onBoard)
       }
     }
@@ -849,23 +868,14 @@ final class BoardModel: ObservableObject {
     return next
   }
 
-  /// The Manager and a group chat count only while a prompt blocks them. The
-  /// toolbar's Manager icon fills and turns the Needs you color while the Manager needs you.
+  /// The Manager and a group chat count only while a prompt blocks them. The rail marks Chats while one waits.
   var needsUser: [SessionSummary] { sessions.filter(Triage.needsYou) }
 
-  /// The Manager conversations, newest activity first, as `sb manager ls` lists them.
-  var managers: [SessionSummary] {
-    sessions.filter { $0.kind == .manager }.sorted(by: Manager.newestFirst)
-  }
-
-  /// The Manager conversations and group chats that the sidebar's Conversations section lists, newest activity first.
+  /// The Manager conversations and group chats that the Chats list lists, newest activity first.
   /// The group filter hides the chats of a hidden group.
   var sidebarConversations: [SessionSummary] {
     sessions.filter(\.kind.isUserConversation).sorted(by: Manager.newestFirst)
   }
-
-  /// The Manager conversation that the toolbar's Manager icon names while one waits on the user.
-  var waitingManager: SessionSummary? { managers.first { ChatMark($0).needsMeReason != nil } }
 
   /// The operator. It reads every listed session, because the filter can hide the operator.
   var operatorSession: SessionSummary? { Self.keptSession(.operator, in: allSessions) }
@@ -878,7 +888,7 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// A section of sessions in the sidebar, each one followed by its children.
+  /// A section of sessions in the Sessions list, each one followed by its children.
   struct SidebarGroup: Identifiable {
     enum Key: Hashable {
       case state(AttentionState)
@@ -895,7 +905,7 @@ final class BoardModel: ObservableObject {
       /// The section that lists the work session.
       init(_ session: SessionSummary) { self = session.inPausedGroup ? .paused : .state(session.state) }
 
-      /// Every section in the sidebar's order: the states, with Paused before Done.
+      /// Every section in the Sessions list's order: the states, with Paused before Done.
       static let ordered: [Key] = AttentionState.allCases.flatMap { state -> [Key] in
         state == .done ? [.paused, .state(state)] : [.state(state)]
       }
@@ -907,7 +917,7 @@ final class BoardModel: ObservableObject {
   }
 
   /// The board without the Manager and the group chats, which belong to no
-  /// group. The Manager has its own sidebar row. A group's Board row opens its chat.
+  /// group. The Manager has its own row in Chats. A group's Board row opens its chat.
   var workBoard: [SessionSummary] { board.filter { $0.kind == .work } }
 
   /// The group's most recent conversation, or nil before its first start.
@@ -937,20 +947,19 @@ final class BoardModel: ObservableObject {
     return groups.first { $0.id == group }?.name
   }
 
-  /// The title of the session's row in the sidebar's Conversations section: the chat's group and name for a group
+  /// The title of the session's row in the Chats list: the chat's group and name for a group
   /// chat, else the session's name.
   func conversationTitle(_ s: SessionSummary) -> String { s.kind == .chat ? inboxName(s) : s.name }
 
   /// How the Inbox, the menu bar, and a notification name the session.
   func inboxName(_ s: SessionSummary) -> String { Triage.inboxName(s, groupName: groupName(of: s)) }
 
-  /// The sidebar's groups, in the order of `SidebarGroup.Key.ordered`, without empty ones. The Manager has
-  /// its own row above the groups, so a session it started is top level, like
-  /// one with no parent. A session whose parent is another session nests under
+  /// The Sessions list's groups, in the order of `SidebarGroup.Key.ordered`, without empty ones. The Manager is in
+  /// Chats, so a session it started is top level, like one with no parent. A session whose parent is another session nests under
   /// that parent while both are in the same group. It lists only the work sessions that `sidebarQuery` matches.
   var sidebarGroups: [SidebarGroup] { Self.sidebarGroups(sidebarSessions) }
 
-  /// `listed` grouped as the sidebar groups its rows.
+  /// `listed` grouped as the Sessions list groups its rows.
   static func sidebarGroups(_ listed: [SessionSummary]) -> [SidebarGroup] {
     let groups = Dictionary(grouping: listed, by: SidebarGroup.Key.init)
     return SidebarGroup.Key.ordered.compactMap { key in
@@ -966,21 +975,21 @@ final class BoardModel: ObservableObject {
     return listed.filter { matched.contains($0.id) }
   }
 
-  /// True when the sidebar's search field hides every work session that the filters show.
+  /// True when the Sessions list's search field hides every work session that the filters show.
   var sidebarQueryHidesAll: Bool { !workBoard.isEmpty && sidebarSessions.isEmpty }
 
-  /// True when the filters show `session` but the sidebar's search field hides its row.
+  /// True when the filters show `session` but the Sessions list's search field hides its row.
   func sidebarQueryHides(_ session: SessionSummary) -> Bool {
     workBoard.contains { $0.id == session.id } && !sidebarSessions.contains { $0.id == session.id }
   }
 
   var triage: [SessionSummary] { Triage.order(sessions) }
 
-  /// The count that the view picker shows next to `view`'s title.
+  /// The count that the rail shows on `view`'s item.
   func viewCount(_ view: MainView, now: Int64) -> Int {
     switch view {
     case .inbox: triage.count
-    case .board: 0
+    case .sessions, .board, .chats: 0
     case .issues: issueCount
     case .loops: loopAttentionCount(now: now)
     case .selfDriving: shownReports.count
@@ -996,15 +1005,15 @@ final class BoardModel: ObservableObject {
     }
   }
 
-  /// The tabs that the view picker and the View menu offer, in picker order. Self-driving shows only while
-  /// sbd's last `selfdriving` answer shows it. The sources come last, so the built-in views keep their number keys.
+  /// The tabs that the rail and the View menu offer, in rail order. Self-driving shows only while sbd's last
+  /// `selfdriving` answer shows it. The sources come last, so the built-in views keep their number keys.
   var tabs: [TabDescriptor] {
     let showsSelfDriving = selfDrivingList?.shown == true
     return TabDescriptor.withShortcuts(
       MainView.allCases.filter { $0 != .selfDriving || showsSelfDriving }.map { TabDescriptor($0) } + sourceTabs)
   }
 
-  /// The tab of `view`. A view that the picker doesn't offer gets a tab without a shortcut.
+  /// The tab of `view`. A view that the rail doesn't offer gets a tab without a shortcut.
   func tab(_ view: MainView) -> TabDescriptor {
     tabs.first { $0.view == view } ?? TabDescriptor(view)
   }
@@ -1012,21 +1021,22 @@ final class BoardModel: ObservableObject {
   /// The main views of `tabs`.
   var shownMainViews: [MainView] { tabs.map(\.view) }
 
-  /// The repo label of each session in the sidebar. The Inbox uses the same
+  /// The repo label of each session in the Sessions list. The Inbox uses the same
   /// labels. A session therefore shows the same repo in both lists.
   var repoLabels: [String: String] { RepoLabels.labels(board) }
 
   /// The sessions and the follow-ups that wait to start, as the filter shows them.
   var board: [SessionSummary] { listedBoard.filter(filter.shows) }
 
-  var selected: SessionSummary? { board.first { $0.id == selection } }
-
-  /// True while the sidebar has no work sessions and no conversations and sbd answers. The Conversations header
-  /// still shows then. It is false when the filters or the search field hide
-  /// every work session, because the sidebar then says so instead.
-  var sidebarIsEmpty: Bool {
-    workBoard.isEmpty && sidebarConversations.isEmpty && unreachable == nil && !filterHidesAllWork
+  /// The selected session or follow-up while `board` holds it. Many views read it on each refresh, so it doesn't build
+  /// the board.
+  var selected: SessionSummary? {
+    summary(selection).flatMap { !$0.isBeingRemoved && filter.shows($0) ? $0 : nil }
   }
+
+  /// True while there are no work sessions and sbd answers. It is false when the filters or the search field hide
+  /// every work session, because the Sessions list then says so instead.
+  var sessionsListIsEmpty: Bool { workBoard.isEmpty && unreachable == nil && !filterHidesAllWork }
 
   /// The main view while no session is selected, else nil.
   var visibleView: MainView? { selection == nil ? mainView : nil }
@@ -1110,7 +1120,7 @@ final class BoardModel: ObservableObject {
   /// Whether two lists differ only in the `lastActivity` of sessions other than Manager conversations and group
   /// chats. sbd bumps `lastActivity` on every hook event, and publishing for it would redraw every view each second.
   /// The hover card shows `lastActivity`, so a work session's "active" time can lag until another shown field
-  /// changes. A conversation's `lastActivity` orders its group's chats and the Manager sidebar, so a change to it
+  /// changes. A conversation's `lastActivity` orders its group's chats and the Chats list, so a change to it
   /// counts.
   private func sameShown(_ a: [SessionSummary], _ b: [SessionSummary]) -> Bool {
     a.count == b.count
@@ -1755,7 +1765,7 @@ final class BoardModel: ObservableObject {
   /// Opens the Settings window and brings it forward. The always-present menu bar item sets this.
   var showSettings: (() -> Void)?
 
-  /// Selects the listed session as a sidebar click does and brings its window forward. A closed window opens
+  /// Selects the listed session as a click in a list does and brings its window forward. A closed window opens
   /// first. A session that the app does not list is left alone.
   func reveal(_ id: String) {
     guard let session = summary(id) else { return }
@@ -1801,7 +1811,7 @@ final class BoardModel: ObservableObject {
   }
 
   /// Closes the search, quick-ask, and Explain panels and Recent Places, then shows the session as a
-  /// sidebar click does. A session that no refresh has listed yet, such as one
+  /// click in a list does. A session that no refresh has listed yet, such as one
   /// that `sb new` just made or any session at a cold launch, is focused when
   /// a refresh lists it.
   func focus(_ target: SessionLink.Target) {
@@ -2335,13 +2345,19 @@ final class BoardModel: ObservableObject {
   /// Asks sbd to drop one wait of the session. A refusal shows in the wait panel, not in the error banner. `item`
   /// is the Inbox item's session, which differs from `session` when the Operator holds the wait for it.
   func clearWait(_ session: String, wait: String, item: String) {
-    let key = Self.clearingWaitKey(session, wait)
+    let key = WaitKey(session: session, wait: wait)
     guard clearingWaits.insert(key).inserted else { return }
     performWaitRequest(
       "clear-wait", ["session": .string(session), "wait": .string(wait)], session: session,
       // sbd lists the wait as overdue until the next refresh. A listed wait keeps the next Clear wait from moving on.
-      cleared: { self.update(item) { $0.triage?.details.overdueWaits.removeAll { $0 == wait } } },
-      finally: { self.clearingWaits.remove(key) }, advance: inboxAdvance(for: item, finishes: inboxItemFinishes(item)),
+      cleared: {
+        // A refresh can have replaced the item, and the new one can name another session's wait with this id.
+        guard self.inboxItem(item, names: key) else { return }
+        self.update(item) { $0.triage?.details.overdueWaits.removeAll { $0 == wait } }
+      },
+      finally: { self.clearingWaits.remove(key) },
+      // The header's popover clears any overdue wait of the session, also one that the item does not name.
+      advance: inboxAdvance(for: item, finishes: inboxItem(item, names: key) && inboxItemFinishes(item)),
       place: actionPlace(item))
   }
 
@@ -2368,15 +2384,20 @@ final class BoardModel: ObservableObject {
 
   /// Whether sbd has not yet answered the Clear wait of this wait.
   func isClearingWait(_ session: String, _ wait: String) -> Bool {
-    clearingWaits.contains(Self.clearingWaitKey(session, wait))
+    clearingWaits.contains(WaitKey(session: session, wait: wait))
   }
 
-  private static func clearingWaitKey(_ session: String, _ wait: String) -> String { "\(session)/\(wait)" }
+  /// A wait and the session that holds it.
+  struct WaitKey: Hashable {
+    var session: String
+    var wait: String
+  }
 
   /// Reads the blocks of the session's recent assistant messages for the buttons over blocks in its Claude terminal.
-  /// A failed read gives no blocks, so a quote's button copies the screen's text.
+  /// A failed read gives nil. So does an answer without messages, because sbd also gives that for a host that is not
+  /// connected.
   func loadBlockSources(
-    _ session: String, kind: SessionKind, then done: @escaping @MainActor @Sendable (BlockSources) -> Void
+    _ session: String, kind: SessionKind, then done: @escaping @MainActor @Sendable (BlockSources?) -> Void
   ) {
     let send = send
     let limit = Self.blockSourceMessageCount(kind)
@@ -2387,16 +2408,26 @@ final class BoardModel: ObservableObject {
           "session": .string(session), "role": .string(ChatMessage.Role.assistant.rawValue),
           "limit": .number(Double(limit)),
         ])
-      let sources = BlockSources(messages: (messages ?? []).reversed().map(\.text))
+      let sources = messages.flatMap { messages in
+        messages.isEmpty ? nil : BlockSources(messages: messages.reversed().map(\.text))
+      }
       Task { @MainActor in done(sources) }
     }
   }
 
   /// The transcript messages that the buttons over blocks match against. The count includes user messages, so fewer
   /// assistant messages come back. A conversation reaches as far back as its chat log. In other sessions 50 messages
-  /// can span 20 MB of transcript, and a hover can read them every `TerminalCopyOverlay.fetchInterval`.
+  /// can span 20 MB of transcript, and a hover can read them every `BlockSourcesFeed.fetchInterval`.
   nonisolated static func blockSourceMessageCount(_ kind: SessionKind) -> Int {
     kind.isUserConversation ? ChatMessage.defaultLogLimit : 20
+  }
+
+  /// The side panel, the note popover, and the notes sheet of a session show the same draft.
+  func noteDraft(for session: String) -> NoteDraft {
+    if let draft = noteDrafts[session] { return draft }
+    let draft = NoteDraft()
+    noteDrafts[session] = draft
+    return draft
   }
 
   func messageDraft(for session: SessionSummary) -> MessageField.Draft {
@@ -2621,7 +2652,7 @@ final class BoardModel: ObservableObject {
       ])
   }
 
-  /// Every listed session by id, whatever the sidebar's filters hide.
+  /// Every listed session by id, whatever the Sessions list's filters hide.
   var sessionsByID: [String: SessionSummary] { Dictionary(allSessions.map { ($0.id, $0) }) { first, _ in first } }
 
   /// What the Done column's delete icon removes, for the confirmation.
@@ -2792,7 +2823,8 @@ final class BoardModel: ObservableObject {
     Result { try client.importSessions(refs, stop: stop) }
   }
 
-  /// Clears the selected session and shows a main view. A view that the picker doesn't offer changes nothing.
+  /// Clears the selected session and shows a main view. A view that the rail doesn't offer changes nothing. Sessions
+  /// and Chats then come back with nothing selected.
   func show(_ view: MainView) {
     guard shownMainViews.contains(view) else { return }
     navigate {

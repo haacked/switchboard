@@ -72,8 +72,8 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// sbd denied the held request so that claude could stop. The answer goes
   /// to the session as a message.
   public var deferred: Bool
-  /// Claude Code closed the card's held request, as its timeout does, while
-  /// its dialog may still show. sbd answers it by typing into the terminal.
+  /// The card's held request ended with no answer, while its dialog may still show. Claude Code's timeout, a restart
+  /// of sbd, and a dropped link to the session's host end it. sbd answers a `findable` card by typing into the terminal.
   public var hookClosed: Bool
   /// The message of a `send` card. Other kinds have none.
   public var send: GroupMessage?
@@ -103,9 +103,6 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// The payload key that marks a PermissionRequest that sbd handed back to the agent at once, as to Codex's
   /// reviewer in auto mode. Such a request opens no card and no prompt.
   public static let releasedKey = "sb_released"
-
-  /// The key in an account card's input that marks a message sent after claude's session ended at the dialog.
-  static let sentWhileExitingKey = "sentWhileExiting"
 
   /// The key in a `sent` event that marks a message sbd stored while it couldn't read the session's host.
   public static let hostUnreadKey = "hostUnread"
@@ -238,13 +235,14 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     }
   }
 
-  /// Whether only the terminal can answer this startup dialog's card, because sbd can't read all of the dialog.
+  /// Whether only the terminal can answer the card, because sbd can't read all of its dialog and holds no hook for it.
   public var needsTerminal: Bool {
     switch kind {
     case .trust: trustNeedsTerminal
     case .account: accountDialog?.canPick != true
     case .projectServers: serversDialog?.isComplete != true
-    case .permission, .question, .send, .mcp, .script, .localStart: false
+    case .permission, .question: hookClosed && !deferred && !findable
+    case .send, .mcp, .script, .localStart: false
     }
   }
 
@@ -604,17 +602,13 @@ extension SessionFacts {
       exitedAtAccountDialog = false
       if launchEnd == .ended { launchEnd = .sentSince }
       if launchEnd == nil, d[Card.hostUnreadKey]?.bool == true { launchEnd = .sentUnread }
-      // Exit in the terminal ends claude's session before the tick closes the card. A message that arrives
-      // between the two did not wait at the dialog.
-      if !live, let open = cards.firstIndex(where: { $0.kind == .account }) {
-        var input = cards[open].input.object ?? [:]
-        input[Card.sentWhileExitingKey] = true
-        cards[open].input = .object(input)
-      }
     case "account_closed":
       // A dialog that left the screen after an answer in the terminal moved no message to the queue.
       if d["left"]?.bool != true {
-        exitedAtAccountDialog = card.map { cards[$0].input[Card.sentWhileExitingKey]?.bool != true } ?? true
+        noteLaunchEnd()
+        // Exit in the terminal ends claude's session before the tick closes the card. A message that arrives
+        // between the two did not wait at the dialog.
+        exitedAtAccountDialog = launchEnd != .sentSince
         promptOnItsWaySince = nil
       }
       if let card { cards.remove(at: card) }
@@ -690,6 +684,12 @@ extension SessionFacts {
       // A restart closes hooks outside `applyCards`, so this checks the open prompt itself.
       if openPermission != nil || openQuestion != nil { cardGone = .unreadable }
     }
+  }
+
+  /// Puts back a card that `closeHook` removed, in the order of the cards' events. `cardGone` stays, because it can
+  /// explain the prompt of another card that `closeHook` removed.
+  public mutating func reopen(_ card: Card) {
+    cards.insert(card, at: cards.firstIndex { $0.id > card.id } ?? cards.endIndex)
   }
 
   /// Whether the event is a prompt that the user wrote, not a subagent's

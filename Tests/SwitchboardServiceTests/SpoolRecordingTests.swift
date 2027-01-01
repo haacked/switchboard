@@ -324,7 +324,8 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
     #expect(ran)
   }
 
-  /// The session's later lines would otherwise be recorded ahead of the refused one, which the next reconcile records.
+  /// The session's later lines would otherwise be recorded ahead of the refused one. They stay in the spool, without
+  /// the recorded lines of `s2` behind them, and the next reconcile records them.
   /// No state shows that sbd refused a line, so the test holds the queue for a while and tries again with a longer
   /// hold when the recorder was too slow to refuse one. A recorder that is slow each time does not fail the test.
   @Test(.timeLimit(.minutes(2)))
@@ -332,7 +333,7 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
     var refused = false
     for seconds in [0.2, 1, 5] where !refused {
       let ran = try record(
-        spool(),
+        spool() + spool([7, 8], session: "s2"),
         middle: { service in
           let entry = service.entries["s1"]
           service.entries["s1"] = nil
@@ -344,6 +345,14 @@ struct LiveHooks: CustomTestStringConvertible, Sendable {
           let kept = try recorded(service)
           #expect(kept == Array(Self.numbers.prefix(kept.count)))
           refused = kept.count < Self.count
+
+          let site = try #require(service.sites.site(mini))
+          let facts = try site.prepare()
+          let left = FileManager.default.contents(atPath: "\(facts.folder)/spool.jsonl")
+          #expect(left == spool(Array(Self.numbers.dropFirst(kept.count))))
+          try #require(service.sites.queue(mini)).sync { try service.reconcileSpool(mini, site, facts) }
+          let events = try recorded(service)
+          #expect(events == Self.numbers)
         })
 
       #expect(ran)

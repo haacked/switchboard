@@ -80,6 +80,17 @@ public struct DepotRun: Codable, Equatable, Sendable {
   /// before the run ends.
   public var hasFailure: Bool { !failed.isEmpty || status == "failed" }
 
+  /// Whether a failure in this run of an open PR's head commit counts, given GitHub's rollup `checks`.
+  func counts(for state: PRState, checks: String?) -> Bool {
+    state == .open && ChecksRollup(checks) != .passed && status != "cancelled" && hasFailure
+  }
+
+  /// Whether this run's failure keeps the PR from merging. Trunk queues a PR only after its required checks pass, so
+  /// the merge does not need a job that failed on a queued PR.
+  func blocksMerge(of state: PRState, checks: String?, queue: TrunkQueueState?) -> Bool {
+    queue?.isQueued != true && counts(for: state, checks: checks)
+  }
+
   /// The failure in a few words, such as "Django tests – Core and 2 more",
   /// in at most `max` characters. A long job name is cut, not the count.
   public func failureSummary(max: Int = .max) -> String {
@@ -190,18 +201,13 @@ extension PullRequest {
   /// GitHub's rollup doesn't show that every check passed. A cancelled run
   /// has no verdict, so its jobs that failed before the cancel don't count.
   public var depotFailure: DepotRun? {
-    guard state == .open, ChecksRollup(checks) != .passed, let run = headDepot, run.status != "cancelled",
-      run.hasFailure
-    else {
-      return nil
-    }
-    return run
+    headDepot.flatMap { $0.counts(for: state, checks: checks) ? $0 : nil }
   }
 
-  /// `depotFailure`, unless Trunk has queued the PR. Trunk queues a PR only
-  /// after its required checks pass, so the merge does not need a job that
-  /// failed on a queued PR.
-  public var blockingDepotFailure: DepotRun? { queue?.isQueued == true ? nil : depotFailure }
+  /// `depotFailure`, when it keeps the PR from merging.
+  public var blockingDepotFailure: DepotRun? {
+    headDepot.flatMap { $0.blocksMerge(of: state, checks: checks, queue: queue) ? $0 : nil }
+  }
 
   /// Whether GitHub's rollup failed, or a Depot job failed on the head commit. A rollup that failed only on cancelled
   /// runs counts, because the PR stays blocked until someone reruns them.

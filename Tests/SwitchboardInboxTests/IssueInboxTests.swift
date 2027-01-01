@@ -47,6 +47,11 @@ private func setIssue(_ repo: String?, _ number: Int) -> SessionIssue {
     repo: repo, number: number, via: .set, url: repo.map { "https://github.com/\($0)/issues/\(number)" })
 }
 
+/// The issue that a branch name gives, which has no repository.
+private func branchIssue(_ number: Int) -> SessionIssue {
+  SessionIssue(repo: nil, number: number, via: .branch, url: nil)
+}
+
 private func pr(_ number: Int, repo: String = "acme/ledger", state: PRState) -> PRSummary {
   PRSummary(
     PullRequest(
@@ -188,6 +193,34 @@ private func merged(
     let s = session("s1", repository: nil, issues: [SessionIssue(repo: nil, number: 4312, via: .branch, url: nil)])
 
     #expect(bucketsHolding(i, inbox.list([i], sessions: [s], marks: [])) == [.mine])
+  }
+
+  /// A session that names issue 4312 without a repository works on acme/ledger#4312 only in a checkout of
+  /// acme/ledger. Until sbd has read the checkout's repository, nobody can tell.
+  @Test(
+    arguments: [
+      ("the number alone, repository unread", branchIssue(4312), nil, false, false, ["s1"]),
+      ("set with sb issue, repository unread", setIssue(nil, 4312), nil, false, false, ["s1"]),
+      ("repository read, off GitHub", branchIssue(4312), nil, true, false, []),
+      ("repository known", branchIssue(4312), "acme/ledger", false, false, []),
+      ("a follow-up that waits to start", branchIssue(4312), nil, false, true, []),
+      ("another number", branchIssue(7), nil, false, false, []),
+      ("the issue names its repository", setIssue("acme/ledger", 4312), nil, false, false, []),
+      (
+        "a GitLab issue", SessionIssue(repo: nil, number: 4312, via: .set, url: nil, host: "gitlab.com"), nil, false,
+        false, []
+      ),
+      ("no issue", nil, nil, false, false, []),
+    ] as [(String, SessionIssue?, String?, Bool, Bool, [String])])
+  func aSessionWhoseRepositoryIsUnreadMayWorkOnTheIssue(
+    _ row: String, named: SessionIssue?, repository: String?, read: Bool, waits: Bool, expected: [String]
+  ) {
+    var s = session("s1", repository: repository, issues: named.map { [$0] })
+    if waits { s.followup = Followup(prompt: "p") }
+
+    let unread = IssueInbox.unreadWorkers(of: issue("acme/ledger", 4312), [s]) { _ in read }
+
+    #expect(unread == expected, "\(row)")
   }
 
   @Test func sessionWithNoIssuesHidesNothing() {

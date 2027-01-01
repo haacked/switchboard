@@ -29,19 +29,21 @@ private func kinds(_ s: SessionSummary) -> [SessionInfo.Fact.Kind] {
 }
 
 /// The facts about the session's PR, issue, and work item.
-private func links(_ s: SessionSummary) -> [SessionInfo.Fact.Kind] { kinds(s).filter { !$0.isPlace } }
+private func links(_ s: SessionSummary) -> [SessionInfo.Fact.Kind] {
+  kinds(s).filter { ![.repo, .host, .branch, .folder, .commits].contains($0) }
+}
 
 private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> SessionInfo.Fact? {
   SessionInfo(session: s).facts.first { $0.kind == kind }
 }
 
-/// The link line under the reason: the repo, the PR, the issue, and then the branch, or the folder when the session
-/// has no branch.
+/// The header's second line: the repo, the branch, or the folder when the session has no branch, then the PR and the
+/// issue.
 @Suite struct SessionInfoLinks {
-  @Test func listsTheRepoPRIssueAndBranchInOrder() throws {
+  @Test func listsTheRepoBranchPRAndIssueInOrder() throws {
     let s = try linkedWork()
 
-    #expect(kinds(s) == [.repo, .pr, .issue, .branch])
+    #expect(kinds(s) == [.repo, .branch, .pr, .issue])
   }
 
   // MARK: Repo
@@ -119,7 +121,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
   @Test func showsTheIssueAsTheIssueBadgeDoes() throws {
     let s = try linkedWork()
 
-    #expect(item(.issue, of: s)?.text == IssueBadge.label(for: [bodyIssue(394)], prRepo: posthog))
+    #expect(item(.issue, of: s)?.text == IssueBadge.label(for: s))
   }
 
   @Test func showsTheFirstIssueAndHowManyMore() throws {
@@ -133,7 +135,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     var s = try linkedWork()
     s.issues = [bodyIssue(394), bodyIssue(9, "PostHog/charts")]
 
-    #expect(item(.issue, of: s)?.help == IssueBadge.tooltip(for: s.issues ?? [], prRepo: posthog))
+    #expect(item(.issue, of: s)?.help == IssueBadge.tooltip(for: s))
   }
 
   @Test(arguments: [[SessionIssue]?.none, []])
@@ -177,7 +179,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     var s = try linkedWork()
     s.branch = nil
 
-    #expect(kinds(s) == [.repo, .pr, .issue, .folder])
+    #expect(kinds(s) == [.repo, .folder, .pr, .issue])
     #expect(item(.folder, of: s)?.text == "/worktrees/posthog/haacked/fix")
     #expect(item(.folder, of: s)?.help == "Folder: /worktrees/posthog/haacked/fix")
   }
@@ -198,19 +200,6 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     let shown = kinds(s).filter { $0 == .branch || $0 == .folder }
 
     #expect(shown == [branch == nil ? .folder : .branch], "\(kind) \(String(describing: branch))")
-  }
-
-  @Test func putsTheBranchLast() throws {
-    let s = try linkedWork()
-
-    #expect(kinds(s).last == .branch)
-  }
-
-  @Test func putsTheFolderLastWithoutABranch() throws {
-    var s = try linkedWork()
-    s.branch = nil
-
-    #expect(kinds(s).last == .folder)
   }
 }
 
@@ -291,7 +280,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
   @Test func showsAheadAndBehindAfterTheBranch() throws {
     let s = try session(divergence: counts(ahead: 1, behind: 3))
 
-    #expect(kinds(s) == [.repo, .pr, .issue, .branch, .commits])
+    #expect(kinds(s) == [.repo, .branch, .commits, .pr, .issue])
     #expect(item(.commits, of: s)?.text == "↑1 ↓3")
   }
 
@@ -355,7 +344,7 @@ private func item(_ kind: SessionInfo.Fact.Kind, of s: SessionSummary) -> Sessio
     var s = try session(divergence: counts(ahead: 1, behind: 3))
     s.branch = nil
 
-    #expect(kinds(s).last == .folder)
+    #expect(kinds(s).contains(.folder))
     #expect(!kinds(s).contains(.commits))
   }
 }

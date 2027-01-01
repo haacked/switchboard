@@ -111,7 +111,7 @@ extension BoardModel {
     loopJumps += 1
   }
 
-  /// Selects the session of a loop or of an activity entry. Follow-through, the background session, has no sidebar
+  /// Selects the session of a loop or of an activity entry. Follow-through, the background session, has no list
   /// row, so it opens its transcript instead.
   func showLoopSession(_ session: SessionSummary) {
     if session.kind == .operator { openFollowThrough() } else { showInSidebar(session) }

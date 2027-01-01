@@ -96,7 +96,7 @@ public struct Session: Codable, Equatable, Sendable {
   public var docket: DocketSession?
   /// The id of the group whose chat this session is. A chat belongs to no group.
   public var chat: String?
-  /// True for a Manager conversation that the user pinned to the top of the sidebar.
+  /// True for a Manager conversation that the user pinned to the top of the Chats list.
   public var pinned: Bool?
   /// True while the user or a session highlighted it. sbd clears it when the session reaches Done.
   public var highlighted: Bool?
@@ -489,6 +489,8 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   public var runningAgent: Agent { agent ?? .claude }
   public var state: AttentionState
   public var reason: String
+  /// The shell command that `reason` names, or nil when the reason is something else. Only this Mac gets it.
+  public var runningCommand: RunningCommand?
   /// When the session entered its state, in ms since the epoch.
   public var since: Int64
   public var lastActivity: Int64
@@ -511,6 +513,9 @@ public struct SessionSummary: Codable, Equatable, Sendable, Identifiable {
   /// True while a terminal shows the session's Claude pane.
   public var attached: Bool
   public var lastReply: String?
+  /// Names `lastReply` while it ends the session's last turn, as `SessionFacts.finishedReply` does. An sbd that predates
+  /// it sends nil.
+  public var finishedReply: Int64?
   public var waits: [Wait]
   public var notes: [Note]
   /// Nil when the session has none.
@@ -797,6 +802,34 @@ extension NSRegularExpression {
 public func oneLine(_ text: String, max: Int = 70) -> String {
   let line = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
     .filter { !$0.isEmpty }.joined(separator: " ")
+  return truncated(line, max: max)
+}
+
+/// The start of `text` on one line of at most `max` characters. Each run of whitespace and line breaks becomes one
+/// space, and none starts the line, so whitespace never takes the room of the text after it. It reads `text` only
+/// until the line is full.
+func startOnOneLine(_ text: String, max: Int) -> String {
+  var line = ""
+  // At least `line.count`. A combining mark after a whitespace run joins the space into one character.
+  var count = 0
+  var gap = false
+  for character in text {
+    if character.isWhitespace {
+      gap = count > 0
+      continue
+    }
+    if gap {
+      line.append(" ")
+      count += 1
+      gap = false
+    }
+    line.append(character)
+    count += 1
+    if count > max {
+      count = line.count
+      if count > max { break }
+    }
+  }
   return truncated(line, max: max)
 }
 

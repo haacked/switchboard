@@ -1,8 +1,9 @@
 import Foundation
-import SwitchboardCore
+import SwiftUI
 import Testing
 
 @testable import SwitchboardApp
+@testable import SwitchboardCore
 
 private let now: Int64 = 1_800_000_000_000
 private let second: Int64 = 1000
@@ -47,7 +48,7 @@ private func content(_ s: SessionSummary, activeAccount: String = ClaudeAccount.
 
 /// Every string the card shows.
 private func texts(_ c: HoverCardContent) -> [String] {
-  [c.title] + c.details + [c.pr?.text, c.summary].compactMap { $0 }
+  [c.title] + c.details + c.notes + [c.pr, c.summary].compactMap { $0 }
 }
 
 /// A session with every fact the card can show.
@@ -64,6 +65,73 @@ private func everything() -> SessionSummary {
   s.account = "~/.claude-personal"
   s.lastActivity = now - 12 * minute
   return s
+}
+
+/// How much room a card that is taller than its room gets.
+enum CardRoom: String, CaseIterable, CustomTestStringConvertible {
+  case onePointLess, twentyPointsLess, fourHundredPoints, twoHundredFiftyPoints
+
+  var testDescription: String { rawValue }
+
+  func height(whole: CGFloat) -> CGFloat {
+    switch self {
+    case .onePointLess: whole - 1
+    case .twentyPointsLess: whole - 20
+    case .fourHundredPoints: 400
+    case .twoHundredFiftyPoints: 250
+    }
+  }
+}
+
+/// What a card shows after its notes.
+enum CardTail: String, CaseIterable, CustomTestStringConvertible {
+  case prLine, problems, summary
+
+  var testDescription: String { rawValue }
+}
+
+/// The card that a `HoverCardPanel` shows for a session.
+enum OpenCard: String, CaseIterable, CustomTestStringConvertible {
+  case session, sessionLink
+
+  var testDescription: String { rawValue }
+}
+
+/// The model publishes nothing while the board stays the same, so an open card has to read the clock itself.
+@MainActor
+@Suite struct HoverCardClockTests {
+  @Test(arguments: OpenCard.allCases)
+  func anOpenCardShowsANewAgeWhileTheModelStaysTheSame(_ card: OpenCard) async throws {
+    HostedView.accessibilityOn
+    var s = bare()
+    s.lastActivity = nowMs() - 5 * second
+    let model = appliedModel([s])
+    let (window, anchor) = anchoredWindow()
+    let presenter = HoverCardPanel<String>(clickable: false) { id in
+      let view =
+        switch card {
+        case .session: AnyView(HoverCardView(model: model, id: id))
+        case .sessionLink: AnyView(SessionLinkCardView(model: model, target: .id(id)))
+        }
+      return AnyView(view.environment(\.hoverCardRefresh, 0.1))
+    }
+    presenter.show(s.id, below: HoverAnchor(view: anchor))
+    defer { presenter.hide() }
+    let content = try #require(presenter.panel?.contentView)
+    func age() -> String? {
+      content.layoutSubtreeIfNeeded()
+      return HostedView.elements(under: content).lazy
+        .compactMap { $0.object.value(forKey: "accessibilityValue") as? String }
+        .first { $0.hasPrefix("active ") }
+    }
+    let opened = try #require(age())
+
+    await settle { age() != opened }
+
+    let later = try #require(age())
+    #expect(later != opened)
+    withExtendedLifetime(window) {}
+  }
 }
 
 @Suite struct HoverCardContentTests {
@@ -87,7 +155,7 @@ private func everything() -> SessionSummary {
         "Flags cache rewrite · personal account · active 12m ago",
       ])
     #expect(
-      c.pr == HoverCardContent.PRChip(text: "#130488 Review required, checks pending", status: .reviewRequired))
+      c.pr == "#130488 Review required, checks pending")
     #expect(c.summary == "Fixed the retry loop and added a test. The tests pass, and the branch is ready to push.")
   }
 
@@ -233,35 +301,35 @@ private func everything() -> SessionSummary {
       var s = bare()
       s.pr = pr(status: status)
 
-      #expect(content(s).pr == HoverCardContent.PRChip(text: "#130488 \(status.rawValue)", status: status))
+      #expect(content(s).pr == "#130488 \(status.rawValue)")
     }
 
     @Test func checksFollowTheStatusInLowerCase() {
       var s = bare()
       s.pr = pr(checks: "PENDING")
 
-      #expect(content(s).pr?.text == "#130488 Review required, checks pending")
+      #expect(content(s).pr == "#130488 Review required, checks pending")
     }
 
     @Test func mergedPRShowsMerged() {
       var s = bare(state: .done)
       s.pr = pr(state: .merged, status: .merged, checks: "SUCCESS")
 
-      #expect(content(s).pr == HoverCardContent.PRChip(text: "#130488 Merged, checks success", status: .merged))
+      #expect(content(s).pr == "#130488 Merged, checks success")
     }
 
     @Test func closedPRShowsClosed() {
       var s = bare(state: .done)
       s.pr = pr(state: .closed, status: .closed)
 
-      #expect(content(s).pr == HoverCardContent.PRChip(text: "#130488 Closed", status: .closed))
+      #expect(content(s).pr == "#130488 Closed")
     }
 
     @Test func prInTheTrunkQueueShowsItsQueueState() {
       var s = bare()
       s.pr = pr(status: .approved, checks: "SUCCESS", queue: .testing)
 
-      #expect(content(s).pr?.text == "#130488 Approved, checks success, Trunk testing")
+      #expect(content(s).pr == "#130488 Approved, checks success, Trunk testing")
     }
 
     @Test func prInGitHubsMergeQueueShowsIt() {
@@ -269,7 +337,7 @@ private func everything() -> SessionSummary {
       s.pr = pr(status: .approved)
       s.pr?.inMergeQueue = true
 
-      #expect(content(s).pr?.text == "#130488 Approved, in the merge queue")
+      #expect(content(s).pr == "#130488 Approved, in the merge queue")
     }
 
     @Test func trunkLoginNeededComesLast() {
@@ -277,7 +345,7 @@ private func everything() -> SessionSummary {
       s.pr = pr(status: .approved, checks: "SUCCESS", queue: .testing)
       s.pr?.trunkLoginNeeded = true
 
-      #expect(content(s).pr?.text == "#130488 Approved, checks success, Trunk testing; trunk login needed")
+      #expect(content(s).pr == "#130488 Approved, checks success, Trunk testing; trunk login needed")
     }
 
     @Test(arguments: [Bool?.none, false])
@@ -286,7 +354,244 @@ private func everything() -> SessionSummary {
       s.pr = pr(status: .approved)
       s.pr?.trunkLoginNeeded = needed
 
-      #expect(content(s).pr?.text == "#130488 Approved")
+      #expect(content(s).pr == "#130488 Approved")
+    }
+  }
+
+  @Suite struct RowFacts {
+    private func failing() -> SessionSummary {
+      var s = bare()
+      s.pr = pr(checks: "FAILURE")
+      s.pr?.mergeable = .conflicting
+      return s
+    }
+
+    @Test func theCardMarksTheWorstProblemAndNamesEveryProblem() {
+      let c = content(failing())
+
+      #expect(c.problem?.kind == .checks)
+      #expect(c.problems.map(\.title) == ["Checks failed", "Conflict"])
+      #expect(c.accessibilityText.contains("Checks failed. Conflict"))
+    }
+
+    /// The card has no cloud, so it marks the disconnected host, which a row's mark leaves out.
+    @Test func aDisconnectedHostIsMarked() {
+      var s = bare()
+      s.host = "devbox"
+      s.link = .unreachable
+
+      #expect(content(s).problem?.kind == .host)
+      #expect(content(s).problems.map(\.title) == ["devbox unreachable"])
+    }
+
+    @Test func aHealthySessionNamesNoProblem() {
+      var s = bare()
+      s.pr = pr(checks: "SUCCESS")
+
+      #expect(content(s).problem == nil)
+      #expect(content(s).problems.isEmpty)
+    }
+
+    @Test func theCodeOwnersAndTheBlockedCleanupAreNotes() {
+      var s = bare()
+      s.pr = pr()
+      s.pr?.codeOwners = CodeOwnerStatus(
+        satisfied: false, groups: [CodeOwnerGroup(owners: ["@acme/billing"], approved: false)])
+      s.cleanup = CleanupStatus(state: .blocked, reason: "uncommitted files")
+
+      let c = content(s)
+      #expect(c.details == ["PostHog/posthog", "active 42s ago"])
+      #expect(c.notes == ["Code owner review required: @acme/billing", "Cleanup blocked: uncommitted files"])
+      #expect(c.accessibilityText.contains("Cleanup blocked: uncommitted files"))
+    }
+
+    @Test func aBlockedCleanupNamesTheOtherSessionInTheFolder() {
+      var s = bare()
+      s.cleanup = CleanupStatus(state: .blocked, reason: "\(mentionedID) also runs in /worktrees/posthog/fix.")
+
+      #expect(named(s).notes == ["Cleanup blocked: \(mentionedName) also runs in /worktrees/posthog/fix."])
+    }
+
+    /// The card has no tooltip, so a note that it shortens can't be read there.
+    @MainActor
+    @Test func aLongNoteWraps() {
+      func height(_ reason: String) -> CGFloat {
+        var s = bare()
+        s.cleanup = CleanupStatus(state: .blocked, reason: reason)
+        return fittedSize(of: HoverCardBody(content: content(s)), offered: HoverCardBody.width).height
+      }
+      let long = "/Users/me/dev/worktrees/posthog/fix has uncommitted files (2 changed). Commit or discard them first."
+
+      #expect(height(long) > height("short") + 10)
+    }
+
+    /// The faults in the order that the card lists their problems.
+    private static func troubled(_ count: Int) -> SessionSummary {
+      var s = bare()
+      var request = pr(checks: count > 0 ? "FAILURE" : "SUCCESS", queue: count > 2 ? .removed : nil)
+      if count > 1 { request.mergeable = .conflicting }
+      s.pr = request
+      if count > 3 {
+        s.waits = [Wait(id: "w1", kind: .manual, note: "ask Alex", created: 0, recheck: now - 12 * minute)]
+      }
+      if count > 4 {
+        s.host = "hosted-apple-silicon-build-node"
+        s.link = .unreachable
+      }
+      return s
+    }
+
+    @MainActor private static func height(_ content: HoverCardContent) -> CGFloat {
+      fittedSize(of: HoverCardBody(content: content), offered: HoverCardBody.width).height
+    }
+
+    /// The height of a caption outside a card, at the width inside the card's padding. An expected height that comes
+    /// from a card would shrink together with the card's own text.
+    @MainActor private static func captionHeight(_ text: String) -> CGFloat {
+      fittedSize(of: Text(verbatim: text).captionFont(), offered: HoverCardBody.width - 24).height
+    }
+
+    /// One text of every title would cut the last ones.
+    @MainActor
+    @Test(arguments: 1...5)
+    func eachProblemAddsALine(_ count: Int) {
+      let (fewer, all) = (content(Self.troubled(count - 1)), content(Self.troubled(count)))
+
+      #expect(all.problems.count == count)
+      #expect(Self.height(all) > Self.height(fewer) + 8)
+    }
+
+    /// The queue's state ends the line, and the sidebar row no longer shows it.
+    @MainActor
+    @Test(arguments: [
+      "#130488 Review required, checks success except required-design-approval and required-platform-approval, "
+        + "Trunk not ready",
+      "#130488 Review required, checks success except required-design-approval, in the merge queue; trunk login needed",
+    ])
+    func aLongPRLineWraps(_ line: String) throws {
+      var card = content(bare())
+      card.pr = line
+      try #require(Self.captionHeight(line) > Self.captionHeight("#130488") + 8)
+
+      let shown = try #require(HostedView(HoverCardBody(content: card)).frame(showing: line))
+
+      #expect(abs(shown.height - Self.captionHeight(line)) <= 1)
+    }
+
+    /// The card has no tooltip for a shortened text.
+    @MainActor
+    @Test func aTwoLineTitleProblemAndSummaryShowWhole() throws {
+      var card = content(Self.troubled(1))
+      card.title = "Move the invoices of every region to the new ledger"
+      card.problems[0].title = "macOS integration tests (arm64, release, hardened runtime) failed"
+      card.summary = "waits on the platform team to approve the new runner image"
+      let hosted = HostedView(HoverCardBody(content: card))
+      let inside = HoverCardBody.width - 24
+
+      for (text, font) in [
+        (card.title, Font.headline), (card.problems[0].title, .caption), (try #require(card.summary), .callout),
+      ] {
+        let line = fittedSize(of: Text(verbatim: text).font(font), offered: .greatestFiniteMagnitude)
+        try #require(line.width > inside)
+        #expect((hosted.frame(showing: text)?.height ?? 0) > line.height * 1.8, "\(text)")
+      }
+    }
+
+    /// The card is the only place that lists the groups, so a cut would hide who still has to approve.
+    @MainActor
+    @Test(arguments: [4, 6, 8, 10, 14])
+    func eachCodeOwnerGroupShows(_ count: Int) {
+      func card(_ groups: Int) -> HoverCardContent {
+        var s = bare()
+        s.pr = pr()
+        s.pr?.codeOwners = CodeOwnerStatus(
+          satisfied: false,
+          groups: (1...groups).map { CodeOwnerGroup(owners: ["@acme/payments-platform-\($0)"], approved: false) })
+        return content(s)
+      }
+
+      #expect(Self.height(card(count)) > Self.height(card(count - 2)) + 8)
+    }
+
+    /// A card with 80 code owner groups, which is taller than any room beside a row.
+    private static func crowded(_ tail: CardTail) -> HoverCardContent {
+      var s = bare(reason: tail == .summary ? "waits on the platform team" : "")
+      var request = pr(checks: tail == .prLine ? "SUCCESS" : "FAILURE")
+      if tail != .prLine { request.mergeable = .conflicting }
+      request.codeOwners = CodeOwnerStatus(
+        satisfied: false,
+        groups: (1...80).map { CodeOwnerGroup(owners: ["@acme/payments-platform-\($0)"], approved: false) })
+      s.pr = request
+      s.cleanup = CleanupStatus(
+        state: .blocked, reason: Array(repeating: "the folder has uncommitted files", count: 8).joined(separator: ", "))
+      var card = content(s)
+      card.pr =
+        "#130488 Review required, checks success except required-design-approval and required-platform-approval, "
+        + "Trunk not ready"
+      return card
+    }
+
+    /// The session's panel takes no pointer, so it can't scroll. Its room is the screen above or below the row.
+    @MainActor
+    @Test(arguments: CardRoom.allCases, CardTail.allCases)
+    func aCardTallerThanItsRoomShortensItsNotes(_ room: CardRoom, _ tail: CardTail) throws {
+      let card = Self.crowded(tail)
+      let whole = Self.height(card)
+      let height = room.height(whole: whole)
+      try #require(height < whole)
+      let last = try #require(card.summary ?? card.problems.last?.title ?? card.pr)
+      let hosted = HostedView(HoverCardRoom(height: height) { HoverCardBody(content: card) })
+      let roomy = HostedView(HoverCardBody(content: card))
+
+      let title = try #require(hosted.frame(showing: card.title))
+      let end = try #require(hosted.frame(showing: last))
+      let shown = title.union(end).height
+      // The card pads its text by 12 points on each side.
+      #expect(shown <= height - 24)
+      // Each of the two notes can leave less than a line of the room empty.
+      #expect(shown > height - 24 - 2 * Self.captionHeight("x"))
+      try #require(card.notes.count == 2)
+      for note in card.notes {
+        #expect((hosted.frame(showing: note)?.height ?? 0) > 8, "\(note.prefix(40))")
+      }
+      for line in [card.title] + [card.pr, card.summary].compactMap({ $0 }) + card.problems.map(\.title) {
+        let whole = try #require(roomy.frame(showing: line), "\(line)")
+        #expect(abs((hosted.frame(showing: line)?.height ?? 0) - whole.height) <= 1, "\(line)")
+      }
+    }
+
+    /// A card that fits its room keeps every group.
+    @MainActor
+    @Test(arguments: [4, 14, 80])
+    func aCardThatFitsItsRoomKeepsItsNotesWhole(_ groups: Int) throws {
+      var s = bare()
+      s.pr = pr()
+      s.pr?.codeOwners = CodeOwnerStatus(
+        satisfied: false,
+        groups: (1...groups).map { CodeOwnerGroup(owners: ["@acme/payments-platform-\($0)"], approved: false) })
+      let card = content(s)
+      let note = try #require(card.notes.first)
+      let room = HoverCardRoom(height: Self.height(card)) { HoverCardBody(content: card) }
+
+      let shown = try #require(HostedView(room).frame(showing: note))
+
+      #expect(note.contains("@acme/payments-platform-\(groups)"))
+      #expect(abs(shown.height - Self.captionHeight(note)) <= 1)
+    }
+
+    @Test func aFolderOffItsBranchSaysSo() {
+      var s = bare()
+      s.branch = "other"
+      s.startBranch = "fix"
+
+      #expect(content(s).notes == ["Switched from fix to other. Start follow-up work in a new session."])
+    }
+
+    /// A paused session's row has no reason.
+    @Test func aPausedSessionsReasonIsTheSummary() {
+      let s = bare(reason: "paused by you: wait for the deploy")
+
+      #expect(content(s).summary == "Paused by you: wait for the deploy")
     }
   }
 
@@ -304,12 +609,13 @@ private func everything() -> SessionSummary {
       #expect(issuesLine(s) == nil)
     }
 
-    @Test func oneIssueGivesNoIssuesLine() {
+    /// A sidebar row shows no issue.
+    @Test func oneIssueShowsItsNumber() {
       var s = bare()
       s.pr = pr()
       s.issues = [bodyIssue(174)]
 
-      #expect(issuesLine(s) == nil)
+      #expect(content(s).details == ["PostHog/posthog", "Issue #174", "active 42s ago"])
     }
 
     @Test func twoIssuesInThePRsRepoShowTheirNumbers() {
@@ -991,6 +1297,7 @@ extension HoverCardContentTests {
 
       #expect(link.title == tile.title)
       #expect(link.details == tile.details)
+      #expect(link.notes == tile.notes)
       #expect(link.pr == tile.pr)
       #expect(link.summary == tile.summary)
     }

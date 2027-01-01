@@ -2,7 +2,7 @@ import Foundation
 import SwitchboardCore
 
 private let itemsUsage =
-  "usage: sb items [--json] | <source> [--view V] [--refresh] | show <source> <item> | start <source> <item> [--preset P] [--project <project>] [--path FOLDER] | do <source> <item> <action> | release <session>"
+  "usage: sb items [--json] | <source> [--view V] [--refresh] | show <source> <item> | start <source> <item> [--preset P] [--project <project>] [--path FOLDER | --host HOST] | do <source> <item> <action> | release <session>"
 
 /// `sb items`: the work items that the sources list. A source can't be named `show`, `start`, `do`, or `release`.
 func items(_ a: Args) {
@@ -28,7 +28,6 @@ func items(_ a: Args) {
     if a.json { return printJSON(result) }
     printItem(decode(result, as: WorkItemDetail.self))
   case "start":
-    // `--host` goes to sbd, whose refusal says why.
     takes(2, values: ["--preset", "--project", "--path", "--host"])
     var args = item()
     args.merge(a.strings(["--preset": "preset", "--project": "group", "--host": "host"])) { $1 }

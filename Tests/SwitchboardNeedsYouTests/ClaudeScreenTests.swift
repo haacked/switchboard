@@ -375,6 +375,29 @@ private let toolScreens: [ToolScreen] = [
     #expect(results(&watch, [card], [try gone(), try gone()]) == [[], [card.id]])
   }
 
+  /// `earlierMisses` checks show no dialog while the hook is open. `redraw` says whether the second check after the
+  /// hook closed shows the dialog.
+  @Test(arguments: [0, 1, 3], [false, true])
+  func aHookThatClosesGivesAnUnseenDialogTwoMoreChecks(_ earlierMisses: Int, _ redraw: Bool) throws {
+    var watch = DialogWatch()
+    var card = bashCard(capturedCommand)
+    for _ in 0..<earlierMisses { #expect(watch.check([card], screen: try gone()).isEmpty) }
+    card.hookClosed = true
+    let screens = [try gone(), redraw ? try shown() : try gone()]
+    #expect(results(&watch, [card], screens) == [[], redraw ? [] : [card.id]])
+  }
+
+  /// A late hook takes its card after a restart of sbd, and then the link to its host drops.
+  @Test func aHookThatOpensAgainEndsTheRunOfMisses() throws {
+    var watch = DialogWatch()
+    var card = bashCard(capturedCommand)
+    for closed in [true, false, true] {
+      card.hookClosed = closed
+      #expect(watch.check([card], screen: try gone()).isEmpty)
+    }
+    #expect(watch.check([card], screen: try gone()) == [card.id])
+  }
+
   @Test func aClosedHooksCardStaysWhileItsDialogShows() throws {
     var watch = DialogWatch()
     var card = bashCard(capturedCommand)
@@ -2040,7 +2063,7 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
         let screen = try Self.dialogUnderAPromptBox(lines.filter { $0 != first && $0 != second }.map { ($0, []) })
         try #require(ClaudeScreen.promptIsEmpty(screen))
 
-        #expect(!ClaudeScreen.takesPaste(screen, launchFollowsMove: true), "\(first) \(second)")
+        #expect(!ClaudeScreen.takesPaste(screen, canShowAccountDialog: true), "\(first) \(second)")
         #expect(!ClaudeScreen.showsLoneAccountDialogPart(screen))
       }
     }
@@ -2075,7 +2098,7 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
     ])
     try #require(ClaudeScreen.promptIsEmpty(screen))
 
-    #expect(!ClaudeScreen.takesPaste(screen, launchFollowsMove: true))
+    #expect(!ClaudeScreen.takesPaste(screen, canShowAccountDialog: true))
     #expect(!ClaudeScreen.isPastAccountDialog(screen))
   }
 
@@ -2083,13 +2106,13 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
     let screen = try Self.dialogUnderAPromptBox(fixture: "account-open-color")
     try #require(ClaudeScreen.promptIsEmpty(screen))
 
-    #expect(!ClaudeScreen.takesPaste(screen, launchFollowsMove: true))
+    #expect(!ClaudeScreen.takesPaste(screen, canShowAccountDialog: true))
   }
 
-  /// A session that never moved keeps the paste rule that it had before the account dialog's card.
-  @Test func aLaunchThatFollowsNoMoveTakesAPasteWhateverElseTheScreenShows() throws {
+  /// In a launch that can't show the account dialog, only the prompt box decides whether the screen takes a paste.
+  @Test func aLaunchThatCannotShowTheDialogTakesAPasteWhateverElseTheScreenShows() throws {
     for screen in try Self.partScreens() {
-      #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: false))
+      #expect(ClaudeScreen.takesPaste(screen, canShowAccountDialog: false))
     }
   }
 
@@ -2105,7 +2128,7 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
 
     #expect(!ClaudeScreen.showsAccountDialog(screen))
     #expect(ClaudeScreen.isPastAccountDialog(screen))
-    #expect(ClaudeScreen.takesPaste(try screenFixture("prompt-empty") + "\n" + line, launchFollowsMove: true))
+    #expect(ClaudeScreen.takesPaste(try screenFixture("prompt-empty") + "\n" + line, canShowAccountDialog: true))
   }
 
   /// The conversation above claude's prompt box can quote the dialog, whole or in part.
@@ -2118,7 +2141,7 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
 
       #expect(!ClaudeScreen.showsAccountDialog(screen), "\(quote.suffix(80))")
       #expect(ClaudeScreen.isPastAccountDialog(screen))
-      #expect(ClaudeScreen.takesPaste(screen, launchFollowsMove: true))
+      #expect(ClaudeScreen.takesPaste(screen, canShowAccountDialog: true))
     }
   }
 
@@ -2152,12 +2175,12 @@ func readAccountChoice(_ screen: String) -> (startedAs: String, loggedInAs: Stri
 
   @Test(arguments: ["prompt-empty", "prompt-placeholder", "prompt-suggestion", "prompt-branched"])
   func anEmptyPromptBoxTakesAPasteInALaunchThatFollowsAMove(_ fixture: String) throws {
-    #expect(ClaudeScreen.takesPaste(try screenFixture(fixture), launchFollowsMove: true))
+    #expect(ClaudeScreen.takesPaste(try screenFixture(fixture), canShowAccountDialog: true))
   }
 
   @Test func theDialogTakesNoPaste() throws {
-    #expect(!ClaudeScreen.takesPaste(try screenFixture("account-open-color"), launchFollowsMove: true))
-    #expect(!ClaudeScreen.takesPaste(try screenFixture("account-open-color"), launchFollowsMove: false))
+    #expect(!ClaudeScreen.takesPaste(try screenFixture("account-open-color"), canShowAccountDialog: true))
+    #expect(!ClaudeScreen.takesPaste(try screenFixture("account-open-color"), canShowAccountDialog: false))
   }
 
   // MARK: Past the dialog

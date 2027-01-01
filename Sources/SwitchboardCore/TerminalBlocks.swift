@@ -31,12 +31,20 @@ public struct TerminalBlock: Equatable, Sendable {
   public var copy: Copy
   /// Whether `copy` holds the source of the one Mermaid diagram that the rows can show, one source line on each row.
   public var isMermaid: Bool
+  /// Whether a drawing of the diagram can stand for the rows. They hold the block's language and each of its lines on a
+  /// row of its own, character for character, and no row above them shows that they are not in a reply. The newest
+  /// message has the block, and no other block of the messages fits whole in a part of the rows, with
+  /// its label row when it is a Mermaid block.
+  public var canDraw: Bool
 
-  public init(kind: SourceBlock.Kind, rows: ClosedRange<Int>, copy: Copy, isMermaid: Bool = false) {
+  public init(
+    kind: SourceBlock.Kind, rows: ClosedRange<Int>, copy: Copy, isMermaid: Bool = false, canDraw: Bool = false
+  ) {
     self.kind = kind
     self.rows = rows
     self.copy = copy
     self.isMermaid = isMermaid
+    self.canDraw = canDraw
   }
 }
 
@@ -50,6 +58,8 @@ public struct BlockSources: Equatable, Sendable {
   /// A code block without its white space.
   struct Code: Equatable, Sendable {
     var block: SourceBlock
+    /// The place of the block's message, 0 being the newest.
+    var message: Int
     /// The lines from the first to the last one that has text.
     var lines: [Line] = []
     /// The text of all the lines.
@@ -62,11 +72,9 @@ public struct BlockSources: Equatable, Sendable {
     /// How many blank lines the code starts with.
     var leadingBlanks = 0
 
-    /// The other properties come from `block`.
-    static func == (a: Self, b: Self) -> Bool { a.block == b.block }
-
-    init?(_ block: SourceBlock) {
+    init?(_ block: SourceBlock, message: Int) {
       self.block = block
+      self.message = message
       label = Array(ClaudeScreen.squeezed(block.language ?? ""))
       // Only these characters end a line of a fence. A row can show a line that holds another line separator.
       let all = block.text.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
@@ -93,22 +101,36 @@ public struct BlockSources: Equatable, Sendable {
   }
   var quotes: [Keyed]
   var codes: [Code]
+  /// The newest message without the white space around it.
+  private var newest: String?
 
   /// `messages` are assistant message texts, newest first.
   public init(messages: [String]) {
     var quotes: [Keyed] = []
     var codes: [Code] = []
-    for block in messages.flatMap(MarkdownBlock.sourceBlocks) {
-      switch block.kind {
-      case .quote:
-        quotes.append(Keyed(block: block, key: TerminalBlocks.quoteKey(block.text)))
-      case .code:
-        if let code = Code(block) { codes.append(code) }
+    for (index, message) in messages.enumerated() {
+      for block in MarkdownBlock.sourceBlocks(in: message) {
+        switch block.kind {
+        case .quote:
+          quotes.append(Keyed(block: block, key: TerminalBlocks.quoteKey(block.text)))
+        case .code:
+          if let code = Code(block, message: index) { codes.append(code) }
+        }
       }
     }
     self.quotes = quotes
     self.codes = codes
+    newest = messages.first.map(Self.trimmed)
   }
+
+  /// Whether `reply` is the newest message, apart from the white space around it. No message is a nil `reply`.
+  public func isNewest(_ reply: String?) -> Bool {
+    guard let reply else { return false }
+    // String equality calls two spellings of a letter equal, and Mermaid can draw them differently.
+    return newest?.unicodeScalars.elementsEqual(Self.trimmed(reply).unicodeScalars) == true
+  }
+
+  private static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 }
 
 /// Finds the block quotes and code blocks on a Claude Code screen, and the Markdown each came from.
@@ -130,8 +152,8 @@ public enum TerminalBlocks {
   }
 
   /// The blocks on the screen, ordered by their first row.
-  public static func find(rows: [String], sources: BlockSources) -> [TerminalBlock] {
-    let rows = screenRows(rows)
+  public static func find(rows shown: [String], sources: BlockSources) -> [TerminalBlock] {
+    let rows = screenRows(shown)
     var taken = Array(repeating: false, count: rows.count)
     var found: [TerminalBlock] = []
 
@@ -145,7 +167,7 @@ public enum TerminalBlocks {
       for row in run { taken[row] = true }
     }
 
-    let screen = Screen(rows, taken: taken)
+    let screen = Screen(rows, shown: shown, taken: taken)
     var start = 0
     while start < rows.count {
       if let match = matchCode(at: start, screen: screen, codes: sources.codes) {
@@ -156,6 +178,41 @@ public enum TerminalBlocks {
       }
     }
     return found.sorted { $0.rows.lowerBound < $1.rows.lowerBound }
+  }
+
+  /// The `rows` that can be the language row of a Mermaid block.
+  public static func mermaidLabels(rows: [String]) -> [Int] {
+    let rows = screenRows(rows)
+    return rows.indices.filter { MarkdownBlock.isMermaid(trimmedEnd(rows[$0].drop(while: \.isWhitespace))) }
+  }
+
+  /// Whether `rows` show the row that Claude Code 2.1.358 draws below its messages while it works, such as
+  /// `✢ Nucleating… (3s · ↓ 20 tokens)`. After the turn the row is `✻ Worked for 3s`.
+  public static func showsWork(rows: [String]) -> Bool {
+    rows.contains { $0.range(of: #"^[·✢✳✶✻✽*] \S.*…( \(.*)?\s*$"#, options: .regularExpression) != nil }
+  }
+
+  /// Starts a message's first row, at column 0. Claude Code draws `⏺` on a Mac and `●` on another system.
+  private static func startsMessage(_ row: String) -> Bool { row.first == "⏺" || row.first == "●" }
+
+  /// Whether a row at column 0 can only come after a reply: the user's next message, or the row that Claude Code draws
+  /// when it has finished.
+  private static func endsTurn(_ row: String) -> Bool {
+    row.first == "❯" || row.range(of: "^[·✢✳✶✻✽*] ", options: .regularExpression) != nil
+  }
+
+  private static func startsToolOutput(_ row: String) -> Bool { row.drop(while: \.isWhitespace).first == "⎿" }
+
+  /// Claude Code indents every row of a message but the first, which starts with a marker. A prompt, a spinner, and a
+  /// rule of the prompt box start at column 0 too.
+  private static func startsAtColumnZero(_ row: String) -> Bool { row.first.map { !$0.isWhitespace } ?? false }
+
+  /// Whether `rows` show an open dialog, or a dashed rule, which a permission dialog draws around the command or the
+  /// change that it asks about.
+  public static func showsDialog(rows: [String]) -> Bool {
+    let rows = screenRows(rows)
+    return rows.contains { $0.hasPrefix("╌") && ClaudeScreen.isDashedRule(trimmedEnd($0)) }
+      || ClaudeScreen.dialog(rows.joined(separator: "\n")) != nil
   }
 
   /// The copy text of a screen quote that has no rich copy. `rows` are the quote's rows as the screen shows them.
@@ -178,18 +235,20 @@ public enum TerminalBlocks {
     return paragraphs.joined(separator: "\n\n")
   }
 
-  /// The rows without tmux's copy-mode position marker, `[n/m]` at the end of row 0, and without the `⏺` that
+  /// The rows without tmux's copy-mode position marker, `[n/m]` at the end of row 0, and without the marker that
   /// starts a message's first row.
   static func screenRows(_ rows: [String]) -> [String] {
     rows.enumerated().map { index, row in
       var row = row
-      if index == 0, let marker = row.range(of: #"\s*\[\d+/\d+\]\s*$"#, options: .regularExpression) {
+      if index == 0, let marker = row.range(of: positionMarker, options: .regularExpression) {
         row.removeSubrange(marker)
       }
-      if row.first == "⏺" { row = " " + row.dropFirst() }
+      if startsMessage(row) { row = " " + row.dropFirst() }
       return row
     }
   }
+
+  private static let positionMarker = #"\s*\[\d+/\d+\]\s*$"#
 
   /// Runs of rows whose first character other than a space is `▎`, at the same column. A quote nested in a list
   /// item has its bar further right than a quote beside it.
@@ -218,7 +277,11 @@ public enum TerminalBlocks {
     guard let bar = row.firstIndex(of: "▎") else { return row }
     var body = row[row.index(after: bar)...]
     if body.first == " " { body = body.dropFirst() }
-    return String(body.reversed().drop(while: \.isWhitespace).reversed())
+    return trimmedEnd(body)
+  }
+
+  private static func trimmedEnd(_ text: some StringProtocol) -> String {
+    String(text.reversed().drop(while: \.isWhitespace).reversed())
   }
 
   private static func startsWithListMarker(_ text: Substring) -> Bool {
@@ -281,10 +344,17 @@ public enum TerminalBlocks {
     var keys: [[Character]]
     /// The rows that show a quote.
     var taken: [Bool]
+    /// The rows without the white space at their end.
+    var texts: [String]
+    /// The rows as the terminal shows them.
+    var shown: [String]
     var last: Int { keys.count - 1 }
 
-    init(_ rows: [String], taken: [Bool]) {
+    /// `rows` are `screenRows(shown)`.
+    init(_ rows: [String], shown: [String], taken: [Bool]) {
       keys = rows.map { Array(ClaudeScreen.squeezed($0)) }
+      texts = rows.map { TerminalBlocks.trimmedEnd($0) }
+      self.shown = shown
       self.taken = taken
     }
 
@@ -295,6 +365,8 @@ public enum TerminalBlocks {
   /// Rows that can show `code`.
   private struct CodeMatch {
     var code: SourceBlock
+    /// The place of the block's message, counted from the newest one, which is 0.
+    var message: Int
     var rows: ClosedRange<Int>
     /// Whether the rows show the block's first and last line.
     var whole: Bool
@@ -308,6 +380,8 @@ public enum TerminalBlocks {
     var isWrapped = false
     /// Whether a blank row has no blank line in the block, or a blank line has no blank row.
     var isGuess = false
+    /// Whether the first row shows the block's language.
+    var isLabelled = false
   }
 
   /// The rows that code blocks can show from `start` on, and their block. A whole block has a blank row or the
@@ -346,9 +420,69 @@ public enum TerminalBlocks {
     let isMermaid =
       !best.isWrapped && agree && fits.contains { MarkdownBlock.isMermaid($0.code.language) }
       && !canBeInside(codes.filter { !isBest($0.block) }, best.rows, screen: screen)
+    let isWhole = best.whole && best.isLabelled && !best.cut
+    let canDraw =
+      isMermaid && isWhole && isExact(best, screen: screen) && isInReply(best.rows, screen: screen)
+      && fits.contains {
+        $0.message == 0 && $0.whole && $0.isLabelled && $0.rows == best.rows
+          && MarkdownBlock.isMermaid($0.code.language)
+      }
+      && !holdsOther(codes, best, screen: screen)
     return (
-      best.rows, TerminalBlock(kind: .code, rows: best.rows, copy: .text(best.code.text), isMermaid: isMermaid)
+      best.rows,
+      TerminalBlock(
+        kind: .code, rows: best.rows, copy: .text(best.code.text), isMermaid: isMermaid,
+        canDraw: canDraw)
     )
+  }
+
+  /// Whether the rows hold the language and the lines of `match`, all moved right by the same number of columns. The
+  /// white space at the end of a line does not count. Mermaid reads the white space inside a label and the indentation
+  /// of a mind map, and it tells two spellings of a letter apart that are equal strings.
+  private static func isExact(_ match: CodeMatch, screen: Screen) -> Bool {
+    // `texts` leaves out a message's marker, and text at the end of row 0 that looks like tmux's position marker.
+    guard !screen.shown[match.rows].dropFirst().contains(where: startsAtColumnZero),
+      match.rows.lowerBound > 0 || screen.shown[0].range(of: positionMarker, options: .regularExpression) == nil
+    else { return false }
+    let lines = match.code.text.split { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }.map { trimmedEnd($0) }
+    let expected = [match.code.language ?? ""] + lines.filter { !$0.isEmpty }
+    let shown = screen.texts[match.rows].filter { !$0.isEmpty }
+    guard shown.count == expected.count, let margin = shown.first?.prefix(while: \.isWhitespace) else { return false }
+    return zip(shown, expected).allSatisfy { $0.unicodeScalars.elementsEqual((margin + $1).unicodeScalars) }
+  }
+
+  /// Whether the block on `rows` can be in a reply. A prompt, an echoed user message, and a rule of the prompt box start
+  /// at column 0 without a reply's marker, and `⎿` starts a tool's output. When the screen's top hides where the text
+  /// starts, the next row at column 0 or with `⎿` decides, and no drawing comes without one. Another message can follow
+  /// a tool's output, so its marker rules a drawing out. So do the rule that closes the prompt box and a row of tmux. The rule above the prompt has `❯` below it, or `!` in Bash mode.
+  private static func isInReply(_ rows: ClosedRange<Int>, screen: Screen) -> Bool {
+    for row in screen.shown[...rows.lowerBound].reversed() {
+      if startsToolOutput(row) { return false }
+      if startsAtColumnZero(row) { return startsMessage(row) }
+    }
+    let below = screen.shown[(rows.upperBound + 1)...]
+    guard let edge = below.firstIndex(where: { startsAtColumnZero($0) || startsToolOutput($0) }) else { return false }
+    if startsToolOutput(screen.shown[edge]) { return false }
+    guard screen.shown[edge].first == "─" else { return endsTurn(screen.shown[edge]) }
+    return edge < screen.last && ["❯", "!"].contains(screen.shown[edge + 1].first)
+  }
+
+  /// Whether a whole loaded block fits in a part of the rows of `best`. The other rows can then be the text around that
+  /// block. Claude Code draws the label row of a Mermaid block, so a Mermaid block counts only with that row. Empty
+  /// rows can come between the two, such as the wrapped indentation of the first line.
+  private static func holdsOther(_ codes: [BlockSources.Code], _ best: CodeMatch, screen: Screen) -> Bool {
+    best.rows.contains { row in
+      guard !screen.keys[row].isEmpty, row == best.rows.lowerBound || screen.keys[row - 1].isEmpty else { return false }
+      let above = (best.rows.lowerBound..<row).last { !screen.keys[$0].isEmpty }
+      return codes.contains { code in
+        let label = above.flatMap { screen.keys[$0] == code.label ? $0 : nil }
+        return codeMatches(code, at: row, screen: screen).contains { match in
+          guard match.whole, match.rows.upperBound <= best.rows.upperBound else { return false }
+          if match.isLabelled || !MarkdownBlock.isMermaid(code.block.language) { return match.rows != best.rows }
+          return label.map { $0...match.rows.upperBound != best.rows } ?? false
+        }
+      }
+    }
   }
 
   /// Whether `rows` can be lines inside one of `codes`, with every other visible line of that code on the rows around
@@ -381,11 +515,14 @@ public enum TerminalBlocks {
     if let first = below.prefix(code.leadingBlanks + 1).firstIndex(where: { !$0.isEmpty }) {
       for var match in matches(at: first) {
         match.rows = start...match.rows.upperBound
+        match.isLabelled = true
         found.append(match)
       }
     } else if below.count <= code.leadingBlanks {
       // The bottom of the screen hides all of the code, so the rows show too little to pick the block.
-      found.append(CodeMatch(code: code.block, rows: start...screen.last, whole: false, cut: false, enough: false))
+      found.append(
+        CodeMatch(
+          code: code.block, message: code.message, rows: start...screen.last, whole: false, cut: false, enough: false))
     }
     return found
   }
@@ -413,7 +550,7 @@ public enum TerminalBlocks {
       guard atEnd ? screen.canEnd(at: end) : origin == 0 else { return nil }
       let whole = atEnd && origin == 0
       return CodeMatch(
-        code: code.block, rows: start...min(end, screen.last), whole: whole, cut: cut,
+        code: code.block, message: code.message, rows: start...min(end, screen.last), whole: whole, cut: cut,
         enough: whole && !cut || compared >= minimumPartial)
     }
   }
@@ -469,7 +606,7 @@ public enum TerminalBlocks {
     func match(to row: Int, atEnd: Bool) -> CodeMatch {
       let whole = atEnd && origin == 0
       return CodeMatch(
-        code: code.block, rows: start...row, whole: whole, cut: false,
+        code: code.block, message: code.message, rows: start...row, whole: whole, cut: false,
         enough: whole || position - origin >= minimumPartial, isWrapped: true, isGuess: isGuess)
     }
     for row in start...screen.last {

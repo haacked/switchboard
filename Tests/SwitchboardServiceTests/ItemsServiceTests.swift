@@ -282,23 +282,36 @@ private let writes: [(op: String, args: [String: JSON])] = [
     }
   }
 
-  /// sbd refuses the key whatever its value is.
+  /// The source takes nothing over, so sbd refuses the takeover whatever its value is.
   @Test(
     arguments: [
-      ("host", "mini"), ("host", "local"), ("host", .null), ("takeover", true), ("takeover", false),
-      ("takeover", .null),
-    ] as [(String, JSON)])
-  func aStartWithAHostOrATakeoverIsRefusedBeforeTheDetail(_ key: String, _ value: JSON) throws {
+      (["host": 7], "the name of a host"), (["host": true], "the name of a host"),
+      (["host": ["mini"]], "the name of a host"), (["host": ""], "needs a host name"),
+      (["host": "mini", "path": "/work"], "takes no folder"), (["takeover": true], ""), (["takeover": false], ""),
+      (["takeover": .null], ""),
+    ] as [([String: JSON], String)])
+  func aStartWithAnUnusableTargetOrATakeoverIsRefusedBeforeTheDetail(_ extra: [String: JSON], _ reason: String) throws {
     try withItems { service, source in
-      let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12", key: value])
+      let response = ask(
+        service, "items-start", ["source": "fixture", "id": "SEC-12"].merging(extra) { $1 })
 
       #expect(!response.ok, "\(response.result?.text ?? "")")
       #expect(response.error?.contains(appOnly) == false)
-      if key == "host" {
-        #expect(
-          response.error?.contains("can't start an item's session on a host yet") == true, "\(response.error ?? "")")
-      }
+      if !reason.isEmpty { #expect(response.error?.contains(reason) == true, "\(response.error ?? "")") }
       #expect(source.calls.detail == 0)
+    }
+  }
+
+  /// Someone holds the item, so each start answers the holder before sbd looks at its target.
+  @Test(arguments: [.null, "local", "mini", "nowhere"] as [JSON])
+  func aHeldItemAnswersItsHolderWhateverTheHost(_ host: JSON) throws {
+    try withItems { service, source in
+      let response = ask(service, "items-start", ["source": "fixture", "id": "SEC-12", "host": host])
+
+      let result = try startResult(response)
+      #expect(result.heldBy != nil)
+      #expect(source.calls.detail == 1)
+      #expect(sessionIds(service).isEmpty)
     }
   }
 

@@ -116,6 +116,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// Whether claude exited or stopped at the account dialog since its last launch. sbd then starts it again only
   /// for a new message, because the next start shows the dialog again.
   public var exitedAtAccountDialog = false
+  /// Whether the last launch resumed a conversation, and claude has since taken no prompt of the main session and
+  /// forked no conversation.
+  public var resumeUnprompted = false
+  /// Whether an account card opened since the last resume.
+  public var accountCardSinceResume = false
   /// The last launch whose claude refused to resume for Code Mode. sbd reads a launch's refusal once.
   public var codeModeRefusedLaunch: Int64?
   /// Where claude found Code Mode off when it refused a resume that already had Code Mode on, since the last launch.
@@ -136,8 +141,9 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// A launch and any hook of the main session clear it. A SessionEnd leaves `.exited` as it is.
   public var startupScreen: StartupScreen?
   /// Whether sbd recorded that the last launch's claude ended, and whether a message was sent since. `launch_ended`,
-  /// `trust_closed`, and `servers_closed` record an end too, when no earlier event did and they have no `left`. A
-  /// launch clears it. `running` clears a recorded end, and `launch_seen` clears `.sentUnread`.
+  /// `trust_closed`, `servers_closed`, and `account_closed` record an end too, when no earlier event did and they have
+  /// no `left`. The SessionEnd of `/clear` or `/resume` is no end. A launch clears it. `running` clears a recorded end,
+  /// and `launch_seen` clears `.sentUnread`.
   public var launchEnd: LaunchEnd?
   /// Set while a prompt that sbd launched claude with or started to paste has no UserPromptSubmit yet. It holds the
   /// launch's or the `pasting` event's time, or the time of a later SessionStart, as `Service` moves its in-flight
@@ -258,6 +264,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// the reply. It names the reply's Inbox item. A prompt leaves it, so the item keeps its ref when the prompt's turn
   /// ends without a Stop.
   public internal(set) var lastReplyEvent: Int64 = 0
+  /// True when a Stop carried `lastReply` and no turn started since. Nil otherwise.
+  var replyEndedTurn: Bool?
   /// The id that a `triage` event must name to be the summary of the last reply: the last Stop's, or that of the
   /// `reconciled` event that carried the text of a Stop without text. It is 0 after a prompt, and after sbd reads any
   /// other new reply from the transcript, because neither gets a summary.
@@ -468,6 +476,11 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// turn too.
   public var hidesTurns: Bool { hooksMissing || !hookSinceLaunch }
 
+  /// The id of the event that carried `lastReply`, while the reply ends the last turn that sbd saw. It is nil while a turn
+  /// runs, after a turn that ended without a reply, such as one that the user interrupted, and after sbd read the reply
+  /// from the transcript, which can be text from the middle of a turn. It is nil too while the agent hides its turns.
+  public var finishedReply: Int64? { replyEndedTurn == true && !hidesTurns ? lastReplyEvent : nil }
+
   private mutating func applyInterventions(_ event: Event) {
     var log = interventions.value
     log.apply(event)
@@ -499,6 +512,18 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     let fromSubagent = event.fromSubagent
     let tool = d["tool_name"]?.string ?? ""
     if !fromSubagent, let mode = d["permission_mode"]?.string { permissionMode = mode }
+    if !fromSubagent, event.kind == "SessionStart" {
+      // In a claude that already sent a hook, `resume` is a `/resume` in the pane. sbd can miss the first hooks, and then
+      // another transcript shows that the conversation changed. An account move keeps the transcript's file name.
+      let file = { (path: String?) in path.map { ($0 as NSString).lastPathComponent } }
+      let isOther = file(transcriptPath).map { $0 != file(d["transcript_path"]?.string) } ?? false
+      switch d["source"]?.string {
+      case "compact": break
+      case "startup", "clear": replyEndedTurn = nil
+      default:
+        if hookSinceLaunch || isOther { replyEndedTurn = nil }
+      }
+    }
     if !fromSubagent, SessionFacts.hookKinds.contains(event.kind) {
       hookSinceLaunch = true
       // A stopped claude can send its SessionEnd after sbd recorded its end at the screen.
@@ -529,6 +554,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       transcriptPath = nil
     case ConversationReset.event:
       transcriptPath = nil
+      replyEndedTurn = nil
       turnsSinceReset = 0
       conversationStarted = event.t
       acknowledgedReports = []
@@ -538,6 +564,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
     case SessionNamer.event:
       goal = goal ?? d["goal"]?.string.map(Box.init)
     case "started", "resumed":
+      // `started` launches a claude that resumes no conversation.
+      if event.kind == "started" { replyEndedTurn = nil }
       lastLaunch = event.t
       hooksMissing = false
       threadAmbiguous = false
@@ -577,7 +605,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       lastExit = event.t
       promptBoxMissing = false
       if startupScreen == .unread { startupScreen = .exited }
-      noteLaunchEnd()
+      if !switchingConversation { noteLaunchEnd() }
       jobs = 0
       endTurn()
       subagents = []
@@ -653,6 +681,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
       endTurn()
       jobsEndedAt = nil
       setLastReply(d["last_assistant_message"]?.string, from: event)
+      if lastReplyHasText { replyEndedTurn = true }
     case SessionFacts.promptBoxEvent:
       promptBoxMissing = d["shown"]?.bool == false
     case SessionFacts.launchEndedEvent:
@@ -679,6 +708,8 @@ public struct SessionFacts: Codable, Equatable, Sendable {
         openPermission = nil
       }
     case "StopFailure" where !fromSubagent, "idle", "Interrupt":
+      // Claude can go on after a Stop that a hook blocked, and then fail. sbd also records idle after a normal Stop.
+      if event.kind != "idle" { replyEndedTurn = nil }
       // An API, login, or usage limit error ends the turn without a Stop. So
       // does Escape, which sbd finds out from `claude agents` and records as
       // idle, and which Codex reports with Interrupt. `applyTurnFailure` keeps the error.
@@ -810,12 +841,14 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   private mutating func setLastReply(_ reply: String?, from event: Event) {
     lastReply = reply
     lastReplyEvent = event.id
+    replyEndedTurn = nil
     promptSinceReply = false
     userPromptSinceReply = nil
   }
 
   private mutating func startTurn(_ t: Int64) {
     promptBoxMissing = false
+    replyEndedTurn = nil
     if !turnRunning {
       turnRunning = true
       turnStarted = t
@@ -962,6 +995,8 @@ public struct Verdict: Equatable, Sendable {
   /// The ids of the overdue waits that the wait rule's reason names, in the session's order. A `notify` outcome
   /// has no wait left, so it names none.
   public var overdueWaits: [String] = []
+  /// True when `workingVerdict` took the reason from the running tool.
+  public var namesTool = false
   /// True for the failed removal's Needs you. Its item offers Retry and Keep, so it takes no reply question.
   public var removalFailed = false
   /// Why a paused session needs you. Its item is about the pause, so it takes no reply question.
@@ -1272,7 +1307,8 @@ public enum Attention {
   /// Working, with the running tool or the turn's age.
   static func workingVerdict(_ facts: SessionFacts, now: Int64) -> Verdict {
     if let tool = facts.runningTool {
-      return Verdict(state: .working, reason: oneLine("\(tool.summary) (\(minutes(now - tool.since)))"))
+      return Verdict(
+        state: .working, reason: oneLine("\(tool.summary) (\(minutes(now - tool.since)))"), namesTool: true)
     }
     return Verdict(state: .working, reason: "working (\(minutes(now - (facts.turnStarted ?? now))))")
   }

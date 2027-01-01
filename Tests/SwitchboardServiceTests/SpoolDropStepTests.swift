@@ -77,7 +77,7 @@ private let stepProbe = #"""
   os.fsync, os.replace, os.fdopen = probed_fsync, probed_replace, probed_fdopen
   status = 1
   try:
-      if scope["spool_drop"](sys.argv[4:]):
+      if scope["spool_drop"](sys.argv[4:]) is not None:
           status = 0
   except BaseException as error:
       sys.stderr.write("%s: %s\n" % (type(error).__name__, error))
@@ -94,13 +94,13 @@ extension DropBench {
   var stagedPath: String { "\(spoolPath).drop" }
 
   /// Runs the drop that sbd sends for the prefix, with the actions at the step. `steps` holds the steps that ran.
-  fileprivate func drop(_ prefix: Data = covered, setAside numbers: [Int], at step: String, _ action: String) throws
-    -> (result: CommandResult, steps: [String])
-  {
-    let request = self.request(prefix, setAside: numbers)
+  fileprivate func drop(
+    _ prefix: Data = covered, setAside numbers: [Int], keep: [Int] = [], at step: String, _ action: String
+  ) throws -> (result: CommandResult, steps: [String]) {
+    let request = self.request(prefix, setAside: numbers, keep: keep)
     let r = try runCommand(
       python, ["-c", stepProbe, shim, step, action] + request.arguments.dropFirst(), env: environment,
-      input: request.input ?? Data(), timeout: 30)
+      input: request.input, timeout: 30)
     return (r, r.stdout.split(separator: "\n").map(String.init))
   }
 }
@@ -273,6 +273,25 @@ private let failingSteps =
       #expect(next.status == 0, "\(next.stderr)")
       #expect(b.spool == (step == "renamed" ? Data() : behind))
       #expect(b.aside == old + appended + (step == "renamed" ? spoolLine(3, session: "gone") : moved))
+    }
+  }
+
+  /// The staged file holds the kept lines before the rename, so the spool holds them at every step.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: ["synced spool.jsonl.drop", "appended 1", "synced spool-unknown.jsonl", "rename", "renamed"],
+    ["fail", "kill"])
+  func aDropThatEndsAtAStepLosesNoKeptLine(step: String, action: String) throws {
+    try withDropBench { b in
+      let kept = [Data("not json\n".utf8), spoolLine(4)]
+      let prefix = kept[0] + covered + kept[1] + spoolLine(5)
+      try b.write(prefix + behind)
+
+      let run = try b.drop(prefix, setAside: [2], keep: [0, 3], at: step, action)
+
+      #expect(run.result.status != 0)
+      #expect(run.steps.last == step, "the shim ran \(run.steps)")
+      #expect(b.spool == (step == "renamed" ? kept[0] + kept[1] : prefix) + behind)
     }
   }
 

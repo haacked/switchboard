@@ -15,9 +15,11 @@ struct TerminalPane: NSViewRepresentable {
   /// When true, Shift+Return sends ESC CR, which Claude Code reads as a new line in its prompt. Leave it false
   /// for a shell, where Shift+Return sends CR and runs the command.
   var newlineOnShiftReturn = false
-  /// Reads the blocks of the session's recent assistant messages for the buttons over quotes and code blocks. A pane
-  /// without one shows no such button.
+  /// Reads the blocks of the session's recent assistant messages for the drawings over Mermaid blocks and the buttons
+  /// over quotes and code blocks. A pane without one shows neither.
   var loadBlockSources: BlockSourcesLoader? = nil
+  /// The state of the session's conversation. Diagrams draw over the rows only between turns.
+  var turn = BlockSourcesFeed.Turn()
   /// Whether claude is stopped, so that no program reads the pane's input. Text then goes to `capture`.
   var stopped = false
   /// Runs on a click aimed at this terminal, or on a key that types no text, as `TerminalWake` decides, while the pane
@@ -35,13 +37,14 @@ struct TerminalPane: NSViewRepresentable {
   /// asks again when the paste is due, so it answers from the session's state at that moment.
   var insert: (() -> TerminalInsert?)? = nil
   var onInserted: (() -> Void)? = nil
+  @AppStorage(TerminalFont.familyKey) private var fontFamily = TerminalFont.systemFamily
+  @AppStorage(TerminalFont.sizeKey) private var fontSize = TerminalFont.defaultSize
 
   func makeCoordinator() -> Coordinator { Coordinator(onExit: onExit) }
 
   func makeNSView(context: Context) -> PaddedTerminalView {
     let padded = PaddedTerminalView(frame: .zero)
     let view = padded.terminal
-    view.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
     // The font search can take half a second. The terminal gets the fallback once the search ends.
     Task { @MainActor [weak view] in
       if let fallback = await TerminalGlyphFallback.loadInstalled() { view?.glyphFallbackProvider = fallback }
@@ -59,6 +62,7 @@ struct TerminalPane: NSViewRepresentable {
   }
 
   func updateNSView(_ view: PaddedTerminalView, context: Context) {
+    view.font = TerminalFont(family: fontFamily, size: fontSize)
     view.onFocus = onFocus
     view.capture = capture
     view.wake = wake
@@ -68,6 +72,7 @@ struct TerminalPane: NSViewRepresentable {
     view.focusWhenInWindow = takesFocus
     view.terminal.newlineOnShiftReturn = newlineOnShiftReturn
     view.showCopyButtons(loadBlockSources)
+    view.copyOverlay?.turn = turn
     view.setInsert(insert ?? { nil }, then: onInserted)
   }
 
@@ -93,6 +98,7 @@ struct TerminalPane: NSViewRepresentable {
     func processTerminated(source: TerminalView, exitCode: Int32?) {
       DispatchQueue.main.async {
         if self.removed { return }
+        (source.superview?.superview as? PaddedTerminalView)?.copyOverlay?.isDetached = true
         source.feed(text: "\r\n[detached from Switchboard's terminal]\r\n")
         self.onExit?()
       }
@@ -121,21 +127,41 @@ struct TerminalCapture {
   func captures() -> Bool { hold() != nil }
 }
 
-/// Holds a terminal view inset from its left and right edges, and fills the inset with the terminal's
-/// background color. SwiftTerm computes columns and rows from its own frame, so the terminal sizes itself
-/// to the inset width. A drop anywhere on the view, including the margins and the copy button, pastes into the
-/// terminal, because AppKit's drag hit test skips subviews that register no drag types.
+/// Holds a terminal view inset from its edges, and fills the inset with the terminal's background color. SwiftTerm
+/// computes columns and rows from its own frame, so the terminal sizes itself to the inset area. A drop anywhere on the
+/// view, including the margins and the copy button, pastes into the terminal, because AppKit's drag hit test skips
+/// subviews that register no drag types.
 final class PaddedTerminalView: NSView {
-  static let horizontalPadding: CGFloat = 10
+  static let horizontalPadding: CGFloat = 18
+  static let verticalPadding: CGFloat = 14
 
   let terminal = ThemedTerminalView(frame: .zero)
   // SwiftTerm builds its mouse tracking area and its scroller hit test from its frame as if the frame were in
   // its own coordinates. The terminal therefore sits at the origin of this holder, and the holder is inset.
   private let holder = NSView()
 
+  /// SwiftTerm lays out its grid again and drops the selection each time its font is set, and SwiftUI sets this on
+  /// every update. The same setting gives another font once its family is installed or removed.
+  var font = TerminalFont() {
+    didSet {
+      let drawn = font.nsFont
+      guard drawn != terminal.font else { return }
+      // SwiftTerm's font setter also resets the modes that the program set, such as a hidden cursor, unless the frame
+      // is empty. tmux does not set them again when the new font leaves the grid's size unchanged.
+      terminal.frame = .zero
+      terminal.font = drawn
+      placeTerminal()
+      // SwiftTerm gives the program its new size in pixels only when the rows or columns change.
+      let grid = terminal.terminalDimensions
+      terminal.sizeChanged(source: terminal, newCols: grid.cols, newRows: grid.rows)
+      copyOverlay?.scheduleRefresh()
+    }
+  }
+
   override init(frame: CGRect) {
     super.init(frame: frame)
     wantsLayer = true
+    terminal.font = font.nsFont
     holder.addSubview(terminal)
     addSubview(holder)
     placeTerminal()
@@ -311,7 +337,7 @@ final class PaddedTerminalView: NSView {
   /// that reaches a stopped pane.
   func handleMonitored(_ event: NSEvent) -> NSEvent? {
     // The event can belong to the popover's window, which the next guard ignores.
-    if copyOverlay?.closesPopover(event) == true { return nil }
+    if copyOverlay?.closesPopover(event) == true || SidePanelKeys.closesPanel(event) { return nil }
     guard let window, event.window === window else { return event }
     guard holds || isStopped else {
       clickStart = nil
@@ -402,7 +428,7 @@ final class PaddedTerminalView: NSView {
     terminal.interpretHeldKey(event)
   }
 
-  /// A click on the copy button, the Diagram button, or the scroller hits that view instead, so it doesn't wake.
+  /// A click on a button of the overlay or on the scroller hits that view instead, so it doesn't wake.
   private func hitsTerminal(_ point: CGPoint) -> Bool {
     // `hitTest` takes a point in the superview's coordinates.
     guard let content = window?.contentView, let frame = content.superview else { return false }
@@ -413,8 +439,9 @@ final class PaddedTerminalView: NSView {
     didSet { updateMonitor() }
   }
 
-  /// Starts the copy and Diagram buttons over quotes and code blocks with `loadBlockSources`, or stops them when that
-  /// is nil. A running overlay keeps the loader it started with, because SwiftUI passes a new closure on every update.
+  /// Starts the drawings over Mermaid blocks and the buttons over quotes and code blocks with `loadBlockSources`, or
+  /// stops them when that is nil. A running overlay keeps the loader it started with, because SwiftUI passes a new
+  /// closure on every update.
   func showCopyButtons(_ loadBlockSources: BlockSourcesLoader?) {
     if let loadBlockSources {
       if copyOverlay == nil { copyOverlay = TerminalCopyOverlay(host: self, loadBlockSources: loadBlockSources) }
@@ -442,12 +469,12 @@ final class PaddedTerminalView: NSView {
   }
 
   private func placeTerminal() {
-    let pad = Self.horizontalPadding
-    holder.frame = NSRect(x: pad, y: 0, width: max(0, bounds.width - 2 * pad), height: bounds.height)
+    let (x, y) = (Self.horizontalPadding, Self.verticalPadding)
+    holder.frame = NSRect(x: x, y: y, width: max(0, bounds.width - 2 * x), height: max(0, bounds.height - 2 * y))
     terminal.frame = holder.bounds
   }
 
-  // A click, drag, or scroll in the padding goes to the terminal, which clamps it to the nearest column.
+  // A click, drag, or scroll in the padding goes to the terminal, which clamps it to the nearest cell.
   override func hitTest(_ point: NSPoint) -> NSView? {
     let hit = super.hitTest(point)
     return hit === self || hit === holder ? terminal : hit
@@ -456,6 +483,7 @@ final class PaddedTerminalView: NSView {
   override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
     applyBackground()
+    copyOverlay?.scheduleRefresh()
   }
 
   // AppKit does not guarantee that the terminal sees an appearance change before this view does, so this

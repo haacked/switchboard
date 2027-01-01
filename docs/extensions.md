@@ -3,6 +3,7 @@
 An extension adds a tab to Switchboard that lists the work items of another tool, such as its tickets or bugs. You can start a Claude Code session from an item. An extension is one JSON file, called its manifest. The manifest names an MCP server on the web and says which of its tools `sbd`, Switchboard's background service, calls to list the items, to show one, and to change one. An extension holds no code.
 
 - [Install an extension](#install-an-extension)
+- [Start an item on your devbox](#start-an-item-on-your-devbox)
 - [What you approve](#what-you-approve)
 - [Settings and sign-in](#settings-and-sign-in)
 - [Update an extension](#update-an-extension)
@@ -17,7 +18,7 @@ An extension comes from a marketplace or from a file on your Mac. A marketplace 
 
 **In the app:**
 
-1. Click the **+** button after the tabs of the main window. In a narrow window it is hidden while a session shows, so choose a tab first.
+1. Click **Add** (the **+** icon) after the views in the rail at the window's left edge. In a short window, scroll the rail to reach it.
 2. Click **Browse Extensions…** and then **Install** next to an extension. For a manifest on your Mac, click **Add from File…** and choose the file.
 3. Read the sheet that opens. It lists [what the extension can do](#what-you-approve) and where it comes from. **Approve and Install** works once you have scrolled to the end of the list, and no sooner than a second after the sheet opens. Until you click it, nothing is installed.
 4. Open the extension's tab. When the extension needs a value or a sign-in from you, the tab shows **Open Settings…** or **Sign In**.
@@ -35,6 +36,17 @@ sb items acme.bugs          # lists the extension's items
 `sb ext add <id>` asks for your approval first and installs nothing when you say no. `sb ext add <file>` installs the manifest and then asks. When you say no there, the extension stays installed, but `sbd` calls none of its tools until you approve it with `sb ext approve <id>`. [The sb command](cli.md) lists every `sb ext` command, and says [how sb picks between a file and an id](cli.md#extensions-from-a-marketplace).
 
 A session can list your extensions with `sb ext`. `sbd` refuses every other `sb ext` command that it can trace to a session. It can't tell a process that left its session from your own terminal, so this doesn't stop a session that sets out to get around it. `sb ext` and Settings ▸ Extensions show every installed extension and whether you approved it.
+
+## Start an item on your devbox
+
+A click on Start starts the session on this Mac. With a shared `hogli` devbox in [`hosts`](remote-hosts.md), the arrow beside Start also offers **Start on Devbox**, or a `Start on <host name>` item for each of several devboxes. The session there gets the same link to the item, first message, branch, project, and manual mode, and the tracker hears the same about it. **Start on Devbox** uses the same first message or preset as the Start button, and picking another preset from the menu starts on this Mac. It starts in the checkout that the devbox's `repos` name for the item's repository.
+
+- **When it is disabled:** the item names no repository, the devbox's `repos` lack it, or the extension gives its sessions its MCP server. The menu says which.
+- **When the devbox is stopped:** `sbd` starts it and tells the tracker nothing. Start the item again once it runs. With `"autoStart": false` on the host, start the devbox yourself with `sb host connect <host>`.
+- **What `sbd` checks first:** that the devbox runs, that the checkout is there, that the item's branch and its worktree folder aren't, and that git can make the branch. git can't make `main/ticket-1` in a checkout with a branch `main`. Then `sbd` reads the item again, in case someone took it meanwhile, or its repository changed, and checks once more that the devbox answers and the branch is free. It tells the tracker about the session only after that. If you change the extension, or sign in to it or out of it, while `sbd` waits for the devbox, `sbd` starts nothing, and you start the item again.
+- **When the first message is too long:** `sbd` refuses a first message of 128 KiB or more on a devbox. This Mac takes up to 512 KiB.
+- **Take Over…** starts the session on this Mac. If you last tried to start the item on a devbox since the app opened, it asks whether to use that devbox or this Mac.
+- **When the devbox stops answering while claude starts:** `sbd` keeps the session, and the item if the extension took it in the tracker. The error names the session. Open it to check that claude has its first message.
 
 ## What you approve
 
@@ -332,7 +344,7 @@ This manifest uses almost every key. Its server, `tickets.example.com`, and its 
 - **Paths:** `$`, then `.name` or `[index]` steps. A path in `item` starts at one row, and a path in `detail` starts at the tool's answer. A path in `item` has to end at text, a number, or a boolean. sbd leaves out a row without an `id`. It keeps a row whose `url` isn't `https` or whose `repo` isn't `owner/name`, and ignores that value. A row without a title shows its id. The paths of `item` also read the detail's answer, and the row fills what they don't find there. An answer with the id of another item is an error.
 - **Placeholders:** `{setting.<key>}` works in every tool's `args` and in the prompt when the setting is required. An optional setting works only in the `args` of a view that lists it in `needs`. The API key works in no placeholder. `{item.id}`, `{item.slug}`, `{item.url}`, and `{item.repo}` work in the `args` of `detail` and `actions`, and in `start`. The prompt also takes `{title}`, `{url}`, and `{body}`. sbd puts each item value in the prompt inside tags that mark it as data, except `{item.slug}` and `{item.repo}`, which hold only characters that sbd allows. When an item lacks a value that the `args` of `detail` or an action name, the call fails and sends nothing. If the call is `detail`, the item can't start either. In `start`, a missing URL or repo becomes empty text. The table under [What the tracker hears about a session](#what-the-tracker-hears-about-a-session) lists the placeholders of `link`.
 - **`start`:** sbd writes the `branch` text as lowercase letters, digits, and dashes, at most 80 characters, after `branchPrefix`. It puts the extension's id in front of text that starts with a digit. Without `branch`, the text is the extension's id, the item's id, and the item's title. `prompt` replaces the default preset, and a preset that you pick in the app replaces `prompt`.
-- **`sessionMcp`:** `true` gives the MCP server to each session on this Mac that starts from an item of the source. It works with the auth `none` and `oauth`. sbd refuses it with `apiKey`, because it never gives a session its API key. See [The server in a session](#the-server-in-a-session).
+- **`sessionMcp`:** `true` gives the MCP server to each session on this Mac that starts from an item of the source. It works with the auth `none` and `oauth`. sbd refuses it with `apiKey`, because it never gives a session its API key. An item of such a source can't start on a host. See [The server in a session](#the-server-in-a-session).
 - **Reading:** sbd reads every view at once, with 30 seconds for each, up to 1,000 items a view. With `paging`, it sends the number of rows that it has read as the `offset` argument and the page's size as the `limit` argument, so a server that takes page numbers or cursors doesn't work. It stops at `total` rows, at an empty page, or, without `total`, at a short page. Without `paging`, it makes one call for each view. A list that ends before `total` says that it shows only the first items. sbd answers from a cache in `~/.sb/extensions/<id>/items.json`, and reads again in the background when a tab or a command asks for items older than `pollSeconds`, which is 60 to 86,400 and 600 by default. After a failed read it waits twice as long each time, up to 30 minutes, or `pollSeconds` when that is longer.
 
 Only the app can run an action, a start, or a release of an item. A start makes a worktree and a session in manual mode, where claude asks before it acts. [Work item sources](develop.md#work-item-sources) says how a start works, for an extension and for every other source of items.
@@ -366,7 +378,7 @@ With `sessionMcp`, claude starts with the server under the name `ext_` and the e
 
 sbd gives the session the server's URL, and the `clientId` and `callbackPort` when the manifest names them. It never gives it a token. For the auth `oauth`, run `/mcp` in the session and sign in there. Claude Code keeps that sign-in, which is separate from sbd's.
 
-sbd checks the extension each time claude starts, so a resume leaves the server out once the extension is off, removed, not approved, or without `sessionMcp`. A session that already runs keeps the server until it stops. A session on a remote host and a child from `sb spawn` don't get the server. When `mcpServers` in config.json has a server of the same name, the session gets that one.
+sbd checks the extension each time claude starts, so a resume leaves the server out once the extension is off, removed, not approved, or without `sessionMcp`. A session that already runs keeps the server until it stops. A child from `sb spawn` doesn't get the server. A session on a remote host can't get it, so `sbd` refuses to start an item of such an extension there. When `mcpServers` in config.json has a server of the same name, the session gets that one.
 
 ### What the tracker hears about a session
 
@@ -381,7 +393,7 @@ sbd checks the extension each time claude starts, so a resume leaves the server 
 | `endMerged` | At the end of a session whose PR has merged. Without it, sbd makes the calls of `endWithPullRequest`. |
 | `endWithoutPullRequest` | At the end of a session without a PR that sbd saw, and when a start fails after it took the item. It gives the item back, so it needs `detail.holder`. |
 
-A session's work on the item ends when you remove the session, or when you choose Release the Item in its menu, which keeps the session. Done and Pause end nothing. sbd sends a PR that it hasn't sent yet before the calls of the end. A PR that merges after the end changes nothing in the tracker. When the PR isn't on github.com and a call of the end names `{pr.url}`, sbd makes no call and the item stays as it is.
+A session's work on the item ends when you remove the session, or when you choose Release the Item in its menu, which keeps the session. Done and Pause end nothing. sbd sends a PR that it hasn't sent yet before the calls of the end. The item can't start again until sbd has made those calls or found that it has none to make. When an update moves the extension to another server meanwhile, sbd can do neither, also when the update removes `link`. The item then can't start until you move the extension back to the old server or remove the extension. A PR that merges after the end changes nothing in the tracker. When the PR isn't on github.com and a call of the end names `{pr.url}`, sbd makes no call and the item stays as it is.
 
 | Placeholder in `link` | Where it works |
 | --- | --- |

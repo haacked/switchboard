@@ -129,7 +129,7 @@ final class RemoteShell: @unchecked Sendable {
         let answerLimit: Date?
         do {
           answerLimit = try send(request, until: limit, thenFor: deadline)
-        } catch let unsent as APIError {
+        } catch let unsent as HostCommandNotSent {
           seq -= 1
           state.withLock { awaitingAnswer = false }
           throw unsent
@@ -163,8 +163,8 @@ final class RemoteShell: @unchecked Sendable {
     }
   }
 
-  private static let notSent = APIError(
-    "the host's shell ran another command until the deadline, so sbd did not send this one")
+  static let notSent = HostCommandNotSent(
+    description: "the host's shell ran another command until the deadline, so sbd did not send this one")
 
   /// Runs `body` while it holds `commands`. It throws, and runs nothing, when the lock is not free before `limit`.
   private func holdingCommands<T>(until limit: Date?, _ body: () throws -> T) throws -> T {

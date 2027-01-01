@@ -27,8 +27,11 @@ struct SwitchboardApp: App {
           ShortcutsKey.install(model)
           Snapshot.start(model)
         }
-        .frame(minWidth: ContentView.windowMinWidth, minHeight: 560)
+        .frame(minWidth: ContentView.windowMinWidth, minHeight: ContentView.windowMinHeight)
     }
+    // The rail, the list's title, and the session's header take the title bar's place. The window keeps its title,
+    // which `switchboardWindow` finds it by.
+    .windowStyle(.hiddenTitleBar)
     .defaultSize(width: 1400, height: 900)
     .commands {
       CommandGroup(after: .newItem) {
@@ -56,7 +59,7 @@ struct SwitchboardApp: App {
       CommandGroup(after: .sidebar) {
         Group {
           ForEach(model.tabs) { tab in
-            Button(tab.menuTitle) { model.track(tab.view.activityCommand) { model.show(tab.view) } }
+            Button(tab.menuTitle) { model.track(tab.view.activityCommand) { model.open(tab.view) } }
               .shortcut(tab.shortcut)
           }
           Button("Filter Sessions…") { model.track(.filterSessions) { model.showingFilter.toggle() } }

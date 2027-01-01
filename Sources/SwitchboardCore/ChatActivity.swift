@@ -10,7 +10,7 @@ public struct ChatActivity: Codable, Equatable, Sendable {
   public var unread: Int
   /// The time of the last reply or of the last prompt that the user sent.
   public var lastMessageAt: Int64?
-  /// True for a conversation in its list's archive: the sidebar's for a Manager conversation, the group column's for a
+  /// True for a conversation in its list's archive: the Chats list's for a Manager conversation, the group column's for a
   /// group chat.
   public var archived: Bool?
 
@@ -109,7 +109,7 @@ public enum ChatMark: Equatable, Sendable {
   }
 }
 
-/// A list of conversations, the sidebar's Manager conversations or a group chat's: pinned first, then the others,
+/// A list of conversations, the Chats list's Manager conversations or a group chat's: pinned first, then the others,
 /// then the archive. Each group is newest activity first.
 public enum Conversations {
   /// How long a conversation that needs nothing stays out of the archive.
@@ -124,7 +124,7 @@ public enum Conversations {
     return now - last >= archiveAfterMs
   }
 
-  /// The conversations in the sidebar's order. `archived` comes from sbd's summary.
+  /// The conversations in the Chats list's order. `archived` comes from sbd's summary.
   public static func sidebar(_ conversations: [SessionSummary]) -> (
     pinned: [SessionSummary], active: [SessionSummary], archived: [SessionSummary]
   ) {

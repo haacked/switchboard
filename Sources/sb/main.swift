@@ -709,9 +709,12 @@ let usage = """
                                   and being worked on by a session. Issues with a
                                   backlog label come last, and --no-backlog leaves
                                   them out. --json marks each with "backlog"
-    issues start <owner/name#N> [--preset P] [--project <project>] [--path FOLDER]
+    issues start <owner/name#N> [--preset P] [--project <project>]
+                 [--path FOLDER | --host HOST]
                                   start a session on the issue in a worktree on
-                                  <branchPrefix><N>-<slug>, with the preset's prompt
+                                  <branchPrefix><N>-<slug>, with the preset's prompt.
+                                  --host starts it on a host of config.json, in the
+                                  checkout that the host's repos name
     issues source add|rm <org|owner/name> [--label L] [--person P]
                                   add or remove a source. An org needs a label or
                                   a person

@@ -6,6 +6,8 @@ import SwitchboardCore
 struct TriageDetail: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
+  @AppStorage(SidePanel.inboxKey) private var showsPanelBeside = false
+  @State private var panelPlacement = SidePanel.Placement.over
 
   enum Pane { case terminal, summary }
 
@@ -30,13 +32,21 @@ struct TriageDetail: View {
   var body: some View {
     let pane = Self.pane(for: session, showingTerminal: model.showingTerminal)
     VStack(spacing: 0) {
-      SessionHeader(session: session, placement: pane == .terminal ? .inboxTerminal : .inboxCard)
       if pane == .terminal {
-        SessionView(session: session, showsHeader: false)
+        SessionView(session: session, inboxShowsPanel: $showsPanelBeside)
       } else {
+        SessionHeader(
+          session: session, placement: .inboxCard,
+          sidePanel: SidePanelToggle(session: session.id, placement: panelPlacement, showsBeside: $showsPanelBeside))
         Divider()
-        VStack(spacing: 0) { card }
-          .appSurface(Surface.detail)
+        SidePanelSplit(
+          session: session, showsBeside: showsPanelBeside, placement: $panelPlacement,
+          contentMinWidth: { _ in ListDetailSplit<EmptyView, EmptyView>.detailMinWidth },
+          focusContent: { model.requestListFocus() }
+        ) { _, _ in
+          VStack(spacing: 0) { card }
+            .appSurface(Surface.detail)
+        }
       }
     }
     .task(id: Self.replyKey(session)) { model.loadReply(session) }
@@ -101,8 +111,7 @@ struct TriageDetail: View {
   private var working: some View {
     HStack(spacing: 8) {
       if session.state == .working { ProgressView().controlSize(.small) }
-      InlineText(plain: session.state == .working ? "Working: \(session.reason)" : session.reason)
-        .foregroundStyle(.secondary)
+      SessionStatus(session: session, prefix: session.state == .working ? "Working: " : "", wraps: true)
       if session.acknowledged == true { AcknowledgeButton(session: session) }
     }
   }

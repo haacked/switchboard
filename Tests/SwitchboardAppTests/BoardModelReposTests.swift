@@ -216,7 +216,7 @@ import Testing
     #expect(model.hosts == [Self.devbox])
   }
 
-  /// `new` waits on no `hosts` request, which can take as long as sbd's read of `coder list`.
+  /// `new` waits on no `hosts` request.
   @Test func createDoesNotWaitForAHostsRead() async {
     let model = offlineModel()
     let release = DispatchSemaphore(value: 0)

@@ -13,6 +13,7 @@ struct IssuesView: View {
     .overlay(alignment: .bottom) { StartedIssueNotice() }
     .onAppear {
       model.refreshIssues()
+      model.loadHosts()
       if model.knownRepos == nil { model.loadRepos() }
     }
   }
@@ -258,11 +259,13 @@ struct IssueStart: View {
 
   var body: some View {
     let starting = model.startingIssues.contains(row.id)
+    let devboxes = model.devboxes(for: row)
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 8) {
-        PresetStartButton(noun: "issue") {
+        PresetStartButton(noun: "issue", alsoOffers: devboxes.isEmpty ? nil : "your devbox") {
           model.startIssue(row, preset: $0)
         } more: { current in
+          StartDevboxItems(devboxes: devboxes) { model.startIssue(row, on: $0) }
           Divider()
           Button("Edit the Prompt First…") {
             if let current { model.editIssuePrompt(row, preset: current) }
@@ -287,7 +290,7 @@ struct IssueStart: View {
         StartRefusal(error: error, repo: row.issue.repo) {
           model.cloneAndStart(row)
         } start: {
-          model.startIssue(row, path: $0)
+          model.startIssue(row, on: .mac(folder: $0))
         }
       }
     }
@@ -305,6 +308,8 @@ struct PresetStartButton<More: View>: View {
   let noun: String
   /// Whether the button starts with a prompt that is no preset. The menu then offers every preset.
   var ownPrompt = false
+  /// What `more` adds to the menu, for the help, or nil.
+  var alsoOffers: String?
   /// Starts with the preset that the menu names, or with the button's own for nil.
   let start: (IssuePreset?) -> Void
   @ViewBuilder let more: (_ current: IssuePreset?) -> More
@@ -326,9 +331,10 @@ struct PresetStartButton<More: View>: View {
     .fixedSize()
     .shortcut(.startIssueSession)
     .help(
-      ownPrompt
+      (ownPrompt
         ? "Start a session on the \(noun) (\(AppShortcut.startIssueSession.glyphs)). The arrow offers your presets"
-        : "Start a session on the \(noun) with this preset (\(AppShortcut.startIssueSession.glyphs)). The arrow offers the others"
+        : "Start a session on the \(noun) with this preset (\(AppShortcut.startIssueSession.glyphs)). The arrow offers the others")
+        + (alsoOffers.map { " and \($0)" } ?? "")
     )
   }
 }

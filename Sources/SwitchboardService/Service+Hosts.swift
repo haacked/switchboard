@@ -8,16 +8,27 @@ extension Service {
     for site in sites.all.values { site.pollLink(now: now) }
   }
 
-  /// One row for each host in config.json, valid or not, sorted by name.
+  /// One row for each host in config.json, valid or not, sorted by name. The tick reads `coder list` only while
+  /// something wants a box, so this also starts a read when the last one is no longer fresh. The rows don't wait for
+  /// it, because it can take `HostTimeouts.coderSeconds`.
   func hostStatuses() -> [HostStatus] {
-    let valid = config.hosts.values.map { hostStatus($0, link: sites.link(.host($0.name))) }
+    let now = nowMs()
+    if config.hosts.values.contains(where: { $0.kind == .hogli && $0.layout == .shared }) {
+      refreshCoderList(unlessFreshAt: now)
+    }
+    // A background read can replace the list's read between two rows, so every row takes the same one. The rows
+    // take it after the claim, so a fresh read that made the claim refuse is the one they show.
+    let read = coderList.read
+    let valid = config.hosts.values.map { hostStatus($0, link: sites.link(.host($0.name)), read: read, now: now) }
     let invalid = config.invalidHosts.map {
       HostStatus(name: $0.key, kind: $0.value.kind?.rawValue, problem: $0.value.problem)
     }
     return (valid + invalid).sorted { $0.name < $1.name }
   }
 
-  private func hostStatus(_ host: HostConfig, link: HostLink?) -> HostStatus {
+  private func hostStatus(_ host: HostConfig, link: HostLink?, read: CoderList.Read?, now: Int64 = nowMs())
+    -> HostStatus
+  {
     let repos = host.repos.isEmpty ? nil : host.repos
     guard let link else {
       let boxes = entries.values.filter { $0.session.host == host.name && $0.session.box != nil }.count
@@ -29,11 +40,14 @@ extension Service {
     let key = SiteKey.host(host.name)
     let site = sites.site(key)
     let hogli = host.kind == .hogli
+    let read = hogli ? read : nil
     return HostStatus(
       name: host.name, kind: host.kind.rawValue, destination: link.destination, link: status.state,
       since: status.since, failures: status.failures, retryAt: status.retryAt,
-      error: status.error ?? site?.setupError ?? site?.reconcileError ?? (hogli ? boxError(key) : nil),
-      box: hogli ? host.workspace.flatMap(coderList.status) : nil, layout: host.layout.rawValue, repos: repos)
+      error: status.error ?? site?.setupError ?? site?.reconcileError ?? read?.error
+        ?? (hogli ? siteStates[key]?.boxStart.error : nil),
+      box: host.workspace.flatMap { read?.status(of: $0) },
+      boxReadAt: read.flatMap { $0.isFresh(now: now) ? nil : $0.at }, layout: host.layout.rawValue, repos: repos)
   }
 
   /// The config of the host with the name. It throws for a name that config.json does not list and for an invalid
@@ -73,7 +87,7 @@ extension Service {
     let site = try hostSite(name)
     siteStates[site.key]?.boxStart.asked = nil
     site.link.disconnect()
-    return try JSON(encoding: hostStatus(site.config, link: site.link))
+    return try JSON(encoding: hostStatus(site.config, link: site.link, read: coderList.read))
   }
 
   /// `host-connect`, off the state queue, because a hogli host reads `coder list` first.
@@ -81,7 +95,7 @@ extension Service {
     guard let name = args["host"]?.string else { throw APIError("host-connect needs a host") }
     let site = try queue.sync { try hostSite(name) }
     try connectForUser(site)
-    return try queue.sync { try JSON(encoding: hostStatus(site.config, link: site.link)) }
+    return try queue.sync { try JSON(encoding: hostStatus(site.config, link: site.link, read: coderList.read)) }
   }
 
   /// Opens the link that the user asked for. A hogli host goes through `askForBox`, which starts a stopped box

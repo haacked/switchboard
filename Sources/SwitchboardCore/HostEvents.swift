@@ -64,6 +64,8 @@ public struct SpoolLine: Equatable, Sendable {
   public var payload: JSON
   /// Where the line is in the file, with its newline.
   public var bytes: Range<Int>
+  /// The line's zero-based number in the file, which counts the lines that are not spool lines.
+  public var number: Int
 }
 
 /// What the spool cut does with a line.
@@ -71,16 +73,30 @@ public enum SpoolLineFate: Sendable {
   case remove
   /// The host moves the line to a file beside the spool.
   case setAside
-  /// The line and every line behind it stay in the spool.
+  /// The line stays in the spool.
   case stay
 }
 
-/// The start of a spool that sbd takes out of it.
+/// The start of a spool, and which of its lines sbd takes out.
 public struct SpoolCut: Equatable, Sendable {
-  /// The count of bytes, which ends at the end of a line.
+  /// The count of bytes, which ends at the end of the last line that sbd takes out. It is 0 when every line stays.
   public var length = 0
-  /// The zero-based numbers of the lines to set aside, lowest first. sbd removes the cut's other lines.
+  /// The zero-based numbers of the lines to set aside, lowest first.
   public var setAside: [Int] = []
+  /// The zero-based numbers of the lines that stay, as ranges, lowest first. A line that leaves is between every two
+  /// ranges, so a spool of short lines that stay gives no more ranges than it has lines that leave. sbd removes each
+  /// line that is in no range and not in `setAside`.
+  public var keep: [Range<Int>] = []
+
+  /// The lines of the spool that the cut leaves in it, where `lines` is what `Spool.parse` returned for that spool.
+  public func staying(_ lines: [SpoolLine]) -> [SpoolLine] {
+    var ranges = keep[...]
+    return lines.filter { line in
+      if line.bytes.lowerBound >= length { return true }
+      ranges = ranges.drop { $0.upperBound <= line.number }
+      return ranges.first?.contains(line.number) ?? false
+    }
+  }
 }
 
 public enum Spool {
@@ -88,51 +104,53 @@ public enum Spool {
   public static let version = 1
 
   /// Reads the bytes of a spool. `lines` holds each whole line that is a spool line, in the order of the file.
-  /// `firstUnreadable` is the offset of the first whole line that is not one. `complete` is the count of bytes
-  /// through the last newline. Bytes after it are a line that the shim is still writing, which is in neither.
-  public static func parse(_ data: Data) -> (lines: [SpoolLine], firstUnreadable: Int?, complete: Int) {
+  /// `firstUnreadable` is the offset of the first whole line that is not one, and `unreadable` is the count of those
+  /// lines. `complete` is the count of bytes through the last newline. Bytes after it are a line that the shim is
+  /// still writing, which is in none of them.
+  public static func parse(_ data: Data) -> (lines: [SpoolLine], firstUnreadable: Int?, complete: Int, unreadable: Int)
+  {
     let bytes = [UInt8](data)
     var lines: [SpoolLine] = []
     var firstUnreadable: Int?
     var start = 0
+    var number = 0
     while let end = bytes[start...].firstIndex(of: UInt8(ascii: "\n")) {
       let range = start..<(end + 1)
-      if let line = line(bytes[start..<end], at: range) {
+      if let line = line(bytes[start..<end], at: range, number: number) {
         lines.append(line)
       } else if firstUnreadable == nil {
         firstUnreadable = start
       }
       start = end + 1
+      number += 1
     }
-    return (lines, firstUnreadable, start)
+    return (lines, firstUnreadable, start, number - lines.count)
   }
 
-  /// The start of a spool that sbd may take out of it, where `lines` is what `parse` returned for that spool. It is
-  /// the longest run of whole spool lines from the first byte in which no line's fate is `.stay`. The run ends
-  /// before a line that is not a spool line, and before a last line that has no newline yet.
+  /// The cut of a spool, where `lines` is what `parse` returned for that spool. A line stays when its fate is `.stay`
+  /// or when it is not a spool line. A last line that has no newline yet is behind the cut.
   public static func cut(_ lines: [SpoolLine], fate: (SpoolLine) -> SpoolLineFate) -> SpoolCut {
     var cut = SpoolCut()
-    for (number, line) in lines.enumerated() {
-      // `lines` leaves out a line that is not a spool line, so a line that starts later than the cut's end follows
-      // one. Within the cut, a line's place in `lines` is therefore its number in the file.
-      guard line.bytes.lowerBound == cut.length else { return cut }
-      switch fate(line) {
-      case .stay: return cut
-      case .setAside: cut.setAside.append(number)
-      case .remove: break
-      }
+    var covered = 0
+    for line in lines {
+      let fate = fate(line)
+      if fate == .stay { continue }
+      // `lines` leaves out a line that is not a spool line, so this range holds its number too.
+      if covered < line.number { cut.keep.append(covered..<line.number) }
+      if fate == .setAside { cut.setAside.append(line.number) }
+      covered = line.number + 1
       cut.length = line.bytes.upperBound
     }
     return cut
   }
 
-  private static func line(_ bytes: ArraySlice<UInt8>, at range: Range<Int>) -> SpoolLine? {
+  private static func line(_ bytes: ArraySlice<UInt8>, at range: Range<Int>, number: Int) -> SpoolLine? {
     guard let text = String(bytes: bytes, encoding: .utf8),
       let json = JSON.parse(text), let fields = json.object, fields["v"] == .number(Double(version)),
       let id = fields["id"]?.string.flatMap(HostEventID.init), let session = fields["session"]?.string,
       let payload = fields["payload"], payload.object != nil
     else { return nil }
-    return SpoolLine(id: id, session: session, payload: payload, bytes: range)
+    return SpoolLine(id: id, session: session, payload: payload, bytes: range, number: number)
   }
 }
 

@@ -1,8 +1,9 @@
 # Settings
 
-The app's Settings window (Switchboard ▸ Settings…, or ⌘,) changes the most common settings through `sbd`, which saves them in config.json:
+The app's Settings window (Switchboard ▸ Settings…, or ⌘,) changes the most common settings through `sbd`, which saves them in config.json. The app saves the terminal font itself, and not in config.json.
 
 - **General:** this Mac's live cap, whether new sessions start in auto mode, the account that new sessions use, and what sbd does with Done sessions: when it removes them, and whether it removes the worktree of a session marked done.
+- **Terminal:** the font and the size, from 9 to 24 points, of every Claude terminal and shell. The default is SF Mono at 13 points. The list shows the installed fixed-width fonts, and an open terminal changes at once.
 - **Issues:** the issue sources, labels, people, backlog, and default preset of the Issues view.
 - **Extensions:** the installed extensions, with [what the pane does](#extensions) for each.
 - **Advanced:** opens config.json for the settings that the window doesn't show.

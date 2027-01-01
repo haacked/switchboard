@@ -14,7 +14,9 @@ extension Service {
 
   // MARK: Adding
 
-  func addFollowup(_ args: JSON) throws -> SessionSummary {
+  /// `exactParent` says that `parent` is an id from `parentOfNew`. This then throws when that session is gone, and never
+  /// takes another one that the id also finds.
+  func addFollowup(_ args: JSON, exactParent: Bool = false) throws -> SessionSummary {
     guard let prompt = args["prompt"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !prompt.isEmpty else {
       throw APIError("a follow-up needs a prompt")
     }
@@ -38,7 +40,10 @@ extension Service {
     let author = Self.promptAuthor(args)
     if author.by == .claude { (followup.by, followup.from) = (.claude, author.from) }
     return try queue.sync {
-      try insertFollowup(
+      if exactParent, let parent = args["parent"]?.string, entries[parent] == nil {
+        throw APIError("no session \(parent)")
+      }
+      return try insertFollowup(
         followup, title: args["title"]?.string, branch: args["branch"]?.string, model: args["model"]?.string,
         parent: args["parent"]?.string, group: args["group"]?.string, account: args["account"]?.string,
         autoMode: args["autoMode"]?.bool, planMode: args["planMode"]?.bool, manualMode: args["manualMode"]?.bool)
@@ -222,7 +227,7 @@ extension Service {
       guard hasRemote(path, for: repository, at: mac) else {
         throw APIError("\(path) has no remote on github.com for \(repository)")
       }
-      return try gitOutput(path, ["rev-parse", "--show-toplevel"], at: mac)
+      return try topFolder(of: path, at: mac)
     }
     if let configured { throw APIError("repos sets \(repository) to \(configured), which isn't a folder") }
     throw APIError(

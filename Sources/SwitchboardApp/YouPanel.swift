@@ -2,7 +2,7 @@ import Charts
 import SwiftUI
 import SwitchboardCore
 
-/// The toolbar's You button. Its popover shows the user's stats and the profile that every session's prompt ends
+/// The rail's You button. Its popover shows the user's stats and the profile that every session's prompt ends
 /// with.
 struct YouButton: View {
   @EnvironmentObject var model: BoardModel
@@ -11,10 +11,11 @@ struct YouButton: View {
     Button {
       model.showingYou.toggle()
     } label: {
-      Label("You", systemImage: "person.crop.circle")
+      RailLabel(title: "You", symbol: "person.crop.circle")
     }
     .help("Your stats and profile")
-    .popover(isPresented: $model.showingYou, arrowEdge: .bottom) {
+    .actionAnchor(.you)
+    .popover(isPresented: $model.showingYou, arrowEdge: .trailing) {
       YouPanel()
     }
   }

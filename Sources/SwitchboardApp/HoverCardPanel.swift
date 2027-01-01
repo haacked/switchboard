@@ -15,11 +15,13 @@ extension View {
 
 private struct HoverCardHint: ViewModifier {
   @Environment(\.sessionNames) private var names
+  @Environment(\.waitHolder) private var holder
   let session: SessionSummary
   let activeAccount: String
 
   func body(content: Content) -> some View {
-    content.accessibilityHint(HoverCardContent(session, activeAccount: activeAccount, names: names).accessibilityText)
+    content.accessibilityHint(
+      HoverCardContent(session, activeAccount: activeAccount, names: names, holder: holder).accessibilityText)
   }
 }
 
@@ -274,18 +276,42 @@ extension BoardModel {
   }
 }
 
+extension EnvironmentValues {
+  /// The seconds between two readings of the clock by an open session card, which only a test sets.
+  @Entry var hoverCardRefresh: TimeInterval? = nil
+}
+
+/// Draws `content` again at each minute of the clock, as the header and a row's mark do. The model publishes nothing
+/// while the board stays the same, and a card shows ages.
+private struct EachMinute<Content: View>: View {
+  @Environment(\.hoverCardRefresh) private var refresh
+  @ViewBuilder let content: () -> Content
+
+  var body: some View {
+    if let refresh {
+      TimelineView(.periodic(from: .now, by: refresh)) { _ in content() }
+    } else {
+      TimelineView(.everyMinute) { _ in content() }
+    }
+  }
+}
+
 /// The card of a session link in text. It reads every listed session and
 /// follow-up, whatever the org filter shows. For a link that names no listed
 /// session, it shows the name or id that the link holds and the error banner
 /// that a click on the link would set.
-private struct SessionLinkCardView: View {
+struct SessionLinkCardView: View {
   @ObservedObject var model: BoardModel
   let target: SessionLink.Target
 
   var body: some View {
     let outcome = model.linkOutcome(target)
     if case .reveal(let s) = outcome {
-      HoverCardBody(content: .link(s, activeAccount: model.activeAccountFolder, names: model.sessionNames))
+      EachMinute {
+        HoverCardBody(
+          content: .link(
+            s, activeAccount: model.activeAccountFolder, names: model.sessionNames, holder: model.operatorSession))
+      }
     } else if let message = outcome.error(for: target) {
       unresolved(message)
     }
@@ -302,13 +328,18 @@ private struct SessionLinkCardView: View {
 }
 
 /// The session's card, or nothing once the model no longer lists it.
-private struct HoverCardView: View {
+struct HoverCardView: View {
   @ObservedObject var model: BoardModel
   let id: String
 
   var body: some View {
     if let s = model.board.first(where: { $0.id == id }) {
-      HoverCardBody(content: HoverCardContent(s, activeAccount: model.activeAccountFolder, names: model.sessionNames))
+      EachMinute {
+        HoverCardBody(
+          content: HoverCardContent(
+            s, activeAccount: model.activeAccountFolder, names: model.sessionNames,
+            holder: model.operatorSession))
+      }
     }
   }
 }
@@ -335,13 +366,25 @@ struct HoverCardBody: View {
           }
         }
         .secondaryCaption()
-      }
-      if let pr = content.pr {
-        HStack(spacing: 5) {
-          Circle().fill(pr.status.color).frame(width: 6, height: 6)
-          Text(verbatim: pr.text).lineLimit(1)
+        ForEach(Array(content.notes.enumerated()), id: \.offset) { _, note in
+          // A card that is taller than its room shortens its notes, so the lines after them stay in the room.
+          Text(verbatim: note).layoutPriority(-1)
         }
-        .pill(pr.status.color, size: .regular, plainText: true)
+        .secondaryCaption()
+      }
+      if content.pr != nil || !content.problems.isEmpty {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+          if let problem = content.problem {
+            Image(systemName: problem.tone.markIcon).foregroundStyle(problem.tone.colors.text)
+          }
+          VStack(alignment: .leading, spacing: 2) {
+            // The queue's state ends the PR's line. The card has no tooltip for a shortened text.
+            if let pr = content.pr { Text(verbatim: pr).foregroundStyle(.secondary) }
+            ForEach(content.problems) { Text(verbatim: $0.title) }
+          }
+          .fixedSize(horizontal: false, vertical: true)
+        }
+        .captionFont()
       }
       if let summary = content.summary {
         // `HoverCardContent` already put the names in. A name is never scanned again.
