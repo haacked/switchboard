@@ -5,6 +5,8 @@ import SwitchboardCore
 enum WindowShell {
   /// The row that holds the window's buttons and Back, Forward, and Recent Places.
   static let titleBarHeight: CGFloat = 44
+  /// The title bar's row and the row of the view's title under it.
+  static let listTitleHeight: CGFloat = 72
   /// Where a control can start beside the close, minimize, and zoom buttons, from the window's leading edge.
   static let windowButtonsEnd: CGFloat = 80
   static let listMinWidth: CGFloat = 240
@@ -103,35 +105,25 @@ struct ListColumn: View {
   @EnvironmentObject var model: BoardModel
   /// The view of the list that shows, or nil while the window shows a view without the column.
   let shown: MainView?
-  @State private var heights = Heights()
-
-  /// The heights of the title and of the lists while the column shows. A class, so that a resize doesn't draw the
-  /// column again.
-  private final class Heights {
-    var title: CGFloat?
-    var lists: CGFloat?
-  }
 
   static func holds(_ view: MainView) -> Bool { view == .inbox || SessionList(view) != nil }
 
   var body: some View {
-    VStack(spacing: 0) {
-      // A hidden column holds no buttons, so that no action is in the window twice. Its lists keep their frame, because
-      // a list loses its scroll position when it moves under the title bar or grows to fit more rows.
-      if let shown {
-        title(shown).readsHeight { heights.title = $0 }
-      } else {
-        Color.clear.frame(height: heights.title)
+    let repos = model.repoLabels
+    return VStack(spacing: 0) {
+      // A hidden column holds no buttons, so that no action is in the window twice. It keeps the room of its title and
+      // its status, because a list loses its scroll position when it moves under the title bar or grows.
+      Group {
+        if let shown { title(shown) } else { Color.clear }
       }
+      .frame(height: WindowShell.listTitleHeight)
       ZStack {
-        InboxList().shown(shown == .inbox)
-        SessionsList().shown(shown == .sessions)
+        InboxList(repos: repos).shown(shown == .inbox)
+        SessionsList(repos: repos).shown(shown == .sessions)
         ChatsList().shown(shown == .chats)
       }
       .clickAnchor("shown-list")
-      .readsHeight { if shown != nil { heights.lists = $0 } }
-      .frame(height: shown == nil ? heights.lists : nil)
-      if shown != nil { ShellStatus() } else { Spacer(minLength: 0) }
+      ShellStatus().shown(shown != nil)
     }
     .appSurface(Surface.shell)
   }
@@ -151,16 +143,6 @@ struct ListColumn: View {
         .padding(.bottom, Spacing.small)
         .dragsWindow()
         .clickAnchor("list-title")
-    }
-  }
-}
-
-extension View {
-  fileprivate func readsHeight(_ read: @escaping (CGFloat) -> Void) -> some View {
-    onGeometryChange(for: CGFloat.self) {
-      $0.size.height
-    } action: {
-      read($0)
     }
   }
 }

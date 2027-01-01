@@ -440,15 +440,15 @@ private func child(_ id: String, of parent: String, state: AttentionState = .wor
       model.show(.board)
       model.selection = "a"
 
-      #expect(model.listFocusTarget == .sessions)
+      #expect(model.shownView == .sessions)
     }
 
-    @Test(arguments: [(MainView.inbox, ListFocus.inbox), (.board, .board), (.issues, .issues), (.loops, .loops)])
-    func noSelectionTargetsTheMainView(_ view: MainView, _ target: ListFocus) {
+    @Test(arguments: [(MainView.inbox, MainView.inbox), (.board, .board), (.issues, .issues), (.loops, .loops)])
+    func noSelectionTargetsTheMainView(_ view: MainView, _ target: MainView) {
       let model = appliedModel([needsItem("a")])
       model.show(view)
 
-      #expect(model.listFocusTarget == target)
+      #expect(model.shownView == target)
     }
 
     @Test func requestListFocusBumpsTheCount() {

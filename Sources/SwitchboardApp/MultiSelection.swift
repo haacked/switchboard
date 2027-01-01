@@ -69,6 +69,9 @@ extension BoardModel {
   /// The number of multi-selected sessions that a work-scope plan can delete. sbd skips the others.
   var removableSelectionCount: Int { multiSelected.filter(\.isRemovableWork).count }
 
+  /// `removableSelectionCount`, or 0 while fewer than two sessions are selected.
+  var multiSelectionRemovableCount: Int { showsMultiSelection ? removableSelectionCount : 0 }
+
   private var sidebarRows: [SessionSummary] {
     let c = conversations
     return c.pinned + c.active + c.archived + Self.sidebarGroups(workBoard).flatMap { $0.rows.map(\.session) }

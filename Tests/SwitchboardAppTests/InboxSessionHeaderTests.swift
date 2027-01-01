@@ -9,10 +9,11 @@ private let name = "Session header"
 private let reason = "Waiting for a choice of layout"
 private let mode = "auto"
 
-/// The Inbox detail's width in a 1024 pt window, its width there after the user shows the sidebar, and its minimum.
+/// The Inbox detail's width in a 1024 pt window, a narrow width, and the detail's minimum.
 enum DetailWidth {
   private typealias Split = ListDetailSplit<EmptyView, EmptyView>
-  static let regular = 1024 - Split.listIdealWidth - Split.dividerWidth
+  static let regular =
+    1024 - Rail.width - WindowShell.listIdealWidth(isWideWindow: false) - Split.dividerWidth - WindowShell.sheetMargin
   static let compact: CGFloat = 443
   static let minimum = Split.detailMinWidth
   static let all = [regular, compact, minimum]

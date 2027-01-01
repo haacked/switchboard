@@ -128,18 +128,19 @@ private struct RailTab: View {
     case .none: EmptyView()
     case .needsYou: count(text: Ink.onOrange, background: Hue.orange)
     case .count: count(text: Ink.secondary, background: Surface.chip)
-    case .waits: Circle().fill(Hue.orange).frame(width: 9, height: 9).padding(3)
-    case .unread: Circle().fill(Hue.blue).frame(width: 9, height: 9).padding(3)
+    case .waits: RailWarningDot().padding(3)
+    case .unread: UnreadDot(shown: true).padding(3)
     }
   }
 
   private func count(text: Color, background: Color) -> some View {
-    Text(verbatim: mark.text ?? "").font(.system(size: 11, weight: .semibold)).monospacedDigit()
-      .padding(.horizontal, 4)
-      .frame(minWidth: 16, minHeight: 15)
-      .foregroundStyle(text)
-      .background(Capsule().fill(background))
+    Text(verbatim: mark.text ?? "").monospacedDigit().pill(text: text, background: background)
   }
+}
+
+/// The dot on a rail item whose view waits on the user.
+struct RailWarningDot: View {
+  var body: some View { Circle().fill(Hue.orange).frame(width: 8, height: 8) }
 }
 
 /// The icon over the title of a rail item.

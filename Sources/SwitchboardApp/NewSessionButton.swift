@@ -7,13 +7,11 @@ struct NewSessionButton: View {
 
   var body: some View {
     HStack(spacing: 0) {
-      Button {
+      TitleBarButton(
+        title: "New Session", icon: "plus", help: AppShortcut.newSession.help("Start a session"), id: .newSession
+      ) {
         model.openNewSession()
-      } label: {
-        Label("New Session", systemImage: "plus")
       }
-      .help(AppShortcut.newSession.help("Start a session"))
-      .actionAnchor(.newSession)
       Menu {
         Button("New Session…") { model.openNewSession() }
         Button("New Project") { model.startNewGroup() }

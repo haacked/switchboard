@@ -38,13 +38,11 @@ private struct MoreActionsButton: View {
 
   var body: some View {
     if !actions.isEmpty {
-      Button {
+      TitleBarButton(
+        title: "More Actions", icon: "ellipsis.circle", help: "Stop, clean up, or remove the session", id: .moreActions
+      ) {
         showing.toggle()
-      } label: {
-        Label("More Actions", systemImage: "ellipsis.circle")
       }
-      .help("Stop, clean up, or remove the session")
-      .actionAnchor(.moreActions)
       .popover(isPresented: $showing, arrowEdge: .bottom) {
         VStack(alignment: .leading, spacing: 0) {
           ForEach(actions, id: \.self) { action in

@@ -5,11 +5,12 @@ import SwitchboardCore
 struct SessionsList: View {
   @EnvironmentObject var model: BoardModel
   @FocusState private var focused: Bool
+  /// The repo label of each session.
+  let repos: [String: String]
 
   var body: some View {
-    let repos = model.repoLabels
     let activeAccount = model.activeAccountFolder
-    let removableSelection = model.showsMultiSelection ? model.removableSelectionCount : 0
+    let removableSelection = model.multiSelectionRemovableCount
     let groups = model.sidebarGroups
     let selection = model.selection(in: .sessions)
     let selected = selection.wrappedValue
@@ -54,7 +55,7 @@ struct SessionsList: View {
       return .handled
     }
     .overlay {
-      if model.sessionsListIsEmpty {
+      if groups.isEmpty, model.sessionsListIsEmpty {
         ContentUnavailableView {
           Label("No sessions", systemImage: "rectangle.stack")
         } description: {
@@ -127,7 +128,7 @@ extension View {
   /// The style and the keys that the Sessions and Chats lists share. Return moves the focus to the selected session's
   /// terminal.
   fileprivate func sessionListKeys(
-    _ list: ListFocus, _ focused: FocusState<Bool>.Binding, model: BoardModel
+    _ list: MainView, _ focused: FocusState<Bool>.Binding, model: BoardModel
   ) -> some View {
     listStyle(.sidebar)
       .scrollContentBackground(.hidden)

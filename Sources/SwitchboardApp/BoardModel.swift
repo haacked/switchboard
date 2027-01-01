@@ -140,7 +140,7 @@ final class BoardModel: ObservableObject {
       navigate { if let selection, selection != oldValue { showHidden(selection) } }
     }
   }
-  /// The sessions that the Sessions list selects with ⌘-click or ⇧-click, or the Board with a click or a rectangle:
+  /// The sessions that Sessions or Chats selects with ⌘-click or ⇧-click, or the Board with a click or a rectangle:
   /// two or more ids, or none. While the Board shows, it can also hold one id. `selection` stays the one
   /// session that history records, and stays nil while the Board shows a selection. `selection(in:)` sets it.
   @Published var multiSelection: Set<String> = [] {
@@ -238,7 +238,7 @@ final class BoardModel: ObservableObject {
   /// Session. A click moves the focus without a scroll, which would put another card under a double click's
   /// second click.
   @Published var boardJumps = 0
-  /// Counts ⌘L presses and session steps. The list that `listFocusTarget` names takes keyboard focus on each one.
+  /// Counts ⌘L presses and session steps. The list that the rail shows takes keyboard focus on each one.
   @Published var listFocusRequests = 0
   /// The session whose Claude terminal takes keyboard focus when it shows. The terminal clears it.
   @Published var terminalFocus: String?
@@ -370,7 +370,7 @@ final class BoardModel: ObservableObject {
   @Published var checkingDrafts: Set<String> = []
   /// sbd's refusal of a draft's last post or check, by reply key.
   @Published var draftErrors: [String: String] = [:]
-  /// Whether the Sessions list shows its archived conversations.
+  /// Whether the Chats list shows its archived conversations.
   @Published var showingArchive = false
   /// The groups whose conversations column shows its Archive.
   @Published var shownChatArchives: Set<String> = []
@@ -865,11 +865,6 @@ final class BoardModel: ObservableObject {
   /// The Manager and a group chat count only while a prompt blocks them. The rail marks Chats while one waits.
   var needsUser: [SessionSummary] { sessions.filter(Triage.needsYou) }
 
-  /// The Manager conversations, newest activity first, as `sb manager ls` lists them.
-  var managers: [SessionSummary] {
-    sessions.filter { $0.kind == .manager }.sorted(by: Manager.newestFirst)
-  }
-
   /// The Manager conversations and group chats that the Chats list lists, newest activity first.
   /// The group filter hides the chats of a hidden group.
   var sidebarConversations: [SessionSummary] {
@@ -953,9 +948,8 @@ final class BoardModel: ObservableObject {
   /// How the Inbox, the menu bar, and a notification name the session.
   func inboxName(_ s: SessionSummary) -> String { Triage.inboxName(s, groupName: groupName(of: s)) }
 
-  /// The Sessions list's groups, in the order of `SidebarGroup.Key.ordered`, without empty ones. The Manager has
-  /// its own row above the groups, so a session it started is top level, like
-  /// one with no parent. A session whose parent is another session nests under
+  /// The Sessions list's groups, in the order of `SidebarGroup.Key.ordered`, without empty ones. The Manager is in
+  /// Chats, so a session it started is top level, like one with no parent. A session whose parent is another session nests under
   /// that parent while both are in the same group. It lists only the work sessions that `sidebarQuery` matches.
   var sidebarGroups: [SidebarGroup] { Self.sidebarGroups(sidebarSessions) }
 
@@ -1028,7 +1022,11 @@ final class BoardModel: ObservableObject {
   /// The sessions and the follow-ups that wait to start, as the filter shows them.
   var board: [SessionSummary] { listedBoard.filter(filter.shows) }
 
-  var selected: SessionSummary? { board.first { $0.id == selection } }
+  /// The selected session or follow-up while `board` holds it. Many views read it on each refresh, so it doesn't build
+  /// the board.
+  var selected: SessionSummary? {
+    summary(selection).flatMap { !$0.isBeingRemoved && filter.shows($0) ? $0 : nil }
+  }
 
   /// True while there are no work sessions and sbd answers. It is false when the filters or the search field hide
   /// every work session, because the Sessions list then says so instead.

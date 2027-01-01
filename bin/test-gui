@@ -72,9 +72,9 @@
 # buttons show in order, also at the window's minimum width. It opens the ⋯ popover and checks that it offers Stop and
 # Remove. It stops claude with sb and checks that the header offers Resume Claude, then shows the session's terminal in
 # the Inbox and checks that one header is above it with the same buttons.
-# The rail check starts another sbd with ten sessions, a chat, and five extensions. Through the app's ShellSelfTest
+# The rail check starts another sbd with sixteen sessions, a chat, and five extensions. Through the app's ShellSelfTest
 # commands it presses items of the rail and checks the view, the marked item, and that Sessions and Chats come back with
-# their selection, and Sessions with its scroll position. It checks Back and Forward, and that k moves the selection
+# their selection, and Sessions with its scroll position. It checks Back and Forward, and that j moves the Inbox
 # right after a press in the rail. It presses the empty parts of the title bar once and twice and checks that the app
 # drags the window or does what a double click on a title bar does. In a window 400 pt high it checks that the rail
 # scrolls to each item. In CI it also takes the window to full screen and back.
@@ -131,21 +131,22 @@
 # the sheet on the Settings window, and that closing that window with the sheet open holds up no review of the main
 # window. In the pane it saves an API key to a stub of the Keychain and looks for it in the logs, and checks that
 # Remove Key shows while sbd can't read the key, and not after a failed save that deleted it. It presses Remove…,
-# cancels, makes the removal fail and checks that the row stays with an error, and then removes the extension. The
-# operatorchat check shows Chats and checks that the list shows the Operator row before sbd creates the Operator chat,
+# cancels, makes the removal fail and checks that the row stays with an error, and then removes the extension.
+# The operatorchat check shows Chats and checks that the list shows the Operator row before sbd creates the Operator chat,
 # and that a click reaches the row. It then checks that the row is above a Manager conversation, and that selecting
 # the row creates the chat and shows it, with its help message, no Pause, Mark Done, or Remove in the header, and Copy
 # Link without Notes in the row's menu. It gives the chat a transcript that holds a message from the user, ends a task
 # with finish_task, and checks that the offer shows without the help message. It presses the offer's New Task, and
 # checks that the chat gets one new conversation, that the Claude pane is blank, and that the view lists the task
 # above the help message. It then clicks an example and checks that the stand-in claude gets it as one paste without
-# Return, and that Go > Open Operator shows the chat. The accountmove check restarts sbd with two accounts, alpha and
+# Return, and that Go > Open Operator shows the chat.
+# The accountmove check restarts sbd with two accounts, alpha and
 # beta, that hold a login, so it runs last. It makes alpha the account for new sessions and starts three work sessions
 # and a Manager conversation on it. Through the app's ShellSelfTest commands it runs Move to Account > beta from the
 # context menu of one stopped work session's row and checks through sb that only that session moved, though another
 # stopped session could move too. It then runs the same item on the Manager conversation's row, checks that the app
-# asks first, presses the confirmation's button, and checks through sb that the conversation moved. Arguments name the
-# checks to run (terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect,
+# asks first, presses the confirmation's button, and checks through sb that the conversation moved.
+# Arguments name the checks to run (terminal, relaunch, drafts, shell, drops, keys, slash, multiselect, settings, shortcuts, boardselect,
 # boarddrag, wake, links, header, rail, group, scriptcard, loops, stack, you, codex, inboxadvance, items, extensions,
 # operatorchat, accountmove). With none, it runs them all. SB_GUI_SKIP names checks to leave out, separated by spaces.
 # The script ends the app, sbd, the tmux server, the stand-in, and its folder in /tmp when it exits, whether or not
@@ -1609,6 +1610,16 @@ check_rail() {
   wait_for 10 shows "session(\"$a\")" || fail "the app did not select $a: $result"
   wait_for 5 rail_is Sessions || fail "a selected work session marks $result in the rail, not Sessions"
 
+  # The rail stays where it is, also when the window gets lower while a view without the list shows.
+  settings_at() { result=$(app rect action-settings); [ "$result" = "$1" ]; }
+  before=$(app rect action-settings)
+  opens Board board
+  settings_at "$before" || fail "the rail moved when the Board showed: Settings went from $before to $result"
+  pinned 1024 600
+  settings_at "$before" || fail "the rail moved in a lower window: Settings went from $before to $result"
+  pinned 1024 700
+  opens Sessions "session(\"$a\")"
+
   # Each list keeps its selection and its place.
   pinned 1024 450
   sleep 1
@@ -1651,13 +1662,12 @@ check_rail() {
   wait_for 5 title_did drag || fail "a press above the list's title did not drag the window: $result"
   app title-click session-header >/dev/null
   wait_for 5 title_did drag || fail "a press on the session's header did not drag the window: $result"
-  zoomed_is() { result=$(app zoomed); [ "$result" = "$1" ]; }
   before=$(app zoomed)
   app title-click session-header 2 >/dev/null
   wait_for 5 title_did "double click" || fail "a double click on the session's header did: $result"
   if [ "$(defaults read -g AppleActionOnDoubleClick 2>/dev/null || echo Maximize)" = Maximize ]; then
-    sleep 1
-    echo "rail: zoomed $before before a double click and $(app zoomed) after it"
+    zoom_changed() { result=$(app zoomed); [ "$result" != "$before" ]; }
+    wait_for 5 zoom_changed || fail "a double click on the session's header left zoomed at $result"
   fi
   pinned 1024 700
 
@@ -2749,8 +2759,7 @@ check_accountmove() {
   wait_for 30 on "$mover" beta || fail "Move to Account > beta did not move $mover: $(sb get "$mover" --json | jq -c .account)"
   on "$idle" alpha || fail "Move to Account > beta on $mover also moved $idle"
   ! asking || fail "the move of the stopped session $mover asked first: $result"
-  chats_shown() { result=$(app press-anchor rail-tab-Chats); [[ $result == "clicked at "* ]]; }
-  wait_for 10 chats_shown || fail "the app could not show the chats: $result"
+  wait_for 10 pressed rail-tab-Chats || fail "the app could not show the chats: $result"
   wait_for 20 moved_by_menu "$manager" ||
     fail "the app could not run Move to Account > beta on the row of the Manager conversation: $result"
   wait_for 20 asking || fail "Move to Account > beta on the Manager conversation did not ask first"

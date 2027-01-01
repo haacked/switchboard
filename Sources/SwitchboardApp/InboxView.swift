@@ -50,17 +50,10 @@ struct InboxNotices: View {
 /// The Inbox's items. The list stays mounted while it is empty. A new list would take the focus from the detail's
 /// message field when an item arrives, and ⌘L would have no list to focus.
 struct InboxList: View {
-  @EnvironmentObject var model: BoardModel
+  let repos: [String: String]
 
   var body: some View {
-    TriageList()
-      .appSurface(Surface.shell)
-      .overlay {
-        // An empty Inbox says so in the detail.
-        if model.inboxRows.isEmpty, !model.inboxIsEmpty {
-          ContentUnavailableView(model.inboxEmptyTitle, systemImage: "checkmark.circle")
-        }
-      }
+    TriageList(repos: repos).appSurface(Surface.shell)
   }
 }
 
@@ -143,12 +136,13 @@ struct TriageList: View {
   @EnvironmentObject var model: BoardModel
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @FocusState private var focused: Bool
+  /// The repo label of each session.
+  let repos: [String: String]
 
   var body: some View {
     let items = model.triage
     let kept = model.keptTextSessions
     let current = model.currentInboxItem
-    let repos = model.repoLabels
     ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 2) {
@@ -171,6 +165,12 @@ struct TriageList: View {
         model.moveInbox(by: $0, wrap: $1)
       } open: {
         model.focusTerminal()
+      }
+      .overlay {
+        // With no item left to show, the detail says that the Inbox is empty.
+        if items.isEmpty, kept.isEmpty, current != nil {
+          ContentUnavailableView(model.inboxEmptyTitle, systemImage: "checkmark.circle")
+        }
       }
       .onChange(of: model.inboxJumps, initial: true) {
         // The rows have no layout yet when the Inbox replaces the Board. A scroll

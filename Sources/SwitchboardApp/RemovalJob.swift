@@ -1,7 +1,7 @@
 import SwiftUI
 import SwitchboardCore
 
-/// What the Sessions list's removal row shows: the sessions that sbd's removal job holds, and the branches it
+/// What the removal row shows: the sessions that sbd's removal job holds, and the branches it
 /// kept after it forgot their sessions.
 struct RemovalStatus: Equatable {
   var sessions: [SessionSummary]
@@ -64,7 +64,7 @@ extension BoardModel {
   func dismissRemovalNotice(_ id: Int64) { perform("removal-notice-dismiss", ["id": .number(Double(id))]) }
 }
 
-/// The row at the bottom of the Sessions list that shows the removal job. Its popover lists the held sessions and
+/// The row under the list or the view that shows the removal job. Its popover lists the held sessions and
 /// the notices.
 struct RemovalStatusView: View {
   @EnvironmentObject var model: BoardModel

@@ -65,7 +65,10 @@ extension BoardModel {
   }
 
   /// The session or follow-up `id`, whatever the org filter says.
-  func summary(_ id: String?) -> SessionSummary? { allBoard.first { $0.id == id } }
+  func summary(_ id: String?) -> SessionSummary? {
+    guard let id else { return nil }
+    return allSessions.first { $0.id == id } ?? allFollowups.first { $0.id == id }
+  }
 
   /// Maps a location to the place it shows now, or nil when its session is removed or the filter hides
   /// it. A hidden session counts as unavailable, because selecting it would widen the filter. So is a main view that

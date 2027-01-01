@@ -333,14 +333,6 @@ private func groupedModel(_ list: [SessionSummary]) -> BoardModel {
 
     #expect(model.shownChatArchives.isEmpty)
   }
-
-  // MARK: Chats
-
-  @Test func managersLeavesOutChats() {
-    let model = appliedModel([groupConversation("c", lastActivity: 30), conversation("m", lastActivity: 20)])
-
-    #expect(model.managers.map(\.id) == ["m"])
-  }
 }
 
 /// ⌘K reads the transcripts of archived Manager conversations with `chat-log` and keeps them by session id.

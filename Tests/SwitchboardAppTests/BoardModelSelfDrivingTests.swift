@@ -387,7 +387,7 @@ private func repoSession(_ id: String, repository: String, group: String) -> Ses
     let model = selfDrivingModel([p0])
     model.show(.selfDriving)
 
-    #expect(model.listFocusTarget == .selfDriving)
+    #expect(model.shownView == .selfDriving)
     #expect(model.terminalTarget == nil)
   }
 

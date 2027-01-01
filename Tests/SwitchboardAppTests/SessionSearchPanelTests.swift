@@ -236,13 +236,13 @@ private func childSession(_ id: String, of parent: String) -> SessionSummary {
   @Test func requestsListFocus() throws {
     let model = appliedModel([workSession("a")])
     model.show(.board)
-    try #require(model.listFocusTarget == .board)
+    try #require(model.shownView == .board)
     let requests = model.listFocusRequests
 
     model.openFromSearch("a")
 
     #expect(model.listFocusRequests == requests + 1)
-    #expect(model.listFocusTarget == .sessions)
+    #expect(model.shownView == .sessions)
   }
 
   /// A sheet does not block the menu bar, so the commands that open a sheet are off while `presentingSheet` is true.

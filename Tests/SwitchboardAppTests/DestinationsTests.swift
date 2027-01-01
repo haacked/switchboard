@@ -179,15 +179,15 @@ struct ListPair: Sendable, CustomTestStringConvertible {
     arguments: [
       (.inbox, .inbox), (.sessions, .sessions), (.board, .board), (.chats, .chats), (.issues, .issues),
       (.loops, .loops), (.selfDriving, .selfDriving), (.source("fixture"), .source("fixture")),
-    ] as [(MainView, ListFocus)])
-  func theOpenedListTakesKeyboardFocus(_ view: MainView, _ list: ListFocus) {
+    ] as [(MainView, MainView)])
+  func theOpenedListTakesKeyboardFocus(_ view: MainView, _ list: MainView) {
     let model = everyViewModel()
     let requests = model.listFocusRequests
 
     model.open(view)
 
     #expect(model.listFocusRequests > requests)
-    #expect(model.listFocusTarget == list)
+    #expect(model.shownView == list)
   }
 
   @Test(arguments: ListPair.all)
@@ -201,7 +201,7 @@ struct ListPair: Sendable, CustomTestStringConvertible {
 
     try #require(model.selection == pair.id)
     #expect(model.listFocusRequests > requests)
-    #expect(model.listFocusTarget == (pair.list == .sessions ? .sessions : .chats))
+    #expect(model.shownView == (pair.list == .sessions ? .sessions : .chats))
   }
 }
 

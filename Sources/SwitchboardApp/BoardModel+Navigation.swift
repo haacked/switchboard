@@ -32,26 +32,13 @@ extension BoardModel {
     requestListFocus()
   }
 
-  var listFocusTarget: ListFocus {
-    switch shownView {
-    case .sessions: return .sessions
-    case .chats: return .chats
-    case .inbox: return .inbox
-    case .board: return .board
-    case .issues: return .issues
-    case .loops: return .loops
-    case .selfDriving: return .selfDriving
-    case .source(let id): return .source(id)
-    }
-  }
-
   /// Moves the main view to the Inbox when no tab shows it any more. A selected session stays selected.
   func leaveHiddenMainView() {
     guard !shownMainViews.contains(mainView) else { return }
     withNavVia("auto") { navigate(.replace) { mainView = .inbox } }
   }
 
-  /// Asks the list that `listFocusTarget` names to take keyboard focus.
+  /// Asks the list that the rail shows to take keyboard focus.
   func requestListFocus() { listFocusRequests += 1 }
 
   /// Closes the search panel and selects `id` as a click on its row does, even when the session has an Inbox

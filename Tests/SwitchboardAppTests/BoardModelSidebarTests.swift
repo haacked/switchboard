@@ -73,7 +73,7 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
   @Test func theManagerIsPinnedAndNotInAStateGroup() {
     for state in [AttentionState.working, .needsYou, .done] {
       let model = model([summary("m", manager: true, state: state), summary("a", parent: "m")])
-      #expect(model.managers.map(\.id) == ["m"])
+      #expect(model.sidebarConversations.map(\.id) == ["m"])
       let ids = model.sidebarGroups.flatMap { $0.rows.map(\.id) }
       #expect(!ids.contains("m"))
       #expect(ids == ["a"])
@@ -86,7 +86,7 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
     var recent = summary("m2", manager: true)
     recent.lastActivity = 2
     let model = model([old, recent, summary("a")])
-    #expect(model.managers.map(\.id) == ["m2", "m1"])
+    #expect(model.sidebarConversations.map(\.id) == ["m2", "m1"])
     #expect(model.listedIDs == ["m2", "m1", "a"])
   }
 
@@ -99,10 +99,6 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
     }
     #expect(sent.op == "manager")
     #expect(sent.args["session"] == nil)
-  }
-
-  @Test func withoutAManagerThereIsNoPinnedRow() {
-    #expect(model([summary("a")]).managers.isEmpty)
   }
 
   @Test func aGrandchildOfTheManagerNestsUnderItsParent() {
@@ -233,7 +229,7 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
     let model = model(sessions)
     model.selection = "m"
     model.apply(.success(sessions), followups: nil)
-    #expect(model.managers.map(\.id) == ["m"])
+    #expect(model.sidebarConversations.map(\.id) == ["m"])
     #expect(model.selection == "m")
     #expect(model.selected?.id == "m")
   }

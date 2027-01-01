@@ -4,8 +4,7 @@ import Testing
 @testable import SwitchboardApp
 @testable import SwitchboardCore
 
-/// The report's footer with a long project name, at the detail's width in a 1024 pt window, its width there with the
-/// sidebar shown, and its minimum.
+/// The report's footer with a long project name, at each of `DetailWidth`'s widths.
 @MainActor
 @Suite struct ReportFooterLayoutTests {
   private nonisolated static let hosts: [[HostStatus]] = [

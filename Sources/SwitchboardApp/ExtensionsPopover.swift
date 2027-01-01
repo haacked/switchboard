@@ -155,7 +155,7 @@ struct AddExtensionButton: View {
     } label: {
       RailLabel(title: "Add", symbol: "plus")
         .overlay(alignment: .topTrailing) {
-          if hasProblem { Circle().fill(.orange).frame(width: 7, height: 7).padding(.trailing, 10) }
+          if hasProblem { RailWarningDot().padding(.trailing, 10) }
         }
     }
     .accessibilityLabel("Add Extension")

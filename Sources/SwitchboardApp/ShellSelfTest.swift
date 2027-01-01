@@ -72,7 +72,7 @@ import SwitchboardCore
   /// `press-sheet-button <title>` clicks that button in the sheet and reports `pressed`. `banner` reports the error that
   /// the window's banner shows, on one line, or `none`. `window-drag` reports what the last press
   /// on an empty part of the title bar did: `drag`, `double click`, or `none`. `title-click <anchor> [count]` presses
-  /// the title bar 6 pt below the top of the view with that click anchor, at its middle. `zoomed` reports whether the
+  /// the title bar 4 pt above the bottom of the view with that click anchor, at its middle. `zoomed` reports whether the
   /// window is zoomed. `full-screen [toggle]` reports `on` or `off`. `list-scroll [y]` scrolls the list that the window
   /// shows and reports how far it is from its top. `key <character>` posts a key press to the main window. `rail` reports
   /// the title of the rail item that the window shows as selected.
@@ -483,8 +483,8 @@ import SwitchboardCore
     }
 
     /// The view that the window hits at `point`.
-    private static func hitView(at point: NSPoint) -> NSView? {
-      guard let root = window?.contentView else { return nil }
+    private static func hitView(at point: NSPoint, in window: NSWindow? = nil) -> NSView? {
+      guard let root = (window ?? self.window)?.contentView else { return nil }
       return (root.superview ?? root).hitTest(point)
     }
 
@@ -503,8 +503,12 @@ import SwitchboardCore
     /// wait, the app can see both mouse-downs before the first mouse-up. A double click then acts as a single click.
     /// The run loop handles an event in the same pass that takes it from the queue. A mouse-up that has left the
     /// queue has therefore been handled.
-    private static func press(at point: NSPoint, count: Int = 1, flags: NSEvent.ModifierFlags = []) -> String {
-      guard let window, let view = hitView(at: point) else { return "nothing at \(Int(point.x)),\(Int(point.y))" }
+    private static func press(
+      at point: NSPoint, in other: NSWindow? = nil, count: Int = 1, flags: NSEvent.ModifierFlags = []
+    ) -> String {
+      guard let window = other ?? window, let view = hitView(at: point, in: window) else {
+        return "nothing at \(Int(point.x)),\(Int(point.y))"
+      }
       acceptFirstMouse(view)
       Task { @MainActor in
         for n in 1...max(count, 1) {
@@ -742,9 +746,7 @@ import SwitchboardCore
 
     /// The anchor's frame in `root`, with y up.
     private static func frame(of anchor: NSView, in root: NSView) -> NSRect {
-      let frame = anchor.convert(anchor.bounds, to: root)
-      guard root.isFlipped else { return frame }
-      return NSRect(x: frame.minX, y: root.bounds.height - frame.maxY, width: frame.width, height: frame.height)
+      Snapshot.unflipped(anchor.convert(anchor.bounds, to: root), in: root)
     }
 
     static func actionReport(_ actions: [(action: ActionAnchor, isVisible: Bool)]) -> String {
@@ -759,12 +761,8 @@ import SwitchboardCore
       guard !copies.isEmpty else { return "no \(name)" }
       guard let shown = copies.first(where: \.isVisible) else { return "\(name) is cut off" }
       guard let window = shown.anchor.window else { return "the view of \(name) is not in a window" }
-      let point = middle(of: shown.anchor)
-      guard let hit = window.contentView?.superview?.hitTest(point) ?? window.contentView?.hitTest(point) else {
-        return "no view at \(name)"
-      }
-      acceptFirstMouse(hit)
-      return TerminalSelfTest.click(at: point, in: window, on: nil) ? "pressed \(name)" : "no event"
+      let result = press(at: middle(of: shown.anchor), in: window)
+      return result.hasPrefix("posted on ") ? "pressed \(name)" : result
     }
 
     /// How many rows the list shows, how many its lower edge cuts, and how many are below it, give or take 1 pt for

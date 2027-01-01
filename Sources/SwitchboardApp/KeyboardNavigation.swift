@@ -42,12 +42,6 @@ enum TextInput {
   static var isComposing: Bool { editor?.hasMarkedText() == true }
 }
 
-/// The list that ⌘L focuses.
-enum ListFocus: Equatable {
-  case inbox, sessions, board, chats, issues, loops, selfDriving
-  case source(String)
-}
-
 enum ListStep {
   /// The id `step` places from `current`. With `wrap`, the step goes around the ends, else it stops at them.
   /// A `current` that is nil or not in `ids` acts as a place before the first id for a forward step and after
@@ -131,9 +125,9 @@ struct BoardGrid: Equatable {
 
 extension View {
   /// Takes keyboard focus each time the model asks the list `list` to take it.
-  func takesListFocus(_ list: ListFocus, _ focused: FocusState<Bool>.Binding, model: BoardModel) -> some View {
+  func takesListFocus(_ list: MainView, _ focused: FocusState<Bool>.Binding, model: BoardModel) -> some View {
     onChange(of: model.listFocusRequests) {
-      guard model.listFocusTarget == list else { return }
+      guard model.shownView == list else { return }
       focused.take()
     }
   }

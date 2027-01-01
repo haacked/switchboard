@@ -120,7 +120,7 @@ let everyGroupShape = [
   func theManagerStaysUnderEveryGroupShape(_ shape: GroupShape) {
     let model = model(shape.filter)
 
-    #expect(model.managers.map(\.id) == ["m"])
+    #expect(model.sidebarConversations.map(\.id).contains("m"))
   }
 
   @Test func theFilterLeavesTheFullListsAlone() {
@@ -836,7 +836,7 @@ let everyGroupShape = [
     let model = model(GroupFilter(keys: ["g3"]))
 
     #expect(model.filterHidesAllWork)
-    #expect(model.managers.map(\.id) == ["m"])
+    #expect(model.sidebarConversations.map(\.id).contains("m"))
   }
 
   @Test func filterHidesAllWorkWhenTheTwoFiltersTogetherHideEverything() {

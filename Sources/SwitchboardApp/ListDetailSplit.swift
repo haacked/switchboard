@@ -130,7 +130,7 @@ struct ListRows<Content: View>: View {
   @EnvironmentObject var model: BoardModel
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @FocusState private var focused: Bool
-  let list: ListFocus
+  let list: MainView
   let jumps: Int
   let current: () -> String?
   let move: (_ step: Int, _ wrap: Bool) -> Void
@@ -237,7 +237,7 @@ extension View {
   /// The keys of the list that `list` names, while it has focus. j and k call `move` with a step that goes around
   /// the ends. ↓ and ↑ call it with a step that stops at the ends. Return calls `open`.
   func listKeys(
-    _ list: ListFocus, _ focused: FocusState<Bool>.Binding, model: BoardModel,
+    _ list: MainView, _ focused: FocusState<Bool>.Binding, model: BoardModel,
     move: @escaping (_ step: Int, _ wrap: Bool) -> Void, open: @escaping () -> Void
   ) -> some View {
     let next = String(AppShortcut.listNext.keys[0].key.character)
@@ -259,8 +259,9 @@ extension View {
         return .handled
       }
       .takesListFocus(list, focused, model: model)
-      .onChange(of: model.listFocusTarget == list, initial: true) { _, shows in
-        if shows { focused.take() }
+      .onChange(of: model.shownView == list, initial: true) { _, shows in
+        // An open sheet's field keeps the keyboard when a refresh brings the list up behind it.
+        if shows, !model.presentingSheet { focused.take() }
       }
   }
 }

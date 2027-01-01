@@ -432,7 +432,7 @@ private func rowIds(_ model: BoardModel, now: Int64 = scheduleNow) -> [String] {
   }
 
   @Test func theLoopsViewTargetsItsOwnListForFocus() {
-    #expect(loopsView(focus: "r1").listFocusTarget == .loops)
+    #expect(loopsView(focus: "r1").shownView == .loops)
   }
 
   /// The Loops view draws no terminal, so ⌘T and Return have no session to go into.

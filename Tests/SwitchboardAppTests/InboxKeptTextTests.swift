@@ -58,7 +58,7 @@ private func closed(_ s: SessionSummary) -> SessionSummary {
 private func inbox(_ model: BoardModel) -> HostedView {
   HostedView(
     HStack(spacing: 0) {
-      InboxList().frame(width: 280)
+      InboxList(repos: model.repoLabels).frame(width: 280)
       InboxView()
     }
     .environmentObject(model).frame(width: 1000, height: 700))

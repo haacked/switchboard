@@ -127,10 +127,10 @@ import Testing
     return s
   }
 
-  @Test func managersLeaveOutTheOperatorWithTheNewestActivity() {
+  @Test func theChatsListLeavesOutTheOperatorWithTheNewestActivity() {
     let model = model([conversation("m1", lastActivity: 1), conversation("m2", lastActivity: 2), operatorItem()])
 
-    #expect(model.managers.map(\.id) == ["m2", "m1"])
+    #expect(model.sidebarConversations.map(\.id) == ["m2", "m1"])
   }
 
   @Test func operatorSessionReturnsTheOperator() {

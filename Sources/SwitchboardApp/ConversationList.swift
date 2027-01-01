@@ -31,8 +31,8 @@ struct ConversationListSection: View {
   let newHelp: String
   /// The accessibility label of the header's new-conversation button.
   let newLabel: String
-  /// The number of multi-selected sessions that the row's Delete item deletes, or nil for a list outside the
-  /// list, whose rows are never in its multi-selection.
+  /// The number of multi-selected sessions that the row's Delete item deletes, or nil for a group
+  /// chat's column, whose rows are never multi-selected.
   let removableSelection: Int?
   /// Whether the Archive group is open.
   @Binding var archive: Bool
