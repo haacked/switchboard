@@ -60,6 +60,7 @@ struct AccountMenu: View {
       }
       .help(Self.help(active, now: now))
       .accessibilityValue(active == nil ? "" : Self.summary(active, now: now))
+      .actionAnchor(.account)
       .popover(isPresented: $model.showingAccounts, arrowEdge: .bottom) {
         AccountList(rows: rows)
       }

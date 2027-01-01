@@ -57,10 +57,9 @@ import SwitchboardCore
   /// the keyboard focus, else the type of the view that has it. `side-panel [open]` opens the side panel over the
   /// session that shows, and reports `open` or `closed`.
   /// `overlay` reports `hidden`, or `shown` and the overlay's areas joined by
-  /// commas. `toolbar` reports the window toolbar's titled items in order, each followed by `:in` when the toolbar shows
-  /// it or `:out` when its overflow menu holds it, joined by commas. `toolbar-press <title>` clicks the toolbar
-  /// item with that title and reports `pressed <title>`. `toolbar-press-anchor <anchor>` clicks the middle of the view
-  /// with that click anchor in the toolbar, for an item that holds several controls, and also reports `pressed <anchor>`. `list-cut <prefix>
+  /// commas. `actions` reports the toolbar's actions in the order that it draws them and then the window's other actions, by their `ActionAnchor` names, each
+  /// followed by `:in`, or by `:out` when the toolbar's overflow menu holds it, joined by commas, or `none`.
+  /// `action-press <name>` clicks the middle of that action's control and reports `pressed <name>`. `list-cut <prefix>
   /// <container>` reports, without a scroll, how many of the anchors whose names start with the prefix the container
   /// shows, how many its lower edge cuts, and how many are below it, as `7 shown, 0 cut, 2 below`. `frame <anchor>` reports the width and height of the
   /// view with that click anchor in the main window, as `<width>x<height>`, or `none`. `stack` reports `none` when the
@@ -273,12 +272,8 @@ import SwitchboardCore
         return click(anchor: rest, throughWindow: false)
       case "press-anchor":
         return click(anchor: rest, throughWindow: true, firstMouse: true)
-      case "toolbar-press":
-        return pressToolbarItem(rest)
-      case "toolbar-press-anchor":
-        guard let anchor = windowAnchor(rest) else { return "no \(rest)" }
-        let result = press(at: middle(of: anchor))
-        return result.hasPrefix("posted on ") ? "pressed \(rest)" : result
+      case "action-press":
+        return pressAction(rest)
       case "fill", "submit":
         let parts = rest.split(separator: "|", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return "\(words[0]) needs <placeholder>|<text>" }
@@ -286,11 +281,8 @@ import SwitchboardCore
       case "board-selection":
         let ids = model.multiSelection.sorted()
         return ids.isEmpty ? "none" : ids.joined(separator: ",")
-      case "toolbar":
-        guard let toolbar = window?.toolbar else { return "no toolbar" }
-        let visible = Set((toolbar.visibleItems ?? []).map(ObjectIdentifier.init))
-        return toolbarReport(
-          toolbar.items.map { (title: title(of: $0), visible: visible.contains(ObjectIdentifier($0))) })
+      case "actions":
+        return actionReport(shownActions().map { ($0.action, $0.isVisible) })
       case "stack":
         guard let id = model.selection, let stack = model.summary(id)?.stack else { return "none" }
         return StackChip.text(for: stack) + " | "
@@ -733,7 +725,7 @@ import SwitchboardCore
       let end = room.navigationEnd.map { "\(Int($0))" } ?? "none"
       let widths = viewPicker.map(labels).map { labels in
         let width = Int(TabStrip.width(ofSegments: labels))
-        return "\(width) (\(width / max(labels.count, 1)) each), real \(frame(of: "view-picker"))"
+        return "\(width) (\(width / max(labels.count, 1)) each), real \(frame(of: ActionAnchor.views.rawValue))"
       }
       return
         "window \(Int(window?.frame.width ?? 0)), column \(Int(room.column.lowerBound))-\(Int(room.column.upperBound)), navigation ends at \(end), "
@@ -763,28 +755,57 @@ import SwitchboardCore
     /// The width and height of the anchor.
     static func frame(of anchor: String) -> String { windowAnchor(anchor).map { size($0.bounds) } ?? "none" }
 
-    static func toolbarReport(_ items: [(title: String?, visible: Bool)]) -> String {
-      items.compactMap { item in
-        guard let title = item.title, !title.isEmpty else { return nil }
-        return "\(title):\(item.visible ? "in" : "out")"
-      }.joined(separator: ",")
+    typealias ShownAction = (action: ActionAnchor, anchor: ClickAnchorView, isVisible: Bool)
+
+    private static func shownActions() -> [ShownAction] {
+      guard let window, let content = window.contentView else { return [] }
+      let visible = Set((window.toolbar?.visibleItems ?? []).map(ObjectIdentifier.init))
+      let toolbar = (window.toolbar?.items ?? []).map { item in
+        (view: item.view, isVisible: visible.contains(ObjectIdentifier(item)))
+      }
+      return actions(inToolbar: toolbar, window: content.superview ?? content)
     }
 
-    /// Clicks the button of the toolbar item whose title is `label`. A button in a SwiftUI `ToolbarItemGroup` lies
-    /// outside the views that a click anchor can reach. On macOS 26 the item's view holds no AppKit button, so the click
-    /// goes through the window to the middle of that view.
-    private static func pressToolbarItem(_ label: String) -> String {
-      guard let window, let item = window.toolbar?.items.first(where: { title(of: $0) == label }) else {
-        return "no \(label)"
+    /// The toolbar's actions in the order that it draws them, and then the actions elsewhere under `window`. An action
+    /// in the toolbar's overflow menu is not visible. Its view is then in no window, so this function finds it through
+    /// the toolbar. An action that a hidden view holds is not listed, unless the overflow menu holds it.
+    static func actions(inToolbar items: [(view: NSView?, isVisible: Bool)], window root: NSView) -> [ShownAction] {
+      let inToolbar = items.flatMap { item -> [(anchor: ClickAnchorView, isVisible: Bool)] in
+        guard let view = item.view else { return [] }
+        // The subviews' order can differ from their order on the screen.
+        let left = { (anchor: ClickAnchorView) in anchor.convert(anchor.bounds, to: view).minX }
+        return ClickAnchorView.all(prefix: "", in: view).sorted { left($0) < left($1) }
+          .map { (anchor: $0, isVisible: item.isVisible) }
       }
-      if let button = item.view?.firstDescendant(NSButton.self) {
-        button.performClick(nil)
-        return "pressed \(label)"
+      let elsewhere = ClickAnchorView.all(prefix: "", in: root).filter { anchor in
+        !inToolbar.contains { $0.anchor === anchor }
       }
-      guard let view = item.view else { return "no view in \(label)" }
-      guard view.window === window else { return "the view of \(label) is not in the window" }
-      let result = press(at: middle(of: view))
-      return result.hasPrefix("posted on ") ? "pressed \(label)" : result
+      return (inToolbar + elsewhere.map { (anchor: $0, isVisible: true) }).compactMap { found in
+        guard !found.isVisible || !found.anchor.isHiddenOrHasHiddenAncestor else { return nil }
+        return ActionAnchor(rawValue: found.anchor.name).map { ($0, found.anchor, found.isVisible) }
+      }
+    }
+
+    /// The copy of `action` that a press goes to: one that `window` draws, else one that explains why no press can.
+    static func pressTarget(of action: ActionAnchor, in shown: [ShownAction], window: NSWindow?) -> ShownAction? {
+      let copies = shown.filter { $0.action == action }
+      return copies.first { $0.isVisible && $0.anchor.window === window } ?? copies.first { $0.isVisible }
+        ?? copies.first
+    }
+
+    static func actionReport(_ actions: [(action: ActionAnchor, isVisible: Bool)]) -> String {
+      guard !actions.isEmpty else { return "none" }
+      return actions.map { "\($0.action.rawValue):\($0.isVisible ? "in" : "out")" }.joined(separator: ",")
+    }
+
+    /// Clicks the middle of the action's control through the window.
+    static func pressAction(_ name: String) -> String {
+      guard let action = ActionAnchor(rawValue: name) else { return "no action has the name \(name)" }
+      guard let shown = pressTarget(of: action, in: shownActions(), window: window) else { return "no \(name)" }
+      guard shown.isVisible else { return "\(name) is in the overflow menu" }
+      guard shown.anchor.window === window else { return "the view of \(name) is not in the window" }
+      let result = press(at: middle(of: shown.anchor))
+      return result.hasPrefix("posted on ") ? "pressed \(name)" : result
     }
 
     /// How many rows the list shows, how many its lower edge cuts, and how many are below it, give or take 1 pt for
@@ -799,16 +820,6 @@ import SwitchboardCore
     /// The view's middle in the window's coordinates.
     static func middle(of view: NSView) -> NSPoint {
       view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-    }
-
-    /// SwiftUI leaves some items' labels empty, and then only the hosted view's accessibility label or a click anchor
-    /// inside the hosted view names the item. A spacer has only a palette label, so it reports no title.
-    private static func title(of item: NSToolbarItem) -> String? {
-      // The More button's label would otherwise name the picker's item.
-      if let view = item.view, ClickAnchorView.find("view-picker", in: view) != nil { return "view-picker" }
-      if !item.label.isEmpty { return item.label }
-      if let label = item.view?.accessibilityLabel(), !label.isEmpty { return label }
-      return item.view.flatMap { ClickAnchorView.all(prefix: "", in: $0).first?.name }
     }
 
     /// The theme frame holds the toolbar's views as well as the content view.

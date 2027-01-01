@@ -1,18 +1,11 @@
 import SwiftUI
 import SwitchboardCore
 
-/// A session's actions as window toolbar items, which show while its session view does. `SessionView` observes the
-/// model and builds these items again on each change, so the buttons read the model without observing it themselves.
+/// A session's actions as window toolbar items, which show while its session view does.
 struct SessionToolbarItems: ToolbarContent {
-  let model: BoardModel
   let session: SessionSummary
   let sidePanel: SidePanelToggle
   let requestRemoval: () -> Void
-
-  /// The Session menu's shortcuts act on the selected session, so a session shown beside the Inbox has none.
-  private func help(_ shortcut: AppShortcut, _ text: String) -> String {
-    model.selection == session.id ? shortcut.help(text) : text
-  }
 
   var body: some ToolbarContent {
     let actions = SessionActions.list(for: session)
@@ -27,7 +20,28 @@ struct SessionToolbarItems: ToolbarContent {
     }
   }
 
-  @ViewBuilder private func button(_ action: SessionAction) -> some View {
+  private func button(_ action: SessionAction) -> SessionActionButton {
+    SessionActionButton(session: session, action: action, requestRemoval: requestRemoval)
+  }
+}
+
+/// The button or menu of one of a session's actions.
+struct SessionActionButton: View {
+  @EnvironmentObject var model: BoardModel
+  let session: SessionSummary
+  let action: SessionAction
+  let requestRemoval: () -> Void
+
+  var body: some View {
+    control.actionAnchor(action.anchor)
+  }
+
+  /// The Session menu's shortcuts act on the selected session, so a session shown beside the Inbox has none.
+  private func help(_ shortcut: AppShortcut, _ text: String) -> String {
+    model.selection == session.id ? shortcut.help(text) : text
+  }
+
+  @ViewBuilder private var control: some View {
     switch action {
     case .run(.resumePaused):
       Button("Resume", systemImage: "play.circle") { model.resume(session.id) }
@@ -82,6 +96,20 @@ extension SessionSummary {
 }
 
 extension SessionAction {
+  fileprivate var anchor: ActionAnchor {
+    switch self {
+    case .run(.resumePaused): .resumePaused
+    case .run(.stop): .stop
+    case .run(.startNow): .startNow
+    case .run(.restart): .restart
+    case .pause: .pause
+    case .done(marked: false): .markDone
+    case .done(marked: true): .markNotDone
+    case .cleanUp: .cleanUp
+    case .delete: .remove
+    }
+  }
+
   /// Run, Pause, and Done change whether claude runs or whether the session counts as done. The toolbar groups them.
   fileprivate var changesStatus: Bool {
     switch self {
