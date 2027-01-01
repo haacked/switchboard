@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import SwitchboardCore
 
 /// One heading of the Issues list and its issues.
@@ -140,14 +141,21 @@ extension BoardModel {
     issueGroupPicks[row.id] ?? KnownRepos.preferredGroup(repository: row.issue.repo, sessions: allSessions)
   }
 
-  /// Starts the issue with `preset`, or with `issuePreset`, in `issueGroup`, and remembers the preset for the next
-  /// Start. The Start button and Return in the list both call it.
-  func startIssue(_ row: ListedIssue, preset: IssuePreset? = nil, path: String? = nil) {
+  /// Starts the issue on `target` with `preset`, or with `issuePreset`, in `issueGroup`, and remembers the preset for
+  /// the next Start. The Start button and Return in the list both call it.
+  func startIssue(_ row: ListedIssue, preset: IssuePreset? = nil, on target: StartTarget = .mac(folder: nil)) {
     guard row.bucket != .workedOn, let preset = preset ?? issuePreset, startsOnGitHub(row), beginStart(row.id) else {
       return
     }
     rememberPreset(preset)
-    sendStart(row, preset: preset.name, path: path)
+    sendStart(row, preset: preset.name, on: target)
+  }
+
+  /// The devboxes that the issue's Start menu offers.
+  func devboxes(for row: ListedIssue) -> [StartDevbox] {
+    StartDevbox.choices(
+      repository: row.issue.repo, noun: "issue", refusal: row.issue.host.map { _ in Issues.gitlabStartRefusal },
+      hosts: hosts)
   }
 
   /// Clones the issue's repository into the first repo root, then starts the issue there.
@@ -155,7 +163,7 @@ extension BoardModel {
     guard let preset = issuePreset, startsOnGitHub(row), beginStart(row.id) else { return }
     perform(
       "issues-clone", ["repo": .string(row.issue.repo)], on: issueWork,
-      then: { result in self.sendStart(row, preset: preset.name, path: result["path"]?.string) },
+      then: { result in self.sendStart(row, preset: preset.name, on: .mac(folder: result["path"]?.string)) },
       failed: {
         self.startingIssues.remove(row.id)
         self.issueErrors[row.id] = "\($0)"
@@ -183,21 +191,44 @@ extension BoardModel {
   }
 
   /// On success the focus moves to the next issue and the view offers to open the session.
-  private func sendStart(_ row: ListedIssue, preset: String, path: String?) {
+  private func sendStart(_ row: ListedIssue, preset: String, on target: StartTarget) {
     let id = row.id
-    var args: [String: JSON] = ["issue": .string(row.issue.ref), "preset": .string(preset)]
+    var args = target.args
+    args["issue"] = .string(row.issue.ref)
+    args["preset"] = .string(preset)
     if let group = issueGroup(row) { args["group"] = .string(group) }
-    if let path { args["path"] = .string(path) }
     let next = ListStep.step(issueOrder, from: id, by: 1, wrap: false)
     perform(
       "issues-start", args, on: issueWork,
       then: { result in
+        self.startingIssues.remove(id)
         guard let session = try? JSONCoding.convert(result, to: SessionSummary.self) else { return }
         self.startedIssue = StartedIssue(session: session.id, name: session.name)
         if self.issueFocus == id || self.issueFocus == nil, next != id { self.issueFocus = next }
       },
-      failed: { self.issueErrors[id] = "\($0)" },
-      finally: { self.startingIssues.remove(id) })
+      failed: { self.showStartError("\($0)", of: id, from: UserAction("issues-start", args)) })
+  }
+
+  /// Shows the error under the issue's Start, or in the window's banner when the list shows no Start for the issue. A
+  /// failed start can leave a session, which moves the issue to Being worked on, so this reads the list first.
+  private func showStartError(_ error: String, of id: String, from action: UserAction) {
+    let send = send
+    issueWork.async {
+      let list = try? JSONCoding.convert(send("issues", [:]), to: IssueList.self)
+      Task { @MainActor in
+        self.apply(issueList: list)
+        self.startingIssues.remove(id)
+        // Without a new list, the next refresh could take away the Start that shows the error.
+        let row = list == nil ? nil : self.issues.first { $0.id == id }
+        if let row, row.bucket != .workedOn, self.issueOrder.contains(id) {
+          self.issueErrors[id] = error
+        } else {
+          self.showError(error, from: action)
+          // VoiceOver doesn't read the banner by itself.
+          AccessibilityNotification.Announcement(error).post()
+        }
+      }
+    }
   }
 
   /// "Not mine": hides the issue until it changes on GitHub.

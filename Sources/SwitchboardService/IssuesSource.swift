@@ -77,11 +77,8 @@ final class IssuesSource: WorkItemSource, @unchecked Sendable {
   }
 
   func start(id: String, preset: IssuePreset, group: String?, on target: StartTarget) throws -> ItemStart? {
-    guard case .mac(let path) = target else {
-      throw APIError("sbd starts an issue's session only on this Mac")
-    }
     let issue = try service.queue.sync { try cachedIssue(id) }
-    return ItemStart(started: try service.startIssue(issue, preset: preset, group: group, path: path))
+    return ItemStart(started: try service.startIssue(issue, preset: preset, group: group, on: target))
   }
 
   /// The cached issue whose ref is exactly `id`. `Service.cachedIssue` also takes URLs and ignores case, and two
