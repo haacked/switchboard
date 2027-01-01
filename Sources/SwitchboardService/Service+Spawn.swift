@@ -10,6 +10,12 @@ extension Service {
   /// `local` names this Mac. A follow-up starts on this Mac. A request from host h starts on h.
   func spawn(_ args: JSON, origin: RequestOrigin = .mac) throws -> SessionSummary {
     let spawn = try SpawnArgs(args)
+    let parentHost = try queue.sync {
+      // `startSession` checks the parent again, but only after this function read the checkout on the host. A lookup
+      // of a parent that is gone can find another session, so this check comes before every lookup.
+      try requireParentOnHost(spawn.parent, origin: origin)
+      return self.host(ofParent: spawn.parent)
+    }
     if let wait = spawn.wait, let parent = spawn.parent {
       _ = try queue.sync { try lookup(["session": .string(parent)]) }
       guard AttentionState(rawValue: wait) != nil else {
@@ -17,11 +23,6 @@ extension Service {
       }
     }
 
-    let parentHost = try queue.sync {
-      // `startSession` checks the parent again, but only after this function read the checkout on the host.
-      try requireParentOnHost(spawn.parent, origin: origin)
-      return self.host(ofParent: spawn.parent)
-    }
     // A follow-up starts on this Mac, so it takes no host from its parent.
     let host = spawn.followup ? nil : try SessionHost.choose(named: spawn.host, parent: parentHost, origin: origin)
     if let host, spawn.account != nil { throw Self.noAccount(on: host) }

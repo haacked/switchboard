@@ -1092,7 +1092,7 @@ public final class Service {
     case "wait", "clear-wait", "resolve-wait":
       let wait = request.op == "wait" ? try? JSONCoding.convert(request.args, to: WaitRequest.self) : nil
       // A reply wait's Slack read can take minutes, so it runs before the state queue block.
-      let probe = try probeSlackThread(for: request, wait: wait, clientGone: hookGone)
+      let probe = try probeSlackThread(for: request, wait: wait, origin: origin, clientGone: hookGone)
       return try .success(
         prepared(request, origin: origin) {
           if let probe { try applySlackProbe(probe, clientGone: hookGone) }

@@ -254,13 +254,16 @@ extension Service {
   /// A thread with a row reads from the row's `oldest`, as the poll does. It refuses while the poll is off or the
   /// account has no usage left. It returns nil for any other request. `wait` is the `wait` request's arguments when
   /// the caller already decoded them. It runs on the request's thread, outside the state queue and `slackQueue`,
-  /// because the read can take minutes. The read ends when `clientGone` turns true, and then it throws.
+  /// because the read can take minutes. The read ends when `clientGone` turns true, and then it throws. It reads
+  /// nothing for a request that `requireOnHost` refuses.
   func probeSlackThread(
-    for request: Request, wait: WaitRequest? = nil, clientGone: @escaping @Sendable () -> Bool
+    for request: Request, wait: WaitRequest? = nil, origin: RequestOrigin = .mac,
+    clientGone: @escaping @Sendable () -> Bool
   ) throws -> SlackProbe? {
     guard let candidate = SlackProbeCandidate(request, wait: wait) else { return nil }
     let setup = try queue.sync {
       () throws -> (ref: SlackThreadRef, url: String, ask: SlackPoll.Ask, slack: SlackCaller, now: Int64)? in
+      try requireOnHost(request, origin: origin)
       guard let (ref, url) = try slackThreadToProbe(candidate, args: request.args) else { return nil }
       try requireSlackPoll()
       let slack = try budgetedSlackAccount().mapError {

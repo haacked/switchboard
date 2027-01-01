@@ -611,8 +611,11 @@ private let ownHostRequests: [(op: String, args: [String: JSON])] = [
   ("resume", ["session": "m1", "prompt": "go on"]), ("resume", ["session": "m1", "message": "go on"]),
 ]
 
-/// The requests of both lists that name `m1`.
-private let m1Requests = (ownRequests + ownHostRequests).filter { $0.args["session"] == "m1" }
+/// The requests of both lists that name `m1`, and a wait whose Slack thread sbd reads before it runs the op.
+private let m1Requests =
+  (ownRequests + ownHostRequests).filter { $0.args["session"] == "m1" } + [
+    ("wait", ["session": "m1", "kind": "reply", "by": "claude"])
+  ]
 
 /// Requests that reach `m2` through a key other than `session`. sbd writes the `from` of the `send` and the `resume`
 /// when a run that it placed in `m2` sends them.
@@ -622,11 +625,15 @@ private let m2Requests: [(op: String, args: [String: JSON])] = [
   ("wait", ["session": "m1", "kind": "session", "target": "m2", "state": "idle"]),
 ]
 
-/// Requests from a run in another session of mini that name `m2` as their sender.
+/// Requests from a run in another session of mini that name `m2` as their sender. `authorize` resolves the `from`
+/// and the `caller` of the first three, and not the `caller` of a wait. The session `sender` stands for the run's own.
 private let claimedM2Requests: [(op: String, args: [String: JSON])] = [
   ("send", ["session": "m1", "text": "hello", "from": "m2"]),
   ("resume", ["session": "m1", "message": "go on", "from": "m2"]),
   ("link-add", ["session": "m1", "url": "https://example.com/doc", "caller": "m2"]),
+  ("wait", ["session": "sender", "note": "later", "by": "claude", "caller": "m2"]),
+  ("clear-wait", ["session": "sender", "caller": "m2"]),
+  ("resolve-wait", ["session": "sender", "outcome": "it happened", "caller": "m2"]),
 ]
 
 /// What a lookup of a removed session's id finds: a local session that took the id, or a session on mini whose name is
@@ -1242,14 +1249,59 @@ private func ids(_ answer: Response) -> [String] {
       let sender = lookalike.session(of: "m2")
       Self.replace([], with: sender, in: service)
       let afterRemoval = Self.afterTheCheck(in: service, remove: ["m2"], add: nil)
+      let args = request.args.mapValues { $0 == "sender" ? .string(sender.id) : $0 }
 
-      let answer = try Self.answerToM2Request(request.op, request.args, in: service, placedIn: sender.id)
+      let answer = try Self.answerToM2Request(request.op, args, in: service, placedIn: sender.id)
       settle(service)
 
       #expect(!answer.ok)
-      #expect(answer.error?.contains("that session is not on mini") == true, "\(answer.error ?? "")")
+      #expect(answer.error?.contains("the request names m2 as its") == true, "\(answer.error ?? "")")
       let before = try afterRemoval()
       #expect(try service.scopeState() == before)
+    }
+  }
+
+  /// A second try of a `new` finds the session that the first try saved, and acts on it by its exact id. It never
+  /// reads the parent, so the parent's removal doesn't leave that session without a start.
+  @Test(.timeLimit(.minutes(2)), arguments: [nil] + Lookalike.allCases.map(Optional.some))
+  private func aRetriedStartWhoseParentWasRemovedAfterTheCheckReturnsItsSession(lookalike: Lookalike?) throws {
+    try withReadySessions { service, facts, _ in
+      let args: [String: JSON] = [
+        "path": .string("\(facts.home)/work"), "prompt": "hello", "parent": "m1", "requestId": "r1",
+      ]
+      let first = try Self.answerToM2Request("new", args, in: service)
+      let made = try #require(first.result?["id"]?.string, "\(first.error ?? "")")
+      let afterRemoval = Self.afterTheCheck(in: service, remove: ["m1"], add: lookalike?.session(of: "m1"))
+
+      let answer = try Self.answerToM2Request("new", args, in: service)
+
+      #expect(answer.ok, "\(answer.error ?? "")")
+      #expect(answer.result?["id"]?.string == made)
+      let before = try afterRemoval()
+      #expect(try service.scopeState().sessions == before.sessions)
+    }
+  }
+
+  /// With `wait`, `spawn` looks its parent up. `o1` is named `m1`, so while it stays, that lookup finds it, or finds
+  /// two sessions with the lookalike by name.
+  @Test(.timeLimit(.minutes(2)), arguments: [nil] + Lookalike.allCases.map(Optional.some), [false, true])
+  private func aSpawnWithAWaitWhoseParentWasRemovedAfterTheCheckLooksNothingUp(
+    lookalike: Lookalike?, o1Stays: Bool
+  ) throws {
+    try withSessions { service in
+      var args = PlannedScope.baseArgs("spawn")
+      args["parent"] = "m1"
+      args["wait"] = "done"
+      let afterRemoval = Self.afterTheCheck(
+        in: service, remove: o1Stays ? ["m1"] : ["m1", "o1"], add: lookalike?.session(of: "m1"))
+
+      let answer = service.handleOnLargeStack(Request(op: "spawn", args: .object(args)), origin: .remote(.host("mini")))
+
+      #expect(!answer.ok)
+      #expect(answer.error?.contains("the parent m1 is not on mini") == true, "\(answer.error ?? "")")
+      let before = try afterRemoval()
+      #expect(try service.scopeState() == before)
+      expectLinksDisconnected(service)
     }
   }
 
@@ -1297,7 +1349,7 @@ private func ids(_ answer: Response) -> [String] {
   ) throws -> Response {
     let pid = Int(getpid())
     let caller: Caller =
-      ["send", "resume", "link-add"].contains(op) ? .client(pid: pid, auditToken: try ownAuditToken()) : .inProcess
+      Service.unplacedOps.contains(op) ? .inProcess : .client(pid: pid, auditToken: try ownAuditToken())
     return try whileRunning(placed(on: .host("mini"), in: session), pid: pid, in: service) {
       service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")), caller: caller)
     }
