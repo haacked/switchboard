@@ -315,7 +315,9 @@ extension SessionFacts {
   /// unless it starts the clarifying turn. `turnEnded` is true when the event
   /// ended the running turn.
   mutating func applyDecisions(_ event: Event, turnEnded: Bool, missedPrompt: Bool) {
-    if let ask = clarifying, ask.started, !event.fromSubagent, turnEnded || Self.endsTurn(event) {
+    // `turnEnded` is false for an end that comes after another event already cleared `turnRunning`, as a Stop does after
+    // a Stop hook continued the turn.
+    if let ask = clarifying, ask.started, !event.fromSubagent, turnEnded || event.leavesClaudeIdle {
       // A subagent's event leaves the ask open. The main session's own end of the turn closes it, and a main Stop
       // files its reply.
       let reply = event.kind == "Stop" ? event.data["last_assistant_message"]?.string ?? "" : ""
@@ -433,16 +435,6 @@ extension SessionFacts {
 }
 
 extension SessionFacts {
-  /// Whether the main session's event ends its turn. `turnEnded` is false for one that comes after another event
-  /// already cleared `turnRunning`, as a Stop does after a Stop hook continued the turn.
-  private static func endsTurn(_ event: Event) -> Bool {
-    switch event.kind {
-    case "Stop", "StopFailure", "idle": true
-    case "Notification": event.data["notification_type"]?.string == "idle_prompt"
-    default: false
-    }
-  }
-
   /// Records an ask about a decision of the open, fresh list that the event names. An ask while another one is
   /// pending records nothing, because only one clarifying turn can be matched to its reply. The first ask of a
   /// hold saves the verdict and the item that the hold keeps.

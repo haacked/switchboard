@@ -376,3 +376,9 @@ func recordResume(
   service.entries["s1"]?.launchSent = sent.id
   return sent
 }
+
+/// The id of a hook that ran at `ms` by the host's clock.
+func hostEventID(at ms: Int64) throws -> HostEventID {
+  let digits = String(ms * 1_000_000)
+  return try #require(HostEventID("\(String(repeating: "0", count: 20 - digits.count))\(digits)-77-a1b2"))
+}
