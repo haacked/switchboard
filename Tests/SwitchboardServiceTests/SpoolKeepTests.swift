@@ -37,23 +37,30 @@ struct BadKeepList: Sendable, CustomTestStringConvertible {
   var testDescription: String { "n '\(n)', k '\(k)', stdin '\(input)'" }
 }
 
+/// Each range is its first line and the line behind its last, so `[0,1]` keeps line 0.
 private let badKeepLists = [
   // A line to set aside and to keep.
-  BadKeepList("1", "1", "[1,1]"), BadKeepList("2", "1", "[0,1,1]"), BadKeepList("1", "2", "[2,0,2]"),
-  // A part that is not strictly increasing.
-  BadKeepList("0", "2", "[2,0]"), BadKeepList("0", "2", "[1,1]"), BadKeepList("2", "1", "[1,0,2]"),
-  BadKeepList("1", "2", "[0,2,1]"),
+  BadKeepList("1", "1", "[1,1,2]"), BadKeepList("2", "1", "[0,1,1,2]"), BadKeepList("1", "1", "[1,0,3]"),
+  BadKeepList("1", "2", "[2,0,1,2,3]"),
+  // A range that is empty or that ends before it starts.
+  BadKeepList("0", "1", "[1,1]"), BadKeepList("0", "1", "[2,1]"), BadKeepList("0", "2", "[0,1,2,2]"),
+  // Ranges that overlap, that touch, or that are not in order.
+  BadKeepList("0", "2", "[0,2,1,3]"), BadKeepList("0", "2", "[0,1,1,2]"), BadKeepList("0", "2", "[2,3,0,1]"),
+  // Lines to set aside that are not strictly increasing.
+  BadKeepList("2", "1", "[1,0,2,3]"), BadKeepList("2", "1", "[0,0,2,3]"),
   // Outside the first `count` bytes. The number 3 names a line of the spool that the drop does not cover.
-  BadKeepList("0", "1", "[3]"), BadKeepList("1", "1", "[0,3]"), BadKeepList("1", "1", "[3,0]"),
-  BadKeepList("0", "1", "[-1]"),
-  // Another count of numbers than `<n>` and `<k>` together.
-  BadKeepList("1", "1", "[1]"), BadKeepList("1", "1", "[0,1,2]"), BadKeepList("0", "1", "[]"),
-  BadKeepList("0", "0", "[1]"),
+  BadKeepList("0", "1", "[2,4]"), BadKeepList("0", "1", "[3,4]"), BadKeepList("0", "1", "[0,4]"),
+  BadKeepList("1", "1", "[3,0,1]"), BadKeepList("0", "1", "[-1,1]"),
+  // Another count of numbers than `<n>` and two for each of `<k>`.
+  BadKeepList("1", "1", "[1]"), BadKeepList("1", "1", "[0,1]"), BadKeepList("0", "1", "[0]"),
+  BadKeepList("0", "1", "[]"), BadKeepList("0", "1", "[0,1,2]"), BadKeepList("0", "0", "[1]"),
+  BadKeepList("0", "2", "[0,1]"),
   // Not one JSON array of integers. Python takes a boolean as an integer.
-  BadKeepList("0", "1", "[true]"), BadKeepList("1", "1", "[[0],[1]]"), BadKeepList("1", "1", "[0][1]"),
+  BadKeepList("0", "1", "[false,true]"), BadKeepList("0", "1", "[[0],[1]]"), BadKeepList("1", "1", "[[0],1,2]"),
+  BadKeepList("1", "1", "[0][1,2]"), BadKeepList("0", "1", "[0.0,1.0]"),
   // A `<k>` that is not a count.
-  BadKeepList("0", "", "[1]"), BadKeepList("0", "-1", "[1]"), BadKeepList("0", "1.0", "[1]"),
-  BadKeepList("0", "١", "[1]"),
+  BadKeepList("0", "", "[0,1]"), BadKeepList("0", "-1", "[0,1]"), BadKeepList("0", "1.0", "[0,1]"),
+  BadKeepList("0", "١", "[0,1]"),
 ]
 
 /// Whole lines that are not spool lines.
@@ -66,10 +73,10 @@ private let garbage: [(name: String, bytes: Data)] = [
   ("a NUL", Data([0x00, 0x0a])),
 ]
 
-/// `sb-shim spool-drop <count> <sha256> <n> <k>`, where stdin numbers the `n` lines to set aside and then the `k` lines
-/// to keep. The kept lines stay in the spool ahead of the lines behind the first `count` bytes. The shim prints the
-/// numbers of the other lines that it kept, which are the ones that it can't read. Each test asserts the exact bytes of
-/// the spool afterwards.
+/// `sb-shim spool-drop <count> <sha256> <n> <k>`, where stdin numbers the `n` lines to set aside and then the `k`
+/// ranges of lines to keep. The kept lines stay in the spool ahead of the lines behind the first `count` bytes. The
+/// shim prints the numbers of the other lines that it kept, which are the ones that it can't read. Each test asserts
+/// the exact bytes of the spool afterwards.
 @Suite struct SpoolKeepTests {
   // MARK: The kept lines
 
@@ -85,6 +92,32 @@ private let garbage: [(name: String, bytes: Data)] = [
       #expect(b.spool == joined(keep.map { lines[$0] }) + behind)
       #expect(answer(r) == [], "the shim printed '\(r.stdout)'")
       #expect(b.type(b.asidePath) == nil)
+    }
+  }
+
+  /// The request holds one range for each run of lines that stay, however many lines the run has. A list of one
+  /// number for each line of 1 byte would be several times the size of the spool.
+  @Test(.timeLimit(.minutes(1)), arguments: [(true, 1), (true, 100_000), (false, 1), (false, 3)])
+  func aRunOfLinesThatStayIsOneRangeOfTheRequest(unreadable: Bool, count: Int) throws {
+    try withDropBench { b in
+      let stays = unreadable ? Data("\n".utf8) : spoolLine(9, session: "held")
+      let run = (0..<count).reduce(into: Data()) { data, _ in data.append(stays) }
+      let prefix = run + spoolLine(1) + run + spoolLine(2, session: "gone") + spoolLine(3) + run + spoolLine(4)
+      try b.write(prefix + behind)
+      let cut = Spool.cut(Spool.parse(prefix).lines) { line in
+        line.session == "held" ? .stay : line.session == "gone" ? .setAside : .remove
+      }
+      let request = BoxShim.drop(cut, digest: spoolDigest(prefix))
+
+      let r = try runCommand(
+        b.python, [b.shim] + request.arguments, env: b.environment, input: request.input, timeout: 30)
+
+      #expect(Array(request.arguments.suffix(2)) == ["1", "3"])
+      #expect(request.input.count < 80, "the request holds \(request.input.count) bytes")
+      #expect(r.status == 0, "\(r.stderr)")
+      #expect(b.spool == run + run + run + behind)
+      #expect(b.aside == spoolLine(2, session: "gone"))
+      #expect(answer(r) == [], "the shim printed '\(r.stdout)'")
     }
   }
 

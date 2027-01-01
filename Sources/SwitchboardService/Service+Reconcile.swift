@@ -114,15 +114,11 @@ extension Service {
     let cut = spoolCut(parsed.lines, from: key.folder)
     setSpoolFloor(key, keeping: parsed.lines)
     let staying = cut.staying(parsed.lines)
-    if recording {
-      if let first = staying.first {
-        logLine(
-          "host \(host): \(staying.count) spool lines stay in the spool, because sbd did not record their events. "
-            + "The first is at byte \(first.bytes.lowerBound)")
-      }
-      if let first = parsed.firstUnreadable {
-        logLine("host \(host): the line at byte \(first) of the spool is not a spool line, so it stays in the spool")
-      }
+    if recording,
+      let note = Service.stayNote(
+        staying, unreadable: parsed.unreadable, firstUnreadable: parsed.firstUnreadable, host: host)
+    {
+      logLine(note)
     }
     guard cut.length > 0 else { return }
     let digest = SHA256.hash(data: data.prefix(cut.length)).map { String(format: "%02x", $0) }.joined()
@@ -145,8 +141,12 @@ extension Service {
           + Service.logQuoted(r.problem, max: 200))
       return
     }
-    // Without the numbers, any line can still be in the spool, so the floor from before the cut stands.
-    guard let unread = try? JSONCoding.decoder.decode(Set<Int>.self, from: Data(r.stdout.utf8)) else {
+    // Without the numbers, any line can still be in the spool, so the floor from before the cut stands. The shim
+    // keeps only lines that sbd asked it to take out, so another number is not an answer to this cut.
+    let leaving = Set(parsed.lines.map(\.number)).subtracting(staying.map(\.number))
+    guard let unread = try? JSONCoding.decoder.decode(Set<Int>.self, from: Data(r.stdout.utf8)),
+      unread.isSubset(of: leaving)
+    else {
       logLine("host \(host): the shim cut the spool and did not say which lines it kept")
       return
     }
@@ -156,6 +156,16 @@ extension Service {
     let moved = cut.setAside.count { !unread.contains($0) }
     if moved > 0 { logLine("host \(key.folder): moved the \(moved) spool lines to \(BoxShim.unknownSpool)") }
     setSpoolFloor(key, keeping: staying + parsed.lines.filter { unread.contains($0.number) })
+  }
+
+  /// What the log says after a read that records, when lines stay in the spool: the count of the read's whole lines
+  /// that stay, and the byte and the reason of the first. `staying` holds the spool lines that stay. `unreadable`
+  /// counts the lines that are not spool lines, which always stay, and `firstUnreadable` is the offset of the first.
+  /// It is nil when no line stays.
+  static func stayNote(_ staying: [SpoolLine], unreadable: Int, firstUnreadable: Int?, host: String) -> String? {
+    guard let first = [staying.first?.bytes.lowerBound, firstUnreadable].compactMap({ $0 }).min() else { return nil }
+    let why = first == firstUnreadable ? "is not a spool line" : "holds an event that sbd did not record"
+    return "host \(host): \(staying.count + unreadable) lines stay in the spool. The first, at byte \(first), \(why)"
   }
 
   /// Sets the host's spool floor after a read of its spool. `lines` are the read's lines that are still in the

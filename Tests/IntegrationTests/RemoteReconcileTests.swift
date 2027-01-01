@@ -891,15 +891,20 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
   }
 
   /// sbd records the line and the shim can't read it, so it stays behind a cut that worked. The prune keeps its id.
+  /// The hook arrives on the socket before the read of the spool, so that read records nothing with its id, and only
+  /// the shim's answer holds the floor there.
   @Test func aRecordedLineThatTheShimCantReadIsNotRecordedAgainAfterAPrune() throws {
     let sbd = try Instance.remote(config: Self.dayIdleStop)
     let s = try idle(sbd)
-    let mark = try sbd.lastEventId(s.id)
-    try drop(sbd, s, after: mark)
     let (odd, behind) = ("odd-\(UUID().uuidString)", "behind-\(UUID().uuidString)")
-    let bad = looseLine(id: twoDaysOld(), session: s.id, marker: odd)
+    let id = twoDaysOld()
+    let bad = looseLine(id: id, session: s.id, marker: odd)
     guard !Spool.parse(bad).lines.isEmpty else { return }
     try (bad + sbd.boxSpoolData).write(to: URL(fileURLWithPath: sbd.boxSpool))
+    try sbd.sendProbe(odd, session: s.id, id: id)
+    try sbd.waitFor("the live hook") { try sbd.probes(odd).count == 1 }
+    let mark = try sbd.lastEventId(s.id)
+    try drop(sbd, s, after: mark)
     try sbd.spoolProbe(behind, session: s.id)
 
     try reconnect(sbd, s, after: mark)

@@ -38,8 +38,8 @@ extension DropBench {
   }
 
   /// The shim's arguments and stdin that sbd sends for the prefix and the numbers of the lines.
-  func request(_ prefix: Data, setAside numbers: [Int], keep: [Int] = []) -> (arguments: [String], input: Data?) {
-    BoxShim.drop(SpoolCut(length: prefix.count, setAside: numbers, keep: keep), digest: spoolDigest(prefix))
+  func request(_ prefix: Data, setAside numbers: [Int], keep: [Int] = []) -> (arguments: [String], input: Data) {
+    BoxShim.drop(SpoolCut(length: prefix.count, setAside: numbers, keep: runs(keep)), digest: spoolDigest(prefix))
   }
 
   /// Runs the drop that sbd sends for the prefix and the numbers.
@@ -53,7 +53,7 @@ extension DropBench {
   func start(_ prefix: Data, setAside numbers: [Int]) throws -> Process {
     let list = "\(home)/numbers.json"
     let request = self.request(prefix, setAside: numbers)
-    try write(try #require(request.input), to: list)
+    try write(request.input, to: list)
     return try launch(request.arguments, stdin: FileHandle(forReadingFrom: URL(fileURLWithPath: list)))
   }
 }
@@ -168,11 +168,11 @@ private let badLists = [
   }
 
   @Test(.timeLimit(.minutes(1)))
-  func aDropWithoutACountOfLinesCreatesNoSetAsideFile() throws {
+  func aDropThatSetsNoLineAsideCreatesNoSetAsideFile() throws {
     try withDropBench { b in
       try b.write(covered + behind, to: b.spoolPath)
 
-      let r = try b.drop(arguments: [String(covered.count), spoolDigest(covered)], input: Data())
+      let r = try b.drop(covered)
 
       #expect(r.status == 0, "\(r.stderr)")
       #expect(b.spool == behind)

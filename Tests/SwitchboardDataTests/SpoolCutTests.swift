@@ -37,7 +37,7 @@ private func cut(_ spool: Data, recorded: Set<String>, removed: Set<String> = []
 private func after(_ spool: Data, recorded: Set<String>, removed: Set<String> = []) -> Data {
   let cut = plan(spool, recorded: recorded, removed: removed)
   let lines = wholeLines(spool.prefix(cut.length).asData)
-  return cut.keep.reduce(Data()) { $0 + lines[$1] } + spool.dropFirst(cut.length)
+  return cut.keep.joined().reduce(Data()) { $0 + lines[$1] } + spool.dropFirst(cut.length)
 }
 
 /// Each line that ends in a newline, with its newline.
@@ -131,7 +131,7 @@ private func spools(of count: Int) -> [[Kind]] {
   @Test func theCutEndsAtTheLastLineThatLeaves() {
     let spool = line(1) + line(2) + line(3) + line(4)
 
-    #expect(plan(spool, recorded: ids(2)) == SpoolCut(length: (line(1) + line(2)).count, keep: [0]))
+    #expect(plan(spool, recorded: ids(2)) == SpoolCut(length: (line(1) + line(2)).count, keep: [0..<1]))
   }
 
   @Test func aSpoolWithNothingRecordedIsNotCut() {
@@ -171,7 +171,7 @@ private func spools(of count: Int) -> [[Kind]] {
 
     let cut = plan(spool, recorded: [], unknown: ["stranger"])
 
-    #expect(cut == SpoolCut(length: spool.count, setAside: [0, 2], keep: [1]))
+    #expect(cut == SpoolCut(length: spool.count, setAside: [0, 2], keep: [1..<2]))
   }
 
   @Test(arguments: unreadable.indices)
@@ -181,7 +181,7 @@ private func spools(of count: Int) -> [[Kind]] {
 
     let cut = plan(spool, recorded: ids(3), unknown: ["stranger", "s1"])
 
-    #expect(cut == SpoolCut(length: spool.count, setAside: [1, 4], keep: [0, 2]), "\(name)")
+    #expect(cut == SpoolCut(length: spool.count, setAside: [1, 4], keep: [0..<1, 2..<3]), "\(name)")
   }
 
   /// A removed session's name gives no pass to another session whose name only contains it.
@@ -252,20 +252,36 @@ private func spools(of count: Int) -> [[Kind]] {
     #expect(left == stay.reduce(Data(), +) + spool.dropFirst(lines.reduce(0) { $0 + $1.count }), "\(name)")
   }
 
-  /// Each number counts the lines that sbd can't read.
+  /// Each number counts the lines that sbd can't read. A line that leaves is between every two ranges.
   @Test func theCutEndsAtTheLastLineThatLeavesAndNamesEachLineInItThatStays() {
     for kinds in spools(of: 4) {
       let lines = kinds.enumerated().map { $1.line($0) }
       let end = (kinds.lastIndex { $0.leaves } ?? -1) + 1
       let recorded = Set(kinds.indices.filter { kinds[$0] == .recorded }.map(eventId))
+      let spool = lines.reduce(Data(), +)
 
-      let cut = plan(lines.reduce(Data(), +), recorded: recorded, removed: ["removed"], unknown: ["unknown"])
+      let cut = plan(spool, recorded: recorded, removed: ["removed"], unknown: ["unknown"])
 
       let inside = kinds.prefix(end)
       #expect(cut.length == lines.prefix(end).reduce(0) { $0 + $1.count }, "\(kinds)")
       #expect(cut.setAside == inside.indices.filter { inside[$0] == .unknown }, "\(kinds)")
-      #expect(cut.keep == inside.indices.filter { !inside[$0].leaves }, "\(kinds)")
+      #expect(Array(cut.keep.joined()) == inside.indices.filter { !inside[$0].leaves }, "\(kinds)")
+      #expect(zip(cut.keep, cut.keep.dropFirst()).allSatisfy { $0.upperBound < $1.lowerBound }, "\(kinds)")
+      #expect(cut.keep.count <= kinds.count { $0.leaves }, "\(kinds)")
+      let staying = cut.staying(Spool.parse(spool).lines).map(\.number)
+      #expect(staying == kinds.indices.filter { kinds[$0] == .held }, "\(kinds)")
     }
+  }
+
+  /// A line that stays can be one byte, so a list of one number for each such line would be larger than the spool.
+  @Test(arguments: [false, true], [1, 2, 20_000])
+  func aRunOfLinesThatStayIsOneRange(unreadable: Bool, count: Int) {
+    let run = (0..<count).reduce(into: Data()) { $0.append(unreadable ? text("\n") : line($1, session: "held")) }
+    let spool = run + line(count) + run + line(2 * count + 1) + run
+
+    let cut = plan(spool, recorded: ids(count, 2 * count + 1))
+
+    #expect(cut == SpoolCut(length: spool.count - run.count, keep: [0..<count, (count + 1)..<(2 * count + 1)]))
   }
 
   /// The bytes of the cut are the ones whose hash sbd sends with `spool-drop`, so the count is in bytes of the

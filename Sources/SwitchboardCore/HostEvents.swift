@@ -83,13 +83,19 @@ public struct SpoolCut: Equatable, Sendable {
   public var length = 0
   /// The zero-based numbers of the lines to set aside, lowest first.
   public var setAside: [Int] = []
-  /// The zero-based numbers of the lines that stay, lowest first. sbd removes each line in neither list.
-  public var keep: [Int] = []
+  /// The zero-based numbers of the lines that stay, as ranges, lowest first. A line that leaves is between every two
+  /// ranges, so a spool of short lines that stay gives no more ranges than it has lines that leave. sbd removes each
+  /// line that is in no range and not in `setAside`.
+  public var keep: [Range<Int>] = []
 
   /// The lines of the spool that the cut leaves in it, where `lines` is what `Spool.parse` returned for that spool.
   public func staying(_ lines: [SpoolLine]) -> [SpoolLine] {
-    let keep = Set(keep)
-    return lines.filter { $0.bytes.lowerBound >= length || keep.contains($0.number) }
+    var ranges = keep[...]
+    return lines.filter { line in
+      if line.bytes.lowerBound >= length { return true }
+      ranges = ranges.drop { $0.upperBound <= line.number }
+      return ranges.first?.contains(line.number) ?? false
+    }
   }
 }
 
@@ -98,9 +104,11 @@ public enum Spool {
   public static let version = 1
 
   /// Reads the bytes of a spool. `lines` holds each whole line that is a spool line, in the order of the file.
-  /// `firstUnreadable` is the offset of the first whole line that is not one. `complete` is the count of bytes
-  /// through the last newline. Bytes after it are a line that the shim is still writing, which is in neither.
-  public static func parse(_ data: Data) -> (lines: [SpoolLine], firstUnreadable: Int?, complete: Int) {
+  /// `firstUnreadable` is the offset of the first whole line that is not one, and `unreadable` is the count of those
+  /// lines. `complete` is the count of bytes through the last newline. Bytes after it are a line that the shim is
+  /// still writing, which is in none of them.
+  public static func parse(_ data: Data) -> (lines: [SpoolLine], firstUnreadable: Int?, complete: Int, unreadable: Int)
+  {
     let bytes = [UInt8](data)
     var lines: [SpoolLine] = []
     var firstUnreadable: Int?
@@ -116,7 +124,7 @@ public enum Spool {
       start = end + 1
       number += 1
     }
-    return (lines, firstUnreadable, start)
+    return (lines, firstUnreadable, start, number - lines.count)
   }
 
   /// The cut of a spool, where `lines` is what `parse` returned for that spool. A line stays when its fate is `.stay`
@@ -128,7 +136,7 @@ public enum Spool {
       let fate = fate(line)
       if fate == .stay { continue }
       // `lines` leaves out a line that is not a spool line, so this range holds its number too.
-      cut.keep += covered..<line.number
+      if covered < line.number { cut.keep.append(covered..<line.number) }
       if fate == .setAside { cut.setAside.append(line.number) }
       covered = line.number + 1
       cut.length = line.bytes.upperBound

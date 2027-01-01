@@ -24,6 +24,18 @@ func spoolLine(_ n: Int, session: String = "s1", padding: Int = 0) -> Data {
 
 func joined(_ lines: [Data]) -> Data { lines.reduce(into: Data()) { $0.append($1) } }
 
+/// The increasing line numbers as ranges, one for each run of numbers that follow each other. `Spool.cut` gives the
+/// lines that stay in this form.
+func runs(_ numbers: [Int]) -> [Range<Int>] {
+  numbers.reduce(into: []) { ranges, number in
+    if let last = ranges.last, last.upperBound == number {
+      ranges[ranges.count - 1] = last.lowerBound..<(number + 1)
+    } else {
+      ranges.append(number..<(number + 1))
+    }
+  }
+}
+
 /// A folder that stands in for a host's home, with the shim that sbd writes in `.sb/bin/sb-shim` and a spool in
 /// `.sb/spool.jsonl`. HOME, SB_HOME, and the shim's own folder all lead to the same `.sb`.
 final class DropBench {
@@ -67,10 +79,16 @@ final class DropBench {
     try runCommand(python, [shim, "spool-drop"] + arguments, env: environment, input: input, timeout: 30)
   }
 
-  /// Runs `sb-shim spool-drop <count> <sha256 of the bytes>`, as sbd does for a prefix that it read.
+  /// The last two arguments and the stdin of a drop that sets no line aside and keeps none.
+  static let noLines = (arguments: ["0", "0"], input: Data("[]".utf8))
+
+  /// Runs `sb-shim spool-drop <count> <sha256 of the bytes> 0 0`, as sbd does for a prefix that it read and whose
+  /// lines all leave.
   @discardableResult
   func drop(_ prefix: Data, count: Int? = nil) throws -> CommandResult {
-    try drop(arguments: [String(count ?? prefix.count), spoolDigest(prefix)])
+    try drop(
+      arguments: [String(count ?? prefix.count), spoolDigest(prefix)] + Self.noLines.arguments,
+      input: Self.noLines.input)
   }
 
   /// Starts the shim with the standard input, a `Pipe` or a `FileHandle`, and returns at once.

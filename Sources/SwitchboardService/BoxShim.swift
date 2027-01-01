@@ -8,11 +8,13 @@ enum BoxShim {
   /// `$SB_HOME/spool.jsonl` under a lock, and sends it to `$SB_HOME/sbd.sock`, the far end of the forward to
   /// sbd. It prints sbd's answer only for a hook that waits, which is the rule of `HostHook.waits`. It exits 0
   /// and prints nothing on any failure, because Claude Code shows a failed hook in the conversation.
-  /// `sb-shim spool-drop <count> <sha256> [<n> <k>]` is the spool cut. It takes the lines out of the first `count`
-  /// bytes of the spool. With `n` and `k`, stdin holds one JSON array of zero-based line numbers: `n` lines to append to
-  /// `unknownSpool`, and then `k` lines that stay. A line that should leave also stays when the shim can't read it as
-  /// a spool line. It exits 0 only when the cut is done, and prints the numbers of those unreadable lines as a JSON
-  /// array. It prints an error that stops it on stderr. See `spool_drop` for what it checks first.
+  /// `sb-shim spool-drop <count> <sha256> <n> <k>` is the spool cut. It takes the lines out of the first `count`
+  /// bytes of the spool. stdin holds one JSON array of zero-based line numbers: `n` lines to append to `unknownSpool`,
+  /// and then `k` ranges of lines that stay, each as its first number and the number behind its last. A line that
+  /// should leave also stays when the shim can't read it as a spool line. It exits 0 only when the cut is done, and
+  /// prints the numbers of those unreadable lines as a JSON array. It refuses any other count of arguments, because
+  /// an sbd that sends one reads exit 0 as a cut that took out every line. It prints an error that stops it on stderr.
+  /// See `spool_drop` for what it checks first.
   /// `sb-shim cli <argv…>` sends the argv in one `cli` request to `$SB_HOME/sbd.sock`, writes the bytes of the
   /// answer's two streams, and exits with its status. It reads stdin only for `summary set`, the one command
   /// that reads stdin and runs through a host. It never spools. It exits 1 with the reason on stderr when it
@@ -141,19 +143,21 @@ enum BoxShim {
 
 
     def line_numbers(aside, keep):
-        """The <aside> line numbers and the <keep> line numbers behind them that stdin holds as one JSON array.
+        """The <aside> line numbers and the <keep> ranges behind them that stdin holds as one JSON array.
 
-        It returns two lists, each lowest first and with no number of the other, or None for anything else.
+        A range is two numbers: its first line and the line behind its last. It returns the lines to set aside and
+        the ranges as pairs. It returns None unless the lines to set aside are strictly increasing and the numbers
+        of the ranges are too, so no range is empty, and no two ranges overlap or touch.
         """
         numbers = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-        if not isinstance(numbers, list) or len(numbers) != aside + keep:
+        if not isinstance(numbers, list) or len(numbers) != aside + 2 * keep:
             return None
         if not all(type(number) is int and number >= 0 for number in numbers):
             return None
-        lists = numbers[:aside], numbers[aside:]
-        if len(set(numbers)) != len(numbers) or any(part != sorted(part) for part in lists):
+        parts = numbers[:aside], numbers[aside:]
+        if any(low >= high for part in parts for low, high in zip(part, part[1:])):
             return None
-        return lists
+        return parts[0], list(zip(parts[1][::2], parts[1][1::2]))
 
 
     def set_aside(home, lines):
@@ -226,29 +230,27 @@ enum BoxShim {
 
         It returns the numbers of the lines that should leave and that stay, because spool_line can't read them. It
         takes lines out only when the spool's folder is a folder and not a link, and when, under the spool lock, the
-        file starts with <count> bytes whose SHA-256 is <digest> and those bytes are whole lines. A third argument is
-        the count of lines to set aside, and a fourth the count of lines that stay, which can hold any bytes. stdin
-        holds their zero-based numbers, as line_numbers reads them. The lines that stay keep their bytes and their
-        order, ahead of the rest of the file. The file is replaced in one rename, so a drop that ends early leaves
-        the file from before or the file without the lines. When every line stays, the file is not replaced. The
-        lines to set aside are in spool-unknown.jsonl, which is synced with its folder, before the rename. A drop
-        that fails removes the file that it staged for the rename. A drop that fails after it synced the lines, or
-        that is killed, can leave them in both files, and the next drop then appends them again. A drop that is
-        killed can also leave the staged file.
+        file starts with <count> bytes whose SHA-256 is <digest> and those bytes are whole lines. The third argument
+        is the count of lines to set aside, and the fourth the count of ranges of lines that stay, which can hold any
+        bytes. stdin holds their zero-based numbers, as line_numbers reads them. No line is both set aside and in a
+        range. The lines that stay keep their bytes and their order, ahead of the rest of the file. The file is
+        replaced in one rename, so a drop that ends early leaves the file from before or the file without the lines.
+        When every line stays, the file is not replaced. The lines to set aside are in spool-unknown.jsonl, which is
+        synced with its folder, before the rename. A drop that fails removes the file that it staged for the rename.
+        A drop that fails after it synced the lines, or that is killed, can leave them in both files, and the next
+        drop then appends them again. A drop that is killed can also leave the staged file.
         """
-        if len(arguments) not in (2, 4):
+        if len(arguments) != 4:
             return None
         count, digest = arguments[:2]
-        aside, keep = [], []
-        if len(arguments) == 4:
-            if not all(re.fullmatch(r"[0-9]{1,18}", argument) for argument in arguments[2:]):
-                return None
-            lists = line_numbers(int(arguments[2]), int(arguments[3]))
-            if lists is None:
-                return None
-            aside, keep = lists
-        if not re.fullmatch(r"[0-9]{1,18}", count) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        if not all(re.fullmatch(r"[0-9]{1,18}", argument) for argument in [count] + arguments[2:]):
             return None
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            return None
+        lists = line_numbers(int(arguments[2]), int(arguments[3]))
+        if lists is None:
+            return None
+        aside, keep = lists
         count = int(count)
         home = os.environ.get("SB_HOME") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         # A link at the folder would move the rewrite and the rename into the folder that it leads to.
@@ -270,15 +272,22 @@ enum BoxShim {
                     return None
                 lines = head[:-1].split(b"\n")
                 del head
-                if any(number >= len(lines) for number in aside + keep):
+                if any(number >= len(lines) for number in aside) or any(end > len(lines) for _, end in keep):
                     return None
-                stay = set(keep)
-                unread = [number for number, raw in enumerate(lines) if number not in stay and not spool_line(raw)]
-                stay.update(unread)
-                if len(stay) == len(lines):
+                # One byte for each line, which is 1 when the line stays. A set of the numbers would take far more
+                # memory than a spool of empty lines.
+                stay = bytearray(len(lines))
+                for start, end in keep:
+                    stay[start:end] = b"\x01" * (end - start)
+                if any(stay[number] for number in aside):
+                    return None
+                unread = [number for number, raw in enumerate(lines) if not stay[number] and not spool_line(raw)]
+                for number in unread:
+                    stay[number] = 1
+                if all(stay):
                     return unread
-                kept = [lines[number] for number in sorted(stay)]
-                moved = [lines[number] for number in aside if number not in stay]
+                kept = [raw for number, raw in enumerate(lines) if stay[number]]
+                moved = [lines[number] for number in aside if not stay[number]]
                 del lines
                 rest = path + ".drop"
                 try:
@@ -575,13 +584,14 @@ enum BoxShim {
   /// never reads it.
   static let unknownSpool = "spool-unknown.jsonl"
 
-  /// The shim's arguments and stdin for a cut whose bytes have the digest. A cut that sets lines aside or keeps lines
-  /// names the counts in the arguments, so the shim refuses when stdin doesn't hold their numbers.
-  static func drop(_ cut: SpoolCut, digest: String) -> (arguments: [String], input: Data?) {
-    let arguments = ["spool-drop", String(cut.length), digest]
-    guard !cut.setAside.isEmpty || !cut.keep.isEmpty else { return (arguments, nil) }
-    let numbers = (cut.setAside + cut.keep).map(String.init).joined(separator: ",")
-    return (arguments + [String(cut.setAside.count), String(cut.keep.count)], Data("[\(numbers)]".utf8))
+  /// The shim's arguments and stdin for a cut whose bytes have the digest. The arguments name the counts of lines to
+  /// set aside and of ranges to keep, so the shim refuses when stdin doesn't hold their numbers.
+  static func drop(_ cut: SpoolCut, digest: String) -> (arguments: [String], input: Data) {
+    let numbers = (cut.setAside + cut.keep.flatMap { [$0.lowerBound, $0.upperBound] }).map(String.init)
+    return (
+      ["spool-drop", String(cut.length), digest, String(cut.setAside.count), String(cut.keep.count)],
+      Data("[\(numbers.joined(separator: ","))]".utf8)
+    )
   }
 
   /// The text of the host's `claude-settings.json`: the events and timeouts of this Mac's settings, with each

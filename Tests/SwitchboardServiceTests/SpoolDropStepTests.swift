@@ -100,7 +100,7 @@ extension DropBench {
     let request = self.request(prefix, setAside: numbers, keep: keep)
     let r = try runCommand(
       python, ["-c", stepProbe, shim, step, action] + request.arguments.dropFirst(), env: environment,
-      input: request.input ?? Data(), timeout: 30)
+      input: request.input, timeout: 30)
     return (r, r.stdout.split(separator: "\n").map(String.init))
   }
 }
