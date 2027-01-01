@@ -500,6 +500,18 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
     """#
 
+  /// The file in a session's launcher folder on a host that shows that claude may have had the first prompt. It
+  /// outlives the host's tmux server and its panes.
+  static let firstPromptFile = "first-prompt"
+
+  /// The line of a remote session's `claude.sh` that creates `firstPromptFile` before claude gets the first prompt. When
+  /// it can't, the shell exits and claude doesn't run, so a missing file shows that claude never got the prompt. It
+  /// runs in the shells that `launcherPreamble` names. `command` skips an alias of a login shell.
+  static let firstPromptLine = #"""
+    command touch "$SB_HOME/sessions/$SB_SESSION_ID/\#(firstPromptFile)" || exit 1
+
+    """#
+
   /// Writes the shim, the hook settings, and the `sb` wrapper when their text differs and sets their modes, then
   /// removes a socket file that an earlier forward left at `sbd.sock`. `$1` is the box's folder, `$2` the shim, `$3`
   /// the settings, and `$4` the wrapper. It exits 1, and writes nothing, when the box's folder or its `bin` is a link or not a

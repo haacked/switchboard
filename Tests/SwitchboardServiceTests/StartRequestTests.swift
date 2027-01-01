@@ -179,14 +179,42 @@ private struct StartBench {
     }
   }
 
+  /// Runs the session's launcher as its Claude pane would. mini's claude, `sleep`, refuses its arguments and ends.
+  func runLauncher(_ id: String) throws {
+    let env = ["SB_HOME": facts.folder, "SB_SESSION_ID": id, "HOME": facts.home, "PATH": "/usr/bin:/bin"]
+    let r = try runCommand("/bin/sh", ["-c", ". \(shellQuote(launcherPath(id)))"], env: env, timeout: 10)
+    try #require(r.stderr.contains("sleep"), "claude did not run: \(r.stderr)")
+  }
+
+  /// Runs the body while mini gives no answer to the script that looks for the file of the first prompt, and answers
+  /// every other script.
+  func losingTheFirstPromptCheck<T>(_ body: () throws -> T) throws -> T {
+    let sh = "\(bench.home)/box-bin/sh"
+    let lost = "\(bench.home)/check-lost"
+    try FileManager.default.moveItem(atPath: sh, toPath: "\(sh).real")
+    defer {
+      try? FileManager.default.removeItem(atPath: sh)
+      try? FileManager.default.moveItem(atPath: "\(sh).real", toPath: sh)
+    }
+    try writeStub(
+      sh,
+      "case $* in *\(RemoteSite.firstPromptFile)*) : > \(shellQuote(lost)); exit 143 ;; esac\nexec \(shellQuote("\(sh).real")) \"$@\""
+    )
+    let result = try body()
+    try #require(FileManager.default.fileExists(atPath: lost), "sbd did not look for the file")
+    return result
+  }
+
   /// Runs a `new` that saves its session and then gets no answer to the start of the pane. Returns the session's id
-  /// and removes the launcher that the start may have written.
-  func failStart(at pane: LostPane, _ change: [String: JSON] = [:]) throws -> String {
+  /// and removes the launcher that the start may have written. With `claudeRan`, the pane of that start ran the
+  /// launcher first.
+  func failStart(at pane: LostPane, _ change: [String: JSON] = [:], claudeRan: Bool = false) throws -> String {
     try loseNextStart(of: pane)
     let error = try failure(new(service, args(change)))
     let saved = try savedIds(service)
     try #require(saved.count == 1)
     #expect(error.contains(saved[0]), "\(error)")
+    if claudeRan { try runLauncher(saved[0]) }
     try? FileManager.default.removeItem(atPath: launcherPath(saved[0]))
     return saved[0]
   }
@@ -520,6 +548,47 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
       #expect(error.contains(made), "\(error)")
       #expect(try savedIds(b.service) == [made])
       #expect(b.claudeStarts() == 1)
+    }
+  }
+
+  /// The host's tmux ended after claude got the prompt, so no pane is left. With `reloaded`, sbd lost what it held in
+  /// memory of the session between the two requests.
+  @Test(.timeLimit(.minutes(2)), arguments: [false, true])
+  func aRepeatAfterClaudeRanAndTmuxEndedIsRefusedAndStartsNothing(reloaded: Bool) throws {
+    try withStartBench { b in
+      let made = try b.failStart(at: .claude, claudeRan: true)
+      if reloaded { try b.service.reload(made) }
+
+      let error = try failure(new(b.service, b.args()))
+
+      #expect(error.contains(made) && error.contains("may have had the first prompt"), "\(error)")
+      #expect(try savedIds(b.service) == [made])
+      #expect(b.claudeStarts() == 1)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatWhoseCheckForTheFirstPromptGotNoAnswerStartsNothing() throws {
+    try withStartBench { b in
+      let made = try b.failStart(at: .claude, claudeRan: true)
+
+      let error = try b.losingTheFirstPromptCheck { try failure(new(b.service, b.args())) }
+
+      #expect(error.contains(made), "\(error)")
+      #expect(b.claudeStarts() == 1)
+    }
+  }
+
+  /// A launch without a prompt leaves nothing that holds back a repeat.
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatWithoutAPromptAfterClaudeRanAndTmuxEndedStartsClaudeAgain() throws {
+    try withStartBench { b in
+      let made = try b.failStart(at: .claude, ["prompt": .null], claudeRan: true)
+
+      #expect(try id(new(b.service, b.args(["prompt": .null]))) == made)
+
+      #expect(b.claudeStarts() == 2)
+      #expect(try !b.launcher(made).contains(RemoteSite.firstPromptFile))
     }
   }
 

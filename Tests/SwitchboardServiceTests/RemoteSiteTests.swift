@@ -3084,6 +3084,27 @@ private func session(_ id: String, host: String?) -> Session {
       try sourced(in: shell, token: "sk-ant-oat01-own", copied: "sk-ant-oat01-copied").token == "sk-ant-oat01-own")
   }
 
+  /// Sources the line of the first prompt, and then a claude that prints `ran`, under `set -u` and no clobber. The
+  /// session's launcher folder exists only with `folder`.
+  @Test(arguments: shells, [true, false])
+  func claudeRunsOnlyAfterTheLineMadeTheFileOfTheFirstPrompt(shell: String, folder: Bool) throws {
+    let dir = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let session = "\(dir)/sessions/s1"
+    if folder { try FileManager.default.createDirectory(atPath: session, withIntermediateDirectories: true) }
+    try (RemoteSite.firstPromptLine + "echo ran\n").write(toFile: "\(dir)/claude.sh", atomically: true, encoding: .utf8)
+    // The second run finds the file that the first one made.
+    for _ in 1...2 {
+      let r = try runCommand(
+        shell, ["-c", #"set -uC; . "$SB_HOME/claude.sh""#],
+        env: ["SB_HOME": dir, "SB_SESSION_ID": "s1", "PATH": "/usr/bin:/bin", "HOME": dir], timeout: 10)
+
+      #expect(r.stdout == (folder ? "ran\n" : ""))
+      #expect((r.status == 0) == folder)
+    }
+    #expect(FileManager.default.fileExists(atPath: "\(session)/\(RemoteSite.firstPromptFile)") == folder)
+  }
+
   @Test(arguments: shells)
   func withoutACopiedTokenItSetsNone(shell: String) throws {
     #expect(try sourced(in: shell, token: nil, copied: nil).token == nil)
