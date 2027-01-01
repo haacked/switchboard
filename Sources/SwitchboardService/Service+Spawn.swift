@@ -10,17 +10,18 @@ extension Service {
   /// `local` names this Mac. A follow-up starts on this Mac. A request from host h starts on h.
   func spawn(_ args: JSON, origin: RequestOrigin = .mac) throws -> SessionSummary {
     let spawn = try SpawnArgs(args)
-    let parentHost = try queue.sync {
-      // `startSession` checks the parent again, but only after this function read the checkout on the host. A lookup
-      // of a parent that is gone can find another session, so this check comes before every lookup.
+    // The child gets this id as its parent, and not the name in the request. A later lookup of the name could find
+    // another session, on another host than the one that the child starts on.
+    let (parent, parentHost): (String?, String?) = try queue.sync {
       try requireParentOnHost(spawn.parent, origin: origin)
-      return self.host(ofParent: spawn.parent)
+      guard let named = spawn.parent else { return (nil, nil) }
+      let found = Result { try lookup(["session": .string(named)]) }
+      // A wait needs its parent. Without one, a parent that names no session is left out.
+      let id = spawn.wait == nil ? try? found.get() : try found.get()
+      return (id, id.flatMap { entries[$0]?.session.host })
     }
-    if let wait = spawn.wait, let parent = spawn.parent {
-      _ = try queue.sync { try lookup(["session": .string(parent)]) }
-      guard AttentionState(rawValue: wait) != nil else {
-        throw APIError("wait is a state, one of \(AttentionState.allCases.map(\.rawValue).joined(separator: ", "))")
-      }
+    if let wait = spawn.wait, spawn.parent != nil, AttentionState(rawValue: wait) == nil {
+      throw APIError("wait is a state, one of \(AttentionState.allCases.map(\.rawValue).joined(separator: ", "))")
     }
 
     // A follow-up starts on this Mac, so it takes no host from its parent.
@@ -51,7 +52,7 @@ extension Service {
       let child = try startSession(
         NewSession(
           path: checkout, branch: spawn.branch, base: spawn.base, name: spawn.name, prompt: spawn.prompt,
-          model: spawn.model, parent: spawn.parent, account: spawn.account, group: spawn.group,
+          model: spawn.model, parent: parent, account: spawn.account, group: spawn.group,
           autoMode: spawn.autoMode, planMode: spawn.planMode, host: host), origin: origin,
         promptBy: Self.promptAuthor(args))
       guard let wait = spawn.wait, let parent = child.parent else { return child }
@@ -72,7 +73,7 @@ extension Service {
     if let autoMode = spawn.autoMode { add["autoMode"] = .bool(autoMode) }
     if let planMode = spawn.planMode { add["planMode"] = .bool(planMode) }
     for (key, value) in [
-      "title": spawn.name, "parent": spawn.parent, "model": spawn.model, "account": spawn.account,
+      "title": spawn.name, "parent": parent ?? spawn.parent, "model": spawn.model, "account": spawn.account,
       "group": spawn.group,
     ] {
       if let value { add[key] = .string(value) }

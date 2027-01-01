@@ -1271,7 +1271,10 @@ public final class Service {
   func prepared<T>(_ request: Request, origin: RequestOrigin, _ body: () throws -> T) throws -> T {
     let hostRead = try readHost(for: request, origin: origin)
     if hostRead == nil, Service.settles.contains(request.op),
-      let id = try? queue.sync(execute: { try messaged(request) })
+      let id = try? queue.sync(execute: {
+        try requireOnHost(request, origin: origin)
+        return try messaged(request)
+      })
     {
       settle(id)
     }

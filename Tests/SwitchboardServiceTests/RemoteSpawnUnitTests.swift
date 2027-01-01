@@ -324,6 +324,39 @@ private func launcher(_ service: Service, _ facts: BoxFacts, _ id: String) throw
 
   // MARK: new
 
+  /// `spawn` picks the child's host and its parent from one lookup. Two sessions on mini are named `build`, so the
+  /// name finds neither, and one is renamed while git makes the worktree.
+  @Test(.timeLimit(.minutes(2)))
+  func aSpawnWhoseParentsNameBecomesUniqueWhileItRunsTakesNoParent() throws {
+    try withSpawnBench { service, facts, layout in
+      try addParentOnMini(service, facts)
+      service.queue.sync {
+        var twin = service.entries["box"]!.session
+        twin.id = "twin"
+        service.entries["twin"] = Service.Entry(session: twin)
+        for id in ["box", "twin"] { service.entries[id]?.session.name = "build" }
+      }
+      let (ran, gate) = ("\(layout.root)/ran", "\(layout.root)/gate")
+      let hook = "\(layout.macN)/.git/hooks/post-checkout"
+      try FileManager.default.createDirectory(
+        atPath: (hook as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+      try Data("#!/bin/sh\n: > '\(ran)'\nwhile [ ! -e '\(gate)' ]; do /bin/sleep 0.05; done\n".utf8)
+        .write(to: URL(fileURLWithPath: hook))
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook)
+      Thread.detachNewThread {
+        for _ in 0..<1200 where !FileManager.default.fileExists(atPath: ran) { usleep(50_000) }
+        service.queue.sync { service.entries["twin"]?.session.name = "other" }
+        _ = FileManager.default.createFile(atPath: gate, contents: nil)
+      }
+
+      let s = try onLargeStack { try service.spawn(spawnArgs("o/n", "b1", ["parent": "build"])) }
+
+      #expect(FileManager.default.fileExists(atPath: ran), "the worktree was made without the hook")
+      #expect(s.host == nil)
+      #expect(s.parent == nil)
+    }
+  }
+
   /// `sb new` expanded the folder on this Mac, so it is not a folder on the parent's host.
   @Test(.timeLimit(.minutes(2)))
   func newWithAParentOnAHostAndNoHostFailsAndMakesNoFolder() throws {

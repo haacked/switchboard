@@ -1097,6 +1097,35 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
+  /// A `resolve-wait` checks the pane of the session whose claude it can message before the op runs.
+  @Test(.timeLimit(.minutes(1)))
+  func aResolvedWaitWhoseSessionWasRemovedAfterTheCheckReadsNoPaneOfALookalike() throws {
+    let folder = try makeShortTempFolder()
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let (tmux, log) = ("\(folder)/tmux", "\(folder)/log")
+    try Data("#!/bin/sh\necho \"$@\" >> '\(log)'\nexit 1\n".utf8).write(to: URL(fileURLWithPath: tmux))
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmux)
+    let config: [String: JSON] = [
+      "claude": "/usr/bin/true", "tmux": .string(tmux), "sessionNames": ["enabled": false],
+    ]
+    try withHostService(hosts: twoHosts, config: config, sbPath: "/usr/bin/true") { service, _ in
+      service.queue.sync { service.entries["m1"] = Service.Entry(session: session("m1", host: "mini", name: "m")) }
+      var lookalike = Lookalike.localWithTheId.session(of: "m1")
+      lookalike.waits = [Wait(id: "w1", kind: .manual, by: .you, created: 1, then: .notify)]
+      let afterRemoval = Self.afterTheCheck(in: service, remove: ["m1"], add: lookalike)
+
+      let answer = service.handleOnLargeStack(
+        Request(op: "resolve-wait", args: ["session": "m1", "outcome": "it happened"]), origin: .remote(.host("mini")))
+
+      #expect(answer.error?.contains("that session is not on mini") == true, "\(answer.error ?? "")")
+      let before = try afterRemoval()
+      #expect(try service.scopeState() == before)
+      let pane = service.paneName("m1", .claude)
+      let calls = (try? String(contentsOfFile: log, encoding: .utf8)) ?? ""
+      #expect(!calls.contains(pane), "\(calls)")
+    }
+  }
+
   @Test(.timeLimit(.minutes(2)), arguments: m2Requests, Lookalike.allCases)
   private func anOpWhoseOtherSessionWasRemovedAfterTheCheckNeverActsOnALookalike(
     request: (op: String, args: [String: JSON]), lookalike: Lookalike
