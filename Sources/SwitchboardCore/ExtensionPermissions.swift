@@ -96,9 +96,9 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   public var guarded: Bool?
   /// The texts of an error after which sbd forgets a start of a guarded link. nil without one.
   public var refusals: [String]?
-  /// Where an item's link goes, when the manifest writes a part of it. nil for a URL that only the answer gives, and for
-  /// one that `linkSources` holds.
-  public var itemURL: String?
+  /// An item's link and its repository, by the place in the manifest, each when the manifest writes a part of it. nil when
+  /// only the answer gives them. It leaves out a place that `linkSources` holds.
+  public var itemTexts: [String: String]?
 
   /// The SHA-256 of the set, as 64 hex digits. The set holds only what the manifest says, because a change in sbd's own
   /// words would ask every user for the approval again.
@@ -125,6 +125,9 @@ extension ExtensionManifest {
       }
     }
     let defaults = settings.reduce(into: [:]) { $0[$1.key] = $1.defaultValue }
+    let itemTexts = ["item.url": item.url, "item.repo": item.repo]
+      .compactMapValues { $0?.hasTemplate == true ? $0?.text : nil }
+      .filter { linkSources?.values[$0.key] == nil }
     return ExtensionPermissions(
       server: server.url.absoluteString, keyHeader: server.apiKey?.header, reads: reads,
       writes: actions.map {
@@ -140,6 +143,6 @@ extension ExtensionManifest {
       defaults: defaults.nilIfEmpty, hostsMayRead: hostsMayRead ? nil : false,
       startWhen: start.when.map(ExtensionPermissions.Condition.init), startNote: start.note,
       guarded: link?.isGuarded == true ? true : nil, refusals: link?.refusals.nilIfEmpty,
-      itemURL: linkSources?.values["item.url"] == nil ? item.url.flatMap { $0.hasTemplate ? $0.text : nil } : nil)
+      itemTexts: itemTexts.nilIfEmpty)
   }
 }

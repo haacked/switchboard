@@ -56,7 +56,7 @@ A click on Start starts the session on this Mac. With a shared `hogli` devbox in
 - the kind of sign-in: the header that carries the API key, or the `clientId` and `callbackPort` of a sign-in in the browser
 - the name that `sbd` gives the server as its own, the headers that it adds to its requests, and the tool that runs all the other tools, when the manifest sets one of these
 - each tool that `sbd` calls, with its arguments and when it calls it: for which view, for an item's details, for which action and whether the action asks first, or for which event of a session
-- the state that an item needs before it starts or before an action runs, where the page that an action opens comes from, and where an item's link goes, when the manifest writes a part of its URL
+- the state that an item needs before it starts or before an action runs, where the page that an action opens comes from, and an item's link and its repository, when the manifest writes a part of them
 - whether your sessions get the server too, with every tool that it has
 - the first message of a session that starts from an item, and the note that every such message holds
 - the default value of each setting that has one

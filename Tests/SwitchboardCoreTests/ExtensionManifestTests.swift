@@ -1419,6 +1419,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
       .init("a text in place of the item's url", ["item", "url"], writtenURL),
       .init(
         "another text for the item's url", ["item", "url", 1, "text"], "https://other.example.com", in: withWrittenURL),
+      .init("a text in place of the item's repository", ["item", "repo"], ["text": "acme/other"]),
     ] + conditionChanges
 
   /// The keys that say when a start or an action may run, what an action answers, and what every session reads first.
@@ -1510,6 +1511,7 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     .init("a view's title", ["list", "views", 0, "title"], "Still open"),
     .init("an item path", ["item", "title"], "$.headline"),
     .init("the path of the item's url", ["item", "url"], "$.parent.link"),
+    .init("the path of the item's repository", ["item", "repo"], "$.parent.repo"),
     .init("sessionMcp false without a sign-in", ["sessionMcp"], false, in: smallManifest),
     .init("sessionMcp false with an API key", ["sessionMcp"], false),
     .init("sessionMcp false with a browser sign-in", ["sessionMcp"], false, in: oauthManifest),
@@ -1560,11 +1562,13 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(try hash(change.manifest()) == hash(change.base))
   }
 
-  @Test func theLinesShowTheItemsURLThatTheManifestWrites() throws {
-    let lines = try decode(Self.withWrittenURL).permissions.lines
+  @Test func theLinesShowTheItemsLinkAndRepositoryThatTheManifestWrites() throws {
+    let lines = try decode(Self.withWrittenURL.replacing(["item", "repo"], with: ["text": "acme/other"])).permissions
+      .lines
 
     #expect(
       lines.contains { $0.contains("item.url") && $0.contains("https://tickets.example.com/{item.id}") }, "\(lines)")
+    #expect(lines.contains { $0.contains("item.repo") && $0.contains("acme/other") }, "\(lines)")
   }
 
   @Test func theHashStaysForAnotherLayoutOfTheSameFile() throws {
