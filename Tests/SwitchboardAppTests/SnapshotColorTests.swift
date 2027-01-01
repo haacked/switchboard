@@ -277,6 +277,27 @@ struct MultiplyCase: Sendable, CustomTestStringConvertible {
     #expect(try #require(layer.contents) as AnyObject === image)
   }
 
+  /// SwiftUI draws a symbol as a black image whose alpha the window server fills with the layer's color.
+  @MainActor @Test(arguments: [[1, 0, 0, 1], [1, 1, 1, 1]] as [[CGFloat]])
+  func fillsTheAlphaOfASwizzledImage(_ color: [CGFloat]) throws {
+    let black = MultiplyCase.Pixels(
+      bytes: [0, 0, 0, 255, 0, 0, 0, 0], components: 4, alpha: .premultipliedLast, rgb: true)
+    let image = try MultiplyCase.image(black)
+    let layer = CALayer()
+    layer.contents = image
+    layer.setValue("AAAA", forKey: "contentsSwizzle")
+    layer.setValue(
+      CGColor(srgbRed: color[0], green: color[1], blue: color[2], alpha: color[3]), forKey: "contentsMultiplyColor")
+
+    let restore = Snapshot.applyVibrancy(layer)
+
+    let data = try #require((layer.contents as! CGImage).dataProvider?.data) as Data
+    #expect(Array(data[0..<4]) == color.map { UInt8($0 * 255) })
+    #expect(Array(data[4..<8]) == [0, 0, 0, 0])
+    restore()
+    #expect(try #require(layer.contents) as AnyObject === image)
+  }
+
   /// `Snapshot` draws a blended layer with `render(in:)`, which applies the multiply color by itself.
   @MainActor @Test(arguments: MultiplyCase.all)
   func aLayerRendersItsColorOnce(_ multiply: MultiplyCase) throws {

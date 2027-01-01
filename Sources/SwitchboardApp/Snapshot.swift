@@ -503,7 +503,9 @@ enum Snapshot {
 
   /// Every clip view under `view`, each one before the clip views inside it.
   private static func clipViews(in view: NSView) -> [NSClipView] {
-    ((view as? NSClipView).map { [$0] } ?? []) + view.subviews.flatMap(clipViews)
+    // The window keeps the lists that it doesn't show at opacity 0.
+    if view.alphaValue == 0 || view.layer?.opacity == 0 { return [] }
+    return ((view as? NSClipView).map { [$0] } ?? []) + view.subviews.flatMap(clipViews)
   }
 
   /// Draws what `clip` shows into the current context, which holds `view`'s image. A table draws row by row, because
@@ -610,6 +612,14 @@ enum Snapshot {
           layer.contents = image
           restores.append { layer.contents = contents }
         }
+      } else if let image = multiplied(layer), let symbol = symbolView(of: layer), let parent = symbol.superview {
+        let stand = ImageStandIn(image, for: symbol)
+        parent.addSubview(stand, positioned: .above, relativeTo: symbol)
+        symbol.isHidden = true
+        restores.append {
+          stand.removeFromSuperview()
+          symbol.isHidden = false
+        }
       } else if let image = multiplied(layer) {
         let contents = layer.contents
         let color = layer.value(forKey: "contentsMultiplyColor")
@@ -625,6 +635,29 @@ enum Snapshot {
     }
     visit(layer)
     return { restores.reversed().forEach { $0() } }
+  }
+
+  /// The view of a SwiftUI symbol, or nil for another layer. `cacheDisplay` has its private `ImageLayer` draw the image
+  /// that it was made with, so new `contents` change nothing.
+  private static func symbolView(of layer: CALayer) -> NSView? {
+    guard String(describing: type(of: layer)) == "ImageLayer", let view = layer.delegate as? NSView, !view.isHidden
+    else { return nil }
+    return view
+  }
+
+  /// Draws an image where `view` shows its own.
+  private final class ImageStandIn: NSView {
+    private let image: CGImage
+
+    init(_ image: CGImage, for view: NSView) {
+      self.image = image
+      super.init(frame: view.frame)
+      alphaValue = view.alphaValue
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func draw(_ dirtyRect: NSRect) { NSImage(cgImage: image, size: bounds.size).draw(in: bounds) }
   }
 
   /// The 4×5 color matrix of the layer's `vibrantColorMatrix` filter, row by row, or nil when it has none.
@@ -673,10 +706,12 @@ enum Snapshot {
       let color = layer.value(forKey: "contentsMultiplyColor"), CFGetTypeID(color as CFTypeRef) == CGColor.typeID,
       let srgb = CGColorSpace(name: CGColorSpace.sRGB),
       let tint = (color as! CGColor).converted(to: srgb, intent: .defaultIntent, options: nil)?.components,
-      tint.count == 4, tint != [1, 1, 1, 1]
+      tint.count == 4
     else { return nil }
     let image = contents as! CGImage
-    guard image.colorSpace?.model == .monochrome,
+    // With this swizzle the window server reads only the image's alpha.
+    if layer.value(forKey: "contentsSwizzle") as? String == "AAAA" { return filled(image, with: color as! CGColor) }
+    guard tint != [1, 1, 1, 1], image.colorSpace?.model == .monochrome,
       let context = bitmapContext(width: image.width, height: image.height), let data = context.data
     else { return nil }
     context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
