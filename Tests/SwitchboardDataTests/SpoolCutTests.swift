@@ -28,14 +28,21 @@ private func plan(
   }
 }
 
-/// The count of bytes at the start of the spool that sbd may remove when it knows every session of the spool.
+/// The count of bytes that the cut covers when sbd knows every session of the spool.
 private func cut(_ spool: Data, recorded: Set<String>, removed: Set<String> = []) -> Int {
   plan(spool, recorded: recorded, removed: removed).length
 }
 
 /// The file after sbd cut what it may.
 private func after(_ spool: Data, recorded: Set<String>, removed: Set<String> = []) -> Data {
-  spool.dropFirst(cut(spool, recorded: recorded, removed: removed)).asData
+  let cut = plan(spool, recorded: recorded, removed: removed)
+  let lines = wholeLines(spool.prefix(cut.length).asData)
+  return cut.keep.reduce(Data()) { $0 + lines[$1] } + spool.dropFirst(cut.length)
+}
+
+/// Each line that ends in a newline, with its newline.
+private func wholeLines(_ data: Data) -> [Data] {
+  data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).dropLast().map { $0 + text("\n") }
 }
 
 extension Data.SubSequence {
@@ -75,10 +82,25 @@ private let mixed: [(name: String, spool: Data)] = [
   ("a line with CR", line(1) + text("{\"v\":1}\r\n") + line(2)),
 ]
 
+/// A kind of spool line, by what sbd does with it. sbd can't read a `garbage` line.
+private enum Kind: CaseIterable {
+  case recorded, removed, unknown, held, garbage
+
+  var leaves: Bool { self != .held && self != .garbage }
+
+  func line(_ n: Int) -> Data {
+    self == .garbage ? text("garbage \(n)\n") : SwitchboardDataTests.line(n, session: "\(self)")
+  }
+}
+
+/// Every spool of the count of lines, over all the kinds.
+private func spools(of count: Int) -> [[Kind]] {
+  (0..<count).reduce([[]]) { spools, _ in spools.flatMap { spool in Kind.allCases.map { spool + [$0] } } }
+}
+
 /// The spool cut is destructive. sbd removes a spool line only when this sbd recorded that line's id, or the
-/// line's session is one that this sbd removed, and it sets aside a line of a session that it doesn't know. The cut
-/// is the longest prefix of whole lines in which every line meets one of these. Each test asserts the exact bytes
-/// that stay in the file.
+/// line's session is one that this sbd removed, and it sets aside a line of a session that it doesn't know. Every
+/// other line stays where it is. Each test asserts the exact bytes that stay in the file.
 @Suite struct SpoolCutTests {
   // MARK: What is cut
 
@@ -93,24 +115,23 @@ private let mixed: [(name: String, spool: Data)] = [
     #expect(after(spool, recorded: ids(1, 2, 3)) == Data())
   }
 
-  @Test func theCutStopsAtTheFirstLineThatIsNotRecorded() {
-    let spool = line(1) + line(2) + line(3)
-
-    #expect(after(spool, recorded: ids(1, 3)) == line(2) + line(3))
-  }
-
-  /// A recorded line behind one that is not recorded stays. The next reconcile skips it by its id.
-  @Test func aRecordedLineBehindALineThatIsNotRecordedStays() {
+  @Test func theRecordedLinesAroundALineThatIsNotRecordedAreCut() {
     let spool = line(1) + line(2) + line(3) + line(4)
 
-    #expect(after(spool, recorded: ids(1, 3, 4)) == line(2) + line(3) + line(4))
+    #expect(after(spool, recorded: ids(1, 3, 4)) == line(2))
   }
 
-  @Test func aSpoolWhoseFirstLineIsNotRecordedIsNotCut() {
-    let spool = line(1) + line(2)
+  @Test func theLinesThatStayKeepTheirOrder() {
+    let spool = line(4) + line(1) + line(2) + line(3) + line(5)
 
-    #expect(cut(spool, recorded: ids(2)) == 0)
-    #expect(after(spool, recorded: ids(2)) == spool)
+    #expect(after(spool, recorded: ids(1, 3)) == line(4) + line(2) + line(5))
+  }
+
+  /// The shim rewrites nothing behind the last line that leaves.
+  @Test func theCutEndsAtTheLastLineThatLeaves() {
+    let spool = line(1) + line(2) + line(3) + line(4)
+
+    #expect(plan(spool, recorded: ids(2)) == SpoolCut(length: (line(1) + line(2)).count, keep: [0]))
   }
 
   @Test func aSpoolWithNothingRecordedIsNotCut() {
@@ -145,36 +166,30 @@ private let mixed: [(name: String, spool: Data)] = [
     #expect(cut == SpoolCut(length: spool.count, setAside: [0, 1, 4]))
   }
 
-  @Test func aLineThatStaysEndsTheCutBehindAnUnknownSessionsLine() {
+  @Test func aLineThatStaysDoesNotKeepAnUnknownSessionsLines() {
     let spool = line(1, session: "stranger") + line(2) + line(3, session: "stranger")
 
     let cut = plan(spool, recorded: [], unknown: ["stranger"])
 
-    #expect(cut == SpoolCut(length: line(1, session: "stranger").count, setAside: [0]))
-  }
-
-  @Test func aLineThatStaysAheadOfAnUnknownSessionsLineCutsNothing() {
-    let spool = line(1) + line(2, session: "stranger")
-
-    #expect(plan(spool, recorded: [], unknown: ["stranger"]) == SpoolCut())
+    #expect(cut == SpoolCut(length: spool.count, setAside: [0, 2], keep: [1]))
   }
 
   @Test(arguments: unreadable.indices)
-  func anUnreadableLineEndsTheCutBehindAnUnknownSessionsLine(shape: Int) {
+  func anUnreadableLineCountsInTheNumbersOfTheLinesBehindIt(shape: Int) {
     let (name, bad) = unreadable[shape]
-    let first = line(1, session: "stranger")
+    let spool = bad + line(1, session: "stranger") + bad + line(3) + line(4, session: "stranger")
 
-    let cut = plan(first + bad + line(3, session: "stranger"), recorded: [], unknown: ["stranger", "s1"])
+    let cut = plan(spool, recorded: ids(3), unknown: ["stranger", "s1"])
 
-    #expect(cut == SpoolCut(length: first.count, setAside: [0]), "\(name)")
+    #expect(cut == SpoolCut(length: spool.count, setAside: [1, 4], keep: [0, 2]), "\(name)")
   }
 
   /// A removed session's name gives no pass to another session whose name only contains it.
   @Test(arguments: ["gone2", "gon", "GONE", " gone", "gone ", ""])
-  func aSessionWhoseNameOnlyResemblesARemovedOneStopsTheCut(name: String) {
+  func aLineOfASessionWhoseNameOnlyResemblesARemovedOneStays(name: String) {
     let spool = line(1) + line(2, session: name) + line(3)
 
-    #expect(after(spool, recorded: ids(1, 3), removed: ["gone"]) == line(2, session: name) + line(3))
+    #expect(after(spool, recorded: ids(1, 3), removed: ["gone"]) == line(2, session: name))
   }
 
   /// The id decides for a session that sbd holds. A line of a held session whose id is not recorded stays, and so
@@ -182,26 +197,17 @@ private let mixed: [(name: String, spool: Data)] = [
   @Test func aRemovedSessionsLineDoesNotCarryTheLineBehindIt() {
     let spool = line(1, session: "gone") + line(2) + line(3, session: "gone")
 
-    #expect(after(spool, recorded: [], removed: ["gone"]) == line(2) + line(3, session: "gone"))
+    #expect(after(spool, recorded: [], removed: ["gone"]) == line(2))
   }
 
   // MARK: A line that sbd can't read
 
   @Test(arguments: unreadable.indices)
-  func theCutStopsAtAnUnreadableLineAndKeepsItAndEveryLineBehindIt(shape: Int) {
+  func anUnreadableLineStaysAndTheRecordedLinesAroundItAreCut(shape: Int) {
     let (name, bad) = unreadable[shape]
-    let spool = line(1) + bad + line(3)
 
-    #expect(cut(spool, recorded: ids(1, 2, 3), removed: ["s1"]) == line(1).count, "\(name)")
-    #expect(after(spool, recorded: ids(1, 2, 3), removed: ["s1"]) == bad + line(3), "\(name)")
-  }
-
-  @Test(arguments: unreadable.indices)
-  func aSpoolThatStartsWithAnUnreadableLineIsNotCut(shape: Int) {
-    let (name, bad) = unreadable[shape]
-    let spool = bad + line(1) + line(2)
-
-    #expect(cut(spool, recorded: ids(1, 2), removed: ["s1"]) == 0, "\(name)")
+    #expect(after(line(1) + bad + line(3), recorded: ids(1, 2, 3), removed: ["s1"]) == bad, "\(name)")
+    #expect(after(bad + line(1) + line(2), recorded: ids(1, 2), removed: ["s1"]) == bad, "\(name)")
   }
 
   // MARK: A line that the shim is still writing
@@ -229,37 +235,36 @@ private let mixed: [(name: String, spool: Data)] = [
 
   // MARK: The property
 
-  /// Whatever the spool holds, the cut ends on a line boundary, every line in it is one that sbd recorded or that
-  /// belongs to a removed session, and the bytes behind it are untouched.
+  /// Whatever the spool holds, the lines that leave are exactly the ones that sbd recorded or that belong to a
+  /// removed session. Every other byte stays, in its order.
   @Test(arguments: mixed.indices)
-  func everyLineOfTheCutIsRecordedOrOfARemovedSession(shape: Int) {
+  func exactlyTheLinesThatAreRecordedOrOfARemovedSessionLeave(shape: Int) {
     let (name, spool) = mixed[shape]
     let recorded = ids(1, 2, 3)
+    let lines = wholeLines(spool)
+    let stay = lines.filter { bytes in
+      guard let line = Spool.parse(bytes).lines.first else { return true }
+      return !recorded.contains(line.id.text) && line.session != "gone"
+    }
 
-    let n = cut(spool, recorded: recorded, removed: ["gone"])
+    let left = after(spool, recorded: recorded, removed: ["gone"])
 
-    let prefix = spool.prefix(n).asData
-    let parsed = Spool.parse(prefix)
-    #expect(n >= 0 && n <= spool.count, "\(name)")
-    #expect(n == 0 || spool[spool.index(spool.startIndex, offsetBy: n - 1)] == UInt8(ascii: "\n"), "\(name)")
-    #expect(parsed.firstUnreadable == nil, "\(name)")
-    #expect(parsed.complete == n, "\(name)")
-    #expect(parsed.lines.allSatisfy { recorded.contains($0.id.text) || $0.session == "gone" }, "\(name)")
-    #expect(prefix + spool.dropFirst(n).asData == spool, "\(name)")
+    #expect(left == stay.reduce(Data(), +) + spool.dropFirst(lines.reduce(0) { $0 + $1.count }), "\(name)")
   }
 
-  /// The cut is the longest such prefix: the line right behind it, when there is one, is one that sbd may not
-  /// remove.
-  @Test(arguments: mixed.indices)
-  func theLineBehindTheCutIsOneThatSbdMayNotRemove(shape: Int) {
-    let (name, spool) = mixed[shape]
-    let recorded = ids(1, 2, 3)
+  /// Each number counts the lines that sbd can't read.
+  @Test func theCutEndsAtTheLastLineThatLeavesAndNamesEachLineInItThatStays() {
+    for kinds in spools(of: 4) {
+      let lines = kinds.enumerated().map { $1.line($0) }
+      let end = (kinds.lastIndex { $0.leaves } ?? -1) + 1
+      let recorded = Set(kinds.indices.filter { kinds[$0] == .recorded }.map(eventId))
 
-    let n = cut(spool, recorded: recorded, removed: ["gone"])
+      let cut = plan(lines.reduce(Data(), +), recorded: recorded, removed: ["removed"], unknown: ["unknown"])
 
-    let rest = Spool.parse(spool.dropFirst(n).asData)
-    if let next = rest.lines.first, next.bytes.lowerBound == 0 {
-      #expect(!recorded.contains(next.id.text) && next.session != "gone", "\(name): the cut stopped early")
+      let inside = kinds.prefix(end)
+      #expect(cut.length == lines.prefix(end).reduce(0) { $0 + $1.count }, "\(kinds)")
+      #expect(cut.setAside == inside.indices.filter { inside[$0] == .unknown }, "\(kinds)")
+      #expect(cut.keep == inside.indices.filter { !inside[$0].leaves }, "\(kinds)")
     }
   }
 

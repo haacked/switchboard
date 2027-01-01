@@ -35,10 +35,10 @@ private let hostTexts = [
     service.spoolCut(spool, from: host)
   }
 
-  /// The length of a cut that sets nothing aside.
+  /// The length of a cut that takes out every line that it covers and sets nothing aside.
   private func cut(_ service: Service, _ spool: Data, from host: String = "mini") -> Int {
     let cut = plan(service, spool, from: host)
-    #expect(cut.setAside == [])
+    #expect(cut.setAside == [] && cut.keep == [])
     return cut.length
   }
 
@@ -62,7 +62,7 @@ private let hostTexts = [
   /// Ids are recorded once for every host. A line on one host that carries an id which another host's event
   /// recorded was never recorded for this host.
   @Test(.timeLimit(.minutes(1)))
-  func aLineWhoseIdAnotherHostRecordedStopsTheCut() throws {
+  func aLineWhoseIdAnotherHostRecordedStays() throws {
     try withHostService { service, _ in
       try record(service, 1)
       try record(service, 2, host: "other")
@@ -72,7 +72,7 @@ private let hostTexts = [
   }
 
   @Test(.timeLimit(.minutes(1)))
-  func aLineWhoseIdAnotherSessionRecordedStopsTheCut() throws {
+  func aLineWhoseIdAnotherSessionRecordedStays() throws {
     try withHostService { service, _ in
       try record(service, 1)
       try record(service, 2, session: "s2")
@@ -121,8 +121,9 @@ private let hostTexts = [
     try withHostService { service, _ in
       let stranger = line(1, session: "stranger")
 
-      #expect(plan(service, stranger + line(2) + stranger) == SpoolCut(length: stranger.count, setAside: [0]))
-      #expect(plan(service, line(2) + stranger) == SpoolCut())
+      let spool = stranger + line(2) + stranger
+
+      #expect(plan(service, spool) == SpoolCut(length: spool.count, setAside: [0, 2], keep: [1]))
     }
   }
 
@@ -133,7 +134,10 @@ private let hostTexts = [
       elsewhere.host = host
       service.queue.sync { service.entries["elsewhere"] = Service.Entry(session: elsewhere) }
 
-      #expect(plan(service, line(1, session: "elsewhere")) == SpoolCut())
+      try record(service, 2)
+      let spool = line(1, session: "elsewhere") + line(2)
+
+      #expect(plan(service, spool) == SpoolCut(length: spool.count, keep: [0]))
     }
   }
 
@@ -183,7 +187,7 @@ private let hostTexts = [
   /// The store lists the id as removed, and sbd holds a session of that id. The line's event may still be one
   /// that sbd must record, so only its recorded id lets it go.
   @Test(.timeLimit(.minutes(1)))
-  func aLineOfARemovedSessionWhoseIdSbdHoldsAgainStopsTheCut() throws {
+  func aLineOfARemovedSessionWhoseIdSbdHoldsAgainStays() throws {
     try withHostService { service, _ in
       try service.store.recordRemovedHostSession("back", host: "mini")
       service.queue.sync { service.entries["back"] = Service.Entry(session: remoteSession("back")) }

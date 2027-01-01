@@ -73,16 +73,24 @@ public enum SpoolLineFate: Sendable {
   case remove
   /// The host moves the line to a file beside the spool.
   case setAside
-  /// The line and every line behind it stay in the spool.
+  /// The line stays in the spool.
   case stay
 }
 
-/// The start of a spool that sbd takes out of it.
+/// The start of a spool, and which of its lines sbd takes out.
 public struct SpoolCut: Equatable, Sendable {
-  /// The count of bytes, which ends at the end of a line.
+  /// The count of bytes, which ends at the end of the last line that sbd takes out. It is 0 when every line stays.
   public var length = 0
-  /// The zero-based numbers of the lines to set aside, lowest first. sbd removes the cut's other lines.
+  /// The zero-based numbers of the lines to set aside, lowest first.
   public var setAside: [Int] = []
+  /// The zero-based numbers of the lines that stay, lowest first. sbd removes each line in neither list.
+  public var keep: [Int] = []
+
+  /// The lines of the spool that the cut leaves in it, where `lines` is what `Spool.parse` returned for that spool.
+  public func staying(_ lines: [SpoolLine]) -> [SpoolLine] {
+    let keep = Set(keep)
+    return lines.filter { $0.bytes.lowerBound >= length || keep.contains($0.number) }
+  }
 }
 
 public enum Spool {
@@ -111,20 +119,18 @@ public enum Spool {
     return (lines, firstUnreadable, start)
   }
 
-  /// The start of a spool that sbd may take out of it, where `lines` is what `parse` returned for that spool. It is
-  /// the longest run of whole spool lines from the first byte in which no line's fate is `.stay`. The run ends
-  /// before a line that is not a spool line, and before a last line that has no newline yet.
+  /// The cut of a spool, where `lines` is what `parse` returned for that spool. A line stays when its fate is `.stay`
+  /// or when it is not a spool line. A last line that has no newline yet is behind the cut.
   public static func cut(_ lines: [SpoolLine], fate: (SpoolLine) -> SpoolLineFate) -> SpoolCut {
     var cut = SpoolCut()
+    var covered = 0
     for line in lines {
-      // `lines` leaves out a line that is not a spool line, so a line that starts later than the cut's end follows
-      // one.
-      guard line.bytes.lowerBound == cut.length else { return cut }
-      switch fate(line) {
-      case .stay: return cut
-      case .setAside: cut.setAside.append(line.number)
-      case .remove: break
-      }
+      let fate = fate(line)
+      if fate == .stay { continue }
+      // `lines` leaves out a line that is not a spool line, so this range holds its number too.
+      cut.keep += covered..<line.number
+      if fate == .setAside { cut.setAside.append(line.number) }
+      covered = line.number + 1
       cut.length = line.bytes.upperBound
     }
     return cut

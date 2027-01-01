@@ -23,9 +23,8 @@ private let unreadable: [(name: String, bytes: Data)] = [
 ]
 
 /// `sb-shim spool-drop <bytes> <sha256>`, the destructive half of the spool cut. It takes the spool lock, checks
-/// that the file still starts with bytes of that hash, and rewrites the file without them. It refuses, and removes
-/// nothing, on a mismatch, an unreadable line inside the prefix, or any error. Each test asserts the exact bytes
-/// of the file afterwards.
+/// that the file still starts with bytes of that hash, and rewrites the file without them. It keeps a line that it can't read. It
+/// refuses, and removes nothing, on a mismatch or any error. Each test asserts the exact bytes of the file afterwards.
 @Suite struct SpoolDropTests {
   // MARK: The drop
 
@@ -186,7 +185,7 @@ private let unreadable: [(name: String, bytes: Data)] = [
     }
   }
 
-  // MARK: The prefix must be whole spool lines
+  // MARK: The prefix must be whole lines
 
   @Test(.timeLimit(.minutes(1)))
   func aZeroByteDropLeavesTheFileAsItWas() throws {
@@ -215,9 +214,10 @@ private let unreadable: [(name: String, bytes: Data)] = [
     }
   }
 
-  /// The hash is right, and the prefix holds a line that is not a spool line. sbd never recorded such a line.
+  /// The hash is right, and the prefix holds a line that is not a spool line. sbd never recorded such a line, so it
+  /// stays although sbd did not say so.
   @Test(.timeLimit(.minutes(1)), arguments: unreadable.indices)
-  func aPrefixThatHoldsAnUnreadableLineRemovesNothing(shape: Int) throws {
+  func anUnreadableLineOfThePrefixStaysAndTheShimNamesIt(shape: Int) throws {
     try withDropBench { b in
       let (name, bad) = unreadable[shape]
       let all = spoolLine(1) + bad + spoolLine(3)
@@ -225,8 +225,9 @@ private let unreadable: [(name: String, bytes: Data)] = [
 
       let r = try b.drop(spoolLine(1) + bad)
 
-      #expect(r.status != 0, "\(name)")
-      #expect(b.spool == all, "\(name)")
+      #expect(r.status == 0, "\(name): \(r.stderr)")
+      #expect(r.stdout == "[1]", "\(name)")
+      #expect(b.spool == bad + spoolLine(3), "\(name)")
     }
   }
 
@@ -241,15 +242,16 @@ private let unreadable: [(name: String, bytes: Data)] = [
       "{\"v\":1,\"id\":\"01700000000000000002-4242-0002\",\"session\":\"s1\",\"payload\":[]}\n",
       "{\"v\":1,\"id\":\"٠١٧٠٠٠٠٠٠٠٠٠٠٠٠٠٠٠٠٠٠٢-4242-0002\",\"session\":\"s1\",\"payload\":{}}\n",
     ])
-  func aPrefixThatHoldsALineThatOnlyALooseReaderTakesRemovesNothing(bad: String) throws {
+  func aLineThatOnlyALooseReaderTakesStaysAndTheShimNamesIt(bad: String) throws {
     try withDropBench { b in
       let all = spoolLine(1) + Data(bad.utf8) + spoolLine(3)
       try b.write(all)
 
       let r = try b.drop(spoolLine(1) + Data(bad.utf8))
 
-      #expect(r.status != 0, "\(bad)")
-      #expect(b.spool == all, "\(bad)")
+      #expect(r.status == 0, "\(bad): \(r.stderr)")
+      #expect(r.stdout == "[1]", "\(bad)")
+      #expect(b.spool == Data(bad.utf8) + spoolLine(3), "\(bad)")
     }
   }
 

@@ -476,10 +476,10 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     #expect(try !String(contentsOfFile: sbd.home.log, encoding: .utf8).contains("moved the 1 spool lines to"))
   }
 
-  /// A line that sbd did not record, of a session that it holds or that sbd can't read, stops the cut. It stays, and
-  /// so does every line behind it.
-  @Test(arguments: ["garbage", "local", "other-kind"])
-  func aSpoolLineThatSbdDoesNotRecordStaysInTheSpoolWithEveryLineBehindIt(shape: String) throws {
+  /// A line that sbd did not record, of a session that it holds or that sbd can't read, stays. So does a recorded line
+  /// that only sbd's reader takes. The cut removes the recorded line behind it.
+  @Test(arguments: ["garbage", "local", "other-kind", "trailing-comma"])
+  func aSpoolLineThatHasToStayDoesNotKeepTheRecordedLineBehindIt(shape: String) throws {
     let sbd = try Instance.remote()
     let local = try sbd.new()
     let s = try idle(sbd)
@@ -496,6 +496,10 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
       switch shape {
       case "garbage": "not a spool line \(forged)\n"
       case "local": spoolLine(session: local.id, payload: Instance.probePayload(forged))
+      case "trailing-comma":
+        String(
+          decoding: looseLine(id: Instance.eventId(ns: Instance.clockNs()), session: s.id, marker: forged),
+          as: UTF8.self)
       // A kind that only sbd records, under a session of this host.
       default:
         spoolLine(
@@ -507,15 +511,17 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     try handle.close()
     try sbd.spoolProbe(behind, session: s.id)
     let localBefore = try sbd.events(local.id)
+    // Foundation's reader on Linux can refuse the trailing comma, and the line is then one that sbd can't read.
+    let recorded = shape == "trailing-comma" && !Spool.parse(Data(bad.utf8)).lines.isEmpty ? 1 : 0
 
     try reconnect(sbd, s, after: mark)
     _ = try sbd.settledEvents()
 
     let spool = String(decoding: sbd.boxSpoolData, as: UTF8.self)
-    #expect(spool.hasPrefix(bad), "the spool no longer starts with the line that sbd did not record")
-    #expect(sbd.boxSpoolProbes(behind).count == 1, "the cut removed a line behind one that it may not remove")
+    #expect(spool.hasPrefix(bad), "the spool no longer starts with the line that has to stay")
+    #expect(sbd.boxSpoolProbes(behind).isEmpty, "the cut left a recorded line behind the one that has to stay")
     #expect(try sbd.probes(behind).count == 1)
-    #expect(try sbd.allEvents().filter { $0.data.text.contains(forged) }.isEmpty, "sbd recorded the forged line")
+    #expect(try sbd.allEvents().filter { $0.data.text.contains(forged) }.count == recorded)
     #expect(try sbd.events(local.id) == localBefore)
 
     // The line is still there at the next reconcile, which records nothing twice.
@@ -525,7 +531,7 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     _ = try sbd.settledEvents()
     #expect(try sbd.probes(behind).count == 1)
     #expect(String(decoding: sbd.boxSpoolData, as: UTF8.self).hasPrefix(bad))
-    #expect(try sbd.allEvents().filter { $0.data.text.contains(forged) }.isEmpty)
+    #expect(try sbd.allEvents().filter { $0.data.text.contains(forged) }.count == recorded)
   }
 
   // MARK: A reconcile cut short
@@ -835,6 +841,11 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
     return Data((line.text + "\n").utf8)
   }
 
+  /// A probe's line with a comma behind the last field. sbd's JSON reader takes it, and the shim's Python refuses it.
+  private func looseLine(id: String, session: String, marker: String) -> Data {
+    spoolLine(id: id, session: session, marker: marker).dropLast(2) + Data(",}\n".utf8)
+  }
+
   /// Appends a probe's line to the box's spool, as the shim does before it sends the hook.
   private func appendSpoolLine(_ sbd: Instance, id: String, session: String, marker: String) throws {
     try (sbd.boxSpoolData + spoolLine(id: id, session: session, marker: marker))
@@ -872,6 +883,33 @@ private let linkKinds: Set<String> = ["link_down", "link_up", "reconciled"]
 
     #expect(try sbd.probes(marker).count == 1)
     #expect(sbd.boxSpoolProbes(marker).isEmpty, "the reconcile did not cut the line")
+  }
+
+  /// sbd records the line and the shim can't read it, so it stays behind a cut that worked. The prune keeps its id.
+  @Test func aRecordedLineThatTheShimCantReadIsNotRecordedAgainAfterAPrune() throws {
+    let sbd = try Instance.remote(config: Self.dayIdleStop)
+    let s = try idle(sbd)
+    let mark = try sbd.lastEventId(s.id)
+    try drop(sbd, s, after: mark)
+    let (odd, behind) = ("odd-\(UUID().uuidString)", "behind-\(UUID().uuidString)")
+    let bad = looseLine(id: twoDaysOld(), session: s.id, marker: odd)
+    guard !Spool.parse(bad).lines.isEmpty else { return }
+    try (bad + sbd.boxSpoolData).write(to: URL(fileURLWithPath: sbd.boxSpool))
+    try sbd.spoolProbe(behind, session: s.id)
+
+    try reconnect(sbd, s, after: mark)
+    _ = try sbd.settledEvents()
+    try #require(sbd.boxSpoolProbes(behind).isEmpty, "the shim cut nothing")
+    try #require(sbd.boxSpoolData.starts(with: bad))
+    try #require(try sbd.probes(odd).count == 1)
+
+    try prune(sbd)
+    let again = try sbd.lastEventId(s.id)
+    try drop(sbd, s, after: again)
+    try reconnect(sbd, s, after: again)
+    _ = try sbd.settledEvents()
+
+    #expect(try sbd.probes(odd).count == 1)
   }
 
   /// The shim refuses the cut because the spool changed after the read. Every line that the read held stays in

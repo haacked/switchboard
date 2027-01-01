@@ -4,8 +4,6 @@ import Testing
 @testable import SwitchboardCore
 @testable import SwitchboardService
 
-private func joined(_ lines: [Data]) -> Data { lines.reduce(into: Data()) { $0.append($1) } }
-
 /// A prefix of about 8 MB. Every second line is numbered, so the shim also appends several MB.
 private struct LargeSpool {
   let prefix: Data
@@ -39,14 +37,14 @@ extension DropBench {
     return lstat(path, &info) == 0 ? Int(info.st_size) : 0
   }
 
-  /// The shim's arguments and stdin that sbd sends for the prefix and the numbers of the lines to set aside.
-  func request(_ prefix: Data, setAside numbers: [Int]) -> (arguments: [String], input: Data?) {
-    BoxShim.drop(SpoolCut(length: prefix.count, setAside: numbers), digest: spoolDigest(prefix))
+  /// The shim's arguments and stdin that sbd sends for the prefix and the numbers of the lines.
+  func request(_ prefix: Data, setAside numbers: [Int], keep: [Int] = []) -> (arguments: [String], input: Data?) {
+    BoxShim.drop(SpoolCut(length: prefix.count, setAside: numbers, keep: keep), digest: spoolDigest(prefix))
   }
 
   /// Runs the drop that sbd sends for the prefix and the numbers.
-  func drop(_ prefix: Data, setAside numbers: [Int]) throws -> CommandResult {
-    let request = self.request(prefix, setAside: numbers)
+  func drop(_ prefix: Data, setAside numbers: [Int], keep: [Int] = []) throws -> CommandResult {
+    let request = self.request(prefix, setAside: numbers, keep: keep)
     return try runCommand(python, [shim] + request.arguments, env: environment, input: request.input, timeout: 30)
   }
 
@@ -61,7 +59,7 @@ extension DropBench {
 }
 
 /// The shim ended on its own with a failure. A shim that hangs also gets a nonzero status, from the timeout's signal.
-private func expectRefused(_ r: CommandResult, _ name: String = "", sourceLocation: SourceLocation = #_sourceLocation) {
+func expectRefused(_ r: CommandResult, _ name: String = "", sourceLocation: SourceLocation = #_sourceLocation) {
   #expect(!r.timedOut, "the shim hung: \(name)", sourceLocation: sourceLocation)
   #expect(r.status != 0, "the shim accepted: \(name)", sourceLocation: sourceLocation)
 }
@@ -121,7 +119,7 @@ private let badLists = [
   BadList("2", "[1,1]"), BadList("2", "[1,0]"),
 ]
 
-/// `sb-shim spool-drop <count> <sha256> <n>`, which also moves the lines that stdin numbers to `spool-unknown.jsonl`.
+/// `sb-shim spool-drop <count> <sha256> <n> 0`, which also moves the lines that stdin numbers to `spool-unknown.jsonl`.
 /// It appends them there before it cuts the spool, so a kill can leave a line in both files and never in neither. Each
 /// test asserts the exact bytes of both files afterwards.
 @Suite struct SpoolSetAsideTests {
@@ -372,48 +370,54 @@ private let badLists = [
   @Test(.timeLimit(.minutes(1)), arguments: badLists)
   func aListThatDoesNotNumberNLinesOfThePrefixInOrderChangesNeitherFile(bad: BadList) throws {
     try expectRefusal(
-      bad.testDescription, arguments: [String(covered.count), spoolDigest(covered), bad.n], input: bad.input)
+      bad.testDescription, arguments: [String(covered.count), spoolDigest(covered), bad.n, "0"], input: bad.input)
   }
 
   @Test(.timeLimit(.minutes(1)), arguments: ["", "-1", "1.0", "١", "--force"])
   func aCountOfLinesThatIsNotANumberChangesNeitherFile(n: String) throws {
-    try expectRefusal("n '\(n)'", arguments: [String(covered.count), spoolDigest(covered), n], input: Data("[1]".utf8))
+    try expectRefusal(
+      "n '\(n)'", arguments: [String(covered.count), spoolDigest(covered), n, "0"], input: Data("[1]".utf8))
   }
 
   @Test(.timeLimit(.minutes(1)))
-  func aFourthArgumentChangesNeitherFile() throws {
-    try expectRefusal(
-      "a fourth argument", arguments: [String(covered.count), spoolDigest(covered), "1", "1"], input: Data("[1]".utf8))
+  func anotherCountOfArgumentsChangesNeitherFile() throws {
+    for counts in [["1"], ["1", "0", "0"]] {
+      try expectRefusal(
+        "\(counts)", arguments: [String(covered.count), spoolDigest(covered)] + counts, input: Data("[1]".utf8))
+    }
   }
 
-  // MARK: A prefix that the shim refuses
+  // MARK: A prefix that the shim refuses, or that holds a line that it can't read
 
   @Test(.timeLimit(.minutes(1)))
   func aHashOfOtherBytesChangesNeitherFile() throws {
     try expectRefusal(
-      "a hash of other bytes", arguments: [String(covered.count), spoolDigest(behind), "1"], input: Data("[1]".utf8))
+      "a hash of other bytes", arguments: [String(covered.count), spoolDigest(behind), "1", "0"],
+      input: Data("[1]".utf8))
   }
 
   @Test(.timeLimit(.minutes(1)))
   func aPrefixThatEndsInsideALineChangesNeitherFile() throws {
     let cut = Data(covered.dropLast(5))
     try expectRefusal(
-      "a prefix that ends inside a line", arguments: [String(cut.count), spoolDigest(cut), "1"], input: Data("[0]".utf8)
+      "a prefix that ends inside a line", arguments: [String(cut.count), spoolDigest(cut), "1", "0"],
+      input: Data("[0]".utf8)
     )
   }
 
   /// The number names the line that is not a spool line, or the line before it.
   @Test(.timeLimit(.minutes(1)), arguments: [0, 1])
-  func aPrefixThatHoldsAnUnreadableLineChangesNeitherFile(number: Int) throws {
+  func anUnreadableLineOfThePrefixStaysInTheSpoolAlsoWhenItIsNumbered(number: Int) throws {
     try withDropBench { b in
       let prefix = spoolLine(0) + Data("not json\n".utf8)
       try b.write(prefix + behind, to: b.spoolPath)
 
       let r = try b.drop(prefix, setAside: [number])
 
-      expectRefused(r)
-      #expect(b.spool == prefix + behind)
-      #expect(b.type(b.asidePath) == nil)
+      #expect(r.status == 0, "\(r.stderr)")
+      #expect(r.stdout == "[1]")
+      #expect(b.spool == Data("not json\n".utf8) + behind)
+      #expect(b.aside == (number == 0 ? spoolLine(0) : nil))
     }
   }
 

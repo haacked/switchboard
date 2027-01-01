@@ -8,10 +8,11 @@ enum BoxShim {
   /// `$SB_HOME/spool.jsonl` under a lock, and sends it to `$SB_HOME/sbd.sock`, the far end of the forward to
   /// sbd. It prints sbd's answer only for a hook that waits, which is the rule of `HostHook.waits`. It exits 0
   /// and prints nothing on any failure, because Claude Code shows a failed hook in the conversation.
-  /// `sb-shim spool-drop <count> <sha256> [<n>]` is the spool cut. It exits 0 only after it removed exactly the
-  /// first `count` bytes of the spool and, with `n`, appended to `unknownSpool` the `n` lines whose zero-based numbers
-  /// stdin holds as a JSON array. It prints an error that stops it on stderr. See `spool_drop` for what it checks
-  /// first.
+  /// `sb-shim spool-drop <count> <sha256> [<n> <k>]` is the spool cut. It takes the lines out of the first `count`
+  /// bytes of the spool. With `n` and `k`, stdin holds one JSON array of zero-based line numbers: `n` lines to append to
+  /// `unknownSpool`, and then `k` lines that stay. A line that should leave also stays when the shim can't read it as
+  /// a spool line. It exits 0 only when the cut is done, and prints the numbers of those unreadable lines as a JSON
+  /// array. It prints an error that stops it on stderr. See `spool_drop` for what it checks first.
   /// `sb-shim cli <argv…>` sends the argv in one `cli` request to `$SB_HOME/sbd.sock`, writes the bytes of the
   /// answer's two streams, and exits with its status. It reads stdin only for `summary set`, the one command
   /// that reads stdin and runs through a host. It never spools. It exits 1 with the reason on stderr when it
@@ -129,7 +130,7 @@ enum BoxShim {
         """Whether the bytes of one line, without the newline, are a spool line."""
         try:
             fields = json.loads(raw.decode("utf-8"))
-        except ValueError:
+        except (ValueError, RecursionError):
             return False
         if not isinstance(fields, dict) or isinstance(fields.get("v"), bool) or fields.get("v") != 1:
             return False
@@ -139,14 +140,20 @@ enum BoxShim {
         return isinstance(fields.get("session"), str) and isinstance(fields.get("payload"), dict)
 
 
-    def lines_aside(count):
-        """The <count> line numbers that stdin holds as a JSON array, lowest first, or None for anything else."""
+    def line_numbers(aside, keep):
+        """The <aside> line numbers and the <keep> line numbers behind them that stdin holds as one JSON array.
+
+        It returns two lists, each lowest first and with no number of the other, or None for anything else.
+        """
         numbers = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-        if not isinstance(numbers, list) or len(numbers) != count:
+        if not isinstance(numbers, list) or len(numbers) != aside + keep:
             return None
         if not all(type(number) is int and number >= 0 for number in numbers):
             return None
-        return numbers if all(a < b for a, b in zip(numbers, numbers[1:])) else None
+        lists = numbers[:aside], numbers[aside:]
+        if len(set(numbers)) != len(numbers) or any(part != sorted(part) for part in lists):
+            return None
+        return lists
 
 
     def set_aside(home, lines):
@@ -192,8 +199,8 @@ enum BoxShim {
             os.close(fd)
 
 
-    def write_rest(source, rest):
-        """Writes what is left to read of the source to a new file at <rest> and syncs it."""
+    def write_rest(kept, source, rest):
+        """Writes the kept bytes and what is left to read of the source to a new file at <rest> and syncs it."""
         # A drop that ended early can leave this file. A link at this name must not be written through.
         try:
             os.unlink(rest)
@@ -201,70 +208,78 @@ enum BoxShim {
             pass
         fd = os.open(rest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
         try:
-            while True:
-                block = source.read(1 << 20)
-                if not block:
-                    break
-                while block:
-                    block = block[os.write(fd, block):]
+            block = kept or source.read(1 << 20)
+            while block:
+                block = block[os.write(fd, block):] or source.read(1 << 20)
             os.fsync(fd)
         finally:
             os.close(fd)
 
 
     def spool_drop(arguments):
-        """Removes the first <count> bytes of the spool and returns True, or removes nothing and returns False.
+        """Takes lines out of the first <count> bytes of the spool, or changes nothing and returns None.
 
-        It removes them only when the spool's folder is a folder and not a link, and when, under the spool lock,
-        the file starts with <count> bytes whose SHA-256 is <digest> and those bytes are whole spool lines. The
-        file is replaced in one rename, so a drop that ends early leaves the file from before or the file without
-        the bytes. A third argument is the count of lines to set aside, whose zero-based numbers stdin holds as a
-        JSON array. Those lines are in spool-unknown.jsonl, which is synced with its folder, before the rename. A
-        drop that fails removes the file that it staged for the rename. A drop that fails after it synced the lines,
-        or that is killed, can leave them in both files, and the next drop then appends them again. A drop that is
+        It returns the numbers of the lines that should leave and that stay, because spool_line can't read them. It
+        takes lines out only when the spool's folder is a folder and not a link, and when, under the spool lock, the
+        file starts with <count> bytes whose SHA-256 is <digest> and those bytes are whole lines. A third argument is
+        the count of lines to set aside, and a fourth the count of lines that stay, which can hold any bytes. stdin
+        holds their zero-based numbers, as line_numbers reads them. The lines that stay keep their bytes and their
+        order, ahead of the rest of the file. The file is replaced in one rename, so a drop that ends early leaves
+        the file from before or the file without the lines. When every line stays, the file is not replaced. The
+        lines to set aside are in spool-unknown.jsonl, which is synced with its folder, before the rename. A drop
+        that fails removes the file that it staged for the rename. A drop that fails after it synced the lines, or
+        that is killed, can leave them in both files, and the next drop then appends them again. A drop that is
         killed can also leave the staged file.
         """
-        if len(arguments) not in (2, 3):
-            return False
+        if len(arguments) not in (2, 4):
+            return None
         count, digest = arguments[:2]
-        numbers = []
-        if len(arguments) == 3:
-            if not re.fullmatch(r"[0-9]{1,18}", arguments[2]):
-                return False
-            numbers = lines_aside(int(arguments[2]))
-            if numbers is None:
-                return False
+        aside, keep = [], []
+        if len(arguments) == 4:
+            if not all(re.fullmatch(r"[0-9]{1,18}", argument) for argument in arguments[2:]):
+                return None
+            lists = line_numbers(int(arguments[2]), int(arguments[3]))
+            if lists is None:
+                return None
+            aside, keep = lists
         if not re.fullmatch(r"[0-9]{1,18}", count) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-            return False
+            return None
         count = int(count)
         home = os.environ.get("SB_HOME") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         # A link at the folder would move the rewrite and the rename into the folder that it leads to.
         if os.path.islink(home) or not os.path.isdir(home):
-            return False
+            return None
         path = os.path.join(home, "spool.jsonl")
         if not os.path.isfile(path):
-            return False
+            return None
         lock = os.open(os.path.join(home, "spool.lock"), os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
             with open(path, "rb") as source:
                 head = source.read(count)
                 if len(head) != count or hashlib.sha256(head).hexdigest() != digest:
-                    return False
+                    return None
                 if count == 0:
-                    return not numbers
+                    return None if aside or keep else []
+                if not head.endswith(b"\n"):
+                    return None
                 lines = head[:-1].split(b"\n")
-                if not head.endswith(b"\n") or not all(spool_line(raw) for raw in lines):
-                    return False
-                if numbers and numbers[-1] >= len(lines):
-                    return False
-                aside = [lines[number] for number in numbers]
+                del head
+                if any(number >= len(lines) for number in aside + keep):
+                    return None
+                stay = set(keep)
+                unread = [number for number, raw in enumerate(lines) if number not in stay and not spool_line(raw)]
+                stay.update(unread)
+                if len(stay) == len(lines):
+                    return unread
+                kept = b"".join(lines[number] + b"\n" for number in sorted(stay))
+                moved = [lines[number] for number in aside if number not in stay]
                 del lines
                 rest = path + ".drop"
                 try:
-                    write_rest(source, rest)
-                    if aside:
-                        set_aside(home, aside)
+                    write_rest(kept, source, rest)
+                    if moved:
+                        set_aside(home, moved)
                     # A hook opens the spool by its name after it takes the lock, so the next hook appends to this
                     # file.
                     os.replace(rest, path)
@@ -274,7 +289,7 @@ enum BoxShim {
                     except OSError:
                         pass
                     raise
-            return True
+            return unread
         finally:
             os.close(lock)
 
@@ -533,8 +548,12 @@ enum BoxShim {
         try:
             if sys.argv[1:] == ["hook"]:
                 hook()
-            elif drops and spool_drop(sys.argv[2:]):
-                status = 0
+            elif drops:
+                unread = spool_drop(sys.argv[2:])
+                if unread is not None:
+                    sys.stdout.write(json.dumps(unread))
+                    sys.stdout.flush()
+                    status = 0
         except BaseException as error:
             # Claude Code shows a failed hook in the conversation, so only the drop prints its error.
             if drops:
@@ -551,13 +570,13 @@ enum BoxShim {
   /// never reads it.
   static let unknownSpool = "spool-unknown.jsonl"
 
-  /// The shim's arguments and stdin for a cut whose bytes have the digest. A cut that sets lines aside names their
-  /// count in the arguments, so the shim refuses when stdin doesn't hold their numbers.
+  /// The shim's arguments and stdin for a cut whose bytes have the digest. A cut that sets lines aside or keeps lines
+  /// names the counts in the arguments, so the shim refuses when stdin doesn't hold their numbers.
   static func drop(_ cut: SpoolCut, digest: String) -> (arguments: [String], input: Data?) {
     let arguments = ["spool-drop", String(cut.length), digest]
-    guard !cut.setAside.isEmpty else { return (arguments, nil) }
-    let numbers = cut.setAside.map(String.init).joined(separator: ",")
-    return (arguments + [String(cut.setAside.count)], Data("[\(numbers)]".utf8))
+    guard !cut.setAside.isEmpty || !cut.keep.isEmpty else { return (arguments, nil) }
+    let numbers = (cut.setAside + cut.keep).map(String.init).joined(separator: ",")
+    return (arguments + [String(cut.setAside.count), String(cut.keep.count)], Data("[\(numbers)]".utf8))
   }
 
   /// The text of the host's `claude-settings.json`: the events and timeouts of this Mac's settings, with each

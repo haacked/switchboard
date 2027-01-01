@@ -598,7 +598,7 @@ public final class Store {
 
   /// Removes the host's recorded ids whose clock is more than `hostEventKeepNs` behind the host's newest id.
   /// It also keeps every id whose clock is within that time of `nowNs`, so one id with a clock far ahead
-  /// removes nothing that is recent. It removes no id at or above `floor`, the lowest recorded id whose line may
+  /// removes nothing that is recent. It removes no id at or above `floor`, the lowest id whose line may
   /// still be in the host's spool: a line that stays in the spool is read again on each reconnect, and only its
   /// recorded id stops sbd from recording it twice.
   public func pruneHostEvents(host: String, nowNs: UInt64, keeping floor: HostEventID? = nil) throws {

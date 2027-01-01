@@ -22,6 +22,8 @@ func spoolLine(_ n: Int, session: String = "s1", padding: Int = 0) -> Data {
   return Data((fields.text + "\n").utf8)
 }
 
+func joined(_ lines: [Data]) -> Data { lines.reduce(into: Data()) { $0.append($1) } }
+
 /// A folder that stands in for a host's home, with the shim that sbd writes in `.sb/bin/sb-shim` and a spool in
 /// `.sb/spool.jsonl`. HOME, SB_HOME, and the shim's own folder all lead to the same `.sb`.
 final class DropBench {
