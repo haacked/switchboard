@@ -624,8 +624,10 @@ public struct ClaudeTranscript: Conversation {
     }
   }
 
-  public func skillListing(from offset: UInt64?, into state: inout SkillListing.State) -> Bool {
-    SkillListing.read(path, from: offset, into: &state, on: machine)
+  public func skillListing(
+    from offset: UInt64?, into state: inout SkillListing.State, saved: SkillListing.SavedWalk?
+  ) -> Bool {
+    SkillListing.read(path, from: offset, into: &state, on: machine, saved: saved)
   }
 
   /// The PR of the last PR link in the bytes from `offset` on, and the number of bytes up to the end of the last

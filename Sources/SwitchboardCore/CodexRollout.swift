@@ -334,7 +334,9 @@ extension CodexRollout {
   }
 
   /// Codex lists no skills in its rollout, so the state stays as it is.
-  public func skillListing(from offset: UInt64?, into state: inout SkillListing.State) -> Bool { true }
+  public func skillListing(
+    from offset: UInt64?, into state: inout SkillListing.State, saved: SkillListing.SavedWalk?
+  ) -> Bool { true }
 
   /// One rollout line's type, payload, and time.
   private struct Line {
