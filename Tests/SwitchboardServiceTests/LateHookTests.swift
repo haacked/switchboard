@@ -12,6 +12,7 @@ private let id = "s1"
   /// A session on the host mini. Every clock below counts ms from `start`.
   private struct Bench {
     let service: Service
+    let home: Home
     let start = nowMs() - 600_000
 
     /// Applies a hook that claude ran `clock` ms after `start`, and returns whether sbd recorded it.
@@ -40,6 +41,17 @@ private let id = "s1"
 
     func idle() { record("idle") }
 
+    /// Reads a transcript whose last reply claude wrote `clock` ms after `start`.
+    func applyTail(_ reply: String, clock: Int64) {
+      let tail = TranscriptTail(lastReply: reply, lastReplyAt: start + clock, lastActivity: nowMs() + 60_000)
+      service.queue.sync { service.applyTail(tail, to: id, offset: 0) }
+    }
+
+    /// What a restarted sbd reads from the log.
+    func replayed() throws -> SessionFacts {
+      try onQueue(service) { try service.replayedLog(try #require(service.entries[id]).session).facts }
+    }
+
     func facts() throws -> SessionFacts { try #require(service.queue.sync { service.entries[id]?.facts }) }
 
     func events(_ kind: String) throws -> [Event] {
@@ -57,10 +69,10 @@ private let id = "s1"
   }
 
   private func withSession(_ body: (Bench) throws -> Void) throws {
-    try withHostService { service, _ in
+    try withHostService { service, home in
       let s = remoteSession(id)
       try service.store.save(s)
-      let b = Bench(service: service)
+      let b = Bench(service: service, home: home)
       service.queue.sync { service.entries[id] = Service.Entry(session: s) }
       try b.hook("SessionStart", ["source": "startup"], clock: -1_000)
       try body(b)
@@ -158,26 +170,57 @@ private let id = "s1"
       #expect(!facts.turnRunning)
       #expect(facts.openPermission == nil)
       #expect(facts.cards.isEmpty)
+      let replayed = try b.replayed()
+      #expect(!replayed.turnRunning)
+      #expect(replayed.cards.isEmpty)
+      // One ended the report's turn, and the other is the newer turn's own end.
+      #expect(try b.events("idle").count == (end == .idle ? 2 : 1))
     }
   }
 
-  /// The late Stop is the only record of its reply, and the transcript still ends with it.
-  @Test(arguments: [("The job finished.", true), ("Yes, it is ready.", false)])
-  func theTranscriptsTextCountsUnlessALateStopCarriedIt(_ text: String, _ awaitsReply: Bool) throws {
+  /// What sbd recorded of the older turn's end before it read the transcript.
+  enum OlderEnd: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case stop, failure, nothing
+  }
+
+  /// The transcript still ends with the older turn's text when the newer turn wrote none.
+  @Test(arguments: OlderEnd.allCases, [(5_000, true), (35_000, false)] as [(Int64, Bool)])
+  func theTranscriptsTextCountsOnlyWhenItWasWrittenAfterThePrompt(
+    _ end: OlderEnd, _ written: (clock: Int64, awaitsReply: Bool)
+  ) throws {
     try withSession { b in
       try b.askThenReportThenFollowUp()
-      try b.stop("The job finished.\n", "report", clock: 5_000)
+      switch end {
+      case .stop: try b.stop("Done.", "report", clock: 5_000)
+      case .failure:
+        try b.hook(
+          "StopFailure", ["error": "rate_limit", "last_assistant_message": "Done.", "prompt_id": "report"],
+          clock: 5_000)
+      case .nothing: break
+      }
       b.idle()
 
-      b.service.queue.sync {
-        b.service.applyTail(TranscriptTail(lastReply: text, lastActivity: nowMs() + 60_000), to: id, offset: 0)
-      }
+      b.applyTail("Done.", clock: written.clock)
 
-      #expect(try b.facts().promptSinceReply == awaitsReply)
+      let facts = try b.facts()
+      #expect(facts.promptSinceReply == written.awaitsReply)
+      #expect(facts.lastReply == (written.awaitsReply ? "Should I merge?" : "Done."))
     }
   }
 
-  @Test func aLateStopsTextIsNoReplyToAThirdPromptEither() throws {
+  @Test func theOlderTextStaysOutAfterAStopWithoutText() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      try b.stop("The job finished.", "report", clock: 5_000)
+      try b.hook("Stop", ["prompt_id": "follow-up"], clock: 40_000)
+
+      b.applyTail("The job finished.", clock: 5_000)
+
+      #expect(try b.facts().lastReply != "The job finished.")
+    }
+  }
+
+  @Test func theOlderTextIsNoReplyToAThirdPromptEither() throws {
     try withSession { b in
       try b.askThenReportThenFollowUp()
       try b.stop("The job finished.", "report", clock: 5_000)
@@ -185,12 +228,49 @@ private let id = "s1"
       try b.prompt("Go on.", "third", clock: 50_000)
       b.idle()
 
-      b.service.queue.sync {
-        b.service.applyTail(
-          TranscriptTail(lastReply: "The job finished.", lastActivity: nowMs() + 60_000), to: id, offset: 0)
-      }
+      b.applyTail("The job finished.", clock: 5_000)
 
       #expect(try b.facts().promptSinceReply)
+    }
+  }
+
+  /// sbd then can't tell whether the text is older than the prompt.
+  @Test func theTranscriptsTextIsNoReplyWhenTheLogCantBeRead() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      b.idle()
+      try changeSchema(b.home, "ALTER TABLE events RENAME COLUMN data TO payload")
+
+      b.applyTail("The job finished.", clock: 5_000)
+
+      #expect(try b.facts().promptSinceReply)
+    }
+  }
+
+  /// A `/resume` in the pane opens another conversation, whose last reply can be older than every prompt here.
+  @Test func theLastReplyOfAResumedConversationCountsWhateverItsAge() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      try b.stop("Yes, it is ready.", "follow-up", clock: 40_000)
+      try b.hook("SessionStart", ["source": "resume", "session_id": "u-older"], clock: 50_000)
+
+      b.applyTail("From last week.", clock: -500_000)
+
+      #expect(try b.facts().lastReply == "From last week.")
+    }
+  }
+
+  /// A `/clear` or a relaunch starts another conversation, whose prompt can arrive before the end of the older one.
+  @Test(arguments: ["clear", "other"])
+  func aLateSessionEndLeavesTheNewerTurnRunning(_ reason: String) throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p2", clock: 10_000)
+
+      try b.hook("SessionEnd", ["reason": .string(reason), "prompt_id": "p1"], clock: 5_000)
+
+      let facts = try b.facts()
+      #expect(facts.turnRunning)
+      #expect(facts.live)
     }
   }
 
@@ -205,11 +285,14 @@ private let id = "s1"
     }
   }
 
-  @Test func aPermissionRequestOfTheNewestPromptOpensItsCardWhateverTheClockSays() throws {
+  @Test func aPermissionRequestOfTheNewestPromptKeepsItsCardWhateverTheClockSays() throws {
     try withSession { b in
       try b.askThenReportThenFollowUp()
 
-      try b.hook("PermissionRequest", Self.call("follow-up"), clock: 29_000)
+      // A Stop hook can continue the turn after its Stop.
+      try b.stop("Yes, it is ready.", "follow-up", clock: 29_000)
+      try b.hook("PermissionRequest", Self.call("follow-up"), clock: 29_500)
+      try b.stop("The job finished.", "report", clock: 5_000)
 
       #expect(try b.facts().cards.count == 1)
     }
@@ -291,9 +374,7 @@ private let id = "s1"
       try b.askThenReportThenFollowUp()
       try b.stop("The job finished.", "report", clock: 5_000)
 
-      let replayed = try onQueue(b.service) {
-        try b.service.replayedLog(try #require(b.service.entries[id]).session).facts
-      }
+      let replayed = try b.replayed()
 
       #expect(replayed.turnRunning)
       #expect(replayed.promptSinceReply)

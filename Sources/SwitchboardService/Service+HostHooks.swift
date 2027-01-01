@@ -310,7 +310,9 @@ extension Service {
 
   /// The hooks that start a turn without a prompt, open a prompt, or end a turn. A late one changes the state of the
   /// newer turn. PostToolUse is left out, because sbd reads links and artifacts from a late one too.
-  private static let turnHooks: Set = ["PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure"]
+  private static let turnHooks: Set = [
+    "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd",
+  ]
 
   /// Whether a host's main hook of `turnHooks` belongs to an earlier turn than that of the newest main prompt in the
   /// log. The ids of both events carry the host's own clock, so this compares those. sbd measures that clock again on
@@ -325,16 +327,21 @@ extension Service {
     return turn == nil || turn != prompt.data["prompt_id"]?.string
   }
 
-  /// Whether `text` is the reply of a Stop that sbd recorded as late since the session's last reply. The transcript can
-  /// still end with that text when no later turn wrote any. It runs on the state queue.
-  func isLateReply(_ text: String, of id: String) -> Bool {
-    guard let e = entries[id], e.session.host != nil,
-      let late = try? store.events(since: e.facts.lastReplyEvent, session: id, kinds: [Event.lateHook])
-    else { return false }
-    func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
-    return late.contains { event in
-      guard let hook = event.data["hook"], hook["hook_event_name"]?.string == "Stop" else { return false }
-      return hook["last_assistant_message"]?.string.map(trimmed) == trimmed(text)
+  /// Whether the host wrote the tail's reply before the newest main prompt ran, so it can't be the reply to that prompt.
+  /// The transcript still ends with that text when no later turn wrote any. Both times come from the host's own clock.
+  /// A prompt of another conversation says nothing about this transcript, as after a `/resume` in the pane. A reply
+  /// without a time counts as new. A failed read of the log counts as true, so the prompt stays unanswered. It runs on
+  /// the state queue.
+  func replyPredatesNewestPrompt(_ tail: TranscriptTail, of id: String) -> Bool {
+    guard let session = entries[id]?.session, session.host != nil, let written = tail.lastReplyAt else { return false }
+    do {
+      guard let prompt = try newestMainPrompt(id),
+        prompt.data["session_id"]?.string == session.claudeSessionId,
+        let asked = prompt.data[Event.hostEventKey]?.string.flatMap(HostEventID.init)
+      else { return false }
+      return written < asked.ms
+    } catch {
+      return true
     }
   }
 
