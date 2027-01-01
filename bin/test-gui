@@ -1594,7 +1594,7 @@ if wants header; then check_header; fi
 
 check_rail() {
   check=rail
-  local shots="$home/shots/rail" result a b view i before item lowest
+  local shots="$home/shots/rail" result a b view i before item lowest row edge
   mkdir "$shots"
   echo "Checking the rail, the title bar, and what the lists keep…"
   # Sixteen sessions, and sixteen chats, scroll in a low window. An sbd of its own keeps them from
@@ -1665,13 +1665,25 @@ check_rail() {
   wait_for 5 rail_is Inbox || fail "the rail marks $result, not Inbox"
   item=$(app where)
   scrolled Inbox 60
+  # The Inbox builds its rows lazily, and macOS 26 corrects the offset when it measures the part above the top edge
+  # again. The rows that show stay put, so the check compares the lower edge of the first one.
+  row_edge() { # <row>
+    local low
+    read -r _ low _ <<<"$(app rect "$1")"
+    echo "$low"
+  }
+  row=$(sed -E 's/.*"(swb_[^"]*)".*/inbox-row-\1/' <<<"$item")
+  edge=$(row_edge "$row")
+  [ -n "$edge" ] || fail "the Inbox at 60 does not show the row $row"
   opens Chats chats
   app select "$b" >/dev/null
   wait_for 10 shows "session(\"$b\")" || fail "the app did not select the chat: $result"
   scrolled Chats 50
   opens Board board
   opens Inbox "$item"
-  kept_place Inbox 60
+  sleep 1
+  result="$(row_edge "$row"), with the list at $(app list-scroll)"
+  [ "${result%%,*}" = "$edge" ] || fail "the lower edge of the Inbox's first row went from $edge to $result"
   opens Sessions "session(\"$a\")"
   kept_place Sessions 40
   opens Chats "session(\"$b\")"
