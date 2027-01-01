@@ -682,6 +682,7 @@ public struct TrustDialog: Equatable, Sendable {
 /// The second miss keeps a card through a redraw, such as when a terminal
 /// attaches and resizes the pane. A card whose hook is open stays until a
 /// check shows its dialog, because Claude Code may not have drawn it yet.
+/// Its misses don't count, so a hook that closes later starts a new run.
 public struct DialogWatch: Equatable, Sendable {
   struct Sighting: Equatable, Sendable {
     var seen = false
@@ -708,12 +709,12 @@ public struct DialogWatch: Equatable, Sendable {
       var s = sightings[card.id] ?? Sighting()
       if mayShow {
         s = Sighting(seen: true, misses: 0)
-      } else if dialog != nil, !claimed {
+      } else if dialog != nil && !claimed || !s.seen && !card.hookClosed {
         s.misses = 0
       } else {
         s.misses += 1
       }
-      if s.misses >= 2 && (s.seen || card.hookClosed) {
+      if s.misses >= 2 {
         left.append(card.id)
       } else {
         next[card.id] = s
