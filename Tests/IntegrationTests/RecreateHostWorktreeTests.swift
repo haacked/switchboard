@@ -140,7 +140,9 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
     // git still fills the staged folder.
     let early = try resume(sbd, s)
     #expect(early.status != 0 && early.stderr.contains("still checks out"), "\(early.stderr)")
-    for args in [["send", s.id, "hello"], ["open", s.id]] { _ = try sbd.run(args) }
+    _ = try sbd.run("send", s.id, "hello")
+    let opened = try sbd.run("open", s.id)
+    #expect(opened.status != 0 && opened.stderr.contains("sb resume \(s.id)"), "\(opened.stderr)")
     try sbd.tickThrice()
     try expectNothingStarted(sbd, s, after: mark)
 
@@ -172,9 +174,90 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
     #expect(early.status != 0 && early.stderr.contains("still checks out"), "\(early.stderr)")
     try expectNothingStarted(sbd, s, after: mark)
 
-    try sbd.advanceClock(22 * 60_000)
+    try sbd.advanceClock(15 * 60_000)
+    try sbd.connectHost()
+    let late = try resume(sbd, s)
+    #expect(late.status != 0 && late.stderr.contains("still checks out"), "\(late.stderr)")
+    try expectNothingStarted(sbd, s, after: mark)
+
+    try sbd.advanceClock(7 * 60_000)
     try sbd.connectHost()
     let r = try resume(sbd, s)
+    #expect(r.status == 0, "\(r.stderr)")
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  /// git unlocks a worktree before it runs the `post-checkout` hook, so only the hook's process shows that it runs.
+  @Test func aStagedFolderThatAProcessUsesStaysUntilTheProcessEnds() throws {
+    let sbd = try Instance.remoteForRemoval()
+    let (s, tip) = try goneSession(sbd)
+    let staged = "\(s.cwd).sb-\(s.id)-\(Int64(Date().timeIntervalSince1970 * 1000))"
+    try sbd.git(s.repo, "worktree", "add", "-q", "-f", staged, branch)
+    let hook = try sbd.startProcess(in: staged, seconds: 600)
+    defer { hook.terminate() }
+    let mark = try sbd.lastEventId(s.id)
+
+    let early = try resume(sbd, s)
+    #expect(early.status != 0 && early.stderr.contains("still uses"), "\(early.stderr)")
+    #expect(exists("\(staged)/a.txt"))
+    try expectNothingStarted(sbd, s, after: mark)
+
+    hook.terminate()
+    hook.waitUntilExit()
+    let r = try resume(sbd, s)
+    #expect(r.status == 0, "\(r.stderr)")
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  /// git refuses to remove a worktree without its `.git` file, which a removal that broke off can leave.
+  @Test func aHalfRemovedStagedFolderDoesNotBlockTheResume() throws {
+    let sbd = try Instance.remoteForRemoval()
+    let (s, tip) = try goneSession(sbd)
+    let staged = "\(s.cwd).sb-\(s.id)-\(Int64(Date().timeIntervalSince1970 * 1000))"
+    try sbd.git(s.repo, "worktree", "add", "-q", "-f", staged, branch)
+    try FileManager.default.removeItem(atPath: "\(staged)/.git")
+    let mark = try sbd.lastEventId(s.id)
+
+    let r = try resume(sbd, s)
+
+    #expect(r.status == 0, "\(r.stderr)")
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  /// The count of uncommitted files runs after the worktree is in place. Status 143 is what its timeout gives.
+  @Test func aCountOfChangedFilesThatGetsNoAnswerDoesNotFailTheResume() throws {
+    let sbd = try Instance.remoteForRemoval()
+    let (s, tip) = try goneSession(sbd)
+    let mark = try sbd.lastEventId(s.id)
+    try sbd.endBoxGit("status --porcelain")
+
+    let r = try resume(sbd, s)
+
+    #expect(sbd.boxGitEnded)
+    try sbd.stopEndingBoxGit()
+    #expect(r.status == 0, "\(r.stderr)")
+    try expectResumed(sbd, s, after: mark, at: tip)
+    let recreated = try sbd.events(s.id, after: mark).filter { $0.data["recreated"]?.string == s.cwd }
+    #expect(recreated.count == 1)
+  }
+
+  /// The branch is pushed, so no other check of `rm --worktree` refuses.
+  @Test func nothingElseStartsInOrRemovesTheFolderDuringTheCheckout() throws {
+    let sbd = try Instance.remoteForRemoval()
+    let (s, tip) = try goneSession(sbd) { try sbd.git($0.cwd, "push", "-q", "origin", branch) }
+    let mark = try sbd.lastEventId(s.id)
+    try sbd.holdBoxGit("worktree add")
+
+    let first = try BackgroundSb(sbd, ["resume", s.id, "--message", "go on"])
+    try sbd.waitFor("the checkout to reach the box's git", timeout: 60) { sbd.boxGitHeld }
+    for command in [["open", s.id], ["resume", s.id], ["rm", s.id, "--worktree"]] {
+      let r = try sbd.run(command)
+      let held = r.stderr.contains("is recreating the worktree") || r.stderr.contains("is starting")
+      #expect(r.status != 0 && held, "\(command): \(r.stderr)")
+    }
+    try sbd.releaseBoxGit()
+
+    let r = first.result()
     #expect(r.status == 0, "\(r.stderr)")
     try expectResumed(sbd, s, after: mark, at: tip)
   }
@@ -248,11 +331,11 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
 
   /// A state of the repository in which sbd can't use the folder's branch.
   enum Fault: String, CaseIterable, Sendable {
-    case branchElsewhere, rebasedElsewhere, unreadableRebase, pruned, locked, detached, branchGone
+    case branchElsewhere, rebasedElsewhere, bisectedElsewhere, unreadableRebase, pruned, locked, detached, branchGone
 
     var text: String {
       switch self {
-      case .branchElsewhere, .rebasedElsewhere: "is in use in"
+      case .branchElsewhere, .rebasedElsewhere, .bisectedElsewhere: "is in use in"
       case .unreadableRebase: "can't read"
       case .pruned: "git has no record of it"
       case .locked: "locked"
@@ -278,6 +361,10 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
       try FileManager.default.createDirectory(atPath: state, withIntermediateDirectories: false)
       try "refs/heads/\(branch)\n".write(toFile: "\(state)/head-name", atomically: true, encoding: .utf8)
       if fault == .unreadableRebase { chmod("\(state)/head-name", 0) }
+    case .bisectedElsewhere:
+      try sbd.git(s.repo, "worktree", "add", "-q", "-f", other, branch)
+      try sbd.git(other, "bisect", "start")
+      try sbd.git(other, "checkout", "-q", "--detach")
     case .pruned: try sbd.git(s.repo, "worktree", "prune")
     case .locked: try sbd.git(s.repo, "worktree", "lock", s.cwd)
     case .branchGone: try sbd.git(s.repo, "update-ref", "-d", "refs/heads/\(branch)")
@@ -293,5 +380,39 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
     #expect(try repoState(sbd, s.repo) == before)
     #expect(try stagedFolders(s).isEmpty)
     #expect(try sbd.macCalls(for: s).isEmpty)
+  }
+
+  /// The other worktree takes the branch after sbd's first check. git's own check doesn't run with `-f`.
+  @Test func aBranchThatAnotherWorktreeTakesDuringTheCheckoutIsRefused() throws {
+    let sbd = try Instance.remoteForRemoval()
+    let (s, _) = try goneSession(sbd)
+    let other = "\(sbd.boxHome)/other"
+    let mark = try sbd.lastEventId(s.id)
+    try sbd.holdBoxGit("worktree add")
+
+    let first = try BackgroundSb(sbd, ["resume", s.id, "--message", "go on"])
+    try sbd.waitFor("the checkout to reach the box's git", timeout: 60) { sbd.boxGitHeld }
+    try sbd.git(s.repo, "worktree", "add", "-q", "-f", other, branch)
+    try sbd.releaseBoxGit()
+    let r = first.result()
+
+    #expect(r.status != 0 && r.stderr.contains("is in use in"), "\(r.stderr)")
+    try expectNothingStarted(sbd, s, after: mark)
+    #expect(try stagedFolders(s).isEmpty)
+    #expect(try sbd.git(other, "symbolic-ref", "--short", "HEAD") == branch)
+  }
+
+  @Test func aClaudeThatStillRunsInTheDeletedFolderIsRefused() throws {
+    let sbd = try Instance.remoteForRemoval()
+    try sbd.makeBoxRepoWithOrigin()
+    let s = try sbd.startBoxWorktree(branch: branch)
+    try FileManager.default.removeItem(atPath: s.cwd)
+    let mark = try sbd.lastEventId(s.id)
+
+    let r = try resume(sbd, s)
+
+    #expect(r.status != 0 && r.stderr.contains("sb stop \(s.id)"), "\(r.stderr)")
+    try expectNothingStarted(sbd, s, after: mark)
+    #expect(try stagedFolders(s).isEmpty)
   }
 }

@@ -3,9 +3,10 @@ import SwitchboardCore
 
 /// `resume` of a session whose worktree folder is gone.
 extension Service {
-  /// Runs a `resume` request, and first recreates the worktree of the session that it names when `beginRecreate` says
-  /// that the request needs one. It also puts back the files that sbd saved when it removed the worktree, and then the
-  /// answer lists them in `returned_files` and `note`. It runs off the state queue.
+  /// Runs a `resume` request, and first recreates the worktree of the session that it names when `beginRecreate`, or
+  /// `beginRecreateOnHost` for a session on a host, says that the request needs one. It also puts back the files that
+  /// sbd saved when it removed the worktree, and then the answer lists them in `returned_files` and `note`. It runs off
+  /// the state queue.
   func resume(_ request: Request, origin: RequestOrigin) throws -> JSON {
     var request = request
     let begun = try queue.sync {
@@ -73,8 +74,8 @@ extension Service {
     }
   }
 
-  /// Ends the hold that `beginRecreate` took, and starts the queued restores that waited for it. It runs on the state
-  /// queue.
+  /// Ends the hold that `beginRecreate` or `beginRecreateOnHost` took, and starts the queued restores that waited for
+  /// it. It runs on the state queue.
   private func endRecreate(_ id: String) {
     recreating.remove(id)
     starting.remove(id)
@@ -455,7 +456,7 @@ extension Service {
   }
 
   /// A folder in the repository that keeps the state of a worktree's rebase or bisect, and the text of its `gitdir`.
-  struct BranchHolder: Equatable {
+  struct BranchHolder {
     var admin: String
     var gitdir: String?
   }

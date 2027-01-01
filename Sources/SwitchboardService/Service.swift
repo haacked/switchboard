@@ -4043,11 +4043,14 @@ public final class Service {
     }
     var mains: [String] = []
     var seen: [String] = []
+    // An equal text decides first, because each comparison of two paths on a host is a command.
     for folder in folders
-    where try site.machine.isFolder(folder) && !seen.contains(where: { try site.samePath($0, folder) }) {
+    where try !seen.contains(folder) && site.machine.isFolder(folder)
+      && !seen.contains(where: { try site.samePath($0, folder) })
+    {
       guard let listed = try? worktreeEntries(folder, at: site), let main = listed.first?.path else { continue }
       seen += listed.map(\.path)
-      if try listed.contains(where: { try site.samePath($0.path, session.cwd) }) { mains.append(main) }
+      if try entry(at: session.cwd, in: listed, site) != nil { mains.append(main) }
     }
     if mains.count == 1 { return mains[0] }
     if mains.count > 1 {

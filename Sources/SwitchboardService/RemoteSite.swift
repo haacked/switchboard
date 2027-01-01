@@ -812,7 +812,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// Runs Python code on the host with the paths as its arguments and returns what it printed.
   private func pathAnswer(_ what: String, _ code: String, _ paths: [String]) throws -> String {
     try confirmed(what) { machine in
-      let r = try machine.run(try current().facts.python, ["-I", "-S", "-c", code] + paths)
+      let r = try CheckedSite(self, machine: machine).runPython(code, paths)
       guard r.status == 0 else { throw APIError("\(what) on \(name) failed: \(r.problem)") }
       return r.stdout
     }

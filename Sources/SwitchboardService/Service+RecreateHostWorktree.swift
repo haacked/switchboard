@@ -23,6 +23,8 @@ extension Service {
       beingDeletedRefusal(id) == nil,
       reclaimedFolderRefusal(e.session) == nil
     else { return nil }
+    // A request that `resumeRequest` refuses must not leave a worktree behind.
+    if case .remote = origin, onlyMacCanResume(e.session) { return nil }
     return e
   }
 
@@ -31,7 +33,7 @@ extension Service {
   func beginRecreateOnHost(_ request: Request, origin: RequestOrigin) throws -> HostRecreate? {
     let found = queue.sync { hostSessionToResume(request, origin: origin).map { ($0.session, site(for: $0.session)) } }
     guard let (session, site) = found else { return nil }
-    let folderGone = { [self] (limit: HostReadLimit) in
+    let folderGone = { (limit: HostReadLimit) in
       try limit.run("the check of \(session.cwd)") { try site.folderGone(session.cwd) }
     }
     let limit = HostReadLimit(seconds: config.hostReadSeconds, work: work)
@@ -66,13 +68,13 @@ extension Service {
     let (session, site) = (begun.session, begun.site)
     do {
       if let refusal = begun.refusal { throw APIError(refusal) }
-      let made = try withSiteUse(site) {
-        try site.scoped("the checkout of \(session.cwd)") {
+      try withSiteUse(site) {
+        let made = try site.scoped("the checkout of \(session.cwd)") {
           try checkOutOnHost(session, lastBranch: begun.branch, at: $0.site)
         }
-      }
-      queue.sync {
-        recordRecreated(session, branch: made.branch, commit: made.commit, dirty: made.dirty)
+        // The worktree is in place, and `scoped` would fail the resume for a count that got no answer.
+        let dirty = dirtyCount(session.cwd, at: site)
+        queue.sync { recordRecreated(session, branch: made.branch, commit: made.commit, dirty: dirty) }
       }
       return nil
     } catch let unread as HostUnread {
@@ -88,7 +90,7 @@ extension Service {
   /// a `scoped` call, so no command goes out after one that got no answer.
   private func checkOutOnHost(
     _ session: Session, lastBranch: String?, at site: any SessionSite
-  ) throws -> (branch: String, commit: String, dirty: Int?) {
+  ) throws -> (branch: String, commit: String) {
     let cwd = session.cwd
     try removeStagedWorktrees(of: session, at: site)
     // sbd reads no HEAD of a host's worktree, so only git's own record of the folder can name the branch.
@@ -122,7 +124,7 @@ extension Service {
     }
     // git exits with the status of a `post-checkout` hook.
     if added.status != 0 { logLine("git worktree add for \(session.id) made \(cwd), then failed: \(added.problem)") }
-    return (branch, commit, dirtyCount(cwd, at: site))
+    return (branch, commit)
   }
 
   /// A folder that git fills for one try of a resume. Its name holds the session's id and the time of the try, so sbd
@@ -154,7 +156,9 @@ extension Service {
   }
 
   /// Removes the staged folders that earlier tries left. git keeps a worktree locked while it checks it out, so this
-  /// throws for a locked one that git can still fill. A lock that is older belongs to a git that was killed.
+  /// throws for a locked one that git can still fill. A lock that is older belongs to a git that was killed. git
+  /// unlocks the worktree before it runs a `post-checkout` hook, so this also throws for an unlocked one of that age
+  /// while a process uses it.
   private func removeStagedWorktrees(of session: Session, at site: any SessionSite) throws {
     // `recreateTarget` reports a repository that is gone or that git can't read.
     guard let repo = try? worktreeRepo(session, at: site), let entries = try? worktreeEntries(repo, at: site) else {
@@ -162,11 +166,28 @@ extension Service {
     }
     for entry in entries {
       guard let staged = StagedWorktree(listedAt: entry.path, of: session) else { continue }
-      if entry.locked, (0..<StagedWorktree.busyMs).contains(nowMs() - staged.madeAt) {
-        throw GitUnanswered(
-          description:
-            "git still checks out the worktree of \(session.mention) for an earlier resume, in \(staged.path). Resume again in a few minutes."
-        )
+      if (0..<StagedWorktree.busyMs).contains(nowMs() - staged.madeAt) {
+        if entry.locked {
+          throw GitUnanswered(
+            description:
+              "git still checks out the worktree of \(session.mention) for an earlier resume, in \(staged.path). Resume again in a few minutes."
+          )
+        }
+        if let user = try site.folderUsers(staged.path).first {
+          throw GitUnanswered(
+            description:
+              "process \(user.pid) still uses \(staged.path), which an earlier resume of \(session.mention) left. It can be a git hook. Resume again when it ends."
+          )
+        }
+      }
+      // git refuses to remove a worktree whose `.git` is gone, as after a removal that broke off. It accepts one whose
+      // folder is gone.
+      if site.machine.isFolder(staged.path), !site.machine.exists("\(staged.path)/.git") {
+        let deleted = try site.machine.run(
+          "/bin/rm", ["-rf", "--", staged.path], env: nil, input: nil, timeout: TimedMachine.worktreeChangeSeconds)
+        guard deleted.status == 0 else {
+          throw APIError("sbd can't delete \(staged.path), which an earlier resume left: \(deleted.problem)")
+        }
       }
       // git removes a locked worktree only with a second `--force`.
       let force = entry.locked ? ["--force", "--force"] : ["--force"]

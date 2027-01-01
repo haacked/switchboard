@@ -513,12 +513,18 @@ extension Service {
     return (target, (message ?? prompt).flatMap(nonBlank), by, from)
   }
 
+  /// Whether the session is paused, or asked for a pause or its own removal. That was made on this Mac, so a host can't
+  /// end it. It runs on the state queue.
+  func onlyMacCanResume(_ session: Session) -> Bool {
+    session.pause != nil || session.atTurnEnd != nil || selfRemovalQueued(session.id)
+  }
+
   /// Resumes the session or each paused session of the group that the request names, with the request's message, else
   /// each pause's own. A session that isn't paused launches with the message as its prompt, or queues the message
   /// behind the messages that already wait. A session that asked for a pause or a removal at the end of its turn, or
   /// whose own removal the job hasn't started, keeps working instead, and gets the message only when the request has
   /// one. A group skips a session that neither is paused nor asked for a pause. `gone` says why `recreateWorktree`
-  /// couldn't put the named session's folder back.
+  /// or `recreateOnHost` couldn't put the named session's folder back.
   func resumeRequest(_ args: JSON, origin: RequestOrigin, gone: FolderGone?) throws -> JSON {
     let (target, text, by, from) = try resumeArguments(args)
     // A request that names its sending session in `from` comes from a Claude Code, as `Service.author` reads it.
@@ -547,8 +553,7 @@ extension Service {
     case .session(let id):
       let session = entries[id]!.session
       let removalQueued = selfRemovalQueued(id)
-      if session.pause != nil || session.atTurnEnd != nil || removalQueued {
-        // The pause or the session's own request was made on this Mac, so a host can't end it.
+      if onlyMacCanResume(session) {
         if case .remote(let key) = origin {
           let state =
             session.atTurnEnd.map { "\($0.value.line) when its turn ends" }

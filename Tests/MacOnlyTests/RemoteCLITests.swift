@@ -126,6 +126,33 @@ private let boxSocketRefusal = "a session on a per-session box can't start sessi
     #expect(try authors("outside") == ["claude"])
   }
 
+  /// `sb resume` in a session on the box recreates the worktree of a stopped session there. A box can't end a pause, so
+  /// the resume of a paused one makes no folder.
+  @Test func aSessionOnTheBoxRecreatesTheWorktreeOfAStoppedOneOnly() throws {
+    let sbd = try Instance.remote(config: Instance.shortHostWait)
+    try sbd.connectHost()
+    try sbd.makeBoxRepoWithOrigin()
+    let b = try sbd.startBoxWorktree(branch: "haacked/feature")
+    let a = try sbd.startOnHost("sb-box-repo-2")
+    let claude = ["SB_SESSION_ID": a.id, "CLAUDECODE": "1"]
+    try sbd.stop(b.id)
+    try FileManager.default.removeItem(atPath: b.cwd)
+
+    let resumed = try sbd.boxSbInPane(a.id, ["resume", b.id, "--message", "from-a"], env: claude)
+
+    #expect(resumed.status == 0, "\(text(resumed))")
+    try sbd.waitFor(b.id, "b's reply after the resume", timeout: 30) { $0.lastReply == "Done: from-a" }
+    #expect(try sbd.git(b.cwd, "symbolic-ref", "--short", "HEAD") == "haacked/feature")
+
+    try sbd.pauseJSON(b.id)
+    try sbd.waitForPausedExit(b.id)
+    try FileManager.default.removeItem(atPath: b.cwd)
+    let refused = try sbd.boxSbInPane(a.id, ["resume", b.id, "--message", "again"], env: claude)
+
+    #expect(refused.status == 1 && refused.stderr.contains("is paused"), "\(text(refused))")
+    #expect(!FileManager.default.fileExists(atPath: b.cwd))
+  }
+
   /// A child that a session on the box starts runs on the box, with that session as its parent, whether `sb spawn`
   /// or `sb new` starts it. It is the one end-to-end proof of host inheritance through the shim.
   @Test func aChildStartedFromTheBoxRunsOnTheBox() throws {
