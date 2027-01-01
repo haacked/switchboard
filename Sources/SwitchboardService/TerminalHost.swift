@@ -586,15 +586,15 @@ final class TerminalHost {
     // The text goes in on stdin, because tmux strips a trailing semicolon
     // from a command argument.
     let buffer = "sb-\(name)"
-    var typed = false
+    var textInBox = false
     func step(_ args: [String], input: Data? = nil, types: Bool = true) throws {
-      guard mark != nil, typed || types else {
+      guard mark != nil, textInBox || types else {
         try run(args, input: input)
         return
       }
       let r: CommandResult
       do { r = try result(of: args, input: input) } catch {
-        if !typed, error.sentNothingToHost { throw error }
+        if !textInBox, error.sentNothingToHost { throw error }
         throw NoAnswer(description: "\(error)")
       }
       if r.timedOut { throw NoAnswer(description: "tmux \(args[0]) did not end in time") }
@@ -603,7 +603,7 @@ final class TerminalHost {
     for part in [text, attachments ?? ""] where !part.isEmpty {
       try step(["load-buffer", "-b", buffer, "-"], input: Data(part.utf8), types: false)
       try step(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target])
-      typed = true
+      textInBox = true
       // Claude Code treats an Enter or a paste that arrives in the same read
       // as the paste as part of the pasted text.
       work.sleep(microseconds: 300_000)

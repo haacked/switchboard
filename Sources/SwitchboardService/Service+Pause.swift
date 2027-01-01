@@ -675,7 +675,8 @@ extension Service {
   /// a `HostReadLimit.request`, it returns instead when that start got no answer from the host. When the
   /// store can't keep the message, this puts the pause back and throws. A message that can't be claude's prompt goes
   /// into the queue before the start, so claude doesn't run when the pause comes back.
-  /// A stopped claude whose host became unread since the pause ended starts on a later tick.
+  /// A stopped claude whose host became unread since the pause ended, or whose start `holdsOwnStart` holds, starts on a
+  /// later tick.
   private func sendResume(
     _ id: String, _ ended: EndedPause, outcome: String?, message: String?, trigger: LaunchTrigger,
     by author: MessageAuthor, from: String?, folderGone: FolderGone?
@@ -720,7 +721,7 @@ extension Service {
       } catch { failure = error }
     }
     try queueText()
-    if failure == nil, claudeState(id) == .stopped {
+    if failure == nil, claudeState(id) == .stopped, !holdsOwnStart(id, trigger: trigger, now: nowMs()) {
       do {
         try launch(id, prompt: nil, trigger: trigger)
         keepTriggerWhileStopped()

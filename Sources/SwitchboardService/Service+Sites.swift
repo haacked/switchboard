@@ -20,9 +20,9 @@ struct SiteState {
   /// When sbd last started or killed a pane at the site, or got no answer to a queued start there. An older snapshot
   /// can't replace the site's.
   var paneChangedAt: Int64?
-  /// The connection on which sbd last could not send a start of claude, and when. Another command can hold the host's
-  /// shell then.
-  var unsentStart: (connection: Int?, at: Int64)?
+  /// The last start of claude that sbd could not send, because another command held the host's shell or the link
+  /// dropped.
+  var unsentStart: Service.StartRetry?
   /// The site's reconcile or snapshot read runs off the state queue.
   var reading = false
   /// The connection on which a reconcile finished. A session at the site reads `.unknown` on any other connection.

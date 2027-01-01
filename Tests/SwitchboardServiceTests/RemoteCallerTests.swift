@@ -2486,7 +2486,7 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       var queued = try entry(service)
       queued.session.started = before == .alreadyStarted
       if before == .unansweredTry {
-        queued.unansweredStart = Service.UnansweredStart(
+        queued.unansweredStart = Service.StartRetry(
           at: 5_000, connection: facts.epoch, delayMs: Service.relaunchRetryMs)
       }
       if before == .directLaunch { queued.queuedSince = nil }
@@ -2609,6 +2609,186 @@ private func startCommands(_ facts: BoxFacts) -> Int {
 
       #expect(try launches(service, of: "s1") == 1)
       #expect(try launches(service, of: "s2") == 1)
+    }
+  }
+
+  /// Holds the stopped session s2 on the host, in the folder of s1.
+  private func holdSecond(
+    in service: Service, _ facts: BoxFacts, _ change: (inout Service.Entry) -> Void
+  ) {
+    var second = Service.Entry(session: remoteSession("s2", cwd: "\(facts.home)/work"))
+    change(&second)
+    hold(second, in: service, facts)
+  }
+
+  /// s2 had no try of its own, so only the unsent start of s1 holds it.
+  @Test(.timeLimit(.minutes(1)))
+  func aRequestOfTheUserOrANewConnectionEndsTheHoldAfterAnUnsentStart() throws {
+    let ssh = AnswerHookSSH()
+    try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
+      holdSecond(in: service, facts) {
+        $0.session.started = false
+        $0.queuedSince = 3_000
+        $0.queuedTrigger = .send
+      }
+      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+      try #require(ssh.ran)
+      let unsent = try #require(service.queue.sync { service.siteStates[.host("mini")]?.unsentStart })
+      let connection = try #require(unsent.connection)
+      func plansSecond() -> Bool {
+        service.queue.sync { service.livePlan(onHost: "mini", now: unsent.at + 2).starts.contains("s2") }
+      }
+
+      #expect(!plansSecond())
+      service.queue.sync { service.entries["s2"]?.jumpedAt = unsent.at + 1 }
+      #expect(plansSecond(), "the user asked for s2 after the unsent start")
+      service.queue.sync { service.entries["s2"]?.jumpedAt = nil }
+      #expect(!plansSecond())
+      service.queue.sync { service.siteStates[.host("mini")]?.unsentStart?.connection = connection + 1 }
+      #expect(plansSecond(), "the unsent start was on another connection")
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs() + Service.relaunchRetryMs) }
+      #expect(try launches(service, of: "s2") == 1)
+      #expect(service.queue.sync { service.siteStates[.host("mini")]?.unsentStart } == nil)
+    }
+  }
+
+  /// s2 has no queued start, so the tick starts it through `relaunchIfDue`.
+  @Test(.timeLimit(.minutes(1)))
+  func anUnsentStartAlsoHoldsTheStartForAWaitingMessage() throws {
+    let ssh = AnswerHookSSH()
+    try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
+      holdSecond(in: service, facts) {
+        $0.pending = [Service.QueuedMessage(text: "next", sent: nil)]
+        $0.resumeLaunch = .send
+      }
+      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+      service.queue.sync {
+        service.runQueuedStarts(now: nowMs())
+        // While s1's start is queued, a launch of s2 would only queue behind it.
+        service.dropQueuedStart("s1")
+      }
+      try #require(ssh.ran)
+
+      service.queue.sync { service.relaunchIfDue("s2", now: nowMs() + 1_000) }
+      #expect(startCommands(facts) == 0, "the tick tried a start on a host whose last one was not sent")
+
+      service.queue.sync { service.relaunchIfDue("s2", now: nowMs() + Service.relaunchRetryMs) }
+      #expect(startCommands(facts) == 1)
+    }
+  }
+
+  /// Each try can hold the state queue until its command's deadline. The hook refuses only the first try, so another
+  /// one would start claude.
+  @Test(.timeLimit(.minutes(1)))
+  func waitsThatResolveTogetherTryOneStartWhileTheShellIsBusy() throws {
+    let ssh = AnswerHookSSH()
+    let wait = Wait(id: "w1", kind: .date, until: 1, created: 0)
+    try withStartingPane(
+      .missing, script: "exit 0", runtime: ssh.runtime, { $0.session.waits = [wait] }
+    ) { service, facts in
+      holdSecond(in: service, facts) { $0.session.waits = [wait] }
+      try service.queue.sync {
+        for id in ["s1", "s2"] { try service.store.save(service.entries[id]!.session) }
+      }
+      func open() -> Int {
+        service.queue.sync { service.entries.values.map { $0.session.waits?.count ?? 0 }.reduce(0, +) }
+      }
+      func queued() -> [Int] { service.queue.sync { ["s1", "s2"].map { service.entries[$0]?.pending.count ?? 0 } } }
+      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+
+      try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
+
+      try #require(ssh.ran)
+      #expect(startCommands(facts) == 0, "sbd tried the second start")
+      #expect(open() == 1, "only the wait whose start was tried stays open")
+      #expect(queued().reduce(0, +) == 1)
+
+      try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
+      #expect(startCommands(facts) == 0)
+      #expect(open() == 0)
+      #expect(queued() == [1, 1])
+
+      try onQueue(service) { service.relaunchIfDue("s1", now: nowMs() + Service.relaunchRetryMs) }
+      #expect(startCommands(facts) == 1)
+    }
+  }
+
+  /// The condition of each pause ends in the same tick. The hook refuses only the first try.
+  @Test(.timeLimit(.minutes(1)))
+  func pausesThatEndTogetherTryOneStartWhileTheShellIsBusy() throws {
+    let ssh = AnswerHookSSH()
+    let pause = Pause(by: .you, since: 1, until: Wait(id: "w1", kind: .date, until: 1, created: 0))
+    try withStartingPane(.missing, script: "exit 0", runtime: ssh.runtime, { $0.session.pause = pause }) {
+      service, facts in
+      holdSecond(in: service, facts) { $0.session.pause = pause }
+      try service.queue.sync {
+        for id in ["s1", "s2"] { try service.store.save(service.entries[id]!.session) }
+      }
+      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+
+      try onQueue(service) { service.resolveDueWaits(now: nowMs()) }
+
+      try #require(ssh.ran)
+      #expect(startCommands(facts) == 0, "sbd tried the second start")
+      for id in ["s1", "s2"] {
+        let e = try #require(service.queue.sync { service.entries[id] })
+        #expect(e.session.pause == nil)
+        #expect(e.pending.count == 1)
+        #expect(e.resumeLaunch == .wait)
+      }
+
+      try onQueue(service) { service.relaunchIfDue("s1", now: nowMs() + Service.relaunchRetryMs) }
+      #expect(startCommands(facts) == 1)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func anUnsentStartDelaysTheRelaunchForChangedMCPServers() throws {
+    let ssh = AnswerHookSSH()
+    try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
+      holdSecond(in: service, facts) { $0.mcpRelaunch = .stopping }
+      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
+      service.queue.sync {
+        service.runQueuedStarts(now: nowMs())
+        // While s1's start is queued, a launch of s2 would only queue behind it.
+        service.dropQueuedStart("s1")
+      }
+      try #require(ssh.ran)
+
+      service.queue.sync { service.applyMCPChanges(now: nowMs() + 1_000) }
+      #expect(startCommands(facts) == 0)
+      #expect(service.queue.sync { service.entries["s2"]?.mcpRelaunch } == .stopping)
+
+      service.queue.sync { service.applyMCPChanges(now: nowMs() + Service.relaunchRetryMs) }
+      #expect(startCommands(facts) == 1)
+      #expect(service.queue.sync { service.entries["s2"]?.mcpRelaunch } == nil)
+    }
+  }
+
+  /// The host would take the starts now, so the next tick tries both without a delay.
+  @Test(.timeLimit(.minutes(1)))
+  func aRequestWhoseLimitPassedDelaysNoQueuedStart() throws {
+    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+      holdSecond(in: service, facts) {
+        $0.session.started = false
+        $0.queuedSince = 3_000
+        $0.queuedTrigger = .send
+      }
+
+      service.queue.sync {
+        HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) { service.runQueuedStarts(now: nowMs()) }
+      }
+
+      let entries = service.queue.sync { service.entries }
+      #expect(entries["s1"]?.queuedSince == 1_000 && entries["s1"]?.unansweredStart == nil)
+      #expect(entries["s2"]?.queuedSince == 3_000 && entries["s2"]?.unansweredStart == nil)
+      #expect(startCommands(facts) == 0)
+
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+      let started = try ["s1", "s2"].map { try launches(service, of: $0) }
+      #expect(started == [1, 1])
     }
   }
 

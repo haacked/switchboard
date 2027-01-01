@@ -130,7 +130,7 @@ extension Service {
   }
 
   /// Makes an item's session. `unanswered` is set when the host gave no answer after sbd saved the session. Claude may
-  /// then run with the item's prompt, so a claim has to stay.
+  /// then run with the item's prompt, so a claim has to stay. A start that was not sent throws, because no claude runs.
   func newItemSession(
     _ request: NewSession, configure: (inout Session) -> Void = { _ in }
   ) throws -> (session: SessionSummary, unanswered: HostUnread?) {
@@ -141,7 +141,7 @@ extension Service {
         configure(&$0)
       }
       return (made, nil)
-    } catch let unread as HostUnread {
+    } catch let unread as HostUnread where !unread.unsent {
       guard let id, let made = queue.sync(execute: { entries[id] == nil ? nil : summary(id) }) else { throw unread }
       return (made, unread)
     }

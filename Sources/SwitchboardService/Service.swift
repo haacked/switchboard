@@ -160,8 +160,9 @@ public final class Service {
     /// When the user opened the stopped session, which starts it ahead of
     /// every queued start. A start of claude clears it.
     var jumpedAt: Int64?
-    /// The last try of the queued start that got no answer from the host. It is cleared with `queuedSince`.
-    var unansweredStart: UnansweredStart?
+    /// The last try of the queued start that was not sent to the host or got no answer. It is cleared with
+    /// `queuedSince`.
+    var unansweredStart: StartRetry?
     /// The prompt of the last command that started a Claude pane, when that launch had a prompt and the host gave no
     /// answer to the command. Claude may run with that prompt. A launch that sends no command, or whose command fails with
     /// an answer, keeps the value. It is nil after a restart of sbd, and after a repeat of a start tried to make the folder
@@ -237,12 +238,12 @@ public final class Service {
     var delayMs: Int64
   }
 
-  /// A try of a queued start to which the host gave no answer.
-  struct UnansweredStart {
+  /// A try of a start that was not sent to the host or got no answer, after which sbd waits before it tries again.
+  struct StartRetry {
     var at: Int64
     /// The connection of the host's link at the try. A new connection tries again without the delay.
     var connection: Int?
-    /// How long the live plan waits before it tries again on the same connection.
+    /// How long sbd waits before it tries again on the same connection.
     var delayMs: Int64
   }
 
@@ -2691,7 +2692,8 @@ public final class Service {
         if error.unsent {
           // A request's own limit can refuse a command that the host would take now, so the tick still tries.
           if HostReadLimit.request == nil {
-            siteStates[key, default: SiteState()].unsentStart = (entries[id].flatMap(linkConnection), nowMs())
+            siteStates[key, default: SiteState()].unsentStart = StartRetry(
+              at: nowMs(), connection: entries[id].flatMap(linkConnection), delayMs: Self.relaunchRetryMs)
           }
         } else if wasRead {
           forgetPanes(onSite: key)
@@ -3058,7 +3060,7 @@ public final class Service {
   /// When the start fails, this throws its error and doesn't queue the message, so the caller can send it again. A
   /// caller that doesn't send it again uses `deliverKept`, or passes the message to `keepMessage`. In a request
   /// with a `HostReadLimit.request`, a start that got no answer from the host does queue the message, and the tick then
-  /// starts claude.
+  /// starts claude. While `holdsOwnStart` is true, the message queues without a try of the start.
   func deliver(
     _ id: String, _ text: String, by: MessageAuthor, launchesWithPrompt: Bool = true, trigger: LaunchTrigger,
     from: String? = nil, runHere: Bool = false, extra: [String: JSON] = [:], onLaunchSent: (Event) -> Void = { _ in }
@@ -3101,17 +3103,19 @@ public final class Service {
       // A stopped session launches without a prompt when it is on a host, older
       // messages wait, the message has images, the live cap is full, or another
       // start is queued. Its messages arrive in order after SessionStart.
-      var startUnanswered = false
-      if claudeState(id) == .stopped {
+      var tickStarts = false
+      if claudeState(id) == .stopped, holdsOwnStart(id, trigger: trigger, now: now) {
+        tickStarts = true
+      } else if claudeState(id) == .stopped {
         do { try launch(id, prompt: nil, trigger: trigger) } catch let error as HostUnread {
           // The limit also shortens each command's wait for the host's shell, so it can refuse one before it passes.
           guard HostReadLimit.request != nil else { throw error }
           logLine("the start of \(id) got no answer within the request's limit, so its message waits: \(error)")
-          startUnanswered = true
+          tickStarts = true
         }
       }
       let sent = try queueMessage(id, text, by: by, from: from, extra: extra)
-      if startUnanswered { startForQueued(id, trigger: trigger) }
+      if tickStarts { startForQueued(id, trigger: trigger) }
       return SentMessage(delivery: .queued, sent: sent)
     }
   }
