@@ -69,6 +69,9 @@ final class ItemLinks: @unchecked Sendable {
   static let longestWaitMs: Int64 = 30 * 60_000
   /// How long a blocked link waits each time. A change of its extension ends the wait.
   static let blockedWaitMs: Int64 = 5 * 60_000
+  /// How long a claim that sbd sent can take to land in the tracker. The client stops waiting after 30 s, but the
+  /// tracker can still apply the claim after that, for example once a lock that it waits for frees.
+  static let claimLandsMs: Int64 = 10 * 60_000
 
   init(service: Service, _ setup: Setup) {
     self.service = service
@@ -121,6 +124,9 @@ final class ItemLinks: @unchecked Sendable {
     let links = try service.queue.sync { try service.store.links(source: setup.source) }
     if links.contains(where: { $0.session.map(sessions.contains) == true }) { waitForQueue() }
   }
+
+  /// Whether the tracker does nothing for this link without a token.
+  private func needsToken(_ link: ItemLink) -> Bool { setup.needsToken }
 
   // MARK: Start
 
@@ -203,7 +209,7 @@ final class ItemLinks: @unchecked Sendable {
       throw error
     }
     if removed {
-      let released = isLinked ? releaseNote(settleNow(id)) : unlinkedNote
+      let released = isLinked ? releaseNote(settleNow(link)) : unlinkedNote
       let name = service.queue.sync { service.mention(session.id) }
       throw APIError("\(name) was removed before its start finished. \(released)")
     }
@@ -214,7 +220,7 @@ final class ItemLinks: @unchecked Sendable {
   private func releaseFailedStart(_ link: inout ItemLink) -> String {
     link.finish(with: nil)
     let isLinked = (try? service.queue.sync { try saveStored(link) }) ?? true
-    return isLinked ? releaseNote(settleNow(link.itemId)) : unlinkedNote
+    return isLinked ? releaseNote(settleNow(link)) : unlinkedNote
   }
 
   /// What a start that failed after its record went tells the user.
@@ -238,17 +244,17 @@ final class ItemLinks: @unchecked Sendable {
   /// release that fails stays queued, and the error says so. The answer has a `note` when the item can still read as
   /// taken in the tracker.
   func release(_ args: JSON) throws -> JSON {
-    let (session, item) = try service.queue.sync {
+    let (session, link) = try service.queue.sync {
       let session = try service.lookup(["session": args["session"] ?? .null])
       guard var link = try service.store.link(session: session), link.source == setup.source, link.state == .held else {
         throw APIError("\(service.mention(session)) holds no \(words.tracker) claim")
       }
       link.finish(with: service.entries[session]?.facts.pr)
       try service.store.save(link: link)
-      return (session, link.itemId)
+      return (session, link)
     }
-    var answer: [String: JSON] = ["released": .string(item), "session": .string(session)]
-    let settled = settleNow(item)
+    var answer: [String: JSON] = ["released": .string(link.itemId), "session": .string(session)]
+    let settled = settleNow(link)
     switch settled {
     case .released: break
     case .settledEarlier, .left: answer["note"] = .string(releaseNote(settled))
@@ -269,8 +275,9 @@ final class ItemLinks: @unchecked Sendable {
     case waits(String)
   }
 
-  /// Settles the item's record, which the caller just marked as ending, whatever wait it had before that.
-  private func settleNow(_ item: String) -> Settled {
+  /// Settles the link's record, which the caller just marked as ending, whatever wait it had before that.
+  private func settleNow(_ link: ItemLink) -> Settled {
+    let item = link.itemId
     func stays() -> Bool {
       (try? service.queue.sync { try service.store.link(source: setup.source, item: item) != nil }) ?? true
     }
@@ -282,7 +289,7 @@ final class ItemLinks: @unchecked Sendable {
     }
     if stays() { return .waits(failure ?? "sbd hasn't sent the release yet") }
     // Only a source that can leave an item as it is needs the difference.
-    if !existed, !setup.needsToken { return .settledEarlier }
+    if !existed, !needsToken(link) { return .settledEarlier }
     return why.map(Settled.left) ?? .released
   }
 
@@ -413,7 +420,7 @@ final class ItemLinks: @unchecked Sendable {
 
   /// Sends the PR of a held link's session.
   private func sendPR(_ url: String, of link: ItemLink, _ pass: LinkPass) {
-    guard link.token != nil || !setup.needsToken else { return }
+    guard link.token != nil || !needsToken(link) else { return }
     var link = link
     do {
       guard try send(url, of: &link, pass) else { return gone(link) }
@@ -430,7 +437,7 @@ final class ItemLinks: @unchecked Sendable {
   private func release(_ link: ItemLink, _ pass: LinkPass) -> String? {
     var link = link
     // A record without a token names nothing that the tracker can release.
-    guard link.token != nil || !setup.needsToken else {
+    guard link.token != nil || !needsToken(link) else {
       logFailure("can't drop \(claim(of: link))") { try drop(link) }
       return nil
     }
