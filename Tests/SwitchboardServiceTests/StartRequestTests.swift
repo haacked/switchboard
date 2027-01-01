@@ -113,7 +113,12 @@ private enum FolderFailure: String, CaseIterable, CustomTestStringConvertible {
   /// The lost first start makes the folder after sbd's check.
   case madeByTheFirstStart
   case noAnswer
+  /// mini makes the folder, and its answer gets lost.
+  case madeWithoutAnAnswer
   case readOnlyParent
+
+  /// Whether the first start can still give claude the prompt after this failure.
+  var firstStartCanHaveThePrompt: Bool { self == .madeByTheFirstStart }
 }
 
 /// A service with the host mini, whose claude is `sleep`, and a checkout there.
@@ -247,7 +252,13 @@ private struct StartBench {
       return try body()
     }
     let asked = "\(bench.home)/folder-asked"
-    let effect = failure == .noAnswer ? "exit 143" : "/bin/mkdir -p \(shellQuote(firstPromptPath(id)))"
+    let make = "/bin/mkdir -p \(shellQuote(firstPromptPath(id)))"
+    let effect =
+      switch failure {
+      case .noAnswer: "exit 143"
+      case .madeWithoutAnAnswer: "\(make); exit 143"
+      case .madeByTheFirstStart, .readOnlyParent: make
+      }
     try writeStub(
       "\(bench.home)/box-bin/sh",
       """
@@ -796,6 +807,33 @@ private func withStartBench(liveCap: Int? = nil, _ body: (StartBench) throws -> 
       #expect(error.contains(made), "\(error)")
       if why == .madeByTheFirstStart { #expect(error.contains("may have had the first prompt"), "\(error)") }
       if why == .readOnlyParent { #expect(error.contains("can't make"), "\(error)") }
+      #expect(!b.isQueued(made))
+      #expect(b.waiting(made).isEmpty)
+      #expect(try b.events(made, ["start-queued", "sent"]).isEmpty)
+      #expect(b.claudeStarts() == 1)
+    }
+  }
+
+  /// mini runs the lost first start after the repeat that failed to make the folder. Its pane's child is mini's claude,
+  /// or another program, as while the pane's shell still loads. The launcher of that start ends without claude when sbd
+  /// made the folder, and sbd can't tell that from the pane.
+  @Test(.timeLimit(.minutes(2)), arguments: FolderFailure.allCases, ["sleep 300", "tail -f /dev/null"])
+  fileprivate func aRepeatAfterOneThatCouldntMakeTheFolderReturnsTheSessionOnlyWhenTheFirstStartMadeIt(
+    why: FolderFailure, child: String
+  ) throws {
+    try withStartBench(liveCap: 1) { b in
+      let made = try b.failStart(at: .claude)
+      try b.fillHost(.queuedStart)
+      _ = try b.failingToMakeTheFirstPromptFolder(made, why) { try failure(new(b.service, b.args())) }
+      try b.bench.setPanes([("\(made)-claude", try b.bench.tree(child).pane, false)])
+
+      let again = new(b.service, b.args())
+
+      if why.firstStartCanHaveThePrompt {
+        #expect(try id(again) == made)
+      } else {
+        #expect(try failure(again).contains(made))
+      }
       #expect(!b.isQueued(made))
       #expect(b.waiting(made).isEmpty)
       #expect(try b.events(made, ["start-queued", "sent"]).isEmpty)

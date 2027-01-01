@@ -95,7 +95,13 @@ extension Service {
         try launch(id, prompt: args.prompt, by: promptBy.by, from: promptBy.from, trigger: .create) {
           // sbd pastes a queued prompt later. The host can still run the `claude.sh` of an earlier try, which has it too.
           // A start that runs now must not do this, because its own `claude.sh` makes the folder.
-          if session.host != nil, hasPrompt(args), try !claimFirstPrompt(id, at: site) { throw hadPrompt }
+          guard session.host != nil, hasPrompt(args) else { return }
+          // The folder may now exist without a claude that had the prompt. A later try that finds the pane of the earlier
+          // launch then can't take that launch's prompt as sent, unless the host answered that the folder existed.
+          var existed = false
+          defer { if !existed { entries[id]?.unansweredLaunchPrompt = nil } }
+          existed = try !claimFirstPrompt(id, at: site)
+          if existed { throw hadPrompt }
         }
         let named = args.name != nil || !(args.branch ?? "").isEmpty
         queueSessionName(id, prompt: args.prompt, worktree: args.worktree == true, named: named)

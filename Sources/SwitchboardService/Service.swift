@@ -164,7 +164,8 @@ public final class Service {
     var unansweredStart: UnansweredStart?
     /// The prompt of the last command that started a Claude pane, when that launch had a prompt and the host gave no
     /// answer to the command. Claude may run with that prompt. A launch that sends no command, or whose command fails with
-    /// an answer, keeps the value. It is nil after a restart of sbd.
+    /// an answer, keeps the value. It is nil after a restart of sbd, and after a repeat of a start tried to make the folder
+    /// of the first prompt, unless the host answered that the folder existed.
     var unansweredLaunchPrompt: String?
     /// Set when a running claude's MCP servers changed. `applyMCPChanges`
     /// relaunches claude once it can take the change.
