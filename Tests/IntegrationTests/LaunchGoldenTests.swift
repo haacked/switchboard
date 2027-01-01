@@ -38,8 +38,8 @@ import Testing
   /// The word as claude.sh quotes it: in single quotes, with each single quote written as '\''.
   static func quoted(_ word: String) -> String { "'" + word.replacingOccurrences(of: "'", with: #"'\''"#) + "'" }
 
-  /// The line of a host session's launcher that creates a file before claude gets the first prompt.
-  static let hostFirstPromptLine = #"command touch "$SB_HOME/sessions/$SB_SESSION_ID/first-prompt" || exit 1"# + "\n"
+  /// The line of a host session's launcher that makes a folder before claude gets the first prompt.
+  static let hostFirstPromptLine = #"command mkdir "$SB_HOME/sessions/$SB_SESSION_ID/first-prompt" || exit 1"# + "\n"
 
   /// The claude.sh that runs the words. With `onHost`, the lines of a host session with a first prompt come first.
   static func launcher(_ words: [String], onHost: Bool = false) -> String {

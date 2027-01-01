@@ -500,16 +500,17 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
     """#
 
-  /// The file in a session's launcher folder on a host that shows that claude may have had the first prompt. It
+  /// The folder in a session's launcher folder on a host that shows that claude may have had the first prompt. It
   /// outlives the host's tmux server and its panes.
-  static let firstPromptFile = "first-prompt"
+  static let firstPromptFolder = "first-prompt"
 
-  /// The line of a remote session's `claude.sh` that creates `firstPromptFile` before claude gets the first prompt. When
-  /// it can't, the shell exits and claude doesn't run, so a missing file shows that claude never got the prompt. The
-  /// exception is a host that lost power before the file reached its disk. The line runs in the shells that
-  /// `launcherPreamble` names. `command` skips an alias of a login shell.
+  /// The line of a remote session's `claude.sh` that makes `firstPromptFolder` before claude gets the first prompt. When
+  /// it can't, the shell exits and claude doesn't run. `mkdir` fails for a folder that exists, so at most one launch
+  /// gives claude the prompt, also when the host runs a launch late that sbd got no answer to. A missing folder shows
+  /// that claude never got the prompt. The exception to both is a host that lost power before the folder reached its
+  /// disk. The line runs in the shells that `launcherPreamble` names. `command` skips an alias of a login shell.
   static let firstPromptLine = #"""
-    command touch "$SB_HOME/sessions/$SB_SESSION_ID/\#(firstPromptFile)" || exit 1
+    command mkdir "$SB_HOME/sessions/$SB_SESSION_ID/\#(firstPromptFolder)" || exit 1
 
     """#
 

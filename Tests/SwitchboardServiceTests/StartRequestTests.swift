@@ -186,7 +186,7 @@ private struct StartBench {
     try #require(r.stderr.contains("sleep"), "claude did not run: \(r.stderr)")
   }
 
-  /// Runs the body while mini gives no answer to the script that looks for the file of the first prompt, and answers
+  /// Runs the body while mini gives no answer to the script that looks for the folder of the first prompt, and answers
   /// every other script.
   func losingTheFirstPromptCheck<T>(_ body: () throws -> T) throws -> T {
     let sh = "\(bench.home)/box-bin/sh"
@@ -198,10 +198,10 @@ private struct StartBench {
     }
     try writeStub(
       sh,
-      "case $* in *\(RemoteSite.firstPromptFile)*) : > \(shellQuote(lost)); exit 143 ;; esac\nexec \(shellQuote("\(sh).real")) \"$@\""
+      "case $* in *\(RemoteSite.firstPromptFolder)*) : > \(shellQuote(lost)); exit 143 ;; esac\nexec \(shellQuote("\(sh).real")) \"$@\""
     )
     let result = try body()
-    try #require(FileManager.default.fileExists(atPath: lost), "sbd did not look for the file")
+    try #require(FileManager.default.fileExists(atPath: lost), "sbd did not look for the folder")
     return result
   }
 
@@ -573,14 +573,14 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
   func aRepeatIsRefusedWhenClaudeGotThePromptDuringItsRead() throws {
     try withStartBench { b in
       let made = try b.failStart(at: .claude)
-      let file = "\(b.facts.folder)/sessions/\(made)/\(RemoteSite.firstPromptFile)"
-      try #require(!FileManager.default.fileExists(atPath: file))
+      let folder = "\(b.facts.folder)/sessions/\(made)/\(RemoteSite.firstPromptFolder)"
+      try #require(!FileManager.default.fileExists(atPath: folder))
       try b.holdPaneReads()
       defer { b.releasePaneReads() }
 
       let again = RunningNew(b.service, b.args())
       try #require(waitUntil(seconds: 40) { b.aPaneReadWaits }, "the repeat did not read the panes")
-      try #require(FileManager.default.createFile(atPath: file, contents: nil))
+      try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
       b.releasePaneReads()
 
       let error = try failure(try #require(again.answer(within: 40)))
@@ -610,7 +610,7 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
       #expect(try id(new(b.service, b.args(["prompt": .null]))) == made)
 
       #expect(b.claudeStarts() == 2)
-      #expect(try !b.launcher(made).contains(RemoteSite.firstPromptFile))
+      #expect(try !b.launcher(made).contains(RemoteSite.firstPromptFolder))
     }
   }
 

@@ -74,7 +74,7 @@ extension Service {
         throw APIError("sbd couldn't read the panes of this Mac")
       }
       // This read comes after the panes' read. In the other order, claude could get the prompt and end between them.
-      let mayHavePrompt = try hasPrompt(args) && firstPromptFileExists(id, at: site)
+      let mayHavePrompt = try hasPrompt(args) && firstPromptFolderExists(id, at: site)
       if session.host == nil { awaitMCPServers() }
       try queue.sync {
         install(read, of: session)
@@ -103,11 +103,11 @@ extension Service {
   private func hasPrompt(_ args: NewSession) -> Bool { args.prompt?.isEmpty == false }
 
   /// Whether a launch of the session on a host reached the point where claude gets the first prompt. It is false on this
-  /// Mac, where no launch writes the file. It throws `HostUnread` when the host gave no answer.
-  private func firstPromptFileExists(_ id: String, at site: any SessionSite) throws -> Bool {
+  /// Mac, where no launch makes the folder. It throws `HostUnread` when the host gave no answer.
+  private func firstPromptFolderExists(_ id: String, at site: any SessionSite) throws -> Bool {
     guard site.hostName != nil else { return false }
-    let file = "\(try site.sessionFolder(id))/\(RemoteSite.firstPromptFile)"
-    return try site.confirmed("whether claude had the first prompt of \(id)") { $0.exists(file) }
+    let folder = "\(try site.sessionFolder(id))/\(RemoteSite.firstPromptFolder)"
+    return try site.confirmed("whether claude had the first prompt of \(id)") { $0.exists(folder) }
   }
 
   /// The session when `finishStart` must start its claude, or nil when the prompt went out. It runs on the state queue.

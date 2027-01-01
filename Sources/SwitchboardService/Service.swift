@@ -2977,7 +2977,7 @@ public final class Service {
   /// first, as a paste. On a host, the answer to the start can get lost after claude got the prompt. The start then
   /// fails, and a caller that sends the message again would send it twice. A paste can find out later whether it ran.
   /// The first prompt of a new session goes out again only from `finishStart`, after the host showed no
-  /// Claude pane and no `RemoteSite.firstPromptFile`.
+  /// Claude pane and no `RemoteSite.firstPromptFolder`.
   func launchTakesPrompt(_ id: String, trigger: LaunchTrigger) -> Bool {
     guard let e = entries[id], e.pending.isEmpty else { return false }
     return e.session.host == nil || trigger == .create
