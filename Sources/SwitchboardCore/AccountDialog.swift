@@ -80,14 +80,22 @@ extension SessionFacts {
   /// Whether the current launch follows a move that claude took no prompt after.
   public var launchFollowsMove: Bool { launchAfterMove != nil }
 
+  /// Whether claude can show the account dialog in the current launch: after a move, or after a resume on a host, while
+  /// claude has taken no prompt. An account card ends neither, because the dialog can still show after its answer.
+  public func launchCanShowAccountDialog(onHost: Bool) -> Bool { launchFollowsMove || (onHost && resumeUnprompted) }
+
   /// Whether sbd reads the pane for the account dialog: the current launch follows a move that claude took no
-  /// prompt after, claude reported SessionStart, and no account card opened for the launch. `passed` is the
+  /// prompt after, claude reported SessionStart, and no account card opened for the launch. sbd moves no session on a
+  /// host, and it can't tell which login the host's claude uses. So on a host, each resume counts. `passed` is the
   /// launch whose pane showed claude past the dialog, as `AccountDialogPassed` decides. sbd stops reading that
   /// launch's pane, except while a prompt is on its way, because Claude Code can draw the dialog when a message
   /// arrives.
-  public func accountDialogDue(passed: Int64?) -> Bool {
-    guard let (move, launch) = launchAfterMove, startedSinceLaunch, move.dialogLaunch != launch else { return false }
-    return passed != launch || promptOnItsWaySince != nil
+  public func accountDialogDue(passed: Int64?, onHost: Bool) -> Bool {
+    let followsMove = launchAfterMove.map { $0.move.dialogLaunch != $0.launch } ?? false
+    guard followsMove || (onHost && resumeUnprompted && !accountCardSinceResume), startedSinceLaunch else {
+      return false
+    }
+    return passed != lastLaunch || promptOnItsWaySince != nil
   }
 
   /// Whether a paste must wait for the account dialog. Claude Code draws the dialog after SessionStart, and a
@@ -100,7 +108,8 @@ extension SessionFacts {
     return move.dialogLaunch != launch && passed != launch
   }
 
-  /// Applies the events that change `accountMove`. `Box` holds an immutable value, so each change boxes a new one.
+  /// Applies the events that change `accountMove`, `resumeUnprompted`, and `accountCardSinceResume`. `accountMove` is
+  /// a `Box`, which holds an immutable value, so each change to it boxes a new one.
   mutating func applyAccountMove(_ event: Event) {
     let d = event.data
     switch event.kind {
@@ -108,12 +117,19 @@ extension SessionFacts {
       guard let from = d["from"]?.string, let to = d["to"]?.string else { return }
       let owner = accountMove.flatMap { $0.value.prompted ? nil : $0.value.from } ?? from
       accountMove = Box(AccountMoveFact(from: owner, to: to, at: event.t))
+    case "started":
+      resumeUnprompted = false
+    case "resumed":
+      resumeUnprompted = true
+      accountCardSinceResume = false
     case "UserPromptSubmit" where !event.fromSubagent,
       "SessionStart" where !event.fromSubagent && d["source"]?.string == "fork":
+      resumeUnprompted = false
       guard var move = accountMove?.value, !move.prompted else { return }
       move.prompted = true
       accountMove = Box(move)
     case "account_dialog":
+      accountCardSinceResume = true
       guard var move = accountMove?.value else { return }
       move.dialogLaunch = d["launch"]?.int.map(Int64.init)
       accountMove = Box(move)
