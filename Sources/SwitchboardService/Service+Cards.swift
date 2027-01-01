@@ -70,6 +70,8 @@ extension Service {
   /// request that closes with no reply is dropped. `closedByClaude` then says, off the state queue, whether
   /// Claude Code closed it, and only then does this record `card_closed`. This also covers a card that left while
   /// its hook was already gone, because `releaseCards` replies only to a request whose hook is still open.
+  /// Otherwise the prompt may still be open on the host, so the card stays, with its hook marked closed. The log needs
+  /// no event for that, because a restart of sbd closes every hook.
   func awaitAnswer(
     _ opened: (card: Int64, request: HeldRequest)?, else answer: JSON, closedByClaude: () -> Bool
   ) -> JSON {
@@ -79,7 +81,12 @@ extension Service {
     let closed = closedByClaude()
     return queue.sync {
       if let reply = request.reply { return reply }
-      if held[card] === request { held[card] = nil }
+      if held[card] === request {
+        held[card] = nil
+        if !closed, let i = entries[request.session]?.facts.cards.firstIndex(where: { $0.id == card }) {
+          entries[request.session]?.facts.cards[i].hookClosed = true
+        }
+      }
       if closed, entries[request.session] != nil {
         record(request.session, "card_closed", ["card": .number(Double(card))])
       }

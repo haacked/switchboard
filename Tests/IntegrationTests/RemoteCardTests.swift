@@ -197,13 +197,16 @@ private let refusal = "ssh: connect to host mini.local port 22: Operation timed 
     let sbd = try Instance.remote()
     let (s, _) = try asking(sbd, "perm touch x")
     let before = try sbd.events(s.id).last?.id ?? 0
+    #expect(try sbd.cards().map { $0.offers(.autoMode) } == [true])
 
     try sbd.dropLinkAndRefuse(refusal)
     try tick(sbd)
+    try sbd.waitFor("the closed hook") { try sbd.cards().first?.hookClosed == true }
     sleep(1)
 
     let cards = try sbd.cards()
     #expect(cards.map(\.session) == [s.id])
+    #expect(cards.flatMap(\.offeredExtras).isEmpty)
     let after = try sbd.events(s.id).filter { $0.id > before }.map(\.kind)
     #expect(!after.contains("card_closed"), "\(after)")
     #expect(!after.contains("dialog_closed"), "\(after)")

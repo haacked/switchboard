@@ -375,6 +375,29 @@ private let toolScreens: [ToolScreen] = [
     #expect(results(&watch, [card], [try gone(), try gone()]) == [[], [card.id]])
   }
 
+  /// `earlierMisses` checks show no dialog while the hook is open. `redraw` says whether the second check after the
+  /// hook closed shows the dialog.
+  @Test(arguments: [0, 1, 3], [false, true])
+  func aHookThatClosesGivesAnUnseenDialogTwoMoreChecks(_ earlierMisses: Int, _ redraw: Bool) throws {
+    var watch = DialogWatch()
+    var card = bashCard(capturedCommand)
+    for _ in 0..<earlierMisses { #expect(watch.check([card], screen: try gone()).isEmpty) }
+    card.hookClosed = true
+    let screens = [try gone(), redraw ? try shown() : try gone()]
+    #expect(results(&watch, [card], screens) == [[], redraw ? [] : [card.id]])
+  }
+
+  /// A late hook takes its card after a restart of sbd, and then the link to its host drops.
+  @Test func aHookThatOpensAgainEndsTheRunOfMisses() throws {
+    var watch = DialogWatch()
+    var card = bashCard(capturedCommand)
+    for closed in [true, false, true] {
+      card.hookClosed = closed
+      #expect(watch.check([card], screen: try gone()).isEmpty)
+    }
+    #expect(watch.check([card], screen: try gone()) == [card.id])
+  }
+
   @Test func aClosedHooksCardStaysWhileItsDialogShows() throws {
     var watch = DialogWatch()
     var card = bashCard(capturedCommand)

@@ -70,8 +70,8 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
   /// sbd denied the held request so that claude could stop. The answer goes
   /// to the session as a message.
   public var deferred: Bool
-  /// Claude Code closed the card's held request, as its timeout does, while
-  /// its dialog may still show. sbd answers it by typing into the terminal.
+  /// The card's held request ended with no answer, while its dialog may still show. Claude Code's timeout, a restart
+  /// of sbd, and a dropped link to the session's host end it. sbd answers a `findable` card by typing into the terminal.
   public var hookClosed: Bool
   /// The message of a `send` card. Other kinds have none.
   public var send: GroupMessage?
@@ -229,13 +229,14 @@ public struct Card: Codable, Equatable, Sendable, Identifiable {
     }
   }
 
-  /// Whether only the terminal can answer this startup dialog's card, because sbd can't read all of the dialog.
+  /// Whether only the terminal can answer the card, because sbd can't read all of its dialog and holds no hook for it.
   public var needsTerminal: Bool {
     switch kind {
     case .trust: trustNeedsTerminal
     case .account: accountDialog?.canPick != true
     case .projectServers: serversDialog?.isComplete != true
-    case .permission, .question, .send, .mcp, .script: false
+    case .permission, .question: hookClosed && !deferred && !findable
+    case .send, .mcp, .script: false
     }
   }
 
