@@ -1047,6 +1047,27 @@ extension DecisionClarifyListTests {
     #expect(exchange.reply == nil)
   }
 
+  /// A host can deliver the question's prompt after the prompt of the next turn.
+  @Test func aLatePromptOfTheQuestionEndsTheAsk() throws {
+    var a = try Asked(.needsYou)
+    a.send()
+    track(&a.facts, [requeuedQuestion(8, t: 303), promptEvent(9, t: 320, "Something else")])
+    try #require(a.facts.clarifying?.started == false)
+    let late = { (id: Int64, text: String) in
+      Event(
+        id: id, session: "s1", t: 330, kind: Event.lateHook,
+        data: ["hook": ["hook_event_name": "UserPromptSubmit", "prompt": .string(text)]])
+    }
+
+    track(&a.facts, [late(10, "Another old prompt")])
+    #expect(a.facts.clarifying != nil)
+    track(&a.facts, [late(11, askMessage)])
+
+    #expect(a.facts.clarifying == nil)
+    #expect(a.facts.decisionList?.exchanges.first?.error == SessionFacts.unansweredAsk)
+    #expect(a.facts.turnRunning)
+  }
+
   /// The one test that pins the message's text. The other tests build it with `DecisionAsk.message`.
   @Test func theMessageNamesTheDecisionByNumberAndHeader() throws {
     let decision = PendingDecision(

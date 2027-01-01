@@ -112,6 +112,13 @@ public struct InterventionLog: Codable, Equatable, Sendable {
     }
   }
 
+  /// Applies a prompt of an older turn than the newest one. The open requests are of a newer turn, so they stay.
+  mutating func applyLatePrompt(_ prompt: String, at t: Int64) {
+    let open = requests
+    applyPrompt(prompt, at: t)
+    requests = open
+  }
+
   private mutating func applyPrompt(_ prompt: String, at t: Int64) {
     guard !Attention.isSubagentResult(prompt), !Attention.isPeerMessage(prompt),
       !Attention.isIdleNotice(prompt)

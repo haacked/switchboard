@@ -299,21 +299,23 @@ extension Service {
       stamp: HostEventStamp(id: id, site: key, t: t, raisedFrom: ranAt < t ? ranAt : nil))
   }
 
-  /// The hooks that start a turn without a prompt, open a prompt, or end a turn. A late one changes the state of the
-  /// newer turn. PostToolUse is left out, because sbd reads links and artifacts from a late one too.
-  private static let turnHooks: Set = [
-    "PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure", "SessionEnd",
-  ]
-
-  /// Whether a host's main hook of `turnHooks` belongs to an earlier turn than that of the newest main prompt in the
-  /// log. The ids of both events carry the host's own clock, so this compares those. sbd measures that clock again on
-  /// each connection, so the times that it gives the two events can be in the wrong order. A `prompt_id` that differs
+  /// Whether a host's main hook other than a SessionStart belongs to an earlier turn than that of the newest main prompt
+  /// in the log. The ids of both events carry the host's own clock, so this compares those. sbd measures that clock again
+  /// on each connection, so the times that it gives the two events can be in the wrong order. A `prompt_id` that differs
   /// from the prompt's shows nothing alone, because a hook can name a prompt that never reached sbd. One that is equal
-  /// shows that the hook is not late, also when someone set the host's clock back. It runs on the state queue.
+  /// shows that the hook is not late, also when someone set the host's clock back.
+  ///
+  /// A new prompt never has an equal `prompt_id`, so a prompt is late only with two more signs. sbd records the spool when
+  /// it applies the prompt, because claude waits for a prompt's hook and the prompts on the socket arrive in order. The
+  /// prompt is also the older one by sbd's clock, which takes the host's offset from the new connection. It runs on the
+  /// state queue.
   func isOfOlderTurn(_ id: String, _ kind: String, _ payload: JSON, stamp: HostEventStamp) throws -> Bool {
-    guard Self.turnHooks.contains(kind), payload["agent_id"]?.string == nil, let prompt = try newestMainPrompt(id),
+    let isPrompt = kind == "UserPromptSubmit"
+    guard kind != "SessionStart", payload["agent_id"]?.string == nil, !isPrompt || recordsSpool(of: id),
+      let prompt = try newestMainPrompt(id),
       let asked = prompt.data[Event.hostEventKey]?.string.flatMap(HostEventID.init), stamp.id < asked
     else { return false }
+    if isPrompt, stamp.raisedFrom ?? stamp.t >= prompt.ranAt { return false }
     let turn = payload["prompt_id"]?.string
     return turn == nil || turn != prompt.data["prompt_id"]?.string
   }

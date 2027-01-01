@@ -481,15 +481,19 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// from the transcript, which can be text from the middle of a turn. It is nil too while the agent hides its turns.
   public var finishedReply: Int64? { replyEndedTurn == true && !hidesTurns ? lastReplyEvent : nil }
 
-  private mutating func applyInterventions(_ event: Event) {
+  mutating func changeInterventions(_ change: (inout InterventionLog) -> Void) {
     var log = interventions.value
-    log.apply(event)
+    change(&log)
     if log != interventions.value { interventions = Box(log) }
   }
 
   public mutating func apply(_ event: Event) {
+    if let hook = event.late {
+      applyLate(hook)
+      return
+    }
     let d = event.data
-    applyInterventions(event)
+    changeInterventions { $0.apply(event) }
     if SessionFacts.activityKinds.contains(event.kind) {
       lastActivity = max(lastActivity, event.t)
       if event.kind != "ack", event.kind != "unack" {
@@ -871,7 +875,7 @@ public struct SessionFacts: Codable, Equatable, Sendable {
   /// A PreToolUse opens a call, and its PostToolUse, PostToolUseFailure, `pause-denied`, or `skill_blocked` closes it.
   /// A subagent's SubagentStop closes that subagent's calls, those without an id included. Claude's exit closes every
   /// call. A denied card's call closes in `applyCards`. A main Stop sets or clears `callerListedAt`.
-  private mutating func applyOpenCalls(_ event: Event) {
+  mutating func applyOpenCalls(_ event: Event) {
     let d = event.data
     let id = d["tool_use_id"]?.string
     switch event.kind {

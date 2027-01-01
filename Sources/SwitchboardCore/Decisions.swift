@@ -487,6 +487,13 @@ extension SessionFacts {
     decisionList?.stale = true
   }
 
+  /// Ends the unstarted ask whose message is `prompt`, which ran before the newest prompt. The newer prompt ended the
+  /// ask's turn.
+  mutating func endClarifying(byLatePrompt prompt: String) {
+    guard let ask = clarifying, !ask.started, InboxRequest.isPrompt(prompt, of: ask.message) else { return }
+    endClarifying(error: Self.unansweredAsk)
+  }
+
   /// Ends the pending ask with the session's reply or with an error.
   private mutating func endClarifying(reply: String? = nil, error: String? = nil) {
     guard let ask = clarifying else { return }

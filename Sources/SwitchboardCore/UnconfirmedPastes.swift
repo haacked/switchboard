@@ -103,6 +103,9 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
     case "UserPromptSubmit" where !event.fromSubagent:
       // A payload without a prompt shows no text that claude submitted, so it confirms no paste.
       if let prompt = event.data["prompt"]?.string { confirm(prompt) }
+    case Event.lateHook:
+      // A paste that started after the prompt ran can have the same text.
+      if let prompt = event.latePrompt { confirm(prompt, startedBy: event.ranAt) }
     case Self.takenEvent:
       confirm(text, at: Int64(event.data["at"]?.int ?? 0), readTo: Self.bytes(event, "read_to"))
     default:
@@ -114,8 +117,8 @@ public struct UnconfirmedPastes: Codable, Equatable, Sendable {
   /// removes none. A paste types its text unchanged, so a prompt with `/plan ` or white space before that text is
   /// another prompt. No prompt confirms a paste with images, because claude shows `[Image #n]` where the paste's text
   /// holds a path.
-  private mutating func confirm(_ prompt: String) {
-    removeThrough { InboxRequest.isPrompt(prompt, ofPaste: $0.text) }
+  private mutating func confirm(_ prompt: String, startedBy latest: Int64 = .max) {
+    removeThrough { $0.at <= latest && InboxRequest.isPrompt(prompt, ofPaste: $0.text) }
   }
 
   /// Removes the paste that a read of the rollout confirmed, and the ones before it. The read gave every user message
