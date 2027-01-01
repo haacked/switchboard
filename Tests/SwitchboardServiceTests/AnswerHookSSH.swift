@@ -3,11 +3,13 @@ import Foundation
 @testable import SwitchboardCore
 @testable import SwitchboardService
 
-/// Runs ssh as sbd does, and lets a test change sbd's state just after the host answered one command.
+/// Runs ssh as sbd does, and lets a test change sbd's state just after the host answered one command, or refuse one
+/// command just before sbd sends it.
 final class AnswerHookSSH: SSHRunner, @unchecked Sendable {
   private let base = SSHProcess()
   private let lock = NSLock()
   private var armed: (matches: ([String]) -> Bool, action: () -> Void)?
+  private var refusing: (matches: ([String]) -> Bool, action: (any HostShell) throws -> Void)?
   private var fired = false
 
   var ran: Bool { lock.withLock { fired } }
@@ -27,6 +29,23 @@ final class AnswerHookSSH: SSHRunner, @unchecked Sendable {
   /// As `afterAnswer(to:_:)`, for the next command that `matches` accepts.
   func afterAnswer(where matches: @escaping ([String]) -> Bool, _ action: @escaping () -> Void) {
     lock.withLock { armed = (matches, action) }
+  }
+
+  /// Runs `action` once, with the host's shell, before sbd sends the next command that `matches` accepts. When
+  /// `action` throws, the command fails with that error and sbd sends nothing. When `action` closes the shell, the
+  /// shell itself refuses the command, as it does when the link dropped just before.
+  func beforeSend(where matches: @escaping ([String]) -> Bool, _ action: @escaping (any HostShell) throws -> Void) {
+    lock.withLock { refusing = (matches, action) }
+  }
+
+  fileprivate func willSend(_ argv: [String], to shell: any HostShell) throws {
+    let action: ((any HostShell) throws -> Void)? = lock.withLock {
+      guard let hook = refusing, hook.matches(argv) else { return nil }
+      refusing = nil
+      fired = true
+      return hook.action
+    }
+    try action?(shell)
   }
 
   fileprivate func answered(_ argv: [String], status: Int32) {
@@ -51,6 +70,18 @@ final class AnswerHookSSH: SSHRunner, @unchecked Sendable {
   }
 }
 
+/// Why sbd does not send a command.
+enum Unsent: CaseIterable {
+  case linkDropped, shellBusy
+
+  func refuse(on shell: any HostShell) throws {
+    switch self {
+    case .linkDropped: shell.close()
+    case .shellBusy: throw RemoteShell.notSent
+    }
+  }
+}
+
 final class AnswerHookShell: HostShell {
   private let base: any HostShell
   private let hook: AnswerHookSSH
@@ -68,6 +99,7 @@ final class AnswerHookShell: HostShell {
   func run(
     _ argv: [String], env: [String: String]?, input: Data?, timeout: Double?, deadline: Double?, sendBy: Date?
   ) throws -> RemoteResult {
+    try hook.willSend(argv, to: base)
     let result = try base.run(argv, env: env, input: input, timeout: timeout, deadline: deadline, sendBy: sendBy)
     hook.answered(argv, status: result.status)
     return result

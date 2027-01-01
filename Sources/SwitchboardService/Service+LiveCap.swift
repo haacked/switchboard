@@ -150,15 +150,42 @@ extension Service {
     entries[id]?.unansweredStart = nil
   }
 
-  /// Whether the queued start waits before its next try, because the host gave no answer to the last one on this
-  /// connection. A try can hold the state queue until its command times out. A later request of the user to start the
-  /// session now ends the wait.
+  /// Whether the tick starts no claude at the session's site yet, because sbd lately could not send a start there on
+  /// this connection. Each try can hold the state queue until its command's deadline, so one try stands for every
+  /// session of the site. A later request of the user to start the session now ends the wait.
+  func siteHoldsStarts(_ e: Entry, now: Int64) -> Bool {
+    waits(e, after: e.session.siteKey.flatMap { siteStates[$0]?.unsentStart }, now: now)
+  }
+
+  /// Starts the wait of `siteHoldsStarts` after a start or its folder check was not sent, unless the request's own limit
+  /// refused it.
+  func noteUnsentStart(_ id: String) {
+    guard !HostReadLimit.requestPassed, let e = entries[id], let key = e.session.siteKey else { return }
+    siteStates[key, default: SiteState()].unsentStart = StartRetry(
+      at: nowMs(), connection: linkConnection(e), delayMs: Self.relaunchRetryMs, unsent: true)
+  }
+
+  /// Whether `siteHoldsStarts` holds a start that sbd makes on its own. A start for a client's request is never held.
+  /// Only a client's request has the trigger `session`, and one that names a project has no `HostReadLimit.request`.
+  func holdsOwnStart(_ id: String, trigger: LaunchTrigger, now: Int64) -> Bool {
+    HostReadLimit.request?.isOwn != false && !trigger.userCaused && trigger != .session
+      && entries[id].map { siteHoldsStarts($0, now: now) } == true
+  }
+
+  /// Whether the queued start waits before its next try, because of `siteHoldsStarts` or because the last one on this
+  /// connection was not sent or got no answer.
   private func waitsToRetry(_ e: Entry, now: Int64) -> Bool {
-    guard let last = e.unansweredStart, now - last.at < last.delayMs, (e.jumpedAt ?? 0) <= last.at else { return false }
+    siteHoldsStarts(e, now: now) || waits(e, after: e.unansweredStart, now: now)
+  }
+
+  /// Whether the delay after `last` still holds the session's start. A later request of the user to start the session
+  /// now ends it, and so does a new connection.
+  private func waits(_ e: Entry, after last: StartRetry?, now: Int64) -> Bool {
+    guard let last, now - last.at < last.delayMs, (e.jumpedAt ?? 0) <= last.at else { return false }
     return last.connection == linkConnection(e)
   }
 
-  private func linkConnection(_ e: Entry) -> Int? {
+  func linkConnection(_ e: Entry) -> Int? {
     e.session.siteKey.flatMap { sites.site($0)?.link.status.connection }
   }
 
@@ -191,9 +218,10 @@ extension Service {
       let reason = "the live cap\(cap)\(host.map { " on \($0)" } ?? "") needs the slot"
       for id in plan.stops { try? stop(id, reason: reason) }
       for id in plan.starts {
-        // An earlier start of this call got no answer, which left the site unread. A try of this start would send
-        // no command and still make the start wait before its next try.
-        if isUnread(id) { continue }
+        // An earlier start of this call can leave the site unread or held. At an unread site, a try of this start
+        // would send no command and still make the start wait before its next try. At a held site, a try could block
+        // the state queue until its command's deadline.
+        if isUnread(id) || entries[id].map({ siteHoldsStarts($0, now: now) }) == true { continue }
         // No launch ran this for a start that queued while sbd couldn't read the host.
         settleExitedLaunch(id)
         let since = entries[id]?.queuedSince
@@ -209,10 +237,17 @@ extension Service {
           entries[id]?.queuedSince = since
           entries[id]?.queuedTrigger = trigger
           entries[id]?.jumpedAt = jumped
+          entries[id]?.unansweredStart = unanswered
+          if error.unsent, HostReadLimit.requestPassed {
+            // The request's own limit refused the start, so the next tick tries this host's starts.
+            logLine("can't start queued \(id) in this request: \(error)")
+            break
+          }
           let connection = entries[id].flatMap(linkConnection)
           let again = unanswered.flatMap { $0.connection == connection ? $0.delayMs * 2 : nil }
-          entries[id]?.unansweredStart = UnansweredStart(
-            at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs))
+          entries[id]?.unansweredStart = StartRetry(
+            at: nowMs(), connection: connection, delayMs: min(again ?? Self.relaunchRetryMs, Self.relaunchRetryMaxMs),
+            unsent: error.unsent)
           logLine("can't start queued \(id) yet: \(error)")
         } catch {
           logLine("can't start queued \(id): \(error)")
@@ -338,7 +373,8 @@ extension Service {
   private func unplannedReason(_ e: Entry, now: Int64) -> String {
     switch claudeState(e.session.id) {
     case .starting: "its claude is starting"
-    case .stopped where waitsToRetry(e, now: now): "its host didn't answer the last try, so sbd tries again later"
+    case .stopped where waitsToRetry(e, now: now):
+      "the last start on its host was not sent or got no answer, so sbd tries again later"
     default: "sbd can't read its host yet"
     }
   }

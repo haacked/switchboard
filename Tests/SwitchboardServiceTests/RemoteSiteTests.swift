@@ -1293,6 +1293,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let r = attempt(b.site) { $0.exists("/") }
 
       expectUnread(r.result)
+      #expect(thrown(r.result) == .unsent)
       #expect(!r.ran)
       #expect(b.bench.runs().isEmpty)
     }
@@ -1308,6 +1309,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let r = attempt(b.site) { $0.exists("/") }
 
       expectUnread(r.result)
+      #expect(thrown(r.result) == .unsent)
       #expect(!r.ran)
     }
   }
@@ -1320,6 +1322,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let r = attempt(b.site) { $0.exists("/") }
 
       expectUnread(r.result)
+      #expect(thrown(r.result) == .unsent)
       #expect(!r.ran)
       if case .failure(let error) = r.result {
         #expect("\(error)".hasPrefix("mini is not connected: "), "\(error)")
@@ -1338,6 +1341,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let r = attempt(b.site) { $0.exists("/") }
 
       expectUnread(r.result)
+      #expect(thrown(r.result) == .unsent)
       #expect(!r.ran)
     }
   }
@@ -1351,6 +1355,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let r = attempt(b.site) { $0.exists("/") }
 
       expectUnread(r.result)
+      #expect(thrown(r.result) == .unsent)
       #expect(!r.ran)
     }
   }
@@ -1363,6 +1368,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let r = attempt(b.site) { $0.exists("/") }
 
       expectUnread(r.result)
+      #expect(thrown(r.result) == .unsent)
       #expect(!r.ran)
     }
   }
@@ -1376,6 +1382,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let r = attempt(b.site) { $0.exists("/") }
 
       expectUnread(r.result)
+      #expect(thrown(r.result) == .unsent)
       #expect(!r.ran)
       if case .failure(let error) = r.result { #expect("\(error)".contains(tmuxInstall), "\(error)") }
     }
@@ -1390,6 +1397,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let r = attempt(b.site) { $0.exists("/") }
 
       expectUnread(r.result)
+      #expect(thrown(r.result) == .unsent)
       #expect(!r.ran)
     }
   }
@@ -1537,7 +1545,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       }
 
       #expect(r.ran)
-      expectUnread(r.result)
+      #expect(thrown(r.result) == .mayHaveRun, "\(r.result)")
     }
   }
 
@@ -1571,7 +1579,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
           ? "no answer" : "answered"
       }
 
-      expectUnread(r.result)
+      #expect(thrown(r.result) == .mayHaveRun, "\(r.result)")
     }
   }
 
@@ -1592,6 +1600,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       #expect(r.ran)
       #expect(answers.first == "hello")
       expectUnread(r.result, "the two reads came from two connections")
+      #expect(thrown(r.result) == .mayHaveRun, "the host ran both reads")
     }
   }
 
@@ -1607,6 +1616,96 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       }
 
       expectUnread(r.result)
+    }
+  }
+
+  // MARK: Whether the host can have run the work
+
+  /// How a command of a body fails while the link stays up.
+  enum Miss: Sendable { case unsent, lost, invalid }
+
+  /// What `confirmed` throws for the misses of its body.
+  enum Thrown: Sendable, Equatable { case unsent, mayHaveRun, invalid }
+
+  private func miss(_ miss: Miss, on machine: any Machine) {
+    switch miss {
+    case .unsent:
+      HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) {
+        _ = #expect(throws: HostCommandNotSent.self) { try machine.run("/usr/bin/true", []) }
+      }
+    // The host's timeout ends a command with this status.
+    case .lost: _ = try? machine.run("/bin/sh", ["-c", "exit 143"])
+    case .invalid: #expect(!machine.exists("/tmp/a\0b"))
+    }
+  }
+
+  private func thrown<T>(_ result: Result<T, any Error>) -> Thrown? {
+    guard case .failure(let error) = result else { return nil }
+    if error is HostCommandInvalid { return .invalid }
+    return (error as? HostUnread).map { $0.unsent ? .unsent : .mayHaveRun }
+  }
+
+  /// The body hides each failure. One command that may have run decides for the whole body.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      ([.unsent], .unsent), ([.unsent, .unsent], .unsent), ([.lost], .mayHaveRun),
+      ([.unsent, .lost], .mayHaveRun), ([.lost, .unsent], .mayHaveRun),
+      ([.invalid], .invalid), ([.invalid, .unsent], .invalid), ([.unsent, .invalid], .invalid),
+      ([.invalid, .lost], .mayHaveRun), ([.lost, .invalid], .mayHaveRun),
+    ] as [([Miss], Thrown)])
+  func aBodySaysThatNothingWasSentOnlyWhenNoCommandMayHaveRun(misses: [Miss], expected: Thrown) throws {
+    try withSite { b in
+      try b.ready()
+
+      let r = attempt(b.site) { machine in for m in misses { miss(m, on: machine) } }
+
+      #expect(r.ran)
+      #expect(thrown(r.result) == expected, "\(r.result)")
+      #expect(b.link.status.state == .connected)
+      #expect(try b.site.confirmed("the next read") { $0.exists(b.home) })
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aCommandAfterTheLinkDroppedWasNotSent() throws {
+    try withSite { b in
+      try b.ready()
+
+      let r = attempt(b.site) { machine in
+        try leaveUnanswered("a dropped link", b)
+        return try machine.run("/usr/bin/true", []).status
+      }
+
+      #expect(r.ran)
+      #expect(thrown(r.result) == .unsent, "\(r.result)")
+    }
+  }
+
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: ["exists", "isFolder", "text", "size", "modified", "list", "run", "createFolder"])
+  func aPathWithANulIsInvalidThroughEveryMember(member: String) throws {
+    try withSite { b in
+      try b.ready()
+      let path = "\(b.home)/a\0b"
+
+      let r = attempt(b.site) { machine in
+        switch member {
+        case "exists": _ = machine.exists(path)
+        case "isFolder": _ = machine.isFolder(path)
+        case "text": _ = machine.text(path)
+        case "size": _ = machine.size(path)
+        case "modified": _ = machine.modified(path)
+        case "list": _ = machine.list(path)
+        case "run": _ = try machine.run("/bin/ls", [path])
+        default: try machine.createFolder(path)
+        }
+      }
+
+      #expect(r.ran)
+      #expect(thrown(r.result) == .invalid, "\(r.result)")
+      #expect(b.link.status.state == .connected)
     }
   }
 
@@ -2169,7 +2268,9 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
       let master = try #require(b.bench.masters().last)
       try b.set("before-check", "kill -KILL \(master.pid)\nsleep 1\n")
 
-      #expect { try b.site.stopClaude(claude.child, below: claude.pane, program: "sleep") } throws: { isUnread($0) }
+      #expect { try b.site.stopClaude(claude.child, below: claude.pane, program: "sleep") } throws: {
+        isUnread($0) && !$0.sentNothingToHost
+      }
 
       #expect(FileManager.default.fileExists(atPath: "\(b.home)/before-check.ran"), "the kill never checked the parent")
     }
@@ -2302,7 +2403,7 @@ private func leaveUnanswered(_ shape: String, _ b: SiteBench, sourceLocation: So
         try b.site.confirmed("a short command") {
           try $0.run("/bin/echo", ["short"], env: nil, input: nil, timeout: 0.5)
         }
-      } throws: { isUnread($0) }
+      } throws: { isUnread($0) && $0.sentNothingToHost }
 
       #expect(finished.wait(timeout: .now() + 20) == .success)
       #expect(try lock.withLock { long }?.get().stdout == "long\n")

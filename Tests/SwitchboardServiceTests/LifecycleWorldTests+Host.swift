@@ -47,6 +47,22 @@ extension LifecycleWorldTests {
       .filter { ["pasting", "requeued", "delivered", "delivery_unknown"].contains($0) }
   }
 
+  @Test func theSimulatedShellRefusesWhatTheRealOneCantSend() throws {
+    try Simulation.onItsThread { sim in
+      let run = try LifecycleRun.idleOnTheHost(sim)
+      defer { run.close() }
+      let shell = try #require(run.world.link.shell)
+      for argv in [[], ["a\0b"]] {
+        #expect(throws: HostCommandInvalid.self) {
+          try shell.run(argv, env: nil, input: nil, timeout: 5, deadline: nil, sendBy: nil)
+        }
+      }
+      run.perform([LifecycleStep(.send, 2)])
+      #expect(run.finish() == [])
+      #expect(run.world.history["s1"]?.received == [first, second])
+    }
+  }
+
   @Test func aSessionOnTheHostRunsAndEveryMessageArrives() throws {
     try Simulation.onItsThread { sim in
       let run = try LifecycleRun.idleOnTheHost(sim)

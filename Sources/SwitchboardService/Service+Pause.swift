@@ -580,9 +580,15 @@ extension Service {
     }
   }
 
+  /// Whether `holdsOwnStart` holds the start that ending the session's pause would make.
+  func holdsResume(_ id: String, trigger: LaunchTrigger) -> Bool {
+    claudeState(id) == .stopped && holdsOwnStart(id, trigger: trigger, now: nowMs())
+  }
+
   /// Ends the session's pause and sends the resume message ahead of the held messages. `outcome` says why it
   /// resumes, and `message` replaces the pause's text. `by` is nil when sbd resumes the session on its own. A host
-  /// that sbd can't read keeps the pause. A start that fails, such as in a folder that is gone, still ends the pause.
+  /// that sbd can't read keeps the pause, and so does a start that `holdsResume` holds. A start that fails, such as in
+  /// a folder that is gone, still ends the pause.
   /// The message then waits first in the queue for the next start, and this throws the start's error. Only a message
   /// that the store can't keep puts the pause back. A session that is being deleted keeps its pause,
   /// so a met condition resumes it after an Undo. When no stop was issued for the pause and claude still runs, the
@@ -596,16 +602,21 @@ extension Service {
     if let refusal = beingDeletedRefusal(id) { throw refusal }
     if by == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
     try requireRead(id)
-    var folderGone = gone
+    // Each command below can hold the state queue until its deadline.
+    if let host = session.host, holdsResume(id, trigger: trigger) {
+      throw HostUnread(
+        hostName: host, why: "sbd could not send its last start, so it waits before the next one", unsent: true)
+    }
+    var failure: (any Error)? = gone
     do {
       if gone == nil { try requireFolder(session) }
-    } catch let gone as FolderGone {
-      folderGone = gone
+    } catch  where error is FolderGone || error is HostCommandInvalid {
+      failure = error
     }
     let ended = try endPause(id, pause, outcome: outcome, by: by, from: from)
     try sendResume(
       id, ended, outcome: outcome, message: message, trigger: trigger, by: MessageAuthor(by), from: from,
-      folderGone: folderGone)
+      failure: failure)
   }
 
   /// A pause that `endPause` cleared, with what `sendResume` needs to resume the session and what `putBack` needs to
@@ -670,7 +681,7 @@ extension Service {
   }
 
   /// Sends the resume message of a pause that `endPause` cleared, and starts a stopped claude. With
-  /// `folderGone`, it only queues the message, then throws that error.
+  /// `failure`, it only queues the message, then throws that error.
   /// When the start fails, the message waits first in the queue, and this throws the start's error. In a request with
   /// a `HostReadLimit.request`, it returns instead when that start got no answer from the host. When the
   /// store can't keep the message, this puts the pause back and throws. A message that can't be claude's prompt goes
@@ -678,10 +689,10 @@ extension Service {
   /// A stopped claude whose host became unread since the pause ended starts on a later tick.
   private func sendResume(
     _ id: String, _ ended: EndedPause, outcome: String?, message: String?, trigger: LaunchTrigger,
-    by author: MessageAuthor, from: String?, folderGone: FolderGone?
+    by author: MessageAuthor, from: String?, failure: (any Error)?
   ) throws {
     let text = ended.pause.resumeText(outcome: outcome, override: message)
-    var failure: (any Error)? = folderGone
+    var failure = failure
     var extra: [String: JSON] = [:]
     func queueText() throws {
       do {
