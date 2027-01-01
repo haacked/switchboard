@@ -1978,7 +1978,14 @@ public final class Service {
   /// Whether `branch` exists in the repo at `path`, or the folder for a worktree on it does. It throws when git
   /// can't say whether the branch exists or where the worktree goes.
   func branchOrFolderTaken(_ path: String, _ branch: String, at site: any SessionSite) throws -> Bool {
-    try branchExists(path, branch, at: site) || site.machine.exists(try worktreeLocation(path, branch, at: site).dir)
+    try freeWorktreeFolder(path, branch, at: site) == nil
+  }
+
+  /// The folder that a worktree on `branch` gets, or nil when the branch or that folder exists.
+  func freeWorktreeFolder(_ path: String, _ branch: String, at site: any SessionSite) throws -> String? {
+    guard try !branchExists(path, branch, at: site) else { return nil }
+    let folder = try worktreeLocation(path, branch, at: site).dir
+    return site.machine.exists(folder) ? nil : folder
   }
 
   /// The folder a new session runs in, its branch, and its repo. With a branch, the

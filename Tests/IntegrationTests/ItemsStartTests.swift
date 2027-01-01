@@ -112,6 +112,28 @@ import Testing
     #expect(real(s.cwd) == real("\(b.sbd.home.path)/worktrees/ledger/\(ItemsBench.branch)"))
   }
 
+  @Test func aStartFindsTheRemoteThatUsesSSHOverPort443() throws {
+    let b = try ItemsBench()
+    try Repos.git(b.repo, "remote", "set-url", "origin", "ssh://git@ssh.github.com:443/acme/ledger.git")
+
+    #expect(try b.start().branch == ItemsBench.branch)
+  }
+
+  /// The folder without the last character is a checkout of another repository. SEC-12 takes the folder from `repos`,
+  /// and SEC-13, which names no repository, takes it from `--path`.
+  @Test(arguments: [" ", "\r"])
+  func aCheckoutWhosePathEndsInWhitespaceGetsTheWorktree(_ end: String) throws {
+    let repos = try Repos()
+    let checkout = try repos.make(ItemsBench.repository, at: "\(repos.root)/spaced/ledger\(end)")
+    try repos.make("acme/flagship", at: "\(repos.root)/spaced/ledger")
+    let b = try ItemsBench(config: ["repos": .object([ItemsBench.repository: .string(checkout)])])
+
+    for s in [try b.start(), try b.start("SEC-13", "--path", checkout)] {
+      let common = try b.sbd.git(s.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+      #expect(real(common) == real("\(checkout)/.git"))
+    }
+  }
+
   // MARK: Manual mode
 
   @Test func aStartRunsInManualModeWhileAutoModeIsOn() throws {

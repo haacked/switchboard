@@ -19,7 +19,7 @@ extension Service {
       throw APIError("\(path) is in a bare repository, which has no checkout to run in")
     }
     // A repository whose git folder is outside its checkout lists that git folder first.
-    guard let top = try? gitOutput(main, ["rev-parse", "--show-toplevel"], at: mac),
+    guard let top = try? topFolder(of: main, at: mac),
       (try? mac.samePath(top, main)) == true,
       let real = try? mac.realPath(main)
     else { throw APIError("the main checkout of \(path) is gone: \(main)") }
