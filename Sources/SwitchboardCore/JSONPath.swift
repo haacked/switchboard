@@ -46,8 +46,8 @@ public struct JSONPath: Equatable, Sendable {
   private enum Found {
     case value(JSON)
     case nothing
-    /// A step met a value that can't have it, such as a name in a text.
-    case wrongType
+    /// A step met this value, which can't have it, such as a name in a text.
+    case wrongType(JSON)
   }
 
   private func find(in json: JSON) -> Found {
@@ -58,7 +58,7 @@ public struct JSONPath: Equatable, Sendable {
       case (_, .null): return .nothing
       case (.name(let name), .object(let object)): next = object[name]
       case (.index(let i), .array(let array)): next = array.indices.contains(i) ? array[i] : nil
-      default: return .wrongType
+      default: return .wrongType(value)
       }
       guard let next else { return .nothing }
       value = next
@@ -91,6 +91,13 @@ public struct JSONPath: Equatable, Sendable {
   func holdsUnreadable(in json: JSON) -> Bool {
     guard let list = value(in: json)?.array else { return isUnreadable(in: json) }
     return list.contains { $0 != .null && Self.scalarText($0) == nil }
+  }
+
+  /// Whether a list or an object stands on the way to the path where a step can't enter it, so what the path should find
+  /// can be inside it.
+  func isHidden(in json: JSON) -> Bool {
+    guard case .wrongType(let value) = find(in: json) else { return false }
+    return value.array != nil || value.object != nil
   }
 
   /// Whether the path is `other` with more steps after it.

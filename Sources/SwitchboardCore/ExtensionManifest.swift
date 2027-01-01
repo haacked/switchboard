@@ -292,9 +292,7 @@ public struct ExtensionManifest: Equatable, Sendable {
       }
     }
     let holder = detail?.holder
-    link = try r.object("link") {
-      try Link(&$0, item: known.forItem, hasHolder: holder != nil, hasClaim: holder?.claim != nil)
-    }
+    link = try r.object("link") { try Link(&$0, item: known.forItem, holder: holder) }
     try r.finish()
     self.text = text
     if requests.command != nil { try requireToolsForCommand() }
@@ -801,7 +799,12 @@ extension ExtensionManifest {
 
   /// `values` has the values of the placeholders of a text value.
   func holder(in answer: JSON, _ values: [String: String]) -> WorkItemHolder? {
-    guard let holder = detail?.holder, holder.when?.holds(in: answer) != false else { return nil }
+    detail?.holder?.when?.holds(in: answer) == false ? nil : holding(in: answer, values)
+  }
+
+  /// `holder(in:_:)` whatever `holder.when` says.
+  func holding(in answer: JSON, _ values: [String: String]) -> WorkItemHolder? {
+    guard let holder = detail?.holder else { return nil }
     let name = holder.name.text(in: answer, values).flatMap { $0.isEmpty ? nil : $0 }
     let claim = claimId(in: answer)
     // The answer has a claim there, so the item isn't free.
@@ -815,7 +818,7 @@ extension ExtensionManifest {
   }
 
   /// nil when the setting or the answer has no id. A template isn't an id that the answer gave.
-  private func isYou(_ you: Detail.Holder.You, in answer: JSON, _ values: [String: String]) -> Bool? {
+  func isYou(_ you: Detail.Holder.You, in answer: JSON, _ values: [String: String]) -> Bool? {
     guard let mine = values["setting.\(you.setting.key)"], let theirs = you.value.find(in: answer, values),
       !theirs.isTemplate, !theirs.text.isEmpty
     else { return nil }
@@ -828,7 +831,7 @@ extension ExtensionManifest {
   }
 
   /// Whether the answer has something at the claim's path, also when it can't be an id.
-  private func hasClaim(_ answer: JSON) -> Bool {
+  func hasClaim(_ answer: JSON) -> Bool {
     let value = detail?.holder?.claim?.value(in: answer) ?? .null
     return value != .null && value != ""
   }
@@ -840,7 +843,7 @@ extension ExtensionManifest {
     return WorkItems.validId(claim) && meetsOurs(answer)
   }
 
-  private func meetsOurs(_ answer: JSON) -> Bool {
+  func meetsOurs(_ answer: JSON) -> Bool {
     guard let ours = detail?.holder?.ours, !ours.isEmpty else { return false }
     return ours.allSatisfy { $0.holds(in: answer) }
   }
@@ -963,7 +966,8 @@ extension ExtensionManifest {
       headers: requests.headers.isEmpty ? nil : requests.headers,
       readHeaders: requests.readHeaders.isEmpty ? nil : requests.readHeaders, command: requests.command,
       defaults: defaults.isEmpty ? nil : defaults, hostsMayRead: hostsMayRead ? nil : false,
-      startWhen: start.when.map(ExtensionPermissions.Condition.init), startNote: start.note)
+      startWhen: start.when.map(ExtensionPermissions.Condition.init), startNote: start.note,
+      guarded: link?.isGuarded == true ? true : nil, refusals: link.flatMap { $0.refusals.isEmpty ? nil : $0.refusals })
   }
 }
 
@@ -1058,6 +1062,11 @@ public struct ExtensionPermissions: Codable, Equatable, Sendable {
   public var startWhen: Condition?
   /// What the first message of every session says, whatever preset it has. nil without one.
   public var startNote: String?
+  /// true when the server refuses a call with the id of a claim that no longer holds the item, else nil. sbd then ends a
+  /// claim without a look at who changed the item, and also while the extension is off.
+  public var guarded: Bool?
+  /// The texts of an error after which sbd forgets a start of a guarded link. nil without one.
+  public var refusals: [String]?
 
   /// The SHA-256 of the set, as 64 hex digits. The set holds only what the manifest says, because a change in sbd's own
   /// words would ask every user for the approval again.

@@ -747,7 +747,10 @@ let usage = """
                                   changed. With an id, it also repairs a damaged
                                   one
     ext approve <id> [--yes]      ask for the approval again
-    ext rm <id>                   remove it and its API key or its sign-in
+    ext rm <id> [--force]         remove it and its API key or its sign-in. While
+                                  sbd can't release a claim of its sessions, it
+                                  removes nothing without --force, which leaves
+                                  the claim in the tracker
     ext signin <id>               sign in to its server in the browser, for an
                                   extension that needs it. It prints the page's
                                   URL and waits

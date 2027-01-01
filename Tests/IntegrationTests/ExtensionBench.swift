@@ -26,17 +26,19 @@ final class ExtensionBench {
   /// `rows` are what `list_tickets` answers, a page at a time when the call has `skip` and `take`.
   /// With `github`, the GitHub poller asks that fake, and only when a test polls. With `signIn`, the tracker takes only
   /// the tokens of `oauth`. With `marketplaces`, config.json names them and sbd's gh is Fixtures/gh-api-stub, so a test
-  /// sets what the marketplaces hold. `github` has its own gh, so it doesn't go with `marketplaces`.
+  /// sets what the marketplaces hold. `github` has its own gh, so it doesn't go with `marketplaces`. `tmux` is the path
+  /// of the tmux that sbd runs.
   convenience init(
     rows: [JSON] = ExtensionBench.rows, accounts: [String] = [], codexAccounts: [String] = [], besideApp: Bool = false,
     github: FakeGitHub? = nil, signIn: Bool = false, signInSeconds: Int = 60,
-    marketplaces: [MarketplaceRef]? = nil
+    marketplaces: [MarketplaceRef]? = nil, tmux: String? = nil
   ) throws {
     try self.init(
       rows: rows, github: github, signIn: signIn, signInSeconds: signInSeconds, marketplaces: marketplaces
     ) {
       try Instance(
-        accounts: accounts, codexAccounts: codexAccounts, inheriting: accounts.isEmpty ? .scratch : .unset, config: $0,
+        accounts: accounts, codexAccounts: codexAccounts, inheriting: accounts.isEmpty ? .scratch : .unset,
+        config: $0.merging(tmux.map { ["tmux": .string($0)] } ?? [:]) { $1 },
         besideApp: besideApp)
     }
   }

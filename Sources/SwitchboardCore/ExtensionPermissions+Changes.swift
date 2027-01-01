@@ -19,6 +19,8 @@ extension ExtensionPermissions {
     case prompt(String)
     case defaultValue(setting: String, value: String)
     case hiddenFromHosts
+    case guarded
+    case refusal(String)
 
     /// Compares what `hash` covers. The `==` of the values calls -0 and 0 equal, and two encodings of one letter with
     /// an accent, although the hash tells them apart.
@@ -57,6 +59,9 @@ extension ExtensionPermissions {
       case .prompt(let prompt): prompt
       case .defaultValue(let setting, let value): "\(setting): \(value)"
       case .hiddenFromHosts: "a session on a remote host can't read its items"
+      case .guarded:
+        "the server refuses a call about a claim that no longer holds the item, so sbd ends its own claims by their id, also while the extension is off"
+      case .refusal(let text): JSON.string(text).text
       }
     }
   }
@@ -70,10 +75,11 @@ extension ExtensionPermissions {
     fileprivate var lines: [String] {
       switch rows.first {
       case nil: return [empty.map { "\(title): \($0)" } ?? "\(title):"]
-      case .server, .signIn, .clientName, .command, .sessionServer, .startToken, .startCondition, .hiddenFromHosts:
+      case .server, .signIn, .clientName, .command, .sessionServer, .startToken, .startCondition, .hiddenFromHosts,
+        .guarded:
         return rows.map { "\(title): \($0.text)" }
       case .prompt(let prompt): return ["\(title):"] + prompt.split(separator: "\n").map { "  \($0)" }
-      case .header, .call, .source, .defaultValue: return ["\(title):"] + rows.map { "  \($0.text)" }
+      case .header, .call, .source, .defaultValue, .refusal: return ["\(title):"] + rows.map { "  \($0.text)" }
       }
     }
   }
@@ -81,9 +87,11 @@ extension ExtensionPermissions {
   /// The whole set. A part that the set doesn't have gives no section, except that a set without a sign-in or a write
   /// says so.
   var sections: [Section] {
+    // A guarded link takes an item over only with the calls of its own takeover.
     let hasTakeover = writes.contains { $0.use == .link(.takeover) }
+    let startTakesOver = !hasTakeover && guarded != true
     func calls(_ calls: [Call]) -> [Row] {
-      calls.map { .call($0, takesOver: $0.use == .link(.start) && !hasTakeover) }
+      calls.map { .call($0, takesOver: $0.use == .link(.start) && startTakesOver) }
     }
     func places(_ sources: [String: String]) -> [Row] {
       sources.sorted { $0.key < $1.key }.map { .source(place: $0.key, value: $0.value) }
@@ -114,6 +122,11 @@ extension ExtensionPermissions {
           rows: defaults.sorted { $0.key < $1.key }.map { .defaultValue(setting: $0.key, value: $0.value) }))
     }
     if let startToken { sections.append(Section(title: "{link.token}", rows: [.startToken(startToken)])) }
+    if guarded == true { sections.append(Section(title: "claims", rows: [.guarded])) }
+    if let refusals {
+      sections.append(
+        Section(title: "errors that say that a start took nothing", rows: refusals.map { .refusal($0) }))
+    }
     if let linkSources {
       sections.append(
         Section(title: "where the calls for a session get their values", rows: places(linkSources.values)))
@@ -124,7 +137,7 @@ extension ExtensionPermissions {
     }
     if let startWhen {
       // Only a set with a holder and with calls for a start or a takeover has these checks.
-      let takesOver = linkSources?.checks != nil
+      let takesOver = linkSources?.checks != nil && (hasTakeover || startTakesOver)
       sections.append(
         Section(
           title: "what an item needs before it starts", rows: [.startCondition(startWhen, takesOver: takesOver)]))

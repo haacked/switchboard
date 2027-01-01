@@ -171,6 +171,35 @@ import Testing
   }
 }
 
+// MARK: - A guarded link
+
+@Suite struct ManifestSourceGuardedTests {
+  /// An update of the manifest can change `guarded` after the start, so the record holds it.
+  @Test(arguments: [(nil, nil), (false, nil), (true, true)] as [(Bool?, JSON?)])
+  func aLinkStoresWhetherTheManifestGuardsIt(_ guarded: Bool?, _ stored: JSON?) throws {
+    var link: [String: JSON] = [
+      "start": [["tool": "take_ticket"]], "startToken": "$.claim.id",
+      "endWithoutPullRequest": [["tool": "drop_ticket", "args": ["claim": "{link.token}"]]],
+      "endWithPullRequest": [["tool": "drop_ticket", "args": ["claim": "{link.token}"]]],
+    ]
+    link["guarded"] = guarded.map(JSON.bool)
+    let holder: JSON = [
+      "name": "$.owner", "claim": "$.claim.id", "you": ["value": "$.claim.person", "equals": "{setting.me}"],
+      "ours": [["path": "$.claim.agent", "equals": "Switchboard"]],
+    ]
+    let source = try approvedSource([
+      "detail": ["tool": "read_ticket", "holder": holder], "link": .object(link),
+      "settings": [["key": "me", "label": "Me", "type": "string", "optional": true]],
+    ])
+    let item = WorkItem(source: source.id, id: "T-1", title: "Rotate the key")
+
+    let made = try #require(
+      try source.newLink(for: item, source.startPlan(item, branchPrefix: "robin/"), takeover: nil))
+
+    #expect(try JSON(encoding: made)["guarded"] == stored)
+  }
+}
+
 // MARK: - Conditions, results, and the note
 
 @Suite struct ManifestSourceConditionTests {

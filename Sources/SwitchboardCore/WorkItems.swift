@@ -614,8 +614,7 @@ public enum WorkItems {
   private static func validRank(_ rank: Int) -> Int? { rank.magnitude < UInt(JSON.idLimit) ? rank : nil }
 
   /// The detail with its item, fields, body, holder, heading, and refusals cleaned as `cleaned(_:)` cleans an item, or
-  /// nil when the id can't name the item. A claim's id that `validId` refuses is dropped, and `claimIsUnusable` then
-  /// says so.
+  /// nil when the id can't name the item.
   public static func cleaned(_ detail: WorkItemDetail) -> WorkItemDetail? {
     guard let item = cleaned(detail.item) else { return nil }
     return WorkItemDetail(
@@ -625,15 +624,19 @@ public enum WorkItems {
       body: detail.body.map {
         cappedScalars(String(stripTerminalCodes($0).map { $0.isNewline ? "\n" : $0 }), max: maxBody)
       },
-      holder: detail.holder.map {
-        let claim = $0.claimId.flatMap { $0.isEmpty ? nil : $0 }
-        let isValid = claim.map(validId) ?? true
-        return WorkItemHolder(
-          name: line($0.name), since: $0.since.map { line($0) }, isYou: $0.isYou, claimId: isValid ? claim : nil,
-          youNeeds: $0.youNeeds.map { line($0) }, claimIsUnusable: isValid ? $0.claimIsUnusable : true)
-      },
+      holder: detail.holder.map(cleaned),
       heading: detail.heading.map { line($0, max: maxTitle) }, startRefusal: detail.startRefusal.map(cleanedError),
       actionRefusals: detail.actionRefusals?.mapValues(cleanedError))
+  }
+
+  /// A claim's id that `validId` refuses is dropped, and `claimIsUnusable` then says so.
+  public static func cleaned(_ holder: WorkItemHolder) -> WorkItemHolder {
+    let claim = holder.claimId.flatMap { $0.isEmpty ? nil : $0 }
+    let isValid = claim.map(validId) ?? true
+    return WorkItemHolder(
+      name: line(holder.name), since: holder.since.map { line($0) }, isYou: holder.isYou,
+      claimId: isValid ? claim : nil, youNeeds: holder.youNeeds.map { line($0) },
+      claimIsUnusable: isValid ? holder.claimIsUnusable : true)
   }
 
   /// The descriptor with its text cleaned as an item's text is, and without each view and action whose id `validId`

@@ -130,6 +130,21 @@ final class FakeMCP: @unchecked Sendable {
     add(Tool(tool: ["name": .string(name)], result: .null, respond: { ["structuredContent": respond($0)] }))
   }
 
+  /// Adds a tool, or replaces the one with its name, whose structuredContent is what `respond` gives. What it throws is
+  /// a tool error with that text.
+  func addRefusing(_ name: String, respond: @escaping @Sendable (JSON) throws -> JSON) {
+    add(
+      Tool(
+        tool: ["name": .string(name)], result: .null,
+        respond: {
+          do {
+            return ["structuredContent": try respond($0)]
+          } catch {
+            return ["isError": true, "content": [["type": "text", "text": .string("\(error)")]]]
+          }
+        }))
+  }
+
   /// Answers every later request of the JSON-RPC method this way, or as usual for nil.
   func answer(_ method: String, _ answer: Answer?) { lock.withLock { answers[method] = answer } }
 

@@ -15,13 +15,16 @@ final class ItemLinks: @unchecked Sendable {
     /// The source as it is now, or nil when it can't run a step. The engine asks before each call, because an
     /// extension can change between two of them.
     var current: () -> (any ItemLinkSource)?
+    /// The source also while the user turned it off. A guarded link's steps after its start use it, because the tracker
+    /// keeps a claim until someone ends it. nil for a source that is gone, and for one that can't be off.
+    var whileOff: () -> (any ItemLinkSource)? = { nil }
     /// Whether a start of the item is in flight.
     var holdsSlot: (String) -> Bool
     /// The live session that works on the item. It runs on the state queue.
     var session: (String) -> String?
     /// The part of the names of a start's gates that says which tests they are for.
     var gates: String
-    /// Whether the tracker does nothing for a link without a token.
+    /// Whether the tracker does nothing for a link without a token. A guarded link needs its token in any case.
     var needsToken: Bool
     /// Whether a PR that sbd couldn't send waits as a failed end does. Without it, each settle sends the PR again.
     var waitsAfterFailedPR: Bool
@@ -53,6 +56,8 @@ final class ItemLinks: @unchecked Sendable {
   /// Whether a kick is on `queue` and hasn't begun.
   private let kicked = OSAllocatedUnfairLock(initialState: false)
   private var timer: DispatchSourceTimer?
+  /// How many removals of the source run now. No start begins meanwhile. The state queue guards it.
+  private var removals = 0
 
   private struct Backoff {
     /// When the link may next call the tracker.
@@ -117,16 +122,17 @@ final class ItemLinks: @unchecked Sendable {
     queue.sync {}
   }
 
-  /// Waits for `queue` when sbd still has a link of one of `sessions`. A session's deletion puts its release on
+  /// Waits for `queue` when sbd still has a link of one of `sessions` that needs its token. Another link's server can
+  /// stall without keeping an item taken, so nothing waits for it. A session's deletion puts its release on
   /// `queue` before any client can see the session gone, so the wait covers that release. It doesn't wait for the
   /// retry of a release that failed. It runs off the state queue.
   func waitForReleases(of sessions: [String]) throws {
     let links = try service.queue.sync { try service.store.links(source: setup.source) }
-    if links.contains(where: { $0.session.map(sessions.contains) == true }) { waitForQueue() }
+    if links.contains(where: { needsToken($0) && $0.session.map(sessions.contains) == true }) { waitForQueue() }
   }
 
   /// Whether the tracker does nothing for this link without a token.
-  private func needsToken(_ link: ItemLink) -> Bool { setup.needsToken }
+  private func needsToken(_ link: ItemLink) -> Bool { setup.needsToken || link.isGuarded }
 
   // MARK: Start
 
@@ -151,6 +157,9 @@ final class ItemLinks: @unchecked Sendable {
     var link = link
     let id = link.itemId
     try service.queue.sync {
+      guard removals == 0 else { throw APIError("sbd is removing \(words.tracker), so it started nothing") }
+      // The caller can have waited for a host since it made the link.
+      link.createdMs = nowMs()
       guard try service.store.link(source: setup.source, item: id) == nil else {
         throw APIError("sbd still has to release its last claim of this \(words.item), so it didn't claim it again")
       }
@@ -165,7 +174,7 @@ final class ItemLinks: @unchecked Sendable {
     } catch let refusal as LinkRefused {
       try delete(link)
       return .refused(refusal.underlying)
-    } catch let unknown as LinkUnknown {
+    } catch let unknown as LinkUnknown where !link.isGuarded {
       try delete(link)
       throw unknown.underlying
     } catch {
@@ -275,7 +284,8 @@ final class ItemLinks: @unchecked Sendable {
     case waits(String)
   }
 
-  /// Settles the link's record, which the caller just marked as ending, whatever wait it had before that.
+  /// Settles the link's record at once, whatever wait it had before its end. The caller marked it as ending, or removes
+  /// the source.
   private func settleNow(_ link: ItemLink) -> Settled {
     let item = link.itemId
     func stays() -> Bool {
@@ -318,6 +328,36 @@ final class ItemLinks: @unchecked Sendable {
     return links.filter {
       $0.state == .ending || ($0.state == .starting && !setup.holdsSlot($0.itemId))
     }.count
+  }
+
+  // MARK: The source's removal
+
+  /// Runs `remove` while no start of the source begins. Before that, it tries once to end every guarded link, because
+  /// the tracker keeps a claim until someone ends it. After `seconds`, it begins no other end. `remaining` counts the
+  /// guarded links that still have a record, the one of a start in flight included.
+  func whileRemoving<T>(tryingFor seconds: Double, _ remove: (_ remaining: () throws -> Int) throws -> T) throws -> T {
+    service.queue.sync { removals += 1 }
+    defer { service.queue.sync { removals -= 1 } }
+    let links = try service.queue.sync {
+      try guardedLinks().map { link in
+        guard link.state == .held else { return link }
+        var link = link
+        link.finish(with: link.session.flatMap { service.entries[$0]?.facts.pr })
+        try service.store.save(link: link)
+        return link
+      }
+    }
+    let deadline = DispatchTime.now() + seconds
+    for link in links where DispatchTime.now() < deadline {
+      queue.sync { clearBackoff(link.itemId) }
+      _ = settleNow(link)
+    }
+    return try remove { try service.queue.sync { try guardedLinks().count } }
+  }
+
+  /// It runs on the state queue.
+  private func guardedLinks() throws -> [ItemLink] {
+    try service.store.links(source: setup.source).filter(\.isGuarded)
   }
 
   // MARK: Settling
@@ -530,7 +570,7 @@ final class ItemLinks: @unchecked Sendable {
   /// gone, sbd makes no further call for it.
   private func run(_ step: LinkStep, _ link: inout ItemLink, _ pass: LinkPass) throws -> LinkOutcome {
     while true {
-      guard let source = setup.current() else {
+      guard let source = source(for: step, link) else {
         let off = LinkBlocked(why: "\(words.tracker) is off or removed, or sbd can't load it")
         if case .start = step { throw stopped(link, off) }
         throw off
@@ -570,6 +610,12 @@ final class ItemLinks: @unchecked Sendable {
       case .heldBy, .gone, .left: return outcome
       }
     }
+  }
+
+  private func source(for step: LinkStep, _ link: ItemLink) -> (any ItemLinkSource)? {
+    if let source = setup.current() { return source }
+    if case .start = step { return nil }
+    return link.isGuarded ? setup.whileOff() : nil
   }
 
   /// The error of a start whose next call can't run. Without a call that worked, the start changed nothing.

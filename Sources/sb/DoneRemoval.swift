@@ -112,16 +112,18 @@ private func waitForRemovals(_ ids: [String]) -> (gone: [String], stayed: [Staye
   }
 }
 
-/// Waits until sbd's try to release the PostHog claims of the removed sessions ends, as `sb rm` does. The sessions
-/// are already gone, so a failure only warns.
+/// Waits until sbd's try to release the claims of the removed sessions ends, as `sb rm` does. The sessions are already
+/// gone, so a failure only warns.
 private func waitForReleases(of removed: [String]) {
   guard !removed.isEmpty else { return }
-  do {
-    // The try can attach a PR and then release the claim, and PostHog can take up to 30 s to answer each.
-    // The rest of the timeout is for calls about other claims that sbd queued first.
-    _ = try client.call("selfdriving-wait", ["sessions": .array(removed.map { .string($0) })], timeout: 180)
-  } catch {
-    warn("can't tell whether sbd released the PostHog claims of the removed sessions: \(error)")
+  for (op, claims) in [("selfdriving-wait", "PostHog claims"), ("items-wait", "extensions' claims")] {
+    do {
+      // The try can attach a PR and then release the claim, and the tracker can take up to 30 s to answer each.
+      // The rest of the timeout is for calls about other claims that sbd queued first.
+      _ = try client.call(op, ["sessions": .array(removed.map { .string($0) })], timeout: 180)
+    } catch {
+      warn("can't tell whether sbd released the \(claims) of the removed sessions: \(error)")
+    }
   }
 }
 

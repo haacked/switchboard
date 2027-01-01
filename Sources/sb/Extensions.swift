@@ -2,10 +2,14 @@ import Foundation
 import SwitchboardCore
 
 private let extensionsUsage =
-  "usage: sb ext [--json] | browse | add <file> [--yes] | add <id> [--from <owner/name:path>] [--yes] | update [<id>] [--yes] | approve <id> [--yes] | rm <id> | on <id> | off <id> | signin <id> | signout <id> | set <id> <key>=<value> | set <id> <key>, with an API key on stdin"
+  "usage: sb ext [--json] | browse | add <file> [--yes] | add <id> [--from <owner/name:path>] [--yes] | update [<id>] [--yes] | approve <id> [--yes] | rm <id> [--force] | on <id> | off <id> | signin <id> | signout <id> | set <id> <key>=<value> | set <id> <key>, with an API key on stdin"
 
 /// sbd first waits for a running refresh of the sign-in, which can take 30 seconds. It then runs `security`.
 let signOutTimeout: TimeInterval = 120
+
+/// Before a removal, sbd tries for 60 seconds to release the claims of the extension's sessions. The last try can read
+/// the item after its call, and each request can take 30 seconds.
+private let removalTimeout: TimeInterval = signOutTimeout + 240
 
 /// `sb ext`: the installed extensions, each of which is a manifest that maps an MCP server to a source of work items.
 func ext(_ a: Args) {
@@ -42,13 +46,18 @@ func ext(_ a: Args) {
     takes(1, switches: ["--yes"])
     show(approved(installed(words[0]), a), a)
   case "rm":
-    takes(1)
-    let result = call("extension-rm", ["id": .string(words[0])], timeout: signOutTimeout)
+    takes(1, switches: ["--force"])
+    let result = call(
+      "extension-rm", ["id": .string(words[0]), "force": .bool(a.switches.contains("--force"))],
+      timeout: removalTimeout)
     if a.json { return printJSON(result) }
     let links = result["links"]?.int ?? 0
     let left = links == 1 ? " 1 item stays as it is" : " \(links) items stay as they are"
+    let claims = result["claims"]?.int ?? 0
+    let kept =
+      claims == 1 ? " sbd's claim of 1 item can stay there." : " sbd's claims of \(claims) items can stay there."
     print(
-      "Removed \(words[0]) and its sign-in or API key.\(links > 0 ? "\(left) in its tracker." : "")"
+      "Removed \(words[0]) and its sign-in or API key.\(links > 0 ? "\(left) in its tracker." : "")\(claims > 0 ? kept : "")"
         .printable)
   case "on", "off":
     takes(1)

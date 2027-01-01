@@ -1543,6 +1543,20 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     }
   }
 
+  /// sbd ends the claims of a guarded link before the removal, so the items don't stay as they are.
+  @Test func theConfirmationSaysThatClaimsAreReleasedFirst() async throws {
+    var info = SampleExtension.info()
+    info.permissions?.guarded = true
+    let bench = Bench(installed: [info])
+    await bench.loaded()
+
+    bench.askToRemove()
+    let message = try #require(bench.removal).message
+
+    #expect(message.contains("first releases their claims"), "\(message)")
+    #expect(!message.contains("stay as they are"), "\(message)")
+  }
+
   /// sbd fails before it changes anything, or after the removal because the folder stays. The row follows what sbd
   /// lists, and the error shows in both cases.
   @Test(arguments: [false, true])

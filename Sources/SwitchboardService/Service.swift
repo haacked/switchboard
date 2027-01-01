@@ -1180,7 +1180,8 @@ public final class Service {
       "selfdriving-start", "selfdriving-release", "selfdriving-wait":
       // They wait on PostHog, so they run off the state queue.
       return .success(try selfDrivingWorkRequest(request.op, request.args, caller: caller))
-    case "items-sources", "items", "items-refresh", "item", "items-start", "items-do", "items-release":
+    case "items-sources", "items", "items-refresh", "item", "items-start", "items-do", "items-release",
+      "items-wait":
       return .success(try itemsRequest(request.op, request.args, origin: origin, caller: caller))
     case "extensions", "extension-add", "extension-rm", "extension-enable", "extension-approve",
       "extension-settings":
@@ -3638,8 +3639,13 @@ public final class Service {
       try forgetRemoved(
         entry.session, released, resolving: resolving, for: runner, withWorktree: worktree, notice: notice, at: site)
       if let kept { sweepLeftovers(of: entry.session, kept) }
-      // The removal answers after PostHog answers the release of the session's claim.
+      // The removal answers after the tracker answers the release of the session's claim.
       if entry.session.selfDrivingReport != nil { selfDrivingLinks?.waitForQueue() }
+      if entry.session.item != nil {
+        logFailure("can't wait for the end of \(entry.session.mention)'s claim") {
+          try waitForGuardedReleases(of: [id])
+        }
+      }
       return released
     }
   }

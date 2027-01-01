@@ -4,6 +4,8 @@ import Foundation
 public enum LinkEvent: String, Codable, Sendable, CaseIterable {
   case start, takeover, pullRequest, endWithPullRequest, endMerged, endWithoutPullRequest
 
+  fileprivate var isAfterStart: Bool { self != .start && self != .takeover }
+
   /// When sbd makes the event's calls, for the person who approves them.
   var text: String {
     switch self {
@@ -38,6 +40,9 @@ extension ExtensionManifest {
 
     /// The names of the placeholders in the arguments, such as `pr.url`.
     public var placeholders: Set<String> { ManifestTemplate.placeholders(in: args) }
+
+    /// Whether the arguments name the claim that the start made.
+    public var namesClaim: Bool { placeholders.contains("link.token") }
   }
 
   /// The calls that tell the server about a session on an item.
@@ -46,10 +51,24 @@ extension ExtensionManifest {
     public let calls: [LinkEvent: [Call]]
     /// The place of `{link.token}` in the first answer of `start` or `takeover`, whichever ran.
     public let startToken: JSONPath?
+    /// Whether the server refuses a call with the id of a claim that no longer holds the item. sbd then ends a claim
+    /// by its id, and doesn't compare the item with how the start left it.
+    public let isGuarded: Bool
+    /// The texts of an error that say that the server ran no start, so no claim can land later.
+    public let refusals: [String]
 
     /// `item` holds the placeholders that a call about one item can use.
-    init(_ r: inout ManifestReader, item: Set<String>, hasHolder: Bool, hasClaim: Bool) throws {
+    init(_ r: inout ManifestReader, item: Set<String>, holder: Detail.Holder?) throws {
+      let hasClaim = holder?.claim != nil
       let startToken = try r.optionalPath("startToken")
+      let isGuarded = try r.bool("guarded", default: false)
+      let refusals = try r.optionalList("refusals", max: 10)?.map { entry in
+        let text = try ManifestReader.text(entry.value, at: entry.place, max: 200)
+        // A blank text can stand in every error, so sbd would forget a claim that it may have.
+        guard !text.allSatisfy(\.isWhitespace) else { throw APIError("\(entry.place) holds only spaces") }
+        return text
+      }
+      if refusals != nil, !isGuarded { throw APIError("\(r.name("refusals")) needs \(r.name("guarded"))") }
       var calls: [LinkEvent: [Call]] = [:]
       for event in LinkEvent.allCases {
         let known = event.placeholders(item: item, hasToken: startToken != nil, hasClaim: hasClaim)
@@ -67,17 +86,44 @@ extension ExtensionManifest {
         }
       }
       // Without a holder, sbd can't see that another person took the item after the start.
-      guard calls[.endWithoutPullRequest] == nil || hasHolder else {
+      guard calls[.endWithoutPullRequest] == nil || holder != nil else {
         throw APIError("\(r.name("endWithoutPullRequest")) needs detail.holder")
       }
       self.calls = calls
       self.startToken = startToken
+      self.isGuarded = isGuarded
+      self.refusals = refusals ?? []
+      if isGuarded { try requireGuard(r, holder) }
+    }
+
+    /// Throws unless sbd can tell its own claim from another one, and every later call names the claim. Without that,
+    /// a call could change an item that someone else holds, or a claim could stay for good.
+    private func requireGuard(_ r: ManifestReader, _ holder: Detail.Holder?) throws {
+      let guarded = r.name("guarded")
+      guard startToken != nil else { throw APIError("\(guarded) needs \(r.name("startToken"))") }
+      guard let holder, holder.claim != nil else { throw APIError("\(guarded) needs detail.holder.claim") }
+      guard !holder.ours.isEmpty else { throw APIError("\(guarded) needs detail.holder.ours") }
+      guard holder.you != nil else { throw APIError("\(guarded) needs detail.holder.you") }
+      guard calls[.start] != nil else { throw APIError("\(guarded) needs \(r.name("start"))") }
+      if let call = calls[.takeover]?.first, !call.placeholders.contains("holder.claim") {
+        throw APIError("\(guarded) needs {holder.claim} in \(r.name("takeover"))[0]")
+      }
+      for event in LinkEvent.allCases where event.isAfterStart {
+        for (i, call) in (calls[event] ?? []).enumerated() where !call.namesClaim {
+          throw APIError("\(guarded) needs {link.token} in \(r.name(event.rawValue))[\(i)]")
+        }
+      }
+      for event in [LinkEvent.endWithoutPullRequest, .endWithPullRequest] where calls[event] == nil {
+        throw APIError("\(guarded) needs \(r.name(event.rawValue)), or a claim could stay for good")
+      }
     }
   }
 
-  /// Whether an item that someone holds can be taken over.
+  /// Whether an item that someone holds can be taken over. The calls of `link.start` name no claim that they replace, so
+  /// a guarded link needs `link.takeover`.
   public var takesOver: Bool {
-    detail?.holder != nil && (link?.calls[.takeover] ?? link?.calls[.start]) != nil
+    guard detail?.holder != nil, let link else { return false }
+    return link.calls[.takeover] != nil || (link.calls[.start] != nil && !link.isGuarded)
   }
 
   /// Where the values of the link's calls come from, or nil without a link.
@@ -118,6 +164,40 @@ extension ExtensionManifest {
       checks = read
     }
     return .init(values: values, checks: checks)
+  }
+
+  /// Whether the manifest says how sbd knows its own claim of an item.
+  public var knowsOwnClaim: Bool { detail?.holder.map { $0.claim != nil && !$0.ours.isEmpty } ?? false }
+
+  /// Whether the manifest says how sbd knows the user's claims.
+  public var knowsYou: Bool { detail?.holder?.you != nil }
+
+  /// Who holds the item in the answer of the detail tool or of a start, or nil when the answer doesn't say. Anything at
+  /// the claim's path holds the item, whatever `holder.when` says, because sbd drops its record of a claim when the item
+  /// is free. So the item counts as free only in an answer that names it and holds nothing unreadable at the places that
+  /// decide. It is also nil for a manifest that doesn't say how sbd knows its own claim. `values` fills in the templates.
+  public func claim(on id: String, in answer: JSON, values: [String: String] = [:]) -> ItemClaim? {
+    guard let place = detail?.holder, let claim = place.claim, knowsOwnClaim, !namesAnother(than: id, in: answer),
+      !claim.isHidden(in: answer)
+    else { return nil }
+    let isOurs: Bool? =
+      if place.ours.contains(where: { !$0.path.isUnreadable(in: answer) && !$0.holds(in: answer) }) {
+        false
+      } else if meetsOurs(answer) {
+        true
+      } else {
+        // A holder without a claim, such as a plain name, holds none of sbd's.
+        hasClaim(answer) ? nil : false
+      }
+    let holder = hasClaim(answer) ? holding(in: answer, values) : holder(in: answer, values)
+    guard let holder else {
+      let paths = place.ours.map(\.path) + [claim] + (place.when.map { [$0.path] } ?? [])
+      guard item.id.text(in: answer) != nil, !place.name.isUnreadable(in: answer, values),
+        !paths.contains(where: { $0.isUnreadable(in: answer) })
+      else { return nil }
+      return .free
+    }
+    return .held(.init(holder: holder, isOurs: isOurs, isYou: place.you.flatMap { isYou($0, in: answer, values) }))
   }
 
   /// How the item reads in the detail tool's answer: its holder's name and `since`, its status, and with

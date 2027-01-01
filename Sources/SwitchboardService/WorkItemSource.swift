@@ -103,7 +103,8 @@ struct LinkRefused: Error, CustomStringConvertible {
   var description: String { "\(underlying)" }
 }
 
-/// The call may have run, and the source can't find out later.
+/// The call may have run, and the source can't find out later. For the start of a guarded link, a later read of the item
+/// can tell, so its record stays.
 struct LinkUnknown: Error, CustomStringConvertible {
   var underlying: any Error
   var description: String { "\(underlying)" }

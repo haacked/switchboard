@@ -67,6 +67,11 @@ public struct ItemLink: Codable, Equatable, Sendable {
   public var took: Bool?
   /// What an `ending` link tells the tracker.
   public var end: End?
+  /// true when the tracker refuses a call with the token of a claim that no longer holds the item, and nil otherwise.
+  /// sbd sets it at the start, so an update of the manifest doesn't change how sbd ends the claim.
+  public var guarded: Bool?
+  /// The id of the claim that the takeover of a guarded link replaces. That claim is never sbd's to end.
+  public var takenFrom: String?
 
   public init(source: String, itemId: String, server: String, state: State, createdMs: Int64?) {
     self.source = source
@@ -75,6 +80,8 @@ public struct ItemLink: Codable, Equatable, Sendable {
     self.state = state
     self.createdMs = createdMs
   }
+
+  public var isGuarded: Bool { guarded == true }
 
   /// The PR of the session as far as sbd knows: the last one it had, else the last one in `sentPRs`.
   public var lastPR: String? { finalPR ?? sentPRs.last }

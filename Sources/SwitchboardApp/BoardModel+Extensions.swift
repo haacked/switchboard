@@ -21,12 +21,15 @@ struct ExtensionRemoval: Equatable {
   /// isn't known then.
   init(_ info: ExtensionInfo, source: SourceDescriptor?) {
     id = info.id
+    let isGuarded = info.permissions?.guarded == true
     let waiting = source == nil ? "Some items may still wait to be updated" : source?.links?.waitingText
     title = "Remove \u{201C}\(info.name)\u{201D}?"
     message = [
       "This removes \(info.id) from this Mac with its tab, its settings, its API key or sign-in, and its saved items.",
-      "Sessions that work on its items stay, and the items stay as they are in the tracker.",
-      waiting.map { "\($0) in the tracker. The removal drops these updates." },
+      isGuarded
+        ? "Sessions that work on its items stay. sbd first releases their claims in the tracker, and removes nothing while it can't release one."
+        : "Sessions that work on its items stay, and the items stay as they are in the tracker.",
+      isGuarded ? nil : waiting.map { "\($0) in the tracker. The removal drops these updates." },
     ].compactMap { $0 }.joined(separator: "\n\n")
   }
 }

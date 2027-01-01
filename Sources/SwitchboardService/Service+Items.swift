@@ -47,6 +47,9 @@ extension Service {
     case "items-release":
       try requireApp(args, caller: caller, Self.itemsAppOnly)
       return try releaseItem(args)
+    case "items-wait":
+      try waitForGuardedReleases(of: idList(args, key: "sessions", op: op))
+      return [:]
     default:
       throw APIError("unknown request \(op)")
     }
@@ -200,12 +203,21 @@ extension Service {
         service: self,
         ItemLinks.Setup(
           source: source, current: { [unowned self] in extensions.sources[source] },
+          whileOff: { [unowned self] in extensions.source(source) },
           holdsSlot: { [itemSlots] in itemSlots.holds(Self.itemSlot(source, $0)) },
           session: { [unowned self] in sessionWorking(onItem: $0, of: source) },
           gates: "items", needsToken: false, waitsAfterFailedPR: true,
           words: ItemLinks.LinkWords(log: source, item: "item", tracker: source)))
       engines[source] = engine
       return engine
+    }
+  }
+
+  /// Waits until sbd's try to end the guarded links of the removed `sessions` is over, for every source except
+  /// Self-driving. It runs off the state queue.
+  func waitForGuardedReleases(of sessions: [String]) throws {
+    for source in try queue.sync(execute: { try store.linkSources() }) {
+      try links(of: source)?.waitForReleases(of: sessions)
     }
   }
 
@@ -418,7 +430,8 @@ extension Service {
       failed: { error, released in failure(APIError("\(error). \(released)")) })
     switch begun {
     case .started(let session): return try started(session, keeps: "the \(sourceId) claim")
-    case .heldBy(let holder): return ItemStart(heldBy: holder)
+    // This holder comes from the answer of a link's call, which `itemDetail` didn't clean.
+    case .heldBy(let holder): return ItemStart(heldBy: WorkItems.cleaned(holder))
     case .refused(let error): throw error
     }
   }
