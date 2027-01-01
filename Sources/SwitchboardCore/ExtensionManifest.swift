@@ -552,7 +552,8 @@ public struct ExtensionManifest: Equatable, Sendable {
     return Item(
       id: try r.path("id"), hasHexId: pattern != nil, idIgnoresCase: try r.bool("idIgnoresCase", default: false),
       title: try r.textValue("title", known: known), plainTitle: try r.bool("plainTitle", default: false),
-      url: try r.optionalTextValue("url", known: known), repo: try r.optionalTextValue("repo", known: known),
+      url: try r.optionalTextValue("url", known: known, isURL: true),
+      repo: try r.optionalTextValue("repo", known: known),
       status: try r.optionalTextValue("status", known: known), createdAt: createdAt,
       updatedAt: try r.optionalTextValue("updatedAt", known: known), newestFirst: newestFirst,
       caption: try r.list("caption", max: 10).map { try TextValue($0.value, at: $0.place, known: known) },
@@ -689,7 +690,8 @@ extension ExtensionManifest {
   public func named(_ item: WorkItem) -> WorkItem {
     guard self.item.plainTitle else { return item }
     var named = item
-    named.title = ConventionalCommit.plainTitle(item.title)
+    // An item without a title shows its id, which is no text for a branch or a name.
+    named.title = item.title == item.id ? "" : ConventionalCommit.plainTitle(item.title)
     return named
   }
 
@@ -786,7 +788,8 @@ extension ExtensionManifest {
 
   /// The detail that the item's row alone gives.
   public func detail(of item: WorkItem) -> WorkItemDetail {
-    WorkItemDetail(item: item, heading: self.item.plainTitle ? named(item).title : nil)
+    let heading = named(item).title
+    return WorkItemDetail(item: item, heading: self.item.plainTitle && !heading.isEmpty ? heading : nil)
   }
 
   /// The entries of the answer, with the gaps filled from the row. A row that lacks a value itself doesn't say which

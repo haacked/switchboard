@@ -329,6 +329,13 @@ struct WorkItemRows: View {
   /// The first word of the list's click anchor. The ids of the list's items follow it.
   static let anchor = "item-rows"
 
+  /// The line under an item's title. It leaves out an id that is a UUID, which would push the rest out of the row.
+  static func caption(_ item: WorkItem, now: Int64 = nowMs()) -> String {
+    let id = UUID(uuidString: item.id) == nil ? item.id : nil
+    let age = item.createdAt.flatMap(Transcript.milliseconds).map { ago($0, now: now) }
+    return ([id] + item.caption + [age]).compactMap { $0 }.joined(separator: " · ")
+  }
+
   @EnvironmentObject var model: BoardModel
   let source: SourceDescriptor
   let sections: [WorkItemSection]
@@ -375,7 +382,7 @@ private struct WorkItemRow: View {
     HStack(alignment: .top, spacing: Spacing.small) {
       VStack(alignment: .leading, spacing: 2) {
         Text(verbatim: item.title).fontWeight(.medium).lineLimit(2)
-        Text(verbatim: ([item.id] + item.caption).joined(separator: " · ")).secondaryCaption().lineLimit(1)
+        Text(verbatim: WorkItemRows.caption(item)).secondaryCaption().lineLimit(1)
         if !item.badges.isEmpty {
           HStack(spacing: Spacing.xSmall) {
             ForEach(Array(item.badges.prefix(Self.maxBadges).enumerated()), id: \.offset) {
@@ -507,8 +514,10 @@ struct WorkItemDetailPane: View {
     .onChange(of: item) { model.loadItem(item) }
   }
 
-  static func facts(_ item: WorkItem) -> [String] {
-    [item.status, item.repo].compactMap { $0 } + ages(opened: nil, updated: item.updatedAt) + item.caption
+  static func facts(_ item: WorkItem, now: Int64 = nowMs()) -> [String] {
+    let named = [item.status, item.repo].compactMap { $0 }
+    return named + ages(opened: item.createdAt, updated: item.updatedAt, now: now)
+      + item.caption.filter { !named.contains($0) }
   }
 
   static func holderLine(_ holder: WorkItemHolder, now: Int64) -> String {

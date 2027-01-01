@@ -662,6 +662,35 @@ enum TextForm: String, CaseIterable, Sendable {
     #expect(WorkItems.cleaned(plain)?.heading == plain.heading)
   }
 
+  @Test(arguments: [(.null, "T-1"), ("", ""), ("T-1", "T-1")] as [(JSON, String)])
+  func anItemWithoutATitleGivesNeitherAHeadingNorASlug(_ title: JSON, _ shown: String) throws {
+    let manifest = try ExtensionManifest(
+      text: full.replacing(["item", "plainTitle"], with: true).replacing(
+        ["start", "branch"], with: "t-{item.shortId}-{item.slug}"
+      )
+      .text)
+    let item = try #require(manifest.item(from: ["key": "T-1", "summary": title]))
+
+    #expect(item.title == shown)
+    #expect(manifest.detail(of: item).heading == nil)
+    #expect(manifest.branch(for: item, prefix: "") == "t-t1")
+    #expect(manifest.sessionName(for: item, branch: "t-t1") == "t-t1")
+  }
+
+  @Test func anAlternativeForTheURLCountsOnlyWhenItIsAPlainHTTPSURL() throws {
+    let fallback = "https://tickets.example.com/T-1"
+    let manifest = try ExtensionManifest(
+      text: full.replacing(["item", "url"], with: ["$.link", ["text": "https://tickets.example.com/{item.id}"]]).text)
+    for (link, url) in [
+      ("https://a.example.com/1", "https://a.example.com/1"), ("http://a.example.com/1", fallback),
+      ("javascript:alert(1)", fallback), ("https://robin:pw@a.example.com/1", fallback), ("T-1", fallback),
+      ("", fallback), (.null, fallback),
+    ] as [(JSON, String)] {
+      let row: JSON = ["key": "T-1", "summary": "x", "link": link]
+      #expect(manifest.item(from: row)?.url == url, "\(link)")
+    }
+  }
+
   /// The answer has no title, so the heading comes from the row.
   @Test func theHeadingIsTheRowsWhenTheAnswerHasNoTitle() throws {
     let manifest = try manifest(["plainTitle": true])

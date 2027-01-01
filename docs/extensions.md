@@ -54,10 +54,14 @@ A click on Start starts the session on this Mac. With a shared `hogli` devbox in
 
 - the server's URL
 - the kind of sign-in: the header that carries the API key, or the `clientId` and `callbackPort` of a sign-in in the browser
+- the name that `sbd` gives the server as its own, the headers that it adds to its requests, and the tool that runs all the other tools, when the manifest sets one of these
 - each tool that `sbd` calls, with its arguments and when it calls it: for which view, for an item's details, for which action and whether the action asks first, or for which event of a session
+- the state that an item needs before it starts or before an action runs, and where the page that an action opens comes from
 - whether your sessions get the server too, with every tool that it has
-- the first message of a session that starts from an item
-- for an extension that [tells its tracker about your sessions](#what-the-tracker-hears-about-a-session): where the values in those calls come from, and what `sbd` compares before it takes an item or gives it back
+- the first message of a session that starts from an item, and the note that every such message holds
+- the default value of each setting that has one
+- that sessions on your hosts can't read the items, when the manifest says so
+- for an extension that [tells its tracker about your sessions](#what-the-tracker-hears-about-a-session): where the values in those calls come from, what `sbd` compares before it takes an item or gives it back, how it tells a claim of its own and a claim of yours, and which of the server's errors mean that it refused the start
 
 For an extension of a marketplace, you also see the publisher, the marketplace, the repository, the path, and the commit. The marketplace's owner writes the publisher's name, and Switchboard doesn't check it. `sbd` does check that the commit is on the repository's default branch. `sbd` installs exactly the file that you saw. It refuses when the marketplace's entry or the file changed before you approved.
 
@@ -72,7 +76,7 @@ In the app, the gear in the extension's row of the **+** popover opens [Settings
 In a terminal:
 
 ```
-sb ext set acme.tickets team=infra   # sets a setting; team= clears it
+sb ext set acme.tickets team=infra   # sets a setting; team= clears it, so its default counts again
 sb ext set acme.bugs token           # asks for the API key, or reads it from stdin
 sb ext signin <id>                   # opens the sign-in page in your browser, and waits
 sb ext signout <id>                  # deletes the sign-in and the saved items
@@ -97,7 +101,7 @@ When `sb ext` says that a manifest isn't the one that you installed, `sb ext upd
 
 - **Reorder:** drag a row in the **+** popover, or right-click it and choose **Move Up** or **Move Down**. `sb ext` has no command for the order. Without the app, set [`extensions.order`](settings.md) in `config.json` and restart `sbd`.
 - **Turn off:** use the switch in the row, or `sb ext off <id>`. The tab goes away, and `sbd` stops reading the items. The approval, the settings, and the sign-in stay for `sb ext on <id>`.
-- **Remove:** click the gear in the row and then **Remove…**, or run `sb ext rm <id>`, which asks nothing. Both delete the manifest, the settings, the API key or sign-in, and the saved items. Sessions that you started from its items stay.
+- **Remove:** click the gear in the row and then **Remove…**, or run `sb ext rm <id>`, which asks nothing. Both delete the manifest, the settings, the API key or sign-in, and the saved items. Sessions that you started from its items stay. When the tracker [guards its claims](#when-the-server-guards-a-claim), `sbd` first ends each claim that it holds there. After 60 seconds it starts no further one. While it can't end one, it removes nothing and says how many are left. `sb ext rm <id> --force` removes the extension anyway, and the app has no such choice. The claims that are left then stay in the tracker until you release them there.
 
 ## A worked example
 
@@ -120,7 +124,7 @@ The server has a tool `list_bugs` that takes a `state` and answers this JSON:
 
 It also has a tool `get_bug` that takes a `key` and answers one such bug, with its text in `report`. Both need an API key in the `Authorization` header.
 
-`sbd` reads the `structuredContent` of a tool's answer, or else its text, which then has to be JSON.
+`sbd` reads the `structuredContent` of a tool's answer, or else its text, which then has to be JSON. With [`server.command`](#requests-to-the-server) it reads only the text.
 
 ### 2. Write the manifest
 
@@ -278,7 +282,7 @@ To publish a new version, change the manifest and push it, then put the new comm
 
 ## The manifest
 
-This manifest uses almost every key. Its server, `tickets.example.com`, and its tools are made up. A manifest can have at most 64 KB.
+This manifest uses the keys that most extensions need. Its server, `tickets.example.com`, and its tools are made up. The text after it describes the other keys, and [`extensions/posthog.selfdriving.json`](../extensions/posthog.selfdriving.json) in this repository uses them. No marketplace offers that file yet. A manifest can have at most 64 KB.
 
 ```json
 {
@@ -329,25 +333,76 @@ This manifest uses almost every key. Its server, `tickets.example.com`, and its 
 }
 ```
 
-- **Keys:** `schema` is `1`. `icon` is the name of an SF Symbol. Switchboard shows `version` and never compares it. `description`, `icon`, `settings`, `detail`, `start`, `actions`, `sessionMcp`, and `link` are optional. sbd refuses a manifest with a key that it doesn't know. `list` needs only `tool`, `rows`, and `views`, `item` needs only `id` and `title`, and `detail` needs only `tool`. `list.args` holds arguments for every view, and a view's own `args` win over them. `item` also takes `createdAt` and `updatedAt`, and `holder` also takes `since`. A tone is `neutral`, `info`, `warning`, `critical`, or `good`, and a value without one is `neutral`. stdio servers aren't supported yet.
+- **Keys:** `schema` is `1`. `icon` is the name of an SF Symbol. Switchboard shows `version` and never compares it. `description`, `icon`, `settings`, `detail`, `start`, `actions`, `sessionMcp`, `hostsMayRead`, and `link` are optional. sbd refuses a manifest with a key that it doesn't know. `list` needs only `tool`, `rows`, and `views`, `item` needs only `id` and `title`, and `detail` needs only `tool`. `list.args` holds arguments for every view, and a view's own `args` win over them. `item` also takes `createdAt`, `updatedAt`, `idPattern`, `idIgnoresCase`, `plainTitle`, and `newestFirst`. `holder` also takes `since`, `claim`, `you`, and `ours`. `start` also takes `when` and `note`, and an action also takes `when` and `result`. A tone is `neutral`, `info`, `warning`, `critical`, or `good`, and a value without one is `neutral`. stdio servers aren't supported yet.
 - **`id`:** lowercase letters, digits, dots, and hyphens. It starts with a letter and has at least one dot. Each part between the dots starts and ends with a letter or a digit.
-- **`settings`:** the values that you enter after the install. `type` is `string` or `secret`, and `label` is the name that the app shows. A setting is required unless `optional` is `true`. [Settings and sign-in](#settings-and-sign-in) says how to enter them. The API key is in the login Keychain as `switchboard-ext-<id>`, for the server's origin only, so a manifest that moves to another server needs the key again.
+- **`settings`:** the values that you enter after the install. `type` is `string` or `secret`, and `label` is the name that the app shows. A value is one line of 1 to 2,000 characters, without a space at either end. A setting is required unless `optional` is `true`. A `default` of at most 2,000 characters counts while you enter no value, so such a setting always has a value. A secret can't have a default. [Settings and sign-in](#settings-and-sign-in) says how to enter them. The API key is in the login Keychain as `switchboard-ext-<id>`, for the server's origin only, so a manifest that moves to another server needs the key again.
 - **`list.views`:** the lists that the tab offers. The first one is the default. A view with `needs` shows once those settings have a value.
+- **`list.rows`:** the path of the list of rows in the answer. For a server that answers in more than one form, give 1 to 10 paths, such as `["$.results", "$"]`. The first one that holds a list counts, also when that list is empty. `$` is the whole answer.
 - **`item`:** where one row has the item's values.
-  - `status` and `updatedAt` show in the item's details. `caption` holds more short texts, which show after the item's id. `badges` show as labels, and `tones` gives a value its color.
-  - `rank` sorts the items. `order` names the values from first to last, and an item with another value comes after them.
+  - A row shows the item's id, its `caption` texts, and how long ago `createdAt` was. It leaves out an id that is a UUID. `status`, `createdAt`, and `updatedAt` show in the item's details. `badges` show as labels, and `tones` gives a value its color.
+  - `rank` sorts the items. `order` names the values from first to last, and an item with another value comes after them. With `"newestFirst": true`, items of the same rank sort by `createdAt`, newest first, and then by id. It needs `createdAt`.
+  - `"idPattern": "hex"` takes only ids of 1 to 64 ASCII hex digits and hyphens, such as a UUID. sbd leaves out a row with another id, and refuses a request for one before it reads the API key. With `"idIgnoresCase": true`, sbd writes every id in lowercase, so an id names the same item in any case.
+  - `"plainTitle": true` is for titles such as `fix(api): Slow search`. The details, `{item.slug}`, and the session's name then leave out the part before the title's own text. The list and the first message keep the whole title. A session on an item without a title that has letters or digits gets its branch as its name.
   - `section` groups the items. `titles` gives a value its heading, and a value that isn't there is its own heading. [Work item sources](develop.md#work-item-sources) says how the groups sort.
-- **`detail`:** the call that reads one item. `body` is the item's text, and `fields` are values with a label. `holder` says who works on the item now. With `when`, `name` counts only while the value at `path` is the text in `equals`. Without `when`, any name counts. An item with a holder doesn't start, unless the extension has a `link` that lets you take it over.
-- **`actions`:** buttons on an item, each of which calls one tool. `confirm` is the question that the app asks first. Without it, the click runs the action.
-- **Limits:** 10 views, 20 settings, 20 actions, 10 `caption` paths, 10 `badges`, 50 `fields` of `detail`, and 100 values in the `order` of `rank`. An extension's id has at most 64 characters, a name, a title, or a label 60, a version 40, and a `description` or a `confirm` 500. A setting's `key` is a letter, then letters, digits, or `_`, with at most 40 characters. sbd refuses a manifest that is over a limit.
-- **`server`:** the URL is `https`. `http://127.0.0.1` passes only while config.json sets `extensions.allowLoopback`. `auth` is `none`, `apiKey`, or `oauth`. `apiKey` needs a secret setting for the key, as above. `oauth` is a [sign-in in the browser](#sign-in-in-the-browser) and takes no secret setting.
-- **Paths:** `$`, then `.name` or `[index]` steps. A path in `item` starts at one row, and a path in `detail` starts at the tool's answer. A path in `item` has to end at text, a number, or a boolean. sbd leaves out a row without an `id`. It keeps a row whose `url` isn't `https` or whose `repo` isn't `owner/name`, and ignores that value. A row without a title shows its id. The paths of `item` also read the detail's answer, and the row fills what they don't find there. An answer with the id of another item is an error.
-- **Placeholders:** `{setting.<key>}` works in every tool's `args` and in the prompt when the setting is required. An optional setting works only in the `args` of a view that lists it in `needs`. The API key works in no placeholder. `{item.id}`, `{item.slug}`, `{item.url}`, and `{item.repo}` work in the `args` of `detail` and `actions`, and in `start`. The prompt also takes `{title}`, `{url}`, and `{body}`. sbd puts each item value in the prompt inside tags that mark it as data, except `{item.slug}` and `{item.repo}`, which hold only characters that sbd allows. When an item lacks a value that the `args` of `detail` or an action name, the call fails and sends nothing. If the call is `detail`, the item can't start either. In `start`, a missing URL or repo becomes empty text. The table under [What the tracker hears about a session](#what-the-tracker-hears-about-a-session) lists the placeholders of `link`.
-- **`start`:** sbd writes the `branch` text as lowercase letters, digits, and dashes, at most 80 characters, after `branchPrefix`. It puts the extension's id in front of text that starts with a digit. Without `branch`, the text is the extension's id, the item's id, and the item's title. `prompt` replaces the default preset, and a preset that you pick in the app replaces `prompt`.
+- **`detail`:** the call that reads one item. `body` is the item's text, and `fields` are values with a label. `holder` says who works on the item now. With `when`, `name` counts only while the value at `path` is the text in `equals`. Without `when`, any name counts. An item with a holder doesn't start, unless the extension has a `link` that lets you take it over. [Who holds an item](#who-holds-an-item) describes `claim`, `you`, and `ours`.
+- **`actions`:** buttons on an item, each of which calls one tool. `confirm` is the question that the app asks first. Without it, the click runs the action. [Conditions and results](#conditions-and-results) describes `when` and `result`.
+- **Limits:** 10 views, 20 settings, 20 actions, 10 `caption` texts, 10 `badges`, 10 alternatives for one value, 10 paths in a `join`, 10 conditions in `ours`, 10 headers in each of `headers` and `readHeaders`, 10 texts in `refusals`, 50 `fields` of `detail`, and 100 values in the `order` of `rank`. An extension's id has at most 64 characters, a name, a title, or a label 60, a version 40, and a `description` or a `confirm` 500. A setting's `key` is a letter, then letters, digits, or `_`, with at most 40 characters. sbd refuses a manifest that is over a limit.
+- **`server`:** the URL is `https`. `http://127.0.0.1` passes only while config.json sets `extensions.allowLoopback`. `auth` is `none`, `apiKey`, or `oauth`. `apiKey` needs a secret setting for the key, as above. `oauth` is a [sign-in in the browser](#sign-in-in-the-browser) and takes no secret setting. [Requests to the server](#requests-to-the-server) describes `clientName`, `headers`, `readHeaders`, and `command`.
+- **Paths:** `$`, then `.name` or `[index]` steps. A path in `item` starts at one row, and a path in `detail` starts at the tool's answer. A path in `item` has to end at text, a number, or a boolean. Where a path gives a text, a manifest can also say how to [work the text out](#texts-from-more-than-one-place). sbd leaves out a row without an `id`. It keeps a row whose `url` isn't `https` or whose `repo` isn't `owner/name`, and ignores that value. A row without a title shows its id. The paths of `item` also read the detail's answer, and the row fills what they don't find there. An answer with the id of another item is an error.
+- **Placeholders:** `{setting.<key>}` works in every tool's `args` and in the prompt when the setting is required or has a default. An optional setting without a default works only in the `args` of a view that lists it in `needs`, in a header, and in a `text`. The API key works in no placeholder. `{item.id}`, `{item.slug}`, `{item.url}`, and `{item.repo}` work in the `args` of `detail` and `actions`, and in `start`. `{item.shortId}` works in the same places. It is the last 12 ASCII letters and digits of the id in lowercase, for a tracker whose ids are long. The prompt also takes `{title}`, `{url}`, and `{body}`. sbd puts each item value in the prompt inside tags that mark it as data, except `{item.slug}` and `{item.repo}`, which hold only characters that sbd allows. When an item lacks a value that the `args` of `detail` or an action name, the call fails and sends nothing. If the call is `detail`, the item can't start either. In `start`, a missing URL or repo becomes empty text. The table under [What the tracker hears about a session](#what-the-tracker-hears-about-a-session) lists the placeholders of `link`.
+- **`start`:** sbd writes the `branch` text as lowercase letters, digits, and dashes, at most 80 characters, after `branchPrefix`. It puts the extension's id in front of text that starts with a digit. Without `branch`, the text is the extension's id, the item's id, and the item's title. `prompt` replaces the default preset, and a preset that you pick in the app replaces `prompt`. `note` is text that every first message holds, whatever the preset is. It comes after sbd's own opening. It takes `{item.id}`, `{item.url}`, `{item.repo}`, and the settings that the prompt takes, and it can't be blank. It has no limit of its own, but it counts toward the length of the first message.
 - **`sessionMcp`:** `true` gives the MCP server to each session on this Mac that starts from an item of the source. It works with the auth `none` and `oauth`. sbd refuses it with `apiKey`, because it never gives a session its API key. An item of such a source can't start on a host. See [The server in a session](#the-server-in-a-session).
+- **`hostsMayRead`:** `false` hides the source from the sessions on your [hosts](remote-hosts.md), such as a devbox. To them, the extension doesn't exist. It is `true` by default. A session on a host still gets the first message of the item that it starts from, and sessions on this Mac can still read the items.
 - **Reading:** sbd reads every view at once, with 30 seconds for each, up to 1,000 items a view. With `paging`, it sends the number of rows that it has read as the `offset` argument and the page's size as the `limit` argument, so a server that takes page numbers or cursors doesn't work. It stops at `total` rows, at an empty page, or, without `total`, at a short page. Without `paging`, it makes one call for each view. A list that ends before `total` says that it shows only the first items. sbd answers from a cache in `~/.sb/extensions/<id>/items.json`, and reads again in the background when a tab or a command asks for items older than `pollSeconds`, which is 60 to 86,400 and 600 by default. After a failed read it waits twice as long each time, up to 30 minutes, or `pollSeconds` when that is longer.
 
 Only the app can run an action, a start, or a release of an item. A start makes a worktree and a session in manual mode, where claude asks before it acts. [Work item sources](develop.md#work-item-sources) says how a start works, for an extension and for every other source of items.
+
+### Texts from more than one place
+
+These values take more than a path: `title`, `url`, `repo`, `status`, `createdAt`, `updatedAt`, each `caption`, and the `value` of a badge, of `rank`, and of `section` in `item`, and `body`, the `value` of a field, and `name`, `since`, and `you.value` of `holder` in `detail`. Each one is in one of these forms:
+
+- **A path**, such as `"$.name"`.
+- **A join:** `{"join": ["$.owner.first", "$.owner.last"], "with": " "}` puts the texts at 1 to 10 paths together and leaves out the empty ones. When a path ends at a list, every text, number, and boolean in the list counts. `with` is the text between them, with at most 20 characters. It is one space by default and can be empty.
+- **A text:** `{"text": "https://tickets.example.com/{setting.team}/{item.id}"}` is a text of at most 2,000 characters with the placeholders `{setting.<key>}` and `{item.id}`. When one of them has no value, the text gives nothing. The detail's answer says nothing in such a text, so a value in the item's row wins over it.
+- **Alternatives:** a list of 1 to 10 of the forms above, such as `["$.summary", "$.lead"]`. The first one that gives a text that isn't empty counts. For `url`, an alternative that isn't a plain `https` URL is passed over too. A list can't hold another list.
+
+### Who holds an item
+
+`detail.holder` can say more than a name:
+
+```json
+{
+  "holder": {
+    "name": ["$.claim.user.name", "$.claim.user.email"],
+    "since": "$.claim.at",
+    "claim": "$.claim.id",
+    "you": {"value": "$.claim.user.id", "equals": "{setting.me}"},
+    "ours": [{"path": "$.claim.agent", "equals": "Switchboard"}]
+  }
+}
+```
+
+- **`claim`:** the path of the tracker's id for the claim. An item with something at that path has a holder, also without a name, and the app then calls the holder Someone. A takeover names the claim that you saw. When the item has another claim by then, sbd takes nothing over and shows the new holder. It can't take over a claim whose id it can't use, such as one with a line break.
+- **`you`:** whether the holder is you. sbd compares `value` with the one setting that `equals` names, in any case. The setting can be optional but not secret. An item that you hold shows no Take Over…. When the setting or the value is missing, sbd can't tell, so it refuses a takeover and names the setting.
+- **`ours`:** how to tell a claim that sbd made, for a [server that guards its claims](#when-the-server-guards-a-claim). It holds 1 to 10 conditions, which all have to hold, and it needs `claim`.
+
+The tracker has to clear the value at the path of `claim` when a claim ends. Otherwise the item looks held for good, and no session can start on it.
+
+### Conditions and results
+
+`start.when` and the `when` of an action name the state that an item needs, such as `{"path": "$.phase", "equals": "OPEN"}`. Both need `detail`, because sbd reads the item again just before the start or the action, and compares the text at `path` exactly. In any other state, or without one, sbd calls no other tool and says which state the item has. A takeover that sbd accepts doesn't need the state of `start.when`. While sbd starts an item or runs an action with a `when` on it, it refuses another start or such an action on the same item.
+
+`result` is for an action that starts something with a page of its own: `{"url": "$.task_url", "problem": "$.error"}`. The app then shows **Open** with that page in place of the action's button, and it shows the text at `problem`, when there is one. `url` has to be a plain `https` URL. When the answer has none, the action fails with a message that it may have run. sbd never sends an action a second time by itself, whatever its answer was.
+
+### Requests to the server
+
+- **`server.clientName`:** the name that sbd gives in the MCP handshake, with at most 60 characters. Without it, the name is `sbd`. Some trackers write it on a claim.
+- **`server.headers`:** headers that go with every request, such as `{"x-acme-team": "{setting.team}"}`. A name has 1 to 100 letters, digits, `_`, or `-`. A value has 1 to 500 printable ASCII characters. It can name settings, but not a secret one. sbd leaves out a header whose optional setting has no value.
+- **`server.readHeaders`:** headers that go only with the requests that read: the list and the detail. An action or a call of `link` never has them.
+- **Headers that a manifest can't set:** `accept`, `connection`, `content-length`, `content-type`, `host`, `mcp-protocol-version`, `mcp-session-id`, `transfer-encoding`, the API key's own header, and `authorization` with the auth `oauth`. A name can be there only once, in any case, across both sets.
+- **`server.command`:** for a server whose one tool runs all the others. With `{"tool": "exec", "argument": "command", "prefix": "call --json"}`, sbd calls `exec` with the one argument `command`, whose text is the prefix, the name of the tool, and the tool's arguments as JSON on one line. The manifest and the approval name the inner tools. Their names can hold only letters, digits, `_`, `-`, and `.`. You can leave out `prefix`. sbd reads the answer from its text only.
+
+The calls of `link` get the headers with the settings from the start of the session, so a later change of a setting doesn't send a claim's calls to another place. When an update adds a header with a required setting that the start didn't save, the link waits until another update drops the header. A header with an optional setting that had no value at the start stays out. The sign-in in the browser and a session with `sessionMcp` don't get the headers or the name.
 
 ### Sign-in in the browser
 
@@ -387,28 +442,56 @@ sbd checks the extension each time claude starts, so a resume leaves the server 
 | Event | When sbd makes the calls |
 | --- | --- |
 | `start` | Before it makes the session. When the first call fails, no session starts. When a later one fails, sbd gives the item back. |
-| `takeover` | In place of `start`, when you choose Take Over… on an item that someone holds. Without it, a takeover makes the calls of `start`. Take Over… needs `detail.holder`. |
+| `takeover` | In place of `start`, when you choose Take Over… on an item that someone holds. Without it, a takeover makes the calls of `start`, except with a [guarded claim](#when-the-server-guards-a-claim), which then has no Take Over…. Take Over… needs `detail.holder`. |
 | `pullRequest` | Once for each PR on github.com that sbd sees on the session. sbd never sends the URL of a PR anywhere else. |
 | `endWithPullRequest` | At the end of a session with a PR, also one that was closed without a merge. |
 | `endMerged` | At the end of a session whose PR has merged. Without it, sbd makes the calls of `endWithPullRequest`. |
-| `endWithoutPullRequest` | At the end of a session without a PR that sbd saw, and when a start fails after it took the item. It gives the item back, so it needs `detail.holder`. |
+| `endWithoutPullRequest` | At the end of a session without a PR that sbd saw, and when a start fails after it took the item. It gives the item back, so it needs `detail.holder`. With a guarded claim, also at the end of a session whose PR the other ends can't name. |
 
-A session's work on the item ends when you remove the session, or when you choose Release the Item in its menu, which keeps the session. Done and Pause end nothing. sbd sends a PR that it hasn't sent yet before the calls of the end. A PR that merges after the end changes nothing in the tracker. When the PR isn't on github.com and a call of the end names `{pr.url}`, sbd makes no call and the item stays as it is.
+A session's work on the item ends when you remove the session, or when you choose Release the Item in its menu, which keeps the session. Done and Pause end nothing. sbd sends a PR that it hasn't sent yet before the calls of the end. A PR that merges after the end changes nothing in the tracker. When the PR isn't on github.com, such as a GitLab merge request, and a call of the end names `{pr.url}`, sbd makes no call and the item stays as it is. With a guarded claim, it makes the calls of `endWithoutPullRequest` instead, so the claim ends.
 
 | Placeholder in `link` | Where it works |
 | --- | --- |
-| `{item.id}`, `{item.slug}`, `{item.url}`, `{item.repo}` | Every event |
-| `{setting.<key>}` of a required setting | Every event |
+| `{item.id}`, `{item.shortId}`, `{item.slug}`, `{item.url}`, `{item.repo}` | Every event |
+| `{setting.<key>}` of a setting that is required or has a default | Every event |
 | `{session.name}`, `{session.branch}` | Every event. They are the name and the branch that the session started with. |
+| `{holder.claim}` | `takeover`, when `detail.holder` has `claim`. It is the id of the claim that you saw. |
 | `{session.id}`, `{pr.url}` | `pullRequest`, `endWithPullRequest`, and `endMerged` |
-| `{link.token}` | `pullRequest` and the three ends, when the manifest has `startToken`. It is the value at that path in the first answer of `start` or `takeover`. When that answer has no value there, the start fails after it took the item, and sbd makes the calls of `endWithoutPullRequest` to give it back. The item stays taken when the manifest has no such calls, or when one of them names `{link.token}`. |
+| `{link.token}` | `pullRequest` and the three ends, when the manifest has `startToken`. It is the value at that path in the first answer of `start` or `takeover`. When that answer has no value there, the start fails after it took the item, and sbd makes the calls of `endWithoutPullRequest` to give it back. The item stays taken when the manifest has no such calls, or when one of them names `{link.token}`. With a [guarded claim](#when-the-server-guards-a-claim), sbd reads the item instead, and ends a claim of its own that it finds there. |
 
 sbd keeps the values from the start, so a setting that you change later doesn't change an open link. An item that lacks a value that any event names, such as a URL, can't start.
 
-- **Giving an item back:** when the manifest has `endWithoutPullRequest`, sbd reads the item with `detail` after each call of a start that worked, and remembers its holder and its status. Before the first call of `endWithoutPullRequest`, it reads the item again and goes on only when it reads the same, because the calls would otherwise undo what someone else did. When the item reads differently, or sbd can't tell, sbd leaves it as it is and writes why to its log. Release the Item then says so too. Without `endWithoutPullRequest`, sbd gives nothing back.
-- **Retries:** a call of `pullRequest` or of an end that fails waits 30 seconds, then twice as long each time, up to 30 minutes. sbd tries an end until it works or you remove the extension, and goes on after the calls that worked. A call whose answer got lost, as after a timeout, can run twice, so use tools that can. If the server refuses the second try, sbd counts the first one as done. A PR that the server refuses at the end of a session doesn't stop the end. When the first call of a start times out, sbd can't know whether it ran, so it starts no session, sends no end, and asks you to check the item.
-- **When a link waits:** sbd makes no call while the extension is off, unapproved, or unreadable, while it lacks its key, a setting, or a sign-in, and while its URL isn't the one that the item was started at. It tries again after each change of the extension and each sign-in, and every 5 minutes. While the extension is on, its tab and `sb items` count the items that wait for their end calls. A session that still runs isn't counted, also while a call of `pullRequest` waits for its next try. An item that waits for its end calls can't start again until its link has ended. A link whose extension has new calls ends with the new ones, once you approve them. An end that was partly done begins again when its calls changed, except that sbd leaves an item as it is when it was partly given back and now reads differently.
-- **Removing the extension:** `sb ext rm` forgets its links, says how many, and leaves their items as they are in the tracker.
+- **Giving an item back:** this is for a claim that isn't [guarded](#when-the-server-guards-a-claim). When the manifest has `endWithoutPullRequest`, sbd reads the item with `detail` after each call of a start that worked, and remembers its holder and its status. Before the first call of `endWithoutPullRequest`, it reads the item again and goes on only when it reads the same, because the calls would otherwise undo what someone else did. When the item reads differently, or sbd can't tell, sbd leaves it as it is and writes why to its log. Release the Item then says so too. Without `endWithoutPullRequest`, sbd gives nothing back.
+- **Retries:** a call of `pullRequest` or of an end that fails waits 30 seconds, then twice as long each time, up to 30 minutes. sbd tries an end until it works or you remove the extension, and goes on after the calls that worked. A call whose answer got lost, as after a timeout, can run twice, so use tools that can. If the server refuses the second try, sbd counts the first one as done, or reads the item when the claim is guarded. A PR that the server refuses at the end of a session doesn't stop the end. When the first call of a start times out, sbd can't know whether it ran, so it starts no session, sends no end, and asks you to check the item. With a guarded claim, it looks for its claim and ends it.
+- **When a link waits:** sbd makes no call while the extension is off, unapproved, or unreadable, except that it still ends a [guarded claim](#when-the-server-guards-a-claim) while the extension is off. It also makes none while the extension lacks its key, a setting, or a sign-in, and while its URL isn't the one that the item was started at. It tries again after each change of the extension and each sign-in, and every 5 minutes. While the extension is on, its tab and `sb items` count the items that wait for their end calls. A session that still runs isn't counted, also while a call of `pullRequest` waits for its next try. An item that waits for its end calls can't start again until its link has ended. A link whose extension has new calls ends with the new ones, once you approve them. An end that was partly done begins again when its calls changed, except that sbd leaves an item as it is when it was partly given back and now reads differently.
+- **Removing the extension:** `sb ext rm` forgets its links, says how many, and leaves their items as they are in the tracker. Guarded claims are different, as the next section says.
+
+### When the server guards a claim
+
+Some trackers give each claim an id and refuse a call that names a claim that is over. Nobody can then release another person's claim by accident, so sbd doesn't have to compare the item before it gives it back. Such a claim can also stay until somebody releases it, so sbd has to be sure to do that. `"guarded": true` in `link` says that the server works like this:
+
+```json
+{
+  "link": {
+    "guarded": true,
+    "startToken": "$.claim.id",
+    "refusals": ["already claimed"],
+    "start": [{"tool": "claim_ticket", "args": {"key": "{item.id}"}}],
+    "takeover": [{"tool": "claim_ticket", "args": {"key": "{item.id}", "replaces": "{holder.claim}"}}],
+    "endWithPullRequest": [{"tool": "release_ticket", "args": {"key": "{item.id}", "claim": "{link.token}"}}],
+    "endWithoutPullRequest": [{"tool": "release_ticket", "args": {"key": "{item.id}", "claim": "{link.token}"}}]
+  }
+}
+```
+
+- **What it needs:** `start`, `startToken`, both `endWithPullRequest` and `endWithoutPullRequest`, and `claim`, `you`, and `ours` in `detail.holder`. Every call after the start names `{link.token}`. The first call of `takeover` names `{holder.claim}`. Without `takeover`, nobody can take an item over with this extension.
+- **The start's answer:** it has to hold the item as `detail` answers it, at least with the values that `claim`, `you`, and `ours` read. sbd checks there that it got a claim of its own. When the answer shows a claim that isn't sbd's, such as one that you made by hand in the tracker and that the server resumed, no session starts and sbd never ends that claim.
+- **A start that fails:** sbd saves a record before it calls `start`. HTTP 401 or 403, or an error with one of the texts in `refusals`, means that the server refused the claim, so sbd drops the record. After one of the texts, it also reads the item and shows who holds it. `refusals` holds up to 10 texts of at most 200 characters, and can't hold a blank one. After any other failure, sbd can't know whether it has a claim. It reads the item again for up to 10 minutes, and ends a claim that is its own.
+- **After a crash or a restart:** sbd reads the item in the same way, and ends only its own claim, and only when no session works on the item. With an empty setting in `you`, it can't tell its own claim from one that Switchboard made for another person, and counts such a claim as its own.
+- **A call that the server refuses:** an HTTP 4xx other than 401, 408, and 429, or a tool error, makes sbd read the item. When the item no longer has sbd's claim, sbd drops its record and sends nothing more about it. Otherwise it tries again later. A refused `pullRequest` doesn't stop the end.
+- **While the extension is off:** sbd still ends the claims, with the approval and the key that the extension has.
+- **`sb rm`:** `sb rm` and `sb rm --done` answer once sbd has tried to end the claims of the removed sessions.
+- **Removing the extension:** sbd first ends every claim, and starts no further end after 60 seconds. While one is left, it removes nothing and says how many are left. `sb ext rm <id> --force` removes the extension and leaves those claims in the tracker.
 
 ## The marketplace file
 

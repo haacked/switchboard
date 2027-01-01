@@ -76,6 +76,9 @@ private func read(_ json: JSON) throws -> MarketplaceFile { try MarketplaceFile(
     /// The `server` of a manifest without the rest.
     var servers: [JSON] = []
     var toolAnswers: [JSON] = []
+    /// The `holder` of `detail`, and the `link`, of a manifest for a server that guards its claims.
+    var holders: [JSON] = []
+    var links: [JSON] = []
 
     init() throws {
       let doc = try ProjectDocsTextTests.text("docs/extensions.md")
@@ -90,6 +93,10 @@ private func read(_ json: JSON) throws -> MarketplaceFile { try MarketplaceFile(
           configs.append(config)
         } else if let server = json["server"] {
           servers.append(server)
+        } else if let holder = json["holder"] {
+          holders.append(holder)
+        } else if let link = json["link"] {
+          links.append(link)
         } else if json["bugs"] != nil {
           toolAnswers.append(json)
         } else {
@@ -116,6 +123,21 @@ private func read(_ json: JSON) throws -> MarketplaceFile { try MarketplaceFile(
 
     #expect(examples.servers.count == 1)
     #expect(try ExtensionManifest(text: JSON.object(manifest).text).server.oauth?.clientId != nil)
+  }
+
+  /// The two examples belong together, because a guarded link needs what such a holder has.
+  @Test func theGuardedClaimOfTheDocParsesInTheFullManifest() throws {
+    let examples = try DocExamples()
+    try #require(examples.holders.count == 1 && examples.links.count == 1)
+    var manifest = try #require(examples.manifests["acme.tickets"].flatMap(JSON.parse)?.object)
+    var detail = try #require(manifest["detail"]?.object)
+    detail["holder"] = examples.holders[0]
+    manifest["detail"] = .object(detail)
+    manifest["link"] = examples.links[0]
+    let me: JSON = ["key": "me", "label": "Your id", "type": "string", "optional": true]
+    manifest["settings"] = .array((manifest["settings"]?.array ?? []) + [me])
+
+    #expect(try ExtensionManifest(text: JSON.object(manifest).text).permissions.guarded == true)
   }
 
   @Test func theMarketplaceOfTheDocPinsTheExactBytesOfItsManifest() throws {

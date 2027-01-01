@@ -28,9 +28,12 @@ struct TextValue: Equatable, Sendable {
 
   private let sources: [Source]
   private let isList: Bool
+  /// Whether a text of a list counts only when it is a plain https URL.
+  private let isURL: Bool
 
   /// `known` holds the placeholders that a template can use.
-  init(_ json: JSON, at place: String, known: Set<String>) throws {
+  init(_ json: JSON, at place: String, known: Set<String>, isURL: Bool = false) throws {
+    self.isURL = isURL
     guard let list = json.array else {
       sources = [try Self.source(json, at: place, known: known)]
       isList = false
@@ -74,7 +77,8 @@ struct TextValue: Equatable, Sendable {
   /// Only a plain path gives an empty text.
   func find(in answer: JSON, _ values: [String: String]) -> Found? {
     if let plainPath { return plainPath.text(in: answer).map { Found(text: $0, isTemplate: false) } }
-    return sources.lazy.compactMap { Self.find($0, in: answer, values) }.first
+    return sources.lazy.compactMap { Self.find($0, in: answer, values) }
+      .first { !isURL || WorkItems.plainHTTPS($0.text) }
   }
 
   func text(in answer: JSON, _ values: [String: String]) -> String? { find(in: answer, values)?.text }
@@ -117,7 +121,7 @@ extension ManifestReader {
     try TextValue(try require(key), at: name(key), known: known)
   }
 
-  mutating func optionalTextValue(_ key: String, known: Set<String>) throws -> TextValue? {
-    try take(key).map { try TextValue($0, at: name(key), known: known) }
+  mutating func optionalTextValue(_ key: String, known: Set<String>, isURL: Bool = false) throws -> TextValue? {
+    try take(key).map { try TextValue($0, at: name(key), known: known, isURL: isURL) }
   }
 }

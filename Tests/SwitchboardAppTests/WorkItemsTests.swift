@@ -2826,6 +2826,29 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
 
 @MainActor
 @Suite struct WorkItemDetailPaneTests {
+  private static let created = "2026-12-22T10:00:00Z"
+  private static let now = Transcript.milliseconds(created)! + 7_200_000
+
+  @Test(
+    arguments: [
+      ("ACME-12", created, "ACME-12 · Infra · 2h"), ("ACME-12", nil, "ACME-12 · Infra"),
+      ("0a1b2c3d-0000-4000-8000-000000000001", created, "Infra · 2h"), ("0a1b2c3d", "yesterday", "0a1b2c3d · Infra"),
+    ] as [(String, String?, String)])
+  func aRowShowsTheAgeAndNoUUID(_ id: String, _ createdAt: String?, _ caption: String) {
+    let item = WorkItem(source: "fixture", id: id, title: "Rotate the key", caption: ["Infra"], createdAt: createdAt)
+
+    #expect(WorkItemRows.caption(item, now: Self.now) == caption)
+  }
+
+  @Test func theFactsNameTheAgeAndNoTextTwice() {
+    let item = WorkItem(
+      source: "fixture", id: "T-1", title: "Rotate the key", caption: ["acme/ledger", "Infra"], status: "OPEN",
+      repo: "acme/ledger", createdAt: Self.created)
+
+    #expect(
+      WorkItemDetailPane.facts(item, now: Self.now) == ["OPEN", "acme/ledger", "opened 2h ago", "Infra"])
+  }
+
   @Test func aHolderWithoutATimeHoldsTheItem() {
     let since = "2026-12-22T10:00:00Z"
     let now = Transcript.milliseconds(since)! + 3_600_000
