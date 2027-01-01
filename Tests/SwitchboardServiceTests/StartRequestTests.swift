@@ -186,25 +186,6 @@ private struct StartBench {
     try #require(r.stderr.contains("sleep"), "claude did not run: \(r.stderr)")
   }
 
-  /// Runs the body while mini gives no answer to the script that looks for the folder of the first prompt, and answers
-  /// every other script.
-  func losingTheFirstPromptCheck<T>(_ body: () throws -> T) throws -> T {
-    let sh = "\(bench.home)/box-bin/sh"
-    let lost = "\(bench.home)/check-lost"
-    try FileManager.default.moveItem(atPath: sh, toPath: "\(sh).real")
-    defer {
-      try? FileManager.default.removeItem(atPath: sh)
-      try? FileManager.default.moveItem(atPath: "\(sh).real", toPath: sh)
-    }
-    try writeStub(
-      sh,
-      "case $* in *\(RemoteSite.firstPromptFolder)*) : > \(shellQuote(lost)); exit 143 ;; esac\nexec \(shellQuote("\(sh).real")) \"$@\""
-    )
-    let result = try body()
-    try #require(FileManager.default.fileExists(atPath: lost), "sbd did not look for the folder")
-    return result
-  }
-
   /// Runs a `new` that saves its session and then gets no answer to the start of the pane. Returns the session's id
   /// and removes the launcher that the start may have written. With `claudeRan`, the pane of that start ran the
   /// launcher first.
@@ -589,14 +570,18 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
     }
   }
 
+  /// mini can't search the session's folder, so it can't say whether claude had the prompt.
   @Test(.timeLimit(.minutes(2)))
-  func aRepeatWhoseCheckForTheFirstPromptGotNoAnswerStartsNothing() throws {
+  func aRepeatIsRefusedWhenTheHostCantLookForTheFirstPrompt() throws {
     try withStartBench { b in
       let made = try b.failStart(at: .claude, claudeRan: true)
+      let folder = "\(b.facts.folder)/sessions/\(made)"
+      try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
+      defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
 
-      let error = try b.losingTheFirstPromptCheck { try failure(new(b.service, b.args())) }
+      let error = try failure(new(b.service, b.args()))
 
-      #expect(error.contains(made), "\(error)")
+      #expect(error.contains(made) && error.contains("may have had the first prompt"), "\(error)")
       #expect(b.claudeStarts() == 1)
     }
   }
