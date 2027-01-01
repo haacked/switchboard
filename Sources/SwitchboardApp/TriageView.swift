@@ -32,10 +32,12 @@ struct TriageDetail: View {
   var body: some View {
     let pane = Self.pane(for: session, showingTerminal: model.showingTerminal)
     VStack(spacing: 0) {
-      SessionHeader(session: session, placement: pane == .terminal ? .inboxTerminal : .inboxCard)
       if pane == .terminal {
         SessionView(session: session, inboxShowsPanel: $showsPanelBeside)
       } else {
+        SessionHeader(
+          session: session, placement: .inboxCard,
+          sidePanel: SidePanelToggle(session: session.id, placement: panelPlacement, showsBeside: $showsPanelBeside))
         Divider()
         SidePanelSplit(
           session: session, showsBeside: showsPanelBeside, placement: $panelPlacement,
@@ -44,12 +46,6 @@ struct TriageDetail: View {
         ) { _, _ in
           VStack(spacing: 0) { card }
             .appSurface(Surface.detail)
-        }
-        .toolbar {
-          ToolbarItem {
-            SidePanelToggle(
-              session: session.id, placement: panelPlacement, showsBeside: $showsPanelBeside)
-          }
         }
       }
     }

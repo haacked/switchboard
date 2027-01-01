@@ -1,6 +1,6 @@
 import Foundation
 
-/// Lays out sessions under their parents, for the sidebar.
+/// Lays out sessions under their parents, for the Sessions list.
 public enum SessionTree {
   public struct Row: Equatable, Sendable, Identifiable {
     public var session: SessionSummary

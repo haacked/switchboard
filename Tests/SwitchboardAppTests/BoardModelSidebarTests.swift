@@ -73,7 +73,7 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
   @Test func theManagerIsPinnedAndNotInAStateGroup() {
     for state in [AttentionState.working, .needsYou, .done] {
       let model = model([summary("m", manager: true, state: state), summary("a", parent: "m")])
-      #expect(model.managers.map(\.id) == ["m"])
+      #expect(model.sidebarConversations.map(\.id) == ["m"])
       let ids = model.sidebarGroups.flatMap { $0.rows.map(\.id) }
       #expect(!ids.contains("m"))
       #expect(ids == ["a"])
@@ -86,8 +86,8 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
     var recent = summary("m2", manager: true)
     recent.lastActivity = 2
     let model = model([old, recent, summary("a")])
-    #expect(model.managers.map(\.id) == ["m2", "m1"])
-    #expect(model.sidebarOrder == ["m2", "m1", "a"])
+    #expect(model.sidebarConversations.map(\.id) == ["m2", "m1"])
+    #expect(model.listedIDs == ["m2", "m1", "a"])
   }
 
   @Test func theStarOpensTheMostRecentConversationEvenWhenAnotherNeedsYou() async {
@@ -101,34 +101,30 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
     #expect(sent.args["session"] == nil)
   }
 
-  @Test func withoutAManagerThereIsNoPinnedRow() {
-    #expect(model([summary("a")]).managers.isEmpty)
-  }
-
   @Test func aGrandchildOfTheManagerNestsUnderItsParent() {
     let model = model([summary("m", manager: true), summary("a", parent: "m"), summary("g", parent: "a")])
     #expect(shown(model) == ["working: a,>g"])
   }
 
-  @Test func aManagerWithNoChildrenLeavesTheGroupsEmptyButNotTheSidebar() {
+  @Test func aManagerWithNoChildrenLeavesTheSessionsListEmpty() {
     let model = model([summary("m", manager: true)])
     #expect(model.sidebarGroups.isEmpty)
-    #expect(!model.sidebarIsEmpty)
+    #expect(model.sessionsListIsEmpty)
   }
 
-  @Test func withNoSessionsTheSidebarIsEmpty() {
-    #expect(model([]).sidebarIsEmpty)
+  @Test func withNoSessionsTheSessionsListIsEmpty() {
+    #expect(model([]).sessionsListIsEmpty)
   }
 
-  @Test func ordinarySessionsWithoutAManagerFillTheSidebar() {
-    #expect(!model([summary("a")]).sidebarIsEmpty)
+  @Test func ordinarySessionsFillTheSessionsList() {
+    #expect(!model([summary("a")]).sessionsListIsEmpty)
   }
 
-  @Test func anUnreachableServiceIsNotAnEmptySidebar() {
+  @Test func anUnreachableServiceIsNotAnEmptySessionsList() {
     struct Down: Error {}
     let model = model([])
     model.apply(.failure(Down()), followups: nil)
-    #expect(!model.sidebarIsEmpty)
+    #expect(!model.sessionsListIsEmpty)
   }
 
   @Test func aChildInAnotherStateIsTopLevelInItsOwnGroup() {
@@ -179,7 +175,7 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
 
     model.collapsed = [.paused]
 
-    #expect(model.sidebarOrder == ["w"])
+    #expect(model.listedIDs == ["w"])
   }
 
   @Test func collapsingWaitingKeepsThePausedRowsInNavigation() {
@@ -187,7 +183,7 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
 
     model.collapsed = [.state(.waiting)]
 
-    #expect(model.sidebarOrder == ["p"])
+    #expect(model.listedIDs == ["p"])
   }
 
   // MARK: The Operator (#410)
@@ -204,11 +200,11 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
   func theOperatorHasNoSidebarRow(_ state: AttentionState) {
     let model = model([summary("m", manager: true), theOperator(state: state), summary("a")])
 
-    #expect(!model.sidebarOrder.contains("op"))
+    #expect(!model.listedIDs.contains("op"))
   }
 
-  @Test func withOnlyTheOperatorTheSidebarIsEmpty() {
-    #expect(model([theOperator()]).sidebarIsEmpty)
+  @Test func withOnlyTheOperatorTheSessionsListIsEmpty() {
+    #expect(model([theOperator()]).sessionsListIsEmpty)
   }
 
   @Test func aMultiSelectionLeavesOutTheOperator() {
@@ -233,7 +229,7 @@ private enum PauseShape: String, CaseIterable, CustomTestStringConvertible {
     let model = model(sessions)
     model.selection = "m"
     model.apply(.success(sessions), followups: nil)
-    #expect(model.managers.map(\.id) == ["m"])
+    #expect(model.sidebarConversations.map(\.id) == ["m"])
     #expect(model.selection == "m")
     #expect(model.selected?.id == "m")
   }

@@ -37,7 +37,7 @@ enum ShortcutKind: Equatable {
 /// menu bar before the terminal's program, as long as `shouldSendCommandKeyToTerminal` stays nil.
 enum AppShortcut: Hashable, CaseIterable, Identifiable {
   // Navigation
-  /// Shows the tab at this position in the view picker, counted from 1.
+  /// Shows the tab with this number, counted from 1. Sessions and Chats have none.
   case showView(Int)
   case filterSessions
   case back, forward, showRecentPlaces, nextNeedingYou, nextSession, previousSession, nextInboxItem, previousInboxItem
@@ -131,7 +131,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     return true
   }
 
-  /// What the overlay says the shortcut does while the view picker offers `tabs`.
+  /// What the overlay says the shortcut does while the rail offers `tabs`.
   func title(in tabs: [TabDescriptor]) -> String {
     switch self {
     case .showView(let position): "Show \(tab(in: tabs)?.phrase ?? "tab \(position)")"
@@ -192,12 +192,12 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     case .messageEscape: "Close completions, or clear the field (twice)"
     case .pasteImage: "Paste an image"
     case .focusTerminal: "Move focus to the terminal"
-    case .sidebarToTerminal: "Move focus from the sidebar to the terminal"
+    case .sidebarToTerminal: "Move focus from the list to the terminal"
     case .terminalNewline: "Insert a new line in Claude's prompt"
     }
   }
 
-  /// Every title the entry's menu item can show while the view picker offers `tabs`. An entry that ends in "…"
+  /// Every title the entry's menu item can show while the rail offers `tabs`. An entry that ends in "…"
   /// matches a title that starts with the rest, for the item whose title names the selected group. Empty for entries
   /// that no menu item carries.
   func menuTitles(in tabs: [TabDescriptor]) -> [String] {
@@ -316,7 +316,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
   /// alternate menu items, so Open Follow-through Transcript has no key there.
   func isAvailable(macOSMajor: Int) -> Bool { self != .openFollowThroughTranscript || macOSMajor >= 15 }
 
-  /// The entries that the app binds on this Mac while the view picker offers `tabs`, in list order. The View
+  /// The entries that the app binds on this Mac while the rail offers `tabs`, in list order. The View
   /// menu has no item for a position without a tab, so that position's entry has no key.
   static func available(in tabs: [TabDescriptor]) -> [AppShortcut] {
     let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
@@ -377,7 +377,7 @@ enum AppShortcut: Hashable, CaseIterable, Identifiable {
     Press("/", [.command, .shift]),
   ]
 
-  /// The entries that name a menu item titled `title` while the view picker offers `tabs`: the ones with that exact
+  /// The entries that name a menu item titled `title` while the rail offers `tabs`: the ones with that exact
   /// title, else the one with the longest title that ends in "…" and starts the item's title, so "New Session in
   /// Work…" finds the project item and "New Session…" finds New Session. A tab's entry matches only its exact title.
   /// A work item source picks its tab's title, so several entries can have one title.

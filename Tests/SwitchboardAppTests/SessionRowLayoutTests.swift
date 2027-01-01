@@ -39,14 +39,14 @@ private func approval() throws -> SessionSummary {
   return s
 }
 
-/// A width that a sidebar row can get.
+/// A width that a row of the Sessions list can get.
 enum RowWidth: String, CaseIterable, CustomTestStringConvertible {
   case oneButton, childRow, twoButtons
 
-  /// The width of a row in the narrowest sidebar: its width without the list's insets, a child's indent, and the
+  /// The width of a row in the narrowest list: its width without the list's insets, a child's indent, and the
   /// buttons beside the row.
   @MainActor var points: CGFloat {
-    let inList = ContentView.sidebarMinWidth - 32
+    let inList = WindowShell.listMinWidth - 32
     return switch self {
     case .oneButton: inList - 20
     case .childRow: inList - 14 - 20

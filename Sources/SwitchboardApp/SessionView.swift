@@ -94,8 +94,8 @@ struct SessionStrips: View {
 struct SessionView: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
-  /// The Inbox's own setting for the side panel beside the content. Nil in the session's own view. The Inbox's detail
-  /// draws the header above this view.
+  /// The Inbox's own setting for the side panel beside the content. Nil in the session's own view. The Inbox's
+  /// header has Open and the Terminal toggle.
   var inboxShowsPanel: Binding<Bool>?
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
@@ -104,9 +104,12 @@ struct SessionView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      if showsHeader {
-        SessionHeader(session: session, conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup)
-      }
+      SessionHeader(
+        session: session, placement: isInInbox ? .inboxTerminal : .session,
+        conversationsMenu: ui.conversationsColumnFits ? nil : conversationsGroup,
+        sidePanel: SidePanelToggle(
+          session: session.id, placement: panelPlacement, showsBeside: showsPanelBeside),
+        requestRemoval: requestRemoval)
       SessionStrips(session: session)
       // The Inbox lists every proposal above the item that nests this view.
       let proposals =
@@ -155,22 +158,12 @@ struct SessionView: View {
       }
       // `layoutMinWidth` keeps the terminals at their minimum widths. This makes the session's own column hold them.
       // The Inbox's detail can be narrower.
-      .frame(minWidth: showsHeader ? terminals : 0)
-    }
-    // Every view that observes the model draws again on each assignment, even of the same value.
-    .onChange(of: session.id, initial: true) {
-      model.shownSessionOwner = ObjectIdentifier(ui)
-      if model.shownSession != session.id { model.shownSession = session.id }
+      .frame(minWidth: isInInbox ? 0 : terminals)
     }
     // A request that no view took would otherwise take focus the next time this session shows.
-    .onDisappear { [model, ui, id = session.id] in
+    .onDisappear { [model, id = session.id] in
       model.releaseTerminalFocus(id)
       model.endTerminalWait(id)
-      // The next view of this session can appear before this one goes, so only the view that set it clears it.
-      if model.shownSessionOwner == ObjectIdentifier(ui) {
-        model.shownSessionOwner = nil
-        model.shownSession = nil
-      }
     }
     .task(id: BoardModel.conversationLogKey(session)) { model.loadConversationLog(session) }
     .task(id: TerminalOpen(session, retry: ui.terminalRetry)) {
@@ -199,18 +192,11 @@ struct SessionView: View {
         ui.terminalRetry += 1
       }
     }
-    .toolbar {
-      SessionToolbarItems(
-        session: session,
-        sidePanel: SidePanelToggle(
-          session: session.id, placement: panelPlacement, showsBeside: showsPanelBeside),
-        requestRemoval: requestRemoval)
-    }
     .sheet(item: $ui.removal) { removeSheet($0) }
     .referenceRepo(session)
   }
 
-  private var showsHeader: Bool { inboxShowsPanel == nil }
+  private var isInInbox: Bool { inboxShowsPanel != nil }
 
   private var showsPanelBeside: Binding<Bool> { inboxShowsPanel ?? $sessionShowsPanel }
 

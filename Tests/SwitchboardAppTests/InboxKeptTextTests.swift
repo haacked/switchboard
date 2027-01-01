@@ -56,7 +56,12 @@ private func closed(_ s: SessionSummary) -> SessionSummary {
 
 @MainActor
 private func inbox(_ model: BoardModel) -> HostedView {
-  HostedView(InboxView().environmentObject(model).frame(width: 1000, height: 700))
+  HostedView(
+    HStack(spacing: 0) {
+      InboxList(repos: model.repoLabels).frame(width: 280)
+      InboxView()
+    }
+    .environmentObject(model).frame(width: 1000, height: 700))
 }
 
 /// A session that holds text the user typed and did not send stays in the Inbox after its item leaves.
@@ -316,6 +321,6 @@ private func inbox(_ model: BoardModel) -> HostedView {
     (1, 2, "1 session in an org the filter hides needs you."),
   ])
   func theEmptyMessageNamesHiddenKeptTextAfterSessionsThatNeedYou(_ needing: Int, _ kept: Int, _ text: String) {
-    #expect(InboxView.emptyMessage(hiddenNeedingYou: needing, hiddenKeptText: kept, scope: .orgs) == text)
+    #expect(InboxEmptyView.emptyMessage(hiddenNeedingYou: needing, hiddenKeptText: kept, scope: .orgs) == text)
   }
 }

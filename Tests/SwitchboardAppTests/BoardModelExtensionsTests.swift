@@ -270,8 +270,6 @@ private struct Bench {
 
   /// The red button of the Settings window.
   func closeSettings() { model.settingsShown = false }
-  /// The toolbar leaves out the + button beside a session in a narrow window.
-  func hideAddButton() { model.showsAddExtension = false }
   /// Remove… in the pane, and the buttons of its confirmation.
   func askToRemove(_ id: String = SampleExtension.id) { model.askToRemoveExtension(id) }
   func confirmRemoval() { removal.map(model.removeExtension) }
@@ -967,25 +965,6 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
       #expect(bench.sheet == nil)
       #expect(bench.sbd.actions.isEmpty)
     }
-  }
-
-  /// The user went to a session while the app read the file, and no + button is there to show the popover.
-  @Test func aRefusedFileWaitsForTheAddButtonToComeBack() async throws {
-    let bench = Bench()
-    bench.sbd.change { $0.refusals = ["extension-preview": "not a manifest"] }
-    let gate = bench.sbd.holdNext("extension-preview")
-    defer { gate.signal() }
-    try await withFile(Data(SampleExtension.json().text.utf8)) { file in
-      bench.addFile(file.path)
-      await bench.sbd.sent.wait(for: "extension-preview")
-    }
-    bench.hideAddButton()
-
-    gate.signal()
-    await settle { bench.error() != nil }
-
-    #expect(bench.error()?.contains("not a manifest") == true)
-    #expect(bench.model.extensions.hasUnseenProblem)
   }
 
   @Test func aCancelledFilePanelDoesNothing() async {

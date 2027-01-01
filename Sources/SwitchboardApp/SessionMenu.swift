@@ -28,7 +28,7 @@ enum SessionMenuAction: Hashable {
 
 enum SessionMenu {
   /// The actions in menu order: the non-destructive ones, then a divider and the destructive ones, with the delete
-  /// last. `selectionCount` is the removable count of the sidebar's multi-selection when the row belongs to it, and
+  /// last. `selectionCount` is the removable count of the Sessions list's multi-selection when the row belongs to it, and
   /// nil otherwise. A row in a multi-selection offers to delete the selection instead of the row alone. A session
   /// whose delete failed offers no Delete, because its Inbox item has Retry and Keep. A docket row offers Delete
   /// only in Done, because the confirmation describes a session that runs claude in a worktree. A Manager
@@ -92,7 +92,7 @@ enum SessionMenu {
 struct SessionMenuItems<Extra: View>: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
-  /// The removable count of the sidebar's multi-selection, which the sidebar reads once for every row.
+  /// The removable count of the Sessions list's multi-selection, which the Sessions list reads once for every row.
   var removableSelection: Int? = nil
   @ViewBuilder var extra: () -> Extra
 

@@ -807,7 +807,10 @@ enum TaskLinkTarget: CaseIterable {
 /// Selecting the Operator row before sbd creates the chat asks sbd for it, and the answer selects it.
 @MainActor @Suite struct OperatorRowSelectionTests {
   @Test func selectingThePlaceholderAsksSbdForTheChat() async {
-    let sent = await firstRequest { $0.sidebarSelection.wrappedValue = [BoardModel.operatorRowPlaceholder] }
+    let sent = await firstRequest {
+      $0.show(.chats)
+      $0.selection(in: .chats).wrappedValue = [BoardModel.operatorRowPlaceholder]
+    }
 
     #expect(sent.op == "operator-chat")
     #expect(sent.args["text"] == nil)
@@ -817,7 +820,8 @@ enum TaskLinkTarget: CaseIterable {
     let model = offlineModel()
     model.send = { op, _ in op == "operator-chat" ? ["id": "oc1"] : .null }
 
-    model.sidebarSelection.wrappedValue = [BoardModel.operatorRowPlaceholder]
+    model.show(.chats)
+    model.selection(in: .chats).wrappedValue = [BoardModel.operatorRowPlaceholder]
 
     await settle { model.selection == "oc1" }
     #expect(model.selection == "oc1")
@@ -825,19 +829,21 @@ enum TaskLinkTarget: CaseIterable {
 
   @Test func aMultiSelectionLeavesTheOperatorChatOut() {
     let chat = operatorChatItem()
-    let model = appliedModel([chat, needsItem("a"), needsItem("b")])
+    let model = appliedModel([chat, needsItem("a", manager: true), needsItem("b", manager: true)])
+    model.show(.chats)
 
-    model.sidebarSelection.wrappedValue = [chat.id, "a", "b"]
+    model.selection(in: .chats).wrappedValue = [chat.id, "a", "b"]
 
     #expect(model.multiSelection == ["a", "b"])
   }
 
-  /// A ⌘-click on a row while the chat is selected leaves one row, which the sidebar selects alone.
+  /// A ⌘-click on a row while the chat is selected leaves one row, which the list selects alone.
   @Test func theOperatorRowAndOneOtherRowSelectThatRowAlone() {
     let chat = operatorChatItem()
-    let model = appliedModel([chat, needsItem("a"), needsItem("b")])
+    let model = appliedModel([chat, needsItem("a", manager: true), needsItem("b", manager: true)])
+    model.show(.chats)
 
-    model.sidebarSelection.wrappedValue = [chat.id, "a"]
+    model.selection(in: .chats).wrappedValue = [chat.id, "a"]
 
     #expect(model.selection == "a")
     #expect(!model.showsMultiSelection)
@@ -849,13 +855,13 @@ enum TaskLinkTarget: CaseIterable {
   @Test func theOperatorChatComesBeforeTheConversations() {
     let model = appliedModel([needsItem("m", manager: true, state: .working), operatorChatItem()])
 
-    #expect(model.sidebarOrder == ["oc", "m"])
+    #expect(model.listedIDs == ["oc", "m"])
   }
 
   @Test func beforeSbdCreatesTheChatTheOrderLeavesItOut() {
     let model = appliedModel([needsItem("m", manager: true, state: .working)])
 
-    #expect(model.sidebarOrder == ["m"])
+    #expect(model.listedIDs == ["m"])
   }
 }
 

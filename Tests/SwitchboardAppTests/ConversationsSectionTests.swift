@@ -16,7 +16,7 @@ import Testing
 
   @Test func withNoConversationsTheHeaderStillStartsOne() async throws {
     let (model, sent) = recordingModel([needsItem("w", state: .working)])
-    #expect(model.managers.isEmpty)
+    #expect(model.sidebarConversations.isEmpty)
     let hosted = host(model)
 
     let button = try #require(hosted.buttons(naming: "New Manager conversation").first)
@@ -89,16 +89,14 @@ import Testing
 @Suite struct ConversationsSectionTestsColumnFit {
   /// The two terminals' minimum widths with the shell open.
   static let terminals = SessionView.claudeMinWidth + SessionView.shellMinWidth
-  /// A 1024 pt window leaves this much for the detail with the widest and the narrowest sidebar.
-  static let detailAt1024: [CGFloat] = [724, 784]
 
   @Test func theColumnIs200PointsWide() {
     #expect(GroupConversationsColumn.width == 200)
   }
 
-  @Test(arguments: detailAt1024)
-  func theColumnFitsBesideBothTerminalsAt1024(_ width: CGFloat) {
-    #expect(GroupConversationsColumn.fits(width: width, beside: Self.terminals))
+  @Test func at1024TheColumnFitsBesideClaudeAlone() {
+    #expect(GroupConversationsColumn.fits(width: DetailWidth.regular, beside: SessionView.claudeMinWidth))
+    #expect(!GroupConversationsColumn.fits(width: DetailWidth.regular, beside: Self.terminals))
   }
 
   @Test func theColumnFitsAtExactlyItsWidthPlusTheTerminals() {
@@ -119,8 +117,7 @@ import Testing
 
   /// The column takes room before the side panel. At 1024 pt the side panel no longer fits beside the column and
   /// both terminals.
-  @Test(arguments: detailAt1024)
-  func theSidePanelDoesNotFitBesideTheColumnAndBothTerminalsAt1024(_ width: CGFloat) {
-    #expect(!SidePanel.fits(width: width - GroupConversationsColumn.width, beside: Self.terminals))
+  @Test func theSidePanelDoesNotFitBesideTheColumnAndBothTerminalsAt1024() {
+    #expect(!SidePanel.fits(width: DetailWidth.regular - GroupConversationsColumn.width, beside: Self.terminals))
   }
 }

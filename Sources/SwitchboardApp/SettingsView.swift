@@ -183,7 +183,7 @@ struct GeneralSettings: View {
           .disabled(offline)
         }
         Text(
-          "New sessions use this account unless their project names one. To move existing sessions, use the account menu in the toolbar."
+          "New sessions use this account unless their project names one. To move existing sessions, use the account menu in the rail."
         )
         .font(.caption).foregroundStyle(.secondary)
       }
