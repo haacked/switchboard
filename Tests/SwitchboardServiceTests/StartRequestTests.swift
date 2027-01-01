@@ -437,6 +437,7 @@ private func withStartBench(liveCap: Int? = nil, _ body: (StartBench) throws -> 
       #expect(try b.launcher(made).contains(prompt))
       #expect(try b.launchedPrompts(made) == [prompt])
       if pane == .shell { #expect(b.starts(of: .shell) == 2) }
+      try b.runLauncher(made)
     }
   }
 
@@ -794,6 +795,7 @@ private func withStartBench(liveCap: Int? = nil, _ body: (StartBench) throws -> 
 
       #expect(error.contains(made), "\(error)")
       if why == .madeByTheFirstStart { #expect(error.contains("may have had the first prompt"), "\(error)") }
+      if why == .readOnlyParent { #expect(error.contains("can't make"), "\(error)") }
       #expect(!b.isQueued(made))
       #expect(b.waiting(made).isEmpty)
       #expect(try b.events(made, ["start-queued", "sent"]).isEmpty)

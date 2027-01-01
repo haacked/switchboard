@@ -92,7 +92,7 @@ extension Service {
   /// the prompt. It throws when the host can't make the folder or gives no answer.
   func claimFirstPrompt(_ id: String, at site: any SessionSite) throws -> Bool {
     let dir = try site.sessionFolder(id)
-    return try site.confirmed("the claim of the first prompt") { machine in
+    return try site.confirmed("the creation of \(dir)/\(RemoteSite.firstPromptFolder)") { machine in
       let r = try machine.run(
         "/bin/sh", ["-c", Self.claimScript, "sb", dir, RemoteSite.firstPromptFolder], env: nil, input: nil,
         timeout: nil)

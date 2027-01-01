@@ -87,7 +87,7 @@ extension Service {
         }
         // `install` drops the read when sbd started another pane at the site since it began.
         let pane = paneRow(id, .claude) ?? read.panes[Service.paneName(id, .claude)]
-        let hadPrompt = APIError("its claude already started or ended, and may have had the first prompt")
+        let hadPrompt = APIError("its claude may have had the first prompt")
         if mayHavePrompt || (pane != nil && hasPrompt(args)) { throw hadPrompt }
         // `launch` checks this too, but only after the shell started, such as in a folder that a removal deletes.
         _ = try requireStartable(id)
