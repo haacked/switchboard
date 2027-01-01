@@ -34,6 +34,8 @@ struct SessionSearchView: View {
     @Published var sessions: [SessionSummary] = []
     /// When the panel read `sessions`.
     var opened: Int64 = 0
+    /// The Operator as the panel read `sessions`. A result's mark reads the waits that it held then.
+    var holder: SessionSummary?
     @Published var query = ""
     /// The archived Manager conversations' recent messages, which arrive after the panel opens.
     @Published var transcripts: [String: SessionSearch.Transcript] = [:]
@@ -61,10 +63,12 @@ struct SessionSearchView: View {
       }
     }
     .frame(width: 600)
+    .environment(\.waitHolder, search.holder)
     .onAppear {
       let sessions = model.board
       search.sessions = sessions
       search.opened = nowMs()
+      search.holder = model.operatorSession
       search.query = Snapshot.searchQuery ?? ""
       fieldFocused = true
       // The panel can close before the reads finish. The weak reference then drops the answer.

@@ -67,6 +67,73 @@ private func everything() -> SessionSummary {
   return s
 }
 
+/// How much room a card that is taller than its room gets.
+enum CardRoom: String, CaseIterable, CustomTestStringConvertible {
+  case onePointLess, twentyPointsLess, fourHundredPoints, twoHundredFiftyPoints
+
+  var testDescription: String { rawValue }
+
+  func height(whole: CGFloat) -> CGFloat {
+    switch self {
+    case .onePointLess: whole - 1
+    case .twentyPointsLess: whole - 20
+    case .fourHundredPoints: 400
+    case .twoHundredFiftyPoints: 250
+    }
+  }
+}
+
+/// What a card shows after its notes.
+enum CardTail: String, CaseIterable, CustomTestStringConvertible {
+  case prLine, problems, summary
+
+  var testDescription: String { rawValue }
+}
+
+/// The card that a `HoverCardPanel` shows for a session.
+enum OpenCard: String, CaseIterable, CustomTestStringConvertible {
+  case session, sessionLink
+
+  var testDescription: String { rawValue }
+}
+
+/// The model publishes nothing while the board stays the same, so an open card has to read the clock itself.
+@MainActor
+@Suite struct HoverCardClockTests {
+  @Test(arguments: OpenCard.allCases)
+  func anOpenCardShowsANewAgeWhileTheModelStaysTheSame(_ card: OpenCard) async throws {
+    HostedView.accessibilityOn
+    var s = bare()
+    s.lastActivity = nowMs() - 5 * second
+    let model = appliedModel([s])
+    let (window, anchor) = anchoredWindow()
+    let presenter = HoverCardPanel<String>(clickable: false) { id in
+      let view =
+        switch card {
+        case .session: AnyView(HoverCardView(model: model, id: id))
+        case .sessionLink: AnyView(SessionLinkCardView(model: model, target: .id(id)))
+        }
+      return AnyView(view.environment(\.hoverCardRefresh, 0.1))
+    }
+    presenter.show(s.id, below: HoverAnchor(view: anchor))
+    defer { presenter.hide() }
+    let content = try #require(presenter.panel?.contentView)
+    func age() -> String? {
+      content.layoutSubtreeIfNeeded()
+      return HostedView.elements(under: content).lazy
+        .compactMap { $0.object.value(forKey: "accessibilityValue") as? String }
+        .first { $0.hasPrefix("active ") }
+    }
+    let opened = try #require(age())
+
+    await settle { age() != opened }
+
+    let later = try #require(age())
+    #expect(later != opened)
+    withExtendedLifetime(window) {}
+  }
+}
+
 @Suite struct HoverCardContentTests {
   @Test func sessionWithOnlyANameGivesTheNameAndActivity() {
     let c = content(bare())
@@ -417,6 +484,56 @@ private func everything() -> SessionSummary {
       }
 
       #expect(Self.height(card(count)) > Self.height(card(count - 2)) + 8)
+    }
+
+    /// A card with 80 code owner groups, which is taller than any room beside a row.
+    private static func crowded(_ tail: CardTail) -> HoverCardContent {
+      var s = bare(reason: tail == .summary ? "waits on the platform team" : "")
+      var request = pr(checks: tail == .prLine ? "SUCCESS" : "FAILURE")
+      if tail != .prLine { request.mergeable = .conflicting }
+      request.codeOwners = CodeOwnerStatus(
+        satisfied: false,
+        groups: (1...80).map { CodeOwnerGroup(owners: ["@acme/payments-platform-\($0)"], approved: false) })
+      s.pr = request
+      return content(s)
+    }
+
+    /// The session's panel takes no pointer, so it can't scroll. Its room is the screen above or below the row.
+    @MainActor
+    @Test(arguments: CardRoom.allCases, CardTail.allCases)
+    func aCardTallerThanItsRoomShortensItsNotes(_ room: CardRoom, _ tail: CardTail) throws {
+      let card = Self.crowded(tail)
+      let whole = Self.height(card)
+      let height = room.height(whole: whole)
+      try #require(height < whole)
+      let last = try #require(card.summary ?? card.problems.last?.title ?? card.pr)
+      let hosted = HostedView(HoverCardRoom(height: height) { HoverCardBody(content: card) })
+
+      let title = try #require(hosted.frame(showing: card.title))
+      let end = try #require(hosted.frame(showing: last))
+      // The card pads its text by 12 points on each side.
+      #expect(title.union(end).height <= height - 24)
+      #expect(end.height > 8)
+      for line in [card.pr].compactMap({ $0 }) + card.problems.map(\.title) {
+        #expect((hosted.frame(showing: line)?.height ?? 0) > 8, "\(line)")
+      }
+    }
+
+    /// A card that fits its room keeps every group, as `eachCodeOwnerGroupShows` measures without a room.
+    @MainActor
+    @Test(arguments: [4, 14, 80])
+    func aCardThatFitsItsRoomKeepsItsNotesWhole(_ groups: Int) {
+      var s = bare()
+      s.pr = pr()
+      s.pr?.codeOwners = CodeOwnerStatus(
+        satisfied: false,
+        groups: (1...groups).map { CodeOwnerGroup(owners: ["@acme/payments-platform-\($0)"], approved: false) })
+      let card = content(s)
+      let whole = Self.height(card)
+
+      let inRoom = NSHostingView(rootView: HoverCardRoom(height: whole) { HoverCardBody(content: card) }).fittingSize
+
+      #expect(inRoom.height == whole)
     }
 
     @Test func aFolderOffItsBranchSaysSo() {

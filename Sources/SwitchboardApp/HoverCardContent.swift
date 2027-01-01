@@ -10,7 +10,8 @@ struct HoverCardContent: Equatable {
   /// artifacts that no delete removed, then the number of links.
   var details: [String]
   /// Muted sentences under `details`: the PR's code owners, a blocked cleanup, and a folder off its branch. Each can
-  /// take several lines, because the card has no tooltip for a shortened text.
+  /// take several lines, because the card has no tooltip for a shortened text. A card that is taller than the room
+  /// beside its row cuts them to what fits.
   var notes: [String]
   /// The PR's number and status.
   var pr: String?

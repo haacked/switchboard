@@ -10,6 +10,17 @@ private let describedInput: [String: JSON] = [
 private func spaces(_ count: Int) -> String { String(repeating: " ", count: count) }
 private func xs(_ count: Int) -> String { String(repeating: "x", count: count) }
 
+/// A line break and a combining accent. The space that replaces the line break joins the accent into one character.
+private let accent = "\n\u{301}"
+private func accented(_ count: Int) -> String { String(repeating: accent + "a", count: count) }
+/// `count` x, then `marks` times a space with an accent and an a, on one line.
+private func joined(_ count: Int, _ marks: Int) -> String {
+  let line = xs(count) + String(repeating: " \u{301}a", count: marks)
+  return count == 0 ? String(line.unicodeScalars.dropFirst()) : line
+}
+/// The first 99 characters of that line and an ellipsis.
+private func cut(_ count: Int, _ marks: Int) -> String { String(joined(count, marks).prefix(99)) + "…" }
+
 /// The card that a request to run `tool` opens.
 private func permission(_ input: [String: JSON], tool name: String = "Bash") -> Card {
   facts(promptTurn(tool(name, input, id: "b1"), tool(name, input))).cards[0]
@@ -80,6 +91,16 @@ enum OrdinaryTitle: String, CaseIterable, CustomTestStringConvertible {
       Named("101 characters", (xs(101), xs(99) + "…")),
       Named("1,000 leading spaces and 101 characters", (spaces(1000) + xs(101), xs(99) + "…")),
       Named("100 characters and trailing spaces", (xs(100) + spaces(2000), xs(100))),
+      Named(
+        "100 characters, two of them a space with an accent", (xs(96) + accent + "a" + accent + "a", joined(96, 2))),
+      Named("101 characters, two of them a space with an accent", (xs(97) + accent + "a" + accent + "a", cut(97, 2))),
+      Named("100 characters, one of them a space with an accent", (xs(98) + accent + "a", joined(98, 1))),
+      Named("101 characters, one of them a space with an accent", (xs(99) + accent + "a", cut(99, 1))),
+      Named("100 characters, half of them a space with an accent", (accented(50), joined(0, 50))),
+      Named("102 characters, half of them a space with an accent", (accented(51), cut(0, 51))),
+      Named("10,000 spaces with an accent", (accented(10_000), cut(0, 10_000))),
+      Named("100 characters and a space with an accent", (xs(100) + accent, xs(99) + "…")),
+      Named("an accent first", (accent + xs(99), "\u{301}" + xs(99))),
     ] as [Named<(String, String)>])
   func aCommandWithoutADescriptionShowsItsStartOnOneLine(_ row: Named<(String, String)>) throws {
     let (text, shown) = row.value

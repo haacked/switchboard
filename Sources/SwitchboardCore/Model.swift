@@ -810,6 +810,7 @@ public func oneLine(_ text: String, max: Int = 70) -> String {
 /// until the line is full.
 func startOnOneLine(_ text: String, max: Int) -> String {
   var line = ""
+  // At least `line.count`. A combining mark after a whitespace run joins the space into one character.
   var count = 0
   var gap = false
   for character in text {
@@ -824,7 +825,10 @@ func startOnOneLine(_ text: String, max: Int) -> String {
     }
     line.append(character)
     count += 1
-    if count > max { break }
+    if count > max {
+      count = line.count
+      if count > max { break }
+    }
   }
   return truncated(line, max: max)
 }

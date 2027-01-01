@@ -276,19 +276,38 @@ extension BoardModel {
   }
 }
 
+extension EnvironmentValues {
+  /// The seconds between two readings of the clock by an open session card, which only a test sets.
+  @Entry var hoverCardRefresh: TimeInterval? = nil
+}
+
+/// Draws `content` again at each minute of the clock, as the header and a row's mark do. The model publishes nothing
+/// while the board stays the same, and a card shows ages.
+private struct EachMinute<Content: View>: View {
+  @Environment(\.hoverCardRefresh) private var refresh
+  @ViewBuilder let content: () -> Content
+
+  var body: some View {
+    if let refresh {
+      TimelineView(.periodic(from: .now, by: refresh)) { _ in content() }
+    } else {
+      TimelineView(.everyMinute) { _ in content() }
+    }
+  }
+}
+
 /// The card of a session link in text. It reads every listed session and
 /// follow-up, whatever the org filter shows. For a link that names no listed
 /// session, it shows the name or id that the link holds and the error banner
 /// that a click on the link would set.
-private struct SessionLinkCardView: View {
+struct SessionLinkCardView: View {
   @ObservedObject var model: BoardModel
   let target: SessionLink.Target
 
   var body: some View {
     let outcome = model.linkOutcome(target)
     if case .reveal(let s) = outcome {
-      // The model publishes nothing while the board stays the same, and the card shows ages.
-      TimelineView(.everyMinute) { _ in
+      EachMinute {
         HoverCardBody(
           content: .link(
             s, activeAccount: model.activeAccountFolder, names: model.sessionNames, holder: model.operatorSession))
@@ -309,14 +328,13 @@ private struct SessionLinkCardView: View {
 }
 
 /// The session's card, or nothing once the model no longer lists it.
-private struct HoverCardView: View {
+struct HoverCardView: View {
   @ObservedObject var model: BoardModel
   let id: String
 
   var body: some View {
     if let s = model.board.first(where: { $0.id == id }) {
-      // The model publishes nothing while the board stays the same, and the card shows ages.
-      TimelineView(.everyMinute) { _ in
+      EachMinute {
         HoverCardBody(
           content: HoverCardContent(
             s, activeAccount: model.activeAccountFolder, names: model.sessionNames,
@@ -349,7 +367,8 @@ struct HoverCardBody: View {
         }
         .secondaryCaption()
         ForEach(Array(content.notes.enumerated()), id: \.offset) { _, note in
-          Text(verbatim: note).fixedSize(horizontal: false, vertical: true)
+          // A card that is taller than its room shortens its notes, so the lines after them stay in the room.
+          Text(verbatim: note).layoutPriority(-1)
         }
         .secondaryCaption()
       }

@@ -67,6 +67,13 @@ private func session(_ faults: [Fault]) -> SessionSummary {
   }
 }
 
+/// The search panel under the Operator that the main window gives its views, which follows the model.
+private struct SearchPanel: View {
+  @ObservedObject var model: BoardModel
+
+  var body: some View { SessionSearchView().environmentObject(model).inlineLinks(model) }
+}
+
 @MainActor
 @Suite struct RowProblemMarkTests {
   private func row(_ session: SessionSummary) -> HostedView {
@@ -125,6 +132,37 @@ private func session(_ faults: [Fault]) -> SessionSummary {
     let hosted = HostedView(SearchResultRow(result: result, highlighted: false, asOf: current - 10 * minute))
 
     #expect(!hosted.elements(showing: "Wait overdue").isEmpty == row.value.marked)
+  }
+
+  /// The panel keeps the Operator as it opened too. A held item names waits that the Operator may have lost since.
+  @Test(
+    arguments: [
+      Named("held then and now", (HeldWaitCase.held, HeldWaitCase.held)),
+      Named("held then, cleared since", (.held, .operatorDroppedTheWait)),
+      Named("held then, the Operator gone since", (.held, .operatorNotListed)),
+      Named("not held then, held since", (.operatorDroppedTheWait, .held)),
+      Named("no Operator then, held since", (.operatorNotListed, .held)),
+    ] as [Named<(HeldWaitCase, HeldWaitCase)>])
+  func aSearchResultMarksAWaitThatTheOperatorHeldWhenThePanelOpened(_ row: Named<(HeldWaitCase, HeldWaitCase)>) async {
+    let (then, since) = row.value
+    let model = appliedModel(then.sessions)
+    let hosted = HostedView(SearchPanel(model: model))
+    /// The row of `k1`, whose text VoiceOver reads as one element. Nil until the panel lists it.
+    func marked() -> Bool? {
+      hosted.currentElements().first { $0.shows("k1, ") }.map { $0.shows("Wait overdue by") }
+    }
+    await settle { marked() == (then == .held) }
+    let opened = marked()
+
+    model.apply(.success(since.sessions), followups: nil)
+    // The rows draw again after the model publishes.
+    for _ in 0..<20 {
+      _ = hosted.currentElements()
+      try? await Task.sleep(for: .milliseconds(10))
+    }
+
+    #expect(opened == (then == .held))
+    #expect(marked() == opened)
   }
 
   /// A row of a list that the model keeps current reads the clock.
