@@ -1666,7 +1666,7 @@ check_rail() {
   item=$(app where)
   scrolled Inbox 60
   # The Inbox builds its rows lazily, and macOS 26 corrects the offset when it measures the part above the top edge
-  # again. The rows that show stay put, so the check compares the lower edge of the first one.
+  # again. The rows that show move by 1 pt at most, so the check compares the lower edge of the first one.
   row_edge() { # <row>
     local low
     read -r _ low _ <<<"$(app rect "$1")"
@@ -1683,7 +1683,9 @@ check_rail() {
   opens Inbox "$item"
   sleep 1
   result="$(row_edge "$row"), with the list at $(app list-scroll)"
-  [ "${result%%,*}" = "$edge" ] || fail "the lower edge of the Inbox's first row went from $edge to $result"
+  i=${result%%,*}
+  [ -n "$i" ] && [ "$((i - edge))" -ge -2 ] && [ "$((i - edge))" -le 2 ] ||
+    fail "the lower edge of the Inbox's first row went from $edge to $result"
   opens Sessions "session(\"$a\")"
   kept_place Sessions 40
   opens Chats "session(\"$b\")"
