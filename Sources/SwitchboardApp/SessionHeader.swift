@@ -2,8 +2,8 @@ import SwiftUI
 import SwitchboardCore
 
 /// The top of a session view and of the Inbox detail, in three parts: the name, the state, and how the session runs,
-/// then where the work is, then the status and a chip for each problem. The session's actions are in the window toolbar,
-/// which `SessionToolbarItems` fills.
+/// then where the work is, then the status and a chip for each problem. The session's buttons are at the end of its first
+/// line. The header sits in the window's title bar, so its empty parts drag the window.
 struct SessionHeader: View {
   enum Placement {
     case session
@@ -23,6 +23,9 @@ struct SessionHeader: View {
   /// The group whose conversations a Conversations menu lists, for a group chat whose view has no room for the
   /// conversations column. Nil shows no menu.
   var conversationsMenu: String?
+  var sidePanel: SidePanelToggle?
+  /// Asks for the session's removal. Nil leaves out the session's actions.
+  var requestRemoval: (() -> Void)?
 
   var body: some View {
     // A wait can become overdue while the summary stays the same.
@@ -42,6 +45,7 @@ struct SessionHeader: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .padding(.horizontal, Self.padding)
     .padding(.vertical, 8)
+    .dragsWindow()
     .appSurface(Surface.detail)
     .clickAnchor("session-header")
   }
@@ -61,9 +65,11 @@ struct SessionHeader: View {
       items(info.runFacts, part: .run)
       items(info.facts, part: .work)
       HStack(spacing: 8) {
-        // The toolbar has no room for Notes at 1024 pt.
         NotesButton(session: session, always: true).fixedSize()
         if placement != .inboxCard { terminalControls }
+        if let sidePanel {
+          SessionHeaderActions(session: session, sidePanel: sidePanel, requestRemoval: requestRemoval)
+        }
       }
       .layoutValue(key: HeaderPart.self, value: .controls)
       if placement != .session {
@@ -366,7 +372,7 @@ private struct InboxHeaderButtons: View {
 
   @ViewBuilder private var buttons: some View {
     Button("Open") { model.selection = session.id }
-      .help("Show the session in the sidebar, with its terminals")
+      .help("Show the session in Sessions or Chats, with its terminals")
     Toggle("Terminal", isOn: $model.showingTerminal)
       .disabled(!session.runsClaude)
       .help(

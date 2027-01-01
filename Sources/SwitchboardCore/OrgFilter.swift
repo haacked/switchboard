@@ -32,7 +32,7 @@ public func splitList(_ list: String) -> [String] {
 public protocol KeyFilter: Equatable, Sendable {
   var keys: Set<String> { get }
   init(keys: some Sequence<String>)
-  /// What the toolbar says when the set is empty, such as "All Orgs".
+  /// What the filter says when the set is empty, such as "All Orgs".
   static var allTitle: String { get }
 }
 
@@ -58,7 +58,7 @@ extension KeyFilter {
     entries.filter { keys.contains($0.key) }.map(\.title)
   }
 
-  /// What the toolbar says: `allTitle`, "PostHog", "PostHog, Local", or
+  /// What the filter says: `allTitle`, "PostHog", "PostHog, Local", or
   /// "PostHog +2". `entries` supplies the titles.
   public func label(_ entries: [FilterEntry]) -> String {
     let titles = selectedTitles(entries)

@@ -104,29 +104,15 @@ import Testing
     }
   }
 
+  /// `action-press` clicks the middle of one control in a view that holds several.
   @MainActor
-  @Suite struct ShellSelfTestToolbarSegment {
-    /// A tab's label ends with its count, and one tab's title can start another's.
-    @Test(arguments: [
-      ("Board", 1), ("Inbox", 0), ("Tickets", 3), ("Tickets Old", 2), ("Tickets 2", 4), ("Issues", nil), ("Old", nil),
-      ("Inbo", nil), ("", nil),
-    ])
-    func findsASegmentByTheTabsTitle(_ title: String, _ index: Int?) {
-      let labels = ["Inbox 3", "Board", "Tickets Old 7", "Tickets 12", "Tickets 2 5"]
-
-      #expect(ShellSelfTest.segment(of: title, in: labels) == index)
-    }
-  }
-
-  /// `action-press` clicks the middle of one control in a toolbar item that holds several.
-  @MainActor
-  @Suite struct ShellSelfTestToolbarAnchor {
-    @Test(arguments: [("view-picker", 250), ("tab-more", 422), ("tab-add", 466)] as [(String, CGFloat)])
+  @Suite struct ShellSelfTestAnchorMiddle {
+    @Test(arguments: [("nav-back", 250), ("nav-history", 422), ("tab-add", 466)] as [(String, CGFloat)])
     func theClickIsInTheMiddleOfTheNamedControl(_ name: String, _ x: CGFloat) throws {
       let root = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
       let item = NSView(frame: NSRect(x: 100, y: 560, width: 388, height: 30))
       root.addSubview(item)
-      for (anchor, minX, width) in [("view-picker", 0, 300), ("tab-more", 300, 44), ("tab-add", 344, 44)] {
+      for (anchor, minX, width) in [("nav-back", 0, 300), ("nav-history", 300, 44), ("tab-add", 344, 44)] {
         let view = ClickAnchorView(frame: NSRect(x: minX, y: 5, width: width, height: 20))
         view.name = anchor
         item.addSubview(view)
@@ -154,147 +140,72 @@ import Testing
     }
   }
 
-  /// `actions` reports the window's actions in the order that it draws them, each as `<name>:in`, or as `<name>:out`
-  /// when the toolbar's overflow menu holds it.
+  /// `actions` reports the actions under a view from the top down and from left to right, each as `<name>:in`, or as
+  /// `<name>:out` when a scroll view or the window cuts it off.
   @MainActor
   @Suite struct ShellSelfTestActionReport {
-    @Test func reportsEachActionInOrderAndMarksTheOnesInTheOverflowMenu() {
-      let report = ShellSelfTest.actionReport([
-        (action: .newSession, isVisible: true), (action: .stop, isVisible: false), (action: .back, isVisible: true),
-      ])
+    private static let size = NSRect(x: 0, y: 0, width: 300, height: 200)
 
-      #expect(report == "action-new-session:in,action-stop:out,nav-back:in")
-    }
-
-    /// The view of an item in the overflow menu is in no window.
-    @Test func findsTheToolbarsActionsOnceAndThenTheWindowsOtherActions() {
-      let root = NSView()
-      let content = Self.view(holding: ["session-header", "action-stop"])
-      let shown = Self.view(holding: ["nav-back", "nav-forward"])
-      let overflowed = Self.view(holding: ["action-remove"])
-      root.addSubview(content)
-      root.addSubview(shown)
-
-      let actions = ShellSelfTest.actions(
-        inToolbar: [
-          (view: shown, isVisible: true), (view: nil, isVisible: true), (view: overflowed, isVisible: false),
-        ],
-        window: root)
-
-      #expect(
-        ShellSelfTest.actionReport(actions.map { ($0.action, $0.isVisible) })
-          == "nav-back:in,nav-forward:in,action-remove:out,action-stop:in")
-    }
-
-    private static func view(holding anchors: [String]) -> NSView {
-      let view = NSView()
-      for name in anchors { view.addSubview(anchor(name)) }
-      return view
-    }
-
-    private static func anchor(_ name: String, x: CGFloat = 0) -> ClickAnchorView {
-      let anchor = ClickAnchorView(frame: NSRect(x: x, y: 0, width: 30, height: 20))
+    private static func anchor(_ name: String, x: CGFloat = 0, y: CGFloat = 100) -> ClickAnchorView {
+      let anchor = ClickAnchorView(frame: NSRect(x: x, y: y, width: 30, height: 20))
       anchor.name = name
       return anchor
     }
 
-    enum Place: CaseIterable { case shownItem, overflowedItem, elsewhere }
+    private static func report(_ root: NSView) -> String {
+      ShellSelfTest.actionReport(ShellSelfTest.actions(in: root).map { ($0.action, $0.isVisible) })
+    }
+
+    @Test func listsTheActionsFromTheTopDownAndThenFromLeftToRight() {
+      let root = NSView(frame: Self.size)
+      // A box at 100 holds Stop, so its own x differs from its x in the window.
+      let box = NSView(frame: NSRect(x: 100, y: 0, width: 200, height: 200))
+      box.addSubview(Self.anchor("action-stop", x: 20))
+      root.addSubview(box)
+      root.addSubview(Self.anchor("action-pause", x: 50, y: 103))
+      root.addSubview(Self.anchor("session-header", x: 0))
+      root.addSubview(Self.anchor("nav-back", x: 200, y: 160))
+
+      #expect(Self.report(root) == "nav-back:in,action-pause:in,action-stop:in")
+    }
+
     enum Hidden: CaseIterable { case nothing, theAnchor, aViewAboveIt }
 
-    /// The overflow menu holds an action whatever its view's `isHidden` says.
-    @Test(arguments: Place.allCases, Hidden.allCases)
-    func reportsAnActionAsInOnlyWhenNoViewHidesIt(_ place: Place, _ hidden: Hidden) {
-      let root = NSView()
-      let item = NSView()
-      let box = NSView()
+    @Test(arguments: Hidden.allCases)
+    func leavesOutAnActionThatAViewHides(_ hidden: Hidden) {
+      let root = NSView(frame: Self.size)
+      let box = NSView(frame: Self.size)
       let stop = Self.anchor("action-stop")
       box.addSubview(stop)
-      item.addSubview(Self.anchor("nav-back"))
-      root.addSubview(item)
-      (place == .elsewhere ? root : item).addSubview(box)
+      root.addSubview(box)
       stop.isHidden = hidden == .theAnchor
       box.isHidden = hidden == .aViewAboveIt
 
-      let actions = ShellSelfTest.actions(inToolbar: [(view: item, isVisible: place != .overflowedItem)], window: root)
-
-      let back = place == .overflowedItem ? "nav-back:out" : "nav-back:in"
-      let expected =
-        switch (place, hidden) {
-        case (.overflowedItem, _): "\(back),action-stop:out"
-        case (_, .nothing): "\(back),action-stop:in"
-        default: back
-        }
-      #expect(ShellSelfTest.actionReport(actions.map { ($0.action, $0.isVisible) }) == expected)
+      #expect(Self.report(root) == (hidden == .nothing ? "action-stop:in" : "none"))
     }
 
-    /// Each row gives the x of Remove, Pause, and Stop, which the item's view gets in that order.
-    @Test(
-      arguments: [
-        ([200], false, true, "action-remove:in"),
-        ([10, 50, 90], false, true, "action-remove:in,action-pause:in,action-stop:in"),
-        ([200, 50, 120], false, true, "action-pause:in,action-stop:in,action-remove:in"),
-        ([200, 50, 120], true, true, "action-pause:in,action-stop:in,action-remove:in"),
-        ([200, 50, 120], false, false, "action-pause:out,action-stop:out,action-remove:out"),
-        ([200, 50, 120], true, false, "action-pause:out,action-stop:out,action-remove:out"),
-      ] as [([CGFloat], Bool, Bool, String)])
-    func listsTheActionsOfOneItemFromLeftToRight(_ xs: [CGFloat], _ nested: Bool, _ isVisible: Bool, _ report: String) {
-      let item = NSView(frame: NSRect(x: 40, y: 0, width: 300, height: 30))
-      for (name, x) in zip(["action-remove", "action-pause", "action-stop"], xs) {
-        // A box at 100 holds the first anchor, so its own x differs from its x in the item.
-        let box = nested && name == "action-remove" ? NSView(frame: NSRect(x: 100, y: 0, width: 200, height: 30)) : nil
-        let anchor = Self.anchor(name, x: x - (box?.frame.minX ?? 0))
-        if let box {
-          box.addSubview(anchor)
-          item.addSubview(box)
-        } else {
-          item.addSubview(anchor)
-        }
-      }
-      let before = Self.view(holding: ["nav-back"])
+    /// The scroll view shows y 0 to 100 of its document. A control that its edge cuts can't take a press in its middle.
+    @Test(arguments: [(0, "in"), (80, "in"), (90, "out"), (150, "out")] as [(CGFloat, String)])
+    func anActionThatAScrollViewCutsOffIsOut(_ y: CGFloat, _ place: String) {
+      let root = NSView(frame: Self.size)
+      let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+      let document = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 400))
+      scroll.documentView = document
+      document.addSubview(Self.anchor("tab-add", y: y))
+      root.addSubview(scroll)
+      document.scroll(.zero)
 
-      let actions = ShellSelfTest.actions(
-        inToolbar: [(view: before, isVisible: true), (view: item, isVisible: isVisible)], window: NSView())
-
-      #expect(ShellSelfTest.actionReport(actions.map { ($0.action, $0.isVisible) }) == "nav-back:in,\(report)")
+      #expect(Self.report(root) == "tab-add:\(place)")
     }
 
-    /// Each row gives whether each copy of Pause is drawn, in the resolver's order, and the copy that the press takes.
-    @Test(
-      arguments: [
-        ([], nil), ([true], 0), ([false], 0), ([false, true], 1), ([true, false], 0), ([true, true], 0),
-        ([false, false], 0),
-      ] as [([Bool], Int?)])
-    func pressesACopyThatTheWindowDrawsWhenOneExists(_ copies: [Bool], _ taken: Int?) {
-      let pauses = copies.map { (action: ActionAnchor.pause, anchor: Self.anchor("action-pause"), isVisible: $0) }
-      let shown = [(action: ActionAnchor.stop, anchor: Self.anchor("action-stop"), isVisible: true)] + pauses
+    @Test func anActionPastTheWindowsEdgeIsOut() {
+      let root = NSView(frame: Self.size)
+      root.addSubview(Self.anchor("action-more", x: 290))
 
-      let target = ShellSelfTest.pressTarget(of: .pause, in: shown, window: nil)
-
-      #expect(target?.anchor === taken.map { pauses[$0].anchor })
-      #expect(target?.isVisible == taken.map { copies[$0] })
+      #expect(Self.report(root) == "action-more:out")
     }
 
-    @Test func pressesTheCopyInTheWindowWhenAnotherVisibleCopyIsInNone() {
-      let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: .borderless, backing: .buffered,
-        defer: true)
-      let detached = Self.anchor("action-pause")
-      let drawn = Self.anchor("action-pause")
-      window.contentView?.addSubview(drawn)
-      let shown = [detached, drawn].map { (action: ActionAnchor.pause, anchor: $0, isVisible: true) }
-
-      #expect(ShellSelfTest.pressTarget(of: .pause, in: shown, window: window)?.anchor === drawn)
-    }
-
-    /// The split view's sidebar toggle has no click anchor and no action name.
-    @Test func aToolbarItemWithoutAnActionIsNotListedAndItsTitleIsNoName() {
-      let sidebarToggle = NSView()
-      sidebarToggle.addSubview(NSButton(title: "Hide Sidebar", target: nil, action: nil))
-      let actions = ShellSelfTest.actions(
-        inToolbar: [(view: sidebarToggle, isVisible: true), (view: Self.view(holding: ["nav-back"]), isVisible: true)],
-        window: NSView())
-
-      #expect(ShellSelfTest.actionReport(actions.map { ($0.action, $0.isVisible) }) == "nav-back:in")
+    @Test func aTextThatIsNoActionNameCantBePressed() {
       #expect(ShellSelfTest.pressAction("Hide Sidebar") == "no action has the name Hide Sidebar")
     }
 

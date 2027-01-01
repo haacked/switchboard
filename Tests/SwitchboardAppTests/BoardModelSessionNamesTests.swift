@@ -471,12 +471,12 @@ private func tombstone(_ id: String, _ name: String, removed: Int64 = 1_794_377_
       var followup = unstartedFollowup(liveID)
       followup.name = liveName
       model.apply(.success([named(otherID, otherName)]), followups: [followup], removed: nil)
-      try #require(!model.sidebarOrder.contains(liveID))
+      try #require(!model.listedIDs.contains(liveID))
 
       path.open(SessionLink.url(for: liveID), on: model)
 
       #expect(model.selection == liveID)
-      #expect(model.sidebarOrder.contains(liveID))
+      #expect(model.listedIDs.contains(liveID))
     }
 
     @Test(arguments: LinkPath.allCases)

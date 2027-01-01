@@ -18,7 +18,7 @@ An extension comes from a marketplace or from a file on your Mac. A marketplace 
 
 **In the app:**
 
-1. Click the **+** button after the tabs of the main window. In a narrow window it is hidden while a session shows, so choose a tab first.
+1. Click **Add** (the **+** icon) after the views in the rail at the window's left edge. In a short window, scroll the rail to reach it.
 2. Click **Browse Extensions…** and then **Install** next to an extension. For a manifest on your Mac, click **Add from File…** and choose the file.
 3. Read the sheet that opens. It lists [what the extension can do](#what-you-approve) and where it comes from. **Approve and Install** works once you have scrolled to the end of the list, and no sooner than a second after the sheet opens. Until you click it, nothing is installed.
 4. Open the extension's tab. When the extension needs a value or a sign-in from you, the tab shows **Open Settings…** or **Sign In**.

@@ -42,12 +42,6 @@ enum TextInput {
   static var isComposing: Bool { editor?.hasMarkedText() == true }
 }
 
-/// The list that ⌘L focuses.
-enum ListFocus: Equatable {
-  case sidebar, inbox, board, issues, loops, selfDriving
-  case source(String)
-}
-
 enum ListStep {
   /// The id `step` places from `current`. With `wrap`, the step goes around the ends, else it stops at them.
   /// A `current` that is nil or not in `ids` acts as a place before the first id for a forward step and after
@@ -131,14 +125,22 @@ struct BoardGrid: Equatable {
 
 extension View {
   /// Takes keyboard focus each time the model asks the list `list` to take it.
-  func takesListFocus(_ list: ListFocus, _ focused: FocusState<Bool>.Binding, model: BoardModel) -> some View {
+  func takesListFocus(_ list: MainView, _ focused: FocusState<Bool>.Binding, model: BoardModel) -> some View {
     onChange(of: model.listFocusRequests) {
-      guard model.listFocusTarget == list else { return }
-      // A terminal is an AppKit first responder that SwiftUI's focus state does not track. The state can
-      // therefore still read true while the terminal has the keys, and setting it to true again does nothing.
-      NSApp.keyWindow?.makeFirstResponder(nil)
-      focused.wrappedValue = false
-      DispatchQueue.main.async { focused.wrappedValue = true }
+      guard model.shownView == list else { return }
+      focused.take()
     }
+  }
+}
+
+extension FocusState<Bool>.Binding {
+  /// Moves the keyboard focus to the view.
+  @MainActor func take() {
+    // A terminal is an AppKit first responder that SwiftUI's focus state does not track. The state can
+    // therefore still read true while the terminal has the keys, and setting it to true again does nothing. A refresh
+    // can call this while the user types in a sheet, a popover, or Settings, so it leaves the key window alone.
+    NSApp.switchboardWindow?.makeFirstResponder(nil)
+    wrappedValue = false
+    DispatchQueue.main.async { wrappedValue = true }
   }
 }

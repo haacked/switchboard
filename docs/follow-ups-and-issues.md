@@ -2,7 +2,7 @@
 
 ## Follow-ups
 
-A follow-up is a session that hasn't started: a title, a prompt, a GitHub repository, and where it came from. It has no worktree and no `claude` until you start it, and it sits in the Not started column, which the sidebar keeps collapsed.
+A follow-up is a session that hasn't started: a title, a prompt, a GitHub repository, and where it came from. It has no worktree and no `claude` until you start it, and it sits in the Not started column, which the Sessions list keeps collapsed.
 
 ```
 sb followup add "Check p99 after the canary rollout." --repo PostHog/posthog --on 2026-10-30
@@ -31,7 +31,7 @@ With a shared `hogli` devbox in [`hosts`](remote-hosts.md), the arrow beside Sta
 
 A free branch on one machine says nothing about the other machine. So `sbd` refuses a start on a host while any session works on the issue, and a start on this Mac while a session on a host does. A paused, stopped, or done session still counts, so remove the session and its branch to start the issue again. A follow-up that hasn't started doesn't count. A session whose branch or `sb issue` names only the issue's number works on the issue when its checkout is the issue's repository. Until `sbd` has read that checkout's `origin`, or when the read failed, `sbd` can't tell, so it refuses such a start and names the session.
 
-`sb items issues` lists the same issues through the requests that every [work item source](develop.md#work-item-sources) answers. Its views are `all`, which it shows without `--view`, `team`, `mine`, and `no-backlog` once the team has backlog labels. `sb items show issues <id>` prints one issue with its body. The id is exactly what the list prints: `owner/name#N` with the same upper and lower case, or the page's URL for a GitLab issue. `sb items` shows the count of the Issues tab without the toolbar's filter: the issues assigned to you and the team's unassigned ones, without the backlog. So it is usually smaller than the list. A list holds at most 1,000 issues and a body at most 64,000 characters. The source has two actions, Not Mine (`dismiss`) and Make a Follow-up Instead (`follow-up`). As with every source, only the app may run them or start an item, so use `sb issues start` from a terminal. A session on a remote host can't read the source, as it can't run `sb issues`.
+`sb items issues` lists the same issues through the requests that every [work item source](develop.md#work-item-sources) answers. Its views are `all`, which it shows without `--view`, `team`, `mine`, and `no-backlog` once the team has backlog labels. `sb items show issues <id>` prints one issue with its body. The id is exactly what the list prints: `owner/name#N` with the same upper and lower case, or the page's URL for a GitLab issue. `sb items` shows the count of the Issues tab without the app's filter: the issues assigned to you and the team's unassigned ones, without the backlog. So it is usually smaller than the list. A list holds at most 1,000 issues and a body at most 64,000 characters. The source has two actions, Not Mine (`dismiss`) and Make a Follow-up Instead (`follow-up`). As with every source, only the app may run them or start an item, so use `sb issues start` from a terminal. A session on a remote host can't read the source, as it can't run `sb issues`.
 
 ## docket reviews
 

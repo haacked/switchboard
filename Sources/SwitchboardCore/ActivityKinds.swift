@@ -23,8 +23,11 @@ public enum ActivityField: Sendable {
 public enum ActivityKinds {
   /// The places that show one session.
   public static let sessionPlaces: Set<String> = ["session", "manager", "chat", "operator", "operator-chat"]
-  public static let places = sessionPlaces.union(["inbox", "board", "issues", "loops", "self-driving", "source"])
-  /// How the user reached a place. `list` is a sidebar, Inbox, or Board selection by mouse or arrow key.
+  public static let places = sessionPlaces.union([
+    "inbox", "sessions", "board", "chats", "issues", "loops", "self-driving", "source",
+  ])
+  /// How the user reached a place. `list` is a selection in Sessions, Chats, the Inbox, or the Board by mouse or
+  /// arrow key.
   /// `launch` is a launch hook such as SB_SELECT. `auto` is a place that the app showed on its own, as when the
   /// selected session goes away or the log turns on.
   public static let navVias: Set<String> = [
@@ -86,7 +89,7 @@ public enum ActivityKinds {
 /// The app's commands that the activity log names.
 public enum ActivityCommand: String, CaseIterable, Sendable {
   case newSession, newSessionInGroup, newConversation, importSessions, newGroup, newLoop
-  case showInbox, showBoard, showIssues, showLoops, showSelfDriving, showSource, filterSessions
+  case showInbox, showSessions, showBoard, showChats, showIssues, showLoops, showSelfDriving, showSource, filterSessions
   case back, forward, recentPlaces, nextNeedingYou, nextSession, previousSession, nextInboxItem, previousInboxItem,
     openOperator, openManager, searchSessions, askSwitchboard, focusList, focusTerminal
   case stop, resume, toggleShell, toggleDone, acknowledge, explainReply

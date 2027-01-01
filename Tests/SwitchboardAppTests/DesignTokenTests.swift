@@ -30,14 +30,16 @@ struct TextPair: Sendable, CustomTestStringConvertible {
     self.background = background
   }
 
-  static let surfaces: [TextPair] = [("list", Surface.list), ("detail", Surface.detail)]
-    .flatMap { name, surface in
-      [
-        TextPair("primary on \(name)", Ink.primary, on: surface),
-        TextPair("secondary on \(name)", Ink.secondary, on: surface),
-        TextPair("tertiary on \(name)", Ink.tertiary, on: surface),
-      ]
-    }
+  static let surfaces: [TextPair] = [
+    ("shell", Surface.shell), ("list", Surface.list), ("detail", Surface.detail),
+  ]
+  .flatMap { name, surface in
+    [
+      TextPair("primary on \(name)", Ink.primary, on: surface),
+      TextPair("secondary on \(name)", Ink.secondary, on: surface),
+      TextPair("tertiary on \(name)", Ink.tertiary, on: surface),
+    ]
+  }
 
   static let chips = [
     TextPair("primary on chip", Ink.primary, on: Surface.chip),
@@ -47,10 +49,14 @@ struct TextPair: Sendable, CustomTestStringConvertible {
     TextPair("text on accent", Ink.onAccent, on: Surface.accent),
     TextPair("failed on detail", ProblemTone.failed.text, on: Surface.detail),
     TextPair("warning on detail", ProblemTone.warning.text, on: Surface.detail),
+    TextPair("failed on shell", ProblemTone.failed.text, on: Surface.shell),
+    TextPair("warning on shell", ProblemTone.warning.text, on: Surface.shell),
     TextPair("failed on list", ProblemTone.failed.text, on: Surface.list),
     TextPair("warning on list", ProblemTone.warning.text, on: Surface.list),
     TextPair("failed", ProblemTone.failed.text, on: ProblemTone.failed.background),
     TextPair("warning", ProblemTone.warning.text, on: ProblemTone.warning.background),
+    TextPair("to-do count on shell", AttentionState.needsYou.badgeText, on: Surface.shell),
+    TextPair("text on orange", Ink.onOrange, on: Hue.orange),
     TextPair("to-do count on list", AttentionState.needsYou.badgeText, on: Surface.list),
     TextPair("to-do count on selection", AttentionState.needsYou.badgeText, on: Surface.selection),
     TextPair("to-do count on detail", AttentionState.needsYou.badgeText, on: Surface.detail),

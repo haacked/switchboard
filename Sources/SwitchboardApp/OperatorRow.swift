@@ -1,7 +1,7 @@
 import SwiftUI
 import SwitchboardCore
 
-/// The sidebar's first row, which selects the Operator chat. It shows before sbd creates the chat, and selecting it
+/// The Chats list's first row, which selects the Operator chat. It shows before sbd creates the chat, and selecting it
 /// then asks sbd for the chat. Its context menu holds only Copy Link.
 struct OperatorSection: View {
   @EnvironmentObject var model: BoardModel
@@ -12,7 +12,7 @@ struct OperatorSection: View {
     Section {
       OperatorRow(session: session, anchor: tag)
         .tag(tag)
-        .sidebarRowChrome(selected: model.sidebarSelection.wrappedValue.contains(tag))
+        .sidebarRowChrome(selected: model.selection(in: .chats).wrappedValue.contains(tag))
         .contextMenu {
           if let session { SessionMenuItems(session: session, removableSelection: nil) }
         }

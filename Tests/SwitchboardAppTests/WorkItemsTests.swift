@@ -982,7 +982,7 @@ extension BoardModelSignInTests {
     #expect(model.tabs.count == builtIn + 1)
     #expect(model.tabs.last?.title == "Fixture")
     #expect(model.tabs.last?.symbol == "shippingbox")
-    #expect(model.tabs.last?.shortcut == .showView(builtIn + 1))
+    #expect(model.tabs.last?.shortcut == .showView(5))
   }
 
   /// Issues has its own tab. The source that sbd lists after it gets the next number key.
@@ -999,7 +999,7 @@ extension BoardModelSignInTests {
 
     model.apply(itemSources: [issues, linear])
     #expect(model.tabs.map(\.view) == builtIn.map(\.view) + [.source("linear")])
-    #expect(model.tabs.last?.shortcut == .showView(builtIn.count + 1))
+    #expect(model.tabs.last?.shortcut == .showView(5))
   }
 
   @Test func aSourceWithNoTitleOrAnUnknownSymbolStillGetsADrawableTab() {
