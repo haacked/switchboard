@@ -105,6 +105,17 @@ private enum OwnStart: String, CaseIterable, CustomTestStringConvertible {
   case queuedStart, waitingMessage, pause, pendingPause, box
 }
 
+/// What keeps mini from taking another claude under a live cap of 1.
+private enum FullHost: String, CaseIterable, CustomTestStringConvertible { case liveClaude, queuedStart }
+
+/// Why sbd can't make the folder of the first prompt on mini, although its check showed that the folder is missing.
+private enum FolderFailure: String, CaseIterable, CustomTestStringConvertible {
+  /// The lost first start makes the folder after sbd's check.
+  case madeByTheFirstStart
+  case noAnswer
+  case readOnlyParent
+}
+
 /// A service with the host mini, whose claude is `sleep`, and a checkout there.
 private struct StartBench {
   let bench: SiteBench
@@ -168,35 +179,99 @@ private struct StartBench {
 
   var aPaneReadWaits: Bool { FileManager.default.fileExists(atPath: "\(bench.home)/list-waiting") }
 
-  func launcherPath(_ id: String) -> String { "\(facts.folder)/sessions/\(id)/claude.sh" }
+  func sessionFolder(_ id: String) -> String { "\(facts.folder)/sessions/\(id)" }
+
+  func launcherPath(_ id: String) -> String { "\(sessionFolder(id))/claude.sh" }
+
+  func firstPromptPath(_ id: String) -> String { "\(sessionFolder(id))/\(RemoteSite.firstPromptFolder)" }
 
   func launcher(_ id: String) throws -> String { try String(contentsOfFile: launcherPath(id), encoding: .utf8) }
 
   /// The prompt of each launch of the session that sbd recorded.
   func launchedPrompts(_ id: String) throws -> [String?] {
-    try service.queue.sync {
-      try service.store.events(session: id, kinds: ["started", "resumed"]).map { $0.data["prompt"]?.string }
-    }
+    try events(id, ["started", "resumed"]).map { $0.data["prompt"]?.string }
   }
 
-  /// Runs the session's launcher as its Claude pane would. mini's claude, `sleep`, refuses its arguments and ends.
-  func runLauncher(_ id: String) throws {
+  /// Runs the session's launcher as its Claude pane would, and returns what it printed to stderr. mini's claude,
+  /// `sleep`, refuses its arguments and ends, so the text names `sleep` only when claude ran.
+  func launcherErrors(_ id: String) throws -> String {
     let env = ["SB_HOME": facts.folder, "SB_SESSION_ID": id, "HOME": facts.home, "PATH": "/usr/bin:/bin"]
-    let r = try runCommand("/bin/sh", ["-c", ". \(shellQuote(launcherPath(id)))"], env: env, timeout: 10)
-    try #require(r.stderr.contains("sleep"), "claude did not run: \(r.stderr)")
+    return try runCommand("/bin/sh", ["-c", ". \(shellQuote(launcherPath(id)))"], env: env, timeout: 10).stderr
+  }
+
+  func runLauncher(_ id: String) throws {
+    let errors = try launcherErrors(id)
+    try #require(errors.contains("sleep"), "claude did not run: \(errors)")
+  }
+
+  // MARK: The live cap of mini
+
+  /// Adds another session on mini that leaves no room under a live cap of 1. Only memory holds it, so `savedIds` fails
+  /// until `freeHost`.
+  func fillHost(_ full: FullHost = .liveClaude) throws {
+    var other = Service.Entry(session: remoteSession("other"))
+    switch full {
+    case .liveClaude: try bench.setPanes([("other-claude", try bench.tree().pane, false)])
+    case .queuedStart: other.queuedSince = nowMs()
+    }
+    service.queue.sync { service.entries["other"] = other }
+  }
+
+  func freeHost() throws {
+    service.queue.sync { service.entries["other"] = nil }
+    try bench.setPanes([])
+    try readPanes()
+  }
+
+  func hasFirstPromptFolder(_ id: String) -> Bool {
+    FileManager.default.fileExists(atPath: firstPromptPath(id))
+  }
+
+  func isQueued(_ id: String) -> Bool { service.queue.sync { service.entries[id]?.queuedSince != nil } }
+
+  /// The messages that wait for the session's claude.
+  func waiting(_ id: String) -> [String] { service.queue.sync { service.entries[id]?.pending.map(\.text) ?? [] } }
+
+  func events(_ id: String, _ kinds: [String]) throws -> [Event] {
+    try service.queue.sync { try service.store.events(session: id, kinds: kinds) }
+  }
+
+  /// Runs the body while the command that makes the folder of the first prompt fails on mini. The folder's name is in
+  /// the arguments of no other `/bin/sh` command of sbd.
+  func failingToMakeTheFirstPromptFolder<T>(_ id: String, _ failure: FolderFailure, _ body: () throws -> T) throws -> T
+  {
+    if failure == .readOnlyParent {
+      let files = FileManager.default
+      try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: sessionFolder(id))
+      defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: sessionFolder(id)) }
+      return try body()
+    }
+    let asked = "\(bench.home)/folder-asked"
+    let effect = failure == .noAnswer ? "exit 143" : "/bin/mkdir -p \(shellQuote(firstPromptPath(id)))"
+    try writeStub(
+      "\(bench.home)/box-bin/sh",
+      """
+      case "$*" in *\(RemoteSite.firstPromptFolder)*) : > \(shellQuote(asked)); \(effect) ;; esac
+      exec /bin/sh "$@"
+      """)
+    let result = try body()
+    try #require(FileManager.default.fileExists(atPath: asked), "sbd sent no /bin/sh command that makes the folder")
+    return result
   }
 
   /// Runs a `new` that saves its session and then gets no answer to the start of the pane. Returns the session's id
-  /// and removes the launcher that the start may have written. With `claudeRan`, the pane of that start ran the
-  /// launcher first.
-  func failStart(at pane: LostPane, _ change: [String: JSON] = [:], claudeRan: Bool = false) throws -> String {
+  /// and removes the launcher that the start may have written, unless `keepsLauncher`. With `claudeRan`, the pane of
+  /// that start ran the launcher first.
+  func failStart(
+    at pane: LostPane, _ change: [String: JSON] = [:], claudeRan: Bool = false, keepsLauncher: Bool = false
+  ) throws -> String {
     try loseNextStart(of: pane)
     let error = try failure(new(service, args(change)))
     let saved = try savedIds(service)
     try #require(saved.count == 1)
     #expect(error.contains(saved[0]), "\(error)")
     if claudeRan { try runLauncher(saved[0]) }
-    try? FileManager.default.removeItem(atPath: launcherPath(saved[0]))
+    if !keepsLauncher { try? FileManager.default.removeItem(atPath: launcherPath(saved[0])) }
     return saved[0]
   }
 
@@ -248,10 +323,13 @@ private struct StartBench {
   }
 }
 
-private func withStartBench(_ body: (StartBench) throws -> Void) throws {
+/// `liveCap` is the live cap of mini.
+private func withStartBench(liveCap: Int? = nil, _ body: (StartBench) throws -> Void) throws {
   let root = try makeShortTempFolder()
   defer { try? FileManager.default.removeItem(atPath: root) }
-  try withReadyService(host: ["claude": "sleep"], config: macConfig(root)) { bench, service, facts in
+  var host: [String: JSON] = ["claude": "sleep"]
+  if let liveCap { host["liveCap"] = .number(Double(liveCap)) }
+  try withReadyService(host: host, config: macConfig(root)) { bench, service, facts in
     // `lose` names the pane whose next start gets no answer. `starts` lists each pane that sbd asked tmux to start.
     try writeStub(
       "\(bench.home)/fake-tmux",
@@ -554,7 +632,7 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
   func aRepeatIsRefusedWhenClaudeGotThePromptDuringItsRead() throws {
     try withStartBench { b in
       let made = try b.failStart(at: .claude)
-      let folder = "\(b.facts.folder)/sessions/\(made)/\(RemoteSite.firstPromptFolder)"
+      let folder = b.firstPromptPath(made)
       try #require(!FileManager.default.fileExists(atPath: folder))
       try b.holdPaneReads()
       defer { b.releasePaneReads() }
@@ -575,7 +653,7 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
   func aRepeatIsRefusedWhenTheHostCantLookForTheFirstPrompt() throws {
     try withStartBench { b in
       let made = try b.failStart(at: .claude, claudeRan: true)
-      let folder = "\(b.facts.folder)/sessions/\(made)"
+      let folder = b.sessionFolder(made)
       try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
       defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
 
@@ -667,6 +745,74 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
       #expect(try savedIds(b.service) == [made])
       #expect(b.claudeStarts() == 1)
       #expect(!FileManager.default.fileExists(atPath: b.launcherPath(made)))
+    }
+  }
+
+  /// mini runs the lost first start after the repeat queued the prompt. The folder keeps that start from giving claude
+  /// the prompt too. A start that got lost at the shell pane may have left no session folder on mini.
+  @Test(.timeLimit(.minutes(2)), arguments: LostPane.allCases, FullHost.allCases)
+  fileprivate func aRepeatThatQueuesThePromptKeepsTheLostStartFromRunningClaude(pane: LostPane, full: FullHost) throws {
+    try withStartBench(liveCap: 1) { b in
+      let made = try b.failStart(at: pane, keepsLauncher: true)
+      if pane == .shell { try? FileManager.default.removeItem(atPath: b.sessionFolder(made)) }
+      try b.fillHost(full)
+      let starts = b.claudeStarts()
+
+      #expect(try id(new(b.service, b.args())) == made)
+
+      #expect(b.isQueued(made))
+      #expect(b.waiting(made) == [prompt])
+      #expect(try b.events(made, ["sent"]).map { $0.data["text"]?.string } == [prompt])
+      #expect(b.claudeStarts() == starts)
+      #expect(b.hasFirstPromptFolder(made))
+      if pane == .claude {
+        try #require(try b.launcher(made).contains(prompt))
+        let errors = try b.launcherErrors(made)
+        #expect(!errors.contains("sleep") && errors.contains(RemoteSite.firstPromptFolder), "\(errors)")
+      }
+
+      try b.freeHost()
+      b.service.queue.sync { b.service.runQueuedStarts(now: nowMs()) }
+
+      #expect(!b.isQueued(made))
+      #expect(b.claudeStarts() == starts + 1)
+      #expect(try b.launchedPrompts(made) == [nil])
+      let launcher = try b.launcher(made)
+      #expect(!launcher.contains(prompt) && !launcher.contains(RemoteSite.firstPromptFolder), "\(launcher)")
+      #expect(b.waiting(made) == [prompt])
+      #expect(try b.events(made, ["sent"]).count == 1)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(2)), arguments: FolderFailure.allCases)
+  fileprivate func aRepeatThatCantMakeTheFirstPromptFolderQueuesNothing(why: FolderFailure) throws {
+    try withStartBench(liveCap: 1) { b in
+      let made = try b.failStart(at: .claude)
+      try b.fillHost()
+
+      let error = try b.failingToMakeTheFirstPromptFolder(made, why) { try failure(new(b.service, b.args())) }
+
+      #expect(error.contains(made), "\(error)")
+      if why == .madeByTheFirstStart { #expect(error.contains("may have had the first prompt"), "\(error)") }
+      #expect(!b.isQueued(made))
+      #expect(b.waiting(made).isEmpty)
+      #expect(try b.events(made, ["start-queued", "sent"]).isEmpty)
+      #expect(b.claudeStarts() == 1)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(2)), arguments: [.null, ""] as [JSON])
+  func aRepeatWithoutAPromptThatQueuesMakesNoFirstPromptFolder(prompt: JSON) throws {
+    try withStartBench(liveCap: 1) { b in
+      let made = try b.failStart(at: .claude, ["prompt": prompt])
+      try b.fillHost()
+
+      #expect(try id(new(b.service, b.args(["prompt": prompt]))) == made)
+
+      #expect(b.isQueued(made))
+      #expect(b.waiting(made).isEmpty)
+      #expect(!b.hasFirstPromptFolder(made))
+      #expect(b.claudeStarts() == 1)
     }
   }
 

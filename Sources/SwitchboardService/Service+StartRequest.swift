@@ -87,13 +87,16 @@ extension Service {
         }
         // `install` drops the read when sbd started another pane at the site since it began.
         let pane = paneRow(id, .claude) ?? read.panes[Service.paneName(id, .claude)]
-        if mayHavePrompt || (pane != nil && hasPrompt(args)) {
-          throw APIError("its claude already started or ended, and may have had the first prompt")
-        }
+        let hadPrompt = APIError("its claude already started or ended, and may have had the first prompt")
+        if mayHavePrompt || (pane != nil && hasPrompt(args)) { throw hadPrompt }
         // `launch` checks this too, but only after the shell started, such as in a folder that a removal deletes.
         _ = try requireStartable(id)
         if current.shellClosed != true { try startShell(id) }
-        try launch(id, prompt: args.prompt, by: promptBy.by, from: promptBy.from, trigger: .create)
+        try launch(id, prompt: args.prompt, by: promptBy.by, from: promptBy.from, trigger: .create) {
+          // sbd pastes a queued prompt later. The host can still run the `claude.sh` of an earlier try, which has it too.
+          // A start that runs now must not do this, because its own `claude.sh` makes the folder.
+          if session.host != nil, hasPrompt(args), try !claimFirstPrompt(id, at: site) { throw hadPrompt }
+        }
         let named = args.name != nil || !(args.branch ?? "").isEmpty
         queueSessionName(id, prompt: args.prompt, worktree: args.worktree == true, named: named)
       }
@@ -103,8 +106,8 @@ extension Service {
   private func hasPrompt(_ args: NewSession) -> Bool { args.prompt?.isEmpty == false }
 
   /// Whether a launch of the session on a host may have reached the point where claude gets the first prompt. It is
-  /// false only when the host answered that `RemoteSite.firstPromptFolder` doesn't exist, and on this Mac, where no
-  /// launch makes that folder. It throws when the host gave no answer.
+  /// false only when the host answered that `RemoteSite.firstPromptFolder` doesn't exist, and on this Mac, where
+  /// nothing makes that folder. It throws when the host gave no answer.
   private func mayHaveHadFirstPrompt(_ id: String, at site: any SessionSite) throws -> Bool {
     guard site.hostName != nil else { return false }
     return try !site.folderGone("\(site.sessionFolder(id))/\(RemoteSite.firstPromptFolder)")
