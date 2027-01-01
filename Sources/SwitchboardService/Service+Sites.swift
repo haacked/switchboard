@@ -204,11 +204,12 @@ extension Service {
   /// The processes at the session's site. The table is empty when the site has no snapshot.
   func processes(of id: String) -> ProcessTable { snapshot(of: id)?.processes ?? ProcessTable() }
 
-  /// Sends SIGTERM to the session's claude through the session's site.
-  func stopClaude(_ id: String, _ pid: Int) throws {
+  /// Sends SIGTERM to the session's claude through the session's site, which calls `beforeSignal` just before it
+  /// sends the signal.
+  func stopClaude(_ id: String, _ pid: Int, beforeSignal: () -> Void = {}) throws {
     guard let session = entries[id]?.session else { throw APIError("no session \(id)") }
     try site(for: session).stopClaude(
-      pid, below: paneRow(id, .claude)?.pid ?? 0, program: program(for: session))
+      pid, below: paneRow(id, .claude)?.pid ?? 0, program: program(for: session), beforeSignal: beforeSignal)
   }
 
   /// The site key of the session that owns the pane, or nil for a pane on this Mac.

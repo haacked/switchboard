@@ -23,10 +23,12 @@ extension Service {
   /// Records the shell as closed and ends its tmux session, which also ends
   /// each terminal attached to it. A snapshot that began before the kill can
   /// no longer replace the pane list, so it can't show the pane again. On a
-  /// host, the pane stays in the snapshot unless the host answered the close.
+  /// host, the pane stays in the snapshot unless the host answered the close. A close that sbd did not send leaves a
+  /// live shell recorded as it was.
   func closeShell(_ id: String) throws {
-    if entries[id]?.session.shellClosed != true {
-      let exited = paneRow(id, .shell)?.dead == true
+    let wasOpen = entries[id]?.session.shellClosed != true
+    let exited = paneRow(id, .shell)?.dead == true
+    if wasOpen {
       do {
         try update(id, keepUnsaved: exited) { $0.shellClosed = true }
       } catch  where exited {
@@ -34,7 +36,14 @@ extension Service {
         logLine("can't save that the shell of \(id) exited: \(error)")
       }
     }
-    try closePane(id, .shell, at: site(of: id))
+    do { try closePane(id, .shell, at: site(of: id)) } catch let unsent as HostCommandNotSent {
+      if wasOpen, !exited {
+        logFailure("can't save that the shell of \(id) is still open") {
+          try update(id, keepUnsaved: true) { $0.shellClosed = nil }
+        }
+      }
+      throw unsent
+    }
     markKilled(paneName(id, .shell))
   }
 

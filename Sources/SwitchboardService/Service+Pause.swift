@@ -671,7 +671,8 @@ extension Service {
 
   /// Sends the resume message of a pause that `endPause` cleared, and starts a stopped claude. With
   /// `folderGone`, it only queues the message, then throws that error.
-  /// When the start fails, the message waits first in the queue, and this throws the start's error. When the
+  /// When the start fails, the message waits first in the queue, and this throws the start's error. In a request with
+  /// a `HostReadLimit.request`, it returns instead when that start got no answer from the host. When the
   /// store can't keep the message, this puts the pause back and throws. A message that can't be claude's prompt goes
   /// into the queue before the start, so claude doesn't run when the pause comes back.
   /// A stopped claude whose host became unread since the pause ended starts on a later tick.
@@ -724,6 +725,9 @@ extension Service {
         try launch(id, prompt: nil, trigger: trigger)
         keepTriggerWhileStopped()
         return
+      } catch let error as HostUnread where HostReadLimit.request != nil {
+        // As in `deliver`, the request succeeds, because a second resume would queue the message again.
+        logLine("the start of \(id) got no answer within the request's limit, so its message waits: \(error)")
       } catch { failure = error }
     }
     // The tick starts claude again for the message, even when the last claude never reported its SessionStart.

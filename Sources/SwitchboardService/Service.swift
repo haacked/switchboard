@@ -3470,14 +3470,13 @@ public final class Service {
     config.testClock && FileManager.default.fileExists(atPath: "\(home.path)/\(gate)")
   }
 
-  /// Defers the session's held questions first, so that their cards stay. When `HostReadLimit.request` passed before
-  /// the call, it throws and changes nothing.
+  /// Defers the session's held questions just before the signal goes out, so that their cards stay. A stop that sends
+  /// no signal defers none, as when `HostReadLimit.request` passed first.
   func stop(_ id: String, reason: String) throws {
     try requireRead(id)
     guard case .running(let pid) = claudeState(id) else { throw APIError("\(id) is not running") }
     try HostReadLimit.request?.requireTimeToSend()
-    deferQuestions(id)
-    try stopClaude(id, pid)
+    try stopClaude(id, pid) { deferQuestions(id) }
     record(id, "stopped", ["reason": .string(reason), "pid": .number(Double(pid))])
   }
 

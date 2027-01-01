@@ -927,6 +927,80 @@ func withReadyService(
     }
   }
 
+  /// Holds a question of s1's claude, whose hook waits for the card's answer.
+  private func holdQuestion(_ service: Service) throws -> HeldRequest {
+    let question = HeldRequest(session: "s1") { false }
+    let card = try service.queue.sync {
+      service.record("s1", "SessionStart", ["session_id": "c1"])
+      service.record("s1", "PreToolUse", .object(ask()))
+      service.record("s1", "PermissionRequest", .object(ask(id: nil)))
+      return try #require(service.entries["s1"]?.facts.cards.first { $0.kind == .question })
+    }
+    service.queue.sync { service.held[card.id] = question }
+    return question
+  }
+
+  /// A stop defers the held question just before it sends the signal. A stop that sends none leaves the question
+  /// with its hook.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      "sent", "the kill got no answer", "the read got no answer", "the limit passed during the read", "claude changed",
+    ])
+  func aStopDefersTheHeldQuestionOnlyWhenItSendsTheSignal(outcome: String) throws {
+    try withReadyService(host: ["claude": "sleep"]) { b, service, _ in
+      service.queue.sync { service.entries["s1"] = Service.Entry(session: remoteSession("s1")) }
+      let site = try #require(service.sites.site(.host("mini")))
+      let tree = try b.tree()
+      try b.setPanes([(name: "s1-claude", pid: tree.pane, dead: false)])
+      try onLargeStack { try service.awaitSite(site) }
+      let read = try service.readSnapshot(onSite: .host("mini"))
+      let question = try holdQuestion(service)
+      var limit: HostReadLimit?
+      var log: String?
+      switch outcome {
+      case "the kill got no answer": try b.set("after-read", "echo 143 >'\(b.home)/script-status'\n")
+      case "the read got no answer": try b.set("script-status", "143")
+      case "the limit passed during the read":
+        log = try wrapTmux(b, "case \" $* \" in *list-panes*) /bin/sleep 2.5;; esac")
+        limit = HostReadLimit(seconds: 2)
+      case "claude changed": try b.setPanes([(name: "s1-claude", pid: tree.pane, dead: true)])
+      default: break
+      }
+
+      let failure = service.queue.sync { () -> (any Error)? in
+        service.install(read, onSite: .host("mini"))
+        do {
+          try HostReadLimit.$request.withValue(limit) { try service.stop("s1", reason: "asked") }
+          return nil
+        } catch { return error }
+      }
+
+      let text = failure.map { "\($0)" } ?? "no error"
+      switch outcome {
+      case "sent": #expect(failure == nil, "\(text)")
+      case "the kill got no answer", "the read got no answer": #expect(failure is HostUnread, "\(text)")
+      case "the limit passed during the read": #expect(failure is HostCommandNotSent, "\(text)")
+      default: #expect(text.contains("nothing was signalled"), "\(text)")
+      }
+      if let log {
+        #expect(try String(contentsOfFile: log, encoding: .utf8).contains("list-panes"), "the stop read no pane")
+      }
+      if outcome == "the kill got no answer" {
+        #expect(FileManager.default.fileExists(atPath: "\(b.home)/after-read.ran"), "the stop read no process")
+      }
+      let signals = ["sent", "the kill got no answer"].contains(outcome)
+      #expect((service.queue.sync { question.reply } != nil) == signals)
+      let kinds = try service.queue.sync { try service.store.events(kinds: ["deferred", "stopped"]).map(\.kind) }
+      #expect(kinds == (outcome == "sent" ? ["deferred", "stopped"] : signals ? ["deferred"] : []))
+      if outcome == "sent" {
+        #expect(waitUntil(seconds: 5) { !b.runs(tree.child) })
+      } else {
+        #expect(b.stillRuns(tree.child))
+      }
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func aStopThatBeginsAfterItsLimitChangesNothing() throws {
     try withReadyService(host: ["claude": "sleep"]) { b, service, _ in
@@ -936,14 +1010,7 @@ func withReadyService(
       try b.setPanes([(name: "s1-claude", pid: tree.pane, dead: false)])
       try onLargeStack { try service.awaitSite(site) }
       let read = try service.readSnapshot(onSite: .host("mini"))
-      let question = HeldRequest(session: "s1") { false }
-      try service.queue.sync {
-        service.record("s1", "SessionStart", ["session_id": "c1"])
-        service.record("s1", "PreToolUse", .object(ask()))
-        service.record("s1", "PermissionRequest", .object(ask(id: nil)))
-        let card = try #require(service.entries["s1"]?.facts.cards.first { $0.kind == .question })
-        service.held[card.id] = question
-      }
+      let question = try holdQuestion(service)
 
       let error = #expect(throws: HostCommandNotSent.self) {
         try service.queue.sync {
@@ -1922,6 +1989,39 @@ private func hold(_ entry: Service.Entry, in service: Service, _ facts: BoxFacts
     }
   }
 
+  /// sbd records the shell as closed before it sends the close. A close that it did not send puts the record of a
+  /// live shell back. A shell that exited stays recorded as closed.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: ["answered", "no answer", "not sent", "not sent, closed before", "not sent, exited"])
+  func aShellCloseThatSbdDidNotSendLeavesALiveShellAsRecorded(row: String) throws {
+    try withKillTmux { service, folder in
+      try holdShell(service)
+      let unsent = row.hasPrefix("not sent")
+      service.queue.sync {
+        if row.hasSuffix("closed before") { service.entries["s1"]?.session.shellClosed = true }
+        if row.hasSuffix("exited") {
+          service.siteStates[.host("mini")]?.snapshot?.panes["s1-shell"] = PaneRow(pid: 42, dead: true, clients: 0)
+        }
+      }
+      if row == "no answer" { try Data("ended".utf8).write(to: URL(fileURLWithPath: "\(folder)/kill")) }
+      let limit = unsent ? HostReadLimit(seconds: -1) : nil
+
+      let failure = service.queue.sync { () -> (any Error)? in
+        do {
+          try HostReadLimit.$request.withValue(limit) { try service.closeShell("s1") }
+          return nil
+        } catch { return error }
+      }
+
+      #expect((failure == nil) == (row == "answered"), "\(String(describing: failure))")
+      #expect((failure is HostCommandNotSent) == unsent, "\(String(describing: failure))")
+      let closed = service.queue.sync { service.entries["s1"]?.session.shellClosed == true }
+      #expect(closed == (row != "not sent"))
+      #expect((service.queue.sync { service.paneRow("s1", .shell) } == nil) == (row == "answered"))
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func aShellCloseThatGotNoAnswerThrowsAndKeepsThePane() throws {
     try withKillTmux { service, folder in
@@ -2433,10 +2533,10 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   }
 
   private func withStopped(
-    _ pane: ClaudePane = .missing, runtime: ServiceRuntime = ServiceRuntime(),
+    _ pane: ClaudePane = .missing, script: String = noAnswer, runtime: ServiceRuntime = ServiceRuntime(),
     _ change: (inout Service.Entry) -> Void = { _ in }, _ body: (Service, BoxFacts) throws -> Void
   ) throws {
-    try withStartingPane(pane, script: Self.noAnswer, runtime: runtime, change) { service, facts in
+    try withStartingPane(pane, script: script, runtime: runtime, change) { service, facts in
       try service.queue.sync { try service.store.save(service.entries["s1"]!.session) }
       try body(service, facts)
     }
@@ -2475,9 +2575,12 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     try onQueue(service) { service.relaunchIfDue("s1", now: nowMs() + 2 * Service.relaunchRetryMs) }
   }
 
-  private func resumePaused(_ service: Service, message: String? = message) throws {
+  /// Resumes the paused session, as a request with `limit` does when that is set.
+  private func resumePaused(_ service: Service, message: String? = message, within limit: HostReadLimit? = nil) throws {
     try onQueue(service) {
-      try service.unpause("s1", outcome: nil, message: message, trigger: .resume, by: .you, from: nil)
+      try HostReadLimit.$request.withValue(limit) {
+        try service.unpause("s1", outcome: nil, message: message, trigger: .resume, by: .you, from: nil)
+      }
     }
   }
 
@@ -2507,6 +2610,37 @@ private func startCommands(_ facts: BoxFacts) -> Int {
       #expect(service.queue.sync { service.claudeState("s1") } == (ran ? .running(4_243) : .starting))
       #expect(startCommands(facts) == (ran ? 1 : 2))
       #expect(try events(service, ["started", "resumed"]).count == (ran ? 0 : 1))
+      try expectQueuedOnce(service, facts)
+    }
+  }
+
+  /// In a request with a limit, a resume whose start got no answer succeeds, because its message waits and a second
+  /// resume would queue the message again. The tick starts claude. A start that tmux refuses still fails the resume.
+  @Test(.timeLimit(.minutes(1)), arguments: ClaudePane.allCases, [false, true])
+  fileprivate func aResumeOfARequestSucceedsOnceItsMessageWaitsForTheStart(pane: ClaudePane, refused: Bool) throws {
+    let script = refused ? "echo refused >&2; exit 1" : Self.noAnswer
+    try withStopped(pane, script: script, { $0.session.pause = Pause(by: .you, since: 1) }) { service, facts in
+      let limit = HostReadLimit(seconds: 20)
+      if refused {
+        #expect {
+          try resumePaused(service, within: limit)
+        } throws: { "\($0)".contains("refused") && !($0 is HostUnread) }
+      } else {
+        try resumePaused(service, within: limit)
+      }
+
+      #expect(try entry(service).pending.map(\.text) == [Self.message])
+      #expect(try events(service, ["sent"]).count == 1)
+      #expect(try entry(service).session.pause == nil)
+      #expect(try entry(service).resumeLaunch == .resume)
+      #expect(startCommands(facts) == 1)
+      guard !refused else { return }
+
+      try answer(facts)
+      read(service, facts, pane.snapshot)
+      try tick(service)
+
+      #expect(startCommands(facts) == 2)
       try expectQueuedOnce(service, facts)
     }
   }

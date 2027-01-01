@@ -760,8 +760,9 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// Sends SIGTERM to `pid` only when a read taken in this call shows `pane` as the live Claude pane of a
   /// session, `pid` as that session's claude, and the claude program in its command, and the host finds `pid`
   /// still below the parent that the read showed in the command that sends the signal. It throws otherwise.
-  /// `HostUnread` means that sbd can't say whether the signal was sent.
-  func stopClaude(_ pid: Int, below pane: Int, program: String) throws {
+  /// `HostUnread` means that sbd can't say whether the signal was sent. It throws `HostCommandNotSent` and signals
+  /// nothing once `HostReadLimit.request` passed.
+  func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws {
     _ = try current()
     guard Service.namesPaneProcess(pid), Service.namesPaneProcess(pane) else {
       throw APIError("\(pid) below \(pane) names no claude process on \(name), so nothing was signalled")
@@ -774,6 +775,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
       guard let session = row.map({ String($0.key.dropLast("-claude".count)) }), read.claudePids[session] == pid,
         let process = read.processes.row(pid), Service.isClaude(read.processes.command(of: pid) ?? "", program: program)
       else { throw changed }
+      try HostReadLimit.request?.requireTimeToSend()
+      beforeSignal()
       let r = try machine.run(
         "/bin/sh", ["-c", Self.killScript, "sb", String(pid), String(process.ppid)], env: nil, input: nil,
         timeout: Self.commandSeconds)
