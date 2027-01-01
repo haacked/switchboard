@@ -589,9 +589,10 @@ public final class Service {
   /// leaves when its event is applied or the recording ends.
   var hostAsks: [HostAsk.Key: HostAsk] = [:]
   /// The cards that events from a host's spool opened before their hooks arrived, by session and event id. A restart of
-  /// sbd adds every open card of a host's event, because the store doesn't tell whether the hook arrived. Each one
-  /// leaves when its hook arrives, when its session is removed, or when sbd keeps another after it closed.
-  var spooledCards: [HostAsk.Key: Int64] = [:]
+  /// sbd adds every card of a host's event that was open before it, because the store doesn't tell whether the hook
+  /// arrived. Each one leaves when its hook arrives or when its session is removed. One that the restart did not remove
+  /// also leaves when sbd keeps another after it closed.
+  var spooledCards: [HostAsk.Key: SpooledCard] = [:]
   /// The order window of each new buffer in `hostEvents`. Only tests change it.
   var hostEventWindowMs = HostEventOrder.windowMs
   /// Runs after `handleHostRequest` authorizes a request and before the request runs, off the state queue. Only
@@ -834,7 +835,7 @@ public final class Service {
     var uncertain: [String: [WaitingMessage]] = [:]
     for session in try store.sessions() {
       let session = try upgraded(session)
-      let replay = try replayed(session)
+      let (replay, loggedCards) = try replayed(session)
       var e = Entry(session: session)
       e.facts = replay.facts
       e.pending = replay.pending.map { restored($0, session) }
@@ -845,7 +846,7 @@ public final class Service {
       // The store does not keep the time, and the reads from before the restart are gone.
       if session.host != nil, mayRunClaude(e) { e.jobsUnreadSince = nowMs() }
       entries[session.id] = e
-      try keepSpooledCardsAfterRestart(of: session)
+      try keepSpooledCardsAfterRestart(of: session, logged: loggedCards)
       holdUnfinishedDoneWorktree(session)
       if !replay.uncertain.isEmpty { uncertain[session.id] = replay.uncertain }
     }

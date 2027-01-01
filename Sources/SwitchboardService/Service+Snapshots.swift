@@ -68,23 +68,25 @@ final class SnapshotKeeper {
 }
 
 extension Service {
-  /// Rebuilds a session's state at start from its snapshot and the events
-  /// after it, or from every event when snapshots are off.
-  func replayed(_ session: Session) throws -> SessionReplay {
-    var replay: SessionReplay
-    var outcome: SnapshotOutcome
-    if keeper.every > 0 {
-      let result = try Snapshots.refresh(store, session, build: keeper.build)
-      (replay, outcome) = (result.snapshot.replay, result.outcome)
-      keeper.note(session.id, events: replay.events, session: session)
-    } else {
-      let events = try store.events(session: session.id)
-      replay = .replaying(events, session: session)
-      outcome = .replay("snapshots are off", events: events.count)
-    }
+  /// Rebuilds a session's state at start. `loggedCards` holds the cards from before the restart ended the held
+  /// requests.
+  func replayed(_ session: Session) throws -> (replay: SessionReplay, loggedCards: [Card]) {
+    var (replay, outcome) = try replayedLog(session)
+    let loggedCards = replay.facts.cards
     replay.restarted()
     keeper.loaded[session.id] = (replay, outcome)
-    return replay
+    return (replay, loggedCards)
+  }
+
+  /// Replays the session's log from its snapshot and the events after it, or from every event when snapshots are off.
+  func replayedLog(_ session: Session) throws -> (replay: SessionReplay, outcome: SnapshotOutcome) {
+    guard keeper.every > 0 else {
+      let events = try store.events(session: session.id)
+      return (.replaying(events, session: session), .replay("snapshots are off", events: events.count))
+    }
+    let (snapshot, outcome) = try Snapshots.refresh(store, session, build: keeper.build)
+    keeper.note(session.id, events: snapshot.replay.events, session: session)
+    return (snapshot.replay, outcome)
   }
 
   /// Saves a snapshot of each session that gained `snapshotEvery` events, or

@@ -6,6 +6,9 @@ import Testing
 
 private let mini = SiteKey.host("mini")
 
+/// A call whose dialog sbd can't find on the screen, so a restart removes its card.
+private let fetch = tool("WebFetch", ["url": "https://example.com"])
+
 /// A PermissionRequest hook of a claude on the host mini. The shim there appends it to the spool before it sends it.
 private struct Hook {
   var session = "s1"
@@ -36,13 +39,14 @@ private struct LiveHook {
   let closed: LockedFlag
   private let worker: Worker<Response>
 
-  init(_ service: Service, _ hook: Hook, on connection: Int? = nil) {
-    self.init(service, hook.args, on: connection)
+  init(_ service: Service, _ hook: Hook, on connection: Int? = nil, gone: Bool = false) {
+    self.init(service, hook.args, on: connection, gone: gone)
   }
 
   /// With no `connection`, the request takes the path of one that arrives on the host's socket now.
-  init(_ service: Service, _ args: JSON, on connection: Int? = nil) {
+  init(_ service: Service, _ args: JSON, on connection: Int? = nil, gone: Bool = false) {
     let closed = LockedFlag()
+    closed.set(gone)
     self.closed = closed
     worker = Worker {
       try onLargeStack {
@@ -65,9 +69,14 @@ private struct LiveHook {
   }
 
   /// Runs `body` with the sessions `s1` and `s2` on the connected host, whose spool holds the line of `hook`.
-  private func withSpool(_ hook: Hook, _ body: (Service, _ recordSpool: () throws -> Void) throws -> Void) throws {
-    try withReadyService(config: ["sessionNames": ["enabled": false]]) { _, service, facts in
-      try write(hook.line, to: "\(facts.folder)/spool.jsonl")
+  private func withSpool(
+    _ hook: Hook, snapshotEvery: Int = 500, _ body: (Service, _ recordSpool: () throws -> Void) throws -> Void
+  ) throws {
+    let config: [String: JSON] = [
+      "sessionNames": ["enabled": false], "snapshotEvery": .number(Double(snapshotEvery)),
+    ]
+    try withReadyService(config: config) { _, service, facts in
+      try spool(hook, for: service)
       service.queue.sync {
         for id in ["s1", "s2"] { service.entries[id] = Service.Entry(session: remoteSession(id)) }
       }
@@ -78,8 +87,29 @@ private struct LiveHook {
     }
   }
 
-  private func cards(_ service: Service) -> [Card] {
-    service.queue.sync { service.entries["s1"]?.facts.cards ?? [] }
+  private func cards(_ service: Service, of session: String = "s1") -> [Card] {
+    service.queue.sync { service.entries[session]?.facts.cards ?? [] }
+  }
+
+  /// Leaves the hook's line alone in the host's spool.
+  private func spool(_ hook: Hook, for service: Service) throws {
+    let folder = try #require(service.sites.site(mini)?.facts?.folder)
+    try write(hook.line, to: "\(folder)/spool.jsonl")
+  }
+
+  /// Whether the session has no card and says to answer its prompt in the terminal.
+  private func saysToAnswerInTheTerminal(_ service: Service) -> Bool {
+    service.queue.sync {
+      guard let facts = service.entries["s1"]?.facts else { return false }
+      return facts.cards.isEmpty && facts.cardGone == .unreadable && facts.cardlessPromptReason != nil
+    }
+  }
+
+  /// Waits until sbd holds a request for a card of `s1`, and returns the card.
+  private func heldCard(_ service: Service) throws -> Card {
+    _ = waitUntil(seconds: 10) { cards(service).contains { isHeld(service, $0) } }
+    let held = cards(service).first { isHeld(service, $0) }
+    return try #require(held, "sbd holds no request for a card")
   }
 
   private func isHeld(_ service: Service, _ card: Card) -> Bool {
@@ -139,9 +169,7 @@ private struct LiveHook {
       }
 
       let request = LiveHook(service, hook)
-      _ = waitUntil(seconds: 10) { cards(service).contains { isHeld(service, $0) } }
-      let card = try #require(cards(service).first)
-      try #require(isHeld(service, card), "sbd holds no request for the card")
+      let card = try heldCard(service)
 
       #expect(try allow(service, card) == "hook")
       let answer = try request.response().result
@@ -162,8 +190,7 @@ private struct LiveHook {
       #expect(cards(service).map(\.hookClosed) == [true])
 
       let request = LiveHook(service, hook)
-      try #require(waitUntil(seconds: 10) { cards(service).contains { isHeld(service, $0) } })
-      let card = try #require(cards(service).first)
+      let card = try heldCard(service)
       #expect(!card.hookClosed)
       #expect(try allow(service, card, autoMode: true) == "hook")
       let decision = try request.response().result?["hookSpecificOutput"]?["decision"]
@@ -240,15 +267,20 @@ private struct LiveHook {
     }
   }
 
-  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-  func aSecondHookWithTheIdDoesNotReplaceTheHeldRequest(afterAFailedReconcile: Bool) throws {
-    let hook = Hook()
+  /// What happens between the record of the hook's line and the first hook.
+  enum BeforeTwoHooks: String, CaseIterable, CustomTestStringConvertible {
+    case nothing, aFailedReconcile, aRestartThatRemovesTheCard
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: BeforeTwoHooks.allCases)
+  func aSecondHookWithTheIdDoesNotReplaceTheHeldRequest(after before: BeforeTwoHooks) throws {
+    let hook = Hook(call: before == .aRestartThatRemovesTheCard ? fetch : touch)
     try withSpool(hook) { service, recordSpool in
       try recordSpool()
-      if afterAFailedReconcile { try failReconcile(service) }
+      if before == .aFailedReconcile { try failReconcile(service) }
+      if before == .aRestartThatRemovesTheCard { try restart(service) }
       let first = LiveHook(service, hook)
-      let card = try #require(cards(service).first)
-      try #require(waitUntil(seconds: 10) { isHeld(service, card) })
+      let card = try heldCard(service)
 
       let gate = Gate()
       defer { gate.open() }
@@ -291,7 +323,7 @@ private struct LiveHook {
 
     fileprivate func args(_ hook: Hook) -> JSON {
       switch self {
-      case .otherSession: Hook(session: "s2", id: hook.id).args
+      case .otherSession: Hook(session: "s2", id: hook.id, call: hook.call).args
       case .notification: hook.notification
       case .noPayload: ["session": .string(hook.session), "id": .string(hook.id)]
       }
@@ -315,6 +347,139 @@ private struct LiveHook {
       #expect(waitUntil(seconds: 10) { isHeld(service, card) })
       #expect(try allow(service, card) == "hook")
       #expect(try request.response().result != [:])
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: [1, 2], [500, 0])
+  func aHookOpensTheCardThatARestartRemoved(restarts: Int, snapshotEvery: Int) throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook, snapshotEvery: snapshotEvery) { service, recordSpool in
+      try recordSpool()
+      let removed = try #require(cards(service).first)
+      for _ in 0..<restarts {
+        try restart(service)
+        try #require(saysToAnswerInTheTerminal(service))
+      }
+
+      let request = LiveHook(service, hook)
+      let card = try heldCard(service)
+      #expect(cards(service).map(\.id) == [removed.id])
+      #expect(!card.hookClosed)
+      #expect(service.queue.sync { service.entries["s1"]?.facts.cardlessPromptReason } == nil)
+
+      #expect(try allow(service, card) == "hook")
+      let answer = try request.response().result
+      #expect(answer?["hookSpecificOutput"]?["decision"]?["behavior"] == "allow", "\(String(describing: answer))")
+      #expect(cards(service).isEmpty)
+      let recorded = try service.queue.sync { try service.store.events(session: "s1", kinds: ["PermissionRequest"]) }
+      #expect(recorded.count == 1)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aRemovedCardStaysRemovedWhenOnlyItsLineArrivesAgain() throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      try restart(service)
+      try spool(hook, for: service)
+      try recordSpool()
+
+      #expect(saysToAnswerInTheTerminal(service))
+    }
+  }
+
+  /// An event that closes the card of the WebFetch call.
+  enum ClosingEvent: String, CaseIterable, CustomTestStringConvertible {
+    case result = "PostToolUse"
+    case stop = "Stop"
+    case prompt = "UserPromptSubmit"
+
+    fileprivate var data: JSON {
+      switch self {
+      case .result: .object(fetch)
+      case .stop: [:]
+      case .prompt: ["prompt": "Never mind"]
+      }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: ClosingEvent.allCases, [false, true])
+  func aHookWhosePromptClosedOpensNoCard(_ closing: ClosingEvent, afterTheRestart: Bool) throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      try #require(cards(service).count == 1)
+      if afterTheRestart { try restart(service) }
+      service.queue.sync { _ = service.record("s1", closing.rawValue, closing.data) }
+      if !afterTheRestart { try restart(service) }
+
+      #expect(try LiveHook(service, hook).response().result == [:])
+      #expect(cards(service).isEmpty)
+      #expect(service.queue.sync { service.held.isEmpty })
+    }
+  }
+
+  /// What sbd records between the restart and the hook that leaves the hook's prompt open.
+  enum OtherEvent: String, CaseIterable, CustomTestStringConvertible {
+    case spooledCardOfAnotherSession, resultOfAnotherCall
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: OtherEvent.allCases)
+  func anEventThatLeavesThePromptOpenLeavesTheHookItsRemovedCard(_ other: OtherEvent) throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      try restart(service)
+      switch other {
+      case .spooledCardOfAnotherSession:
+        let second = Hook(session: "s2", id: hook.id.replacingOccurrences(of: "abcd", with: "abce"))
+        try spool(second, for: service)
+        try recordSpool()
+        try #require(cards(service, of: "s2").count == 1)
+      case .resultOfAnotherCall:
+        service.queue.sync { _ = service.record("s1", "PostToolUse", .object(touch)) }
+      }
+      try #require(saysToAnswerInTheTerminal(service))
+
+      let request = LiveHook(service, hook)
+      #expect(try allow(service, heldCard(service)) == "hook")
+      #expect(try request.response().result != [:])
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)), arguments: Impostor.allCases)
+  func onlyTheCardsOwnHookOpensARemovedCard(_ impostor: Impostor) throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      try restart(service)
+
+      let other = try LiveHook(service, impostor.args(hook)).response()
+      #expect(other.ok == (impostor != .noPayload))
+      if other.ok { #expect(other.result == [:]) }
+      #expect(saysToAnswerInTheTerminal(service))
+      #expect(cards(service, of: "s2").isEmpty)
+
+      let request = LiveHook(service, hook)
+      #expect(try allow(service, heldCard(service)) == "hook")
+      #expect(try request.response().result != [:])
+    }
+  }
+
+  /// A card that opened for the hook would leave a `card_closed` event when sbd saw that the hook is gone.
+  @Test(.timeLimit(.minutes(1)))
+  func aHookThatIsAlreadyGoneOpensNoRemovedCard() throws {
+    let hook = Hook(call: fetch)
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      try restart(service)
+
+      #expect(try LiveHook(service, hook, gone: true).response().result == [:])
+      #expect(saysToAnswerInTheTerminal(service))
+      #expect(service.queue.sync { service.held.isEmpty })
+      let closed = try service.queue.sync { try service.store.events(session: "s1", kinds: ["card_closed"]) }
+      #expect(closed.isEmpty)
     }
   }
 

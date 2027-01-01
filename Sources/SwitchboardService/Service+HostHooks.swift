@@ -88,6 +88,13 @@ final class HostAsk {
   }
 }
 
+/// A card that an event from a host's spool opened, and whose hook has not arrived.
+struct SpooledCard {
+  var id: Int64
+  /// The restart of sbd removed the card, because sbd can't find its dialog on the screen.
+  var removedByRestart = false
+}
+
 /// The hooks that arrive on a remote host's socket. Everything here runs for a request whose origin is that
 /// host, so each step checks the session against the host again and takes nothing about it from the request.
 extension Service {
@@ -142,7 +149,7 @@ extension Service {
       }
       var buffer = hostEvents[session.id] ?? HostEventBuffer(windowMs: hostEventWindowMs)
       if try store.hasHostEvent(id) {
-        return ([:], HostHook.waits(payload) ? holdForSpooledCard(id, of: session.id, hookGone: hookGone) : nil)
+        return ([:], HostHook.waits(payload) ? try holdForSpooledCard(id, of: session.id, hookGone: hookGone) : nil)
       }
       if let unread { throw unread }
       if buffer.order.holds(id) { return ([:], nil) }
@@ -196,25 +203,42 @@ extension Service {
     return nil
   }
 
-  /// Holds a live hook's request when sbd recorded its event from the spool and the event's card is still open. It holds
-  /// one request for each event, so a second hook with the id can't replace the first. It runs on the state queue.
+  /// Holds a live hook's request when sbd recorded its event from the spool and the event's card is still open. A card
+  /// that the restart of sbd removed opens again first. It holds one request for each event, so a second hook with the id
+  /// can't replace the first. It runs on the state queue.
   private func holdForSpooledCard(
     _ id: HostEventID, of session: String, hookGone: @escaping () -> Bool
-  ) -> (card: Int64, request: HeldRequest)? {
-    guard let card = spooledCards.removeValue(forKey: HostAsk.Key(session: session, event: id)) else { return nil }
-    return hold(card, of: session, hookGone: hookGone)
+  ) throws -> (card: Int64, request: HeldRequest)? {
+    let key = HostAsk.Key(session: session, event: id)
+    guard let card = spooledCards[key] else { return nil }
+    if card.removedByRestart {
+      guard !hookGone() else { return nil }
+      try reopen(card.id, of: session)
+    }
+    spooledCards[key] = nil
+    return hold(card.id, of: session, hookGone: hookGone)
   }
 
-  /// Keeps the session's open cards for their hooks again after a restart of sbd, by the ids that the store holds. A hook
-  /// that arrived before the restart lost its connection and never comes back, so its card stays kept until it closes.
-  /// An event from a build that stored no id keeps no card.
-  func keepSpooledCardsAfterRestart(of session: Session) throws {
+  /// Opens a card that the restart of sbd removed, unless the session's log shows that an event closed it since. The log
+  /// doesn't hold the removal, so its replay still has the card open.
+  private func reopen(_ card: Int64, of id: String) throws {
+    guard let session = entries[id]?.session,
+      let logged = try replayedLog(session).replay.facts.cards.first(where: { $0.id == card })
+    else { return }
+    entries[id]?.facts.reopen(logged)
+  }
+
+  /// Keeps the session's cards for their hooks again after a restart of sbd, by the ids that the store holds. `logged`
+  /// holds the cards from before the restart removed any. A hook that arrived before the restart lost its connection and
+  /// never comes back, so its card stays kept until it closes. An event from a build that stored no id keeps no card.
+  func keepSpooledCardsAfterRestart(of session: Session, logged: [Card]) throws {
     guard session.siteKey != nil else { return }
-    for card in entries[session.id]?.facts.cards ?? [] where !card.outlivesTurn {
+    for card in logged where !card.outlivesTurn {
       guard let id = try store.event(id: card.id)?.data[Event.hostEventKey]?.string.flatMap(HostEventID.init) else {
         continue
       }
-      spooledCards[HostAsk.Key(session: session.id, event: id)] = card.id
+      spooledCards[HostAsk.Key(session: session.id, event: id)] = SpooledCard(
+        id: card.id, removedByRestart: !isOpen(card.id, of: session.id))
     }
   }
 
@@ -222,8 +246,8 @@ extension Service {
   /// the kept cards that closed. It runs on the state queue.
   private func keepSpooledCard(_ event: Event, _ id: HostEventID) {
     guard isOpen(event.id, of: event.session) else { return }
-    spooledCards = spooledCards.filter { isOpen($0.value, of: $0.key.session) }
-    spooledCards[HostAsk.Key(session: event.session, event: id)] = event.id
+    spooledCards = spooledCards.filter { $0.value.removedByRestart || isOpen($0.value.id, of: $0.key.session) }
+    spooledCards[HostAsk.Key(session: event.session, event: id)] = SpooledCard(id: event.id)
   }
 
   /// Applies the session's waiting events that are due, lowest id first. It releases nothing while sbd records the
