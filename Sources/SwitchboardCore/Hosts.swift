@@ -208,6 +208,9 @@ public struct HostStatus: Codable, Equatable, Sendable {
   /// A shared hogli host's devbox: Coder's `latest_build.status`, `absent` when `coder list` lists no such
   /// workspace, or `unread` when `coder list` failed, with its error in `error`. It is nil before sbd's first read.
   public var box: String?
+  /// When sbd began the read of `coder list` that `box` comes from, once that read is 30 s old or older. It is nil
+  /// for a newer read.
+  public var boxReadAt: Int64?
   /// A perSession host's sessions that have a box record.
   public var boxes: Int?
   /// A valid host's `layout`: `shared` or `perSession`.
@@ -218,7 +221,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
   public init(
     name: String, kind: String? = nil, destination: String? = nil, link: LinkState? = nil, since: Int64? = nil,
     failures: Int? = nil, retryAt: Int64? = nil, error: String? = nil, problem: String? = nil, box: String? = nil,
-    boxes: Int? = nil, layout: String? = nil, repos: [String: String]? = nil
+    boxReadAt: Int64? = nil, boxes: Int? = nil, layout: String? = nil, repos: [String: String]? = nil
   ) {
     self.name = name
     self.kind = kind
@@ -230,6 +233,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
     self.error = error
     self.problem = problem
     self.box = box
+    self.boxReadAt = boxReadAt
     self.boxes = boxes
     self.layout = layout
     self.repos = repos
