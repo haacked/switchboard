@@ -856,6 +856,7 @@ private let notRunning = [
     try sbd.setCoderWorkspace(workspace, Instance.coderWorkspace("stopped", build: 2))
     try sbd.advanceClock(31_000)
 
+    #expect(try sbd.sb("host", "ls").contains("The box states are "))
     try waitForBox(sbd, "stopped")
     #expect(sbd.sshStubMasters().isEmpty)
   }
