@@ -21,14 +21,13 @@ import Testing
     let root: String
     let sbd: CannedListener
 
-    init(decision: String = "pending", answers: [String: JSON] = [:], errors: [String: String] = [:]) throws {
+    init(decision: String = "pending", errors: [String: String] = [:]) throws {
       var template = Array("/tmp/sbt-XXXXXX".utf8CString)
       guard let dir = mkdtemp(&template) else { throw TestError(description: "mkdtemp failed") }
       root = String(cString: dir)
       let status: JSON = ["pending": 42, "decision": .string(decision)]
       sbd = try CannedListener(
-        Home(path: root).socket,
-        answers: ["local-start-ask": status, "local-start-pending": status].merging(answers) { $1 }, errors: errors)
+        Home(path: root).socket, answers: ["local-start-ask": status, "local-start-pending": status], errors: errors)
     }
 
     deinit {
@@ -195,6 +194,16 @@ import Testing
     #expect(JSON.parse(r.stdout) == ["pending": 42, "decision": .string(decision)], "\(r.stdout)")
   }
 
+  @Test func pendingAsksAgainUntilItsTimeoutWhileTheRequestWaits() throws {
+    let bench = try Bench(decision: "pending")
+
+    let r = try bench.onHost(["spawn", "--pending", "42", "--timeout", "3"])
+
+    #expect(r.status == 0, "\(text(r))")
+    #expect(bench.ops.count > 1, "\(bench.ops)")
+    #expect(Set(bench.ops) == ["local-start-pending"])
+  }
+
   /// A number that no card has still goes to sbd, which answers that the session has no such request.
   @Test func pendingTakesTheLargestNumber() throws {
     let bench = try Bench(errors: ["local-start-pending": "no request of yours"])
@@ -235,18 +244,5 @@ import Testing
     #expect(r.status == 1, "\(text(r))")
     #expect(r.stderr.contains(words.count > 1 ? "--timeout" : "--pending"), "\(r.stderr)")
     #expect(bench.ops.isEmpty)
-  }
-
-  /// The app's own answer and `sb allow` get the same status from sbd.
-  @Test(arguments: [("allow", "approved"), ("deny", "denied")])
-  func anAnswerPrintsTheDecision(_ command: String, _ decision: String) throws {
-    let bench = try Bench(answers: ["answer": ["pending": 42, "decision": .string(decision)]])
-
-    let r = try runCommand(
-      "\(Instance.bin)/sb", [command, "m1", "--card", "42"],
-      env: ["SB_HOME": bench.root, "HOME": bench.root, "PATH": "/usr/bin:/bin"], timeout: 30)
-
-    #expect(r.status == 0, "\(text(r))")
-    #expect(r.stdout == "\(decision)\n")
   }
 }

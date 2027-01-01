@@ -111,6 +111,14 @@ private func show(_ card: Card, in place: Place) throws -> HostedView {
   }
 
   @Test(arguments: Place.allCases)
+  private func aBaseOutsideTheDefaultBranchShowsAWarning(_ place: Place) throws {
+    let warning = "Its Claude settings and hooks can run commands on this Mac without asking"
+
+    #expect(try show(card(mac: ["baseIsMerged": false]), in: place).elements.text.contains(warning))
+    #expect(try !show(card(), in: place).elements.text.contains(warning))
+  }
+
+  @Test(arguments: Place.allCases)
   private func aLongPromptShowsWhole(_ place: Place) throws {
     let prompt = (1...300).map { "Step \($0) of the work." }.joined(separator: "\n")
 

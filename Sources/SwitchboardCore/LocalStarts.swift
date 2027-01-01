@@ -192,6 +192,9 @@ public struct LocalStartPlan: Codable, Equatable, Sendable {
   /// The base as the card shows it, and the commit that it named then. The start uses the commit.
   public var baseRef: String
   public var baseCommit: String
+  /// Whether origin's default branch, as last fetched, holds the commit. Any other commit can bring Claude settings
+  /// that nobody reviewed, and Claude Code runs their hooks without asking in a repository that the user trusts.
+  public var baseIsMerged: Bool
   /// The folder of the Claude account.
   public var account: String
   public var model: String
@@ -202,13 +205,14 @@ public struct LocalStartPlan: Codable, Equatable, Sendable {
   public var requestId: String
 
   public init(
-    checkout: String, worktree: String, baseRef: String, baseCommit: String, account: String, model: String,
-    mode: LocalStartMode, claudeArgs: [String], requestId: String
+    checkout: String, worktree: String, baseRef: String, baseCommit: String, baseIsMerged: Bool, account: String,
+    model: String, mode: LocalStartMode, claudeArgs: [String], requestId: String
   ) {
     self.checkout = checkout
     self.worktree = worktree
     self.baseRef = baseRef
     self.baseCommit = baseCommit
+    self.baseIsMerged = baseIsMerged
     self.account = account
     self.model = model
     self.mode = mode
@@ -253,9 +257,14 @@ public struct LocalStartProposal: Codable, Equatable, Sendable {
     let base = mac.map { "\($0.baseRef) (\($0.baseCommit))" } ?? request.base
     let account = mac.map { "\(Account.name(ofFolder: $0.account)) (\($0.account))" }
     let arguments = mac.flatMap { $0.claudeArgs.isEmpty ? nil : $0.claudeArgs.map(shellWord).joined(separator: " ") }
+    let warning =
+      mac?.baseIsMerged == false
+      ? "origin's default branch doesn't have this commit. Its Claude settings and hooks can run commands on this Mac without asking"
+      : nil
     let values: [(String, String?)] = [
       ("Asked by", callerName), ("Host", host), ("Repository", request.repository), ("Checkout", mac?.checkout),
-      ("Branch", request.branch), ("Worktree", mac?.worktree), ("Base", base), ("Name", request.name),
+      ("Branch", request.branch), ("Worktree", mac?.worktree), ("Base", base),
+      ("Base warning", warning), ("Name", request.name),
       ("Model", mac?.model ?? request.model), ("Permission mode", (mac?.mode ?? request.mode)?.text),
       ("Account", account), ("Claude arguments", arguments),
     ]

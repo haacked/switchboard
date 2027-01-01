@@ -83,17 +83,6 @@ private struct Checkout {
   func commit(_ ref: String) throws -> String { try git(repo, "rev-parse", ref) }
 }
 
-/// The config of this Mac, whose sessions run no claude or tmux and use a Claude account below `root`.
-private func macConfig(_ root: String) throws -> [String: JSON] {
-  let account = "\(root)/account"
-  try makeClaudeAccount(account)
-  let own: [String: JSON] = [
-    "claude": "/usr/bin/true", "tmux": "/usr/bin/true", "worktreeRoot": .string("\(root)/trees"),
-    "claudeConfigDirs": [.string(account)], "sessionNames": ["enabled": false],
-  ]
-  return offlineConfig.merging(own) { $1 }
-}
-
 private func withCheckout(_ body: (Service, Checkout) throws -> Void) throws {
   let root = try makeShortTempFolder()
   defer { try? FileManager.default.removeItem(atPath: root) }

@@ -508,25 +508,13 @@ private func settle(_ service: Service) {
 
 // MARK: The ops that a host may send
 
-/// A checkout on branch main with one commit, whose origin is github.com/o/n, as a host's `repos` needs.
-private func makeCheckout(_ path: String) throws {
-  try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-  let p = gitShell(
-    "git init -q -b main . && git commit -q --allow-empty -m first && \(addOfflineOrigin("o/n"))", in: path)
-  p.standardOutput = FileHandle.nullDevice
-  p.standardError = FileHandle.nullDevice
-  try p.run()
-  p.waitUntilExit()
-  guard p.terminationStatus == 0 else { throw APIError("git init in \(path) exited with \(p.terminationStatus)") }
-}
-
 /// A service whose host mini is ready, with `o/n` in mini's `repos`. It holds the local `l1` (named `local`) and
 /// `l2` (named `twin`), and mini's `m1` (named `l1`), `m2`, and `mq7x` (named `twin`), each on mini in a folder on
 /// the box. `roots` holds the folders whose paths differ from one bench to the next.
 private func withReadySessions(_ body: (Service, BoxFacts, _ roots: [String]) throws -> Void) throws {
   let root = try makeShortTempFolder()
   defer { try? FileManager.default.removeItem(atPath: root) }
-  try makeCheckout("\(root)/n")
+  try makeListedCheckout("\(root)/n")
   let config: [String: JSON] = ["claude": "/usr/bin/true", "tmux": "/usr/bin/true", "sessionNames": ["enabled": false]]
   try withReadyService(host: ["repos": ["o/n": .string("\(root)/n")]], config: config) { bench, service, facts in
     let cwd = "\(facts.home)/work"

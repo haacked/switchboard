@@ -110,10 +110,11 @@ struct LocalStartBench {
   var account: String { "\(root)/account" }
   var mark: String { (root as NSString).lastPathComponent }
 
-  /// A service on the same home, as after a restart of sbd.
-  func restarted() throws -> LocalStartBench {
+  /// A service on the same home, as after a restart of sbd, with the config's keys in `changes` replaced.
+  func restarted(_ changes: [String: JSON] = [:]) throws -> LocalStartBench {
     var runtime = ServiceRuntime()
     runtime.machine = git
+    let config = self.config.merging(changes) { $1 }
     let service = try makeService(home: home, config: config, runtime: runtime)
     for s in try service.store.sessions() { try service.reload(s.id) }
     return LocalStartBench(service: service, home: home, git: git, root: root, config: config)
@@ -216,9 +217,23 @@ func localStartAskArgs(_ branch: String = "robin/new", _ more: [String: JSON] = 
   ["repository": "acme/widgets", "branch": .string(branch), "prompt": "Fix the login page."].merging(more) { $1 }
 }
 
+/// The checkout that each bench copies, built once per test process because its git commands take about 0.5 s.
+private let localStartTemplate: Result<String, any Error> = Result {
+  let root = try makeShortTempFolder()
+  atexit { if let path = try? localStartTemplate.get() { try? FileManager.default.removeItem(atPath: path) } }
+  try buildLocalStartCheckout("\(root)/widgets")
+  return root
+}
+
 /// Makes this Mac's checkout. Its own HEAD has a commit that origin lacks, and origin/release has one that main lacks.
 /// origin holds the branch `on-the-remote`, which the checkout never fetched.
 func makeLocalStartCheckout(_ path: String) throws {
+  try FileManager.default.copyItem(atPath: "\(localStartTemplate.get())/widgets", toPath: path)
+  // The fetch URL is the only absolute path that git reads from the copy.
+  try git(path, "remote", "set-url", "origin", "\(path)/.git/origin.git")
+}
+
+private func buildLocalStartCheckout(_ path: String) throws {
   try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
   let script = """
     git init -q -b main . && git commit -q --allow-empty -m first && \(addOfflineOrigin("acme/widgets")) &&

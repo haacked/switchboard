@@ -17,7 +17,7 @@ public func localStartRequestData(
 /// What sbd resolved on this Mac. No value of `localStartMacMarks` may reach a host.
 public let localStartMacData: [String: JSON] = [
   "checkout": "/Users/robin/zq-checkout/widgets", "worktree": "/Users/robin/zq-trees/widgets/robin/fix-login",
-  "baseRef": "origin/release", "baseCommit": "c0ffee1234c0ffee1234c0ffee1234c0ffee1234",
+  "baseRef": "origin/release", "baseCommit": "c0ffee1234c0ffee1234c0ffee1234c0ffee1234", "baseIsMerged": true,
   "account": "/Users/robin/.zq-account", "model": "opus", "mode": "plan", "claudeArgs": ["--zq-claude-arg"],
   "requestId": "5a5a5a5a-1111-4222-8333-444455556666",
 ]

@@ -7,13 +7,10 @@ import Testing
 // The user answers the card of a host session's request to start a session on this Mac.
 
 private let mini = SiteKey.host("mini")
-private let prompt = "Fix the login page."
 
 /// How the app answers a card: the card's buttons, or an option of the Inbox item.
 private enum Way: String, CaseIterable, CustomTestStringConvertible {
   case answer, choose
-
-  var other: Way { self == .answer ? .choose : .answer }
 }
 
 /// The config that keeps mini's link down, a request that waits for it short, and `load` away from the user's accounts.
@@ -220,7 +217,7 @@ extension LocalStartBench {
       sourceLocation: sourceLocation)
   }
 
-  /// Expects that the event holds the reason for this Mac. Stage 2's helper names the field `error`.
+  /// Expects that the event holds the reason for this Mac.
   fileprivate func expectError(_ decided: Event?, sourceLocation: SourceLocation = #_sourceLocation) {
     #expect(
       decided?.data["error"]?.string?.isEmpty == false, "\(decided?.data.text ?? "")", sourceLocation: sourceLocation)

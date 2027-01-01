@@ -80,6 +80,8 @@ import Testing
     let read = try bench.sb("get", bench.caller, "--json")
     #expect(read.status == 0, "\(text(read))")
     #expect(!read.stdout.contains("zq-checkout") && !read.stdout.contains("zq-account"), "\(read.stdout)")
+    let printed = try sbd.sb("cards")
+    #expect(printed.contains("Branch: robin/kid") && printed.contains("| Say hi."), "\(printed)")
 
     #expect(try bench.answer(card, "allow")["decision"] == "approved")
 

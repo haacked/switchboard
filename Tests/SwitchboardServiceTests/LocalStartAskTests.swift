@@ -167,6 +167,31 @@ private func expectRefused(
     }
   }
 
+  /// A host can push a branch whose Claude settings run commands. HEAD and v1 have a commit that origin lacks.
+  @Test(
+    .timeLimit(.minutes(1)),
+    arguments: [
+      (nil, true), ("origin/main", true), ("origin/release", false), ("HEAD", false), ("v1", false),
+    ] as [(String?, Bool)])
+  func theCardSaysWhetherTheDefaultBranchHasTheBase(base: String?, merged: Bool) throws {
+    try withBench { b in
+      _ = try b.opened("robin/new", base.map { ["base": .string($0)] } ?? [:])
+
+      #expect(try b.cards().first?["localStart"]?["mac"]?["baseIsMerged"] == .bool(merged))
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func theCardWarnsWhenTheDefaultBranchIsUnknown() throws {
+    try withBench { b in
+      try git(b.repo, "remote", "set-head", "origin", "--delete")
+
+      _ = try b.opened("robin/new", ["base": "origin/main"])
+
+      #expect(try b.cards().first?["localStart"]?["mac"]?["baseIsMerged"] == false)
+    }
+  }
+
   @Test(.timeLimit(.minutes(1)))
   func aCallerThatNamesTheSendingSessionIsTaken() throws {
     try withBench { b in _ = try b.opened("robin/new", ["caller": "m1"]) }
@@ -323,13 +348,12 @@ private func expectRefused(
   @Test(.timeLimit(.minutes(1)), arguments: Unstartable.allCases)
   private func everythingThatThisMacCannotStartGivesTheSameText(_ unstartable: Unstartable) throws {
     try withBench { b in
-      var config = b.config
-      config["repos"] = [
-        "acme/widgets": .string(b.repo), "acme/renamed": .string(b.repo), "acme/deleted": .string("\(b.root)/deleted"),
-      ]
-      let service = try makeService(home: b.home, config: config)
-      let b = Bench(service: service, home: b.home, git: b.git, root: b.root, config: config)
-      service.queue.sync { service.entries["m1"] = Service.Entry(session: localStartCaller("m1", "mini")) }
+      let b = try b.restarted([
+        "repos": [
+          "acme/widgets": .string(b.repo), "acme/renamed": .string(b.repo),
+          "acme/deleted": .string("\(b.root)/deleted"),
+        ]
+      ])
       let args = try unstartable.arrange(b)
       let before = try b.untouched()
 
@@ -444,7 +468,7 @@ private func expectRefused(
       let args: [String: JSON] = ["base": "main", "name": "n", "model": "opus", "planMode": true]
       let first = try b.opened("robin/new", args)
       let runs = b.git.gitRuns
-      try #require(runs > 0, "the watch counts no git, so an equal count below shows nothing")
+      try #require(runs > 0, "the bench counted no git command, so an equal count below shows nothing")
 
       let again = try b.opened("robin/new", args)
 
@@ -464,7 +488,7 @@ private func expectRefused(
     try withBench { b in
       _ = try b.opened()
       let runs = b.git.gitRuns
-      try #require(runs > 0, "the watch counts no git, so an equal count below shows nothing")
+      try #require(runs > 0, "the bench counted no git command, so an equal count below shows nothing")
 
       expectRefused(try b.ask("robin/new", change))
       #expect(try b.cards().count == 1)
@@ -490,7 +514,7 @@ private func expectRefused(
       for id in ["m1", "m2", "m3"] { _ = try b.opened("robin/\(id)", from: id) }
       let b = restarts ? try b.restarted() : b
       let runs = b.git.gitRuns
-      try #require(runs > 0, "the watch counts no git, so an equal count below shows nothing")
+      try #require(runs > 0, "the bench counted no git command, so an equal count below shows nothing")
 
       expectRefused(try b.ask("robin/m4", from: "m4"))
       #expect(b.git.gitRuns == runs)
@@ -506,7 +530,7 @@ private func expectRefused(
       b.decide(try b.opened(), decision)
       let b = restarts ? try b.restarted() : b
       let runs = b.git.gitRuns
-      try #require(runs > 0, "the watch counts no git, so an equal count below shows nothing")
+      try #require(runs > 0, "the bench counted no git command, so an equal count below shows nothing")
 
       for id in ["m1", "m2"] { expectRefused(try b.ask("robin/\(id)", from: id)) }
       #expect(b.git.gitRuns == runs)
@@ -812,15 +836,13 @@ private func expectRefused(
       "kind": "ssh", "destination": .string(LinkBench.destination), "repos": listed ? ["acme/listed": "~/x"] : [:],
     ]
     try withBench { b in
-      var config = b.config
-      config["hosts"] = ["mini": host]
-      let service = try makeService(home: b.home, config: config)
-      let b = Bench(service: service, home: b.home, git: b.git, root: b.root, config: config)
+      // The saved sessions of the other hosts need their hosts.
+      let hosts = (b.config["hosts"]?.object ?? [:]).merging(["mini": host]) { $1 }
+      let b = try b.restarted(["hosts": .object(hosts)])
+      let service = b.service
       service.queue.sync {
-        var entry = Service.Entry(session: localStartCaller("m1", "mini"))
-        entry.facts.pr = PullRequest(
+        service.entries["m1"]?.facts.pr = PullRequest(
           id: "pr4", number: 4, url: "https://github.com/acme/listed/pull/4", repo: "acme/listed")
-        service.entries["m1"] = entry
       }
       try #require(service.queue.sync { service.showsGitHub("m1", to: .remote(mini)) } == listed)
       let card = JSON.number(Double(try b.opened()))
@@ -957,7 +979,8 @@ private func expectRefused(
     "spawn": Row { ["repository": "o/n", "branch": .string("b\($0)"), "prompt": "hello"] },
     // The checks of the ask itself are in `LocalStartAskTests`. This bench has no checkout for it.
     "local-start-ask": Row(["repository": "acme/unknown", "branch": "b", "prompt": "p"], refusal: ""),
-    "local-start-pending": Row(["card": 999_999], refusal: "of yours"),
+    // The test adds the id of the caller's own card, whose status holds the most.
+    "local-start-pending": Row(),
   ]
 
   @Test func everyOpThatAHostMaySendHasARow() {
@@ -1014,7 +1037,6 @@ private func expectRefused(
           return id
         }
         var args = row.args(number)
-        // The caller's own card is the status that holds the most.
         if op == "local-start-pending" { args["card"] = card }
 
         let answer = try HostScopeOpTests.whileRunning(
@@ -1024,7 +1046,7 @@ private func expectRefused(
             Request(op: op, args: .object(args)), origin: .remote(.host("mini")), caller: caller)
         }
 
-        if let refusal = row.refusal, op != "local-start-pending" {
+        if let refusal = row.refusal {
           #expect(!answer.ok, "\(state): \(answer)")
           #expect(answer.error?.contains("can't run from") == false, "\(state): \(answer.error ?? "")")
           if !refusal.isEmpty { #expect(answer.error?.contains(refusal) == true, "\(state): \(answer.error ?? "")") }
@@ -1053,16 +1075,4 @@ private func expectRefused(
       for mark in Self.marks { #expect(text.contains(mark), "\(mark)") }
     }
   }
-}
-
-/// A checkout of o/n for a `spawn` on mini, which is a folder of this Mac behind the ssh stand-in.
-private func makeListedCheckout(_ path: String) throws {
-  try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-  let p = gitShell(
-    "git init -q -b main . && git commit -q --allow-empty -m first && \(addOfflineOrigin("o/n"))", in: path)
-  p.standardOutput = FileHandle.nullDevice
-  p.standardError = FileHandle.nullDevice
-  try p.run()
-  p.waitUntilExit()
-  try #require(p.terminationStatus == 0, "git exited with \(p.terminationStatus)")
 }

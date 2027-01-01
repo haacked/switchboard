@@ -325,6 +325,7 @@ extension Service {
     var worktree: String
     var baseRef: String
     var baseCommit: String
+    var baseIsMerged: Bool
   }
 
   /// Finds the request's checkout, commit, and worktree folder, and throws unless the branch is new. It changes nothing
@@ -338,7 +339,9 @@ extension Service {
     guard try remoteHolding(request.branch, of: checkout, at: mac) == nil else {
       throw APIError("a remote of \(checkout) has the branch \(request.branch)")
     }
-    return ResolvedLocalStart(checkout: checkout, worktree: worktree, baseRef: base.shown, baseCommit: commit)
+    return ResolvedLocalStart(
+      checkout: checkout, worktree: worktree, baseRef: base.shown, baseCommit: commit,
+      baseIsMerged: isMerged(commit, in: checkout))
   }
 
   /// This Mac with a git that reads only the disk. git would otherwise fetch a commit that a partial clone lacks.
@@ -375,6 +378,13 @@ extension Service {
     return (ref, shown)
   }
 
+  /// Whether origin's default branch holds the commit. It is false when git can't tell, so that the card warns.
+  private func isMerged(_ commit: String, in checkout: String) -> Bool {
+    guard let main = try? originDefaultBranch(checkout).ref else { return false }
+    let ancestor = ["merge-base", "--is-ancestor", commit, main]
+    return (try? runGit(checkout, ancestor, at: diskOnlyMac).status) == 0
+  }
+
   /// Whether the repo has a branch, a remote-tracking branch, or a tag of that name when case is ignored, or a branch
   /// whose name is a folder of the other's. The Mac's file system ignores case, so a new `Main` could hide `main`, and a
   /// new branch `origin/main` would hide the remote's.
@@ -405,7 +415,8 @@ extension Service {
       expires: nowMs() + LocalStartProposal.expirySeconds * 1000,
       mac: LocalStartPlan(
         checkout: found.checkout, worktree: found.worktree, baseRef: found.baseRef, baseCommit: found.baseCommit,
-        account: activeAccount.folder, model: startModel(of: probe, requested: request.model) ?? config.model,
+        baseIsMerged: found.baseIsMerged, account: activeAccount.folder,
+        model: startModel(of: probe, requested: request.model) ?? config.model,
         mode: mode, claudeArgs: launchClaudeArgs(probe, nil), requestId: UUID().uuidString.lowercased()))
     // `record` would fold an event that the store refused, and its card would have no id.
     let event = try readingLocalStarts {

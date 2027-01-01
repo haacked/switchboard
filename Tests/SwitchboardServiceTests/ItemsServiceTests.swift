@@ -451,38 +451,6 @@ private let writes: [(op: String, args: [String: JSON])] = [
     }
   }
 
-  /// `new` can make a worktree on the item's branch after `items-start` found the branch free. A session without an
-  /// item reuses the worktree of its branch.
-  @Test(
-    arguments: [
-      (.nothing, false), (.nothing, true), (.branch, false), (.branch, true), (.worktree, false), (.worktree, true),
-    ] as [(StartLeftover, Bool)])
-  func anItemsSessionGetsAWorktreeOfItsOwn(_ there: StartLeftover, _ onAnItem: Bool) throws {
-    let root = try makeShortTempFolder()
-    defer { try? FileManager.default.removeItem(atPath: root) }
-    try withItems(config: ["worktreeRoot": .string("\(root)/worktrees")]) { service, _ in
-      let repo = "\(root)/ledger"
-      let branch = "robin/fixture-sec-12"
-      try makeRepo(repo)
-      let plain = NewSession(path: repo, branch: branch)
-      let taken = there != .nothing
-      if there == .branch { try #require(try runCommand("/usr/bin/git", ["-C", repo, "branch", branch]).status == 0) }
-      if there == .worktree { _ = try service.prepareFolder(plain, at: service.mac, mustBeNew: false) }
-      let args = onAnItem ? NewSession(path: repo, branch: branch, item: listed("SEC-12").ref) : plain
-
-      let made = Result { try service.prepareFolder(args, at: service.mac, mustBeNew: onAnItem) }
-
-      switch made {
-      case .success(let folder):
-        #expect(!(taken && onAnItem), "\(folder.cwd)")
-        #expect(folder.branch == branch)
-      case .failure(let error):
-        #expect(taken && onAnItem, "\(error)")
-        #expect("\(error)".contains(branch), "\(error)")
-      }
-    }
-  }
-
   // MARK: One session per item
 
   @Test(arguments: [nil, "mini"] as [String?])

@@ -301,7 +301,7 @@ private struct Hidden: CustomTestStringConvertible, Sendable {
     expectRefused(["prompt": "top\n\n \n\u{A0}\n\u{2800}\n\n\u{3000}\nbottom"])
   }
 
-  @Test(arguments: ["\n\n\n\n\n\nbottom", "top\n\n\n\n\n\n\n"])
+  @Test(arguments: ["\n\n\n\n\n\nbottom", "top\n\n\n\n\n\n"])
   func aLongBlankRunAtAnEndOfThePromptIsRefused(_ prompt: String) {
     expectRefused(["prompt": .string(prompt)])
   }
