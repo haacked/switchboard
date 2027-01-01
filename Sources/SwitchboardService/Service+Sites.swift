@@ -58,18 +58,49 @@ extension Service {
     return site(for: session)
   }
 
-  /// Writes stdin to `claude.sh` in the launcher folder `$1`, as `writeLauncher` says.
-  static let launcherScript = #"""
+  /// Makes the launcher folder `$1`. It exits 4, and makes nothing, when `.sb`, `.sb/sessions`, or the launcher folder
+  /// is a link.
+  private static let launcherFolderScript = #"""
     s=${1%/*}
     for d in "${s%/*}" "$s" "$1"; do
       if [ -L "$d" ]; then
-        printf '%s is a link, so sbd wrote no claude.sh\n' "$d" >&2
+        printf '%s is a link, so sbd wrote nothing there\n' "$d" >&2
         exit 4
       fi
     done
     umask 077
-    mkdir -p "$1" && rm -f "$1/claude.sh.new" && cat >"$1/claude.sh.new" && mv "$1/claude.sh.new" "$1/claude.sh"
+    mkdir -p "$1" || exit 1
+
     """#
+
+  /// Writes stdin to `claude.sh` in the launcher folder `$1`, as `writeLauncher` says.
+  static let launcherScript =
+    launcherFolderScript + #"""
+      rm -f "$1/claude.sh.new" && cat >"$1/claude.sh.new" && mv "$1/claude.sh.new" "$1/claude.sh"
+      """#
+
+  /// Makes the folder `$2` in the launcher folder `$1`. It exits 3 when something of that name exists.
+  private static let claimScript =
+    launcherFolderScript + #"""
+      mkdir "$1/$2" && exit 0
+      [ -e "$1/$2" ] && exit 3
+      exit 1
+      """#
+
+  /// Makes the session's `RemoteSite.firstPromptFolder` on its host, so that a `claude.sh` that gives claude the first
+  /// prompt exits when the host runs it late. Returns false when the folder exists, because claude may then have had
+  /// the prompt. It throws when the host can't make the folder or gives no answer.
+  func claimFirstPrompt(_ id: String, at site: any SessionSite) throws -> Bool {
+    let dir = try site.sessionFolder(id)
+    return try site.confirmed("the creation of \(dir)/\(RemoteSite.firstPromptFolder)") { machine in
+      let r = try machine.run(
+        "/bin/sh", ["-c", Self.claimScript, "sb", dir, RemoteSite.firstPromptFolder], env: nil, input: nil,
+        timeout: nil)
+      if r.status == 3 { return false }
+      guard r.status == 0 else { throw APIError("can't make \(dir)/\(RemoteSite.firstPromptFolder): \(r.problem)") }
+      return true
+    }
+  }
 
   /// Writes the session's `claude.sh` in its launcher folder at the site. For a site that names a host, the
   /// write runs on the host, and nothing is written on this Mac. There it refuses, and writes nothing, when
