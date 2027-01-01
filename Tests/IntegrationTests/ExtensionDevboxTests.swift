@@ -557,9 +557,10 @@ private func held(_ id: String) -> JSON {
     case .link: try b.add(linked ? [:] : b.withLink)
     case .another: try b.add(["id": "acme.other"])
     }
+    // The fake holds its lock while the held read waits, and `calls` and `add` take that lock.
+    go.signal()
     let reads = b.calls("read_ticket").count
     if update != .another { b.fake.add("read_ticket") { _ in held("T-1") } }
-    go.signal()
     if moment != .secondRead { try b.sbd.releaseBoxGit() }
     let answer = try #require(start.wait(60))
 
