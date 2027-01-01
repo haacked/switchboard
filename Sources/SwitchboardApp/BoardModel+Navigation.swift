@@ -23,8 +23,7 @@ extension BoardModel {
     if SessionList(view) != nil, shownView == view {
       // Setting `selection`, even to its own value, would end a multi-selection.
       navigate { mainView = view }
-    } else if let list = SessionList(view), board.contains(where: { $0.id == lastSelection[list] }) {
-      let id = lastSelection[list]
+    } else if let list = SessionList(view), let id = lastSelection[list], board.contains(where: { $0.id == id }) {
       navigate {
         mainView = view
         selection = id

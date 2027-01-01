@@ -38,7 +38,8 @@ import SwitchboardCore
   /// <tab>` while the Settings window is on screen, else `hidden`. `open-settings <tab>` opens Settings at the tab,
   /// as the Issues view's gear button does. `close-settings` closes that window as its red button does, which does
   /// nothing while a sheet is open on it, and `close-settings force` closes it anyway. `pr-updates` reports the title and detail of Settings ▸ General's GitHub row,
-  /// joined by " | ". `width <points>[x<height>]` sets the window's content width, and keeps its height without one. It
+  /// joined by " | ". `width <points>[x<height>]` sets the window's content width, and keeps its height without one.
+  /// `min` stands for the least width or height that the app allows. It
   /// stops AppKit from saving the window's frame until `width restore` puts the frame from before the first `width`
   /// back. It reports `width <content width>`, and `width restore` reports `restored`. `anchors <prefix>
   /// [<container>]` scrolls each click anchor whose name starts with the prefix into view, in every visible window, and
@@ -684,7 +685,10 @@ import SwitchboardCore
         window.setFrameAutosaveName("")
       }
       let height =
-        size.dropFirst().first.flatMap(Double.init) ?? window.contentView?.frame.height ?? window.frame.height
+        switch size.dropFirst().first {
+        case "min": Double(ContentView.windowMinHeight)
+        case let height: height.flatMap(Double.init) ?? window.contentView?.frame.height ?? window.frame.height
+        }
       window.setContentSize(NSSize(width: width, height: height))
       window.contentView?.layoutSubtreeIfNeeded()
       return "width \(Int(window.contentView?.frame.width ?? 0))"

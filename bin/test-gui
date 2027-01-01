@@ -270,7 +270,8 @@ screen_report() {
   sed -n 's/^rx //p' <<<"$screen" | tr ' ' '\n' | grep -c '^1b$' || true
 }
 
-# Whether the anchor <upper> is higher in the window than the anchor <lower>.
+# Whether the anchor <upper> is higher in the window than the anchor <lower>. A rect is "minX minY maxX maxY" in window
+# coordinates, whose y grows upward.
 above() { # <upper> <lower>
   local upper lower
   read -r _ upper _ _ <<<"$(app rect "$1")"
@@ -356,8 +357,18 @@ actions_visible() { # <action…>
   for action in "$@"; do [[ ",$result," == *",$action:in,"* ]] || return 1; done
 }
 
+# Opens the header's ⋯ popover, checks that it shows each action, and closes it. `offered` keeps the report of the
+# actions while it was open.
+more_offers() { # <action…>
+  wait_for 10 action_pressed action-more || fail "the app could not press ⋯: $result"
+  wait_for 10 actions_visible "$@" || fail "the ⋯ popover does not show $*: $result"
+  offered=$result
+  wait_for 10 action_pressed action-more || fail "the app could not press ⋯ again: $result"
+}
+
 # Sets the window to the 1024 pt width of CI's display. The check runs `app width restore` before it ends the app.
-pinned() { # [width] [height], 1024 pt wide by default. Without a height, the window keeps its own.
+pinned() { # [width] [height], 1024 pt wide by default. `min` is the lowest height that the app
+  # allows. Without a height, the window keeps its own.
   local width=${1:-1024}
   result=$(app width "$width${2:+x$2}")
   [ "$result" = "width $width" ] || fail "the app could not pin the window to $width pt: $result"
@@ -1529,11 +1540,6 @@ check_header() {
     [[ ",$result," == *",action-pause:in,action-mark-done:in,action-side-panel:in,action-more:in,"* ]] ||
       fail "the header's buttons are out of order $1: $result"
   }
-  more_offers() { # <action…>
-    wait_for 10 action_pressed action-more || fail "the app could not press ⋯: $result"
-    wait_for 10 actions_visible "$@" || fail "the ⋯ popover does not show $*: $result"
-    wait_for 10 action_pressed action-more || fail "the app could not press ⋯ again: $result"
-  }
 
   SB_SELECT="$s" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
   app_pid=$!
@@ -1622,7 +1628,7 @@ check_rail() {
   opens Sessions "session(\"$a\")"
 
   # Each list keeps its selection and its place.
-  pinned 1024 560
+  pinned 1024 min
   sleep 1
   app list-scroll 60 >/dev/null
   wait_for 5 list_at 60 || fail "the Sessions list did not scroll to 60: $result"
@@ -1671,7 +1677,7 @@ check_rail() {
   pinned 1024 700
 
   # In the lowest window that the app allows, the rail scrolls to the view that shows.
-  pinned 1024 560
+  pinned 1024 min
   in_rail() { # <rail item>. `rect` doesn't scroll, as `anchors` does.
     local bottom top low high
     result="$(app rect "rail-tab-$1") in $(app rect rail-list)"
@@ -2416,7 +2422,7 @@ check_extensions() {
   sbd_says 'map(.approved) | any' false || fail "an extension is approved after a cancel: $result"
 
   # The app allows no lower window than this one.
-  pinned 1024 560
+  pinned 1024 min
   # Approve works only once the end of the list was in view. An author can end the first screen between two rows, which
   # looks like the end, so the check looks for such a manifest. acme.s1 is off, so an approval sends its server nothing.
   local views lines rows=''
@@ -2581,7 +2587,6 @@ check_operatorchat() {
     local found
     found=$(app anchors operator-) && [[ ",$found," == *",operator-help-button:in,"* && ",$found," != *",$1:"* ]]
   }
-  # A rect is "minX minY maxX maxY" in window coordinates, whose y grows upward.
   # sb ls leaves the Operator chat out, so the chat's id comes from the app's selection.
   chat_id() {
     result=$(app where)
@@ -2636,11 +2641,9 @@ check_operatorchat() {
   [[ ",$result" == *,action-side-panel:* ]] || fail "the header holds no Side Panel button for the Operator chat: $result"
   [[ $result != *action-pause* && $result != *action-mark-* && $result != *action-remove* ]] ||
     fail "the header offers an action that sbd refuses for the Operator chat: $result"
-  wait_for 10 action_pressed action-more || fail "the app could not press ⋯ for the Operator chat: $result"
-  wait_for 10 actions_visible action-stop || fail "the ⋯ popover does not offer Stop for the Operator chat: $result"
-  [[ $result != *action-remove* && $result != *action-clean-up* ]] ||
-    fail "the ⋯ popover offers an action that sbd refuses for the Operator chat: $result"
-  wait_for 10 action_pressed action-more || fail "the app could not close the ⋯ popover: $result"
+  more_offers action-stop
+  [[ $offered != *action-remove* && $offered != *action-clean-up* ]] ||
+    fail "the ⋯ popover offers an action that sbd refuses for the Operator chat: $offered"
   # The answer for an item that the menu lacks lists the menu's items, and marks each one that is disabled. Any
   # other answer found no menu to read.
   result=$(app context-menu "$op|Notes…")

@@ -27,7 +27,7 @@ struct SwitchboardApp: App {
           ShortcutsKey.install(model)
           Snapshot.start(model)
         }
-        .frame(minWidth: ContentView.windowMinWidth, minHeight: 560)
+        .frame(minWidth: ContentView.windowMinWidth, minHeight: ContentView.windowMinHeight)
     }
     // The rail, the list's title, and the session's header take the title bar's place. The window keeps its title,
     // which `switchboardWindow` finds it by.

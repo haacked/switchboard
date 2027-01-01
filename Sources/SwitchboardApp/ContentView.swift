@@ -24,6 +24,7 @@ struct StateBadge: View {
 
 struct ContentView: View {
   static let windowMinWidth: CGFloat = 900
+  static let windowMinHeight: CGFloat = 560
 
   @EnvironmentObject var model: BoardModel
   @State private var isWideWindow = false

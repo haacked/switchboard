@@ -34,12 +34,13 @@ struct Rail: View {
 
   private func tabs(now: Int64) -> some View {
     let shown = model.shownView
+    let rows = model.tabs.map { (tab: $0, mark: model.railMark($0.view, now: now)) }
     return ScrollViewReader { proxy in
       GeometryReader { geometry in
         ScrollView(.vertical) {
           VStack(spacing: 2) {
-            ForEach(model.tabs) { tab in
-              RailTab(tab: tab, isShown: tab.view == shown, mark: model.railMark(tab.view, now: now)).id(tab.view)
+            ForEach(rows, id: \.tab.id) { row in
+              RailTab(tab: row.tab, isShown: row.tab.view == shown, mark: row.mark).id(row.tab.view)
             }
             AddExtensionButton()
           }
