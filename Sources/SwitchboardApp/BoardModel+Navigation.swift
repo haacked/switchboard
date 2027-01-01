@@ -17,16 +17,18 @@ extension BoardModel {
   var shownView: MainView { selected.map { SessionList($0).view } ?? mainView }
 
   /// Shows `view` as a click on its rail item does, and moves the keyboard focus to its list. Sessions and Chats come
-  /// back with the session that was selected there last, while the filter shows it.
+  /// back with the selection that `keptSelection(in:)` gives.
   func open(_ view: MainView) {
     guard shownMainViews.contains(view) else { return }
     if SessionList(view) != nil, shownView == view {
       // Setting `selection`, even to its own value, would end a multi-selection.
       navigate { mainView = view }
-    } else if let list = SessionList(view), let id = lastSelection[list], board.contains(where: { $0.id == id }) {
+    } else if let list = SessionList(view), let kept = keptSelection(in: list) {
       navigate {
+        // The selection changes first, so that it leaves the view that shows now.
+        selection = kept.id
         mainView = view
-        selection = id
+        if !kept.rows.isEmpty { setMultiSelection(kept.rows) }
       }
     } else {
       show(view)

@@ -21,7 +21,8 @@ final class WindowDragView: NSView {
 
     static let defaultsKey = "AppleActionOnDoubleClick"
 
-    /// The setting is missing until the user changes it. Its default zooms.
+    /// The setting is missing until the user changes it. Its default zooms. Fill zooms too, because
+    /// AppKit has no public call that fills.
     init(setting: String?) {
       switch setting {
       case "Minimize": self = .minimize

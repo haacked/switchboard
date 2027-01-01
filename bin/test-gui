@@ -72,9 +72,10 @@
 # buttons show in order, also at the window's minimum width. It opens the ⋯ popover and checks that it offers Stop and
 # Remove. It stops claude with sb and checks that the header offers Resume Claude, then shows the session's terminal in
 # the Inbox and checks that one header is above it with the same buttons.
-# The rail check starts another sbd with sixteen sessions, a chat, and five extensions. Through the app's ShellSelfTest
-# commands it presses items of the rail and checks the view, the marked item, and that Sessions and Chats come back with
-# their selection, and Sessions with its scroll position. It checks Back and Forward, and that j moves the Inbox
+# The rail check starts another sbd with sixteen sessions, sixteen chats, and five extensions. Through the app's
+# ShellSelfTest commands it presses items of the rail and checks the view, the marked item, that Sessions and Chats come
+# back with their selection, and that the Inbox, Sessions, and Chats each come back where it was scrolled to. It checks
+# Back and Forward, and that j moves the Inbox
 # right after a press in the rail. It presses the empty parts of the title bar once and twice and checks that the app
 # drags the window or zooms it. In a window of the lowest height that the app allows it checks that the rail scrolls to
 # the last item and back to the first. In CI it also takes the window to full screen and back.
@@ -372,6 +373,9 @@ pinned() { # [width] [height], 1024 pt wide by default. `min` is the lowest heig
   local width=${1:-1024}
   result=$(app width "$width${2:+x$2}")
   [ "$result" = "width $width" ] || fail "the app could not pin the window to $width pt: $result"
+  # The window takes a height that the app allows only after the command.
+  result=$(app width reached)
+  [ "$result" = reached ] || fail "the window did not get the size that the check asked for: $result"
 }
 
 in_inbox() { [[ "$(app where)" == inbox\(* ]]; }
@@ -1589,7 +1593,7 @@ check_rail() {
   local shots="$home/shots/rail" result a b view i before item
   mkdir "$shots"
   echo "Checking the rail, the title bar, and what the lists keep…"
-  # Sixteen sessions scroll in a low window. An sbd of its own keeps them from
+  # Sixteen sessions, and sixteen chats, scroll in a low window. An sbd of its own keeps them from
   # the other checks.
   local -x SB_HOME="$home/rail"
   mkdir "$SB_HOME"
@@ -1597,7 +1601,7 @@ check_rail() {
   start_private_sbd
   add_five_extensions Escalations
   for i in $(seq 1 16); do a=$(sb new "$home/work" --name "rail-$i" --json | jq -r .id); done
-  b=$(sb manager new --name rail-chat --json | jq -r .id)
+  for i in $(seq 1 16); do b=$(sb manager new --name "rail-chat-$i" --json | jq -r .id); done
   shows() { result=$(app where); [ "$result" = "$1" ]; }
   rail_is() { result=$(app rail); [ "$result" = "$1" ]; }
   list_at() { result=$(app list-scroll); [ "$result" = "$1" ]; }
@@ -1612,6 +1616,11 @@ check_rail() {
   SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" -AppleActionOnDoubleClick Maximize >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 in_inbox || fail "the app did not show the Inbox: $(app where)"
+  pinned 1024 700
+  # A check in a low window is only worth its name when the window got that low.
+  app width 1024x300 >/dev/null
+  result=$(app width reached)
+  [[ $result == *" where it asked for 1024x300" ]] || fail "the app did not say that the window is higher than 300 pt: $result"
   pinned 1024 700
   app select "$a" >/dev/null
   wait_for 10 shows "session(\"$a\")" || fail "the app did not select $a: $result"
@@ -1629,22 +1638,32 @@ check_rail() {
 
   # Each list keeps its selection and its place.
   pinned 1024 min
-  sleep 1
-  app list-scroll 60 >/dev/null
-  wait_for 5 list_at 60 || fail "the Sessions list did not scroll to 60: $result"
+  scrolled() { # <list>. A list scrolls to a selection that changed, so the scroll waits for that.
+    sleep 1
+    app list-scroll 60 >/dev/null
+    wait_for 5 list_at 60 || fail "the $1 list did not scroll to 60: $result"
+  }
+  kept_place() { # <list>
+    sleep 1
+    list_at 60 || fail "the $1 list went to $result while another view showed, from 60"
+  }
+  scrolled Sessions
   wait_for 10 pressed_tab Inbox || fail "the app could not press Inbox in the rail: $result"
   wait_for 10 in_inbox || fail "Inbox in the rail showed $(app where)"
   wait_for 5 rail_is Inbox || fail "the rail marks $result, not Inbox"
   item=$(app where)
+  scrolled Inbox
   opens Chats chats
   app select "$b" >/dev/null
   wait_for 10 shows "session(\"$b\")" || fail "the app did not select the chat: $result"
+  scrolled Chats
   opens Board board
   opens Inbox "$item"
+  kept_place Inbox
   opens Sessions "session(\"$a\")"
-  sleep 1
-  list_at 60 || fail "the Sessions list went to $result while another view showed, from 60"
+  kept_place Sessions
   opens Chats "session(\"$b\")"
+  kept_place Chats
   app press-anchor nav-back >/dev/null
   wait_for 10 shows "session(\"$a\")" || fail "a click on Back in the title bar did not return to $a: $result"
   app menu Go Forward >/dev/null
@@ -2641,6 +2660,8 @@ check_operatorchat() {
   [[ ",$result" == *,action-side-panel:* ]] || fail "the header holds no Side Panel button for the Operator chat: $result"
   [[ $result != *action-pause* && $result != *action-mark-* && $result != *action-remove* ]] ||
     fail "the header offers an action that sbd refuses for the Operator chat: $result"
+  # The header shows Resume and no ⋯ until sbd sees that claude runs, which can take over 10 s.
+  wait_for 30 actions_visible action-more || fail "the header shows no ⋯ for the Operator chat: $result"
   more_offers action-stop
   [[ $offered != *action-remove* && $offered != *action-clean-up* ]] ||
     fail "the ⋯ popover offers an action that sbd refuses for the Operator chat: $offered"

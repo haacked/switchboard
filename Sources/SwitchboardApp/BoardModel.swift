@@ -132,12 +132,18 @@ final class BoardModel: ObservableObject {
   /// the navigation, so it records nothing of its own. Every change ends a multi-selection.
   @Published var selection: String? {
     didSet {
+      let ended = multiSelection
       if !multiSelection.isEmpty { multiSelection = [] }
       // The old session is recorded too, because sbd can list a session only after its selection.
       // The operator has no row in Chats, so Chats does not come back with its transcript.
       for id in [oldValue, selection].compactMap({ $0 }) {
         if let session = summary(id), session.kind != .operator { lastSelection[SessionList(session)] = id }
       }
+      // The list that showed keeps its multi-selection only when a session of the other list takes the window.
+      // `show(_:)` keeps it for a view without a selected session.
+      let left = summary(oldValue).map(SessionList.init) ?? SessionList(mainView)
+      let here = summary(selection).map(SessionList.init)
+      if let left { lastMultiSelection[left] = ended.count > 1 && here != nil && here != left ? ended : nil }
       navigate { if let selection, selection != oldValue { showHidden(selection) } }
     }
   }
@@ -216,6 +222,9 @@ final class BoardModel: ObservableObject {
   }
   /// The session that was selected last in each list, which a click on the list's rail item selects again.
   var lastSelection: [SessionList: String] = [:]
+  /// The multi-selection that each list had when the window left it for another view. A click on the list's rail item
+  /// shows it again, as far as the list still draws its rows.
+  var lastMultiSelection: [SessionList: Set<String>] = [:]
   /// The view that the window shows while no session is selected.
   @Published var mainView = MainView.inbox {
     didSet { navigate() }
@@ -2814,13 +2823,18 @@ final class BoardModel: ObservableObject {
     Result { try client.importSessions(refs, stop: stop) }
   }
 
-  /// Clears the selected session and shows a main view. A view that the rail doesn't offer changes nothing.
+  /// Clears the selected session and shows a main view. A view that the rail doesn't offer changes nothing. Sessions
+  /// and Chats then come back with nothing selected.
   func show(_ view: MainView) {
     guard shownMainViews.contains(view) else { return }
+    let left = SessionList(shownView)
+    let rows = multiSelection
     navigate {
       selection = nil
       mainView = view
     }
+    if let left, rows.count > 1 { lastMultiSelection[left] = rows }
+    if let list = SessionList(view) { lastSelection[list] = nil }
   }
 
   /// Starts sbd as a launchd agent with the `sb` that ships next to the app.

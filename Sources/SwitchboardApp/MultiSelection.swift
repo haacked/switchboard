@@ -28,12 +28,14 @@ extension BoardModel {
   /// with two or more ids replaces `multiSelection` and leaves `selection` alone, so it records no history. A
   /// set with one id or none ends the multi-selection and sets `selection`. The Operator row never joins a
   /// multi-selection. Its placeholder, which shows before sbd creates the chat, asks sbd for the chat. A list that the
-  /// window hides keeps the session that was selected there last, because a list scrolls to a selection that changes.
+  /// window hides keeps the selection that it had last, because a list scrolls to a selection that changes.
   /// It changes no selection. An empty set leaves the list up with nothing selected.
   func selection(in list: SessionList) -> Binding<Set<String>> {
     Binding(
       get: {
-        guard self.shownView == list.view else { return Set(self.lastSelection[list].map { [$0] } ?? []) }
+        guard self.shownView == list.view else {
+          return self.lastMultiSelection[list] ?? Set(self.lastSelection[list].map { [$0] } ?? [])
+        }
         return self.showsMultiSelection ? self.multiSelection : Set(self.selection.map { [$0] } ?? [])
       },
       set: { selected in
@@ -55,6 +57,17 @@ extension BoardModel {
         }
         if ids.isEmpty { self.lastSelection[list] = nil }
       })
+  }
+
+  /// The selection that a click on the rail item of `list` shows again: the session that was selected there last, and
+  /// the rows of the list's last multi-selection. Each counts only while the list draws its row. Without the session,
+  /// the first of those rows is the selected one. It is nil when the list draws none of them.
+  func keptSelection(in list: SessionList) -> (id: String, rows: Set<String>)? {
+    let drawn = order(of: list)
+    let rows = (lastMultiSelection[list] ?? []).intersection(drawn)
+    let last = lastSelection[list].flatMap { drawn.contains($0) ? $0 : nil }
+    guard let id = last ?? drawn.first(where: rows.contains) else { return nil }
+    return (id, rows.count > 1 ? rows : [])
   }
 
   var showsMultiSelection: Bool { multiSelection.count > 1 }
