@@ -97,18 +97,31 @@ struct SSHMachine: Machine {
     return words.first.map(longGit.contains) == true || GitWords.changesWorktree(command) ? .long : .git
   }
 
-  /// Sends one command. An error means that the host gave no answer.
+  /// The timeout of a command of a request with `limit`, and the seconds that the command may wait before it is sent.
+  /// The command then ends at most `RemoteSite.commandSeconds` after the limit, however long it waited.
+  static func bounded(_ timeout: Double?, by limit: HostReadLimit) -> (timeout: Double, wait: Double) {
+    let remaining = limit.remaining
+    let longest = max(remaining, RemoteSite.commandSeconds)
+    let timeout = min(timeout ?? longest, longest)
+    return (timeout, min(remaining, remaining + RemoteSite.commandSeconds - timeout))
+  }
+
+  /// Sends one command. An error means that the host gave no answer. A command of a request with a
+  /// `HostReadLimit.request` is not sent once that limit passed.
   private func send(
-    _ command: [String], env: [String: String]?, input: Data?, timeout: Double?
+    _ command: [String], env: [String: String]?, input: Data?, timeout asked: Double?
   ) throws -> RemoteResult {
+    let bound = HostReadLimit.request.map { Self.bounded(asked, by: $0) }
+    let timeout = bound?.timeout ?? asked
     let deadline = timeout.map { $0 + deadlineSlack }
     // The wait for a session, its handshake, and the shell's earlier command all take from this one time.
-    let sendBy = deadline.map { Date().addingTimeInterval($0) }
+    let sendBy = deadline.map { Date().addingTimeInterval(min($0, bound?.wait ?? $0)) }
     func run(in shell: any HostShell) throws -> RemoteResult {
       try shell.run(command, env: env, input: input, timeout: timeout, deadline: deadline, sendBy: sendBy)
     }
     do {
-      guard let use = Self.channelUse(command, timeout: timeout) else { return try run(in: shell()) }
+      try HostReadLimit.request?.requireTimeToSend()
+      guard let use = Self.channelUse(command, timeout: asked) else { return try run(in: shell()) }
       return try channel(use, sendBy, run)
     } catch {
       check?.missed(error)

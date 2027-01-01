@@ -9,6 +9,90 @@ private func write(_ text: String, to path: String) throws {
   try Data(text.utf8).write(to: URL(fileURLWithPath: path))
 }
 
+/// The commands of a request with a `HostReadLimit.request`.
+@Suite struct LimitedCommandTests {
+  /// The answer of a command comes at most `SSHMachine`'s slack after the end of its timeout.
+  @Test(arguments: [0.5, 5, 30, 600, nil] as [Double?], [0.1, 3, 5, 12, 20] as [Double])
+  func aCommandEndsAtMostFiveSecondsAfterTheLimit(timeout: Double?, left: Double) {
+    let bound = SSHMachine.bounded(timeout, by: HostReadLimit(seconds: left))
+
+    #expect(bound.wait <= left)
+    #expect(bound.wait + bound.timeout <= left + 5.001)
+    #expect(bound.wait > left - 0.1 || bound.wait > 4.9, "a command may wait \(bound.wait) s")
+    #expect(bound.timeout >= min(timeout ?? 5, 5))
+    #expect(bound.timeout <= timeout ?? .infinity)
+  }
+
+  /// The MCP `send` tool waits 30 s.
+  @Test func theLastAnswerOfARequestComesBeforeItsClientGivesUp() {
+    #expect(Config().hostReadSeconds + RemoteSite.commandSeconds + RemoteSite.deadlineSlack < 30)
+  }
+
+  @Test(.timeLimit(.minutes(1)))
+  func aCommandAfterTheLimitIsNotSent() throws {
+    let t = try TestShell.start("/bin/sh")
+    defer { t.shell.close() }
+    let check = AnswerCheck()
+    let machine = SSHMachine(shell: { t.shell }, check: check)
+
+    let error = HostReadLimit.$request.withValue(HostReadLimit(seconds: -1)) {
+      #expect(throws: APIError.self) { try machine.run("/bin/echo", ["late"]) }
+    }
+
+    #expect(error.map { "\($0)" }?.contains("sbd sent the host nothing more") == true)
+    #expect(check.failure != nil, "a read that was not sent is no answer")
+    #expect(try machine.run("/bin/echo", ["ok"]).stdout == "ok\n")
+    #expect(t.events.closes.isEmpty)
+  }
+
+  /// Another command holds the shell past the limit.
+  @Test(.timeLimit(.minutes(1)))
+  func aCommandWaitsForTheShellOnlyUntilTheLimit() throws {
+    try withRemoteShellTempFolder { folder in
+      let t = try TestShell.start("/bin/sh")
+      defer { t.shell.close() }
+      let machine = SSHMachine(shell: { t.shell })
+      let (busy, done) = ("\(folder)/busy", DispatchSemaphore(value: 0))
+      Thread.detachNewThread {
+        _ = try? machine.run("/bin/sh", ["-c", ": >'\(busy)'; sleep 3"], env: nil, input: nil, timeout: 30)
+        done.signal()
+      }
+      #expect(waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: busy) })
+
+      let started = Date()
+      HostReadLimit.$request.withValue(HostReadLimit(seconds: 1)) {
+        #expect(throws: APIError.self) {
+          try machine.run("/usr/bin/touch", ["\(folder)/late"], env: nil, input: nil, timeout: 5)
+        }
+      }
+
+      #expect(Date().timeIntervalSince(started) < 2.5)
+      done.wait()
+      #expect(try machine.run("/bin/echo", ["ok"]).stdout == "ok\n")
+      #expect(!FileManager.default.fileExists(atPath: "\(folder)/late"))
+    }
+  }
+
+  /// The limit shortens the timeout below the one that gives a command its own session.
+  @Test func aLongCommandKeepsItsChannel() {
+    let used = OSAllocatedUnfairLock<[HostChannelUse]>(initialState: [])
+    let machine = SSHMachine(
+      shell: { throw APIError("the shared shell") },
+      channel: { use, _, _ in
+        used.withLock { $0.append(use) }
+        throw APIError("no session")
+      })
+
+    HostReadLimit.$request.withValue(HostReadLimit(seconds: 20)) {
+      _ = #expect(throws: APIError.self) {
+        try machine.run("/bin/sh", ["-c", "install"], env: nil, input: nil, timeout: 600)
+      }
+    }
+
+    #expect(used.withLock { $0 } == [.long])
+  }
+}
+
 @Suite struct SSHMachineTests {
   @Test(.timeLimit(.minutes(1)), arguments: remoteShellPrograms)
   func runReturnsStatusStdoutAndStderr(program: String) throws {
