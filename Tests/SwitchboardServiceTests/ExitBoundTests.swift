@@ -99,16 +99,10 @@ private let id = "s1"
     switch place {
     case .mac: record(service, "SessionEnd", reason.map { ["reason": .string($0)] } ?? [:])
     case .host:
-      let hook = try hostEvent(at: clock ?? nowMs())
+      let hook = try hostEventID(at: clock ?? nowMs())
       let payload = sessionEnd(reason)
       _ = try #require(try service.queue.sync { try service.applyHostEvent(id, hook, payload) })
     }
-  }
-
-  /// The id of a hook that ran at `ms` by the host's clock.
-  private func hostEvent(at ms: Int64) throws -> HostEventID {
-    let digits = String(ms * 1_000_000)
-    return try #require(HostEventID("\(String(repeating: "0", count: 20 - digits.count))\(digits)-77-a1b2"))
   }
 
   private static let margin = Service.shutdownMs
@@ -448,7 +442,7 @@ private let id = "s1"
 
   /// A hook that arrives on the host's socket and waits for its turn.
   private func arrive(_ service: Service, _ payload: JSON, at ms: Int64) throws {
-    let hook = try hostEvent(at: ms)
+    let hook = try hostEventID(at: ms)
     let answer = try service.handleHostHook(
       ["session": .string(id), "payload": payload, "id": .string(hook.description)], from: .host("mini"),
       hookGone: { false })

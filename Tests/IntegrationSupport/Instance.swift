@@ -1456,8 +1456,10 @@ extension Instance {
     try client.call("events", ["since": 0, "limit": 1_000_000, "full": true], as: [Event].self)
   }
 
-  /// The events whose payload names the marker, oldest first.
-  func probes(_ marker: String) throws -> [Event] { try allEvents().filter { $0.data["probe"] == .string(marker) } }
+  /// The events whose payload names the marker, oldest first. sbd keeps the payload of a late hook in `hook`.
+  func probes(_ marker: String) throws -> [Event] {
+    try allEvents().filter { ($0.data["hook"] ?? $0.data)["probe"] == .string(marker) }
+  }
 
   /// Waits until the log has held the same events for a second, and returns them. A hook that sbd holds for its
   /// order window, and a hook that a starting claude still sends, are then in the log.
