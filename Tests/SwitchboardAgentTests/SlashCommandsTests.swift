@@ -667,6 +667,83 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
     #expect(state.offset == freshRead(path).offset)
   }
 
+  /// The file ends in a whole line, or in a line that claude finishes between the two reads.
+  @Test(arguments: ["", #"{"type":"user","#])
+  func aSavedWalkGoesOnWhereTheFailedReadEnded(tail: String) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, size) = try farListing(in: dir, tail: tail)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(
+      !SkillListing.read(
+        path, into: &state, on: FailingMachine(failsRead: { offset, _ in offset < size - 70_000 }), saved: saved))
+    #expect(state == SkillListing.State())
+    let added =
+      #"{"type":"user"}"# + "\n" + joined([listingLine(attachment(["late"], "- late: Added", initial: false))])
+    try append((tail.isEmpty ? "" : "}\n") + added, to: path)
+
+    // This machine refuses each read of the part that the first attempt got.
+    let rest = FailingMachine(failsRead: { offset, count in
+      offset < size - 1_200 && offset + UInt64(count ?? 0) > size - 60_000
+    })
+    #expect(SkillListing.read(path, into: &state, on: rest, saved: saved))
+
+    #expect(names(state.commands).isSuperset(of: ["commit", "probe-default", "late"]))
+    #expect(state == freshRead(path))
+  }
+
+  @Test func aFinishedWalkIsNotReadAgain() throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, size) = try farListing(in: dir)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    try append(joined([listingLine(attachment(["late"], "- late: Added", initial: false))]), to: path)
+
+    #expect(
+      SkillListing.read(
+        path, into: &state, on: FailingMachine(failsRead: { offset, _ in offset < size }), saved: saved))
+
+    #expect(state == freshRead(path))
+  }
+
+  @Test(arguments: ["a shorter file", "another path"])
+  func aSavedWalkOfAnotherFileIsNotUsed(change: String) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, _) = try farListing(in: dir)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    let next = change == "another path" ? "\(dir)/next.jsonl" : path
+    try write(joined([listingLine(attachment(["other"], "- other: Other"))]), to: next)
+
+    #expect(SkillListing.read(next, into: &state, on: LocalMachine(), saved: saved))
+
+    #expect(names(state.commands) == ["other"])
+  }
+
+  /// A machine that answers no read of more than `maxGap` bytes still gets to the end, from an offset and from a walk.
+  @Test(arguments: [true, false])
+  func aLongStretchOfNewLinesIsNotReadAtOnce(fromTheOffset: Bool) throws {
+    let dir = try tempFolder()
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    let (path, _) = try farListing(in: dir)
+    let saved = SkillListing.SavedWalk()
+    var state = SkillListing.State()
+    #expect(SkillListing.read(path, into: &state, on: LocalMachine(), saved: saved))
+    let filler = Array(repeating: Self.filler, count: Int(SkillListing.maxGap) / Self.filler.utf8.count + 1)
+    try append(joined(filler + [listingLine(attachment(["late"], "- late: Added", initial: false))]), to: path)
+    let slow = FailingMachine(failsRead: { _, count in UInt64(count ?? .max) > SkillListing.maxGap })
+
+    #expect(SkillListing.read(path, from: fromTheOffset ? state.offset : nil, into: &state, on: slow, saved: saved))
+
+    #expect(state == freshRead(path))
+    #expect(names(state.commands).contains("late"))
+  }
+
   @Test func freshReadWhoseLastByteFailsReportsTheFailure() throws {
     let dir = try tempFolder()
     defer { try? FileManager.default.removeItem(atPath: dir) }
@@ -924,17 +1001,6 @@ private final class FailingMachine: ForwardingMachine, @unchecked Sendable {
       atPath: "\(folders.cwd)/.claude/commands/zero.md", withDestinationPath: "/dev/zero")
 
     #expect(folders.scan().map(\.name) == ["zero"])
-  }
-
-  @Test func aNilAccountScansOnlyTheCwd() throws {
-    let folders = try Folders(probe: false)
-    defer { folders.remove() }
-    try write(skillFile("in-account", "In the account."), to: "\(folders.account)/skills/in-account/SKILL.md")
-    try write(skillFile("in-repo", "In the repo."), to: "\(folders.cwd)/.claude/skills/in-repo/SKILL.md")
-    try write(#"{"skillOverrides": {"in-repo": "off"}}"#, to: "\(folders.account)/settings.json")
-
-    #expect(SkillFolders.scan(account: nil, cwd: folders.cwd, on: LocalMachine()).map(\.name) == ["in-repo"])
-    #expect(SkillFolders.overrides(account: nil, on: LocalMachine()).isEmpty)
   }
 
   @Test func missingFoldersGiveNothing() throws {

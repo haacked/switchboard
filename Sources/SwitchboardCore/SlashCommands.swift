@@ -63,7 +63,34 @@ public enum SkillListing {
     public init() {}
   }
 
+  /// How far back from the end of one transcript a read got before it ended, so that a later read goes on from there.
+  /// Requests that read the same transcript at the same time can share it.
+  public final class SavedWalk: @unchecked Sendable {
+    private let lock = NSLock()
+    private var walk: Walk?
+
+    public init() {}
+
+    fileprivate var value: Walk? {
+      get { lock.withLock { walk } }
+      set { lock.withLock { walk = newValue } }
+    }
+  }
+
+  fileprivate struct Walk {
+    var path: String
+    /// The byte just past the last whole line when the walk began.
+    var end: UInt64
+    /// Where the earliest line that the walk read starts. It is 0 when the walk needs no earlier line.
+    var before: UInt64
+    /// The listings that the walk found, last one first.
+    var found: [JSON] = []
+  }
+
   private static let marker = Data(#""skill_listing""#.utf8)
+  /// The most new bytes that a read with a `SavedWalk` asks a machine for at once. It is the largest read of
+  /// `Transcript.eachLineFromEnd`, so a slow host can answer it when it can answer the walk.
+  static let maxGap: UInt64 = 1 << 22
   private static let newline = UInt8(ascii: "\n")
 
   /// The listing's items, one per entry of `names`, in that order. A name's
@@ -106,17 +133,25 @@ public enum SkillListing {
   /// failed read with `offset` that changes `state` found the file shorter
   /// than `offset`. The caller must not keep the state of a failed read for
   /// a later read from its offset.
+  ///
+  /// With `saved`, it also starts over when more than `maxGap` bytes follow `offset`, because one read of them can take
+  /// longer than a host gets, and a repeat would only ask for more.
+  ///
+  /// A read that starts over goes on from the walk in `saved` when that walk read `path`, the file still reaches its
+  /// end, and at most `maxGap` bytes follow it. It then also folds the lines after that walk. It saves its own walk in
+  /// `saved`, also when a read failed.
   public static func read(
-    _ path: String, from offset: UInt64? = nil, into state: inout State, on machine: any Machine
+    _ path: String, from offset: UInt64? = nil, into state: inout State, on machine: any Machine,
+    saved: SavedWalk? = nil
   ) -> Bool {
     guard let size = machine.size(path) else {
       if offset == nil { state = State() }
       return false
     }
-    if let offset, offset <= size {
+    if let offset, offset <= size, saved == nil || size - offset <= maxGap {
       return readForward(path, from: offset, to: size, into: &state, on: machine)
     }
-    guard let read = readFromEnd(path, size: size, on: machine) else {
+    guard let read = readFromEnd(path, size: size, on: machine, saved: saved) else {
       state = State()
       return false
     }
@@ -125,26 +160,36 @@ public enum SkillListing {
   }
 
   /// Nil when a read of the machine failed.
-  private static func readFromEnd(_ path: String, size: UInt64, on machine: any Machine) -> State? {
-    var state = State()
-    guard size > 0 else { return state }
-    guard let last = machine.read(path, from: size - 1, count: 1) else { return nil }
-    var partial = last.first != newline
-    var end = size
-    var found: [JSON] = []
-    let complete = Transcript.eachLineFromEnd(path, before: size, on: machine) { line, _ in
+  private static func readFromEnd(_ path: String, size: UInt64, on machine: any Machine, saved: SavedWalk?) -> State? {
+    guard size > 0 else { return State() }
+    var walk = Walk(path: path, end: size, before: size)
+    var partial = false
+    let earlier = saved?.value.flatMap { $0.path == path && $0.end <= size && size - $0.end <= maxGap ? $0 : nil }
+    if let earlier {
+      walk = earlier
+    } else {
+      guard let last = machine.read(path, from: size - 1, count: 1) else { return nil }
+      partial = last.first != newline
+    }
+    let complete = Transcript.eachLineFromEnd(path, before: walk.before, on: machine) { line, start in
+      walk.before = start
       if partial {
         partial = false
-        end = size - UInt64(line.count)
+        walk.end = start
         return false
       }
       guard let attachment = listing(line) else { return false }
-      found.append(attachment)
+      walk.found.append(attachment)
       return isInitial(attachment)
     }
+    if complete { walk.before = 0 }
+    // Until the walk has passed a half-written last line, `end` is not the end of a whole line.
+    if !partial { saved?.value = walk }
     guard complete else { return nil }
-    for attachment in found.reversed() { apply(attachment, to: &state.commands) }
-    state.offset = end
+    var state = State()
+    for attachment in walk.found.reversed() { apply(attachment, to: &state.commands) }
+    state.offset = walk.end
+    if earlier != nil, !readForward(path, from: walk.end, to: size, into: &state, on: machine) { return nil }
     return state
   }
 
@@ -214,11 +259,11 @@ public enum SkillFolders {
   /// The skills in `<folder>/skills/*/SKILL.md` and the commands in
   /// `<folder>/commands/*.md` of the account and of `<cwd>/.claude`, in the
   /// order in which Claude Code picks among entries of one name: a skill
-  /// before a command, and the account's before the cwd's. A nil account
-  /// scans only the cwd.
-  public static func scan(account: String?, cwd: String, on machine: any Machine) -> [ScannedSkill] {
-    let folders: [(folder: String, skill: ScannedSkill.Origin, command: ScannedSkill.Origin)] =
-      (account.map { [($0, .accountSkill, .accountCommand)] } ?? []) + [("\(cwd)/.claude", .cwdSkill, .cwdCommand)]
+  /// before a command, and the account's before the cwd's.
+  public static func scan(account: String, cwd: String, on machine: any Machine) -> [ScannedSkill] {
+    let folders: [(folder: String, skill: ScannedSkill.Origin, command: ScannedSkill.Origin)] = [
+      (account, .accountSkill, .accountCommand), ("\(cwd)/.claude", .cwdSkill, .cwdCommand),
+    ]
     let skills = folders.flatMap { folder, origin, _ in self.skills(in: folder, origin: origin, on: machine) }
     let commands = folders.flatMap { folder, _, origin in self.commands(in: folder, origin: origin, on: machine) }
     return skills + commands
@@ -255,9 +300,9 @@ public enum SkillFolders {
   }
 
   /// The `skillOverrides` of the account's settings.json, from skill name to
-  /// a state such as "off". A nil account has none.
-  public static func overrides(account: String?, on machine: any Machine) -> [String: String] {
-    guard let account, let text = machine.text("\(account)/settings.json"),
+  /// a state such as "off".
+  public static func overrides(account: String, on machine: any Machine) -> [String: String] {
+    guard let text = machine.text("\(account)/settings.json"),
       let overrides = JSON.parse(text)?["skillOverrides"]?.object
     else { return [:] }
     return overrides.compactMapValues(\.string)

@@ -1398,7 +1398,7 @@ func withReadyService(
 // MARK: The screen and the paste
 
 /// The ways a `/bin/sh -c` command can come back with no answer from the host.
-private func makeUnanswered(_ shape: String, _ b: SiteBench, _ service: Service) throws {
+func makeUnanswered(_ shape: String, _ b: SiteBench, _ service: Service) throws {
   switch shape {
   case "a timeout":
     try b.set("script-hangs", "")

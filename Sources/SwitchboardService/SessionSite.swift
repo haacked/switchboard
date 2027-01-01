@@ -114,7 +114,7 @@ extension SessionSite {
 /// The site of one `scoped` call and its check.
 struct SiteScope {
   let site: any SessionSite
-  let require: () throws -> Void
+  let require: @Sendable () throws -> Void
 }
 
 extension SessionSite {
