@@ -375,9 +375,10 @@ private func held(_ id: String) -> JSON {
     #expect(real(common) == real("\(checkout)/.git"))
   }
 
-  /// The devbox answered every check, and it stops while the tracker answers the last read of the item.
-  @Test(arguments: [false, true])
-  func aDevboxThatStopsDuringTheLastReadTellsTheTrackerNothing(takeover: Bool) throws {
+  /// The devbox answered every check. While the tracker answers the last read of the item, the devbox stops or its
+  /// checkout gets the item's branch.
+  @Test(arguments: [(false, false), (true, false), (false, true)] as [(Bool, Bool)])
+  func aDevboxThatChangesDuringTheLastReadTellsTheTrackerNothing(takeover: Bool, branchAppears: Bool) throws {
     let rows = takeover ? [held("T-1")] : ExtensionBench.rows
     let b = try ExtensionBench(devbox: running, rows: rows, config: Instance.shortHostWait)
     try b.add(b.withLink)
@@ -399,11 +400,16 @@ private func held(_ id: String) -> JSON {
     let start = BackgroundCall(b.sbd, "items-start", args)
     try #require(began.wait(timeout: .now() + 30) == .success, "sbd never read the item again")
 
-    try b.sbd.stopTheBox()
+    if branchAppears {
+      try Repos.git(b.sbd.boxCheckout, "branch", branch)
+    } else {
+      try b.sbd.stopTheBox()
+    }
     go.signal()
     let answer = try #require(start.wait(60))
 
     #expect(answer.hasPrefix("failed"), "\(answer)")
+    if branchAppears { #expect(answer.contains("or its worktree exists"), "\(answer)") }
     #expect(b.writes.isEmpty)
     #expect(try b.records().isEmpty)
     #expect(try ls(b.sbd).isEmpty)
@@ -443,10 +449,11 @@ private func held(_ id: String) -> JSON {
     #expect(try ls(b.sbd).map(\.branch) == [branch, branch])
   }
 
-  /// sbd names a worktree's folder by the checkout's folder, so these two repositories share one.
+  /// sbd names a worktree's folder by the checkout's folder. The disk can take `ledger` and `Ledger` for one folder, so
+  /// these two repositories share it.
   @Test func twoStartsOnOneBranchNameInOneFolderMakeOneSession() throws {
-    let b = try ExtensionBench(devbox: running, rows: rows(secondIn: "beta/ledger"))
-    try b.repos.make("beta/ledger")
+    let b = try ExtensionBench(devbox: running, rows: rows(secondIn: "beta/Ledger"))
+    try b.repos.make("beta/Ledger")
     try b.add(b.withLink)
     b.sbd.hold(ItemsBench.sessionGate)
     let start = try b.backgroundStart("T-1")
@@ -478,6 +485,8 @@ private func held(_ id: String) -> JSON {
     let b = try ExtensionBench(devbox: running, prepare: { try $0.installBoxGit() })
     let old = linked ? b.withLink : [:]
     try b.add(old)
+    let hookRan = b.sbd.gate("ref-hook-ran")
+    try writeScript("\(b.sbd.boxCheckout)/.git/hooks/reference-transaction", ": > '\(hookRan)'")
     try b.sbd.holdBoxGit("remote -v")
     defer { try? b.sbd.releaseBoxGit() }
     let start = BackgroundCall(b.sbd, "items-start", b.startArgs("T-1", onDevbox))
@@ -494,9 +503,11 @@ private func held(_ id: String) -> JSON {
 
     guard update != .another else {
       #expect(answer.hasPrefix("ok") && answer.contains("started"), "\(answer)")
+      #expect(FileManager.default.fileExists(atPath: hookRan), "git made the branch without the repository's hook")
       return
     }
     #expect(answer.hasPrefix("failed") && answer.contains("changed while sbd waited for"), "\(answer)")
+    #expect(!FileManager.default.fileExists(atPath: hookRan), "the check of the branch ran the repository's hook")
     #expect(b.writes.isEmpty)
     #expect(try b.records().isEmpty)
     #expect(try ls(b.sbd).isEmpty)

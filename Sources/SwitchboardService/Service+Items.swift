@@ -332,7 +332,7 @@ extension Service {
       "worktree\n\n\(target.host ?? "")\n\(place.folder.lowercased())",
       busy: "a start on the branch \(plan.branch) is already in flight"
     ) {
-      if let held = try recheck(detail, of: source, in: request.path, place, plan, takeover: takeover) { return held }
+      if let held = try recheck(detail, of: source, place, plan, takeover: takeover) { return held }
       return try makeItemSession(request, for: detail, of: source, on: target, plan, link: link, takeover: takeover)
     }
   }
@@ -341,8 +341,8 @@ extension Service {
   /// of the item. It returns the answer of a start that may not take the item from a new holder. The caller holds the
   /// slot of the worktree's folder.
   private func recheck(
-    _ detail: WorkItemDetail, of source: any WorkItemSource, in checkout: String, _ place: StartPlace,
-    _ plan: StartPlan, takeover: WorkItemHolder?
+    _ detail: WorkItemDetail, of source: any WorkItemSource, _ place: StartPlace, _ plan: StartPlan,
+    takeover: WorkItemHolder?
   ) throws -> ItemStart? {
     let id = detail.item.id
     let sourceTitle = cleanDescriptor(source).title
@@ -358,8 +358,8 @@ extension Service {
     }
     // Another start can have made the worktree before this one got the slot. On a host, this is also the answer that
     // shows that the host still runs after the read of the item.
-    try place.site.scoped("the checkout \(checkout)") { scope in
-      _ = try requireNewBranch(plan.branch, in: checkout, at: scope.site)
+    try place.site.scoped("the checkout \(place.checkout)") { scope in
+      _ = try requireNewBranch(plan.branch, in: place.checkout, at: scope.site)
     }
     // Each change of an extension makes a new source. The start follows the old one's manifest and approval.
     if let host = place.site.hostName, allItemSources[source.id] !== source {

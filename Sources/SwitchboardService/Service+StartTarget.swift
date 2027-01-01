@@ -30,9 +30,11 @@ enum StartTarget {
   }
 }
 
-/// Where a start that passed the checks makes its worktree. The request names the checkout.
+/// Where a start that passed the checks makes its worktree.
 struct StartPlace {
   var site: any SessionSite
+  /// The checkout that the worktree starts from.
+  var checkout: String
   /// The folder of the new worktree.
   var folder: String
 }
@@ -61,20 +63,20 @@ extension Service {
     try requireBranchName(branch)
     switch target {
     case .mac(let path):
-      let (checkout, folder) = try worktreeCheckout(of: repository, path: path, branch: branch)
-      request.path = checkout
+      let place = try worktreeCheckout(of: repository, path: path, branch: branch)
+      request.path = place.checkout
       // `newSession` makes the same check, but only after the claim, which a takeover takes from its holder.
       let placed = request
       _ = try queue.sync { try codexFolderForNew(placed) }
-      return StartPlace(site: mac, folder: folder)
+      return place
     case .host(let host):
       let site = try sharedSite(ofHost: host, noun: noun)
       use = beginSiteUse(site)
       request.host = host
-      let (checkout, folder) = try worktreeCheckout(
+      let place = try worktreeCheckout(
         of: repository, branch: branch, group: request.group, onHost: host, at: site, noun: noun)
-      request.path = checkout
-      return StartPlace(site: site, folder: folder)
+      request.path = place.checkout
+      return place
     }
   }
 
@@ -87,13 +89,12 @@ extension Service {
     return try hostSite(host)
   }
 
-  /// The host's checkout that a new worktree on `branch` starts from, and the worktree's folder. It returns only when the host answered every
-  /// command on one connection, and the answers show a checkout of `repository` that has neither the branch nor its
-  /// worktree folder. The checks that need no answer from the host come first, because the wait for the site can start
-  /// a stopped devbox.
+  /// The place on the host of a new worktree on `branch`. It returns only when the host answered every command on one
+  /// connection, and the answers show a checkout of `repository` where `requireNewBranch` passes. The checks that need
+  /// no answer from the host come first, because the wait for the site can start a stopped devbox.
   private func worktreeCheckout(
     of repository: String?, branch: String, group: String?, onHost host: String, at site: RemoteSite, noun: String
-  ) throws -> (checkout: String, folder: String) {
+  ) throws -> StartPlace {
     guard let repository else {
       throw APIError("the \(noun) names no repository, so sbd can't find its checkout on \(host)")
     }
@@ -106,7 +107,9 @@ extension Service {
     try awaitSiteToStart(site)
     return try site.scoped("the checkout of \(repository)") { scope in
       let checkout = try hostCheckout(configured, of: repository, onHost: host, at: scope.site)
-      return (checkout, try requireNewBranch(branch, in: checkout, at: scope.site))
+      // The scope's site refuses every command once the link leaves its connection, so the place gets the host's own.
+      return StartPlace(
+        site: site, checkout: checkout, folder: try requireNewBranch(branch, in: checkout, at: scope.site))
     }
   }
 
