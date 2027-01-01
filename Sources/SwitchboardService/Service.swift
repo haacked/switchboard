@@ -590,9 +590,11 @@ public final class Service {
   /// leaves when its event is applied or the recording ends.
   var hostAsks: [HostAsk.Key: HostAsk] = [:]
   /// The cards that events from a host's spool opened before their hooks arrived, by session and event id. A restart of
-  /// sbd adds every open card of a host's event, because the store doesn't tell whether the hook arrived. Each one
-  /// leaves when its hook arrives, when its session is removed, or when sbd keeps another after it closed.
-  var spooledCards: [HostAsk.Key: Int64] = [:]
+  /// sbd adds every card of a host's event that was open before it, because the store doesn't tell whether the hook
+  /// arrived. Each one leaves when its hook arrives or when its session is removed. One that the restart did not remove
+  /// also leaves when sbd keeps another after it closed. One that the restart removed also leaves when the store
+  /// rejects an event of its session.
+  var spooledCards: [HostAsk.Key: SpooledCard] = [:]
   /// The order window of each new buffer in `hostEvents`. Only tests change it.
   var hostEventWindowMs = HostEventOrder.windowMs
   /// Runs after `handleHostRequest` authorizes a request and before the request runs, off the state queue. Only
@@ -835,7 +837,7 @@ public final class Service {
     var uncertain: [String: [WaitingMessage]] = [:]
     for session in try store.sessions() {
       let session = try upgraded(session)
-      let replay = try replayed(session)
+      let (replay, loggedCards) = try replayed(session)
       var e = Entry(session: session)
       e.facts = replay.facts
       e.pending = replay.pending.map { restored($0, session) }
@@ -846,7 +848,7 @@ public final class Service {
       // The store does not keep the time, and the reads from before the restart are gone.
       if session.host != nil, mayRunClaude(e) { e.jobsUnreadSince = nowMs() }
       entries[session.id] = e
-      try keepSpooledCardsAfterRestart(of: session)
+      try keepSpooledCardsAfterRestart(of: session, logged: loggedCards)
       holdUnfinishedDoneWorktree(session)
       if !replay.uncertain.isEmpty { uncertain[session.id] = replay.uncertain }
     }
@@ -993,7 +995,7 @@ public final class Service {
   ) throws -> Response {
     var request = sent
     do {
-      request = try attributed(sent, by: sender)
+      request = try attributed(sent, by: sender, origin: origin)
       let response = try notingInboxAct(request, sender: sender, caller: caller) {
         try perform(request, origin: origin, caller: caller, sender: sender, hookGone: hookGone)
       }
@@ -1093,7 +1095,7 @@ public final class Service {
     case "wait", "clear-wait", "resolve-wait":
       let wait = request.op == "wait" ? try? JSONCoding.convert(request.args, to: WaitRequest.self) : nil
       // A reply wait's Slack read can take minutes, so it runs before the state queue block.
-      let probe = try probeSlackThread(for: request, wait: wait, clientGone: hookGone)
+      let probe = try probeSlackThread(for: request, wait: wait, origin: origin, clientGone: hookGone)
       return try .success(
         prepared(request, origin: origin) {
           if let probe { try applySlackProbe(probe, clientGone: hookGone) }
@@ -1270,9 +1272,12 @@ public final class Service {
   /// Takes the steps that `request` needs before it acts, then runs `body`
   /// on the state queue.
   func prepared<T>(_ request: Request, origin: RequestOrigin, _ body: () throws -> T) throws -> T {
-    let hostRead = try readHost(for: request)
+    let hostRead = try readHost(for: request, origin: origin)
     if hostRead == nil, Service.settles.contains(request.op),
-      let id = try? queue.sync(execute: { try messaged(request) })
+      let id = try? queue.sync(execute: {
+        try requireOnHost(request, origin: origin)
+        return try messaged(request)
+      })
     {
       settle(id)
     }
@@ -1310,8 +1315,10 @@ public final class Service {
   }
 
   /// For a request from a host: throws unless each session that the request names is still on that host. A
-  /// session can leave the host, and another can take its id, between `HostScope.authorize` and the op, so each op
-  /// calls this in the state queue block that runs it. It runs on the state queue.
+  /// session can leave the host, and another can take its id, between `HostScope.authorize` and the op. After a
+  /// session's removal, `lookup` of its id can find another session by name or id prefix. So each state queue block
+  /// that looks up a session of the request, to act on it or to contact its host, calls this first. It runs on the
+  /// state queue.
   func requireOnHost(_ request: Request, origin: RequestOrigin) throws {
     guard case .remote(let key) = origin else { return }
     for id in HostScope.sessionIds(of: request) where entries[id]?.session.siteKey != key {
@@ -1335,10 +1342,12 @@ public final class Service {
   /// reads `.unknown`. Nor does an `open` on a hogli site whose link is not connected, which queues its start until the
   /// box runs. A `screen` reads no snapshot, so it only waits for the host and returns nil. It returns nil for any
   /// other request. The waits and the read together count as unanswered after `Config.hostReadSeconds`, and a reconcile
-  /// that already began runs on. It runs off the state queue.
-  private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
+  /// that already began runs on. A request that `requireOnHost` refuses throws before it contacts a host. It runs off
+  /// the state queue.
+  private func readHost(for request: Request, origin: RequestOrigin) throws -> (site: SiteKey, snapshot: Snapshot?)? {
     guard Service.needsHost.contains(request.op) else { return nil }
-    let found: (id: String, key: SiteKey)? = queue.sync {
+    let found: (id: String, key: SiteKey)? = try queue.sync {
+      try requireOnHost(request, origin: origin)
       guard let id = try? lookup(request.args), let key = entries[id]?.session.siteKey else { return nil }
       return (id, key)
     }
@@ -1819,6 +1828,8 @@ public final class Service {
       return try recordStored(id, kind, data)
     } catch {
       logLine("can't store \(kind) for \(id): \(error)")
+      // The log now lacks an event that the facts hold, so its replay can't show that a removed card is still open.
+      spooledCards = spooledCards.filter { $0.key.session != id || !$0.value.removedByRestart }
       var lost = Event(session: id, t: nowMs(), kind: kind, data: renamingReplies(id, kind, in: data))
       // The facts tell two rejected replies apart by their ids. The store gives no negative id.
       if let e = entries[id], SessionFacts.replyKinds.contains(kind) { lost.id = -Int64(e.events + 1) }
@@ -2209,18 +2220,19 @@ public final class Service {
     _ args: NewSession, origin: RequestOrigin = .mac, promptBy: PromptAuthor = .you,
     configure: (inout Session) -> Void = { _ in }
   ) throws -> SessionSummary {
-    let parentHost = queue.sync { host(ofParent: args.parent) }
-    if origin == .mac, args.host == nil, let parentHost {
+    let parent = try queue.sync { try parentOfNew(args.parent, origin: origin) }
+    if origin == .mac, args.host == nil, let parentHost = parent.host {
       throw APIError(
         "name --host \(parentHost) or --host local: a folder typed on this Mac is not a folder on \(parentHost)")
     }
     var args = args
-    args.host = try SessionHost.choose(named: args.host, parent: parentHost, origin: origin)
+    args.parent = parent.id
+    args.host = try SessionHost.choose(named: args.host, parent: parent.host, origin: origin)
     return try startSession(args, origin: origin, promptBy: promptBy, configure: configure)
   }
 
   /// Makes the session's folder and worktree off the state queue, then creates the session and launches claude.
-  /// `args.host` is a host of config.json, or nil for this Mac. `origin` is the machine that asked, which `create`
+  /// `args.host` is a host of config.json, or nil for this Mac. `args.parent` is an id from `parentOfNew`. `origin` is the machine that asked, which `create`
   /// checks the parent against.
   func startSession(
     _ args: NewSession, origin: RequestOrigin, promptBy: PromptAuthor = .you,
@@ -2301,7 +2313,11 @@ public final class Service {
     } else {
       let site = try remoteSite(key)
       if args.account?.isEmpty == false { throw Self.noAccount(on: host) }
-      try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host) }
+      try queue.sync {
+        // `create` checks the parent again, but a refusal there leaves the new worktree on the host.
+        try requireParentOnHost(args.parent, origin: origin)
+        try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: host)
+      }
       use = beginSiteUse(site)
       try awaitSiteToStart(site)
       args.path = try site.expand(args.path)
@@ -2332,10 +2348,10 @@ public final class Service {
   }
 
   /// A session with only the parent and the group of a new session, for the checks that run before its folder
-  /// exists. It runs on the state queue.
+  /// exists. `parent` is an exact id. It runs on the state queue.
   func probeSession(parent: String?, group: String?) throws -> Session {
     var probe = Session(id: "", name: "", cwd: "", branch: nil, claudeSessionId: "", model: nil, created: 0)
-    probe.parent = parent.flatMap { try? lookup(["session": .string($0)]) }
+    probe.parent = parent.flatMap { entries[$0]?.session.id }
     probe.group = try groupOfNew(group, parent: probe.parent)
     return probe
   }
@@ -2353,10 +2369,18 @@ public final class Service {
     )
   }
 
-  /// The host of the session that `parent` names, nil when it runs on this Mac or names no session.
-  /// It runs on the state queue.
-  func host(ofParent parent: String?) -> String? {
-    parent.flatMap { try? lookup(["session": .string($0)]) }.flatMap { entries[$0]?.session.host }
+  /// The id and the host of the session that a request names as the parent of a new one. `host` is nil for a session
+  /// on this Mac. Both are nil when `parent` names no single session, or this throws then when it is `required`. The
+  /// steps after this one take the id and find the parent by it alone. A second lookup of the name, or a lookup of the
+  /// id, could find another session after a rename or a removal. It runs on the state queue.
+  func parentOfNew(_ parent: String?, origin: RequestOrigin, required: Bool = false) throws -> (
+    id: String?, host: String?
+  ) {
+    try requireParentOnHost(parent, origin: origin)
+    guard let parent else { return (nil, nil) }
+    let found = Result { try lookup(["session": .string(parent)]) }
+    guard let id = required ? try found.get() : try? found.get() else { return (nil, nil) }
+    return (id, entries[id]?.session.host)
   }
 
   /// Gives a worktree that names no branch a free one at the site. Without a base, a branch that the remote has isn't
@@ -2384,6 +2408,14 @@ public final class Service {
     shortId(SessionID.prefix, taken: Set(entries.keys).union(removedNames.keys), using: &generator)
   }
 
+  /// For a new session that a host asked for: throws unless the parent that it names is still on that host, for the
+  /// reasons that `requireOnHost` gives. `parent` is an exact id, as `HostScope.authorize` returns it. It runs on the
+  /// state queue.
+  func requireParentOnHost(_ parent: String?, origin: RequestOrigin) throws {
+    guard case .remote(let key) = origin, let parent, entries[parent]?.session.siteKey != key else { return }
+    throw APIError("the parent \(parent) is not on \(key.host)")
+  }
+
   /// `configure` changes the session before its first launch. A session that host h asked for takes a parent only
   /// on h, which this checks in the state queue block that saves the record. A session with `box` gets its box's
   /// site and a queued start, and `beginBoxCreation` makes the box and its panes.
@@ -2397,10 +2429,8 @@ public final class Service {
       branch: folder.branch, claudeSessionId: UUID().uuidString.lowercased(), model: args.model,
       created: nowMs())
     session.repo = folder.repo
-    session.parent = args.parent.flatMap { try? lookup(["session": .string($0)]) }
-    if case .remote(let key) = origin, let parent = session.parent, entries[parent]?.session.siteKey != key {
-      throw APIError("the parent \(parent) is not on \(key.host)")
-    }
+    try requireParentOnHost(args.parent, origin: origin)
+    session.parent = args.parent.flatMap { entries[$0]?.session.id }
     session.group = try groupOfNew(args.group, parent: session.parent)
     session.setStartModes(
       auto: args.autoMode, plan: args.planMode, manual: args.manualMode, defaultAuto: defaultAutoMode)

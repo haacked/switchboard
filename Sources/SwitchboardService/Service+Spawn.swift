@@ -10,16 +10,16 @@ extension Service {
   /// `local` names this Mac. A follow-up starts on this Mac. A request from host h starts on h.
   func spawn(_ args: JSON, origin: RequestOrigin = .mac) throws -> SessionSummary {
     let spawn = try SpawnArgs(args)
-    if let wait = spawn.wait, let parent = spawn.parent {
-      _ = try queue.sync { try lookup(["session": .string(parent)]) }
-      guard AttentionState(rawValue: wait) != nil else {
-        throw APIError("wait is a state, one of \(AttentionState.allCases.map(\.rawValue).joined(separator: ", "))")
-      }
+    // A wait and a follow-up need the parent that the request names. Any other spawn goes on without it.
+    let parent = try queue.sync {
+      try parentOfNew(spawn.parent, origin: origin, required: spawn.wait != nil || spawn.followup)
+    }
+    if let wait = spawn.wait, spawn.parent != nil, AttentionState(rawValue: wait) == nil {
+      throw APIError("wait is a state, one of \(AttentionState.allCases.map(\.rawValue).joined(separator: ", "))")
     }
 
-    let parentHost = queue.sync { self.host(ofParent: spawn.parent) }
     // A follow-up starts on this Mac, so it takes no host from its parent.
-    let host = spawn.followup ? nil : try SessionHost.choose(named: spawn.host, parent: parentHost, origin: origin)
+    let host = spawn.followup ? nil : try SessionHost.choose(named: spawn.host, parent: parent.host, origin: origin)
     if let host, spawn.account != nil { throw Self.noAccount(on: host) }
     let checkout: String
     let named: String?
@@ -46,12 +46,14 @@ extension Service {
       let child = try startSession(
         NewSession(
           path: checkout, branch: spawn.branch, base: spawn.base, name: spawn.name, prompt: spawn.prompt,
-          model: spawn.model, parent: spawn.parent, account: spawn.account, group: spawn.group,
+          model: spawn.model, parent: parent.id, account: spawn.account, group: spawn.group,
           autoMode: spawn.autoMode, planMode: spawn.planMode, host: host), origin: origin,
         promptBy: Self.promptAuthor(args))
       guard let wait = spawn.wait, let parent = child.parent else { return child }
-      try queue.sync { try armSessionWait(holder: parent, target: child.id, state: wait) }
-      return queue.sync { summary(child.id, for: origin) }
+      return try queue.sync {
+        try armSessionWait(holder: parent, target: child.id, state: wait, origin: origin)
+        return summary(child.id, for: origin)
+      }
     }
     // A follow-up keeps only `owner/name`. `followup start` finds the checkout again from it.
     guard let repository = named ?? githubRepository(checkout, at: mac) else {
@@ -65,12 +67,12 @@ extension Service {
     if let autoMode = spawn.autoMode { add["autoMode"] = .bool(autoMode) }
     if let planMode = spawn.planMode { add["planMode"] = .bool(planMode) }
     for (key, value) in [
-      "title": spawn.name, "parent": spawn.parent, "model": spawn.model, "account": spawn.account,
+      "title": spawn.name, "parent": parent.id, "model": spawn.model, "account": spawn.account,
       "group": spawn.group,
     ] {
       if let value { add[key] = .string(value) }
     }
-    return try addFollowup(.object(add))
+    return try addFollowup(.object(add), exactParent: true)
   }
 
   /// The top folder of the checkout that `ref` names, and the `owner/name`

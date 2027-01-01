@@ -137,10 +137,20 @@ public enum SnapshotOutcome: Equatable, Sendable {
 
 public enum Snapshots {
   /// Brings the session's saved snapshot up to the end of its log, and saves
-  /// the result when it changed. It applies only the events after a valid
-  /// snapshot, and every event when there is none or it may be stale.
+  /// the result when it changed.
   @discardableResult
   public static func refresh(_ store: Store, _ session: Session, build: String) throws
+    -> (snapshot: SessionSnapshot, outcome: SnapshotOutcome)
+  {
+    let (snapshot, outcome) = try current(store, session, build: build)
+    if case .snapshot(0) = outcome { return (snapshot, outcome) }
+    try store.save(snapshot: JSONCoding.encode(snapshot), session: session.id)
+    return (snapshot, outcome)
+  }
+
+  /// The session's saved snapshot at the end of its log. It applies only the events after a valid
+  /// snapshot, and every event when there is none or it may be stale. It only reads the store.
+  public static func current(_ store: Store, _ session: Session, build: String) throws
     -> (snapshot: SessionSnapshot, outcome: SnapshotOutcome)
   {
     var snapshot = SessionSnapshot(build: build, session: session, replay: SessionReplay())
@@ -156,8 +166,6 @@ public enum Snapshots {
       snapshot.replay = .replaying(events, session: session)
       outcome = .replay(why.reason, events: events.count)
     }
-    if case .snapshot(0) = outcome { return (snapshot, outcome) }
-    try store.save(snapshot: JSONCoding.encode(snapshot), session: session.id)
     return (snapshot, outcome)
   }
 
