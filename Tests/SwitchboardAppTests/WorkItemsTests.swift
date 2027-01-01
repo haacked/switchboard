@@ -2943,6 +2943,171 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
   }
 #endif
 
+// MARK: - A sign-out
+
+/// The next sign-in of a source can be another person's, whose tracker can have an item with the same id.
+@MainActor
+@Suite struct WorkItemSignOutTests {
+  nonisolated private static let run = SourceDescriptor.Action(id: "run", title: "Run", hasResult: true)
+  nonisolated private static let task = "https://tickets.example.com/tasks/1"
+  nonisolated private static let idle = SignInProgress(signedIn: false, waiting: false)
+  nonisolated private static let ana = WorkItemHolder(name: "Ana Reed", claimId: "C-ANA")
+
+  nonisolated private static func detail(_ body: String) -> WorkItemDetail {
+    WorkItemDetail(item: item("A"), body: body)
+  }
+
+  /// What sbd answered about an item before the sign-out.
+  enum Held: String, CaseIterable, Sendable {
+    case actionResult, actionError, detail, detailError, holder, startError
+
+    var state: WorkItemState {
+      var state = WorkItemState()
+      switch self {
+      case .actionResult:
+        state.actionResults = ["run": WorkItemActionResult(url: WorkItemSignOutTests.task, problem: "No agent is free")]
+      case .actionError: state.actionError = "the ticket is closed"
+      case .detail: state.detail = WorkItemSignOutTests.detail("theirs")
+      case .detailError: state.detailError = "no ticket A"
+      case .holder: state.heldBy = WorkItemSignOutTests.ana
+      case .startError: state.startError = "Ana Reed holds the ticket"
+      }
+      return state
+    }
+  }
+
+  /// A source that needs settings keeps the result of an action, which stops a second run of it.
+  @Test(
+    arguments: Held.allCases,
+    [.needsSignIn, .needsSettings, .ready, .needsApproval, .failed("no answer")] as [SourceDescriptor.State])
+  func onlyASourceThatNeedsASignInForgetsWhatSbdSaidAboutItsItems(
+    _ held: Held, _ state: SourceDescriptor.State
+  ) {
+    let model = itemsModel([item("A")])
+    let other = WorkItemKey(source: "other", id: "A")
+    model.work.items[item("A").key] = held.state
+    model.work.items[other] = held.state
+    model.work.kept["fixture"] = item("A")
+
+    model.apply(itemSources: [source(state: state, signIn: Self.idle), source("other")])
+
+    let forgets = state == .needsSignIn
+    #expect((model.work.items[item("A").key] == nil) == forgets)
+    #expect((model.work.kept["fixture"] == nil) == forgets)
+    #expect((model.work.lists[openPage] == nil) == forgets)
+    #expect(model.work.items[other] != nil)
+    if forgets {
+      var fixture = source()
+      fixture.actions = [Self.run]
+      model.apply(itemSources: [fixture, source("other")])
+      #expect(model.offersItemAction(Self.run, on: item("A")))
+      #expect(model.itemHolder(item("A")) == nil)
+    }
+  }
+
+  /// The request that is on its way to sbd when the source needs a sign-in.
+  enum InFlight: String, CaseIterable, Sendable {
+    case action = "items-do"
+    case read = "item"
+    case start = "items-start"
+    case clone = "issues-clone"
+    case refresh = "items-refresh"
+  }
+
+  /// sbd answers the first `request` only after the next person signed in and opened the item with the same id.
+  @Test(arguments: InFlight.allCases, [false, true])
+  func anAnswerFromBeforeASignOutChangesNothing(_ request: InFlight, _ fails: Bool) async throws {
+    let model = itemsModel([item("A")])
+    var fixture = source(links: .init(takesOver: true))
+    fixture.actions = [Self.run]
+    model.apply(itemSources: [fixture])
+    let gate = DispatchSemaphore(value: 0)
+    let (sent, firsts, answered) = (SentRequests(), Counter(), Counter())
+    let theirs = try JSON(encoding: Self.detail("theirs"))
+    let ours = try JSON(encoding: Self.detail("ours"))
+    let held = try JSON(encoding: ItemStart(heldBy: Self.ana))
+    let theirList = try JSON(encoding: list([item("B")]))
+    let refreshed = try JSON(encoding: list([item("A")]))
+    model.send = { op, args in
+      sent.append(op, args)
+      let isFirst = op == request.rawValue && firsts.increment() == 1
+      if isFirst { gate.wait() }
+      defer { if isFirst { answered.increment() } }
+      if isFirst, fails { throw Refusal(description: "the ticket is closed") }
+      switch op {
+      case "item": return isFirst ? theirs : ours
+      case "items-do": return ["url": .string(Self.task), "problem": "No agent is free"]
+      case "items-start": return held
+      case "issues-clone": return ["path": "/tmp/ledger"]
+      case "items-refresh": return isFirst ? theirList : refreshed
+      default: return .null
+      }
+    }
+    switch request {
+    case .action: model.runItemAction(Self.run, on: item("A"))
+    case .read: model.loadItem(item("A"))
+    case .start: model.startItem(item("A"))
+    case .clone: model.cloneAndStartItem(item("A"))
+    case .refresh: model.refreshItems("fixture", olderThan: 0)
+    }
+    await sent.wait(for: request.rawValue)
+    try #require(sent.ops.contains(request.rawValue))
+
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+    model.apply(itemSources: [fixture])
+    model.loadItem(item("A"))
+    await settle { model.itemState(item("A")).detail?.body == "ours" }
+    let later = { sent.ops.filter { ["item", "items-start"].contains($0) } }
+    let before = later()
+    gate.signal()
+    await settle { answered.value == 1 }
+    try await Task.sleep(for: .milliseconds(200))
+
+    #expect(later() == before)
+
+    let state = model.itemState(item("A"))
+    #expect(state.detail?.body == "ours")
+    #expect(state.actionResults.isEmpty)
+    #expect(state.heldBy == nil)
+    #expect(state.actionError == nil && state.startError == nil && state.detailError == nil)
+    #expect(model.offersItemAction(Self.run, on: item("A")))
+    #expect(!model.work.lists.values.contains { $0.items.contains { $0.id == "B" } })
+    #expect(model.work.refusals["fixture"] == nil)
+  }
+
+  /// The app has nothing stored for the source yet, so only the change of the source's state tells it to drop the
+  /// answer.
+  @Test(arguments: [false, true])
+  func aFirstRefreshFromBeforeASignOutStoresNothing(_ fails: Bool) async throws {
+    let model = offlineModel()
+    model.apply(itemSources: [source()])
+    let gate = DispatchSemaphore(value: 0)
+    let (sent, answered) = (SentRequests(), Counter())
+    let theirList = try JSON(encoding: list([item("B")]))
+    model.send = { op, args in
+      sent.append(op, args)
+      guard op == "items-refresh" else { return .null }
+      gate.wait()
+      defer { answered.increment() }
+      if fails { throw Refusal(description: "the tracker is down") }
+      return theirList
+    }
+    model.refreshItems("fixture", olderThan: 0)
+    await sent.wait(for: "items-refresh")
+    try #require(model.work.items.isEmpty && model.work.lists.isEmpty && model.work.kept.isEmpty)
+
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+    model.apply(itemSources: [source()])
+    gate.signal()
+    await settle { answered.value == 1 }
+    try await Task.sleep(for: .milliseconds(200))
+
+    #expect(model.work.lists.isEmpty)
+    #expect(model.work.refusals["fixture"] == nil)
+    #expect(!model.isRefreshingItems("fixture"))
+  }
+}
+
 @Suite struct SessionHeaderItemTests {
   private func link(_ url: String?) -> SessionInfo.Fact? {
     var s = needsItem("s1")

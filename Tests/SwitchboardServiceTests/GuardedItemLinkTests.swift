@@ -35,6 +35,13 @@ import os
       }
       return try answer(step, count)
     }
+
+    /// What a read of the holder after a refused start answers.
+    let holderRead = OSAllocatedUnfairLock<(@Sendable () -> WorkItemHolder?)?>(initialState: nil)
+
+    func holder(afterRefusedStartOf link: ItemLink, _ pass: LinkPass) -> WorkItemHolder? {
+      holderRead.withLock { $0 }?()
+    }
   }
 
   private struct Bench {
@@ -179,6 +186,39 @@ import os
 
       let created = try #require(try b.stored()?.createdMs)
       #expect(created >= before)
+    }
+  }
+
+  /// A stop of sbd during the read of the holder would leave a record. Its reconcile would take the claim of the user's
+  /// other Switchboard for its own and end it.
+  @Test(arguments: [(true, true), (true, false), (false, true)])
+  func aRefusedStartDeletesItsRecordBeforeItReadsTheHolder(_ readsHolder: Bool, _ isHeld: Bool) throws {
+    let other = try Self.link("ending", guarded: true, token: nil)
+    let ana = WorkItemHolder(name: "Ana Reed", claimId: "C-ANA")
+    try withLink(
+      other, answer: { _, _ in throw LinkRefused(underlying: APIError("taken"), readsHolder: readsHolder) }
+    ) { b in
+      b.settle()
+      var link = try Self.link("starting", guarded: true, token: nil)
+      link.took = nil
+      let recordsAtTheRead = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+      b.source.holderRead.withLock {
+        $0 = { [unowned service = b.service] in
+          let stored = try? service.queue.sync { try service.store.link(source: Self.tickets, item: "T-1") }
+          recordsAtTheRead.withLock { $0.append(stored != nil) }
+          return isHeld ? ana : nil
+        }
+      }
+
+      let begun = try b.links.begin(
+        link, takeover: nil, pass: LinkPass(), make: { throw APIError("no session") }, failed: { error, _ in error })
+
+      let holder: WorkItemHolder? = if case .heldBy(let holder) = begun { holder } else { nil }
+      #expect(holder == (readsHolder && isHeld ? ana : nil))
+      if case .started = begun { Issue.record("the refused start made a session") }
+      #expect(recordsAtTheRead.withLock { $0 } == (readsHolder ? [false] : []))
+      let stored = try b.stored()
+      #expect(stored == nil)
     }
   }
 

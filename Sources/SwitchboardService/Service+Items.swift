@@ -221,6 +221,13 @@ extension Service {
     }
   }
 
+  /// How many guarded links sbd holds for the source, or nil without one. A removal of the extension ends their claims
+  /// first, whatever its manifest says now. It runs off the state queue.
+  func guardedLinks(of source: String) -> Int? {
+    let count = (try? queue.sync { try store.links(source: source).count(where: \.isGuarded) }) ?? 0
+    return count > 0 ? count : nil
+  }
+
   /// Settles the links of every source except Self-driving, whose own timer does that. It runs on the state queue.
   func settleItemLinks() {
     logFailure("can't read the links of the work items") {

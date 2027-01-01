@@ -3605,14 +3605,33 @@ public final class Service {
   /// scope's machine refuses each command once one got no answer. `release` gets the scope's site. Then
   /// `forgetRemoved` forgets the session. For the job, `forgetRemoved` also stores a removal notice for a branch or
   /// remote branch that stayed. `stopRefusal` goes to `stopAndCheckAgain`. A removal that keeps the worktree then runs
-  /// `sweepLeftovers`, unless `caller` is nil because sbd doesn't know which processes sent the request. It runs off
-  /// the state queue.
+  /// `sweepLeftovers`, unless `caller` is nil because sbd doesn't know which processes sent the request. For a session
+  /// with an item, it then waits for sbd's try to end the session's guarded claim. It runs off the state queue.
   func removeAtSite(
     _ id: String, worktree: Bool, branch: Bool, remoteBranch: Bool, resolving: Set<String>, caller: Set<Int>?,
     stopRefusal: ((Entry) -> NotIdleError?)? = nil, by runner: RemovalRunner,
     release: (RemovalSubject, ReleaseTargets, any SessionSite) throws -> ReleasedFiles
   ) throws -> ReleasedFiles {
     let entry = try removalEntry(id, resolving: resolving, for: runner)
+    let released = try removeAtSite(
+      entry, worktree: worktree, branch: branch, remoteBranch: remoteBranch, resolving: resolving, caller: caller,
+      stopRefusal: stopRefusal, by: runner, release: release)
+    // The removal answers after the tracker answers the release of the session's claim, whichever way the session went.
+    if entry.session.item != nil {
+      logFailure("can't wait for the end of \(entry.session.mention)'s claim") {
+        try waitForGuardedReleases(of: [id])
+      }
+    }
+    return released
+  }
+
+  /// The phases of `removeAtSite` for the session of `entry`, without the wait for the end of its claim.
+  private func removeAtSite(
+    _ entry: RemovalSubject, worktree: Bool, branch: Bool, remoteBranch: Bool, resolving: Set<String>,
+    caller: Set<Int>?,
+    stopRefusal: ((Entry) -> NotIdleError?)?, by runner: RemovalRunner,
+    release: (RemovalSubject, ReleaseTargets, any SessionSite) throws -> ReleasedFiles
+  ) throws -> ReleasedFiles {
     let keptBox: String?
     switch try removeBox(entry, resolving: resolving, for: runner, worktree: worktree) {
     case .removed(let released): return released
@@ -3646,13 +3665,8 @@ public final class Service {
       try forgetRemoved(
         entry.session, released, resolving: resolving, for: runner, withWorktree: worktree, notice: notice, at: site)
       if let kept { sweepLeftovers(of: entry.session, kept) }
-      // The removal answers after the tracker answers the release of the session's claim.
+      // The removal answers after PostHog answers the release of the session's claim.
       if entry.session.selfDrivingReport != nil { selfDrivingLinks?.waitForQueue() }
-      if entry.session.item != nil {
-        logFailure("can't wait for the end of \(entry.session.mention)'s claim") {
-          try waitForGuardedReleases(of: [id])
-        }
-      }
       return released
     }
   }

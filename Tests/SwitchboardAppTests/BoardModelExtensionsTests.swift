@@ -1543,18 +1543,36 @@ private func withFile(_ data: Data?, _ body: (URL) async throws -> Void) async t
     }
   }
 
-  /// sbd ends the claims of a guarded link before the removal, so the items don't stay as they are.
-  @Test func theConfirmationSaysThatClaimsAreReleasedFirst() async throws {
-    var info = SampleExtension.info()
-    info.permissions?.guarded = true
+  /// sbd ends the claims of the guarded links that it holds before the removal, whatever the manifest says now. An
+  /// update can change `guarded` after a start.
+  @Test(
+    arguments: [true, false].flatMap { guards in
+      ([nil, 0, 1, 3] as [Int?]).flatMap { claims in [true, false].map { (guards, claims, $0) } }
+    })
+  func theConfirmationSaysThatClaimsAreReleasedFirstOnlyWhileSbdHoldsOne(
+    _ manifestGuards: Bool, _ claims: Int?, _ hasSource: Bool
+  ) async throws {
+    var info = SampleExtension.info(enabled: hasSource)
+    info.permissions?.guarded = manifestGuards ? true : nil
+    info.claims = claims
     let bench = Bench(installed: [info])
     await bench.loaded()
+    if hasSource {
+      bench.model.apply(itemSources: [
+        SourceDescriptor(
+          id: SampleExtension.id, title: "Tickets", symbol: "tray", kind: .extension,
+          views: [.init(id: "open", title: "Open")], links: .init(takesOver: true, waiting: 1))
+      ])
+    }
 
     bench.askToRemove()
     let message = try #require(bench.removal).message
 
-    #expect(message.contains("first releases their claims"), "\(message)")
-    #expect(!message.contains("stay as they are"), "\(message)")
+    let releases = (claims ?? 0) > 0
+    #expect(message.contains("first releases their claims") == releases, "\(message)")
+    #expect(message.contains("stay as they are") == !releases, "\(message)")
+    // The links that an unguarded manifest makes can wait, and the removal drops them.
+    #expect(message.contains("The removal drops these updates") == !manifestGuards, "\(message)")
   }
 
   /// sbd fails before it changes anything, or after the removal because the folder stays. The row follows what sbd

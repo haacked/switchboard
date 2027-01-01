@@ -750,11 +750,11 @@ private let bothReports = [builtInId: "REPORT", extensionId: "REPORT"]
     b.fake.setHolder(taken, graceClaim)
     let there = try b.started(taken, Self.takeover(graceClaimId).merging(Instance.onDevbox) { $1 })
     #expect(there.host == Instance.hogliHostName)
+    b.fake.setHolder(onMini, graceClaim)
+    #expect(try b.started(onMini, Self.takeover(graceClaimId).merging(["host": "mini"]) { $1 }).host == "mini")
     #expect(
-      b.fake.claimCalls(.takeover).map(\.args) == [
-        ["id": .string(taken), "takeover": true, "takeover_claim_id": .string(graceClaimId)]
-      ])
-    #expect(try b.started(onMini, ["host": "mini"]).host == "mini")
+      b.fake.claimCalls(.takeover).map(\.args)
+        == [taken, onMini].map { ["id": .string($0), "takeover": true, "takeover_claim_id": .string(graceClaimId)] })
 
     try b.sbd.sb("rm", ours.id)
     try b.sbd.waitFor("the release", timeout: 30) { b.fake.holder(of: extensionId) == nil }

@@ -417,6 +417,19 @@ private let minute: Int64 = 60_000
     #expect(tickets.claim("T-1") == mate)
     for id in ["T-2", "T-3", "T-4"] { #expect(tickets.claim(id) == otherMac, "\(id)") }
 
+    // sbd stops during the read that names the holder. Its record is gone by then, so the next sbd ends nothing.
+    tickets.next("T-6", .loses(otherMac))
+    b.fake.answerNext(tool: "read_ticket", [nil, .stall])
+    let cutOff = try b.backgroundStart("T-6")
+    try b.sbd.waitFor("the read after the refusal", timeout: 30) { tickets.calls("read_ticket", "T-6").count == 2 }
+    #expect(try record(b, "T-6") == nil)
+    b.sbd.killSbd()
+    _ = try cutOff.finish(within: 30)
+    try b.sbd.startSbd()
+    try b.passWaits()
+    #expect(!tickets.log.contains { $0.hasPrefix("drop_ticket") }, "\(tickets.log)")
+    #expect(tickets.claim("T-6") == otherMac)
+
     // A proxy can answer 503 after the tool ran, whatever its text says.
     b.fake.answerNext(tool: "take_ticket", [.http(status: 503, body: "The ticket \(Self.conflict).")])
     #expect(b.startFailure("T-5") != "no error")
@@ -1245,5 +1258,27 @@ private let minute: Int64 = 60_000
     try b.sbd.sb("rm", kept.id)
     try b.sbd.waitFor("the record of T-3 to go", timeout: 30) { try record(b, "T-3") == nil }
     try expectEnded(b, tickets, "T-3", with: ["C-3"])
+  }
+
+  /// sbd forgets a stopped session of a host that config.json no longer lists without a word to the host. It still ends
+  /// the session's claim, and sb answers after the server answers the end.
+  @Test func theRemovalOfASessionOnAnUnlistedHostWaitsForTheEndOfItsLink() throws {
+    let b = try ExtensionBench(devbox: Instance.coderWorkspace("running"), rows: Self.rows)
+    let tickets = GuardedTickets()
+    defer { tickets.releaseEnds() }
+    tickets.serve(on: b.fake)
+    try b.add(GuardedTickets.manifest())
+    let s = try b.started("T-1", onDevbox)
+    try b.sbd.stop(s.id)
+    try b.sbd.restart(setting: "hosts", to: [:])
+    tickets.holdEnds()
+
+    let rm = try BackgroundSb(b.sbd, ["rm", s.id])
+    try b.sbd.waitFor("the end of T-1", timeout: 30) { !tickets.ends("T-1").isEmpty }
+    #expect(!rm.exits(within: 2), "sb rm answered before the server answered the end")
+    tickets.releaseEnds()
+    let removed = try rm.finish(within: 60)
+    #expect(removed.status == 0, "\(text(removed))")
+    try expectEnded(b, tickets, "T-1", with: ["C-1"])
   }
 }

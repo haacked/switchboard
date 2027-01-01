@@ -69,8 +69,8 @@ struct TextValue: Equatable, Sendable {
     return (isList ? JSON.array(sources.map(\.json)) : sources[0].json).text
   }
 
-  /// Whether the manifest writes a text itself, which can hold settings.
-  var hasTemplate: Bool { sources.contains { if case .template = $0 { true } else { false } } }
+  /// Whether the manifest writes a part of the text itself: a template, or a join with its separator.
+  var writesText: Bool { sources.contains { if case .path = $0 { false } else { true } } }
 
   private var plainPath: JSONPath? {
     if !isList, case .path(let path) = sources[0] { path } else { nil }

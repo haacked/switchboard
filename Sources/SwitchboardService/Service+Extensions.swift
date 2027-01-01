@@ -13,6 +13,7 @@ extension Service {
         encoding: extensions.infos().map { info in
           var info = info
           info.updateAvailable = info.source.flatMap { marketplaces.hasUpdate(info.id, from: $0) }
+          info.claims = guardedLinks(of: info.id)
           return info
         })
     }

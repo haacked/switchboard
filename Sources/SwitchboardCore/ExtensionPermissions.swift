@@ -126,7 +126,7 @@ extension ExtensionManifest {
     }
     let defaults = settings.reduce(into: [:]) { $0[$1.key] = $1.defaultValue }
     let itemTexts = ["item.url": item.url, "item.repo": item.repo]
-      .compactMapValues { $0?.hasTemplate == true ? $0?.text : nil }
+      .compactMapValues { $0?.writesText == true ? $0?.text : nil }
       .filter { linkSources?.values[$0.key] == nil }
     return ExtensionPermissions(
       server: server.url.absoluteString, keyHeader: server.apiKey?.header, reads: reads,

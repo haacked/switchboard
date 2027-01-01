@@ -173,7 +173,12 @@ final class ItemLinks: @unchecked Sendable {
     } catch let error where link.took == true {
       throw APIError("\(error). \(releaseFailedStart(&link))")
     } catch let refusal as LinkRefused {
+      // A stop of sbd during the read would leave a record whose reconcile takes another Switchboard's claim for its
+      // own. The record therefore goes first.
       try delete(link)
+      if refusal.readsHolder, let holder = setup.current()?.holder(afterRefusedStartOf: link, pass) {
+        return .heldBy(holder)
+      }
       return .refused(refusal.underlying)
     } catch let unknown as LinkUnknown where !link.isGuarded {
       // Only the item of a guarded link says later whether the call ran.

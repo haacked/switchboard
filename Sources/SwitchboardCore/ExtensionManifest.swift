@@ -284,11 +284,18 @@ extension ExtensionManifest {
   /// `values` can be a link's own, from before an update gave an optional setting its default. The start then sent no
   /// such header, so the later calls leave it out too.
   public func headers(isRead: Bool, _ values: [String: String]) throws -> [String: String] {
+    try filled(requests.headers.merging(isRead ? requests.readHeaders : [:], uniquingKeysWith: { $1 }), values)
+  }
+
+  /// `server.headers` and `server.readHeaders`, each filled in as `headers(isRead:_:)` does, for the record of a start.
+  public func startHeaders(_ values: [String: String]) throws -> (all: [String: String], reads: [String: String]) {
+    (try filled(requests.headers, values), try filled(requests.readHeaders, values))
+  }
+
+  private func filled(_ templates: [String: String], _ values: [String: String]) throws -> [String: String] {
     let required = Set(settings.filter { !$0.optional }.map { "setting.\($0.key)" })
     var filled: [String: String] = [:]
-    for (name, template) in requests.headers.merging(isRead ? requests.readHeaders : [:], uniquingKeysWith: { $1 })
-      .sorted(by: { $0.key < $1.key })
-    {
+    for (name, template) in templates.sorted(by: { $0.key < $1.key }) {
       let missing = ManifestTemplate.placeholders(in: template).filter { values[$0] == nil }
       if let setting = missing.intersection(required).min() {
         throw APIError("the header \(name) needs {\(setting)}, which has no value")

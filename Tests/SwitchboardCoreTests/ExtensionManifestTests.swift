@@ -1571,6 +1571,68 @@ enum TemplatePlace: String, CaseIterable, Sendable {
     #expect(lines.contains { $0.contains("item.repo") && $0.contains("acme/other") }, "\(lines)")
   }
 
+  /// One value of an item's link or repository, and the same value with one of its parts changed.
+  struct WrittenText: Sendable, CustomTestStringConvertible {
+    let name: String
+    /// `url` or `repo`.
+    var place = "url"
+    let value: JSON
+    let changed: JSON
+    /// Whether the manifest writes the changed part itself, so the approval holds it.
+    let isWritten: Bool
+
+    var testDescription: String { "\(name) of item.\(place)" }
+
+    init(_ name: String, _ value: JSON, _ changed: JSON, isWritten: Bool) {
+      self.name = name
+      self.value = value
+      self.changed = changed
+      self.isWritten = isWritten
+    }
+
+    func at(_ place: String) -> WrittenText {
+      var row = self
+      row.place = place
+      return row
+    }
+  }
+
+  static let writtenTexts: [WrittenText] = {
+    let join: JSON = ["join": ["$.scheme", "$.path"], "with": "://one.example/"]
+    let moved = join.replacing(["with"], with: "://two.example/")
+    let text: JSON = ["text": "https://one.example/{item.id}"]
+    let other: JSON = ["text": "https://two.example/{item.id}"]
+    let rows: [WrittenText] = [
+      .init("a path", "$.link", "$.parent.link", isWritten: false),
+      .init("one of two paths", ["$.link", "$.web"], ["$.link", "$.parent.link"], isWritten: false),
+      .init("the separator of a join", join, moved, isWritten: true),
+      .init("a path of a join", join, join.replacing(["join", 1], with: "$.key"), isWritten: true),
+      .init("a join in place of a path", "$.link", join, isWritten: true),
+      .init("the separator of a join after a path", ["$.link", join], ["$.link", moved], isWritten: true),
+      .init("a text", text, other, isWritten: true),
+      .init("a text after a path", ["$.link", text], ["$.link", other], isWritten: true),
+    ]
+    return ["url", "repo"].flatMap { place in rows.map { $0.at(place) } }
+  }()
+
+  /// A link that reads the place holds the whole value in `linkSources`, so every change of it counts there.
+  @Test(
+    arguments: writtenTexts,
+    [
+      Named("without a link", fullManifest), Named("with a link that reads neither", using("pr.url")),
+      Named("with a link that reads item.url", using("item.url")),
+      Named("with a link that reads item.repo", using("item.repo")),
+    ])
+  func theHashHoldsEachPartOfAnItemsLinkAndRepositoryThatTheManifestWrites(
+    _ row: WrittenText, _ base: Named<JSON>
+  ) throws {
+    let old = base.value.replacing(["item", .key(row.place)], with: row.value)
+    let new = base.value.replacing(["item", .key(row.place)], with: row.changed)
+    let isRead = base.testDescription.hasSuffix("item.\(row.place)")
+
+    #expect((try hash(new) != hash(old)) == (row.isWritten || isRead))
+  }
+
   @Test func theHashStaysForAnotherLayoutOfTheSameFile() throws {
     let members = try #require(fullManifest.object).sorted { $0.key > $1.key }
       .map { "\(JSON.string($0.key).text): \($0.value.text)" }

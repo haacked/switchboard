@@ -14,6 +14,9 @@ protocol ItemLinkSource: AnyObject, Sendable {
   func markAfterStart(_ link: ItemLink, _ pass: LinkPass) -> String?
   /// Reads the source's list again without waiting, because sbd changed an item.
   func refreshLater()
+  /// Who holds the item whose start the tracker refused with `LinkRefused.readsHolder`, or nil when a read doesn't say.
+  /// The engine asks after it deleted the start's record.
+  func holder(afterRefusedStartOf link: ItemLink, _ pass: LinkPass) -> WorkItemHolder?
 }
 
 /// Something that lists work items and says how a session on one starts. sbd calls every method but `sessions` off the
@@ -100,6 +103,8 @@ enum LinkOutcome: Equatable {
 /// it.
 struct LinkRefused: Error, CustomStringConvertible {
   var underlying: any Error
+  /// Whether someone else's claim made the tracker refuse a start, so a read of the item names the holder.
+  var readsHolder = false
   var description: String { "\(underlying)" }
 }
 
@@ -143,6 +148,8 @@ extension ItemLinkSource {
   func markAfterStart(_ link: ItemLink, _ pass: LinkPass) -> String? { nil }
 
   func refreshLater() {}
+
+  func holder(afterRefusedStartOf link: ItemLink, _ pass: LinkPass) -> WorkItemHolder? { nil }
 }
 
 extension WorkItemSource {

@@ -813,6 +813,46 @@ import os
     #expect(values("x-region", [now]) == ["north"])
   }
 
+  /// An approved update changes a constant header, adds one, and drops the header of reads. The calls of the claim
+  /// still go where the start's headers sent them. A record from before sbd saved the headers gets the manifest's.
+  /// Only a give-back reads the item, and only a session with a PR tells the tracker about one.
+  @Test(arguments: [true, false], [true, false])
+  func theCallsAfterAnUpdateSendTheHeadersThatTheStartSaved(_ isSaved: Bool, _ hasPR: Bool) throws {
+    let b = try ExtensionBench(github: try FakeGitHub())
+    let before = b.server(["headers": ["X-Mode": "cli"], "readHeaders": ["X-Read-Only": "true"]])
+    try b.add(b.withLink.merging(["server": before]) { $1 })
+    let s = try linked(b)
+    #expect(try b.records().first?["headers"] == ["X-Mode": "cli"])
+    #expect(try b.records().first?["readHeaders"] == ["X-Read-Only": "true"])
+    if !isSaved {
+      let update = try b.sbd.sqlite("UPDATE item_links SET json = json_remove(json, '$.headers', '$.readHeaders')")
+      try #require(update.status == 0, "\(text(update))")
+    }
+    let readsOfTheStart = b.fake.connections(calling: "read_ticket").count
+    try b.add(b.withLink.merging(["server": b.server(["headers": ["X-Mode": "app", "X-New": "1"]])]) { $1 })
+
+    if hasPR {
+      try b.givePR(s)
+      try b.sbd.waitFor("the call about the PR") { b.calls("add_ticket_link").count == 1 }
+    }
+    try b.sbd.sb("rm", s.id)
+    try b.waitForNoRecord()
+
+    func values(_ header: String, _ sessions: [[HTTPMessage]]) -> Set<String?> {
+      Set(sessions.joined().map { $0.headers[header] })
+    }
+    let reads = hasPR ? [] : Array(b.fake.connections(calling: "read_ticket").dropFirst(readsOfTheStart))
+    let link = b.fake.connections(calling: "add_ticket_link")
+    let end = b.fake.connections(calling: hasPR ? "set_ticket_phase" : "drop_ticket")
+    try #require(reads.isEmpty == hasPR && link.count == (hasPR ? 1 : 0) && end.count == 1)
+    for (call, sessions) in [("a read", reads), ("the PR", link), ("the end", end)] where !sessions.isEmpty {
+      #expect(values("x-mode", sessions) == [isSaved ? "cli" : "app"], "\(call)")
+      #expect(values("x-new", sessions) == [isSaved ? nil : "1"], "\(call)")
+    }
+    if !hasPR { #expect(values("x-read-only", reads) == [isSaved ? "true" : nil]) }
+    #expect(values("x-read-only", link + end) == [nil])
+  }
+
   /// An approved update adds a header. The start stored no value for its setting, or one with a letter outside ASCII.
   /// The user has a good value now, but the item can be in the place that the start's value names.
   @Test(arguments: ["no value", "another letter"])

@@ -49,7 +49,8 @@ struct WorkItemState {
   /// Whether an action that needs the item's state failed after the last successful read of the detail. The action can
   /// have run, so the detail doesn't say what the state allows now.
   var isUnsure = false
-  /// What each action with a result started, by the action's id. It stays until the app quits.
+  /// What each action with a result started, by the action's id. It stays until the app quits or the source needs a
+  /// sign-in.
   var actionResults: [String: WorkItemActionResult] = [:]
 }
 
@@ -99,6 +100,9 @@ struct WorkItemsState {
 
   /// The sources as sbd last listed them, each with a title and a symbol that the app can draw.
   var sources: [SourceDescriptor] = []
+  /// How often the app forgot the `items` of each source. An answer that was on its way before the last time is about
+  /// another sign-in, so it changes nothing.
+  var forgotten: [String: Int] = [:]
   var lists: [Page: WorkItemList] = [:]
   /// Why the last poll of each list failed.
   var readErrors: [Page: String] = [:]
@@ -397,14 +401,29 @@ extension BoardModel {
     }
   }
 
-  /// Drops the items that sbd read for a source that now needs a sign-in, because the next one can be another person's.
-  /// Without this, `apply(itemList:)` would show them again until the first read of the new sign-in.
+  /// Drops the items that sbd read for a source that now needs a sign-in, and what it answered about each of them,
+  /// because the next sign-in can be another person's. Without this, `apply(itemList:)` would show the items again
+  /// until the first read of the new sign-in.
   private func forgetItemsWithoutASignIn(_ sources: [SourceDescriptor]) {
-    let signedOut = Set(sources.filter { $0.state == .needsSignIn }.map(\.id))
-    for source in work.kept.keys where signedOut.contains(source) { work.kept[source] = nil }
-    for (page, list) in work.lists where signedOut.contains(page.source) && list.polledAt != nil {
-      work.lists[page] = nil
+    for source in sources where source.state == .needsSignIn {
+      let id = source.id
+      let pages = work.lists.filter { $0.key.source == id && $0.value.polledAt != nil }.keys
+      let hasItems = work.items.keys.contains { $0.source == id }
+      let isNew = itemSource(id)?.state != .needsSignIn
+      // A request that is on its way has nothing stored yet, so the change of the state counts too.
+      guard isNew || hasItems || work.kept[id] != nil || !pages.isEmpty else { continue }
+      work.kept[id] = nil
+      if hasItems { work.items = work.items.filter { $0.key.source != id } }
+      for page in pages { work.lists[page] = nil }
+      work.forgotten[id, default: 0] += 1
     }
+  }
+
+  /// A check that the app hasn't forgotten the source's items since this call. An answer that fails it is about an
+  /// earlier sign-in.
+  private func remembersItems(of source: String) -> () -> Bool {
+    let forgotten = work.forgotten[source]
+    return { self.work.forgotten[source] == forgotten }
   }
 
   // MARK: The list
@@ -508,11 +527,15 @@ extension BoardModel {
   func refreshItems(_ source: String, olderThan seconds: Int) {
     let args: [String: JSON] = ["source": .string(source), "maxAgeSeconds": .number(Double(seconds))]
     let askedAt = nowMs()
-    let refused = { (why: String) in self.work.refusals[source] = .init(text: why, askedAt: askedAt) }
+    let isRemembered = remembersItems(of: source)
+    let refused = { (why: String) in
+      if isRemembered() { self.work.refusals[source] = .init(text: why, askedAt: askedAt) }
+    }
     work.refreshes[source, default: 0] += 1
     perform(
       "items-refresh", args, on: itemWork,
       then: { reply in
+        guard isRemembered() else { return }
         guard let list = try? JSONCoding.convert(reply, to: WorkItemList.self) else {
           return refused("sbd's answer to the refresh is not a list of items")
         }
@@ -572,6 +595,7 @@ extension BoardModel {
     work.items[key, default: WorkItemState()].reads = read
     work.items[key]?.reading = item
     work.items[key]?.isStale = false
+    let forgotten = work.forgotten[key.source]
     let send = send
     itemWork.async {
       let result = Result {
@@ -579,7 +603,8 @@ extension BoardModel {
           try send("item", ["source": .string(key.source), "id": .string(key.id)]), to: WorkItemDetail.self)
       }
       Task { @MainActor in
-        guard var state = self.work.items[key], state.reads == read else { return }
+        guard self.work.forgotten[key.source] == forgotten, var state = self.work.items[key], state.reads == read
+        else { return }
         state.reading = nil
         switch result {
         case .success(let detail):
@@ -671,7 +696,9 @@ extension BoardModel {
       work.focus[key.source] = key.id
       work.kept[key.source] = item.asTracked
     }
+    let isRemembered = remembersItems(of: key.source)
     let failed = { (why: String) in
+      guard isRemembered() else { return }
       self.work.items[key]?.actionError = why
       guard action.needsDetail == true else { return }
       self.work.items[key]?.isUnsure = true
@@ -682,6 +709,7 @@ extension BoardModel {
     perform(
       "items-do", ["source": .string(key.source), "id": .string(key.id), "action": .string(action.id)], on: itemWork,
       then: { reply in
+        guard isRemembered() else { return }
         if action.hasResult == true {
           guard let result = try? JSONCoding.convert(reply, to: WorkItemActionResult.self),
             URL(httpsOnly: result.url) != nil
@@ -693,7 +721,7 @@ extension BoardModel {
         if self.currentItem(of: key.source)?.key != key { self.readItem(item) }
       },
       failed: { failed("\($0)") },
-      finally: { self.work.items[key]?.runningAction = nil })
+      finally: { if isRemembered() { self.work.items[key]?.runningAction = nil } })
   }
 
   // MARK: Start
@@ -801,10 +829,13 @@ extension BoardModel {
     guard canStart(item, from: takeover), let repo = item.repo else { return }
     let preset = itemState(item).startPreset ?? startPreset(for: item)
     beginStart(item, preset, takeover)
+    let isRemembered = remembersItems(of: item.source)
     perform(
       "issues-clone", ["repo": .string(repo)], on: itemWork,
-      then: { self.sendStart(item, preset, on: .mac(folder: $0["path"]?.string), takeover: takeover) },
-      failed: { self.endStart(item, error: "\($0)") })
+      then: {
+        if isRemembered() { self.sendStart(item, preset, on: .mac(folder: $0["path"]?.string), takeover: takeover) }
+      },
+      failed: { if isRemembered() { self.endStart(item, error: "\($0)") } })
   }
 
   /// Marks the item as starting and keeps it current.
@@ -826,8 +857,10 @@ extension BoardModel {
   private func sendStart(_ item: WorkItem, _ preset: IssuePreset?, on target: StartTarget, takeover: WorkItemHolder?) {
     let key = item.key
     work.items[key]?.startTarget = target
+    let isRemembered = remembersItems(of: key.source)
     // The start can have changed the item before it failed.
     let failed = { (why: String) in
+      guard isRemembered() else { return }
       if !target.isDevbox { self.work.items[key]?.startTarget = nil }
       self.endStart(item, error: why)
       self.readItem(item)
@@ -846,6 +879,7 @@ extension BoardModel {
     perform(
       "items-start", args, on: itemWork,
       then: { reply in
+        guard isRemembered() else { return }
         let answer = try? JSONCoding.convert(reply, to: ItemStart.self)
         if let session = answer?.started {
           self.markWorked(key, by: session.id)

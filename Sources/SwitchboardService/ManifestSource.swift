@@ -128,7 +128,16 @@ final class ManifestSource: WorkItemSource {
   /// read, because the server can have run the tool.
   func connected<T>(isRead: Bool, _ values: [String: String], _ body: (@escaping Ask) throws -> T) throws -> T {
     try requireUsable()
-    let headers = try manifest.headers(isRead: isRead, values)
+    return try open(isRead: isRead, headers: try manifest.headers(isRead: isRead, values), body)
+  }
+
+  /// `connected(isRead:_:_:)` with headers that are filled in already, which a link saved at its start.
+  func connected<T>(isRead: Bool, headers: [String: String], _ body: (@escaping Ask) throws -> T) throws -> T {
+    try requireUsable()
+    return try open(isRead: isRead, headers: headers, body)
+  }
+
+  private func open<T>(isRead: Bool, headers: [String: String], _ body: (@escaping Ask) throws -> T) throws -> T {
     let signsIn = manifest.server.oauth != nil
     var isRetry = false
     while true {
@@ -139,7 +148,8 @@ final class ManifestSource: WorkItemSource {
         let connection = try MCPConnection(
           over: MCPHTTPTransport(
             url: manifest.server.url,
-            headers: headers.merging(header.map { [$0.name: $0.value] } ?? [:]) { $1 }, secret: header?.secret ?? "",
+            headers: Self.sent(headers, credential: header.map { ($0.name, $0.value) }),
+            secret: header?.secret ?? "",
             sendsVersion: true, transport: signsIn ? MCPHTTPTransport.isolated : MCPHTTPTransport.live),
           params: manifest.requests.clientName.map(MCPClient.initializeParams(clientName:))
             ?? MCPClient.initializeParams)
@@ -155,6 +165,15 @@ final class ManifestSource: WorkItemSource {
         isRetry = true
       }
     }
+  }
+
+  /// The headers of a request. The credential's header replaces one of the same name in any case, because a link's
+  /// saved headers can be from a manifest that used the name for something else.
+  static func sent(_ headers: [String: String], credential: (name: String, value: String)?) -> [String: String] {
+    guard let credential else { return headers }
+    var sent = headers.filter { $0.key.lowercased() != credential.name.lowercased() }
+    sent[credential.name] = credential.value
+    return sent
   }
 
   private func answer(_ tool: String, _ args: JSON, over connection: MCPConnection) throws -> JSON {

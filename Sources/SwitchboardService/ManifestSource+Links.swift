@@ -36,6 +36,7 @@ extension ManifestSource {
       source: manifest.id, itemId: item.id, server: manifest.server.url.absoluteString, state: .starting,
       createdMs: nil)
     link.values = values
+    (link.headers, link.readHeaders) = try manifest.startHeaders(values)
     if manifest.link?.isGuarded == true {
       link.guarded = true
       link.takenFrom = takeover?.claimId
@@ -127,8 +128,9 @@ extension ManifestSource {
     try requireUnblocked(for: link, pass)
     let changed = APIError("\(manifest.name) changed during the start")
     let isClaim = Self.isClaim(link)
-    // sbd ends the link as a guarded one, so its claim has to come from a manifest that guards it.
-    if isClaim, manifest.link?.isGuarded != true { throw changed }
+    // sbd ends the link as its record says. Its first call therefore has to come from a manifest that guards it the
+    // same way.
+    if link.took != true, link.isGuarded != (manifest.link?.isGuarded == true) { throw changed }
     guard let at else {
       if link.took == true || link.isGuarded { throw changed }
       return .done()
@@ -197,24 +199,29 @@ extension ManifestSource {
     }
   }
 
-  /// The holder whose claim made the server refuse sbd's. After a definite refusal no claim of sbd's can land, so that is
-  /// whoever holds the item, and without one this throws `LinkRefused`, which drops the record. After any other error,
-  /// sbd's claim can be there or still land, so this throws `LinkUnknown` unless someone else holds the item.
+  /// The holder whose claim made the server refuse sbd's. After a definite refusal no claim of sbd's can land, so this
+  /// throws `LinkRefused` before any read, and the engine asks `holder(afterRefusedStartOf:_:)` once the record is gone.
+  /// After any other error, sbd's claim can be there or still land, so this throws `LinkUnknown` unless someone else
+  /// holds the item.
   private func holder(after refusal: ToolRefusal, _ link: ItemLink, _ pass: LinkPass) throws -> WorkItemHolder {
     let said = refusal.said
+    if refusal.isDefinite { throw LinkRefused(underlying: said, readsHolder: true) }
     do {
-      let claim = try readClaim(link, pass)
-      if refusal.isDefinite {
-        if case .held(let held) = claim { return held.holder }
-      } else if case .notSbds(let holder?) = link.verdict(on: claim, .start) {
-        return holder
-      }
+      if case .notSbds(let holder?) = link.verdict(on: try readClaim(link, pass), .start) { return holder }
     } catch {
       logLine("\(manifest.id): sbd can't read item \(link.itemId) after its refused start: \(error)")
     }
-    if refusal.isDefinite { throw LinkRefused(underlying: said) }
     throw LinkUnknown(
       underlying: APIError("\(said). sbd started no session. If its claim is there or still lands, sbd releases it"))
+  }
+
+  func holder(afterRefusedStartOf link: ItemLink, _ pass: LinkPass) -> WorkItemHolder? {
+    do {
+      if case .held(let held) = try readClaim(link, pass) { return held.holder }
+    } catch {
+      logLine("\(manifest.id): sbd can't read item \(link.itemId) after its refused start: \(error)")
+    }
+    return nil
   }
 
   /// Reads the item and decides with `ItemLink.verdict`. While the item shows no claim of sbd's, a record whose claim
@@ -320,21 +327,26 @@ extension ManifestSource {
     return now.merging(link.values ?? [:]) { $1 }
   }
 
-  /// Every tool call of a link goes through here. `body` makes the call with `ask`. The extension can change while an
-  /// earlier call or the handshake runs, so `ask` checks right before the call that this source is still the current one.
-  ///
-  /// The headers can name where the server keeps the item, such as a project, so only the link's own values fill them
-  /// in. It throws `LinkBlocked` when they can't fill in every header of a read and of a write.
-  private func answer(
-    _ tool: String, _ args: JSON, of link: ItemLink, isRead: Bool, _ body: (() throws -> JSON) throws -> JSON
-  ) throws -> JSON {
+  /// The headers of a call of the link, without the credential's. They can name where the server keeps the item, such
+  /// as a project, so the link sends the ones that its start saved. A record without saved headers gets the manifest's
+  /// of now, filled in with the link's own values. It throws `LinkBlocked` when those values can't fill in every header
+  /// that the manifest has now for a read and for a write, also for a link with saved headers.
+  func headers(of link: ItemLink, isRead: Bool) throws -> [String: String] {
     let values = link.values ?? [:]
     do {
-      _ = try manifest.headers(isRead: true, values)
+      let now = try manifest.headers(isRead: true, values)
+      return try link.savedHeaders(isRead: isRead) ?? (isRead ? now : manifest.headers(isRead: false, values))
     } catch {
       throw LinkBlocked(why: "\(error). The headers get only values from the start, so sbd sends nothing")
     }
-    return try connected(isRead: isRead, values) { ask in
+  }
+
+  /// Every tool call of a link goes through here. `body` makes the call with `ask`. The extension can change while an
+  /// earlier call or the handshake runs, so `ask` checks right before the call that this source is still the current one.
+  private func answer(
+    _ tool: String, _ args: JSON, of link: ItemLink, isRead: Bool, _ body: (() throws -> JSON) throws -> JSON
+  ) throws -> JSON {
+    try connected(isRead: isRead, headers: try headers(of: link, isRead: isRead)) { ask in
       try body {
         try requireCurrent()
         return try ask(tool, args)

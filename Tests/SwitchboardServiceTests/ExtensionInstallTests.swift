@@ -1655,3 +1655,41 @@ private final class InstallBench {
     #expect(Service.unplacedOps.isDisjoint(with: Self.ops))
   }
 }
+
+// MARK: - The claims that a removal ends
+
+/// `extensions` counts the guarded links that sbd holds, because a removal ends their claims whatever the manifest says
+/// now.
+@Suite struct ExtensionClaimCountTests {
+  struct Row: Sendable, CustomTestStringConvertible {
+    let testDescription: String
+    /// Whether each stored link of the extension is guarded.
+    let links: [Bool]
+    /// Whether another source has a guarded link.
+    var hasOther = false
+    let claims: Int?
+  }
+
+  static let rows: [Row] = [
+    .init(testDescription: "no link", links: [], claims: nil),
+    .init(testDescription: "a link that isn't guarded", links: [false], claims: nil),
+    .init(testDescription: "a guarded link", links: [true], claims: 1),
+    .init(testDescription: "two guarded links and another one", links: [true, false, true], claims: 2),
+    .init(testDescription: "a guarded link of another source", links: [], hasOther: true, claims: nil),
+  ]
+
+  @Test(arguments: rows) func theListCountsTheGuardedLinksOfEachExtension(_ row: Row) throws {
+    let b = try InstallBench()
+    try b.add(Sample.bytes())
+    func save(_ source: String, _ item: String, guarded: Bool) throws {
+      var link = ItemLink(
+        source: source, itemId: item, server: "https://mcp.example.com/mcp", state: .held, createdMs: 1)
+      if guarded { link.guarded = true }
+      try b.service.queue.sync { try b.service.store.save(link: link) }
+    }
+    for (i, guarded) in row.links.enumerated() { try save(Sample.id, "T-\(i)", guarded: guarded) }
+    if row.hasOther { try save("acme.other", "T-9", guarded: true) }
+
+    #expect(try b.info().claims == row.claims)
+  }
+}
