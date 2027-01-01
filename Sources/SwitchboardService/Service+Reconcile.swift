@@ -123,7 +123,8 @@ extension Service {
     let drop = BoxShim.drop(cut, digest: digest)
     // sbd names the lines before the cut, because after a cut with no answer the next read of the spool can lack them.
     if !cut.setAside.isEmpty {
-      logLine(Service.setAsideNote(cut.setAside.map { parsed.lines[$0] }, host: key.folder))
+      let numbers = Set(cut.setAside)
+      logLine(Service.setAsideNote(parsed.lines.filter { numbers.contains($0.number) }, host: key.folder))
     }
     // An unanswered cut throws here. The cut may then have run, which the next reconcile finds out.
     let r = try site.confirmed("the spool cut") { machine in

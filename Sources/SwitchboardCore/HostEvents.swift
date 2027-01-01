@@ -64,6 +64,8 @@ public struct SpoolLine: Equatable, Sendable {
   public var payload: JSON
   /// Where the line is in the file, with its newline.
   public var bytes: Range<Int>
+  /// The line's zero-based number in the file, which counts the lines that are not spool lines.
+  public var number: Int
 }
 
 /// What the spool cut does with a line.
@@ -95,14 +97,16 @@ public enum Spool {
     var lines: [SpoolLine] = []
     var firstUnreadable: Int?
     var start = 0
+    var number = 0
     while let end = bytes[start...].firstIndex(of: UInt8(ascii: "\n")) {
       let range = start..<(end + 1)
-      if let line = line(bytes[start..<end], at: range) {
+      if let line = line(bytes[start..<end], at: range, number: number) {
         lines.append(line)
       } else if firstUnreadable == nil {
         firstUnreadable = start
       }
       start = end + 1
+      number += 1
     }
     return (lines, firstUnreadable, start)
   }
@@ -112,13 +116,13 @@ public enum Spool {
   /// before a line that is not a spool line, and before a last line that has no newline yet.
   public static func cut(_ lines: [SpoolLine], fate: (SpoolLine) -> SpoolLineFate) -> SpoolCut {
     var cut = SpoolCut()
-    for (number, line) in lines.enumerated() {
+    for line in lines {
       // `lines` leaves out a line that is not a spool line, so a line that starts later than the cut's end follows
-      // one. Within the cut, a line's place in `lines` is therefore its number in the file.
+      // one.
       guard line.bytes.lowerBound == cut.length else { return cut }
       switch fate(line) {
       case .stay: return cut
-      case .setAside: cut.setAside.append(number)
+      case .setAside: cut.setAside.append(line.number)
       case .remove: break
       }
       cut.length = line.bytes.upperBound
@@ -126,13 +130,13 @@ public enum Spool {
     return cut
   }
 
-  private static func line(_ bytes: ArraySlice<UInt8>, at range: Range<Int>) -> SpoolLine? {
+  private static func line(_ bytes: ArraySlice<UInt8>, at range: Range<Int>, number: Int) -> SpoolLine? {
     guard let text = String(bytes: bytes, encoding: .utf8),
       let json = JSON.parse(text), let fields = json.object, fields["v"] == .number(Double(version)),
       let id = fields["id"]?.string.flatMap(HostEventID.init), let session = fields["session"]?.string,
       let payload = fields["payload"], payload.object != nil
     else { return nil }
-    return SpoolLine(id: id, session: session, payload: payload, bytes: range)
+    return SpoolLine(id: id, session: session, payload: payload, bytes: range, number: number)
   }
 }
 
