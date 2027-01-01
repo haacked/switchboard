@@ -92,8 +92,10 @@ extension Service {
   /// `author` is who wrote the prompt, which the queued message's `sent` event records.
   /// With `launchTakesPrompt` false, claude starts without the prompt and gets it as a queued message. When that start
   /// fails, this throws and queues nothing.
+  /// `beforeQueueing` runs just before the live cap queues the start. When it throws, this throws and queues nothing.
   func launch(
-    _ id: String, prompt: String?, by author: MessageAuthor = .you, from: String? = nil, trigger: LaunchTrigger
+    _ id: String, prompt: String?, by author: MessageAuthor = .you, from: String? = nil, trigger: LaunchTrigger,
+    beforeQueueing: () throws -> Void = {}
   ) throws {
     if prompt != nil, author == .claude { try refuseOnOperatorChat(id, Self.operatorChatSendRefusal) }
     if entries[id]?.session.reclaim != nil {
@@ -117,6 +119,7 @@ extension Service {
       return
     }
     _ = try requireStartable(id)
+    try beforeQueueing()
     queueStart(id, trigger: trigger)
     if let prompt, !prompt.isEmpty { try queueMessage(id, prompt, by: author, from: from) }
     // The user's message starts a stopped Operator chat ahead of the queued starts, as opening a session does.
