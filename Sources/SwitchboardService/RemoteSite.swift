@@ -505,8 +505,9 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   static let firstPromptFile = "first-prompt"
 
   /// The line of a remote session's `claude.sh` that creates `firstPromptFile` before claude gets the first prompt. When
-  /// it can't, the shell exits and claude doesn't run, so a missing file shows that claude never got the prompt. It
-  /// runs in the shells that `launcherPreamble` names. `command` skips an alias of a login shell.
+  /// it can't, the shell exits and claude doesn't run, so a missing file shows that claude never got the prompt. The
+  /// exception is a host that lost power before the file reached its disk. The line runs in the shells that
+  /// `launcherPreamble` names. `command` skips an alias of a login shell.
   static let firstPromptLine = #"""
     command touch "$SB_HOME/sessions/$SB_SESSION_ID/\#(firstPromptFile)" || exit 1
 

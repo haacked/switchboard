@@ -567,6 +567,28 @@ private func withStartBench(_ body: (StartBench) throws -> Void) throws {
     }
   }
 
+  /// Claude gets the prompt and ends with the host's tmux while the repeat reads the host's panes, so the read shows no
+  /// pane.
+  @Test(.timeLimit(.minutes(2)))
+  func aRepeatIsRefusedWhenClaudeGotThePromptDuringItsRead() throws {
+    try withStartBench { b in
+      let made = try b.failStart(at: .claude)
+      let file = "\(b.facts.folder)/sessions/\(made)/\(RemoteSite.firstPromptFile)"
+      try #require(!FileManager.default.fileExists(atPath: file))
+      try b.holdPaneReads()
+      defer { b.releasePaneReads() }
+
+      let again = RunningNew(b.service, b.args())
+      try #require(waitUntil(seconds: 40) { b.aPaneReadWaits }, "the repeat did not read the panes")
+      try #require(FileManager.default.createFile(atPath: file, contents: nil))
+      b.releasePaneReads()
+
+      let error = try failure(try #require(again.answer(within: 40)))
+      #expect(error.contains(made) && error.contains("may have had the first prompt"), "\(error)")
+      #expect(b.claudeStarts() == 1)
+    }
+  }
+
   @Test(.timeLimit(.minutes(2)))
   func aRepeatWhoseCheckForTheFirstPromptGotNoAnswerStartsNothing() throws {
     try withStartBench { b in
