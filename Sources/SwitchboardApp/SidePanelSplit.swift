@@ -110,12 +110,10 @@ struct SidePanelSplit<Content: View>: View {
     .overlay {
       ZStack(alignment: .trailing) {
         if isOpen {
-          SidePanelKeysView(model: model, session: id, focusContent: focusContent)
-            .frame(maxWidth: SidePanel.widthOver)
-            .transition(.identity)
           HStack(spacing: 0) {
             Divider().surfaceLine()
-            SidePanelView(session: session)
+            SidePanelView(
+              session: session, keys: SidePanelKeysView(model: model, session: id, focusContent: focusContent))
           }
           .frame(maxWidth: SidePanel.widthOver)
           .contentShape(Rectangle())
@@ -135,7 +133,7 @@ struct SidePanelSplit<Content: View>: View {
   }
 }
 
-private struct SidePanelKeysView: NSViewRepresentable {
+struct SidePanelKeysView: NSViewRepresentable {
   let model: BoardModel
   let session: String
   let focusContent: () -> Void
@@ -150,8 +148,8 @@ private struct SidePanelKeysView: NSViewRepresentable {
   }
 }
 
-/// Lies under the side panel while the panel is over the content. It closes the panel on Escape and returns the keyboard
-/// focus.
+/// Closes the side panel that is over the content on Escape, and returns the keyboard focus. It lies in the panel's
+/// scrolled content, so its enclosing scroll view holds the panel's fields and none of the content's.
 final class SidePanelKeys: NSView {
   weak var model: BoardModel?
   var session = ""
@@ -207,8 +205,7 @@ final class SidePanelKeys: NSView {
   /// Moves the keyboard focus from the panel to the terminal that had it before, else to the content.
   func returnFocus() {
     guard let window, let holder = window.firstResponder as? NSView, !(holder is TerminalView),
-      let marker = window.contentView?.firstDescendant(SidePanelMarker.self),
-      let panel = marker.enclosingScrollView, holder.isDescendant(of: panel)
+      let panel = enclosingScrollView, holder.isDescendant(of: panel)
     else { return }
     if let terminal, terminal.window === window {
       window.makeFirstResponder(terminal)
@@ -216,13 +213,4 @@ final class SidePanelKeys: NSView {
       focusContent()
     }
   }
-}
-
-/// Lies in the side panel's scrolled content. The scroll view around this view holds the panel's fields and none of the
-/// content's. SwiftUI doesn't put those fields under `SidePanelKeys`.
-final class SidePanelMarker: NSView {}
-
-struct SidePanelMarkerView: NSViewRepresentable {
-  func makeNSView(context: Context) -> SidePanelMarker { SidePanelMarker() }
-  func updateNSView(_ view: SidePanelMarker, context: Context) {}
 }

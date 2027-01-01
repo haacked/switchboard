@@ -94,9 +94,8 @@ struct SessionStrips: View {
 struct SessionView: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
-  /// False in the Inbox, whose detail draws the header above this view.
-  var showsHeader = true
-  /// The Inbox's own setting for the side panel beside the content. Nil in the session's own view.
+  /// The Inbox's own setting for the side panel beside the content. Nil in the session's own view. The Inbox's detail
+  /// draws the header above this view.
   var inboxShowsPanel: Binding<Bool>?
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
@@ -210,6 +209,8 @@ struct SessionView: View {
     .sheet(item: $ui.removal) { removeSheet($0) }
     .referenceRepo(session)
   }
+
+  private var showsHeader: Bool { inboxShowsPanel == nil }
 
   private var showsPanelBeside: Binding<Bool> { inboxShowsPanel ?? $sessionShowsPanel }
 

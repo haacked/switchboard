@@ -73,12 +73,13 @@ extension SidePanel.Section {
 
 @MainActor
 @Suite struct SidePanelSections {
-  private func elements(_ session: SessionSummary) -> [HostedElement] {
+  private func hosted(_ session: SessionSummary) -> HostedView {
     HostedView(
       SidePanelView(session: session).environmentObject(offlineModel()).frame(height: 600)
-        .accessibilityElement(children: .contain).accessibilityLabel("panel")
-    ).elements
+        .accessibilityElement(children: .contain).accessibilityLabel("panel"))
   }
+
+  private func elements(_ session: SessionSummary) -> [HostedElement] { hosted(session).elements }
 
   @Test(arguments: SidePanel.Section.allCases)
   func aSectionWithContentShowsAlone(_ section: SidePanel.Section) {
@@ -114,11 +115,8 @@ extension SidePanel.Section {
     var session = waitingSession([], markedDone: true)
     if waits { SidePanel.Section.waits.fill(&session) }
     if schedules { SidePanel.Section.schedules.fill(&session) }
-    let hosted = HostedView(
-      SidePanelView(session: session).environmentObject(offlineModel()).frame(height: 600)
-        .accessibilityElement(children: .contain).accessibilityLabel("panel"))
 
-    #expect(hosted.staticTexts(SidePanelDoneCaption.text).count == 1)
+    #expect(hosted(session).staticTexts(SidePanelDoneCaption.text).count == 1)
   }
 
   @Test func aPanelWithoutASectionShowsOneLine() {
@@ -354,10 +352,8 @@ private final class Stage {
 }
 
 @MainActor
-private func escape(
-  _ type: NSEvent.EventType = .keyDown, _ flags: NSEvent.ModifierFlags = [], in window: NSWindow
-) throws -> NSEvent {
-  try #require(NSEvent.key(type, "\u{1B}", code: TerminalWake.escapeCode, flags: flags, in: window))
+private func escape(isRepeat: Bool = false, in window: NSWindow) throws -> NSEvent {
+  try #require(NSEvent.key(.keyDown, "\u{1B}", code: TerminalWake.escapeCode, isRepeat: isRepeat, in: window))
 }
 
 @MainActor
@@ -659,18 +655,13 @@ private func withStage(
   @Test func theRepeatsOfThePressThatClosedThePanelStayFromTheContent() async throws {
     try await withStage(.session) { stage in
       try await stage.openOver()
-      func press(isRepeat: Bool) throws -> NSEvent {
-        try #require(
-          NSEvent.key(.keyDown, "\u{1B}", code: TerminalWake.escapeCode, isRepeat: isRepeat, in: stage.window))
-      }
-
       // Every window shares the record of the last press, so no `await` lets another test press Escape in between.
-      #expect(SidePanelKeys.closesPanel(try press(isRepeat: false)))
+      #expect(SidePanelKeys.closesPanel(try escape(in: stage.window)))
       #expect(stage.model.openSidePanel == nil)
-      #expect(SidePanelKeys.closesPanel(try press(isRepeat: true)))
+      #expect(SidePanelKeys.closesPanel(try escape(isRepeat: true, in: stage.window)))
 
-      #expect(!SidePanelKeys.closesPanel(try press(isRepeat: false)))
-      #expect(!SidePanelKeys.closesPanel(try press(isRepeat: true)))
+      #expect(!SidePanelKeys.closesPanel(try escape(in: stage.window)))
+      #expect(!SidePanelKeys.closesPanel(try escape(isRepeat: true, in: stage.window)))
     }
   }
 }
@@ -679,7 +670,7 @@ private func withStage(
 @Suite struct SidePanelFocus {
   /// The panel's "Add a note" field.
   private func noteField(_ stage: Stage) throws -> NSTextField {
-    let panel = try #require(stage.window.contentView?.firstDescendant(SidePanelMarker.self)?.enclosingScrollView)
+    let panel = try #require(stage.window.contentView?.firstDescendant(SidePanelKeys.self)?.enclosingScrollView)
     return try #require(panel.firstDescendant(NSTextField.self, where: \.isEditable))
   }
 

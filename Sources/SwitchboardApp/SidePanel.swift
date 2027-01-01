@@ -85,6 +85,8 @@ extension SideColumn {
 struct SidePanelView: View {
   @Environment(\.sessionNames) private var names
   let session: SessionSummary
+  /// Set while the panel is over the content.
+  var keys: SidePanelKeysView?
 
   var body: some View {
     let panel = SidePanel(session)
@@ -100,7 +102,7 @@ struct SidePanelView: View {
       }
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .background(SidePanelMarkerView())
+      .background(keys)
     }
     .frame(maxHeight: .infinity, alignment: .top)
     .appSurface(Surface.detail)

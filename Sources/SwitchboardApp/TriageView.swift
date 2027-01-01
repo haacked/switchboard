@@ -34,7 +34,7 @@ struct TriageDetail: View {
     VStack(spacing: 0) {
       SessionHeader(session: session, placement: pane == .terminal ? .inboxTerminal : .inboxCard)
       if pane == .terminal {
-        SessionView(session: session, showsHeader: false, inboxShowsPanel: $showsPanelBeside)
+        SessionView(session: session, inboxShowsPanel: $showsPanelBeside)
       } else {
         Divider()
         SidePanelSplit(

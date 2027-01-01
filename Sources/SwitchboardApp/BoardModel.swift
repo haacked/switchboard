@@ -228,7 +228,7 @@ final class BoardModel: ObservableObject {
   @Published var terminalFocus: String?
   /// The session whose side panel is open over its content. A panel beside the content has a stored setting instead.
   @Published var openSidePanel: String?
-  /// The view under the open panel. It returns the keyboard focus when the panel closes.
+  /// The view in the open panel that returns the keyboard focus when the panel closes.
   weak var sidePanelKeys: SidePanelKeys?
   /// The session whose session view shows, in the detail column or beside the Inbox. The toolbar leaves out Import
   /// Sessions while one shows, so that the session's own items fit at 1024 pt.
