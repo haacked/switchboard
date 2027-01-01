@@ -622,6 +622,13 @@ private let m2Requests: [(op: String, args: [String: JSON])] = [
   ("wait", ["session": "m1", "kind": "session", "target": "m2", "state": "idle"]),
 ]
 
+/// Requests from a run in another session of mini that name `m2` as their sender.
+private let claimedM2Requests: [(op: String, args: [String: JSON])] = [
+  ("send", ["session": "m1", "text": "hello", "from": "m2"]),
+  ("resume", ["session": "m1", "message": "go on", "from": "m2"]),
+  ("link-add", ["session": "m1", "url": "https://example.com/doc", "caller": "m2"]),
+]
+
 /// What a lookup of a removed session's id finds: a local session that took the id, or a session on mini whose name is
 /// that id or whose id starts with it.
 private enum Lookalike: CaseIterable, Sendable {
@@ -1167,6 +1174,85 @@ private func ids(_ answer: Response) -> [String] {
     }
   }
 
+  /// The child can be removed after `create` too. `armSessionWait` then refuses a wait on whatever a lookup of the
+  /// child's id finds. A local session with that id is the target for this Mac, so only a host's row names it.
+  @Test(
+    .timeLimit(.minutes(2)),
+    arguments: [
+      (false, nil), (false, .named), (false, .idPrefix),
+      (true, nil), (true, .named), (true, .idPrefix), (true, .localWithTheId),
+    ] as [(Bool, Lookalike?)])
+  private func aSpawnsWaitIsNotArmedOnALookalikeOfItsChild(fromHost: Bool, lookalike: Lookalike?) throws {
+    try withReadySessions { service, _, _ in
+      Self.replace(["m2"], with: lookalike?.session(of: "m2"), in: service)
+      let before = try service.scopeState()
+
+      do {
+        try onQueue(service) {
+          try service.armSessionWait(
+            holder: "m1", target: "m2", state: "done", origin: fromHost ? .remote(.host("mini")) : .mac)
+        }
+        Issue.record("a child that is gone got a wait")
+      } catch {
+        #expect("\(error)".contains("no session m2"), "\(error)")
+      }
+
+      #expect(try service.scopeState() == before)
+    }
+  }
+
+  @Test(.timeLimit(.minutes(2)), arguments: [false, true])
+  func aSpawnsWaitIsArmedOnItsChild(fromHost: Bool) throws {
+    try withReadySessions { service, _, _ in
+      try onQueue(service) {
+        try service.armSessionWait(
+          holder: "m1", target: "m2", state: "done", origin: fromHost ? .remote(.host("mini")) : .mac)
+      }
+
+      let waits = service.queue.sync { service.entries["m1"]?.session.waits ?? [] }
+      #expect(waits.map(\.session?.id) == ["m2"])
+    }
+  }
+
+  /// `spawn` reads the checkout on the host before it starts the session, so it checks the parent before that read.
+  @Test(.timeLimit(.minutes(2)), arguments: ["new", "spawn"], [nil] + Lookalike.allCases.map(Optional.some))
+  private func aNewSessionWhoseParentWasRemovedAfterTheCheckContactsNoHost(op: String, lookalike: Lookalike?) throws {
+    try withSessions { service in
+      var args = PlannedScope.baseArgs(op)
+      args["parent"] = "m1"
+      let afterRemoval = Self.afterTheCheck(in: service, remove: ["m1", "o1"], add: lookalike?.session(of: "m1"))
+
+      let answer = service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")))
+
+      #expect(!answer.ok)
+      #expect(answer.error?.contains("the parent m1 is not on mini") == true, "\(answer.error ?? "")")
+      let before = try afterRemoval()
+      #expect(try service.scopeState() == before)
+      expectLinksDisconnected(service)
+    }
+  }
+
+  /// A run in a session whose name is `m2`, or whose id starts with it, names `m2` as its sender. Once `m2` is
+  /// removed, a lookup of `m2` finds the run's own session.
+  @Test(.timeLimit(.minutes(2)), arguments: claimedM2Requests, [Lookalike.named, .idPrefix])
+  private func aRequestWhoseNamedSenderWasRemovedAfterTheCheckNeverRunsAsALookalike(
+    request: (op: String, args: [String: JSON]), lookalike: Lookalike
+  ) throws {
+    try withReadySessions { service, _, _ in
+      let sender = lookalike.session(of: "m2")
+      Self.replace([], with: sender, in: service)
+      let afterRemoval = Self.afterTheCheck(in: service, remove: ["m2"], add: nil)
+
+      let answer = try Self.answerToM2Request(request.op, request.args, in: service, placedIn: sender.id)
+      settle(service)
+
+      #expect(!answer.ok)
+      #expect(answer.error?.contains("that session is not on mini") == true, "\(answer.error ?? "")")
+      let before = try afterRemoval()
+      #expect(try service.scopeState() == before)
+    }
+  }
+
   @Test(.timeLimit(.minutes(2)))
   func aNewSessionFromThisMacWithAnUnknownParentStartsWithoutAParent() throws {
     try withReadySessions { service, _, _ in
@@ -1204,14 +1290,15 @@ private func ids(_ answer: Response) -> [String] {
     return { try #require(state.withLock { $0 }, "the request never got past the check").get() }
   }
 
-  /// The answer to a row of `m2Requests` from mini.
+  /// The answer to a row of `m2Requests` or `claimedM2Requests` from mini. A request whose sender sbd finds comes from
+  /// a run that it placed in the session `placedIn`.
   private static func answerToM2Request(
-    _ op: String, _ args: [String: JSON], in service: Service
+    _ op: String, _ args: [String: JSON], in service: Service, placedIn session: String = "m2"
   ) throws -> Response {
     let pid = Int(getpid())
     let caller: Caller =
-      ["send", "resume"].contains(op) ? .client(pid: pid, auditToken: try ownAuditToken()) : .inProcess
-    return try whileRunning(placed(on: .host("mini"), in: "m2"), pid: pid, in: service) {
+      ["send", "resume", "link-add"].contains(op) ? .client(pid: pid, auditToken: try ownAuditToken()) : .inProcess
+    return try whileRunning(placed(on: .host("mini"), in: session), pid: pid, in: service) {
       service.handleOnLargeStack(Request(op: op, args: .object(args)), origin: .remote(.host("mini")), caller: caller)
     }
   }

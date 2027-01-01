@@ -17,7 +17,11 @@ extension Service {
       }
     }
 
-    let parentHost = queue.sync { self.host(ofParent: spawn.parent) }
+    let parentHost = try queue.sync {
+      // `startSession` checks the parent again, but only after this function read the checkout on the host.
+      try requireParentOnHost(spawn.parent, origin: origin)
+      return self.host(ofParent: spawn.parent)
+    }
     // A follow-up starts on this Mac, so it takes no host from its parent.
     let host = spawn.followup ? nil : try SessionHost.choose(named: spawn.host, parent: parentHost, origin: origin)
     if let host, spawn.account != nil { throw Self.noAccount(on: host) }
@@ -50,8 +54,10 @@ extension Service {
           autoMode: spawn.autoMode, planMode: spawn.planMode, host: host), origin: origin,
         promptBy: Self.promptAuthor(args))
       guard let wait = spawn.wait, let parent = child.parent else { return child }
-      try queue.sync { try armSessionWait(holder: parent, target: child.id, state: wait, origin: origin) }
-      return queue.sync { summary(child.id, for: origin) }
+      return try queue.sync {
+        try armSessionWait(holder: parent, target: child.id, state: wait, origin: origin)
+        return summary(child.id, for: origin)
+      }
     }
     // A follow-up keeps only `owner/name`. `followup start` finds the checkout again from it.
     guard let repository = named ?? githubRepository(checkout, at: mac) else {

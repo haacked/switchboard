@@ -236,12 +236,16 @@ extension Service {
   }
 
   /// Arms `--kind session --target <target> --state <state>`, with `--then <action>` when it has one, on `holder`, in
-  /// process. `state` is an `AttentionState` raw value. For a `spawn` from a host, `holder` is the parent, and this
-  /// throws unless it is still on that host. It runs on the state queue.
+  /// process. `state` is an `AttentionState` raw value. `target` is an exact id, and this throws unless a session
+  /// that `origin` reaches still has it. For a `spawn` from a host, `holder` is the parent, and this throws unless it
+  /// is still on that host. It runs on the state queue.
   func armSessionWait(
     holder: String, target: String, state: String, then action: WaitAction.Kind? = nil, origin: RequestOrigin = .mac
   ) throws {
     try requireParentOnHost(holder, origin: origin)
+    guard let found = entries[target], origin.reaches(found.session.siteKey) else {
+      throw APIError("no session \(target)")
+    }
     var args: [String: JSON] = [
       "session": .string(holder), "kind": .string(Wait.Kind.session.rawValue), "target": .string(target),
       "state": .string(state), "by": .string(Author.claude.rawValue),
