@@ -27,8 +27,8 @@ struct SiteState {
   /// The connection on which the last reconcile failed, and when. The tick waits `reconcileRetryMs` before it tries
   /// again on that connection.
   var reconcileFailure: (connection: Int, at: Int64)?
-  /// Set once a reconcile of this sbd read the site's spool: the lowest recorded id whose line may still be in the
-  /// spool, or nil when no recorded line may be. The shim spools every hook, so each id that sbd records after the
+  /// Set once a reconcile of this sbd read the site's spool: the lowest id whose line may still be in the
+  /// spool, or nil when no line may be. The shim spools every hook, so each id that sbd records after the
   /// read lowers it.
   var spoolFloor: HostEventID??
   /// Set while a reconcile reads the spool: the lowest id recorded since the read began, or nil when sbd recorded
