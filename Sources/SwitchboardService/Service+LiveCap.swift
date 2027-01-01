@@ -150,15 +150,25 @@ extension Service {
     entries[id]?.unansweredStart = nil
   }
 
-  /// Whether the queued start waits before its next try, because the host gave no answer to the last one on this
-  /// connection. A try can hold the state queue until its command times out. A later request of the user to start the
-  /// session now ends the wait.
+  /// Whether the tick starts no claude at the session's site yet, because sbd lately could not send a start there on
+  /// this connection. Each try can hold the state queue until its command's deadline, so one try stands for every
+  /// session of the site. A later request of the user to start the session now ends the wait.
+  func siteHoldsStarts(_ e: Entry, now: Int64) -> Bool {
+    guard let last = e.session.siteKey.flatMap({ siteStates[$0]?.unsentStart }), now - last.at < Self.relaunchRetryMs,
+      (e.jumpedAt ?? 0) <= last.at
+    else { return false }
+    return last.connection == linkConnection(e)
+  }
+
+  /// Whether the queued start waits before its next try, because of `siteHoldsStarts` or because the host gave no
+  /// answer to the last one on this connection. A later request of the user to start the session now ends the wait.
   private func waitsToRetry(_ e: Entry, now: Int64) -> Bool {
+    if siteHoldsStarts(e, now: now) { return true }
     guard let last = e.unansweredStart, now - last.at < last.delayMs, (e.jumpedAt ?? 0) <= last.at else { return false }
     return last.connection == linkConnection(e)
   }
 
-  private func linkConnection(_ e: Entry) -> Int? {
+  func linkConnection(_ e: Entry) -> Int? {
     e.session.siteKey.flatMap { sites.site($0)?.link.status.connection }
   }
 
@@ -191,9 +201,9 @@ extension Service {
       let reason = "the live cap\(cap)\(host.map { " on \($0)" } ?? "") needs the slot"
       for id in plan.stops { try? stop(id, reason: reason) }
       for id in plan.starts {
-        // An earlier start of this call got no answer, which left the site unread. A try of this start would send
-        // no command and still make the start wait before its next try.
-        if isUnread(id) { continue }
+        // An earlier start of this call can leave the site unread or held. A try of this start would then send no
+        // command and still make the start wait before its next try.
+        if isUnread(id) || entries[id].map({ siteHoldsStarts($0, now: now) }) == true { continue }
         // No launch ran this for a start that queued while sbd couldn't read the host.
         settleExitedLaunch(id)
         let since = entries[id]?.queuedSince

@@ -227,7 +227,7 @@ final class SimShell: HostShell, @unchecked Sendable {
     if sbd.dead { throw SimSbd.Died() }
     land(flight)
     try requireOpen()
-    if flight.breaks { throw Self.closed }
+    if flight.breaks { throw Self.unsent }
   }
 
   /// Ends the flight once, at the first moment that anything finds the clock at its end. `RemoteShell` gives the caller
@@ -239,9 +239,10 @@ final class SimShell: HostShell, @unchecked Sendable {
     if ready != nil { flight.late?() }
   }
 
-  private static let closed = APIError("the host's shell is closed")
+  private static let closed = APIError("the host's shell closed before the answer arrived")
+  private static let unsent = HostCommandNotSent(description: "the host's shell is closed")
 
-  private func requireOpen() throws { if ready == nil { throw Self.closed } }
+  private func requireOpen() throws { if ready == nil { throw Self.unsent } }
 
   private static func microseconds(_ seconds: Double) -> Int64 { Int64(seconds * 1_000_000) }
 

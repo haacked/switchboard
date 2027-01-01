@@ -120,14 +120,22 @@ struct GatedMachine: Machine {
   func signal(_ pid: Int, _ signal: Int32) { if allowed { base.signal(pid, signal) } }
 }
 
-/// Holds the first error of the commands of one `confirmed` call that got no answer.
+/// Holds the error that decides what one `confirmed` call says about its commands that were not sent or got no answer.
 final class AnswerCheck: @unchecked Sendable {
   private let lock = NSLock()
-  private var first: Error?
+  private var worst: Error?
 
-  func missed(_ error: Error) { lock.withLock { first = first ?? error } }
+  func missed(_ error: Error) {
+    lock.withLock { if worst.map({ Self.rank(error) > Self.rank($0) }) ?? true { worst = error } }
+  }
 
-  var failure: Error? { lock.withLock { first } }
+  /// The first error of a command that may have run, else of one that no retry can send, else of one that was not sent.
+  var failure: Error? { lock.withLock { worst } }
+
+  private static func rank(_ error: Error) -> Int {
+    if !error.sentNothingToHost { return 2 }
+    return error is HostCommandInvalid ? 1 : 0
+  }
 }
 
 /// A remote host that sbd reaches over one `HostLink`. Every member but `hostName`, `machine`, `facts`,
@@ -236,11 +244,15 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// This Mac's clock minus the host's, as the last setup measured it on any connection.
   var clockOffsetMs: Int64? { lock.withLock { lastClockOffsetMs } }
 
-  private func unread(_ why: String) -> HostUnread { HostUnread(hostName: name, why: why) }
+  private func unread(_ why: String, unsent: Bool = false) -> HostUnread {
+    HostUnread(hostName: name, why: why, unsent: unsent)
+  }
 
   private func requireConnected() throws -> HostLink.Status {
     let status = link.status
-    guard status.state == .connected else { throw unread(status.error ?? "its link is \(status.state.rawValue)") }
+    guard status.state == .connected else {
+      throw unread(status.error ?? "its link is \(status.state.rawValue)", unsent: true)
+    }
     return status
   }
 
@@ -250,8 +262,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     let status = try requireConnected()
     return try lock.withLock {
       if let ready, ready.facts.epoch == status.connection { return ready }
-      if let failed, failed.epoch == status.connection { throw unread(failed.text) }
-      throw unread("setup has not run on this connection")
+      if let failed, failed.epoch == status.connection { throw unread(failed.text, unsent: true) }
+      throw unread("setup has not run on this connection", unsent: true)
     }
   }
 
@@ -677,10 +689,15 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     }
   }
 
-  /// Throws `HostUnread` when a command got no answer or the link left the connection `epoch`. The link's
-  /// counter only grows, so a link that is on `epoch` now was on it since `epoch` began.
+  /// Throws `HostUnread` when a command was not sent or got no answer, or the link left the connection `epoch`. The
+  /// link's counter only grows, so a link that is on `epoch` now was on it since `epoch` began. It throws
+  /// `HostCommandInvalid` when a command can't be sent at all and no other one may have run.
   private func requireAnswered(_ what: String, check: AnswerCheck, epoch: Int) throws {
-    if let failure = check.failure { throw unread("\(what) got no answer (\(failure))") }
+    if let failure = check.failure {
+      if failure is HostCommandInvalid { throw failure }
+      let unsent = failure.sentNothingToHost
+      throw unread("\(what) \(unsent ? "was not sent" : "got no answer") (\(failure))", unsent: unsent)
+    }
     let status = link.status
     guard status.state == .connected, status.connection == epoch else {
       throw unread(status.error ?? "the link dropped during \(what)")
@@ -760,8 +777,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// Sends SIGTERM to `pid` only when a read taken in this call shows `pane` as the live Claude pane of a
   /// session, `pid` as that session's claude, and the claude program in its command, and the host finds `pid`
   /// still below the parent that the read showed in the command that sends the signal. It throws otherwise.
-  /// `HostUnread` means that sbd can't say whether the signal was sent. It throws `HostCommandNotSent` and signals
-  /// nothing once `HostReadLimit.request` passed.
+  /// `HostUnread` means that sbd can't say whether the signal was sent, unless it is `unsent`. It throws
+  /// `HostCommandNotSent` and signals nothing once `HostReadLimit.request` passed.
   func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws {
     _ = try current()
     guard Service.namesPaneProcess(pid), Service.namesPaneProcess(pane) else {

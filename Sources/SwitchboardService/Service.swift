@@ -314,7 +314,9 @@ public final class Service {
   /// store can't keep is dropped before the launch, which would otherwise throw for a user's trigger on every tick.
   /// It runs on the state queue.
   func relaunchIfDue(_ id: String, now: Int64) {
-    guard let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now) else { return }
+    guard let e = entries[id], let trigger = Self.relaunchTrigger(e, now: now), !mcpStarting(now: now),
+      !siteHoldsStarts(e, now: now)
+    else { return }
     applyRequestedResetOrDrop(id)
     do { try launch(id, prompt: nil, trigger: trigger) } catch { noteFailedRelaunch(id, error, now: now) }
   }
@@ -2654,7 +2656,8 @@ public final class Service {
   /// next launch. It ignores the live cap. Callers use `launch` unless they
   /// have already found a free slot. `sent` is the `sent` event of the message that `prompt` delivers. `author`
   /// and `from` name who wrote a prompt that has no `sent` event, such as a new session's first prompt.
-  /// It throws `HostUnread` when the session's host didn't answer. Claude may then run, with the prompt.
+  /// It throws `HostUnread` when the session's host didn't answer. Claude may then run, with the prompt, unless the
+  /// error is `unsent`.
   func startClaude(
     _ id: String, prompt: String?, sent: Event? = nil, by author: MessageAuthor = .you, from: String? = nil,
     trigger: LaunchTrigger
@@ -2662,9 +2665,19 @@ public final class Service {
     let (local, resume, mode): (Bool, Bool, String?)
     let wasRead = !isUnread(id)
     do { (local, resume, mode) = try openClaudePane(id, prompt: prompt) } catch let error as HostUnread {
-      if wasRead, let key = entries[id]?.session.siteKey { forgetPanes(onSite: key) }
+      if let key = entries[id]?.session.siteKey {
+        if error.unsent {
+          // A request's own limit can refuse a command that the host would take now, so the tick still tries.
+          if HostReadLimit.request == nil {
+            siteStates[key, default: SiteState()].unsentStart = (entries[id].flatMap(linkConnection), nowMs())
+          }
+        } else if wasRead {
+          forgetPanes(onSite: key)
+        }
+      }
       throw error
     }
+    if let key = entries[id]?.session.siteKey { siteStates[key]?.unsentStart = nil }
     noteLaunch(id, prompt: prompt, sent: sent)
     var launched: [String: JSON] = [
       "prompt": prompt.map(JSON.string) ?? .null, "mcp": local ? mcpListening : [],
@@ -2762,7 +2775,7 @@ public final class Service {
             name, cwd: session.cwd, env: spec.env, command: command, deadMessage: Service.stoppedPaneMessage)
         }
       }
-    } catch let error where !(error is HostUnread) {
+    } catch let error where !(error is HostUnread) || error.sentNothingToHost {
       entries[id]?.unansweredLaunchPrompt = unanswered
       throw error
     }

@@ -584,7 +584,7 @@ private let everyByte = Data((0...255).map { UInt8($0) })
       }
       try #require(waitUntil(seconds: 20) { FileManager.default.fileExists(atPath: started) })
 
-      #expect(throws: (any Error).self) { try t.run(["/usr/bin/touch", ran], timeout: 0.2, deadline: 0.5) }
+      #expect(throws: HostCommandNotSent.self) { try t.run(["/usr/bin/touch", ran], timeout: 0.2, deadline: 0.5) }
 
       #expect(finished.wait(timeout: .now() + 20) == .success)
       #expect(try lock.withLock { long }?.get().stdout == Data("long\n".utf8))
@@ -653,7 +653,7 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     let t = try TestShell.start(program)
     defer { t.shell.close() }
 
-    #expect(throws: (any Error).self) { try t.run(["/bin/echo", "late"], deadline: 0) }
+    #expect(throws: HostCommandNotSent.self) { try t.run(["/bin/echo", "late"], deadline: 0) }
 
     #expect(t.events.closes.isEmpty, "\(t.events.closes)")
     #expect(try t.text(["/bin/echo", "next"]) == "next\n")
@@ -775,12 +775,12 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     let t = try TestShell.start(program, environment: ["PATH": "/usr/bin:/bin", "TMPDIR": folder])
     let finished = DispatchSemaphore(value: 0)
     let lock = NSLock()
-    var threw = false
+    var failure: (any Error)?
     let started = DispatchSemaphore(value: 0)
     // A global queue can take seconds to give this block a thread while other tests block theirs.
     Thread.detachNewThread {
       started.signal()
-      do { _ = try t.run(["/bin/sleep", "30"], deadline: nil) } catch { lock.withLock { threw = true } }
+      do { _ = try t.run(["/bin/sleep", "30"], deadline: nil) } catch { lock.withLock { failure = error } }
       finished.signal()
     }
     started.wait()
@@ -789,7 +789,7 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     kill(t.shell.pid, SIGKILL)
 
     #expect(finished.wait(timeout: .now() + 2) == .success, "run did not throw within 2 s")
-    #expect(lock.withLock { threw })
+    #expect(lock.withLock { failure }?.sentNothingToHost == false, "the command may have run")
     #expect(t.events.waitForClose())
     Thread.sleep(forTimeInterval: 0.3)
     #expect(t.events.closes.count == 1)
@@ -807,7 +807,7 @@ private let everyByte = Data((0...255).map { UInt8($0) })
 
       t.shell.close()
 
-      #expect(throws: (any Error).self) { try t.run(["/usr/bin/touch", marker]) }
+      #expect(throws: HostCommandNotSent.self) { try t.run(["/usr/bin/touch", marker]) }
       Thread.sleep(forTimeInterval: 0.3)
       #expect(!FileManager.default.fileExists(atPath: marker))
     }
@@ -856,7 +856,9 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     try #require(t.events.readies == 1)
     let pid = Int(t.shell.pid)
 
-    #expect(throws: (any Error).self, "\(shape)") { try t.run(["/bin/echo", "hi"], deadline: 20) }
+    #expect {
+      try t.run(["/bin/echo", "hi"], deadline: 20)
+    } throws: { !$0.sentNothingToHost }
 
     #expect(t.events.waitForClose(), "\(shape): onClose did not run")
     #expect(throws: (any Error).self, "\(shape): the closed shell ran a command") { try t.run(["/bin/echo", "again"]) }
@@ -895,10 +897,10 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     let started = DispatchSemaphore(value: 0)
     let finished = DispatchSemaphore(value: 0)
     let lock = NSLock()
-    var threw = false
+    var failure: (any Error)?
     Thread.detachNewThread {
       started.signal()
-      do { _ = try t.run(["/bin/sleep", "30"], deadline: nil) } catch { lock.withLock { threw = true } }
+      do { _ = try t.run(["/bin/sleep", "30"], deadline: nil) } catch { lock.withLock { failure = error } }
       finished.signal()
     }
     started.wait()
@@ -907,9 +909,35 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     t.shell.close()
 
     #expect(finished.wait(timeout: .now() + 2) == .success)
-    #expect(lock.withLock { threw })
+    #expect(lock.withLock { failure }?.sentNothingToHost == false, "the command may have run")
     #expect(Processes.waitForExit([pid], seconds: 5).isEmpty)
     #expect(t.events.closes == ["closed"])
+  }
+
+  /// The fake closes its stdin, so the first write fails and the host gets no byte.
+  @Test(.timeLimit(.minutes(1))) func aWriteThatFailsBeforeItsFirstByteThrowsUnsentAndCloses() throws {
+    try withRemoteShellTempFolder { folder in
+      let closed = "\(folder)/stdin-closed"
+      let t = try FakeShell.open(then: "exec <&-; : >\"$1\"; sleep 30", arguments: [closed])
+      defer { t.shell.close() }
+      try #require(t.events.readies == 1)
+      try #require(waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: closed) })
+
+      #expect(throws: HostCommandNotSent.self) { try t.run(["/bin/echo", "hi"], deadline: 20) }
+
+      #expect(t.events.waitForClose())
+      #expect(throws: HostCommandNotSent.self) { try t.run(["/bin/echo", "again"]) }
+    }
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aCommandThatCantBeEncodedIsInvalidAndLeavesTheShellOpen() throws {
+    let t = try TestShell.start("/bin/sh")
+    defer { t.shell.close() }
+
+    #expect(throws: HostCommandInvalid.self) { try t.run(["/bin/echo", "a\0b"]) }
+
+    #expect(try t.text(["/bin/echo", "next"]) == "next\n")
+    #expect(t.events.closes.isEmpty)
   }
 
   /// The fakes never read the request, so the write can't finish.
@@ -920,9 +948,10 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     try #require(t.events.readies == 1)
     let started = Date()
 
-    #expect(throws: (any Error).self) {
+    // The pipe of a fake that keeps its stdin takes the first part of the request, so the host may have read it.
+    #expect {
       try t.run(["/bin/cat"], input: mixedBytes(2 * 1024 * 1024), deadline: 0.6)
-    }
+    } throws: { then != "sleep 30" || !$0.sentNothingToHost }
 
     #expect(Date().timeIntervalSince(started) < 10)
     #expect(t.events.waitForClose())
@@ -1078,7 +1107,7 @@ private let everyByte = Data((0...255).map { UInt8($0) })
     defer { shell.close() }
 
     #expect(shell.ready == nil)
-    #expect(throws: (any Error).self) {
+    #expect(throws: HostCommandNotSent.self) {
       try shell.run(["/bin/echo", "hi"], env: nil, input: nil, timeout: nil, deadline: 5)
     }
 

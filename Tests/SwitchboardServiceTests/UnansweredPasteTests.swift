@@ -290,12 +290,13 @@ private final class PasteHost {
   }
 }
 
-private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
+private func withPasteHost(runtime: ServiceRuntime = ServiceRuntime(), _ body: (PasteHost) throws -> Void) throws {
   let folder = try makeShortTempFolder()
   // A run that waits in the script ends once the folder is gone.
   defer { try? FileManager.default.removeItem(atPath: folder) }
   try PasteHost.install(in: folder)
-  try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: PasteHost.config) { _, service, _ in
+  try withReadyService(host: ["tmux": .string("\(folder)/tmux")], config: PasteHost.config, runtime: runtime) {
+    _, service, _ in
     let host = PasteHost(folder: folder, service: service)
     defer { host.end() }
     try host.start()
@@ -433,6 +434,70 @@ private func withPasteHost(_ body: (PasteHost) throws -> Void) throws {
 
       #expect(try host.deliveries() == ["pasting", "requeued", "pasting", "delivered"])
       #expect(host.reads == 0)
+    }
+  }
+
+  /// The host got nothing of the paste, so sbd needs no read of the mark before it pastes again.
+  @Test(arguments: ["load-buffer", "paste-buffer"])
+  func aPasteThatWasNotSentGoesBackWithoutACheck(command: String) throws {
+    let ssh = AnswerHookSSH()
+    try withPasteHost(runtime: ssh.runtime) { host in
+      ssh.beforeSend(where: { $0.contains(command) }) { try Unsent.shellBusy.refuse(on: $0) }
+
+      try host.send(Self.text)
+      try host.waitFor("delivered", Self.text)
+
+      try #require(ssh.ran)
+      #expect(try host.deliveries() == ["pasting", "requeued", "pasting", "delivered"])
+      #expect(host.pastes == [Self.text])
+      #expect(host.enters == 1)
+      #expect(host.reads == 0)
+      try host.expectReplayHasTheSameQueue()
+    }
+  }
+
+  @Test func aPasteThatADroppedLinkKeptFromTheHostIsPastedOnceAfterTheReconnect() throws {
+    let ssh = AnswerHookSSH()
+    try withPasteHost(runtime: ssh.runtime) { host in
+      ssh.beforeSend(where: { $0.contains("paste-buffer") }) { try Unsent.linkDropped.refuse(on: $0) }
+
+      try host.send(Self.text)
+      try host.waitFor("requeued", Self.text)
+      #expect(try host.deliveries() == ["pasting", "requeued"])
+      #expect(host.pastes.isEmpty)
+
+      try host.reconnect()
+      host.setClaude(pid: 4242)
+      try host.waitFor("delivered", Self.text)
+
+      try #require(ssh.ran)
+      #expect(try host.deliveries() == ["pasting", "requeued", "pasting", "delivered"])
+      #expect(host.pastes == [Self.text])
+      #expect(host.reads == 0)
+    }
+  }
+
+  /// The text is in the box, and the user submits it. A paste without a check would send the message twice.
+  @Test func anEnterThatWasNotSentWaitsForACheckAndThePasteIsNotRepeated() throws {
+    let ssh = AnswerHookSSH()
+    try withPasteHost(runtime: ssh.runtime) { host in
+      ssh.beforeSend(where: { $0.contains("Enter") }) { try Unsent.shellBusy.refuse(on: $0) }
+      try host.set("silent")
+
+      try host.send(Self.text)
+      try host.waitForUnanswered(Self.text)
+      try host.waitForReads(1)
+      #expect(try host.deliveries() == ["pasting"], "sbd requeued the message before the host answered a check")
+      host.clear("silent")
+      try host.waitFor("requeued", Self.text)
+      try host.wait("sbd to see the text in the box") { host.entry?.heldText == Self.text }
+      try host.submitBox(Self.text)
+      try host.waitFor("delivered", Self.text)
+
+      try #require(ssh.ran)
+      #expect(try host.deliveries() == ["pasting", "requeued", "delivered"])
+      #expect(host.pastes == [Self.text])
+      #expect(host.enters == 0)
     }
   }
 

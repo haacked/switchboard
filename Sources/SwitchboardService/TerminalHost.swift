@@ -563,9 +563,9 @@ final class TerminalHost {
 
   /// Closes the pane's tmux session. A session or a server that is already gone counts as closed. Any other
   /// failure throws.
-  func close(_ name: String) throws {
+  func close(_ name: String, on machine: (any Machine)? = nil) throws {
     do {
-      try run(["kill-session", "-t", "=\(name)"])
+      try run(["kill-session", "-t", "=\(name)"], on: machine)
     } catch let error
       where TerminalHost.isNoServer(error) || "\(error)".hasPrefix("tmux kill-session: can't find session")
     {
@@ -578,42 +578,47 @@ final class TerminalHost {
   /// leaves copy mode first, where Enter would not reach the program.
   ///
   /// With `mark`, the tmux command that presses Enter also saves the mark, and only when Enter succeeds, so `entered`
-  /// can tell later whether Enter ran. It then throws `NoAnswer` when a command that types got no answer.
+  /// can tell later whether Enter ran. It then throws `NoAnswer` when a command that types got no answer. Once text is
+  /// in the prompt box, any command that got no answer or was not sent does, because the user can submit that text.
   func paste(_ name: String, _ text: String, attachments: String? = nil, mark: String? = nil) throws {
     let target = "=\(name):"
     try leaveCopyMode(target)
     // The text goes in on stdin, because tmux strips a trailing semicolon
     // from a command argument.
     let buffer = "sb-\(name)"
+    var typed = false
+    func step(_ args: [String], input: Data? = nil, types: Bool = true) throws {
+      guard mark != nil, typed || types else {
+        try run(args, input: input)
+        return
+      }
+      let r: CommandResult
+      do { r = try result(of: args, input: input) } catch {
+        if !typed, error.sentNothingToHost { throw error }
+        throw NoAnswer(description: "\(error)")
+      }
+      if r.timedOut { throw NoAnswer(description: "tmux \(args[0]) did not end in time") }
+      _ = try output(of: args, r)
+    }
     for part in [text, attachments ?? ""] where !part.isEmpty {
-      try run(["load-buffer", "-b", buffer, "-"], input: Data(part.utf8))
-      try type(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target], reportsNoAnswer: mark != nil)
+      try step(["load-buffer", "-b", buffer, "-"], input: Data(part.utf8), types: false)
+      try step(["paste-buffer", "-p", "-d", "-b", buffer, "-t", target])
+      typed = true
       // Claude Code treats an Enter or a paste that arrives in the same read
       // as the paste as part of the pasted text.
       work.sleep(microseconds: 300_000)
     }
     // The option is the session's. A pane's option is lost when `replaceBrokenPane` replaces the pane.
     let save = mark.map { [";", "set-option", "-t", target, Self.enteredOption, $0] } ?? []
-    try type(["send-keys", "-t", target, "Enter"] + save, reportsNoAnswer: mark != nil)
+    try step(["send-keys", "-t", target, "Enter"] + save)
   }
 
-  /// A command of `paste` that types into the pane got no answer, so it may have run.
+  /// `paste` may have typed into the pane, and one of its commands got no answer or was not sent.
   struct NoAnswer: Error, CustomStringConvertible {
     var description: String
   }
 
   private static let enteredOption = "@sb-entered"
-
-  private func type(_ args: [String], reportsNoAnswer: Bool) throws {
-    guard reportsNoAnswer else {
-      try run(args)
-      return
-    }
-    let r: CommandResult
-    do { r = try result(of: args) } catch { throw NoAnswer(description: "\(error)") }
-    if r.timedOut { throw NoAnswer(description: "tmux \(args[0]) did not end in time") }
-    _ = try output(of: args, r)
-  }
 
   /// Whether the last Enter that `paste` pressed with a mark had this one. It is false when the tmux session or the
   /// server is gone. It throws when tmux gave any other answer.

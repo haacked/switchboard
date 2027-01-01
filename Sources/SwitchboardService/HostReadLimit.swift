@@ -6,6 +6,18 @@ struct HostCommandNotSent: Error, CustomStringConvertible {
   let description: String
 }
 
+/// A command that can't be written for a host's shell, so sbd did not send it. A retry fails the same way.
+struct HostCommandInvalid: Error, CustomStringConvertible {
+  let description: String
+}
+
+extension Error {
+  /// Whether the host never got the command that failed with this error. False means that the command may have run.
+  var sentNothingToHost: Bool {
+    self is HostCommandNotSent || self is HostCommandInvalid || (self as? HostUnread)?.unsent == true
+  }
+}
+
 /// The time that one request gives its reads of a host or of a session's files while its client waits. A remote host
 /// runs one command at a time, and each command has a deadline of its own, so a read of several commands can outlast
 /// the client. The request stops waiting for a read at `deadline`. As `request`, the limit also covers every command

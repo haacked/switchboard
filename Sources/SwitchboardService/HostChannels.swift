@@ -73,15 +73,17 @@ final class HostChannels: @unchecked Sendable {
     self.now = now
   }
 
-  private var dropped: APIError { APIError("\(host)'s link dropped before the command was sent") }
+  private var dropped: HostCommandNotSent {
+    HostCommandNotSent(description: "\(host)'s link dropped before the command was sent")
+  }
 
   /// Runs `body` with a shell that an earlier command left open, or with a new one that `start` starts. It waits while
   /// the sessions of `use` are at their limit. It runs `body` with `shared`, the shell of the connection's ssh master,
-  /// when the new shell does not start or ends before its handshake. It throws, and does not run `body`, when the
-  /// connection ends first, when `deadline` passes before a session of `use` is free, and when no handshake comes
-  /// within `handshakeSeconds` or by `deadline`, whichever is first. After the host refused a git shell, or gave no
-  /// handshake in the whole `handshakeSeconds` or by the deadline of a command that did not wait for a session, git
-  /// commands run with `shared` for `retryMs`, unless a git shell is idle.
+  /// when the new shell does not start or ends before its handshake. It throws `HostCommandNotSent`, and does not run
+  /// `body`, when the connection ends first, when `deadline` passes before a session of `use` is free, and when no
+  /// handshake comes within `handshakeSeconds` or by `deadline`, whichever is first. After the host refused a git
+  /// shell, or gave no handshake in the whole `handshakeSeconds` or by the deadline of a command that did not wait for
+  /// a session, git commands run with `shared` for `retryMs`, unless a git shell is idle.
   func withShell<T>(
     for use: HostChannelUse, until deadline: Date?, shared: any HostShell, start: Start,
     _ body: (any HostShell) throws -> T
@@ -134,7 +136,7 @@ final class HostChannels: @unchecked Sendable {
       guard settledInTime else {
         // A command that waited for a session can have too little time left for any host to answer.
         if seconds >= handshakeSeconds || !waited { backOff(use) }
-        throw APIError("\(host) opened no second session within \(Int(seconds)) s")
+        throw HostCommandNotSent(description: "\(host) opened no second session within \(Int(seconds)) s")
       }
       guard shell.ready != nil else { throw HostShellRefused(reason: closeReason.withLock { $0 }) }
       return shell
@@ -153,8 +155,9 @@ final class HostChannels: @unchecked Sendable {
     while true {
       if ended { throw dropped }
       if let deadline, Date() >= deadline {
-        throw APIError(
-          "\(host) had its \(use.limit) \(use) sessions in use until the deadline, so sbd did not send this command")
+        throw HostCommandNotSent(
+          description:
+            "\(host) had its \(use.limit) \(use) sessions in use until the deadline, so sbd did not send this command")
       }
       if let shell = takeIdle(for: use, dropping: &dead) {
         running[use, default: 0] += 1

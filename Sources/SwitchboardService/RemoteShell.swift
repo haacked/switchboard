@@ -10,13 +10,16 @@ struct RemoteResult {
 /// One child process whose stdin and stdout carry the framing of `RemoteShellProtocol`. The
 /// process runs until `close()` or until it ends by itself, also when nothing holds the object.
 final class RemoteShell: @unchecked Sendable {
-  /// A failure after the request went out. The stream's position is then unknown.
+  /// A failure that closes the shell, because the stream's position is then unknown or nothing can be written.
   private struct Broken: Error {
     var reason: String
+    /// The shell took no byte of the command, so the command never ran.
+    var unsent = false
   }
 
   private static let closedMidway =
     "the connection closed before the answer arrived, so the command may or may not have run"
+  private static let closedBefore = "the connection closed before sbd sent the command"
   private static let stderrTailLines = 20
   private static let stderrTailBytes = 16 * 1024
 
@@ -109,7 +112,9 @@ final class RemoteShell: @unchecked Sendable {
   /// the rest of the write and the answer get `deadline` seconds of their own. It throws when the shell is
   /// closed, when it has not answered the handshake, when `RemoteShellProtocol.request` refuses the command,
   /// and when the deadline counted from the call passes before the first byte is written. Those throws send
-  /// nothing and leave the shell as it was. It also throws when the shell closes before the whole answer
+  /// nothing and leave the shell as it was. A first write that fails also sends nothing, and closes the shell. Each
+  /// throw that sends nothing is a `HostCommandNotSent`, or the `HostCommandInvalid` of a refused command, and no
+  /// other throw is. It also throws when the shell closes before the whole answer
   /// arrives, when the answer breaks the framing, and when the deadline counted from the first write passes
   /// before the whole command is written or the whole answer arrives. Each of those throws also closes the shell.
   func run(
@@ -119,8 +124,10 @@ final class RemoteShell: @unchecked Sendable {
     do {
       return try holdingCommands(until: limit) {
         try state.withLock {
-          if closed { throw APIError("the host's shell is closed") }
-          if handshake == nil { throw APIError("the host's shell has not answered the handshake") }
+          if closed { throw HostCommandNotSent(description: "the host's shell is closed") }
+          if handshake == nil {
+            throw HostCommandNotSent(description: "the host's shell has not answered the handshake")
+          }
         }
         let request = try RemoteShellProtocol.request(
           seq: seq + 1, argv: argv, env: env, input: input, timeout: timeout)
@@ -159,6 +166,7 @@ final class RemoteShell: @unchecked Sendable {
       }
     } catch let failure as Broken {
       end(failure.reason)
+      if failure.unsent { throw HostCommandNotSent(description: failure.reason) }
       throw APIError(failure.reason)
     }
   }
@@ -287,8 +295,8 @@ final class RemoteShell: @unchecked Sendable {
 
   /// Writes `data` to the shell. When `limit` passes before the first byte is written, it throws `notSent` and
   /// leaves the shell open. The first write that takes a byte replaces `limit` with `seconds` from that write.
-  /// When the new limit passes before the rest of `data` is written, it throws `Broken`. It returns the limit in
-  /// force when the write ends.
+  /// When the new limit passes before the rest of `data` is written, or a write fails, it throws `Broken`. It returns
+  /// the limit in force when the write ends.
   private func send(_ data: Data, until limit: Date?, thenFor seconds: Double?) throws -> Date? {
     let descriptor = writer
     var limit = limit
@@ -310,9 +318,9 @@ final class RemoteShell: @unchecked Sendable {
         var waiting = pollfd(fd: descriptor, events: Int16(POLLOUT), revents: 0)
         _ = poll(&waiting, 1, 50)
       } else if code == EBADF || code == EPIPE {
-        throw Broken(reason: Self.closedMidway)
+        throw Broken(reason: sent == 0 ? Self.closedBefore : Self.closedMidway, unsent: sent == 0)
       } else if code != EINTR {
-        throw Broken(reason: "could not write to the host: \(String(cString: strerror(code)))")
+        throw Broken(reason: "could not write to the host: \(String(cString: strerror(code)))", unsent: sent == 0)
       }
     }
     return limit
