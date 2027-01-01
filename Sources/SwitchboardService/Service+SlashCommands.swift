@@ -25,7 +25,7 @@ extension Service {
       ) in
       let id = try lookup(args)
       let session = entries[id]!.session
-      let site = try site(of: id)
+      let site = try self.site(of: id)
       let account = try conversationAccount(of: session)
       return (
         id, transcriptLookup(id, account: account), account, session.cwd, site, slashListings[id],
