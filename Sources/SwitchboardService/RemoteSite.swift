@@ -500,8 +500,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
     """#
 
-  /// The folder in a session's launcher folder on a host that shows that claude may have had the first prompt. It
-  /// outlives the host's tmux server and its panes.
+  /// The folder in a session's launcher folder on a host that shows that claude may have had the first prompt, or that
+  /// sbd was about to queue it. It outlives the host's tmux server and its panes.
   static let firstPromptFolder = "first-prompt"
 
   /// The line of a remote session's `claude.sh` that makes `firstPromptFolder` before claude gets the first prompt. When
