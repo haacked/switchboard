@@ -4,7 +4,7 @@ import Testing
 
 @testable import SwitchboardApp
 
-/// A session's action buttons, hosted outside a toolbar.
+/// A session's action buttons and its side panel button, hosted outside a toolbar.
 @MainActor
 @Suite(.timeLimit(.minutes(1))) struct SessionActionButtons {
   private func hosted(
@@ -44,6 +44,22 @@ import Testing
     let withShortcut = AppShortcut.stopClaude.help(BoardModel.stopHelp)
     await settle { (try? button(view, session.stopTitle).help) == withShortcut }
     #expect(try button(view, session.stopTitle).help == withShortcut)
+  }
+
+  @Test func sidePanelNamesWhatItsNextPressDoes() async {
+    let model = offlineModel()
+    let view = HostedView(
+      SidePanelToggle(session: "a", placement: .over, showsBeside: .constant(false)).environmentObject(model))
+    func shows(_ label: String) -> Bool { view.currentElements().contains { $0.label == label } }
+    #expect(shows("Show Brief, Waits, and Notes"))
+
+    model.openSidePanel = "a"
+    await settle { shows("Hide Brief, Waits, and Notes") }
+    #expect(shows("Hide Brief, Waits, and Notes"))
+
+    model.openSidePanel = nil
+    await settle { shows("Show Brief, Waits, and Notes") }
+    #expect(shows("Show Brief, Waits, and Notes"))
   }
 
   @Test func removeAsksItsParent() throws {

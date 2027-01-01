@@ -166,6 +166,36 @@ import Testing
       #expect(report == "action-new-session:in,action-stop:out,nav-back:in")
     }
 
+    /// The view of an item in the overflow menu is in no window.
+    @Test func findsTheToolbarsActionsOnceAndThenTheWindowsOtherActions() {
+      let root = NSView()
+      let content = Self.view(holding: ["session-header", "action-stop"])
+      let shown = Self.view(holding: ["nav-back", "nav-forward"])
+      let overflowed = Self.view(holding: ["action-remove"])
+      root.addSubview(content)
+      root.addSubview(shown)
+
+      let actions = ShellSelfTest.actions(
+        inToolbar: [
+          (view: shown, isVisible: true), (view: nil, isVisible: true), (view: overflowed, isVisible: false),
+        ],
+        window: root)
+
+      #expect(
+        ShellSelfTest.actionReport(actions.map { ($0.action, $0.isVisible) })
+          == "nav-back:in,nav-forward:in,action-remove:out,action-stop:in")
+    }
+
+    private static func view(holding anchors: [String]) -> NSView {
+      let view = NSView()
+      for name in anchors {
+        let anchor = ClickAnchorView()
+        anchor.name = name
+        view.addSubview(anchor)
+      }
+      return view
+    }
+
     @Test func reportsNoneWithoutActions() {
       #expect(ShellSelfTest.actionReport([]) == "none")
     }

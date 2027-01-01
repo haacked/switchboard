@@ -755,17 +755,26 @@ import SwitchboardCore
     /// The width and height of the anchor.
     static func frame(of anchor: String) -> String { windowAnchor(anchor).map { size($0.bounds) } ?? "none" }
 
-    /// The toolbar's actions in the order that it draws them, and then the actions elsewhere in the window. An action in
-    /// the toolbar's overflow menu is not visible. Its view is then in no window, so this function finds it through the
-    /// toolbar.
     private static func shownActions() -> [(action: ActionAnchor, anchor: ClickAnchorView, isVisible: Bool)] {
       guard let window, let content = window.contentView else { return [] }
       let visible = Set((window.toolbar?.visibleItems ?? []).map(ObjectIdentifier.init))
-      let inToolbar = (window.toolbar?.items ?? []).flatMap { item in
-        let anchors = item.view.map { ClickAnchorView.all(prefix: "", in: $0) } ?? []
-        return anchors.map { (anchor: $0, isVisible: visible.contains(ObjectIdentifier(item))) }
+      let toolbar = (window.toolbar?.items ?? []).map { item in
+        (view: item.view, isVisible: visible.contains(ObjectIdentifier(item)))
       }
-      let elsewhere = ClickAnchorView.all(prefix: "", in: content.superview ?? content).filter { anchor in
+      return actions(inToolbar: toolbar, window: content.superview ?? content)
+    }
+
+    /// The toolbar's actions in the order that it draws them, and then the actions elsewhere under `window`. An action
+    /// in the toolbar's overflow menu is not visible. Its view is then in no window, so this function finds it through
+    /// the toolbar.
+    static func actions(inToolbar items: [(view: NSView?, isVisible: Bool)], window root: NSView)
+      -> [(action: ActionAnchor, anchor: ClickAnchorView, isVisible: Bool)]
+    {
+      let inToolbar = items.flatMap { item in
+        let anchors = item.view.map { ClickAnchorView.all(prefix: "", in: $0) } ?? []
+        return anchors.map { (anchor: $0, isVisible: item.isVisible) }
+      }
+      let elsewhere = ClickAnchorView.all(prefix: "", in: root).filter { anchor in
         !inToolbar.contains { $0.anchor === anchor }
       }
       return (inToolbar + elsewhere.map { (anchor: $0, isVisible: true) }).compactMap { found in
@@ -782,7 +791,8 @@ import SwitchboardCore
     private static func pressAction(_ name: String) -> String {
       guard let action = ActionAnchor(rawValue: name) else { return "no action has the name \(name)" }
       guard let shown = shownActions().first(where: { $0.action == action }) else { return "no \(name)" }
-      guard shown.isVisible, shown.anchor.window === window else { return "\(name) is in the overflow menu" }
+      guard shown.isVisible else { return "\(name) is in the overflow menu" }
+      guard shown.anchor.window === window else { return "the view of \(name) is not in the window" }
       let result = press(at: middle(of: shown.anchor))
       return result.hasPrefix("posted on ") ? "pressed \(name)" : result
     }
