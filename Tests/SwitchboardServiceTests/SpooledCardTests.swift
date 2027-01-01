@@ -11,7 +11,9 @@ private struct Hook {
   var session = "s1"
   var id = String(format: "%020llu-4242-abcd", UInt64(Date().timeIntervalSince1970 - 60) * 1_000_000_000)
 
-  private var payload: JSON { .object(touch.merging(["hook_event_name": "PermissionRequest"]) { $1 }) }
+  private var payload: JSON {
+    .object(touch.merging(["hook_event_name": "PermissionRequest", "permission_mode": "default"]) { $1 })
+  }
 
   var line: Data {
     let fields: JSON = ["v": 1, "id": .string(id), "session": .string(session), "payload": payload]
@@ -57,7 +59,7 @@ private struct LiveHook {
 @Suite struct SpooledCardTests {
   /// When the hook arrives.
   enum Arrival: String, CaseIterable, CustomTestStringConvertible {
-    case beforeTheReconcile, afterItsLine, afterItsLineAndAFailedReconcile
+    case beforeTheReconcile, afterItsLine, afterItsLineAndAFailedReconcile, afterItsLineAndARestart
   }
 
   /// Runs `body` with the sessions `s1` and `s2` on the connected host, whose spool holds the line of `hook`.
@@ -67,6 +69,7 @@ private struct LiveHook {
       service.queue.sync {
         for id in ["s1", "s2"] { service.entries[id] = Service.Entry(session: remoteSession(id)) }
       }
+      for id in ["s1", "s2"] { try service.store.save(remoteSession(id)) }
       let site = try #require(service.sites.site(mini))
       let reconciles = try #require(service.sites.queue(mini))
       try body(service) { try reconciles.sync { try service.reconcileSpool(mini, site, facts) } }
@@ -91,6 +94,19 @@ private struct LiveHook {
     service.queue.sync { service.siteStates[mini, default: SiteState()].reconcileFailure = (connection, nowMs()) }
   }
 
+  /// Drops what sbd holds only in memory and loads the sessions from the store, as a start of sbd does.
+  private func restart(_ service: Service) throws {
+    service.queue.sync {
+      service.entries = [:]
+      service.held = [:]
+      service.hostEvents = [:]
+      service.hostAsks = [:]
+      service.spooledCards = [:]
+    }
+    try onLargeStack { try service.load() }
+    service.queue.sync {}
+  }
+
   /// Keeps every reconcile of the host from running until `gate` opens.
   private func blockReconciles(_ service: Service, on gate: Gate) throws {
     try #require(service.sites.queue(mini)).async { try? gate.pass() }
@@ -98,9 +114,10 @@ private struct LiveHook {
   }
 
   /// Allows the card as the user, and returns where the answer went.
-  private func allow(_ service: Service, _ card: Card) throws -> String? {
+  private func allow(_ service: Service, _ card: Card, autoMode: Bool = false) throws -> String? {
     let args: JSON = [
       "session": "s1", "card": .number(Double(card.id)), "behavior": "allow", "by": "you",
+      "autoMode": .bool(autoMode),
     ]
     return try onQueue(service) { try service.answer(args, origin: .mac, caller: .inProcess)["delivery"]?.string }
   }
@@ -111,6 +128,7 @@ private struct LiveHook {
     try withSpool(hook) { service, recordSpool in
       if arrival != .beforeTheReconcile { try recordSpool() }
       if arrival == .afterItsLineAndAFailedReconcile { try failReconcile(service) }
+      if arrival == .afterItsLineAndARestart { try restart(service) }
       // A hook whose card is open must not wait for the host's reconcile, so none can run here.
       let gate = Gate()
       defer { gate.open() }
@@ -129,6 +147,41 @@ private struct LiveHook {
       #expect(cards(service).isEmpty)
       let recorded = try service.queue.sync { try service.store.events(session: "s1", kinds: ["PermissionRequest"]) }
       #expect(recorded.count == 1)
+    }
+  }
+
+  /// A restart marks the card's hook closed, which refuses auto mode. The hook that takes the card is open.
+  @Test(.timeLimit(.minutes(1)))
+  func aHookThatTakesItsCardAfterARestartCanApplyAutoMode() throws {
+    let hook = Hook()
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      try restart(service)
+      #expect(cards(service).map(\.hookClosed) == [true])
+
+      let request = LiveHook(service, hook)
+      try #require(waitUntil(seconds: 10) { cards(service).contains { isHeld(service, $0) } })
+      let card = try #require(cards(service).first)
+      #expect(!card.hookClosed)
+      #expect(try allow(service, card, autoMode: true) == "hook")
+      let decision = try request.response().result?["hookSpecificOutput"]?["decision"]
+      #expect(decision?["updatedPermissions"]?.array?.isEmpty == false, "\(String(describing: decision))")
+    }
+  }
+
+  /// A deferred question's answer goes to the session as a message, so its hook must not hold the card.
+  @Test(.timeLimit(.minutes(1)))
+  func aHookDoesNotTakeACardThatWasDeferredBeforeTheRestart() throws {
+    let hook = Hook()
+    try withSpool(hook) { service, recordSpool in
+      try recordSpool()
+      let card = try #require(cards(service).first)
+      service.queue.sync { _ = service.record("s1", "deferred", ["card": .number(Double(card.id))]) }
+      try restart(service)
+      try #require(cards(service).map(\.deferred) == [true])
+
+      #expect(try LiveHook(service, hook).response().result == [:])
+      #expect(!isHeld(service, card))
     }
   }
 
@@ -189,11 +242,12 @@ private struct LiveHook {
     }
   }
 
-  @Test(.timeLimit(.minutes(1)))
-  func aHookWhoseCardClosedGetsAnEmptyAnswer() throws {
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func aHookWhoseCardClosedGetsAnEmptyAnswer(afterARestart: Bool) throws {
     let hook = Hook()
     try withSpool(hook) { service, recordSpool in
       try recordSpool()
+      if afterARestart { try restart(service) }
       let card = try #require(cards(service).first)
       service.queue.sync { _ = service.record("s1", "dialog_closed", ["card": .number(Double(card.id))]) }
 
@@ -223,11 +277,12 @@ private struct LiveHook {
     }
   }
 
-  @Test(.timeLimit(.minutes(1)), arguments: Impostor.allCases)
-  func onlyTheCardsOwnHookTakesIt(_ impostor: Impostor) throws {
+  @Test(.timeLimit(.minutes(1)), arguments: Impostor.allCases, [false, true])
+  func onlyTheCardsOwnHookTakesIt(_ impostor: Impostor, afterARestart: Bool) throws {
     let hook = Hook()
     try withSpool(hook) { service, recordSpool in
       try recordSpool()
+      if afterARestart { try restart(service) }
       let card = try #require(cards(service).first)
 
       let other = try LiveHook(service, impostor.args(hook)).response()

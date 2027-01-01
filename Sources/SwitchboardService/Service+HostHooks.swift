@@ -13,6 +13,8 @@ struct HostEventStamp {
 
 extension Event {
   static let raisedFromKey = "host_t"
+  /// Holds the host's id of a hook event whose hook waits for an answer.
+  static let hostEventKey = "host_event"
 
   /// When claude ran the hook, on sbd's clock. `t` is later for an event of a host that arrived after later ones.
   var ranAt: Int64 { data[Event.raisedFromKey]?.int.map(Int64.init) ?? t }
@@ -201,6 +203,19 @@ extension Service {
   ) -> (card: Int64, request: HeldRequest)? {
     guard let card = spooledCards.removeValue(forKey: HostAsk.Key(session: session, event: id)) else { return nil }
     return hold(card, of: session, hookGone: hookGone)
+  }
+
+  /// Keeps the session's open cards for their hooks again after a restart of sbd, by the ids that the store holds. A hook
+  /// that arrived before the restart lost its connection and never comes back, so its card stays kept until it closes.
+  /// An event from a build that stored no id keeps no card.
+  func keepSpooledCardsAfterRestart(of session: Session) throws {
+    guard session.siteKey != nil else { return }
+    for card in entries[session.id]?.facts.cards ?? [] where !card.outlivesTurn {
+      guard let id = try store.event(id: card.id)?.data[Event.hostEventKey]?.string.flatMap(HostEventID.init) else {
+        continue
+      }
+      spooledCards[HostAsk.Key(session: session.id, event: id)] = card.id
+    }
   }
 
   /// Keeps the card that an event from the spool opened, for the event's hook, which has not arrived yet. It also drops
