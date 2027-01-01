@@ -38,7 +38,7 @@ final class ItemLinks: @unchecked Sendable {
   }
 
   enum Begun {
-    /// The link is as sbd last saved it, so `took` says whether a call of the start took the item.
+    /// The link is as sbd last saved it. Only an extension's link sets `took`. Self-driving's start always claims.
     case started(SessionSummary, link: ItemLink)
     case heldBy(WorkItemHolder)
     /// The start changed nothing in the tracker, and its record is gone.

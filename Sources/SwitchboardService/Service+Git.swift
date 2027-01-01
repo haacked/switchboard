@@ -151,9 +151,13 @@ extension Service {
     try gitOutput(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: site)
   }
 
-  /// The top folder of the checkout that holds `path`.
+  /// The top folder of the checkout that holds `path`. Its name can end in whitespace, which `gitOutput` would trim
+  /// into the name of a folder next to it.
   func topFolder(of path: String, at site: any SessionSite) throws -> String {
-    try gitOutput(path, ["rev-parse", "--show-toplevel"], at: site)
+    let args = ["rev-parse", "--show-toplevel"]
+    let r = try runGit(path, args, at: site)
+    guard r.status == 0 else { throw Self.gitFailure(args, r) }
+    return Self.withoutNewline(r)
   }
 
   /// Refuses a name that git takes for no branch, such as `-x` or one with a space. It asks the git of this Mac.
@@ -172,7 +176,9 @@ extension Service {
 
   /// The branch name that git printed. It can end in whitespace that is not ASCII, which `gitOutput` would trim into
   /// another branch's name.
-  static func branchName(_ printed: CommandResult) -> String {
+  static func branchName(_ printed: CommandResult) -> String { withoutNewline(printed) }
+
+  private static func withoutNewline(_ printed: CommandResult) -> String {
     printed.stdout.hasSuffix("\n") ? String(printed.stdout.dropLast()) : printed.stdout
   }
 

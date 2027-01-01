@@ -30,11 +30,9 @@ enum StartTarget {
   }
 }
 
-/// Where a start that passed the checks makes its worktree.
+/// Where a start that passed the checks makes its worktree. The request names the checkout.
 struct StartPlace {
   var site: any SessionSite
-  /// The checkout that the worktree belongs to.
-  var checkout: String
   /// The folder of the new worktree.
   var folder: String
 }
@@ -60,6 +58,7 @@ extension Service {
     _ request: inout NewSession, on target: StartTarget, of repository: String?, noun: String, use: inout SiteKey?
   ) throws -> StartPlace {
     let branch = request.branch ?? ""
+    try requireBranchName(branch)
     switch target {
     case .mac(let path):
       let (checkout, folder) = try worktreeCheckout(of: repository, path: path, branch: branch)
@@ -67,7 +66,7 @@ extension Service {
       // `newSession` makes the same check, but only after the claim, which a takeover takes from its holder.
       let placed = request
       _ = try queue.sync { try codexFolderForNew(placed) }
-      return StartPlace(site: mac, checkout: checkout, folder: folder)
+      return StartPlace(site: mac, folder: folder)
     case .host(let host):
       let site = try sharedSite(ofHost: host, noun: noun)
       use = beginSiteUse(site)
@@ -75,7 +74,7 @@ extension Service {
       let (checkout, folder) = try worktreeCheckout(
         of: repository, branch: branch, group: request.group, onHost: host, at: site, noun: noun)
       request.path = checkout
-      return StartPlace(site: site, checkout: checkout, folder: folder)
+      return StartPlace(site: site, folder: folder)
     }
   }
 
@@ -103,6 +102,7 @@ extension Service {
     try queue.sync {
       try refuseGroup(of: probeSession(parent: nil, group: group), onHost: host)
     }
+    for path in [configured, site.config.worktreeRoot] { try site.refuseOtherHome(path) }
     try awaitSiteToStart(site)
     return try site.scoped("the checkout of \(repository)") { scope in
       let checkout = try hostCheckout(configured, of: repository, onHost: host, at: scope.site)
@@ -110,13 +110,19 @@ extension Service {
     }
   }
 
-  /// Refuses a branch or a worktree folder that exists, and returns the folder that the branch's worktree gets.
+  /// Refuses a branch or a worktree folder that exists, and a branch that git can't make. It returns the folder that
+  /// the branch's worktree gets.
   func requireNewBranch(_ branch: String, in checkout: String, at site: any SessionSite) throws -> String {
-    let folder = try worktreeLocation(checkout, branch, at: site).dir
-    guard try !branchExists(checkout, branch, at: site), !site.machine.exists(folder) else {
-      let place = site.hostName.map { " on \($0)" } ?? ""
-      throw APIError("branch \(branch) or its worktree exists in \(checkout)\(place)")
+    let place = site.hostName.map { "\(checkout) on \($0)" } ?? checkout
+    guard let folder = try freeWorktreeFolder(checkout, branch, at: site) else {
+      throw APIError("branch \(branch) or its worktree exists in \(place)")
     }
+    // git can't make `a/b` next to a branch `a` or `a/b/c`. `verify` without a value means that the ref must not
+    // exist. git prepares the ref as for a new branch, and then changes nothing. It runs `reference-transaction` hooks
+    // for `verify` too.
+    let probe = ["-c", "core.hooksPath=/dev/null", "update-ref", "--stdin"]
+    let r = try runGit(checkout, probe, at: site, input: Data("verify refs/heads/\(branch)\n".utf8))
+    guard r.status == 0 else { throw APIError("git can't make the branch \(branch) in \(place): \(r.problem)") }
     return folder
   }
 
