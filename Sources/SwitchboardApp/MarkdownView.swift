@@ -122,7 +122,7 @@ private struct MarkdownBlocksView: View {
           }
         }
         .padding(8)
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Surface.chip))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Surface.line))
       }
       .scrollIndicators(.visible)
     case .rule:

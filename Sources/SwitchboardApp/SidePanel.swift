@@ -100,6 +100,7 @@ struct SidePanelView: View {
       }
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
+      .background(SidePanelMarkerView())
     }
     .frame(maxHeight: .infinity, alignment: .top)
     .appSurface(Surface.detail)

@@ -94,13 +94,13 @@ struct SessionStrips: View {
 struct SessionView: View {
   @EnvironmentObject var model: BoardModel
   let session: SessionSummary
-  /// False in the Inbox, whose detail draws the header above this view. The Inbox also stores apart whether the side
-  /// panel shows beside its content.
+  /// False in the Inbox, whose detail draws the header above this view.
   var showsHeader = true
+  /// The Inbox's own setting for the side panel beside the content. Nil in the session's own view.
+  var inboxShowsPanel: Binding<Bool>?
   @StateObject private var ui = SessionViewState()
   @StateObject private var connection = TerminalConnection()
   @AppStorage(SidePanel.sessionKey) private var sessionShowsPanel = true
-  @AppStorage(SidePanel.inboxKey) private var inboxShowsPanel = false
   @State private var panelPlacement = SidePanel.Placement.over
 
   var body: some View {
@@ -130,7 +130,8 @@ struct SessionView: View {
       SidePanelSplit(
         session: session, showsBeside: showsPanelBeside.wrappedValue, placement: $panelPlacement,
         contentMinWidth: { terminals + columnWidth($0) },
-        focusContent: { if connection.terminals != nil { model.terminalFocus = session.id } }
+        focusContent: { if connection.terminals != nil { model.terminalFocus = session.id } },
+        layoutMinWidth: terminals
       ) { width, besidePanel in
         let column = columnWidth(width)
         let columnFits = column > 0
@@ -153,9 +154,9 @@ struct SessionView: View {
           if ui.conversationsColumnFits != columnFits { ui.conversationsColumnFits = columnFits }
         }
       }
-      // A GeometryReader accepts any width. Without this, the layout above gives the terminals less than
-      // their minimum widths, and the shell pane is laid out past the trailing edge.
-      .frame(minWidth: SessionView.terminalsMinWidth(session))
+      // `layoutMinWidth` keeps the terminals at their minimum widths. This makes the session's own column hold them.
+      // The Inbox's detail can be narrower.
+      .frame(minWidth: showsHeader ? terminals : 0)
     }
     // Every view that observes the model draws again on each assignment, even of the same value.
     .onChange(of: session.id, initial: true) {
@@ -210,7 +211,7 @@ struct SessionView: View {
     .referenceRepo(session)
   }
 
-  private var showsPanelBeside: Binding<Bool> { showsHeader ? $sessionShowsPanel : $inboxShowsPanel }
+  private var showsPanelBeside: Binding<Bool> { inboxShowsPanel ?? $sessionShowsPanel }
 
   /// The Claude terminal and the shell, or the text that stands in for them.
   @ViewBuilder private var terminalArea: some View {

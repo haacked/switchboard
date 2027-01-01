@@ -1425,6 +1425,8 @@ check_links() {
     # On macOS 26 at 1024 pt the overflow menu can hold the button.
     app toolbar-press "Side Panel" >/dev/null
     wait_for 5 panel_is open || {
+      result=$(app toolbar)
+      [[ ",$result," != *",Side Panel:in,"* ]] || fail "the visible Side Panel button did not open the panel $1: $result"
       echo "links: the Side Panel button did not open the panel $1, so the check opens it without the button"
       app side-panel open >/dev/null
     }
@@ -1459,6 +1461,11 @@ check_links() {
   echo "links: the Claude terminal's sizes under the side panel: $(sizes)"
   wait_for 10 clicked "panel-link-$rfc-remove" || fail "the app could not click Remove on $rfc: $result"
   wait_for 10 only_link_left "$slack" || fail "Remove did not delete only $rfc: $(sb get "$a" --json | jq -c '.links')"
+  # The panel over the terminals closes when the window gets wide enough to hold it beside them.
+  panel_beside() { result=$(app anchors session-side-panel); [ "$result" = "session-side-panel:in" ]; }
+  pinned 1400
+  wait_for 10 panel_is closed || fail "the panel is still over the terminal at 1400 pt"
+  wait_for 10 panel_beside || fail "the side panel is not beside the terminal at 1400 pt: $result"
   app width restore >/dev/null
   end_app
 
@@ -1581,6 +1588,7 @@ check_header() {
   [ "${size#*x}" -le 80 ] || fail "the header is ${size#*x} pt tall, more than 80 pt: $size"
   wait_for 10 toolbar_has "${main_items[@]}" || strip_fail "the toolbar does not show the view picker and the filter: $result"
   wait_for 10 toolbar_lists "${session_items[@]}" || fail "the toolbar does not hold every session item: $result"
+  [[ ",$result," == *",Side Panel:"*",Stop Claude:"* ]] || fail "the Side Panel button is not the first session item: $result"
   labeled "in the session view"
   toolbar_aligned "at the saved sidebar width"
   local saved_sidebar

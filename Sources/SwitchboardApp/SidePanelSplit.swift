@@ -79,6 +79,9 @@ struct SidePanelSplit<Content: View>: View {
   let contentMinWidth: (CGFloat) -> CGFloat
   /// Moves the keyboard focus out of the panel when no terminal had it before.
   let focusContent: () -> Void
+  /// The least width that the content is laid out in. A narrower view cuts off the content's trailing part, and the
+  /// panel over it shows whole.
+  var layoutMinWidth: CGFloat = 0
   /// The content, which gets its width and whether the panel is beside it.
   @ViewBuilder let content: (_ width: CGFloat, _ besidePanel: Bool) -> Content
 
@@ -101,11 +104,12 @@ struct SidePanelSplit<Content: View>: View {
         if placement == .beside { close() }
       }
     }
-    // The content can grow past the reader's width, so the overlay is on the reader.
+    .frame(minWidth: layoutMinWidth)
+    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    // The content can grow past this view's width, so the overlay is on the frame.
     .overlay {
       ZStack(alignment: .trailing) {
         if isOpen {
-          // This view keeps its place while the panel slides, because it compares its edges with the focused view's.
           SidePanelKeysView(model: model, session: id, focusContent: focusContent)
             .frame(maxWidth: SidePanel.widthOver)
             .transition(.identity)
@@ -157,6 +161,8 @@ final class SidePanelKeys: NSView {
   private var monitor: Any?
   private var focus: NSKeyValueObservation?
   private var isOpen: Bool { model?.openSidePanel == session }
+  /// Whether the last press of Escape closed a panel. The repeats of that press must not reach Claude.
+  private static var lastPressClosedPanel = false
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
@@ -181,24 +187,28 @@ final class SidePanelKeys: NSView {
     }
   }
 
-  /// Closes the panel that is over the content of the event's window when `event` is Escape, and returns whether it did.
-  /// The terminal can keep the keyboard focus beside an open panel, so the key would otherwise reach Claude and could
-  /// interrupt its turn.
+  /// Closes the panel that is over the content of the event's window when `event` is Escape. Returns true when it
+  /// did, and for each repeat of that press. The terminal can keep the keyboard focus beside an open panel, so the key
+  /// would otherwise reach Claude and could interrupt its turn.
   static func closesPanel(_ event: NSEvent) -> Bool {
-    guard event.type == .keyDown, event.keyCode == TerminalWake.escapeCode,
-      event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+    guard event.type == .keyDown, event.keyCode == TerminalWake.escapeCode else { return false }
+    if event.isARepeat, lastPressClosedPanel { return true }
+    lastPressClosedPanel = false
+    guard event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
       let window = event.window, window.attachedSheet == nil,
       (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
       let panel = window.contentView?.firstDescendant(SidePanelKeys.self, where: { $0.isOpen })
     else { return false }
     panel.model?.closeSidePanel()
+    lastPressClosedPanel = true
     return true
   }
 
   /// Moves the keyboard focus from the panel to the terminal that had it before, else to the content.
   func returnFocus() {
     guard let window, let holder = window.firstResponder as? NSView, !(holder is TerminalView),
-      holder.isInside(self)
+      let marker = window.contentView?.firstDescendant(SidePanelMarker.self),
+      let panel = marker.enclosingScrollView, holder.isDescendant(of: panel)
     else { return }
     if let terminal, terminal.window === window {
       window.makeFirstResponder(terminal)
@@ -208,12 +218,11 @@ final class SidePanelKeys: NSView {
   }
 }
 
-extension NSView {
-  /// Whether the view is between the leading and trailing edges of `panel`. SwiftUI puts a panel's fields beside this
-  /// view and not under it. The content under the panel starts left of it.
-  fileprivate func isInside(_ panel: NSView) -> Bool {
-    let frame = convert(bounds, to: nil)
-    let edges = panel.convert(panel.bounds, to: nil)
-    return frame.minX >= edges.minX && frame.maxX <= edges.maxX
-  }
+/// Lies in the side panel's scrolled content. The scroll view around this view holds the panel's fields and none of the
+/// content's. SwiftUI doesn't put those fields under `SidePanelKeys`.
+final class SidePanelMarker: NSView {}
+
+struct SidePanelMarkerView: NSViewRepresentable {
+  func makeNSView(context: Context) -> SidePanelMarker { SidePanelMarker() }
+  func updateNSView(_ view: SidePanelMarker, context: Context) {}
 }

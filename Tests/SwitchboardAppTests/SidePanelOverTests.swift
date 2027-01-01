@@ -108,6 +108,19 @@ extension SidePanel.Section {
     #expect(SidePanel.Section.shown(in: elements(session)) == ["Artifacts"])
   }
 
+  /// The caption comes after the last of the two sections that it speaks of.
+  @Test(arguments: [(true, false), (false, true), (true, true)])
+  func aSessionMarkedDoneShowsTheCaptionOnce(_ waits: Bool, _ schedules: Bool) {
+    var session = waitingSession([], markedDone: true)
+    if waits { SidePanel.Section.waits.fill(&session) }
+    if schedules { SidePanel.Section.schedules.fill(&session) }
+    let hosted = HostedView(
+      SidePanelView(session: session).environmentObject(offlineModel()).frame(height: 600)
+        .accessibilityElement(children: .contain).accessibilityLabel("panel"))
+
+    #expect(hosted.staticTexts(SidePanelDoneCaption.text).count == 1)
+  }
+
   @Test func aPanelWithoutASectionShowsOneLine() {
     let shown = elements(emptySession())
 
@@ -334,8 +347,8 @@ private final class Stage {
 
   /// Sends Escape through the app, which runs the installed key monitors. It delivers no key to a window that never
   /// shows.
-  func sendEscape() throws {
-    try #require(window.makeFirstResponder(probe))
+  func sendEscape(from view: NSView? = nil) throws {
+    try #require(window.makeFirstResponder(view ?? probe))
     NSApp.sendEvent(try escape(in: window))
   }
 }
@@ -429,6 +442,31 @@ private func withStage(
       await stage.waitFor(panel: false)
       #expect(try stage.contentFrame(session) == before)
     }
+  }
+
+  /// The Inbox's detail can be narrower than the terminals with an open shell.
+  @Test func thePanelShowsWholeOverContentThatIsCutOff() throws {
+    let model = offlineModel()
+    let session = sessionWithNote()
+    model.openSidePanel = session.id
+    let hosted = HostedView(
+      SidePanelSplit(
+        session: session, showsBeside: false, placement: .constant(.over), contentMinWidth: { _ in 520 },
+        focusContent: {}, layoutMinWidth: 520
+      ) { width, _ in
+        Text("content").frame(width: width, alignment: .leading)
+      }
+      .frame(width: 400, height: 600)
+      .overlay { Color.clear.accessibilityElement().accessibilityLabel("pane") }
+      .environmentObject(model))
+    let pane = try #require(hosted.elements.first { $0.label == "pane" }?.frame)
+    let header = try #require(hosted.elements.first { $0.label == SidePanel.Section.notes.header }?.frame)
+    let content = try #require(hosted.staticTexts("content").first?.frame)
+
+    #expect(pane.width == 400)
+    #expect(header.maxX <= pane.maxX)
+    #expect(header.minX >= pane.maxX - SidePanel.widthOver)
+    #expect(abs(content.minX - pane.minX) <= 1)
   }
 
   /// This shows that `contentFrame` sees a change of the terminals' width, which the test above depends on.
@@ -616,24 +654,84 @@ private func withStage(
       #expect(SidePanelKeys.closesPanel(event))
     }
   }
+
+  /// The repeats come after the panel closed, when the terminal can have the focus again.
+  @Test func theRepeatsOfThePressThatClosedThePanelStayFromTheContent() async throws {
+    try await withStage(.session) { stage in
+      try await stage.openOver()
+      func press(isRepeat: Bool) throws -> NSEvent {
+        try #require(
+          NSEvent.key(.keyDown, "\u{1B}", code: TerminalWake.escapeCode, isRepeat: isRepeat, in: stage.window))
+      }
+
+      // Every window shares the record of the last press, so no `await` lets another test press Escape in between.
+      #expect(SidePanelKeys.closesPanel(try press(isRepeat: false)))
+      #expect(stage.model.openSidePanel == nil)
+      #expect(SidePanelKeys.closesPanel(try press(isRepeat: true)))
+
+      #expect(!SidePanelKeys.closesPanel(try press(isRepeat: false)))
+      #expect(!SidePanelKeys.closesPanel(try press(isRepeat: true)))
+    }
+  }
 }
 
 @MainActor
 @Suite struct SidePanelFocus {
-  /// The probe takes the focus while the panel is open. It is between the panel's edges, as a control in the panel is.
-  @Test(arguments: [true, false])
-  func aTerminalGetsTheFocusBackOnlyIfItHadIt(terminalHadIt: Bool) async throws {
+  /// The panel's "Add a note" field.
+  private func noteField(_ stage: Stage) throws -> NSTextField {
+    let panel = try #require(stage.window.contentView?.firstDescendant(SidePanelMarker.self)?.enclosingScrollView)
+    return try #require(panel.firstDescendant(NSTextField.self, where: \.isEditable))
+  }
+
+  /// A long note makes the field's editor wider than the panel, past the edge that the cursor is not at.
+  @Test(arguments: ["", String(repeating: "Ask Alex about it. ", count: 6)], [true, false])
+  func theTerminalThatHadTheFocusGetsItBackFromTheNoteField(_ note: String, cursorAtEnd: Bool) async throws {
     try await withStage(.session) { stage in
       let terminal = stage.terminal.terminal
-      stage.probe.setFrameOrigin(NSPoint(x: 600, y: 500))
-      try #require(stage.window.makeFirstResponder(terminalHadIt ? terminal : stage.probe))
+      try #require(stage.window.makeFirstResponder(terminal))
       try await stage.openOver()
+      let field = try noteField(stage)
+      try #require(stage.window.makeFirstResponder(field))
+      let editor = try #require(field.currentEditor())
+      editor.insertText(note)
+      editor.selectedRange = NSRange(location: cursorAtEnd ? (note as NSString).length : 0, length: 0)
+      editor.scrollRangeToVisible(editor.selectedRange)
+
+      NSApp.sendEvent(try escape(in: stage.window))
+      await stage.waitFor(panel: false)
+      await settle { stage.window.firstResponder === terminal }
+
+      #expect(stage.window.firstResponder === terminal)
+    }
+  }
+
+  @Test func theInboxListGetsTheFocusWhenNoTerminalHadIt() async throws {
+    try await withStage(.inboxCard) { stage in
+      try await stage.openOver()
+      let requests = stage.model.listFocusRequests
+
+      try stage.sendEscape(from: try noteField(stage))
+      await stage.waitFor(panel: false)
+
+      #expect(stage.model.listFocusRequests == requests + 1)
+    }
+  }
+
+  /// At an x of 600 the probe is between the panel's edges, as the Ask field of a decision card is.
+  @Test(arguments: [0, 600] as [CGFloat])
+  func aViewOutsideThePanelKeepsTheFocus(atX x: CGFloat) async throws {
+    try await withStage(.inboxCard) { stage in
+      stage.probe.setFrameOrigin(NSPoint(x: x, y: 500))
+      try #require(stage.window.makeFirstResponder(stage.terminal.terminal))
+      try await stage.openOver()
+      let requests = stage.model.listFocusRequests
 
       try stage.sendEscape()
       await stage.waitFor(panel: false)
-      if terminalHadIt { await settle { stage.window.firstResponder === terminal } } else { await stage.rest() }
+      await stage.rest()
 
-      #expect((stage.window.firstResponder === terminal) == terminalHadIt)
+      #expect(stage.window.firstResponder === stage.probe)
+      #expect(stage.model.listFocusRequests == requests)
     }
   }
 }
