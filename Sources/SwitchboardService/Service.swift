@@ -501,9 +501,10 @@ public final class Service {
   /// The changed files that a merge action read for each PR, keyed by the lowercased owner/name and the number, with
   /// the head they were read at. Only `followThroughQueue` reads and writes it.
   var changedFilesRead: [String: (head: String, files: Set<String>)] = [:]
-  /// The sessions whose worktree `resume` is recreating. `requireFolder`, `startRefusal`, and `create` refuse their
-  /// folders, `fireDue` runs no schedule there, and `startQueuedRestores` starts no restore there, so nothing starts
-  /// in one before the resume starts claude. They are in `starting` too, so no removal takes the folder.
+  /// The sessions whose worktree `resume` is recreating, here or on a host. `requireFolder`, and on this Mac
+  /// `startRefusal` and `create`, refuse their folders, `fireDue` runs no schedule there, and `startQueuedRestores`
+  /// starts no restore there, so nothing starts in one before the resume starts claude. They are in `starting` too, so
+  /// no removal takes the folder.
   var recreating: Set<String> = []
   let worktreeHeadQueue = DispatchQueue(label: "sbd.worktree-head")
   /// The sessions whose files `rm` or `cleanup` is removing. `requireStartable` and `livePlan` refuse them, so
@@ -1340,7 +1341,7 @@ public final class Service {
   /// box runs. A `screen` reads no snapshot, so it only waits for the host and returns nil. It returns nil for any
   /// other request. The waits and the read together count as unanswered after `Config.hostReadSeconds`, and a reconcile
   /// that already began runs on. It runs off the state queue.
-  private func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
+  func readHost(for request: Request) throws -> (site: SiteKey, snapshot: Snapshot?)? {
     guard Service.needsHost.contains(request.op) else { return nil }
     let found: (id: String, key: SiteKey)? = queue.sync {
       guard let id = try? lookup(request.args), let key = entries[id]?.session.siteKey else { return nil }
@@ -4049,11 +4050,16 @@ public final class Service {
     }
     var mains: [String] = []
     var seen: [String] = []
-    for folder in folders
-    where try site.machine.isFolder(folder) && !seen.contains(where: { try site.samePath($0, folder) }) {
+    var asked: Set<String> = []
+    // An equal text decides first, because each comparison of two paths on a host is a command.
+    for folder in folders where asked.insert(folder).inserted {
+      guard
+        try !seen.contains(folder) && site.machine.isFolder(folder)
+          && !seen.contains(where: { try site.samePath($0, folder) })
+      else { continue }
       guard let listed = try? worktreeEntries(folder, at: site), let main = listed.first?.path else { continue }
       seen += listed.map(\.path)
-      if try listed.contains(where: { try site.samePath($0.path, session.cwd) }) { mains.append(main) }
+      if try entry(at: session.cwd, in: listed, site) != nil { mains.append(main) }
     }
     if mains.count == 1 { return mains[0] }
     if mains.count > 1 {

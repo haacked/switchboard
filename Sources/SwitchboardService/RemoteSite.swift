@@ -610,6 +610,8 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
 
   func git() throws -> String { try current().facts.git }
 
+  func python() throws -> String { try current().facts.python }
+
   func worktreeRoot() throws -> String { try expand(config.worktreeRoot) }
 
   /// `~` and `~/x` become the host's home. Any other `~name` throws, because sbd does not know that user's home.
@@ -674,11 +676,11 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   }
 
   /// The fields of an answer that prints a NUL after each field. It throws for an answer that does not end
-  /// with a NUL, which a cut answer does not, and for any other count of fields.
-  static func fields(_ answer: Data, count: Int, of what: String) throws -> [String] {
+  /// with a NUL, which a cut answer does not, and for any other count of fields when `count` is set.
+  static func fields(_ answer: Data, count: Int? = nil, of what: String) throws -> [String] {
     guard answer.last == 0 else { throw APIError("\(what) is cut short") }
     let parts = answer.dropLast().split(separator: 0, omittingEmptySubsequences: false)
-    guard parts.count == count else { throw APIError("\(what) has \(parts.count) fields, not \(count)") }
+    if let count, parts.count != count { throw APIError("\(what) has \(parts.count) fields, not \(count)") }
     return try parts.map {
       guard let text = String(data: Data($0), encoding: .utf8) else { throw APIError("\(what) is not text") }
       return text
@@ -812,7 +814,7 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// Runs Python code on the host with the paths as its arguments and returns what it printed.
   private func pathAnswer(_ what: String, _ code: String, _ paths: [String]) throws -> String {
     try confirmed(what) { machine in
-      let r = try machine.run(try current().facts.python, ["-I", "-S", "-c", code] + paths)
+      let r = try CheckedSite(self, machine: machine).runPython(code, paths)
       guard r.status == 0 else { throw APIError("\(what) on \(name) failed: \(r.problem)") }
       return r.stdout
     }

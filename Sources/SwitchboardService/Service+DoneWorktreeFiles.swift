@@ -384,7 +384,7 @@ extension Service {
     } else if !isResuming, linkStatus("\(repo)/.git") == nil {
       return true
     }
-    guard let branch, let head = try? headRef(folder) else { return false }
+    guard let branch, let head = try? headRef(folder, at: mac) else { return false }
     return head != "refs/heads/\(branch)"
   }
 
@@ -438,8 +438,8 @@ extension Service {
     let cwd = session.cwd
     guard let repo = session.repo else { throw APIError("sbd doesn't know the repository of \(cwd).") }
     let common = try commonGitFolder(repo, at: mac)
-    guard try isWorktree(cwd, common: common) else { throw APIError("\(cwd) is not a worktree of \(repo).") }
-    guard try headRef(cwd) == "refs/heads/\(branch)" else {
+    guard try isWorktree(cwd, common: common, at: mac) else { throw APIError("\(cwd) is not a worktree of \(repo).") }
+    guard try headRef(cwd, at: mac) == "refs/heads/\(branch)" else {
       throw APIError("\(cwd) doesn't have the branch \(branch) checked out, which the files belong to.")
     }
     return try gitOutput(cwd, ["rev-parse", "--absolute-git-dir"], at: mac)

@@ -562,7 +562,7 @@ extension Service {
   /// recreating, that sbd set aside, or whose resume is unfinished, or nil. `existing` says that the folder was there
   /// before the request. It runs on the state queue.
   func startRefusal(folder: String, existing: Bool = false) -> APIError? {
-    reclaimedFolderRefusal(folder: folder, site: nil) ?? recreatingRefusal(folder: folder)
+    reclaimedFolderRefusal(folder: folder, site: nil) ?? recreatingRefusal(folder: folder, site: nil)
       ?? doneWorktreeRefusal(folder: folder) ?? unfinishedResumeRefusal(folder: folder, existing: existing)
   }
 

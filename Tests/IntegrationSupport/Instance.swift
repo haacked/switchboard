@@ -1944,6 +1944,9 @@ extension Instance {
   /// hold its text prints nothing and exits 143, as a command that its timeout ended does. With `whenMissing`, it
   /// does that only when git would answer that the ref does not exist. After a `worktree remove` that succeeds, it
   /// runs the snippet of `afterBoxWorktreeRemoval`.
+  ///
+  /// A `worktree add` runs in a session of its own. On macOS, sbd's `Process.terminate` also signals the process group
+  /// of its ssh, which the box's programs share here. On a real host, git can outlive that ssh.
   func installBoxGit() throws {
     try FileManager.default.createDirectory(atPath: boxBin, withIntermediateDirectories: true)
     let hold = { (suffix: String) in shellQuote(self.boxGitFile("hold", suffix)) }
@@ -1984,6 +1987,9 @@ extension Instance {
           /bin/sh "$after"
           exit 0
         fi
+        ;;
+      *" worktree add "*)
+        exec /usr/bin/python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' /usr/bin/git "$@"
         ;;
       esac
       exec /usr/bin/git "$@"

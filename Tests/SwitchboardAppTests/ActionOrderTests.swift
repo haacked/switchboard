@@ -553,6 +553,7 @@ private final class HoldingSbd: Sendable {
   nonisolated static let onHosts = [
     hosted("m", on: "mini"), hosted("n", on: "mini"), hosted("o", on: "maxi"), hosted("p", on: "mini", box: "box-p"),
   ]
+  nonisolated static let resumeM = Action("resume m") { $0.resume("m") }
   nonisolated static let removeM = Action("rm m") { $0.delete("m") }
   nonisolated static let newOnMini = Action("new") {
     $0.create(NewSession(path: "/r/a", branch: "topic", host: "mini"))
@@ -562,13 +563,14 @@ private final class HoldingSbd: Sendable {
   }
 
   /// The app can't compare folders on a host.
-  @Test(arguments: [removeM, cleanup("m"), newOnMini])
+  @Test(arguments: [resumeM, removeM, cleanup("m"), newOnMini])
   func anActionOnTheSameHostWaitsForTheSlowAction(_ slow: Action) async {
     await expectInOrder(slow, Self.send("n"), adding: Self.onHosts)
   }
 
   /// The folder of c is gone on this Mac, and a start on a host can't make it.
-  @Test(.serialized, arguments: [removeM, cleanup("m"), newOnMini], [send("o"), send("p"), send("b"), send("c")])
+  @Test(
+    .serialized, arguments: [resumeM, removeM, cleanup("m"), newOnMini], [send("o"), send("p"), send("b"), send("c")])
   func anActionOnAnotherMachinePassesASlowActionOnAHost(_ slow: Action, _ action: Action) async {
     await expectToPass(slow, action, adding: Self.onHosts)
   }
@@ -761,12 +763,11 @@ private final class HoldingSbd: Sendable {
     #expect(sbd.log.suffix(5) == ["end \(held)", "start send b", "end send b", "start new", "end new"])
   }
 
-  /// sbd recreates only a worktree that it made on this Mac. Any other Resume keeps its turn on the queue.
-  @Test(arguments: ["host", "no repository", "chat"])
-  func aResumeOfASessionWithNoWorktreeHereHoldsTheNextAction(_ why: String) async {
+  /// sbd recreates only a worktree that it made. Any other Resume keeps its turn on the queue.
+  @Test(arguments: ["no repository", "chat"])
+  func aResumeOfASessionWithNoWorktreeHoldsTheNextAction(_ why: String) async {
     var s = groupedSession("r", group: nil)
     switch why {
-    case "host": s.host = "mini"
     case "chat": s.kind = .chat
     default: s.repo = nil
     }

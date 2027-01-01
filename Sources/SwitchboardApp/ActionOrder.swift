@@ -200,8 +200,8 @@ extension ActionOrder.Reach {
     let local = session.host == nil
     let slow: ActionOrder.Slow? =
       switch op {
-      // sbd recreates only a worktree that it made on this Mac, and only such a session has a `repo`.
-      case "resume": local && session.kind == .work && session.repo != nil ? .changesFolder : nil
+      // sbd recreates only a worktree that it made, and only such a session has a `repo`.
+      case "resume": session.kind == .work && session.repo != nil ? .changesFolder : nil
       case "rm", "cleanup": .changesFolder
       case "followup-start": starts(on: session.siteKey)
       default: nil

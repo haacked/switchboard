@@ -158,7 +158,7 @@ extension Service {
     }
     if worktreeSetAside(session) != nil, let refusal = doneWorktreeRefusal(folder: session.cwd) { throw refusal }
     let recreate =
-      entries[session.id].map(canRecreateWorktree) == true
+      entries[session.id].map(resumeRecreatesWorktree) == true
       ? " Resume the session to recreate its worktree: sb resume \(session.id)" : ""
     throw FolderGone(description: "\(session.cwd) is gone, so \(session.mention) can't start there.\(recreate)")
   }

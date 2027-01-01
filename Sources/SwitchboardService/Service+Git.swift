@@ -166,9 +166,9 @@ extension Service {
     guard format.status == 0 else { throw APIError("\(branch) is not a name that git takes for a branch") }
   }
 
-  /// The full name of the branch that the folder on this Mac has checked out. It is empty when HEAD is detached.
-  func headRef(_ folder: String) throws -> String {
-    let r = try runGit(folder, ["symbolic-ref", "-q", "HEAD"], at: mac)
+  /// The full name of the branch that the folder has checked out. It is empty when HEAD is detached.
+  func headRef(_ folder: String, at site: any SessionSite) throws -> String {
+    let r = try runGit(folder, ["symbolic-ref", "-q", "HEAD"], at: site)
     // git exits with status 1 and prints nothing when HEAD is detached.
     guard r.status <= 1 else { throw APIError("git can't read what \(folder) has checked out: \(r.problem)") }
     return Self.branchName(r)

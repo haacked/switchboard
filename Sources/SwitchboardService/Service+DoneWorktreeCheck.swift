@@ -128,8 +128,8 @@ extension Service {
   }
 
   /// Whether `commit` is `other` or one of its ancestors. It throws when git can't say.
-  func isAncestor(_ commit: String, of other: String, in folder: String) throws -> Bool {
-    let r = try runGit(folder, ["merge-base", "--is-ancestor", commit, other], at: mac)
+  func isAncestor(_ commit: String, of other: String, in folder: String, at site: any SessionSite) throws -> Bool {
+    let r = try runGit(folder, ["merge-base", "--is-ancestor", commit, other], at: site)
     guard r.status == 0 || r.status == 1 else {
       throw APIError("git can't tell whether \(other) contains \(commit): \(r.problem)")
     }
@@ -277,7 +277,7 @@ extension Service {
     if unpushed.isEmpty { return }
     let pr = Self.mergedPR(queue.sync { entries[session.id]?.facts.pr }, of: branch)
     if let merged = pr?.headSha, try runGit(folder, ["cat-file", "-e", "\(merged)^{commit}"], at: mac).status == 0,
-      try isAncestor(commit, of: merged, in: folder)
+      try isAncestor(commit, of: merged, in: folder, at: mac)
     {
       return
     }
@@ -320,7 +320,7 @@ extension Service {
   private func requireResumable(_ session: Session, _ head: WorktreeHead, on branch: String, repo: String) throws {
     let target: RecreateTarget
     do {
-      target = try recreateTarget(session, last: head, lastBranch: branch, assumingNoRecord: true)
+      target = try recreateTarget(session, last: head, lastBranch: branch, assumingNoRecord: true, at: mac)
     } catch let error as APIError {
       throw APIError("a resume couldn't recreate the worktree: \(error)")
     }

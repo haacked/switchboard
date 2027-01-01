@@ -900,7 +900,7 @@ extension Service {
   private func branchHoldsDoneCommit(_ session: Session, _ record: DoneWorktree) throws -> Bool {
     guard let repo = session.repo, let commit = record.commit, let branch = record.branch else { return false }
     guard try branchExists(repo, branch, at: mac) else { return false }
-    return try isAncestor(commit, of: "refs/heads/\(branch)", in: repo)
+    return try isAncestor(commit, of: "refs/heads/\(branch)", in: repo, at: mac)
   }
 
   /// Leaves the record as it is and tries again later. It runs on the state queue.
