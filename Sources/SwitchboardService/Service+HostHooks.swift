@@ -16,6 +16,11 @@ extension Event {
   /// Holds the host's id of a hook event whose hook waits for an answer.
   static let hostEventKey = "host_event"
 
+  /// The kind under which sbd records a host's hook that `Service.endsOlderTurn` names, with the hook's
+  /// payload in `hook`. The reducer reads some fields, such as `permission_mode`, from an event of any kind, so the
+  /// payload's fields are not at the top level.
+  static let lateTurnEnd = "late-turn-end"
+
   /// When claude ran the hook, on sbd's clock. `t` is later for an event of a host that arrived after later ones.
   var ranAt: Int64 { data[Event.raisedFromKey]?.int.map(Int64.init) ?? t }
 }
@@ -301,6 +306,19 @@ extension Service {
     return try hook(
       ["session": .string(session), "payload": payload],
       stamp: HostEventStamp(id: id, site: key, t: t, raisedFrom: ranAt < t ? ranAt : nil))
+  }
+
+  /// Whether a host's hook ends an earlier turn than that of the newest main prompt in the log: a main Stop,
+  /// StopFailure, or idle prompt that claude ran before that prompt. The hook's `prompt_id` alone doesn't show that,
+  /// because a Stop can name a prompt that never reached sbd, and that Stop ends the turn that runs. The clock alone
+  /// doesn't show it either, because sbd measures a host's clock again on each connection. So a hook of the newest
+  /// prompt's own turn is never late. It runs on the state queue.
+  func endsOlderTurn(_ id: String, _ kind: String, _ payload: JSON, stamp: HostEventStamp) throws -> Bool {
+    // Without `raisedFrom`, the hook ran after every event in the log.
+    guard let ranAt = stamp.raisedFrom else { return false }
+    let hook = Event(session: id, t: ranAt, kind: kind, data: payload)
+    guard hook.leavesClaudeIdle, let prompt = try newestMainPrompt(id) else { return false }
+    return ranAt < prompt.ranAt && !Self.sameTurn(prompt, hook)
   }
 
   /// Whether a held request from `host` that closed with no reply was closed by Claude Code. It is true only
