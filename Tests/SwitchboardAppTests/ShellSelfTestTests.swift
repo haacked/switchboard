@@ -188,12 +188,114 @@ import Testing
 
     private static func view(holding anchors: [String]) -> NSView {
       let view = NSView()
-      for name in anchors {
-        let anchor = ClickAnchorView()
-        anchor.name = name
-        view.addSubview(anchor)
-      }
+      for name in anchors { view.addSubview(anchor(name)) }
       return view
+    }
+
+    private static func anchor(_ name: String, x: CGFloat = 0) -> ClickAnchorView {
+      let anchor = ClickAnchorView(frame: NSRect(x: x, y: 0, width: 30, height: 20))
+      anchor.name = name
+      return anchor
+    }
+
+    enum Place: CaseIterable { case shownItem, overflowedItem, elsewhere }
+    enum Hidden: CaseIterable { case nothing, theAnchor, aViewAboveIt }
+
+    /// The overflow menu holds an action whatever its view's `isHidden` says.
+    @Test(arguments: Place.allCases, Hidden.allCases)
+    func reportsAnActionAsInOnlyWhenNoViewHidesIt(_ place: Place, _ hidden: Hidden) {
+      let root = NSView()
+      let item = NSView()
+      let box = NSView()
+      let stop = Self.anchor("action-stop")
+      box.addSubview(stop)
+      item.addSubview(Self.anchor("nav-back"))
+      root.addSubview(item)
+      (place == .elsewhere ? root : item).addSubview(box)
+      stop.isHidden = hidden == .theAnchor
+      box.isHidden = hidden == .aViewAboveIt
+
+      let actions = ShellSelfTest.actions(inToolbar: [(view: item, isVisible: place != .overflowedItem)], window: root)
+
+      let back = place == .overflowedItem ? "nav-back:out" : "nav-back:in"
+      let expected =
+        switch (place, hidden) {
+        case (.overflowedItem, _): "\(back),action-stop:out"
+        case (_, .nothing): "\(back),action-stop:in"
+        default: back
+        }
+      #expect(ShellSelfTest.actionReport(actions.map { ($0.action, $0.isVisible) }) == expected)
+    }
+
+    /// Each row gives the x of Remove, Pause, and Stop, which the item's view gets in that order.
+    @Test(
+      arguments: [
+        ([200], false, true, "action-remove:in"),
+        ([10, 50, 90], false, true, "action-remove:in,action-pause:in,action-stop:in"),
+        ([200, 50, 120], false, true, "action-pause:in,action-stop:in,action-remove:in"),
+        ([200, 50, 120], true, true, "action-pause:in,action-stop:in,action-remove:in"),
+        ([200, 50, 120], false, false, "action-pause:out,action-stop:out,action-remove:out"),
+        ([200, 50, 120], true, false, "action-pause:out,action-stop:out,action-remove:out"),
+      ] as [([CGFloat], Bool, Bool, String)])
+    func listsTheActionsOfOneItemFromLeftToRight(_ xs: [CGFloat], _ nested: Bool, _ isVisible: Bool, _ report: String) {
+      let item = NSView(frame: NSRect(x: 40, y: 0, width: 300, height: 30))
+      for (name, x) in zip(["action-remove", "action-pause", "action-stop"], xs) {
+        // A box at 100 holds the first anchor, so its own x differs from its x in the item.
+        let box = nested && name == "action-remove" ? NSView(frame: NSRect(x: 100, y: 0, width: 200, height: 30)) : nil
+        let anchor = Self.anchor(name, x: x - (box?.frame.minX ?? 0))
+        if let box {
+          box.addSubview(anchor)
+          item.addSubview(box)
+        } else {
+          item.addSubview(anchor)
+        }
+      }
+      let before = Self.view(holding: ["nav-back"])
+
+      let actions = ShellSelfTest.actions(
+        inToolbar: [(view: before, isVisible: true), (view: item, isVisible: isVisible)], window: NSView())
+
+      #expect(ShellSelfTest.actionReport(actions.map { ($0.action, $0.isVisible) }) == "nav-back:in,\(report)")
+    }
+
+    /// Each row gives whether each copy of Pause is drawn, in the resolver's order, and the copy that the press takes.
+    @Test(
+      arguments: [
+        ([], nil), ([true], 0), ([false], 0), ([false, true], 1), ([true, false], 0), ([true, true], 0),
+        ([false, false], 0),
+      ] as [([Bool], Int?)])
+    func pressesACopyThatTheWindowDrawsWhenOneExists(_ copies: [Bool], _ taken: Int?) {
+      let pauses = copies.map { (action: ActionAnchor.pause, anchor: Self.anchor("action-pause"), isVisible: $0) }
+      let shown = [(action: ActionAnchor.stop, anchor: Self.anchor("action-stop"), isVisible: true)] + pauses
+
+      let target = ShellSelfTest.pressTarget(of: .pause, in: shown, window: nil)
+
+      #expect(target?.anchor === taken.map { pauses[$0].anchor })
+      #expect(target?.isVisible == taken.map { copies[$0] })
+    }
+
+    @Test func pressesTheCopyInTheWindowWhenAnotherVisibleCopyIsInNone() {
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: .borderless, backing: .buffered,
+        defer: true)
+      let detached = Self.anchor("action-pause")
+      let drawn = Self.anchor("action-pause")
+      window.contentView?.addSubview(drawn)
+      let shown = [detached, drawn].map { (action: ActionAnchor.pause, anchor: $0, isVisible: true) }
+
+      #expect(ShellSelfTest.pressTarget(of: .pause, in: shown, window: window)?.anchor === drawn)
+    }
+
+    /// The split view's sidebar toggle has no click anchor and no action name.
+    @Test func aToolbarItemWithoutAnActionIsNotListedAndItsTitleIsNoName() {
+      let sidebarToggle = NSView()
+      sidebarToggle.addSubview(NSButton(title: "Hide Sidebar", target: nil, action: nil))
+      let actions = ShellSelfTest.actions(
+        inToolbar: [(view: sidebarToggle, isVisible: true), (view: Self.view(holding: ["nav-back"]), isVisible: true)],
+        window: NSView())
+
+      #expect(ShellSelfTest.actionReport(actions.map { ($0.action, $0.isVisible) }) == "nav-back:in")
+      #expect(ShellSelfTest.pressAction("Hide Sidebar") == "no action has the name Hide Sidebar")
     }
 
     @Test func reportsNoneWithoutActions() {
