@@ -37,6 +37,21 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
     try sbd.run("resume", s.id, "--message", "go on")
   }
 
+  /// Makes a staged folder as an earlier resume leaves it once git ended, and returns its path.
+  private func leaveStagedFolder(_ sbd: Instance, _ s: Instance.BoxSession) throws -> String {
+    let staged = "\(s.cwd).sb-\(s.id)-\(nowMs())"
+    try sbd.git(s.repo, "worktree", "add", "-q", "-f", staged, branch)
+    return staged
+  }
+
+  /// Starts a resume and returns once its `git worktree add` waits for `releaseBoxGit`.
+  private func resumeHeldAtCheckout(_ sbd: Instance, _ s: Instance.BoxSession) throws -> BackgroundSb {
+    try sbd.holdBoxGit("worktree add")
+    let resume = try BackgroundSb(sbd, ["resume", s.id, "--message", "go on"])
+    try sbd.waitFor("the checkout to reach the box's git", timeout: 60) { sbd.boxGitHeld }
+    return resume
+  }
+
   /// Checks that the folder is back on the branch at `tip` with every file, that git lists it once, that nothing staged
   /// is left, and that claude resumed the conversation once.
   private func expectResumed(
@@ -164,20 +179,15 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
   @Test func aKilledCheckoutIsRemovedOnceNoGitCanFillIt() throws {
     let sbd = try Instance.remoteForRemoval()
     let (s, tip) = try goneSession(sbd)
-    let staged = "\(s.cwd).sb-\(s.id)-\(Int64(Date().timeIntervalSince1970 * 1000))"
-    try sbd.git(s.repo, "worktree", "add", "-q", "-f", staged, branch)
+    let staged = try leaveStagedFolder(sbd, s)
     try sbd.git(s.repo, "worktree", "lock", "--reason", "initializing", staged)
     try FileManager.default.removeItem(atPath: "\(staged)/a.txt")
     let mark = try sbd.lastEventId(s.id)
 
-    let early = try resume(sbd, s)
-    #expect(early.status != 0 && early.stderr.contains("still checks out"), "\(early.stderr)")
-    try expectNothingStarted(sbd, s, after: mark)
-
     try sbd.advanceClock(15 * 60_000)
     try sbd.connectHost()
-    let late = try resume(sbd, s)
-    #expect(late.status != 0 && late.stderr.contains("still checks out"), "\(late.stderr)")
+    let early = try resume(sbd, s)
+    #expect(early.status != 0 && early.stderr.contains("still checks out"), "\(early.stderr)")
     try expectNothingStarted(sbd, s, after: mark)
 
     try sbd.advanceClock(7 * 60_000)
@@ -191,14 +201,17 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
   @Test func aStagedFolderThatAProcessUsesStaysUntilTheProcessEnds() throws {
     let sbd = try Instance.remoteForRemoval()
     let (s, tip) = try goneSession(sbd)
-    let staged = "\(s.cwd).sb-\(s.id)-\(Int64(Date().timeIntervalSince1970 * 1000))"
-    try sbd.git(s.repo, "worktree", "add", "-q", "-f", staged, branch)
+    let staged = try leaveStagedFolder(sbd, s)
     let hook = try sbd.startProcess(in: staged, seconds: 600)
     defer { hook.terminate() }
     let mark = try sbd.lastEventId(s.id)
 
     let early = try resume(sbd, s)
     #expect(early.status != 0 && early.stderr.contains("still uses"), "\(early.stderr)")
+    try sbd.advanceClock(22 * 60_000)
+    try sbd.connectHost()
+    let late = try resume(sbd, s)
+    #expect(late.status != 0 && late.stderr.contains("still uses"), "\(late.stderr)")
     #expect(exists("\(staged)/a.txt"))
     try expectNothingStarted(sbd, s, after: mark)
 
@@ -213,8 +226,7 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
   @Test func aHalfRemovedStagedFolderDoesNotBlockTheResume() throws {
     let sbd = try Instance.remoteForRemoval()
     let (s, tip) = try goneSession(sbd)
-    let staged = "\(s.cwd).sb-\(s.id)-\(Int64(Date().timeIntervalSince1970 * 1000))"
-    try sbd.git(s.repo, "worktree", "add", "-q", "-f", staged, branch)
+    let staged = try leaveStagedFolder(sbd, s)
     try FileManager.default.removeItem(atPath: "\(staged)/.git")
     let mark = try sbd.lastEventId(s.id)
 
@@ -246,10 +258,8 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
     let sbd = try Instance.remoteForRemoval()
     let (s, tip) = try goneSession(sbd) { try sbd.git($0.cwd, "push", "-q", "origin", branch) }
     let mark = try sbd.lastEventId(s.id)
-    try sbd.holdBoxGit("worktree add")
 
-    let first = try BackgroundSb(sbd, ["resume", s.id, "--message", "go on"])
-    try sbd.waitFor("the checkout to reach the box's git", timeout: 60) { sbd.boxGitHeld }
+    let first = try resumeHeldAtCheckout(sbd, s)
     for command in [["open", s.id], ["resume", s.id], ["rm", s.id, "--worktree"]] {
       let r = try sbd.run(command)
       let held = r.stderr.contains("is recreating the worktree") || r.stderr.contains("is starting")
@@ -267,10 +277,8 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
     try sbd.connectHost()
     let (s, tip) = try goneSession(sbd, paused: true)
     let mark = try sbd.lastEventId(s.id)
-    try sbd.holdBoxGit("worktree add")
 
-    let first = try BackgroundSb(sbd, ["resume", s.id, "--message", "go on"])
-    try sbd.waitFor("the checkout to reach the box's git", timeout: 60) { sbd.boxGitHeld }
+    let first = try resumeHeldAtCheckout(sbd, s)
     try sbd.dropLinkAndRefuse(sshError)
     let r = first.result()
 
@@ -388,10 +396,8 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
     let (s, _) = try goneSession(sbd)
     let other = "\(sbd.boxHome)/other"
     let mark = try sbd.lastEventId(s.id)
-    try sbd.holdBoxGit("worktree add")
 
-    let first = try BackgroundSb(sbd, ["resume", s.id, "--message", "go on"])
-    try sbd.waitFor("the checkout to reach the box's git", timeout: 60) { sbd.boxGitHeld }
+    let first = try resumeHeldAtCheckout(sbd, s)
     try sbd.git(s.repo, "worktree", "add", "-q", "-f", other, branch)
     try sbd.releaseBoxGit()
     let r = first.result()

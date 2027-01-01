@@ -157,8 +157,8 @@ extension Service {
 
   /// Removes the staged folders that earlier tries left. git keeps a worktree locked while it checks it out, so this
   /// throws for a locked one that git can still fill. A lock that is older belongs to a git that was killed. git
-  /// unlocks the worktree before it runs a `post-checkout` hook, so this also throws for an unlocked one of that age
-  /// while a process uses it.
+  /// unlocks the worktree before it runs a `post-checkout` hook, so this also throws for a folder of any age while a
+  /// process uses it, or when the host can't check that.
   private func removeStagedWorktrees(of session: Session, at site: any SessionSite) throws {
     // `recreateTarget` reports a repository that is gone or that git can't read.
     guard let repo = try? worktreeRepo(session, at: site), let entries = try? worktreeEntries(repo, at: site) else {
@@ -166,19 +166,17 @@ extension Service {
     }
     for entry in entries {
       guard let staged = StagedWorktree(listedAt: entry.path, of: session) else { continue }
-      if (0..<StagedWorktree.busyMs).contains(nowMs() - staged.madeAt) {
-        if entry.locked {
-          throw GitUnanswered(
-            description:
-              "git still checks out the worktree of \(session.mention) for an earlier resume, in \(staged.path). Resume again in a few minutes."
-          )
-        }
-        if let user = try site.folderUsers(staged.path).first {
-          throw GitUnanswered(
-            description:
-              "process \(user.pid) still uses \(staged.path), which an earlier resume of \(session.mention) left. It can be a git hook. Resume again when it ends."
-          )
-        }
+      if entry.locked, (0..<StagedWorktree.busyMs).contains(nowMs() - staged.madeAt) {
+        throw GitUnanswered(
+          description:
+            "git still checks out the worktree of \(session.mention) for an earlier resume, in \(staged.path). Resume again in a few minutes."
+        )
+      }
+      if let user = try site.folderUsers(staged.path).first {
+        throw GitUnanswered(
+          description:
+            "process \(user.pid) still uses \(staged.path), which an earlier resume of \(session.mention) left. It can be a git hook. Resume again when it ends, or end it yourself."
+        )
       }
       // git refuses to remove a worktree whose `.git` is gone, as after a removal that broke off. It accepts one whose
       // folder is gone.

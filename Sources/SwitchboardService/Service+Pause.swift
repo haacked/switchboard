@@ -552,7 +552,6 @@ extension Service {
     switch target {
     case .session(let id):
       let session = entries[id]!.session
-      let removalQueued = selfRemovalQueued(id)
       if onlyMacCanResume(session) {
         if case .remote(let key) = origin {
           let state =
@@ -560,7 +559,7 @@ extension Service {
             ?? (session.pause == nil ? "is being deleted" : "is paused")
           throw APIError("\(session.name) \(state), and \(key.host) can't resume it")
         }
-        if removalQueued {
+        if selfRemovalQueued(id) {
           try cancelQueuedSelfRemoval(id, because: resumedBy(id))
         }
         _ = try resumeOne(id)

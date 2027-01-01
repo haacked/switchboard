@@ -4050,11 +4050,13 @@ public final class Service {
     }
     var mains: [String] = []
     var seen: [String] = []
+    var asked: Set<String> = []
     // An equal text decides first, because each comparison of two paths on a host is a command.
-    for folder in folders
-    where try !seen.contains(folder) && site.machine.isFolder(folder)
-      && !seen.contains(where: { try site.samePath($0, folder) })
-    {
+    for folder in folders where asked.insert(folder).inserted {
+      guard
+        try !seen.contains(folder) && site.machine.isFolder(folder)
+          && !seen.contains(where: { try site.samePath($0, folder) })
+      else { continue }
       guard let listed = try? worktreeEntries(folder, at: site), let main = listed.first?.path else { continue }
       seen += listed.map(\.path)
       if try entry(at: session.cwd, in: listed, site) != nil { mains.append(main) }
