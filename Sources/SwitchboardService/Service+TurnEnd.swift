@@ -197,6 +197,16 @@ extension Service {
     }
   }
 
+  /// The main session's prompt that the log got last, or nil when it holds none.
+  func newestMainPrompt(_ id: String) throws -> Event? {
+    let latest = { (limit: Int) in
+      try self.store.events(session: id, kinds: ["UserPromptSubmit"], limit: limit, newest: true)
+        .last { !$0.fromSubagent }
+    }
+    // The full read parses every prompt of the session, so it runs only when the newest one is a subagent's.
+    return try latest(1) ?? latest(.max)
+  }
+
   /// Why the event sets `selfRemovalDropped`, or nil. Every main prompt, message, and launch counts, whoever wrote it
   /// and whether or not a request is stored, because a text can't prove its author. So does an interrupted turn. A
   /// Stop of another turn than the latest prompt in the log ends a turn whose prompt never reached sbd. That read
@@ -216,12 +226,7 @@ extension Service {
     case "SessionStart" where ["clear", "resume"].contains(event.data["source"]?.string):
       return "the conversation changed"
     case "Stop" where asked != nil || isRemovingFiles(id):
-      let latest = { (limit: Int) in
-        try? self.store.events(session: id, kinds: ["UserPromptSubmit"], limit: limit, newest: true)
-          .last { !$0.fromSubagent }
-      }
-      // The full read parses every prompt of the session, so it runs only when the newest one is a subagent's.
-      guard let prompt = latest(1) ?? latest(.max), Self.sameTurn(prompt, event) else {
+      guard let prompt = try? newestMainPrompt(id), Self.sameTurn(prompt, event) else {
         return "a prompt that sbd did not see arrived"
       }
       return nil
