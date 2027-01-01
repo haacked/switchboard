@@ -236,6 +236,100 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
     try expectResumed(sbd, s, after: mark, at: tip)
   }
 
+  /// `git worktree move` keeps the folder's name, and git then lists the folder under that name in its new place.
+  @Test func aStagedFolderThatSomeoneMovedAwayStaysAsItIs() throws {
+    let sbd = try Instance.remoteForRemoval()
+    let (s, _) = try goneSession(sbd)
+    let staged = try leaveStagedFolder(sbd, s)
+    let moved = "\(sbd.boxHome)/backup/\((staged as NSString).lastPathComponent)"
+    try FileManager.default.createDirectory(atPath: "\(sbd.boxHome)/backup", withIntermediateDirectories: false)
+    try sbd.git(s.repo, "worktree", "move", staged, moved)
+    try "mine".write(toFile: "\(moved)/mine.txt", atomically: true, encoding: .utf8)
+    let mark = try sbd.lastEventId(s.id)
+
+    let r = try resume(sbd, s)
+
+    #expect(r.status != 0 && r.stderr.contains("is in use in"), "\(r.stderr)")
+    #expect(exists("\(moved)/mine.txt") && exists("\(moved)/a.txt"))
+    try expectNothingStarted(sbd, s, after: mark)
+  }
+
+  /// What an earlier resume left beside the session's folder that git doesn't list under a staged folder's name.
+  enum Unlisted: String, CaseIterable, Sendable {
+    /// The publish ended after it pointed git's record at the session's path and before it renamed the folder.
+    case publishBrokeOff
+    /// The removal ended after it renamed the folder and before it deleted it.
+    case removalBrokeOff
+  }
+
+  @Test(arguments: Unlisted.allCases)
+  func aStagedFolderThatGitDoesNotListIsRemovedToo(_ left: Unlisted) throws {
+    let sbd = try Instance.remoteForRemoval()
+    let (s, tip) = try goneSession(sbd)
+    let staged = try leaveStagedFolder(sbd, s)
+    switch left {
+    case .publishBrokeOff:
+      let record = "\(s.repo)/.git/worktrees/\((staged as NSString).lastPathComponent)"
+      try "\(real((s.cwd as NSString).deletingLastPathComponent))/\((s.cwd as NSString).lastPathComponent)/.git\n"
+        .write(toFile: "\(record)/gitdir", atomically: true, encoding: .utf8)
+    case .removalBrokeOff:
+      try sbd.git(s.repo, "worktree", "remove", "--force", staged)
+      try FileManager.default.createDirectory(atPath: "\(staged).rm/sub", withIntermediateDirectories: true)
+    }
+    let mark = try sbd.lastEventId(s.id)
+
+    let r = try resume(sbd, s)
+
+    #expect(r.status == 0, "\(r.stderr)")
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
+  /// Two sessions on one branch share the worktree, and the staged folder has the name of the one that made it.
+  @Test func aSessionWithTheSameFolderRemovesWhatTheOthersResumeLeft() throws {
+    let sbd = try Instance.remoteForRemoval()
+    try sbd.makeBoxRepoWithOrigin()
+    let first = try sbd.startBoxWorktree(branch: branch)
+    let second = try sbd.startBoxWorktree(branch: branch)
+    try #require(first.cwd == second.cwd)
+    try sbd.commit(first.cwd, "a.txt")
+    for s in [first, second] { try sbd.stopOnHost(s.id) }
+    let tip = try sbd.git(first.cwd, "rev-parse", "HEAD")
+    try FileManager.default.removeItem(atPath: first.cwd)
+    _ = try leaveStagedFolder(sbd, first)
+    let mark = try sbd.lastEventId(second.id)
+
+    let r = try resume(sbd, second)
+
+    #expect(r.status == 0, "\(r.stderr)")
+    try expectResumed(sbd, second, after: mark, at: tip)
+    #expect(try stagedFolders(first).isEmpty)
+  }
+
+  /// `mkdir -p` of the folder that holds the session's folder would also make the folder of the session above.
+  @Test func aResumeDoesNotMakeTheGoneFolderOfASessionAboveIt() throws {
+    let sbd = try Instance.remoteForRemoval()
+    let (s, tip) = try goneSession(sbd)
+    let above = (s.cwd as NSString).deletingLastPathComponent
+    let outer = try sbd.id(of: sbd.newOnHost(above, "--prompt", "hello"))
+    _ = try sbd.waitFor(outer, "the first reply above", timeout: 30) { $0.lastReply == "Done: hello" }
+    try sbd.stopOnHost(outer)
+    try FileManager.default.removeItem(atPath: above)
+    let before = try repoState(sbd, s.repo)
+    let mark = try sbd.lastEventId(s.id)
+
+    let r = try resume(sbd, s)
+
+    #expect(r.status != 0 && r.stderr.contains("is gone too"), "\(r.stderr)")
+    #expect(!exists(above))
+    #expect(try repoState(sbd, s.repo) == before)
+    #expect(try sbd.launchEvents(s.id, after: mark).isEmpty)
+
+    try FileManager.default.createDirectory(atPath: above, withIntermediateDirectories: false)
+    let again = try resume(sbd, s)
+    #expect(again.status == 0, "\(again.stderr)")
+    try expectResumed(sbd, s, after: mark, at: tip)
+  }
+
   /// The count of uncommitted files runs after the worktree is in place. Status 143 is what its timeout gives.
   @Test func aCountOfChangedFilesThatGetsNoAnswerDoesNotFailTheResume() throws {
     let sbd = try Instance.remoteForRemoval()
@@ -406,6 +500,48 @@ private let sshError = "ssh: connect to host mini.local port 22: Operation timed
     try expectNothingStarted(sbd, s, after: mark)
     #expect(try stagedFolders(s).isEmpty)
     #expect(try sbd.git(other, "symbolic-ref", "--short", "HEAD") == branch)
+  }
+
+  /// With a branch's name, git makes the branch from the remote's copy when the branch is gone. The remote's copy lacks
+  /// the session's last commit.
+  @Test func aBranchThatGoesAwayDuringTheCheckoutIsNotMadeFromTheRemotesCopy() throws {
+    let sbd = try Instance.remoteForRemoval()
+    let (s, _) = try goneSession(sbd) { s in
+      try sbd.git(s.cwd, "push", "-q", "origin", branch)
+      try sbd.commit(s.cwd, "b.txt")
+    }
+    let mark = try sbd.lastEventId(s.id)
+
+    let first = try resumeHeldAtCheckout(sbd, s)
+    try sbd.git(s.repo, "update-ref", "-d", "refs/heads/\(branch)")
+    let before = try repoState(sbd, s.repo)
+    try sbd.releaseBoxGit()
+    let r = first.result()
+
+    #expect(r.status != 0 && r.stderr.contains("is no longer in"), "\(r.stderr)")
+    #expect(try repoState(sbd, s.repo) == before)
+    try expectNothingStarted(sbd, s, after: mark)
+    #expect(try stagedFolders(s).isEmpty)
+  }
+
+  /// git checks the commit out with no branch, and sbd sets the branch after that. A hook that moved HEAD in between
+  /// must not end up on the branch.
+  @Test func aHookThatMovesHeadIsRefused() throws {
+    let sbd = try Instance.remoteForRemoval()
+    let (s, _) = try goneSession(sbd) { s in
+      try writeScript(
+        "\(s.repo)/.git/hooks/post-checkout",
+        "git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m hook")
+    }
+    let before = try sbd.git(s.repo, "for-each-ref")
+    let mark = try sbd.lastEventId(s.id)
+
+    let r = try resume(sbd, s)
+
+    #expect(r.status != 0 && r.stderr.contains("HEAD changed"), "\(r.stderr)")
+    #expect(try sbd.git(s.repo, "for-each-ref") == before)
+    try expectNothingStarted(sbd, s, after: mark)
+    #expect(try stagedFolders(s).isEmpty)
   }
 
   @Test func aClaudeThatStillRunsInTheDeletedFolderIsRefused() throws {

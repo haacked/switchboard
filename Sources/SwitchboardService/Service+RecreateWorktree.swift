@@ -258,10 +258,14 @@ extension Service {
     return RecreateTarget(repo: repo, common: common, branch: branch, commit: commit, old: old)
   }
 
-  /// The entry at `path`. An equal text decides first, because each comparison of two paths on a host is a command.
+  /// The entry at `path`. Equal bytes decide first, because each comparison of two paths on a host is a command.
   func entry(at path: String, in entries: [WorktreeEntry], _ site: any SessionSite) throws -> WorktreeEntry? {
-    try entries.first { $0.path == path } ?? entries.first { try site.samePath($0.path, path) }
+    try entries.first { sameBytes($0.path, path) } ?? entries.first { try site.samePath($0.path, path) }
   }
+
+  /// Whether the two texts have the same bytes. `==` also holds for two spellings of one text, such as a composed and
+  /// a decomposed "é", and a host keeps folders with those two names apart.
+  func sameBytes(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
 
   func branchInUse(_ branch: String, in other: String) -> APIError {
     APIError("its branch \(branch) is in use in \(other). Free the branch there and resume again.")
@@ -441,7 +445,7 @@ extension Service {
     of branch: String, in repo: String, _ common: String, _ entries: [WorktreeEntry], besides own: [String],
     at site: any SessionSite
   ) throws -> String? {
-    let isOther = { (path: String) in try !own.contains { try $0 == path || site.samePath($0, path) } }
+    let isOther = { (path: String) in try !own.contains { try self.sameBytes($0, path) || site.samePath($0, path) } }
     if let other = try entries.first(where: { try $0.branch == branch && isOther($0.path) }) { return other.path }
     for holder in try foldersHolding(branch, common, at: site) {
       // The main checkout keeps its state in the common folder. A linked worktree's `gitdir` file names its `.git`.

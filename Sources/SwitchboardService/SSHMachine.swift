@@ -193,6 +193,7 @@ struct SSHMachine: Machine {
 
   func createFolder(_ path: String) throws {
     let r = try fileCommand(RemoteShellProtocol.createFolder(path))
+    if Self.signalStatuses.contains(r.status) { unanswered("mkdir ended with status \(r.status)") }
     guard r.status == 0 else {
       let text = String(decoding: r.stderr, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
       throw APIError(text.isEmpty ? "mkdir on the host exited with status \(r.status)" : text)

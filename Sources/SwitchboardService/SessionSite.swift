@@ -118,8 +118,8 @@ extension SessionSite {
   func python() throws -> String { throw APIError("sbd runs no Python on this Mac") }
 
   /// Runs Python code at the site without the user's modules and settings.
-  func runPython(_ code: String, _ args: [String]) throws -> CommandResult {
-    try machine.run(python(), ["-I", "-S", "-c", code] + args, env: nil, input: nil, timeout: nil)
+  func runPython(_ code: String, _ args: [String], timeout: Double? = nil) throws -> CommandResult {
+    try machine.run(python(), ["-I", "-S", "-c", code] + args, env: nil, input: nil, timeout: timeout)
   }
 
   func startPane(_ body: (TerminalHost) throws -> Void) throws { try body(terminals()) }
