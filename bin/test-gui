@@ -1738,10 +1738,15 @@ check_rail() {
   app snapshot "$shots/low.png" >/dev/null
   pinned 1024 650
 
-  # Full screen takes over the display, so only CI checks it.
+  app width restore >/dev/null
+  end_app
+
+  # Full screen takes over the display, so only CI checks it. macOS refuses it for a hidden app.
   if [ -n "${GITHUB_ACTIONS:-}" ]; then
+    SB_TEST_VISIBLE=1 SB_SELECT="$a" SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" >>"$shots/app.log" 2>&1 &
+    app_pid=$!
+    wait_for 60 shows "session(\"$a\")" || fail "the visible app did not select $a: $result"
     full_screen_is() { result=$(app full-screen); [ "$result" = "$1" ]; }
-    opens Sessions "session(\"$a\")"
     app full-screen toggle >/dev/null
     wait_for 20 full_screen_is on || fail "the window did not go full screen: $result"
     sleep 2
@@ -1750,9 +1755,8 @@ check_rail() {
     app full-screen toggle >/dev/null
     wait_for 20 full_screen_is off || fail "the window did not leave full screen: $result"
     echo "rail: the window went full screen and back"
+    end_app
   fi
-  app width restore >/dev/null
-  end_app
   end_private_sbd
   save_shots
   echo "ok: rail (views, the selected item, each list's selection and place, Back and Forward, keys after a press, the title bar, the lowest window)"
