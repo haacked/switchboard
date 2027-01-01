@@ -100,8 +100,15 @@ protocol SessionSite: AnyObject {
   /// True only when the site answered that the path does not exist.
   func folderGone(_ path: String) throws -> Bool
   /// Sends SIGTERM to the session's claude, which runs below the pane's process. It throws and signals nothing when
-  /// `Service.namesPaneProcess` refuses either pid.
-  func stopClaude(_ pid: Int, below pane: Int, program: String) throws
+  /// `Service.namesPaneProcess` refuses either pid. It calls `beforeSignal` once it has checked the process, just
+  /// before it sends the signal. A remote host's shell that runs another command can still refuse the signal then.
+  func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws
+}
+
+extension SessionSite {
+  func stopClaude(_ pid: Int, below pane: Int, program: String) throws {
+    try stopClaude(pid, below: pane, program: program, beforeSignal: {})
+  }
 }
 
 /// The site of one `scoped` call and its check.
@@ -257,12 +264,13 @@ final class MacSite: SessionSite {
     return stat(path, &info) != 0 && errno == ENOENT
   }
 
-  func stopClaude(_ pid: Int, below pane: Int, program: String) throws {
+  func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws {
     log?.append(
       "stopClaude", ["pid": .number(Double(pid)), "pane": .number(Double(pane)), "program": .string(program)])
     guard Service.namesPaneProcess(pid), Service.namesPaneProcess(pane) else {
       throw APIError("\(pid) below \(pane) names no claude process on this Mac, so nothing was signalled")
     }
+    beforeSignal()
     machine.signal(pid, SIGTERM)
   }
 }
@@ -327,7 +335,7 @@ final class UnlistedSite: SessionSite {
   func samePath(_ a: String, _ b: String) throws -> Bool { throw failure }
   func realPath(_ path: String) throws -> String? { throw failure }
   func folderGone(_ path: String) throws -> Bool { throw failure }
-  func stopClaude(_ pid: Int, below pane: Int, program: String) throws { throw failure }
+  func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws { throw failure }
 }
 
 /// A machine that changes how `base` runs a program. It does everything else as `base` does.
@@ -380,7 +388,7 @@ final class CheckedSite: SessionSite {
   func samePath(_ a: String, _ b: String) throws -> Bool { try base.samePath(a, b) }
   func realPath(_ path: String) throws -> String? { try base.realPath(path) }
   func folderGone(_ path: String) throws -> Bool { try base.folderGone(path) }
-  func stopClaude(_ pid: Int, below pane: Int, program: String) throws {
-    try base.stopClaude(pid, below: pane, program: program)
+  func stopClaude(_ pid: Int, below pane: Int, program: String, beforeSignal: () -> Void) throws {
+    try base.stopClaude(pid, below: pane, program: program, beforeSignal: beforeSignal)
   }
 }

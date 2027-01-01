@@ -1,10 +1,20 @@
 import Foundation
 import SwitchboardCore
 
+/// A command that sbd did not send, so the host never ran it.
+struct HostCommandNotSent: Error, CustomStringConvertible {
+  let description: String
+}
+
 /// The time that one request gives its reads of a host or of a session's files while its client waits. A remote host
 /// runs one command at a time, and each command has a deadline of its own, so a read of several commands can outlast
-/// the client. The request stops waiting at `deadline` and answers without the read.
+/// the client. The request stops waiting for a read at `deadline`. As `request`, the limit also covers every command
+/// that the request's body sends to the host, such as a start or a signal.
 struct HostReadLimit: Sendable {
+  /// The limit of the request whose body runs on this thread. `SSHMachine` applies it to each command. Work that the
+  /// body queues runs without it.
+  @TaskLocal static var request: HostReadLimit?
+
   let seconds: Double
   /// The caller's wait and the gate both read the uptime clock, so a change of the wall clock moves neither.
   let deadline: DispatchTime
@@ -45,7 +55,21 @@ struct HostReadLimit: Sendable {
 
   var hasPassed: Bool { work.uptime() > deadline }
 
-  private func missed(_ what: String) -> APIError {
-    APIError("\(what) did not finish within \(Int(exactly: seconds).map(String.init) ?? "\(seconds)") s")
+  /// The seconds until the deadline, which are negative once it passed.
+  var remaining: Double {
+    (Double(deadline.uptimeNanoseconds) - Double(work.uptime().uptimeNanoseconds)) / 1e9
   }
+
+  /// Throws once the deadline passed, for a command that the request would send to a host.
+  func requireTimeToSend() throws {
+    guard hasPassed else { return }
+    throw HostCommandNotSent(
+      description: "the request reached its limit of \(length), so sbd sent the host nothing more")
+  }
+
+  private func missed(_ what: String) -> APIError {
+    APIError("\(what) did not finish within \(length)")
+  }
+
+  private var length: String { "\(Int(exactly: seconds).map(String.init) ?? "\(seconds)") s" }
 }

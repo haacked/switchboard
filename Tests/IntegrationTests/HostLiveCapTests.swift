@@ -394,8 +394,8 @@ private struct OnHost {
     #expect(runs().last?.hasPrefix("--resume \(b.claudeSessionId)") == true, "\(runs())")
   }
 
-  /// The resume reports an error, because sbd can't tell whether claude runs. It keeps its message, which reaches claude
-  /// once.
+  /// The resume succeeds although sbd can't tell whether claude runs, because a second resume would queue the message
+  /// again. The message reaches claude once.
   @Test(arguments: Drop.allCases)
   func aResumeWhoseLinkDropsPartwaySendsItsMessageOnceAfterTheReconnect(drop: Drop) throws {
     let sbd = try Instance.remote(boxBin: true, startingSbd: false)
@@ -406,8 +406,7 @@ private struct OnHost {
     try sbd.waitFor(a.id, "a to stop", timeout: 30) { $0.claudePid == nil && !$0.live }
 
     try dropLinkAtNextStart(sbd, drop)
-    let resumed = try sbd.run("resume", a.id, "--message", "go on")
-    #expect(resumed.status == 1, "\(resumed.stdout)")
+    try sbd.sb("resume", a.id, "--message", "go on")
     try expectDropped(sbd, drop)
 
     try sbd.restoreLink()
