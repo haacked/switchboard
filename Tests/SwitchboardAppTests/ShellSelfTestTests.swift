@@ -118,7 +118,7 @@ import Testing
     }
   }
 
-  /// `toolbar-press-anchor` clicks the middle of one control in a toolbar item that holds several.
+  /// `action-press` clicks the middle of one control in a toolbar item that holds several.
   @MainActor
   @Suite struct ShellSelfTestToolbarAnchor {
     @Test(arguments: [("view-picker", 250), ("tab-more", 422), ("tab-add", 466)] as [(String, CGFloat)])
@@ -154,49 +154,20 @@ import Testing
     }
   }
 
-  /// `toolbar` reports the window toolbar's items in order, each as `<title>:in` when it is in the toolbar's visible
-  /// items or `<title>:out` when the overflow menu holds it, joined by commas. Items with no title are left out.
+  /// `actions` reports the window's actions in the order that it draws them, each as `<name>:in`, or as `<name>:out`
+  /// when the toolbar's overflow menu holds it.
   @MainActor
-  @Suite struct ShellSelfTestToolbarReport {
-    @Test func reportsEveryVisibleItemAsInInOrder() {
-      let report = ShellSelfTest.toolbarReport([
-        (title: "Back", visible: true), (title: "Stop Claude", visible: true), (title: "New Session", visible: true),
+  @Suite struct ShellSelfTestActionReport {
+    @Test func reportsEachActionInOrderAndMarksTheOnesInTheOverflowMenu() {
+      let report = ShellSelfTest.actionReport([
+        (action: .newSession, isVisible: true), (action: .stop, isVisible: false), (action: .back, isVisible: true),
       ])
 
-      #expect(report == "Back:in,Stop Claude:in,New Session:in")
+      #expect(report == "action-new-session:in,action-stop:out,nav-back:in")
     }
 
-    @Test func reportsAnItemInTheOverflowMenuAsOut() {
-      let report = ShellSelfTest.toolbarReport([
-        (title: "Stop Claude", visible: true), (title: "Delete…", visible: false),
-        (title: "New Session", visible: true),
-      ])
-
-      #expect(report == "Stop Claude:in,Delete…:out,New Session:in")
-    }
-
-    /// A spacer has no title, so it never shows in the report.
-    @Test func leavesOutAnItemWithNoTitle() {
-      let report = ShellSelfTest.toolbarReport([
-        (title: "Back", visible: true), (title: nil, visible: true), (title: "New Session", visible: false),
-      ])
-
-      #expect(report == "Back:in,New Session:out")
-    }
-
-    @Test(arguments: [true, false])
-    func leavesOutAnItemWithAnEmptyTitle(_ visible: Bool) {
-      let report = ShellSelfTest.toolbarReport([(title: "", visible: visible), (title: "Notes", visible: true)])
-
-      #expect(report == "Notes:in")
-    }
-
-    @Test func reportsNothingForAToolbarWithNoTitledItems() {
-      #expect(ShellSelfTest.toolbarReport([(title: nil, visible: true), (title: nil, visible: false)]) == "")
-    }
-
-    @Test func reportsNothingForAnEmptyToolbar() {
-      #expect(ShellSelfTest.toolbarReport([]) == "")
+    @Test func reportsNoneWithoutActions() {
+      #expect(ShellSelfTest.actionReport([]) == "none")
     }
   }
 #endif

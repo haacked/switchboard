@@ -34,7 +34,7 @@ struct ViewPicker: View {
           }
           .pickerStyle(.segmented)
           .labelsHidden()
-          .clickAnchor("view-picker")
+          .actionAnchor(.views)
           .help(Self.help(tabs))
         }
         if !strip.more.isEmpty { MoreTabsButton(tabs: strip.more, now: now) }
@@ -75,7 +75,7 @@ private struct MoreTabsButton: View {
   @State private var showing = false
 
   var body: some View {
-    ToolbarIconButton(title: "More Tabs", icon: "ellipsis", help: ViewPicker.help(tabs), id: "tab-more") {
+    ToolbarIconButton(title: "More Tabs", icon: "ellipsis", help: ViewPicker.help(tabs), id: .moreTabs) {
       showing.toggle()
     }
     .popover(isPresented: $showing, arrowEdge: .bottom) {

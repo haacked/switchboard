@@ -48,7 +48,7 @@ struct TriageDetail: View {
         .toolbar {
           ToolbarItem {
             SidePanelToggle(
-              model: model, session: session.id, placement: panelPlacement, showsBeside: $showsPanelBeside)
+              session: session.id, placement: panelPlacement, showsBeside: $showsPanelBeside)
           }
         }
       }

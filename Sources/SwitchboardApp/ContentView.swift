@@ -373,6 +373,7 @@ struct ManagerButton: View {
     }
     .accessibilityValue(icon.value)
     .help(tooltip(icon, managers))
+    .actionAnchor(.manager)
   }
 
   private func tooltip(_ icon: ManagerIcon, _ managers: [SessionSummary]) -> String {

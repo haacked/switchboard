@@ -201,9 +201,9 @@ struct SessionView: View {
     }
     .toolbar {
       SessionToolbarItems(
-        model: model, session: session,
+        session: session,
         sidePanel: SidePanelToggle(
-          model: model, session: session.id, placement: panelPlacement, showsBeside: showsPanelBeside),
+          session: session.id, placement: panelPlacement, showsBeside: showsPanelBeside),
         requestRemoval: requestRemoval)
     }
     .sheet(item: $ui.removal) { removeSheet($0) }

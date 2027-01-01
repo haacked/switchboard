@@ -81,7 +81,7 @@ private struct AccountItems: ToolbarContent {
   }
 }
 
-private struct ImportButton: View {
+struct ImportButton: View {
   @EnvironmentObject var model: BoardModel
 
   var body: some View {
@@ -91,10 +91,11 @@ private struct ImportButton: View {
       Label("Import Sessions", systemImage: "square.and.arrow.down")
     }
     .help(AppShortcut.importSessions.help("Import Claude sessions that run outside Switchboard"))
+    .actionAnchor(.importSessions)
   }
 }
 
-private struct NewSessionButton: View {
+struct NewSessionButton: View {
   @EnvironmentObject var model: BoardModel
 
   var body: some View {
@@ -104,5 +105,6 @@ private struct NewSessionButton: View {
       Label("New Session", systemImage: "plus")
     }
     .help(AppShortcut.newSession.help("Start a session"))
+    .actionAnchor(.newSession)
   }
 }

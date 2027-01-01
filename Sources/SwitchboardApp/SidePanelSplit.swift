@@ -37,10 +37,9 @@ extension BoardModel {
   }
 }
 
-/// The toolbar button that shows or hides a session's side panel. Its parent observes the model and builds it again on
-/// each change.
+/// The button that shows or hides a session's side panel.
 struct SidePanelToggle: View {
-  let model: BoardModel
+  @EnvironmentObject var model: BoardModel
   let session: String
   let placement: SidePanel.Placement
   @Binding var showsBeside: Bool
@@ -63,6 +62,7 @@ struct SidePanelToggle: View {
     .help(
       "Show or hide the session's brief, waits, schedules, notes, artifacts, and links. In a narrow window, the panel covers part of the session, and Escape closes it."
     )
+    .actionAnchor(.sidePanel)
   }
 }
 

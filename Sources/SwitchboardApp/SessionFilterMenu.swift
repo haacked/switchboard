@@ -27,8 +27,8 @@ struct SessionFilterMenu: View {
     .accessibilityLabel("Filter")
     .accessibilityValue(label)
     .help(AppShortcut.filterSessions.help("Show sessions from some GitHub orgs, GitLab groups, or projects only"))
-    .accessibilityIdentifier("session-filter")
-    .clickAnchor("session-filter")
+    .accessibilityIdentifier(ActionAnchor.filter.rawValue)
+    .actionAnchor(.filter)
     .popover(isPresented: $model.showingFilter, arrowEdge: .bottom) {
       SessionFilterList(orgEntries: orgEntries, groupEntries: groupEntries)
     }

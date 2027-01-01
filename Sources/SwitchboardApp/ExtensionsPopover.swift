@@ -161,7 +161,7 @@ struct AddExtensionButton: View {
     }
     .help(hasProblem ? "Extensions: something went wrong. Click to see it" : "Add, order, and update extensions")
     .accessibilityValue(hasProblem ? "Something went wrong" : "")
-    .clickAnchor("tab-add")
+    .actionAnchor(.addExtension)
     .popover(isPresented: $model.showingExtensions, arrowEdge: .bottom) { ExtensionsPopover() }
   }
 }
