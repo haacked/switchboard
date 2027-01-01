@@ -599,18 +599,18 @@ extension Service {
     // Each command below can hold the state queue until its deadline. The pause still ends, because a condition on
     // another session's state can stop being met. The start checks the folder later.
     func held() -> Bool { claudeState(id) == .stopped && holdsOwnStart(id, trigger: trigger, now: nowMs()) }
-    var folderGone = gone
+    var failure: (any Error)? = gone
     do {
       if gone == nil, !held() { try requireFolder(session) }
-    } catch let gone as FolderGone {
-      folderGone = gone
+    } catch  where error is FolderGone || error is HostCommandInvalid {
+      failure = error
     } catch let error as HostUnread where error.unsent {
       guard held() else { throw error }
     }
     let ended = try endPause(id, pause, outcome: outcome, by: by, from: from, startHeld: held())
     try sendResume(
       id, ended, outcome: outcome, message: message, trigger: trigger, by: MessageAuthor(by), from: from,
-      folderGone: folderGone)
+      failure: failure)
   }
 
   /// A pause that `endPause` cleared, with what `sendResume` needs to resume the session and what `putBack` needs to
@@ -656,7 +656,7 @@ extension Service {
     record(id, "unpaused", .object(data))
     // A launch prompt that claude never read goes back to the queue now, so the resume message goes ahead of it.
     // The link can close at any time off the state queue, so this takes the state that was read above.
-    settleExitedLaunch(id, claude: claudeWas)
+    settleExitedLaunch(id, claude: claudeWas, readsPane: !startHeld)
     if !startHeld { refreshClaudeDeadMessage(id) }
     return ended
   }
@@ -678,7 +678,7 @@ extension Service {
   }
 
   /// Sends the resume message of a pause that `endPause` cleared, and starts a stopped claude. With
-  /// `folderGone`, it only queues the message, then throws that error.
+  /// `failure`, it only queues the message, then throws that error.
   /// When the start fails, the message waits first in the queue, and this throws the start's error. In a request with
   /// a `HostReadLimit.request`, it returns instead when that start got no answer from the host. When the
   /// store can't keep the message, this puts the pause back and throws. A message that can't be claude's prompt goes
@@ -686,10 +686,10 @@ extension Service {
   /// A stopped claude whose host became unread since the pause ended, or whose start is held, starts on a later tick.
   private func sendResume(
     _ id: String, _ ended: EndedPause, outcome: String?, message: String?, trigger: LaunchTrigger,
-    by author: MessageAuthor, from: String?, folderGone: FolderGone?
+    by author: MessageAuthor, from: String?, failure: (any Error)?
   ) throws {
     let text = ended.pause.resumeText(outcome: outcome, override: message)
-    var failure: (any Error)? = folderGone
+    var failure = failure
     var extra: [String: JSON] = [:]
     func queueText() throws {
       do {
@@ -728,6 +728,7 @@ extension Service {
       } catch { failure = error }
     }
     try queueText()
+    endPermanentFailure(id)
     if failure == nil, claudeState(id) == .stopped, !ended.startHeld {
       do {
         try launch(id, prompt: nil, trigger: trigger)
@@ -740,6 +741,7 @@ extension Service {
     }
     // The tick starts claude again for the message, even when the last claude never reported its SessionStart.
     entries[id]?.resumeLaunch = trigger
+    if let failure = failure as? HostCommandInvalid { noteFailedRelaunch(id, failure, now: nowMs()) }
     // The stop's event cleared `live`, so a claude that the pause stopped takes no paste.
     deliverPending(id, after: 0)
     if let failure { throw failure }

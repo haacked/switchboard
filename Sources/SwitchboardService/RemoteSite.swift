@@ -684,6 +684,9 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
     do {
       try body(terminals(for: facts, on: RemoteSite.timed(link, check: check, tap: tap)))
     } catch {
+      // `body` can go on after a command that was not sent, and then change the panes. The host's answer to a later
+      // command is then why the start failed.
+      if !error.sentNothingToHost, check.failure?.sentNothingToHost == true { throw error }
       try requireAnswered("the start of the pane", check: check, epoch: facts.epoch)
       throw error
     }

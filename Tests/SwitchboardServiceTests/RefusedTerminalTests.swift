@@ -400,12 +400,12 @@ struct RefusedTerminalTests {
   }
 
   /// The last read of the host still shows the pane after a start that was not sent, so the pane has to stay.
-  @Test(arguments: ["show-options", "new-window"])
-  func aBrokenPaneStaysWhenItsReplacementWasNotSent(refused: String) throws {
+  @Test(arguments: [["show-options", "-pqv"], ["new-window"]])
+  func aBrokenPaneStaysWhenItsReplacementWasNotSent(refused: [String]) throws {
     let bench = try Bench(ForkError.refused[0])
     defer { bench.stop() }
     try bench.createBrokenPane()
-    bench.machine.answer = { if $0.first == refused { throw RemoteShell.notSent } else { nil } }
+    bench.machine.answer = { if $0.starts(with: refused) { throw RemoteShell.notSent } else { nil } }
 
     #expect(throws: HostCommandNotSent.self) {
       try bench.host.respawn("a", cwd: "/tmp", env: [:], command: "sleep 60")

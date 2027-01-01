@@ -396,6 +396,12 @@ public final class Service {
     entries[id]?.relaunchFailure = RelaunchFailure(at: now, launch: launch, error: text, delayMs: delay)
   }
 
+  /// Forgets a failure that allows no retry, because a launch succeeded or a new message waits. The caller records the
+  /// new message's own failure.
+  func endPermanentFailure(_ id: String) {
+    if entries[id]?.relaunchFailure?.delayMs == .max { entries[id]?.relaunchFailure = nil }
+  }
+
   /// Foundation prints the address of an underlying error, which differs each time.
   private func sameError(_ a: String, _ b: String) -> Bool {
     func plain(_ text: String) -> String { text.replacing(#/NSUnderlyingError=0x[0-9a-fA-F]+/#, with: "") }
@@ -2664,15 +2670,16 @@ public final class Service {
   /// the host then.
   ///
   /// `claude` is the state that the caller already read, for a caller whose host can become unread since. The read of
-  /// the pane then waits for the tick.
-  func settleExitedLaunch(_ id: String, claude: ClaudeState? = nil) {
+  /// the pane then waits for the tick. It waits for the next start when `readsPane` is false, as for a start that
+  /// `holdsOwnStart` holds.
+  func settleExitedLaunch(_ id: String, claude: ClaudeState? = nil, readsPane: Bool = true) {
     guard (claude ?? claudeState(id)) == .stopped else { return }
     if let card = entries[id]?.facts.startupDialogCard { closeStartupDialog(card) }
     if entries[id]?.facts.claudeRuns == true { record(id, "exited") }
     if let f = entries[id]?.facts, f.lastLaunch != nil, f.lacksLaunchEnd {
       record(id, SessionFacts.launchEndedEvent)
     }
-    noteCodeModeRefusalBeforeLaunch(id)
+    if readsPane { noteCodeModeRefusalBeforeLaunch(id) }
   }
 
   /// Starts claude in the session's Claude pane. A launch resumes the
@@ -2836,9 +2843,8 @@ public final class Service {
     forgetClaudePid(id)
     // This launch reads the current MCP servers, so no relaunch for a change to them is still due.
     entries[id]?.mcpRelaunch = nil
-    // `relaunchFailure` stays, so the delay grows when this claude exits early too. This launch was sent, so a failure
-    // that allows no retry is over.
-    if entries[id]?.relaunchFailure?.delayMs == .max { entries[id]?.relaunchFailure = nil }
+    // Any other `relaunchFailure` stays, so the delay grows when this claude exits early too.
+    endPermanentFailure(id)
     let messageWaits = entries[id]?.pending.isEmpty == false
     entries[id]?.launchedForMessage = messageWaits
     entries[id]?.pasteBeganSinceLaunch = false
@@ -3081,8 +3087,8 @@ public final class Service {
       return SentMessage(delivery: .queued, sent: sent)
     }
     // The launch below replaces a dead pane whose prompt claude never read, so that prompt goes first.
-    settleExitedLaunch(id)
     let now = nowMs()
+    settleExitedLaunch(id, readsPane: !holdsOwnStart(id, trigger: trigger, now: now))
     // Claude Code does not attach the images of a prompt that starts it, so
     // a message with images waits for a paste.
     let attaches = Attachments.split(text, folder: home.attachmentsFolder(id)) != nil
@@ -3199,6 +3205,7 @@ public final class Service {
   /// Makes the tick start the session's stopped claude for its queued message. As in `queueStart`, the first trigger
   /// stays, unless the user caused the new one and not the first.
   private func startForQueued(_ id: String, trigger: LaunchTrigger) {
+    endPermanentFailure(id)
     if let kept = entries[id]?.resumeLaunch, kept.userCaused || !trigger.userCaused { return }
     entries[id]?.resumeLaunch = trigger
   }
