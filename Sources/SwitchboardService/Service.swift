@@ -2715,6 +2715,7 @@ public final class Service {
       in: self)
     try writeLauncher(
       (local ? "" : RemoteSite.launcherPreamble)
+        + (!local && prompt?.isEmpty == false ? RemoteSite.firstPromptLine : "")
         + "# Written by sbd. The Claude pane sources it to start or resume claude.\n"
         + (session.codeMode == true ? CodeMode.launcherLine : "")
         + ([adapter.command(for: session, in: self)] + spec.args).map(shellQuote).joined(separator: " ") + "\n",
@@ -2975,7 +2976,8 @@ public final class Service {
   /// Whether a launch of the session's claude may pass a message as claude's prompt. A message that already waits goes
   /// first, as a paste. On a host, the answer to the start can get lost after claude got the prompt. The start then
   /// fails, and a caller that sends the message again would send it twice. A paste can find out later whether it ran.
-  /// The first prompt of a new session goes out again only from `finishStart`, after a read showed no Claude pane.
+  /// The first prompt of a new session goes out again only from `finishStart`, after the host showed no
+  /// Claude pane and no `RemoteSite.firstPromptFolder`.
   func launchTakesPrompt(_ id: String, trigger: LaunchTrigger) -> Bool {
     guard let e = entries[id], e.pending.isEmpty else { return false }
     return e.session.host == nil || trigger == .create
