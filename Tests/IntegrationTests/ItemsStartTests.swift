@@ -119,11 +119,12 @@ import Testing
     #expect(try b.start().branch == ItemsBench.branch)
   }
 
-  /// The folder without the space is a checkout of another repository. SEC-12 takes the folder from `repos`, and
-  /// SEC-13, which names no repository, takes it from `--path`.
-  @Test func aCheckoutWhosePathEndsInASpaceGetsTheWorktree() throws {
+  /// The folder without the last character is a checkout of another repository. SEC-12 takes the folder from `repos`,
+  /// and SEC-13, which names no repository, takes it from `--path`.
+  @Test(arguments: [" ", "\r"])
+  func aCheckoutWhosePathEndsInWhitespaceGetsTheWorktree(_ end: String) throws {
     let repos = try Repos()
-    let checkout = try repos.make(ItemsBench.repository, at: "\(repos.root)/spaced/ledger ")
+    let checkout = try repos.make(ItemsBench.repository, at: "\(repos.root)/spaced/ledger\(end)")
     try repos.make("acme/flagship", at: "\(repos.root)/spaced/ledger")
     let b = try ItemsBench(config: ["repos": .object([ItemsBench.repository: .string(checkout)])])
 

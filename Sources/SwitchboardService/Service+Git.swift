@@ -178,8 +178,10 @@ extension Service {
   /// another branch's name.
   static func branchName(_ printed: CommandResult) -> String { withoutNewline(printed) }
 
+  /// Swift takes a carriage return and a line feed for one character, so this compares and drops a scalar.
   private static func withoutNewline(_ printed: CommandResult) -> String {
-    printed.stdout.hasSuffix("\n") ? String(printed.stdout.dropLast()) : printed.stdout
+    let scalars = printed.stdout.unicodeScalars
+    return scalars.last == "\n" ? String(Substring(scalars.dropLast())) : printed.stdout
   }
 
   /// The trimmed output of git in `cwd` at the site, or throws what git printed when it fails. `limit` is as
