@@ -2816,6 +2816,32 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
+  /// `sb resume --project` has no limit, and another session can send it.
+  @Test(.timeLimit(.minutes(1)), arguments: [nil, "s2"])
+  func aProjectResumeStartsAPausedMemberDuringTheHold(from: String?) throws {
+    try withStartingPane(
+      .missing, script: "exit 0",
+      {
+        $0.session.pause = Pause(by: .you, since: 1)
+        $0.session.group = "g1"
+      }
+    ) { service, facts in
+      holdSecond(in: service, facts) { _ in }
+      try service.queue.sync {
+        service.groups["g1"] = SessionGroup(id: "g1", name: "P", created: 1)
+        try service.store.save(service.entries["s1"]!.session)
+        service.noteUnsentStart("s1")
+      }
+      var args: [String: JSON] = ["group": "g1"]
+      if let from { args.merge(["from": .string(from), "by": "claude"]) { $1 } }
+
+      let report = try onQueue(service) { try service.resumeRequest(.object(args), origin: .mac, gone: nil) }
+
+      #expect(try entry(service).session.pause == nil, "\(report)")
+      #expect(startCommands(facts) == 1)
+    }
+  }
+
   /// The read of the host that comes first changes no pane.
   @Test(.timeLimit(.minutes(1)), arguments: [true, false])
   func thePollersResolveStartsNoClaudeDuringTheHold(ofDependency: Bool) throws {
