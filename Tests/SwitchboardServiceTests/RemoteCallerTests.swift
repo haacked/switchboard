@@ -762,20 +762,6 @@ func withReadyService(
   }
 }
 
-/// Runs `body` while another command holds the host's shell.
-private func withBusyShell<T>(_ service: Service, _ facts: BoxFacts, _ body: () throws -> T) throws -> T {
-  let busy = "\(facts.home)/busy"
-  let holder = Flight(
-    try #require(service.sites.site(.host("mini"))).machine, "/bin/sh",
-    ["-c", ": >'\(busy)'; while [ -e '\(busy)' ]; do sleep 0.1; done"], timeout: 30)
-  defer { try? FileManager.default.removeItem(atPath: busy) }
-  try #require(waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: busy) })
-  let result = try body()
-  try FileManager.default.removeItem(atPath: busy)
-  _ = try holder.wait()
-  return result
-}
-
 @Suite struct RemoteSiteWaitTests {
   /// A request that gave up while the host's queue was busy starts no reconcile when its turn comes. A wait without a
   /// limit runs it.
@@ -2590,23 +2576,26 @@ private func startCommands(_ facts: BoxFacts) -> Int {
     }
   }
 
-  /// Another command holds the host's shell for longer than a command of a start waits. s2's start would wait as long
-  /// again on the state queue.
+  /// The hook refuses only the first command that creates a pane, so a try of s2's start would create one.
   @Test(.timeLimit(.minutes(1)))
   func aBusyShellKeepsBothStartsOfATickAndTriesOnlyTheFirst() throws {
-    try withQueuedStart(.missing, script: "exit 0") { service, facts in
+    let ssh = AnswerHookSSH()
+    try withQueuedStart(.missing, script: "exit 0", runtime: ssh.runtime) { service, facts in
       var second = Service.Entry(session: remoteSession("s2", cwd: "\(facts.home)/work"))
       second.session.started = false
       second.queuedSince = 3_000
       second.queuedTrigger = .send
       hold(second, in: service, facts)
       #expect(service.queue.sync { service.livePlan(onHost: "mini", now: nowMs()).starts } == ["s1", "s2"])
-      try withBusyShell(service, facts) { service.queue.sync { service.runQueuedStarts(now: nowMs()) } }
+      ssh.beforeSend(where: { $0.contains("new-session") }) { try Unsent.shellBusy.refuse(on: $0) }
 
+      service.queue.sync { service.runQueuedStarts(now: nowMs()) }
+
+      try #require(ssh.ran)
       let entries = service.queue.sync { service.entries }
       #expect(entries["s1"]?.queuedSince == 1_000)
       #expect(entries["s2"]?.queuedSince == 3_000)
-      #expect(entries["s2"]?.unansweredStart == nil, "sbd tried s2's start behind the same busy shell")
+      #expect(entries["s2"]?.unansweredStart == nil, "sbd tried s2's start")
       #expect(service.queue.sync { service.claudeState("s1") } == .stopped)
       #expect(service.queue.sync { service.claudeState("s2") } == .stopped)
       #expect(startCommands(facts) == 0)
@@ -2839,7 +2828,20 @@ private func startCommands(_ facts: BoxFacts) -> Int {
   func aSendOfARequestKeepsItsMessageWhileTheShellIsBusy() throws {
     try withStopped { service, facts in
       try answer(facts)
-      let delivery = try withBusyShell(service, facts) { try sendWithinLimit(service) }
+      let machine = try #require(service.sites.site(.host("mini"))).machine
+      let (busy, done) = ("\(facts.home)/busy", DispatchSemaphore(value: 0))
+      defer { try? FileManager.default.removeItem(atPath: busy) }
+      Thread.detachNewThread {
+        _ = try? machine.run(
+          "/bin/sh", ["-c", ": >'\(busy)'; while [ -e '\(busy)' ]; do sleep 0.1; done"], env: nil, input: nil,
+          timeout: 30)
+        done.signal()
+      }
+      try #require(waitUntil(seconds: 10) { FileManager.default.fileExists(atPath: busy) })
+
+      let delivery = try sendWithinLimit(service)
+      try FileManager.default.removeItem(atPath: busy)
+      done.wait()
 
       #expect(delivery == .queued)
       #expect(startCommands(facts) == 0)

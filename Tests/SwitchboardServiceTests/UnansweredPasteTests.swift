@@ -468,6 +468,7 @@ private func withPasteHost(runtime: ServiceRuntime = ServiceRuntime(), _ body: (
 
       try host.reconnect()
       host.setClaude(pid: 4242)
+      host.service.queue.sync { host.service.deliverPending("s1", after: 0) }
       try host.waitFor("delivered", Self.text)
 
       try #require(ssh.ran)
