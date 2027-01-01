@@ -64,12 +64,13 @@ private let narrow: CGFloat = 724
   }
 }
 
-/// The main window's split has its own bounds.
+/// The main window's split has its own bounds. A nil window width is the lowest that the app allows.
 @MainActor
 @Suite struct MainWindowListWidth {
   @Test(
-    arguments: [nil, 0, 264, 420, 500] as [CGFloat?], [ContentView.windowMinWidth - Rail.width, 1024 - Rail.width])
-  func theWindowsBoundsHold(_ stored: CGFloat?, _ available: CGFloat) {
+    arguments: [nil, 0, 264, 420, 500] as [CGFloat?], [nil, 1024] as [CGFloat?])
+  func theWindowsBoundsHold(_ stored: CGFloat?, _ window: CGFloat?) {
+    let available = (window ?? ContentView.windowMinWidth) - Rail.width
     let width = Split.listWidth(
       stored: stored, available: available, listMin: WindowShell.listMinWidth,
       listIdeal: WindowShell.listIdealWidth(isWideWindow: false), detailMin: WindowShell.detailMinWidth)

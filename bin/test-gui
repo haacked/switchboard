@@ -1620,7 +1620,8 @@ check_rail() {
   SB_SHELL_TEST="$shots" "$bin_dir/Switchboard" -AppleActionOnDoubleClick Maximize >>"$shots/app.log" 2>&1 &
   app_pid=$!
   wait_for 60 in_inbox || fail "the app did not show the Inbox: $(app where)"
-  pinned 1024 700
+  # CI's display has room for a window of 674 pt.
+  pinned 1024 650
   # A check in a low window is only worth its name when the window got that low.
   sized 1024 300 && fail "the size check took a window that is higher than the 300 pt that it asked for: $result"
   [[ $result == *" where it asked for 1024x300" ]] || fail "the app did not say that the window is higher than 300 pt: $result"
@@ -1630,7 +1631,7 @@ check_rail() {
   done
   result=$(app width 1024x)
   [ "$result" = "no height" ] || fail "the app took a height with no digits: $result"
-  pinned 1024 700
+  pinned 1024 650
   app select "$a" >/dev/null
   wait_for 10 shows "session(\"$a\")" || fail "the app did not select $a: $result"
   wait_for 5 rail_is Sessions || fail "a selected work session marks $result in the rail, not Sessions"
@@ -1642,7 +1643,7 @@ check_rail() {
   settings_at "$before" || fail "the rail moved when the Board showed: Settings went from $before to $result"
   pinned 1024 600
   settings_at "$before" || fail "the rail moved in a lower window: Settings went from $before to $result"
-  pinned 1024 700
+  pinned 1024 650
   opens Sessions "session(\"$a\")"
 
   # Each list keeps its selection and its place.
@@ -1681,7 +1682,7 @@ check_rail() {
   wait_for 10 shows "session(\"$b\")" || fail "Forward did not return to the chat: $result"
 
   # The list that the rail shows has the keyboard at once.
-  pinned 1024 700
+  pinned 1024 650
   opens Inbox "$item"
   sleep 1
   app key j >/dev/null
@@ -1704,7 +1705,7 @@ check_rail() {
   wait_for 5 title_did "double click" || fail "a double click on the session's header did: $result"
   zoom_changed() { result=$(app zoomed); [ "$result" != "$before" ]; }
   wait_for 5 zoom_changed || fail "a double click on the session's header left zoomed at $result"
-  pinned 1024 700
+  pinned 1024 650
 
   # In the lowest window that the app allows, the rail scrolls to the view that shows.
   pinned 1024 min
@@ -1721,7 +1722,7 @@ check_rail() {
   done
   actions_visible action-account action-you action-settings || fail "the lowest window cuts off the rail's lower items: $result"
   app snapshot "$shots/low.png" >/dev/null
-  pinned 1024 700
+  pinned 1024 650
 
   # Full screen takes over the display, so only CI checks it.
   if [ -n "${GITHUB_ACTIONS:-}" ]; then
