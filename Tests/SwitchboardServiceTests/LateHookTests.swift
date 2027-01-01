@@ -6,9 +6,9 @@ import Testing
 
 private let id = "s1"
 
-/// A host can deliver the end of a turn after the prompt of the next turn. That end must not count for the newer prompt
+/// A host can deliver a hook of a turn after the prompt of the next turn. That hook must not count for the newer prompt
 /// (#821).
-@Suite(.timeLimit(.minutes(1))) struct LateTurnEndTests {
+@Suite(.timeLimit(.minutes(1))) struct LateHookTests {
   /// A session on the host mini. Every clock below counts ms from `start`.
   private struct Bench {
     let service: Service
@@ -16,16 +16,16 @@ private let id = "s1"
 
     /// Applies a hook that claude ran `clock` ms after `start`, and returns whether sbd recorded it.
     @discardableResult
-    func hook(_ kind: String, _ fields: [String: JSON], clock: Int64) throws -> Bool {
-      let hookId = try hostEventID(at: start + clock)
+    func hook(_ kind: String, _ fields: [String: JSON], clock: Int64, ns: Int64 = 0) throws -> Bool {
+      let hookId = try hostEventID(at: start + clock, ns: ns)
       let payload = JSON.object(["hook_event_name": .string(kind), "session_id": "u-s1"].merging(fields) { $1 })
       return try onQueue(service) { try service.applyHostEvent(id, hookId, payload) != nil }
     }
 
-    func prompt(_ text: String, _ promptId: JSON?, clock: Int64) throws {
+    func prompt(_ text: String, _ promptId: JSON?, clock: Int64, ns: Int64 = 0) throws {
       var fields: [String: JSON] = ["prompt": .string(text)]
       fields["prompt_id"] = promptId
-      try hook("UserPromptSubmit", fields, clock: clock)
+      try hook("UserPromptSubmit", fields, clock: clock, ns: ns)
     }
 
     @discardableResult
@@ -36,7 +36,9 @@ private let id = "s1"
       return try hook("Stop", fields, clock: clock)
     }
 
-    func idle() { service.queue.sync { _ = service.record(id, "idle") } }
+    func record(_ kind: String, _ data: JSON = [:]) { service.queue.sync { _ = service.record(id, kind, data) } }
+
+    func idle() { record("idle") }
 
     func facts() throws -> SessionFacts { try #require(service.queue.sync { service.entries[id]?.facts }) }
 
@@ -128,22 +130,116 @@ private let id = "s1"
     }
   }
 
-  /// The late hooks of the older turn come after the newer turn ended, so no hook of the newer turn closes what they
-  /// open.
-  @Test(arguments: ["PreToolUse", "PermissionRequest"])
-  func aLateStopEndsWhatTheLateHooksOfItsTurnStarted(_ kind: String) throws {
+  /// How the newer turn ended before a late hook came, or nil while it runs.
+  enum NewerEnd: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case stop, idle, denial
+  }
+
+  /// No hook of the newer turn is left to close what a late hook would open.
+  @Test(arguments: ["PreToolUse", "PermissionRequest"], NewerEnd.allCases)
+  func aLateToolHookOpensNothingAfterTheNewerTurnEnded(_ kind: String, _ end: NewerEnd) throws {
     try withSession { b in
       try b.askThenReportThenFollowUp()
-      try b.stop("Yes, it is ready.", "follow-up", clock: 40_000)
-      try b.hook(kind, Self.call("report"), clock: 4_000)
+      switch end {
+      case .stop: try b.stop("Yes, it is ready.", "follow-up", clock: 40_000)
+      case .idle: b.idle()
+      case .denial:
+        try b.hook("PermissionRequest", Self.call("follow-up"), clock: 35_000)
+        let card = try #require(try b.facts().cards.first).id
+        b.record("answered", ["card": .number(Double(card)), "behavior": "deny"])
+      }
+      // It closes a call, so sbd still applies it.
+      try b.hook("PostToolUse", Self.call("follow-up"), clock: 34_000)
 
+      try b.hook(kind, Self.call("report"), clock: 4_000)
       try b.stop("The job finished.", "report", clock: 5_000)
 
       let facts = try b.facts()
       #expect(!facts.turnRunning)
       #expect(facts.openPermission == nil)
       #expect(facts.cards.isEmpty)
-      #expect(facts.lastReply == "Yes, it is ready.")
+    }
+  }
+
+  /// The late Stop is the only record of its reply, and the transcript still ends with it.
+  @Test(arguments: [("The job finished.", true), ("Yes, it is ready.", false)])
+  func theTranscriptsTextCountsUnlessALateStopCarriedIt(_ text: String, _ awaitsReply: Bool) throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      try b.stop("The job finished.\n", "report", clock: 5_000)
+      b.idle()
+
+      b.service.queue.sync {
+        b.service.applyTail(TranscriptTail(lastReply: text, lastActivity: nowMs() + 60_000), to: id, offset: 0)
+      }
+
+      #expect(try b.facts().promptSinceReply == awaitsReply)
+    }
+  }
+
+  @Test func aLateStopsTextIsNoReplyToAThirdPromptEither() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      try b.stop("The job finished.", "report", clock: 5_000)
+      b.idle()
+      try b.prompt("Go on.", "third", clock: 50_000)
+      b.idle()
+
+      b.service.queue.sync {
+        b.service.applyTail(
+          TranscriptTail(lastReply: "The job finished.", lastActivity: nowMs() + 60_000), to: id, offset: 0)
+      }
+
+      #expect(try b.facts().promptSinceReply)
+    }
+  }
+
+  @Test func aLatePermissionNotificationOpensNoPromptInTheNewerTurn() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+
+      try b.hook(
+        "Notification", ["notification_type": "permission_prompt", "prompt_id": "report"], clock: 5_000)
+
+      #expect(try b.facts().openPermission == nil)
+    }
+  }
+
+  @Test func aPermissionRequestOfTheNewestPromptOpensItsCardWhateverTheClockSays() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+
+      try b.hook("PermissionRequest", Self.call("follow-up"), clock: 29_000)
+
+      #expect(try b.facts().cards.count == 1)
+    }
+  }
+
+  /// sbd measures the host's clock again on each connection, and then gives the older Stop the later time.
+  @Test func aStopIsLateByTheHostsClockWhateverTimeSbdGivesIt() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+      let stamp = HostEventStamp(id: try hostEventID(at: b.start + 29_900), site: .host("mini"), t: nowMs())
+
+      try onQueue(b.service) {
+        _ = try b.service.hook(
+          [
+            "session": .string(id),
+            "payload": ["hook_event_name": "Stop", "prompt_id": "report", "last_assistant_message": "Old."],
+          ], stamp: stamp)
+      }
+
+      #expect(try b.facts().turnRunning)
+    }
+  }
+
+  @Test func aStopInTheMillisecondBeforeThePromptIsLate() throws {
+    try withSession { b in
+      try b.prompt("Fix it.", "p2", clock: 2_000, ns: 900_000)
+
+      try b.stop("Old.", "p1", clock: 2_000)
+
+      #expect(try b.facts().turnRunning)
     }
   }
 
@@ -183,7 +279,7 @@ private let id = "s1"
       #expect(try b.stop("The job finished.", "report", clock: 5_000))
       #expect(try !b.stop("The job finished.", "report", clock: 5_000))
 
-      let late = try b.events(Event.lateTurnEnd)
+      let late = try b.events(Event.lateHook)
       #expect(late.count == 1)
       #expect(late.first?.data["hook"]?["last_assistant_message"] == "The job finished.")
       #expect(try b.events("Stop").count == 1)
@@ -231,14 +327,38 @@ private let id = "s1"
     }
   }
 
-  /// Older Claude versions send no `prompt_id`, and sbd can't tell their turns apart.
-  @Test func aStopWithoutAPromptIdEndsTheTurnOfAPromptWithoutOne() throws {
+  /// Older Claude versions send no `prompt_id`, so only the host's clock tells their turns apart.
+  @Test(arguments: [(1_000, false), (3_000, true)] as [(Int64, Bool)])
+  func aStopWithoutAPromptIdCountsWhenItRanAfterThePrompt(_ clock: Int64, _ counts: Bool) throws {
     try withSession { b in
       try b.prompt("Fix it.", nil, clock: 2_000)
 
-      try b.stop("Done.", nil, clock: 1_000)
+      try b.stop("Done.", nil, clock: clock)
+
+      #expect(try b.facts().lastReply == (counts ? "Done." : nil))
+    }
+  }
+
+  /// An sbd from before this build recorded no host id with the prompt.
+  @Test func aStopAfterAPromptWithoutAHostIdEndsTheTurn() throws {
+    try withSession { b in
+      b.record("UserPromptSubmit", ["prompt": "Fix it.", "prompt_id": "p2"])
+
+      try b.stop("Done.", "p1", clock: 1_000)
 
       #expect(try b.facts().lastReply == "Done.")
+    }
+  }
+
+  /// A background subagent outlives the turn that started it, and its hooks name that turn.
+  @Test func aSubagentsToolHookIsNotLate() throws {
+    try withSession { b in
+      try b.askThenReportThenFollowUp()
+
+      try b.hook("PreToolUse", Self.call("report").merging(["agent_id": "a1"]) { $1 }, clock: 5_000)
+
+      #expect(try b.events(Event.lateHook).isEmpty)
+      #expect(try b.events("PreToolUse").count == 1)
     }
   }
 

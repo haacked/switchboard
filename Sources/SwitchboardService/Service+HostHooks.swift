@@ -13,13 +13,13 @@ struct HostEventStamp {
 
 extension Event {
   static let raisedFromKey = "host_t"
-  /// Holds the host's id of a hook event whose hook waits for an answer.
+  /// Holds the host's id of a prompt, and of a hook event whose hook waits for an answer.
   static let hostEventKey = "host_event"
 
-  /// The kind under which sbd records a host's hook for which `Service.endsOlderTurn` is true, with the hook's
-  /// payload in `hook`. The reducer reads some fields, such as `permission_mode`, from an event of any kind, so the
-  /// payload's fields are not at the top level.
-  static let lateTurnEnd = "late-turn-end"
+  /// The kind under which sbd records a host's hook for which `Service.isOfOlderTurn` is true, with the hook's payload
+  /// in `hook`. The reducer reads some fields, such as `permission_mode`, from an event of any kind, so the payload's
+  /// fields are not at the top level.
+  static let lateHook = "late-hook"
 
   /// When claude ran the hook, on sbd's clock. `t` is later for an event of a host that arrived after later ones.
   var ranAt: Int64 { data[Event.raisedFromKey]?.int.map(Int64.init) ?? t }
@@ -308,28 +308,34 @@ extension Service {
       stamp: HostEventStamp(id: id, site: key, t: t, raisedFrom: ranAt < t ? ranAt : nil))
   }
 
-  /// Whether a host's hook ends an earlier turn than that of the newest main prompt in the log: a main Stop,
-  /// StopFailure, or idle prompt that claude ran before that prompt. The hook's `prompt_id` alone doesn't show that,
-  /// because a Stop can name a prompt that never reached sbd, and that Stop ends the turn that runs. The clock alone
-  /// doesn't show it either, because sbd measures a host's clock again on each connection. So a hook of the newest
-  /// prompt's own turn is never late. It runs on the state queue.
-  func endsOlderTurn(_ id: String, _ kind: String, _ payload: JSON, stamp: HostEventStamp) throws -> Bool {
-    // Without `raisedFrom`, the hook ran after every event in the log.
-    guard let ranAt = stamp.raisedFrom else { return false }
-    let hook = Event(session: id, t: ranAt, kind: kind, data: payload)
-    guard hook.leavesClaudeIdle, let prompt = try newestMainPrompt(id) else { return false }
-    return ranAt < prompt.ranAt && !Self.sameTurn(prompt, hook)
+  /// The hooks that start a turn without a prompt, open a prompt, or end a turn. A late one changes the state of the
+  /// newer turn. PostToolUse is left out, because sbd reads links and artifacts from a late one too.
+  private static let turnHooks: Set = ["PreToolUse", "PermissionRequest", "Notification", "Stop", "StopFailure"]
+
+  /// Whether a host's main hook of `turnHooks` belongs to an earlier turn than that of the newest main prompt in the
+  /// log. The ids of both events carry the host's own clock, so this compares those. sbd measures that clock again on
+  /// each connection, so the times that it gives the two events can be in the wrong order. A `prompt_id` that differs
+  /// from the prompt's shows nothing alone, because a hook can name a prompt that never reached sbd. One that is equal
+  /// shows that the hook is not late, also when someone set the host's clock back. It runs on the state queue.
+  func isOfOlderTurn(_ id: String, _ kind: String, _ payload: JSON, stamp: HostEventStamp) throws -> Bool {
+    guard Self.turnHooks.contains(kind), payload["agent_id"]?.string == nil, let prompt = try newestMainPrompt(id),
+      let asked = prompt.data[Event.hostEventKey]?.string.flatMap(HostEventID.init), stamp.id < asked
+    else { return false }
+    let turn = payload["prompt_id"]?.string
+    return turn == nil || turn != prompt.data["prompt_id"]?.string
   }
 
-  /// Whether the newest prompt's turn ended and only hooks that claude ran before that prompt came after the end. Such
-  /// hooks can mark a turn as running or open a permission prompt, and the late end of their own turn is then the last
-  /// hook that shows both are over. It runs on the state queue.
-  func onlyLateHooksFollowTheLastTurn(_ id: String) throws -> Bool {
-    guard let prompt = try newestMainPrompt(id) else { return false }
-    let since = try store.events(since: prompt.id, session: id)
-    guard let end = since.lastIndex(where: \.leavesClaudeIdle) else { return false }
-    let hooks = since[(end + 1)...].filter { HostHook.agentKinds.contains($0.kind) && !$0.fromSubagent }
-    return !hooks.isEmpty && hooks.allSatisfy { $0.ranAt < prompt.ranAt }
+  /// Whether `text` is the reply of a Stop that sbd recorded as late since the session's last reply. The transcript can
+  /// still end with that text when no later turn wrote any. It runs on the state queue.
+  func isLateReply(_ text: String, of id: String) -> Bool {
+    guard let e = entries[id], e.session.host != nil,
+      let late = try? store.events(since: e.facts.lastReplyEvent, session: id, kinds: [Event.lateHook])
+    else { return false }
+    func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+    return late.contains { event in
+      guard let hook = event.data["hook"], hook["hook_event_name"]?.string == "Stop" else { return false }
+      return hook["last_assistant_message"]?.string.map(trimmed) == trimmed(text)
+    }
   }
 
   /// Whether a held request from `host` that closed with no reply was closed by Claude Code. It is true only

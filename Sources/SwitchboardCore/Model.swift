@@ -433,16 +433,6 @@ public struct Event: Codable, Equatable, Sendable {
     }
   }
 
-  /// Whether the event shows that the main session's turn ended and that its claude runs on.
-  public var leavesClaudeIdle: Bool {
-    guard !fromSubagent else { return false }
-    switch kind {
-    case "Stop", "StopFailure", "idle": return true
-    case "Notification": return data["notification_type"]?.string == "idle_prompt"
-    default: return false
-    }
-  }
-
   /// Whether the main session's claude ended.
   public var endsClaude: Bool { ["SessionEnd", "stopped", "exited"].contains(kind) && !fromSubagent && !keepsClaude }
 

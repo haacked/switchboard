@@ -377,8 +377,8 @@ func recordResume(
   return sent
 }
 
-/// The id of a hook that ran at `ms` by the host's clock.
-func hostEventID(at ms: Int64) throws -> HostEventID {
-  let digits = String(ms * 1_000_000)
+/// The id of a hook that ran at `ms`, and `ns` nanoseconds more, by the host's clock.
+func hostEventID(at ms: Int64, ns: Int64 = 0) throws -> HostEventID {
+  let digits = String(ms * 1_000_000 + ns)
   return try #require(HostEventID("\(String(repeating: "0", count: 20 - digits.count))\(digits)-77-a1b2"))
 }

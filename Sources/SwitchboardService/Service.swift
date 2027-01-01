@@ -1676,8 +1676,8 @@ public final class Service {
   /// the replies that the user posted from its drafts since it last heard.
   /// `stamp` is set for an event that a host's shim made. Such an event is recorded with its id and its own
   /// time. The result is nil, and nothing is recorded, when the id is already recorded. It throws, and
-  /// records nothing, when the store can't keep the event. A hook for which `endsOlderTurn` is true is
-  /// recorded as `Event.lateTurnEnd`.
+  /// records nothing, when the store can't keep the event. A hook for which `isOfOlderTurn` is true is
+  /// recorded as `Event.lateHook` and changes nothing else.
   /// `ancestry` holds the `sb hook` process that sent the event and its parents, nearest first. The result is nil,
   /// and nothing is recorded, for an event of another conversation that a claude other than the Claude pane's own
   /// sent, as `isOtherClaude` decides. Such a claude inherited `SB_SESSION_ID`, so its events would move the session to its conversation.
@@ -1706,7 +1706,7 @@ public final class Service {
     adapter(for: session).prepareHook(kind, &payload, of: id, in: self)
     if let stamp {
       if try store.hasHostEvent(stamp.id) { return nil }
-      if try endsOlderTurn(id, kind, payload, stamp: stamp) { kind = Event.lateTurnEnd }
+      if try isOfOlderTurn(id, kind, payload, stamp: stamp) { kind = Event.lateHook }
     }
     let before = entries[id]!.facts
     // A job starts inside a turn, and the tick skips a running turn. The count
@@ -1722,9 +1722,9 @@ public final class Service {
     let event: Event
     if let stamp {
       storeUnstoredReplies(id)
-      var data = kind == Event.lateTurnEnd ? ["hook": payload] : payload.object ?? [:]
+      var data = kind == Event.lateHook ? ["hook": payload] : payload.object ?? [:]
       if let raisedFrom = stamp.raisedFrom { data[Event.raisedFromKey] = .number(Double(raisedFrom)) }
-      if HostHook.waits(payload) { data[Event.hostEventKey] = .string(stamp.id.text) }
+      if kind == "UserPromptSubmit" || HostHook.waits(payload) { data[Event.hostEventKey] = .string(stamp.id.text) }
       let stored = try store.append(
         Event(session: id, t: stamp.t, kind: kind, data: .object(data)), hostEvent: stamp.id, host: stamp.site.folder)
       guard let stored else { return nil }
@@ -1811,12 +1811,6 @@ public final class Service {
       }
     case "Notification" where payload["notification_type"]?.string == "idle_prompt":
       deliverPending(id, after: 0.5)
-    case Event.lateTurnEnd:
-      logFailure("can't tell whether late hooks started a turn of \(id)") {
-        guard try onlyLateHooksFollowTheLastTurn(id) else { return }
-        record(id, "idle")
-        deliverPending(id, after: 0.5)
-      }
     default:
       break
     }
