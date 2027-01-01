@@ -15,7 +15,7 @@ private let command = "command tool"
 private let defaults = "values of settings that you leave empty"
 private let hosts = "hosts"
 private let startCondition = "what an item needs before it starts"
-private let itemLink = "where an item's link goes"
+private let itemTexts = "what an item's link and repository are"
 private let note = "note in the first message of every session"
 
 private func action(_ title: String, _ tool: String, confirmed: Bool = false) -> ExtensionPermissions.Call {
@@ -90,7 +90,7 @@ private func expectOnlyRows(
     case ("start", "when"): return [startCondition]
     case ("start", "note"): return [note]
     case ("item", "status"): return [linkChecks]
-    case ("item", "url") where change.base["link"] == nil: return [itemLink]
+    case ("item", _) where change.base["link"] == nil: return [itemTexts]
     case ("item", _): return [linkValues]
     case ("sessionMcp", _): return ["sessions"]
     case ("settings", _): return [defaults]

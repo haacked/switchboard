@@ -63,6 +63,23 @@ struct MarkdownView: View {
   }
 }
 
+extension EnvironmentValues {
+  /// The heading level whose font a larger heading takes. The side panel sets 3, because the fonts of levels 1 and 2
+  /// are larger than the session's goal.
+  @Entry var markdownLargestHeading = 1
+}
+
+private struct MarkdownHeading: View {
+  @Environment(\.markdownLargestHeading) private var largest
+  let level: Int
+  let text: MarkdownText
+
+  var body: some View {
+    let fonts = MarkdownBlocksView.headingFonts
+    InlineText(text).font(fonts[min(max(level, largest), fonts.count) - 1]).padding(.top, 4)
+  }
+}
+
 /// The blocks of a list item, quote, details element, or footnote.
 private struct MarkdownBlocksView: View {
   let blocks: [MarkdownBlock]
@@ -79,7 +96,7 @@ private struct MarkdownBlocksView: View {
   static func view(_ block: MarkdownBlock) -> some View {
     switch block {
     case .heading(let level, let text):
-      InlineText(text).font(Self.headingFonts[min(level, Self.headingFonts.count) - 1]).padding(.top, 4)
+      MarkdownHeading(level: level, text: text)
     case .paragraph(let text):
       InlineText(text)
     case .images(let images):
@@ -122,7 +139,7 @@ private struct MarkdownBlocksView: View {
           }
         }
         .padding(8)
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Surface.line))
       }
       .scrollIndicators(.visible)
     case .rule:
@@ -144,7 +161,7 @@ private struct MarkdownBlocksView: View {
     }
   }
 
-  private static let headingFonts: [Font] = [
+  fileprivate static let headingFonts: [Font] = [
     .title2.bold(), .title3.bold(), .headline, .subheadline.bold(), .subheadline.bold(), .subheadline,
   ]
 
@@ -385,6 +402,6 @@ struct MarkdownCodeBlock: View {
       Text(verbatim: text).font(.callout.monospaced()).padding(8).fixedSize(horizontal: true, vertical: true)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
+    .background(RoundedRectangle(cornerRadius: 6).fill(Surface.chip))
   }
 }

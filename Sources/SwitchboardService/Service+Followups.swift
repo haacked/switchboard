@@ -222,7 +222,7 @@ extension Service {
       guard hasRemote(path, for: repository, at: mac) else {
         throw APIError("\(path) has no remote on github.com for \(repository)")
       }
-      return try gitOutput(path, ["rev-parse", "--show-toplevel"], at: mac)
+      return try topFolder(of: path, at: mac)
     }
     if let configured { throw APIError("repos sets \(repository) to \(configured), which isn't a folder") }
     throw APIError(

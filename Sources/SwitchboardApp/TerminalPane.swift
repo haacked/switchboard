@@ -337,7 +337,7 @@ final class PaddedTerminalView: NSView {
   /// that reaches a stopped pane.
   func handleMonitored(_ event: NSEvent) -> NSEvent? {
     // The event can belong to the popover's window, which the next guard ignores.
-    if copyOverlay?.closesPopover(event) == true { return nil }
+    if copyOverlay?.closesPopover(event) == true || SidePanelKeys.closesPanel(event) { return nil }
     guard let window, event.window === window else { return event }
     guard holds || isStopped else {
       clickStart = nil

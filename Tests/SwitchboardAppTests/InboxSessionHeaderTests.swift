@@ -116,7 +116,7 @@ private struct HostedDetail {
     #expect(pane.insetBy(dx: -0.5, dy: -0.5).contains(frame), "The branch is at \(frame) in \(pane)")
   }
 
-  /// The link has only its tooltip, also in this pane, which has no side panel.
+  /// The link has only its tooltip, also in this pane, whose side panel is closed.
   @Test(arguments: DetailWidth.all)
   func thePRsLinkHasItsTooltipAndNoHoverCard(width: CGFloat) throws {
     let detail = HostedDetail(try factSession(), width: width)

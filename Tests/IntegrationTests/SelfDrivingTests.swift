@@ -2532,7 +2532,7 @@ extension SelfDrivingHarness {
 
   /// A git on the box that its timeout ended prints nothing, which must read neither as the right remote nor as a free
   /// branch. sbd stops reading a repository whose git timed out, so each command gets its own sbd.
-  @Test(arguments: ["remote -v", "rev-parse --verify --quiet", "worktree list"])
+  @Test(arguments: ["remote -v", "rev-parse --verify --quiet", "worktree list", "update-ref"])
   func aCheckThatTimesOutSendsNoClaim(_ command: String) throws {
     let h = try SelfDrivingHarness(devbox: running) { try $0.installBoxGit() }
     try h.sbd.endBoxGit(command)
@@ -2621,8 +2621,27 @@ extension SelfDrivingHarness {
     try Repos.git(h.sbd.boxCheckout, "branch", reportBranch)
     for text in try h.refusals(onDevbox, "a taken branch") { #expect(text.contains(reportBranch), "\(text)") }
     try Repos.git(h.sbd.boxCheckout, "branch", "-D", reportBranch)
+    try Repos.git(h.sbd.boxCheckout, "branch", "robin")
+    for text in try h.refusals(onDevbox, "a branch that blocks the report's") {
+      #expect(text.contains("git can't make the branch \(reportBranch)"), "\(text)")
+    }
+    try Repos.git(h.sbd.boxCheckout, "branch", "-D", "robin")
     try FileManager.default.createDirectory(atPath: h.boxWorktree, withIntermediateDirectories: true)
     _ = try h.refusals(onDevbox, "a taken worktree folder")
+  }
+
+  /// sbd doesn't know another user's home, whatever the box answers.
+  @Test func aFolderInAnotherUsersHomeSendsNoClaimAndStartsNoBox() throws {
+    let h = try SelfDrivingHarness(
+      devbox: Instance.coderWorkspace("stopped", build: 2), host: ["repos": ["PostHog/posthog": "~bob/posthog"]],
+      connecting: false)
+
+    for text in try h.refusals(onDevbox, "another user's home") {
+      #expect(text.contains("names the home of another user"), "\(text)")
+    }
+    try h.sbd.passBoxTicks()
+
+    #expect(h.sbd.hogliLog().isEmpty)
   }
 
   /// The devbox's checkout decides whether the branch is free, and this Mac's doesn't.

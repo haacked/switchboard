@@ -615,12 +615,14 @@ final class RemoteSite: SessionSite, @unchecked Sendable {
   /// `~` and `~/x` become the host's home. Any other `~name` throws, because sbd does not know that user's home.
   func expand(_ path: String) throws -> String {
     let home = try current().facts.home
-    if path == "~" { return home }
-    if path.hasPrefix("~/") { return home + path.dropFirst() }
-    if path.hasPrefix("~") {
-      throw APIError("\(path) names the home of another user on \(name). Use an absolute path, or one below ~/")
-    }
-    return path
+    try refuseOtherHome(path)
+    return path == "~" || path.hasPrefix("~/") ? home + path.dropFirst() : path
+  }
+
+  /// Refuses a `~name` path. It needs no answer from the host.
+  func refuseOtherHome(_ path: String) throws {
+    guard path.hasPrefix("~"), path != "~", !path.hasPrefix("~/") else { return }
+    throw APIError("\(path) names the home of another user on \(name). Use an absolute path, or one below ~/")
   }
 
   /// Runs `body` with a machine of the host. It returns `body`'s result only when setup ran on the link's

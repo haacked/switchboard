@@ -284,10 +284,10 @@ extension Service {
     return made.session
   }
 
-  /// The checkout that a new worktree on `branch` starts from: `path` when it has a remote on github.com for
-  /// `repository`, else the repository's checkout. Without a repository, `path` only has to be in a git checkout,
-  /// and a missing `path` fails. It refuses a branch or worktree folder that exists. It runs off the state queue.
-  func worktreeCheckout(of repository: String?, path: String?, branch: String) throws -> String {
+  /// The place on this Mac of a new worktree on `branch`. Its checkout is `path` when that has a remote on github.com
+  /// for `repository`, else the repository's checkout. Without a repository, `path` only has to be in a git checkout,
+  /// and a missing `path` fails. It refuses what `requireNewBranch` refuses. It runs off the state queue.
+  func worktreeCheckout(of repository: String?, path: String?, branch: String) throws -> StartPlace {
     let repo: String
     if let path {
       repo = (path.expandingTilde as NSString).standardizingPath
@@ -303,10 +303,7 @@ extension Service {
     } else {
       throw APIError("no repository names the checkout, so choose its folder")
     }
-    guard try !branchOrFolderTaken(repo, branch, at: mac) else {
-      throw APIError("branch \(branch) or its worktree exists in \(repo)")
-    }
-    return repo
+    return StartPlace(site: mac, checkout: repo, folder: try requireNewBranch(branch, in: repo, at: mac))
   }
 
   /// A slug of the title, or `issue-<N>` for a title with no ASCII letters or digits.

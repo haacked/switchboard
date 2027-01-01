@@ -131,6 +131,27 @@ import os
     #expect(try ls(b.sbd).isEmpty)
   }
 
+  /// The update's manifest has no step for the record, and its server can't be asked about the old one, so the record
+  /// stays. The tracker still shows the item as taken by the removed session.
+  @Test func anItemWhoseLastLinkStillWaitsDoesNotStartAfterAnUpdateWithoutALink() throws {
+    let b = try bench()
+    let s = try linked(b)
+    try b.sbd.waitFor(s.id, "the first reply", timeout: 30) { $0.lastReply != nil }
+    let moved = try FakeMCP()
+    moved.add("list_tickets") { _ in ["tickets": .array(ExtensionBench.rows)] }
+    moved.add("read_ticket") { _ in ExtensionBench.rows[0] }
+    try b.add(["server": ["transport": "http", "url": .string(moved.url.absoluteString), "auth": "none"]])
+    try b.sbd.sb("rm", s.id, "--worktree")
+    try b.waitForBlock()
+    try Repos.git(b.repo, "branch", "-D", try #require(s.branch))
+
+    let error = b.startFailure()
+
+    #expect(error.contains("sbd still has to tell"), "\(error)")
+    #expect(try ls(b.sbd).isEmpty)
+    #expect(try b.records().count == 1)
+  }
+
   // MARK: A start that fails
 
   /// How the first start call fails.

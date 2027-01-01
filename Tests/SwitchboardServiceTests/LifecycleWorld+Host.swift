@@ -405,9 +405,15 @@ extension LifecycleWorld {
   }
 
   private func cutSpool(_ args: [String], input: Data?) -> CommandResult {
-    guard args.count == 2, input == nil, let count = Int(args[0]) else { return unknown("sb-shim", args) }
+    guard args.count == 4, let count = Int(args[0]), args[2] == "0", let ranges = Int(args[3]),
+      let bounds = try? JSONCoding.decoder.decode([Int].self, from: input ?? Data()), bounds.count == 2 * ranges
+    else { return unknown("sb-shim", args) }
+    let keep = Set((0..<ranges).flatMap { bounds[2 * $0]..<bounds[2 * $0 + 1] })
     let spool = FileManager.default.contents(atPath: spoolPath) ?? Data()
     guard spool.count >= count, sha256Hex(spool.prefix(count)) == args[1] else { return refuse("the spool changed") }
-    return write { try Data(spool.dropFirst(count)).write(to: URL(fileURLWithPath: spoolPath)) }
+    let lines = spool.prefix(count).split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).dropLast()
+    let kept = lines.enumerated().filter { keep.contains($0.offset) }.flatMap { $0.element + "\n".utf8 }
+    _ = write { try (Data(kept) + spool.dropFirst(count)).write(to: URL(fileURLWithPath: spoolPath)) }
+    return answer("[]")
   }
 }

@@ -198,10 +198,7 @@ extension HostedView {
     let hosted = HostedView(TriageDetail(session: session).environmentObject(model).frame(width: 600, height: 500))
 
     #expect(hosted.shows("Worktree"))
-    // The side panel beside the terminals has a field for notes.
-    if !terminal {
-      #expect(!hosted.elements.contains { $0.role == "AXTextArea" || $0.role == "AXTextField" })
-    }
+    #expect(!hosted.elements.contains { $0.role == "AXTextArea" || $0.role == "AXTextField" })
     let button = try #require(hosted.elements.first { $0.role == "AXButton" && $0.label == "Resume" })
     button.press()
     await sent.wait(for: "resume")

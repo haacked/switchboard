@@ -92,8 +92,8 @@ extension Followup {
       && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains(where: \.isWhitespace) }
   }
 
-  /// The `owner/name` of a remote whose host is github.com, such as
-  /// `git@github.com:owner/name.git` or `https://github.com/owner/name`.
+  /// The `owner/name` of a remote on GitHub, such as `git@github.com:owner/name.git`,
+  /// `https://github.com/owner/name`, or `ssh://git@ssh.github.com:443/owner/name.git`.
   public static func repository(remote: String) -> String? {
     let host: Substring
     var path: Substring
@@ -108,7 +108,7 @@ extension Followup {
       host = remote[..<colon].split(separator: "@").last ?? ""
       path = remote[remote.index(after: colon)...]
     }
-    guard host.lowercased() == "github.com" else { return nil }
+    guard GitHub.githubHosts.contains(host.lowercased()) else { return nil }
     while path.hasPrefix("/") { path = path.dropFirst() }
     if path.hasSuffix("/") { path = path.dropLast() }
     if path.hasSuffix(".git") { path = path.dropLast(4) }
