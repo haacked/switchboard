@@ -54,9 +54,8 @@ struct HoverCardContent: Equatable {
     details =
       head + [Self.joined(meta), Self.artifacts(s.artifacts ?? []), Self.links(s.links ?? [])].compactMap { $0 }
     notes = [
-      s.pr?.codeOwners?.text(separator: "; "), CleanupOffer.blockedNote(s).map(names.replacingIDs(in:)),
-      s.branchSwitchNote.map(names.replacingIDs(in:)),
-    ].compactMap { $0 }
+      s.pr?.codeOwners?.text(separator: "; "), CleanupOffer.blockedNote(s), s.branchSwitchNote,
+    ].compactMap { $0 }.map(names.replacingIDs(in:))
     agentLine = s.runningAgent == .claude ? nil : head.count
     pr = s.pr?.line
     problems = SessionInfo(session: s).problems(now: now, holder: holder)

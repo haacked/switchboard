@@ -179,14 +179,15 @@ struct TriageRow: View {
           }
           .frame(maxWidth: .infinity, alignment: .leading)
           if session.hasNewReply { NewReplyMark() }
-          // The problem colors are not readable on the current row's background.
-          PRMark(session: session).environment(\.backgroundProminence, current ? .increased : .standard)
+          PRMark(session: session)
           if session.pr == nil { IssueBadge(session: session) }
           Text(ago(session.since)).secondaryCaption().monospacedDigit().fixedSize()
         }
       }
       NotesButton(session: session)
     }
+    // The marks' colors are not readable on the current row's background.
+    .environment(\.backgroundProminence, current ? .increased : .standard)
     .listRowChrome(current: current, highlighted: session.isHighlighted)
     .hoverCard(session, activeAccount: model.activeAccountFolder, card: model.hoverCard)
     .onTapGesture { model.inboxFocus = session.id }
