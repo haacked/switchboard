@@ -1,9 +1,8 @@
 import SwiftUI
 import SwitchboardCore
 
-/// Where a merge queue holds the PR, on the session's tiles. The PR number's
-/// color shows only the review state. Without the badge, an approved PR in
-/// the queue looks the same as one that nobody queued.
+/// Where a merge queue holds the PR, on the session's tiles. Without the badge, an approved PR in the queue looks the
+/// same as one that nobody queued.
 struct QueueBadge: View {
   let pr: PRSummary
   @Environment(\.backgroundProminence) private var prominence
@@ -11,8 +10,8 @@ struct QueueBadge: View {
   /// nil is GitHub's merge queue, which reports no state.
   static func color(for queue: TrunkQueueState?) -> Color {
     switch queue {
-    case .passed: PRStatus.approved.color
-    case .failing, .removed: PRStatus.changesRequested.color
+    case .passed: Hue.greenText
+    case .failing, .removed: ProblemTone.failed.text
     case .submitted, .pending, .testing, .queued, .merged, .unknown, nil: Hue.purple
     }
   }

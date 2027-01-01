@@ -5,16 +5,14 @@ import SwitchboardCore
 /// lacks. A tile's card also leaves out the facts that the tile already shows
 /// plainly, such as the state. A session link's card adds the state and the id.
 struct HoverCardContent: Equatable {
-  struct PRChip: Equatable {
-    var text: String
-    var status: PRStatus
-  }
-
   var title: String
-  /// Muted lines under the title: the repo and branch, the issues, the group, account, and last activity, then the
-  /// artifacts that no delete removed, then the number of links.
+  /// Muted lines under the title: the repo and branch, the issues, the group, account, and last activity, then the PR's
+  /// code owners, a blocked cleanup, and a folder off its branch, then the artifacts that no delete removed, then the
+  /// number of links.
   var details: [String]
-  var pr: PRChip?
+  /// The PR's number and status.
+  var pr: String?
+  var problems: [SessionProblem]
   /// What the session is doing or waits on, in one line of plain text.
   var summary: String?
   /// Set only for a session link's card.
@@ -27,7 +25,10 @@ struct HoverCardContent: Equatable {
   /// The account appears only when the session records an account other than
   /// `activeAccount`. A session without a recorded account runs under sbd's
   /// own account, which the app can't name.
-  init(_ s: SessionSummary, activeAccount: String, names: SessionNames = .empty, now: Int64 = nowMs()) {
+  init(
+    _ s: SessionSummary, activeAccount: String, names: SessionNames = .empty, holder: SessionSummary? = nil,
+    now: Int64 = nowMs()
+  ) {
     title = s.name
     let repo = s.pr?.repo ?? s.repoFolder.map { ($0 as NSString).lastPathComponent }
     let branch = s.branch == s.name ? nil : s.branch
@@ -43,29 +44,40 @@ struct HoverCardContent: Equatable {
     ]
     let head = [
       Self.joined([repo, branch]),
-      issues.count > 1
-        ? "Issues " + issues.map { $0.label(from: s.pr?.repo, prHost: s.pr?.gitlabHost) }.joined(separator: ", ") : nil,
+      issues.isEmpty
+        ? nil
+        : (issues.count == 1 ? "Issue " : "Issues ")
+          + issues.map(s.issueLabel).joined(separator: ", "),
     ].compactMap { $0 }
+    let notes = [
+      s.pr?.codeOwners?.text(separator: "; "), CleanupOffer.blockedNote(s),
+      s.branchSwitchNote.map(names.replacingIDs(in:)),
+    ]
     details =
-      head + [Self.joined(meta), Self.artifacts(s.artifacts ?? []), Self.links(s.links ?? [])].compactMap { $0 }
+      head
+      + ([Self.joined(meta)] + notes + [Self.artifacts(s.artifacts ?? []), Self.links(s.links ?? [])]).compactMap { $0 }
     agentLine = s.runningAgent == .claude ? nil : head.count
-    pr = s.pr.map { PRChip(text: $0.line, status: $0.status) }
+    pr = s.pr?.line
+    problems = SessionInfo(session: s).problems(now: now, holder: holder)
     summary = Self.summary(s, names: names)
   }
 
   /// A session link's card, which adds the state and the id.
   static func link(
-    _ s: SessionSummary, activeAccount: String, names: SessionNames = .empty, now: Int64 = nowMs()
+    _ s: SessionSummary, activeAccount: String, names: SessionNames = .empty, holder: SessionSummary? = nil,
+    now: Int64 = nowMs()
   ) -> HoverCardContent {
-    var content = HoverCardContent(s, activeAccount: activeAccount, names: names, now: now)
+    var content = HoverCardContent(s, activeAccount: activeAccount, names: names, holder: holder, now: now)
     content.state = s.state
     content.id = s.id
     return content
   }
 
+  var problem: SessionProblem? { SessionInfo.worst(problems) }
+
   /// Every fact in one string, for VoiceOver, which reads no hover card.
   var accessibilityText: String {
-    ([title] + details + [pr?.text, summary].compactMap { $0 }).joined(separator: ". ")
+    ([title] + details + ([pr] + problems.map(\.title) + [summary]).compactMap { $0 }).joined(separator: ". ")
   }
 
   private static func artifacts(_ artifacts: [SessionArtifact]) -> String? {

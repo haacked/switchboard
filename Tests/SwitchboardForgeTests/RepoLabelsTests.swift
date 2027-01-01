@@ -30,6 +30,11 @@ private func followup(_ repository: String?) -> Followup {
   Followup(prompt: "p", repository: repository)
 }
 
+/// Sessions of two repos would get two labels.
+private func haveOneLabel(_ sessions: [SessionSummary]) -> Bool {
+  Set(RepoLabels.labels(sessions).values).count == 1
+}
+
 @Suite struct RepoLabelsTests {
 
   @Test func aSingleSessionLabelUsesOwnerNameWhenKnown() {
@@ -87,16 +92,16 @@ private func followup(_ repository: String?) -> Followup {
     #expect(labels == ["a": "alpha", "b": "beta"])
   }
 
-  @Test func labelsOneRepoOnlyWhenAsked() {
+  @Test func labelsEverySessionOfOneRepo() {
     let folder = "/Users/me/dev/haacked/switchboard"
     let sessions = [session("a", repo: folder), session("b", repo: folder, pr: "haacked/switchboard"), session("none")]
 
-    #expect(RepoLabels.labels(sessions).isEmpty)
-    #expect(RepoLabels.labels(sessions, evenForOneRepo: true) == ["a": "switchboard", "b": "switchboard"])
+    #expect(RepoLabels.labels(sessions) == ["a": "switchboard", "b": "switchboard"])
   }
 
-  @Test func evenForOneRepoGivesNoLabelWhenNoSessionHasARepo() {
-    #expect(RepoLabels.labels([session("none")], evenForOneRepo: true).isEmpty)
+  @Test func givesNoLabelWhenNoSessionHasARepo() {
+    #expect(RepoLabels.labels([]).isEmpty)
+    #expect(RepoLabels.labels([session("a"), session("b", followup: followup(nil))]).isEmpty)
   }
 
   @Test func countsAStartedFollowupWithoutAPRAndAWaitingFollowupForItsRepoAsOneRepo() {
@@ -105,10 +110,10 @@ private func followup(_ repository: String?) -> Followup {
       session("waiting", followup: followup("haacked/switchboard")),
     ]
 
-    #expect(RepoLabels.labels(sessions).isEmpty)
+    #expect(haveOneLabel(sessions))
   }
 
-  @Test func labelsEverySessionWithARepoOnceASecondRepoIsPresent() {
+  @Test func labelsEverySessionWithARepo() {
     let sessions = [
       session("a1", repo: "/Users/me/dev/haacked/switchboard"),
       session("a2", repo: "/Users/me/dev/haacked/switchboard"),
@@ -121,8 +126,6 @@ private func followup(_ repository: String?) -> Followup {
   }
 
   @Test(arguments: [
-    ("no sessions", [SessionSummary]()),
-    ("no session has a repo", [session("a"), session("b", followup: followup(nil))]),
     ("one folder", [session("a", repo: "/Users/me/dev/haacked/switchboard")]),
     (
       "two sessions in one folder",
@@ -138,8 +141,8 @@ private func followup(_ repository: String?) -> Followup {
       [session("a", pr: "PostHog/posthog"), session("b", followup: followup("PostHog/posthog"))]
     ),
   ])
-  func hidesEveryLabelWhenTheSessionsSpanFewerThanTwoRepos(_ name: String, _ sessions: [SessionSummary]) {
-    #expect(RepoLabels.labels(sessions).isEmpty)
+  func labelsTheSessionsOfOneRepoTheSame(_ name: String, _ sessions: [SessionSummary]) {
+    #expect(haveOneLabel(sessions))
   }
 
   @Test func countsAFolderItsPRAndSessionsWithOnlyThatPRAsOneRepo() {
@@ -150,7 +153,7 @@ private func followup(_ repository: String?) -> Followup {
       session("imported", pr: "haacked/switchboard"), session("followup", followup: followup("haacked/switchboard")),
     ]
 
-    #expect(RepoLabels.labels(sessions).isEmpty)
+    #expect(haveOneLabel(sessions))
   }
 
   @Test func labelsAFolderAndSessionsWithOnlyItsPRTheSameWhenASecondRepoIsPresent() {
@@ -174,7 +177,7 @@ private func followup(_ repository: String?) -> Followup {
   func comparesGitHubNamesWithoutCase(_ name: String, _ first: String, _ second: String) {
     let sessions = [session("a", pr: first), session("b", pr: second)]
 
-    #expect(RepoLabels.labels(sessions).isEmpty)
+    #expect(haveOneLabel(sessions))
   }
 
   @Test func matchesAFolderToItsPRRepoWithoutCase() {
@@ -184,7 +187,7 @@ private func followup(_ repository: String?) -> Followup {
       session("sameFolder", repo: folder, repository: "PostHog/posthog"), session("imported", pr: "posthog/posthog"),
     ]
 
-    #expect(RepoLabels.labels(sessions).isEmpty)
+    #expect(haveOneLabel(sessions))
   }
 
   @Test func doesNotTreatADifferenceOfCaseAsAFork() {
@@ -279,12 +282,12 @@ private func followup(_ repository: String?) -> Followup {
     #expect(labels["m"] == nil)
   }
 
-  @Test func doesNotCountTheManagerTowardTheRepos() {
+  @Test func givesTheManagerNoLabelBesideASessionWithOne() {
     let sessions = [
       session("m", repo: "/Users/me/dev/haacked/switchboard", manager: true), session("b", pr: "PostHog/posthog"),
     ]
 
-    #expect(RepoLabels.labels(sessions).isEmpty)
+    #expect(RepoLabels.labels(sessions) == ["b": "posthog"])
   }
 
   @Test func doesNotLetTheManagerCauseACollision() {
@@ -388,15 +391,13 @@ private func followup(_ repository: String?) -> Followup {
       session("external", checkout: "/private/tmp/dev/switchboard"),
     ]
 
-    #expect(RepoLabels.labels(sessions).isEmpty)
-    #expect(RepoLabels.labels(sessions, evenForOneRepo: true) == ["sbd": "switchboard", "external": "switchboard"])
+    #expect(RepoLabels.labels(sessions) == ["sbd": "switchboard", "external": "switchboard"])
   }
 
-  @Test func givesNoLabelToAFolderOutsideGitAndDoesNotCountIt() {
+  @Test func givesNoLabelToAFolderOutsideGit() {
     let sessions = [session("plain"), session("external", checkout: "/Users/me/dev/haacked/switchboard")]
 
-    #expect(RepoLabels.labels(sessions).isEmpty)
-    #expect(RepoLabels.labels(sessions, evenForOneRepo: true) == ["external": "switchboard"])
+    #expect(RepoLabels.labels(sessions) == ["external": "switchboard"])
   }
 
   @Test func givesNoLabelToTheManagerOrAChatInACheckout() {
@@ -421,9 +422,8 @@ private func followup(_ repository: String?) -> Followup {
       session("imported", pr: "haacked/switchboard"),
     ]
 
-    #expect(RepoLabels.labels(sessions).isEmpty)
     #expect(
-      RepoLabels.labels(sessions, evenForOneRepo: true)
+      RepoLabels.labels(sessions)
         == ["sbd": "switchboard", "external": "switchboard", "imported": "switchboard"])
   }
 
@@ -448,7 +448,7 @@ private func followup(_ repository: String?) -> Followup {
   func keepsAFoldersRepositoryWhenOneSessionsPRIsFromAnotherRepo(foreignFirst: Bool) {
     let sessions = Self.sessionsWithAForeignPR(foreignFirst: foreignFirst)
 
-    let labels = RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true)
+    let labels = RepoLabels.labels(sessions, fullName: true)
 
     #expect(
       labels == [
@@ -472,7 +472,7 @@ private func followup(_ repository: String?) -> Followup {
       session("imported", pr: "PostHog/posthog"), session("waiting", followup: followup("acme/widgets")),
     ]
 
-    let labels = RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true)
+    let labels = RepoLabels.labels(sessions, fullName: true)
 
     #expect(labels == ["folder": "haacked/switchboard", "imported": "PostHog/posthog", "waiting": "acme/widgets"])
   }
@@ -480,13 +480,13 @@ private func followup(_ repository: String?) -> Followup {
   @Test func labelsOneRepoWithOwnerAndNameWhenFullNameIsOn() {
     let sessions = [session("folder", repo: "/Users/me/dev/sb", repository: "haacked/switchboard")]
 
-    #expect(RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true) == ["folder": "haacked/switchboard"])
+    #expect(RepoLabels.labels(sessions, fullName: true) == ["folder": "haacked/switchboard"])
   }
 
   @Test func capsAnOwnerAndNameLaneLabelAtThirtyCharacters() {
     let sessions = [session("a", repo: "/Users/me/dev/p", repository: "haacked-long-owner/posthog-repo")]
 
-    #expect(RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true) == ["a": "haacked-long-o…/posthog-repo"])
+    #expect(RepoLabels.labels(sessions, fullName: true) == ["a": "haacked-long-o…/posthog-repo"])
   }
 
   @Test func labelsAFolderWithoutARepositoryByItsFolderNameNotItsPR() {
@@ -495,7 +495,7 @@ private func followup(_ repository: String?) -> Followup {
       session("imported", pr: "PostHog/posthog"),
     ]
 
-    let labels = RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true)
+    let labels = RepoLabels.labels(sessions, fullName: true)
 
     #expect(labels == ["folder": "ph", "imported": "PostHog/posthog"])
   }
@@ -507,7 +507,7 @@ private func followup(_ repository: String?) -> Followup {
       session("c", checkout: "/Users/me/dev/charts"),
     ]
 
-    let labels = RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true)
+    let labels = RepoLabels.labels(sessions, fullName: true)
 
     #expect(labels == ["a": "a/switchboard", "b": "b/switchboard", "c": "charts"])
   }
@@ -519,7 +519,7 @@ private func followup(_ repository: String?) -> Followup {
       session("other", pr: "haacked/switchboard"),
     ]
 
-    let labels = RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true)
+    let labels = RepoLabels.labels(sessions, fullName: true)
 
     #expect(
       labels == [
@@ -534,7 +534,7 @@ private func followup(_ repository: String?) -> Followup {
       session("b", checkout: "/Users/me/old/posthog-clone", repository: "PostHog/posthog"),
     ]
 
-    let labels = RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true)
+    let labels = RepoLabels.labels(sessions, fullName: true)
 
     #expect(labels == ["a": "PostHog/posthog", "b": "PostHog/posthog"])
   }
@@ -545,7 +545,7 @@ private func followup(_ repository: String?) -> Followup {
       session("upstream", repo: "/Users/me/dev/PostHog/posthog", repository: "PostHog/posthog"),
     ]
 
-    let labels = RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true)
+    let labels = RepoLabels.labels(sessions, fullName: true)
 
     #expect(labels == ["fork": "haacked/posthog", "upstream": "PostHog/posthog"])
   }
@@ -557,7 +557,7 @@ private func followup(_ repository: String?) -> Followup {
       session("plain", repo: folder, repository: "acme/widgets"),
     ]
 
-    let labels = RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true)
+    let labels = RepoLabels.labels(sessions, fullName: true)
 
     #expect(labels == ["started": "acme/widgets", "plain": "acme/widgets"])
   }
@@ -568,7 +568,7 @@ private func followup(_ repository: String?) -> Followup {
       session("plain", repo: folder), session("started", repo: folder, followup: followup("acme/widgets")),
     ]
 
-    let labels = RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true)
+    let labels = RepoLabels.labels(sessions, fullName: true)
 
     #expect(labels == ["plain": "acme/widgets", "started": "acme/widgets"])
   }

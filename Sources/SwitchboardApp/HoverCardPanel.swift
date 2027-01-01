@@ -15,11 +15,13 @@ extension View {
 
 private struct HoverCardHint: ViewModifier {
   @Environment(\.sessionNames) private var names
+  @Environment(\.waitHolder) private var holder
   let session: SessionSummary
   let activeAccount: String
 
   func body(content: Content) -> some View {
-    content.accessibilityHint(HoverCardContent(session, activeAccount: activeAccount, names: names).accessibilityText)
+    content.accessibilityHint(
+      HoverCardContent(session, activeAccount: activeAccount, names: names, holder: holder).accessibilityText)
   }
 }
 
@@ -285,7 +287,9 @@ private struct SessionLinkCardView: View {
   var body: some View {
     let outcome = model.linkOutcome(target)
     if case .reveal(let s) = outcome {
-      HoverCardBody(content: .link(s, activeAccount: model.activeAccountFolder, names: model.sessionNames))
+      HoverCardBody(
+        content: .link(
+          s, activeAccount: model.activeAccountFolder, names: model.sessionNames, holder: model.operatorSession))
     } else if let message = outcome.error(for: target) {
       unresolved(message)
     }
@@ -308,7 +312,10 @@ private struct HoverCardView: View {
 
   var body: some View {
     if let s = model.board.first(where: { $0.id == id }) {
-      HoverCardBody(content: HoverCardContent(s, activeAccount: model.activeAccountFolder, names: model.sessionNames))
+      HoverCardBody(
+        content: HoverCardContent(
+          s, activeAccount: model.activeAccountFolder, names: model.sessionNames,
+          holder: model.operatorSession))
     }
   }
 }
@@ -336,12 +343,19 @@ struct HoverCardBody: View {
         }
         .secondaryCaption()
       }
-      if let pr = content.pr {
-        HStack(spacing: 5) {
-          Circle().fill(pr.status.color).frame(width: 6, height: 6)
-          Text(verbatim: pr.text).lineLimit(1)
+      if content.pr != nil || !content.problems.isEmpty {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+          if let problem = content.problem {
+            Image(systemName: problem.tone.markIcon).foregroundStyle(problem.tone.colors.text)
+          }
+          VStack(alignment: .leading, spacing: 2) {
+            if let pr = content.pr { Text(verbatim: pr).foregroundStyle(.secondary).lineLimit(1) }
+            if !content.problems.isEmpty {
+              Text(verbatim: content.problems.map(\.title).joined(separator: " · ")).lineLimit(2)
+            }
+          }
         }
-        .pill(pr.status.color, size: .regular, plainText: true)
+        .captionFont()
       }
       if let summary = content.summary {
         // `HoverCardContent` already put the names in. A name is never scanned again.

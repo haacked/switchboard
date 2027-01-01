@@ -51,20 +51,24 @@ struct PauseMenuItems: View {
   }
 }
 
-/// A clock and the time that sbd resumes a session whose pause has a date condition, with the full time in its help.
+/// A clock and the time that sbd resumes a session whose pause has a date condition, with the full time in its help. Only
+/// the clock shows in a row that has no room for the time.
 struct PauseEndMark: View {
   let until: Int64
 
   var body: some View {
     let full = "Paused until \(Wait.formatTime(until))"
-    Label(TimePresets.shortTime(until: until, now: nowMs(), zone: .current), systemImage: "clock")
-      .labelStyle(.titleAndIcon)
-      .captionFont(.small)
-      .lineLimit(1)
-      .fixedSize()
-      .foregroundStyle(.secondary)
-      .help(full)
-      .accessibilityLabel(full)
+    ViewThatFits(in: .horizontal) {
+      Label(TimePresets.shortTime(until: until, now: nowMs(), zone: .current), systemImage: "clock")
+        .labelStyle(.titleAndIcon).fixedSize()
+      Image(systemName: "clock")
+    }
+    .captionFont(.small)
+    .lineLimit(1)
+    .foregroundStyle(.secondary)
+    .help(full)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(full)
   }
 }
 

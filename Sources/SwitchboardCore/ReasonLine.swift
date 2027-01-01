@@ -15,6 +15,18 @@ extension SessionSummary {
     (triage?.title ?? reason) + wakeSuffix
   }
 
+  /// The session's line in the sidebar and the Inbox's list: its `inboxTitle`, except that a request to run a shell
+  /// command shows Claude's description of it. The description is Claude's own claim, so the card, the menu bar, and a
+  /// notification show the command.
+  public var rowTitle: String {
+    guard let item = triage, item.source == .card,
+      let card = cards.first(where: { $0.ref == item.ref }), card.kind == .permission,
+      let asked = RunningCommand(tool: card.tool, input: card.input)
+    else { return inboxTitle }
+    return "Allow a command: " + (asked.description ?? oneLine(asked.command, max: RunningCommand.descriptionMax))
+      + wakeSuffix
+  }
+
   /// The note of a pause that woke, in parentheses after a space, or an empty string.
   private var wakeSuffix: String { pauseWake.map { " (\(Pause.wakeNote($0)))" } ?? "" }
 }

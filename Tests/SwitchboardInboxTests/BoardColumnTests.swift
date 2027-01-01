@@ -1424,7 +1424,7 @@ extension BoardColumnTests {
 
     @Test(arguments: permutations(foreignPRSessions))
     func lanesPutASessionWithAForeignPRInItsFoldersLaneWhateverTheOrder(_ sessions: [SessionSummary]) {
-      let labels = RepoLabels.labels(sessions, evenForOneRepo: true, fullName: true)
+      let labels = RepoLabels.labels(sessions, fullName: true)
 
       let lanes = MergeBoard.repoLanes(sessions, labels: labels)
 

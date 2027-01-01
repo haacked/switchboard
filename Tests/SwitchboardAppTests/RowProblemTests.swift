@@ -1,0 +1,96 @@
+import SwiftUI
+import SwitchboardCore
+import Testing
+
+@testable import SwitchboardApp
+
+private let now: Int64 = 1_800_000_000_000
+
+/// What is wrong with a session.
+private enum Fault {
+  case failedChecks, cancelledChecks, conflict, removedFromQueue, overdueWait, unreachableHost
+}
+
+private func session(_ faults: [Fault]) -> SessionSummary {
+  var pr = PullRequest(id: "PR_7", number: 7, url: "https://github.com/o/r/pull/7", repo: "o/r", checks: "SUCCESS")
+  var s = needsItem("a")
+  for fault in faults {
+    switch fault {
+    case .failedChecks: pr.checks = "FAILURE"
+    case .cancelledChecks:
+      pr.checks = "FAILURE"
+      pr.failedChecks = Box(FailedChecks(failed: [], onlyCancelled: true))
+    case .conflict: pr.mergeable = .conflicting
+    case .removedFromQueue: pr.queue = .removed
+    case .overdueWait: s.waits = [Wait(id: "w1", kind: .manual, note: "ask Alex", created: 0, recheck: 1)]
+    case .unreachableHost:
+      s.host = "devbox"
+      s.link = .unreachable
+    }
+  }
+  s.pr = PRSummary(pr)
+  return s
+}
+
+@Suite struct RowProblemTests {
+  @Test(
+    arguments: [
+      Named("nothing wrong", (session([]), nil)),
+      Named("one failure", (session([.failedChecks]), .checks)),
+      Named("one warning", (session([.conflict]), .conflict)),
+      Named("the first of two failures", (session([.failedChecks, .removedFromQueue]), .checks)),
+      Named("the first of two warnings", (session([.cancelledChecks, .conflict]), .checks)),
+      Named("a conflict before an overdue wait", (session([.conflict, .overdueWait]), .conflict)),
+      Named("a failure before a warning", (session([.failedChecks, .conflict]), .checks)),
+      Named("a failure after a warning", (session([.conflict, .removedFromQueue]), .queue)),
+      Named(
+        "a failure after two warnings",
+        (session([.cancelledChecks, .conflict, .removedFromQueue, .overdueWait]), .queue)),
+      Named("only the host", (session([.unreachableHost]), nil)),
+      Named("a warning and the host", (session([.overdueWait, .unreachableHost]), .wait)),
+      Named("a failure and the host", (session([.removedFromQueue, .unreachableHost]), .queue)),
+    ] as [Named<(SessionSummary, SessionProblem.Kind?)>])
+  func aRowShowsTheFirstFailureOrElseTheFirstWarning(_ row: Named<(SessionSummary, SessionProblem.Kind?)>) {
+    let (session, kind) = row.value
+
+    #expect(SessionInfo(session: session).rowProblem(now: now, holder: nil)?.kind == kind)
+  }
+
+  @MainActor
+  @Test(arguments: [HeldWaitCase.held, .operatorNotListed])
+  func aRowShowsAWaitThatTheOperatorHolds(_ c: HeldWaitCase) {
+    let sessions = c.sessions
+    let problem = SessionInfo(session: sessions[0]).rowProblem(
+      now: DecisionCardWaitsHolder.now, holder: sessions.dropFirst().first)
+
+    #expect(problem?.heldWaits ?? [] == c.held)
+  }
+}
+
+@MainActor
+@Suite struct RowProblemMarkTests {
+  private func row(_ session: SessionSummary) -> HostedView {
+    HostedView(
+      SessionRow(session: session, activeAccount: ClaudeAccount.defaultFolder).environmentObject(offlineModel()))
+  }
+
+  /// Neither problem lists names, so its detail is the whole help.
+  @Test(arguments: [Named("failure", session([.failedChecks])), Named("warning", session([.conflict]))])
+  func theMarkIsLabeledWithTheProblemAndExplainsIt(_ s: Named<SessionSummary>) throws {
+    let problem = try #require(SessionInfo(session: s.value).problems(now: now).first)
+    let hosted = HostedView(ProblemMark(session: s.value))
+
+    let mark = try #require(hosted.elements.first { $0.label == problem.title }, "\(hosted.elements.map(\.label))")
+
+    #expect(mark.help == problem.detail)
+  }
+
+  @Test func aRowMarksOnlyItsWorstProblem() throws {
+    let s = session([.conflict, .removedFromQueue])
+    let labels = row(s).elements.map(\.label)
+
+    for problem in SessionInfo(session: s).problems(now: now) {
+      #expect(labels.contains(problem.title) == (problem.kind == .queue), "\(labels)")
+    }
+  }
+}

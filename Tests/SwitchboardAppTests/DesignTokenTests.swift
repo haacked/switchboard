@@ -47,6 +47,8 @@ struct TextPair: Sendable, CustomTestStringConvertible {
     TextPair("text on accent", Ink.onAccent, on: Surface.accent),
     TextPair("failed on detail", ProblemTone.failed.text, on: Surface.detail),
     TextPair("warning on detail", ProblemTone.warning.text, on: Surface.detail),
+    TextPair("failed on list", ProblemTone.failed.text, on: Surface.list),
+    TextPair("warning on list", ProblemTone.warning.text, on: Surface.list),
     TextPair("failed", ProblemTone.failed.text, on: ProblemTone.failed.background),
     TextPair("warning", ProblemTone.warning.text, on: ProblemTone.warning.background),
     TextPair("to-do count on list", AttentionState.needsYou.badgeText, on: Surface.list),
@@ -54,14 +56,11 @@ struct TextPair: Sendable, CustomTestStringConvertible {
     TextPair("to-do count on detail", AttentionState.needsYou.badgeText, on: Surface.detail),
   ]
 
-  /// A sidebar row draws its PR number in the PR state's color.
-  static let prNumbers = PRStatus.allCases.map { TextPair("\($0.rawValue) PR", $0.color, on: Surface.list) }
-
   static let badges = AttentionState.allCases.map {
     TextPair("\($0.title) badge", $0.badgeText, on: $0.badgeBackground)
   }
 
-  static let all = surfaces + chips + badges + prNumbers
+  static let all = surfaces + chips + badges
 }
 
 @Suite struct TextContrast {

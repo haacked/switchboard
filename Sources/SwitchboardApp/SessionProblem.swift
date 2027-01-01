@@ -10,6 +10,8 @@ struct SessionProblem: Equatable, Identifiable {
 
     var colors: ProblemTone { self == .failed ? .failed : .warning }
     var icon: String { self == .failed ? "xmark" : "exclamationmark.triangle" }
+    /// The icon without a chip around it, where a bare cross would look like a close button.
+    var markIcon: String { self == .failed ? "exclamationmark.triangle.fill" : "exclamationmark.triangle" }
   }
 
   var kind: Kind
@@ -32,6 +34,7 @@ struct SessionProblem: Equatable, Identifiable {
   }
 
   var id: Kind { kind }
+  var help: String { ([detail] + names).joined(separator: "\n") }
 }
 
 extension SessionInfo {
@@ -42,6 +45,17 @@ extension SessionInfo {
   /// that a `held:` item names.
   func problems(now: Int64, holder: SessionSummary? = nil) -> [SessionProblem] {
     pullRequestProblems + [overdueWait(now: now, holder: holder), disconnectedHost].compactMap { $0 }
+  }
+
+  /// The problem that a row marks before its PR number. It is never a disconnected host, because the row's crossed out
+  /// cloud shows that.
+  func rowProblem(now: Int64, holder: SessionSummary? = nil) -> SessionProblem? {
+    Self.worst(problems(now: now, holder: holder).filter { $0.kind != .host })
+  }
+
+  /// The first failure, or else the first warning.
+  static func worst(_ problems: [SessionProblem]) -> SessionProblem? {
+    problems.first { $0.tone == .failed } ?? problems.first
   }
 
   /// A docket row shows the PR that docket reviews and ignores its own `pr`. A merged or closed PR keeps the state that
@@ -177,7 +191,7 @@ struct ProblemChip: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .help(([problem.detail] + problem.names).joined(separator: "\n"))
+    .help(problem.help)
     .accessibilityLabel(problem.title)
     .accessibilityHint("Shows the problem")
     .clickAnchor("problem-\(problem.kind.rawValue)")
@@ -212,7 +226,7 @@ struct ProblemPopover: View {
         ScrollView {
           VStack(alignment: .leading, spacing: Spacing.small) {
             WaitPanel(store: model.references, session: session, item: session.id, ids: problem.waits)
-            if let holder = BoardModel.keptSession(.operator, in: model.allSessions) {
+            if let holder = model.operatorSession {
               WaitPanel(store: model.references, session: holder, item: session.id, ids: problem.heldWaits)
             }
           }

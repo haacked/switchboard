@@ -433,13 +433,15 @@ extension PRSummary {
   var tooltip: String { "\(status.rawValue)\(queuePhrase.map { ", \($0)" } ?? "") · \(repo): \(title)" }
 }
 
+/// A session in the sidebar, in two lines: its name and age, then its repo, its question, its worst problem, and its
+/// PR number.
 struct SessionRow: View {
+  @Environment(\.sessionNames) private var names
   let session: SessionSummary
   /// The active account's folder. The hover card names the session's account only when it differs.
   let activeAccount: String
   var repo: String? = nil
   var hoverCard: HoverCard<String>? = nil
-  @Environment(\.backgroundProminence) private var prominence
 
   var body: some View {
     HStack(alignment: .top, spacing: 8) {
@@ -449,37 +451,25 @@ struct SessionRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.agentStatus(session))
       VStack(alignment: .leading, spacing: 2) {
-        HStack {
+        HStack(spacing: 6) {
           Text(session.name).fontWeight(.medium).lineLimit(1)
           HostBadge(session: session)
           if let pause = session.pause {
             Image(systemName: "pause.circle").secondaryCaption()
               .help(pause.line(due: session.pauseDue)).accessibilityLabel("Paused")
           }
-          Spacer()
+          Spacer(minLength: 0)
           if session.hasNewReply { NewReplyMark() }
-          IssueBadge(session: session)
-          if let pr = session.pr, let url = pr.link {
-            HStack(spacing: 3) {
-              PRLink(text: pr.numberLabel, url: url)
-                .captionFont()
-                .fixedSize()
-                .foregroundStyle(prominence == .increased ? AnyShapeStyle(.secondary) : AnyShapeStyle(pr.status.color))
-                .help(pr.tooltip)
-                .accessibilityValue(pr.status.rawValue)
-              if let owners = pr.codeOwners { CodeOwnerShield(status: owners) }
-            }
-          }
-          Text(ago(session.since)).secondaryCaption().monospacedDigit()
+          Text(ago(session.since)).secondaryCaption().monospacedDigit().fixedSize()
         }
-        // The sidebar can be too narrow for the badge beside the PR number.
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-          if let pr = session.pr { QueueBadge(pr: pr) }
-          if let until = session.pause?.until, until.kind == .date, let end = until.until { PauseEndMark(until: end) }
-          subtitle
+          HStack(alignment: .firstTextBaseline, spacing: 6) {
+            subtitle.layoutPriority(1)
+            if let until = session.pause?.until, until.kind == .date, let end = until.until { PauseEndMark(until: end) }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          PRMark(session: session)
         }
-        CleanupNote(session: session)
-        BranchSwitchNote(session: session)
       }
     }
     .padding(.vertical, 2)
@@ -496,12 +486,15 @@ struct SessionRow: View {
     return "\(s.runningAgent.rawValue) is \(s.live ? "running" : "stopped")"
   }
 
-  /// Text truncates at its end. The reason therefore truncates before the repo does.
-  private var subtitle: some View {
-    let parts = [repo, session.reason].compactMap { $0 }
-    return Text(verbatim: parts.joined(separator: " · "))
-      .secondaryCaption().lineLimit(2)
-      .accessibilityLabel(Text(verbatim: parts.joined(separator: ", ")))
+  /// Text truncates at its end. The question therefore truncates before the repo does.
+  @ViewBuilder private var subtitle: some View {
+    let question = AttentionState.inbox.contains(session.state) ? session.rowTitle : nil
+    let parts = [repo, question].compactMap { $0 }
+    if !parts.isEmpty {
+      InlineText(plain: parts.joined(separator: " · "), links: false)
+        .secondaryCaption().lineLimit(1)
+        .accessibilityLabel(Text(verbatim: names.replacingIDs(in: parts.joined(separator: ", "))))
+    }
   }
 }
 
@@ -1166,10 +1159,7 @@ struct BoardCard: View {
     return parts.compactMap { $0 }.joined(separator: " · ")
   }
 
-  /// The PR state's colors are not readable on the emphasized selection.
-  static func prNumberColor(_ status: PRStatus, emphasized: Bool) -> Color {
-    emphasized ? Ink.onEmphasizedSelection : status.color
-  }
+  static func prNumberColor(emphasized: Bool) -> Color { emphasized ? Ink.onEmphasizedSelection : Ink.secondary }
 
   var body: some View {
     let s = session
@@ -1189,19 +1179,15 @@ struct BoardCard: View {
             HostBadge(session: s)
             Spacer()
             IssueBadge(session: s, linked: false)
-            if let pr = s.pr {
-              HStack(spacing: 3) {
-                Group {
-                  if pr.link != nil {
-                    Text(verbatim: pr.numberLabel).hidden()
-                      .anchorPreference(key: PRLinkBounds.self, value: .bounds) { $0 }
-                  } else {
-                    Text(verbatim: pr.numberLabel)
-                      .foregroundStyle(Self.prNumberColor(pr.status, emphasized: emphasized))
-                      .help(pr.tooltip)
-                  }
+            HStack(spacing: Spacing.xSmall) {
+              ProblemMark(session: s, onSelection: Ink.onEmphasizedSelection)
+              if let pr = s.pr {
+                let number = PRNumber(pr: pr, linked: false, color: Self.prNumberColor(emphasized: emphasized))
+                if pr.link != nil {
+                  number.hidden().anchorPreference(key: PRLinkBounds.self, value: .bounds) { $0 }
+                } else {
+                  number
                 }
-                .captionFont(.bold)
                 if let owners = pr.codeOwners { CodeOwnerShield(status: owners) }
               }
             }
@@ -1267,14 +1253,10 @@ struct BoardCard: View {
       .accessibilityAction { model.openFromBoard(s.id) }
       .clickAnchor("board-card-\(s.id)")
       .overlayPreferenceValue(PRLinkBounds.self) { bounds in
-        if let bounds, let pr = s.pr, let url = pr.link {
+        if let bounds, let pr = s.pr {
           GeometryReader { proxy in
             let rect = proxy[bounds]
-            PRLink(text: pr.numberLabel, url: url)
-              .captionFont(.bold)
-              .foregroundStyle(Self.prNumberColor(pr.status, emphasized: emphasized))
-              .help(pr.tooltip)
-              .accessibilityValue(pr.status.rawValue)
+            PRNumber(pr: pr, color: Self.prNumberColor(emphasized: emphasized))
               .opacity(s.boardCardOpacity)
               .frame(width: rect.width, height: rect.height)
               .offset(x: rect.minX, y: rect.minY)

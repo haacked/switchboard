@@ -5,20 +5,18 @@ public enum RepoLabels {
   static let maxLength = 30
 
   /// Each session's label by session id. A session with no known repo, the
-  /// Manager, and a group chat get none. When the sessions span fewer than two repos, no
-  /// session gets one, because every row would say the same thing, unless
-  /// `evenForOneRepo` is true, as for the merge board's lanes. With
-  /// `fullName`, a repo whose owner/name is known is labeled with it.
+  /// Manager, and a group chat get none. With `fullName`, a repo whose
+  /// owner/name is known is labeled with it.
   ///
   /// Every session in a folder takes the folder's `repository`, or else the
   /// owner/name of the first started follow-up in it. A PR never names a
   /// folder's repo, because a session can link a PR from another repo. The
   /// sessions in one folder therefore count as one repo. A session with no
   /// folder takes its PR's repo, or else its follow-up's.
-  public static func labels(_ sessions: [SessionSummary], evenForOneRepo: Bool = false, fullName: Bool = false)
+  public static func labels(_ sessions: [SessionSummary], fullName: Bool = false)
     -> [String: String]
   {
-    fullLabels(sessions, evenForOneRepo: evenForOneRepo, fullName: fullName).mapValues(capped)
+    fullLabels(sessions, fullName: fullName).mapValues(capped)
   }
 
   /// The session's repo as owner/name when known, otherwise its folder's repo name. nil for a session with no repo,
@@ -29,12 +27,11 @@ public enum RepoLabels {
 
   /// The label that `label(for:)` gives, before `capped` shortens it.
   public static func fullLabel(for session: SessionSummary) -> String? {
-    fullLabels([session], evenForOneRepo: true, fullName: true)[session.id]
+    fullLabels([session], fullName: true)[session.id]
   }
 
   /// The labels that `labels` gives, before `capped` shortens them.
-  static func fullLabels(_ sessions: [SessionSummary], evenForOneRepo: Bool, fullName: Bool = false) -> [String: String]
-  {
+  static func fullLabels(_ sessions: [SessionSummary], fullName: Bool = false) -> [String: String] {
     let listed = sessions.filter { $0.kind == .work }
     var slugOfFolder: [String: String] = [:]
     for s in listed {
@@ -60,7 +57,6 @@ public enum RepoLabels {
       }
       repoIndexOfSession[s.id] = indexOfKey[repo.key]
     }
-    guard repos.count > 1 || evenForOneRepo else { return [:] }
 
     // Repos that would show the same label move to their next longer form
     // until no two repos share a label or a repo has no longer form.

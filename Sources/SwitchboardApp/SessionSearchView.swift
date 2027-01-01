@@ -154,9 +154,7 @@ struct SearchResultRow: View {
         HostBadge(session: session)
         Spacer()
         IssueBadge(session: session, linked: false)
-        if let pr = session.pr {
-          Text(verbatim: pr.numberLabel).font(.caption).foregroundStyle(pr.status.color)
-        }
+        PRMark(session: session, linked: false)
         StateBadge(state: session.state)
       }
       let place = [result.repo, session.branch].compactMap { $0 }.joined(separator: " · ")

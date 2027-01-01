@@ -1,8 +1,8 @@
 import Foundation
-import SwitchboardCore
 import Testing
 
 @testable import SwitchboardApp
+@testable import SwitchboardCore
 
 private let now: Int64 = 1_800_000_000_000
 private let second: Int64 = 1000
@@ -47,7 +47,7 @@ private func content(_ s: SessionSummary, activeAccount: String = ClaudeAccount.
 
 /// Every string the card shows.
 private func texts(_ c: HoverCardContent) -> [String] {
-  [c.title] + c.details + [c.pr?.text, c.summary].compactMap { $0 }
+  [c.title] + c.details + [c.pr, c.summary].compactMap { $0 }
 }
 
 /// A session with every fact the card can show.
@@ -87,7 +87,7 @@ private func everything() -> SessionSummary {
         "Flags cache rewrite · personal account · active 12m ago",
       ])
     #expect(
-      c.pr == HoverCardContent.PRChip(text: "#130488 Review required, checks pending", status: .reviewRequired))
+      c.pr == "#130488 Review required, checks pending")
     #expect(c.summary == "Fixed the retry loop and added a test. The tests pass, and the branch is ready to push.")
   }
 
@@ -233,35 +233,35 @@ private func everything() -> SessionSummary {
       var s = bare()
       s.pr = pr(status: status)
 
-      #expect(content(s).pr == HoverCardContent.PRChip(text: "#130488 \(status.rawValue)", status: status))
+      #expect(content(s).pr == "#130488 \(status.rawValue)")
     }
 
     @Test func checksFollowTheStatusInLowerCase() {
       var s = bare()
       s.pr = pr(checks: "PENDING")
 
-      #expect(content(s).pr?.text == "#130488 Review required, checks pending")
+      #expect(content(s).pr == "#130488 Review required, checks pending")
     }
 
     @Test func mergedPRShowsMerged() {
       var s = bare(state: .done)
       s.pr = pr(state: .merged, status: .merged, checks: "SUCCESS")
 
-      #expect(content(s).pr == HoverCardContent.PRChip(text: "#130488 Merged, checks success", status: .merged))
+      #expect(content(s).pr == "#130488 Merged, checks success")
     }
 
     @Test func closedPRShowsClosed() {
       var s = bare(state: .done)
       s.pr = pr(state: .closed, status: .closed)
 
-      #expect(content(s).pr == HoverCardContent.PRChip(text: "#130488 Closed", status: .closed))
+      #expect(content(s).pr == "#130488 Closed")
     }
 
     @Test func prInTheTrunkQueueShowsItsQueueState() {
       var s = bare()
       s.pr = pr(status: .approved, checks: "SUCCESS", queue: .testing)
 
-      #expect(content(s).pr?.text == "#130488 Approved, checks success, Trunk testing")
+      #expect(content(s).pr == "#130488 Approved, checks success, Trunk testing")
     }
 
     @Test func prInGitHubsMergeQueueShowsIt() {
@@ -269,7 +269,7 @@ private func everything() -> SessionSummary {
       s.pr = pr(status: .approved)
       s.pr?.inMergeQueue = true
 
-      #expect(content(s).pr?.text == "#130488 Approved, in the merge queue")
+      #expect(content(s).pr == "#130488 Approved, in the merge queue")
     }
 
     @Test func trunkLoginNeededComesLast() {
@@ -277,7 +277,7 @@ private func everything() -> SessionSummary {
       s.pr = pr(status: .approved, checks: "SUCCESS", queue: .testing)
       s.pr?.trunkLoginNeeded = true
 
-      #expect(content(s).pr?.text == "#130488 Approved, checks success, Trunk testing; trunk login needed")
+      #expect(content(s).pr == "#130488 Approved, checks success, Trunk testing; trunk login needed")
     }
 
     @Test(arguments: [Bool?.none, false])
@@ -286,7 +286,71 @@ private func everything() -> SessionSummary {
       s.pr = pr(status: .approved)
       s.pr?.trunkLoginNeeded = needed
 
-      #expect(content(s).pr?.text == "#130488 Approved")
+      #expect(content(s).pr == "#130488 Approved")
+    }
+  }
+
+  @Suite struct RowFacts {
+    private func failing() -> SessionSummary {
+      var s = bare()
+      s.pr = pr(checks: "FAILURE")
+      s.pr?.mergeable = .conflicting
+      return s
+    }
+
+    @Test func theCardMarksTheWorstProblemAndNamesEveryProblem() {
+      let c = content(failing())
+
+      #expect(c.problem?.kind == .checks)
+      #expect(c.problems.map(\.title) == ["Checks failed", "Conflict"])
+      #expect(c.accessibilityText.contains("Checks failed. Conflict"))
+    }
+
+    /// The card has no cloud, so it marks the disconnected host, which a row's mark leaves out.
+    @Test func aDisconnectedHostIsMarked() {
+      var s = bare()
+      s.host = "devbox"
+      s.link = .unreachable
+
+      #expect(content(s).problem?.kind == .host)
+      #expect(content(s).problems.map(\.title) == ["devbox unreachable"])
+    }
+
+    @Test func aHealthySessionNamesNoProblem() {
+      var s = bare()
+      s.pr = pr(checks: "SUCCESS")
+
+      #expect(content(s).problem == nil)
+      #expect(content(s).problems.isEmpty)
+    }
+
+    @Test func theCodeOwnersAndTheBlockedCleanupFollowTheActivity() {
+      var s = bare()
+      s.pr = pr()
+      s.pr?.codeOwners = CodeOwnerStatus(
+        satisfied: false, groups: [CodeOwnerGroup(owners: ["@acme/billing"], approved: false)])
+      s.cleanup = CleanupStatus(state: .blocked, reason: "uncommitted files")
+
+      #expect(
+        content(s).details == [
+          "PostHog/posthog", "active 42s ago", "Code owner review required: @acme/billing",
+          "Cleanup blocked: uncommitted files",
+        ])
+    }
+
+    @Test func aFolderOffItsBranchSaysSo() {
+      var s = bare()
+      s.branch = "other"
+      s.startBranch = "fix"
+
+      #expect(content(s).details.last == "Switched from fix to other. Start follow-up work in a new session.")
+    }
+
+    /// A paused session's row has no reason.
+    @Test func aPausedSessionsReasonIsTheSummary() {
+      let s = bare(reason: "paused by you: wait for the deploy")
+
+      #expect(content(s).summary == "Paused by you: wait for the deploy")
     }
   }
 
@@ -304,12 +368,13 @@ private func everything() -> SessionSummary {
       #expect(issuesLine(s) == nil)
     }
 
-    @Test func oneIssueGivesNoIssuesLine() {
+    /// A sidebar row shows no issue.
+    @Test func oneIssueShowsItsNumber() {
       var s = bare()
       s.pr = pr()
       s.issues = [bodyIssue(174)]
 
-      #expect(issuesLine(s) == nil)
+      #expect(content(s).details == ["PostHog/posthog", "Issue #174", "active 42s ago"])
     }
 
     @Test func twoIssuesInThePRsRepoShowTheirNumbers() {

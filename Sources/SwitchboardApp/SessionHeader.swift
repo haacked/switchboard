@@ -31,7 +31,7 @@ struct SessionHeader: View {
 
   private func content(now: Int64) -> some View {
     let info = SessionInfo(session: session)
-    let problems = info.problems(now: now, holder: BoardModel.keptSession(.operator, in: model.allSessions))
+    let problems = info.problems(now: now, holder: model.operatorSession)
     return VStack(alignment: .leading, spacing: 4) {
       facts(info)
       statusLine(problems)

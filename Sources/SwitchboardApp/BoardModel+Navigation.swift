@@ -189,7 +189,7 @@ extension BoardModel {
     let rows: [(id: String, title: String, group: GroupSummary?, sessions: [SessionSummary])]
     switch kind {
     case .repo:
-      rows = MergeBoard.repoLanes(open, labels: RepoLabels.labels(board, evenForOneRepo: true, fullName: true)).map {
+      rows = MergeBoard.repoLanes(open, labels: RepoLabels.labels(board, fullName: true)).map {
         ("repo-\($0.id)", $0.title, nil, $0.sessions)
       }
     case .group:

@@ -170,24 +170,20 @@ struct TriageRow: View {
         .help(session.state.title)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
-        InlineText(plain: title ?? session.inboxTitle, links: false).fontWeight(.medium).lineLimit(2)
-        HStack(spacing: Spacing.xSmall) {
-          HostBadge(session: session)
-          if let group = SessionInfo(session: session).projectName {
-            // The caption beside the chip truncates first.
-            GroupChip(name: group).layoutPriority(1)
+        InlineText(plain: title ?? session.rowTitle, links: false).fontWeight(.medium).lineLimit(2)
+        HStack(spacing: 6) {
+          HStack(spacing: 6) {
+            HostBadge(session: session)
+            Text(verbatim: [repo, model.inboxName(session)].compactMap { $0 }.joined(separator: " · "))
+              .secondaryCaption().lineLimit(1)
           }
-          Text(
-            [repo, model.inboxName(session), ago(session.since)]
-              .compactMap { $0 }.joined(separator: " · ")
-          )
-          .secondaryCaption()
-          .lineLimit(1)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          if session.hasNewReply { NewReplyMark() }
+          PRMark(session: session)
+          if session.pr == nil { IssueBadge(session: session) }
+          Text(ago(session.since)).secondaryCaption().monospacedDigit().fixedSize()
         }
       }
-      Spacer(minLength: 0)
-      if session.hasNewReply { NewReplyMark() }
-      IssueBadge(session: session)
       NotesButton(session: session)
     }
     .listRowChrome(current: current, highlighted: session.isHighlighted)
@@ -198,41 +194,6 @@ struct TriageRow: View {
     .accessibilityValue(session.state.title)
     .highlightAccessibility(session.isHighlighted)
     .accessibilityAddTraits(current ? .isSelected : [])
-  }
-}
-
-/// A group's name in a gray capsule on an Inbox row. A long name truncates at `maxTextWidth`, or sooner in a narrow
-/// row.
-struct GroupChip: View {
-  static let maxTextWidth: CGFloat = 140
-  let name: String
-
-  var body: some View {
-    ShrinkingCapLayout(limit: Self.maxTextWidth) {
-      Text(verbatim: name).lineLimit(1).truncationMode(.tail)
-    }
-    .grayPill()
-    .help("Project: \(name)")
-    .accessibilityLabel("Project \(name)")
-  }
-}
-
-/// Sizes its one child to the narrowest of the child's natural width, `limit`, and the width its parent proposes.
-/// `frame(maxWidth:)` would instead take the whole proposed width up to `limit`, so a short name would sit in a wide
-/// capsule.
-private struct ShrinkingCapLayout: Layout {
-  let limit: CGFloat
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    guard let child = subviews.first else { return .zero }
-    let natural = child.sizeThatFits(.unspecified)
-    let width = min(limit, proposal.width ?? .infinity)
-    if natural.width <= width { return natural }
-    return child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
-  }
-
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
   }
 }
 

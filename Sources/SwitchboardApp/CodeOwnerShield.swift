@@ -9,8 +9,9 @@ struct CodeOwnerShield: View {
     status.satisfied ? "checkmark.shield.fill" : "shield"
   }
 
+  /// Blue, not orange, because orange is the Needs you color.
   static func color(for status: CodeOwnerStatus) -> Color {
-    (status.satisfied ? PRStatus.approved : PRStatus.reviewRequired).color
+    status.satisfied ? Hue.greenText : Hue.blue
   }
 
   static func label(for status: CodeOwnerStatus) -> String { status.text(separator: "\n") }

@@ -63,11 +63,11 @@ struct SessionInfo {
       facts.append(Fact(kind: .folder, text: session.cwd, help: "Folder: \(session.cwd)"))
     }
     facts += pullRequest
-    if let issues = session.issues, !issues.isEmpty {
+    if !(session.issues ?? []).isEmpty {
       facts.append(
         Fact(
-          kind: .issue, text: IssueBadge.label(for: issues, prRepo: session.pr?.repo, prHost: session.pr?.gitlabHost),
-          help: IssueBadge.tooltip(for: issues, prRepo: session.pr?.repo, prHost: session.pr?.gitlabHost)))
+          kind: .issue,
+          text: IssueBadge.label(for: session), help: IssueBadge.tooltip(for: session)))
     }
     if let work = session.item?.value {
       let help = ["Work item \(work.id)", work.title].compactMap { $0 }.joined(separator: ": ")
