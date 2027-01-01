@@ -144,10 +144,22 @@ private let minute: Int64 = 60_000
     #expect(!tickets.log.contains { $0.hasPrefix("drop_ticket") }, "\(tickets.log)")
   }
 
+  /// What happens around the claim that the server answers with 401.
+  enum Renewal: String, CaseIterable, Sendable {
+    /// The sign-in server gives a new token, refuses the refresh token, or fails.
+    case renewed, refused, outage
+    /// The handshake of the claim's connection got a 401 first, so the claim sends a token that sbd just renewed.
+    case afterAHandshakeRenewal
+    /// sbd can't delete the record of the start.
+    case recordStays
+  }
+
   /// A renewal of the sign-in is a call over the network. A stop of sbd during it would leave the record of a claim that
-  /// the server refused, so sbd drops the record first. The server here takes the token for every read and refuses it
-  /// only for the claim, so no read would renew the sign-in.
-  @Test func aClaimThatA401RefusesDropsItsRecordBeforeTheSignInIsRenewed() throws {
+  /// the server refused, so sbd drops the record first, and renews nothing while it can't. The credential then hears of
+  /// the token that the claim sent, and the start answers what the renewal did. The server here takes the token for
+  /// every read and refuses it only for the claim, so no read would renew the sign-in.
+  @Test(arguments: Renewal.allCases)
+  func aClaimThatA401RefusesDropsItsRecordBeforeTheSignInIsRenewed(_ renewal: Renewal) throws {
     let b = try ExtensionBench(rows: Self.rows, signIn: true)
     let tickets = GuardedTickets()
     tickets.serve(on: b.fake)
@@ -157,18 +169,41 @@ private let minute: Int64 = 60_000
 
     tickets.next("T-1", .nothing)
     b.fake.answerNext(tool: "take_ticket", [FakeMCP.badToken])
-    b.oauth.holdTokens()
+    switch renewal {
+    case .renewed: break
+    case .refused: b.oauth.tokenAnswer = .echo(status: 400)
+    case .outage: b.oauth.tokenAnswer = .http(status: 503, body: "busy")
+    case .afterAHandshakeRenewal:
+      tickets.duringNext("read_ticket", "T-1") { [oauth = b.oauth] in oauth.revokeAccess() }
+    case .recordStays: try b.sbd.block("DELETE", on: "item_links")
+    }
+    let holds = [Renewal.renewed, .refused, .outage].contains(renewal)
+    if holds { b.oauth.holdTokens() }
     let start = try b.backgroundStart("T-1")
-    try b.sbd.waitFor("the renewal", timeout: 30) { b.oauth.refreshes.count == 1 }
-    #expect(try b.records().isEmpty, "sbd renewed the sign-in while it still had the record")
-    b.oauth.releaseTokens()
+    if holds {
+      try b.sbd.waitFor("the renewal", timeout: 30) { b.oauth.refreshes.count == 1 }
+      #expect(try b.records().isEmpty, "sbd renewed the sign-in while it still had the record")
+      b.oauth.releaseTokens()
+    }
     let refused = try start.finish(within: 60)
 
-    #expect(refused.status != 0 && refused.stderr.contains("401"), "\(text(refused))")
-    #expect(try b.records().isEmpty)
+    #expect(refused.status != 0, "\(text(refused))")
+    #expect(try b.records().isEmpty == (renewal != .recordStays))
+    #expect(b.oauth.refreshes.count == (renewal == .recordStays ? 0 : 1))
+    #expect(try b.progress()?.signedIn == [Renewal.renewed, .outage, .recordStays].contains(renewal))
+    let said =
+      switch renewal {
+      case .renewed: "sbd renewed the sign-in, so try again"
+      case .refused, .afterAHandshakeRenewal: "sb ext signin"
+      case .outage: "sbd couldn't renew the sign-in"
+      case .recordStays: "store is read-only"
+      }
+    #expect(refused.stderr.contains(said), "\(text(refused))")
+    #expect(!tickets.log.contains { $0.hasPrefix("drop_ticket") }, "\(tickets.log)")
+    guard renewal == .renewed else { return }
+
     _ = try b.started("T-1")
     #expect(b.oauth.refreshes.count == 1)
-
     // The token ended before the start. The read before the claim renews it, and the claim goes on.
     b.oauth.revokeAccess()
     _ = try b.started("T-2")
@@ -462,6 +497,24 @@ private let minute: Int64 = 60_000
     try b.passWaits()
     #expect(!tickets.log.contains { $0.hasPrefix("drop_ticket") }, "\(tickets.log)")
     #expect(tickets.claim("T-6") == otherMac)
+
+    // The user turns the extension off while the server runs the claim. The source that made the call is then no longer
+    // the current one, so it reads nothing after the refusal, and no other source reads for it.
+    tickets.next("T-7", .loses(otherMac))
+    let (reached, done) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0))
+    tickets.duringNext("take_ticket", "T-7") {
+      reached.signal()
+      _ = done.wait(timeout: .now() + 25)
+    }
+    let replaced = try b.backgroundStart("T-7")
+    #expect(reached.wait(timeout: .now() + 30) == .success)
+    _ = try b.ext(["off", ExtensionBench.id])
+    done.signal()
+    let refused = try replaced.finish(within: 60)
+    #expect(refused.status != 0 && refused.stderr.contains(Self.conflict), "\(text(refused))")
+    #expect(tickets.calls("read_ticket", "T-7").count == 1)
+    #expect(try record(b, "T-7") == nil)
+    _ = try b.ext(["on", ExtensionBench.id])
 
     // A proxy can answer 503 after the tool ran, whatever its text says.
     b.fake.answerNext(tool: "take_ticket", [.http(status: 503, body: "The ticket \(Self.conflict).")])

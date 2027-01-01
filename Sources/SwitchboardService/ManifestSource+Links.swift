@@ -149,7 +149,7 @@ extension ManifestSource {
     values["holder.claim"] = takeover?.claimId
     let answer: JSON
     do {
-      answer = try send(call, values, at, link)
+      answer = try send(call, values, at, link, pass)
     } catch let refusal as ToolRefusal {
       guard isClaim else { throw LinkRefused(underlying: refusal.said) }
       return .heldBy(try holder(after: refusal, link, pass))
@@ -199,29 +199,26 @@ extension ManifestSource {
     }
   }
 
-  /// The holder whose claim made the server refuse sbd's. After a definite refusal no claim of sbd's can land, so this
-  /// throws `LinkRefused` before any read, and the engine asks `holder(afterRefusedStartOf:_:)` once the record is gone.
-  /// After any other error, sbd's claim can be there or still land, so this throws `LinkUnknown` unless someone else
-  /// holds the item.
+  /// The holder whose claim made the server refuse sbd's. After a definite refusal no claim of sbd's can land and
+  /// `send` has deleted the record, so that is whoever holds the item, and without one this throws `LinkRefused`. After
+  /// any other error, sbd's claim can be there or still land, so this throws `LinkUnknown` unless someone else holds
+  /// the item. `readClaim` refuses for a source that an update replaced, whose read a newer manifest could send to
+  /// another place.
   private func holder(after refusal: ToolRefusal, _ link: ItemLink, _ pass: LinkPass) throws -> WorkItemHolder {
     let said = refusal.said
-    if refusal.isDefinite { throw LinkRefused(underlying: said, holderSource: self) }
     do {
-      if case .notSbds(let holder?) = link.verdict(on: try readClaim(link, pass), .start) { return holder }
+      let claim = try readClaim(link, pass)
+      if refusal.isDefinite {
+        if case .held(let held) = claim { return held.holder }
+      } else if case .notSbds(let holder?) = link.verdict(on: claim, .start) {
+        return holder
+      }
     } catch {
       logLine("\(manifest.id): sbd can't read item \(link.itemId) after its refused start: \(error)")
     }
+    if refusal.isDefinite { throw LinkRefused(underlying: said) }
     throw LinkUnknown(
       underlying: APIError("\(said). sbd started no session. If its claim is there or still lands, sbd releases it"))
-  }
-
-  func holder(afterRefusedStartOf link: ItemLink, _ pass: LinkPass) -> WorkItemHolder? {
-    do {
-      if case .held(let held) = try readClaim(link, pass) { return held.holder }
-    } catch {
-      logLine("\(manifest.id): sbd can't read item \(link.itemId) after its refused start: \(error)")
-    }
-    return nil
   }
 
   /// Reads the item and decides with `ItemLink.verdict`. While the item shows no claim of sbd's, a record whose claim
@@ -293,7 +290,7 @@ extension ManifestSource {
     let triedBefore = link.progress.map { $0.step == at.step && ($0.done > 0 || $0.unsure) } ?? false
     if givesBack, let why = try changeSinceStart(link, triedBefore: triedBefore) { return .left(why) }
     do {
-      _ = try send(calls[at.done], values, at, link)
+      _ = try send(calls[at.done], values, at, link, pass)
     } catch let refusal as ToolRefusal {
       return try outcome(after: refusal, link, pass)
     }
@@ -359,17 +356,20 @@ extension ManifestSource {
   /// An HTTP 401 or 403 to the call that claims an item is a `LinkRefused`, because the server ran no tool. Another HTTP
   /// 4xx to that call is a refusal too, and so is a 4xx to a later call, except for a 401 and for the two that ask for
   /// another try. Nothing is definite after a try whose result is unknown.
+  ///
+  /// A definite refusal of the claim runs `pass.claimRefused` before anything else, which deletes the record of the
+  /// start. A stop of sbd during the renewal of the sign-in or the read of the holder then leaves no record, whose
+  /// reconcile would take another Switchboard's claim for its own. When the deletion throws, its error leaves here, and
+  /// sbd makes neither call.
   private func send(
-    _ call: Call, _ values: [String: String], _ at: ItemLink.Progress, _ link: ItemLink
+    _ call: Call, _ values: [String: String], _ at: ItemLink.Progress, _ link: ItemLink, _ pass: LinkPass
   ) throws -> JSON {
     var gotUnauthorized = false
     let isFirstClaimTry = Self.isClaim(link) && !at.unsure
-    // It holds the secret that the claim's call sends, unless a renewal lands in between. The credential then renews
-    // nothing for it, and the next 401 does.
-    let renewSignIn = isFirstClaimTry ? signInRenewal() : nil
-    func refusal(_ said: APIError, _ text: String?) -> ToolRefusal {
+    func refusal(_ said: APIError, _ text: String?) throws -> ToolRefusal {
       // Only the server's own words count, not the ones that sbd puts around them.
       let isListed = text.map { manifest.link?.refusals.contains(where: $0.contains) == true } ?? false
+      if isFirstClaimTry, isListed { try pass.claimRefused?() }
       return ToolRefusal(said: said, isDefinite: isFirstClaimTry && isListed)
     }
     do {
@@ -383,28 +383,29 @@ extension ManifestSource {
           let said = APIError(error.message(server: manifest.name))
           switch error {
           case .tool, .rpc:
-            if link.isGuarded { throw refusal(said, Self.serverText(of: error)) }
+            if link.isGuarded { throw try refusal(said, Self.serverText(of: error)) }
             guard at.unsure else { throw LinkRefused(underlying: said) }
             logLine("\(manifest.id): \(call.tool) refused a second try, so the first one counts as done: \(said)")
             return .null
-          // `connected` would renew the sign-in after a 401 while the record of the start is still there, so it never
-          // sees the refusal of a claim. The engine renews once the record is gone.
-          case .http(status: 401, _) where isFirstClaimTry:
-            throw LinkRefused(underlying: said, renewSignIn: renewSignIn)
-          case .http(status: 403, _) where isFirstClaimTry: throw LinkRefused(underlying: said)
+          case .http(status: 403, _) where isFirstClaimTry:
+            try pass.claimRefused?()
+            throw LinkRefused(underlying: said)
           case .http(status: 401, _):
-            // `connected` renews the sign-in after this error.
+            if isFirstClaimTry { try pass.claimRefused?() }
+            // `connected` renews the sign-in after this error, with the secret that this call sent.
             gotUnauthorized = true
             throw error
           case .http(let status, let body)
           where link.isGuarded && (400..<500).contains(status)
             && (Self.isClaim(link) || ![408, 429].contains(status)):
-            throw refusal(said, body)
+            throw try refusal(said, body)
           default: throw LinkUnknown(underlying: said)
           }
         }
       }
     } catch let error where gotUnauthorized {
+      // The error says what the renewal did: sbd renewed the sign-in, the renewal failed, or the sign-in ended.
+      if isFirstClaimTry { throw LinkRefused(underlying: error) }
       // A server behind a proxy can answer 401 after the tool ran.
       throw LinkUnknown(underlying: error)
     }

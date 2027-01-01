@@ -166,6 +166,8 @@ final class ItemLinks: @unchecked Sendable {
       }
       try service.store.save(link: link)
     }
+    let saved = link
+    pass.claimRefused = { [self] in try delete(saved) }
     let outcome: LinkOutcome
     do {
       defer { if link.took == true { setup.current()?.refreshLater() } }
@@ -173,11 +175,7 @@ final class ItemLinks: @unchecked Sendable {
     } catch let error where link.took == true {
       throw APIError("\(error). \(releaseFailedStart(&link))")
     } catch let refusal as LinkRefused {
-      // A stop of sbd during the renewal or the read would leave a record whose reconcile takes another Switchboard's
-      // claim for its own. The record therefore goes first.
       try delete(link)
-      refusal.renewSignIn?()
-      if let holder = refusal.holderSource?.holder(afterRefusedStartOf: link, pass) { return .heldBy(holder) }
       return .refused(refusal.underlying)
     } catch let unknown as LinkUnknown where !link.isGuarded {
       // Only the item of a guarded link says later whether the call ran.

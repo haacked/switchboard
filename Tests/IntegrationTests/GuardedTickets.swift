@@ -29,6 +29,7 @@ final class GuardedTickets: Sendable {
     var count = 0
     var log: [String] = []
     var held: DispatchSemaphore?
+    var hooks: [String: @Sendable () -> Void] = [:]
   }
 
   static let noLongerActive = "409 This claim is no longer active."
@@ -84,6 +85,11 @@ final class GuardedTickets: Sendable {
     state.withLock { if isUnreadable { $0.unreadable.insert(key) } else { $0.unreadable.remove(key) } }
   }
 
+  /// Runs `body` once, when the next call of the tool for the item has reached the server and isn't answered yet.
+  func duringNext(_ tool: String, _ key: String, _ body: @escaping @Sendable () -> Void) {
+    state.withLock { $0.hooks["\(tool) \(key)"] = body }
+  }
+
   /// The calls, oldest first, such as `drop_ticket T-1 C-1`. A call that `refuse` refuses is there too. Unlike the
   /// fake's log, a test can read it while `holdEnds` holds a call.
   var log: [String] { state.withLock { $0.log } }
@@ -110,10 +116,11 @@ final class GuardedTickets: Sendable {
   /// Logs the call and returns its item. It throws the error that a test set for the tool.
   private func begin(_ tool: String, _ args: JSON, _ rest: String = "") throws -> String {
     let key = args["key"]?.string ?? "none"
-    let refusal = state.withLock {
+    let (refusal, hook) = state.withLock {
       $0.log.append("\(tool) \(key) \(args["claim"]?.string ?? "none")\(rest)")
-      return $0.refusals[tool]
+      return ($0.refusals[tool], $0.hooks.removeValue(forKey: "\(tool) \(key)"))
     }
+    hook?()
     if let refusal { throw TestError(description: refusal) }
     return key
   }

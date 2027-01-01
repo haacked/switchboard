@@ -25,10 +25,10 @@ struct ExtensionRemoval: Equatable {
     title = "Remove \u{201C}\(info.name)\u{201D}?"
     message = [
       "This removes \(info.id) from this Mac with its tab, its settings, its API key or sign-in, and its saved items.",
-      // sbd can get or lose a claim while the question is open, so the sentence holds for any number of them.
-      "Sessions that work on its items stay. If sbd holds claims on its items in the tracker, it first releases them, and it removes nothing while it can't release one. The other items stay as they are in the tracker.",
-      info.permissions?.guarded == true
-        ? nil : waiting.map { "\($0) in the tracker. The removal drops these updates." },
+      // sbd can get or lose a link while the question is open, and a stored link can be of another kind than the
+      // manifest makes now. Each sentence therefore holds for any links.
+      "Sessions that work on its items stay. If sbd holds guarded claims on its items, it first releases them, and it removes nothing while it can't release one. The other items stay as they are in the tracker, also the ones that a session took.",
+      waiting.map { "\($0) in the tracker. The removal drops these updates, except the ones of guarded claims." },
     ].compactMap { $0 }.joined(separator: "\n\n")
   }
 }
@@ -398,9 +398,12 @@ extension BoardModel {
   }
 
   /// Signs the extension out. No poll says that a source needs a sign-in while it needs an approval or a setting, so
-  /// sbd's yes forgets the items here.
+  /// sbd's yes forgets the items here. It also drops the error of the app's last sign-in request, because the next
+  /// poll lists the source as the app already shows it, which ends no error.
   func signOutExtension(_ id: String) {
     change("extension-signout", ["id": .string(id)], of: id, on: extensionChanges, in: .settings) {
+      self.work.signedOutAt[id] = nowMs()
+      self.work.signIns[id]?.problem = nil
       self.forgetItems(of: id)
     }
   }

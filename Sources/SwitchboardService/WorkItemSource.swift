@@ -14,9 +14,6 @@ protocol ItemLinkSource: AnyObject, Sendable {
   func markAfterStart(_ link: ItemLink, _ pass: LinkPass) -> String?
   /// Reads the source's list again without waiting, because sbd changed an item.
   func refreshLater()
-  /// Who holds the item whose start this source's tracker refused, or nil when a read doesn't say. The engine asks the
-  /// `LinkRefused.holderSource` after it deleted the start's record.
-  func holder(afterRefusedStartOf link: ItemLink, _ pass: LinkPass) -> WorkItemHolder?
 }
 
 /// Something that lists work items and says how a session on one starts. sbd calls every method but `sessions` off the
@@ -103,12 +100,6 @@ enum LinkOutcome: Equatable {
 /// it.
 struct LinkRefused: Error, CustomStringConvertible {
   var underlying: any Error
-  /// The source whose tracker refused a start over someone else's claim, so its read of the item names the holder. A
-  /// source that an update replaced meanwhile refuses that read, which a newer manifest could send to another place.
-  var holderSource: (any ItemLinkSource)?
-  /// Renews the sign-in that the tracker refused at the claim of a start. It is a call over the network, so the engine
-  /// runs it after it deleted the start's record.
-  var renewSignIn: (@Sendable () -> Void)?
   var description: String { "\(underlying)" }
 }
 
@@ -130,6 +121,9 @@ struct LinkBlocked: Error, CustomStringConvertible {
 final class LinkPass {
   private var first: Result<String, any Error>?
   private var loaded: AnyObject?
+  /// Deletes the record of the start that the pass runs. A source calls it once the answer to the call that claims the
+  /// item is a definite refusal, before it makes another call. nil for a pass that runs no start.
+  var claimRefused: (() throws -> Void)?
 
   /// Runs `load` once for a source that keeps its key or error itself. An extension that changes during the pass is
   /// another source, whose key can differ.
@@ -152,8 +146,6 @@ extension ItemLinkSource {
   func markAfterStart(_ link: ItemLink, _ pass: LinkPass) -> String? { nil }
 
   func refreshLater() {}
-
-  func holder(afterRefusedStartOf link: ItemLink, _ pass: LinkPass) -> WorkItemHolder? { nil }
 }
 
 extension WorkItemSource {

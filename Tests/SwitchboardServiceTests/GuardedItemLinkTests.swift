@@ -35,20 +35,16 @@ import os
       }
       do {
         return try answer(step, count)
-      } catch var refusal as LinkRefused {
-        if readsHolder.withLock({ $0 }) { refusal.holderSource = self }
-        throw refusal
+      } catch let refusal as LinkRefused {
+        guard let call = afterRefusal.withLock({ $0 }) else { throw refusal }
+        try pass.claimRefused?()
+        return try call(refusal)
       }
     }
 
-    /// Whether a refusal of this source says that its read of the item names the holder.
-    let readsHolder = OSAllocatedUnfairLock(initialState: false)
-    /// What a read of the holder after a refused start answers.
-    let holderRead = OSAllocatedUnfairLock<(@Sendable () -> WorkItemHolder?)?>(initialState: nil)
-
-    func holder(afterRefusedStartOf link: ItemLink, _ pass: LinkPass) -> WorkItemHolder? {
-      holderRead.withLock { $0 }?()
-    }
+    /// The call that the source makes after the tracker definitely refused its claim, as a manifest's source reads the
+    /// holder or renews the sign-in. Without one, the source makes no call and leaves the record to the engine.
+    let afterRefusal = OSAllocatedUnfairLock<(@Sendable (LinkRefused) throws -> LinkOutcome)?>(initialState: nil)
   }
 
   private struct Bench {
@@ -200,14 +196,31 @@ import os
     }
   }
 
-  /// A stop of sbd during the read of the holder would leave a record. Its reconcile would take the claim of the user's
-  /// other Switchboard for its own and end it. The source that made the refused call reads the holder, because an
-  /// update that lands during the call gives the engine a source whose manifest can read another place.
-  @Test(arguments: [(true, true), (true, false), (false, true)], [false, true])
-  func aRefusedStartDeletesItsRecordBeforeTheSourceOfTheCallReadsTheHolder(
-    _ read: (Bool, Bool), _ isReplaced: Bool
-  ) throws {
-    let (readsHolder, isHeld) = read
+  /// What the source does after the tracker definitely refused its claim.
+  enum AfterRefusal: String, CaseIterable, Sendable {
+    /// It makes no other call.
+    case nothing
+    /// Its read of the item names the holder, or shows none.
+    case readsAHolder, readsNoHolder
+    /// Its renewal of the sign-in works, so the start can run again, or fails.
+    case renews, failsToRenew
+
+    var error: String? {
+      switch self {
+      case .nothing, .readsNoHolder: "taken"
+      case .readsAHolder: nil
+      case .renews: "sbd renewed the sign-in, so try again"
+      case .failsToRenew: "sbd couldn't renew the sign-in: 503"
+      }
+    }
+  }
+
+  /// A stop of sbd during the call after the refusal would leave a record. Its reconcile would take the claim of the
+  /// user's other Switchboard for its own and end it. The source that made the refused call makes that call itself,
+  /// because an update that lands meanwhile gives the engine a source whose manifest can read another place. The start
+  /// answers what that call said.
+  @Test(arguments: AfterRefusal.allCases, [false, true])
+  func aRefusedStartDeletesItsRecordBeforeTheSourceOfTheCallGoesOn(_ after: AfterRefusal, _ isReplaced: Bool) throws {
     let other = try Self.link("ending", guarded: true, token: nil)
     let ana = WorkItemHolder(name: "Ana Reed", claimId: "C-ANA")
     let update = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
@@ -221,36 +234,51 @@ import os
       b.settle()
       var link = try Self.link("starting", guarded: true, token: nil)
       link.took = nil
-      let recordsAtTheRead = OSAllocatedUnfairLock<[Bool]>(initialState: [])
-      b.source.readsHolder.withLock { $0 = readsHolder }
-      b.source.holderRead.withLock {
-        $0 = { [unowned service = b.service] in
-          let stored = try? service.queue.sync { try service.store.link(source: Self.tickets, item: "T-1") }
-          recordsAtTheRead.withLock { $0.append(stored != nil) }
-          return isHeld ? ana : nil
+      let recordsAtTheCall = OSAllocatedUnfairLock<[Bool]>(initialState: [])
+      if after != .nothing {
+        b.source.afterRefusal.withLock {
+          $0 = { [unowned service = b.service] refusal in
+            let stored = try? service.queue.sync { try service.store.link(source: Self.tickets, item: "T-1") }
+            recordsAtTheCall.withLock { $0.append(stored != nil) }
+            if after == .readsAHolder { return .heldBy(ana) }
+            throw LinkRefused(underlying: after.error.map { APIError($0) } ?? refusal.underlying)
+          }
         }
       }
       let newer = ScriptedSource { _, _ in .done() }
-      let readsOfTheNewer = OSAllocatedUnfairLock(initialState: 0)
-      newer.holderRead.withLock {
-        $0 = {
-          readsOfTheNewer.withLock { $0 += 1 }
-          return WorkItemHolder(name: "Bo Lind", claimId: "C-BO")
-        }
-      }
       if isReplaced { update.withLock { $0 = { [current = b.current] in current.withLock { $0 = newer } } } }
 
       let begun = try b.links.begin(
         link, takeover: nil, pass: LinkPass(), make: { throw APIError("no session") }, failed: { error, _ in error })
 
-      let holder: WorkItemHolder? = if case .heldBy(let holder) = begun { holder } else { nil }
-      #expect(holder == (readsHolder && isHeld ? ana : nil))
-      if case .started = begun { Issue.record("the refused start made a session") }
-      #expect(recordsAtTheRead.withLock { $0 } == (readsHolder ? [false] : []))
-      #expect(readsOfTheNewer.withLock { $0 } == 0)
+      switch begun {
+      case .started: Issue.record("the refused start made a session")
+      case .heldBy(let holder): #expect(after == .readsAHolder && holder == ana)
+      case .refused(let error): #expect("\(error)" == after.error)
+      }
+      #expect(recordsAtTheCall.withLock { $0 } == (after == .nothing ? [] : [false]))
       #expect(newer.steps.isEmpty)
       let stored = try b.stored()
       #expect(stored == nil)
+    }
+  }
+
+  /// The removal of an extension ends only the links that sbd started as guarded, whatever their state, and makes no
+  /// call for another link, also one that holds a claim with a token or waits for its end. The app's question before
+  /// the removal says so.
+  @Test(arguments: [true, false], ["held", "ending"])
+  func theRemovalOfTheSourceEndsOnlyItsGuardedLinks(_ guarded: Bool, _ state: String) throws {
+    let link = try Self.link(state, guarded: guarded, token: "C-1", session: state == "held" ? "w1" : nil)
+    try withLink(link, answer: { _, _ in .done() }) { b in
+      try b.links.whileRemoving(tryingFor: 60) { remaining in
+        #expect(remaining == 0)
+      }
+
+      let ends = b.source.steps.filter { $0.hasPrefix("end") }
+      #expect(ends == (guarded ? ["end C-1"] : []))
+      #expect(guarded || b.source.steps.isEmpty)
+      let stored = try b.stored()
+      #expect((stored == nil) == guarded)
     }
   }
 

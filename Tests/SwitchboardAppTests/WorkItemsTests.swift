@@ -3015,12 +3015,13 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     /// A poll says that the source needs a sign-in.
     case poll
     /// sbd says yes to the app's Sign Out of a source in this state. No poll says that it needs a sign-in.
-    case ready, needsSettings, needsApproval
+    case ready, needsSettings, needsApproval, failed
 
     var state: SourceDescriptor.State {
       switch self {
       case .poll: .needsSignIn
       case .ready: .ready
+      case .failed: .failed(WorkItemSignOutTests.theirs)
       case .needsSettings: .needsSettings
       case .needsApproval: .needsApproval
       }
@@ -3037,6 +3038,8 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
       let forgotten = model.work.forgotten["fixture"]
       model.signOutExtension("fixture")
       await settle { model.work.forgotten["fixture"] != forgotten }
+      // A poll from the millisecond of sbd's yes counts as from before it.
+      try? await Task.sleep(for: .milliseconds(2))
     }
   }
 
@@ -3050,7 +3053,7 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     let model = itemsModel([item("A")])
     model.send = { _, _ in .null }
     model.apply(itemSources: [source(signIn: Self.idle)])
-    let theirs = "no project Zephyr for ana"
+    let theirs = Self.theirs
     switch failed {
     case .firstRead: model.apply(itemList: list([], error: theirs, polledAt: nil), for: Self.minePage)
     case .poll: model.apply(itemRead: .failure(Refusal(description: theirs)), for: Self.minePage)
@@ -3207,6 +3210,151 @@ private let missingCheckout = "\(Followup.missingCheckout) acme/ledger. Clone it
     #expect(model.work.lists.isEmpty)
     #expect(model.work.refusals["fixture"] == nil)
     #expect(!model.isRefreshingItems("fixture"))
+  }
+
+  /// What names the first person in each answer of these tests.
+  nonisolated static let theirs = "no project Zephyr for ana"
+  nonisolated private static let signedIn = SignInProgress(signedIn: true, waiting: false)
+
+  /// How the app learns that the sign-in ended while a poll is on its way. After sbd's refusal, it didn't end.
+  enum Learned: String, Sendable { case poll, yes, refusal }
+
+  /// What the poll's `items` answers. An sbd that hasn't read the source since it started answers no items.
+  enum PollRead: String, CaseIterable, Sendable {
+    case rows, unread, failure
+
+    var answer: Result<WorkItemList, Error> {
+      switch self {
+      case .rows: .success(list([item("B", "Zephyr ticket")], polledAt: 5))
+      case .unread: .success(list([], error: WorkItemSignOutTests.theirs, polledAt: nil))
+      case .failure: .failure(Refusal(description: WorkItemSignOutTests.theirs))
+      }
+    }
+  }
+
+  /// A poll says that a source needs a sign-in only for one that was ready, and the app's own Sign Out also reaches a
+  /// source in another state.
+  nonisolated static let latePolls: [(Learned, Ending, PollRead)] =
+    PollRead.allCases.map { (Learned.poll, Ending.ready, $0) }
+    + [Learned.yes, .refusal].flatMap { learned in
+      [Ending.ready, .failed, .needsSettings, .needsApproval].flatMap { before in
+        PollRead.allCases.map { (learned, before, $0) }
+      }
+    }
+
+  /// The poll asks sbd for the sources and for the shown list before the sign-in ends, and sbd answers both for the
+  /// first person. The app takes the answers after it forgot the source. The other source's answers still count.
+  @Test(arguments: latePolls)
+  func aPollFromBeforeTheAppForgotASourceChangesNothing(_ row: (Learned, Ending, PollRead)) async throws {
+    let (learned, before, read) = row
+    let model = itemsModel([item("A")])
+    let other = WorkItemKey(source: "other", id: "A")
+    model.work.items[other] = Held.detail.state
+    var polled = source(state: before.state, signIn: Self.signedIn)
+    polled.count = 7
+    var others = source("other")
+    model.apply(itemSources: [polled, others])
+    others.count = 3
+    let answered = Counter()
+    model.send = { op, _ in
+      guard op == "extension-signout" else { return .null }
+      defer { answered.increment() }
+      if learned == .refusal { throw Refusal(description: "the Keychain is locked") }
+      return .null
+    }
+
+    let askedAt = nowMs()
+    let page = try #require(model.shownItems)
+    try await Task.sleep(for: .milliseconds(2))
+    // sbd keeps the count of its cached list after the sign-in ended.
+    var needsSignIn = source(state: .needsSignIn, signIn: Self.idle)
+    needsSignIn.count = 7
+    if learned == .poll {
+      model.apply(itemSources: [needsSignIn, others])
+    } else {
+      model.signOutExtension("fixture")
+      await settle { answered.value == 1 && !model.extensions.working.contains("fixture") }
+    }
+    let forgotten = try #require(model.itemSource("fixture"))
+    model.apply(itemSources: [learned == .poll ? needsSignIn : polled, others], askedAt: askedAt)
+    model.apply(itemRead: read.answer, for: page)
+
+    let shown = try #require(model.itemSource("fixture"))
+    #expect(model.itemSource("other")?.count == 3)
+    #expect(model.work.items[other] != nil)
+    guard learned != .refusal else {
+      #expect(shown == polled)
+      #expect("\(model.work)".contains("Zephyr"))
+      return
+    }
+    #expect(shown == forgotten)
+    #expect(shown.count == nil)
+    #expect(shown.signIn == Self.idle)
+    let state: SourceDescriptor.State = [.ready, .failed].contains(before) ? .needsSignIn : before.state
+    #expect(shown.state == state)
+    #expect(!"\(model.work)".contains("Zephyr"), "\(model.work)")
+    #expect(model.shownItems(of: "fixture").isEmpty)
+    #expect(model.work.lists[openPage] == nil)
+  }
+
+  /// The model's own poll asks a client that reaches no sbd, so its read of the shown list fails.
+  @Test func theModelsPollDropsItsAnswerOnceTheAppForgotTheSource() async throws {
+    let model = itemsModel([item("A")])
+
+    model.refresh(followups: true)
+    model.forgetItems(of: "fixture")
+    // The polls run one after the other, so the answer of the second one comes after the first one's.
+    model.showItems("mine", of: "fixture")
+    await settle { model.work.readErrors[Self.minePage] != nil }
+
+    #expect(model.work.readErrors[Self.minePage] != nil)
+    #expect(model.work.readErrors[openPage] == nil)
+  }
+
+  /// A sign-in request that sbd never answered leaves an error that sbd doesn't list. A poll ends it only when the
+  /// source's descriptor changes, and the app's own sign-out has already changed the shown one.
+  @Test func theAppsOwnSignOutDropsTheErrorOfItsLastSignInRequest() async throws {
+    let model = itemsModel([item("A")])
+    let polled = source(state: .failed(Self.theirs), signIn: Self.signedIn)
+    model.apply(itemSources: [polled])
+    model.send = { op, _ in
+      if op == "extension-signin" { throw Refusal(description: "no answer from sbd") }
+      return .null
+    }
+    model.signIn(to: "fixture")
+    await settle { model.work.signIns["fixture"]?.problem != nil }
+    try #require(model.work.signIns["fixture"]?.problem != nil)
+
+    await Ending.failed.end(on: model, polled)
+    model.apply(itemSources: [source(state: .needsSignIn, signIn: Self.idle)])
+
+    #expect(model.work.signIns["fixture"]?.problem == nil)
+    let shown = try #require(model.itemSource("fixture"))
+    #expect(model.signInProgress(of: shown)?.error == nil)
+  }
+
+  /// sbd puts the error of a first read that failed in the source's state, and the tab shows it before the list.
+  @Test(arguments: [Ending.ready, .failed, .needsSettings, .needsApproval])
+  func theAppsOwnSignOutResetsWhatTheDescriptorSaidAboutThePerson(_ before: Ending) async throws {
+    let model = itemsModel([item("A")])
+    model.send = { _, _ in .null }
+    var polled = source(state: before.state, signIn: Self.signedIn)
+    polled.count = 7
+    var others = source("other", state: .failed(Self.theirs), signIn: Self.signedIn)
+    others.count = 3
+
+    model.apply(itemSources: [polled, others])
+    let forgotten = model.work.forgotten["fixture"]
+    model.signOutExtension("fixture")
+    await settle { model.work.forgotten["fixture"] != forgotten }
+
+    let shown = try #require(model.itemSource("fixture"))
+    #expect(shown.count == nil)
+    #expect(shown.signIn == Self.idle)
+    let state: SourceDescriptor.State = [.ready, .failed].contains(before) ? .needsSignIn : before.state
+    #expect(shown.state == state)
+    #expect(model.itemsContent(of: shown) != .failed(Self.theirs))
+    #expect(model.itemSource("other") == others)
   }
 }
 

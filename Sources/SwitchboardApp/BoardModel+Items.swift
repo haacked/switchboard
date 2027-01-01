@@ -60,6 +60,13 @@ struct WorkItemsState {
     var view: String
   }
 
+  /// The page that a poll reads, with `forgotten` of its source when the poll began.
+  struct ShownItems {
+    var source: String
+    var view: String
+    var forgotten: Int?
+  }
+
   struct Refusal: Equatable {
     var text: String
     /// When the app asked for the refresh, in ms.
@@ -103,6 +110,10 @@ struct WorkItemsState {
   /// How often the app forgot the `items` of each source. An answer that was on its way before the last time is about
   /// another sign-in, so it changes nothing.
   var forgotten: [String: Int] = [:]
+  /// When sbd said yes to the app's own sign-out of each source, in ms. A descriptor that a poll asked for before that
+  /// is about the sign-in that ended. The times don't order two events of one millisecond, so one from that
+  /// millisecond counts as from before.
+  var signedOutAt: [String: Int64] = [:]
   var lists: [Page: WorkItemList] = [:]
   /// Why the last poll of each list failed.
   var readErrors: [Page: String] = [:]
@@ -241,9 +252,12 @@ extension BoardModel {
   /// to the Inbox. A source that sbd never read lists only its default views, so it keeps the views that the app last
   /// listed for it, and the tab keeps showing their items. `askedAt` is when the poll asked sbd, in ms.
   func apply(itemSources sources: [SourceDescriptor], askedAt: Int64 = nowMs()) {
-    let drawable = sources.map { source in
+    let drawable = sources.compactMap { source -> SourceDescriptor? in
+      if let signedOutAt = work.signedOutAt[source.id], askedAt <= signedOutAt { return itemSource(source.id) }
       var source = source
       source.signIn = signIn(source.signIn, of: source.id, readAt: askedAt)
+      // sbd keeps the count of its cached list until the next sign-in.
+      if source.state == .needsSignIn { source.count = nil }
       if case .failed = source.state, let last = itemSource(source.id) { source.views = last.views }
       if source.title.isEmpty { source.title = source.id }
       let hasSymbol = NSImage(systemSymbolName: source.symbol, accessibilityDescription: nil) != nil
@@ -416,9 +430,19 @@ extension BoardModel {
   }
 
   /// Drops what sbd answered about the source's items and lists, because the next sign-in can be another person's: the
-  /// items, what sbd said about each of them, and why a read or a refresh failed. An answer that is still on its way
-  /// then changes nothing.
+  /// items, what sbd said about each of them, why a read or a refresh failed, and the count, the failure, and the
+  /// sign-in of its descriptor. An answer that is still on its way then changes nothing.
   func forgetItems(of source: String) {
+    if let i = work.sources.firstIndex(where: { $0.id == source }) {
+      var shown = work.sources[i]
+      shown.count = nil
+      switch shown.state {
+      case .ready, .failed: shown.state = .needsSignIn
+      case .needsSignIn, .needsSettings, .needsApproval: break
+      }
+      if shown.signIn != nil { shown.signIn = SignInProgress(signedIn: false, waiting: false) }
+      if work.sources[i] != shown { work.sources[i] = shown }
+    }
     work.kept[source] = nil
     work.refusals[source] = nil
     if work.items.keys.contains(where: { $0.source == source }) {
@@ -470,9 +494,15 @@ extension BoardModel {
   }
 
   /// The source and the view whose list the window shows, which each poll reads.
-  var shownItems: WorkItemsState.Page? {
+  var shownItems: WorkItemsState.ShownItems? {
     guard case .source(let source)? = visibleView, let view = itemView(of: source) else { return nil }
-    return .init(source: source, view: view)
+    return .init(source: source, view: view, forgotten: work.forgotten[source])
+  }
+
+  /// Stores the poll's answer, unless the app forgot the source's items after the poll began.
+  func apply(itemRead read: Result<WorkItemList, Error>, for shown: WorkItemsState.ShownItems) {
+    guard work.forgotten[shown.source] == shown.forgotten else { return }
+    apply(itemRead: read, for: .init(source: shown.source, view: shown.view))
   }
 
   /// Stores the poll's answer for the page. A failed poll keeps the page's list, and the tab shows why it failed until
