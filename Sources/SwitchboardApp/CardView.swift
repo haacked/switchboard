@@ -48,13 +48,7 @@ struct CardView: View {
     VStack(alignment: .leading, spacing: 10) {
       if card.hookClosed {
         HStack(alignment: .firstTextBaseline) {
-          Label(
-            card.kind == .permission
-              ? "Claude Code stopped waiting on Switchboard. Your answer is typed into the terminal."
-              : "Claude Code stopped waiting on Switchboard. Answering cancels the terminal's question and sends your answers as a message.",
-            systemImage: "keyboard"
-          )
-          .secondaryCaption()
+          Label(Self.hookClosedCaption(card), systemImage: "keyboard").secondaryCaption()
           if offersTerminal {
             Spacer(minLength: 8)
             OpenTerminalButton().controlSize(.small)
@@ -63,7 +57,7 @@ struct CardView: View {
       }
       switch card.kind {
       case .permission: permission
-      case .question: questions
+      case .question: questions.disabled(card.needsTerminal)
       case .send: groupMessage
       case .trust: trust
       case .account: account
@@ -79,6 +73,17 @@ struct CardView: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .background(RoundedRectangle(cornerRadius: 8).fill(AttentionState.needsYou.color.opacity(0.07)))
     .overlay(RoundedRectangle(cornerRadius: 8).stroke(AttentionState.needsYou.color.opacity(0.35)))
+  }
+
+  /// What an answer does once the card's hook closed. sbd types only into a dialog that it can find on the screen.
+  static func hookClosedCaption(_ card: Card) -> String {
+    let closed = "Claude Code stopped waiting on Switchboard."
+    guard !card.needsTerminal else {
+      return "\(closed) Switchboard can't read this prompt's dialog, so answer it in the terminal."
+    }
+    return card.kind == .permission
+      ? "\(closed) Your answer is typed into the terminal."
+      : "\(closed) Answering cancels the terminal's question and sends your answers as a message."
   }
 
   private var permission: some View {
@@ -103,6 +108,7 @@ struct CardView: View {
           .textFieldStyle(.roundedBorder)
           .sendsOnReturn { if Self.deniesOnReturn(draft.message) { deny() } }
       }
+      .disabled(card.needsTerminal)
       Text("Deny without a message stops the turn. With a message, Claude reads it and goes on.")
         .secondaryCaption()
       ForEach(extras.compactMap(\.note), id: \.self) { note in
