@@ -278,12 +278,14 @@ struct MultiplyCase: Sendable, CustomTestStringConvertible {
   }
 
   /// SwiftUI draws a symbol as a black image whose alpha the window server fills with the layer's color.
-  @MainActor @Test(arguments: [[1, 0, 0, 1], [1, 1, 1, 1]] as [[CGFloat]])
+  @MainActor @Test(arguments: [[1, 0, 0, 1], [1, 1, 1, 1], [0, 0, 0, 1]] as [[CGFloat]])
   func fillsTheAlphaOfASwizzledImage(_ color: [CGFloat]) throws {
     let black = MultiplyCase.Pixels(
       bytes: [0, 0, 0, 255, 0, 0, 0, 0], components: 4, alpha: .premultipliedLast, rgb: true)
     let image = try MultiplyCase.image(black)
     let layer = CALayer()
+    layer.frame = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    layer.magnificationFilter = .nearest
     layer.contents = image
     layer.setValue("AAAA", forKey: "contentsSwizzle")
     layer.setValue(
@@ -294,8 +296,16 @@ struct MultiplyCase: Sendable, CustomTestStringConvertible {
     let data = try #require((layer.contents as! CGImage).dataProvider?.data) as Data
     #expect(Array(data[0..<4]) == color.map { UInt8($0 * 255) })
     #expect(Array(data[4..<8]) == [0, 0, 0, 0])
+    let context = try #require(
+      CGContext(
+        data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    layer.render(in: context)
+    let rendered = try #require(context.data).bindMemory(to: UInt8.self, capacity: 4)
+    #expect((0..<4).map { rendered[$0] } == color.map { UInt8($0 * 255) })
     restore()
     #expect(try #require(layer.contents) as AnyObject === image)
+    #expect(layer.value(forKey: "contentsSwizzle") as? String == "AAAA")
   }
 
   /// `Snapshot` draws a blended layer with `render(in:)`, which applies the multiply color by itself.

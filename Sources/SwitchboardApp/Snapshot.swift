@@ -623,12 +623,15 @@ enum Snapshot {
       } else if let image = multiplied(layer) {
         let contents = layer.contents
         let color = layer.value(forKey: "contentsMultiplyColor")
+        let swizzle = layer.value(forKey: "contentsSwizzle")
         layer.contents = image
-        // `CALayer.render`, which draws a blended layer, would multiply the image again.
+        // `CALayer.render`, which draws some layers, would multiply the image again and read only its alpha.
         layer.setValue(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1), forKey: "contentsMultiplyColor")
+        layer.setValue("RGBA", forKey: "contentsSwizzle")
         restores.append {
           layer.contents = contents
           layer.setValue(color, forKey: "contentsMultiplyColor")
+          layer.setValue(swizzle, forKey: "contentsSwizzle")
         }
       }
       layer.sublayers?.forEach(visit)
