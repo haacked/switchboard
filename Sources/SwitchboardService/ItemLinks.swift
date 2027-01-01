@@ -38,7 +38,8 @@ final class ItemLinks: @unchecked Sendable {
   }
 
   enum Begun {
-    case started(SessionSummary)
+    /// The link is as sbd last saved it, so `took` says whether a call of the start took the item.
+    case started(SessionSummary, link: ItemLink)
     case heldBy(WorkItemHolder)
     /// The start changed nothing in the tracker, and its record is gone.
     case refused(any Error)
@@ -207,7 +208,7 @@ final class ItemLinks: @unchecked Sendable {
       let name = service.queue.sync { service.mention(session.id) }
       throw APIError("\(name) was removed before its start finished. \(released)")
     }
-    return .started(session)
+    return .started(session, link: link)
   }
 
   /// Ends the link of a start that failed after the tracker gave the item, and returns what became of the release.

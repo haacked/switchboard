@@ -377,7 +377,7 @@ extension Service {
       link, takeover: detail.holder, pass: LinkPass(), make: make,
       failed: { error, released in failure(APIError("\(error). \(released)")) })
     switch begun {
-    case .started(let session): return try started(session, keeps: "the \(sourceId) claim")
+    case .started(let session, _): return try started(session, keeps: "the \(sourceId) claim")
     case .heldBy(let holder): return ItemStart(heldBy: holder)
     case .refused(let error): throw error
     }

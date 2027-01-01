@@ -151,6 +151,17 @@ extension Service {
     try gitOutput(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"], at: site)
   }
 
+  /// The top folder of the checkout that holds `path`.
+  func topFolder(of path: String, at site: any SessionSite) throws -> String {
+    try gitOutput(path, ["rev-parse", "--show-toplevel"], at: site)
+  }
+
+  /// Refuses a name that git takes for no branch, such as `-x` or one with a space. It asks the git of this Mac.
+  func requireBranchName(_ branch: String) throws {
+    let format = try mac.machine.run(mac.git(), ["check-ref-format", "--branch", branch])
+    guard format.status == 0 else { throw APIError("\(branch) is not a name that git takes for a branch") }
+  }
+
   /// The full name of the branch that the folder on this Mac has checked out. It is empty when HEAD is detached.
   func headRef(_ folder: String) throws -> String {
     let r = try runGit(folder, ["symbolic-ref", "-q", "HEAD"], at: mac)

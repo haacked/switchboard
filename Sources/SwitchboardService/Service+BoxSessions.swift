@@ -49,8 +49,7 @@ extension Service {
     if args.account?.isEmpty == false { throw Self.noAccount(on: name) }
     try queue.sync { try refuseGroup(of: probeSession(parent: args.parent, group: args.group), onHost: name) }
     try refuseReservedName(args.name ?? branch)
-    let format = try mac.machine.run(mac.git(), ["check-ref-format", "--branch", branch])
-    guard format.status == 0 else { throw APIError("\(branch) is not a name that git takes for a branch") }
+    try requireBranchName(branch)
     let owner = try coderUserName()
     let region = host.region ?? "us-east-1"
     let label = try BoxLabel.derive(branch: branch, owner: owner, region: region)

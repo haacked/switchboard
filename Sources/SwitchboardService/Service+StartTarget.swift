@@ -30,6 +30,15 @@ enum StartTarget {
   }
 }
 
+/// Where a start that passed the checks makes its worktree.
+struct StartPlace {
+  var site: any SessionSite
+  /// The checkout that the worktree belongs to.
+  var checkout: String
+  /// The folder of the new worktree.
+  var folder: String
+}
+
 /// The checks and the start that every source shares for a session on one of its items.
 extension Service {
   /// Refuses a first prompt that is longer than claude's argument can be on the target. `blamed` names what made the
@@ -46,22 +55,27 @@ extension Service {
   /// Points the request at the target's checkout of `repository`, once every check of this Mac or the host passed. A
   /// caller runs it before it claims the item. The caller ends `use` after the start, so sbd doesn't close the idle
   /// link between the checks and the start. `noun` is what the source calls an item, such as `report`.
+  @discardableResult
   func place(
     _ request: inout NewSession, on target: StartTarget, of repository: String?, noun: String, use: inout SiteKey?
-  ) throws {
+  ) throws -> StartPlace {
     let branch = request.branch ?? ""
     switch target {
     case .mac(let path):
-      request.path = try worktreeCheckout(of: repository, path: path, branch: branch)
+      let (checkout, folder) = try worktreeCheckout(of: repository, path: path, branch: branch)
+      request.path = checkout
       // `newSession` makes the same check, but only after the claim, which a takeover takes from its holder.
       let placed = request
       _ = try queue.sync { try codexFolderForNew(placed) }
+      return StartPlace(site: mac, checkout: checkout, folder: folder)
     case .host(let host):
       let site = try sharedSite(ofHost: host, noun: noun)
       use = beginSiteUse(site)
       request.host = host
-      request.path = try worktreeCheckout(
+      let (checkout, folder) = try worktreeCheckout(
         of: repository, branch: branch, group: request.group, onHost: host, at: site, noun: noun)
+      request.path = checkout
+      return StartPlace(site: site, checkout: checkout, folder: folder)
     }
   }
 
@@ -74,13 +88,13 @@ extension Service {
     return try hostSite(host)
   }
 
-  /// The host's checkout that a new worktree on `branch` starts from. It returns only when the host answered every
+  /// The host's checkout that a new worktree on `branch` starts from, and the worktree's folder. It returns only when the host answered every
   /// command on one connection, and the answers show a checkout of `repository` that has neither the branch nor its
   /// worktree folder. The checks that need no answer from the host come first, because the wait for the site can start
   /// a stopped devbox.
   private func worktreeCheckout(
     of repository: String?, branch: String, group: String?, onHost host: String, at site: RemoteSite, noun: String
-  ) throws -> String {
+  ) throws -> (checkout: String, folder: String) {
     guard let repository else {
       throw APIError("the \(noun) names no repository, so sbd can't find its checkout on \(host)")
     }
@@ -91,12 +105,19 @@ extension Service {
     }
     try awaitSiteToStart(site)
     return try site.scoped("the checkout of \(repository)") { scope in
-      let folder = try hostCheckout(configured, of: repository, onHost: host, at: scope.site)
-      guard try !branchOrFolderTaken(folder, branch, at: scope.site) else {
-        throw APIError("branch \(branch) or its worktree exists in \(folder) on \(host)")
-      }
-      return folder
+      let checkout = try hostCheckout(configured, of: repository, onHost: host, at: scope.site)
+      return (checkout, try requireNewBranch(branch, in: checkout, at: scope.site))
     }
+  }
+
+  /// Refuses a branch or a worktree folder that exists, and returns the folder that the branch's worktree gets.
+  func requireNewBranch(_ branch: String, in checkout: String, at site: any SessionSite) throws -> String {
+    let folder = try worktreeLocation(checkout, branch, at: site).dir
+    guard try !branchExists(checkout, branch, at: site), !site.machine.exists(folder) else {
+      let place = site.hostName.map { " on \($0)" } ?? ""
+      throw APIError("branch \(branch) or its worktree exists in \(checkout)\(place)")
+    }
+    return folder
   }
 
   /// Makes an item's session. `unanswered` is set when the host gave no answer after sbd saved the session. Claude may
