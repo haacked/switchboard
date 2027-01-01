@@ -262,6 +262,31 @@ wait_for() { # <seconds> <command…>
   done
 }
 
+# Prints the sizes line of the stand-in's screen, which it reads from stdin, and then the number of Escape bytes that
+# the stand-in received. It fails for a screen without a sizes line, so a failed read is never a value.
+screen_report() {
+  local screen
+  screen=$(cat)
+  grep '^sizes ' <<<"$screen" || return 1
+  sed -n 's/^rx //p' <<<"$screen" | tr ' ' '\n' | grep -c '^1b$' || true
+}
+
+# Whether a check may open the side panel without its button. Only macOS 26 moves the button into the overflow menu
+# at 1024 pt, where `toolbar-press` can't reach it.
+opens_without_button() { # <macOS major version> <toolbar report>
+  [ "$1" -le 26 ] && [[ ",$2," == *",Side Panel:out,"* ]]
+}
+
+# Whether the toolbar report lists <title> before each of the other titles.
+comes_first() { # <toolbar report> <title> <other title…>
+  local report=",$1," first=$2 other
+  shift 2
+  [[ "$report" == *",$first:"* ]] || return 1
+  for other in "$@"; do [[ "${report%%",$first:"*}," != *",$other:"* ]] || return 1; done
+}
+
+macos_major=$(sw_vers -productVersion | cut -d. -f1)
+
 restart_sbd() {
   kill "$sbd_pid" 2>/dev/null || true
   wait "$sbd_pid" 2>/dev/null || true
@@ -1412,8 +1437,13 @@ check_links() {
   terminals_are() { [ "$(app panes)" = "$1" ]; }
   terminal_focused() { result=$(app focus); [ "$result" = terminal ]; }
   panel_is() { result=$(app side-panel); [ "$result" = "$1" ]; }
-  sizes() { sb screen "$a" | grep '^sizes '; }
-  escapes() { sb screen "$a" | sed -n 's/^rx //p' | tr ' ' '\n' | grep -c '^1b$' || true; }
+  # Sets `size` to the Claude terminal's sizes line and `escapes` to the number of Escape bytes that it received.
+  local size escapes
+  read_terminal() {
+    local report
+    report=$(sb screen "$a" | screen_report) || return 1
+    size=${report%$'\n'*} escapes=${report##*$'\n'}
+  }
   # Opens the panel over the terminals and closes it with Escape. Neither changes the Claude terminal's size, and Claude
   # doesn't get the key.
   panel_opens_over() { # <where>
@@ -1421,13 +1451,13 @@ check_links() {
     app menu Go "Move Focus to Terminal" >/dev/null
     wait_for 10 terminal_focused || fail "the Claude terminal did not take the focus $1: $result"
     sleep 1
-    before=$(sizes) keys=$(escapes)
-    # On macOS 26 at 1024 pt the overflow menu can hold the button.
+    wait_for 10 read_terminal || fail "sb screen shows no sizes line of the Claude terminal $1"
+    before=$size keys=$escapes
     app toolbar-press "Side Panel" >/dev/null
     wait_for 5 panel_is open || {
       result=$(app toolbar)
-      [[ ",$result," != *",Side Panel:in,"* ]] || fail "the visible Side Panel button did not open the panel $1: $result"
-      echo "links: the Side Panel button did not open the panel $1, so the check opens it without the button"
+      opens_without_button "$macos_major" "$result" || fail "the Side Panel button did not open the panel $1: $result"
+      echo "links: the overflow menu holds the Side Panel button $1, so the check opens the panel without it"
       app side-panel open >/dev/null
     }
     wait_for 10 panel_lists || fail "the side panel does not list both links of $a inside it $1: $result"
@@ -1435,12 +1465,14 @@ check_links() {
     wait_for 10 panel_is closed || fail "Escape did not close the side panel $1"
     wait_for 10 terminal_focused || fail "the terminal does not have the focus after Escape $1: $result"
     sleep 1
-    [ "$(sizes)" = "$before" ] || fail "the side panel resized the Claude terminal $1: $before, then $(sizes)"
-    [ "$(escapes)" = "$keys" ] || fail "Claude got the Escape that closed the side panel $1"
-    # The next Escape is Claude's.
+    read_terminal || fail "sb screen shows no sizes line of the Claude terminal after Escape $1"
+    [ "$size" = "$before" ] || fail "the side panel resized the Claude terminal $1: $before, then $size"
+    [ "$escapes" = "$keys" ] || fail "Claude got the Escape that closed the side panel $1"
+    # The next Escape is Claude's, and Claude gets it once.
     app escape >/dev/null
-    escape_arrived() { [ "$(escapes)" -gt "$keys" ]; }
+    escape_arrived() { read_terminal && [ "$escapes" -gt "$keys" ]; }
     wait_for 10 escape_arrived || fail "Claude did not get an Escape while the side panel was closed $1"
+    [ "$escapes" -eq $((keys + 1)) ] || fail "Claude got $((escapes - keys)) Escapes for one press $1"
   }
   only_link_left() { [ "$(sb get "$a" --json | jq -c '[.links[]?.id]')" = "[\"$1\"]" ]; }
 
@@ -1458,7 +1490,8 @@ check_links() {
   app side-panel open >/dev/null
   wait_for 10 panel_lists || fail "the side panel does not list both links of $a inside it: $result"
   app snapshot "$shots/side-panel.png" >/dev/null
-  echo "links: the Claude terminal's sizes under the side panel: $(sizes)"
+  read_terminal || fail "sb screen shows no sizes line of the Claude terminal under the side panel"
+  echo "links: the Claude terminal's sizes under the side panel: $size"
   wait_for 10 clicked "panel-link-$rfc-remove" || fail "the app could not click Remove on $rfc: $result"
   wait_for 10 only_link_left "$slack" || fail "Remove did not delete only $rfc: $(sb get "$a" --json | jq -c '.links')"
   # The panel over the terminals closes when the window gets wide enough to hold it beside them.
@@ -1517,8 +1550,6 @@ check_header() {
   toolbar_has() { toolbar_matches ":in," "$@"; }
   # On macOS 26 at 1024 pt the overflow menu can hold some of a session's actions. This match accepts an item there.
   # Later macOS versions must keep every item in the toolbar.
-  local macos_major
-  macos_major=$(sw_vers -productVersion | cut -d. -f1)
   lists_suffix=":in,"
   [ "$macos_major" -gt 26 ] || lists_suffix=":"
   toolbar_lists() { toolbar_matches "$lists_suffix" "$@"; }
@@ -1588,7 +1619,9 @@ check_header() {
   [ "${size#*x}" -le 80 ] || fail "the header is ${size#*x} pt tall, more than 80 pt: $size"
   wait_for 10 toolbar_has "${main_items[@]}" || strip_fail "the toolbar does not show the view picker and the filter: $result"
   wait_for 10 toolbar_lists "${session_items[@]}" || fail "the toolbar does not hold every session item: $result"
-  [[ ",$result," == *",Side Panel:"*",Stop Claude:"* ]] || fail "the Side Panel button is not the first session item: $result"
+  # New Session and You are the app's items, which come before the session's.
+  comes_first "$result" "Side Panel" "Stop Claude" "Pause" "Mark Done" "Remove Session…" ||
+    fail "the Side Panel button is not the first session item: $result"
   labeled "in the session view"
   toolbar_aligned "at the saved sidebar width"
   local saved_sidebar

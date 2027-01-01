@@ -103,6 +103,8 @@ struct SidePanelView: View {
       .padding(10)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(keys)
+      // The goal is the panel's largest text.
+      .environment(\.markdownLargestHeading, 3)
     }
     .frame(maxHeight: .infinity, alignment: .top)
     .appSurface(Surface.detail)

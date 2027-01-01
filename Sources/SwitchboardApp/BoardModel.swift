@@ -557,6 +557,8 @@ final class BoardModel: ObservableObject {
   private var drafts: [Int64: CardView.Draft] = [:]
   /// What the user typed in each message field and has not sent.
   private let messageDrafts: MessageDrafts
+  /// What the user typed in each session's "Add a note" field and has not added, by session id.
+  private var noteDrafts: [String: NoteDraft] = [:]
   /// What the user typed and sbd hasn't accepted, in the fields that nothing shows now.
   @Published private(set) var keptDrafts: [KeptDraft] = []
 
@@ -2410,6 +2412,14 @@ final class BoardModel: ObservableObject {
   /// can span 20 MB of transcript, and a hover can read them every `BlockSourcesFeed.fetchInterval`.
   nonisolated static func blockSourceMessageCount(_ kind: SessionKind) -> Int {
     kind.isUserConversation ? ChatMessage.defaultLogLimit : 20
+  }
+
+  /// The side panel, the note popover, and the notes sheet of a session show the same draft.
+  func noteDraft(for session: String) -> NoteDraft {
+    if let draft = noteDrafts[session] { return draft }
+    let draft = NoteDraft()
+    noteDrafts[session] = draft
+    return draft
   }
 
   func messageDraft(for session: SessionSummary) -> MessageField.Draft {

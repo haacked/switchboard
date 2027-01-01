@@ -95,13 +95,18 @@ struct SidePanelSplit<Content: View>: View {
       HStack(spacing: 0) {
         content(besidePanel ? width - SidePanel.width : width, besidePanel)
         if besidePanel {
-          Divider()
-          SidePanelView(session: session).frame(width: SidePanel.width)
+          // The line is part of the panel's width, which is the room that the placement found beside the content.
+          HStack(spacing: 0) {
+            Divider()
+            SidePanelView(session: session)
+          }
+          .frame(width: SidePanel.width)
         }
       }
       .onChange(of: placement, initial: true) {
         if self.placement != placement { self.placement = placement }
-        if placement == .beside { close() }
+        // The session still shows, so the keyboard focus moves out of the panel as it does on Escape.
+        if placement == .beside, model.openSidePanel == id { model.closeSidePanel() }
       }
     }
     .frame(minWidth: layoutMinWidth)
@@ -159,8 +164,9 @@ final class SidePanelKeys: NSView {
   private var monitor: Any?
   private var focus: NSKeyValueObservation?
   private var isOpen: Bool { model?.openSidePanel == session }
-  /// Whether the last press of Escape closed a panel. The repeats of that press must not reach Claude.
-  private static var lastPressClosedPanel = false
+  /// The window whose panel the last press of Escape closed. The repeats of that press in that window must not reach
+  /// Claude.
+  private static weak var closedByLastPress: NSWindow?
 
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
@@ -186,19 +192,19 @@ final class SidePanelKeys: NSView {
   }
 
   /// Closes the panel that is over the content of the event's window when `event` is Escape. Returns true when it
-  /// did, and for each repeat of that press. The terminal can keep the keyboard focus beside an open panel, so the key
-  /// would otherwise reach Claude and could interrupt its turn.
+  /// did, and for each repeat of that press in the same window. The terminal can keep the keyboard focus beside an open
+  /// panel, so the key would otherwise reach Claude and could interrupt its turn.
   static func closesPanel(_ event: NSEvent) -> Bool {
     guard event.type == .keyDown, event.keyCode == TerminalWake.escapeCode else { return false }
-    if event.isARepeat, lastPressClosedPanel { return true }
-    lastPressClosedPanel = false
+    if event.isARepeat, let closed = closedByLastPress { return event.window === closed }
+    closedByLastPress = nil
     guard event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
       let window = event.window, window.attachedSheet == nil,
       (window.firstResponder as? NSTextInputClient)?.hasMarkedText() != true,
       let panel = window.contentView?.firstDescendant(SidePanelKeys.self, where: { $0.isOpen })
     else { return false }
     panel.model?.closeSidePanel()
-    lastPressClosedPanel = true
+    closedByLastPress = window
     return true
   }
 

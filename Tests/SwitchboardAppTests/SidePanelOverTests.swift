@@ -343,6 +343,44 @@ private final class Stage {
     try #require(window.contentView?.firstDescendant(SidePanelKeys.self) != nil)
   }
 
+  /// The "Add a note" field of the panel that shows, beside the content or over it.
+  func noteField() throws -> NSTextField {
+    host.layoutSubtreeIfNeeded()
+    return try #require(
+      host.firstDescendant(NSTextField.self, where: { $0.isEditable && $0.placeholderString == "Add a note" }))
+  }
+
+  func todoCheckbox() throws -> HostedElement {
+    try #require(elements.first { $0.role == "AXCheckBox" && $0.label == "To-do" })
+  }
+
+  func todoIsChecked() throws -> Bool {
+    (try todoCheckbox().object.value(forKey: "accessibilityValue") as? NSNumber)?.boolValue == true
+  }
+
+  /// Waits longer than the panel's slide takes, so a view that closed is gone.
+  func restAfterClose() async {
+    try? await Task.sleep(for: .milliseconds(400))
+    host.layoutSubtreeIfNeeded()
+  }
+
+  /// Gives the keyboard focus to a view inside the panel that is over the content. SwiftUI's text fields share one
+  /// field editor, so the note field would lose the focus at an `await` to a test that focuses a field in its own
+  /// window.
+  func focusInsidePanel() throws {
+    let panel = try #require(window.contentView?.firstDescendant(SidePanelKeys.self)?.enclosingScrollView)
+    let inside = FocusProbe(frame: NSRect(x: 0, y: 0, width: 10, height: 10))
+    panel.addSubview(inside)
+    try #require(window.makeFirstResponder(inside))
+  }
+
+  /// Types `text` into the note field, as the keyboard does.
+  func type(_ text: String) throws {
+    let field = try noteField()
+    try #require(window.makeFirstResponder(field))
+    try #require(field.currentEditor()).insertText(text)
+  }
+
   /// Sends Escape through the app, which runs the installed key monitors. It delivers no key to a window that never
   /// shows.
   func sendEscape(from view: NSView? = nil) throws {
@@ -610,6 +648,8 @@ private func withStage(
   @Test(
     arguments: [
       (.keyDown, TerminalWake.escapeCode, [], true), (.keyDown, TerminalWake.escapeCode, .capsLock, true),
+      // Fn changes no key that the terminal sends, so Fn+Escape would reach Claude as Escape.
+      (.keyDown, TerminalWake.escapeCode, .function, true),
       (.keyDown, TerminalWake.escapeCode, .command, false), (.keyDown, TerminalWake.escapeCode, .option, false),
       (.keyDown, TerminalWake.escapeCode, .control, false), (.keyDown, TerminalWake.escapeCode, .shift, false),
       (.keyUp, TerminalWake.escapeCode, [], false), (.keyDown, 38, [], false),
@@ -667,11 +707,73 @@ private func withStage(
 }
 
 @MainActor
+@Suite struct SidePanelEscapeRepeat {
+  /// The key can repeat after the user moves to another window.
+  @Test(arguments: [(true, true), (false, false)])
+  func aRepeatStaysFromTheContentOnlyInTheWindowWhosePanelClosed(sameWindow: Bool, consumed: Bool) async throws {
+    try await withStage(.session) { stage in
+      try await stage.openOver()
+      let other = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [.titled], backing: .buffered, defer: false
+      )
+      other.isReleasedWhenClosed = false
+      defer { other.close() }
+      // Every window shares the record of the last press, so no `await` lets another test press Escape in between.
+      try #require(SidePanelKeys.closesPanel(try escape(in: stage.window)))
+
+      let window = sameWindow ? stage.window : other
+      #expect(SidePanelKeys.closesPanel(try escape(isRepeat: true, in: window)) == consumed)
+    }
+  }
+}
+
+@MainActor
 @Suite struct SidePanelFocus {
-  /// The panel's "Add a note" field.
-  private func noteField(_ stage: Stage) throws -> NSTextField {
-    let panel = try #require(stage.window.contentView?.firstDescendant(SidePanelKeys.self)?.enclosingScrollView)
-    return try #require(panel.firstDescendant(NSTextField.self, where: \.isEditable))
+  private func noteField(_ stage: Stage) throws -> NSTextField { try stage.noteField() }
+
+  /// The setting decides whether the panel then shows beside the content.
+  @Test(arguments: [false, true])
+  func theTerminalGetsTheFocusBackWhenThePanelGetsRoomBeside(stored: Bool) async throws {
+    try await withStage(.session, stored: ["sessionSidePanel": stored]) { stage in
+      let terminal = stage.terminal.terminal
+      try #require(stage.window.makeFirstResponder(terminal))
+      try await stage.openOver()
+      try stage.focusInsidePanel()
+
+      stage.setWide(true)
+      await settle { stage.model.openSidePanel == nil && stage.window.firstResponder === terminal }
+
+      #expect(stage.model.openSidePanel == nil)
+      #expect(stage.window.firstResponder === terminal)
+    }
+  }
+
+  @Test func theInboxListGetsTheFocusWhenThePanelGetsRoomBeside() async throws {
+    try await withStage(.inboxCard) { stage in
+      try await stage.openOver()
+      let requests = stage.model.listFocusRequests
+      try stage.focusInsidePanel()
+
+      stage.setWide(true)
+      await settle { stage.model.openSidePanel == nil }
+      await stage.rest()
+
+      #expect(stage.model.listFocusRequests == requests + 1)
+    }
+  }
+
+  @Test func aViewOutsideThePanelKeepsTheFocusWhenThePanelGetsRoomBeside() async throws {
+    try await withStage(.session) { stage in
+      try #require(stage.window.makeFirstResponder(stage.terminal.terminal))
+      try await stage.openOver()
+      try #require(stage.window.makeFirstResponder(stage.probe))
+
+      stage.setWide(true)
+      await settle { stage.model.openSidePanel == nil }
+      await stage.rest()
+
+      #expect(stage.window.firstResponder === stage.probe)
+    }
   }
 
   /// A long note makes the field's editor wider than the panel, past the edge that the cursor is not at.
@@ -724,5 +826,193 @@ private func withStage(
       #expect(stage.window.firstResponder === stage.probe)
       #expect(stage.model.listFocusRequests == requests)
     }
+  }
+}
+
+// MARK: - The note field
+
+/// How the view that shows the note field goes away before the field shows again.
+enum NoteFieldChange: CaseIterable, Sendable {
+  case widen, narrow, escape, button, otherSession
+}
+
+@MainActor
+@Suite struct SidePanelNoteDraft {
+  private static let text = "Save the refund example"
+
+  /// The next note starts as a plain one. Text that was typed while sbd added the note stays, with its checkbox.
+  @Test(arguments: [(" tell Alex ", "", false), ("the flag is on", "the flag is on", true)])
+  func anAddedNoteEndsItsDraft(_ typed: String, _ left: String, _ todo: Bool) {
+    let draft = NoteDraft()
+    draft.text = typed
+    draft.todo = true
+
+    draft.added("tell Alex")
+
+    #expect(draft.text == left)
+    #expect(draft.todo == todo)
+  }
+
+  /// Shows the field, runs `typing`, replaces the field's view as `change` says, and shows the field again.
+  private func afterChange(
+    _ change: NoteFieldChange, in place: SidePanelPlace, typing: (Stage) throws -> Void,
+    _ check: (Stage) throws -> Void
+  ) async throws {
+    try await withStage(place, wide: change == .narrow, stored: [place.key: true]) { stage in
+      if change == .narrow { await stage.waitFor(panel: true) } else { try await stage.openOver() }
+      try typing(stage)
+
+      switch change {
+      case .widen:
+        stage.setWide(true)
+        await settle { stage.model.openSidePanel == nil }
+        await stage.waitFor(panel: true)
+      case .narrow:
+        stage.setWide(false)
+        await stage.waitFor(panel: false)
+        try await stage.openOver()
+      case .escape:
+        try stage.sendEscape(from: try stage.noteField())
+        await stage.waitFor(panel: false)
+        await stage.restAfterClose()
+        try await stage.openOver()
+      case .button:
+        stage.model.closeSidePanel()
+        await stage.waitFor(panel: false)
+        await stage.restAfterClose()
+        try await stage.openOver()
+      case .otherSession:
+        stage.show(sessionWithNote("s2"))
+        await settle { stage.model.openSidePanel == nil }
+        stage.show(sessionWithNote())
+        await stage.rest()
+        try await stage.openOver()
+      }
+
+      try check(stage)
+    }
+  }
+
+  @Test(arguments: SidePanelPlace.allCases, NoteFieldChange.allCases)
+  func theTypedTextStays(_ place: SidePanelPlace, _ change: NoteFieldChange) async throws {
+    try await afterChange(change, in: place) { stage in
+      try stage.type(Self.text)
+    } _: { stage in
+      try #expect(stage.noteField().stringValue == Self.text)
+    }
+  }
+
+  @Test(arguments: SidePanelPlace.allCases, [NoteFieldChange.widen, .escape])
+  func theToDoCheckboxStaysChecked(_ place: SidePanelPlace, _ change: NoteFieldChange) async throws {
+    try await afterChange(change, in: place) { stage in
+      try #require(try stage.todoCheckbox().press())
+      try #require(try stage.todoIsChecked())
+    } _: { stage in
+      try #expect(stage.todoIsChecked())
+    }
+  }
+
+  @Test(arguments: SidePanelPlace.allCases)
+  func anotherSessionsFieldStartsEmpty(_ place: SidePanelPlace) async throws {
+    try await withStage(place) { stage in
+      try await stage.openOver()
+      try stage.type(Self.text)
+      try #require(try stage.todoCheckbox().press())
+
+      stage.show(sessionWithNote("s2"))
+      await settle { stage.model.openSidePanel == nil }
+      stage.model.openSidePanel = "s2"
+      await stage.waitFor(panel: true)
+
+      #expect(try stage.noteField().stringValue.isEmpty)
+      #expect(try !stage.todoIsChecked())
+    }
+  }
+}
+
+// MARK: - The panel's width and text sizes
+
+@MainActor
+private final class OfferedWidth {
+  var width: CGFloat = 0
+}
+
+@MainActor
+@Suite struct SidePanelBesideWidth {
+  /// The content takes the width that it is offered, as the Inbox's card does.
+  @Test(arguments: [(580, 340), (581, 341), (700, 460), (579, 579)] as [(CGFloat, CGFloat)])
+  func theContentBesideThePanelGetsTheViewsWidthLessThePanels(_ width: CGFloat, _ content: CGFloat) throws {
+    let offered = OfferedWidth()
+    let hosted = HostedView(
+      SidePanelSplit(
+        session: sessionWithNote(), showsBeside: true, placement: .constant(.over), contentMinWidth: { _ in 340 },
+        focusContent: {}
+      ) { width, _ in
+        let _ = offered.width = width
+        Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityElement()
+          .accessibilityLabel("content")
+      }
+      .frame(width: width, height: 600)
+      .accessibilityElement(children: .contain).accessibilityLabel("pane")
+      .environment(\.isWideWindow, true)
+      .environmentObject(offlineModel()))
+    let elements = hosted.elements
+    let shown = try #require(elements.first { $0.label == "content" }?.frame)
+    let pane = try #require(elements.first { $0.label == "pane" }?.frame)
+
+    #expect(shown.width == content)
+    #expect(offered.width == content)
+    #expect(pane.width == width)
+  }
+}
+
+@MainActor
+@Suite struct SidePanelLargestText {
+  private static let goal = "Stop expired coupons."
+  private static let heading = "Note heading"
+
+  private func session(level: Int) -> SessionSummary {
+    var session = emptySession()
+    session.goal = Self.goal
+    session.notes = [noteFixture("n1", String(repeating: "#", count: level) + " " + Self.heading)]
+    return session
+  }
+
+  private func height(of text: String, in hosted: HostedView) throws -> CGFloat {
+    try #require(hosted.staticTexts(text).first?.frame, "\(text) does not show").height
+  }
+
+  @Test(arguments: 1...6)
+  func aNotesHeadingIsNotTallerThanTheGoal(level: Int) throws {
+    let hosted = HostedView(
+      SidePanelView(session: session(level: level)).environmentObject(offlineModel())
+        .frame(width: SidePanel.widthOver, height: 600))
+
+    let heading = try height(of: Self.heading, in: hosted)
+    let goal = try height(of: Self.goal, in: hosted)
+
+    #expect(heading <= goal)
+  }
+
+  /// The popover has no goal to stay under.
+  @Test func aNotesHeadingKeepsItsSizeInThePopover() throws {
+    let hosted = HostedView(NotesPopover(session: session(level: 1)).environmentObject(offlineModel()))
+    let title = NSHostingView(rootView: Text(verbatim: Self.heading).font(.title2.bold()).fixedSize()).fittingSize
+
+    let heading = try height(of: Self.heading, in: hosted)
+
+    #expect(abs(heading - title.height) < 1)
+  }
+
+  /// The sentence is wider than the column, so it wraps instead of ending in an ellipsis.
+  @Test func theEmptyPanelsMessageShowsWholeInTheColumn() throws {
+    let hosted = HostedView(
+      SidePanelView(session: emptySession()).environmentObject(offlineModel()).frame(
+        width: SidePanel.width, height: 600))
+    let message = try #require(hosted.staticTexts(SidePanel.empty).first?.frame)
+    let line = NSHostingView(rootView: Text(verbatim: "No").secondaryText().fixedSize()).fittingSize.height
+
+    #expect(message.width <= SidePanel.width - 20)
+    #expect(message.height > line * 1.5)
   }
 }
