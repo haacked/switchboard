@@ -12,14 +12,13 @@ extension Service {
   /// something wants a box, so this also starts a read when the last one is no longer fresh. The rows don't wait for
   /// it, because it can take `HostTimeouts.coderSeconds`.
   func hostStatuses() -> [HostStatus] {
-    // A background read can replace the list's read between two rows, so every row takes the same one.
-    let read = coderList.read
     let now = nowMs()
-    if read?.isFresh(now: now) != true,
-      config.hosts.values.contains(where: { $0.kind == .hogli && $0.layout == .shared })
-    {
-      refreshCoderList()
+    if config.hosts.values.contains(where: { $0.kind == .hogli && $0.layout == .shared }) {
+      refreshCoderList(unlessFreshAt: now)
     }
+    // A background read can replace the list's read between two rows, so every row takes the same one. The rows
+    // take it after the claim, so a fresh read that made the claim refuse is the one they show.
+    let read = coderList.read
     let valid = config.hosts.values.map { hostStatus($0, link: sites.link(.host($0.name)), read: read, now: now) }
     let invalid = config.invalidHosts.map {
       HostStatus(name: $0.key, kind: $0.value.kind?.rawValue, problem: $0.value.problem)

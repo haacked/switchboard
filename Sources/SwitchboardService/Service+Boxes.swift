@@ -82,9 +82,10 @@ extension Service {
   }
 
   /// Runs one background read of `coder list` and then decides each hogli site's box with it. It does nothing while
-  /// another background read runs.
-  func refreshCoderList() {
-    guard coderList.claim() else { return }
+  /// another background read runs, and with `unlessFreshAt` also while the list holds a read that is fresh at that
+  /// time.
+  func refreshCoderList(unlessFreshAt now: Int64? = nil) {
+    guard coderList.claim(unlessFreshAt: now) else { return }
     DispatchQueue.global().async { [self] in
       readCoderList()
       coderList.release()

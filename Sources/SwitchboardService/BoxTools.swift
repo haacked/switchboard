@@ -137,10 +137,12 @@ final class CoderList: @unchecked Sendable {
     return read?.workspace(workspace)
   }
 
-  /// Takes the one background read. It returns false while another runs. `release` ends it.
-  func claim() -> Bool {
+  /// Takes the one background read. It returns false while another runs, and with `unlessFreshAt` also while the
+  /// list holds a read that is fresh at that time. `release` ends it.
+  func claim(unlessFreshAt now: Int64? = nil) -> Bool {
     lock.withLock {
       if reading { return false }
+      if let now, last?.isFresh(now: now) == true { return false }
       reading = true
       return true
     }
