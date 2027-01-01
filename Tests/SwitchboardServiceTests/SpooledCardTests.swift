@@ -11,8 +11,10 @@ private struct Hook {
   var session = "s1"
   var id = String(format: "%020llu-4242-abcd", UInt64(Date().timeIntervalSince1970 - 60) * 1_000_000_000)
 
+  var call = touch
+
   private var payload: JSON {
-    .object(touch.merging(["hook_event_name": "PermissionRequest", "permission_mode": "default"]) { $1 })
+    .object(call.merging(["hook_event_name": "PermissionRequest", "permission_mode": "default"]) { $1 })
   }
 
   var line: Data {
@@ -172,13 +174,14 @@ private struct LiveHook {
   /// A deferred question's answer goes to the session as a message, so its hook must not hold the card.
   @Test(.timeLimit(.minutes(1)))
   func aHookDoesNotTakeACardThatWasDeferredBeforeTheRestart() throws {
-    let hook = Hook()
+    let hook = Hook(call: ask(id: nil))
     try withSpool(hook) { service, recordSpool in
       try recordSpool()
       let card = try #require(cards(service).first)
       service.queue.sync { _ = service.record("s1", "deferred", ["card": .number(Double(card.id))]) }
       try restart(service)
       try #require(cards(service).map(\.deferred) == [true])
+      try #require(cards(service).map(\.kind) == [.question])
 
       #expect(try LiveHook(service, hook).response().result == [:])
       #expect(!isHeld(service, card))
